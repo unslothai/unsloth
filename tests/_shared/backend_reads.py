@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fails a backend test that reads a file of studio/frontend, unsloth/ or tests/ which a pull request could change
-without running that test (.github/scripts/backend_ci_plan.py). The nightly run turns it on with UNSLOTH_BACKEND_READS=1.
-
-Not on pull requests: which of two tests fills a shared cache first depends on the xdist order."""
+"""Fails a test that reads an area it is not listed under. Nightly only: xdist order decides which test fills a shared cache first."""
 
 import importlib.util
 import os
@@ -23,13 +20,13 @@ _spec.loader.exec_module(plan)
 
 
 def area_of(path: str) -> str | None:
-    """The plan's area of a file, None when a change to it runs every shard anyway."""
+    """The plan's area of a file, or None: no area, or a change to it runs every shard."""
     path = os.path.normpath(os.path.join(os.getcwd(), path))
     root = f"{REPO}{os.sep}"
     if not path.startswith(root):
         return None
     path = path[len(root) :].replace(os.sep, "/")
-    # A compiled module stands for its source: <folder>/__pycache__/<name>.cpython-313.pyc
+    # __pycache__/<name>.cpython-313.pyc stands for <name>.py in the same folder.
     path = re.sub(r"__pycache__/([^/.]+)\.[^/]*$", r"\1.py", path)
     if path.startswith(plan.EVERY_FILE) or path in plan.LOADED_BY_THE_BACKEND:
         return None

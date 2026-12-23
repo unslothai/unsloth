@@ -90,7 +90,6 @@ on:
       - '.github/workflows/woa-wheelhouse.yml'
       - '.github/scripts/retry-with-apt-lock.sh'
       - '.github/workflows/security-audit.yml'
-  # In its own concurrency group (the event is in it), so a merge burst on main cannot replace it.
   schedule:
     - cron: '41 4 * * *'
   # Staging repos dispatch this on `upstream-main` to seed their dependency caches
@@ -189,11 +188,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-          # The merge commit and its parents: the plan lists what the pull request changes.
+          # Depth 2 keeps HEAD^1, which the plan diffs against.
           fetch-depth: 2
 
-      # A pull request that changes only studio/frontend, src-tauri, unsloth/ or tests/ runs the files that read
-      # those, in the a-f shard; the other shards stop here. main and the nightly always run everything.
       - name: What this pull request can change
         id: plan
         env:
@@ -289,7 +286,6 @@ jobs:
       - name: Backend tests
         if: matrix.scope == 'full' && !steps.plan.outputs.skip && !steps.plan.outputs.narrow
         env:
-          # Fails a test that reads one of the plan's areas and is not on its list (tests/_shared/backend_reads.py).
           UNSLOTH_BACKEND_READS: ${{ github.event_name == 'schedule' && '1' || '' }}
         working-directory: studio/backend
         # The one deselection needs a live llama.cpp process. The GPU-selection, KV-cache and
@@ -332,7 +328,7 @@ jobs:
             -k 'not llama_cpp_load_progress_live'
 
       - name: Backend tests that read what this pull request changes
-        # The parallel step's command on the files the plan names, then those of the serial step's files it names.
+        # Mirrors the Backend tests step; tests/studio/test_backend_ci_plan.py checks that they match.
         if: matrix.scope == 'full' && steps.plan.outputs.narrow
         working-directory: studio/backend
         env:

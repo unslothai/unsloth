@@ -70,7 +70,7 @@ def test_a_failure_runs_every_shard(monkeypatch, capsys):
     assert capsys.readouterr().out == ""
     monkeypatch.setattr(plan, "changed_files", lambda: ["unsloth/save.py"])
     monkeypatch.setattr(plan, "test_files", list)
-    for shard in SHARDS:  # not only the shard that would use the list
+    for shard in SHARDS:
         assert plan.main(["pull_request", shard]) == 0
     assert capsys.readouterr().out == ""
 
@@ -115,7 +115,7 @@ def test_the_lists_name_files_that_exist():
 
 
 def test_unsloth_files_the_backend_names_by_path_run_every_shard():
-    """`<folder of unsloth> / "x.py"` in the backend: a test can depend on x.py without naming it."""
+    """A backend file that loads unsloth by spec and names unsloth/ files by path needs them in LOADED_BY_THE_BACKEND."""
     found = set()
     for path in plan.BACKEND.rglob("*.py"):
         if "tests" in path.relative_to(plan.BACKEND).parts:
@@ -208,7 +208,7 @@ def test_an_area_starts_the_workflow_and_main_runs_every_night():
     for event in ("pull_request", "push"):
         assert {"studio/**", "unsloth/**", "tests/**"} <= set(DOCUMENT[True][event]["paths"])
     assert DOCUMENT[True]["schedule"] and "github.event_name" in DOCUMENT["concurrency"]["group"]
-    # Not the steps with unsloth_zoo: their tests import unsloth, and a change to unsloth/ runs them all.
+    # Not the unsloth_zoo steps: their tests import unsloth, so any unsloth/ change runs them.
     checked = [
         name for name, step in STEPS.items() if "UNSLOTH_BACKEND_READS" in step.get("env", {})
     ]

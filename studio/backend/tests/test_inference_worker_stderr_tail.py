@@ -1155,9 +1155,7 @@ def _logging_restored():
         getattr(worker_stderr, "_UNHOOKED_SET_FORMATTER", None),
         getattr(worker_stderr, "_UNHOOKED_ADD_HANDLER", None),
     )
-    if (
-        saved[3] is not None
-    ):  # an earlier test in this process ran a worker loop, which installs the hook
+    if saved[3] is not None:  # an earlier test's worker loop installed the hook
         logging.Handler.setFormatter, logging.Logger.addHandler = saved[3], saved[4]
         worker_stderr._UNHOOKED_SET_FORMATTER = worker_stderr._UNHOOKED_ADD_HANDLER = None
     try:

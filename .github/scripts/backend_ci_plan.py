@@ -2,12 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Which backend tests a pull request can change; on any doubt all of them run.
-
-A pull request that changes only the areas below runs, on one shard, the test files that read those areas.
-Everything else, main and the nightly run every shard.
-"""
-
 from __future__ import annotations
 
 import re
@@ -18,7 +12,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 BACKEND = REPO / "studio" / "backend"
 WORKFLOW = REPO / ".github" / "workflows" / "studio-backend-ci.yml"
-SHARD = "a-f"  # also has the serial step and the steps that install unsloth_zoo
+SHARD = "a-f"  # also runs the serial and unsloth_zoo steps
 AREAS = {
     "frontend": ("studio/frontend/", "studio/src-tauri/"),
     "unsloth": ("unsloth/",),
@@ -42,8 +36,7 @@ UNNAMED = {
     "unsloth": (),
     "tests": ("tests/multi_account/test_perf_gate.py",),
 }
-# The backend itself loads these, so tests that never name unsloth/ depend on them: a change here runs every
-# shard. Recorded with a file access hook, and checked by the same nightly run.
+# The backend loads these, so tests that never name them still depend on them: a change runs every shard.
 LOADED_BY_THE_BACKEND = frozenset(
     f"unsloth/{name}.py"
     for name in (
@@ -101,7 +94,6 @@ def readers(found: set[str]) -> list[str]:
 
 
 def serial_files() -> list[str]:
-    """What the parallel step ignores because the serial step runs it."""
     step = WORKFLOW.read_text(encoding = "utf-8").split(
         "- name: Backend tests that cannot share a worker"
     )[1]
@@ -120,7 +112,7 @@ def changed_files() -> list[str]:
 
 
 def plan(shard: str, found: set[str] | None) -> dict[str, str]:
-    """Step outputs; none of them means the shard runs as always."""
+    """Step outputs; an empty dict means the shard runs as always."""
     if found is None:
         return {}
     # Every shard works out the list: if that fails, all of them run, not only the one that uses it.
