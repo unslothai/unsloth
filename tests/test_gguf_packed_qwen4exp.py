@@ -1174,6 +1174,7 @@ def test_lora_merges_into_a_copy_of_the_gguf(fixture, tmp_path, monkeypatch, wid
     from unsloth.models import gguf_stream_merge as sm
 
     monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9 if wide else 0)
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "nearest")
     torch.manual_seed(3)
     lora = peft.LoraConfig(
         r = 4,

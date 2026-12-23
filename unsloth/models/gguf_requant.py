@@ -320,3 +320,68 @@ def quantize_rows(
         blocks = part.reshape(-1, block_elems)
         out[start : start + step] = quantizer(blocks).reshape(part.shape[0], row_bytes)
     return out
+
+
+def _code_bits(ggml_type, device):
+    """(byte, shift, bits) of the code of each weight in a block, its low bits first."""
+    j = torch.arange(REQUANT_TYPES[ggml_type][0], device = device)
+    if ggml_type == GGML_Q8_0:
+        return [(2 + j, 0 * j, 8)]
+    if ggml_type in (GGML_Q4_0, GGML_Q4_1):
+        return [((2 if ggml_type == GGML_Q4_0 else 4) + j % 16, j // 16 * 4, 4)]
+    if ggml_type == GGML_Q6_K:
+        low = (j // 128 * 64 + j % 64, j % 128 // 64 * 4, 4)
+        return [low, (128 + j // 128 * 32 + j % 32, j % 128 // 32 * 2, 2)]
+    low = (j // 64 * 32 + j % 32, j % 64 // 32 * 4, 4)
+    if ggml_type == GGML_Q4_K:
+        return [(16 + low[0], *low[1:])]
+    return [(48 + low[0], *low[1:]), (16 + j % 32, j // 32, 1)]
+
+
+def _steps(blocks, ggml_type):
+    """What one code is worth in each part of a block that has a scale of its own, one column per part."""
+    at = 208 if ggml_type == GGML_Q6_K else 0
+    d = blocks[:, at : at + 2].contiguous().view(torch.float16).to(torch.float32)
+    if ggml_type == GGML_Q6_K:
+        return d * blocks[:, 192:208].contiguous().view(torch.int8)
+    if ggml_type in (GGML_Q4_K, GGML_Q5_K):
+        low, high = blocks[:, 4:8], blocks[:, 12:16]
+        return d * torch.cat([low & 63, (high & 15) | (low >> 6 << 4)], dim = 1)
+    return d
+
+
+def add_to_rows(packed, delta, weight, ggml_type, noise):
+    """The blocks of `weight`, which is the decoded `packed` rows plus `delta`. `packed` sits exactly on its grid, so
+    round to nearest takes an update below half a step back out. Keep the grid, and round the update up or down by
+    `noise` (uniform in [0, 1)) with the fraction of a step as the odds: it then survives on average, except where a
+    code is already at the end of the grid. Blocks that move by more than a third of a step are quantized again."""
+    size, block_bytes, quantizer = REQUANT_TYPES[ggml_type]
+    blocks = packed.reshape(-1, block_bytes)
+    steps = _steps(blocks, ggml_type)
+    move = (delta.reshape(*steps.shape, -1) / steps[..., None]).reshape(-1, size)
+    fields = _code_bits(ggml_type, packed.device)
+    codes = torch.zeros(move.shape, dtype = torch.int32, device = packed.device)
+    low = 0
+    for byte, shift, bits in fields:
+        codes += ((blocks[:, byte].to(torch.int32) >> shift) & (2**bits - 1)) << low
+        low += bits
+    smallest, largest = 0, 2**low - 1
+    if ggml_type == GGML_Q8_0:
+        codes -= codes >> 7 << 8
+        smallest, largest = -127, 127
+    # nan (a scale of 0) counts as a large move.
+    fresh = ~((move * move).mean(1) <= 1 / 9)
+    move = torch.floor(move + noise.reshape(-1, size))
+    codes = torch.clamp(
+        codes + torch.where(fresh[:, None], 0.0, move).to(torch.int32), smallest, largest
+    )
+    out = blocks.to(torch.int32)
+    for byte, _, _ in fields:
+        out[:, byte] = 0
+    for byte, shift, bits in fields:
+        out.index_add_(1, byte, ((codes & (2**bits - 1)) << shift).to(torch.int32))
+        codes = codes >> bits
+    out = out.to(torch.uint8)
+    if fresh.any():
+        out[fresh] = quantizer(weight.reshape(-1, size)[fresh])
+    return out.reshape(packed.shape)

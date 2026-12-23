@@ -6321,6 +6321,7 @@ def _stream_merged_gguf_export(
         plan_stream_merge,
         write_stream_merged_gguf,
     )
+    from unsloth_zoo.saving_utils import _merge_rounding_mode
     from .tokenizer_utils import _tokenizer_objects
 
     try:
@@ -6404,7 +6405,7 @@ def _stream_merged_gguf_export(
     print(f"Unsloth: Saved {output}")
     note = (
         _packed_gguf_requant_note(model, [plan["method"]], same_types = True)
-        if added is None
+        if added is None and _merge_rounding_mode() == "nearest"
         else None
     )
     if note:

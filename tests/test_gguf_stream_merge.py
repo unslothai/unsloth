@@ -118,6 +118,32 @@ def test_requantizer_chunks_rows_without_changing_bytes():
     assert torch.equal(whole, chunked)
 
 
+@pytest.mark.parametrize("ggml_type", (2, 3, 8, 12, 13, 14))
+def test_small_updates_move_whole_codes_on_the_grid_of_the_block(ggml_type):
+    gen = torch.Generator().manual_seed(ggml_type)
+    shape = (32, 512)
+    packed = rq.quantize_rows(torch.randn(shape, generator = gen) * 0.02, ggml_type)
+    base = ref.dequantize_gguf(packed, ggml_type, shape, torch.float32)
+    size, block_bytes, _ = rq.REQUANT_TYPES[ggml_type]
+    steps = rq._steps(packed.reshape(-1, block_bytes), ggml_type)
+    steps = steps.repeat_interleave(size // steps.shape[1], dim = 1).reshape(shape)
+    zeros = torch.zeros(shape)
+    almost_one = torch.full(shape, 1 - 2**-24)
+    assert torch.equal(rq.add_to_rows(packed, zeros, base, ggml_type, almost_one), packed)
+    # Each weight by its own fraction of a step and its own noise.
+    delta = steps * (torch.rand(shape, generator = gen) - 0.5) / 2
+    noise = torch.rand(shape, generator = gen)
+    moved = rq.add_to_rows(packed, delta, base + delta, ggml_type, noise)
+    codes = (ref.dequantize_gguf(moved, ggml_type, shape, torch.float32) - base) / steps
+    stuck = (codes - torch.floor(delta / steps + noise)).abs() > 2e-2
+    # Only a code at the end of the grid stays where it is.
+    assert stuck.float().mean() < 0.1 and codes[stuck].abs().max() < 2e-2
+    # A large update needs new scales: the same bytes as quantizing the sum.
+    delta = 3 * steps
+    moved = rq.add_to_rows(packed, delta, base + delta, ggml_type, almost_one)
+    assert torch.equal(moved, rq.quantize_rows(base + delta, ggml_type))
+
+
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
 @pytest.mark.parametrize("ggml_type", (2, 3, 8, 12, 13, 14))
 def test_requantizer_on_cuda_matches_the_cpu_bytes(ggml_type):
@@ -298,9 +324,10 @@ def _tensors(path):
     return reader, {t.name: t for t in reader.tensors}
 
 
-def test_stream_merge_copies_untouched_tensors_and_merges_the_rest(tmp_path):
+def test_stream_merge_copies_untouched_tensors_and_merges_the_rest(tmp_path, monkeypatch):
     from transformers import AutoModelForCausalLM
 
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "nearest")
     model = _packed_lora(tmp_path)
     source = tmp_path / "tiny.gguf"
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
@@ -348,7 +375,8 @@ def test_stream_merge_copies_untouched_tensors_and_merges_the_rest(tmp_path):
 
 
 @pytest.mark.parametrize("method,type_name", (("q4_0", "Q4_0"), ("q4_1", "Q4_1")))
-def test_legacy_q4_targets_merge_directly(tmp_path, method, type_name):
+def test_legacy_q4_targets_merge_directly(tmp_path, monkeypatch, method, type_name):
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "nearest")
     model = _packed_lora(
         tmp_path, file_type = sm._METHOD_FTYPE[method], types = dict.fromkeys(_TYPES, type_name)
     )
@@ -464,6 +492,55 @@ def test_stream_merge_output_runs_the_merged_model(tmp_path):
             plain = model(input_ids = ids).logits
     # Follows the LoRA model, not the base: requantization error is far below the LoRA change.
     assert (merged - lora).abs().max() < 0.25 * (lora - plain).abs().max()
+
+
+def _kept_updates(tmp_path, model, method):
+    """How much of its LoRA update each merged tensor holds: 1 is all of it, 0 is the base."""
+    plan, reason = sm.plan_stream_merge(model, None, method)
+    assert plan is not None, reason
+    out = tmp_path / "merged.gguf"
+    sm.write_stream_merged_gguf(plan, out)
+    _, merged = _tensors(out)
+    kept = {}
+    for info, _, layer, adapters in plan["targets"]:
+        packed = gp._resident_packed(layer.get_base_layer())
+        shape = (int(info["ne"][1]), int(info["ne"][0]))
+        _, original = _tensors(tmp_path / "tiny.gguf")
+
+        def rows(tensors):
+            return torch.from_numpy(np.ascontiguousarray(tensors[info["name"]].data)).reshape(
+                packed.shape
+            )
+
+        order = sm._row_order(packed, rows(original), shape[0], plan["config"], info["name"])
+        change = ref.dequantize_gguf(rows(merged), info["type"], shape, torch.float32)
+        change -= ref.dequantize_gguf(rows(original), info["type"], shape, torch.float32)
+        delta = sm._lora_delta(layer, adapters, "cpu")
+        delta = delta if order is None else delta[order]
+        kept[info["name"]] = float((change * delta).sum() / (delta * delta).sum())
+    return kept
+
+
+@pytest.mark.parametrize(
+    "method, types, scale",
+    (("q4_k_m", None, 0.1), ("q4_0", "Q4_0", 0.1), ("q4_1", "Q4_1", 0.1), ("q6_k", "Q6_K", 0.02)),
+)
+def test_updates_far_below_one_step_survive_the_merge(tmp_path, monkeypatch, method, types, scale):
+    model = _packed_lora(
+        tmp_path,
+        file_type = sm._METHOD_FTYPE[method],
+        types = types and dict.fromkeys(_TYPES, types),
+    )
+    # About a tenth of a step per weight, as a short fine-tune leaves it.
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if "lora_B" in name:
+                parameter *= scale
+    kept = _kept_updates(tmp_path, model, method)
+    assert all(0.8 < value < 1.2 for value in kept.values()), kept
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "nearest")
+    lost = _kept_updates(tmp_path, model, method)
+    assert min(lost.values()) < 0.3, lost
 
 
 def test_kill_switch_and_unsupported_requests_take_the_16bit_route(tmp_path, monkeypatch):
