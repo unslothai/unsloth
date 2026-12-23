@@ -12,9 +12,8 @@ weights whose (N, K) has a loaded table row stay contiguous (byte-identical to m
 while tuning / with a local tuned cache / user-managed TunableOp). User-enabled TunableOp (``PYTORCH_TUNABLEOP_ENABLED=1``)
 guards its loaded rows the same way; enabled but unreadable keeps every weight contiguous.
 
-A row also fixes the token count, which (N, K) alone ignores. ``ROW_FREE_FAMILIES`` (LTX-2.x) share (N, K) with rows
-tuned at token counts their default clips never run, so with env unset they pad those weights too;
-``UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH_ROW_FREE=0`` keeps them contiguous."""
+Env unset, ``ROW_FREE_FAMILIES`` also pad weights whose rows were tuned at other token counts than they run;
+``UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH_ROW_FREE=0`` keeps those contiguous."""
 
 from __future__ import annotations
 
@@ -35,12 +34,10 @@ TABLE_STEM_TOKENS = {
     "flux3klein": ("flux.3-klein", "flux.3-klein-base"),
     "flux2klein4b": ("flux.2-klein",),
 }
-# LTX-2.x video projections (4096, 4096) and FFN up (16384, 4096), 18.3 of LTX-2.5's 35.3 GiB, have rows for 4096 and 2
-# tokens only (Qwen-Image-2.1 at 1024x1024). At 1280x704x121 they run 3520 / 14080 tokens, so they took hipBLASLt's
-# default pick at a power-of-two lda: gfx1151, 6144 tokens, torch.equal, 11.71 ms -> 1.36x and 38.90 ms -> 1.28x padded.
+# LTX-2.x (4096, 4096) and (16384, 4096) only have Qwen-Image-2.1's rows (4096 / 2 tokens); clips run 3520 / 14080.
 ROW_FREE_FAMILIES = frozenset({"ltx-2.5", "ltx-2"})
 ROW_FREE_ENV = "UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH_ROW_FREE"
-# Replaced weights stay cached until released: hand them back in steps, not a whole denoiser at the end (system RAM).
+# Release replaced weights in steps, else a second denoiser copy piles up in system RAM.
 RELEASE_EVERY_BYTES = 2 << 30
 STATS = {"padded": 0, "bytes": 0, "skipped_table": 0, "skipped_other": 0, "calls": 0, "oom": 0}
 _HOOK_ATTR = "_unsloth_weight_pitch_hook"

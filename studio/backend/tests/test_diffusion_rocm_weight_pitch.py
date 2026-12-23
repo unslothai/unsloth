@@ -45,6 +45,7 @@ TABLE_ROWS = [
 def gfx(monkeypatch, tmp_path):
     """CPU tensors stand in for the card; gfx1151 unless a test says otherwise; no table, no local cache."""
     monkeypatch.delenv(wp.PITCH_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH_ROW_FREE", raising = False)
     monkeypatch.delenv(tunableop.TUNABLEOP_ENV, raising = False)
     monkeypatch.setattr(wp, "_DEVICE_TYPES", ("cpu",))
     state = {"arch": "gfx1151"}
@@ -196,8 +197,6 @@ def _shipped_rows() -> dict:
 
 
 class LtxBlock(torch.nn.Module):
-    """The LTX-2.x video Linears whose (N, K) the shipped tables hold, and the FFN down they do not (ranks as shipped)."""
-
     def __init__(self):
         super().__init__()
         self.to_q = torch.nn.Linear(4096, 4096, bias = False, dtype = torch.bfloat16)
@@ -222,9 +221,8 @@ LTX_ROWS = [
 
 
 def test_shipped_rows_never_match_an_ltx_clip():
-    """The premise: both (N, K) are in the tables, at token counts the default 1280x704x121 clip does not run."""
     rows = _shipped_rows()
-    clip = {16 * 11 * 20, 16 * 22 * 40}  # stage 1 / stage 2 video tokens
+    clip = {16 * 11 * 20, 16 * 22 * 40}  # stage 1 / 2 tokens at 1280x704x121
     for shape in ((4096, 4096), (16384, 4096)):
         assert shape in rows and not rows[shape] & clip
     names = {f.name for f in VIDEO_FAMILIES}
@@ -267,7 +265,6 @@ def test_replaced_storage_is_released_in_steps(gfx, monkeypatch):
     monkeypatch.setattr(wp, "_release_old_storage", lambda _t: calls.append(wp.STATS["bytes"]))
     monkeypatch.setattr(wp, "RELEASE_EVERY_BYTES", 3072 * 3072 * 2, raising = False)
     assert wp.pad_weights(Dit()) == 2
-    # after attn, after ffn, and the final release; the first came before the second weight was re-stored
     assert len(calls) == 3 and calls[0] < calls[1] == calls[2]
 
 
