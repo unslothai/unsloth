@@ -9,6 +9,7 @@ import contextvars
 import json
 import os
 import threading
+import time
 import types
 
 import pytest
@@ -45,6 +46,7 @@ def hub(monkeypatch, tmp_path):
         access = 200,
         gated = "auto",
         down = False,
+        slow = 0,
         seen = [],
         cache = tmp_path / "hub",
         siblings = [{"rfilename": FILE, "size": 4}],
@@ -63,6 +65,7 @@ def hub(monkeypatch, tmp_path):
             raise httpx.ConnectError("name lookup failed", request = request)
         if state.status != 200:
             return httpx.Response(state.status, json = {}, request = request)
+        time.sleep(state.slow)
         if request.url.path.endswith("/auth-check"):
             return httpx.Response(state.access, json = {}, request = request)
         if request.method == "POST" and "/paths-info/" in request.url.path:
@@ -303,6 +306,7 @@ def test_plans_and_quick_reloads_share_one_check(hub, gated):
         _plan(hub)
         _load(hub)
     assert len(hub.checks) == 6
+    hub.slow = 0.05  # the checks overlap
     asked = [f"GET /api/models/{REPO}/revision/main"]
     if gated:
         asked.append(f"GET /api/models/{REPO}/auth-check")
