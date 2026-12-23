@@ -891,6 +891,7 @@ def _join_rows(parts: list) -> Any:
 class _BatchSplit:
     def __init__(self, vae: Any, stats: dict, logger: Any) -> None:
         self.vae, self.stats, self.logger = vae, stats, logger
+        # (batch shape, pipeline ref, MiB free when it did not fit whole); dropped when any of them changes
         self.memo: Optional[tuple] = None
 
     def _free_mib(self, z: Any) -> Optional[float]:
