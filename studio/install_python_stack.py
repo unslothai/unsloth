@@ -11347,7 +11347,73 @@ def _host_has_c_compiler() -> bool:
     )
 
 
+def _fetch_python_headers(version: str, target: Path) -> bool:
+    """Copy the headers of uv's own Python of this minor version (one stable ABI) into the environment."""
+    # A free-threaded or debug build has another ABI; outside an environment the folder would not be ours.
+    if (
+        not USE_UV
+        or sys.implementation.name != "cpython"
+        or sysconfig.get_config_var("Py_GIL_DISABLED")
+        or sysconfig.get_config_var("Py_DEBUG")
+        or sys.prefix == sys.base_prefix
+    ):
+        return False
+    # No link in ~/.local/bin, and one retry, so that a dead network does not hold up the update.
+    env = {**os.environ, "UV_PYTHON_INSTALL_BIN": "0", "UV_HTTP_RETRIES": "1"}
+    half = target.with_name(f".{target.name}.new")
+    try:
+        # `install` ignores python-preference = only-system; this list (no network) is empty then.
+        ask = ["uv", "python", "list", "--only-downloads", f"cpython-{version}"]
+        offered = subprocess.run(
+            ask, env = env, stdout = subprocess.PIPE, stderr = subprocess.DEVNULL, timeout = 60
+        )
+        if offered.returncode != 0 or not offered.stdout.strip():
+            return False
+        with tempfile.TemporaryDirectory(prefix = "unsloth-python-") as tmp:
+            cmd = ["uv", "python", "install", "--install-dir", tmp, f"cpython-{version}"]
+            done = subprocess.run(
+                cmd, env = env, stdout = subprocess.PIPE, stderr = subprocess.STDOUT, timeout = 300
+            )
+            if VERBOSE and done.stdout:
+                _safe_print(_redact_install_output(done.stdout))
+            found = sorted(Path(tmp).glob(f"cpython-{version}.*/include/python{version}/Python.h"))
+            if done.returncode != 0 or not found:
+                return False
+            shutil.rmtree(half, ignore_errors = True)
+            shutil.copytree(found[0].parent, half)
+        shutil.rmtree(target, ignore_errors = True)
+        half.replace(target)
+        return True
+    except (OSError, shutil.Error, subprocess.SubprocessError):
+        shutil.rmtree(half, ignore_errors = True)
+        return False
+
+
+def _ensure_python_headers() -> None:
+    """uv takes a distro Python of the right version when it has none of its own; that one lacks Python.h by default."""
+    include = sysconfig.get_paths().get("include") or ""
+    if not IS_LINUX or os.path.isfile(os.path.join(include, "Python.h")):
+        return
+    version = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    # core/_linux_cc.py hands this folder to Triton.
+    target = Path(sys.prefix) / "include" / f"unsloth-python{version}"
+    if (target / "Python.h").is_file():
+        return
+    if (_probe_installed_torch_version() or "").endswith("+cpu"):
+        return  # no GPU kernels to build
+    if _fetch_python_headers(version, target):
+        _note(
+            f"added the C headers of Python {version} to Studio's environment for the GPU kernels"
+        )
+        return
+    _note(
+        f"Python.h is missing, so the faster GPU kernels stay off -- install python{version}-dev "
+        "(Ubuntu / Debian) or python3-devel (Fedora)"
+    )
+
+
 def _ensure_user_c_compiler() -> None:
+    _ensure_python_headers()
     if not IS_LINUX or _host_has_c_compiler():
         return
     if (os.environ.get(USER_CC_FALLBACK_ENV) or "1").strip().lower() in ("0", "off", "false", "no"):
