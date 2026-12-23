@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One micro batch with a NaN loss (fp16 overflow) must not turn every later logged loss into NaN."""
-
 import math
 
 import pytest
@@ -45,8 +43,6 @@ class _Model(PreTrainedModel):
 
 
 class _NoStep(torch.optim.SGD):
-    """A GradScaler skips the step of a NaN gradient: the weights stay finite here too."""
-
     @torch.no_grad()
     def step(self, closure = None):
         return None
@@ -60,7 +56,7 @@ def _train(
     logging_steps = 1,
 ):
     class _Trainer(Trainer):
-        if wrap:  # as every trainer Unsloth generates logs
+        if wrap:
             _maybe_log_save_evaluate = trl.SFTTrainer._maybe_log_save_evaluate
 
     rows = [
@@ -98,9 +94,9 @@ def test_later_log_lines_are_finite_again(tmp_path, step, accumulation, logging_
     bad = {step * accumulation}
     losses, train_loss = _train(tmp_path, True, bad, accumulation, logging_steps)
     line = step // logging_steps
-    assert math.isnan(losses[line])  # the line of the bad step still says so
+    assert math.isnan(losses[line])
     assert [x for i, x in enumerate(losses) if i != line] == [1.0] * (len(losses) - 1)
-    assert train_loss == pytest.approx(1.0)  # the mean of the finite windows
+    assert train_loss == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize("bad", [range(6), range(2, 6)])
@@ -115,8 +111,6 @@ def test_finite_runs_log_the_same(tmp_path):
 
 
 def test_trainer_that_keeps_its_own_running_loss():
-    """TRL's IterativeSFTTrainer calls _maybe_log_save_evaluate() with no argument."""
-
     class _Iterative:
         def __init__(self):
             self.state, self.tr_loss, self.lines = TrainerState(), torch.tensor(0.0), []

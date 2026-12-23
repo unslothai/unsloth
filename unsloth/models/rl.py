@@ -1121,10 +1121,7 @@ def _wrap_ppo_train(trainer_cls):
 
 
 def _wrap_nonfinite_loss_log(trainer_cls):
-    """One NaN loss (fp16 overflow, the GradScaler skips that step) shows in its own log line only: transformers
-    clears its running loss with `tr_loss -= tr_loss`, which keeps a NaN. Its logging_nan_inf_filter hides the line
-    and costs one device sync per micro batch, so Unsloth's configs turn it off. train_loss is the mean of the
-    finite windows, and stays NaN when the last logged one is not finite. UNSLOTH_CLEAR_NAN_LOSS=0 turns this off."""
+    """transformers clears its running loss with `tr_loss -= tr_loss`, which keeps a NaN."""
     original = getattr(trainer_cls, "_maybe_log_save_evaluate", None)
     if (
         original is None
@@ -1135,7 +1132,6 @@ def _wrap_nonfinite_loss_log(trainer_cls):
 
     @functools.wraps(original)
     def wrapped(self, *args, **kwargs):
-        # IterativeSFTTrainer takes no argument and keeps the running loss on itself.
         tr_loss = args[0] if args else kwargs.get("tr_loss", getattr(self, "tr_loss", None))
         logged = self._globalstep_last_logged
         total = getattr(self, "_total_loss_scalar", 0.0)
@@ -1149,13 +1145,13 @@ def _wrap_nonfinite_loss_log(trainer_cls):
                 self._total_loss_scalar = total
             else:
                 tr_loss.zero_()
-                # On the state, which every train() call makes anew: finite loss sum, its steps, the other steps.
+                # [finite sum, finite steps, non-finite steps] on the state, which each train() makes anew.
                 seen = vars(self.state).setdefault("_unsloth_finite_loss", [0.0, 0, 0])
                 window = self._total_loss_scalar - start
                 if math.isfinite(window):
                     seen[0] += window
                     seen[1] += steps
-                    if seen[2]:  # transformers divides by every step
+                    if seen[2]:
                         self._total_loss_scalar = seen[0] * (seen[1] + seen[2]) / seen[1]
                 else:
                     seen[2] += steps
