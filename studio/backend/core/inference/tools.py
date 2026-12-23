@@ -25918,14 +25918,20 @@ def _history_begin(
     )
 
 
-def _history_end(call_token: "dict | None", walked: "dict | None" = None) -> None:
+def _history_end(
+    call_token: "dict | None",
+    walked: "dict | None" = None,
+    still_running: bool = False,
+) -> None:
     if not call_token or call_token.get("history") is None:
         return
     snap, complete = _history_walk(call_token["workdir"], walked)
     # Checked after the walk: an upload landing mid-walk is in `snap` and must not read as ours.
     if call_token.get("shared"):
         call_token["history"].ambiguous = True
-    file_history.end_call(call_token["history"], snap, complete = complete)
+    file_history.end_call(
+        call_token["history"], snap, complete = complete, still_running = still_running
+    )
 
 
 def _snapshot_and_history_begin(
@@ -26272,6 +26278,8 @@ def _python_exec(
             )
             watcher.start()
 
+        if task is not None:
+            task.on_handoff = lambda: _history_end(call_token, still_running = True)
         # Always drain this way: it kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
@@ -26616,6 +26624,8 @@ def _bash_exec(
             )
             watcher.start()
 
+        if task is not None:
+            task.on_handoff = lambda: _history_end(call_token, still_running = True)
         # Always drain via _drain_process_output: kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
