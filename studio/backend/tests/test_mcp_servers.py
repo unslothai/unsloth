@@ -3453,6 +3453,18 @@ def test_mcp_tool_search_puts_a_quoted_full_name_first(tmp_path, monkeypatch, qu
     assert found[0].endswith(f"__{name}")
 
 
+def test_mcp_tool_search_takes_a_plain_word_as_a_name_only_when_quoted(tmp_path, monkeypatch):
+    from core.inference import tools as tools_mod
+
+    _cache_github_and_atlassian(tmp_path, monkeypatch)
+    search = tools_mod.mcp_tool_search_specs
+    found = _names(search({"query": "Create a Jira issue, then search."}))
+    assert found[0] != "mcp__atl__search" and "mcp__atl__createJiraIssue" in found
+    assert len(search({"query": "search."})) > 1
+    for query in ("`search`", '"search".', "search()", "search"):
+        assert _names(search({"query": query})) == ["mcp__atl__search"], query
+
+
 def test_mcp_listing_preloads_the_camel_case_tool_the_message_asks_for(
     tmp_path, monkeypatch, searching
 ):
@@ -3476,6 +3488,8 @@ def test_mcp_listing_preloads_the_camel_case_tool_the_message_asks_for(
         ("closeJIRAIssue", "Close a Jira issue.", "close the jira issue"),
         ("HTTPRequest", "Send an HTTP request.", "send an http request"),
         ("listS3Buckets", "List the storage buckets.", "list the buckets"),
+        ("listPRs", "List pull requests.", "list the open prs"),
+        ("getURLsForUser", "Get the links of a user.", "get the urls"),
         ("closeIssueV2", "Close an issue by key.", "close the issue"),
         ("jira-createIssue", "Create a new Jira issue.", "create a jira issue"),
         ("jira_issue-addComment", "Add a comment to an issue.", "add a comment to the issue"),
