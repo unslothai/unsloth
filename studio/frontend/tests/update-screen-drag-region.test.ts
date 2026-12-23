@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as motion from "motion/react";
+import * as radix from "radix-ui";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as jsxRuntime from "react/jsx-runtime";
@@ -30,6 +31,8 @@ const { UpdateScreen } = loadWithStubs<typeof UpdateScreenModule>(
     "@/components/ui/button": { Button: () => null },
     "@/components/ui/spinner": { Spinner: () => null },
     "@/i18n": { useT: () => (key: string) => key },
+    "@/lib/surface-registry": { MODAL_SURFACE: "modal", useSurfaceRef: () => null },
+    "radix-ui": radix,
   },
 );
 
@@ -75,4 +78,12 @@ test("the mac update screen drag region opts back into pointer events", () => {
 test("the update screen adds no drag region beside the custom titlebar", () => {
   nativeMacTitlebar = false;
   assert.doesNotMatch(render("updating-backend"), /data-tauri-drag-region/);
+});
+
+// An open window sits at z-50 and the titlebar at z-70; as a modal, it also takes over Esc and typing.
+test("the update screen is a modal above an open window", () => {
+  assert.match(
+    render("updating-backend"),
+    /<div(?=[^>]* role="dialog")(?=[^>]* data-blocking-screen)[^>]* class="fixed inset-0 z-60 /,
+  );
 });

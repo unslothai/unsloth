@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as motion from "motion/react";
+import * as radix from "radix-ui";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as jsxRuntime from "react/jsx-runtime";
@@ -37,6 +38,8 @@ const { UpdateScreen } = loadWithStubs<typeof UpdateScreenModule>(
     "@/components/ui/button": { Button: () => null },
     "@/components/ui/spinner": { Spinner: () => null },
     "@/i18n": { useT: () => translate },
+    "@/lib/surface-registry": { MODAL_SURFACE: "modal", useSurfaceRef: () => null },
+    "radix-ui": radix,
   },
 );
 
