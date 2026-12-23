@@ -5215,7 +5215,7 @@ def _memory_request_forces_offload(memory_mode: Optional[str], cpu_offload: bool
     return mode is None and bool(cpu_offload)
 
 
-# "0": Memory = Balanced builds int8 from the full-size denoiser, or streams that one where RAM cannot pin the build.
+# "0": Memory = Balanced streams the full-size denoiser where RAM cannot pin an int8 build of it.
 BALANCED_HOSTED_INT8_ENV = "UNSLOTH_DIFFUSION_BALANCED_HOSTED_INT8"
 
 
@@ -10100,7 +10100,7 @@ class DiffusionBackend:
                 return None
             # low_vram / cpu_offload (whole-module) seed on the host when the weights survive, only the winning rung (a
             # lower one would change the runtime's scheme), and never a pinned scheme the loader serves torchao-free
-            # (native int8). An automatic precision under 'balanced' streams the hosted int8 file as auto memory does.
+            # (native int8). 'balanced' with an automatic precision seeds only where RAM is short of its own int8 build.
             balanced = normalize_memory_mode(memory_mode) == MEMORY_MODE_BALANCED
             if balanced and not (auto and balanced_hosted_int8_enabled()):
                 return None
@@ -10170,7 +10170,18 @@ class DiffusionBackend:
                             is not None
                             and not (
                                 local_files_only
-                                and not self._released_denoiser_on_disk(fetch_base, base, repo_id)
+                                and not any(
+                                    self._released_transformer_cached(candidate)
+                                    for candidate in dict.fromkeys(
+                                        (
+                                            fetch_base,
+                                            base,
+                                            repo_id,
+                                            prefer_ungated_mirror(base or repo_id or ""),
+                                        )
+                                    )
+                                    if candidate
+                                )
                             )
                         ):
                             return None
@@ -10276,13 +10287,17 @@ class DiffusionBackend:
                         ),
                         device_memory_override = replace(memory, free_mib = memory.total_mib),
                     )
-                    # The full-size denoiser is on disk and RAM can pin its int8 build: no second download.
-                    if (
-                        balanced
-                        and torchao_survives_plan(
-                            planned, rung, reclaimable_host_mib = reclaimable_host_mib
-                        )
-                        and self._released_denoiser_on_disk(fetch_base, base, repo_id)
+                    # RAM can pin the int8 build of the full-size denoiser: that streams more layers as int8.
+                    if balanced and self._inplace_int8_streams(
+                        target,
+                        base or repo_id or "",
+                        fam,
+                        memory_mode,
+                        reclaimable_host_mib,
+                        kind = kind,
+                        repo_id = repo_id,
+                        fetch_base = fetch_base,
+                        device_memory_override = replace(memory, free_mib = memory.total_mib),
                     ):
                         return None
                     if not torchao_survives_plan(
@@ -18160,11 +18175,31 @@ class DiffusionBackend:
             return plan
         return plan if repriced is None else repriced
 
-    def _released_denoiser_on_disk(
-        self, fetch_base: Optional[str], base: Optional[str], repo_id: Optional[str]
+    def _inplace_int8_streams(
+        self,
+        target: Any,
+        base: str,
+        fam: Any,
+        memory_mode: Optional[str],
+        reclaimable_host_mib: int,
+        **kwargs: Any,
     ) -> bool:
-        names = (fetch_base, base, repo_id, prefer_ungated_mirror(base or repo_id or ""))
-        return any(self._released_transformer_cached(name) for name in dict.fromkeys(names) if name)
+        """Whether host RAM holds the int8 weights a load quantises itself, so they stream under ``memory_mode``."""
+        built = estimate_dense_quant(fam, TQ_INT8, base_repo = base)
+        if built is None:
+            return False
+        plan = self._plan_memory(
+            target,
+            None,
+            base,
+            fam,
+            memory_mode,
+            False,
+            transformer_resident_override_mib = built.steady_transformer_mib,
+            **self._candidate_companion_overrides(built, fam, base, target, None),
+            **kwargs,
+        )
+        return torchao_survives_plan(plan, TQ_INT8, reclaimable_host_mib = reclaimable_host_mib)
 
     @staticmethod
     def _released_transformer_cached(base: Optional[str]) -> bool:

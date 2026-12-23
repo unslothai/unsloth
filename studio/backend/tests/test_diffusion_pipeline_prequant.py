@@ -448,30 +448,21 @@ def _balanced_backend(
     )
     monkeypatch.setattr(dmod, "plan_keeps_transformer_resident", lambda _plan: False)
     monkeypatch.setattr(dmod, "native_quant_scheme", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        DiffusionBackend, "_released_transformer_cached", staticmethod(lambda _base: on_disk)
-    )
+    monkeypatch.setattr(dmod, "estimate_dense_quant", lambda *_a, **_k: _estimate())
     return backend
 
 
-@pytest.mark.parametrize(
-    "ram_pins_it, on_disk, expected",
-    [
-        (False, False, "int8"),
-        # too little RAM for the int8 build: the full-size denoiser would stream at twice the bytes
-        (False, True, "int8"),
-        (True, False, "int8"),
-        # the int8 build from the files on disk works: nothing more is downloaded
-        (True, True, None),
-    ],
-)
-def test_balanced_streams_the_hosted_int8_denoiser(monkeypatch, ram_pins_it, on_disk, expected):
-    backend = _balanced_backend(monkeypatch, ram_pins_it = ram_pins_it, on_disk = on_disk)
+@pytest.mark.parametrize("ram_pins_it, expected", [(False, "int8"), (True, None)])
+def test_balanced_streams_the_hosted_int8_denoiser_where_ram_is_short(
+    monkeypatch, ram_pins_it, expected
+):
+    """Short of RAM for its own int8 build, the full-size denoiser would stream at up to twice the bytes."""
+    backend = _balanced_backend(monkeypatch, ram_pins_it = ram_pins_it)
     assert _settle(backend, memory_mode = "balanced") == expected
 
 
-def test_balanced_ignores_the_disk_for_other_memory_modes(monkeypatch):
-    backend = _balanced_backend(monkeypatch, ram_pins_it = True, on_disk = True)
+def test_auto_memory_seeds_whatever_the_ram(monkeypatch):
+    backend = _balanced_backend(monkeypatch, ram_pins_it = True)
     assert _settle(backend, memory_mode = "auto") == "int8"
 
 
