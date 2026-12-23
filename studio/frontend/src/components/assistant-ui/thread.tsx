@@ -350,8 +350,8 @@ import {
   holdAutoContinueRun,
   watchAutoContinueRun,
 } from "@/features/chat/utils/auto-continue-run-keeper";
-import { AppsSkillsComposerButton, useMcpMenu } from "@/features/chat/mcp-composer-button";
-import { useSkillsSwitch } from "@/features/chat/skills-menu-rows";
+import { McpComposerButton, useMcpMenu } from "@/features/chat/mcp-composer-button";
+import { SkillsComposerButton, useSkillsSwitch } from "@/features/chat/skills-composer-button";
 import { openAppsPage } from "@/features/connectors";
 import { pickerAcceptForTextBasenames } from "@/features/chat/text-attachment-accept";
 import {
@@ -606,7 +606,7 @@ import {
   usePlusCloseOnNoResults,
   usePlusSearchLabel,
 } from "@/components/assistant-ui/plus-menu-parts";
-import { PlusAppsSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
+import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { StopIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -6483,7 +6483,8 @@ const Composer: FC<{
         <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <KnowledgeBaseComposerButton side={effectiveMenuSide} />
-        <AppsSkillsComposerButton side={effectiveMenuSide} />
+        <McpComposerButton side={effectiveMenuSide} />
+        <SkillsComposerButton side={effectiveMenuSide} />
       </>
     ),
     [effectiveMenuSide, effectiveDeepResearchEnabled],
@@ -7642,13 +7643,14 @@ const ComposerToolsMenu: FC<{
       </DropdownMenuItem>
     ),
     mcp: (
-      <PlusAppsSkillsSubmenu
+      <PlusMcpSubmenu
         mcp={mcpMenu}
         onClose={() => setPlusMenuOpen(false)}
         disabled={mcpDisabled}
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
+    skills: <PlusSkillsSubmenu onClose={() => setPlusMenuOpen(false)} />,
     memory: <MemoryMenuItem threadId={activeThreadId} />,
     savedPrompts: (
       <DropdownMenuSub>

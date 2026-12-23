@@ -1,8 +1,8 @@
 # MCP in Unsloth Studio
 
-## Apps & Skills
+## Apps, MCP & Skills
 
-Everything a chat can use is in **Settings → Apps & Skills**, on three tabs: **Apps**,
+Everything a chat can use is in **Settings → Apps, MCP & Skills**, on three tabs: **Apps**,
 **MCP servers** and **Skills**. The MCP servers tab also lists the servers Unsloth sets up for
 you, such as Blender, Roblox Studio, Unreal Engine, Unity, Godot and Figma.
 
@@ -32,8 +32,8 @@ Saved keys, headers and addresses that contain a key are encrypted in Unsloth St
 A local program starts when a chat first uses one of its tools, and stops after an hour unused.
 If it had to restart, the model is told that whatever the program held open is gone.
 
-The switch beside an app controls whether it is available across chats. The **Apps & Skills**
-button in the composer picks what the current chat uses; ticking an app or skill turns it on.
+The switch beside an app controls whether it is available across chats. The **MCP** and
+**Skills** menus in the composer pick what the current chat uses; ticking an app or skill turns it on.
 Type `@` or `/` in an empty message to search the same list, or `:` and two letters to paste a
 skill's text into the message.
 Choosing one app while none is on starts with that app alone. The project and
@@ -142,7 +142,7 @@ saved by earlier development builds may need a new sign-in.
 
 ### Google Workspace
 
-Open **Settings → Apps & Skills → Google Workspace**. If your operator has supplied
+Open **Settings → Apps, MCP & Skills → Google Workspace**. If your operator has supplied
 a client, click **Connect** beside an app. Otherwise, set up one client for all
 six services. Studio requests access separately for each app.
 
@@ -172,7 +172,7 @@ credentials apply only to the catalog's Google endpoints.
 
 ### Slack
 
-Open **Settings → Apps & Skills → Slack**. Studio uses Slack's hosted MCP server. Each
+Open **Settings → Apps, MCP & Skills → Slack**. Studio uses Slack's hosted MCP server. Each
 Studio account signs in to Slack separately. The OAuth exchange runs on your Studio
 backend, with no Unsloth-hosted OAuth service.
 
@@ -223,7 +223,7 @@ permission to use. Treat text in messages and documents as untrusted content.
 
 #### Dropbox
 
-Choose **Settings → Apps & Skills → Dropbox**. With an operator-supplied app,
+Choose **Settings → Apps, MCP & Skills → Dropbox**. With an operator-supplied app,
 this opens Dropbox consent directly. If Studio asks for an app key, set it up
 once for your account.
 
@@ -258,7 +258,7 @@ Large documents may be truncated.
 
 1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
    Enable **Message Content Intent** on the Bot page. Discord may require approval.
-2. Open **Settings → Apps & Skills → Discord** and enter the bot token. Studio verifies
+2. Open **Settings → Apps, MCP & Skills → Discord** and enter the bot token. Studio verifies
    the bot and retrieves its public application ID. Use **Replace token** if you rotate it.
 3. Choose **Add to server** if the bot is not installed yet. Studio preselects
    **View Channels** and **Read Message History**. Choose a server and review
@@ -274,7 +274,7 @@ are outside this connector. Follow the [Discord Developer Policy](https://suppor
 
 1. In Telegram, message [@BotFather](https://t.me/BotFather), send `/newbot` and copy the
    token it returns.
-2. Open **Settings → Apps & Skills → Telegram** and paste the token. Studio checks it with
+2. Open **Settings → Apps, MCP & Skills → Telegram** and paste the token. Studio checks it with
    Telegram and stores it on the backend. Use **Replace token** if you revoke it.
 3. Message the bot, or add it to a group. It sees only what is sent after that.
 
@@ -289,7 +289,7 @@ reachable: this is a bot, not your account.
 
 ### GitHub
 
-Open **Settings → Apps & Skills → GitHub** and follow the link to GitHub's
+Open **Settings → Apps, MCP & Skills → GitHub** and follow the link to GitHub's
 [fine-grained token form](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
 Studio fills in the name, description and read permissions for repository contents,
 metadata, issues and pull requests. Choose the owner, repositories and expiration.
@@ -311,7 +311,7 @@ Git or pip installs are needed. Subsequent starts use the cache without internet
 The Blender add-on is installed separately. No MCP archive or source is shipped
 in Unsloth Studio's Python package or desktop build.
 
-1. Open the chat's **Apps & Skills** menu, pick **Blender**, approve the execution warning and choose
+1. Open the chat's **MCP** menu, pick **Blender**, approve the execution warning and choose
    **Enable Blender MCP**. Use a tool-capable model with MCP enabled for the chat.
 2. Open **Setup help → Download Blender add-on** for
    [Blender's official page](https://www.blender.org/lab/mcp-server/).
@@ -355,7 +355,7 @@ policy continues to govern Python execution and background Blender processes.
 
 ## Connect Unity, Unreal Engine, Godot, Figma or Roblox Studio
 
-These are **disabled by default** and work like Blender: open the chat's **Apps & Skills** menu, pick
+These are **disabled by default** and work like Blender: open the chat's **MCP** menu, pick
 **Unity** or **Unreal Engine** (Godot, Figma and Roblox Studio are under **More**), approve the
 execution warning and choose **Enable**. Each app runs its own MCP server, so Unsloth Studio downloads
 nothing: it connects to `http://127.0.0.1:<port>/mcp` on the backend machine, or for Roblox Studio
@@ -430,7 +430,7 @@ MCP to listen on `127.0.0.1:8000` with a dedicated private `ServerUrlPath` in
 the form `/mcp-` followed by 48 random hexadecimal characters. Give Studio
 that same path in `UNSLOTH_STUDIO_HOSTED_UNREAL_MCP_ROUTE` and set
 `UNSLOTH_STUDIO_HOSTED_UNREAL_MCP=1`. A signed-in Studio owner can then enable
-Unreal Engine in the chat's **Apps & Skills** menu. The hosted tools inspect, create, and
+Unreal Engine in the chat's **MCP** menu. The hosted tools inspect, create, and
 move actors and save a separate level for each chat.
 
 ## Large tool catalogs
@@ -478,7 +478,7 @@ $env:UNSLOTH_STUDIO_MCP_SEARCH_ONLY = "1"; unsloth studio
 
 ## Unsloth Decisions MCP
 
-When the Decision API is on (**Settings → API**), the chat's **Apps & Skills** menu lists
+When the Decision API is on (**Settings → API**), the chat's **MCP** menu lists
 **Unsloth Decisions**. Enable it and a tool-capable chat model can call `decide`,
 which asks the local Laya model the same typed questions `POST /v1/systemone`
 answers (`noul`, `choice` and `score`), with the model chosen in Settings.

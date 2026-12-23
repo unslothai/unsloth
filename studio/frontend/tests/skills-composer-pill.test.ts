@@ -9,6 +9,14 @@ const read = (path: string) => readFile(new URL(path, import.meta.url), "utf8");
 const THREAD = await read("../src/components/assistant-ui/thread.tsx");
 const SHARED = await read("../src/features/chat/shared-composer.tsx");
 
+test("MCP and Skills are separate menu rows and separate pills, in both composers", () => {
+  for (const source of [THREAD, SHARED]) {
+    assert.match(source, /<PlusMcpSubmenu/);
+    assert.match(source, /skills: <PlusSkillsSubmenu/);
+    assert.match(source, /<McpComposerButton side=[^>]*>\s*<SkillsComposerButton side=/);
+  }
+});
+
 test("an unset skills switch follows whether any skill is ticked", async () => {
   const { skillsSwitchedOn } = await import("../src/features/chat/stores/skills-switch-store.ts");
   assert.equal(skillsSwitchedOn(null, 0), false);

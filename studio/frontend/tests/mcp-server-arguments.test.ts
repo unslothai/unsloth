@@ -195,11 +195,11 @@ test("composer applies new presets and keeps existing app choices local to the c
 
 test("MCP configuration remains reachable when the loaded model lacks tools", () => {
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /aria-disabled=\{true\}/);
-  assert.match(MCP_COMPOSER_BUTTON, /The loaded model cannot use tools/);
+  assert.match(MCP_COMPOSER_BUTTON, /The loaded model cannot use MCP tools/);
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /disabled=\{[^}]*!usable/);
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /<DropdownMenuItem\s+onSelect=\{\(\) => \{\s*closeRef\.current\(\);\s*openAppsPage\(\{ chatEpoch \}\);/,
+    /<DropdownMenuItem\s+onSelect=\{\(\) => \{\s*closeRef\.current\(\);\s*openAppsPage\(\{ tab: "apps", chatEpoch \}\);/,
   );
 });
 

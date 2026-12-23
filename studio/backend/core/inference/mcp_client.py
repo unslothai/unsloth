@@ -1181,7 +1181,7 @@ class McpSignInRequired(RuntimeError):
     def __init__(self, message: str = ""):
         super().__init__(
             message
-            or "Sign in to this app first: open Settings > Apps & Skills and choose Sign in."
+            or "Sign in to this app first: open Settings > Apps, MCP & Skills and choose Sign in."
         )
 
 

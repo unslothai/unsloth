@@ -59,7 +59,7 @@ import {
   usePlusCloseOnNoResults,
   usePlusSearchLabel,
 } from "@/components/assistant-ui/plus-menu-parts";
-import { PlusAppsSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
+import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 import { HolidayComposerFrost } from "@/features/holiday";
 
 const NEEDS_TOOL_MODEL = "Needs a model with tool calling";
@@ -200,8 +200,8 @@ import {
 import { PromptCountBadge } from "./prompt-storage/prompt-count-badge";
 import { insertSavedPrompt } from "./prompt-storage/insert-prompt";
 import { openAppsPage } from "@/features/connectors";
-import { AppsSkillsComposerButton, useMcpMenu } from "./mcp-composer-button";
-import { useSkillsSwitch } from "./skills-menu-rows";
+import { McpComposerButton, useMcpMenu } from "./mcp-composer-button";
+import { SkillsComposerButton, useSkillsSwitch } from "./skills-composer-button";
 import { PermissionModeComposerPill } from "./permission-mode-select";
 import {
   committedReasoningBudget,
@@ -2611,13 +2611,14 @@ export function SharedComposer({
       </DropdownMenuItem>
     ),
     mcp: (
-      <PlusAppsSkillsSubmenu
+      <PlusMcpSubmenu
         mcp={mcpMenu}
         onClose={() => setPlusMenuOpen(false)}
         disabled={!supportsTools}
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
+    skills: <PlusSkillsSubmenu onClose={() => setPlusMenuOpen(false)} />,
     // Two chats at once, so this is the account-wide switch only.
     memory: <MemoryMenuItem />,
     savedPrompts: (
@@ -3154,7 +3155,8 @@ export function SharedComposer({
                 <span>{t("chatComposer.fetchPill")}</span>
               </button>
             )}
-            <AppsSkillsComposerButton side="top" />
+            <McpComposerButton side="top" />
+            <SkillsComposerButton side="top" />
           </div>
           <div
             ref={editorRef}
