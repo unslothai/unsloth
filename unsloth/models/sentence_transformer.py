@@ -736,7 +736,7 @@ def _continue_from_adapter(get_peft_model):
 
         name = encoder.active_adapter
         config = copy.deepcopy(encoder.peft_config[name])
-        for key in ("r", "lora_alpha", "bias", "use_rslora", "use_dora"):
+        for key in ("r", "lora_alpha", "lora_dropout", "bias", "use_rslora", "use_dora"):
             if (getattr(config, key, None) or None) != (wanted[key] or None):
                 _refuse_other_lora(f"{key} is {getattr(config, key, None)}, not {wanted[key]}")
         state = get_peft_model_state_dict(encoder, adapter_name = name)

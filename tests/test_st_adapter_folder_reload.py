@@ -58,13 +58,14 @@ def _add_lora(
     model,
     r = 4,
     target_modules = ("query", "value"),
+    lora_dropout = 0,
 ):
     return FastSentenceTransformer.get_peft_model(
         model,
         r = r,
         target_modules = list(target_modules),
         lora_alpha = 8,
-        lora_dropout = 0,
+        lora_dropout = lora_dropout,
         bias = "none",
         use_gradient_checkpointing = False,
         task_type = "FEATURE_EXTRACTION",
@@ -197,6 +198,7 @@ def test_get_peft_model_keeps_a_reloaded_adapter(base_dir, tmp_path):
     "other, error, message",
     [
         (dict(r = 2), TypeError, "already has LoRA adapters"),
+        (dict(lora_dropout = 0.1), TypeError, "lora_dropout"),
         (dict(target_modules = ("query", "key")), TypeError, "already has LoRA adapters"),
         (dict(target_modules = ("missing",)), ValueError, "missing"),
     ],
