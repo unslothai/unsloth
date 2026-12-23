@@ -231,6 +231,7 @@ def test_the_larger_prompt_batch_follows_the_mask(tmp_path, monkeypatch):
     binary = _build(tmp_path)
     assert _raise(binary, monkeypatch)
     assert _raise(binary, monkeypatch, cache_type_kv = "f16")
+    assert _raise(binary, monkeypatch, extra_args = ["--top-k", "20"])
     assert _raise(binary, monkeypatch, n_ctx = lc._HIP_BIT_MASK_UBATCH_MIN_CTX)
     for bad in (
         {"n_ctx": lc._HIP_BIT_MASK_UBATCH_MIN_CTX - 1},
@@ -239,6 +240,12 @@ def test_the_larger_prompt_batch_follows_the_mask(tmp_path, monkeypatch):
         {"cache_type_kv": "q8_0"},
         {"extra_args": ["--cache-type-k", "q8_0"]},
         {"extra_args": ["-c", "262144"]},
+        {"extra_args": ["--no-kv-offload"]},
+        {"extra_args": ["--fit", "on"]},
+        {"extra_args": ["-ngl", "99"]},
+        {"extra_args": ["-ot", "exps=ROCm0"]},
+        {"extra_args": ["--spec-draft-ngl", "0"]},
+        {"env": {"LLAMA_ARG_NO_KV_OFFLOAD": "1"}},
         {"env": {"LLAMA_ARG_CACHE_TYPE_V": "q8_0"}},
         {"env": {"LLAMA_ARG_CTX_SIZE": "262144"}},
         {"env": {"LLAMA_QSA_BIT_MASK": "0"}},
