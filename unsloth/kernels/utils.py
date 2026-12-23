@@ -753,7 +753,7 @@ def _host_matmul_4bit(
     quant_state,
     out = None,
 ):
-    """X @ W.T for a 4-bit weight on the CPU, by bitsandbytes: the GPU kernels cannot read it."""
+    """X @ W.T for a 4-bit weight on the CPU, via bitsandbytes."""
     packed = getattr(quant_state, "packing_format_for_cpu", False)
     result = bnb.matmul_4bit(X, W if packed else W.t(), quant_state = quant_state)
     return result if out is None else out.copy_(result.view(out.shape))
@@ -765,7 +765,7 @@ def _host_dequantize_4bit(
     out = None,
 ):
     if getattr(quant_state, "packing_format_for_cpu", False):
-        # bitsandbytes repacks a weight once its CPU forward ran (AVX512-BF16): unpack a copy.
+        # A CPU forward repacks the weight (AVX512-BF16): unpack a copy.
         if W.shape[0] != quant_state.shape[0]:
             W = W.t()
         W, quant_state = bnb_functional._convert_weight_packed_for_cpu_inverse(
@@ -1143,7 +1143,7 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
             out is None
             and use_global_buffer
             and not _is_compiling()  # first: tracing _current_device() adds a guard
-            and device.index == _current_device()  # False on the CPU, which has no stream
+            and device.index == _current_device()
             and _can_use_scratch(device)
         )
         if scratch and type(quant_state) is not list:

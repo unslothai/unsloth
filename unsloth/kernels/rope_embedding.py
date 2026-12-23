@@ -885,7 +885,6 @@ def _sync_if_split(Q):
 
 
 def _host_rope_embedding(Q, K, cos, sin, position_ids):
-    # The kernel's rotation for a model on the CPU, which Triton cannot read.
     cos, sin = cos.squeeze(), sin.squeeze()
     if position_ids is None:
         cos, sin = cos[: Q.shape[2]][None, None], sin[: Q.shape[2]][None, None]

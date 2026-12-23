@@ -242,8 +242,6 @@ def _training_state(model):
 
 
 def _runs_on_host(model):
-    """Every weight is on the CPU and stays there: device_map = "cpu", or a load too large for the GPU.
-    Offloaded layers and FSDP shards wait there too, but run on the GPU."""
     if getattr(model, "_unsloth_block_swap", None) is not None:
         return False
     param = None
@@ -258,8 +256,7 @@ def _runs_on_host(model):
 
 
 def _generate_on_host(model, generate, args, kwargs):
-    """The inputs follow the model (notebooks send them to "cuda"), and autocast is the CPU's: the GPU's
-    casts nothing here, so 32-bit LoRA weights would meet 16-bit hidden states."""
+    """Inputs move to the CPU; autocast must be the CPU's, or 32-bit LoRA weights meet 16-bit hidden states."""
 
     def move(value):
         if isinstance(value, torch.Tensor) or (hasattr(value, "items") and hasattr(value, "to")):

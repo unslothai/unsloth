@@ -828,9 +828,6 @@ def _grouped_decode_batched(bsz, cached_len, expand, masked, device):
 
 
 class _LazyDeviceScratch(list):
-    """Per-device decode scratch, made on first use, so only devices holding layers get one. A model
-    on the CPU reads entry 0 (per_layer_device), so its first layer says where that entry goes."""
-
     __slots__ = ("_make", "_layers")
 
     def __init__(self, device_count, make, layers):
@@ -2829,9 +2826,7 @@ def _decode_rotary_seq_len(rotary_emb, kv_seq_len, position_ids):
 
 
 class _PerDeviceRopeCache:
-    """cos/sin built lazily per device with only the rows asked for, so torchrun ranks do not
-    allocate on their peers. A row depends only on its position, so a shorter cache matches the
-    full one row for row. One more table, the last, serves tensors on the CPU: their device has no index."""
+    """cos/sin per device, built to the rows asked for (a row depends only on its position); index -1 is the CPU's."""
 
     _rope_rows_pick_factors = False
     _ROPE_HOST_SLOT = -1

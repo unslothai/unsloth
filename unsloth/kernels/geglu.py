@@ -55,7 +55,6 @@ def _exact_forward_kernel(
 
 def geglu_exact_forward_kernel(gate, up):
     if gate.is_cpu:
-        # A model on the CPU: Triton cannot read host memory.
         return torch.nn.functional.gelu(gate.float()).to(up.dtype) * up
     gate = gate.contiguous()
     up = up.contiguous()

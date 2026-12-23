@@ -1163,7 +1163,6 @@ if _TRACEABLE:
 
 
 def _host_rms_layernorm(X, W, eps, gemma):
-    # The kernels' arithmetic for a model on the CPU, which Triton cannot read.
     hidden = X.to(torch.float32)
     hidden = hidden * torch.rsqrt(hidden.square().mean(-1, keepdim = True) + eps)
     scale = W.to(torch.float32)
