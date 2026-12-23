@@ -5,6 +5,8 @@ import type { useNavigate } from "@tanstack/react-router";
 import { getAuthSessionEpoch } from "@/features/auth";
 // eslint-disable-next-line no-restricted-imports -- the chat barrel imports the Library back
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+// eslint-disable-next-line no-restricted-imports -- as above
+import { newChatsStartTemporary } from "@/features/chat/utils/temporary-chat-default";
 import { createModelConfigHandoffRequestId } from "@/features/model-picker/model-config/model-config-handoff";
 import { translate } from "@/i18n";
 import { toast } from "@/lib/toast";
@@ -21,7 +23,7 @@ export function resetToNewChat(): void {
   const runtime = useChatRuntimeStore.getState();
   runtime.setActiveThreadId(null);
   runtime.setActiveProjectId(null);
-  runtime.setIncognito(false);
+  runtime.setIncognito(newChatsStartTemporary());
 }
 
 export function startLibraryChat(

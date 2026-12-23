@@ -126,6 +126,9 @@ def _cached_tokenizer_dir(repo: str, common: dict) -> Optional[str]:
 
 
 def _load(config: dict) -> tuple[Any, Any]:
+    from utils.lean_media_imports import install_lean_media_imports
+
+    install_lean_media_imports()
     import torch
     import transformers
 
@@ -2163,9 +2166,9 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
     try:
         _activate_sidecar(config.get("venv_dir") or "")
         _bind_device(config)
-        from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
+        from core._rocm_wide_head_sdpa import install_rocm_wide_head_sdpa_guard
 
-        install_windows_rocm_wide_head_sdpa_guard()
+        install_rocm_wide_head_sdpa_guard()
         tokenizer, model = _load(config)
         import transformers
 

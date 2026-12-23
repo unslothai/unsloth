@@ -99,7 +99,7 @@ _DEFERRED: dict = {}
 
 
 class _Preempted(Exception):
-    """A render arrived while an idle-spell unit was timing: its partial race is dropped."""
+    """A render arrived while a unit was timing: its finished steps stay in the unit's ``part``."""
 
 
 def race_mode() -> str:
@@ -553,6 +553,7 @@ def _run_unit(torch, launch, spec: dict, key: tuple, stop) -> tuple:
         if same:
             return tile, dict(spec["stored"] or {}, source = "stored", recheck_equal = True)
         # a stored winner that no longer reproduces today's output is never served: race the key again
+        spec["kind"] = "race"
     win, rec = _race(
         torch, launch, today, xq, xs, wq, ws, bias, out, m, n, k, stop, spec.setdefault("part", {})
     )

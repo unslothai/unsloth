@@ -580,3 +580,20 @@ def test_time_ms_goes_on_from_the_rounds_it_finished(monkeypatch):
     got = race._time_ms(torch, fns, lambda: False, kept)
     assert got == {"today": 1.0, FAST: 1.0}
     assert len(calls) == 2 + 2 * race._REPS  # a warm-up call each, then the one round left
+
+
+def test_a_stopped_unit_does_not_recheck_the_stored_tile_again(env):
+    env["store"].table[("cuda:0", KEY)] = {"pick": list(FAST), "ms": {}}
+    env["wrong"].add(FAST)
+    asked = [0]
+
+    def hook(_stop):
+        asked[0] += 1
+        if asked[0] == 1:
+            raise race._Preempted()
+
+    env["time_hook"] = hook
+    _render(env)
+    assert _idle_done()
+    assert asked[0] == 2
+    assert env["launches"].count(FAST) == 2  # the recheck and the race's own check

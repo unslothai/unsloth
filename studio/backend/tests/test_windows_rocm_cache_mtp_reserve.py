@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ROCm keeps the MTP reserve under a capped expert cache (#24637); Linux ROCm and CUDA keep #23082's margin."""
+"""Windows ROCm keeps the MTP reserve under a capped expert cache (#24637). Linux ROCm keeps #23082's margin, one CUDA card
+starts with llama.cpp's own fit target (#25066)."""
 
 from __future__ import annotations
 
@@ -56,7 +57,7 @@ def test_switch_off_restores_stock_margin():
     assert row["ft"] == "512"
 
 
-def test_linux_rocm_and_cuda_keep_stock_margin():
+def test_linux_rocm_and_cuda_do_not_take_the_windows_reserve():
     rows = _rows()
     capped = {
         cid: r
@@ -65,6 +66,7 @@ def test_linux_rocm_and_cuda_keep_stock_margin():
     }
     assert "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r48|avail36" in capped
     assert {r["ft"] for r in capped.values()} == {"512"}
-    # CUDA's capped cache plan on a 16 GB card (its own context cap) keeps the stock margin too.
+    # CUDA's capped cache plan on a 16 GB card has its own context cap and its own launch target.
+    cuda_target = str(int(lc._LLAMA_FIT_TARGET_DEFAULT_MIB))
     cuda = rows["cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|auto"]
-    assert cuda["spec"] == "mtp:2" and cuda["moe"] == "auto" and cuda["ft"] == "512"
+    assert cuda["spec"] == "mtp:2" and cuda["moe"] == "auto" and cuda["ft"] == cuda_target

@@ -37,6 +37,7 @@ import {
   normalizeSectionName,
   notifyChatHistoryUpdated,
   rangeBetween,
+  newChatsStartTemporary,
   regenerateChatTitleWithToast,
   removeCustomSectionWithUndo,
   renameChatItem,
@@ -621,7 +622,7 @@ export function ChatsLibrary({
     const runtime = useChatRuntimeStore.getState();
     runtime.setActiveThreadId(null);
     runtime.setActiveProjectId(id);
-    runtime.setIncognito(false);
+    runtime.setIncognito(!id && newChatsStartTemporary());
     void navigate({
       to: "/chat",
       search: id ? { project: id } : { new: crypto.randomUUID() },

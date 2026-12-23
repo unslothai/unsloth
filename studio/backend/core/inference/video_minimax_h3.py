@@ -812,7 +812,7 @@ def h3_reference_video_canvas(source_w: float, source_h: float) -> tuple[int, in
     return snap(width), snap(height)
 
 
-def h3_reference_frame_size(source_w: int, source_h: int) -> tuple[int, int]:
+def h3_reference_frame_size(source_w: float, source_h: float) -> tuple[int, int]:
     """Resolve a reference-video frame size without upscaling."""
     width, height = h3_reference_video_canvas(source_w, source_h)
     if source_w * source_h < width * height:
@@ -838,7 +838,7 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
     import numpy as np
     from PIL import Image
 
-    from .video_color import tagged_rgb_kwargs
+    from .video_color import filter_graph, tagged_rgb_kwargs
 
     name = frame.format.name
     color = tagged_rgb_kwargs(frame)
@@ -855,23 +855,22 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
         cached = alignment.get(key) if alignment is not None else None
         if cached is None:
             pad_w, pad_h = -(-frame.width // 32) * 32, -(-frame.height // 32) * 32
-            graph = av.filter.Graph()
-            src = graph.add_buffer(
-                width = frame.width,
-                height = frame.height,
-                format = name,
-                time_base = frame.time_base or Fraction(1, H3_FPS),
-            )
-            pad = graph.add("pad", f"{pad_w}:{pad_h}:0:0")
-            fill = graph.add(
-                "fillborders",
-                f"left=0:right={pad_w - frame.width}:top=0:bottom={pad_h - frame.height}:mode=smear",
-            )
-            sink = graph.add("buffersink")
-            src.link_to(pad)
-            pad.link_to(fill)
-            fill.link_to(sink)
-            graph.configure()
+            with filter_graph() as graph:
+                src = graph.add_buffer(
+                    width = frame.width,
+                    height = frame.height,
+                    format = name,
+                    time_base = frame.time_base or Fraction(1, H3_FPS),
+                )
+                pad = graph.add("pad", f"{pad_w}:{pad_h}:0:0")
+                fill = graph.add(
+                    "fillborders",
+                    f"left=0:right={pad_w - frame.width}:top=0:bottom={pad_h - frame.height}:mode=smear",
+                )
+                sink = graph.add("buffersink")
+                src.link_to(pad)
+                pad.link_to(fill)
+                fill.link_to(sink)
             if alignment is not None:
                 alignment.clear()
                 alignment[key] = (graph, src, sink)
@@ -1173,11 +1172,16 @@ def _fit_h3_video_frame(
     from PIL import Image
 
     from .video_color import sdr_image
+    from .video_frames import pixel_aspect
 
     image = h3_video_frame_rgb(frame, alignment = alignment)
-    image = rotate_h3_video_frame(image, getattr(frame, "rotation", 0))
+    rotation = getattr(frame, "rotation", 0)
     if fitted_size is None:
-        fitted_size = h3_reference_frame_size(*image.size)
+        shown = (image.width * pixel_aspect(stream), image.height)
+        if h3_rotation_quarter_turns(rotation) % 2:
+            shown = shown[::-1]
+        fitted_size = h3_reference_frame_size(*shown)
+    image = rotate_h3_video_frame(image, rotation)
     if image.size != fitted_size:
         image = image.resize(fitted_size, Image.LANCZOS)
     return sdr_image(image, stream), fitted_size

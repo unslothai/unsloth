@@ -530,6 +530,7 @@ def _mmproj_gate(
         "_paravirtual_cpu_forced": paravirtual,
         "server_caps": caps,
         "is_vision": is_vision,
+        "_dv_unfetched_projectors": [],
         "logger": log,
     }
     exec(ast.unparse(ast.Module(body = body, type_ignores = [])), scope)
@@ -1201,6 +1202,7 @@ def test_a_forced_cpu_launch_records_no_effective_gpu_pin():
         "_paravirtual_cpu_forced": True,
         "is_vulkan_backend": False,
         "gpu_ids": [0],
+        "_auto_pool": [],
         "gpu_indices": [0],
         "_vulkan_pin_ids": None,
         "_vulkan_explicit_unmatched": False,
