@@ -352,7 +352,6 @@ def three(workdir):
 
 
 def _named_colours(content):
-    """What each picture is called: the text right before it."""
     out, text = {}, ""
     for part in content:
         if part["type"] == "text":
@@ -376,7 +375,7 @@ def test_pictures_opened_in_one_reply_carry_their_file_names(three):
     live = [{"role": "user", "content": "compare them"}, {"role": "tool", "content": "x"}]
     append_image_turn(live, results, per_result = True, owned = (owned := []))
     assert _named_colours(live[-1]["content"]) == EXPECTED
-    assert live[-1]["content"][0]["text"].endswith(":")  # three of three: no count
+    assert live[-1]["content"][0]["text"].endswith(":")
     assert len(owned) == 3 and is_synthetic_image_turn(live[-1])
 
     replayed = promote_history(_history(three), vision = True)

@@ -23,7 +23,6 @@ MCP_TOOL_PREFIX = "mcp__"
 IMAGE_TURN_TEXT = "Images returned by the tool call above:"
 # Turn cannot sit beside its result locally: passthrough flattens parts, so "above" may misname.
 DETACHED_IMAGE_TURN_TEXT = "Images returned by earlier tool calls in this conversation:"
-# Stands right before a picture opened from a file: several opened in one reply look alike without it.
 _IMAGE_FILE_TEXT = "\nImage file "
 MAX_IMAGE_NAME_CHARS = 200
 
@@ -193,12 +192,10 @@ def mentions_images(result: str) -> bool:
 
 
 def image_file_name(path: str) -> str:
-    """A path as one short line; the end is kept, since that is the file."""
     return " ".join(path.split())[-MAX_IMAGE_NAME_CHARS:]
 
 
 def _file_label(image: dict) -> list[dict]:
-    """The text part that names a picture's file; none for one that did not come from a file."""
     name = image.get("name")
     name = image_file_name(name) if isinstance(name, str) else ""
     return [{"type": "text", "text": f"{_IMAGE_FILE_TEXT}{name}:\n"}] if name else []
@@ -381,7 +378,6 @@ def _pictures(parts: Sequence[dict]) -> list[dict]:
 
 
 def content_parts(images: Sequence[dict]) -> list[dict]:
-    """The pictures, each after the name of its file when it has one."""
     return _image_url_parts(_decoded(images))
 
 
@@ -393,9 +389,7 @@ def content_parts_per_result(results: Sequence[Sequence[dict]]) -> list[dict]:
 def newest_picture(
     results: Sequence[Sequence[dict]], cache: "dict | None" = None
 ) -> tuple[list[str], list[dict], int]:
-    """For a processor that takes one picture per turn: its payload, its file label and which result it came from.
-
-    Newest decoding result only; one attempt budget across the batch, not per result, bounds decodes"""
+    """Newest decoding result: payloads, file labels, index; one attempt budget across all results."""
     attempts = [LOCAL_MAX_IMAGES_PER_TURN + DECODE_FAILURE_ALLOWANCE]
     for index in range(len(results) - 1, -1, -1):
         if attempts[0] <= 0:
@@ -681,7 +675,6 @@ def _drop_image_parts_at(
                 ordinal = seen
                 seen += 1
                 if ordinal in ordinals:
-                    # The name goes with its picture.
                     if kept and is_file_label(kept[-1]):
                         kept.pop()
                     continue

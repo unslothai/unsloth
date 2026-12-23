@@ -1466,7 +1466,6 @@ class ToolLoopController:
         # This batch's rerun grant (key -> call id), and the keys whose one rerun has run.
         self._rerun_grant: dict[str, str] = {}
         self._reran: set[str] = set()
-        # Calls whose picture lost its place to one that may repeat; each may run once more.
         self._shown_later: set[str] = set()
         # Duplicate note text -> (keys it was sent for, its wording once a result is dropped).
         self._duplicate_notes: dict[str, tuple[set[str], str]] = {}

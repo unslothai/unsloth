@@ -5081,7 +5081,6 @@ def test_pictures_a_one_picture_model_does_not_see_are_named_and_can_be_opened_a
     assert results[2] == "Opened c.png."
     assert seen[1][-1]["content"][0]["text"] == "\nImage file c.png:\n"
     assert "(1 of 3)" in seen[1][-1]["content"][-1]["text"]
-    # It runs again instead of being turned down as a repeat.
     assert opened == ["b.png", "a.png", "c.png", "b.png", "a.png", "b.png"] and len(sink) == 3
     assert [turn[-1]["content"][0]["text"] for turn in seen[2:]] == [
         "\nImage file a.png:\n",
