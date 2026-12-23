@@ -1540,6 +1540,25 @@ def test_a_command_stuck_on_one_output_still_ends(outputs, waited):
     assert controller.force_final_answer
 
 
+def test_what_a_repeated_command_wrote_can_be_read_again_but_not_written_again():
+    controller = ToolLoopController(
+        tools = [_tool("terminal"), _tool("view_image"), _tool("edit_file")]
+    )
+
+    def run(name, arguments):
+        controller.begin_batch()
+        decision = controller.prepare_call(_call(name, arguments))
+        if decision.should_execute:
+            controller.record_result(decision, "ok")
+        return decision.action
+
+    view, edit = ("view_image", {"path": "plot.png"}), ("edit_file", {"path": "a.py"})
+    assert _run_command(controller, "c0", "loss 0.9") == run(*view) == run(*edit) == "execute"
+    for i in range(1, 4):
+        assert _run_command(controller, f"c{i}", f"loss 0.{9 - i}") == run(*view) == "execute"
+        assert run(*view) == run(*edit) == "duplicate"
+
+
 def test_the_same_command_twice_in_one_batch_runs_once():
     controller = ToolLoopController(tools = [_tool("terminal")])
     for i in range(4):

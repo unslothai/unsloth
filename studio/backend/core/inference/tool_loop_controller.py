@@ -1859,8 +1859,12 @@ class ToolLoopController:
             stale = {
                 key
                 for key in self._successful_keys
-                if _reruns_after_new_work(key.partition(":")[0])
-                and self._workspace_novel_at.get(key, 0) < self._workspace_novel
+                if _reruns_after_new_work(name := key.partition(":")[0])
+                and (
+                    self._workspace_novel_at.get(key, 0) < self._workspace_novel
+                    # A repeated command ran for real: what it wrote can be read again, never written.
+                    or (decision.tool_name in _SANDBOX_TOOLS and reads_only(name))
+                )
             }
             self._successful_keys -= stale
             for key in stale:
