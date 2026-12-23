@@ -11373,7 +11373,11 @@ class MLXInferenceBackend:
             if len(spoken) > 1:
                 result.audio = np.concatenate([np.asarray(r.audio) for r in spoken])
             wav = result.to_wav_bytes() if spoken and not cancelled else None
-        cut = len(results) < len(prompts) or any(r.finish_reason == "length" for r in results)
+        cut = (
+            len(results) < len(prompts)
+            or 0 < len(spoken) < len(results)
+            or any(r.finish_reason == "length" for r in results)
+        )
         self.last_generation_stats = _build_generation_stats(
             sum(r.prompt_tokens for r in results),
             _overall_rate((r.prompt_tokens, r.prompt_tps) for r in results),

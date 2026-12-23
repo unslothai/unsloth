@@ -110,8 +110,13 @@ def test_mlx_speech_parts_share_one_token_budget(monkeypatch, budget, limits):
     assert backend.last_generation_stats["usage"]["completion_tokens"] == budget
 
 
-def test_mlx_silent_or_cut_speech_part_keeps_the_rest(monkeypatch):
-    takes = iter([([], 1, "stop"), ([2.0], 5, "length"), ([3.0], 5, "stop"), ([4.0], 5, "stop")])
+@pytest.mark.parametrize(
+    "first, second",
+    [(([], 1, "stop"), ([2.0], 5, "stop")), (([], 1, "stop"), ([2.0], 5, "length"))],
+    ids = ["silent", "silent and cut"],
+)
+def test_mlx_silent_or_cut_speech_part_keeps_the_rest(monkeypatch, first, second):
+    takes = iter([first, second, ([3.0], 5, "stop"), ([4.0], 5, "stop")])
     backend = _reading_backend(monkeypatch, lambda *_: next(takes))
     wav, _ = backend.generate_audio_response(_LONG_TEXT)
 
