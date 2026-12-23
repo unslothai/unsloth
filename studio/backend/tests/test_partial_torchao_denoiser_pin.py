@@ -194,7 +194,9 @@ class _NoMove(torch.nn.Linear):
 
 
 @needs_torchao
-@pytest.mark.parametrize("why", ["planned", "less RAM than planned", "switch"])
+@pytest.mark.parametrize(
+    "why", ["planned", "less RAM than planned", "not even the streamed part fits", "switch"]
+)
 @pytest.mark.parametrize("tier", ["group", "group, encoders on the card", "streaming"])
 def test_a_denoiser_ram_cannot_pin_streams_and_pins_late(host, monkeypatch, tier, why):
     """The plan promised a whole pin, then the int8 weights built during the load took that RAM themselves."""
@@ -224,6 +226,8 @@ def test_a_denoiser_ram_cannot_pin_streams_and_pins_late(host, monkeypatch, tier
     setattr(pipe, dm._PARTIAL_PIN_ATTR, why == "planned")
     if why == "switch":
         monkeypatch.setenv(dm.LATE_PARTIAL_PIN_ENV, "0")
+    if why == "not even the streamed part fits":
+        host["available"] = 5_500
     if tier.startswith("group"):
         assert dm._apply_group_offload(
             pipe,
@@ -235,8 +239,8 @@ def test_a_denoiser_ram_cannot_pin_streams_and_pins_late(host, monkeypatch, tier
     else:
         dm._apply_streaming_offload(pipe, "cuda", None, resident_transformer_mib = 5_000)
     kw = next(k for m, k in applied if m is dit)
-    streams = why != "switch"
-    if not streams and tier == "group, encoders on the card":
+    streams = why in ("planned", "less RAM than planned")
+    if why == "switch" and tier == "group, encoders on the card":
         # before: page-locked whole, whatever RAM was free
         assert kw["use_stream"] and not kw.get("low_cpu_mem_usage") and not deferred
         return

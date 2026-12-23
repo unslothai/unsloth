@@ -2718,10 +2718,9 @@ def plan_pins_streamed_part(plan: Any) -> bool:
     return bool((getattr(plan, "estimates", None) or {}).get(_PARTIAL_PIN_ESTIMATE))
 
 
-def _mark_partial_denoiser_pins(pipe: Any, modules: Iterable[Any], device: Any) -> bool:
-    """Mark torchao denoisers that host RAM cannot pin whole by now for a late pin of their streamed groups. The plan
-    may have promised a whole pin: int8 weights built during the load then hold RAM themselves. Decided once per
-    apply: the unstreamed fallback of ``_torchao_group_offload_kwargs`` is ~35x slower."""
+def _denoiser_exceeds_pins(pipe: Any, modules: Iterable[Any], device: Any) -> bool:
+    """Whether host RAM cannot pin these torchao denoisers whole by now, where only their streamed part may pin. The
+    plan may have promised a whole pin: int8 weights built during the load then hold RAM themselves."""
     modules = list(modules)
     if (
         not modules
@@ -2735,11 +2734,27 @@ def _mark_partial_denoiser_pins(pipe: Any, modules: Iterable[Any], device: Any) 
     ):
         return False
     budget = _pin_budget_mib()
-    if budget is None or sum(_module_pin_mib(m) for m in modules) <= budget:
+    return budget is not None and sum(_module_pin_mib(m) for m in modules) > budget
+
+
+def _mark_partial_denoiser_pins(
+    pipe: Any,
+    modules: Iterable[Any],
+    device: Any,
+    resident_mib: Optional[int] = None,
+) -> bool:
+    """Mark ``_denoiser_exceeds_pins`` denoisers for a late pin of their streamed groups. Unplanned, RAM must pin the
+    part beyond ``resident_mib``. Decided once per apply: the unstreamed fallback of
+    ``_torchao_group_offload_kwargs`` took about twice as long per picture (Qwen-Image, 16 GB card)."""
+    modules = list(modules)
+    if not _denoiser_exceeds_pins(pipe, modules, device):
+        return False
+    planned = getattr(pipe, _PARTIAL_PIN_ATTR, False)
+    if not planned and _partial_pin_share_mib(modules, resident_mib) > (_pin_budget_mib() or 0):
         return False
     for module in modules:
         module.__dict__[_PARTIAL_PIN_ATTR] = True
-    if not getattr(pipe, _PARTIAL_PIN_ATTR, False):
+    if not planned:
         setattr(pipe, _LATE_PARTIAL_PIN_ATTR, True)
     return True
 
@@ -12443,19 +12458,19 @@ def _apply_group_offload(
         pin_streamed = (True, True)
         dit_pin_mib = 0
         partial_dits = False
-        if "low_cpu_mem_usage" in _params:
-            partial_dits = (
-                use_stream
-                and not defer
-                and _mark_partial_denoiser_pins(pipe, streamed.values(), onload)
-            )
-        if (stream_text_encoders or partial_dits or getattr(pipe, _PARTIAL_PIN_ATTR, False)) and (
+        short_dits = (
+            use_stream and not defer and _denoiser_exceeds_pins(pipe, streamed.values(), onload)
+        )
+        if (stream_text_encoders or short_dits or getattr(pipe, _PARTIAL_PIN_ATTR, False)) and (
             "low_cpu_mem_usage" in _params
         ):
             # The streamed path PINS every offloaded parameter in host RAM when a copy stream is in use (diffusers
             # group_offloading `_init_cpu_param_dict`), which is a fine trade when group offload was already the plan.
             # Pin only what host RAM covers (unbounded pinning hurt #8188); unpinned re-pins on every onload.
             dit_pin_mib = sum(pin_mib(m) for m in streamed.values())
+            partial_dits = short_dits and _mark_partial_denoiser_pins(
+                pipe, streamed.values(), onload, resident_transformer_mib
+            )
             if partial_dits:
                 dit_pin_mib = _partial_pin_share_mib(streamed.values(), resident_transformer_mib)
                 dit_pin_mib += _first_render_reserve_mib(pipe)
@@ -13507,7 +13522,11 @@ def _apply_streaming_offload(
             ):
                 module.to(onload)
         dits = [m for m, t in streamed.values() if t == "block_level"]
-        partial_dits = prefetch and not defer and _mark_partial_denoiser_pins(pipe, dits, onload)
+        partial_dits = (
+            prefetch
+            and not defer
+            and _mark_partial_denoiser_pins(pipe, dits, onload, resident_transformer_mib)
+        )
         if partial_dits:
             dit_pin_mib = _partial_pin_share_mib(dits, resident_transformer_mib)
             dit_pin_mib += _first_render_reserve_mib(pipe)
