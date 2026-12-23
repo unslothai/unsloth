@@ -172,6 +172,7 @@ from core.inference.llama_server_args import (
     _flag_name,
     _last_flag_value,
     _tensor_parallel_matches_loaded,
+    CTX_CHECKPOINTS_MIN_USEFUL,
     LLAMA_CTX_CHECKPOINTS_DEFAULT,
     apply_load_mode_policy,
     apply_model_memory_policy,
@@ -6232,6 +6233,11 @@ _APPLE_AUTO_CTX = 65536
 # CPU-only Auto may go past _APPLE_AUTO_CTX toward the native window while weights + KV + compute stay
 # within this share of total RAM (the rest is the OS, the prompt cache and other apps).
 _CPU_AUTO_RAM_SHARE = 0.5
+# Free RAM a CPU plan leaves beside its estimated peak. Qwen3.8-27B with less than its file left for
+# the page cache wrote 0.1 instead of 1.7 tokens/s.
+_CPU_FILE_CACHE_MARGIN_MIB = 512
+# Such a plan gives up serving slots before its context falls below this.
+_CPU_AUTO_MIN_CTX = 32768
 
 
 def _blind_plan_ctx_cap_enabled() -> bool:
@@ -42961,6 +42967,15 @@ class LlamaCppBackend:
                         or None,
                     )
 
+                def _auto_ckpt_count() -> bool:
+                    """The count of checkpoints per slot is Studio's own choice."""
+                    return (
+                        bool(server_caps.get("ctx_checkpoints_flag"))
+                        and ctx_checkpoints is None
+                        and parse_ctx_checkpoints_override(extra_args) is None
+                        and _env_ctx_checkpoints_override() is None
+                    )
+
                 _requested_ctx_checkpoints = (
                     resolve_ctx_checkpoints(extra_args, ctx_checkpoints)
                     if server_caps.get("ctx_checkpoints_flag")
@@ -43263,6 +43278,8 @@ class LlamaCppBackend:
                 _cpu_build = False
                 # The same without --rpc, whose servers may hold the weights and the KV cache.
                 _cpu_ram_only = False
+                _cpu_fit_budget_mib: Optional[int] = None
+                _cpu_other_cache_mib = 0
                 _auto_pool: list[tuple[int, int]] = []
 
                 def _use_gpus(rows: list[tuple[int, int]]) -> None:
@@ -49128,6 +49145,25 @@ class LlamaCppBackend:
                                         effective_ctx,
                                         _fit_host(_cpu_native_ctx, _share_budget_mib),
                                     )
+                            if (
+                                _cpu_ram_only
+                                and server_caps.get("ctx_checkpoints_flag")
+                                and (self._n_experts or 0) <= 1
+                                and not self._cpu_load_overflows_ram(model_size)
+                            ):
+                                _cpu_fit_budget_mib = (
+                                    _host_avail_mib
+                                    - _LLAMA_SERVER_HOST_MIB
+                                    - _CPU_FILE_CACHE_MARGIN_MIB
+                                )
+                                # Free RAM already lacks what another model's prompt cache holds now.
+                                # It may grow by half of what these weights leave, up to its limit.
+                                _cpu_other_cache_mib = min(
+                                    self._other_sized_cache_mib(),
+                                    max(0, _cpu_fit_budget_mib - model_size_fit // (1024 * 1024))
+                                    // 2,
+                                )
+                                _cpu_fit_budget_mib -= _cpu_other_cache_mib
                         if _blind_host_ctx_sized and effective_ctx < _cpu_native_ctx:
                             logger.info(
                                 "Auto: no GPU could be enumerated, so the context is sized to host "
@@ -49738,6 +49774,42 @@ class LlamaCppBackend:
                                 _spilled_ctx_floor = _floor_from_ctx
                             effective_ctx = _floor_best[1]
                             max_available_ctx = max(max_available_ctx or 0, effective_ctx)
+
+                    if _cpu_fit_budget_mib is not None:
+                        # Every slot soon fills its checkpoints. Leave room for the fewest Auto keeps;
+                        # the count itself follows from what is left.
+                        def _cpu_ctx_with_checkpoints() -> int:
+                            nonlocal _fit_ctx_checkpoints
+                            _fit_ctx_checkpoints = _ctx_checkpoints_for_final_slots()
+                            if _auto_ckpt_count():
+                                _fit_ctx_checkpoints = min(
+                                    _fit_ctx_checkpoints, CTX_CHECKPOINTS_MIN_USEFUL
+                                )
+                            return min(effective_ctx, _fit_host(effective_ctx, _cpu_fit_budget_mib))
+
+                        _cpu_ctx = _cpu_ctx_with_checkpoints()
+                        if (
+                            intent.n_parallel_from_default
+                            and _extra_args_n_parallel(extra_args, env = {}) is None
+                        ):
+                            for _s in _reasoning_floor_slot_steps(n_parallel):
+                                if _cpu_ctx >= min(effective_ctx, _CPU_AUTO_MIN_CTX):
+                                    break
+                                if _host_ram_slots_asked is None:
+                                    _host_ram_slots_asked = n_parallel
+                                _set_floor_slots(_s)
+                                _cpu_ctx = _cpu_ctx_with_checkpoints()
+                                logger.info(
+                                    "Auto: %d serving slot(s) for a context of %d in the free RAM. "
+                                    "Set Parallel Slots to keep %d.",
+                                    _s,
+                                    _cpu_ctx,
+                                    _host_ram_slots_asked,
+                                )
+                        if not _auto_ckpt_count():
+                            # A chosen count may never fill: it costs no context below the floor.
+                            _cpu_ctx = max(_cpu_ctx, min(effective_ctx, _CPU_AUTO_MIN_CTX))
+                        effective_ctx = _cpu_ctx
 
                     # Spilled experts take the larger micro-batch before micro-batch terms are priced; manual --fit off and GPU-only -ot stay put (unpriced OOM risk).
                     _moe_experts_on_host = bool(
@@ -52072,6 +52144,48 @@ class LlamaCppBackend:
                             1, _fit_load_mode_kwargs["model_size"] - _resident_inputs
                         )
                         _fit_load_mode_kwargs["host_only_bytes"] += _resident_inputs
+                    if (
+                        _cpu_ram_only
+                        and _effective_ctx_checkpoints > CTX_CHECKPOINTS_MIN_USEFUL
+                        and _auto_ckpt_count()
+                        # A MoE model reads few experts per token: no slowdown measured.
+                        and (self._n_experts or 0) <= 1
+                        # Weights over the free RAM are read from disk anyway: one slot, set above.
+                        and not self._cpu_load_overflows_ram(model_size)
+                    ):
+                        # A mapped model whose file no longer fits beside the private memory is read
+                        # from disk for every token, so some of the free RAM stays unplanned.
+                        _ckpt_avail_mib = self._available_system_memory_mib()
+                        _ckpt_peak = self._host_peak_bytes(
+                            _fit_load_mode_kwargs, _LLAMA_SERVER_HOST_MIB * 1024 * 1024
+                        )
+                        if _ckpt_avail_mib is not None and _ckpt_peak is not None:
+                            _ckpt_over = _ckpt_peak - (
+                                (
+                                    _ckpt_avail_mib
+                                    - _cpu_other_cache_mib
+                                    - _CPU_FILE_CACHE_MARGIN_MIB
+                                )
+                                * 1024
+                                * 1024
+                            )
+                            _ckpt_step = _ckpt_host_bytes / _effective_ctx_checkpoints
+                            if _ckpt_over > 0 and _ckpt_step > 0:
+                                _ckpts_kept = max(
+                                    CTX_CHECKPOINTS_MIN_USEFUL,
+                                    _effective_ctx_checkpoints - math.ceil(_ckpt_over / _ckpt_step),
+                                )
+                                logger.info(
+                                    "Auto: %d -> %d context checkpoints per slot; the rest would not "
+                                    "fit in the free RAM.",
+                                    _effective_ctx_checkpoints,
+                                    _ckpts_kept,
+                                )
+                                ctx_checkpoints = _effective_ctx_checkpoints = _ckpts_kept
+                                _ckpt_freed = _ckpt_host_bytes - int(_ckpt_step * _ckpts_kept)
+                                _ckpt_host_bytes -= _ckpt_freed
+                                _fit_load_mode_kwargs["host_only_bytes"] -= _ckpt_freed
+                                _private_host_bytes -= _ckpt_freed
                     if _managed_lazy_flags is None:
                         _lazy_prompt_cache = _prompt_cache_host_bytes(
                             cache_ram,

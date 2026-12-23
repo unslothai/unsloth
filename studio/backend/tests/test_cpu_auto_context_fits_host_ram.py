@@ -697,3 +697,109 @@ def test_the_vulkan_no_gpu_probe_only_answers_for_a_vulkan_only_build(
         is False
     )
     assert calls == []
+
+
+@pytest.fixture
+def checkpoint_build(monkeypatch):
+    monkeypatch.delenv("LLAMA_ARG_CTX_CHECKPOINTS", raising = False)
+    monkeypatch.setattr(LlamaCppBackend, "_rollback_state_bytes", lambda self, n = 1: n * 160 * MIB)
+    real = LlamaCppBackend.probe_server_capabilities
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(
+            lambda cls, binary = None: {**real(binary), "ctx_checkpoints_flag": "--ctx-checkpoints"}
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("available_mib", "requested", "extra", "kept"),
+    [
+        (40 * 1024, None, None, 5),  # room for all
+        (37_000, None, None, 4),  # as many as fit
+        (12 * 1024, None, None, 2),  # never below two; then the context gives way
+        (2 * 1024, None, None, 5),  # the weights alone do not fit: read from disk either way
+        (12 * 1024, 5, None, 5),
+        (12 * 1024, None, ["--ctx-checkpoints", "4"], 4),
+        (12 * 1024, 32, None, 32),  # a chosen count costs no context below the floor
+    ],
+)
+def test_a_cpu_plan_counts_the_checkpoints_of_every_slot(
+    tmp_path, monkeypatch, cache_ram_build, checkpoint_build, available_mib, requested, extra, kept
+):
+    """Qwen3.8-27B with 25 GiB free: once four chats had filled five checkpoints each, the model file no
+    longer fitted beside them and replies fell from 1.7 to 0.1 tokens/s."""
+    backend, ctx = _cpu_load(
+        tmp_path,
+        monkeypatch,
+        available_mib = available_mib,
+        total_mib = 64 * 1024,
+        n_ctx = 0,
+        n_parallel = 4,
+        kv_unified = True,
+        ctx_checkpoints = requested,
+        extra_args = extra,
+    )
+    cmd = backend._blind_test_last_cmd
+    assert int(_flag(cmd, "--ctx-checkpoints")) == kept
+    assert _flag(cmd, "--parallel") == "4"
+    if available_mib > 2 * 1024:
+        need = backend._host_peak_estimate_bytes / MIB
+        spare = available_mib - need
+        assert ctx >= 32768
+        if ctx == 32768:
+            return
+        assert spare >= 512
+        if ctx < 200_000:  # no more context given up than needed
+            assert spare < 512 + 64
+
+
+@pytest.mark.parametrize(
+    ("available_mib", "from_default", "slots", "ctx_kept"),
+    [
+        (12 * 1024, True, "4", True),  # over 32768 with every slot: only the context gives way
+        (10_000, True, "2", True),
+        (9_800, True, "1", True),
+        (10_000, False, "4", False),  # four slots set in the UI stay
+    ],
+)
+def test_a_cpu_plan_gives_up_slots_before_its_context_falls_below_32768(
+    tmp_path,
+    monkeypatch,
+    cache_ram_build,
+    checkpoint_build,
+    available_mib,
+    from_default,
+    slots,
+    ctx_kept,
+):
+    backend, ctx = _cpu_load(
+        tmp_path,
+        monkeypatch,
+        available_mib = available_mib,
+        total_mib = 64 * 1024,
+        n_ctx = 0,
+        n_parallel = 4,
+        n_parallel_from_default = from_default,
+        kv_unified = True,
+    )
+    assert _flag(backend._blind_test_last_cmd, "--parallel") == slots
+    assert (ctx >= 32768) is ctx_kept
+    assert backend._slots_cut_for_host_ram is (slots != "4")
+
+
+@pytest.mark.parametrize("limit", [16 * 1024, 1024])
+def test_another_models_prompt_cache_is_counted_at_a_fair_share(
+    tmp_path, monkeypatch, cache_ram_build, checkpoint_build, limit
+):
+    """A second model beside one whose prompt cache may still grow: at its full limit the context fell
+    from 262144 to 8192."""
+    load = dict(total_mib = 64 * 1024, n_ctx = 0, n_parallel = 4, kv_unified = True)
+    _backend, alone = _cpu_load(tmp_path, monkeypatch, available_mib = 20 * 1024, **load)
+    monkeypatch.setattr(LlamaCppBackend, "_other_sized_cache_mib", lambda self: limit)
+    backend, ctx = _cpu_load(tmp_path, monkeypatch, available_mib = 20 * 1024, **load)
+    left = 20 * 1024 - WEIGHTS / MIB
+    spare = 20 * 1024 - backend._host_peak_estimate_bytes / MIB
+    assert 32768 < ctx < alone
+    assert spare >= min(limit, left * 0.4)
