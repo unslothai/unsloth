@@ -102,6 +102,7 @@ function chat(search: Search) {
     },
     open,
     files: () => files,
+    search: () => search,
     attach: () => void (files = 2),
     send: () => void (hasMessages = true),
   };
@@ -126,6 +127,16 @@ test("opening another chat or project still leaves the files behind", async () =
   }
 });
 
+test("a project picked for a link's chat does not keep its files for a later new chat", async () => {
+  for (const next of [{ new: "other", project: "p1" }, { project: "p1" }]) {
+    const c = chat({ new: "query-1" });
+    await c.pick("p1");
+    assert.equal(c.files(), 2);
+    await c.open(next);
+    assert.equal(c.files(), 0, JSON.stringify(next));
+  }
+});
+
 test("a pick that changes nothing is not saved for the next visit", async () => {
   const c = chat({ project: "p1" });
   await c.pick("p1");
@@ -139,6 +150,12 @@ test("a project picked from a chat with messages starts clean", async () => {
   sent.send();
   await sent.pick("p1");
   assert.equal(sent.files(), 0);
+  // A temporary chat opened by a link keeps the link's nonce after it is sent.
+  const linked = chat({ new: "query-1" });
+  linked.send();
+  await linked.pick("p1");
+  assert.deepEqual(linked.search(), { project: "p1" });
+  assert.equal(linked.files(), 0);
   const saved = chat({ thread: "t1" });
   await saved.pick("p1");
   assert.equal(saved.files(), 0);

@@ -75,15 +75,17 @@ export function keepDraftForProject(id: string): void {
 export function useStartInProject(): (id: string | null) => Promise<void> {
   const navigate = useNavigate();
   return (id) => {
-    if (id) keepDraftForProject(id);
+    // A link's prompt is filed under its nonce, so its unsent chat stays the same chat.
+    const here = new URLSearchParams(window.location.search);
+    const keepsNonce = isQueryDraftId(here.get("new")) && !chatHasMessages();
+    if (id && !keepsNonce) keepDraftForProject(id);
     const runtime = useChatRuntimeStore.getState();
     runtime.setActiveThreadId(null);
     runtime.setActiveProjectId(id);
-    // A link's prompt is filed under its nonce.
     return navigate({
       to: "/chat",
       search: ({ new: draft }: { new?: string }) => ({
-        ...(isQueryDraftId(draft) ? { new: draft } : {}),
+        ...(keepsNonce ? { new: draft } : {}),
         ...(id ? { project: id } : {}),
       }),
     });

@@ -70,8 +70,9 @@ test("picking a project keeps a link's unsent prompt, and only that", async () =
       "../api/chat-api": {},
       "../hooks/use-chat-projects": {},
       "../utils/composer-draft": { isQueryDraftId },
+      "../utils/draft-project-pick": { carryDraftToProject() {} },
       "../stores/chat-runtime-store": { useChatRuntimeStore: store },
-      "./chat-summary": { chatHasMessages: () => true },
+      "./chat-summary": { chatHasMessages: () => false },
       "@tanstack/react-router": {
         useNavigate: () => async (to: { search: (from: Search) => Search }) => {
           search = to.search(search);
@@ -79,9 +80,9 @@ test("picking a project keeps a link's unsent prompt, and only that", async () =
       },
     },
   );
-  Object.assign(globalThis, { window: { location: { search: "" } } });
   const start = async (from: Search, id: string | null) => {
     search = from;
+    Object.assign(globalThis, { window: { location: { search: `?${new URLSearchParams(from)}` } } });
     await useStartInProject()(id);
     return search;
   };
