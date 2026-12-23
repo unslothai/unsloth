@@ -233,9 +233,11 @@ def test_merged_glm5_next_and_its_adapter_reload_in_a_new_session(tmp_path):
     lora.peft_config["default"].base_model_name_or_path = str(base)
     lora.save_pretrained(adapter)
     repo = str(Path(__file__).resolve().parents[1])
+    masks = ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "UNSLOTH_DISABLE_CPU_FALLBACK")
     env = {
-        **os.environ,
+        **{k: v for k, v in os.environ.items() if k not in masks},
         "CUDA_VISIBLE_DEVICES": "",
+        "UNSLOTH_FORCE_CPU": "1",
         "PYTHONPATH": os.pathsep.join([repo, os.environ.get("PYTHONPATH", "")]),
     }
     for folder, logits in want.items():
