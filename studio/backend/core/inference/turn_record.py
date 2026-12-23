@@ -22,7 +22,7 @@ _MIN_TOKENS = 48
 _FREE_TOKENS = 1024
 _CALLS_SHARE = 0.3
 _NAMES_SHARE = 0.1
-# Those shares again, smaller, where the list would take the room of a quote the request needs.
+# Smaller list shares, tried when a needed quote would not fit.
 _LIST_PARTS = (1, 0.5, 0.25)
 _QUOTES_SHARE = 0.4
 _RECENT_SHARE = float(os.environ.get("UNSLOTH_TURN_RECORD_RECENT_SHARE", "0.4"))
@@ -501,7 +501,6 @@ def _window(body: str, size: int, focus: frozenset, *, last: bool) -> str:
 
 
 def _items(request: str) -> list[frozenset]:
-    """The content words of each thing a request lists."""
     found = []
     for sentence in _SENTENCES.split(request):
         parts = [part for part in _ITEMS.split(sentence) if _features(part)]
@@ -527,7 +526,6 @@ def _without_lead_in(first: str, others: list[str]) -> list[str]:
 
 
 def _telling(units: list[_Unit]) -> frozenset:
-    """The features that tell some of the passages from the rest."""
     counts = Counter(feature for unit in units for feature in unit.features)
     common = max(_COMMON, len(units) * _COMMON_SHARE)
     return frozenset(feature for feature, count in counts.items() if count <= common)
@@ -670,7 +668,6 @@ def _listed(lines: list[_Line], chars: float) -> dict[int, str]:
 
 
 def _label(unit: _Unit, lines: list[_Line], named: set[int]) -> str:
-    """Which call a quote is from: its number, with its name when it is not listed or named yet."""
     line = lines[unit.source]
     name = "" if unit.source in named else f". {line.page or line.brief}"
     where = f", character {unit.where}" if unit.where is not None else ""
@@ -701,7 +698,6 @@ def _fill(
 
 
 def _call_lines(lines: list[_Line], listed: dict[int, str]) -> list[str]:
-    """The listed calls. Pages read one after the other, each to its end, share a line."""
     out: list[str] = []
     pages: list[int] = []
     for index in [*sorted(listed), None]:
@@ -916,7 +912,6 @@ class _Draft:
         def compose_with(chars: float, listed: dict[int, str]) -> tuple[str, bool]:
             spare = chars - len(_render(len(dropped), lines, listed, searchable = searchable))
             spare -= len(_QUOTES) + 1
-            # Quotes take their share first; what they leave unused goes to the newest results.
             share = spare * _QUOTES_SHARE
             most = spare * (1 - _RECENT_SHARE)
             picked, used = _fill(ranked, share, most, leads, lines, listed)
@@ -958,7 +953,6 @@ class _Draft:
                 used = max(1, cost - tokens)
                 if grown or len(content) < 0.8 * chars or used > 0.85 * room:
                     break
-                # These tokens are longer than guessed, so more fits.
                 grown = True
                 chars *= 0.95 * room / used
                 continue
