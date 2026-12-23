@@ -3529,6 +3529,37 @@ def test_a_later_change_does_not_split_the_opening_from_its_correction(carried, 
         assert opening not in items or {said[1], said[5]} <= set(items)
 
 
+@pytest.mark.parametrize("carried", [0, 2])
+@pytest.mark.parametrize("budget", [40, 60, 80, 1024])
+@pytest.mark.parametrize("long", [0, 1, 2])
+def test_adding_one_change_does_not_push_out_another(carried, budget, long):
+    facts = ["Remember that my boat is called Marigold.", "Remember that my cat is called Alice."]
+    changes = ["The boat has a new name: Clementine.", "The cat has a new name: Bob."]
+    if long:
+        changes[long - 1] += " We talked it over at length" * 5
+    said = [*facts, *changes, *_SMALL_TALK[:5]]
+
+    if carried:
+        items = checkpoint._recap(said, max_tokens = budget, max_items = 8, carried = carried)
+    else:
+        items = carried_forward_items(_user_turns(*said), max_tokens = budget)
+
+    for fact, change in zip(facts, changes):
+        if checkpoint.estimate_message_tokens({"role": "user", "content": change}) <= budget:
+            assert fact not in items or change in items
+
+
+def test_a_repeated_question_does_not_push_out_a_carried_change():
+    change = "The boat has a new name: Clementine."
+    carried = ["Remember that my boat is called Marigold.", _SMALL_TALK[10], change]
+    carried += _SMALL_TALK[:5]
+    fresh = [_SMALL_TALK[9], _SMALL_TALK[10], _SMALL_TALK[8]]
+
+    block = checkpoint._recap(carried + fresh, max_tokens = 1024, max_items = 8, carried = len(carried))
+
+    assert change in block
+
+
 def test_an_unrelated_mention_of_instead_gets_no_special_priority():
     example = "Explain the word 'instead' in the introduction."
     fresh = ["Audit all incoming orders.", "Find missing receipts.", "Export totals."]

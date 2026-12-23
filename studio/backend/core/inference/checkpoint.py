@@ -163,22 +163,22 @@ def _subjects(text: str) -> list[str]:
     return found
 
 
-def _later_about(reserved: list[str], later: dict[int, str]) -> list[int]:
+def _later_about(reserved: dict[int, str], later: dict[int, str]) -> dict[int, int]:
     """For each reserved request the newest later one on its subject: "my boat is called X" alone is
     wrong once the boat has a new name. ``later`` is newest first."""
     subjects = {index: _subjects(text) for index, text in later.items()}
-    about = [_subjects(text) for text in reserved]
-    uses = Counter(word for words in (*about, *subjects.values()) for word in set(words))
+    about = {index: _subjects(text) for index, text in reserved.items()}
+    uses = Counter(word for words in (*about.values(), *subjects.values()) for word in set(words))
     most = max(3, (len(about) + len(subjects)) // 4)
-    found: dict[int, None] = {}
-    for words in about:
+    found: dict[int, int] = {}
+    for request, words in about.items():
         for index, others in subjects.items():
             shared = {word for word in set(words) & set(others) if uses[word] <= most}
             # Two requests that only begin alike, "Add music" and "Add a menu", stand on their own.
             if shared.difference(words[:1] if words[:1] == others[:1] else ()):
-                found[index] = None
+                found[request] = index
                 break
-    return list(found)
+    return found
 
 
 def _pick(
@@ -311,27 +311,33 @@ def _pick(
     updates = [i for i in recent[1:] if _TASK_UPDATE.search(entries[i][0])]
     order = recent[:1] + spend + updates + recent[1:]
     chosen = _walk(order)
-    opening = _item(unit[0])[0]
 
-    def _split(needed: list[int]) -> bool:
-        """The opening is in without a request it needs. One that can never fit is not waited for."""
-        return opening in chosen and any(
-            _takeable(index) and _item(index)[0] not in chosen for index in needed
+    def _lacks(index: int, needed: list[int]) -> bool:
+        """The request is in without one it needs. One that can never fit is not waited for."""
+        return _item(index)[0] in chosen and any(
+            _takeable(i) and _item(i)[0] not in chosen for i in needed
         )
 
     # Whole or nothing: half a unit carries the abandoned request without its correction.
-    if _split(unit[1:]):
+    if _lacks(unit[0], unit[1:]):
         order = _after(unit[0])
         chosen = _walk(order)
     # Nor is a reserved request carried without the newest thing said about its subject.
     kept = [i for i in unit if _item(i)[0] in chosen]
-    later = _later_about([entries[i][0] for i in kept], {i: entries[i][0] for i in recent})
-    owed = [i for i in later if _item(i)[0] not in chosen]
-    if owed:
-        chosen = _walk(recent[:1] + owed + order)
-        if _split(unit[1:] + owed):
-            chosen = _walk(recent[:1] + owed + _after(unit[0]))
-    return chosen
+    later = _later_about({i: entries[i][0] for i in kept}, {i: entries[i][0] for i in recent})
+    # A request only said again is no change to it.
+    later = {i: newer for i, newer in later.items() if entries[i][0] != entries[newer][0]}
+    if all(_item(i)[0] in chosen for i in later.values()):
+        return chosen
+    order = recent[:1] + list(later.values()) + order
+    needs = {i: [later[i]] for i in later}
+    needs[unit[0]] = unit[1:] + needs.get(unit[0], [])
+    while True:
+        chosen = _walk(order)
+        stale = [i for i in needs if i in order and _lacks(i, needs[i])]
+        if not stale:
+            return chosen
+        order = [i for i in order if i not in stale]
 
 
 def _select_items(
