@@ -17,6 +17,7 @@ type Module = {
   ) => Promise<Row | null>;
   updateChatThread: (threadId: string, patch: object, options?: { expectedTitle?: string; preserveTitleModifiedAt?: boolean }) => Promise<Row>;
   saveChatMessage: (message: { id: string; threadId: string }) => Promise<unknown>;
+  listChatMessages: (threadId: string) => Promise<{ id: string; metadata?: object }[]>;
 };
 
 type Pending = {
@@ -45,15 +46,18 @@ function harness() {
             const entry: Pending = {
               url,
               init,
-              resolve: (status, body) =>
-                resolve({
+              resolve: (status, body) => {
+                const response = () => ({
                   status,
                   ok: status >= 200 && status < 300,
                   headers: { get: () => null },
                   async json() {
-                    return body;
+                    return structuredClone(body);
                   },
-                }),
+                  clone: response,
+                });
+                resolve(response());
+              },
               reject,
             };
             init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
@@ -275,4 +279,35 @@ test("title regeneration sends the recency option while an ordinary rename omits
     request.resolve(200, { ...row, title: "New title" });
     assert.equal((await write).title, "New title");
   }
+});
+
+const historyReads = (pending: Pending[]) =>
+  pending.filter((p) => p.url.endsWith("/api/chat/threads/t1/messages") && !p.init?.method);
+
+test("concurrent history reads of one thread make one request, each caller getting its own records", async () => {
+  const { module, pending } = harness();
+  const load = module.listChatMessages("t1");
+  const recovery = module.listChatMessages("t1");
+  assert.equal(historyReads(pending).length, 1);
+  historyReads(pending)[0].resolve(200, { messages: [{ id: "m1" }] });
+  const [a, b] = await Promise.all([load, recovery]);
+  assert.deepEqual(a, [{ id: "m1" }]);
+  // The history load overlays run metadata in place; the other reader must not see it.
+  a[0].metadata = { generationRunId: "r1" };
+  assert.deepEqual(b, [{ id: "m1" }]);
+});
+
+test("a history read after a write or in a new session does not join the older one", async () => {
+  const { module, pending, auth } = harness();
+  void module.listChatMessages("t1");
+  const save = module.saveChatMessage({ id: "m2", threadId: "t1" });
+  pending.find((p) => p.init?.method)!.resolve(200, { id: "m2", threadId: "t1" });
+  await save;
+  void module.listChatMessages("t1");
+  assert.equal(historyReads(pending).length, 2);
+  auth.epoch++;
+  void module.listChatMessages("t1");
+  assert.equal(historyReads(pending).length, 3);
+  for (const r of historyReads(pending)) r.resolve(200, { messages: [] });
+  await tick();
 });

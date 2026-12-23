@@ -25,15 +25,25 @@ type ApiModule = {
   confirmedChatMessageIds: (threadId: string) => Set<string>;
 };
 
-function jsonResponse(status: number, body: unknown, conflict: string | null = null) {
-  return {
+type JsonResponse = {
+  status: number;
+  ok: boolean;
+  headers: { get: (name: string) => string | null };
+  json: () => Promise<unknown>;
+  clone: () => JsonResponse;
+};
+
+function jsonResponse(status: number, body: unknown, conflict: string | null = null): JsonResponse {
+  const response: JsonResponse = {
     status,
     ok: status >= 200 && status < 300,
     headers: { get: (name: string) => (name === "X-Unsloth-Conflict-Kind" ? conflict : null) },
     async json() {
       return body;
     },
+    clone: () => response,
   };
+  return response;
 }
 
 function apiHarness(response: ReturnType<typeof jsonResponse>) {
@@ -48,6 +58,7 @@ function apiHarness(response: ReturnType<typeof jsonResponse>) {
       ),
       "@/lib/sse-framing": loadWithStubs(new URL("../src/lib/sse-framing.ts", import.meta.url), {}),
       "@/features/auth": {
+        getAuthSessionEpoch: () => 1,
         authFetch: async (url: string, init?: RequestInit) => {
           requests.push({ url, init });
           return response;

@@ -3,6 +3,7 @@
 
 import {
   forgetThreadReads,
+  inFlightMessageReads,
   inFlightThreadReads,
   type InFlightThreadRead,
 } from "./thread-read-cache.ts";
@@ -1697,12 +1698,35 @@ export function confirmedChatMessageIds(threadId: string): Set<string> {
   return new Set(confirmedMessageIdsByThread.get(threadId));
 }
 
+/** Joins a pending read of the same history; each caller parses its own clone, since callers mutate records. */
+function shareMessagesRead(threadId: string): Promise<Response> {
+  const authEpoch = getAuthSessionEpoch();
+  const shared = inFlightMessageReads.get(threadId);
+  if (
+    shared
+    && shared.authEpoch === authEpoch
+    && performance.now() - shared.startedAt <= READ_JOIN_MS
+  ) {
+    return shared.promise;
+  }
+  const started = {
+    startedAt: performance.now(),
+    authEpoch,
+    promise: authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}/messages`),
+  };
+  const forget = () => {
+    if (inFlightMessageReads.get(threadId) === started) inFlightMessageReads.delete(threadId);
+  };
+  started.promise.then(forget, forget);
+  inFlightMessageReads.set(threadId, started);
+  return started.promise;
+}
+
 export async function listChatMessages(
   threadId: string,
 ): Promise<MessageRecord[]> {
-  const response = await authFetch(
-    `/api/chat/threads/${encodeURIComponent(threadId)}/messages`,
-  );
+  // Never read the shared body itself, so every joiner can still clone it.
+  const response = (await shareMessagesRead(threadId)).clone();
   if (response.status === 404) return [];
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
   confirmChatMessages(threadId, data.messages);
