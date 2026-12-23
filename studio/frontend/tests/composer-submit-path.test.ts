@@ -521,6 +521,7 @@ test("a message whose file fails while sending comes back, above what was typed 
       pastedTextOf: () => undefined,
       draftFiles: () => ({ then: (done: (kept: File[]) => void) => done([]) }),
       keepDraftFiles: (...entry: unknown[]) => stored.push(entry),
+      latestDraft: () => typedSince,
       writeComposerDraft: (...entry: string[]) => stored.push(entry),
     })();
     draft = { ...draft, text: typedSince };
@@ -528,7 +529,7 @@ test("a message whose file fails while sending comes back, above what was typed 
     return [draft.text, added, stored];
   };
   assert.deepEqual(run("chat", "More"), ["Sent\n\nMore", [file], []]);
-  assert.deepEqual(run("other", "More"), ["More", [], [["draft", "Sent"], ["draft", [file]]]]);
+  assert.deepEqual(run("other", "More"), ["More", [], [["draft", "Sent\n\nMore"], ["draft", [file]]]]);
   assert.deepEqual(run("other", "More", "temporary"), ["More", [], []]);
 });
 

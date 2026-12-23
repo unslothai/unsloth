@@ -6060,21 +6060,21 @@ const Composer: FC<{
       draftKey: draftKeyRef.current,
       temporary: draftScopeRef.current === INCOGNITO_DRAFT_SCOPE,
     };
+    const aboveTyped = (text: string) =>
+      [unsentText, text === unsentText ? "" : text].filter((part) => part.trim()).join("\n\n");
     reservationToken = reservePreStreamRun(preStreamThreadIds, {
       failed: () => {
         justSentRef.current = null;
         if (!stillOnScreen(unsentFrom.composer)) {
           const { draftKey } = unsentFrom;
           if (!draftKey || unsentFrom.temporary) return;
-          writeComposerDraft(draftKey, unsentText);
+          writeComposerDraft(draftKey, aboveTyped(latestDraft(draftKey)));
           const files = unsentFiles.flatMap(({ file }) => (file && pastedTextOf(file) === undefined ? [file] : []));
           if (files.length > 0) void draftFiles(draftKey).then((kept) => keepDraftFiles(draftKey, [...files, ...kept]));
           return;
         }
         const composer = aui.composer();
-        const text = composer.getState().text;
-        const typed = text === unsentText ? "" : text;
-        composer.setText([unsentText, typed].filter((part) => part.trim()).join("\n\n"));
+        composer.setText(aboveTyped(composer.getState().text));
         for (const { file } of unsentFiles) {
           if (file) void composer.addAttachment(file).catch(() => undefined);
         }
