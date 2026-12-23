@@ -139,6 +139,18 @@ test("launch flags stay local, so the row's are never sent past /load's shadowed
   assert.equal(cleared.result?.llamaExtraArgs, null);
 });
 
+test("a local launch flag gives way to the server setting it would override", async () => {
+  const flagsWith = async (llamaExtraArgs: string[], row: Record<string, unknown> | null) => {
+    store.clear();
+    savePerModelConfig(MODEL, VARIANT, { ...DEFAULT_PER_MODEL_CONFIG, customContextLength: 4096, llamaExtraArgs });
+    return (await withServer(row, pick)).result?.llamaExtraArgs;
+  };
+  const row = { custom_context_length: 32768 };
+  assert.deepEqual(await flagsWith(["-c", "4096", "--no-warmup"], row), ["--no-warmup"]);
+  assert.deepEqual(await flagsWith(["-c", "4096"], row), []);
+  assert.deepEqual(await flagsWith(["-c", "4096", "--no-warmup"], null), ["-c", "4096", "--no-warmup"]);
+});
+
 test("a failed request or a slow server falls back to the local settings", async () => {
   store.clear();
   savePerModelConfig(MODEL, VARIANT, { ...DEFAULT_PER_MODEL_CONFIG, nBatch: 256 });
