@@ -183,9 +183,9 @@ def test_the_llama_server_probe_lists_no_card_for_a_cpu_only_build(tmp_path, mon
         "utils.hardware.mig.visible_devices",
         lambda **_kw: [{"index": 0, "memory_free_mib": 2886, "memory_total_mib": 4096}],
     )
-    # The probe records these on the class; monkeypatch puts them back.
+    # The probe records these on the class; monkeypatch puts them back, or removes them if unset.
     for state in ("_MIG_DEVICE_SNAPSHOT", "_GPU_IDS_ARE_PCI_INDICES"):
-        monkeypatch.setattr(LlamaCppBackend, state, getattr(LlamaCppBackend, state))
+        monkeypatch.setattr(LlamaCppBackend, state, None, raising = False)
     probe = LlamaCppBackend._get_gpu_memory
     assert probe(str(binary), for_llama_server = True) == []
     # Other callers ask which cards exist.
