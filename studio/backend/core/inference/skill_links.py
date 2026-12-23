@@ -13,6 +13,7 @@ from .skills import SkillError
 MAX_REPOSITORY_BYTES = 100 * 1024 * 1024
 _NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
 _TIMEOUT_SECONDS = 60.0
+_MAX_BRANCH_PARTS = 6
 
 
 class SkillLink(NamedTuple):
@@ -54,14 +55,32 @@ def parse_skill_link(url: str) -> SkillLink:
     return SkillLink(owner, repository, ref, "/".join(folder))
 
 
-def download_skill_link(link: SkillLink) -> bytes:
+class _NoSuchRef(SkillError):
+    pass
+
+
+def download_skill_link(link: SkillLink) -> tuple[SkillLink, bytes]:
+    """The archive and the link as it resolved: a branch name may hold slashes, which its URL runs into the folder."""
+    folder = link.folder.split("/") if link.folder else []
+    for taken in range(min(len(folder), _MAX_BRANCH_PARTS - 1) + 1):
+        tried = link._replace(
+            ref = "/".join([link.ref, *folder[:taken]]), folder = "/".join(folder[taken:])
+        )
+        try:
+            return tried, _download(tried)
+        except _NoSuchRef as exc:
+            missing = exc
+    raise missing
+
+
+def _download(link: SkillLink) -> bytes:
     import httpx
 
     data = bytearray()
     try:
         with httpx.stream("GET", link.archive_url, timeout = _TIMEOUT_SECONDS) as response:
             if response.status_code == 404:
-                raise SkillError(
+                raise _NoSuchRef(
                     "GitHub has no public repository or branch at this link. "
                     "For a private one, download its ZIP and import that."
                 )
