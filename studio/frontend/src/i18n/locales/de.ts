@@ -5966,6 +5966,7 @@ export const de = {
     tooLarge: "Größer als der VRAM, wird auf die CPU ausgelagert. Eine kleinere Quantisierung läuft schneller",
   },
   skills: {
+    projectOnly: "Änderungen hier gelten nur für dieses Projekt.",
     notWorking: "Funktioniert nicht",
     none: "Noch keine Fähigkeiten.",
     needsTools: "Für Fähigkeiten mit Skripten muss auch {tools} aktiviert sein.",
@@ -9656,6 +9657,11 @@ export const de = {
       readFolderFailed: "Der abgelegte Ordner konnte nicht gelesen werden",
     },
     edit: {
+      skillsHint: "Lege fest, was die Chats dieses Projekts verwenden dürfen. Unveränderte Fähigkeiten folgen den Einstellungen.",
+      folderSkills: "Fähigkeiten aus dem Projektordner verwenden ({count})",
+      folderSkillsHint: "Nur für Ordner einschalten, denen du vertraust. Die Fähigkeiten sagen dem Modell, was es tun soll.",
+      fromFolder: "Dieser Ordner",
+      useDefault: "Standard verwenden",
       title: "Projekt bearbeiten",
       description: "Benenne dieses Projekt um, lege Anweisungen fest, wähle seinen Arbeitsordner und verwalte Quellordner für die Dokumentsuche.",
       instructions: "Anweisungen",

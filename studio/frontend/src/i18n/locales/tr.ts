@@ -6207,6 +6207,7 @@ export const tr = {
       "VRAM'den büyük, CPU'ya aktarılacak. Daha küçük bir niceleme daha hızlı çalışır",
   },
   skills: {
+    projectOnly: "Buradaki değişiklikler yalnızca bu proje için geçerlidir.",
     notWorking: "Çalışmıyor",
     none: "Henüz beceri yok.",
     needsTools: "Betik çalıştıran beceriler için {tools} da açık olmalıdır.",
@@ -9954,6 +9955,11 @@ export const tr = {
       readFolderFailed: "Bırakılan klasör okunamadı",
     },
     edit: {
+      skillsHint: "Bu projenin sohbetlerinin neleri kullanabileceğini seçin. Değiştirmediğiniz beceriler Ayarlar’ı izler.",
+      folderSkills: "Bu projenin klasöründeki becerileri kullan ({count})",
+      folderSkillsHint: "Bunu yalnızca güvendiğiniz bir klasör için açın. Beceriler modele ne yapacağını söyler.",
+      fromFolder: "Bu klasör",
+      useDefault: "Varsayılanı kullan",
       title: "Projeyi düzenle",
       description: "Bu projeyi yeniden adlandırın, talimatları ayarlayın, çalışma klasörünü seçin ve belge araması için kaynak klasörleri yönetin.",
       instructions: "Talimatlar",

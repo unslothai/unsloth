@@ -1,0 +1,147 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import asyncio
+import os
+import shutil
+
+import pytest
+from fastapi import HTTPException
+
+from core.inference import skill_mentions, skills, tools
+from models.inference import ChatCompletionRequest
+from routes import inference, skills as routes
+from routes.chat_history import ChatProjectPatch, patch_project
+from storage import studio_db
+
+
+def _skill(
+    root,
+    name,
+    text = None,
+):
+    folder = root / "skills" / name
+    folder.mkdir(parents = True)
+    (folder / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: {text or name}.\n---\nSTEPS OF {text or name}\n",
+        encoding = "utf-8",
+    )
+    return folder
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setattr(skills, "_owner_home", lambda: tmp_path / "home")
+    monkeypatch.setattr(skills, "studio_root", lambda: tmp_path / "studio")
+    monkeypatch.delenv("UNSLOTH_STUDIO_SKILLS_HOME", raising = False)
+    monkeypatch.setattr(inference, "_AGENT_SKILLS_CACHE", {})
+    for name in ("backend-api", "mobile-ui"):
+        _skill(tmp_path / "home/.agents", name)
+    for project in ("api", "mobile"):
+        studio_db.upsert_chat_project(
+            {"id": project, "name": project, "createdAt": 1, "updatedAt": 1}
+        )
+    return tmp_path
+
+
+@pytest.fixture
+def repo(home):
+    folder = home / "repo"
+    _skill(folder / ".agents", "release")
+    _skill(folder / ".claude", "mobile-ui", "the folder's own")
+    path = os.path.realpath(folder)
+    info = os.stat(path)
+    studio_db.set_chat_project_working_folder("mobile", path, (info.st_dev, info.st_ino))
+    return folder
+
+
+def _patch(project, **changes):
+    return patch_project(project, ChatProjectPatch(**changes), "owner")
+
+
+def _names(project):
+    async def request():
+        await inference._set_project_skill_scope(
+            ChatCompletionRequest(
+                messages = [{"role": "user", "content": "hi"}],
+                session_id = f"project-{project}" if project else "chat",
+            )
+        )
+        return sorted(skill["name"] for skill in inference._enabled_agent_skills())
+
+    return asyncio.run(request())
+
+
+def _read(name, project):
+    return tools.execute_tool("read_skill", {"name": name}, session_id = f"project-{project}")
+
+
+def test_a_project_has_its_own_switches_and_the_rest_follow_yours(home):
+    skills.set_skill_enabled("mobile-ui", False)
+    assert _patch("mobile", skillChoices = {"mobile-ui": True, "backend-api": False}).skillChoices
+    assert (_names("mobile"), _names("api"), _names(None)) == (
+        ["mobile-ui"],
+        ["backend-api"],
+        ["backend-api"],
+    )
+    assert "STEPS OF mobile-ui" in _read("mobile-ui", "mobile")
+    assert "is disabled" in _read("backend-api", "mobile")
+    assert "is disabled" in _read("mobile-ui", "api")
+    # Added later, so neither project has a switch for it yet.
+    _skill(home / "home/.agents", "new")
+    inference._invalidate_agent_skills_cache()
+    assert _names("mobile") == ["mobile-ui", "new"]
+
+
+def test_folder_skills_wait_for_a_yes_then_come_first(repo):
+    found = routes.get_project_folder_skills("mobile", "owner")
+    assert [skill["name"] for skill in found["skills"]] == ["release", "mobile-ui"]
+    assert _names("mobile") == ["backend-api", "mobile-ui"]
+    assert "was not found" in _read("release", "mobile")
+    _patch("mobile", folderSkills = True)
+    assert _names("mobile") == ["backend-api", "mobile-ui", "release"]
+    assert "STEPS OF the folder's own" in _read("mobile-ui", "mobile")
+    assert "STEPS OF mobile-ui" in _read("mobile-ui", "api")
+    with skills.project_skills_scope(skills.session_project_skills("project-mobile")):
+        listed = {(s["name"], s["source"]): s for s in skills.list_skills()}
+        assert listed["mobile-ui", "agents"]["shadowed_by"] == "project"
+        messages = [{"role": "user", "content": "@release"}]
+        list(skill_mentions.load_mentioned_skills(messages, [tools.READ_SKILL_TOOL]))
+    assert "STEPS OF release" in str(messages)
+
+
+def test_the_yes_is_for_one_folder_and_not_for_an_api_key(repo, monkeypatch):
+    _patch("mobile", folderSkills = True)
+    other = os.path.realpath(repo.parent)
+    info = os.stat(other)
+    changed = studio_db.set_chat_project_working_folder("mobile", other, (info.st_dev, info.st_ino))
+    assert changed["folderSkills"] is False
+    monkeypatch.setattr("routes.chat_history.via_api_key_context", lambda: True)
+    with pytest.raises(HTTPException) as refused:
+        _patch("mobile", folderSkills = True)
+    assert refused.value.status_code == 403
+
+
+def test_a_folder_cannot_link_to_the_rest_of_the_disk(repo):
+    outside = _skill(repo.parent / "elsewhere", "secret")
+    try:
+        (repo / ".agents/skills/secret").symlink_to(outside)
+    except OSError:
+        pytest.skip("no symlinks here")
+    listed = {s["name"]: s for s in skills.folder_skills(str(repo))}
+    assert not listed["secret"]["valid"] and "outside" in listed["secret"]["error"]
+    shutil.rmtree(repo / ".agents")
+    (repo / ".agents").symlink_to(repo.parent / "elsewhere")
+    assert [s["name"] for s in skills.folder_skills(str(repo))] == ["mobile-ui"]
+
+
+def test_the_menu_switch_changes_only_the_open_project(home):
+    changed = routes.update_skill_enabled(
+        "backend-api", routes.SkillEnabledRequest(enabled = False), "mobile", "owner"
+    )
+    assert routes.SkillRecord(**changed).enabled is False
+    listed = {s["name"]: s["enabled"] for s in routes.get_skills("mobile", "owner")}
+    assert (listed["backend-api"], listed["mobile-ui"]) == (False, True)
+    assert _names("api") == ["backend-api", "mobile-ui"]
+    with pytest.raises(HTTPException):
+        routes.get_skills("gone", "owner")

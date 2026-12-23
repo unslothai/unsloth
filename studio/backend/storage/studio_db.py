@@ -531,6 +531,13 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN root_path TEXT")
     if "mcp_server_ids" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN mcp_server_ids TEXT")
+    # {name: on}; a skill that is not listed follows its global switch.
+    if "skill_choices" not in chat_project_cols:
+        conn.execute("ALTER TABLE chat_projects ADD COLUMN skill_choices TEXT")
+    if "folder_skills" not in chat_project_cols:
+        conn.execute(
+            "ALTER TABLE chat_projects ADD COLUMN folder_skills INTEGER NOT NULL DEFAULT 0"
+        )
     # The user's folder, never deleted; only root_path (Studio's own) is removed on project delete.
     if "working_folder" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder TEXT")
@@ -2622,6 +2629,8 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "name": data["name"],
         "instructions": data.get("instructions") or "",
         "mcpServerIds": _json_loads(data.get("mcp_server_ids"), None),
+        "skillChoices": _json_loads(data.get("skill_choices"), None) or {},
+        "folderSkills": bool(data.get("folder_skills")),
         "rootPath": root_path or None,
         "sandboxPath": os.path.join(root_path, "sandbox") if root_path else None,
         "workingFolder": data.get("working_folder") or None,
@@ -3103,6 +3112,8 @@ def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
             "name",
             "instructions",
             "mcp_server_ids",
+            "skill_choices",
+            "folder_skills",
             "archived",
             "working_folder",
             "sandbox_working_folder",
@@ -3985,8 +3996,9 @@ def upsert_chat_project(
         conn.execute(
             """
             INSERT INTO chat_projects
-                (id, name, instructions, mcp_server_ids, root_path, memory_mode, archived, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, name, instructions, mcp_server_ids, skill_choices, root_path, memory_mode,
+                 archived, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 instructions = excluded.instructions,
@@ -4000,6 +4012,7 @@ def upsert_chat_project(
                 project["name"],
                 project.get("instructions") or "",
                 json.dumps(project.get("mcpServerIds")),
+                json.dumps(project.get("skillChoices") or {}),
                 root_path,
                 # Insert only: a resave or reimport without the field must not reset it.
                 project.get("memoryMode") or "default",
@@ -4027,6 +4040,8 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
         "name": ("name", patch.get("name")),
         "instructions": ("instructions", patch.get("instructions")),
         "mcpServerIds": ("mcp_server_ids", json.dumps(patch.get("mcpServerIds"))),
+        "skillChoices": ("skill_choices", json.dumps(patch.get("skillChoices") or {})),
+        "folderSkills": ("folder_skills", 1 if patch.get("folderSkills") else 0),
         "archived": ("archived", 1 if patch.get("archived") else 0),
         "sandboxWorkingFolder": (
             "sandbox_working_folder",
@@ -4058,6 +4073,25 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
         conn.close()
 
 
+def set_project_skill_choice(id: str, name: str, enabled: bool) -> Optional[dict]:
+    """One switch, merged in the database so that two clients cannot drop each other's change."""
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT skill_choices FROM chat_projects WHERE id = ?", (id,)).fetchone()
+        if row is None:
+            return None
+        choices = _json_loads(row["skill_choices"], None) or {}
+        conn.execute(
+            "UPDATE chat_projects SET skill_choices = ? WHERE id = ?",
+            (json.dumps({**choices, name: enabled}), id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_chat_project(id)
+
+
 def set_chat_project_working_folder(
     id: str,
     path: Optional[str],
@@ -4071,12 +4105,16 @@ def set_chat_project_working_folder(
     try:
         conn.execute(
             "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
-            "working_folder_stable_identity = ?, updated_at = ? WHERE id = ?",
+            "working_folder_stable_identity = ?, updated_at = ?, "
+            # Another folder's skills were never agreed to.
+            "folder_skills = CASE WHEN working_folder IS ? THEN folder_skills ELSE 0 END "
+            "WHERE id = ?",
             (
                 path or None,
                 folder_identity,
                 stable_identity,
                 int(time.time() * 1000),
+                path or None,
                 id,
             ),
         )

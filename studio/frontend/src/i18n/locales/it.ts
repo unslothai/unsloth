@@ -5958,6 +5958,7 @@ export const it = {
     tooLarge: "Più grande della VRAM, verrà scaricato sulla CPU. Una quantizzazione più piccola è più veloce",
   },
   skills: {
+    projectOnly: "Le modifiche qui valgono solo per questo progetto.",
     notWorking: "Non funziona",
     none: "Ancora nessuna competenza.",
     needsTools: "Le competenze che eseguono script richiedono anche {tools}.",
@@ -9641,6 +9642,11 @@ export const it = {
       readFolderFailed: "Impossibile leggere la cartella trascinata",
     },
     edit: {
+      skillsHint: "Scegli cosa possono usare le chat di questo progetto. Le competenze che non modifichi seguono le Impostazioni.",
+      folderSkills: "Usa le competenze nella cartella del progetto ({count})",
+      folderSkillsHint: "Attiva solo per una cartella di cui ti fidi. Le competenze dicono al modello cosa fare.",
+      fromFolder: "Questa cartella",
+      useDefault: "Usa predefinito",
       title: "Modifica progetto",
       description: "Rinomina questo progetto, imposta le istruzioni, scegli la sua cartella di lavoro e gestisci le cartelle di origine per la ricerca nei documenti.",
       instructions: "Istruzioni",

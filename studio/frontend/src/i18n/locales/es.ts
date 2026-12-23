@@ -5963,6 +5963,7 @@ export const es = {
     tooLarge: "Más grande que la VRAM, se descargará a la CPU. Una cuantización más pequeña es más rápida",
   },
   skills: {
+    projectOnly: "Los cambios aquí solo se aplican a este proyecto.",
     notWorking: "No funciona",
     none: "Aún no hay habilidades.",
     needsTools: "Las habilidades que ejecutan scripts también necesitan {tools}.",
@@ -9637,6 +9638,11 @@ export const es = {
       readFolderFailed: "No se pudo leer la carpeta soltada",
     },
     edit: {
+      skillsHint: "Elige qué pueden usar los chats de este proyecto. Las habilidades que no cambies siguen los Ajustes.",
+      folderSkills: "Usar las habilidades de la carpeta del proyecto ({count})",
+      folderSkillsHint: "Actívalo solo si confías en la carpeta. Las habilidades le dicen al modelo qué hacer.",
+      fromFolder: "Esta carpeta",
+      useDefault: "Usar valor predeterminado",
       title: "Editar proyecto",
       description: "Cambia el nombre de este proyecto, define instrucciones, elige su carpeta de trabajo y gestiona las carpetas de fuentes para la búsqueda de documentos.",
       instructions: "Instrucciones",

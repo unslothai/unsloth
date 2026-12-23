@@ -5855,6 +5855,7 @@ export const ko = {
     tooLarge: "VRAM보다 커서 CPU로 오프로드됩니다. 더 작은 양자화가 더 빠릅니다",
   },
   skills: {
+    projectOnly: "여기서 변경한 내용은 이 프로젝트에만 적용됩니다.",
     notWorking: "작동하지 않음",
     none: "아직 스킬이 없습니다.",
     needsTools: "스크립트를 실행하는 스킬에는 {tools}도 켜져 있어야 합니다.",
@@ -9496,6 +9497,11 @@ export const ko = {
       readFolderFailed: "드롭한 폴더를 읽지 못했습니다",
     },
     edit: {
+      skillsHint: "이 프로젝트의 채팅에서 사용할 항목을 선택하세요. 바꾸지 않은 스킬은 설정을 따릅니다.",
+      folderSkills: "이 프로젝트 폴더의 스킬 사용 ({count})",
+      folderSkillsHint: "신뢰하는 폴더에서만 켜세요. 스킬은 모델에게 할 일을 지시합니다.",
+      fromFolder: "이 폴더",
+      useDefault: "기본값 사용",
       title: "프로젝트 편집",
       description: "이 프로젝트의 이름을 바꾸고, 지침을 설정하고, 작업 폴더를 선택하고, 문서 검색용 소스 폴더를 관리합니다.",
       instructions: "지침",

@@ -351,12 +351,19 @@ class ChatMessage(BaseModel):
 ProjectMemoryMode = Literal["default", "project_only", "off"]
 
 
+SkillChoices = Annotated[dict[Annotated[str, Field(max_length = 64)], bool], Field(max_length = 1000)]
+
+
 class ChatProject(BaseModel):
     id: str
     name: str
     instructions: str = ""
     # None inherits account defaults. An empty selection disables MCP servers in this project.
     mcpServerIds: Optional[list[str]] = None
+    # {name: on}. A skill that is not listed follows its global switch.
+    skillChoices: SkillChoices = Field(default_factory = dict)
+    # Skills in the working folder's .agents/skills and .claude/skills.
+    folderSkills: bool = False
     rootPath: Optional[str] = None
     sandboxPath: Optional[str] = None
     # Read only: a saved record cannot set the folder.
@@ -462,6 +469,8 @@ class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
+    skillChoices: Optional[SkillChoices] = None
+    folderSkills: Optional[bool] = None
     sandboxWorkingFolder: Optional[bool] = None
     memoryMode: Optional[ProjectMemoryMode] = None
     archived: Optional[bool] = None
@@ -1675,6 +1684,8 @@ def patch_project(
         "name",
         "archived",
         "sandboxWorkingFolder",
+        "skillChoices",
+        "folderSkills",
         "memoryMode",
         "createdAt",
         "updatedAt",
@@ -1685,6 +1696,10 @@ def patch_project(
     if "sandboxWorkingFolder" in patch and via_api_key_context():
         raise HTTPException(
             status_code = 403, detail = "The folder sandbox can only be changed from the Unsloth UI."
+        )
+    if patch.get("folderSkills") and via_api_key_context():
+        raise HTTPException(
+            status_code = 403, detail = "Folder skills can only be turned on from the Unsloth UI."
         )
     try:
         project = ensure_chat_project_workspace(project_id)

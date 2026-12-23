@@ -6258,6 +6258,7 @@ export const nl = {
       "Groter dan VRAM, wordt uitbesteed aan de CPU. Een kleinere kwantisatie werkt sneller",
   },
   skills: {
+    projectOnly: "Wijzigingen hier gelden alleen voor dit project.",
     notWorking: "Werkt niet",
     none: "Nog geen skills.",
     needsTools: "Skills die scripts uitvoeren hebben ook {tools} nodig.",
@@ -10032,6 +10033,11 @@ export const nl = {
       readFolderFailed: "Kan de neergezette map niet lezen",
     },
     edit: {
+      skillsHint: "Kies wat de chats van dit project mogen gebruiken. Skills die je niet wijzigt, volgen Instellingen.",
+      folderSkills: "Skills uit de map van dit project gebruiken ({count})",
+      folderSkillsHint: "Zet dit alleen aan voor een map die je vertrouwt. De skills vertellen het model wat het moet doen.",
+      fromFolder: "Deze map",
+      useDefault: "Standaard gebruiken",
       title: "Project bewerken",
       description: "Wijzig de naam van dit project, stel instructies in, kies de werkmap en beheer bronmappen voor het doorzoeken van documenten.",
       instructions: "Instructies",

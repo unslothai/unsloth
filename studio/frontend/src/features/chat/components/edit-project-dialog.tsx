@@ -35,6 +35,8 @@ import {
 } from "../hooks/use-chat-projects";
 import type { ProjectMemoryMode, ProjectRecord } from "../types";
 import { ProjectMemorySection } from "./project-memory";
+import { type ProjectSkillsDraft, ProjectSkillsSection } from "./project-skills-section";
+import { forgetProjectSkills } from "../api/project-skills";
 import { listMcpServers, type McpServerConfig } from "../api/mcp-servers-api";
 import { updateStoredChatProject } from "../utils/chat-history-storage";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
@@ -49,11 +51,13 @@ function ProjectWorkingFolder({
   project,
   disabled,
   onPendingChange,
+  onSaved,
   chosenFolderOptions,
 }: {
   project: ProjectRecord;
   disabled: boolean;
   onPendingChange: (pending: boolean) => void;
+  onSaved: (project: ProjectRecord) => void;
   chosenFolderOptions: ReactNode;
 }) {
   const [saved, setSaved] = useState(project);
@@ -66,11 +70,12 @@ function ProjectWorkingFolder({
   const folder = projectFolderState(saved);
 
   async function apply(selection: WorkingFolderSelection | null) {
-    setSaved(
+    const next =
       selection && "serverPath" in selection
         ? await setChatProjectWorkingFolderPath(project.id, selection.serverPath)
-        : await setChatProjectWorkingFolder(project.id, selection?.token ?? null),
-    );
+        : await setChatProjectWorkingFolder(project.id, selection?.token ?? null);
+    setSaved(next);
+    onSaved(next);
   }
 
   return (
@@ -197,7 +202,20 @@ function ProjectMcpServers({
   );
 }
 
-/** Name, instructions, MCP servers, working folder and source folders for one project.
+function skillsDraft(project: ProjectRecord | null): ProjectSkillsDraft {
+  return { choices: project?.skillChoices ?? {}, folder: project?.folderSkills ?? false };
+}
+
+function savedFolder(project: ProjectRecord | null) {
+  return { path: project?.workingFolder ?? null, skills: project?.folderSkills ?? false };
+}
+
+function sameChoices(a: Record<string, boolean>, b: Record<string, boolean>): boolean {
+  const names = Object.keys(a);
+  return names.length === Object.keys(b).length && names.every((name) => a[name] === b[name]);
+}
+
+/** Name, instructions, MCP servers, skills, working folder and source folders for one project.
  *  Deleting hands back to the caller, which owns the confirmation. */
 export function EditProjectDialog({
   project,
@@ -212,6 +230,9 @@ export function EditProjectDialog({
   const [name, setName] = useState(project?.name ?? "");
   const [instructions, setInstructions] = useState(project?.instructions ?? "");
   const [mcpServerIds, setMcpServerIds] = useState(project?.mcpServerIds ?? null);
+  const [skills, setSkills] = useState(() => skillsDraft(project));
+  // The folder saves on its own, and a new one starts with its skills off.
+  const [folder, setFolder] = useState(() => savedFolder(project));
   const [sandboxFolder, setSandboxFolder] = useState(
     project?.sandboxWorkingFolder ?? false,
   );
@@ -237,6 +258,8 @@ export function EditProjectDialog({
     setName(project?.name ?? "");
     setInstructions(project?.instructions ?? "");
     setMcpServerIds(project?.mcpServerIds ?? null);
+    setSkills(skillsDraft(project));
+    setFolder(savedFolder(project));
     setSandboxFolder(project?.sandboxWorkingFolder ?? false);
     setMemoryMode(project?.memoryMode ?? "default");
     setBusy(false);
@@ -259,6 +282,8 @@ export function EditProjectDialog({
       previousMcpServerIds === null ||
       mcpServerIds.length !== previousMcpServerIds.length ||
       mcpServerIds.some((id) => !previousMcpServerIds.includes(id)));
+  const skillChoicesChanged = !sameChoices(skills.choices, project.skillChoices ?? {});
+  const folderSkillsChanged = skills.folder !== folder.skills;
   const sandboxChanged =
     sandboxFolder !== (project.sandboxWorkingFolder ?? false);
   const memoryModeChanged = memoryMode !== (project.memoryMode ?? "default");
@@ -266,6 +291,8 @@ export function EditProjectDialog({
     nameChanged ||
     instructionsChanged ||
     mcpChanged ||
+    skillChoicesChanged ||
+    folderSkillsChanged ||
     sandboxChanged ||
     memoryModeChanged;
 
@@ -289,6 +316,14 @@ export function EditProjectDialog({
       }
       if (mcpChanged) {
         await updateStoredChatProject(target.id, { mcpServerIds });
+        void refreshContextUsage({ invalidate: true });
+      }
+      if (skillChoicesChanged || folderSkillsChanged) {
+        await updateStoredChatProject(target.id, {
+          ...(skillChoicesChanged ? { skillChoices: skills.choices } : {}),
+          ...(folderSkillsChanged ? { folderSkills: skills.folder } : {}),
+        });
+        forgetProjectSkills(target.id);
         void refreshContextUsage({ invalidate: true });
       }
       if (sandboxChanged) {
@@ -413,11 +448,24 @@ export function EditProjectDialog({
           onChange={setMcpServerIds}
           disabled={busy || folderBusy}
         />
+        <ProjectSkillsSection
+          key={`skills-${project.id}`}
+          projectId={project.id}
+          folder={folder.path}
+          value={skills}
+          onChange={setSkills}
+          disabled={busy || folderBusy}
+        />
         <ProjectWorkingFolder
           key={project.id}
           project={project}
           disabled={busy}
           onPendingChange={setFolderBusy}
+          onSaved={(next) => {
+            setFolder(savedFolder(next));
+            setSkills((current) => ({ ...current, folder: next.folderSkills ?? false }));
+            forgetProjectSkills(target.id);
+          }}
           chosenFolderOptions={
             <ProjectFolderSandbox
               checked={sandboxFolder}

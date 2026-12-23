@@ -5817,6 +5817,7 @@ export const ja = {
     tooLarge: "VRAM を超えるため CPU にオフロードされます。より小さい量子化の方が高速です",
   },
   skills: {
+    projectOnly: "ここでの変更はこのプロジェクトにのみ適用されます。",
     notWorking: "動作していません",
     none: "スキルはまだありません。",
     needsTools: "スクリプトを実行するスキルには{tools}もオンにする必要があります。",
@@ -9457,6 +9458,11 @@ export const ja = {
       readFolderFailed: "ドロップしたフォルダーを読み込めませんでした",
     },
     edit: {
+      skillsHint: "このプロジェクトのチャットで使えるものを選びます。変更しないスキルは設定に従います。",
+      folderSkills: "このプロジェクトのフォルダーにあるスキルを使う（{count}）",
+      folderSkillsHint: "信頼できるフォルダーでのみオンにしてください。スキルはモデルに動作を指示します。",
+      fromFolder: "このフォルダー",
+      useDefault: "既定に戻す",
       title: "プロジェクトを編集",
       description: "このプロジェクトの名前を変更し、指示を設定し、作業フォルダーを選択して、ドキュメント検索用のソースフォルダーを管理します。",
       instructions: "指示",

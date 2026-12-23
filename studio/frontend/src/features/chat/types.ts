@@ -23,6 +23,9 @@ export interface ProjectRecord {
   name: string;
   instructions?: string;
   mcpServerIds?: string[] | null;
+  /** name -> on. A skill that is not listed follows its global switch. */
+  skillChoices?: Record<string, boolean>;
+  folderSkills?: boolean;
   rootPath?: string | null;
   sandboxPath?: string | null;
   workingFolder?: string | null;

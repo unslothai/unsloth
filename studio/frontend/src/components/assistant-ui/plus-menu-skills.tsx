@@ -3,12 +3,9 @@
 
 import "@/i18n/en/surfaces";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import {
-  type SkillRecord,
-  refreshSkillsCatalog,
-  setSkillEnabled,
-  useSkillsCatalog,
-} from "@/features/chat";
+import { type SkillRecord, refreshSkillsCatalog } from "@/features/chat";
+import { setChatSkillEnabled, useChatSkills } from "@/features/chat/api/project-skills";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { noteRecentSkills, useRecentSkills } from "@/features/chat/api/recent-skills";
 import { useSkillsSwitchStore } from "@/features/chat/stores/skills-switch-store";
 import { useT } from "@/i18n";
@@ -29,7 +26,7 @@ export function usePlusSkillMatches(
   enabled: boolean,
   browse = enabled,
 ): { matches: SkillRecord[]; pending: boolean } {
-  const { skills, loading } = useSkillsCatalog();
+  const { skills, loading } = useChatSkills();
   const searching = enabled && query !== "";
   const [settled, setSettled] = useState(false);
   useEffect(() => {
@@ -78,7 +75,7 @@ export function PlusSkillRows({
         // Off, the switch drops every skill tool, so the mention would load nothing.
         if (useSkillsSwitchStore.getState().on === false) useSkillsSwitchStore.getState().setOn(true);
         if (!skill.enabled) {
-          void setSkillEnabled(skill.name, true).catch((cause: unknown) =>
+          void setChatSkillEnabled(skill.name, true, useChatRuntimeStore.getState().activeProjectId).catch((cause: unknown) =>
             toast.error(cause instanceof Error ? cause.message : String(cause)),
           );
         }

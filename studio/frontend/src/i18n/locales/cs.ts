@@ -6226,6 +6226,7 @@ export const cs = {
       "Větší než VRAM, část poběží na CPU. Menší kvantizace poběží rychleji",
   },
   skills: {
+    projectOnly: "Změny zde platí jen pro tento projekt.",
     notWorking: "Nefunguje",
     none: "Zatím žádné dovednosti.",
     needsTools: "Dovednosti, které spouštějí skripty, potřebují také zapnuté {tools}.",
@@ -9977,6 +9978,11 @@ export const cs = {
       readFolderFailed: "Přetaženou složku se nepodařilo přečíst",
     },
     edit: {
+      skillsHint: "Zvolte, co mohou používat chaty tohoto projektu. Dovednosti, které nezměníte, se řídí Nastavením.",
+      folderSkills: "Používat dovednosti ze složky projektu ({count})",
+      folderSkillsHint: "Zapněte jen u složky, které důvěřujete. Dovednosti říkají modelu, co má dělat.",
+      fromFolder: "Tato složka",
+      useDefault: "Použít výchozí",
       title: "Upravit projekt",
       description: "Přejmenujte tento projekt, nastavte pokyny, vyberte jeho pracovní složku a spravujte zdrojové složky pro vyhledávání v dokumentech.",
       instructions: "Pokyny",

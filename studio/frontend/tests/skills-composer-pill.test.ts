@@ -24,7 +24,7 @@ test("one Apps & skills pill in both composers, shown while either is on", () =>
 test("its X turns both off, and ticking a skill turns skills back on", () => {
   assert.match(PILL, /void setMcpEnabledForChat\(false\);\s*setSkillsOn\(false\);/);
   assert.match(ROWS, /const ticked = skillsOn && skill\.enabled;/);
-  assert.match(ROWS, /await setSkillEnabled\(name, enabled\);\s*if \(enabled\) setSkillsOn\(true\);/);
+  assert.match(ROWS, /await setChatSkillEnabled\(name, enabled, projectId\);\s*if \(enabled\) setSkillsOn\(true\);/);
   assert.match(ROWS, /skills\.filter\(\(skill\) => skill\.valid && !skill\.shadowed\)/);
 });
 
@@ -39,7 +39,7 @@ test("an unset skills switch follows whether any skill is ticked", async () => {
 test("Skills switched off sends no skill tools, and ticking a skill switches it back on", async () => {
   const ADAPTER = await read("../src/features/chat/api/chat-adapter.ts");
   const API = await read("../src/features/chat/api/skills-api.ts");
-  assert.match(ADAPTER, /useSkillsSwitchStore\.getState\(\)\.on === false \? \[\] : getSkillsSnapshot\(\)\.skills/);
+  assert.match(ADAPTER, /useSkillsSwitchStore\.getState\(\)\.on === false \? \[\] : skills/);
   assert.match(API, /if \(updated\.enabled\) \{\s*useSkillsSwitchStore\.getState\(\)\.setOn\(true\);/);
 });
 

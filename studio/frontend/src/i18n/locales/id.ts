@@ -6209,6 +6209,7 @@ export const id = {
       "Lebih besar dari VRAM, akan di-offload ke CPU. Kuantisasi yang lebih kecil berjalan lebih cepat",
   },
   skills: {
+    projectOnly: "Perubahan di sini hanya berlaku untuk proyek ini.",
     notWorking: "Tidak berfungsi",
     none: "Belum ada skill.",
     needsTools: "Skill yang menjalankan skrip juga memerlukan {tools}.",
@@ -9963,6 +9964,11 @@ export const id = {
       readFolderFailed: "Tidak dapat membaca folder yang dijatuhkan",
     },
     edit: {
+      skillsHint: "Pilih apa yang dapat dipakai obrolan proyek ini. Skill yang tidak diubah mengikuti Pengaturan.",
+      folderSkills: "Gunakan skill di folder proyek ini ({count})",
+      folderSkillsHint: "Aktifkan hanya untuk folder yang Anda percayai. Skill memberi tahu model apa yang harus dilakukan.",
+      fromFolder: "Folder ini",
+      useDefault: "Gunakan default",
       title: "Edit proyek",
       description: "Ganti nama proyek ini, atur instruksi, pilih folder kerjanya, dan kelola folder sumber untuk pencarian dokumen.",
       instructions: "Instruksi",

@@ -5978,6 +5978,7 @@ export const fr = {
     tooLarge: "Plus volumineux que la VRAM, sera déchargé sur le CPU. Une quantification plus petite est plus rapide",
   },
   skills: {
+    projectOnly: "Les changements ici ne s’appliquent qu’à ce projet.",
     notWorking: "Ne fonctionne pas",
     none: "Aucune compétence pour l’instant.",
     needsTools: "Les compétences qui exécutent des scripts nécessitent aussi {tools}.",
@@ -9665,6 +9666,11 @@ export const fr = {
       readFolderFailed: "Impossible de lire le dossier déposé",
     },
     edit: {
+      skillsHint: "Choisissez ce que les discussions de ce projet peuvent utiliser. Les compétences non modifiées suivent les Réglages.",
+      folderSkills: "Utiliser les compétences du dossier de ce projet ({count})",
+      folderSkillsHint: "À activer seulement pour un dossier de confiance. Les compétences disent au modèle quoi faire.",
+      fromFolder: "Ce dossier",
+      useDefault: "Valeur par défaut",
       title: "Modifier le projet",
       description: "Renommez ce projet, définissez des instructions, choisissez son dossier de travail et gérez les dossiers sources pour la recherche de documents.",
       instructions: "Instructions",

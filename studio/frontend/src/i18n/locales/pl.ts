@@ -6261,6 +6261,7 @@ export const pl = {
       "Większy niż VRAM, zostanie częściowo przeniesiony na CPU. Mniejsza kwantyzacja działa szybciej",
   },
   skills: {
+    projectOnly: "Zmiany tutaj dotyczą tylko tego projektu.",
     notWorking: "Nie działa",
     none: "Brak umiejętności.",
     needsTools: "Umiejętności uruchamiające skrypty wymagają też włączenia: {tools}.",
@@ -10017,6 +10018,11 @@ export const pl = {
       readFolderFailed: "Nie udało się odczytać upuszczonego folderu",
     },
     edit: {
+      skillsHint: "Wybierz, czego mogą używać czaty tego projektu. Niezmienione umiejętności są zgodne z Ustawieniami.",
+      folderSkills: "Używaj umiejętności z folderu projektu ({count})",
+      folderSkillsHint: "Włącz tylko dla zaufanego folderu. Umiejętności mówią modelowi, co ma robić.",
+      fromFolder: "Ten folder",
+      useDefault: "Użyj domyślnego",
       title: "Edytuj projekt",
       description: "Zmień nazwę projektu, ustaw instrukcje, wybierz folder roboczy i zarządzaj folderami źródłowymi do wyszukiwania dokumentów.",
       instructions: "Instrukcje",

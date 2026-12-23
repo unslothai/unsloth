@@ -6086,6 +6086,7 @@ export const sv = {
       "Större än VRAM, körs delvis på CPU:n. En mindre kvantisering går snabbare",
   },
   skills: {
+    projectOnly: "Ändringar här gäller bara det här projektet.",
     notWorking: "Fungerar inte",
     none: "Inga färdigheter än.",
     needsTools: "Färdigheter som kör skript behöver också {tools}.",
@@ -9804,6 +9805,11 @@ export const sv = {
       readFolderFailed: "Det gick inte att läsa den släppta mappen",
     },
     edit: {
+      skillsHint: "Välj vad projektets chattar får använda. Färdigheter du inte ändrar följer Inställningar.",
+      folderSkills: "Använd färdigheterna i projektets mapp ({count})",
+      folderSkillsHint: "Slå bara på detta för en mapp du litar på. Färdigheterna talar om för modellen vad den ska göra.",
+      fromFolder: "Den här mappen",
+      useDefault: "Använd standard",
       title: "Redigera projekt",
       description: "Byt namn på projektet, ange instruktioner, välj arbetsmapp och hantera källmappar för dokumentsökning.",
       instructions: "Instruktioner",

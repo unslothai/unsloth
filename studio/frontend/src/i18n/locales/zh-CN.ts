@@ -5766,6 +5766,7 @@ export const zhCN = {
     tooLarge: "超出显存，将卸载到 CPU 运行。更小的量化版本速度更快",
   },
   skills: {
+    projectOnly: "此处的更改仅适用于此项目。",
     notWorking: "无法使用",
     none: "还没有技能。",
     needsTools: "运行脚本的技能还需要开启{tools}。",
@@ -9394,6 +9395,11 @@ export const zhCN = {
       readFolderFailed: "无法读取拖放的文件夹",
     },
     edit: {
+      skillsHint: "选择此项目的聊天可以使用什么。未更改的技能遵循“设置”。",
+      folderSkills: "使用此项目文件夹中的技能（{count}）",
+      folderSkillsHint: "仅对你信任的文件夹开启。技能会告诉模型该做什么。",
+      fromFolder: "此文件夹",
+      useDefault: "使用默认值",
       title: "编辑项目",
       description: "重命名此项目、设置指令、选择工作文件夹，并管理用于文档搜索的来源文件夹。",
       instructions: "指令",

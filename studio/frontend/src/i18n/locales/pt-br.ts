@@ -5918,6 +5918,7 @@ export const ptBR = {
     tooLarge: "Maior que a VRAM, será descarregado para a CPU. Uma quantização menor roda mais rápido",
   },
   skills: {
+    projectOnly: "As alterações aqui valem apenas para este projeto.",
     notWorking: "Não funciona",
     none: "Nenhuma habilidade ainda.",
     needsTools: "Habilidades que executam scripts também precisam de {tools}.",
@@ -9595,6 +9596,11 @@ export const ptBR = {
       readFolderFailed: "Não foi possível ler a pasta solta",
     },
     edit: {
+      skillsHint: "Escolha o que os chats deste projeto podem usar. As habilidades que você não alterar seguem as Configurações.",
+      folderSkills: "Usar as habilidades da pasta do projeto ({count})",
+      folderSkillsHint: "Ative somente para uma pasta em que você confia. As habilidades dizem ao modelo o que fazer.",
+      fromFolder: "Esta pasta",
+      useDefault: "Usar padrão",
       title: "Editar projeto",
       description: "Renomeie este projeto, defina instruções, escolha a pasta de trabalho e gerencie as pastas de origem para pesquisa em documentos.",
       instructions: "Instruções",

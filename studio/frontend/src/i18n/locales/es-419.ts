@@ -6292,6 +6292,7 @@ export const es419 = {
       "Más grande que la VRAM, una parte se trasladará a la CPU. Una cuantización más pequeña es más rápida",
   },
   skills: {
+    projectOnly: "Los cambios aquí solo se aplican a este proyecto.",
     notWorking: "No funciona",
     none: "Todavía no hay skills.",
     needsTools: "Las skills que ejecutan scripts también necesitan {tools}.",
@@ -10059,6 +10060,11 @@ export const es419 = {
       readFolderFailed: "No se pudo leer la carpeta soltada",
     },
     edit: {
+      skillsHint: "Elige qué pueden usar los chats de este proyecto. Las skills que no cambies siguen la Configuración.",
+      folderSkills: "Usar las skills de la carpeta del proyecto ({count})",
+      folderSkillsHint: "Actívalo solo si confías en la carpeta. Las skills le dicen al modelo qué hacer.",
+      fromFolder: "Esta carpeta",
+      useDefault: "Usar valor predeterminado",
       title: "Editar proyecto",
       description: "Cambia el nombre de este proyecto, define instrucciones, elige su carpeta de trabajo y administra las carpetas de fuentes para la búsqueda de documentos.",
       instructions: "Instrucciones",

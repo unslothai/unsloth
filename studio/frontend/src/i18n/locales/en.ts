@@ -5901,6 +5901,7 @@ export const en = {
     tooLarge: "Larger than VRAM, will offload to CPU. A smaller quantization runs faster",
   },
   skills: {
+    projectOnly: "Changes here apply to this project only.",
     notWorking: "Not working",
     none: "No skills yet.",
     needsTools: "Skills that run scripts also need {tools} on.",
@@ -9610,6 +9611,11 @@ export const en = {
       readFolderFailed: "Couldn't read the dropped folder",
     },
     edit: {
+      skillsHint: "Choose what this project's chats can use. Skills you leave alone follow Settings.",
+      folderSkills: "Use the {count} skills in this project's folder",
+      folderSkillsHint: "Turn this on only for a folder you trust. The skills tell the model what to do.",
+      fromFolder: "This folder",
+      useDefault: "Use default",
       title: "Edit project",
       description: "Rename this project, set instructions, choose its working folder, and manage source folders for document search.",
       instructions: "Instructions",

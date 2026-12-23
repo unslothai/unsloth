@@ -5927,6 +5927,7 @@ export const zhTW = {
     tooLarge: "大於 VRAM，將卸載至 CPU。較小的量化版本執行速度較快",
   },
   skills: {
+    projectOnly: "此處的變更僅適用於此專案。",
     notWorking: "無法使用",
     none: "還沒有技能。",
     needsTools: "執行指令碼的技能還需要開啟{tools}。",
@@ -9569,6 +9570,11 @@ export const zhTW = {
       readFolderFailed: "無法讀取拖放的資料夾",
     },
     edit: {
+      skillsHint: "選擇此專案的聊天可以使用什麼。未變更的技能會遵循「設定」。",
+      folderSkills: "使用此專案資料夾中的技能（{count}）",
+      folderSkillsHint: "僅對你信任的資料夾開啟。技能會告訴模型該做什麼。",
+      fromFolder: "此資料夾",
+      useDefault: "使用預設值",
       title: "編輯專案",
       description: "重新命名此專案、設定指示、選擇工作資料夾，並管理用於文件搜尋的來源資料夾。",
       instructions: "指示",

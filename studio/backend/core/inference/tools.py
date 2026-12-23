@@ -16336,7 +16336,12 @@ def execute_tool(
             SKILL_FILES_HINT,
             SkillError,
             read_skill_resource,
+            session_project_skills,
+            set_project_skills,
         )
+
+        # Live, and on this thread: the request's own scope may not have reached it.
+        set_project_skills(session_project_skills(session_id))
         try:
             page_chars = MAX_SKILL_PAGE_CHARS
             # A model that spells out every optional argument sends null, not nothing.

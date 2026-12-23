@@ -6205,6 +6205,7 @@ export const vi = {
       "Lớn hơn VRAM, sẽ chuyển một phần sang CPU. Bản lượng tử hóa nhỏ hơn sẽ chạy nhanh hơn",
   },
   skills: {
+    projectOnly: "Thay đổi ở đây chỉ áp dụng cho dự án này.",
     notWorking: "Không hoạt động",
     none: "Chưa có kỹ năng nào.",
     needsTools: "Kỹ năng chạy tập lệnh cũng cần bật {tools}.",
@@ -9959,6 +9960,11 @@ export const vi = {
       readFolderFailed: "Không thể đọc thư mục đã thả",
     },
     edit: {
+      skillsHint: "Chọn những gì các cuộc trò chuyện của dự án này có thể dùng. Kỹ năng bạn không đổi sẽ theo Cài đặt.",
+      folderSkills: "Dùng các kỹ năng trong thư mục của dự án này ({count})",
+      folderSkillsHint: "Chỉ bật cho thư mục bạn tin cậy. Kỹ năng cho mô hình biết phải làm gì.",
+      fromFolder: "Thư mục này",
+      useDefault: "Dùng mặc định",
       title: "Chỉnh sửa dự án",
       description: "Đổi tên dự án này, đặt hướng dẫn, chọn thư mục làm việc và quản lý thư mục nguồn để tìm kiếm tài liệu.",
       instructions: "Hướng dẫn",
