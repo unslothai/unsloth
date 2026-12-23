@@ -6,8 +6,12 @@ pinned buffer, because a direct copy from file pages that leave the cache never 
 
 from __future__ import annotations
 
+import gc
+import re
 import sys
+import threading
 import types
+import weakref
 from pathlib import Path
 
 import pytest
@@ -159,3 +163,84 @@ def test_a_host_that_keeps_the_encoder_in_ram_copies_as_before(monkeypatch):
     for layer in streamer._blocks.values():
         x = layer(x)
     assert streamer.staged_uploads is False and buffers == [] and len(direct) == 6
+
+
+def _mapped_pipe(monkeypatch, tmp_path):
+    """A pipeline whose encoder is placed per prompt by the real loader path, its layers mapped from a file."""
+    path = tmp_path / "te.bin"
+    n, rows, cols = 3, 256, 512
+    path.write_bytes(bytes(range(256)) * (n * rows * cols // 256))
+    placed = []
+
+    def load():
+        storage = torch.UntypedStorage.from_file(str(path), shared = False, nbytes = n * rows * cols)
+        flat = torch.empty(0, dtype = torch.int8).set_(storage, 0, (n * rows * cols,))
+        encoder = torch.nn.Module()
+        encoder.model = torch.nn.Module()
+        encoder.model.language_model = torch.nn.Module()
+        layers = torch.nn.ModuleList(torch.nn.Identity() for _ in range(n))
+        for i, layer in enumerate(layers):
+            layer.codes = torch.nn.Parameter(
+                flat[i * rows * cols : (i + 1) * rows * cols].view(rows, cols),
+                requires_grad = False,
+            )
+        encoder.model.language_model.layers = layers
+        plan = types.SimpleNamespace(
+            placement = h3i.PLACE_STREAM,
+            parked = False,
+            vae_parked = False,
+            te_resident_layers = 0,
+            te_mapped = True,
+            te_kept_on_host = False,
+            host_gb = 10.0,
+            host_need_gb = 7.0,
+        )
+        h3i._place_text_encoder(pipe, encoder, plan, "cpu", per_prompt = True)
+        placed.append(pipe._unsloth_h3_streamers[-1])
+        return encoder
+
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: True)
+    monkeypatch.delenv(h3i.TE_STAGED_UPLOAD_ENV, raising = False)
+    pipe = h3i.MiniMaxH3ImagePipeline(None, None, None, None, None)
+    pipe._unsloth_h3_te_loader = load
+    return pipe, placed
+
+
+@pytest.mark.parametrize("how", ["finish", "stop", "unload"])
+def test_nothing_of_the_buffer_or_the_encoder_outlives_the_encode(monkeypatch, tmp_path, how):
+    pipe, placed = _mapped_pipe(monkeypatch, tmp_path)
+    buffers = []
+    monkeypatch.setattr(
+        h3i,
+        "_pinned_bytes",
+        lambda size: buffers.append(torch.empty(size, dtype = torch.uint8)) or buffers[-1],
+    )
+    cancel = threading.Event()
+    encoder = pipe._enter("text_encoder")
+    layers = encoder.model.language_model.layers
+    if how == "stop":
+        layers[0].register_forward_hook(lambda *_: cancel.set())
+    try:
+        with h3i.deferred_te_stop_scope(cancel):
+            if how == "stop":
+                with pytest.raises(RuntimeError, match = h3i_cancelled()):
+                    for layer in layers:
+                        layer(torch.zeros(1))
+            else:
+                for layer in layers:
+                    layer(torch.zeros(1))
+    finally:
+        pipe.release() if how == "unload" else pipe._leave("text_encoder")
+    streamer = placed[0]
+    assert len(buffers) == 1 and streamer._stage is None
+    assert not streamer.handles and not streamer._host and not pipe._unsloth_h3_streamers
+    assert pipe.text_encoder is None
+    buffer = weakref.ref(buffers.pop())
+    del encoder, layers
+    gc.collect()
+    assert buffer() is None
+
+
+def h3i_cancelled():
+    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+    return re.escape(DIFFUSION_CANCELLED_MSG)

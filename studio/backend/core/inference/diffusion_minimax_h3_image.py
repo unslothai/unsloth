@@ -2481,6 +2481,7 @@ class ModuleListStreamer:
         for handle in self.handles:
             handle.remove()
         self.handles = []
+        self._stage = None
         # a forward that raised skipped its post-hook: its block may still read device copies
         for entries in self._host.values():
             for owner, kind, name, tensor, host in entries:
