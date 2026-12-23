@@ -6155,10 +6155,18 @@ _HOSTED_LORA_LEAVES = (".attn.", ".ff.", ".mlp.")
 
 
 def _lora_file_keys(source: Any, hf_token: Optional[str] = None) -> list[str]:
-    """Tensor names of a LoRA file: a path, or ``(repo, filename)`` read from the Hub's header without a download."""
+    """Tensor names of a LoRA file: a path, or ``(repo, filename)`` read from the Hub's header without a download (the
+    cached copy when the Hub does not answer, as the load does)."""
     if isinstance(source, tuple):
         from huggingface_hub import HfApi
-        return list(HfApi().parse_safetensors_file_metadata(*source, token = hf_token).tensors)
+        try:
+            meta = HfApi().parse_safetensors_file_metadata(*source, token = hf_token or None)
+            return list(meta.tensors)
+        except Exception:  # noqa: BLE001 - offline
+            from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
+            source = hf_hub_download_with_xet_fallback(
+                *source, hf_token, local_files_only = True, reuse_other_cache_root = True
+            )
     from safetensors import safe_open
 
     with safe_open(str(source), framework = "pt", device = "cpu") as f:
@@ -8010,6 +8018,7 @@ def stage_minimax_h3_image_downloads(
         and _hosted_int8_reachable(repo_id, hf_token, cache_dir, local_files_only),
         rdna_probe = False,
     )
+    hosted_reachable = hosted_reachable and (not loras or scheme == "int8")
     rdna_reason = (
         _rdna_reason(dev, dtype, probe = False) if scheme == "int8" and hosted_reachable else None
     )
@@ -8276,9 +8285,9 @@ def load_minimax_h3_image_pipeline(
     INT8 attention kernel; None reads the env switch. ``attention_backend``: the load's attention pick (see
     ``install_checkpoint_attention``).
 
-    ``loras``: ``[(path, weight), ...]`` merged into the dense DiT weights at load, before quantization, so every
-    placement and speed lever runs them unchanged; a load with LoRAs therefore streams the release DiT (the hosted
-    pre-quantized files are already quantized) and a different selection is a reload.
+    ``loras``: ``[(path, weight), ...]`` merged into the DiT weights at load, so every placement and speed lever runs
+    them unchanged and a different selection is a reload: into the hosted int8 file where it has every layer they
+    train (``hosted_dit_takes_loras``), else into the released weights before quantization.
 
     ``transformer_quant``: None/"auto" (int8, then fp8, then bf16), "int8", "fp8", "bf16". ``text_encoder_quant``:
     "int8" (Studio's hosted ConvRot conditioner) or None (bf16). ``text_encoder`` / ``transformer`` hand in prebuilt
@@ -8390,6 +8399,7 @@ def load_minimax_h3_image_pipeline(
         and _rdna_auto_may_apply(transformer_quant, device)
         and _hosted_int8_reachable(repo_id, hf_token, cache_dir, local_files_only),
     )
+    hosted_reachable = hosted_reachable and (not loras or scheme == "int8")
     # The hosted INT8-ConvRot DiT as native W8A8 Linears on the RDNA Triton kernels (ROCm), else None.
     rdna_reason = _rdna_reason(device, dtype) if scheme == "int8" and hosted_reachable else None
     table = adaln_table_enabled()

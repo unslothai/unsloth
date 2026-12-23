@@ -387,6 +387,10 @@ def merge_deltas_(root: Any, deltas: dict, device: Any) -> int:
         ):
             raise ValueError(f"LoRA layer {name} names no quantized Linear of this model")
         for a, b, _scale in terms:
+            if a.dim() != 2 or b.dim() != 2 or a.shape[0] != b.shape[1]:
+                raise ValueError(
+                    f"LoRA for {name} has factors {tuple(a.shape)} and {tuple(b.shape)} that do not multiply"
+                )
             if (b.shape[0], a.shape[1]) != (module.out_features, module.in_features):
                 raise ValueError(
                     f"LoRA for {name} is {(b.shape[0], a.shape[1])}, the layer is "

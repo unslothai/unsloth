@@ -241,46 +241,114 @@ def test_a_load_merges_the_lora_into_the_hosted_dit(release, monkeypatch, tmp_pa
         assert (_unrotated(module) - want).norm() / want.norm() < 0.02, name
 
 
-@pytest.mark.parametrize("downloaded", [True, False])
-@pytest.mark.parametrize("make, planned", [(_studio, "int8"), (_modulation, None)])
-def test_the_download_plan_prices_what_the_load_fetches(
-    tmp_path, monkeypatch, make, planned, downloaded
+FAM = types.SimpleNamespace(name = "minimax-h3-image")
+
+
+def _hub(
+    monkeypatch,
+    path,
+    cached = None,
 ):
-    """A LoRA that is not on disk yet is judged by its header on the Hub."""
+    """``me/style`` on the Hub is ``path`` (None: no answer); its cached copy is ``cached``."""
     import huggingface_hub
     from safetensors import safe_open
 
     from core.inference import diffusion_lora
-
-    path = make(tmp_path / "x.safetensors")
-
-    def resolve(specs, *, local_files_only, **_k):
-        assert local_files_only
-        if not downloaded:
-            raise FileNotFoundError("not downloaded")
-        return [types.SimpleNamespace(path = path, weight = w) for _i, w in specs]
+    from utils import hf_xet_fallback
 
     def header(_self, repo, name, *, token):
-        assert (repo, name, token, downloaded) == ("me/style", "x.safetensors", "tok", False)
+        assert (repo, name, token) == ("me/style", "x.safetensors", "tok")
+        if path is None:
+            raise OSError("offline")
         with safe_open(path, framework = "pt") as f:
             return types.SimpleNamespace(tensors = dict.fromkeys(f.keys()))
 
-    monkeypatch.setattr(diffusion_lora, "resolve_specs", resolve)
+    def from_cache(repo, name, _token, *, local_files_only, **_k):
+        assert local_files_only
+        if cached is None:
+            raise FileNotFoundError(name)
+        return cached
+
     monkeypatch.setattr(
         diffusion_lora, "lora_plan_files", lambda *_a, **_k: {"me/style": ["x.safetensors"]}
     )
     monkeypatch.setattr(huggingface_hub.HfApi, "parse_safetensors_file_metadata", header)
+    monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", from_cache)
+
+
+@pytest.mark.parametrize("make, planned", [(_studio, "int8"), (_modulation, None)])
+def test_the_download_plan_reads_the_file_the_load_fetches(tmp_path, monkeypatch, make, planned):
+    path = make(tmp_path / "x.safetensors")
+    older = (_modulation if make is _studio else _studio)(tmp_path / "older.safetensors")
     plan = DiffusionBackend.__new__(DiffusionBackend)._h3_image_plan_with_loras
-    fam = types.SimpleNamespace(name = "minimax-h3-image")
-    assert plan(fam, "int8", [("me/style", 0.8)], "tok") == planned
-    assert plan(fam, "int8", [("me/style", 0.0)], "tok") == "int8"
+    loras = [("me/style", 0.8)]
+    _hub(monkeypatch, path, cached = older)
+    assert plan(FAM, "int8", loras, "tok") == planned
+    _hub(monkeypatch, None, cached = path)
+    assert plan(FAM, "int8", loras, "tok") == planned
+    _hub(monkeypatch, None)
+    assert plan(FAM, "int8", loras, "tok") is None
+    assert plan(FAM, "int8", [("me/style", 0.0)], "tok") == "int8"
+    assert plan(FAM, None, loras, "tok") is None
 
-    def offline(*_a, **_k):
-        raise OSError("offline")
 
-    if not downloaded:
-        monkeypatch.setattr(huggingface_hub.HfApi, "parse_safetensors_file_metadata", offline)
-        assert plan(fam, "int8", [("me/style", 0.8)], "tok") is None
+def test_a_lora_on_fp8_keeps_the_released_dit(tmp_path, monkeypatch):
+    _hub(monkeypatch, _studio(tmp_path / "x.safetensors"))
+    plan = DiffusionBackend.__new__(DiffusionBackend)._h3_image_plan_with_loras
+    assert plan(FAM, "fp8", [("me/style", 0.8)], "tok") is None
+    assert plan(FAM, "fp8", [], "tok") == "fp8"
+
+
+@pytest.mark.parametrize("make, planned", [(_studio, "int8"), (_modulation, None)])
+def test_the_progress_bar_starts_at_the_planned_size(tmp_path, monkeypatch, make, planned):
+    _hub(monkeypatch, make(tmp_path / "x.safetensors"))
+    backend = DiffusionBackend.__new__(DiffusionBackend)
+    asked = []
+
+    def files(_fam, _base, scheme, *_a):
+        asked.append(scheme)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(backend, "_h3_image_planned_dit_scheme", lambda *_a: "int8", raising = False)
+    monkeypatch.setattr(backend, "_h3_image_progress_files", files, raising = False)
+    kwargs = {"loras": [("me/style", 0.8)], "hf_token": "tok"}
+    backend._claim_h3_image_progress(kwargs, h3i.H3_IMAGE_BASE_REPO, FAM, 1)
+    assert asked == [planned]
+
+
+@needs_torchao
+@pytest.mark.parametrize("bad", ["rank", "dims", "rows", "unknown"])
+def test_a_malformed_lora_changes_no_weight(bad):
+    from core.inference.diffusion_lora_quant_merge import merge_deltas_
+
+    model, dense = _hosted_dit()
+    names = [n for n in dense if n.startswith("transformer_blocks.0.attn.to_")]
+    before = {n: model.get_submodule(n).weight.qdata.clone() for n in names}
+    a, b = torch.ones(4, HIDDEN), torch.ones(ATTN, 4)
+    name, wrong = {
+        "rank": (names[1], (a, torch.ones(ATTN, 3))),
+        "dims": (names[1], (a, torch.ones(ATTN))),
+        "rows": (names[1], (a, torch.ones(ATTN + 1, 4))),
+        "unknown": ("transformer_blocks.99.attn.to_q", (a, b)),
+    }[bad]
+    with pytest.raises(ValueError, match = name):
+        merge_deltas_(model, {names[0]: [(a, b, 1.0)], name: [(*wrong, 1.0)]}, "cpu")
+    assert all(torch.equal(before[n], model.get_submodule(n).weight.qdata) for n in names)
+
+
+@needs_torchao
+def test_the_merge_leaves_the_tensors_it_was_given(tmp_path):
+    """They may map the hosted file, which the next load reads again."""
+    from core.inference.diffusion_lora_quant_merge import merge_deltas_
+
+    model, dense = _hosted_dit()
+    name = next(n for n in dense if n.endswith("0.attn.to_q"))
+    weight = model.get_submodule(name).weight
+    codes, scale = weight.qdata, weight.scale
+    kept = codes.clone(), scale.clone()
+    merge_deltas_(model, {name: [(torch.randn(4, HIDDEN), torch.randn(ATTN, 4), 1.0)]}, "cpu")
+    assert torch.equal(codes, kept[0]) and torch.equal(scale, kept[1])
+    assert not torch.equal(model.get_submodule(name).weight.qdata, kept[0])
 
 
 @needs_torchao
