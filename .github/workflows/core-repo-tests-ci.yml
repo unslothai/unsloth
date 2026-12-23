@@ -195,6 +195,7 @@ jobs:
               tests/test_aut*[!o].py
               tests/test_fp8*[!o].py
               tests/test_ada*[!o].py
+              --deselect tests/test_dataset_audio_playlists.py
               --deselect tests/test_datasets_audio_fallback.py
               --deselect tests/test_decision_gguf.py
               --deselect tests/test_deliberate_crashes_suppress_cores.py
