@@ -19566,7 +19566,7 @@ class LlamaCppBackend:
         return self._chat_template_override
 
     def _effective_chat_template(self, chat_template_override: Optional[str]) -> Optional[str]:
-        """Caller override, else a repaired GGUF template when llama-server Jinja cannot parse it, or Inkling 2's with thinking off made real; both stay out of _chat_template_override or every Apply reloads."""
+        """Caller override, else the repaired or raw template with Inkling 2's thinking-off opening applied; never store the result in _chat_template_override, or every Apply reloads."""
         if chat_template_override:
             return chat_template_override
         from core.inference.chat_template_helpers import (

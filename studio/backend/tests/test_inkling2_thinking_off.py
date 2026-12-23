@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling 2 Mini thinks even at effort "none", so llama-server launches with a template that opens the answer there.
-Not with tools: the model then says that it can call one instead of calling it."""
-
 import json
 import sys
 from pathlib import Path
@@ -25,7 +22,6 @@ FAMILIES = json.loads((_BACKEND / "tests/fixtures/chat_template_families.json").
 HEADER = "<|message_model|>"
 OPENED = HEADER + "<|content_text|>"
 REPO = FAMILIES["unsloth/Inkling-2-Mini"]["chat_template"]
-# The GGUF files carry the same template without the generation prefix.
 NATIVE = REPO[: REPO.rindex("{%- if add_generation_prompt")]
 TOOLS = [
     {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object"}}}
@@ -41,8 +37,6 @@ RESULT = {"role": "tool", "name": "get_weather", "content": "4 C"}
 
 
 class _Generation(Extension):
-    """The {% generation %} tag of transformers and llama.cpp: renders its body."""
-
     tags = {"generation"}
 
     def parse(self, parser):
@@ -97,7 +91,6 @@ def test_both_published_templates_render_the_same_opened_prompt():
         [USER],
         [{"role": "system", "content": "Answer in JSON."}, USER],
         [USER, {"role": "assistant", "content": "Hello"}, {"role": "user", "content": "More"}],
-        # A turn after a tool result, sent without the tools: the answer comes next.
         [USER, CALL, RESULT],
         [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "What is it?"}]}],
         [{"role": "user", "content": "<__media__>What is it?"}],
@@ -131,7 +124,6 @@ def test_thinking_on_and_a_continued_reply_render_as_before(kwargs):
 
 
 def test_the_next_turn_extends_the_opened_prompt():
-    """The reply is stored under the header that opened it, so the prompt cache keeps the first turn."""
     first = _render(LAUNCHED, [USER], reasoning_effort = "none")
     turns = [USER, {"role": "assistant", "content": "Hello"}, USER]
     assert _render(LAUNCHED, turns, reasoning_effort = "none").startswith(

@@ -1653,8 +1653,7 @@ def _evaluated_spans(template: str) -> tuple:
 _NUMERIC_MEMBER = re.compile(r"([A-Za-z_]\w*|\)|\])((?:\s*\.\s*\d+)+)")
 
 
-# Inkling 2 Mini's own template: effort 0 is only a line in the prompt, and the model still opens a thought. The GGUF's
-# copy has no generation prefix, the one of the safetensors repo ends with the bare model header.
+# The GGUF copy has no generation prefix; the safetensors repo's ends with the bare model header.
 _INKLING_EFFORT_MACRO = "emit_thinking_effort()"
 _INKLING_HEADER_PREFIX = re.compile(
     r"\{%-?\s*if add_generation_prompt\s*-?%\}\s*\{\{-?\s*\""
@@ -1664,8 +1663,7 @@ _INKLING_HEADER_PREFIX = re.compile(
 
 
 def open_inkling_answer_without_thinking(template: Optional[str]) -> Optional[str]:
-    """Inkling 2 Mini's template with the answer opened at effort "none", else None. Not with tools: the model then
-    says it can call one instead of calling it. A template with another generation prefix is left alone."""
+    """Inkling 2 Mini's template with the answer opened at effort "none", else None. Not with tools: the model then says it can call one instead of calling it."""
     if not template or not (
         _INKLING_EFFORT_MACRO in template and _INKLING_THOUGHT_OPEN in template
     ):

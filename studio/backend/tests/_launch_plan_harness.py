@@ -2292,7 +2292,7 @@ def normalize(argv, models_dir):
             continue
         if models_dir and models_dir in t:
             t = "@MODELS@" + t.split(models_dir, 1)[1].replace(os.sep, "/")
-        elif "unsloth_chat_template_" in t:  # a temporary file, named anew on every launch
+        elif "unsloth_chat_template_" in t:
             t = "@TEMPLATE@"
         out.append(t)
         i += 1
