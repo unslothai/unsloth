@@ -196,6 +196,22 @@ def test_files_only_in_the_cloud_are_never_opened(pins, monkeypatch, cloud_only)
         assert found == {"Q4_K_M": {"vision": True, "tools": True, "reasoning": False}}
 
 
+def test_a_cloud_projector_beside_a_local_one_leaves_vision_unknown(catalog, monkeypatch):
+    from utils.paths import path_utils
+
+    _gguf(catalog / "Chat-Q4_K_M.gguf", _TOOLS)
+    _gguf(catalog / "mmproj-audio.gguf", has_audio_encoder = True)
+    assert _row()["capabilities"]["vision"] is False
+    _gguf(catalog / "mmproj-F16.gguf", has_vision_encoder = True)
+    monkeypatch.setattr(
+        path_utils,
+        "file_contents_available_locally",
+        lambda path, *_args: not str(path).endswith("mmproj-F16.gguf"),
+    )
+    monkeypatch.setitem(inf._SERVABLE_SCAN_CACHE, "entry", None)
+    assert "capabilities" not in _row()
+
+
 def test_an_unreadable_gguf_is_listed_without_capabilities(catalog, monkeypatch):
     _gguf(catalog / "Chat-Q4_K_M.gguf", _TOOLS)
 

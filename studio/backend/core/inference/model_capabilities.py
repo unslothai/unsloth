@@ -87,7 +87,8 @@ def unloaded_gguf_capabilities(
         return False
 
     projector = local_gguf_projector(gguf_file, load_path, companion_roots or None, on_this_disk)
-    if projector is None and maybe_cloud_only_projector:
+    if maybe_cloud_only_projector:
+        # Even with another one here: a load, which reads them all, could pick the unread one.
         return None
     template = resolve_effective_chat_template_override(
         model_identifier = model_identifier, user_override = None
