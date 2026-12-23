@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { applyDomPreview } from "../../../lib/hover-preview.ts";
 import { useSyncExternalStore } from "react";
 import {
   COLOR_THEME_IDS,
@@ -80,6 +81,48 @@ export function syncBrowserThemeColor(): void {
 }
 
 export const THEME_SWITCHING_CLASS = "theme-switching";
+
+// Hover previews write only the document (attribute/class/vars), never storage, and keep an undo
+// so leaving the value puts the committed look back exactly. React state is untouched: the app's
+// styles already read these tokens, so a preview costs one style recalculation, not a render.
+let themePreviewUndo: (() => void) | null = null;
+let palettePreviewUndo: (() => void) | null = null;
+
+function discardThemePreview(): void {
+  themePreviewUndo = null;
+}
+
+function discardPalettePreview(): void {
+  palettePreviewUndo = null;
+}
+
+export function previewTheme(next: Theme): void {
+  if (typeof document === "undefined") return;
+  themePreviewUndo?.();
+  const resolved = resolveTheme(next);
+  themePreviewUndo = applyDomPreview({
+    classes: { dark: resolved === "dark", light: resolved === "light" },
+    styles: { "color-scheme": resolved },
+  });
+}
+
+export function endThemePreview(): void {
+  themePreviewUndo?.();
+  themePreviewUndo = null;
+}
+
+export function previewPalette(next: Palette): void {
+  if (typeof document === "undefined") return;
+  palettePreviewUndo?.();
+  palettePreviewUndo = applyDomPreview({
+    attributes: { "data-palette": next === "standard" ? null : next },
+  });
+}
+
+export function endPalettePreview(): void {
+  palettePreviewUndo?.();
+  palettePreviewUndo = null;
+}
 
 // Mirrors the two index.css reduced-motion blocks.
 function reducedMotionActive(el: HTMLElement): boolean {
@@ -189,6 +232,7 @@ function getResolvedServerSnapshot(): ResolvedTheme {
 /** Every writer goes through here so the DOM class, storage and subscribers stay in sync. */
 export function setTheme(next: Theme): void {
   if (typeof window === "undefined") return;
+  discardThemePreview();
   currentTheme = next;
   // Persist "system" explicitly so a reload keeps following the OS.
   try {
@@ -224,6 +268,7 @@ function getPaletteServerSnapshot(): Palette {
 
 export function setPalette(next: Palette): void {
   if (typeof window === "undefined") return;
+  discardPalettePreview();
   currentPalette = next;
   try {
     window.localStorage.setItem(PALETTE_STORAGE_KEY, STORED_PALETTE[next]);
