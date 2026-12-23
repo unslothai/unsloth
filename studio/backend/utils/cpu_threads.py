@@ -295,19 +295,24 @@ def _linux_physical_cores(sysfs: str = "/sys/devices/system/cpu") -> Optional[in
     return len(cores) or None
 
 
-def _cpu_quota_cpus() -> Optional[int]:
-    """Whole CPUs this process's cgroup CPU quota pays for (v2 cpu.max, else v1 cfs): floored, so a 30.6-CPU
-    quota runs 30 threads that never queue for the fraction, at least 1; None when unlimited or unreadable."""
+def _cpu_quota() -> Optional[float]:
+    """This process's cgroup CPU quota in CPUs, fractional (v2 cpu.max, else v1 cfs); None when unlimited or unreadable."""
     if not sys.platform.startswith("linux"):
         return None
-    quota: Optional[float] = None
     for reader in (_cgroup_v2_cpu_quota, _cgroup_v1_cpu_quota):
         try:
             quota = reader()
         except Exception:  # noqa: BLE001 -- an unreadable quota means no cap
             quota = None
         if quota is not None:
-            break
+            return quota
+    return None
+
+
+def _cpu_quota_cpus() -> Optional[int]:
+    """Whole CPUs ``_cpu_quota`` pays for: floored, so a 30.6-CPU quota runs 30 threads that never queue for the
+    fraction, at least 1; None when unlimited or unreadable."""
+    quota = _cpu_quota()
     return None if quota is None else max(1, int(quota))
 
 
