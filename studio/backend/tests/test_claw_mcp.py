@@ -123,7 +123,7 @@ async def test_trusted_servers_never_ask(claw, mode):
     service.config["approvals"] = {**service.config["approvals"], "mode": mode}
     service.config["mcp"] = {"chat": ["gh", "fs"], "jobs": [], "trusted": ["gh", "old"]}
     mcp_servers_db.delete_server("old")
-    rule = service.confirmation_rule("chat")
+    rule = service.confirmation_rule(service.context("chat"))
     assert rule("mcp__gh__delete_repo", {"repo": "x"}) is False
     assert rule("mcp__fs__delete_file", {"path": "x"}) is True
     assert rule("mcp__old__delete_repo", {"repo": "x"}) is True
