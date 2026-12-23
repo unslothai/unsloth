@@ -15925,6 +15925,17 @@ _PIN_OPT_INS = (
             ("down", frozenset({_GGML_TYPE_Q5_K, _GGML_TYPE_Q6_K})),
         ),
     ),
+    # Out of memory: free the idle work buffers of the other contexts on the card and try once more. After a long prompt the
+    # text model keeps its own, and the first picture stopped the server (RX 7900 XTX, Qwen3.8-27B). No effect otherwise.
+    _PinOptIn(
+        "GGML_CUDA_POOL_CROSS_FLUSH",
+        "UNSLOTH_POOL_CROSS_FLUSH",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        None,
+        backends = frozenset({"rocm"}),
+        single_gpu = False,
+        when = _argv_keeps_projector_on_gpu,
+    ),
     # MULTI measured no gain on gfx1200 or gfx1151, so only gfx1201 takes it.
     _PinOptIn(
         "GGML_HIP_MMVQ_MULTI",
