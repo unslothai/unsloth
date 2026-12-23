@@ -437,12 +437,22 @@ def _tower_params(model):
     return names, params
 
 
+def _token_selector_params(model):
+    """Sparse attention indexers pick tokens with an integer top-k, so a step never gives their weights a gradient."""
+    named = [
+        (name, p) for name, p in model.named_parameters() if p.requires_grad and ".indexer." in name
+    ]
+    return [name for name, _ in named], [p for _, p in named]
+
+
 def _exclude_towers_from_ddp(model):
-    """Without unused-parameter search (reentrant checkpointing cannot use it) a skipped tower stalls DDP's
-    reduction. Keep the towers out of DDP; ``_all_reduce_tower_grads`` averages them after each synced backward."""
+    """Reentrant checkpointing rules out unused-parameter search, so skipped towers and indexers stay out of DDP."""
     if os.environ.get("UNSLOTH_DDP_TOWER_SYNC", "1") == "0":
         return False
     names, params = _tower_params(model)
+    selector_names, selector_params = _token_selector_params(model)
+    n_towers = len(params)
+    names, params = names + selector_names, params + selector_params
     if not params:
         return False
     from torch.nn.parallel import DistributedDataParallel
@@ -453,11 +463,12 @@ def _exclude_towers_from_ddp(model):
         model, ignored + [n for n in names if n not in seen]
     )
     model._unsloth_ddp_tower_params = params
-    _note(
-        "tower",
-        f"Unsloth: DDP averages {len(params)} vision / audio tower weights itself "
-        "(a text-only batch leaves them unused).",
-    )
+    if n_towers:
+        _note(
+            "tower",
+            f"Unsloth: DDP averages {n_towers} vision / audio tower weights itself "
+            "(a text-only batch leaves them unused).",
+        )
     return True
 
 

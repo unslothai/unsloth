@@ -9358,6 +9358,19 @@ _AUTO_DFLASH_ONLY_DRAFTER_ARCHS = frozenset({"muse-glimmer"})
 _AUTO_DFLASH_ONLY_DRAFTER_BACKENDS = frozenset({"cuda", "rocm", "apu", "amd-vulkan", "metal"})
 # Free VRAM beside the target before Auto fetches the sidecar: 2.5 GiB, so 16 GB cards do not fetch then drop it.
 _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES = 5 << 29
+# A card the target spills from anyway: DFlash2 behind ngram-mod, though its 2 GB move 7 layers to the CPU.
+# RTX 5070 12 GB: new text 13.8 -> 25.8 tok/s, copied text 1.26x, 8K prompt 0.74x. Held to 8 GB: 2.1x and 1.34x.
+# Ratio = target bytes / free VRAM: 1.30 and 1.94 there. "0" / "off" keeps ngram-mod alone.
+_DFLASH_SPILL_CHAIN_ENV = "UNSLOTH_DFLASH_SPILL_CHAIN"
+_DFLASH_SPILL_CHAIN_MAX_RATIO = 2.0
+# A T4 loses at every size on a cloud CPU (8 vCPUs: new text 0.47-0.64x; 2 vCPUs, target nearly fits: 0.28x).
+# 8 cores is the smallest CPU that won (RTX 5070 + Ryzen 7 5800XT: 1.62x); 1.25 lets a 12 GB card's 1.29 in.
+_DFLASH_SPILL_CHAIN_MIN_RATIO = 1.25
+_DFLASH_SPILL_CHAIN_MIN_CORES = 8
+# 16 GB cards hold the target without a drafter; a busy one that spills a few layers was not measured.
+_DFLASH_SPILL_CHAIN_MAX_TOTAL_MIB = 15 * 1024
+# The buffer between target and drafter holds one batch: 65 MiB instead of 260, one more layer on the card.
+_DFLASH_SPILL_CHAIN_BATCH = 512
 
 # The projector fits at _MMPROJ_FIT_FLOOR_CTX (8192) but an Auto drafter is kept only down to
 # _FAST_MTP_MIN_CTX (65536); in between the drafter was dropped. Now the projector gives way: its
@@ -9626,6 +9639,47 @@ def _auto_dflash_only_drafter_enabled(
     return bool(_AUTO_DFLASH_ONLY_DRAFTER_DEFAULT) and (
         architecture is None or architecture in _AUTO_DFLASH_ONLY_DRAFTER_ARCHS
     )
+
+
+def _dflash_spill_chain_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    """On unless switched off; without ngram-mod in front DFlash2 loses on copied text, so its switch counts too."""
+    return _moe_switch(_DFLASH_SPILL_CHAIN_ENV, env) != "off" and _dflash_ngram_chain_wanted(
+        dense = True, spilled = False, split = False, default = True, env = env
+    )
+
+
+def _dflash_spill_chain_fits(
+    target_bytes: int,
+    free_bytes: int,
+    *,
+    totals_mib: Sequence[int],
+    backend: str,
+    cores: Optional[int],
+) -> bool:
+    """One CUDA card the target (no projector, no drafter) spills from and a CPU, both inside the measured range."""
+    return (
+        backend == "cuda"
+        and len(totals_mib) == 1
+        and 0 < totals_mib[0] <= _DFLASH_SPILL_CHAIN_MAX_TOTAL_MIB
+        and (cores or 0) >= _DFLASH_SPILL_CHAIN_MIN_CORES
+        and free_bytes > 0
+        and _DFLASH_SPILL_CHAIN_MIN_RATIO
+        <= target_bytes / free_bytes
+        <= _DFLASH_SPILL_CHAIN_MAX_RATIO
+    )
+
+
+def _dflash_spill_chain_batch(cmd: Sequence[str], env: Mapping[str, str]) -> list[str]:
+    """The --batch-size pair of a spilled ngram-mod + DFlash2 launch; empty once a retry dropped the
+    drafter or the user named a batch size."""
+    if (
+        _last_flag_value(cmd, frozenset({"--spec-type"})) != "ngram-mod,draft-dflash"
+        or _extra_args_set_any_flag(cmd, (*_BATCH_FLAGS, "-ub", "--ubatch-size"))
+        or any(env.get(name) for name in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH"))
+        or _extra_args_n_parallel(cmd, env) != 1
+    ):
+        return []
+    return ["--batch-size", str(_DFLASH_SPILL_CHAIN_BATCH)]
 
 
 def _auto_dflash_spill_predicted(device_bytes: int, free_mib: Iterable[int]) -> bool:
@@ -12629,6 +12683,36 @@ def _qsa_compact_indexer(binary: Optional[str], env: Optional[Mapping[str, str]]
         )
     except Exception:
         return False
+
+
+# A lookup table that stays on disk: read the rows of a prompt ahead of it, and the whole table once while the
+# model is idle. The server skips the second part unless the table + 4 GiB of RAM are available after the load.
+_LAZY_LOOKAHEAD_ENV = "LLAMA_LAZY_LOOKAHEAD"
+_LAZY_READ_ONCE_ENV = "LLAMA_LAZY_READ_ONCE"
+_LAZY_TABLE_READ_SWITCH_ENV = "UNSLOTH_LOOKUP_TABLE_READ_AHEAD"
+
+
+def _lazy_table_read_env(
+    env: Mapping[str, str], binary: Optional[str], table_bytes: int
+) -> Optional[dict]:
+    """``env`` with the background reads of a lookup table that this launch leaves on disk, None for no change."""
+    try:
+        if (
+            not binary
+            or table_bytes <= 0
+            or not sys.platform.startswith(("linux", "win"))  # not measured on macOS
+            or _moe_switch(_LAZY_TABLE_READ_SWITCH_ENV, env) == "off"
+        ):
+            return None
+        lib_dir = _llama_lib_dir(binary)
+        new = {
+            name: "1"
+            for name in (_LAZY_LOOKAHEAD_ENV, _LAZY_READ_ONCE_ENV)
+            if name not in env and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, name)
+        }
+    except Exception:
+        return None
+    return {**env, **new} if new else None
 
 
 _CUDA_MOE_REDUCE_INPLACE_ENV = "GGML_CUDA_MOE_REDUCE_INPLACE"
@@ -19835,11 +19919,18 @@ class LlamaCppBackend:
     def chat_template_override(self) -> Optional[str]:
         return self._chat_template_override
 
-    def _effective_chat_template(self, chat_template_override: Optional[str]) -> Optional[str]:
-        """Caller override, else a repaired GGUF template when llama-server Jinja cannot parse it; repair stays out of _chat_template_override or every Apply reloads."""
+    def _effective_chat_template(
+        self,
+        chat_template_override: Optional[str],
+        extra_args = None,
+    ) -> Optional[str]:
+        """Caller override, else the repaired or raw template with Inkling 2's thinking-off opening applied; never store the result in _chat_template_override, or every Apply reloads."""
         if chat_template_override:
             return chat_template_override
-        from core.inference.chat_template_helpers import repair_numeric_member_access
+        from core.inference.chat_template_helpers import (
+            open_inkling_answer_without_thinking,
+            repair_numeric_member_access,
+        )
 
         repaired = repair_numeric_member_access(self._chat_template)
         if repaired:
@@ -19847,7 +19938,15 @@ class LlamaCppBackend:
                 "The GGUF's chat template indexes with numeric member access, which "
                 "llama-server's Jinja rejects; launching with a repaired copy"
             )
-        return repaired
+        # Our argv would beat a template set in the env, and llama-server refuses this one without Jinja.
+        if (
+            os.environ.get("LLAMA_ARG_CHAT_TEMPLATE")
+            or os.environ.get("LLAMA_ARG_CHAT_TEMPLATE_FILE")
+            or os.environ.get("LLAMA_ARG_JINJA") in _LLAMA_ARG_FALSE_VALUES
+            or _extra_args_set_any_flag(extra_args, {"--no-jinja"})
+        ):
+            return repaired
+        return open_inkling_answer_without_thinking(repaired or self._chat_template) or repaired
 
     @property
     def supports_reasoning(self) -> bool:
@@ -22481,7 +22580,11 @@ class LlamaCppBackend:
         binary: Optional[str] = None,
         gpu_ids: Optional[Iterable[int]] = None,
         extra_args: Optional[list[str]] = None,
+        fitter_places: bool = True,
+        n_threads: Optional[int] = None,
     ) -> bool:
+        """Whether Auto takes the DFlash sidecar: it fits beside the target, or (``fitter_places``: --fit
+        chooses the layers, not the user) the target spills from one small CUDA card anyway."""
         if _auto_dflash_mode() != "spill" or not model_path:
             return False
         try:
@@ -22529,12 +22632,47 @@ class LlamaCppBackend:
                 lazy_mode = "off",
                 host_forced = self._host_forced_table_archs(binary),
             )
-            device = max(0, size - max(0, int(host or 0))) + _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES
+            device = target = (
+                max(0, size - max(0, int(host or 0))) + _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES
+            )
             if mmproj_path and Path(mmproj_path).is_file():
                 device += Path(mmproj_path).stat().st_size
             resident = (
                 device * _AUTO_DFLASH_SPILL_MARGIN + _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES
                 <= free_bytes
+            )
+            spill_free, host_mib = free_bytes, self._available_system_memory_mib() or 0
+            if loaded:
+                # A spilled server's plan fills the card, so free + plan counts the margin twice: a reload
+                # judges the card and the RAM as they were before that server started.
+                before = getattr(self, "_detected_gpu_free_mib", None) or ()
+                if len(before) == 1:
+                    spill_free = min(spill_free, before[0] * 1024 * 1024)
+                host_mib = max(host_mib, getattr(self, "_detected_host_avail_mib", None) or 0)
+            spill_chain = (
+                not resident
+                and kind == "cuda"
+                and fitter_places
+                and len(free) == 1
+                and _dflash_spill_chain_enabled()
+                and (self.probe_server_capabilities(binary) or {}).get(
+                    "fit_measures_borrowed_drafts"
+                )
+                and _dflash_spill_chain_fits(
+                    target,
+                    spill_free,
+                    totals_mib = [
+                        total
+                        for i, _free, total in self._get_gpu_memory(binary, for_llama_server = True)
+                        if i == free[0][0]
+                    ],
+                    backend = kind,
+                    cores = _spilled_decode_threads(n_threads, extra_args),
+                )
+                # A spill RAM cannot hold costs the 32K context floor (priced later): never for the drafter.
+                and (target + _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES - spill_free) / (1024 * 1024)
+                + _HOST_RAM_HEADROOM_MIB
+                <= host_mib * _REASONING_SPILL_HOST_SHARE
             )
             logger.info(
                 "Auto DFlash: %.1f GB on the GPU vs %.1f GB free and no MTP drafter: %s.",
@@ -22542,9 +22680,12 @@ class LlamaCppBackend:
                 free_bytes / 1e9,
                 "fits in VRAM, DFlash sidecar preferred"
                 if resident
+                else "spills with or without it, DFlash sidecar behind ngram-mod"
+                if spill_chain
                 else "expected to spill, keeping ngram-mod",
             )
-            return resident
+            self._dflash_spill_chain_picked = bool(spill_chain)
+            return bool(resident or spill_chain)
         except Exception as exc:  # noqa: BLE001
             logger.debug("Auto DFlash residency prediction failed: %s", exc)
             return False
@@ -41586,6 +41727,8 @@ class LlamaCppBackend:
             # Set by the planner: whether ngram-mod may chain before DFlash2 on this plan (None: not planned).
             self._dflash_ngram_chain_plan = None
             self._metal_dflash_n_max = None
+            self._dflash_spill_chain_plan = False
+            self._dflash_spill_chain_picked = False
             self._dflash_ngram_chain_drops = ()
             _spec_canon = _canonicalize_spec_mode(speculative_type) or "auto"
             _spec_canon_requested = _spec_canon
@@ -41682,7 +41825,14 @@ class LlamaCppBackend:
                         or (
                             _auto_dflash_mode() == "spill"
                             and not _auto_has_mtp()
-                            and self._auto_dflash_only_drafter_resident(model_path, **_fit_kwargs)
+                            and self._auto_dflash_only_drafter_resident(
+                                model_path,
+                                **_fit_kwargs,
+                                fitter_places = gpu_memory_mode != "manual"
+                                and not _placement_is_fitter_proof(extra_args, env = os.environ)
+                                and not _user_fit_disabled(extra_args),
+                                n_threads = n_threads,
+                            )
                         )
                     )
                 return _auto_dflash_spill_verdict[0]
@@ -42709,6 +42859,7 @@ class LlamaCppBackend:
 
                 self._detected_gpu_count = 0
                 self._detected_gpu_free_mib = None
+                self._detected_host_avail_mib = None
                 _shared_gpu_ids: set[int] = set()
                 _vulkan_igpu_ids: frozenset[int] = frozenset()
                 _placement_ctx_checkpoints = 0
@@ -42995,6 +43146,7 @@ class LlamaCppBackend:
                     _detected_gpus = list(gpus)
                     self._detected_gpu_count = len(_detected_gpus)
                     self._detected_gpu_free_mib = tuple(int(free) for _idx, free in _detected_gpus)
+                    self._detected_host_avail_mib = self._available_system_memory_mib()
                     _auto_tp_reason = auto_tensor_split_reason(
                         platform = sys.platform,
                         backends = self._installed_ggml_backends(binary),
@@ -44137,6 +44289,7 @@ class LlamaCppBackend:
                         "phase": "pre",
                         "force": None,
                         "accept": False,
+                        "spill": False,
                         "wanted": None,
                     }
 
@@ -46039,6 +46192,17 @@ class LlamaCppBackend:
                                     100 * _spill_shares[0],
                                     100 * _spill_shares[1],
                                 )
+                        # A spilled target has no context to compare: Auto pins it to the reasoning floor (or the
+                        # user names it) and --fit moves layers for the drafter and the chain's rows instead.
+                        if (
+                            not _target_fits_somewhere
+                            and _mtp_effective == "dflash"
+                            and _spec_canon_requested == "auto"
+                            and self._dflash_spill_chain_picked
+                            and len(_detected_gpus or ()) == 1
+                            and (explicit_ctx or self._supports_reasoning)
+                        ):
+                            _chain_gate["spill"] = _dflash_chain_wanted_here()
                         # Measured on Inkling 2 Mini only: loop keys in either GGUF layout, Small has none.
                         if (
                             not _target_fits_somewhere
@@ -46193,6 +46357,7 @@ class LlamaCppBackend:
                         # An unsized Strix Halo keeps its fixed context; --fit-target covers the drafter there.
                         if (
                             _chain_gate["accept"]
+                            or _chain_gate["spill"]
                             or self._listed_strix_halo(binary)
                             or (
                                 _spec_canon_requested != "auto"
@@ -46205,6 +46370,7 @@ class LlamaCppBackend:
                         else:
                             _chain_stand_down("leave its context unchecked")
                     self._dflash_ngram_chain_plan = _chain_gate["phase"] == "on"
+                    self._dflash_spill_chain_plan = _chain_gate["spill"]
 
                     # Flat fallback only when the draft KV is unsized; an embedded head keeps its reserve.
                     _flat_mtp_engages = _mtp_will_engage and (
@@ -54207,7 +54373,9 @@ class LlamaCppBackend:
 
                 self._chat_template_override = chat_template_override
                 self._empty_chat_render_refused = False
-                _effective_template = self._effective_chat_template(chat_template_override)
+                _effective_template = self._effective_chat_template(
+                    chat_template_override, extra_args
+                )
                 if _effective_template:
                     import tempfile
 
@@ -56447,6 +56615,7 @@ class LlamaCppBackend:
                 # a restored argv snapshot (the flash-attention recovery's) is stripped too.
                 _prompt_group_pair: list = []
                 _kv_resident_pair: list = []
+                _spill_chain_batch_pair: list = []
 
                 def _spawn_and_wait(run_cmd, *, label = ""):
                     """Up to five launches (first, ROCm env correction, no-MoE-cache retry, --fit
@@ -56460,6 +56629,7 @@ class LlamaCppBackend:
                     nonlocal _rocm_signal_undo, _rocm_retry_undone
                     nonlocal _sched_abort_seen, _sidecar_fit_reserve_mib, effective_ctx
                     nonlocal _fit_retry_pool, _prompt_group_pair, _kv_resident_pair
+                    nonlocal _spill_chain_batch_pair
                     # Single revocation point for the tensor-spill plan; label is empty only on the first spawn.
                     if label:
                         run_cmd = _without_subsequence(run_cmd, _image_detail_flags)
@@ -56813,6 +56983,14 @@ class LlamaCppBackend:
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
                         _skip_mapped_experts_copy(run_cmd, env, self._moe_cache_no_copy_env)
                         self._follow_swapped_cache_ram(run_cmd)
+                        if _spill_chain_batch_pair:
+                            run_cmd = _without_subsequence(run_cmd, _spill_chain_batch_pair)
+                        _spill_chain_batch_pair = (
+                            _dflash_spill_chain_batch(run_cmd, env)
+                            if self._dflash_spill_chain_plan and not _spawn_cpu_only
+                            else []
+                        )
+                        run_cmd = [*run_cmd, *_spill_chain_batch_pair]
                         if _prompt_group_pair:
                             run_cmd = _without_subsequence(run_cmd, _prompt_group_pair)
                         _prompt_group_now = (
@@ -57415,6 +57593,25 @@ class LlamaCppBackend:
                                 "(llama.cpp prices each loop pass; set %s=0 to keep its choice).",
                                 _MOE_CACHE_DIRECT_IO_ENV,
                                 _INKLING_MAPPED_ONCE_ENV,
+                            )
+                        # The argv as launched: a managed "--lazy-mode off" leaves no table on disk, nor does auto on an iGPU.
+                        _lazy_read_env = _lazy_table_read_env(
+                            _attempt_env,
+                            binary,
+                            self._lazy_read_host_bytes(
+                                model_path,
+                                caps = server_caps,
+                                extra_args = run_cmd,
+                                env = _attempt_env,
+                                auto_resolves_off = _launch_auto_unmapped,
+                            ),
+                        )
+                        if _lazy_read_env is not None:
+                            _attempt_env = _lazy_read_env
+                            logger.info(
+                                "Lookup tables: reading the table on disk ahead of new prompts, and once as a "
+                                "whole while the model is idle if RAM has room (%s=off keeps the plain lazy read).",
+                                _LAZY_TABLE_READ_SWITCH_ENV,
                             )
                         # Parking after every rewrite of this attempt: swap only, cap priced as launched.
                         run_cmd = self._reconcile_kv_parking(run_cmd, _attempt_env)
@@ -58951,6 +59148,7 @@ class LlamaCppBackend:
                             device_list = False,
                             integrated_gpu_ids = _vulkan_igpu_ids,
                         )
+                        _launch_auto_unmapped = _retry_auto_unmapped
                         if _paged_headroom and not _retry_auto_unmapped:
                             cmd, _fit_target_margins_by_idx = self._withdraw_paged_headroom(
                                 cmd,
@@ -60640,7 +60838,7 @@ class LlamaCppBackend:
                 and getattr(self, "_dflash_ngram_chain_plan", None) is not False
                 and _dflash_ngram_chain_wanted(
                     dense = int(self.n_moe_layers or 0) <= 0,
-                    spilled = bool(spilled),
+                    spilled = bool(spilled) and not getattr(self, "_dflash_spill_chain_plan", False),
                     split = bool(split_across_gpus),
                     default = _dflash_ngram_chain_default(
                         auto = auto,
@@ -71646,6 +71844,8 @@ _binary_scan.register(
             _RS_KEEP_OPEN_CELLS_ENV,
             _QSA_COMPACT_ALLFIT_ENV,
             _QSA_POOL_RESERVE_UNSHARED_ENV,
+            _LAZY_LOOKAHEAD_ENV,
+            _LAZY_READ_ONCE_ENV,
             _LM_UNION_ENV,
             _LLAMA_FA_POS_MASK_ENV,
             _LLAMA_DFLASH2_CONV_FUSE_ENV,
