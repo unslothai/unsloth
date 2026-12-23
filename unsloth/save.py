@@ -9974,6 +9974,9 @@ def _unsloth_save_torchao_with_given_config(
         )
         from torchao import quantize_
 
+        from .models._fp8_int4_export import savable_torchao_config
+
+        torchao_config = savable_torchao_config(torchao_config)
         if isinstance(torchao_config, TorchAoConfig):
             quantization_config = torchao_config
         else:

@@ -136,21 +136,28 @@ def int4_group_scale_floor(dtype):
     return _smallest_floor_with_finite_reciprocal(dtype) if floor is None else floor
 
 
+def fp8_int4_weight_qparams(w, group_size):
+    """(weight after its rowwise fp8 round trip, symmetric int4 scale per group): the grid QAT trains on and the
+    export writes (_fp8_int4_export.py)."""
+    from torchao.quantization import PerRow
+
+    w_fp8 = _Float8FakeQuantizeSTE.apply(w, torch.float8_e4m3fn, PerRow(), 1e-12, None)
+    eps = int4_group_scale_floor(w.dtype)
+    scale_quant_max = 8
+    w_fp8_grouped = w_fp8.view(w_fp8.shape[0], -1, group_size)
+    max_abs = torch.amax(torch.abs(w_fp8_grouped), dim = -1, keepdim = False)
+    return w_fp8, torch.clamp(max_abs / scale_quant_max, min = eps)
+
+
 def _int4_fp8_activations_forward(self, w):
     """torchao's Int4WeightFakeQuantizer._fp8_activations_forward with the rowwise fp8 round trip made straight
     through. The int4 stage below is torchao's own code (0.15 to 0.18), so the forward stays bitwise equal and
     only the fp16 group scale floor differs."""
-    from torchao.quantization import PerRow
     from torchao.quantization.qat import fake_quantizer as fq
 
     assert w.dim() == 2
     assert self.config.activation_dtype == torch.float8_e4m3fn
-    w_fp8 = _Float8FakeQuantizeSTE.apply(w, torch.float8_e4m3fn, PerRow(), 1e-12, None)
-    eps = int4_group_scale_floor(w.dtype)
-    scale_quant_max = 8
-    w_fp8_grouped = w_fp8.view(w_fp8.shape[0], -1, self.config.group_size)
-    max_abs = torch.amax(torch.abs(w_fp8_grouped), dim = -1, keepdim = False)
-    scale = torch.clamp(max_abs / scale_quant_max, min = eps)
+    w_fp8, scale = fp8_int4_weight_qparams(w, self.config.group_size)
     zero_point = torch.zeros_like(scale)
     out = fq._fake_quantize_affine(
         w_fp8,
