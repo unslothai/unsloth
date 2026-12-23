@@ -200,3 +200,62 @@ def test_a_real_start_refuses_an_untrainable_tts_model_before_posting(monkeypatc
     result, studio = run_tool(monkeypatch, {}, "start_training", {"config": config}, fallback = {})
     assert result["isError"] is True and TRAINABLE in result["content"][0]["text"]
     assert [c for c in studio.state.calls if c[1] == "/api/train/start"] == []
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"hf_dataset": None}, "names no dataset"),
+        ({"hf_dataset": None, "local_datasets": ["ref:deadbeef"]}, "does not know the dataset"),
+        ({"dataset_name": "a/b"}, "'dataset_name' (did you mean 'hf_dataset'?)"),
+        ({"epochs": 5, "lr": "2e-4"}, "'epochs' (did you mean 'num_epochs'?), 'lr'"),
+        ({"max_step": 5}, "'max_step' (did you mean 'max_steps'?)"),
+        ({"banana": 1}, "Unknown training setting: 'banana'."),
+    ],
+)
+def test_a_config_the_trainer_would_misread_is_refused(monkeypatch, change, message):
+    _detect(monkeypatch, (None, True))
+    config = {k: v for k, v in {**CONFIG, **change}.items() if v is not None}
+    result = _validate(monkeypatch, config)
+    assert result["isError"] is True and message in result["content"][0]["text"]
+
+
+def test_an_image_lora_refuses_llm_names_too(monkeypatch):
+    result = _validate(monkeypatch, {**DIFFUSION, "steps": 5}, kind = "diffusion")
+    assert "did you mean 'train_steps'?" in result["content"][0]["text"]
+
+
+def test_the_echo_names_the_local_dataset_by_its_ref(monkeypatch, tmp_path):
+    from hub.utils.host_paths import cache_reference
+
+    data = tmp_path / "chats.jsonl"
+    data.write_text("{}")
+    ref = cache_reference(str(data))
+    _detect(monkeypatch, (None, True))
+    config = {**CONFIG, "local_datasets": [ref]}
+    del config["hf_dataset"]
+    result = _validate(monkeypatch, config)
+    assert result["structuredContent"]["config"]["local_datasets"] == [ref]
+    assert str(tmp_path) not in json.dumps(result)
+
+
+def test_a_gguf_refusal_names_the_model_to_train_instead(monkeypatch):
+    _detect(monkeypatch, AssertionError("detection should not run"))
+    result = _validate(monkeypatch, {**CONFIG, "model_name": "unsloth/Qwen3-0.6B-GGUF"})
+    assert "Try unsloth/Qwen3-0.6B, the model" in result["content"][0]["text"]
+
+
+def test_the_hub_token_header_reaches_the_real_start(monkeypatch):
+    from .mcp_harness import bodies
+
+    _detect(monkeypatch, (None, True))
+    config = {k: v for k, v in CONFIG.items() if k != "hf_token"}
+    routes = {("POST", "/api/train/start"): {"job_id": "j1", "status": "queued"}}
+    _result, studio = run_tool(
+        monkeypatch,
+        routes,
+        "start_training",
+        {"config": config},
+        headers = {"X-Unsloth-HF-Token": "hf_header"},
+    )
+    assert bodies(studio, "/api/train/start")[0]["hf_token"] == "hf_header"

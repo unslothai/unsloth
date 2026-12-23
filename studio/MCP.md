@@ -514,7 +514,7 @@ unsloth doctor --mcp
 
 It checks that Unsloth Studio answers, that your key works, and that the MCP
 server is on. It also warns when an agent's tool timeout is under 240 s, because
-long tools such as `load_model` can wait that long.
+a long chat reply, or a load given a longer `wait_s`, can take that long.
 
 #### By hand
 
@@ -543,8 +543,7 @@ codex mcp add unsloth-studio --url http://127.0.0.1:8888/mcp/ --bearer-token-env
 Then set `tool_timeout_sec = 300` under `[mcp_servers.unsloth-studio]` in
 `~/.codex/config.toml`.
 
-**Long calls.** A long chat reply, a song or a first model download can take
-minutes, so raise your client's tool timeout above 240 s. For Codex that is
+**Long calls.** A long chat reply or a song can take minutes, so raise your client's tool timeout above 240 s. For Codex that is
 `tool_timeout_sec = 300` above. For Claude Code, start it with
 `MCP_TOOL_TIMEOUT=300000 claude` (the value is in milliseconds).
 
@@ -584,6 +583,7 @@ mcp_servers:
       "unsloth-studio": {
         "url": "http://127.0.0.1:8888/mcp/",
         "transport": "streamable-http",
+        "requestTimeoutMs": 300000,
         "headers": {
           "Authorization": "Bearer ${UNSLOTH_API_KEY}"
         }
@@ -600,6 +600,7 @@ mcp_servers:
 name = "unsloth_studio"
 transport = "streamable-http"
 url = "http://127.0.0.1:8888/mcp/"
+tool_timeout_sec = 300
 
 [mcp_servers.auth]
 type = "static"
@@ -622,13 +623,38 @@ api_key_format = "Bearer {token}"
           Authorization: !!js '`Bearer ${process.env.UNSLOTH_API_KEY}`'
 ```
 
+**VS Code**, in `.vscode/mcp.json` or your user `mcp.json`. It asks for the key once
+and keeps it:
+
+```json
+{
+  "inputs": [
+    { "type": "promptString", "id": "unsloth-key", "description": "Unsloth Studio API key", "password": true }
+  ],
+  "servers": {
+    "unsloth-studio": {
+      "type": "http",
+      "url": "http://127.0.0.1:8888/mcp/",
+      "headers": {
+        "Authorization": "Bearer ${input:unsloth-key}"
+      }
+    }
+  }
+}
+```
+
+**Gated models.** An API key never uses the Hugging Face token saved in Unsloth
+Studio. To load, download or train a gated model, add a second header beside
+`Authorization`: `X-Unsloth-HF-Token: hf_…`. The agent then never has to see the
+token in chat.
+
 ### Tools
 
 | Tool | What it does |
 |---|---|
 | `studio_status` | What is loaded, loading and running: chat, image, video, speech-to-text and embedding models, training, export and GPUs. |
 | `list_models` | Models Unsloth Studio can serve, by kind or by Audio page `workflow`. With `model`, its training defaults. With `source="catalog"`, the image, video and audio models it can download, with their size and whether they fit on the GPU now. |
-| `load_model` | Load a chat, image, video or speech-to-text model, downloading it first if needed. Leave `kind` out and it is read from the catalog or the model's task. Reports progress, waits up to `wait_s` (240 s by default) and lists what it unloaded. |
+| `load_model` | Load a chat, image, video or speech-to-text model, downloading it first if needed. Leave `kind` out and it is read from the catalog or the model's task. Reports progress, waits up to `wait_s` (50 s by default) and lists what it unloaded. |
 | `unload_model` | Unload a model, or every chat, speech, image, video and speech-to-text model with `kind="all"`. The embedding model stays. |
 | `plan_load` | Preview a load without loading anything: GGUF variants and sizes, bytes to download, and the models it would unload. `kind` is inferred as for `load_model`. |
 | `download_model` | Download a model ahead of time without loading it. Follow it with `get_job`; `load_model` waits for it. `kind` is inferred as for `load_model`. |
@@ -639,22 +665,22 @@ api_key_format = "Bearer {token}"
 | `generate_audio` | Clone, speak, edit, convert, music and separate, on the loaded model or a named `model`. |
 | `transcribe` | Speech to text, or translation to English; `speakers` labels who speaks, and `expected_text` adds a match score. |
 | `analyze_audio` | A clip's duration, loudness, true peak, clipping and speech span, plus a match score against `expected_text`. |
-| `generate_video` | Start a video, with a seed, frame count, last frame and image or audio references. One renders at a time. Poll it with `get_job`. |
+| `generate_video` | Start a video, with a seed, frame count, last frame and image or audio references. One renders at a time and the rest queue. Follow it with `get_job`. |
 | `get_job` | The state of a video, recipe, export, training or load job. With `wait_s` it waits for the job to finish or move on. |
 | `list_media` | Earlier images, audio clips, videos, transcripts and saved voices, a page at a time. |
 | `voices` | List, save, rename and delete saved voices. |
 | `run_recipe` | Validate, preview or run a Data Recipe. |
 | `datasets` | List, check, upload, download and follow training datasets, and upload image datasets for image LoRA training. |
-| `start_training` | Start LLM, text-to-speech or image LoRA training. Follow it with `get_job`. |
+| `start_training` | Start LLM, text-to-speech or image LoRA training. A config with no dataset or an unknown setting is refused. Follow it with `get_job`. |
 | `list_training_runs` | Past runs and their checkpoints, by name. |
-| `export_model` | Export a checkpoint to GGUF, merged weights, a LoRA adapter or the base model. |
+| `export_model` | Export a checkpoint to GGUF, merged weights, a LoRA adapter or the base model. An upload to the Hub is private unless `private` is false. |
 | `cancel` | Stop running work of a given kind; the kinds are listed in the tool's schema. |
 
 Long work keeps running in Unsloth Studio when a tool call times out.
 Follow every long job with `get_job(kind=…, id=…, wait_s=…)`: it checks every 2 s and returns once the job finishes, its status changes (for an export or a training run, also its phase), or `wait_s` runs out.
 `wait_s` is at most 240; 50 stays under Codex's 60 s default tool timeout, and longer waits need a longer client timeout.
-`load_model` waits up to `wait_s` too (240 s when unset), then returns `status: "loading"` and a `job_id` for `get_job(kind="load")`.
-Stop work with `cancel`.
+`load_model` waits up to `wait_s` too (50 s when unset), then returns `status: "loading"` and a `job_id` for `get_job(kind="load")`.
+Stop work with `cancel`; `cancel(kind="load", id=job_id)` stops a load.
 Unsloth Studio runs one export at a time, so `export_model` is refused while another export runs, and cancelling an export job stops only that job's own step.
 
 ### Choose tools

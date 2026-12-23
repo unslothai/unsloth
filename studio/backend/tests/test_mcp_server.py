@@ -54,7 +54,8 @@ def test_studio_mcp_registers_control_plane_tools():
     for name, tool in tools.items():
         hints = tool.annotations
         assert hints is not None, name
-        assert hints.openWorldHint is False, name
+        # Only an export can leave this computer.
+        assert hints.openWorldHint is (name == "export_model"), name
         assert hints.readOnlyHint is (name in READ_ONLY), name
         # MCP reads an unset hint as destructive, so tools that only add work say so.
         if name not in READ_ONLY:

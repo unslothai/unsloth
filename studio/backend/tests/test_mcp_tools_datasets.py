@@ -133,3 +133,16 @@ def test_status_reads_the_download_state(monkeypatch):
         "error": "401 gated dataset",
     }
     assert queries(studio, "/api/hub/datasets/download-status") == [{"repo_id": "a/b"}]
+
+
+def test_check_format_takes_the_ref_training_uses(monkeypatch):
+    ref = cache_reference("/srv/unsloth/datasets/my-chats")
+    _result, studio = run_tool(
+        monkeypatch, PAYLOADS, "datasets", {"action": "check_format", "name": ref}
+    )
+    sent = next(c for c in studio.state.calls if c[1].endswith("/check-format"))
+    assert "my-chats" in str(sent) and ref not in str(sent)
+    gone, _studio = run_tool(
+        monkeypatch, PAYLOADS, "datasets", {"action": "check_format", "name": "ref:deadbeef"}
+    )
+    assert gone["isError"] is True and "does not know the dataset" in gone["content"][0]["text"]
