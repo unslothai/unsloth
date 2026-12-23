@@ -18,6 +18,7 @@ Image = pytest.importorskip("PIL.Image")
 
 from core.inference import video_gallery, video_restyle  # noqa: E402
 from core.inference import video_minimax_h3 as VM  # noqa: E402
+from core.inference.video_color import HDR_TO_SDR_ENV  # noqa: E402
 from core.inference.video_cosmos3 import decode_continuation_clip  # noqa: E402
 from core.inference.video_frames import PIXEL_ASPECT_ENV, pixel_aspect, square_pixels  # noqa: E402
 from core.rag.media import _video_items  # noqa: E402
@@ -40,6 +41,7 @@ def _clip(
     turn = False,
     audio = False,
     frames = 60,
+    hdr = False,
 ):
     """A dark clip with a bright disc that is round on screen: stored narrower or wider by the pixel aspect."""
     y, x = np.mgrid[:H, :W]
@@ -50,6 +52,8 @@ def _clip(
         stream.width, stream.height, stream.pix_fmt = W, H, "yuv420p"
         if aspect is not None:
             stream.codec_context.sample_aspect_ratio = aspect
+        if hdr:  # BT.2020 primaries, HLG
+            stream.codec_context.color_primaries, stream.codec_context.color_trc = 9, 18
         sound = out.add_stream("aac", rate = 32000, layout = "stereo") if audio else None
         for _ in range(frames):
             out.mux(stream.encode(av.VideoFrame.from_ndarray(picture, format = "rgb24")))
@@ -78,20 +82,17 @@ def _training_frame(path):
     return decode_clip(path, num_frames = 1, width = width, height = height)[0][0]
 
 
-# reader -> (first frame, whether it turns rotated clips)
 _READERS = {
-    "h3_reference": (
-        lambda p: VM.decode_h3_reference_video(p.read_bytes(), decode_audio = False)[0][0],
-        True,
-    ),
-    "restyle": (lambda p: video_restyle.frames_from_video(p.read_bytes(), limit = 1)[0], True),
-    "continuation": (
-        lambda p: decode_continuation_clip(p.read_bytes(), keep = "first", fps = 24, count = 1)[0],
-        True,
-    ),
-    "h3_training": (_training_frame, True),
-    "rag": (lambda p: Image.open(io.BytesIO(_video_items(str(p), "clip")[0].jpeg)), True),
-    "thumbnail": (lambda p: Image.open(io.BytesIO(video_gallery.first_frame_webp(p))), False),
+    "h3_reference": lambda p: VM.decode_h3_reference_video(p.read_bytes(), decode_audio = False)[0][
+        0
+    ],
+    "restyle": lambda p: video_restyle.frames_from_video(p.read_bytes(), limit = 1)[0],
+    "continuation": lambda p: decode_continuation_clip(
+        p.read_bytes(), keep = "first", fps = 24, count = 1
+    )[0],
+    "h3_training": _training_frame,
+    "rag": lambda p: Image.open(io.BytesIO(_video_items(str(p), "clip")[0].jpeg)),
+    "thumbnail": lambda p: Image.open(io.BytesIO(video_gallery.first_frame_webp(p))),
 }
 
 
@@ -105,23 +106,27 @@ def _disc_shape(image) -> float:
 
 
 @pytest.mark.parametrize("aspect", [WIDE, NARROW])
-@pytest.mark.parametrize(
-    "reader, turn",
-    [(name, turn) for name, (_, turns) in _READERS.items() for turn in (False, True)[: 1 + turns]],
-)
-def test_a_round_disc_stays_round(tmp_path, reader, aspect, turn):
-    read, _ = _READERS[reader]
-    image = read(_clip(tmp_path / "c.mp4", aspect, turn = turn, audio = reader == "h3_training"))
+@pytest.mark.parametrize("turn", [False, True])
+@pytest.mark.parametrize("hdr", [False, True])
+@pytest.mark.parametrize("reader", _READERS)
+def test_a_round_disc_stays_round(tmp_path, monkeypatch, reader, hdr, aspect, turn):
+    read = _READERS[reader]
+    path = _clip(tmp_path / "c.mp4", aspect, turn = turn, hdr = hdr, audio = reader == "h3_training")
+    image = read(path)
     # H3 snaps its frame to 32 px, up to 6% on a frame this small
     assert abs(_disc_shape(image) - 1) < (0.07 if reader == "h3_reference" else 0.03)
     height, width = _pixels(image).shape[:2]
     assert (width < height) == turn
+    monkeypatch.setenv(HDR_TO_SDR_ENV, "0")
+    unconverted = _pixels(read(path))
+    assert unconverted.shape == _pixels(image).shape
+    assert np.array_equal(unconverted, _pixels(image)) != hdr
 
 
 @pytest.mark.parametrize("aspect", [None, Fraction(1), Fraction(404, 405)])
 @pytest.mark.parametrize("reader", _READERS)
 def test_square_pixels_are_untouched(tmp_path, monkeypatch, reader, aspect):
-    read, _ = _READERS[reader]
+    read = _READERS[reader]
     path = _clip(tmp_path / "c.mp4", aspect, audio = reader == "h3_training")
     now = _pixels(read(path))
     monkeypatch.setenv(PIXEL_ASPECT_ENV, "0")

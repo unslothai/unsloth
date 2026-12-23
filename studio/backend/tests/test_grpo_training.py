@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import importlib.util
+import json
 import os
 import sys
 import time
@@ -151,6 +152,199 @@ def _chat(text):
     return [{"role": "assistant", "content": text}]
 
 
+def test_numeric_match_reads_scientific_notation_answers():
+    cases = [
+        (r"3.086 \times 10^{13}", "3.086e13", "13"),
+        (r"1.83 \times 10^{-37}", "1.83e-37", "-37"),
+        (r"4.5 \times 10^{23}", "4.5e23", "23"),
+        (r"3.00 \times 10^{4}", "30000", "4"),
+        (r"4.8\times10^{8}", "480000000", "8"),
+        (r"8\times10^{22}", "8e22", "22"),
+        (r"1.01\times10^{3}", "1010", "3"),
+        (r"8\times10^{5}", "800000", "5"),
+        (r"6\times10^{29}", "6e29", "29"),
+        (r"2.4\times10^{6}", "2400000", "6"),
+        (r"9.46\times10^{4}", "94600", "4"),
+        (r"11\times10^{-8}", "1.1e-7", "-8"),
+    ]
+    latex, correct, exponents = zip(*cases)
+    spec = {"type": "numeric_match", "tolerance": 0}
+    assert _score(spec, correct, latex) == [1] * len(cases)
+    assert _score(spec, exponents, latex) == [0] * len(cases)
+    assert _score({**spec, "extract": "last_number"}, latex, correct) == [1] * len(cases)
+
+
+def test_numeric_match_scientific_notation_keeps_last_number_and_float_limits():
+    spec = {"type": "numeric_match", "tolerance": 0}
+    completions = [
+        "Answer: −0.5 × 10^3,",
+        r"\boxed{.45 \times 10^{+4}}",
+        r"Earlier 2 \times 10^3, final answer 7",
+        "1.83e-37",
+        r"\boxed{2\times10^{2017}}",
+    ]
+    assert _score(spec, completions, ["-500", "4500", "7", "1.83e-37", "2017"]) == [
+        1,
+        1,
+        1,
+        1,
+        0,
+    ]
+    assert _grpo_module().parse_number(r"2\times10^{2017}") is None
+
+
+@pytest.mark.parametrize(
+    "notation, equivalent, exponent",
+    [
+        (r"1,200 \times 10^3", "1200000", "3"),
+        ("−1,200.5 × 10^-2", "-12.005", "-2"),
+        (r"1/2 \times 10^3", "500", "3"),
+        (r"-1 / 2 \times 10^{+3}", "-500", "3"),
+        (r"\boxed{-\dfrac{1}{2} \times 10^{3}}", "-500", "3"),
+        (r"\frac{1}{3} \times 10^{2}", "33.333333333333336", "2"),
+        (r"1,000/2 \times 10^3", "500000", "3"),
+        (r"1/100 \times 10^{310}", "1e308", "310"),
+    ],
+)
+def test_numeric_match_scientific_notation_grouped_and_fractional_mantissas(
+    notation, equivalent, exponent
+):
+    spec = {"type": "numeric_match", "tolerance": 0}
+    assert _score(spec, [equivalent, exponent], [notation, notation]) == [1, 0]
+    assert _score({**spec, "extract": "last_number"}, [notation], [equivalent]) == [1]
+
+
+def test_numeric_match_scientific_notation_fraction_limits():
+    parse_number = _grpo_module().parse_number
+    assert parse_number(r"1/0 \times 10^3") is None
+    assert parse_number(r"\frac{0}{0} \times 10^3") is None
+    assert parse_number(r"1/2 \times 10^{1000000000}") is None
+    assert parse_number(r"1/2 \times 10^{-1000000000}") == 0.0
+    assert parse_number(r"0/2 \times 10^{1000000000}") == 0.0
+    assert parse_number(r"1/2 \times 10^3, then 7") == 7.0
+    assert parse_number(r"1,,200 \times 10^3") != 1200000.0
+
+
+@pytest.mark.parametrize(
+    "notation",
+    [
+        r"\boxed{3 \cdot 10^{6}}",
+        "3 · 10^6",
+        "3 * 10^6",
+        "3x10^6",
+        r"$3\,\times\,10^{6}$ m",
+        "* 3 × 10^6",
+        r"\text{is }3 \times 10^6",
+        "30 × 10^5",
+        "3e6",
+        "3,000,000",
+    ],
+)
+def test_numeric_match_scientific_notation_spellings_agree(notation):
+    spec = {"type": "numeric_match", "tolerance": 0}
+    answers = [r"3 \times 10^{6}", r"3\cdot10^{6}", "3000000", "6"]
+    assert _score(spec, [notation] * 4, answers) == [1, 1, 1, 0]
+    assert _score(spec, answers, [notation] * 4) == [1, 1, 1, 0]
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("10^{6}", 1e6),
+        ("The answer is **10^6**.", 1e6),
+        ("-10^{6}", -1e6),
+        ("10^{-3}", 0.001),
+        (r"1 \times 10^{0}", 1.0),
+        ("-$5 \\times 10^3$", -5000.0),
+        (r"3 \times 10^2, then 5 \times 10^3", 5000.0),
+        (r"5 \times 10^3 or 10^2", 100.0),
+        # Inside an expression or not a power of ten: the last number is read.
+        (r"\sqrt{2} \times 10^3", 3.0),
+        (r"2 \times 3 \times 10^3", 3.0),
+        ("5 - 10^3", 3.0),
+        (r"\frac{1}{10^{10}}", 10.0),
+        (r"\frac{10^3}{\pi}", 3.0),
+        (r"\frac{1}{-2 \times 10^3}", 3.0),
+        (r"\sqrt{-10^3}", 3.0),
+        ("2 × -10^3", 3.0),
+        (r"\dfrac{2 \times 10^3}{x}", 3.0),
+        ("2^{10^6}", 6.0),
+        (r"\log_{10}(10^3)", 3.0),
+        (r"\log_{10} 10^3", 3.0),
+        (r"\lg\left(10^3\right)", 3.0),
+        (r"\sqrt{10^6}", 6.0),
+        (r"\sqrt[3]{10^6}", 6.0),
+        (r"\sqrt[3]{10}^{6}", 6.0),
+        (r"\frac{1}{10}^{3}", 3.0),
+        (r"\sqrt{2}{\times}10^{3}", 3.0),
+        (r"2\pi\,10^{3}", 3.0),
+        (r"10^{6} -10^{3}", 3.0),
+        ("(a + b) - 10^3", 3.0),
+        ("5 - 10**3", 3.0),
+        ("2**10**3", 3.0),
+        ("2 ** 10**3", 3.0),
+        (r"10^{ 6 } - 10^{ 3 }", 3.0),
+        ("**10** 3", 3.0),
+        ("10 **3**", 3.0),
+        ("f(x) -10^3", 3.0),
+        (r"\sqrt{\left(10^6\right)}", 6.0),
+        ("1/(10^3)", 3.0),
+        ("110^2", 2.0),
+        ("2^{10}", 10.0),
+        (r"3 \times 10^{2.5}", 2.5),
+        (r"3 \times 10^{6} - 2", 2.0),
+        ("2 × 3 = 6", 6.0),
+        (r"3 \times 10", 10.0),
+    ],
+)
+def test_parse_number_reads_powers_of_ten(text, value):
+    assert _grpo_module().parse_number(text) == value
+
+
+@pytest.mark.parametrize(
+    "completion, answer",
+    [
+        (r"$v\approx3\times10^{8}$", r"3 \times 10^{8}"),
+        (r"\boxed{\approx-3\times10^{8}}", r"-3 \times 10^{8}"),
+        (r"\boxed{\sim10^{6}}", "10^{6}"),
+        (r"\boxed{\,3\times10^{8}}", r"3 \times 10^{8}"),
+        (r"$v=\,3\times10^{8}$", r"3 \times 10^{8}"),
+        ("The answer is (C) -3 × 10^8", r"-3 \times 10^{8}"),
+        (r"\boxed{\text{(C)} -3\times10^{8}}", r"-3 \times 10^{8}"),
+        (r"\boxed{\text{about }-3\times10^{8}}", r"-3 \times 10^{8}"),
+        ("Speed (m/s)\n- 3 × 10^8", r"3 \times 10^{8}"),
+        ("Speed v1\n* 10^8", "10^{8}"),
+        (r"\boxed{3\times{10}^{8}}", r"3 \times 10^{8}"),
+        (r"\boxed{3{\times}10^{8}}", r"3 \times 10^{8}"),
+        ("The answer is 3 * 10**8.", r"3 \times 10^{8}"),
+        ("The answer is 3 * 10 ** 8.", r"3 \times 10^{8}"),
+        ("**10**8**", "10^{8}"),
+        ("**Question 2**\n\n3 × 10^8", r"3 \times 10^{8}"),
+        ("Speed (m/s) **3 × 10^8**", r"3 \times 10^{8}"),
+        (r"$E\propto3\times10^{8}$", r"3 \times 10^{8}"),
+        ("(f) -3 × 10^8", r"-3 \times 10^{8}"),
+    ],
+)
+def test_numeric_match_reads_powers_of_ten_next_to_latex_and_labels(completion, answer):
+    spec = {"type": "numeric_match", "tolerance": 0}
+    assert _score(spec, [completion, "8"], [answer, answer]) == [1, 0]
+
+
+def test_numeric_match_tells_tiny_scientific_answers_apart():
+    spec = {"type": "numeric_match"}
+    answer = r"1.6 \times 10^{-19}"
+    completions = [answer, "1.6e-19", r"9 \times 10^{-31}", "0"]
+    assert _score(spec, completions, [answer] * 4) == [1, 1, 0, 0]
+    assert _score(spec, [r"9 \times 10^{-31}"], ["1.6e-19"]) == [0]
+    assert _score(spec, ["0", "1.6e-19"], ["1.6 × 10^{−19}"] * 2) == [0, 1]
+    # Non-power answers stay absolute, whatever powers the working used.
+    assert _score(spec, ["We used 10^3. Final answer: 0.0000015"], ["0.000001"]) == [1]
+    assert _score(spec, ["0.0010000005", r"1 \times 10^{-3}"], ["0.001", "0.001"]) == [1, 1]
+    wide = {"type": "numeric_match", "tolerance": 5e6}
+    assert _score(wide, ["7000000", "9000000"], [r"3 \times 10^{6}"] * 2) == [1, 0]
+    assert _score({**wide, "tolerance": 5}, ["4", "4 × 10^0"], ["0.5", "0.5"]) == [1, 1]
+
+
 def test_numeric_match_preserves_math_minus():
     for mode in ("auto", "last_number"):
         spec = {"type": "numeric_match", "extract": mode}
@@ -199,9 +393,42 @@ def test_numeric_match_compares_whole_fractions():
             "1,000/4",
             "Use 1/2 cup.",
         ],
-        ["2", "0.5", "3", "2.5", "4", "0.5"],
+        ["2", "0.5", "3", "2.5", "250", "0.5"],
     ) == [0, 1, 1, 1, 1, 1]
     assert _score({**spec, "extract": "last_line"}, ["work\nAnswer: 3/4"], ["0.75"]) == [1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_keeps_fractions_before_a_comma(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    half = _chat("The probability is 1/2, or one half.")
+    assert _score(
+        spec,
+        [half, half, "1/0, undefined", "0.5", "1/2,500"],
+        ["0.5", "2", "0", "1/2, exactly", "0.5"],
+    ) == [1, 0, 0, 1, 0]
+
+
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+@pytest.mark.parametrize(
+    "fraction, value, denominator",
+    [
+        ("1,000/2", "500", "2"),
+        ("1/2,500, roughly", "0.0004", "2500"),
+        ("-3,000 / 1,000,", "-3", "1000"),
+        (r"-\frac{1,500}{3}", "-500", "3"),
+        (r"$\frac{1}{1,000}$", "0.001", "1000"),
+    ],
+)
+def test_numeric_match_reads_thousands_separators_in_fractions(mode, fraction, value, denominator):
+    spec = {"type": "numeric_match", "extract": mode}
+    completions = [fraction, fraction, value, denominator]
+    assert _score(spec, completions, [value, denominator, fraction, fraction]) == [1, 0, 1, 0]
+
+
+def test_numeric_match_rejects_malformed_thousands_separators_in_fractions():
+    parse_number = _grpo_module().parse_number
+    assert [parse_number(t) for t in ("12,34/2", "1/2,50", "1/2,5000")] == [2, 250, 25000]
 
 
 def test_numeric_match_reads_gsm8k_answers_and_tolerates_formatting():
@@ -365,6 +592,24 @@ def test_validate_rewards(rewards, message):
 def _dataset(rows):
     datasets = pytest.importorskip("datasets")
     return datasets.Dataset.from_list(rows)
+
+
+def test_openmath_expected_answer_is_the_reference():
+    row = {"problem": "Double 7", "generated_solution": "7 + 7", "expected_answer": "14"}
+    ds = _dataset([row])
+    info, evaluation = _prepare_harness()._prepare_grpo_dataset(ds, _grpo(), eval_dataset = ds)
+    assert info["dataset"][0] == evaluation[0]
+    assert info["dataset"][0] == {
+        "prompt": [{"role": "user", "content": "Double 7"}],
+        "answer": "14",
+    }
+    grpo = _grpo_module()
+    assert grpo.build_prompt_dataset(_dataset([{**row, "answer": "0"}]))[2] == "answer"
+    chat = [{"role": "user", "content": "Double 7"}, {"role": "assistant", "content": "14"}]
+    mapped, _, answer = grpo.build_prompt_dataset(
+        _dataset([{"messages": chat, "expected_answer": "0"}])
+    )
+    assert (answer, mapped[0]["answer"]) == ("messages", "14")
 
 
 def test_question_answer_columns_become_chat_prompts():
@@ -904,6 +1149,8 @@ class _WordTokenizer:
 
 def _grpo_trainer_harness(monkeypatch, tmp_path):
     """Runs UnslothTrainer._train_grpo with TRL and Unsloth replaced by recorders."""
+    from utils.datasets.chat_templates import allow_null_thinking
+
     grpo = _grpo_module()
     datasets = pytest.importorskip("datasets")
     recorded: dict = {}
@@ -980,6 +1227,7 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         "time": time,
         "logger": SimpleNamespace(info = lambda *a, **k: None, error = lambda *a, **k: None),
         "get_training_chat_template": lambda tok, name, fmt: tok,
+        "allow_null_thinking": allow_null_thinking,
         "build_reward_functions": grpo.build_reward_functions,
         "grpo_config_kwargs": grpo.grpo_config_kwargs,
         "total_grpo_steps": grpo.total_grpo_steps,
@@ -1030,6 +1278,7 @@ def test_train_grpo_writes_tensorboard_logs_to_the_chosen_folder(monkeypatch, tm
 
 def test_train_grpo_builds_unsloth_grpo_with_the_built_in_rewards(monkeypatch, tmp_path):
     host, dataset, recorded, finalized = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host.tokenizer.chat_template = '{% if "thinking" in message %}'
     settings = _request(grpo = _grpo(beta = 0.02, temperature = 0.7)).grpo.model_dump()
     host._train_grpo(
         {"dataset": dataset},
@@ -1047,6 +1296,7 @@ def test_train_grpo_builds_unsloth_grpo_with_the_built_in_rewards(monkeypatch, t
         warmup_steps = 2,
     )
     config = recorded["config"]
+    assert host.tokenizer.chat_template == "{% if message.thinking is string %}"
     assert config["num_generations"] == 4
     assert config["max_completion_length"] == 256
     assert config["max_prompt_length"] == 768
@@ -1483,6 +1733,73 @@ def test_prepare_grpo_dataset_preserves_mixed_chat_fields():
     )
     empty = [{"role": "user", "content": "", "value": "ignored"}]
     assert _grpo_module().prompt_messages(empty, None)[0]["content"] == ""
+
+
+@pytest.mark.parametrize("explicit_answer", [False, True])
+def test_prepare_grpo_dataset_preserves_history_reasoning(explicit_answer):
+    jinja = pytest.importorskip("jinja2")
+    source = _BACKEND.parent.parent / "unsloth" / "chat_templates.py"
+    tree = ast.parse(source.read_text(encoding = "utf-8"))
+    template = next(
+        ast.literal_eval(node.value)
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(getattr(target, "id", None) == "qwen3_template" for target in node.targets)
+    )
+    render = jinja.Environment(trim_blocks = True, lstrip_blocks = True).from_string(template).render
+    history = [
+        {"role": "user", "content": "What is 17 times 23?"},
+        {
+            "role": "assistant",
+            "content": '<tool_call>{"name":"calculator","arguments":{"expression":"17*23"}}</tool_call>',
+            "reasoning_content": "Check the product with the calculator.",
+        },
+        {"role": "tool", "content": "391"},
+    ]
+    final = {
+        "role": "assistant",
+        "content": "391",
+        "reasoning_content": "The calculator returned 391.",
+    }
+    plain = [{"role": "user", "content": "2+2?"}]
+    if explicit_answer:
+        plain_row = {"prompt": plain, "answer": "4"}
+        reasoning_row = {"prompt": history, "answer": "391"}
+    else:
+        plain_row = {"messages": plain + [{"role": "assistant", "content": "4"}]}
+        reasoning_row = {"messages": history + [final]}
+    info, evaluation = _prepare_harness()._prepare_grpo_dataset(
+        _dataset([plain_row] * 1000 + [reasoning_row]),
+        {"rewards": [{"type": "numeric_match"}]},
+        eval_dataset = _dataset([reasoning_row, plain_row]),
+    )
+    expected = render(messages = history, add_generation_prompt = True, tools = [])
+    assert history[1]["reasoning_content"] in expected
+    for row in (info["dataset"][-1], evaluation[0]):
+        assert render(messages = row["prompt"], add_generation_prompt = True, tools = []) == expected
+        assert row["answer"] == "391"
+    assert info["dataset"][0]["prompt"][0].get("reasoning_content") is None
+    assert evaluation[1]["answer"] == "4"
+
+
+def test_prepare_grpo_dataset_reads_late_reasoning_from_json(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    question = {"role": "user", "content": "2+2?"}
+    answer = {"role": "assistant", "content": "4"}
+    history = {"role": "assistant", "content": "Which base?", "thinking": "Ask first."}
+    rows = [{"messages": [question, answer]}] * 1000
+    rows.append({"messages": [question, history, {"role": "user", "content": "Ten."}, answer]})
+    path = tmp_path / "chat.jsonl"
+    path.write_text("\n".join(json.dumps(row) for row in rows), encoding = "utf-8")
+    dataset = datasets.load_dataset(
+        "json", data_files = str(path), split = "train", cache_dir = str(tmp_path / "cache")
+    )
+    info, _ = _prepare_harness()._prepare_grpo_dataset(
+        dataset, {"rewards": [{"type": "numeric_match"}]}
+    )
+    last = info["dataset"][-1]
+    assert last["prompt"][1] == {**history, "reasoning_content": "Ask first."}
+    assert last["answer"] == "4"
 
 
 def test_prepare_grpo_dataset_holds_out_train_prompts_when_asked():

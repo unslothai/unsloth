@@ -66,7 +66,7 @@ from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
-from . import hub_reachability
+from . import hub_reachability, numpy_huge_pages
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
     small_dit_rule_excludes,
@@ -314,6 +314,7 @@ from .diffusion_memory import (
     stop_background_pins,
     refine_balanced_plan_for_components,
     refine_memory_plan_for_components,
+    stream_two_tower_plan,
     refine_plan_from_loaded_weights,
     prefer_whole_module_offload,
     whole_tier_request_costs,
@@ -375,6 +376,7 @@ from .diffusion_hires import HiresPass, with_hires
 from .image_orientation import exif_upright
 from .mcp_images import flattened_rgb
 from .media_decode_phase import decode_phase, denoise_phase
+from .stop_pacing import image_stop_scope
 from .diffusion_speed import (
     SPEED_DEFAULT,
     SPEED_EAGER,
@@ -640,6 +642,7 @@ from .diffusion_prequant import (
     prequant_unreadable_reason,
     resolve_prequant_source,
     scoped_local_files_only,
+    take_damaged_file_notice,
     usable_prequant_source,
 )
 from .diffusion_int8_attention import annotate_resolved as int8_annotate_resolved
@@ -2378,6 +2381,7 @@ class _LoadState:
     calibrated_placement: bool = False
     # Unified memory only: frees the text encoders during each denoise and reloads them before they run again.
     te_releaser: Any = None
+    load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
 
 
 @dataclass
@@ -8565,7 +8569,8 @@ class DiffusionBackend:
         local_files_only = bool(kwargs.get("local_files_only"))
         # Before any download: unsloth_zoo enters the dynamo cycle from the inductor side, racing the warm.
         try:
-            from utils.torch_warmup import gate_torch_stack_import
+            from utils.torch_warmup import gate_torch_stack_import, hand_media_imports_to_load
+            hand_media_imports_to_load("image load", logger)
             gate_torch_stack_import("image load", logger)
         except Exception as exc:  # noqa: BLE001 - a safety net, never a new failure
             logger.debug("dynamo import gate skipped: %r", exc)
@@ -8626,6 +8631,7 @@ class DiffusionBackend:
                 self._claim_h3_image_progress(kwargs, base, fam, token)
                 cancel_tok = _H3_IMAGE_LOAD_CANCEL.set(cancel_event)
                 try:
+                    take_damaged_file_notice()  # one left by a failed attempt
                     self.load_pipeline(**kwargs)
                 finally:
                     _H3_IMAGE_LOAD_CANCEL.reset(cancel_tok)
@@ -9154,6 +9160,7 @@ class DiffusionBackend:
                     )
                 ):
                     kwargs["_krea_staged_dir"] = staged
+                take_damaged_file_notice()  # one left by a failed attempt
                 self.load_pipeline(**kwargs)
 
             try:
@@ -15452,6 +15459,16 @@ class DiffusionBackend:
                         getattr(target, "dtype", None),
                         logger = logger,
                     )
+                    # Published bnb 4-bit files ask for bf16 compute, which these cards emulate.
+                    from .diffusion_bnb_fp16_compute import install_bnb_fp16_compute
+
+                    install_bnb_fp16_compute(
+                        pipe,
+                        target.torch_device,
+                        logger = logger,
+                        explicit_off = speed_mode is not None
+                        and normalize_speed_mode(speed_mode) == SPEED_OFF,
+                    )
                     # After quantization, so int8 weight-only layers keep their storage.
                     from .diffusion_mps_fp16 import install_mps_fp16
 
@@ -15899,6 +15916,7 @@ class DiffusionBackend:
                     # Apply planned placement; apply_memory_plan returns what actually engaged, so status stays honest.
                     self._raise_if_load_cancelled(_load_token)
                     # a refinement may have re-tiered the plan; routed encoders need group offload
+                    plan = stream_two_tower_plan(pipe, plan, logger)
                     plan = self._small_host_plan(pipe, plan, fam, logger)
                     plan = refine_plan_for_multigpu(pipe, plan, logger)
                     from .diffusion_tp2 import engage_for_plan as _tp2_engage
@@ -20009,6 +20027,7 @@ class DiffusionBackend:
             try:
                 self._state_device_target(state)
                 apply_cpu_render_threads(state.device)
+                numpy_huge_pages.refresh()
                 prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
                 if prebuild is not None:
                     prebuild.yield_to_render("image", logger)
@@ -21156,14 +21175,14 @@ class DiffusionBackend:
                     ):
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler
                         bind_adaln_pipe(pipe)
-                        te_stop = nullcontext()
-                        if (
-                            getattr(pipe, "_unsloth_h3_te_loader", None) is not None
-                            and not batch_idle_race.racing()
-                        ):
-                            from .diffusion_minimax_h3_image import deferred_te_stop_scope
-                            te_stop = deferred_te_stop_scope(cancel)
+                        image_stop = te_stop = nullcontext()
+                        if not batch_idle_race.racing():
+                            image_stop = image_stop_scope(pipe, cancel)
+                            if fam.name == MINIMAX_H3_IMAGE_FAMILY_NAME:
+                                from .diffusion_minimax_h3_image import deferred_te_stop_scope
+                                te_stop = deferred_te_stop_scope(cancel)
                         with (
+                            image_stop,
                             te_stop,
                             _packed_inpaint_mask_only(pipe, chunk_kwargs),
                             batch_trace.denoiser_calls(pipe, _chunk_rows(chunk_kwargs)),
@@ -22687,6 +22706,7 @@ class DiffusionBackend:
             release_pinned_host_memory()
         # Must follow clear_gpu_cache() (runs gc) so the freed staging buffers can be returned.
         reclaim_host_memory(logger = logger)
+        numpy_huge_pages.refresh()
 
     def static_skip_view(self) -> tuple:
         """(owner, ``transformer_cache_stats``) from one read; the owner is never part of status()."""
@@ -22862,6 +22882,7 @@ class DiffusionBackend:
             "cfg_batch": cfg_batch_status(state.pipe),
             "zimage_cfg_split": zimage_cfg_split_status(state.pipe),
             "resolved": resolved,
+            "load_notice": getattr(state, "load_notice", None),
             "generation_defaults": _generation_defaults_for(
                 state.repo_id,
                 state.gguf_filename,

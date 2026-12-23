@@ -99,7 +99,7 @@ from utils.models.unsloth_mirror import unsloth_public_mirror
 from utils.utils import hf_env_offline
 from utils.datasets import format_and_template_dataset
 from utils.datasets.cells import cell_text, csv_as_text_kwargs
-from utils.datasets.chat_templates import get_training_chat_template
+from utils.datasets.chat_templates import allow_null_thinking, get_training_chat_template
 from utils.datasets.completion_masking import (
     apply_completion_masking,
     count_truncated_drops,
@@ -141,6 +141,7 @@ from .preference import (
     method_label,
     preference_config_kwargs,
     preference_metrics_from_logs,
+    tool_call_rendering,
     total_preference_steps,
 )
 from .training import (
@@ -6109,6 +6110,7 @@ class UnslothTrainer:
                 raise ValueError(
                     "GRPO renders prompts with the model's chat template, and this tokenizer has none."
                 )
+            allow_null_thinking(self.tokenizer)
             reward_funcs, reward_weights = build_reward_functions(grpo.get("rewards") or [])
             config_args = {
                 "per_device_train_batch_size": self.batch_size,
@@ -6297,6 +6299,7 @@ class UnslothTrainer:
                 raise ValueError(
                     f"{label} renders the pairs with the model's chat template, and this tokenizer has none."
                 )
+            allow_null_thinking(self.tokenizer)
             if getattr(self.tokenizer, "pad_token", None) is None and getattr(
                 self.tokenizer, "eos_token", None
             ):
@@ -6352,7 +6355,8 @@ class UnslothTrainer:
             if method in ("dpo", "kto"):
                 # None = the LoRA base with the adapter disabled is the reference.
                 trainer_kwargs["ref_model"] = None
-            self.trainer = trainer_cls(**trainer_kwargs)
+            with tool_call_rendering(self.tokenizer, train_dataset):
+                self.trainer = trainer_cls(**trainer_kwargs)
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)
 

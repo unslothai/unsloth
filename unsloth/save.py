@@ -996,6 +996,16 @@ def _free_cached_model(model):
             delete_strategy.execute()
 
 
+def _merge_dense(W, A, B, s, name):
+    W = W.to(torch.float32).t()
+    if A is not None:
+        W.addmm_(A.t().to(torch.float32), B.t().to(torch.float32), alpha = s)
+        maximum_element = torch.max(W.min().abs(), W.max())
+        if not torch.isfinite(maximum_element).item():
+            raise ValueError(f"Unsloth: Merge failed.\n{name} has some elements = infinity.")
+    return W.t()
+
+
 def _merge_lora(
     layer,
     name,
@@ -1006,6 +1016,13 @@ def _merge_lora(
         # The master, not the int8 proxy a 4-bit base trains on (kernels/int8_lora.py).
         W, quant_state, A, B, s, bias = get_lora_master_parameters_bias(layer)
         stage = None
+        if (
+            quant_state is not None
+            and W.device.type == "cpu"
+            and quant_state is getattr(layer, "base_layer", layer).__dict__.get("_unsloth_fp8_lora")
+        ):
+            # An int8 / fp8 base layer whose 16-bit weight waits in host RAM: that weight is merged, not the codes.
+            quant_state = None
         if quant_state is not None and W.dtype == torch.float8_e4m3fn:
             # FP8 quant_state is the fp32 scale, not the model dtype: dequant in fp32, save in model dtype.
             W = fast_dequantize(W, quant_state, dtype = torch.float32)
@@ -1023,14 +1040,12 @@ def _merge_lora(
             W = fast_dequantize(W, quant_state)
         else:
             dtype = W.dtype
-        W = W.to(torch.float32).t()
-
-        if A is not None:
-            W.addmm_(A.t().to(torch.float32), B.t().to(torch.float32), alpha = s)
-            maximum_element = torch.max(W.min().abs(), W.max())
-            if not torch.isfinite(maximum_element).item():
-                raise ValueError(f"Unsloth: Merge failed.\n{name} has some elements = infinity.")
-        W = W.t().to(dtype)
+            if A is not None and W.device.type == "cpu" and A.device.type != "cpu":
+                try:
+                    return _merge_dense(W.to(A.device), A, B, s, name).to(dtype), bias
+                except torch.cuda.OutOfMemoryError:
+                    A, B = A.cpu(), B.cpu()
+        W = _merge_dense(W, A, B, s, name).to(dtype)
         if stage is not None:
             W = W.cpu()
     else:
@@ -1131,11 +1146,28 @@ def _without_runtime_truncation(
             )
 
 
+def _never_generates(model):
+    """A classifier, masked language model or bare encoder. Repo-code models may define generate() without GenerationMixin, which can_generate() does not see."""
+    if hasattr(model, "get_base_model"):
+        model = model.get_base_model()
+    if getattr(model, "_unsloth_slow_diffusion", False):
+        return False  # Text diffusion samples outside generate(), and LLaDA-MoE has no GenerationMixin.
+    can_generate = getattr(model, "can_generate", None)
+    return callable(can_generate) and not (can_generate() or hasattr(type(model), "generate"))
+
+
 @contextmanager
-def _left_padding_side(tokenizer):
+def _left_padding_side(tokenizer, model = None):
     # Restore even when the write raises: a caught save error must not leave training left-padded.
     source_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
-    if getattr(source_tokenizer, "_unsloth_keep_padding_side", False):
+    # Left padding is for generate(). A BERT classifier reads the first token, and BART positions are absolute.
+    if getattr(source_tokenizer, "_unsloth_keep_padding_side", False) or (
+        model is not None
+        and (
+            getattr(getattr(model, "config", None), "is_encoder_decoder", False)
+            or _never_generates(model)
+        )
+    ):
         yield
         return
     old_padding_side = source_tokenizer.padding_side
@@ -1924,7 +1956,7 @@ def unsloth_save_model(
         _model_push = getattr(model, "original_push_to_hub", model.push_to_hub)
         _model_push(**_filter_push_to_hub_kwargs(_model_push, _push_kwargs))
         if tokenizer is not None:
-            with _left_padding_side(tokenizer):
+            with _left_padding_side(tokenizer, model):
                 _tokenizer_push = getattr(tokenizer, "original_push_to_hub", tokenizer.push_to_hub)
                 _tokenizer_push(**_filter_push_to_hub_kwargs(_tokenizer_push, _push_kwargs))
 
@@ -1997,7 +2029,7 @@ def unsloth_save_model(
         if tokenizer is not None:
             print("Unsloth: Saving tokenizer...", end = "")
 
-            with _left_padding_side(tokenizer):
+            with _left_padding_side(tokenizer, model):
                 with _without_runtime_truncation(
                     tokenizer,
                     tokenizer_save_settings["save_directory"],
@@ -2274,7 +2306,7 @@ def unsloth_save_model(
     if tokenizer is not None:
         print("Unsloth: Saving tokenizer...", end = "")
 
-        with _left_padding_side(tokenizer):
+        with _left_padding_side(tokenizer, model):
             with _without_runtime_truncation(
                 tokenizer,
                 tokenizer_save_settings["save_directory"],
@@ -6993,11 +7025,6 @@ def _live_base_config_dir(model):
         config["text_config"].pop("quantization_config", None)
     if not config.get("architectures"):
         config["architectures"] = [type(base).__name__]
-    if str(config.get("model_type", "")).startswith(
-        ("qwen3_5", "qwen3_next", "qwen4_exp", "qwen4_moe")
-    ):
-        # The converter asserts an MTP layer count that GGUF configs lack; an adapter has no MTP tensors.
-        config["mtp_num_hidden_layers"] = config.get("mtp_num_hidden_layers") or 1
     for part in (config, config.get("text_config")):
         if (
             isinstance(part, dict)
@@ -7020,6 +7047,26 @@ def _live_base_config_dir(model):
     with open(os.path.join(directory, "config.json"), "w", encoding = "utf-8") as f:
         json.dump(config, f, indent = 2, ensure_ascii = False, default = str)
     return directory
+
+
+def _with_mtp_layer_count(base, temp_dir):
+    """Return (base, temp_dir) for --base with a placeholder MTP layer count on Qwen configs: llama.cpp's Qwen converters assert one, and an adapter has no MTP tensors."""
+    import json
+    import tempfile
+
+    with open(os.path.join(base, "config.json"), encoding = "utf-8") as f:
+        config = json.load(f)
+    text = config.get("text_config")
+    text = text if isinstance(text, dict) else config
+    if not str(text.get("model_type") or config.get("model_type")).startswith(
+        ("qwen3_5", "qwen3_next", "qwen4_exp", "qwen4_moe")
+    ) or {**config, **text}.get("mtp_num_hidden_layers"):
+        return base, temp_dir
+    text["mtp_num_hidden_layers"] = 1
+    temp_dir = temp_dir or tempfile.mkdtemp(prefix = "unsloth-lora-gguf-base-")
+    with open(os.path.join(temp_dir, "config.json"), "w", encoding = "utf-8") as f:
+        json.dump(config, f, indent = 2, ensure_ascii = False)
+    return temp_dir, temp_dir
 
 
 def _lora_base_model_id(model):
@@ -7698,6 +7745,7 @@ def _unsloth_save_lora_gguf(
             if local_base is None:
                 local_base = base_config_dir = _live_base_config_dir(model)
         if local_base is not None:
+            local_base, base_config_dir = _with_mtp_layer_count(local_base, base_config_dir)
             cmd += ["--base", local_base]
         else:
             cmd += ["--base-model-id", base_model_id]
@@ -8765,7 +8813,7 @@ def unsloth_generic_save(
             if getattr(model, "generation_config", None) is not None:
                 model.generation_config.save_pretrained(save_directory)
             if tokenizer is not None:
-                with _left_padding_side(tokenizer):
+                with _left_padding_side(tokenizer, model):
                     tokenizer.save_pretrained(save_directory)
             print(f"Unsloth: Model saved successfully to '{save_directory}'")
             return
@@ -8874,7 +8922,7 @@ def unsloth_generic_save(
         except ImportError:
             pass
         if tokenizer is not None:
-            with _left_padding_side(tokenizer):
+            with _left_padding_side(tokenizer, model):
                 tokenizer.save_pretrained(save_directory)
 
         print(f"Unsloth: Model saved successfully to '{save_directory}'")

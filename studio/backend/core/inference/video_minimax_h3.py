@@ -150,6 +150,22 @@ H3_DIFFUSERS_HOST_RAM_TIER_VRAM_GB = 132.0
 H3_DIFFUSERS_HOST_RAM_HIGH_VRAM_GB = 85.0
 # Offload tier parks everything on host, so floor is the SUM; shipped 150.0 minus released sum.
 H3_DIFFUSERS_HOST_RAM_HEADROOM_GB = 5.9
+# "0" prices a load whose whole set is resident on the GPU as if its weights were parked in host RAM, as before.
+H3_HOST_RESIDENT_FLOOR_ENV = "UNSLOTH_H3_HOST_RESIDENT_FLOOR"
+
+
+def h3_whole_set_host_ram_gb() -> Optional[float]:
+    """Host-RAM floor when every component is resident on the GPU, so none is parked in host RAM: the VAEs, which the
+    load builds there, plus the headroom. Measured on gfx1151 Linux (whole set 67.5 GB on the GPU): 11.3 GiB of
+    anonymous memory at the load's peak, 2.6 GiB after two clips. None with the kill switch."""
+    if str(os.environ.get(H3_HOST_RESIDENT_FLOOR_ENV, "1")).strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    return H3_VAE_RESIDENT_GB + H3_DIFFUSERS_HOST_RAM_HEADROOM_GB
 
 
 # Kill switch for the held-memory accounting below; "0" restores MemAvailable + whole RSS.
@@ -228,8 +244,23 @@ def estimate_h3_diffusers_host_ram_gb(
     transformer_gb: Optional[float] = None,
     transformer_streamed: bool = False,
     text_encoder_streamed: bool = False,
+    whole_set_resident: bool = False,
+    shared_render_gb: float = 0.0,
 ) -> float:
-    """Host-RAM floor for offload tier from resident sizes; streamed denoiser counts twice, pinned still counts; a slab-arena pin passes False."""
+    """Host-RAM floor for offload tier from resident sizes; streamed denoiser counts twice, pinned still counts; a slab-arena pin passes False.
+    ``whole_set_resident``: no offload is installed, so ``h3_whole_set_host_ram_gb`` applies at any VRAM size, plus
+    ``shared_render_gb``, the render's own GPU memory where the GPU takes it from this RAM. Never above the offload floor."""
+    if whole_set_resident:
+        resident_floor = h3_whole_set_host_ram_gb()
+        if resident_floor is not None:
+            offload_floor = estimate_h3_diffusers_host_ram_gb(
+                available_vram_gb,
+                text_encoder_gb = text_encoder_gb,
+                transformer_gb = transformer_gb,
+                transformer_streamed = transformer_streamed,
+                text_encoder_streamed = text_encoder_streamed,
+            )
+            return min(offload_floor, resident_floor + max(0.0, float(shared_render_gb)))
     if available_vram_gb >= H3_DIFFUSERS_HOST_RAM_TIER_VRAM_GB and not transformer_streamed:
         return H3_DIFFUSERS_HOST_RAM_HIGH_VRAM_GB
     text_encoder = H3_TEXT_ENCODER_BF16_GB if text_encoder_gb is None else float(text_encoder_gb)
@@ -265,6 +296,8 @@ def h3_host_ram_shortfall(
     transformer_gb: Optional[float] = None,
     transformer_streamed: bool = False,
     text_encoder_streamed: bool = False,
+    whole_set_resident: bool = False,
+    shared_render_gb: float = 0.0,
 ) -> Optional[str]:
     """The refusal message when the host-RAM floor exceeds ``h3_host_capacity_bytes`` (free + already held), else
     None."""
@@ -274,6 +307,8 @@ def h3_host_ram_shortfall(
         transformer_gb = transformer_gb,
         transformer_streamed = transformer_streamed,
         text_encoder_streamed = text_encoder_streamed,
+        whole_set_resident = whole_set_resident,
+        shared_render_gb = shared_render_gb,
     )
     host_capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
     if host_capacity_gb + 0.5 < required_host_gb:
@@ -365,13 +400,16 @@ def h3_host_total_bytes() -> int:
     return total
 
 
-def h3_diffusers_preload_host_shortfall(env: Optional[dict] = None) -> Optional[str]:
+def h3_diffusers_preload_host_shortfall(
+    env: Optional[dict] = None, *, whole_set_resident: bool = False
+) -> Optional[str]:
     """Refusal for an H3 Diffusers load whose every render ``h3_host_ram_shortfall`` would refuse, else None.
 
     Before the download and load, so a host that cannot render H3 at any size is not made to pull ~58 GB first. Uses
     the generate-time floor (its smallest value, ``h3_diffusers_min_host_ram_gb``) and tolerance, and refuses only when
     both the generate-time capacity reading and the host's whole RAM fall short: evicting another model before the load
-    can raise the capacity reading, never past the whole RAM. Never raises; an unreadable host refuses nothing."""
+    can raise the capacity reading, never past the whole RAM. ``whole_set_resident``: the caller expects every component
+    on the GPU, so only that placement's floor applies. Never raises; an unreadable host refuses nothing."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",
@@ -381,17 +419,23 @@ def h3_diffusers_preload_host_shortfall(env: Optional[dict] = None) -> Optional[
     ):
         return None
     try:
-        floor_gb = h3_diffusers_min_host_ram_gb()
+        resident_floor = h3_whole_set_host_ram_gb() if whole_set_resident else None
+        floor_gb = h3_diffusers_min_host_ram_gb() if resident_floor is None else resident_floor
         total_gb = h3_host_total_bytes() / 1_000_000_000
         capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
     except Exception:  # noqa: BLE001 - a probe must never refuse a load it cannot size
         return None
     if max(total_gb, capacity_gb) + 0.5 >= floor_gb:
         return None
+    why = (
+        "its text encoder and denoiser weights stay in host RAM between steps"
+        if resident_floor is None
+        else "the load builds its video decoder there before moving it to the GPU"
+    )
     return (
-        f"MiniMax-H3 needs about {floor_gb:.0f} GB of system RAM to render at any resolution (its text encoder and "
-        f"denoiser weights stay in host RAM between steps); this machine has {total_gb:.1f} GB in total, so it was not "
-        f"downloaded or loaded.{h3_gguf_host_advice(h3_gguf_host_room_bytes())}"
+        f"MiniMax-H3 needs about {floor_gb:.0f} GB of system RAM to render at any resolution ({why}); this "
+        f"machine has {total_gb:.1f} GB in total, so it was not downloaded or loaded."
+        + h3_gguf_host_advice(h3_gguf_host_room_bytes())
     )
 
 
