@@ -433,6 +433,10 @@ def _block_swap(plan, monkeypatch):
         monkeypatch,
         "resolve_auto_block_swap",
         "_BLOCK_SWAP_PLANNER_KEYS",
+        "_LAST_AUTO_PLAN",
+        "_plan_with_fewest_slots",
+        "expert_lora_shortfall_note",
+        "expert_lora_rank_cap",
         extra = {
             "__name__": "_quiet_block_swap_pkg.loader_utils",
             "__package__": "_quiet_block_swap_pkg",
