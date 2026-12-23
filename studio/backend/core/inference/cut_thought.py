@@ -363,6 +363,7 @@ def with_newest_notes_alone(messages: list[dict]) -> list[dict]:
 
 
 _ENDS = re.compile(r'"finish_reason"\s*:\s*"')
+_CUT_FINISH = re.compile(r'("finish_reason"\s*:\s*)"length"')
 _THINKS = re.compile(r'"reasoning_content"\s*:\s*"[^"]')
 _NEXT_PART = 'data: {"choices": [{"index": 0, "delta": {"reasoning_content": "\\n\\n"}}]}'
 
@@ -400,7 +401,7 @@ def read_on(
     usage)`` gives the stream of the request that takes it up and the tokens spent on the way
     there, or None. The caller reads one reply; the lines that end a cut stream are held back, and
     the last ones count all of it."""
-    tokens, timings, begins = 0, {}, False
+    tokens, timings, begins, answering = 0, {}, False, False
     while True:
         lines, ending, buffer = [], [], ""
         for chunk in chunks:
@@ -426,6 +427,9 @@ def read_on(
                 said += delta.get("content") or ""
                 finish = choice.get("finish_reason") or finish
         spent = usage.get("completion_tokens") or own.get("predicted_n") or 0
+        if answering and finish == "length" and not (thought + said).strip():
+            # Asked to go on, the model added nothing a reader sees: the answer was complete.
+            ending = [_CUT_FINISH.sub(r'\1"stop"', line) for line in ending]
         more = None
         if finish == "length" and spent and (said.strip() or (thoughts and thought.strip())):
             more = reopen(thought, said, {**usage, "completion_tokens": spent})
@@ -433,7 +437,7 @@ def read_on(
             for line in ending:
                 yield f"{_with_earlier(line, tokens, timings) if tokens else line}\n"
             return
-        begins = not said
+        begins, answering = not said, bool(said)
         chunks, notes = more
         tokens += spent + notes
         for key in ("predicted_n", "predicted_ms"):

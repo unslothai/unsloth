@@ -384,9 +384,20 @@ def test_without_tools_a_long_answer_is_finished(monkeypatch, thinks):
         assert last["content"].startswith("In part p0, line 0") and last["content"].endswith(
             text[-1000:]
         )
-        assert _count(payload["messages"]) <= 4096 - llama_cpp._reply_floor(4096)
+        # The notes of a thought before it stay whole.
+        assert _count(payload["messages"]) <= 4096 - 4096 // 4 * (1 - thinks) - 256 * thinks
     assert meta["finish_reason"] == "stop"
     assert meta["usage"]["completion_tokens"] == 7 * 2500 + thinks * (_count_of_cut() + 9)
+
+
+def test_without_tools_a_request_that_adds_nothing_ends_the_answer(monkeypatch):
+    """Some models write only markup a reader never sees once the answer is complete."""
+    silent = [_sse({"content": ""}), _finish("length"), _usage(260), _done()]
+    text, told = _told("p0")
+    payloads, texts, meta = _plain(monkeypatch, [told, silent])
+    assert len(payloads) == 2 and texts[-1] == text
+    assert meta["finish_reason"] == "stop"
+    assert meta["usage"]["completion_tokens"] == 2500 + 260
 
 
 def test_without_tools_an_answer_without_end_stops(monkeypatch):
