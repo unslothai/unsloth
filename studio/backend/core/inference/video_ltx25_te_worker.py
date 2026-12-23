@@ -2148,6 +2148,30 @@ def _bind_device(config: dict) -> None:
     torch.cuda.set_device(index)
 
 
+def _resend_unshared_replies(queue: Any) -> None:
+    """Send a reply as plain bytes when torch cannot share its tensors. That fails in the queue's own thread, after
+    ``put`` returned, and drops the reply: the server would wait for it for ever. Seen where the temporary folder's
+    path leaves no room for a socket name. Call before the first ``put``."""
+    report = getattr(queue, "_on_queue_feeder_error", None)
+
+    def resend(exc: BaseException, reply: Any) -> None:
+        if isinstance(reply, dict) and reply.get("type") == "embeds" and "inline_rows" not in reply:
+            print(
+                f"video.ltx25_te: the prompt's tensors could not be shared ({exc}); sending them as bytes",
+                file = sys.stderr,
+                flush = True,
+            )
+            _send_inline(queue, reply, _reply_rows(reply))
+        elif report is not None:
+            report(exc, reply)
+
+    queue._on_queue_feeder_error = resend
+
+
+def _reply_rows(reply: dict) -> list:
+    return reply["rows"] if "rows" in reply else [(reply["embeds"], reply["mask"])]
+
+
 def _send_conditioning(queue: Any, reply: dict) -> None:
     """Keep oversized replies off /dev/shm: torch's feeder-thread shm sharing drops them silently when it fails."""
     if sys.platform == "linux" and os.environ.get("UNSLOTH_LTX25_SHM_GUARD", "").strip() != "0":
@@ -2156,7 +2180,7 @@ def _send_conditioning(queue: Any, reply: dict) -> None:
         except OSError:
             pass
         else:
-            rows = reply["rows"] if "rows" in reply else [(reply["embeds"], reply["mask"])]
+            rows = _reply_rows(reply)
             unit = max(1, fs.f_frsize)
             blocks = sum(-(-t.untyped_storage().nbytes() // unit) for row in rows for t in row)
             if blocks + 1 > fs.f_bavail:
@@ -2190,6 +2214,7 @@ def _send_inline(queue: Any, reply: dict, rows: list) -> None:
 def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None:
     if _BACKEND_PATH not in sys.path:
         sys.path.insert(0, _BACKEND_PATH)
+    _resend_unshared_replies(resp_queue)
     try:
         _activate_sidecar(config.get("venv_dir") or "")
         _bind_device(config)
