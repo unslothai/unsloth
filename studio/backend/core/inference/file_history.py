@@ -281,6 +281,7 @@ class FileHistory:
         snap: dict,
         paths: Optional[set] = None,
         complete: bool = True,
+        budget: Optional[list] = None,
     ) -> dict:
         """Bring the known state up to ``snap``: rel -> (old, new), either side None when absent.
         ``paths`` limits the sync to those names (edit_file knows its one file); ``complete`` says
@@ -295,7 +296,7 @@ class FileHistory:
             is None
         )
         # Per sync, not only the baseline: one call writing thousands of large files must not copy them all.
-        budget = [BASELINE_BUDGET_BYTES if first else CALL_BUDGET_BYTES]
+        budget = budget or [BASELINE_BUDGET_BYTES if first else CALL_BUDGET_BYTES]
         changes: dict = {}
         names = snap.keys() if first or paths is None else paths
         for rel in names:
@@ -348,7 +349,7 @@ class FileHistory:
             # and overwrites the user's later edit, or takes this chat's own write for the user's.
             missed = {rel for rel in state if rel not in snap}
             if missed:
-                changes.update(self._sync(workdir, _probe(workdir, missed), missed))
+                changes.update(self._sync(workdir, _probe(workdir, missed), missed, budget = budget))
         return changes
 
     def _walk_sync(
@@ -613,23 +614,39 @@ class FileHistory:
         # another chat's call ran (ambiguous) are either chat's, so never ours to undo.
         mixed: set = set()
         left: dict = {}
+        since: dict = {}  # rel -> the checkpoint someone else's text was first seen in it
+        wrote: dict = {}
         steps = self._db.execute(
-            "SELECT c.id, c.ambiguous OR c.chat_id IS NOT ?, fv.rel_path,"
-            " fv.before_kind || COALESCE(fv.before_blob, ''), fv.after_kind || COALESCE(fv.after_blob, '')"
-            " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.workdir=? AND c.id>=?"
             # Untracked versions all look alike, so another writer's counts by its own row.
-            " AND (c.chat_id=? OR fv.after_kind='untracked') ORDER BY c.id",
-            (chat_id, workdir, min(first.values()), chat_id),
+            "SELECT c.id, c.chat_id IS ? OR fv.after_kind='untracked', c.ambiguous OR c.chat_id IS NOT ?,"
+            " fv.rel_path, fv.before_kind || COALESCE(fv.before_blob, ''),"
+            " fv.after_kind || COALESCE(fv.after_blob, '')"
+            " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.workdir=? AND c.id>=?"
+            " ORDER BY c.id",
+            (chat_id, chat_id, workdir, min(first.values())),
         )
         for checkpoint, group in groupby(steps, key = lambda step: step[0]):
-            call = [step[1:] for step in group if step[2] in first and first[step[2]] <= checkpoint]
-            for foreign, rel, before, after in call:
+            starts = []
+            for _, counts, foreign, rel, before, after in group:
+                if rel not in first or first[rel] > checkpoint:
+                    continue
+                if foreign:
+                    since.setdefault(rel, checkpoint)
+                if not counts:
+                    continue
                 if foreign or left.setdefault(rel, before) != before:
                     mixed.add(rel)
+                elif rel not in mixed:
+                    since.pop(rel, None)
                 left[rel] = after
-            # A call that deleted such a file may have moved its text into any file it wrote.
-            if any(rel in mixed and after == "absent" for _, rel, _, after in call):
-                mixed.update(rel for _, rel, _, after in call if after != "absent")
+                if after != "absent":
+                    wrote[rel] = checkpoint
+                elif rel in mixed:
+                    starts.append(since.setdefault(rel, checkpoint))
+            # Once such a file is deleted, any file written since may be where its text was moved.
+            for rel in [rel for rel, at in wrote.items() if starts and at >= min(starts)]:
+                mixed.add(rel)
+                since.setdefault(rel, min(starts))
         return mixed
 
     # Retention

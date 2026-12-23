@@ -710,3 +710,74 @@ def test_a_write_past_the_walk_cap_is_still_the_chats_own(chat, monkeypatch):
 
     assert _rewind(history, ["u1", "u2"]).restored == ["src/keep.txt"]
     assert keep.read_text(encoding = "utf-8") == "v0\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
+@pytest.mark.parametrize("by_hand", ["original\n", "one\nadded by hand\n"])
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [("u2", "cp draft.md final.md; mv draft.md unsloth-tmp/")],
+        [("u2", "cp draft.md final.md"), ("u2", "mv draft.md unsloth-tmp/")],
+        [("u2", "cp draft.md final.md"), ("u3", "mv draft.md unsloth-tmp/")],
+        [("u2", "mv draft.md final.md")],
+        [
+            ("u2", "cat plain.md draft.md > part.md"),
+            ("u2", "mv part.md final.md"),
+            ("u3", "mv draft.md unsloth-tmp/"),
+        ],
+    ],
+    ids = ["one call", "two calls", "two turns", "shell move", "through another file"],
+)
+def test_hand_written_text_copied_before_its_file_was_deleted_is_kept(chat, by_hand, calls):
+    workdir, history = chat
+    (workdir / "unsloth-tmp").mkdir(exist_ok = True)
+    (workdir / "draft.md").write_text("original\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("draft.md", "original", "one")
+    _edit("plain.md", "", "the model's\n")
+    (workdir / "draft.md").write_text(by_hand, encoding = "utf-8")
+    for turn, command in calls:
+        file_history.set_turn("chat-1", turn)
+        _terminal(command)
+    assert not (workdir / "draft.md").exists()
+
+    report = _rewind(history, ["u1", "u2", "u3"])
+    assert (workdir / "final.md").read_text(encoding = "utf-8").endswith(by_hand)
+    assert report.conflicts == ["draft.md", "final.md"] and report.deleted == ["plain.md"]
+
+
+def test_a_capped_walk_stores_at_most_one_byte_budget(chat, monkeypatch):
+    workdir, history = chat
+    (workdir / "src").mkdir()
+    for name in ("top.bin", "src/deep.bin"):
+        (workdir / name).write_bytes(b"0")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "", "a\n")
+    monkeypatch.setattr(tools, "_MAX_HISTORY_DIRS", 1)
+    monkeypatch.setattr(file_history, "CALL_BUDGET_BYTES", 1500)
+    code = "for c, n in ('t', 'top.bin'), ('d', 'src/deep.bin'): open(n, 'w').write(c * 1000)"
+    execute_tool("python", {"code": code}, session_id = "s")
+    stored = history._db.execute("SELECT COUNT(*) FROM blobs WHERE size=1000").fetchone()[0]
+    assert stored == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
+def test_files_the_chat_made_before_the_hand_edit_or_without_one_are_removed(chat):
+    workdir, history = chat
+    (workdir / "unsloth-tmp").mkdir(exist_ok = True)
+    (workdir / "draft.md").write_text("original\n", encoding = "utf-8")
+    (workdir / "log.md").write_text("log\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("draft.md", "original", "one")
+    _edit("log.md", "log", "model log")
+    _terminal("cp draft.md copy.md")
+    _terminal("mv draft.md unsloth-tmp/")
+    (workdir / "log.md").write_text("by hand\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _terminal("mv log.md unsloth-tmp/")
+
+    report = _rewind(history, ["u1", "u2"])
+    assert report.deleted == ["copy.md"] and report.recreated == ["draft.md"]
+    assert report.conflicts == ["log.md"]
+    assert (workdir / "draft.md").read_text(encoding = "utf-8") == "original\n"
