@@ -21609,7 +21609,7 @@ class DiffusionBackend:
                             else:
                                 images.extend(out)
                                 per_image_seeds.extend(s for _, s in chunk)
-                        chunk_shapes.append(len(chunk))
+                        chunk_shapes.append(1 if zimage_pairs else len(chunk))
                         # a pipeline that never enters the decoder is read once it returns
                         chunk_placements.extend(
                             chunk_placement[:1]

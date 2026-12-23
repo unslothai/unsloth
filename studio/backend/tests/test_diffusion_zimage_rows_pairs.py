@@ -144,7 +144,8 @@ def _solo(monkeypatch, jobs):
 
 def _equal(got, want):
     assert len(got) == len(want)
-    assert all((a == b).all() for a, b in zip(got, want))
+    worst = [int(abs(a.astype(int) - b.astype(int)).max()) for a, b in zip(got, want)]
+    assert not any(worst), worst
 
 
 def test_a_four_image_request_runs_one_whole_image_per_card(monkeypatch):
@@ -160,6 +161,19 @@ def test_a_four_image_request_runs_one_whole_image_per_card(monkeypatch):
     assert zs._ROWS_PAIR_ATTR not in pipe.transformer.__dict__
     assert zs._SAMPLES_ATTR not in pipe.transformer.__dict__
     assert pipe.vae.use_slicing is False
+
+
+def test_a_pair_is_recorded_as_single_images(monkeypatch):
+    peaks, shapes = [], []
+    monkeypatch.setattr(D, "_record_peak_probe", lambda *a, **kw: peaks.append(kw["batch_size"]))
+    monkeypatch.setattr(
+        D.compile_cache, "register_shape", lambda ctx, shape, static: shapes.append(shape)
+    )
+    backend, _pipe_, router = _backend(monkeypatch, two_cards = True)
+    _render(backend, batch_size = 2, seed = 5)
+    assert router.stats["pairs_parallel"] == STEPS
+    # each card held one image: a peak stored for two would under-size a later larger render
+    assert peaks == [1] and shapes == [(SIDE, SIDE, 1)]
 
 
 def test_prompts_of_different_lengths_pair_and_each_is_its_solo_render(monkeypatch):
