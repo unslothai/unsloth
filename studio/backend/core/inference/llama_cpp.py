@@ -5630,6 +5630,63 @@ _ONE_CARD_PLAN = threading.local()
 _CPU_REPLAN = threading.local()
 
 
+class _SpillEdgePlan(Exception):
+    """Plan again: at the edge where the weights just fit, ``early`` counted the experts as spilled before the context
+    walk. The next pass asks only whether the weights fit; ``early`` stays only where it costs no context."""
+
+    def __init__(
+        self,
+        early: _one_card.Plan,
+        use_early: bool = False,
+    ):
+        super().__init__(early)
+        self.early = early
+        self.use_early = use_early
+        self.settled = use_early
+
+    def settle(self, plan: _one_card.Plan) -> None:
+        if not self.settled and _spill_edge_keeps_context(self.early, plan):
+            raise _SpillEdgePlan(self.early, use_early = True)
+        self.settled = True
+
+
+def _spill_edge_keeps_context(early: _one_card.Plan, plan: _one_card.Plan) -> bool:
+    """Whether ``early`` keeps ``plan``'s context; a drafter only ``early`` has may take _MTP_SLOT_CTX_TRIM of it."""
+    trim = _MTP_SLOT_CTX_TRIM if early.drafter and not plan.drafter else 0.0
+    return early.ctx >= plan.ctx * (1 - trim)
+
+
+_SPILL_EDGE_PLAN = threading.local()
+
+
+def _plan_again_at_spill_edge(load: Callable):
+    """Counting the experts as spilled changes the slots, the drafter and the KV type, so only a second plan can tell
+    whether it costs context."""
+
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _SpillEdgePlan as again:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info("Load cancelled while Auto planned the experts")
+                            return False
+                        _SPILL_EDGE_PLAN.plan = again
+            finally:
+                _SPILL_EDGE_PLAN.plan = None
+
+    return wrapped
+
+
 def _plan_again_on_one_card(load: Callable):
     """Slots, drafter, projector and KV type are chosen from every card's memory before the placement picks one card."""
 
@@ -40196,6 +40253,7 @@ class LlamaCppBackend:
     @holds_inference
     @_retry_failed_auto_tensor_split
     @_plan_again_on_one_card
+    @_plan_again_at_spill_edge
     def load_model(
         self,
         intent: GgufLoadIntent,
@@ -40451,8 +40509,16 @@ class LlamaCppBackend:
 
             # Stays armed until spawn: a reload prompt beats sizing against a replaced budget.
             _one_card_plan = getattr(_ONE_CARD_PLAN, "plan", None)
+            _spill_edge_plan = getattr(_SPILL_EDGE_PLAN, "plan", None)
+            _spill_edge_weights_only = (
+                _spill_edge_plan is not None and not _spill_edge_plan.use_early
+            )
             # First pass only: a second pass must not undo a cancel.
-            if _one_card_plan is None and not getattr(_CPU_REPLAN, "active", False):
+            if (
+                _one_card_plan is None
+                and _spill_edge_plan is None
+                and not getattr(_CPU_REPLAN, "active", False)
+            ):
                 self._cancel_event.clear()
             # Per attempt: a guard before the first health wait would see the old cancellation.
             self._health_wait_cancelled = False
@@ -41785,6 +41851,7 @@ class LlamaCppBackend:
                 _gemma_mtp_dropped_for_cache = False
                 _gemma_mtp_dropped_win_cuda = False
                 _win_all_moe_mtp_dropped = False
+                _spill_edge_hits: list[bool] = []
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
                 _moe_share: Optional[float] = None
@@ -44196,7 +44263,12 @@ class LlamaCppBackend:
                     def _auto_spills_experts(subset, base: int, frac: float, mtp_bytes) -> bool:
                         """Whether the Auto walk will spill a MoE on ``subset``: at no KV type it can step to does a
                         useful context stay resident beside the weights."""
-                        if explicit_ctx or gpu_memory_mode == "manual" or tensor_parallel:
+                        if (
+                            explicit_ctx
+                            or gpu_memory_mode == "manual"
+                            or tensor_parallel
+                            or _spill_edge_weights_only
+                        ):
                             return False
                         _n = len(subset)
                         _budget = _pool_budget_mib(subset, frac)
@@ -44240,6 +44312,7 @@ class LlamaCppBackend:
                                 kv_type = _t,
                             ):
                                 return False
+                        _spill_edge_hits.append(True)
                         return True
 
                     # Auto drops the drafter rather than trade context or --fit offload for it, priced over
@@ -52346,6 +52419,10 @@ class LlamaCppBackend:
                         (cache_type_kv or "f16") in self._NON_QUANTIZED_KV_TYPES,
                         bool(launch_mmproj_path) and not _mmproj_cpu_pinned,
                     )
+                    if _spill_edge_plan is not None:
+                        _spill_edge_plan.settle(_this_plan)
+                    elif _spill_edge_hits:
+                        raise _SpillEdgePlan(_this_plan)
                     if _one_card_plan is not None:
                         _one_card_plan.settle(None if use_fit else _this_plan)
                         if _auto_pool:

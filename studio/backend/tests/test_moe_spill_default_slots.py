@@ -159,7 +159,8 @@ def test_a_small_card_keeps_its_single_slot(tmp_path, monkeypatch):
 # Free VRAM (MiB) on a 24 GB card where the weights fit and no useful context does, so the experts spill.
 _WEIGHTS_FIT_BUT_SPILL = {
     "qwen4_35b_a3b_q4kxl": (24130, 24160, 24400, 24560),
-    "qwen4_35b_a3b_iq3xxs": (17080, 17200, 17500),
+    # From 17,360 the four-slot plan has more context and stays (test_spill_edge_context).
+    "qwen4_35b_a3b_iq3xxs": (17080, 17200, 17300),
     "gemma4_26b_a4b_q4kxl": (17800, 17900, 18800),
     "qwen36_35b_a3b_q4kxl": (21960, 22000, 22260),
 }
