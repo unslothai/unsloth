@@ -7902,7 +7902,6 @@ export const zhTW = {
       queueStopped: "提示詞佇列已停止",
       queueStoppedDescription: "某個比較步驟失敗，其餘提示詞未傳送。",
       queueProgress: "提示詞 {current} / {total}",
-      queuePaused: "佇列已暫停",
       queuePausedDescription: "無法傳送下一則提示詞。請繼續佇列以重試。",
       messageNotQueued: "訊息未加入佇列",
       messageNotQueuedDescription: "聊天或設定已變更。請重新傳送。",

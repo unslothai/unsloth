@@ -7936,7 +7936,6 @@ export const de = {
       queueStoppedDescription:
         "Ein Vergleichsschritt ist fehlgeschlagen; die übrigen Nachrichten wurden nicht gesendet.",
       queueProgress: "Nachricht {current} / {total}",
-      queuePaused: "Warteschlange pausiert",
       queuePausedDescription: "Die nächste Nachricht konnte nicht gesendet werden. Setze die Warteschlange fort, um es erneut zu versuchen.",
       messageNotQueued: "Nachricht wurde nicht eingereiht",
       messageNotQueuedDescription: "Der Chat oder die Einstellungen haben sich geändert. Sende sie erneut.",

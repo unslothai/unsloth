@@ -8259,7 +8259,6 @@ export const id = {
       queueStoppedDescription:
         "Satu langkah perbandingan gagal; prompt yang tersisa tidak dikirim.",
       queueProgress: "Prompt {current} / {total}",
-      queuePaused: "Antrean dijeda",
       queuePausedDescription: "Prompt berikutnya tidak dapat dikirim. Lanjutkan antrean untuk mencoba lagi.",
       messageNotQueued: "Pesan tidak dimasukkan ke antrean",
       messageNotQueuedDescription: "Obrolan atau pengaturan berubah. Kirim lagi.",

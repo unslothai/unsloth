@@ -7946,7 +7946,6 @@ export const fr = {
       queueStoppedDescription:
         "Une étape de comparaison a échoué ; les messages restants n'ont pas été envoyés.",
       queueProgress: "Message {current} / {total}",
-      queuePaused: "File d'attente en pause",
       queuePausedDescription: "Le message suivant n'a pas pu être envoyé. Reprenez la file d'attente pour réessayer.",
       messageNotQueued: "Le message n'a pas été mis en file d'attente",
       messageNotQueuedDescription: "Le chat ou les paramètres ont changé. Envoyez-le à nouveau.",

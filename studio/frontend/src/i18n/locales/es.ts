@@ -7931,7 +7931,6 @@ export const es = {
       queueStoppedDescription:
         "Falló un paso de la comparación; los mensajes restantes no se enviaron.",
       queueProgress: "Mensaje {current} / {total}",
-      queuePaused: "Cola en pausa",
       queuePausedDescription: "No se ha podido enviar el siguiente mensaje. Reanuda la cola para volver a intentarlo.",
       messageNotQueued: "El mensaje no se ha añadido a la cola",
       messageNotQueuedDescription: "El chat o los ajustes han cambiado. Envíalo de nuevo.",

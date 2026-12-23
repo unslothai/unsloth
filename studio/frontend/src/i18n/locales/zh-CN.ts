@@ -7726,7 +7726,6 @@ export const zhCN = {
       queueStopped: "消息队列已停止",
       queueStoppedDescription: "某个对比步骤失败，剩余的提示词未发送。",
       queueProgress: "提示词 {current} / {total}",
-      queuePaused: "队列已暂停",
       queuePausedDescription: "无法发送下一条消息。请恢复队列以重试。",
       messageNotQueued: "消息未加入队列",
       messageNotQueuedDescription: "聊天或设置已更改。请重新发送。",
