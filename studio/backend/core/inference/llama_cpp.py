@@ -15393,6 +15393,30 @@ def _repacked_weight_bytes(
     return sum(size for t, size in rows if t in types), sum(size for _type, size in rows)
 
 
+def _metal_reads_faster_unpacked(model_path: str) -> bool:
+    """Whether the weights left on a Mac's CPU are better not repacked, also when the copies fit in RAM.
+
+    llama.cpp hands prompt batches to Metal only for weights in host memory, which repacked ones are
+    not. M5 Max, prompt / reply tokens per second, repacked then not: gpt-oss-20b (MXFP4 experts on the
+    CPU) 125 / 39 and 673 / 38, Qwen3.8-27B (33 of 65 layers on the CPU) 47 / 11.3 and 69 / 11.1.
+    Q4_K experts read 2.3 to 3.5 times faster too, but two chats at once wrote slower (81 to 55 with
+    half of Qwen4-35B-A3B on the CPU), so they stay repacked.
+    UNSLOTH_METAL_SPILL_NO_REPACK=0 turns it off."""
+    if str(os.environ.get("UNSLOTH_METAL_SPILL_NO_REPACK", "1")).strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    try:
+        experts, _other = _gguf_weight_types(model_path)
+    except Exception as e:  # noqa: BLE001 -- an unreadable header leaves the launch as it was
+        logger.debug("Expert types unreadable: %s", e)
+        return False
+    return not experts or experts & _REPACK_TYPES_ARM == {_GGML_TYPE_MXFP4}
+
+
 def _igpu_own_memory_mib(gpu_free_mib: int, total_ram_mib: Optional[int]) -> int:
     """Memory an integrated GPU has beyond system RAM, by llama.cpp's common_fit_uma_dedicated rule."""
     if not total_ram_mib or total_ram_mib <= 0:
@@ -42832,6 +42856,8 @@ class LlamaCppBackend:
                 # --fit-target floor from the Metal wired headroom; 0 off Apple Silicon.
                 _metal_fit_target_floor_mib = 0.0
                 _metal_no_repack = False
+                # Part of the model stays on the CPU: repacked weights would keep prompts there too.
+                _metal_spill_no_repack = False
                 _private_host_bytes = 0
                 _metal_too_large_notice: Optional[str] = None
                 # --fit-target headroom for a DSpark/DFlash sidecar the child's fitter cannot size.
@@ -48265,6 +48291,7 @@ class LlamaCppBackend:
                                 effective_ctx, _fit_ctx_checkpoints
                             )
                             _metal_guard = self._metal_ram_guard(_metal_need_mib)
+                            _metal_spill_no_repack = _metal_guard is not None
                             if _metal_guard is not None:
                                 _metal_no_repack = _metal_guard[1]
                                 if not _caller_owns_budget:
@@ -48275,6 +48302,29 @@ class LlamaCppBackend:
                                     _metal_too_large_notice = self._metal_too_large_message(
                                         _metal_need_mib, self._total_system_memory_mib()
                                     )
+
+                        _metal_spill_no_repack = (
+                            not _paravirtual_cpu_forced
+                            and not _device_selection_is_cpu(extra_args, os.environ)
+                            and (
+                                _metal_spill_no_repack
+                                or (
+                                    gpu_memory_mode == "manual"
+                                    and (
+                                        n_cpu_moe > 0
+                                        or (
+                                            gpu_layers >= 0
+                                            and not (self.n_layers and gpu_layers >= self.n_layers)
+                                        )
+                                    )
+                                )
+                                or _expert_spill_places_tensors_on_cpu(extra_args, os.environ)
+                                or not _layer_count_keeps_every_layer_on_gpu(
+                                    extra_args, os.environ, self.n_layers
+                                )
+                            )
+                            and _metal_reads_faster_unpacked(model_path)
+                        )
 
                         # The resident raise below needs an enumerated GPU, which Metal is not. The context is
                         # final here, so the larger compute buffers never shorten it.
@@ -53415,14 +53465,16 @@ class LlamaCppBackend:
                 cmd.extend(_integrity_flags)
                 # Ahead of the user's arguments, so their --repack still wins.
                 if (
-                    _metal_no_repack
+                    (_metal_no_repack or _metal_spill_no_repack)
                     and server_caps.get("supports_no_repack")
                     and not str(os.environ.get("LLAMA_ARG_REPACK") or "").strip()
                 ):
                     cmd.append("--no-repack")
                     logger.info(
-                        "Metal: this model does not fit in RAM, so the experts left on the CPU stay "
-                        "mapped from the file instead of being copied (--no-repack)."
+                        "Metal: the weights left on the CPU are not repacked (--no-repack): %s.",
+                        "their copies would not fit in RAM"
+                        if _metal_no_repack
+                        else "Metal can then compute long prompts for them",
                     )
                 offload_overridden = _extra_args_set_any_flag(
                     extra_args, _GPU_OFFLOAD_OVERRIDE_FLAGS
