@@ -674,6 +674,31 @@ def test_pages_read_to_the_end_share_a_line():
     assert line.count("https://") == last - first + 1 > 4
 
 
+def test_long_addresses_on_a_shared_line_stay_whole():
+    long = "https://example.org/" + "archive/" * 20
+    pages = [call(i, body = f"Entry {i} is short.", url = f"{long}{i}") for i in range(4)]
+    exchanges = turn_record._exchanges([message for pair in pages for message in pair])
+    lines, _ = turn_record._progress(exchanges, [])
+    (line,) = turn_record._call_lines(lines, {i: lines[i].text for i in range(4)})
+    assert all(f"{long}{i}" in line for i in range(4))
+
+
+def test_values_asked_for_under_a_label_every_page_has_are_kept():
+    def report(index):
+        odd = "A heron nests above the turbine hall.\n\n" if index == 3 else ""
+        return (
+            f"Revenue: {index * 37 + 401} million\n\n{odd}Report status: final\n\n"
+            f"Budget: approved\n\n" + "The board met and closed the books as usual.\n" * 40
+        )
+
+    pages = [call(i, body = report(i), url = f"https://example.org/report-{i}") for i in range(12)]
+    record, prompts, resets = loop("List revenue for each report.", pages)
+    assert resets
+    everything = "\n".join(str(message["content"]) for message in prompts[-1])
+    assert [i for i in range(12) if f"Revenue: {i * 37 + 401} million" not in everything] == []
+    assert "heron" in everything
+
+
 @pytest.mark.parametrize("logs, context_length", [(12, 8192), (20, 8192), (40, 16384)])
 def test_the_one_line_that_matters_in_each_of_many_logs_is_quoted(logs, context_length):
     record, prompts, resets = loop(

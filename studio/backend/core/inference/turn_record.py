@@ -51,6 +51,7 @@ _SENTENCE = re.compile(r".+?(?:[.!?。！？](?=\s|$)|$)", re.DOTALL)
 _OWN = "You wrote:"
 _SENTENCES = re.compile(r"[;\n；]|[.?!。？！](?=\s|$)")
 _ITEMS = re.compile(r"[,、，]|\b(?:and|or|then)\b", re.IGNORECASE)
+_LABELLED = re.compile(r"^([^:：=|\n]{1,60})[:：=|][ \t]*\S", re.MULTILINE)
 _EXIT = re.compile(r"\AExit code (-?\d+):")
 _CUT_NOTICE = re.compile(
     r"\n\n\.\.\. \((?:truncated to \d|tool result truncated to |\d+ chars total\. )"
@@ -250,7 +251,7 @@ class _Line(NamedTuple):
     text: str
     brief: str
     above: str = ""
-    # The address of a page that was read to its end in one go.
+    # The whole address of a page that was read to its end in one go.
     page: str = ""
 
 
@@ -302,7 +303,7 @@ def _progress(dropped: list[_Exchange], live: list[_Exchange]) -> tuple[list[_Li
             text += "; the next read is below"
         elif every[-1][1] is not None:
             text += f'; to read on, use "start": {every[-1][1]}'
-        whole = url[:120] if every == [[0, None]] and url not in still else ""
+        whole = url if every == [[0, None]] and url not in still else ""
         lines[index] = _Line(text, f"web_search {url[:120]}: read {_span_text(gone)}", page = whole)
     return lines, source_of
 
@@ -569,6 +570,14 @@ def _ranked(units: list[_Unit], items: list[frozenset]) -> tuple[list[_Unit], in
 def _extra_words(text: str, item: frozenset) -> int:
     best = max(text.split("\n"), key = lambda line: len(_features(line, item)))
     return sum(type(feature) is str for feature in _features(best) - item)
+
+
+def _gives_value(unit: _Unit) -> bool:
+    """Whether a line is "<asked>: value", which differs from page to page though its label does not."""
+    return any(
+        _features(line[1].lstrip("|"), unit.features)
+        for line in _LABELLED.finditer(_URL.sub("", unit.text))
+    )
 
 
 def _standing_out(units: list[_Unit]) -> list[_Unit]:
@@ -890,8 +899,10 @@ class _Draft:
         units = _units(dropped, source_of, self._wanted, visible)
         ranked, leads = _ranked(units, self._items)
         unusual = _standing_out(units)
+        common: list[_Unit] = []
         if unusual:
             telling = _telling(units)
+            common = [u for u in ranked if not u.features & telling and _gives_value(u)]
             ranked = [unit for unit in ranked if unit.features & telling]
         host = self._host(dropped)
         name = dropped[-1].name
@@ -930,8 +941,12 @@ class _Draft:
                 len(unit.text) + len(_label(unit, lines, set(listed))) + 4 for unit in picked
             )
             left = spare - taken - len(_UNUSUAL) - 1
-            others = _fill(rest, left, left, 0, lines, listed)[0]
+            others, used = _fill(rest, left, left, 0, lines, listed)
             missing = len(others) < len(rest) or any(unit not in picked for unit in ranked[:leads])
+            # Values under a label every page has, in room nothing else needs.
+            held.update(id(unit) for unit in others)
+            rest = [unit for unit in common if id(unit) not in held]
+            picked = [*picked, *_fill(rest, left - used, left - used, 0, lines, listed)[0]]
             text = _render(len(dropped), lines, listed, picked, recent, searchable, others)
             return text, missing
 
