@@ -308,6 +308,35 @@ def test_two_ggufs_of_one_folder_keep_their_own_scores(tmp_path):
         assert model.GetScore(3) == score
 
 
+@pytest.mark.parametrize("original", [False, True])
+def test_a_save_without_tokenizer_model_removes_only_a_rebuilt_one(tmp_path, original):
+    # The converter would read the vocabulary of the model that was saved into this folder before.
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast
+
+    _, saved = _save_sentencepiece(tmp_path)
+    if original:
+        saved.write_bytes(b"original")
+    other = PreTrainedTokenizerFast(tokenizer_object = Tokenizer(models.BPE({"a": 0}, [])))
+    other.save_pretrained(str(saved.parent))
+    assert saved.exists() is original
+
+
+def test_a_tokenizer_saved_back_keeps_its_own_rebuilt_model(tmp_path):
+    import shutil
+
+    from transformers import AutoTokenizer
+
+    _, saved = _save_sentencepiece(tmp_path)
+    want, used = saved.read_bytes(), tmp_path / "used"
+    shutil.copytree(saved.parent, used)
+    (used / "tokenizer.model").write_bytes(want + b"\x00")  # rebuilt for another model
+    tokenizer = AutoTokenizer.from_pretrained(str(saved.parent))
+    for folder in (saved.parent, used):
+        tokenizer.save_pretrained(str(folder))
+        assert (folder / "tokenizer.model").read_bytes() == want
+
+
 def test_without_the_gguf_reader_no_save_is_hooked(tmp_path, monkeypatch):
     _write(tmp_path / "m.gguf", {"general.architecture": "llama"})
     monkeypatch.setattr(gp, "_gguf_tokenizer_mapping", lambda: None)

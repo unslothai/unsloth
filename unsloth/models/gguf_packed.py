@@ -3457,6 +3457,12 @@ def _save_gguf_sentencepiece_models():
             if path not in files and write_gguf_sentencepiece_model(self, path + ".tmp"):
                 os.replace(path + ".tmp", path)
                 files = tuple(files) + (path,)
+            if path not in files and _is_rebuilt_sentencepiece_model(path):
+                own = os.path.join(self.name_or_path or os.devnull, "tokenizer.model")
+                if not os.path.isfile(own):
+                    os.remove(path)
+                elif not os.path.samefile(own, path):
+                    shutil.copyfile(own, path)
         except Exception as error:
             print(
                 f"Unsloth: WARNING: tokenizer.model could not be written from the GGUF ({error}); a GGUF exported "
@@ -3529,6 +3535,16 @@ def _converter_keeps_source_tokenizer():
     return hasattr(llama_cpp, "_patch_source_tokenizer")
 
 
+_REBUILT_SENTENCEPIECE_PREFIX = b"unsloth_gguf"
+
+
+def _is_rebuilt_sentencepiece_model(path):
+    if not os.path.isfile(path):
+        return False
+    with open(path, "rb") as f:
+        return _REBUILT_SENTENCEPIECE_PREFIX in f.read()
+
+
 def _write_sentencepiece_model(path, tokens, scores, kinds, add_space_prefix):
     """A sentencepiece `ModelProto` (BPE). GGUF's token types are sentencepiece's own numbers."""
     import struct
@@ -3548,10 +3564,11 @@ def _write_sentencepiece_model(path, tokens, scores, kinds, add_space_prefix):
         return varint(field_number << 3) + varint(int(value))
 
     unknown = kinds.index(2)
-    # trainer_spec: model_type BPE, vocab_size, byte_fallback, unk_id. normalizer_spec: add_dummy_prefix,
-    # remove_extra_whitespaces, escape_whitespaces.
+    # trainer_spec: model_prefix (marks the file as ours), model_type BPE, vocab_size, byte_fallback, unk_id.
+    # normalizer_spec: add_dummy_prefix, remove_extra_whitespaces, escape_whitespaces.
     trainer = (
-        number(3, 2)
+        field(2, _REBUILT_SENTENCEPIECE_PREFIX)
+        + number(3, 2)
         + number(4, len(tokens))
         + number(35, kinds.count(6) == 256)
         + number(40, unknown)
