@@ -12681,8 +12681,9 @@ _MOE_CACHE_DEVICE_ENV = "LLAMA_MOE_CACHE_DEVICE"
 _MOE_CACHE_MAPPING_ENVS = (_MOE_CACHE_DEVICE_ENV, _MOE_CACHE_MATERIALIZE_ENV)
 # llama.cpp checks the expert copy against free RAM only at load, not the prompt cache that grows later.
 _MOE_CACHE_COPY_RAM_ENV = "UNSLOTH_MOE_CACHE_COPY_RAM"
+# Per-expert scales keep these on host lookups, so llama.cpp copies few or none of their experts.
 _MOE_CACHE_HOST_LOOKUP_ARCHS = frozenset({"gemma4", "inkling2", "inkling2_loop"})
-# llama-server's host RAM beside the experts, projector, prompt cache and checkpoints: measured 1.1-3.1 GB.
+# llama-server's host RAM, checkpoints included, beside experts, projector and prompt cache: measured 1.1-3.1 GB.
 _MOE_CACHE_COPY_SERVER_MIB = 3072
 _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB = 512
 # "on" prices the rollback copies for a dense / hybrid in-file MTP head again.
