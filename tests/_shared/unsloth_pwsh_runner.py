@@ -33,9 +33,11 @@ def _pwsh_cache_dir() -> str:
 
 
 def pwsh_env(env: dict | None = None) -> dict:
-    """Copy of env (default os.environ) with XDG_CACHE_HOME set to the private pwsh cache."""
+    """Copy of env (default os.environ) with XDG_CACHE_HOME set to the private pwsh cache, without pytest's test name:
+    a test id that holds a whole script passes Linux's 128 KB limit for one variable, and pwsh cannot start."""
     env = dict(os.environ if env is None else env)
     env["XDG_CACHE_HOME"] = _pwsh_cache_dir()
+    env.pop("PYTEST_CURRENT_TEST", None)
     return env
 
 
