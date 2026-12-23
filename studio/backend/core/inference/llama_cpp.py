@@ -5599,7 +5599,7 @@ def _retry_failed_auto_tensor_split(load: Callable):
 
 
 class _OneCardPlan(Exception):
-    """Plan again on ``card`` alone (None: today's plan); a plan keeping less than ``today`` is dropped."""
+    """Plan again on ``card`` alone (None: today's plan)."""
 
     def __init__(self, card: Optional[int], chosen: int, today: _one_card.Plan):
         super().__init__(card)
@@ -21419,7 +21419,7 @@ class LlamaCppBackend:
                     _one_card.AUTO_ONE_CARD_ENV,
                 )
             return card
-        except Exception as exc:  # noqa: BLE001 -- unknown keeps the ordinary plan
+        except Exception as exc:  # noqa: BLE001
             logger.debug("One-card check failed: %s", exc)
             return None
 
@@ -21438,7 +21438,7 @@ class LlamaCppBackend:
         try:
             from utils.hardware import nvidia
             return nvidia.get_cuda_card_speeds()
-        except Exception as exc:  # noqa: BLE001 -- unknown speeds rank no card
+        except Exception as exc:  # noqa: BLE001
             logger.debug("GPU speed query failed: %s", exc)
             return {}
 
