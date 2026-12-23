@@ -5632,6 +5632,128 @@ _ONE_CARD_PLAN = threading.local()
 _CPU_REPLAN = threading.local()
 
 
+class _SpillEdgePlan(Exception):
+    """Plan again: at the edge where the weights just fit, ``early`` counted the experts as spilled before the context
+    walk, which costs context. The next pass asks only whether the weights fit (``plain``). Then ``early`` is planned with
+    the context and slots of ``plain`` (``asked``); where the expert cache cannot pay for that, one of the two stays."""
+
+    def __init__(
+        self,
+        early: _one_card.Plan,
+        plain: Optional[_one_card.Plan] = None,
+        asked: Optional[_one_card.Plan] = None,
+        use_early: bool = False,
+        ubatch: int = 0,
+        kv_type: Optional[str] = None,
+    ):
+        super().__init__(early)
+        self.early = early
+        self.ubatch = ubatch
+        self.kv_type = kv_type
+        self.plain = plain
+        self.asked = asked
+        self.use_early = use_early
+        self.settled = use_early
+
+    @property
+    def weights_only(self) -> bool:
+        return not (self.use_early or self.asked)
+
+    def settle(
+        self,
+        plan: _one_card.Plan,
+        cache_ctx: Callable[[], int] = lambda: 0,
+        kv_type: Optional[str] = None,
+    ) -> None:
+        """``cache_ctx``: the longest context up to ``plan``'s that leaves the expert cache llama.cpp's minimum.
+        ``kv_type``: what ``plan`` stepped its KV cache to; a step either plan took leaves the cache more room."""
+        if self.settled:
+            return
+        again = functools.partial(
+            _SpillEdgePlan, self.early, ubatch = self.ubatch, kv_type = self.kv_type or kv_type
+        )
+        if self.asked:
+            held = min(plan.ctx, cache_ctx()) if plan.keeps(self.asked) else 0
+            if held < plan.ctx:
+                if held >= max(self.early.ctx, self.plain.ctx * (1 - _SPILL_EDGE_CTX_TRIM)):
+                    raise again(self.plain, self.asked._replace(ctx = held))
+                raise again(self.plain, use_early = _spill_edge_keeps_context(self.early, self.plain))
+        elif self.plain is None:
+            if self.early.ctx >= plan.ctx:
+                raise again(plan, use_early = True)
+            asked = _one_card.Plan(
+                plan.ctx,
+                max(plan.slots, self.early.slots),
+                True,
+                self.early.full_kv and plan.full_kv,
+                self.early.gpu_projector and plan.gpu_projector,
+            )
+            raise again(plan, asked)
+        self.settled = True
+
+
+# Share of the context the plan with the drafter may give up for the expert cache's minimum.
+_SPILL_EDGE_CTX_TRIM = 0.25
+# Kept free over DFlash's --fit-target. With 64 an RTX 3060 had 215 MiB left at the lowest, its context full (without
+# the longer context 141): UD-IQ2_XXS, 11,788 MiB free.
+_SPILL_EDGE_RESERVE_MIB = 128
+
+
+def _spill_edge_keeps_context(early: _one_card.Plan, plan: _one_card.Plan) -> bool:
+    """Whether ``early`` keeps ``plan``'s context; a drafter only ``early`` has may take _MTP_SLOT_CTX_TRIM of it.
+    ``plan`` never costs a slot: on two cards that context also moved experts off the GPUs, with no expert cache."""
+    if plan.slots < early.slots:
+        return True
+    trim = _MTP_SLOT_CTX_TRIM if early.drafter and not plan.drafter else 0.0
+    return early.ctx >= plan.ctx * (1 - trim)
+
+
+def _largest_step(
+    ctx: int,
+    fits: Callable[[int], bool],
+    step: int = 256,
+) -> int:
+    """The longest context up to ``ctx`` that ``fits``, in whole steps; 0 when none does."""
+    if fits(ctx):
+        return ctx
+    lo, hi = 0, (ctx - 1) // step
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if fits(mid * step) else (lo, mid - 1)
+    return lo * step
+
+
+_SPILL_EDGE_PLAN = threading.local()
+
+
+def _plan_again_at_spill_edge(load: Callable):
+    """Counting the experts as spilled changes the slots, the drafter and the KV type, so only a second plan can tell
+    whether it costs context."""
+
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _SpillEdgePlan as again:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info("Load cancelled while Auto planned the experts")
+                            return False
+                        _SPILL_EDGE_PLAN.plan = again
+            finally:
+                _SPILL_EDGE_PLAN.plan = None
+
+    return wrapped
+
+
 def _plan_again_on_one_card(load: Callable):
     """Slots, drafter, projector and KV type are chosen from every card's memory before the placement picks one card."""
 
@@ -32190,10 +32312,14 @@ class LlamaCppBackend:
         table = self._gguf_tensor_table(model_path)
         if n_experts <= 1 or n_used <= 0 or not table:
             return 0
+        # The embedded MTP blocks come last, and llama.cpp gives the target's cache none of their experts.
+        first_mtp = (getattr(self, "_n_layers", None) or 0) - (
+            getattr(self, "_nextn_predict_layers", None) or 0
+        )
         layers: dict[int, list[tuple[str, int]]] = {}
         for name, size in table.items():
             match = re.fullmatch(r"blk\.(\d+)\.(ffn_\w+_exps\.weight)", name)
-            if match:
+            if match and int(match.group(1)) < first_mtp:
                 layers.setdefault(int(match.group(1)), []).append((match.group(2), size))
         start, end = getattr(self, "_loop_start", None), getattr(self, "_loop_end", None)
         count = getattr(self, "_loop_count", None) or 1
@@ -40773,6 +40899,7 @@ class LlamaCppBackend:
     @_retry_failed_auto_tensor_split
     @_plan_again_with_inkling_mask
     @_plan_again_on_one_card
+    @_plan_again_at_spill_edge
     def load_model(
         self,
         intent: GgufLoadIntent,
@@ -41031,8 +41158,17 @@ class LlamaCppBackend:
 
             # Stays armed until spawn: a reload prompt beats sizing against a replaced budget.
             _one_card_plan = getattr(_ONE_CARD_PLAN, "plan", None)
+            _spill_edge_plan = getattr(_SPILL_EDGE_PLAN, "plan", None)
+            _spill_edge_weights_only = (
+                _spill_edge_plan is not None and _spill_edge_plan.weights_only
+            )
+            _spill_edge_asked = None if _spill_edge_plan is None else _spill_edge_plan.asked
             # First pass only: a second pass must not undo a cancel.
-            if _one_card_plan is None and not getattr(_CPU_REPLAN, "active", False):
+            if (
+                _one_card_plan is None
+                and _spill_edge_plan is None
+                and not getattr(_CPU_REPLAN, "active", False)
+            ):
                 self._cancel_event.clear()
             # Per attempt: a guard before the first health wait would see the old cancellation.
             self._health_wait_cancelled = False
@@ -42393,6 +42529,7 @@ class LlamaCppBackend:
                 _gemma_mtp_dropped_for_cache = False
                 _gemma_mtp_dropped_win_cuda = False
                 _win_all_moe_mtp_dropped = False
+                _spill_edge_hits: list[bool] = []
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
                 _moe_share: Optional[float] = None
@@ -44808,8 +44945,15 @@ class LlamaCppBackend:
                     def _auto_spills_experts(subset, base: int, frac: float, mtp_bytes) -> bool:
                         """Whether the Auto walk will spill a MoE on ``subset``: at no KV type it can step to does a
                         useful context stay resident beside the weights."""
-                        if explicit_ctx or gpu_memory_mode == "manual" or tensor_parallel:
+                        if (
+                            explicit_ctx
+                            or gpu_memory_mode == "manual"
+                            or tensor_parallel
+                            or _spill_edge_weights_only
+                        ):
                             return False
+                        if _spill_edge_asked:
+                            return True
                         _n = len(subset)
                         _budget = _pool_budget_mib(subset, frac)
                         for _t in (None, *(_KV_STEP_TYPES if _kv_can_step() else ())):
@@ -44852,6 +44996,7 @@ class LlamaCppBackend:
                                 kv_type = _t,
                             ):
                                 return False
+                        _spill_edge_hits.append(True)
                         return True
 
                     # Auto drops the drafter rather than trade context or --fit offload for it, priced over
@@ -45996,6 +46141,12 @@ class LlamaCppBackend:
                             0.0 if _experts_spill else 1.0,
                             slots_from_default = True,
                         )
+                        if _spill_edge_asked and _spill_slots is not None:
+                            _spill_slots = (
+                                _spill_edge_asked.slots
+                                if _spill_edge_asked.slots < n_parallel
+                                else None
+                            )
                     if _spill_slots is not None:
                         logger.info(
                             "Auto: serving slots reduced %d -> %d; the MoE experts spill to host "
@@ -46340,7 +46491,9 @@ class LlamaCppBackend:
                             _qwen4_spills = False
                             for n_gpus, subset in _subsets:
                                 capped = _auto_fit(n_gpus, subset, effective_ctx)
-                                if capped is None:
+                                if capped is None or (
+                                    _spill_edge_asked and capped < _spill_edge_asked.ctx
+                                ):
                                     continue
                                 if _spill_reach := _qwen4_spill_reach(
                                     capped,
@@ -47065,6 +47218,8 @@ class LlamaCppBackend:
                                         "the expert cache, which takes the VRAM the smaller KV cache "
                                         f"frees ({_FLASHNEXT_CACHE_KV_ENV}=off keeps f16)."
                                     )
+                            if _spill_edge_asked:
+                                _kv_step_chosen = _spill_edge_plan.kv_type
                             if _kv_step_chosen is not None:
                                 cache_type_kv = _scratch_cache_type_kv = _kv_step_chosen
                             if (
@@ -47334,6 +47489,19 @@ class LlamaCppBackend:
                                 )
                         else:
                             _auto_walk()
+                            if _spill_edge_asked and _spilled_moe_ctx_at is not None:
+                                _spilled_moe_ctx_at = lambda: _spill_edge_asked.ctx
+                                effective_ctx = _spill_edge_asked.ctx
+                                max_available_ctx = max(max_available_ctx or 0, effective_ctx)
+                                # The micro-batch may not cut this context.
+                                _spilled_ctx_floor = None
+                                _spill_cache_cap.pop("window", None)
+                                logger.info(
+                                    "Auto: %d tokens in %d slot(s) beside the drafter, as many as without "
+                                    "it; the expert cache gives up the VRAM.",
+                                    effective_ctx,
+                                    n_parallel,
+                                )
 
                     elif gpus:
                         logger.debug(
@@ -49035,6 +49203,9 @@ class LlamaCppBackend:
                             # Never takes a spilled MTP below its floor: MTP is worth more decode than the raise.
                             if after is None:
                                 return False
+                            if _spill_edge_asked and ub <= _spill_edge_plan.ubatch:
+                                # The plan this one lengthens reads prompts at this width.
+                                return True
                             kept = (
                                 _MOE_SPILL_CACHE_PARTIAL_MIN_KEPT
                                 if ub == min(_MOE_SPILL_PARTIAL_N_UBATCHES, default = 0)
@@ -52807,6 +52978,24 @@ class LlamaCppBackend:
                         _regrowth_mib,
                         _regrowth_of[1],
                     )
+                _spill_edge_extra_mib = 0.0
+                if _spill_edge_asked and _placed_by_fitter:
+                    # The shares above were priced at the planned margin, the launch keeps this one.
+                    _spill_edge_extra_mib = _SPILL_EDGE_RESERVE_MIB
+                    if self._mtp_draft_gpu_backend(binary) == "cuda":
+                        _spill_edge_extra_mib += max(
+                            0.0,
+                            _dflash_cache_fit_target_mib()
+                            - _LLAMA_FIT_TARGET_DEFAULT_MIB
+                            - _fit_target_delta_mib
+                            - _sidecar_fit_reserve_mib,
+                        )
+                    _fit_target_delta_mib += _spill_edge_extra_mib
+                    if _fit_target_delta_by_idx:
+                        _fit_target_delta_by_idx = {
+                            _idx: _delta + _spill_edge_extra_mib
+                            for _idx, _delta in _fit_target_delta_by_idx.items()
+                        }
                 # Only the fitter sees CUDA's higher free figure. The planner already
                 # priced context, expert placement and host RAM against device-wide free.
                 # Sidecar launches reprice their own reserve at spawn, after this cap.
@@ -53134,6 +53323,35 @@ class LlamaCppBackend:
                         (cache_type_kv or "f16") in self._NON_QUANTIZED_KV_TYPES,
                         bool(launch_mmproj_path) and not _mmproj_cpu_pinned,
                     )
+                    if _spill_edge_plan is not None:
+
+                        def _spill_edge_cache_ctx() -> int:
+                            if not (
+                                _moe_cache_candidate
+                                and _moe_cache_ram_ok
+                                and _placed_by_fitter
+                                and _moe_share is not None
+                                and _moe_expert_bytes > 0
+                            ):
+                                return 0
+                            # llama.cpp fits the cache before the compute buffer lends it anything.
+                            _lent = _raise_borrows if _raise_rides_cache else 0.0
+                            _short = (
+                                _INKLING_CACHE_MIN_MARGIN * self._moe_cache_min_bytes(model_path)
+                                + _spill_edge_extra_mib * 1024 * 1024
+                                - (_moe_share - _lent) * _moe_expert_bytes
+                            )
+                            _held = lambda c: _kv_bytes(c) + _mtp_bytes(c) + _cc_bytes(c)
+                            _full = _held(effective_ctx)
+                            return _largest_step(
+                                effective_ctx, lambda c: _full - _held(c) >= _short
+                            )
+
+                        _spill_edge_plan.settle(_this_plan, _spill_edge_cache_ctx, _kv_step_chosen)
+                    elif _spill_edge_hits:
+                        raise _SpillEdgePlan(
+                            _this_plan, ubatch = n_ubatch or 0, kv_type = _kv_step_chosen
+                        )
                     if _one_card_plan is not None:
                         _one_card_plan.settle(None if use_fit else _this_plan)
                         if _auto_pool:
