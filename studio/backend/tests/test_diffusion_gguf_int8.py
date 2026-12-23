@@ -45,6 +45,14 @@ def test_only_four_bits_and_narrower(gguf_name, taken):
     assert gi8.takes(fam, _target(), gguf_name) is taken
 
 
+def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
+    from core.inference import diffusion_families as families
+
+    loadable = [fam for fam in families._FAMILIES if families.family_gguf_loadable(fam)]
+    taken = {fam.name for fam in loadable if gi8.takes(fam, _target(), "m-Q4_K_M.gguf")}
+    assert taken == {"flux.3-klein", "z-image"}
+
+
 def test_every_other_card_format_and_family_keeps_the_gguf(monkeypatch):
     name, fam = "m-Q4_K_M.gguf", types.SimpleNamespace(name = FAMILY)
     assert gi8.takes(fam, _target(), name)

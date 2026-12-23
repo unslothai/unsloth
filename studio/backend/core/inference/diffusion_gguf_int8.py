@@ -20,6 +20,8 @@ GGUF_INT8_ENV = "UNSLOTH_DIFFUSION_GGUF_INT8"
 # Output error of one FLUX.3 klein Linear against its bf16 weight, GGUF -> the same GGUF through INT8: Q3_K 0.153 -> 0.154,
 # Q4_K 0.076 -> 0.077, Q5_K 0.037 -> 0.039, Q6_K 0.019 -> 0.022.
 MAX_GGUF_BITS = 4
+# Pictures compared with the bf16 model on 8 prompts, at most 0.015 LPIPS behind the stored GGUF. Add a family after that.
+FAMILIES = frozenset({"flux.3-klein", "z-image"})
 STORED_FOR_LORA_REASON = "a LoRA is on, so the GGUF file runs as stored"
 FIRST_START_REASON = (
     "the first load with this card, driver and PyTorch runs the GGUF file as stored. Studio checks its INT8 kernels "
@@ -53,6 +55,7 @@ def takes(fam: Any, target: Any, gguf_filename: Optional[str]) -> bool:
         and getattr(target, "backend", "cuda") == "cuda"
         and getattr(target, "dtype", None) == torch.bfloat16
         and not getattr(fam, "single_file_is_pipeline", False)
+        and family in FAMILIES
         # unrotated INT8 costs accuracy, so only the families with a rotated table
         and int8_convrot_enabled(family)
         and convrot_spec_for_scheme(TQ_INT8, family)[0]
