@@ -1075,11 +1075,7 @@ def test_audiocpp_request_options_merges_prompt_and_extra_options():
         prompt = "form prompt",
         extra_options = {"diarization": True, "return_timestamps": True},
     )
-    assert merged == {
-        "diarization": True,
-        "return_timestamps": True,
-        "prompt": "form prompt",
-    }
+    assert merged == {"diarization": True, "return_timestamps": True, "prompt": "form prompt"}
     # Explicit options["prompt"] takes precedence over form prompt.
     overridden = stt._request_options(
         entry,
