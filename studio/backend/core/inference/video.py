@@ -396,6 +396,7 @@ from .video_minimax_h3_te import (
     h3_te_quant_source,
     h3_te_resident_gb,
 )
+from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
 from .stop_pacing import record_device_event as _record_device_event
 from .stop_pacing import StopRequested, stop_before_calls
 from .video_encode import encode_x264
@@ -20338,6 +20339,7 @@ class VideoBackend:
                 if bg_eager:
                     _settle_bg_compile(bg, i2v = _bg_i2v_render(first_pil, i2v_active))
                 reclaim_offload_host_memory(state.offload_policy, logger = logger)
+                log_h3_qknorm_choice(logger)
                 result = {
                     "mp4_bytes": mp4_bytes,
                     "seed": int(seed),

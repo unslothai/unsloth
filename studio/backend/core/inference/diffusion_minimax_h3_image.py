@@ -4865,12 +4865,13 @@ def resolve_dit_scheme(
         # an RDNA card reads the hosted INT8-ConvRot DiT without torchao (diffusion_minimax_h3_image_rdna)
         if req == "int8" and _rdna_reason(dev, probe = False) is not None:
             return "int8", "int8 requested"
-        # resident only: a streamed int8 DiT drops the route and the load falls back to bf16 shards
+        # streamed placements keep the route unless UNSLOTH_H3_IMAGE_RDNA_STREAM=0 restores resident-only
         if req not in QUANT_SCHEMES and hosted_int8:
             from .diffusion_minimax_h3_image_rdna import rdna_h3_image_auto_reason
             rdna_auto = rdna_h3_image_auto_reason(dev, probe = rdna_probe)
-            if rdna_auto is not None and _int8_dit_stays_resident(
-                vram_gb, width, height, host_gb, te_gb, inflight
+            if rdna_auto is not None and (
+                _rdna_stream_enabled()
+                or _int8_dit_stays_resident(vram_gb, width, height, host_gb, te_gb, inflight)
             ):
                 return "int8", rdna_auto
         return None, "torchao unavailable: bf16"
@@ -5018,6 +5019,17 @@ def _rdna_reason(
 ) -> Optional[str]:
     from .diffusion_minimax_h3_image_rdna import rdna_h3_image_w8a8_reason
     return rdna_h3_image_w8a8_reason(device, dtype, probe = probe)
+
+
+def _rdna_stream_enabled() -> bool:
+    from .diffusion_minimax_h3_image_rdna import rdna_h3_image_stream_enabled
+    return rdna_h3_image_stream_enabled()
+
+
+def _rdna_takes_plan(plan: "H3ImagePlan") -> bool:
+    """Whether the native RDNA route loads this placement. R9700 with 30 GB of RAM, where the text encoder is read from
+    disk for each image: streamed later images 16 to 25 s here, 26 to 27 s on torchao's kernels."""
+    return plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT) or _rdna_stream_enabled()
 
 
 _INT8_RATE_PROBES: dict = {}
@@ -5225,7 +5237,9 @@ def planned_dit_scheme(
 
 
 def _forced_streamed() -> bool:
-    """A forced streamed placement: the native RDNA route (resident only) cannot take the load."""
+    """A forced streamed placement when the native RDNA route is pinned to resident placements."""
+    if _rdna_stream_enabled():
+        return False
     return (os.environ.get(PLACEMENT_ENV) or "").strip().lower() in (PLACE_STREAM, PLACE_SEQUENTIAL)
 
 
@@ -7489,7 +7503,7 @@ def _race_int8_kernel(
         if rdna:
             if ready == len(block_modules) and impls == {"triton"}:
                 race = race_checkpoint_attention(
-                    transformer, saved, dtype, kernel = True, kernel_pair = True
+                    transformer, saved, dtype, kernel = True, device = dev, kernel_pair = True
                 )
             if race is None:
                 record["blocks"] = 0
@@ -7891,7 +7905,8 @@ def stage_minimax_h3_image_downloads(
     except RuntimeError:
         # Defer placement refusal to the loader: it runs after teardown frees the exact budgets.
         return None
-    if rdna_reason is not None and plan.placement not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
+    if rdna_reason is not None and not _rdna_takes_plan(plan):
+        # as the loader decides: the plan must fetch the hosted file it will read, not the bf16 shards
         rdna_reason = None
     if rdna_reason is None and scheme_reason == _rdna_auto_reason_text():
         te_gb_now = te_gb_for(te_scheme)
@@ -8246,8 +8261,8 @@ def load_minimax_h3_image_pipeline(
         **plan_args,
     )
     rdna_streamed = False
-    if rdna_reason is not None and plan.placement not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT):
-        # the native Linears hold their codes as buffers, which the DiT streamers do not move
+    if rdna_reason is not None and not _rdna_takes_plan(plan):
+        # streamed with UNSLOTH_H3_IMAGE_RDNA_STREAM=0
         rdna_reason = None
         rdna_streamed = True
     if rdna_reason is None and scheme_reason == _rdna_auto_reason_text():
@@ -8303,6 +8318,7 @@ def load_minimax_h3_image_pipeline(
                 hf_token = hf_token,
                 cache_dir = cache_dir,
                 local_files_only = local_files_only,
+                keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
                 cancel_event = cancel_event,
                 logger = logger,
             )
@@ -8478,9 +8494,14 @@ def load_minimax_h3_image_pipeline(
     check()
     if text_encoder is not None:
         plan = replan_for_encoder(plan, _module_gb(text_encoder), plan_args)
-        if stats.get("layout") == "hosted_native_w8a8_rdna" and plan.placement not in (
-            PLACE_RESIDENT,
-            PLACE_DIT_RESIDENT,
+        if (
+            stats.get("layout") == "hosted_native_w8a8_rdna"
+            and not _rdna_stream_enabled()
+            and plan.placement
+            not in (
+                PLACE_RESIDENT,
+                PLACE_DIT_RESIDENT,
+            )
         ):
             # the DiT streamers do not move the native Linears' code buffers
             free_module_storage(text_encoder)
