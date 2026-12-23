@@ -614,7 +614,7 @@ def _adapter_base_loader(
 
     original, left_out = AutoModel.from_pretrained, []
 
-    def from_pretrained(name, *args, **kwargs):
+    def load(name, *args, **kwargs):
         config_file = None
         if name == model_name and (not os.path.isdir(name) or _is_adapter_only_folder(name)):
             config_file = find_adapter_config_file(name, **hub_kwargs)
@@ -632,7 +632,7 @@ def _adapter_base_loader(
             model.load_adapter(name)
         return model
 
-    AutoModel.from_pretrained = from_pretrained
+    AutoModel.from_pretrained = load
     try:
         yield left_out
     finally:
@@ -2940,7 +2940,7 @@ class FastSentenceTransformer(FastModel):
             )
             with _adapter_base_loader(model_name):
                 st_model = SentenceTransformer(model_name, **st_kwargs)
-            check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
+                check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
             # unsupported GPUs emulate bfloat16 slowly; float16 can yield non-finite activations.
             # A model on a gfx10 card has no bf16 even when the current card does.
             if (
@@ -3120,11 +3120,10 @@ class FastSentenceTransformer(FastModel):
                     cache_folder = kwargs.get("cache_dir") or kwargs.get("cache_folder"),
                     **({"config_kwargs": config_kwargs} if config_kwargs else {}),
                 )
+                if _adapter:
+                    _attach_adapter(st_model, model_name, **_adapter_kwargs)
+                check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
 
-            if _adapter:
-                _attach_adapter(st_model, model_name, **_adapter_kwargs)
-
-            check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
             st_model._unsloth_fast_encoder = True
             _apply_max_seq_length(st_model, max_seq_length)
             _mark_full_finetuning(st_model[0].auto_model, full_finetuning)
