@@ -137,7 +137,7 @@ export function PdfExportDialog() {
             detail={hasThinking ? "The model's reasoning before each reply." : "This chat has no thinking to include."}
           />
         </div>
-        <div className="flex flex-col gap-2">
+        <div className="flex min-w-0 flex-col gap-2">
           <div className="flex items-center justify-between gap-3">
             <label htmlFor={scopeId} className="text-ui-13 font-medium">
               Messages
@@ -170,7 +170,7 @@ export function PdfExportDialog() {
                   </button>
                 </span>
               </div>
-              <ul className="max-h-[38vh] overflow-y-auto scroll-rounded rounded-xl bg-muted/50 py-1">
+              <ul className="max-h-[38vh] select-none overflow-y-auto scroll-rounded rounded-xl bg-muted/50 py-1">
                 {rows.map((row) => (
                   <li key={row.index}>
                     <label
@@ -186,7 +186,7 @@ export function PdfExportDialog() {
                       }}
                     >
                       <Checkbox className="mt-0.5" checked={picked.includes(row.index)} tabIndex={-1} />
-                      <span className="min-w-0">
+                      <span className="min-w-0 flex-1">
                         <span className="block text-ui-11 font-medium text-muted-foreground">
                           {ROLE_LABELS[row.role] ?? row.role}
                         </span>

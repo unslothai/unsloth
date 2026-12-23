@@ -805,6 +805,15 @@ function hasThinkingParts(content: unknown): boolean {
   });
 }
 
+function withoutThinking(msg: MessageRecord): MessageRecord {
+  if (!Array.isArray(msg.content)) return msg;
+  const content = msg.content.filter((part) => {
+    const type = (part as { type?: unknown } | null)?.type;
+    return type !== "reasoning" && type !== "thinking";
+  });
+  return { ...msg, content } as MessageRecord;
+}
+
 function hasImageParts(msg: MessageRecord): boolean {
   const parts = [msg.content, ...(msg.attachments ?? []).map((a) => a?.content)];
   return parts.some(
@@ -824,7 +833,7 @@ export async function exportConversationPdf(
   const thread = await getStoredChatThread(threadId).catch(() => undefined);
   const rows = messages.flatMap((msg, index) => {
     const role = String(msg.role ?? "");
-    const preview = pdfMessagePreview(stripSearchImageTokens(messageToText(msg)));
+    const preview = pdfMessagePreview(stripSearchImageTokens(messageToText(withoutThinking(msg))));
     // Same test the renderer uses to drop a message, so the picker lists only what would print.
     const prints =
       preview ||

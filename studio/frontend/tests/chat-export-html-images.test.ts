@@ -22,6 +22,13 @@ import { orderByParentChain } from "../src/features/chat/utils/message-order.ts"
 import { unwrapPastedTextContent } from "../src/features/chat/utils/pasted-text.ts";
 import { conversationModelLabel } from "../src/features/chat/utils/conversation-markdown-export.ts";
 import { replyModel } from "../src/features/chat/model-switch.ts";
+import {
+  DEFAULT_PDF_EXPORT_PREFS,
+  type PdfExportOptions,
+  pdfMessageKept,
+  pdfMessagePreview,
+  withoutModelNames,
+} from "../src/features/chat/utils/pdf-export-options.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const DIALOG = readSrc("features/chat/prompt-storage/prompt-storage-dialog.tsx");
@@ -77,7 +84,10 @@ function slice(source: string, startMarker: string, endMarker: string): string {
   return source.slice(start, end);
 }
 
-async function exportedBodies(turns: unknown[] = TURNS) {
+async function exportedBodies(
+  turns: unknown[] = TURNS,
+  pdfOptions: PdfExportOptions | null = DEFAULT_PDF_EXPORT_PREFS,
+) {
   const javascript = ts.transpileModule(
     [
       slice(DIALOG, "function contentBlocksToText(", "/** A sidebar row as one markdown document."),
@@ -93,6 +103,8 @@ async function exportedBodies(turns: unknown[] = TURNS) {
   const html: string[] = [];
   const pdf: string[] = [];
   const pdfModels: (string | undefined)[] = [];
+  const pdfBranding: boolean[] = [];
+  const dialogRequests: { rows: { index: number; role: string; preview: string }[]; hasThinking: boolean; hasModel: boolean }[] = [];
   const context = {
     exports: {},
     toast: { info: () => {}, loading: () => 0, dismiss: () => {} },
@@ -116,13 +128,25 @@ async function exportedBodies(turns: unknown[] = TURNS) {
     createConversationMarkdownBuilder,
     createConversationMarkdownExporter,
     stripSearchImageTokens,
+    pdfMessageKept,
+    pdfMessagePreview,
+    withoutModelNames,
+    usePdfExportDialogStore: {
+      getState: () => ({
+        request: async (request: (typeof dialogRequests)[number]) => {
+          dialogRequests.push(request);
+          return pdfOptions;
+        },
+      }),
+    },
     ...conversationHtml,
     downloadBlob: async (body: string) => {
       html.push(body);
     },
-    renderConversationPdf: async (_title: string, body: string, model?: string) => {
+    renderConversationPdf: async (_title: string, body: string, model?: string, branding = true) => {
       pdf.push(body);
       pdfModels.push(model);
+      pdfBranding.push(branding);
       return new Uint8Array();
     },
   } as Record<string, unknown>;
@@ -133,7 +157,13 @@ async function exportedBodies(turns: unknown[] = TURNS) {
   };
   await exporters.exportConversationHtml("t");
   await exporters.exportConversationPdf("t");
-  return { html: html[0] as string, pdf: pdf[0] as string, pdfModel: pdfModels[0] };
+  return {
+    html: html[0] as string,
+    pdf: pdf[0] as string | undefined,
+    pdfModel: pdfModels[0],
+    pdfBranding: pdfBranding[0],
+    dialog: dialogRequests[0],
+  };
 }
 
 test("HTML and PDF chat exports keep the pictures in the chat", async () => {
@@ -162,4 +192,57 @@ test("the PDF header names the chat's model only when no reply names its own", a
   assert.equal((await exportedBodies()).pdfModel, undefined);
   const unlabelled = TURNS.map(({ metadata: _metadata, ...turn }) => turn);
   assert.equal((await exportedBodies(unlabelled)).pdfModel, "Qwen3-0.6B");
+});
+
+const THINKING_TURNS = [
+  { id: "u1", parentId: null, role: "user", content: [{ type: "text", text: "What is 2+2?" }] },
+  {
+    id: "a1",
+    parentId: "u1",
+    role: "assistant",
+    content: [
+      { type: "reasoning", text: "Add the two numbers." },
+      { type: "text", text: "It is 4." },
+    ],
+  },
+  { id: "u2", parentId: "a1", role: "user", content: [{ type: "text", text: "And 3+3?" }] },
+  { id: "a2", parentId: "u2", role: "assistant", content: [{ type: "text", text: "It is 6." }] },
+].map((turn, index) => ({ ...turn, threadId: "t", createdAt: index + 1 }));
+
+test("the PDF export asks first and lists each printable message without its thinking", async () => {
+  const { dialog, pdf, pdfModel, pdfBranding } = await exportedBodies(THINKING_TURNS);
+  assert.deepEqual(
+    // Spread into this realm: the exporter runs in a vm context.
+    [...dialog.rows.map(({ role, preview }) => `${role}: ${preview}`)],
+    ["user: What is 2+2?", "assistant: It is 4.", "user: And 3+3?", "assistant: It is 6."],
+  );
+  assert.equal(dialog.hasThinking, true);
+  assert.equal(dialog.hasModel, true);
+  // Defaults are today's export: logo, chat model in the header, no thinking.
+  assert.equal(pdfBranding, true);
+  assert.equal(pdfModel, "Qwen3-0.6B");
+  assert.doesNotMatch(pdf ?? "", /Add the two numbers/);
+});
+
+test("PDF options reach the renderer: no logo, no model, thinking, only the picked messages", async () => {
+  const { pdf, pdfModel, pdfBranding } = await exportedBodies(THINKING_TURNS, {
+    branding: false,
+    modelName: false,
+    thinking: true,
+    scope: "custom",
+    picked: [0, 1],
+  });
+  assert.equal(pdfBranding, false);
+  assert.equal(pdfModel, undefined);
+  assert.match(pdf ?? "", /<summary>thinking<\/summary>[\s\S]*Add the two numbers/);
+  assert.match(pdf ?? "", /It is 4\./);
+  assert.doesNotMatch(pdf ?? "", /3\+3|It is 6/);
+});
+
+test("answers only drops the person's turns, and a cancelled dialog renders nothing", async () => {
+  const answers = await exportedBodies(THINKING_TURNS, { ...DEFAULT_PDF_EXPORT_PREFS, scope: "answers" });
+  assert.match(answers.pdf ?? "", /It is 4\.[\s\S]*It is 6\./);
+  assert.doesNotMatch(answers.pdf ?? "", /2\+2|3\+3/);
+  const cancelled = await exportedBodies(THINKING_TURNS, null);
+  assert.equal(cancelled.pdf, undefined);
 });

@@ -90,6 +90,6 @@ export function togglePickedRange(
 }
 
 export function pdfMessagePreview(text: string, max = 90): string {
-  const flat = text.replace(/\s+/g, " ").trim();
+  const flat = text.replace(/```[\w+-]*/g, " ").replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
 }
