@@ -111,6 +111,11 @@ def test_a_page_is_cut_between_lines_or_sentences(monkeypatch, window, unit):
     assert sum(read.count(fact.strip()) for read in reads for fact in facts[1000:]) == 3000
 
 
+def test_a_sentence_that_ends_at_the_cut_stays_whole():
+    text = "word " * 100 + "ends here."
+    assert tools._between_lines(text + " Next one", len(text)) == len(text)
+
+
 def test_text_without_a_break_near_the_cut_is_cut_where_the_room_ends(monkeypatch):
     body = "x" * 50_000
     monkeypatch.setattr(tools, "_download_page", lambda *_a, **_kw: ("text", URL, body))

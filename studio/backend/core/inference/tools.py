@@ -20008,7 +20008,8 @@ def _between_lines(text: str, cut: int) -> int:
         return cut
     since = cut - min(cut // 8, 400)
     for ends in _BREAKS:
-        found = [match.end() for match in ends.finditer(text, since, cut)]
+        # One further, to see the space after a sentence that ends at the cut.
+        found = [m.end() for m in ends.finditer(text, since, cut + 1) if m.end() <= cut]
         if found:
             return found[-1]
     return cut
