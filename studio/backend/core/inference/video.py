@@ -13624,6 +13624,19 @@ class VideoBackend:
         # The DiT as planned: a resident load that would widen it into under the host reserve stores fp8 instead.
         comfy_widened_mib = transformer_mib if comfy_scan is not None else None
         settled_te_scale = te_scale
+        ltx25_te_staged = False
+        if fam.name == "ltx-2.5" and components is not None:
+            from .video_ltx25 import LTX25_STAGED_TE_GB, stage_encoder_on_apple
+            ltx25_te_staged = stage_encoder_on_apple(plan, te_scale)
+            if ltx25_te_staged:
+                settled_te_scale = LTX25_STAGED_TE_GB / components[1]
+                plan, bf16_plan, quant_replanned = _plan_for_te_scale(
+                    settled_te_scale, log = False, denoiser_gb = denoiser_seed_gb
+                )
+                logger.info(
+                    "video.ltx25_te: tight unified memory, the encoder streams from its file for each new prompt "
+                    "instead of staying in GPU memory"
+                )
 
         # Unified memory has no offload: oversize is an OS kill; refuse after eviction, before weights load.
         raise_on_unified_memory_shortfall(plan, family = getattr(fam, "name", None), logger = logger)
@@ -13667,7 +13680,7 @@ class VideoBackend:
                 device = worker_device,
                 # The low-RAM route computes in float32; so does its encoder worker.
                 dtype = "float32" if lowram_target is not None else str(dtype).replace("torch.", ""),
-                resident = encoder_resident_for_plan(plan),
+                resident = encoder_resident_for_plan(plan) and not ltx25_te_staged,
                 budget_mib = worker_budget,
                 te_quant = ltx25_te_quant_scheme(text_encoder_quant),
                 base_repo = base,

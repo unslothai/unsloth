@@ -74,6 +74,9 @@ LATENT_UPSAMPLER_SUBFOLDER = "latent_upsampler"
 TEXT_ENCODER_MIN_TRANSFORMERS = "5.10.1"
 # Encoder CUDA context (~0.6 GB on Hopper / Blackwell) and allocator slack, beyond weights.
 LTX25_WORKER_RESIDENT_GB = 1.0
+# Apple Silicon, tight plan: the encoder streams from its file view, so an encode holds two layers and a 2 GiB margin.
+LTX25_STAGED_TE_GB = 3.0
+LTX25_TE_MPS_STAGED_ENV = "UNSLOTH_LTX25_TE_MPS_STAGED"
 # Auto: hosted int8 if confirmed, else bf16 (no load-time quant); env =0 keeps bf16, =1 int8.
 LTX25_TE_QUANT_DEFAULT = "int8"
 LTX25_TE_QUANT_ENV = "UNSLOTH_LTX25_TE_INT8"
@@ -781,6 +784,21 @@ def encoder_resident_for_plan(plan: Any) -> bool:
     if policy == OFFLOAD_NONE:
         return True
     return policy == OFFLOAD_GROUP and not bool(getattr(plan, "stream_text_encoders", False))
+
+
+def stage_encoder_on_apple(plan: Any, te_scale: float) -> bool:
+    """Whether a tight Apple Silicon plan keeps the hosted int8 encoder on its file view and streams it per encode.
+
+    The 12 GB would otherwise sit in the worker's Metal memory through the denoise and the decode. File pages are
+    clean, so macOS drops them instead of swapping. ``te_scale`` 1.0 is the bf16 encoder, which stays resident."""
+    from .diffusion_memory import mps_plan_tight
+
+    env = (os.environ.get(LTX25_TE_MPS_STAGED_ENV) or "").strip().lower()
+    if te_scale >= 1.0 or env in _OFF:
+        return False
+    if env in _ON:
+        return getattr(getattr(plan, "device_memory", None), "device", None) == "mps"
+    return mps_plan_tight(plan)
 
 
 def ltx25_te_quant_scheme(text_encoder_quant: Optional[str]) -> Optional[str]:
