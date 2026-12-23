@@ -3535,6 +3535,7 @@ export const fa = {
         },
         reset: "بازنشانی",
         resetAll: "بازنشانی سفارشی‌سازی",
+        resetDone: "سفارشی‌سازی بازنشانی شد",
         preferencesTitle: "ترجیحات",
         colors: {
           accent: "رنگ تأکیدی",

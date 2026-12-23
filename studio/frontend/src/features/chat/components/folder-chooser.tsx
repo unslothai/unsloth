@@ -5,6 +5,7 @@ import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n";
 import { Folder02Icon } from "@/lib/folder-icons";
+import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -20,7 +21,8 @@ import { useActiveChatMenuStore } from "../stores/active-chat-menu-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ProjectRecord } from "../types";
 import { isQueryDraftId } from "../utils/composer-draft";
-import { useChatHasMessages } from "./chat-summary";
+import { carryDraftToProject } from "../utils/draft-project-pick";
+import { chatHasMessages, useChatHasMessages } from "./chat-summary";
 import {
   type WorkingFolderSelection,
   useCanChooseFolder,
@@ -62,17 +64,28 @@ export async function projectForFolder(
   }
 }
 
+/** Keeps an unsent chat's files when its composer moves it to a project. */
+export function keepDraftForProject(id: string): void {
+  const here = new URLSearchParams(window.location.search);
+  if (chatHasMessages() || here.has("thread")) return;
+  if (here.get("project") === id && !here.has("new")) return;
+  carryDraftToProject(id);
+}
+
 export function useStartInProject(): (id: string | null) => Promise<void> {
   const navigate = useNavigate();
   return (id) => {
+    // A link's prompt is filed under its nonce, so its unsent chat stays the same chat.
+    const here = new URLSearchParams(window.location.search);
+    const keepsNonce = isQueryDraftId(here.get("new")) && !chatHasMessages();
+    if (id && !keepsNonce) keepDraftForProject(id);
     const runtime = useChatRuntimeStore.getState();
     runtime.setActiveThreadId(null);
     runtime.setActiveProjectId(id);
-    // A link's prompt is filed under its nonce.
     return navigate({
       to: "/chat",
       search: ({ new: draft }: { new?: string }) => ({
-        ...(isQueryDraftId(draft) ? { new: draft } : {}),
+        ...(keepsNonce ? { new: draft } : {}),
         ...(id ? { project: id } : {}),
       }),
     });
@@ -105,10 +118,12 @@ export function ChooseFolder({
         menu.moveToProject(id);
       } else {
         // Without `new` this opens the project's page.
+        const nonce = createNavigationNonce();
+        carryDraftToProject(id, nonce);
         await navigate({
           to: "/chat",
           search: ({ new: draft }: { new?: string }) => ({
-            new: draft ?? crypto.randomUUID(),
+            new: draft ?? nonce,
             project: id,
           }),
           replace: true,

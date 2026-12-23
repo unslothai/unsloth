@@ -6,7 +6,7 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 
-from auth.authentication import get_current_subject
+from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference.skills import (
     MAX_SKILL_ARCHIVE_BYTES,
     SkillError,
@@ -90,6 +90,11 @@ class SkillImportResult(BaseModel):
     failed: list[SkillImportFailure]
 
 
+def _require_ui_session(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
+    if via_api_key:
+        raise HTTPException(status_code = 403, detail = "Changing Agent Skills requires a UI session.")
+
+
 def _invalidate_catalog() -> None:
     from routes.inference import _invalidate_agent_skills_cache
     _invalidate_agent_skills_cache()
@@ -116,7 +121,9 @@ def get_skills(current_subject: str = Depends(get_current_subject)) -> list[dict
 
 @router.put("", response_model = list[SkillRecord])
 def update_all_skills_enabled(
-    payload: AllSkillsEnabledRequest, current_subject: str = Depends(get_current_subject)
+    payload: AllSkillsEnabledRequest,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
 ) -> list[dict[str, Any]]:
     try:
         records = set_all_skills_enabled(payload.enabled)
@@ -128,7 +135,9 @@ def update_all_skills_enabled(
 
 @router.post("", response_model = SkillRecord, status_code = 201)
 def create_skill_route(
-    payload: SkillCreateRequest, current_subject: str = Depends(get_current_subject)
+    payload: SkillCreateRequest,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
 ) -> dict[str, Any]:
     try:
         record = create_skill(payload.name, payload.description, payload.instructions)
@@ -141,7 +150,9 @@ def create_skill_route(
 # 200, not 201: results can be partial.
 @router.post("/import", response_model = SkillImportResult)
 def import_skill_route(
-    file: UploadFile = File(...), current_subject: str = Depends(get_current_subject)
+    file: UploadFile = File(...),
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
 ) -> dict[str, Any]:
     data = file.file.read(MAX_SKILL_ARCHIVE_BYTES + 1)
     if len(data) > MAX_SKILL_ARCHIVE_BYTES:
@@ -183,6 +194,7 @@ def update_skill_route(
     name: str,
     payload: SkillDraft,
     current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
 ) -> dict[str, Any]:
     try:
         record = update_skill(name, payload.description, payload.instructions)
@@ -193,7 +205,11 @@ def update_skill_route(
 
 
 @router.delete("/{name}", status_code = 204, response_class = Response)
-def delete_skill_route(name: str, current_subject: str = Depends(get_current_subject)) -> Response:
+def delete_skill_route(
+    name: str,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> Response:
     try:
         delete_skill(name)
     except SkillError as exc:
@@ -207,6 +223,7 @@ def update_skill_enabled(
     name: str,
     payload: SkillEnabledRequest,
     current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
 ) -> dict[str, Any]:
     try:
         updated = set_skill_enabled(name, payload.enabled)

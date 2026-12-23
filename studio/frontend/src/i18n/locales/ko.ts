@@ -3333,6 +3333,7 @@ export const ko = {
         },
         reset: "초기화",
         resetAll: "사용자 지정 초기화",
+        resetDone: "사용자 지정을 초기화했습니다",
         preferencesTitle: "환경설정",
         colors: {
           accent: "강조색",

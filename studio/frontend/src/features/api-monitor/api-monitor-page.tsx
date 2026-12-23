@@ -27,6 +27,7 @@ import {
 import { useSidebar } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { getInferenceStatus, unloadModel } from "@/features/chat/api/chat-api";
 import { servedInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
@@ -396,15 +397,7 @@ function CopyButton({
   label: string;
   revealOnHover?: boolean;
 }): ReactElement {
-  const [copied, setCopied] = useState(false);
-  // Cancel on cleanup, or navigating away mid-flash sets state after unmount.
-  const timerRef = useRef<number | undefined>(undefined);
-  useEffect(
-    () => () => {
-      if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
+  const { copied, copy } = useCopyFeedback(1800);
   return (
     <ToolbarTooltip label={copied ? "Copied" : label}>
       <Button
@@ -412,15 +405,7 @@ function CopyButton({
         variant="ghost"
         size="sm"
         aria-label={label}
-        onClick={async () => {
-          if (await copyToClipboard(value)) {
-            setCopied(true);
-            if (timerRef.current !== undefined) {
-              window.clearTimeout(timerRef.current);
-            }
-            timerRef.current = window.setTimeout(() => setCopied(false), 1800);
-          }
-        }}
+        onClick={() => void copy(value)}
         className={cn(
           "size-7 shrink-0 rounded-full p-0",
           revealOnHover &&

@@ -36,7 +36,7 @@ import {
   partsImageTokens,
 } from "@/components/assistant-ui/message-derived";
 import { useMessagePartTextSafe } from "@/components/assistant-ui/stale-safe-scopes";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import {
   type SettledEscapedMath,
   normalizeEscapedInlineMath,
@@ -715,46 +715,15 @@ function downloadTextFile(filename: string, text: string): void {
   );
 }
 
-function useCopiedState() {
-  const [copied, setCopied] = useState(false);
-  const resetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (resetTimeoutRef.current) {
-        clearTimeout(resetTimeoutRef.current);
-      }
-    };
-  }, []);
-
-  const showCopied = () => {
-    setCopied(true);
-    if (resetTimeoutRef.current) {
-      clearTimeout(resetTimeoutRef.current);
-    }
-    resetTimeoutRef.current = setTimeout(() => {
-      setCopied(false);
-      resetTimeoutRef.current = null;
-    }, COPY_RESET_MS);
-  };
-
-  return { copied, showCopied };
-}
-
 function MermaidCopyButton({ source }: { source: string }) {
-  const { copied, showCopied } = useCopiedState();
+  const { copied, copy } = useCopyFeedback(COPY_RESET_MS);
 
   return (
     <button
       type="button"
       className="absolute top-3.5 right-20 z-20 cursor-pointer text-muted-foreground transition-all hover:text-foreground"
       title="Copy Mermaid source"
-      onClick={async () => {
-        if (!(await copyToClipboard(source))) {
-          return;
-        }
-        showCopied();
-      }}
+      onClick={() => void copy(source)}
     >
       <HugeiconsIcon
         icon={copied ? Tick02Icon : Copy01Icon}
@@ -790,7 +759,7 @@ export function CodeBlockActions({
   /** False where the code is not one streamdown block (reasoning fragments): wrap and expand would reach nothing. */
   wrappable?: boolean;
 }) {
-  const { copied, showCopied } = useCopiedState();
+  const { copied, copy } = useCopyFeedback(COPY_RESET_MS);
   const actionsRef = useRef<HTMLDivElement>(null);
   const viewKey = wrappable && typeof source === "string" ? `${language ?? ""}\n${source}` : null;
   const remembered = viewKey === null ? undefined : blockViews.get(viewKey);
@@ -888,13 +857,7 @@ export function CodeBlockActions({
           className={ACTION_BUTTON_CLASS}
           title="Copy code"
           disabled={disabled}
-          onClick={async () => {
-            const text = typeof source === "function" ? source() : source;
-            if (!(await copyToClipboard(text))) {
-              return;
-            }
-            showCopied();
-          }}
+          onClick={() => void copy(typeof source === "function" ? source() : source)}
         >
           <HugeiconsIcon
             icon={copied ? Tick02Icon : Copy01Icon}

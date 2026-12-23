@@ -379,7 +379,7 @@ def _backbone_of(causal_lm):
 
 
 def _decoder_device(causal_lm):
-    """The GPU the decoder runs on; skip CPU parameters, since offloaded input embeddings sit in host RAM."""
+    """The card the decoder runs on, skipping cpu/meta parameters: the input embedding may sit in host RAM."""
     first = None
     for parameter in causal_lm.parameters():
         if parameter.device.type not in ("cpu", "meta"):

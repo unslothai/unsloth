@@ -3364,6 +3364,7 @@ export const ru = {
         },
         reset: "Сбросить",
         resetAll: "Сбросить настройки оформления",
+        resetDone: "Настройки оформления сброшены",
         preferencesTitle: "Параметры",
         colors: {
           accent: "Акцент",

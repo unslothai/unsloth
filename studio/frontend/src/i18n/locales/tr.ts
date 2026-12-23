@@ -3542,6 +3542,7 @@ export const tr = {
         },
         reset: "Sıfırla",
         resetAll: "Özelleştirmeyi sıfırla",
+        resetDone: "Özelleştirme sıfırlandı",
         preferencesTitle: "Tercihler",
         colors: {
           accent: "Vurgu",
