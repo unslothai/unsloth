@@ -102,6 +102,29 @@ def test_device_gate_turing_only(monkeypatch):
         assert not sh.int8_act_device_ok("cuda"), cap
 
 
+@pytest.mark.parametrize("cap", [(7, 5), (7, 0), (8, 0), (8, 6), (8, 9), (9, 0), (12, 0)])
+def test_only_turing_shares_the_prepared_input(monkeypatch, cap):
+    class OnCard(torch.Tensor):
+        is_cuda = property(lambda self: True)
+
+    torch.manual_seed(0)
+    monkeypatch.setattr(sh, "_INT8_MIN_ELEMENTS", 1)
+    block = torch.nn.ModuleList(torch.nn.Linear(256, 128) for _ in range(2))
+    sh.quantize_int8_weight_(
+        block, compute_dtype = torch.float32, work_device = "cpu", act_int8 = True, rot_group = 16
+    )
+    x = torch.randn(1, 20, 256)
+    want = [layer._forward_int8_act(x) for layer in block] if cap == (7, 5) else None
+    device_ok = sh.int8_act_device_ok
+    monkeypatch.setattr(sh, "int8_act_device_ok", lambda device: device_ok("cuda"))
+    _fake_cuda(monkeypatch, cap = cap)
+    got = sh.shared_int8_linears(x.as_subclass(OnCard), tuple(block))
+    if want is None:
+        assert got is None
+    else:
+        assert all(torch.equal(a, b) for a, b in zip(got, want))
+
+
 def test_device_gate_refuses_rocm_cpu_and_a_wrong_or_failing_kernel(monkeypatch):
     _fake_cuda(monkeypatch, hip = "6.2")
     assert not sh.int8_act_device_ok("cuda")

@@ -1,0 +1,670 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+
+import pytest
+
+torch = pytest.importorskip("torch")
+from torch import nn
+
+import core.inference.diffusion_batch_idle_race as idle
+import core.inference.diffusion_bg_compile as bg
+
+
+class Block(nn.Module):
+    def __init__(self, dim = 16):
+        super().__init__()
+        self.a = nn.Linear(dim, dim)
+        self.b = nn.Linear(dim, dim)
+
+    def forward(self, x, t):
+        return x + self.b(torch.relu(self.a(x))) * t
+
+
+class Dit(nn.Module):
+    _repeated_blocks = ["Block"]
+
+    def __init__(self, n = 4):
+        super().__init__()
+        self.blocks = nn.ModuleList(Block() for _ in range(n))
+        self.ran = 0
+
+    def forward(self, x, t):
+        for b in self.blocks:
+            x = b(x, t)
+            self.ran += 1
+        return x
+
+
+@pytest.fixture
+def compiles(monkeypatch):
+    torch._dynamo.reset()
+    count = []
+
+    def backend(gm, _example):
+        count.append(1)
+        return gm.forward
+
+    count_backend = backend
+    monkeypatch.setenv(bg.IDLE_GRACE_ENV, "0")
+    monkeypatch.setattr(bg, "_seed_floats", lambda *a: (None, 0))
+    monkeypatch.setattr(bg, "_keep_floats", lambda *a: 0)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    yield count, count_backend
+    torch._dynamo.reset()
+
+
+def _x():
+    return torch.randn(2, 8, 16), torch.tensor([0.5])
+
+
+class _Backend:
+    def __init__(self, ready = True):
+        self.ready, self.passes, self.answers = ready, [], [True]
+
+    def after_load_ready(self, state):
+        return self.ready
+
+    def after_load_pass(self, state):
+        self.passes.append(time.monotonic())
+        return self.answers.pop(0)
+
+
+class _State:
+    pass
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.delenv(bg.AFTER_LOAD_ENV, raising = False)
+    monkeypatch.setattr(bg, "_AFTER_LOAD_IDLE_S", 0.15)
+    monkeypatch.setattr(bg, "_AFTER_LOAD_POLL_S", 0.02)
+
+
+def test_the_pass_waits_for_an_idle_second(quick):
+    b, state, t0 = _Backend(), _State(), time.monotonic()
+    bg.after_load(b, state).join(5)
+    assert len(b.passes) == 1 and b.passes[0] - t0 >= 0.15
+
+
+def test_a_request_sent_at_once_never_meets_it(quick):
+    b, state = _Backend(ready = False), _State()
+    thread = bg.after_load(b, state)
+    time.sleep(0.3)
+    assert b.passes == []
+    b.ready = None
+    thread.join(5)
+    assert not thread.is_alive() and b.passes == []
+
+
+def test_a_stopped_pass_runs_again_later_but_not_for_ever(quick):
+    b, state = _Backend(), _State()
+    b.answers = [False] * 10
+    bg.after_load(b, state).join(5)
+    assert len(b.passes) == bg._AFTER_LOAD_TRIES
+
+
+def test_it_does_not_keep_an_unloaded_model_alive(quick):
+    b, state = _Backend(ready = False), _State()
+    thread = bg.after_load(b, state)
+    del state
+    thread.join(5)
+    assert not thread.is_alive()
+
+
+def test_switched_off(quick, monkeypatch):
+    monkeypatch.setenv(bg.AFTER_LOAD_ENV, "0")
+    assert bg.after_load(_Backend(), _State()) is None
+
+
+def test_an_idle_render_stops_for_a_request_and_leaves_no_trace():
+    idle._reset_for_tests()
+    with idle.idle_render() as stopped:
+        assert idle.racing() and idle.may_compile() and not stopped()
+        cancel = threading.Event()
+        idle.track(cancel)
+        thread = threading.Thread(target = idle.activity)
+        thread.start()
+        thread.join()
+        assert stopped() and cancel.is_set()
+        with idle.idle_render() as second:
+            assert second is None
+    assert not idle.racing() and not idle.may_compile() and not idle.preempted()
+    idle.render_begin()
+    with idle.idle_render() as stopped:
+        assert stopped is None
+    idle.render_end()
+    idle._reset_for_tests()
+
+
+def test_a_teardown_waits_until_a_failed_pass_let_go_of_the_model(quick):
+    import gc
+    import weakref
+
+    started, go = threading.Event(), threading.Event()
+
+    class Backend(_Backend):
+        def after_load_pass(self, state):
+            started.set()
+            go.wait(10)
+            try:
+                raise RuntimeError("stopped")
+            except RuntimeError as exc:
+                self_ref = [exc, state]  # a cycle through the frame, as a real render's error has
+                self_ref.append(self_ref)
+                raise
+
+    state = _State()
+    gone = weakref.ref(state)
+    b = Backend()
+    thread = bg.after_load(b, state)
+    assert started.wait(10)
+    del state
+    threading.Timer(0.1, go.set).start()
+    bg.wait_after_load_pass()
+    gc.collect()
+    assert gone() is None
+    thread.join(10)
+
+
+def _slot_user(b, cancel, log, name):
+    def run():
+        try:
+            with b._generation_slot(cancel):
+                log.append(name)
+        except RuntimeError as exc:
+            log.append(f"{name}: {exc}")
+
+    thread = threading.Thread(target = run)
+    thread.start()
+    while cancel not in b._queued_generate_cancels:
+        time.sleep(0.005)
+    return thread
+
+
+def test_stop_reaches_the_request_that_waits_for_the_pass():
+    from core.inference.diffusion import DIFFUSION_CANCELLED_MSG, DiffusionBackend
+    from hub.services.models import account_access
+
+    idle._reset_for_tests()
+    b, log, threads = DiffusionBackend(), [], []
+    first, second = threading.Event(), threading.Event()
+    with idle.idle_render() as stopped:
+        with b._generation_slot(threading.Event()):
+            assert not account_access.foreign_slot_holders("diffusion", "someone")
+            assert b.cancel_generate() is False
+            threads = [_slot_user(b, first, log, "first"), _slot_user(b, second, log, "second")]
+            assert stopped()
+            assert b.cancel_generate() is True
+            assert first.is_set() and not second.is_set()
+    for thread in threads:
+        thread.join(10)
+    assert log == [f"first: {DIFFUSION_CANCELLED_MSG}", "second"]
+    idle._reset_for_tests()
+
+
+def test_the_pass_runs_as_the_account_that_loaded(quick):
+    from utils.account_context import AccountContext, current_account_id, run_as
+
+    seen = []
+
+    class Backend(_Backend):
+        def after_load_pass(self, state):
+            seen.append(current_account_id())
+            return True
+
+    state = _State()
+    run_as(AccountContext("a2", "bob"), bg.after_load, Backend(), state).join(10)
+    assert seen == ["a2"]
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    import core.inference.diffusion as d
+
+    idle._reset_for_tests()
+    dit = Dit()
+    encoder = nn.Module()
+    encoder.layers = nn.ModuleList(nn.Identity() for _ in range(3))
+
+    class State(SimpleNamespace):  # a plain SimpleNamespace takes no weak reference
+        pass
+
+    state = State(
+        pipe = SimpleNamespace(transformer = dit, components = {"text_encoder": encoder}),
+        after_load = "warm",
+        generation_count = 0,
+    )
+    b = object.__new__(d.DiffusionBackend)
+    b._state = state
+    b._gen = None
+    b._generate_lock = threading.Lock()
+    b._loading = None
+    b._teardown_waiters = 0
+    b.log = []
+    x, t = _x()
+
+    @contextmanager
+    def slot(cancel, stance = None):
+        with b._generate_lock:
+            yield
+
+    def generate(**kw):
+        b.log.append(kw)
+        for layer in b._state.pipe.components["text_encoder"].layers:
+            b.log.append("layer")
+            layer(x)
+        assert idle.racing() and idle.may_compile()
+        b._gen = d._GenState(total_steps = kw["steps"], quiet = idle.may_compile())
+        assert b.generate_progress()["active"] is False
+        with torch.no_grad():
+            for step in range(kw["steps"]):
+                b.log.append(step)
+                dit(
+                    x, t if step else t[0]
+                )  # the first step has another layout, as a prefix cache's write has
+                idle.step_ended()
+
+    monkeypatch.setattr(b, "_generation_slot", slot, raising = False)
+    monkeypatch.setattr(b, "generate", generate, raising = False)
+    monkeypatch.setattr(b, "_idle_race_defaults", lambda st: (25, 1.0), raising = False)
+    yield SimpleNamespace(b = b, state = state, dit = dit, x = x, t = t)
+    idle._reset_for_tests()
+
+
+@pytest.fixture(params = ["compile", "warm"])
+def passing(request, monkeypatch):
+    from types import SimpleNamespace
+
+    import core.inference.diffusion as d
+
+    idle._reset_for_tests()
+    monkeypatch.setattr(bg, "_AFTER_LOAD_IDLE_S", 0.05)
+    monkeypatch.setattr(bg, "_AFTER_LOAD_POLL_S", 0.02)
+    monkeypatch.setattr(d.int8_defer, "pending", lambda: False)
+    monkeypatch.setattr(d.diffusion_gc_settle, "work_in_flight", lambda: 0)
+
+    class State(SimpleNamespace):  # a plain SimpleNamespace takes no weak reference
+        pass
+
+    b, inside, go = d.DiffusionBackend(), threading.Event(), threading.Event()
+    dit = Dit()
+    if request.param == "compile":
+        for block in dit.blocks:
+            block.compile(backend = "eager", dynamic = False)
+    b._state = State(
+        pipe = SimpleNamespace(transformer = dit, components = {}),
+        after_load = request.param,
+        generation_count = 0,
+    )
+
+    def generate(**kw):
+        cancel = threading.Event()
+        with b._generation_slot(cancel), torch.no_grad():
+            model = b._state.pipe.transformer
+            x, t = _x()
+            for step in range(kw["steps"]):
+                model(x, t if step else t[0])
+                inside.set()
+                go.wait(10)
+                if cancel.is_set():
+                    raise RuntimeError(d.DIFFUSION_CANCELLED_MSG)
+                idle.step_ended()
+
+    monkeypatch.setattr(b, "generate", generate)
+    monkeypatch.setattr(b, "_idle_race_defaults", lambda st: (25, 1.0))
+    dit = block = None
+    thread = bg.after_load(b, b._state)
+    assert inside.wait(10)
+    yield SimpleNamespace(b = b, go = go, thread = thread)
+    go.set()
+    b._state = None
+    thread.join(10)
+    idle._reset_for_tests()
+
+
+def test_stop_ends_the_users_image_that_waits_for_the_real_pass(passing):
+    from core.inference.diffusion import DIFFUSION_CANCELLED_MSG
+
+    b, log, mine = passing.b, [], threading.Event()
+    user = _slot_user(b, mine, log, "mine")
+    assert b._active_generate_cancel is not mine and not log
+    assert b.cancel_generate() is True
+    passing.go.set()
+    user.join(10)
+    assert log == [f"mine: {DIFFUSION_CANCELLED_MSG}"]
+
+
+def test_a_teardown_during_the_pass_frees_the_model(passing):
+    import gc
+    import weakref
+
+    b = passing.b
+    gone = [weakref.ref(b._state), weakref.ref(b._state.pipe.transformer.blocks[0])]
+    threading.Timer(0.2, passing.go.set).start()
+    with b._model_transition_slot():
+        b._state = None
+        gc.collect()
+        assert [ref() is None for ref in gone] == [True, True]
+
+
+def test_a_teardown_stops_a_render_that_the_pass_starts_after_it_took_the_slot(monkeypatch):
+    from core.inference.diffusion import DiffusionBackend
+
+    idle._reset_for_tests()
+    monkeypatch.setattr(bg, "_AFTER_LOAD_IDLE_S", 0.0)
+    monkeypatch.setattr(bg, "_AFTER_LOAD_POLL_S", 0.01)
+    b, between, ended = DiffusionBackend(), threading.Event(), []
+
+    class Pass(_Backend):
+        def after_load_pass(self, state):
+            between.set()
+            while not b._transition_owns_slot:
+                time.sleep(0.01)
+            time.sleep(0.05)  # the teardown has made its first stop
+            with idle.idle_render() as stopped:
+                try:
+                    if stopped is not None:
+                        with b._generation_slot(threading.Event()):
+                            pass
+                finally:
+                    ended.append(stopped is not None)
+            return True
+
+    state = _State()
+    thread = bg.after_load(Pass(), state)
+    assert between.wait(10)
+    t0 = time.monotonic()
+    with b._model_transition_slot():
+        took = time.monotonic() - t0
+        assert ended == [True]
+    thread.join(10)
+    idle._reset_for_tests()
+    assert took < 5
+
+
+def test_one_step_warms_a_model_that_does_not_compile(engine):
+    b, state = engine.b, engine.state
+    assert b.after_load_ready(state) is True
+    assert b.after_load_pass(state) is True
+    assert [e for e in b.log if e != "layer" and not isinstance(e, dict)] == [0]
+    assert engine.dit.ran == 4 and state.generation_count == 0
+    assert all(not m._forward_pre_hooks for m in engine.dit.blocks)
+
+
+def test_a_request_stops_the_pass_between_two_blocks(engine):
+    b, state = engine.b, engine.state
+
+    def request(*_a):
+        thread = threading.Thread(target = idle.activity)
+        thread.start()
+        thread.join()
+
+    handle = engine.dit.blocks[2].register_forward_pre_hook(request, prepend = True)
+    assert b.after_load_pass(state) is False
+    handle.remove()
+    assert engine.dit.ran == 2
+    assert b.after_load_pass(state) is True
+
+
+def test_the_request_that_stops_the_pass_renders_undisturbed(engine, monkeypatch):
+    import core.inference.diffusion as d
+
+    b, state = engine.b, engine.state
+    released, done, seen = [], [], []
+    monkeypatch.setattr(d, "_release_prefix_kv", lambda pipe: released.append(pipe))
+
+    def user():
+        idle.activity()
+        b._gen = d._GenState(total_steps = 8)
+        seen.append(b.generate_progress()["active"])
+        with torch.no_grad():
+            done.append(engine.dit(engine.x, engine.t))
+
+    def request(*_a):
+        handle.remove()
+        thread = threading.Thread(target = user)
+        thread.start()
+        thread.join()
+
+    handle = engine.dit.blocks[2].register_forward_pre_hook(request, prepend = True)
+    assert b.after_load_pass(state) is False
+    assert len(done) == 1 and seen == [True]
+    assert not released
+
+
+def test_a_request_stops_the_pass_inside_the_prompt_encode(engine):
+    b, state = engine.b, engine.state
+    layers = state.pipe.components["text_encoder"].layers
+
+    def request(*_a):
+        thread = threading.Thread(target = idle.activity)
+        thread.start()
+        thread.join()
+
+    handle = layers[0].register_forward_hook(request)
+    assert b.after_load_pass(state) is False
+    handle.remove()
+    assert b.log.count("layer") == 2 and engine.dit.ran == 0
+    assert all(not m._forward_pre_hooks for m in layers)
+
+
+def test_a_compile_in_the_pass_itself_sees_no_hook(engine, compiles):
+    b, state = engine.b, engine.state
+    state.after_load = "compile"
+    count, backend = compiles
+    for block in engine.dit.blocks:
+        block.compile(backend = backend, dynamic = False)
+    assert b.after_load_pass(state) is True
+    assert [e for e in b.log if e != "layer" and not isinstance(e, dict)] == [0, 1]
+    done = len(count)
+    assert done
+    with torch.no_grad():
+        engine.dit(engine.x, engine.t[0])
+        engine.dit(engine.x, engine.t)
+    assert len(count) == done
+
+
+def test_a_request_stops_a_compiling_pass_between_two_blocks_and_keeps_what_it_compiled(
+    engine, compiles
+):
+    b, state = engine.b, engine.state
+    state.after_load = "compile"
+    count, backend = compiles
+
+    def request_while_compiling(gm, example):
+        if not count:
+            thread = threading.Thread(target = idle.activity)
+            thread.start()
+            thread.join()
+        return backend(gm, example)
+
+    blocks = engine.dit.blocks
+    for block in blocks:
+        block.compile(backend = request_while_compiling, dynamic = False)
+    calls = [m._compiled_call_impl for m in blocks]
+    assert b.after_load_pass(state) is False
+    assert len(count) == 1 and b.log[-1] == 0
+    assert [m._compiled_call_impl for m in blocks] == calls
+    assert all(not m._forward_pre_hooks for m in blocks)
+    with torch.no_grad():
+        blocks[0](engine.x, engine.t[0])
+    assert len(count) == 1
+    assert b.after_load_pass(state) is True
+
+
+@pytest.mark.parametrize("after_load", ["compile", "warm"])
+def test_the_pass_renders_with_the_adapters_baked_in_at_load(engine, after_load):
+    import core.inference.diffusion as d
+
+    b, state = engine.b, engine.state
+    state.after_load = after_load
+    state.pipe._unsloth_loras_baked = True
+    d._record_baked_lora_specs(state.pipe, [("someone/style", 0.8)])
+    assert b.after_load_pass(state) is True
+    assert [e["loras"] for e in b.log if isinstance(e, dict)] == [[("someone/style", 0.8)]]
+
+
+@pytest.mark.parametrize("after_load", ["compile", "warm"])
+def test_a_baked_adapter_whose_file_is_gone_only_ends_the_pass(
+    engine, after_load, monkeypatch, caplog
+):
+    b, state = engine.b, engine.state
+    state.after_load = after_load
+
+    def gone(**_kwargs):
+        raise FileNotFoundError("someone/style is not on disk")
+
+    monkeypatch.setattr(b, "generate", gone)
+    monkeypatch.setattr(bg, "_AFTER_LOAD_POLL_S", 0.01)
+    monkeypatch.setattr(bg, "_AFTER_LOAD_IDLE_S", 0.0)
+    thread = bg.after_load(b, state, logging.getLogger(__name__))
+    thread.join(30)
+    assert not thread.is_alive()
+    warned = [r for r in caplog.records if "the pass after the load stopped" in r.getMessage()]
+    assert len(warned) == 1 and "someone/style is not on disk" in warned[0].getMessage()
+    assert not b._generate_lock.locked() and not idle.racing()
+    assert b.generate_progress()["active"] is False
+    assert all(not m._forward_pre_hooks for m in engine.dit.blocks)
+    assert not engine.dit._forward_pre_hooks
+
+
+def test_a_wrapped_compiled_call_never_stops_a_later_image():
+    from core.inference import diffusion_bg_compile as bg
+
+    module, calls, halts = torch.nn.Identity(), [], []
+    module._compiled_call_impl = lambda x: calls.append(x)
+    restore = bg.stop_between([module], lambda *a: halts.append(1))
+    during = module._compiled_call_impl
+    module._compiled_call_impl = lambda x: during(x)
+    module(1)
+    restore()
+    module(2)
+    assert calls == [1, 2] and halts == [1]
+
+
+def test_it_waits_for_renders_loads_and_kernel_checks(engine, monkeypatch):
+    import core.inference.diffusion as d
+
+    b, state = engine.b, engine.state
+    with b._generate_lock:
+        assert b.after_load_ready(state) is False
+    monkeypatch.setattr(d.int8_defer, "held", lambda *a: True)
+    assert b.after_load_ready(state) is False
+    b._state = None
+    assert b.after_load_ready(state) is None
+
+
+@pytest.mark.parametrize("after_load", ["compile", "warm"])
+def test_the_pass_never_queues_more_than_one_block_ahead_of_the_card(
+    engine, compiles, monkeypatch, after_load
+):
+    from core.inference import stop_pacing
+
+    b, state = engine.b, engine.state
+    state.after_load = after_load
+    if after_load == "compile":
+        for block in engine.dit.blocks:
+            block.compile(backend = compiles[1], dynamic = False)
+    finished, behind = [0], []
+
+    class Event:
+        def __init__(self):
+            self.at = engine.dit.ran
+
+        def query(self):
+            behind.append(engine.dit.ran - finished[0])
+            finished[0] = max(finished[0], self.at)
+            return True
+
+    monkeypatch.setattr(stop_pacing, "record_device_event", Event)
+    assert b.after_load_pass(state) is True
+    assert engine.dit.ran == (8 if after_load == "compile" else 4)
+    assert max(behind) <= 2 and engine.dit.ran - finished[0] <= 2
+
+
+def test_a_request_ends_the_wait_for_the_card(engine, monkeypatch):
+    from core.inference import stop_pacing
+
+    class Stuck:
+        def query(self):
+            return False
+
+    monkeypatch.setattr(stop_pacing, "record_device_event", Stuck)
+    timer = threading.Timer(0.2, idle.activity)
+    timer.start()
+    t0 = time.monotonic()
+    assert engine.b.after_load_pass(engine.state) is False
+    assert time.monotonic() - t0 < 5 and engine.dit.ran == 0
+
+
+def test_a_chat_that_outlived_its_request_keeps_the_card(engine):
+    from core.rag import conversation_archive as archive
+
+    b, state = engine.b, engine.state
+    release = archive.hold_inference()
+    assert b.after_load_ready(state) is False
+    release()
+    assert b.after_load_ready(state) is True
+
+    render, held = b.generate, []
+
+    def generate(**kw):
+        with archive.inference_running():
+            return render(**kw)
+
+    b.generate = generate
+    handle = engine.dit.blocks[2].register_forward_pre_hook(
+        lambda *_a: held or held.append(archive.hold_inference()), prepend = True
+    )
+    try:
+        assert b.after_load_pass(state) is False
+        assert engine.dit.ran == 2
+    finally:
+        handle.remove()
+        held.pop()()
+    assert b.after_load_pass(state) is True
+
+
+def test_a_users_image_makes_the_pass_needless(engine):
+    engine.state.generation_count = 1
+    assert engine.b.after_load_ready(engine.state) is None
+
+
+@pytest.mark.parametrize(
+    "arch, engaged, facts, mode",
+    [
+        ("gfx1151", "int8", {}, "compile"),
+        ("gfx1201", "int8", {}, None),
+        ("gfx1151", None, {}, None),  # bf16 compiles from its third image
+        ("gfx1151", "int8", {"compiled": False}, None),
+        ("gfx1151", "int8", {"resident": False}, None),
+        ("gfx1151", "int8", {"background": True}, None),
+    ],
+)
+def test_strix_halo_int8_compiles_after_the_load(monkeypatch, arch, engaged, facts, mode):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion as d
+    from core.inference import diffusion_transformer_quant as tq
+    from core.inference import rocm_bf16
+
+    monkeypatch.setattr(tq, "_rocm_cuda", lambda target: True)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda t, i = None: arch)
+    target = SimpleNamespace(device = "cuda", ordinal = 0)
+    facts = {"compiled": True, "resident": True, "background": False, **facts}
+    asked = (target, engaged)
+    assert d._after_load_mode(*asked, **facts) == mode
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_BG_COMPILE", "0")
+    assert d._after_load_mode(*asked, **facts) is None
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_BG_COMPILE")
+    monkeypatch.setattr(tq, "_rocm_cuda", lambda target: False)
+    assert d._after_load_mode(*asked, **facts) is None

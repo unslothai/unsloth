@@ -49,7 +49,7 @@ test("the api speaks to the four skill routes", () => {
   assert.match(API, /authFetch\("\/api\/skills", \{\n\s*method: "POST",/);
   assert.match(
     API,
-    /authFetch\(`\/api\/skills\/\$\{encodeURIComponent\(name\)\}`\);\n\s*return parseResponse<SkillManifest>/,
+    /authFetch\(\n\s*`\/api\/skills\/\$\{encodeURIComponent\(name\)\}\$\{projectId \? `\?project_id=[^\n]*\n\s*\);\n\s*return parseResponse<SkillManifest>/,
   );
   assert.match(
     API,
