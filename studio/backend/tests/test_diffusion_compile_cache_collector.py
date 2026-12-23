@@ -22,7 +22,7 @@ _PAYLOAD = 64 << 10
 
 @pytest.fixture
 def collector(monkeypatch, tmp_path):
-    from torch._inductor.codecache import InductorCacheArtifact  # noqa: F401 - registers the type
+    from torch._inductor.codecache import InductorCacheArtifact
 
     monkeypatch.setenv(cc._ENV_MODE, "on")
     monkeypatch.setenv(cc._ENV_SYNC, "1")
@@ -30,7 +30,7 @@ def collector(monkeypatch, tmp_path):
     monkeypatch.delenv(ISOLATE_ENV, raising = False)
     monkeypatch.setattr(cc, "_live_dirs", {})
     # synthetic artifacts never populate a real inductor cache
-    monkeypatch.setattr(_cache.CacheArtifact, "populate_cache", lambda self: None)
+    monkeypatch.setattr(InductorCacheArtifact, "populate_cache", lambda self: None)
     with _cache.CacheArtifactManager.with_fresh_cache():
         yield
 
