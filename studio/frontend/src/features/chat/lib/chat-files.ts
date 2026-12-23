@@ -218,7 +218,6 @@ type EditReceipt = {
   diff?: string;
 };
 
-/** The receipt minus its "Edited name (n replacements)" line and any note after a blank line. */
 function receiptDiff(text: unknown): string | undefined {
   if (typeof text !== "string") return undefined;
   const receipt = text.split("\n\n", 1)[0] ?? "";

@@ -24380,7 +24380,6 @@ _MAX_SYNTAX_CHECKS = 3
 
 
 def _with_syntax_error(result: str, name: str, source: "str | bytes") -> str:
-    """`result` saying where the Python file `name`, which this call wrote, stops being Python."""
     if not name.endswith(".py") or len(source) > _SYNTAX_CHECK_MAX_BYTES:
         return result
     try:
@@ -26102,7 +26101,6 @@ def _read_changed_file(workdir: str, name: str) -> bytes:
 
 
 def _with_changed_files(result: str, sentinels: str, workdir: "str | None") -> str:
-    """`result` with the files its call wrote, for the app, and their syntax errors, for the model."""
     # A traceback of the command itself already says it.
     if workdir and ".py" in sentinels and "SyntaxError" not in result:
         files = json.loads(sentinels.partition("__FILES__:")[2].partition("\n")[0])
