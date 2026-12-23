@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 LEAN_IMPORTS_ENV_VAR = "UNSLOTH_STUDIO_LEAN_IMPORTS"
 
-# module ('.' suffix: a package's modules) -> package -> names it only calls; None: ``import pkg.sub`` binds pkg lazily.
+# module ("pkg." = its submodules) -> package -> names only called; None: bare ``import pkg.sub`` binds pkg lazily.
 _DEFERRED: dict[str, dict[str, Optional[frozenset[str]]]] = {
     "transformers.generation.candidate_generator": {"sklearn.metrics": frozenset({"roc_curve"})},
     "transformers.loss.": {"scipy.optimize": frozenset({"linear_sum_assignment"})},
@@ -128,7 +128,7 @@ class _LeanFinder(importlib.abc.MetaPathFinder):
 
 
 def _share_package_scan() -> None:
-    """Install unsloth's import-metadata cache, loaded by path: importing the package would run its whole init."""
+    """Install unsloth's import-metadata cache by path: importing the package would run its whole init."""
     root = importlib.util.find_spec("unsloth")
     for folder in list(getattr(root, "submodule_search_locations", None) or ()):
         path = os.path.join(folder, "_import_metadata_cache.py")
@@ -153,6 +153,6 @@ def install_lean_media_imports() -> bool:
             _scan_shared = True
             try:
                 _share_package_scan()
-            except Exception as exc:  # noqa: BLE001 -- both packages scan for themselves, as before
+            except Exception as exc:  # noqa: BLE001 -- both packages then scan for themselves
                 logger.debug("shared package scan unavailable: %r", exc)
     return True
