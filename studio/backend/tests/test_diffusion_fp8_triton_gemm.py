@@ -1550,6 +1550,20 @@ def test_an_address_used_again_is_not_taken_for_the_old_weight(monkeypatch):
     assert set(tg._STATE["shifted"]) == {new.data_ptr()}
 
 
+def test_a_streamed_weight_is_read_once_per_address(monkeypatch):
+    monkeypatch.setitem(tg._STATE, "shifted", {})
+    monkeypatch.setattr(tg, "_capturing", lambda device: False)
+    reads, within = [], tg._within
+    monkeypatch.setattr(tg, "_within", lambda w: reads.append(1) or within(w))
+    room = torch.full((4, 128), 448.0).to(torch.float8_e4m3fn)
+    onload = lambda: torch.from_numpy(room.view(torch.uint8).numpy()).view(room.dtype)  # noqa: E731
+    assert not any(tg.weight_shifted(onload()) for _ in range(5)) and len(reads) == 1
+    # weights a load prepares at that address are taken again
+    codes, scale = onload(), torch.ones(4, 1)
+    tg._shift_(codes, scale)
+    assert tg.weight_shifted(codes) and len(reads) == 1
+
+
 def test_a_weight_with_a_host_copy_is_left_alone(monkeypatch):
     from core.inference import diffusion_memory as memory
 

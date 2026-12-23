@@ -374,8 +374,8 @@ def _within(w: Any) -> bool:
 
 def _known(w: Any) -> Optional[bool]:
     ref, ok = _STATE["shifted"].get(int(w.data_ptr()), (None, None))
-    # addresses are reused after an unload: compare the storage (weakly held), not just the address.
-    return ok if ref is not None and ref.cdata == w.untyped_storage()._cdata else None
+    # A reused address keeps only a False: streamed weights get a new storage per onload and must not be read each time.
+    return None if ok and ref.cdata != w.untyped_storage()._cdata else ok
 
 
 def _note(w: Any, ok: bool) -> None:
