@@ -192,6 +192,8 @@ out(have_triton = bias._HAVE_TRITON, path = os.environ.get("TRITON_CUDART_PATH")
 """,
         env,
     )
+    if "libcuda" in (got["reason"] or ""):
+        pytest.skip("the helper was built, but this host has no GPU driver library to load it with")
     assert got["have_triton"] is True and got["path"] == str(added), got
     assert got["reason"] is None and got["missing"] is None and got["broken"] is None
     assert got["add"] == 64.0 and "printed" not in got
