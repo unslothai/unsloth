@@ -2515,7 +2515,7 @@ def torchao_offload_plan(
     """Placement a torchao ``scheme`` denoiser survives under ``plan``, or None (sequential offload: never measured).
     ``reclaimable_host_mib``: host RAM the outgoing pipeline frees before this one pins. ``streamed_mib``: what of the
     denoiser streams (``streamed_denoiser_mib``), so a host too small to pin it whole pins that part only. ``staged``:
-    the caller also takes a stream with no up-front pin where ``torchao_stream_staged`` runs one (WSL2)."""
+    a caller that reads the hosted file also takes a stream with no up-front pin."""
     if plan_keeps_transformer_resident(plan):
         return plan
     policy = getattr(plan, "offload_policy", OFFLOAD_NONE)
@@ -2532,13 +2532,17 @@ def torchao_offload_plan(
     ):
         # low_vram streams by default; a scheme that cannot stream keeps the whole-module tier it had before.
         whole = _low_vram_whole_module(plan)
-        return whole if whole is not None and _model_offload_fits_quantised(whole) else None
+        if whole is not None and _model_offload_fits_quantised(whole):
+            return whole
+        if not (streams and staged and _plan_on_discrete_cuda(plan) and torchao_stream_unpinned()):
+            return None
+        return _partial_pin_plan(plan if policy != OFFLOAD_MODEL else torchao_streaming_plan(plan))
     if policy != OFFLOAD_MODEL:
         return plan
     return torchao_streaming_plan(plan)
 
 
-# "0": a torchao denoiser streams only from an up-front pinned copy, on WSL2 too.
+# "0": torchao denoisers stream only from pinned blocks; a host that cannot pin them loads the bf16 shards.
 STAGED_TORCHAO_STREAM_ENV = "UNSLOTH_DIFFUSION_STAGED_TORCHAO_STREAM"
 
 
@@ -2556,6 +2560,28 @@ def torchao_stream_staged() -> bool:
     from .diffusion_offload_prefetch import async_prefetch_enabled
 
     return async_prefetch_enabled() and _is_wsl2_nvidia()
+
+
+def torchao_stream_unpinned(device: Any = None) -> bool:
+    if (
+        _is_wsl2()
+        or _env_off(STAGED_TORCHAO_STREAM_ENV)
+        or _env_off(PARTIAL_DENOISER_PIN_ENV)
+        or (os.environ.get(GROUP_OFFLOAD_PIN_ENV) or "").strip()
+        or _pinned_memory_capped()
+        or not _streaming_prefetch_enabled()
+        or not host_pinning_allowed(device)
+    ):
+        return False
+    from .diffusion_offload_prefetch import async_prefetch_enabled
+
+    torch = sys.modules.get("torch")
+    return async_prefetch_enabled() and not (torch is not None and is_rocm_torch(torch))
+
+
+def _plan_on_discrete_cuda(plan: Any) -> bool:
+    memory = getattr(plan, "device_memory", None)
+    return getattr(memory, "device", None) == "cuda" and not getattr(memory, "is_unified", False)
 
 
 def _torchao_stream_pinnable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
@@ -2665,7 +2691,7 @@ def _partial_pin_plan(plan: Any) -> Any:
         estimates = {**plan.estimates, _PARTIAL_PIN_ESTIMATE: True},
         reasons = tuple(plan.reasons)
         + (
-            "host RAM pins only the transformer blocks that stream; the resident ones stay file-mapped",
+            "host RAM pins at most the transformer blocks that stream; the others stay file-mapped",
         ),
     )
 
@@ -2682,7 +2708,7 @@ def _mark_partial_denoiser_pins(pipe: Any, modules: Iterable[Any], device: Any) 
     if (
         not getattr(pipe, _PARTIAL_PIN_ATTR, False)
         or not modules
-        or not _partial_denoiser_pin_supported(device)
+        or not (_partial_denoiser_pin_supported(device) or torchao_stream_unpinned(device))
     ):
         return False
     if not all(
@@ -12330,7 +12356,9 @@ def _apply_group_offload(
         pin_streamed = (True, True)
         dit_pin_mib = 0
         partial_dits = False
-        if stream_text_encoders and "low_cpu_mem_usage" in _params:
+        if (stream_text_encoders or getattr(pipe, _PARTIAL_PIN_ATTR, False)) and (
+            "low_cpu_mem_usage" in _params
+        ):
             # The streamed path PINS every offloaded parameter in host RAM when a copy stream is in use (diffusers
             # group_offloading `_init_cpu_param_dict`), which is a fine trade when group offload was already the plan.
             # Pin only what host RAM covers (unbounded pinning hurt #8188); unpinned re-pins on every onload.
