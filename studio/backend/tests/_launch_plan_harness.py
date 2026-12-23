@@ -851,6 +851,10 @@ def cells(full = None):
         for avail in avails:
             add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 48, avail = avail)
     add("rocm-win", "qwen4_35b_a3b_q4kxl", 16, 4, 64, "rocm_win_reserve_off")
+    # A pin inside the RAM share without room for its expert cache takes the memory-mapped one.
+    for group in ("rocm-linux", "rocm-win"):
+        add(group, "qwen4_35b_a3b_q4kxl", 24, 4, 64, avail = 30)
+        add(group, "gemma4_26b_a4b_q4kxl", 16, 4, 64, avail = 25)
     for group in ("cuda-linux", "cuda-win", "rocm-linux"):
         for profile in ("ink_once", "ink_once_off", "ink_once_user", "ink_once_18g"):
             add(group, "inkling2_mini_q4kxl", 8, 4, 24, profile)

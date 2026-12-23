@@ -143,6 +143,7 @@ from .preference import (
     preference_config_kwargs,
     preference_metrics_from_logs,
     skipped_rows,
+    text_tokenizer,
     tool_call_rendering,
     total_preference_steps,
 )
@@ -6382,17 +6383,23 @@ class UnslothTrainer:
             self._apply_muon_ddp_optim_args(config_args)
             logger.info(f"{label} configuration: {config_args}\n")
 
+            # TRL's KTO tokenizes with positional text, which a vision model's processor reads as images.
+            tokenizer = text_tokenizer(self.tokenizer) if method == "kto" else self.tokenizer
             trainer_kwargs = {
                 "model": self.model,
                 "args": build_training_args(config_cls, **config_args),
                 "train_dataset": train_dataset,
-                "processing_class": self.tokenizer,
+                "processing_class": tokenizer,
             }
             if method in ("dpo", "kto"):
                 # None = the LoRA base with the adapter disabled is the reference.
                 trainer_kwargs["ref_model"] = None
-            with tool_call_rendering(self.tokenizer, train_dataset):
+            with tool_call_rendering(tokenizer, train_dataset):
                 self.trainer = trainer_cls(**trainer_kwargs)
+            if tokenizer is not self.tokenizer:
+                self.trainer.processing_class = (
+                    self.tokenizer
+                )  # checkpoints keep the processor files
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)
 
