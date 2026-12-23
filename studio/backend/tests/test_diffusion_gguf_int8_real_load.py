@@ -7,6 +7,7 @@ with its packed weights turned into INT8 at every multiply, where a LoRA needs n
 import contextlib
 import dataclasses
 import json
+import threading
 import time
 
 import pytest
@@ -448,9 +449,17 @@ def test_a_lora_picked_before_the_load_stages_no_full_transformer(monkeypatch):
     assert len(asked) == 2
 
 
+_OLDER: set = set()  # threads of earlier tests, whose fake models still wait for a picture
+
+
+@pytest.fixture(autouse = True)
+def _note_older_threads():
+    _OLDER.clear()
+    _OLDER.update(threading.enumerate())
+
+
 def _wait_for_the_check():
-    import threading
-    for thread in threading.enumerate():
+    for thread in set(threading.enumerate()) - _OLDER:
         if thread.name == "unsloth-gguf-int8-check":
             thread.join(30)
             assert not thread.is_alive()
@@ -518,9 +527,6 @@ def test_the_first_load_of_an_install_starts_as_stored_and_checks_after_a_pictur
 
 
 def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
-    import threading
-    import time
-
     from core.inference import diffusion_cuda_graph, diffusion_vae_fold_race
     from core.inference import diffusion_native_w8a8_cuda as native
     from core.inference.diffusion_triton_build import stop_point
@@ -550,9 +556,9 @@ def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
     monkeypatch.setattr(
         diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(True)
     )
-    lock, pipe = threading.Lock(), torch.nn.Identity()
+    lock, held = threading.Lock(), [torch.nn.Identity()]
     start = lambda: gi8.check_on_idle(  # noqa: E731
-        pipe, None, lock, renders = lambda: renders[0], engaged = lambda: engaged.append(1)
+        held[0], None, lock, renders = lambda: renders[0], engaged = lambda: engaged.append(1)
     )
     waiting = start()
     waiting.join(1)
@@ -572,15 +578,13 @@ def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
 
     renders[0] = 0
     waiting = start()
-    del pipe
+    held.clear()
     waiting.join(10)
     assert not waiting.is_alive() and len(built) == 2
 
 
 def test_int8_never_switches_on_under_a_request_of_several_images(monkeypatch):
     """The request is in flight from its first byte to its last picture, so also between two of them."""
-    import threading
-    import time
 
     from core.inference import diffusion_cuda_graph
     from core.inference import diffusion_gc_settle as settle
