@@ -10451,10 +10451,11 @@ class VideoBackend:
         self._precommit_globals = None
         restore_backend_flags(flags)
         _release_video_expandable()
-        from . import diffusion_gguf_compile
+        from . import diffusion_fp16_attention, diffusion_gguf_compile
         from .diffusion_autoopt.patches import GROUP_VIDEO_FUSED, uninstall_group
 
         diffusion_gguf_compile.uninstall_all()
+        diffusion_fp16_attention.uninstall()
         uninstall_group(GROUP_VIDEO_FUSED)
 
     # LTX-2.3 takes DiT/connectors/VAEs/vocoder from checkpoint+extras; only 2.0 base files.
@@ -21263,11 +21264,12 @@ class VideoBackend:
             _release_video_expandable()
             _release_rocm_tunableop(getattr(state, "pipe", None))
             # Restore stock GGUF kernels so a later speed=off load is bit-identical.
-            from . import diffusion_gguf_compile
+            from . import diffusion_fp16_attention, diffusion_gguf_compile
             from . import diffusion_cuda_graph
             from .diffusion_autoopt.patches import GROUP_VIDEO_FUSED, uninstall_group
 
             diffusion_gguf_compile.uninstall_all()
+            diffusion_fp16_attention.uninstall()
             # The fused Wan block forward is class-level: a later bf16 / speed=off load gets the stock one back.
             uninstall_group(GROUP_VIDEO_FUSED)
             from . import diffusion_prompt_cache

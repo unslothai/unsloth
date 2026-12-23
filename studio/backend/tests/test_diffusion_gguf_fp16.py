@@ -257,10 +257,8 @@ def test_other_cards_and_the_switch_keep_float32(turing, matmuls, monkeypatch):
     assert not diffusion_fp16_attention._WRAPPED
 
 
-@pytest.mark.parametrize("speed_mode, installs", [(None, 1), ("off", 0)])
-def test_the_gguf_load_installs_it_before_placement(
-    fake_runtime, monkeypatch, tmp_path, speed_mode, installs
-):
+@pytest.fixture
+def ltx25_load(fake_runtime, monkeypatch, tmp_path):
     from core.inference import video, video_ltx25, video_ltx25_qk_rope, video_ltx25_stg_gates
 
     # Both cache processor classes bound to the torch they first see, here the fake one.
@@ -279,13 +277,42 @@ def test_the_gguf_load_installs_it_before_placement(
     monkeypatch.setattr(video_ltx25, "load_ltx25_transformer", lambda *a, **k: _FakeTransformer())
     monkeypatch.setattr(video_ltx25, "load_latent_upsampler", lambda *a, **k: None)
     (tmp_path / "ltx-2.5-22b-distilled-Q4_K_M.gguf").write_bytes(b"weights")
-    status = VideoBackend().load_pipeline(
-        str(tmp_path),
-        gguf_filename = "ltx-2.5-22b-distilled-Q4_K_M.gguf",
-        base_repo = "Lightricks/LTX-2.5-Diffusers",
-        family_override = "ltx-2.5",
-        speed_mode = speed_mode,
-    )
+    backend = VideoBackend()
+
+    def load(speed_mode):
+        return backend.load_pipeline(
+            str(tmp_path),
+            gguf_filename = "ltx-2.5-22b-distilled-Q4_K_M.gguf",
+            base_repo = "Lightricks/LTX-2.5-Diffusers",
+            family_override = "ltx-2.5",
+            speed_mode = speed_mode,
+        )
+
+    return backend, order, load
+
+
+@pytest.mark.parametrize("speed_mode, installs", [(None, 1), ("off", 0)])
+def test_the_gguf_load_installs_it_before_placement(ltx25_load, speed_mode, installs):
+    backend, order, load = ltx25_load
+    status = load(speed_mode)
     assert status["loaded"] is True
     assert order == ["clear"] + ["fp16"] * installs + ["placement"]
     assert ("gguf_fp16" in status["speed_optims"]) is bool(installs)
+    order.clear()
+    backend.unload()
+    assert order == ["clear"]
+
+
+def test_a_failed_load_puts_the_old_attention_back(ltx25_load, monkeypatch):
+    from core.inference import video
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("placement")
+
+    backend, order, load = ltx25_load
+    monkeypatch.setattr(video, "apply_memory_plan", fail)
+    with pytest.raises(RuntimeError, match = "placement"):
+        load(None)
+    assert order == ["clear", "fp16"]
+    backend._rollback_precommit_globals(None)  # what the load worker does with the error
+    assert order == ["clear", "fp16", "clear"]
