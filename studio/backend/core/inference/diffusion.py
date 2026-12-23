@@ -457,6 +457,7 @@ from . import diffusion_batch_idle_race as batch_idle_race
 from .diffusion_bnb_host_load import host_bnb_load, match_prompt_dtype
 from .diffusion_block_graph import compile_below_hooks_enabled, compile_pipe_below_offload_hooks
 from . import diffusion_render_thread as render_thread
+from .rocm_blas_handle import take_handle
 from .diffusion_postprocess import install as install_device_postprocess
 from .diffusion_reference_cache import install as install_reference_vae_cache
 from .diffusion_batched import (
@@ -20409,6 +20410,7 @@ class DiffusionBackend:
                     paused_bg.resume()
                 raise
             render_t0 = time.perf_counter()
+            take_handle(state.device, logger)
             # Inside the slot, so no render uses the tokenizers while they are copied.
             prime_coalesce_tokenizers_for(state)
             # Reset in the finally, so a failed or cancelled generation frees its reused outputs.
