@@ -10071,7 +10071,6 @@ export function createOpenAIStreamAdapter(
           },
         };
         if (replyReader && !runSignal.aborted) {
-          // The written reply is done: a Stop or a reload from here on only ends the reading.
           runSignal.removeEventListener("abort", onAbortCancel);
           await ThreadAutosaveHandle.saveReply(resolvedThreadId);
           runtime.setToolStatus(

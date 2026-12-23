@@ -15,7 +15,6 @@ const LEO = { name: "Leo" } as never;
 
 test("the model reads a spoken reply back as its text", () => {
   assert.equal(replayTextWithoutClips(`Paris.\n${PLAYER}`), "Paris.");
-  // Copied by a model from an older chat's history.
   assert.equal(replayTextWithoutClips('Paris.\n\n<audio-player src="[audio]" />'), "Paris.");
   assert.equal(replayTextWithoutClips("clip: data:audio/mp3;base64,QUJD"), "clip: [audio]");
   assert.equal(replayTextWithoutClips(""), "");

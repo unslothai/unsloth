@@ -28,7 +28,6 @@ CASES = [
         },
         True,
     ),
-    # mlx-vlm conversions add an empty vision_config to every model, LFM3-Audio included.
     (
         {
             "model_type": "lfm3_audio",

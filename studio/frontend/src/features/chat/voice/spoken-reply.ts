@@ -11,8 +11,7 @@ import type { OpenAIChatCompletionsRequest } from "../types/api";
 import { audioPlayerTag } from "../utils/audio-player-tag";
 import { markdownToSpeechText } from "../utils/speech-text";
 
-// The backend runs no tools on a direct spoken reply and refuses one with an image, a video, extra clips or stop strings.
-// Where chat does not hear clips (Transformers), a clip sent any other way is transcribed, not answered.
+// The backend refuses a direct spoken reply with an image or video, or, where chat hears clips, with tools, stop strings or extra clips.
 export function canSpeakReplyDirectly(
   request: OpenAIChatCompletionsRequest,
   chatAudio: boolean | undefined,
@@ -28,7 +27,6 @@ function withoutCodeBlocks(text: string): string {
   let kept = "";
   let at = 0;
   for (const [start, end] of findCodeBlockRegions(text)) {
-    // Inline code is part of the sentence ("The result is `42`"); only a fence opens with a line of its own.
     const [, ticks, line] = /^(`*)([^\r\n]*)/.exec(text.slice(start, end)) ?? [];
     if (ticks && (ticks.length < 3 || line?.includes("`"))) continue;
     kept += text.slice(at, start);

@@ -865,12 +865,11 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent.parent.parent)
 
 
 _VISION_FIELDS = ("vision_config", "img_processor", "image_token_index", "projector_config")
-# An empty vision field (None / {}) means no vision here; Qwen3-Omni and Molmo2 VLMs ship them too.
+# Empty vision fields mean no vision only for the suffixes below; Qwen3-Omni and Molmo2 ship them too.
 _NO_VISION_ARCH_SUFFIXES = ("ForCausalLM", "AudioForConditionalGeneration")
 
 
 def _has_explicit_vision(config) -> bool:
-    """Same rule as _raw_config_has_vision_config."""
     architectures = getattr(config, "architectures", None) or []
     no_vision = any(
         isinstance(x, str) and x.endswith(_NO_VISION_ARCH_SUFFIXES) for x in architectures

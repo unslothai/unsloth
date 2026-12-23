@@ -12,7 +12,6 @@ export function stripAudioPlayerTags(text: string): string {
   return text.includes("<audio-player") ? text.replace(PLAYER_TAG, "") : text;
 }
 
-// A reply that was only a clip keeps a placeholder, so its turn is not dropped from the history.
 export function replayTextWithoutClips(text: string): string {
   const prose = stripAudioPlayerTags(text);
   return prose.trim() || !text.trim() ? prose.replace(AUDIO_DATA_URI, "[audio]") : "[audio]";

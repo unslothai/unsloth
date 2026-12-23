@@ -358,7 +358,7 @@ async function postSpeech(
     body: JSON.stringify({
       messages: [{ role: "user", content: text }],
       stream: false,
-      // Read aloud is not a Speak run, so it stays out of Speak's history.
+      // Read-aloud is not a Speak run; keep it out of Speak's history.
       persist: false,
       max_tokens: TTS_MAX_TOKENS,
       ...target,
