@@ -85,12 +85,9 @@ def _missing_tool() -> tuple[str, str] | None:
 
 def _compiler_error() -> str | None:
     """The compiler's own first error on a file that only includes the headers Triton needs."""
-    import sysconfig  # noqa: PLC0415
-
-    from ._linux_cc import system_c_compiler  # noqa: PLC0415
+    from ._linux_cc import python_include_dir, system_c_compiler  # noqa: PLC0415
 
     cc = system_c_compiler()
-    include = sysconfig.get_paths().get("include") or ""
     try:
         with tempfile.TemporaryDirectory() as tmp:
             src = os.path.join(tmp, "probe.c")
@@ -99,7 +96,15 @@ def _compiler_error() -> str | None:
                     "#include <stdlib.h>\n#include <Python.h>\nint unsloth_probe(void){return 0;}\n"
                 )
             done = subprocess.run(
-                [cc, src, "-shared", "-fPIC", "-o", os.path.join(tmp, "probe.so"), f"-I{include}"],
+                [
+                    cc,
+                    src,
+                    "-shared",
+                    "-fPIC",
+                    "-o",
+                    os.path.join(tmp, "probe.so"),
+                    f"-I{python_include_dir()}",
+                ],
                 capture_output = True,
                 timeout = 60,
             )

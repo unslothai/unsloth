@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import sysconfig
 import textwrap
 from pathlib import Path
 
@@ -156,6 +158,43 @@ def test_a_card_with_a_working_compiler_keeps_its_kernels(tmp_path):
     assert got["result"] == [64.0, 96.0, 54.0]
     assert got["compile"] is True and got["have_triton"] is True
     assert "printed" not in got
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not (shutil.which("gcc") or shutil.which("clang")),
+    reason = "compiles Triton's helper with the host's compiler",
+)
+@pytest.mark.parametrize("backend", ["image", "video"])
+def test_a_load_builds_with_the_headers_the_installer_added(tmp_path, backend):
+    """A Python without Python.h of its own; the installer's copy is in the environment."""
+    pytest.importorskip("triton")
+    include = Path(sysconfig.get_paths()["include"])
+    if not (include / "Python.h").is_file():
+        pytest.skip("this Python has no headers to stand in for the installer's copy")
+    added = tmp_path / "include" / f"unsloth-python{sys.version_info[0]}.{sys.version_info[1]}"
+    added.parent.mkdir()
+    added.symlink_to(include)
+    env = {"TRITON_CACHE_DIR": str(tmp_path / "cache"), "TRITON_CUDART_PATH": "", "CC": ""}
+    got = _run(
+        _REAL_TRITON
+        + f"""
+import sysconfig
+del os.environ["TRITON_CUDART_PATH"], os.environ["CC"]
+own = sysconfig.get_paths
+sysconfig.get_paths = lambda *a, **k: {{**own(*a, **k), "include": {str(tmp_path)!r}}}
+sys.prefix = {str(tmp_path)!r}
+"""
+        + _LOAD_THEN_RENDER.format(backend = backend).rsplit("out(", 1)[0]
+        + """
+from core import _triton_guard as guard
+out(have_triton = bias._HAVE_TRITON, path = os.environ.get("TRITON_CUDART_PATH"), reason = guard.triton_off_reason(),
+    missing = guard._missing_tool(), broken = guard._compiler_error(), add = add if CARD else 64.0)
+""",
+        env,
+    )
+    assert got["have_triton"] is True and got["path"] == str(added), got
+    assert got["reason"] is None and got["missing"] is None and got["broken"] is None
+    assert got["add"] == 64.0 and "printed" not in got
 
 
 def test_every_holder_of_triton_is_switched_off_and_the_reason_is_logged_once():

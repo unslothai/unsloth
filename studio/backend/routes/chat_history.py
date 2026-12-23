@@ -30,6 +30,7 @@ from pydantic import (
 from auth.authentication import get_current_subject
 from core import chat_originals
 from auth import policy
+from routes.project_git import router as project_git_router
 from routes.sidebar_sections import router as sidebar_sections_router
 from routes.chat_generation_runs import cancel_account_run
 from core.inference.llama_server_args import (
@@ -116,6 +117,7 @@ from storage.studio_db import (
 
 router = APIRouter()
 router.include_router(sidebar_sections_router)
+router.include_router(project_git_router)
 
 logger = get_logger(__name__)
 
@@ -1753,6 +1755,7 @@ def _resolve_project_working_folder(lease: str) -> tuple[str, tuple[int, int]]:
             expected_kind = "document-folder",
             expected_path_type = "directory",
         )
+        _refuse_reserved_project_folder(os.path.realpath(str(grant.canonical_path)))
         path = folder_sync.validate_folder_path(str(grant.canonical_path))
     except (NativePathLeaseError, ValueError) as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
@@ -1772,6 +1775,7 @@ def _resolve_server_working_folder(server_path: str) -> tuple[str, tuple[int, in
             ),
         )
     target = _resolve_browse_target(server_path, _build_browse_allowlist())
+    _refuse_reserved_project_folder(os.path.realpath(str(target)))
     try:
         path = folder_sync.validate_folder_path(str(target))
     except ValueError as exc:
@@ -1779,7 +1783,7 @@ def _resolve_server_working_folder(server_path: str) -> tuple[str, tuple[int, in
     return _checked_project_folder(path)
 
 
-def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
+def _refuse_reserved_project_folder(path: str) -> None:
     """Studio's own roots are reserved: they hold every account's data."""
     from core.inference.tools import shared_sandbox_root
     from utils.project_workspace_settings import (
@@ -1822,6 +1826,10 @@ def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
                 status_code = 400,
                 detail = "Unsloth's own folders cannot be used as a project folder.",
             )
+
+
+def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
+    _refuse_reserved_project_folder(path)
     if not os.access(path, os.W_OK):
         raise HTTPException(status_code = 400, detail = "The folder is not writable.")
     st = os.stat(path)
@@ -1934,13 +1942,23 @@ def search_project_files(
     project_id: str,
     q: str = Query("", max_length = 512),
     limit: int = Query(50),
+    show_hidden: bool = Query(False),
     current_subject: str = Depends(get_current_subject),
 ):
     """Files in the project's folder whose relative path matches q, best match first."""
     from core import project_files
+    from core.inference.tools import _INTERNAL_SANDBOX_FILES
 
-    root, _ = _project_files_root(project_id)
-    return ProjectFileSearch(**project_files.search_files(root, q, limit))
+    root, chosen = _project_files_root(project_id)
+    return ProjectFileSearch(
+        **project_files.search_files(
+            root,
+            q,
+            limit,
+            show_hidden = show_hidden,
+            skip_names = frozenset() if chosen else _INTERNAL_SANDBOX_FILES,
+        )
+    )
 
 
 # Anything but an image is a download, so a file never runs as a page.

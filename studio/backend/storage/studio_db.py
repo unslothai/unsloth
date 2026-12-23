@@ -45,7 +45,10 @@ from utils.paths import (
 from utils.paths.external_media import is_linux_run_media_path, is_local_filesystem_root
 from utils.paths import path_utils as _path_utils
 from utils.paths.path_utils import macos_volume_ignores_case
-from utils.paths.project_folder_identity import project_working_folder_stable_identity
+from utils.paths.project_folder_identity import (
+    project_working_folder_stable_identity,
+    same_working_folder,
+)
 from utils.paths.scan_folder_health import is_readable_dir
 from utils.paths.sensitive import (
     contains_sensitive_path_component as _shared_contains_sensitive_path_component,
@@ -189,6 +192,15 @@ class ProjectWorkspaceUnavailableError(ProjectWorkspaceError):
         return (
             f"The project folder {self.path} is unavailable. Reconnect its drive if it is offline, "
             "or restore this folder if it was moved or deleted, then try again."
+        )
+
+
+class ProjectWorkingFolderMissingError(ProjectWorkspaceUnavailableError):
+    def __str__(self) -> str:
+        return (
+            f"The project's folder {self.path} was not found, or another folder took its place. "
+            "Reconnect its drive, put the folder back, or choose the folder again in the project's "
+            "settings, then try again."
         )
 
 
@@ -4136,17 +4148,19 @@ def _working_folder_state(project: Optional[dict]) -> tuple[Optional[str], Optio
         path, (st.st_dev, st.st_ino)
     )
     if current:
-        if current != stable_identity:
+        if not same_working_folder(stable_identity, current):
             return "replaced", None
+        if current != stable_identity:
+            _save_stable_identity(project, path, (st.st_dev, st.st_ino))
     elif identity and identity != f"{st.st_dev}:{st.st_ino}":
         return "replaced", None
     elif identity and not stable_identity:
-        _backfill_stable_identity(project, path, (st.st_dev, st.st_ino))
+        _save_stable_identity(project, path, (st.st_dev, st.st_ino))
     return "ok", real
 
 
-def _backfill_stable_identity(project: dict, path: str, device_inode: tuple[int, int]) -> None:
-    """Folders picked before the stable identity existed gain it while device:inode still matches."""
+def _save_stable_identity(project: dict, path: str, device_inode: tuple[int, int]) -> None:
+    """For a folder that just passed the check: picked before this identity existed, or renumbered."""
     identity, stable_identity = _working_folder_identities(path, device_inode)
     if not stable_identity or not project.get("id"):
         return
@@ -4154,9 +4168,16 @@ def _backfill_stable_identity(project: dict, path: str, device_inode: tuple[int,
         conn = get_connection()
         try:
             conn.execute(
-                "UPDATE chat_projects SET working_folder_stable_identity = ? "
+                "UPDATE chat_projects SET working_folder_identity = ?, "
+                "working_folder_stable_identity = ? "
                 "WHERE id = ? AND working_folder = ? AND working_folder_identity = ?",
-                (stable_identity, project["id"], path, identity),
+                (
+                    identity,
+                    stable_identity,
+                    project["id"],
+                    path,
+                    project.get("workingFolderIdentity"),
+                ),
             )
             conn.commit()
         finally:
@@ -4175,6 +4196,19 @@ def available_project_working_folder(project: Optional[dict]) -> Optional[str]:
     if api_full_access_refused():
         return None
     return _working_folder_state(project)[1]
+
+
+def require_project_working_folder(project: Optional[dict]) -> Optional[str]:
+    """None without a chosen folder, or for a caller who may not use it."""
+    folder = available_project_working_folder(project)
+    if folder or not (project or {}).get("workingFolder") or not is_owner_context():
+        return folder
+    from auth.policy import api_full_access_refused
+
+    if api_full_access_refused():
+        return None
+    path = project["workingFolder"]
+    raise ProjectWorkingFolderMissingError(path, FileNotFoundError(path))
 
 
 def project_working_folder_status(project: Optional[dict]) -> Optional[str]:

@@ -254,6 +254,8 @@ def client(library, monkeypatch):
         return True
 
     monkeypatch.setattr(route.storage, "revoke_matching_api_key", revoke_matching)
+    calls["valid"] = True
+    monkeypatch.setattr(route.storage, "desktop_key_active", lambda *args: calls["valid"])
     return TestClient(app, base_url = BASE), calls
 
 
@@ -316,10 +318,34 @@ def test_cleanup_keeps_a_new_cli_session(client, monkeypatch, action):
 def test_reconnect_revokes_the_key_it_replaces(client):
     http, calls = client
     assert http.post("/claude-desktop/connect").status_code == 200
-    calls["model"].update(context_length = 4096, max_context_length = 262144)
+    calls["model"].update(context_length = 65536, max_context_length = 262144)
     assert http.post("/claude-desktop/connect").status_code == 200
-    assert calls["opened"] == [131072, 4096]
+    assert calls["opened"] == [131072, 65536]
     assert calls["revoked"] == [9]
+
+
+@pytest.mark.parametrize("window,refused", [(16384, True), (32768, True), (40960, False)])
+def test_connect_refuses_a_context_claude_would_fill(client, monkeypatch, window, refused):
+    http, calls = client
+    calls["model"].update(context_length = window)
+    if refused:
+        monkeypatch.setattr(desktop, "quit_app", lambda: pytest.fail("quit for nothing"))
+
+    response = http.post("/claude-desktop/connect", json = {"quit": True})
+
+    assert response.status_code == (409 if refused else 200)
+    assert (f"{window:,} tokens of context" in response.text) is refused
+    assert calls["opened"] == ([] if refused else [window])
+    assert desktop.connected() is not refused
+
+
+@pytest.mark.parametrize("native,raisable", [(32768, False), (40960, True), (None, True)])
+def test_a_small_context_is_only_told_to_grow_when_the_model_can(client, native, raisable):
+    http, calls = client
+    calls["model"].update(context_length = 16384, native_context_length = native)
+    detail = http.post("/claude-desktop/connect").json()["detail"]
+    assert ("Raise the context length" in detail) is raisable
+    assert "oad a model with a longer context" in detail
 
 
 def test_a_profile_for_another_studio_address_reads_as_not_connected(client):
@@ -410,13 +436,9 @@ def test_studio_quitting_leaves_a_switch_it_does_not_hold(client):
     assert calls["revoked"] == []
 
 
-@pytest.mark.parametrize("operation", ["shutdown", "recover"])
-def test_automatic_cleanup_revokes_then_waits_without_quitting(client, monkeypatch, operation):
-    http, calls = client
-    if operation == "shutdown":
-        http.post("/claude-desktop/connect")
-    else:
-        desktop.connect(BASE, "key", "model", key_id = 9, owner = DEAD)
+def test_automatic_cleanup_revokes_then_waits_without_quitting(client, monkeypatch):
+    _, calls = client
+    desktop.connect(BASE, "key", "model", key_id = 9, owner = DEAD)
     calls["running"] = [4242]
     monkeypatch.setattr(desktop, "quit_app", lambda: pytest.fail("unprompted quit"))
     spawned = []
@@ -427,13 +449,69 @@ def test_automatic_cleanup_revokes_then_waits_without_quitting(client, monkeypat
         spawned.append(command)
 
     monkeypatch.setattr(desktop.subprocess, "Popen", spawn)
-    getattr(route, operation)()
+    route.recover()
     assert desktop.connected()
     assert len(spawned) == 1
     assert spawned[0][1:3] == ["-I", desktop.__file__]
     monkeypatch.setattr(desktop.time, "sleep", lambda _: calls["running"].clear())
     desktop._wait_for_close(spawned[0][-1])
     assert not desktop.connected()
+
+
+def _stop_studio_with_claude_open(
+    client,
+    monkeypatch,
+    base = BASE,
+):
+    http, calls = client
+    http.base_url = base
+    assert http.post("/claude-desktop/connect").status_code == 200
+    calls["running"] = [4242]
+    spawned = []
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda command, **_: spawned.append(command))
+    route.shutdown()
+    assert calls["revoked"] == [] and desktop.connected()
+    assert spawned[0][1:4] == ["-I", desktop.__file__, "--keep-key"]
+    monkeypatch.setattr(route, "_alive", lambda holder: False)
+    monkeypatch.setattr(route, "_this_studio", lambda: {"pid": 77, "started": 2.0})
+    return calls, spawned
+
+
+@pytest.mark.parametrize("base, port", [(BASE, 8888), ("http://127.0.0.1", 80)])
+def test_an_open_claude_keeps_its_key_across_a_studio_restart(client, monkeypatch, base, port):
+    calls, spawned = _stop_studio_with_claude_open(client, monkeypatch, base)
+
+    route.recover(port)
+
+    assert calls["revoked"] == [] and desktop.connected()
+    assert desktop.profile_key() == "sk-unsloth-new"
+    assert desktop.state()["studio"]["pid"] == 77
+    calls["running"].clear()
+    desktop._wait_for_close(spawned[0][-1], keep_key = True)
+    assert desktop.connected()
+
+
+def test_claude_closed_while_studio_is_down_goes_back_and_its_key_is_revoked(client, monkeypatch):
+    calls, spawned = _stop_studio_with_claude_open(client, monkeypatch)
+    calls["running"].clear()
+
+    desktop._wait_for_close(spawned[0][-1], keep_key = True)
+
+    assert not desktop.connected() and not desktop._paths()[0].exists()
+    assert calls["revoked"] == []
+    route.recover(8888)
+    assert calls["revoked"] == [9] and not desktop.state()
+
+
+@pytest.mark.parametrize("change", ["port", "unknown port", "key"])
+def test_a_restart_that_cannot_serve_claude_cleans_up(client, monkeypatch, change):
+    calls, spawned = _stop_studio_with_claude_open(client, monkeypatch)
+    calls["valid"] = change != "key"
+
+    route.recover({"port": 8890, "unknown port": None}.get(change, 8888))
+
+    assert calls["revoked"] == [9]
+    assert "--keep-key" not in spawned[-1]
 
 
 def test_deferred_restore_leaves_a_new_session_with_the_same_pid(library, monkeypatch):
@@ -759,13 +837,13 @@ def test_open_relaunches_with_the_current_window_and_keeps_the_key(client, monke
     assert http.post("/claude-desktop/connect").status_code == 200
     before = desktop.state()
     del calls["minted"]
-    calls["model"].update(context_length = 4096)
+    calls["model"].update(context_length = 65536)
 
     response = http.post("/claude-desktop/open")
 
     assert response.status_code == 200, response.text
     assert response.json()["connected"] is True
-    assert calls["opened"] == [131072, 4096]
+    assert calls["opened"] == [131072, 65536]
     assert checked == [(9, None)]
     assert "minted" not in calls and calls["revoked"] == []
     assert desktop.state() == before
@@ -778,6 +856,7 @@ def test_open_relaunches_with_the_current_window_and_keeps_the_key(client, monke
         ("other_studio", "isn't connected"),
         ("revoked", "key was revoked"),
         ("no_model", "Load a model"),
+        ("small_context", "16,384 tokens of context, too few"),
     ],
 )
 def test_open_is_refused_when_claude_could_not_answer(client, monkeypatch, case, detail):
@@ -788,6 +867,8 @@ def test_open_is_refused_when_claude_could_not_answer(client, monkeypatch, case,
         desktop.connect(base, "key", "model", key_id = 9)
     if case == "no_model":
         calls["model"] = None
+    if case == "small_context":
+        calls["model"].update(context_length = 16384)
 
     response = http.post("/claude-desktop/open")
 
@@ -843,3 +924,28 @@ def test_a_sealed_profile_key_is_revoked_only_in_the_database_that_made_it(libra
     assert not auth_db.desktop_key_active(row["id"], row["created_at"])
     assert auth_db.validate_api_key(raw) is None
     assert route._revoke(desktop.state()), "a retried disconnect must not get stuck"
+
+
+def test_a_key_claude_sealed_in_its_profile_survives_a_studio_restart(
+    library, auth_db, monkeypatch
+):
+    raw, row = auth_db.create_api_key(auth_db.DEFAULT_ADMIN_USERNAME, name = desktop.KEY_NAME)
+    desktop.connect(
+        BASE,
+        raw,
+        "model",
+        key_id = row["id"],
+        key_created_at = row["created_at"],
+        key_proof = auth_db.desktop_key_proof(row["id"], raw),
+        studio = route._this_studio(),
+    )
+    _seal(library)
+    monkeypatch.setattr(desktop, "pids", lambda: [4242])
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda *args, **kwargs: None)
+
+    route.shutdown()
+    monkeypatch.setattr(route, "_alive", lambda holder: False)
+    route.recover(8888)
+
+    assert auth_db.validate_api_key(raw) == auth_db.DEFAULT_ADMIN_USERNAME
+    assert desktop.connected()

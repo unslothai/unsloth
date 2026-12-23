@@ -80,7 +80,7 @@ from .diffusion_flow_shift import (
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard
 from .diffusion_component_sizes import video_family_has_no_text_encoder
-from . import hub_reachability, hub_replay, numpy_huge_pages
+from . import diffusion_memory, hub_reachability, hub_replay, numpy_huge_pages
 from .diffusion_comfy_quant import (
     comfy_fp8_backend,
     comfy_int8_backend,
@@ -303,7 +303,11 @@ from .diffusion_native_quant import (
     native_quant_reason,
     quantise_host_linears_on,
 )
-from .diffusion_batched import is_oom_error
+from .diffusion_batched import (
+    host_memory_load_error,
+    is_oom_error,
+    raise_if_host_memory_error,
+)
 from .diffusion_block_graph import compile_pipe_below_offload_hooks
 from .diffusion_offload_prefetch import (
     cross_forward_render,
@@ -6005,7 +6009,8 @@ def _read_native_quant_from_cache(
     config_kwargs: dict,
     cancel_check: Any = None,
 ) -> dict[str, Any]:
-    """``{component: module}`` for EVERY denoiser from the native cache, or ``{}`` (all or nothing). Never raises."""
+    """``{component: module}`` for EVERY denoiser from the native cache, or ``{}`` (all or nothing).
+    Raises only ``HostMemoryLoadError``: every later source needs at least as much system memory."""
     if spec is None:
         return {}
     try:
@@ -6042,6 +6047,7 @@ def _read_native_quant_from_cache(
                 config_kwargs = config_kwargs,
                 logger = logger,
                 cancel_check = cancel_check,
+                on_host_memory_error = functools.partial(host_memory_load_error, fam, "denoiser"),
             )
             if module is None:
                 return {}
@@ -6055,6 +6061,7 @@ def _read_native_quant_from_cache(
         )
         return out
     except Exception as exc:  # noqa: BLE001 - a cache problem is a miss
+        raise_if_host_memory_error(exc, fam, "denoiser")
         logger.warning("diffusion.prequant_cache: native read skipped (%s)", exc)
         return {}
 
@@ -6072,7 +6079,7 @@ def _read_native_quant_from_hosted(
 ) -> dict[str, Any]:
     """``{component: module}`` for EVERY denoiser read from the hosted int8 file as native Linears, or ``{}`` (all or
     nothing; the dense shards then load as before). ``compute_dtype``: float16 on an fp16-only card
-    (``_video_fp16_card_hosted_int8``), else None (bf16). Never raises."""
+    (``_video_fp16_card_hosted_int8``), else None (bf16). Raises only ``HostMemoryLoadError`` (the dense shards need more)."""
     if spec is None:
         return {}
     try:
@@ -6121,6 +6128,7 @@ def _read_native_quant_from_hosted(
             out[component] = module
         return out
     except Exception as exc:  # noqa: BLE001 - a hosted problem keeps the dense build
+        raise_if_host_memory_error(exc, fam, "denoiser")
         logger.warning("video.native_hosted: hosted read skipped (%s)", exc)
         return {}
 
@@ -9096,6 +9104,7 @@ class VideoBackend:
     @vram_budget_scope("video", load = True)
     @preraced_video_load_scope
     def _run_load(self, **kwargs: Any) -> None:
+        diffusion_memory.wsl2_pins_for(video = True)
         token = kwargs.get("_load_token")
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
         cancel_event = kwargs.pop("_cancel_event", None) or self._cancel_event
@@ -9814,7 +9823,11 @@ class VideoBackend:
             # Token-scoped: a newer LTX-2.5 load may already hold the slot with its own worker.
             self._close_pending_ltx25_encoder(token)
             if self._load_token != token:
-                return
+                return  # stopped: _leave_load_assembly frees it once these frames are gone
+            # The error's frames hold the half-loaded pipeline, which clear_gpu_cache() below must free.
+            from .diffusion_failed_load_cleanup import forget_exception_frames
+
+            forget_exception_frames(exc)
             try:
                 logger.error("video.load_failed: %s", exc)
             except Exception:  # noqa: BLE001 - an unencodable console must not lose the error the client polls for
@@ -12957,6 +12970,7 @@ class VideoBackend:
         install_diffusers_pickle_guard(logger)
         kind = resolve_video_model_kind(gguf_filename, model_kind)
         refuse_without_guardrail_access(fam, kind, repo_id, hf_token, local_files_only)
+        diffusion_memory.wsl2_pins_for(video = True)
         lora_specs = video_lora.active_specs(loras)
         baked_loras: tuple = ()
         if lora_specs:
@@ -13871,6 +13885,7 @@ class VideoBackend:
             hf_token = hf_token,
             logger = logger,
             local_files_only = local_files_only,
+            on_host_memory_error = functools.partial(host_memory_load_error, fam, "text encoder"),
         )
         pipe_kwargs.update(te_injected)
         if te_auto_retry:

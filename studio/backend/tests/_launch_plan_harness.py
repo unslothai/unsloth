@@ -150,6 +150,7 @@ PROFILES = {
         "env": {"UNSLOTH_QWEN4_PLAIN_WINDOW": "0"},
     },
     "lmr": {"lm_reserve_lib": True},
+    "fn_groups_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_FLASHNEXT_PROMPT_GROUPS": "0"}},
     # r14.2 parks without the resident-window pins; r15 adds --kv-resident-seqs and the libllama pins.
     "kvpre_r142": {"preempt_lib": True},
     "kvpre_r142_on": {"preempt_lib": True, "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"}},
@@ -720,6 +721,9 @@ def cells(full = None):
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_pin_oi")
     for group in ("rocm-win", "vulkan-linux", "cuda-linux"):
         add(group, "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib")
+    for profile in ("lmr", "fn_groups_off"):
+        add("cuda-linux", "qwen38_flash_next_q4kxl", 32, 4, 256, profile)
+    add("cuda-linux", "qwen38_flash_next_q4kxl", 24, 4, 256, "lmr")
     ink_ds = "inkling2_mini_q4kxl_dspark"
     for ram in (32, 64):
         add("rocm-linux", ink_ds, 24, 4, ram)
@@ -729,6 +733,10 @@ def cells(full = None):
         add(group, ink_ds, 24, 4, 32)
     for group in ("rocm-linux", "cuda-linux"):
         add(group, ink_ds, 24, 4, 32, "mainline_off")
+    # A build with the Inkling slot keys must not trade serving slots for a little more context.
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (24, 32):
+            add(group, ink_ds, vram, 4, 32, "bigub_rows")
     # Muse Glimmer 1.5 (dense iSWA + mmproj) and NemoChonk (hybrid MoE, MTP sidecar) over the card sizes.
     for model in ("muse_glimmer_q4kxl", "nemochonk_95b_a7b_q4kxl"):
         for group in ("cuda-linux", "cuda-win"):
