@@ -198,6 +198,18 @@ def _loaded_model() -> tuple[dict, int]:
     window = int(model.get("context_length") or model.get("max_context_length") or 0)
     if window <= 0:
         _fail("Load a model with a known context length in Studio first.")
+    if desktop.compacts_at(window) < desktop.PROMPT_TOKENS:
+        native = int(model.get("native_context_length") or 0)
+        advice = "Load a model with a longer context."
+        if not native or desktop.compacts_at(native) >= desktop.PROMPT_TOKENS:
+            advice = (
+                "Raise the context length in Run settings to at least 40,960, or load a model "
+                "with a longer context."
+            )
+        _fail(
+            f"{model['id']} is loaded with {window:,} tokens of context, too few for Claude Desktop: "
+            f"its own instructions and tools take about {desktop.PROMPT_TOKENS:,}. {advice}"
+        )
     return model, window
 
 
