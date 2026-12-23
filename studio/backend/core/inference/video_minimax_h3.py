@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from utils.audio_resampler import AudioResampler, freed_encoders
+
 # Must equal the minimax-h3 family gguf_repo, or the family test passes while downloads come from a community repack (pinned in test_video_backend.py).
 H3_GGUF_REPO = "unsloth/MiniMax-H3-GGUF"
 # Video loads never read the Comfy-Org repack, cached or not; the VAEs live in our own repo.
@@ -1102,8 +1104,11 @@ def h3_output_audio(audio: Any, sample_rate: int, fps: int, frames: int) -> Any:
 
 
 def _open_reference_media(av: Any, blob: bytes) -> Any:
-    # No protocols: a probed concat or HLS playlist would otherwise open the files it names.
     import io
+
+    from utils.media_playlist import refuse_playlist
+
+    refuse_playlist(blob)
     return av.open(io.BytesIO(blob), container_options = {"protocol_whitelist": "none"})
 
 
@@ -1590,7 +1595,7 @@ def _decode_audio_stream(
                     "Reference audio timestamps are unavailable and its stream cannot be reset."
                 ) from exc
 
-    resampler = av.AudioResampler(format = "flt", layout = stream.layout.name, rate = sample_rate)
+    resampler = AudioResampler(av, format = "flt", layout = stream.layout.name, rate = sample_rate)
     channels = len(stream.layout.channels)
     max_samples = math.floor(H3_REF_VIDEO_MAX_SECONDS * sample_rate + 1e-6)
     start_sample = math.floor(trim[0] * sample_rate + 1e-6) if trim else 0
@@ -1708,7 +1713,7 @@ def _decode_audio_trim_by_timestamp(
     channels = len(stream.layout.channels)
     target_count = int(round((end - start) * sample_rate))
     output = np.zeros((target_count, channels), dtype = "float32")
-    resampler = av.AudioResampler(format = "flt", layout = stream.layout.name, rate = sample_rate)
+    resampler = AudioResampler(av, format = "flt", layout = stream.layout.name, rate = sample_rate)
     copied_any = False
     stopped = False
     next_sample = None
@@ -3004,7 +3009,10 @@ def transcode_video_to_mp4(
     tmp.close()
     target = Path(tmp.name)
     try:
-        with av.open(str(source)) as src, av.open(str(target), mode = "w", format = "mp4") as dst:
+        with (
+            av.open(str(source)) as src,
+            freed_encoders(av.open(str(target), mode = "w", format = "mp4")) as dst,
+        ):
             source_video = src.streams.video[0]
             from .video_encode import add_x264_stream, reference_x264_frame, x264_reformatter
 
@@ -3034,8 +3042,8 @@ def transcode_video_to_mp4(
                 sample_rate = int(source_audio.codec_context.sample_rate or 32000)
                 output_audio = dst.add_stream("aac", rate = sample_rate)
                 output_audio.layout = "stereo"
-                audio_resampler = av.AudioResampler(
-                    format = "fltp", layout = "stereo", rate = sample_rate
+                audio_resampler = AudioResampler(
+                    av, format = "fltp", layout = "stereo", rate = sample_rate
                 )
 
             selected = (source_video,) if source_audio is None else (source_video, source_audio)

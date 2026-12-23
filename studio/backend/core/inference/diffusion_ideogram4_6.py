@@ -345,26 +345,26 @@ def _load_nf4_transformer(
     hf_token: Optional[str],
     check_cancelled: Callable[[], None],
     local_files_only: bool = False,
+    subfolder: str = "transformer",
+    model_class: Any = None,
 ) -> Any:
-    """The -nf4 DiT as bitsandbytes ``Linear4bit`` layers built from the stored NF4 states (the official loader's
-    ``swap_linears_to_bnb4bit`` + ``Params4bit.from_prequantized``), on the diffusers module layout."""
+    """A vendor-layout -nf4 DiT (Ideogram 4.6, or an Ideogram 4 tower via ``model_class``) as bitsandbytes ``Linear4bit``
+    layers built from the stored NF4 states, as the official loader does, on the diffusers module layout."""
     import bitsandbytes as bnb
     import torch
 
     token = hf_token or None
-    config = _read_transformer_config(
-        repo_id, "transformer", token, local_files_only = local_files_only
-    )
+    config = _read_transformer_config(repo_id, subfolder, token, local_files_only = local_files_only)
     config.pop("quantization_config", None)
     hidden_size = int(config["attention_head_dim"]) * int(config["num_attention_heads"])
     shard_paths = _transformer_shard_paths(
         repo_id,
-        "transformer",
+        subfolder,
         token,
         check_cancelled = check_cancelled,
         local_files_only = local_files_only,
     )
-    cls = transformer_class()
+    cls = model_class or transformer_class()
     default_dtype = torch.get_default_dtype()
     torch.set_default_dtype(dtype)
     try:
@@ -417,7 +417,7 @@ def _load_nf4_transformer(
     )
     if real_missing or unexpected:
         raise RuntimeError(
-            f"ideogram 4.6 nf4 remap left keys unmatched for {repo_id}: "
+            f"ideogram nf4 remap left keys unmatched for {repo_id}/{subfolder}: "
             f"missing={real_missing[:8]} unexpected={unexpected[:8]}"
         )
     # What diffusers' bitsandbytes loader stamps, so pipeline.to() / offload / the quant planner treat it as bnb.
@@ -428,8 +428,9 @@ def _load_nf4_transformer(
     except Exception:  # noqa: BLE001 - only read by diffusers' own .to() guard
         model.quantization_method = "bitsandbytes"
     logger.info(
-        "diffusion.ideogram4_6: %s loads %d NF4 Linears (bitsandbytes), %d dense tensors",
+        "diffusion.ideogram4: %s/%s loads %d NF4 Linears (bitsandbytes), %d dense tensors",
         repo_id,
+        subfolder,
         len(quantized),
         len(dense),
     )

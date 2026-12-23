@@ -32188,6 +32188,7 @@ def _decode_audio_mono_with_av(
     import numpy as np
 
     from core.inference.audio_inputs import default_audio_stream
+    from utils.audio_resampler import AudioResampler
 
     # Write blocks into one buffer: collecting then joining kept two copies resident.
     joined = None
@@ -32228,7 +32229,8 @@ def _decode_audio_mono_with_av(
                     for resampled in resampler.resample(None):
                         append_resampled(resampled)
                 source = (frame.format.name, frame.layout.name, frame.sample_rate)
-                resampler = av.AudioResampler(
+                resampler = AudioResampler(
+                    av,
                     format = "flt",
                     layout = "mono",
                     rate = sample_rate,

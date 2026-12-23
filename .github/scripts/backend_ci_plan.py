@@ -35,41 +35,47 @@ UNNAMED = {
     "unsloth": (),
     "tests": ("tests/multi_account/test_perf_gate.py",),
 }
-# The backend loads these, so tests that never name them still depend on them: a change runs every shard.
-LOADED_BY_THE_BACKEND = frozenset(
+# The backend loads these through other files, so tests that never name them still depend on them: a change runs
+# every shard, like one to a file loaded_by_the_backend() finds by itself.
+LOADED_THROUGH_OTHERS = frozenset(
     f"unsloth/{name}.py"
     for name in (
-        "__init__",
         "_cpu_allocator_env",
         "_gpu_init",
         "_import_gc",
-        "_import_metadata_cache",
-        "_torchao_nodist",
         "_version",
         "bnb_shim/__init__",
-        "context_parallel",
-        "dataset_num_proc",
         "fsdp2_launch",
-        "import_fixes",
-        "model_capabilities",
         "models/fsdp2_row_embedding",
         "models/gguf_packed_archs",
         "models/loader_utils",
         "models/mapper",
-        "nccl_env",
         "parallel_auto",
         "parallel_capabilities",
         "parallel_env",
-        "torch_native_fallback",
     )
 )
 
 
+def loaded_by_the_backend() -> frozenset[str]:
+    """Files of unsloth/ a change of which runs every shard. A new one the backend names by path needs no edit here."""
+    found = set(LOADED_THROUGH_OTHERS)
+    for path in BACKEND.rglob("*.py"):
+        if "tests" in path.relative_to(BACKEND).parts:
+            continue
+        text = path.read_text(encoding = "utf-8")
+        if re.search(r"spec\w*\(\s*[\"']unsloth[\"']", text):
+            named = re.findall(r"[\"']((?:\w+/)*\w+\.py)[\"']", text)
+            # Also when it does not exist: a pull request may delete a file the backend still loads.
+            found |= {f"unsloth/{name}" for name in named}
+    return frozenset(found)
+
+
 def areas(changed: list[str]) -> set[str] | None:
-    found = set()
+    found, loaded = set(), loaded_by_the_backend()
     for path in changed:
         area = next((name for name, prefixes in AREAS.items() if path.startswith(prefixes)), None)
-        if area is None or path.startswith(EVERY_FILE) or path in LOADED_BY_THE_BACKEND:
+        if area is None or path.startswith(EVERY_FILE) or path in loaded:
             return None
         found.add(area)
     return found or None

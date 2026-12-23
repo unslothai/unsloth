@@ -237,8 +237,11 @@ import {
 } from "@/features/model-picker";
 import { managedEngineFailureLogsAction } from "@/features/settings/lib/view-logs-action";
 import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
-import { fetchLoadExtraArgs } from "@/features/model-picker/api/model-overrides";
-import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/llama-extra-args";
+import { fetchLoadExtraArgs, resolvePickConfig } from "@/features/model-picker/api/model-overrides";
+import {
+  dropShadowedExtraArgs,
+  sanitizeStoredExtraArgs,
+} from "@/features/model-picker/model-config/llama-extra-args";
 import { usePlatformStore } from "@/config/env";
 import {
   confirmTransformersUpgradeIfNeeded,
@@ -622,6 +625,7 @@ type CompareModelSelection = {
   ggufVariant?: string;
   isDiffusion?: boolean;
   config?: PerModelConfig;
+  configIsSaved?: boolean;
 };
 
 function cleanCompareChatTemplate(
@@ -1668,12 +1672,6 @@ export function SharedComposer({
         }
         const currentStore = useChatRuntimeStore.getState();
         const config = sel.config ?? null;
-        // Never the other pane's config; no saved config means all-null defaults.
-        const resolved = config
-          ? { config, remembered: true }
-          : resolveResidentInitialConfig(sel.id, sel.ggufVariant ?? null);
-        const ownConfig = resolved.config;
-        const ownRemembered = resolved.remembered;
         const isAlreadyActive =
           currentStore.params.checkpoint === sel.id &&
           (currentStore.activeGgufVariant ?? null) ===
@@ -1682,6 +1680,19 @@ export function SharedComposer({
           applyCompareStopDecision();
           return "ready";
         }
+        // Never the other pane's config.
+        const local = config
+          ? { config, remembered: true }
+          : resolveResidentInitialConfig(sel.id, sel.ggufVariant ?? null);
+        const saved =
+          config && !sel.configIsSaved
+            ? config
+            : await resolvePickConfig(sel.id, sel.id, sel.ggufVariant, () =>
+                local.remembered ? local.config : null,
+              );
+        throwIfCompareCancelled(compareSignal);
+        const ownConfig = saved ?? local.config;
+        const ownRemembered = saved !== null;
         const targetIsGguf =
           (sel.ggufVariant ?? null) != null ||
           sel.id.toLowerCase().endsWith(".gguf");
@@ -1727,7 +1738,7 @@ export function SharedComposer({
                 sel.id,
                 sel.ggufVariant ?? null,
               );
-              const cleaned = clean(resolvedArgs.tokens);
+              const cleaned = dropShadowedExtraArgs(clean(resolvedArgs.tokens), ownConfig);
               if (cleaned.length > 0) {
                 ownConfig.llamaExtraArgs = cleaned;
               } else if (resolvedArgs.explicit) {
