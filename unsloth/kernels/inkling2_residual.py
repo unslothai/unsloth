@@ -6,6 +6,8 @@ import os
 
 import torch
 
+from ..fake_tensors import is_cpp_fake_tensor
+
 try:
     import triton
     import triton.language as tl
@@ -45,7 +47,7 @@ def fused_residual_supported(block_states, partial_block_states, query) -> bool:
         return False
     # Exact types only: DTensor and other subclasses keep the stock path.
     if not all(
-        type(t) in (torch.Tensor, torch.nn.Parameter)
+        type(t) in (torch.Tensor, torch.nn.Parameter) and not is_cpp_fake_tensor(t)
         for t in (block_states, partial_block_states, query)
     ):
         return False

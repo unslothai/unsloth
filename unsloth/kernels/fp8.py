@@ -22,18 +22,10 @@ from typing import List
 from unsloth_zoo.utils import Version
 
 from .indexing import long_indexing
+from ..fake_tensors import is_cpp_fake_tensor
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from unsloth_zoo.log import logger
 from unsloth_zoo.temporary_patches.common import torch_compile
-
-# torch 2.16's opt-in C++ fake tensors (CPP_FAKETENSOR=1) are plain torch.Tensor objects: type() and isinstance()
-# checks miss them. Absent on older torch, whose fakes are all FakeTensor.
-_is_cpp_fake = getattr(torch._C, "_is_fake_tensor", None)
-
-
-def is_cpp_fake_tensor(x):
-    return _is_cpp_fake is not None and isinstance(x, torch.Tensor) and _is_cpp_fake(x)
-
 
 torch_matmul = torch.matmul
 

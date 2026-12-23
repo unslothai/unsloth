@@ -30,15 +30,10 @@ from ..device_type import (
     ALLOW_PREQUANTIZED_MODELS,
 )
 from ..bnb_availability import native_kernels_ready
+from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_stack
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from .indexing import long_indexing
-from .fp8 import (
-    is_cpp_fake_tensor,
-    weight_dequant,
-    fp8_linear,
-    can_use_fp8_rowwise_gemv,
-    fp8_rowwise_gemv,
-)
+from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
 from .fp8 import _is_transposed_view as _nvfp4_is_transposed_view
 
 # Kill switch for the traced NVFP4 base GEMM routing in matmul_lora (0: the dense-dequantize order).
@@ -2178,9 +2173,6 @@ def shim_rows_prepare():
         pass
 
 
-_dispatch_stack = getattr(torch._C, "_len_torch_dispatch_stack", None)
-
-
 def _shim_autocast_mismatch(X):
     """Autocast to another dtype: F.linear would follow it, the rows kernels compute in X's dtype. Dynamo
     folds both queries to constants (torch >= 2.4 takes the device type), so this also holds when compiled."""
@@ -2217,11 +2209,11 @@ def _shim_rows_declined(X, W = None):
     grad) wrapper, which is a plain Tensor without storage."""
     return (
         _forward_ad_active()
-        or (_dispatch_stack is not None and _dispatch_stack() != 0)
+        or _dispatch_stack()
         or _function_modes_active()
         or torch.jit.is_tracing()
         or type(X) is not torch_Tensor
-        or is_cpp_fake_tensor(X)
+        or (cpp_is_fake is not None and cpp_is_fake(X))
         or (_functorch_wrapped is not None and _functorch_wrapped(X))
         or (W is not None and _shim_weight_declined(W))
     )
@@ -2237,9 +2229,9 @@ def _shim_weight_declined(W):
         or cls.__torch_dispatch__ is not torch_Tensor.__torch_dispatch__
     ):
         return True
-    if is_cpp_fake_tensor(W):
-        return True
-    return _functorch_wrapped is not None and _functorch_wrapped(W)
+    return (cpp_is_fake is not None and cpp_is_fake(W)) or (
+        _functorch_wrapped is not None and _functorch_wrapped(W)
+    )
 
 
 def _add_bias(out, bias):
