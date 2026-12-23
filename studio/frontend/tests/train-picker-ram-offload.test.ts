@@ -8,26 +8,55 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { buildModelVramMap } from "../src/lib/vram.ts";
+import { registerStoreStubResolver } from "./helpers/kit.ts";
+
+registerStoreStubResolver();
+const { autoOffloads } = await import("../src/features/training/api/mappers.ts");
 
 const GPU = { available: true, memoryTotalGb: 8 };
-const MODELS = [
-  { id: "small", totalParams: 1e9 },
-  { id: "8b", totalParams: 8.2e9 },
-  { id: "70b", totalParams: 70e9 },
-];
-const statuses = (...args: Parameters<typeof buildModelVramMap> extends [unknown, ...infer R] ? R : never) =>
-  [...buildModelVramMap(MODELS, ...args).values()].map((entry) => entry.status);
+const statuses = (offloadRamGb?: number, gpu = GPU) =>
+  [
+    ...buildModelVramMap(
+      [
+        { id: "small", totalParams: 1e9, offloadRamGb },
+        { id: "8b", totalParams: 8.2e9, offloadRamGb },
+        { id: "70b", totalParams: 70e9, offloadRamGb },
+      ],
+      "qlora",
+      gpu,
+    ).values(),
+  ].map((entry) => entry.status);
 
 test("a model past the card reads as offloading while system RAM has room", () => {
-  assert.deepEqual(statuses("qlora", GPU, 32), ["fits", "offload", "exceeds"]);
-  assert.deepEqual(statuses("qlora", GPU, 64), ["fits", "offload", "offload"]);
+  assert.deepEqual(statuses(32), ["fits", "offload", "exceeds"]);
+  assert.deepEqual(statuses(64), ["fits", "offload", "offload"]);
 });
 
 test("without layer offloading it stays over the card", () => {
-  assert.deepEqual(statuses("qlora", GPU), ["fits", "exceeds", "exceeds"]);
-  assert.deepEqual(statuses("full", GPU, 0), ["fits", "exceeds", "exceeds"]);
+  assert.deepEqual(statuses(), ["fits", "exceeds", "exceeds"]);
+  assert.deepEqual(statuses(0), ["fits", "exceeds", "exceeds"]);
 });
 
 test("no GPU keeps no verdict", () => {
-  assert.deepEqual(statuses("qlora", { available: false, memoryTotalGb: 0 }, 32), [null, null, null]);
+  assert.deepEqual(statuses(32, { available: false, memoryTotalGb: 0 }), [null, null, null]);
+});
+
+test("each row is judged by its own model type", () => {
+  const config = { trainingMethod: "qlora", gradientCheckpointing: "unsloth", offloadLayers: "auto" } as const;
+  const host = (device_backend: string, unified_memory = false) =>
+    ({ status: "ready", device_backend, gpu: { devices: [{ unified_memory }] } }) as never;
+  const cuda = host("cuda");
+
+  assert.equal(autoOffloads(config, {}, cuda), true);
+  assert.equal(autoOffloads(config, { isVision: true }, cuda), true);
+  assert.equal(autoOffloads(config, { isVision: true, isAudio: true }, cuda), true);
+  assert.equal(autoOffloads(config, { isAudio: true }, cuda), false);
+  assert.equal(autoOffloads(config, { isEmbedding: true }, cuda), false);
+  assert.equal(autoOffloads(config, { isDecision: true }, cuda), false);
+
+  for (const off of [{ offloadLayers: 0 }, { offloadLayers: 8 }, { trainingMethod: "full" }, { gradientCheckpointing: "none" }] as const) {
+    assert.equal(autoOffloads({ ...config, ...off }, {}, cuda), false);
+  }
+  assert.equal(autoOffloads(config, {}, host("mlx")), false);
+  assert.equal(autoOffloads(config, {}, host("rocm", true)), false);
 });
