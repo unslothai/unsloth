@@ -3405,17 +3405,38 @@ def _offload_host_spare_mib(files: Any) -> Optional[int]:
         return None
 
 
+_RAM_SETTLE_S = 2.0
+
+
+def _settled_host_spare_mib(files: Any, cancel_event: threading.Event) -> Optional[int]:
+    """``_offload_host_spare_mib`` once memory still being given back has had ``_RAM_SETTLE_S`` to return: the answer
+    holds until the next load."""
+    spare = _offload_host_spare_mib(files)
+    deadline = time.monotonic() + _RAM_SETTLE_S
+    while spare is not None and spare < 0 and time.monotonic() < deadline:
+        if cancel_event.wait(0.25):
+            break
+        spare = _offload_host_spare_mib(files)
+    return spare
+
+
 def _with_mmap_when_ram_short(
-    offload: Any, files: Any, binary: Optional[str], device: Optional[str]
+    offload: Any,
+    files: Any,
+    binary: Optional[str],
+    device: Optional[str],
+    cancel_event: threading.Event,
 ) -> tuple[str, ...]:
     """``offload`` plus --mmap when free RAM cannot hold the offloaded weights and the host reserve: they then stay
-    file pages the system can drop, where a plain offload is killed. Read once the old model is gone; unread RAM and a
-    host with room keep the flags."""
+    file pages the system can drop, where a plain offload is killed. Call it once the old model is gone; unread RAM
+    and a host with room keep the flags."""
     flags = tuple(offload or ())
     if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
         return flags
-    spare = _offload_host_spare_mib(files)
-    if spare is None or spare >= 0 or not sd_cpp_args_mod.gpu_offload_maps_weights(binary):
+    if not sd_cpp_args_mod.gpu_offload_maps_weights(binary):
+        return flags
+    spare = _settled_host_spare_mib(files, cancel_event)
+    if spare is None or spare >= 0:
         return flags
     logger.info(
         "sd_cpp.placement: free RAM is %s MiB short of the offloaded weights; mapping them from disk (--mmap)",
@@ -4625,7 +4646,9 @@ class SdCppDiffusionBackend:
                     assert server is not None
                     # Clear started, not server (None on fallback); a started server stays published until _state takes it, or installs overwrite the live binary.
                     started_ok = False
-                    offload = _with_mmap_when_ram_short(offload, files, server_binary, device)
+                    offload = _with_mmap_when_ram_short(
+                        offload, files, server_binary, device, cancel_event
+                    )
                     try:
                         server_offload = _offload_with_device_pin_impl(
                             offload, server_binary, _pin_ordinal(), *_split_arg()
@@ -4707,7 +4730,7 @@ class SdCppDiffusionBackend:
                 if mode == "oneshot":
                     _refuse_off_torch_build_mismatch(off_torch, getattr(engine, "binary", None))
                     offload = _with_mmap_when_ram_short(
-                        offload, files, getattr(engine, "binary", None), device
+                        offload, files, getattr(engine, "binary", None), device, cancel_event
                     )
                 committed_offload_flags = tuple(
                     _offload_with_device_pin_impl(
@@ -5751,7 +5774,7 @@ class SdCppDiffusionBackend:
             native_speed = state.native_speed,
             threads = state.threads,
             env = env,
-            extra_args = ["--mmap"] if mmap else None,
+            extra_args = ["--mmap"] if mmap and "--mmap" not in state.offload_flags else None,
             **_family_start_kwargs(state.family),
         )
         lane_state = replace(

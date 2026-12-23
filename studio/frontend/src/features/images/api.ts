@@ -600,6 +600,8 @@ export interface DiffusionDownloadPlan {
   checkpoint_bytes?: number;
   /** Why this pick cannot load as selected, or null when nothing is known to be wrong. */
   incompatible_reason?: string | null;
+  /** The pick loads, but slowly here. Absent on an older backend. */
+  memory_notice?: string | null;
   /** Absent on an older backend. */
   incompatible_code?: string | null;
   /** Per transformer scheme, why the planned family or card refuses it (null = nothing known); absent on older backends. */

@@ -2335,6 +2335,8 @@ class H3NativeFit:
     refusal: Optional[str] = None
     # The --max-vram value a UMA device needs (its budget less the pinned weights), or None to keep the committed one.
     max_vram: Optional[str] = None
+    # For the user, before the download: the load works, but slowly.
+    notice: Optional[str] = None
 
 
 def h3_native_with_max_vram(
@@ -2461,7 +2463,14 @@ def h3_native_memory_fit(
             f"weights read from disk as needed (--mmap): they take {_gib(total)} and {ram} of RAM is available, "
             f"so steps depend on the disk's speed"
         )
-        return H3NativeFit(flags if "--mmap" in flags else flags + ("--mmap",), note = note)
+        notice = (
+            f"MiniMax-H3 GGUF runs here, but slowly: its weights take {_gib(total)} and {ram} of RAM is available, so "
+            f"Studio reads them from the disk again while it renders. On a slow disk one video can take very long. "
+            f"Closing other applications or a smaller quant helps."
+        )
+        return H3NativeFit(
+            flags if "--mmap" in flags else flags + ("--mmap",), note = note, notice = notice
+        )
 
     limit = _gib(int(pinned_free_bytes)) if vulkan_gtt else None
     if (

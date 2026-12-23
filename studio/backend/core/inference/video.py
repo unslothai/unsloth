@@ -1742,7 +1742,13 @@ def _h3_preload_host_shortfall(target: Any, **placement: Any) -> Optional[str]:
         return None
 
 
-def h3_gguf_host_shortfall(
+def h3_gguf_host_shortfall(*args: Any, **kwargs: Any) -> Optional[str]:
+    """The refusal of ``h3_gguf_host_fit``, or None."""
+    fit = h3_gguf_host_fit(*args, **kwargs)
+    return fit.refusal if fit else None
+
+
+def h3_gguf_host_fit(
     repo_id: str,
     gguf_filename: Optional[str],
     *,
@@ -1751,9 +1757,9 @@ def h3_gguf_host_shortfall(
     hf_token: Optional[str] = None,
     local_files_only: bool = False,
     sizes: Optional[dict[str, int]] = None,
-) -> Optional[str]:
-    """Why a MiniMax-H3 GGUF load would be refused for host RAM once its ~34 GB are on disk (``h3_native_memory_fit``,
-    the loader's own rule), or None. Runs before anything is evicted, installed or fetched, so every reading is the
+) -> Any:
+    """The ``h3_native_memory_fit`` (the loader's own rule) of a MiniMax-H3 GGUF load that would be refused for host
+    RAM once its ~34 GB are on disk, or would read its weights from disk (``notice``); else None. Runs before anything is evicted, installed or fetched, so every reading is the
     best the load could meet, and whatever cannot be read lets the load go on. ``sizes`` are file sizes the caller
     already has; the rest come from disk, else from one Hub listing per repo. Never raises."""
     try:
@@ -1831,8 +1837,8 @@ def h3_gguf_host_shortfall(
             if live is not None:
                 ram, swap = min(ram, live + h3.h3_process_held_host_bytes()), live_swap
 
-        def refusal(te_bytes: int, ram_bytes: int) -> Optional[str]:
-            return h3.h3_native_memory_fit(
+        def judge(te_bytes: int, ram_bytes: int) -> Any:
+            fit = h3.h3_native_memory_fit(
                 offload_flags("model" if mode == "low_vram" else "group", vae_on_cpu = False),
                 # AMD and Metal: only the RAM + swap total is judged. What a build pins there is known once installed.
                 accelerator = "cuda" if target.backend == "cuda" else "vulkan",
@@ -1846,9 +1852,10 @@ def h3_gguf_host_shortfall(
                 vae_bytes = vae,
                 host_ram_bytes = ram_bytes,
                 host_swap_bytes = swap,
-            ).refusal
+            )
+            return fit if fit.refusal or fit.notice else None
 
-        if refusal(te, ram) is None:
+        if judge(te, ram) is None:
             return None
         # No GPU build for this host, or one that finds no GPU: the loader renders on the CPU. It never asks on a Mac.
         if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
@@ -1863,9 +1870,9 @@ def h3_gguf_host_shortfall(
                 te = 0
         # Idle helpers (prompt upsampler, sidecars) may be released by the load too.
         helpers = sum(p.memory_info().rss for p in psutil.Process().children(recursive = True))
-        found = refusal(te, min(ram + helpers, total_mib << 20))
-        if found:
-            logger.error("video.h3_host_ram: refusing load: %s", found)
+        found = judge(te, min(ram + helpers, total_mib << 20))
+        if found and found.refusal:
+            logger.error("video.h3_host_ram: refusing load: %s", found.refusal)
         return found
     except Exception as exc:  # noqa: BLE001 -- a probe must never refuse a load it cannot size
         logger.debug("video.h3_host_ram: not checked before the download: %s", exc)
@@ -3394,6 +3401,7 @@ def _h3_offloaded_render_flags(
         and live is not None
         and "--offload-to-cpu" in live[2]
         and _h3_server_admits(slot, inputs, live[2], compute_bytes)
+        and not _h3_ram_is_back(inputs, live[2], memory_mode, compute_bytes)
     ):
         # A reading now would count the server's own weights; check only the per-render host RAM.
         _h3_check_render_overhead()
@@ -3426,6 +3434,21 @@ def _h3_server_admits(
         and admitted[1] is not None
         and int(compute_bytes) <= int(admitted[1])
     )
+
+
+def _h3_ram_is_back(
+    inputs: Any,
+    live_flags: "Sequence[str]",
+    memory_mode: Optional[str],
+    compute_bytes: Optional[int],
+) -> bool:
+    """A live server that reads its weights from disk, on a host whose RAM now holds them beside it."""
+    from .video_minimax_h3 import h3_native_live_fit
+
+    if not (inputs.mappable and "--mmap" in live_flags):
+        return False
+    fit = h3_native_live_fit(inputs, memory_mode or "auto", compute_bytes)
+    return not fit.refusal and "--mmap" not in fit.flags
 
 
 def _h3_record_admitted_launch(
@@ -3484,8 +3507,10 @@ def _h3_launch_flags(
     if mode != "auto":
         # The placement is the mode's; only a UMA device's --max-vram reserve and --mmap are applied.
         out = h3_native_with_max_vram(render_flags, fit.max_vram)
-        if "--mmap" in fit.flags and "--mmap" not in out:
-            out.append("--mmap")
+        if inputs.mappable:
+            out = [f for f in out if f != "--mmap"]
+            if "--mmap" in fit.flags:
+                out.append("--mmap")
     else:
         flags = tuple(fit.flags)
         split = getattr(inputs, "split", None)
@@ -12520,7 +12545,7 @@ class VideoBackend:
             )
             # Reported, not raised: the page stages this plan first and answers a failed one with the load itself.
             if allow_device_probe and load_kwargs.get("memory_verdict", True):
-                shortfall = h3_gguf_host_shortfall(
+                fit = h3_gguf_host_fit(
                     repo_id,
                     gguf_filename,
                     memory_mode = load_kwargs.get("memory_mode"),
@@ -12528,8 +12553,10 @@ class VideoBackend:
                     local_files_only = True,
                     sizes = sizes,
                 )
-                if shortfall:
-                    plan["incompatible_reason"] = shortfall
+                if fit and fit.refusal:
+                    plan["incompatible_reason"] = fit.refusal
+                elif fit:
+                    plan["memory_notice"] = fit.notice
             return plan
         base = repo_id if kind == "pipeline" else resolve_video_base_repo(fam, base_repo, repo_id)
         h3_task = _h3_single_file_task(fam, kind, gguf_filename, h3_task)

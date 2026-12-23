@@ -4,6 +4,7 @@
 """A native GPU render whose offloaded weights do not fit free RAM maps them from disk (--mmap); a host with room for
 them keeps its flags."""
 
+import threading
 import types
 
 import pytest
@@ -107,6 +108,34 @@ def test_h3_launch_carries_the_flag_in_every_mode(monkeypatch, mode):
     assert flags.count("--mmap") == 1 and [f for f in flags if f != "--mmap"] == render
     monkeypatch.setattr(h3, "h3_native_host_budgets", lambda: (64 * GIB, 0))
     assert v._h3_launch_flags(runtime, render, mode) == render
+    assert v._h3_launch_flags(runtime, flags, mode) == render
+
+
+@pytest.mark.parametrize("live_mmap, free, released", [(1, 8, 0), (1, 64, 1), (0, 8, 0)])
+def test_h3_server_reading_from_disk_is_replaced_once_ram_is_back(
+    monkeypatch, live_mmap, free, released
+):
+    inputs = h3.H3NativeFitInputs(
+        base_flags = AUTO,
+        accelerator = "cuda",
+        check_gtt = False,
+        gtt_pci_slot = None,
+        device_name = "CUDA0",
+        mappable = True,
+        **Q4,
+    )
+    render = [*AUTO, *sd_cpp_args.device_backend_flags("CUDA0", list(AUTO))]
+    live = render + ["--mmap"] * live_mmap
+    stopped = []
+    slot = types.SimpleNamespace(
+        alive_signature = lambda: ("sd-server", (), tuple(live), ()),
+        release = lambda reason: stopped.append(reason) or True,
+        is_alive = lambda: not stopped,
+    )
+    runtime = types.SimpleNamespace(fit_inputs = inputs, server_slot = slot)
+    monkeypatch.setattr(h3, "h3_native_host_budgets", lambda: (free * GIB, 0))
+    flags = v._h3_offloaded_render_flags(runtime, render, render_resident = False, memory_mode = "auto")
+    assert len(stopped) == released and flags == (render if released else live)
 
 
 def test_h3_advice_names_the_gguf_that_reads_from_disk():
@@ -122,6 +151,7 @@ def image_host(monkeypatch, tmp_path):
     """12 GiB of image weights (sparse files) and a build with --mmap; ``free`` GiB of RAM."""
     monkeypatch.delenv(sd_cpp_args.SD_CPP_MMAP_ENV, raising = False)
     monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(sd_cpp_backend, "_RAM_SETTLE_S", 0.0)
     monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda *a: "  --mmap   map weights")
     paths = {}
     for name, size in (("diffusion_model", 7), ("llm", 4), ("vae", 1)):
@@ -146,7 +176,9 @@ def image_host(monkeypatch, tmp_path):
         monkeypatch.setattr(
             diffusion_small_host, "host_commit_mib", lambda: commit and commit * 1024
         )
-        return sd_cpp_backend._with_mmap_when_ram_short(offload, files, str(binary), device)
+        return sd_cpp_backend._with_mmap_when_ram_short(
+            offload, files, str(binary), device, threading.Event()
+        )
 
     return run
 
@@ -170,6 +202,16 @@ def test_image_load_with_room_or_nothing_to_map_is_unchanged(image_host, monkeyp
     monkeypatch.delenv(sd_cpp_args.SD_CPP_MMAP_ENV)
     monkeypatch.setattr("sys.platform", "darwin")
     assert image_host(8) == plain
+
+
+def test_ram_still_being_given_back_is_waited_for(monkeypatch):
+    readings = [-9000, -10, 500]
+    monkeypatch.setattr(sd_cpp_backend, "_offload_host_spare_mib", lambda files: readings.pop(0))
+    assert sd_cpp_backend._settled_host_spare_mib(None, threading.Event()) == 500
+    cancelled = threading.Event()
+    cancelled.set()
+    monkeypatch.setattr(sd_cpp_backend, "_offload_host_spare_mib", lambda files: -1)
+    assert sd_cpp_backend._settled_host_spare_mib(None, cancelled) == -1
 
 
 def test_a_build_without_the_flag_is_never_sent_it(image_host, monkeypatch):
