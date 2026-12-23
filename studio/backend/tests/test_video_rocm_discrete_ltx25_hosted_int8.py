@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Discrete RDNA3 / RDNA4 (gfx1100 / gfx1200 / gfx1201) and offloaded ROCm LTX-2.5 loads read the hosted
+"""Discrete RDNA4 (gfx1200 / gfx1201) and offloaded ROCm LTX-2.5 loads read the hosted
 LTX-2.5-INT8-ConvRot.safetensors DiT as native W8A8 Linears (act_int8=True, rot_group=256) under both AUTO (when the
 42 GB bf16 DiT offloads on 16-48 GB cards) and explicit int8, skipping the 42 GB dense shards and at-load weight-only
 build while keeping unified-memory / 64+ GB resident AUTO on bf16."""
@@ -110,9 +110,9 @@ def _setup_rocm(
     "arch, vram_gib",
     [
         ("gfx1200", 16),  # RX 9060 XT / RX 9070 16 GB
-        ("gfx1100", 24),  # RX 7900 XTX 24 GB
+        ("gfx1201", 16),  # RX 9070 16 GB
         ("gfx1201", 32),  # Radeon AI PRO R9700 32 GB
-        ("gfx1100", 48),  # Radeon PRO W7900 48 GB (bf16 offloads, hosted int8 stays resident)
+        ("gfx1201", 48),  # 48 GB (bf16 offloads, hosted int8 stays resident)
     ],
 )
 @pytest.mark.parametrize("requested", [None, "auto", "int8"])
@@ -196,7 +196,6 @@ def test_speed_off_keeps_auto_dense_on_discrete_rdna(monkeypatch):
     "arch, policy",
     [
         ("gfx1200", OFFLOAD_MODEL),
-        ("gfx1100", OFFLOAD_GROUP),
         ("gfx1201", OFFLOAD_GROUP),
         ("gfx1151", OFFLOAD_GROUP),
     ],
@@ -242,7 +241,7 @@ def test_offloaded_native_cache_spec_matches_hosted_convrot_w8a8(
 
 
 def test_48gb_replanned_resident_auto_gets_rocm_hosted_spec(monkeypatch):
-    target, _ = _setup_rocm(monkeypatch, arch = "gfx1100", vram_gib = 48)
+    target, _ = _setup_rocm(monkeypatch, arch = "gfx1201", vram_gib = 48)
     resident_plan = types.SimpleNamespace(offload_policy = OFFLOAD_NONE)
     spec = V._video_rocm_hosted_spec(
         _fam(),

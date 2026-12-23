@@ -13322,6 +13322,7 @@ class VideoBackend:
         hosted_read_dit_gb: Optional[float] = (
             None  # read by the planner below, also before it is priced
         )
+        hosted_read_for_offload_auto = False
 
         def _plan_for_te_scale(
             scale: float,
@@ -13333,9 +13334,12 @@ class VideoBackend:
             if denoiser_gb is None:
                 # a ModelOpt FP8 DiT is built as priced (no runtime quant follows)
                 denoiser_gb = modelopt_dit_gb
+            keep_quantise_placement = False
             if denoiser_gb is None:
                 # so is the hosted int8 DiT read as native W8A8 Linears (None unless that read is planned)
                 denoiser_gb = hosted_read_dit_gb
+                # AUTO: the same layers in int8 as the runtime quantise, so its placement holds for this file too
+                keep_quantise_placement = denoiser_gb is not None and hosted_read_for_offload_auto
             text_encoder_gb = components[1] * scale if components is not None else 0.0
             # vae_force_fp32 VAE is already counted at fp32; scaling it double-counts (2.8 GB on Wan TI2V-5B).
             vae_gb = components[2] if components is not None else 0.0
@@ -13417,7 +13421,7 @@ class VideoBackend:
             # Not for a unified-memory shortfall: runtime quant still peaks at the dense bf16 DiT.
             if (
                 kind == "pipeline"
-                and denoiser_gb is None
+                and (denoiser_gb is None or keep_quantise_placement)
                 and worth_replanning
                 and requested_scheme is not None
                 and (
@@ -13557,6 +13561,7 @@ class VideoBackend:
             and components is not None
             else None
         )
+        hosted_read_for_offload_auto = unseeded_bf16_offloads
         if hosted_read_dit_gb is not None:
             logger.info(
                 "video.native_hosted: pricing the %s DiT at the hosted int8 file (%.2f GB) instead of the dense "

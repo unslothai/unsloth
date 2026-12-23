@@ -129,7 +129,7 @@ def test_rocm_without_the_measured_w8a8_tier_keeps_weight_only(monkeypatch, read
     "arch, engaged",
     [
         ("gfx1151", True),
-        ("gfx1100", True),
+        ("gfx1100", False),
         ("gfx1200", True),
         ("gfx1201", True),
         ("gfx1101", False),
@@ -139,7 +139,7 @@ def test_rocm_without_the_measured_w8a8_tier_keeps_weight_only(monkeypatch, read
     ],
 )
 def test_rocm_only_measured_archs_run_explicit_w8a8(monkeypatch, arch, engaged):
-    # Measured RDNA video archs (gfx1151 + discrete RDNA3/4 gfx1100/gfx1200/gfx1201); others keep weight-only.
+    # Measured RDNA video archs (gfx1151 + discrete RDNA4 gfx1200/gfx1201); others keep weight-only.
     asked = _host(monkeypatch, rocm = True, arch = arch)
     card = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16, ordinal = 1)
     assert (tq.rdna_video_explicit_w8a8_reason(card, "ltx-2.5", "int8") is not None) is engaged

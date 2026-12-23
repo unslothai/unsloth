@@ -1996,8 +1996,8 @@ ROCM_VIDEO_HOSTED_INT8_ENV = "UNSLOTH_ROCM_VIDEO_HOSTED_INT8"
 ROCM_VIDEO_DISCRETE_W8A8_ENV = "UNSLOTH_ROCM_VIDEO_DISCRETE_W8A8"
 # "0" keeps an offloaded AUTO video load on ROCm on the dense shards / weight-only runtime build.
 ROCM_VIDEO_OFFLOAD_HOSTED_AUTO_ENV = "UNSLOTH_ROCM_VIDEO_OFFLOAD_HOSTED_AUTO"
-# Discrete RDNA3 / RDNA4 cards (RX 7900 XT/XTX / W7900 gfx1100, RX 9060 XT / 9070 gfx1200, R9700 gfx1201).
-ROCM_VIDEO_DISCRETE_W8A8_ARCHS = frozenset({"gfx1100", "gfx1200", "gfx1201"})
+# Discrete RDNA4 (RX 9060 XT gfx1200, R9700 / RX 9070 gfx1201). RDNA3 (gfx1100) is not measured.
+ROCM_VIDEO_DISCRETE_W8A8_ARCHS = frozenset({"gfx1200", "gfx1201"})
 
 
 def rocm_video_hosted_int8_enabled() -> bool:
