@@ -939,12 +939,8 @@ This sentence-transformers model was finetuned and converted to GGUF format usin
         if _keep_hub_model_card(api, full_repo_id, revision):
             readme_content = _hub_model_card_with(api, full_repo_id, revision, tags, None)
         if readme_content is not None:
-            readme_path = os.path.join(temp_dir, "README.md")
-            with open(readme_path, "w", encoding = "utf-8") as f:
-                f.write(readme_content)
-
             api.upload_file(
-                path_or_fileobj = readme_path,
+                path_or_fileobj = readme_content.encode("utf-8"),
                 path_in_repo = "README.md",
                 repo_id = full_repo_id,
                 repo_type = "model",

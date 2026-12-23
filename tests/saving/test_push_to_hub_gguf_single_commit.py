@@ -182,7 +182,7 @@ def test_sentence_transformer_tags_go_in_the_readme_card(monkeypatch, tags):
 
     def upload_file(self, **kwargs):
         if kwargs["path_in_repo"] == "README.md":
-            readmes.append(open(kwargs["path_or_fileobj"], encoding = "utf-8").read())
+            readmes.append(kwargs["path_or_fileobj"].decode("utf-8"))
 
     def fake_convert(self, save_directory, **kwargs):
         return {**_fake_convert(save_directory = save_directory), "modelfile_location": None}
@@ -313,7 +313,7 @@ def test_sentence_transformer_tags_are_added_to_the_card_on_the_hub(monkeypatch)
 
     def upload_file(self, path_or_fileobj, path_in_repo, **kwargs):
         if path_in_repo == "README.md":
-            readmes.append(open(path_or_fileobj, encoding = "utf-8").read())
+            readmes.append(path_or_fileobj.decode("utf-8"))
 
     monkeypatch.setattr(_RecordingApi, "upload_file", upload_file, raising = False)
     monkeypatch.setattr(_RecordingApi, "hub_card", USER_CARD)
@@ -323,3 +323,45 @@ def test_sentence_transformer_tags_are_added_to_the_card_on_the_hub(monkeypatch)
     card = huggingface_hub.ModelCard(readmes[0])
     assert card.data.tags == ["mine", "new"] and card.data.license == "mit"
     assert "# My own text" in card.text
+
+
+@pytest.mark.parametrize("hub_card", [None, USER_CARD, UNREADABLE], ids = ["new", "old", "failed"])
+def test_clef_pushes_only_write_the_first_card(monkeypatch, hub_card):
+    import torch
+    from peft import LoraConfig, get_peft_model
+
+    from unsloth.models import decision
+
+    # PEFT writes a README.md next to every adapter it saves.
+    adapter = get_peft_model(
+        torch.nn.Sequential(torch.nn.Linear(2, 2)), LoraConfig(target_modules = ["0"])
+    )
+    model = SimpleNamespace(
+        save_pretrained = lambda folder, tokenizer: adapter.save_pretrained(folder)
+    )
+    sent = []
+
+    def upload_folder(
+        self,
+        folder_path,
+        repo_id,
+        ignore_patterns = None,
+    ):
+        sent.extend(
+            huggingface_hub.utils.filter_repo_objects(
+                os.listdir(folder_path), ignore_patterns = ignore_patterns
+            )
+        )
+
+    monkeypatch.setattr(
+        _RecordingApi,
+        "create_repo",
+        lambda self, repo_id, **kwargs: SimpleNamespace(repo_id = repo_id),
+        raising = False,
+    )
+    monkeypatch.setattr(_RecordingApi, "upload_folder", upload_folder, raising = False)
+    monkeypatch.setattr(_RecordingApi, "hub_card", hub_card)
+    monkeypatch.setattr(huggingface_hub, "HfApi", _RecordingApi)
+    decision.push_to_hub_clef(model, "u/my-model")
+    assert "adapter_config.json" in sent
+    assert ("README.md" in sent) is (hub_card is None)
