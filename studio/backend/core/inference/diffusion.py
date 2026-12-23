@@ -361,6 +361,8 @@ from .diffusion_memory import (
     keeps_denoiser_streamed,
     _torchao_stream_pinnable,
     pipeline_host_mib,
+    plan_pins_streamed_part,
+    streamed_denoiser_mib,
     torchao_offload_plan,
     torchao_scheme_streams,
     torchao_streaming_plan,
@@ -5121,6 +5123,10 @@ def _memory_request_forces_offload(memory_mode: Optional[str], cpu_offload: bool
     return mode is None and bool(cpu_offload)
 
 
+# VRAM the desktop and other programs may hold at the load; the plan reads the card as empty.
+_PLAN_VRAM_MARGIN_MIB = 1024
+
+
 def _native_build_act_int8(
     target: Any,
     native_scheme: Optional[str],
@@ -5545,7 +5551,8 @@ def _progress_latch_enabled() -> bool:
 def _wait_or_pause_bg_compile(bg: Any, state: Any, loras: Any, cancel: Any) -> Any:
     """Wait for an in-flight bg compile, or (per-block) let it run one slice then park it; returns the paused
     compile for the caller to resume, else None. LoRA renders always wait (they would change the module mid-trace),
-    and so do model-offloaded ones: their offload hooks would move the weights of a parked trace to the host."""
+    and so do model-offloaded ones (their offload hooks would move the weights of a parked trace to the host) and
+    renders that meet a compile armed with ``waits``."""
     if bg is None or not bg.compiling():
         return None
     pipe = getattr(state, "pipe", None)
@@ -5556,6 +5563,7 @@ def _wait_or_pause_bg_compile(bg: Any, state: Any, loras: Any, cancel: Any) -> A
     if (
         (bg.yields() or (resident and callable(stoppable) and stoppable()))
         and not model_offload
+        and not getattr(bg, "waits", False)
         and not _has_active_lora(loras)
         and not getattr(pipe, "_unsloth_loras", ())
     ):
@@ -10110,7 +10118,15 @@ class DiffusionBackend:
                         device_memory_override = replace(memory, free_mib = memory.total_mib),
                     )
                     if not torchao_survives_plan(
-                        planned, rung, reclaimable_host_mib = reclaimable_host_mib
+                        planned,
+                        rung,
+                        reclaimable_host_mib = reclaimable_host_mib,
+                        streamed_mib = streamed_denoiser_mib(
+                            planned,
+                            getattr(fam, "name", None),
+                            speed_mode,
+                            margin_mib = _PLAN_VRAM_MARGIN_MIB,
+                        ),
                     ):
                         logger.info(
                             "diffusion.denoiser_prequant: an artifact-sized plan for %s places the "
@@ -12586,7 +12602,18 @@ class DiffusionBackend:
                     seeded_placement = (
                         None
                         if seeded_plan is None
-                        else torchao_offload_plan(seeded_plan, pipeline_seed_scheme)
+                        else torchao_offload_plan(
+                            seeded_plan,
+                            pipeline_seed_scheme,
+                            # The int8 file is staged and the released shards are not: what the host cannot pin
+                            # stages through each onload, still less to move than the released bf16 blocks.
+                            streamed_mib = None
+                            if streamed_denoiser_mib(
+                                seeded_plan, getattr(fam, "name", None), speed_mode
+                            )
+                            is None
+                            else 0,
+                        )
                     )
                     if (
                         seeded_placement is not None
@@ -13899,6 +13926,8 @@ class DiffusionBackend:
                                             placement_device = prequant_seed_device(
                                                 plan, device, pipeline_seed_scheme
                                             ),
+                                            # a RAM-short host keeps the file mapping instead of a read copy
+                                            host_copy_follows = plan_pins_streamed_part(plan),
                                             hf_token = hf_token,
                                             target = target,
                                             path_override = transformer_prequant_path,
@@ -16344,6 +16373,7 @@ class DiffusionBackend:
                             bg_module,
                             logger = logger,
                             seed_dir = getattr(compile_ctx, "dir", None),
+                            waits = getattr(target, "backend", None) == "rocm",
                         )
                         if bg_module is not None
                         else None
@@ -18502,6 +18532,8 @@ class DiffusionBackend:
             cast_resident_,
             int8_act_device_ok,
             int8_act_family,
+            int8_act_rot_group,
+            int8_act_weight_only,
             mark,
             prepare_streamed_encoder_,
             quantize_int8_weight_,
@@ -18552,6 +18584,8 @@ class DiffusionBackend:
                         act_int8 = act_int8,
                         spill_dir = spill_to,
                         stored_dtype = stored,
+                        rot_group = int8_act_rot_group(fam) if act_int8 else 0,
+                        weight_only = int8_act_weight_only(fam),
                     )
                 except OSError as exc:
                     if spill_to is None:
@@ -18565,6 +18599,7 @@ class DiffusionBackend:
                 info["components"][name] = (
                     f"int8 weights ({stats['int8_bytes'] >> 20} MiB, {stats['linears']} linears"
                     + (", int8 activations" if act_int8 else "")
+                    + (f", {stats['rotated']} ConvRot-rotated" if stats.get("rotated") else "")
                     + (", memory-mapped scratch file" if stats.get("spilled_bytes") else "")
                     + ")"
                 )
@@ -19973,6 +20008,7 @@ class DiffusionBackend:
                     bg_module,
                     logger = logger,
                     seed_dir = getattr(state.compile_cache_ctx, "dir", None),
+                    waits = getattr(target, "backend", None) == "rocm",
                 ),
             )
         logger.info(
@@ -19983,6 +20019,39 @@ class DiffusionBackend:
             if state.bg_compile is not None
             else "",
         )
+
+    def _probe_rocm_compile_when_idle(self, state: Any) -> None:
+        """A Radeon load that will compile on its third image checks the compiler while its user looks at the first."""
+        if (
+            not getattr(state, "speed_deferred", False)
+            or not state.generation_count
+            or not bg_compile.rocm_enabled()
+        ):
+            return
+        try:
+            target = self._state_device_target(state)
+            if getattr(target, "backend", None) != "rocm":
+                return
+            from . import diffusion_rocm_compile
+
+            # weak: an unload during the idle wait must free the pipeline
+            ref = weakref.ref(state)
+
+            def wanted() -> bool:
+                current = ref()
+                return (
+                    current is not None and self._state is current and bool(current.speed_deferred)
+                )
+
+            diffusion_rocm_compile.probe_when_idle(
+                getattr(target, "ordinal", None),
+                lock = self._generate_lock,
+                busy = self._te_restore_busy,
+                wanted = wanted,
+                mark = lambda: getattr(ref(), "generation_count", None),
+            )
+        except Exception as exc:  # noqa: BLE001 - the third image runs the check
+            logger.debug("diffusion.speed: idle ROCm compile probe not started: %s", exc)
 
     def _inline_float_seeds(self, state: Any) -> Any:
         """This load's seeder for a compile inside a render until it kept its names, else None. A load with a
@@ -21970,6 +22039,7 @@ class DiffusionBackend:
                         busy = self._te_restore_busy,
                         logger = logger,
                     )
+                    self._probe_rocm_compile_when_idle(state)
                 if kick_bg and bg is not None:
                     try:
                         bg.kick()

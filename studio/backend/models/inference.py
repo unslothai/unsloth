@@ -2587,7 +2587,8 @@ class LoadProgressResponse(BaseModel):
             "Load phase: 'fit' (llama-server's --fit is searching for a layer "
             "placement and reads no weights yet), 'mmap' (weights paging into "
             "RAM via mmap), 'downloading' (a managed engine such as Strata is "
-            "downloading the model itself; bytes are its figures), 'ready' "
+            "downloading the model itself, or the load is fetching the projector "
+            "or drafter named in 'file'; bytes are of that download), 'ready' "
             "(llama-server reported healthy), or null "
             "when no load is in flight."
         ),
@@ -2603,6 +2604,10 @@ class LoadProgressResponse(BaseModel):
         description = "Total bytes across all GGUF shards for the active model.",
     )
     fraction: float = Field(0.0, description = "bytes_loaded / bytes_total, clamped to 0..1.")
+    file: Optional[str] = Field(
+        None,
+        description = "Name of the projector or drafter file the load is downloading; else null.",
+    )
     warning: Optional[str] = Field(
         None,
         description = (

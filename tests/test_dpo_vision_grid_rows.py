@@ -39,6 +39,7 @@ LIFTED = (
     "_unsloth_dpo_align_mm_token_type_ids",
     "_dpo_trainer_align_mm_token_type_ids",
     "_dpo_trainer_extend_vision_model_kwargs",
+    "_unsloth_dpo_set_token_types",
     "dpo_trainer_concatenated_forward",
     "dpo_trainer_data_collator_vision_keys",
 )
