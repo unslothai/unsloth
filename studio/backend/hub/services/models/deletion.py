@@ -1354,7 +1354,12 @@ async def delete_cached_model_response(
 
     # Fail closed with 503 rather than unlink weights under a running process.
     # Covers the whole confirmed set, so a model in use refuses the first delete, not a later one.
-    scopes = [*((gid, variant) for gid in guard_ids), *((gid, None) for gid in also_deleting)]
+    confirmed = list(also_deleting)
+    for name in also_deleting:
+        stored_as = await asyncio.to_thread(cache_inventory.artifact_mirror_delete_id, name, None)
+        if stored_as:
+            confirmed.append(stored_as)
+    scopes = [*((gid, variant) for gid in guard_ids), *((gid, None) for gid in confirmed)]
 
     def _load_state_blocks_delete() -> Optional[str]:
         for gid, scope in scopes:
@@ -1383,7 +1388,7 @@ async def delete_cached_model_response(
 
     repo_key = await asyncio.to_thread(resolve_cached_repo_id_case, repo_id, repo_type = "model")
     reserved_keys = [(repo_key, variant)]
-    for other, scope in [(mirror_id, variant), *((name, None) for name in also_deleting)]:
+    for other, scope in [(mirror_id, variant), *((name, None) for name in confirmed)]:
         if other and other.lower() != repo_id.lower():
             key = await asyncio.to_thread(resolve_cached_repo_id_case, other, repo_type = "model")
             reserved_keys.append((key, scope))

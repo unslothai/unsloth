@@ -723,12 +723,27 @@ def test_a_busy_model_in_the_set_refuses_the_first_delete(monkeypatch, busy):
     assert not deletion.downloads.registry._deleting
 
 
-def test_a_duplicate_base_copy_never_offers_to_delete_its_models(monkeypatch):
-    old_copy = _repo(BASE_REPO, [("vae/diffusion_pytorch_model.safetensors", 5)], cache = "/old")
-    _install(monkeypatch, _gguf_repo(("Q4_K_M", Q4_K_M_BYTES)), _base_repo(), old_copy)
+@pytest.mark.parametrize("other_id", [BASE_REPO, "unsloth/FLUX.2-klein-4B"])
+def test_a_duplicate_base_copy_never_offers_to_delete_its_models(monkeypatch, other_id):
+    other = _repo(other_id, [("vae/diffusion_pytorch_model.safetensors", 5)], cache = "/old")
+    _install(monkeypatch, _gguf_repo(("Q4_K_M", Q4_K_M_BYTES)), _base_repo(), other)
     impact = asyncio.run(companion_cleanup.delete_impact_response(BASE_REPO))
     assert impact["blocked_by"] == [GGUF_REPO]
     assert impact["delete_with"] == []
+
+
+def test_a_busy_artifact_mirror_in_the_set_refuses_the_first_delete(monkeypatch):
+    mirror = "unsloth/Z-Image-GGUF"
+    _install(monkeypatch, _repo(mirror, [("model_index.json", 460)]))
+    monkeypatch.setattr(
+        deletion, "_llama_cpp_blocks_delete", lambda repo_id, _variant: repo_id == mirror
+    )
+    with pytest.raises(HTTPException, match = "Unload the model"):
+        asyncio.run(
+            deletion.delete_cached_model_response(
+                "some-owner/z-image-gguf", also_deleting = ["Tongyi-MAI/Z-Image"]
+            )
+        )
 
 
 def test_a_base_stored_as_its_artifact_mirror_does_not_block_itself(monkeypatch):

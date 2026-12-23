@@ -166,8 +166,10 @@ def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
 
 def _delete_with(repo_id: str, blockers: list[str], scans, by_id: dict[str, list]) -> list[dict]:
     """The installed copies that must go with *repo_id*: its dependents and theirs, most dependent first."""
-    # One delete removes one copy, and the models can keep using another.
-    if len(by_id.get(repo_id.strip().lower(), [])) > 1:
+    # One delete removes one copy, and the models can keep using another, mirrors included.
+    names = {name.strip().lower() for name in companion_assets._with_mirrors([repo_id])}
+    names -= {name.strip().lower() for name in blockers}
+    if sum(len(by_id.get(name, [])) for name in names | {repo_id.strip().lower()}) > 1:
         return []
     order: list[str] = []
     seen = {repo_id.strip().lower()}
