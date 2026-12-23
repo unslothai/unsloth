@@ -878,10 +878,9 @@ _TE_INT8_FP32_FAMILIES = frozenset(
 )
 
 TE_FP8_NO_BF16_ENV = "UNSLOTH_TE_FP8_NO_BF16"
-# Families whose hosted fp8 encoder was compared with the full one on a T4 (LTX-2.3: Gemma 3, 13 GB against 46 GB).
-_TE_FP8_NO_BF16_FAMILIES = frozenset(
-    {"ltx-2", "wan2.2-ti2v-5b", "wan2.2-t2v-a14b", "wan2.1-t2v-1.3b", "wan2.1-t2v-14b"}
-)
+# Families whose hosted fp8 encoder was compared with the full one on a T4 (LTX-2.3: Gemma 3, a 15 GB file against
+# 49 GB, clips 14 to 18% faster). Wan stays out: its small encoder renders no faster there and changes the pictures.
+_TE_FP8_NO_BF16_FAMILIES = frozenset({"ltx-2"})
 
 
 # One encoder pick per load on a card without bf16: ``_run_load`` decides it before staging (the planner then skips the

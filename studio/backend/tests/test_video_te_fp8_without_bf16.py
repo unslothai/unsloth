@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""T4 and RTX 20 cards have no bf16. LTX-2.3 and Wan still take their hosted fp8 text encoder there: the weights stay
-fp8 and widen to the float32 or float16 the family computes in. CPU, tiny encoders."""
+"""T4 and RTX 20 cards have no bf16. LTX-2.3 still takes its hosted fp8 text encoder there: the weights stay fp8
+and widen to the dtype the family computes in. CPU, tiny encoders."""
 
 from __future__ import annotations
 
@@ -28,7 +28,6 @@ from test_video_te_quant_default import _umt5  # noqa: E402
 
 FP8 = torch.float8_e4m3fn
 T4 = types.SimpleNamespace(device = "cuda", dtype = torch.float16)
-FAMILIES = ("ltx-2", "wan2.2-ti2v-5b", "wan2.2-t2v-a14b", "wan2.1-t2v-1.3b", "wan2.1-t2v-14b")
 
 
 @pytest.fixture(autouse = True)
@@ -53,9 +52,8 @@ def _sources(fam, target, mode):
     return tpq.te_prequant_sources_for_base(fam, fam.base_repo, te_quant_mode = mode, target = target)
 
 
-@pytest.mark.parametrize("name", FAMILIES)
-def test_plan_and_loader_take_the_hosted_fp8_encoder(name):
-    fam = _family(name)
+def test_plan_and_loader_take_the_hosted_fp8_encoder():
+    fam = _family("ltx-2")
     scheme, auto, dropped = _settle(fam, T4)
     assert (str(scheme), auto, dropped) == ("fp8", True, False)
     assert "FP8" in _sources(fam, T4, scheme)["text_encoder"].filename
@@ -68,7 +66,8 @@ def test_other_cards_other_families_and_the_switch_keep_the_full_encoder(monkeyp
     fam = _family("ltx-2")
     for target in (other, mps):
         assert _settle(fam, target)[2] and not _sources(fam, target, "fp8")
-    assert _settle(_family("hunyuanvideo-1.5"), T4)[2]
+    for name in ("hunyuanvideo-1.5", "wan2.2-ti2v-5b", "wan2.1-t2v-1.3b"):
+        assert _settle(_family(name), T4)[2]
     assert not prec.te_quant_supported(T4, "fp8")  # the general rule is not loosened
     monkeypatch.setenv(tpq.TE_FP8_NO_BF16_ENV, "0")
     assert _settle(fam, T4)[2] and not _sources(fam, T4, "fp8")
