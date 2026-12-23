@@ -372,6 +372,16 @@ def _backbone_of(causal_lm):
     return backbone
 
 
+def _decoder_device(causal_lm):
+    """The card the decoder runs on, skipping cpu/meta parameters: the input embedding may sit in host RAM."""
+    first = None
+    for parameter in causal_lm.parameters():
+        if parameter.device.type not in ("cpu", "meta"):
+            return parameter.device
+        first = parameter.device if first is None else first
+    return first
+
+
 _LENGTH_DEPENDENT_ROPE = ("longrope", "su", "dynamic")
 
 
@@ -754,9 +764,8 @@ def preference_prefix_share(
             if not isinstance(causal_lm, torch.nn.Module) or id(causal_lm) in seen:
                 continue
             seen.add(id(causal_lm))
-            try:
-                device = next(causal_lm.parameters()).device
-            except StopIteration:
+            device = _decoder_device(causal_lm)
+            if device is None:
                 continue
             if not _model_eligible(causal_lm, device):
                 continue

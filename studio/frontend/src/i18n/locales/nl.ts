@@ -259,7 +259,6 @@ export const nl = {
       planEmpty: "Nog geen takenlijst in deze chat",
       tasksProgress: "{done} van {total} klaar",
       planCopy: "Kopiëren als Markdown",
-      planCopied: "Gekopieerd",
       planSave: "Opslaan als Markdown",
       planSaveFailed: "De taken konden niet worden opgeslagen",
       openResearch: "Onderzoek hier openen",
@@ -276,7 +275,6 @@ export const nl = {
       activityFailed: "{count} mislukt",
       activityFinished: "{count} klaar",
       activityClear: "Afgeronde wissen",
-      edits: "Wijzigingen",
       editsDescription: "Bestanden die deze chat in zijn project heeft gewijzigd",
       editsEmpty: "Nog geen wijzigingen in deze chat",
       editsOpenFailed: "Kan {name} niet openen",
@@ -322,7 +320,6 @@ export const nl = {
       unmute: "Geluid van tabblad aan",
       close: "Sluiten",
       closeRight: "Tabbladen rechts sluiten",
-      reopenClosed: "Gesloten tabblad opnieuw openen",
       pageOptions: "Paginaopties",
     },
     siteInfo: {
@@ -542,7 +539,16 @@ export const nl = {
     annotate: {
       countOne: "1 annotatie",
       countMany: "{count} annotaties",
-      cancel: "Annuleren",
+      clear: "Wissen",
+      cleared: "Annotaties gewist",
+      removed: "Annotatie verwijderd",
+      undo: "Ongedaan maken",
+      remove: "Annotatie verwijderen",
+      lost: "Hier niet gevonden, wordt niet verzonden",
+      line: "Regel {line}",
+      lines: "Regels {from}–{to}",
+      pageNumber: "Pagina {page}",
+      slide: "Dia {slide}",
       send: "Versturen",
       move: "Verplaatsen",
       placeholder: "Beschrijf een wijziging of stel een vraag",
@@ -1131,10 +1137,6 @@ export const nl = {
   },
   chatFiles: {
     summary: {
-      activity: "Activiteit",
-      plan: "Taken",
-      planProgress: "{done} van {total} klaar",
-      running: "Bezig",
       memoryFailed: "Geheugen kon niet worden gewijzigd",
       back: "Terug naar samenvatting",
       title: "Samenvatting",
@@ -3527,6 +3529,8 @@ export const nl = {
         loadError: "Kan de instelling voor GPU-rendering niet laden.",
         saveError: "Kan de instelling voor GPU-rendering niet opslaan.",
         restartError: "Kan Unsloth niet opnieuw starten.",
+        releaseMemory: "Ongebruikt VRAM vrijgeven",
+        releaseMemoryDescription: "Het NVIDIA-stuurprogramma houdt VRAM vast dat Unsloth niet meer gebruikt. Deze optie geeft het terug, zodat er meer overblijft voor modellen. Er komt een regel voor het stuurprogramma in ~/.nv die ook voor andere WebKitGTK-apps geldt.",
       },
       theme: {
         title: "Visuele stijl",
@@ -3582,6 +3586,7 @@ export const nl = {
         },
         reset: "Opnieuw instellen",
         resetAll: "Aanpassingen opnieuw instellen",
+        resetDone: "Aanpassingen opnieuw ingesteld",
         preferencesTitle: "Voorkeuren",
         colors: {
           accent: "Accent",
@@ -7445,6 +7450,8 @@ export const nl = {
       emptyDocument: "Dit bestand is leeg.",
       cannotPreview:
         "Van dit bestand kan hier geen voorbeeld worden getoond. Download het om het te openen.",
+      locked: "Dit bestand is beveiligd met een wachtwoord.",
+      wrongPassword: "Onjuist wachtwoord. Probeer het opnieuw.",
       noPreview: "Geen voorbeeld voor dit bestandstype.",
       tooLargeToPreview:
         "Dit bestand is te groot om hier een voorbeeld van te tonen. Download het om het te openen.",
@@ -7458,6 +7465,8 @@ export const nl = {
         "Dit bestand is geen geldige UTF-16-tekst en wordt hier daarom alleen-lezen geopend.",
       readOnlyNotUtf8:
         "Dit bestand is geen UTF-8-tekst en wordt hier daarom alleen-lezen geopend. Sommige tekens worden mogelijk niet correct weergegeven.",
+      goToPage: "Naar pagina",
+      cellOutput: "Celuitvoer",
     },
     viewer: {
       scale: "Schaal",
@@ -8131,6 +8140,7 @@ export const nl = {
       inSharedMemory: "{amount} in gedeeld geheugen",
       inVram: "{amount} in VRAM",
       inRam: "{amount} in RAM",
+      onDisk: "{amount} op schijf (opzoektabel)",
     },
   },
   onboarding: {
@@ -8278,6 +8288,18 @@ export const nl = {
     stopResearch: "Onderzoek stoppen",
     stoppingResearch: "Onderzoek wordt gestopt",
     waitingForDocuments: "Wachten op documenten…",
+    attachment: {
+      reading: "Lezen…",
+      failed: "Kan dit bestand niet lezen",
+      retry: "Opnieuw proberen",
+      locked: "{name} is beveiligd met een wachtwoord.",
+      toolOnly: "{name} bevat geen leesbare tekst. Alleen de python-tool kan het openen.",
+      unreadable: "{name} kan niet worden gelezen.",
+      long: "Erg lang: ongeveer {tokens} tokens",
+      longerThanModel: "Langer dan de {limit} tokens die dit model leest",
+      pasted: "Geplakte tekst",
+      showInTextField: "Tonen in tekstvak",
+    },
     enhanceNeedsModel: "Herschrijft je bericht met het geladen model. Laad eerst een model.",
     enhanceNeedsText:
       "Herschrijft je bericht met het geladen model: verbetert spelling en formulering, of maakt er een duidelijkere prompt van. Typ eerst een bericht.",
@@ -8322,7 +8344,6 @@ export const nl = {
       queueStoppedDescription:
         "Een vergelijkingsstap is mislukt; de overige prompts zijn niet verstuurd.",
       queueProgress: "Prompt {current} / {total}",
-      queuePaused: "Wachtrij gepauzeerd",
       queuePausedDescription: "De volgende prompt kon niet worden verzonden. Hervat de wachtrij om het opnieuw te proberen.",
       messageNotQueued: "Bericht is niet in de wachtrij gezet",
       messageNotQueuedDescription: "De chat of instellingen zijn gewijzigd. Verstuur het opnieuw.",
@@ -8355,6 +8376,8 @@ export const nl = {
       droppedDocumentFailed: "Kan neergezet document niet toevoegen",
       audioReadFailed: "Kan dat audiobestand niet lezen.",
       prepareAttachmentsFailed: "Kan bijlagen niet voorbereiden",
+      removeOrRetryFile: "Verwijder het of probeer het opnieuw en verstuur dan je bericht.",
+      sendWithoutFile: "Zonder bestand verzenden",
       retrySend: "Probeer opnieuw te versturen.",
       waitingForResponse: "Wachten tot het huidige antwoord klaar is",
       waitingForImages: "Wachten op neergezette afbeeldingen",
@@ -8375,6 +8398,7 @@ export const nl = {
         "Open de oorspronkelijke chat en probeer de bewerking opnieuw.",
       nothingToExport: "Nog geen gesprek om te exporteren.",
     },
+    projectFiles: "Projectbestanden",
   },
   chatCompare: {
     unavailable: "Vergelijken niet beschikbaar",
@@ -9573,6 +9597,9 @@ export const nl = {
       namesPair: "{first} en {second}",
       namesMore: "{first}, {second} en {count} meer",
       blocked: "Dit zijn gedeelde onderdelen die {models} nog nodig heeft, dus ze kunnen nog niet worden verwijderd. Verwijder eerst die modellen.",
+      together: "Andere geïnstalleerde modellen hebben deze gedeelde onderdelen nog nodig. Deze worden ook verwijderd:",
+      deleteBoth: "Beide verwijderen",
+      deleteAll: "Alle {count} verwijderen",
       folder: "Map: {path}",
       reclaimed: "Maakt {size} schijfruimte vrij.",
       retained: "{size} aan gedeelde onderdelen blijft op schijf: {assets} is nog nodig voor {models}.",

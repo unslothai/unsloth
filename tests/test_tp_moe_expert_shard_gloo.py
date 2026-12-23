@@ -565,3 +565,54 @@ def test_lora_b_layout_is_resolved_per_wrapper(monkeypatch):
     assert tpn._lora_b_layout(wrapper, "default") == "rank_major"
     assert calls == [(wrapper, "default")]
     assert tpn._lora_b_layout() == "grouped_by_expert"
+
+
+def test_routed_rows_stay_out_of_compiled_layers(monkeypatch):
+    import types
+
+    from torch.utils.checkpoint import checkpoint
+
+    monkeypatch.setattr(tpn, "_experts_copy", lambda t, group: t)
+    monkeypatch.setattr(tpn, "_experts_reduce", lambda t, group: t)
+    monkeypatch.setattr(tpn, "_moe_checkpoint_routing", lambda: None)
+    E, H, T, local = 4, 3, 40, 2
+    rows_per_layer = (11, 17, 23, 29)
+    traced = []
+
+    def backend(graph, inputs):
+        traced.extend(tuple(t.shape) for t in inputs if isinstance(t, torch.Tensor))
+        return graph.forward
+
+    def layer(experts, hidden, index, weights):
+        return hidden + experts(torch.tanh(hidden), index, weights)
+
+    compiled = torch.compile(layer, backend = backend)
+    torch.manual_seed(0)
+    hidden = start = torch.randn(T, H, requires_grad = True)
+    plain = start.detach().clone().requires_grad_(True)
+    reference = plain
+    for rows in rows_per_layer:
+        prior = _Experts(local, H, dense = False)
+        shard = types.SimpleNamespace(
+            block = torch.nn.Module(),
+            leaf = prior,
+            group = None,
+            lo = 0,
+            hi = local,
+            per_rank = local,
+            experts = E,
+            swaps = [],
+            frozen = {},
+            by_expert = None,
+        )
+        experts = tpn._tp_experts_forward(shard, prior.forward)
+        index = torch.full((T, 1), E - 1)
+        index[:rows] = torch.arange(rows)[:, None] % local
+        weights = torch.rand(T, 1)
+        hidden = checkpoint(compiled, experts, hidden, index, weights, use_reentrant = False)
+        reference = layer(experts, reference, index, weights)
+    hidden.square().sum().backward()
+    reference.square().sum().backward()
+    assert traced, "the layer did not compile"
+    assert not [s for s in traced if s and s[0] in rows_per_layer], traced
+    torch.testing.assert_close(start.grad, plain.grad, rtol = 1e-5, atol = 1e-5)

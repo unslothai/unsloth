@@ -382,6 +382,7 @@ import {
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
+import { settleCarriedDraft } from "./utils/draft-project-pick";
 import {
   heldPickAfterDelete,
   hubAutoLoadChatKey,
@@ -486,7 +487,13 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
     setInAppLinkHandler(openUrlInBrowser);
     const focusComposer = () => document.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)?.focus();
     useBrowserStore.setState({
-      requestEdits: (prompt) => {
+      requestEdits: (prompt, file) => {
+        const composer = aui.composer();
+        const attached = composer.getState().attachments.some((held) => {
+          const own = (held as { file?: File }).file;
+          return own?.name === file?.name && own?.size === file?.size;
+        });
+        if (file && !attached) void composer.addAttachment(file).catch(() => undefined);
         useChatArtifactsStore.getState().stageFixPrompt(prompt);
         if (overlay) useBrowserStore.getState().closePanel();
       },
@@ -581,6 +588,7 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
         ref={modalRef}
         role="dialog"
         aria-modal={true}
+        data-find-host=""
         aria-label={t("browser.title")}
         tabIndex={-1}
         onKeyDown={onKeyDown}
@@ -2221,7 +2229,7 @@ function ProjectLanding({
   projectName: string;
   items: SidebarItem[];
   newThreadNonce: string;
-  rotateNewThreadNonce: () => void;
+  rotateNewThreadNonce: () => string;
   dataLoaded: boolean;
   // The provider is hoisted above the view switch, so its owner reports reload readiness down.
   runtimeReady: boolean;
@@ -2299,7 +2307,7 @@ function ProjectLanding({
     useChatRuntimeStore.getState().setActiveThreadId(null);
     useChatRuntimeStore.getState().setContextUsage(null);
     setPendingNewThreadId(null);
-    rotateNewThreadNonce();
+    settleCarriedDraft(projectId, rotateNewThreadNonce());
     setRenamingId(null);
     setPendingRename(null);
   }, [projectId, rotateNewThreadNonce]);
@@ -2575,7 +2583,7 @@ function ProjectLanding({
             } as CSSProperties
           }
         >
-          <div className="mx-auto flex w-full max-w-[calc(44rem*var(--ui-space-scale,1))] flex-col pt-[calc(120px*var(--ui-space-scale,1))] pb-14">
+          <div className="mx-auto flex w-full max-w-[calc(44rem*var(--ui-space-scale,1))] flex-col self-start pt-[calc(120px*var(--ui-space-scale,1))] pb-20">
             <div className="mb-12 flex items-center gap-4">
               <span className="flex size-13 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground/80">
                 <HugeiconsIcon
@@ -2659,7 +2667,7 @@ function ProjectLanding({
             {projectTab === "sources" ? (
               <Suspense
                 fallback={
-                  <div className="mt-8 rounded-2xl bg-muted/30 px-6 py-10 text-center text-sm text-muted-foreground">
+                  <div className="mt-8 rounded-2xl bg-muted px-6 py-10 dark:bg-muted/30 text-center text-sm text-muted-foreground">
                     {t("chatPage.project.loadingSources")}
                   </div>
                 }
@@ -2669,7 +2677,7 @@ function ProjectLanding({
             ) : projectTab === "files" ? (
               <Suspense
                 fallback={
-                  <div className="mt-8 rounded-2xl bg-muted/30 px-6 py-10 text-center text-sm text-muted-foreground">
+                  <div className="mt-8 rounded-2xl bg-muted px-6 py-10 dark:bg-muted/30 text-center text-sm text-muted-foreground">
                     {t("chatPage.project.loadingFiles")}
                   </div>
                 }
@@ -3947,7 +3955,9 @@ export function ChatPage({
     createThreadNonce(),
   );
   const rotateProjectNewThreadNonce = useCallback(() => {
-    setProjectNewThreadNonce(createThreadNonce());
+    const nonce = createThreadNonce();
+    setProjectNewThreadNonce(nonce);
+    return nonce;
   }, []);
 
   useEffect(() => {
