@@ -49,6 +49,7 @@ def _cpu_load(
     vulkan_lists_no_gpu = False,
     total_mib = None,
     kv_unified = False,
+    cards = (),
     **load_kwargs,
 ):
     monkeypatch.setattr(
@@ -72,7 +73,7 @@ def _cpu_load(
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: available_mib)
     )
-    backend, gguf = _placement._backend(tmp_path, vulkan = False, memory = [])
+    backend, gguf = _placement._backend(tmp_path, vulkan = False, memory = list(cards))
     del backend._can_estimate_kv
     backend._read_gguf_metadata = _qwen3_4b_header(backend, native)
     backend._get_gguf_size_bytes = lambda _path: WEIGHTS
@@ -125,6 +126,70 @@ def test_auto_on_a_small_cpu_host_fits_the_kv_cache_in_free_ram(tmp_path, monkey
     assert _FIT_MIN_CTX <= ctx < 65536
     need = WEIGHTS + COMPUTE + backend._estimate_kv_cache_bytes(ctx)
     assert need <= (available_mib - _HOST_RAM_HEADROOM_MIB) * MIB
+
+
+GTX_970 = (0, 2886, 4096)
+
+
+def _planned_flags(cmd):
+    """The command without what differs on every launch."""
+    out, args = [], iter(cmd)
+    for arg in args:
+        if arg in ("--port", "--api-key-file"):
+            next(args)
+        else:
+            out.append(arg)
+    return out
+
+
+@pytest.mark.parametrize("available_mib", [4 * 1024, 8 * 1024, 64 * 1024])
+def test_a_card_a_cpu_only_build_cannot_use_does_not_shape_the_plan(
+    tmp_path, monkeypatch, available_mib
+):
+    """#25136: a GTX 970 beside a CPU-only build had the context sized to its VRAM."""
+    monkeypatch.setattr(_placement, "_write_gguf", lambda _path: tmp_path / "model.gguf")
+    (tmp_path / "model.gguf").write_bytes(b"GGUF")
+    without, ctx = _cpu_load(tmp_path, monkeypatch, available_mib = available_mib, n_ctx = 0)
+    beside, card_ctx = _cpu_load(
+        tmp_path, monkeypatch, available_mib = available_mib, n_ctx = 0, cards = [GTX_970]
+    )
+    assert card_ctx == ctx
+    assert _planned_flags(beside._blind_test_last_cmd) == _planned_flags(
+        without._blind_test_last_cmd
+    )
+
+
+def test_an_unusable_card_is_still_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr("core.inference.llama_cpp.llama_saw_gpu_device", lambda _lines: False)
+    available = {"available_mib": 16 * 1024, "n_ctx": 0}
+    card, bare = tmp_path / "card", tmp_path / "bare"
+    card.mkdir()
+    bare.mkdir()
+    beside, _ctx = _cpu_load(card, monkeypatch, cards = [GTX_970], **available)
+    assert beside.gpu_backend_unavailable is True
+    # False, not None: training only spares a server known to hold no GPU.
+    assert beside._gpu_offload_active is False
+    without, _ctx = _cpu_load(bare, monkeypatch, **available)
+    assert without.gpu_backend_unavailable is False
+
+
+def test_the_llama_server_probe_lists_no_card_for_a_cpu_only_build(tmp_path, monkeypatch):
+    binary = tmp_path / "llama-server"
+    binary.write_bytes(b"")
+    (tmp_path / "libggml-cpu.so").write_bytes(b"")
+    (tmp_path / "ggml-cpu.dll").write_bytes(b"")
+    monkeypatch.delenv("GGML_BACKEND_PATH", raising = False)
+    monkeypatch.setattr(
+        "utils.hardware.mig.visible_devices",
+        lambda **_kw: [{"index": 0, "memory_free_mib": 2886, "memory_total_mib": 4096}],
+    )
+    # The probe records these on the class; monkeypatch puts them back.
+    for state in ("_MIG_DEVICE_SNAPSHOT", "_GPU_IDS_ARE_PCI_INDICES"):
+        monkeypatch.setattr(LlamaCppBackend, state, getattr(LlamaCppBackend, state))
+    probe = LlamaCppBackend._get_gpu_memory
+    assert probe(str(binary), for_llama_server = True) == []
+    # Other callers ask which cards exist.
+    assert probe(str(binary)) == [GTX_970]
 
 
 def test_auto_never_grows_the_context_as_free_ram_shrinks(tmp_path, monkeypatch):

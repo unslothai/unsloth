@@ -26103,6 +26103,9 @@ class LlamaCppBackend:
         if LlamaCppBackend._is_sycl_only_backend(binary):
             # The probes below size NVIDIA / AMD cards a SYCL build never runs on (#17787); unsized, --fit on sizes the SYCL device itself.
             return []
+        if for_llama_server and LlamaCppBackend._binary_ships_no_gpu_backend(binary):
+            # A CPU-only build ignores the cards; sizing them plans VRAM the load never gets (#25136).
+            return []
         from utils.hardware import mig
 
         mig_rows = mig.visible_devices(fresh = True, listing = True)
@@ -41058,6 +41061,8 @@ class LlamaCppBackend:
                     )
                 # Seed before the try (except falls through to the launch; the probe may throw first). Capture before manual empties gpus so defaults stay GPU-aware.
                 _detected_gpus: list[tuple[int, int]] = []
+                # Cards the host has but this CPU-only build cannot use.
+                _unusable_gpus: list[tuple[int, int]] = []
                 self._detected_gpu_count = 0
                 self._detected_gpu_free_mib = None
                 _shared_gpu_ids: set[int] = set()
@@ -41238,7 +41243,19 @@ class LlamaCppBackend:
                     # After the download, so the launch reuses fresh rows instead of re-probing (15 s).
                     if self._is_vulkan_backend(binary):
                         _arm_load_probe_memo()
-                    _gpu_mem = self._get_gpu_memory(binary, for_llama_server = not gpu_ids)
+                    _cpu_build = not gpu_ids and self._binary_ships_no_gpu_backend(binary)
+                    _gpu_mem = self._get_gpu_memory(
+                        binary, for_llama_server = not gpu_ids and not _cpu_build
+                    )
+                    if _cpu_build and _gpu_mem:
+                        # Plan as a host with no GPU, but remember the cards for the notices (#25136).
+                        _unusable_gpus = [(idx, free) for idx, free, _total in _gpu_mem]
+                        _gpu_mem = []
+                        logger.warning(
+                            "This llama.cpp build has no GPU backend, so it cannot use GPU(s) %s. "
+                            "Planning this load for the CPU and system RAM.",
+                            ", ".join(str(idx) for idx, _free in _unusable_gpus),
+                        )
                     # Snapshot before subtracting unallocated budgets from device-wide free.
                     _single_gpu_row = _gpu_mem[0] if len(_gpu_mem) == 1 else None
                     _held_by_others = self._other_planned_vram_mib()
@@ -41252,6 +41269,7 @@ class LlamaCppBackend:
                     if (
                         not gpu_ids
                         and not _gpu_mem
+                        and not _unusable_gpus
                         and not is_vulkan_backend
                         and self._host_torch_is_rocm()
                     ):
@@ -48954,6 +48972,7 @@ class LlamaCppBackend:
                         and not _detected_gpus
                         and not gpu_ids
                         and not _arch_gate_forced_cpu
+                        and not _unusable_gpus
                         and not _metal_capable_host()
                     ):
                         # Claims no placement (llama.cpp enumerates devices); _detected_gpus, not
@@ -53492,6 +53511,7 @@ class LlamaCppBackend:
                     # each names a device present but unusable, so it owns the empty pool
                     _arch_gate_forced_cpu
                     or _paravirtual_cpu_forced
+                    or bool(_unusable_gpus)
                     # neither says a device exists, so an empty pool stays unreadable
                     or (
                         bool(_detected_gpus)
@@ -57469,7 +57489,7 @@ class LlamaCppBackend:
                 ) or _arch_gate_forced_cpu
                 # Publish on every load so a stale value is never read for the new child.
                 self._arch_gate_forced_cpu = bool(_arch_gate_forced_cpu)
-                if _arch_gate_forced_cpu:
+                if _arch_gate_forced_cpu or _unusable_gpus:
                     # False, never None: training spares only an exactly-False server.
                     self._gpu_offload_active = False
                 elif _deliberate_cpu_only:
@@ -57491,7 +57511,7 @@ class LlamaCppBackend:
                     _offload_counts is not None
                     and _offload_counts[0] <= 0
                     and not (
-                        (_detected_gpus or _metal_capable_host())
+                        (_detected_gpus or _unusable_gpus or _metal_capable_host())
                         and (gpu_indices is not None or use_fit or gpu_memory_mode == "manual")
                     )
                 ):
@@ -57503,9 +57523,9 @@ class LlamaCppBackend:
                     if self._gguf_path
                     else None,
                 )
-                self._gpu_backend_unavailable = bool(_detected_gpus or _metal_capable_host()) and (
-                    llama_saw_gpu_device(self._stdout_lines) is False
-                )
+                self._gpu_backend_unavailable = bool(
+                    _detected_gpus or _unusable_gpus or _metal_capable_host()
+                ) and (llama_saw_gpu_device(self._stdout_lines) is False)
                 self._gpu_backend_error = (
                     self._explain_gpu_backend_failure(binary, env, self._stdout_lines)
                     if self._gpu_backend_unavailable
@@ -57551,7 +57571,11 @@ class LlamaCppBackend:
                         "expect slow decode. The GPU holds the compute, KV and sidecar "
                         "buffers; a shorter context leaves room for layers.",
                     )
-                elif self._gpu_offload_active is False and not _deliberate_cpu_only:
+                elif (
+                    self._gpu_offload_active is False
+                    and not _deliberate_cpu_only
+                    and not _unusable_gpus  # the plan already said the build has no GPU backend
+                ):
                     logger.warning(
                         "llama-server appears to have loaded the model entirely "
                         "on CPU even though Unsloth detected at least one GPU. "
