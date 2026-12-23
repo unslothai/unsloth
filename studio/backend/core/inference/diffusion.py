@@ -5596,6 +5596,13 @@ def _uninstall_eager_patches() -> None:
 _clear_exception_frames = failed_load_cleanup.clear_exception_frames
 
 
+def _release_failed_load_memory() -> None:
+    """The card's memory, then torch's cache of page-locked host blocks: a load that died after pinning its weights in
+    slabs (Windows) would otherwise keep their RAM locked until the next Unload. Never beside a graph recording."""
+    clear_gpu_cache()
+    cuda_graph.release_when_capture_idle(release_pinned_host_memory)
+
+
 def _dense_fast_path_reason(
     fam: Any,
     scheme: Optional[str],
@@ -9478,7 +9485,7 @@ class DiffusionBackend:
                 if not release_after:
                     failed_load_cleanup.forget_exception_frames(exc)
                     try:
-                        clear_gpu_cache()
+                        _release_failed_load_memory()
                     except Exception:  # noqa: BLE001
                         pass
                 # Surfaced verbatim: rewrite gated 403s and redact native paths. Guarded so _loading.error is always set.
@@ -16753,7 +16760,7 @@ class DiffusionBackend:
                         pipe_kwargs.clear()
                         # ROCm: _run_load releases the memory after it reports the error (diffusion_failed_load_cleanup)
                         if not (load_raised and failed_load_cleanup.deferred()):
-                            clear_gpu_cache()
+                            _release_failed_load_memory()
 
         logger.info(
             # Estimates too: a verdict alone can't be checked from logs; a None term explains a skipped tier.
