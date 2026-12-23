@@ -14,6 +14,7 @@ import {
   useInCharacterChat,
   useInCharacterReply,
 } from "@/features/characters";
+import { characterModelAnswers } from "@/features/characters/answering-model";
 import { addressName } from "@/features/profile";
 import { AiSpeechIcon, AssistantIcon, BookmarkIcon, FileSearchIcon, FilterHorizontalCircleIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
@@ -129,6 +130,7 @@ import { plusMenuHintVisible } from "@/features/chat/plus-menu-hint-state";
 import { useOnboardingStore } from "@/features/onboarding/store";
 import { withToolConfirmation } from "@/components/assistant-ui/tool-confirmation-controls";
 import { ToolFallback } from "@/components/assistant-ui/tool-fallback";
+import { ConnectAppToolUI } from "@/components/assistant-ui/tool-ui-connect-app";
 import { AskUserToolUI } from "@/components/assistant-ui/tool-ui-ask-user";
 import { ToolGroup } from "@/components/assistant-ui/tool-group";
 import { CodeExecutionToolUI } from "@/components/assistant-ui/tool-ui-code-execution";
@@ -141,7 +143,6 @@ import { ReadSkillToolUI } from "@/components/assistant-ui/tool-ui-read-skill";
 import { PlusFileRows, pickProjectFile, usePlusProjectFiles } from "@/components/assistant-ui/plus-menu-files";
 import { PlusAddSkillRow, PlusSkillRows, usePlusSkillMatches } from "@/components/assistant-ui/plus-menu-skills";
 import {
-  ChatSkillsDialog,
   contextReportBranch,
   isContextCommand,
   isRewindCommand,
@@ -349,11 +350,9 @@ import {
   holdAutoContinueRun,
   watchAutoContinueRun,
 } from "@/features/chat/utils/auto-continue-run-keeper";
-import { McpComposerButton, useMcpMenu } from "@/features/chat/mcp-composer-button";
-import {
-  SkillsComposerButton,
-  useSkillsSwitch,
-} from "@/features/chat/skills-composer-button";
+import { AppsSkillsComposerButton, useMcpMenu } from "@/features/chat/mcp-composer-button";
+import { useSkillsSwitch } from "@/features/chat/skills-menu-rows";
+import { openAppsPage } from "@/features/connectors";
 import { pickerAcceptForTextBasenames } from "@/features/chat/text-attachment-accept";
 import {
   COMPOSER_INPUT_SELECTOR,
@@ -607,7 +606,7 @@ import {
   usePlusCloseOnNoResults,
   usePlusSearchLabel,
 } from "@/components/assistant-ui/plus-menu-parts";
-import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
+import { PlusAppsSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { StopIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -3621,7 +3620,6 @@ const Composer: FC<{
   const effectiveDeepResearchEnabled = deepResearchEnabled && !researchOff;
   const [researchWebsiteAccessOpen, setResearchWebsiteAccessOpen] =
     useState(false);
-  const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
   useEffect(() => {
     if (!researchUsed) return;
     if (hasResearchMessage && researchThreadId) {
@@ -6152,7 +6150,7 @@ const Composer: FC<{
         event.preventDefault();
         clearStoredDraft();
         aui.composer().setText("");
-        setSkillsDialogOpen(true);
+        openAppsPage({ tab: "skills" });
         return;
       }
       if (
@@ -6485,13 +6483,10 @@ const Composer: FC<{
         <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <KnowledgeBaseComposerButton side={effectiveMenuSide} />
-        {mcpEnabledForChat ? (
-          <McpComposerButton side={effectiveMenuSide} />
-        ) : null}
-        <SkillsComposerButton side={effectiveMenuSide} />
+        <AppsSkillsComposerButton side={effectiveMenuSide} />
       </>
     ),
-    [effectiveMenuSide, effectiveDeepResearchEnabled, mcpEnabledForChat],
+    [effectiveMenuSide, effectiveDeepResearchEnabled],
   );
   const attachments = useMemo(
     () => (
@@ -6591,15 +6586,6 @@ const Composer: FC<{
       />
     ),
     [researchWebsiteAccessOpen, effectiveDeepResearchEnabled],
-  );
-  const skillsDialog = useMemo(
-    () => (
-      <ChatSkillsDialog
-        open={skillsDialogOpen}
-        onOpenChange={setSkillsDialogOpen}
-      />
-    ),
-    [skillsDialogOpen],
   );
 
   const composerContent = (
@@ -6716,7 +6702,6 @@ const Composer: FC<{
         )}
       </div>
       {researchWebsiteAccessDialog}
-      {skillsDialog}
       <ChatAudioUploadMount audioUpload={audioUpload} />
     </>
   );
@@ -7278,7 +7263,7 @@ function usePickComposerAttachment(): () => void {
   return useCallback(() => {
     const attachmentAccept = attachmentAcceptForPicker(
       aui.composer().getState().attachmentAccept,
-      audioAttachmentsEnabled,
+      audioAttachmentsEnabled || characterModelAnswers(useChatRuntimeStore.getState()),
     );
     openFilePicker(attachmentAccept, (files) => {
       for (const file of files) {
@@ -7401,7 +7386,6 @@ const ComposerToolsMenu: FC<{
   }, [navigate]);
 
   const [newProjectOpen, setNewProjectOpen] = useState(false);
-  const [skillsOn, setSkillsOn] = useSkillsSwitch();
   const [promptStorageOpen, setPromptStorageOpen] = useState(false);
   const [characterPickerOpen, setCharacterPickerOpen] = useState<"character" | "assistant" | null>(null);
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
@@ -7490,11 +7474,8 @@ const ComposerToolsMenu: FC<{
     () => setPlusMenuOpen(true),
   );
   const searchOn = (on: boolean) => search.query !== "" || !on;
-  // Outside the panel, so the MCP and Skills dialogs survive it closing.
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
   const connectorsShown = !mcpDisabled;
-  const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
-  const [skillsDialogNew, setSkillsDialogNew] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) {
@@ -7661,14 +7642,13 @@ const ComposerToolsMenu: FC<{
       </DropdownMenuItem>
     ),
     mcp: (
-      <PlusMcpSubmenu
+      <PlusAppsSkillsSubmenu
         mcp={mcpMenu}
         onClose={() => setPlusMenuOpen(false)}
         disabled={mcpDisabled}
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
-    skills: <PlusSkillsSubmenu onManage={() => afterPlusPanelCloses(() => setSkillsDialogOpen(true))} />,
     memory: <MemoryMenuItem threadId={activeThreadId} />,
     savedPrompts: (
       <DropdownMenuSub>
@@ -7912,16 +7892,17 @@ const ComposerToolsMenu: FC<{
         panelNodes[key as PlusMenuItemId] != null &&
         shows(key);
   const connectors =
-    connectorsShown ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
+    connectorsShown && !search.pasting ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
   const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
     query,
     // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
     skillsSwitchOn && (supportsTools || !modelLoaded),
     supportsTools || !modelLoaded,
+    search.pasting,
   );
   const projectFiles = usePlusProjectFiles(search);
   const projectFileRows =
-    projectFiles.files.length > 0 ? (
+    projectFiles.files.length > 0 && !search.pasting ? (
       <PlusMenuGroup>
         {query ? null : <PlusMenuSection>{t("chatComposer.projectFiles")}</PlusMenuSection>}
         <PlusFileRows
@@ -7934,11 +7915,11 @@ const ComposerToolsMenu: FC<{
         />
       </PlusMenuGroup>
     ) : null;
-  const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
+  const addSkillShown = !search.pasting && matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
   const groups = plusMenuGroups(plusOrder, { projectsLast: !isNewChat })
     .map((group) => ({
       heading: group.heading,
-      rows: group.items.flatMap((id) => (id === "tools" ? [id, ...Object.keys(contextualRows)] : [id])).filter(rowShown),
+      rows: group.items.flatMap((id) => (id === "tools" ? [id, ...Object.keys(contextualRows)] : [id])).filter((key) => search.pasting ? key === "skillList" && skillMatches.length > 0 : rowShown(key)),
     }))
     .filter((group) => group.rows.length > 0);
   const sectionNode = (key: string) =>
@@ -7947,9 +7928,9 @@ const ComposerToolsMenu: FC<{
     ) : (
       <>
         {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
-        <PlusSkillRows skills={skillMatches} inputRef={inputRef} setText={setPlusText} />
+        <PlusSkillRows skills={skillMatches} inputRef={inputRef} setText={setPlusText} pasting={search.pasting} />
         {addSkillShown ? (
-          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => { setSkillsDialogNew(true); setSkillsDialogOpen(true); })} />
+          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => openAppsPage({ add: true, tab: "skills" }))} />
         ) : null}
       </>
     );
@@ -8062,14 +8043,6 @@ const ComposerToolsMenu: FC<{
         }
       />
       {mcpMenu.dialogs}
-      <ChatSkillsDialog
-        open={skillsDialogOpen}
-        onOpenChange={(open) => {
-          setSkillsDialogOpen(open);
-          if (!open) setSkillsDialogNew(false);
-        }}
-        startNew={skillsDialogNew}
-      />
     </>
   );
 };
@@ -9030,6 +9003,7 @@ const ASSISTANT_PART_COMPONENTS = {
       generate_video: VideoGenerationToolUIConfirmable,
       render_html: RenderHtmlToolUIConfirmable,
       ask_user: AskUserToolUI,
+      connect_app: ConnectAppToolUI,
     },
     Fallback: ToolFallbackConfirmable,
   },
