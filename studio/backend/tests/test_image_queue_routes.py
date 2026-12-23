@@ -8,6 +8,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import pytest
@@ -419,6 +420,60 @@ def test_a_multi_run_generate_holds_the_queue_across_a_long_gap(client, monkeypa
         )
         _wait(client, lambda jobs: jobs[0]["status"] == "done")
         assert order == ["direct-1", "direct-2", "queued"]
+
+
+@pytest.mark.parametrize(
+    "closed", ["while it renders", "after it", "another page", "another account"]
+)
+def test_a_closed_page_only_gives_up_its_own_next_run(gated, monkeypatch, closed):
+    """The queued job starts right after the run in flight, which still finishes, instead of after the full hold."""
+    client, gates, order, _ = gated
+    monkeypatch.setattr(inference_routes, "_direct_sequences", {})
+    monkeypatch.setattr(inference_routes, "_ended_sequences", deque(maxlen = 256))
+    monkeypatch.setattr(inference_routes, "_DIRECT_RUN_SETTLE_S", 0.2)
+
+    def leave():
+        page = "other" if closed == "another page" else "mine"
+        with monkeypatch.context() as patch:
+            if closed == "another account":
+                patch.setattr(inference_routes, "current_account_id", lambda: "someone")
+            reply = client.post(
+                "/api/inference/images/generate/end-sequence",
+                headers = {"X-Unsloth-Run-Sequence": page},
+            )
+        assert reply.status_code == 204
+
+    replies = []
+    run = threading.Thread(
+        target = lambda: replies.append(
+            client.post(
+                "/api/inference/images/generate",
+                json = {"prompt": "direct"},
+                headers = {"X-Unsloth-Run-Sequence": "mine", "X-Unsloth-More-Runs": "1"},
+            )
+        )
+    )
+    run.start()
+    deadline = time.monotonic() + 5
+    while "direct" not in order and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert client.post(QUEUE, json = {"prompt": "queued"}).status_code == 200
+    _gate(gates, "queued").set()
+    if closed != "after it":
+        leave()
+    assert order == ["direct"]
+    _gate(gates, "direct").set()
+    run.join(10)
+    assert replies[0].status_code == 200 and len(replies[0].json()["images"]) == 1
+    if closed == "after it":
+        assert inference_routes._sequence_held()
+        leave()
+    if closed.startswith("another"):
+        time.sleep(1.0)
+        assert order == ["direct"]
+        return
+    _wait(client, lambda jobs: jobs[0]["status"] == "done")
+    assert order == ["direct", "queued"]
 
 
 def test_a_failed_run_marked_more_runs_does_not_hold_the_queue(client, monkeypatch):
