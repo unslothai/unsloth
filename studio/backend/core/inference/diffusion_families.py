@@ -497,7 +497,10 @@ _FLUX3_KLEIN_TURING_AUTO_INT8 = (
     "T4: 42.6 -> 37.7 s/image against the fp16 build (1.13x), partly offloaded -> resident at 13.6 GB peak, "
     "LPIPS 0.011 (4 prompts)"
 )
-# Turbo only: the undistilled Qwen-Image-2.1 stays fp16 (r29 T4 re-gate kept it out on a 0.01 paired LPIPS line).
+_QWENIMAGE21_TURING_AUTO_INT8 = (
+    "T4: 126 -> 86 s/image against the streamed fp16 build (1.47x), LPIPS 0.025 to its images (12 prompts, same "
+    "starting noise)"
+)
 _QWENIMAGE21_TURBO_TURING_AUTO_INT8 = (
     "T4: 34.2 -> 25.5 s/image against fp16 (1.34x, 3.71 -> 2.67 s/step), same partial offload and 11.8 GB torch "
     "peak, LPIPS 0.048 (4 prompts)"
@@ -1249,6 +1252,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             auto_prefer = _GATED_AUTO_PREFER,
             turing_int8_auto_eager = (("Qwen/Qwen-Image-2.1", _QWENIMAGE21_TURING_EAGER),),
             turing_auto_int8_variants = (
+                ("Qwen/Qwen-Image-2.1", _QWENIMAGE21_TURING_AUTO_INT8),
                 ("Qwen/Qwen-Image-2.1-Turbo", _QWENIMAGE21_TURBO_TURING_AUTO_INT8),
             ),
             preview_factors = "qwen_image_21",
