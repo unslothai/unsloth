@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Context parallel x tensor parallel through FastLanguageModel on CUDA (fast attention, fused loss) vs one GPU.
-
-One card per rank uses NCCL. With fewer cards the ranks share them over gloo, which checks the numbers, not the speed."""
-
 import json
 import os
 import re
@@ -236,7 +232,6 @@ def _worst(got, want):
 
 
 def _adapter(got_dir, want_dir):
-    """Relative difference of every trained lora_B (it starts at zero, so all of it is trained)."""
     from safetensors.torch import load_file
 
     got, want = (
@@ -270,7 +265,6 @@ def _show(what, errors):
 
 
 def _within(what, errors, spread):
-    """At most twice the largest difference that runs known to be right show against the same one GPU run."""
     _show(what, errors)
     for name, error in errors["adapter"].items():
         others = " ".join(f"{e['adapter'][name]:.1e}" for e in spread.values())
@@ -285,7 +279,6 @@ def _within(what, errors, spread):
 
 @pytest.fixture(scope = "module")
 def spread(checkpoints, one_gpu, tmp_path_factory):
-    """What rounding alone does to this case: one GPU again and without compile, tp 2 alone and cp 2 alone."""
     known = {}
 
     def get(arch, dtype, four_bit):
@@ -348,7 +341,6 @@ def test_cp_x_tp_fast_model_matches_one_gpu(
     four_bit = "CP_TP_4BIT" in env
     want, want_dir = one_gpu(arch, dtype, 2 * world // 4, four_bit)
     for rank, got in enumerate(ranks):
-        # The fast paths this cell is about really ran, and each rank read its half of the row.
         loss = "standard" if "UNSLOTH_RETURN_LOGITS" in env else "fused_ce"
         assert got["query"]["kernels"] and got["query"]["loss"] == loss, got["query"]
         assert (got["query"]["compile"] == "eager") == ("UNSLOTH_COMPILE_DISABLE" in env), got[

@@ -1252,7 +1252,6 @@ def test_cp_from_the_config_beside_a_tp_launch_is_refused_with_the_layout_hint()
 
 
 _CP_TP_ARCHES = pytest.mark.parametrize("arch", ["llama", "qwen3"])
-# arch: (its decoder layer class, the layers _checkpoint builds)
 _DECODER = {"llama": ("LlamaDecoderLayer", N_LAYERS), "qwen3": ("Qwen3DecoderLayer", 2)}
 # Qwen3 with dp 2: gradients agree to 3e-8, and two Adam steps (lr 1e-2, eps 1e-4) turn that into 4e-6 on a weight.
 _STATE_ATOL = {"llama": 1e-6, "qwen3": 1e-5}

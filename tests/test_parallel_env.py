@@ -851,7 +851,6 @@ def test_supported_cells_and_legacy_layouts(clean_env):
         _q(tp = 2, cp = 2, cp_backend = "ulysses"),
         _q(tp = 2, cp = 2, dp = 2, cp_backend = "ulysses", memory = "gc"),
         _q(tp = 2, cp = 2, dp = 2, fsdp2 = True, cp_backend = "ulysses", compile = "block"),
-        # FastLanguageModel on CUDA.
         *(
             _q(
                 tp = 2,

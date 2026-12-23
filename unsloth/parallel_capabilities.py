@@ -774,7 +774,6 @@ _CP_TP = {
     "pp": (1,),
     "attention": ("sdpa", "eager"),
     "memory": _WITH_UNSLOTH_GC,
-    # True / fused_ce: the fast attention and loss of CUDA (_CP_TP_CUDA).
     "kernels": (False, True),
     "loss": ("standard", "fused_ce"),
     "vllm": (False,),
