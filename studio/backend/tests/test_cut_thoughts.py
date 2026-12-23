@@ -440,6 +440,18 @@ def test_without_tools_a_refused_request_leaves_the_reply_as_it_was(monkeypatch,
     assert shown in texts[-1] and meta["finish_reason"] == "length"
 
 
+@pytest.mark.parametrize("cut", ["thought", "answer"])
+def test_without_tools_a_corrupted_request_is_the_one_cleaned_up(monkeypatch, cut):
+    def abort(_self, response):
+        raise llama_cpp.LlamaStreamError(str(response.chunks is broken))
+
+    monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_abort_degenerate_stream", abort)
+    broken = [_sse({"content": "@" * 4000}), _finish("stop"), _done()]
+    begun = _cut("one") if cut == "thought" else [_told("p0")[1]]
+    with pytest.raises(llama_cpp.LlamaStreamError, match = "True"):
+        _plain(monkeypatch, [*begun, broken])
+
+
 def test_the_thought_the_user_continues_is_part_of_it(monkeypatch):
     begun = _thought("begun", 60)
     messages = [dict(_QUESTION), {"role": "assistant", "content": "", "reasoning_content": begun}]
