@@ -41,15 +41,43 @@ async function read(content: { type: string; text?: string }[], speaker?: never)
   return { player, said };
 }
 
-test("only a turn with no tools, image, video or stop strings asks for a direct spoken reply", () => {
+test("where chat hears clips, only a turn with no tools, image, video or stop strings is spoken directly", () => {
   const turn = { model: "lfm3", messages: [], stream: true, audio_base64: "UklGRg==" } as never as Parameters<
     typeof canSpeakReplyDirectly
   >[0];
-  assert.equal(canSpeakReplyDirectly(turn), true);
-  assert.equal(canSpeakReplyDirectly({ ...turn, enable_tools: false, stop: [] }), true);
+  assert.equal(canSpeakReplyDirectly(turn, true), true);
+  assert.equal(canSpeakReplyDirectly({ ...turn, enable_tools: false, stop: [] }, true), true);
   for (const extra of [{ enable_tools: true }, { stop: ["\nUser:"] }, { image_base64: "x" }, { video_base64: "x" }]) {
-    assert.equal(canSpeakReplyDirectly({ ...turn, ...extra }), false, JSON.stringify(extra));
+    assert.equal(canSpeakReplyDirectly({ ...turn, ...extra }, true), false, JSON.stringify(extra));
   }
+});
+
+test("where chat cannot hear clips (Transformers), tools and stop strings do not turn a question into a transcription", () => {
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  const start = adapter.indexOf("if (activeModel?.speaks && requestPayload.audio_base64) {");
+  const body = adapter.slice(start, adapter.indexOf("} catch (error) {", start));
+  const js = ts.transpile(`let replyReader = null; ${body}; return { requestPayload, replyReader };`, {
+    target: ts.ScriptTarget.ES2022,
+  });
+  const send = (chatAudio: boolean, extra: object) =>
+    JSON.parse(
+      JSON.stringify(
+        new Function("activeModel", "requestPayload", "canSpeakReplyDirectly", js)(
+          { speaks: true, chatAudio },
+          { model: "lfm3", audio_base64: "UklGRg==", ...extra },
+          canSpeakReplyDirectly,
+        ),
+      ),
+    );
+  for (const extra of [{ enable_tools: true }, { stop: ["\nUser:"] }]) {
+    const direct = send(false, extra);
+    assert.deepEqual(direct.requestPayload.modalities, ["text", "audio"], JSON.stringify(extra));
+    assert.equal(direct.requestPayload.stop, undefined);
+    assert.equal(direct.replyReader, null);
+    const read = send(true, extra);
+    assert.deepEqual(read, { requestPayload: { model: "lfm3", audio_base64: "UklGRg==", ...extra }, replyReader: "lfm3" });
+  }
+  assert.equal(send(false, { image_base64: "x" }).requestPayload.modalities, undefined);
 });
 
 test("the reading leaves out reasoning, tool output and code", async () => {
@@ -81,7 +109,7 @@ test("the adapter reads a reply only after the written one is out, and Stop then
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.doesNotMatch(adapter, /activeModel\?\.speaks && turnAudioBase64/);
   const stops = adapter.indexOf("stop: characterRun.stop");
-  assert.ok(stops > 0 && stops < adapter.indexOf("canSpeakReplyDirectly(requestPayload)"));
+  assert.ok(stops > 0 && stops < adapter.indexOf("canSpeakReplyDirectly(requestPayload"));
   const written = adapter.indexOf("yield {\n          content: finalContent,");
   const reading = adapter.indexOf("await readReplyAloud(");
   assert.ok(written > 0 && written < reading);

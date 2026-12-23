@@ -12,12 +12,15 @@ import { audioPlayerTag } from "../utils/audio-player-tag";
 import { markdownToSpeechText } from "../utils/speech-text";
 
 // The backend runs no tools on a direct spoken reply and refuses one with an image, a video or stop strings.
-export function canSpeakReplyDirectly(request: OpenAIChatCompletionsRequest): boolean {
+// Where chat does not hear clips (Transformers), a clip sent any other way is transcribed, not answered.
+export function canSpeakReplyDirectly(
+  request: OpenAIChatCompletionsRequest,
+  chatAudio: boolean | undefined,
+): boolean {
   return !(
-    request.enable_tools ||
     request.image_base64 ||
     request.video_base64 ||
-    request.stop?.length
+    (chatAudio && (request.enable_tools || request.stop?.length))
   );
 }
 

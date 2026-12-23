@@ -8063,8 +8063,8 @@ export function createOpenAIStreamAdapter(
                 requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };
               }
               if (activeModel?.speaks && requestPayload.audio_base64) {
-                if (canSpeakReplyDirectly(requestPayload)) {
-                  requestPayload = { ...requestPayload, modalities: ["text", "audio"] };
+                if (canSpeakReplyDirectly(requestPayload, activeModel.chatAudio)) {
+                  requestPayload = { ...requestPayload, stop: undefined, modalities: ["text", "audio"] };
                 } else {
                   replyReader = requestPayload.model;
                 }
