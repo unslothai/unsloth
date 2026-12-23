@@ -2782,6 +2782,9 @@ def _ltx25_dev_load(
 def _stop_ltx25_encoder(client: Any) -> None:
     if client is None:
         return
+    from .video_ltx25 import stop_early_pins
+
+    stop_early_pins(client)
     try:
         client.close()
     except Exception as exc:  # noqa: BLE001 -- cleanup is best-effort
@@ -3795,6 +3798,50 @@ def _sd_cli_identity(binary: Optional[str]) -> Optional[tuple[int, int]]:
     except OSError:
         return None
     return (stat.st_size, stat.st_mtime_ns)
+
+
+VIDEO_GGUF_DENSE_CACHE_ENV = "UNSLOTH_VIDEO_GGUF_DENSE_CACHE"
+# The kept weights take about 40 GiB for LTX-2.5; only a 128 GB Mac has been measured.
+VIDEO_GGUF_DENSE_CACHE_MIN_RAM = 120 * 1024**3
+
+
+def _install_video_gguf_dense_cache(
+    views: Sequence[Any],
+    device: Any,
+    *,
+    offloaded: bool,
+    logger: Any = None,
+) -> int:
+    """Apple MPS: each GGUF linear of the views' DiTs keeps the weight its first forward dequantised (bit-identical,
+    ``diffusion_gguf_dense_cache``), filled layer by layer while max(8 GiB, 25% of RAM) stays free. Returns how many
+    linears were marked; 0 off MPS, offloaded, on a Mac under 128 GB (``1`` in the env overrides), or with
+    either kill switch."""
+    wanted = (os.environ.get(VIDEO_GGUF_DENSE_CACHE_ENV) or "").strip().lower()
+    if wanted in ("0", "off", "false", "no"):
+        return 0
+    from . import diffusion_gguf_dense_cache as gguf_dense_cache
+
+    # The kept weights are only handed back on MPS, so the image switch forcing any device must not reach video.
+    if gguf_dense_cache._device_kind(device) != "mps":
+        return 0
+    if (
+        wanted not in ("1", "on", "true", "yes", "force")
+        and gguf_dense_cache._total_ram_bytes() < VIDEO_GGUF_DENSE_CACHE_MIN_RAM
+    ):
+        return 0
+    if gguf_dense_cache.decline_reason(device, offloaded = offloaded) is not None:
+        return 0
+    marked, seen = 0, set()
+    for view in views:
+        for attr in ("transformer", "transformer_2"):
+            model = getattr(view, attr, None)
+            if model is None or id(model) in seen:
+                continue
+            seen.add(id(model))
+            marked += gguf_dense_cache.install(
+                model, device = device, offloaded = offloaded, partial = True, logger = logger
+            )
+    return marked
 
 
 def _note_sd_cpp_accelerator_failure(
@@ -10148,6 +10195,8 @@ class VideoBackend:
                 clear_gpu_cache()
             except Exception:  # noqa: BLE001 -- cleanup is best-effort
                 pass
+            # torch caches the blocks of a pin that started before the failure (an LTX-2.5 load on Windows).
+            release_pinned_host_memory()
             from utils.native_path_leases import redact_native_paths
 
             with self._lock:
@@ -15699,6 +15748,17 @@ class VideoBackend:
                 if lowram_target is not None:
                     # Status shows the route runs eager (no compile on the per-layer cast hooks).
                     speed_optims += ("ltx25_lowram_eager",)
+        if kind == "gguf" and transformer_quant_engaged is None:
+            try:
+                if _install_video_gguf_dense_cache(
+                    views,
+                    getattr(target, "device", None),
+                    offloaded = plan.offload_policy != "none" or bool(split_expected),
+                    logger = logger,
+                ):
+                    speed_optims += ("gguf_dense_cache",)
+            except Exception as exc:  # noqa: BLE001 - optional: per-step dequant stays
+                logger.warning("video.gguf_dense_cache: not installed: %s", exc)
         if (
             kind == "gguf"
             and "compiled_dequant" in speed_optims
@@ -16060,7 +16120,10 @@ class VideoBackend:
             apply_scheduler_overrides(pipe, getattr(fam, "scheduler_overrides", ()), logger)
             if ltx25_client is not None:
                 # The worker loaded the Gemma 4 encoder while the DiT loaded; a failure there fails this load.
-                ltx25_client.wait_ready(self._cancel_event if _load_token is not None else None)
+                from .video_ltx25 import wait_encoder_while_pinning
+                wait_encoder_while_pinning(
+                    ltx25_client, pipe, self._cancel_event if _load_token is not None else None
+                )
             from . import diffusion_prompt_cache, video_t5_trim
 
             # Before the prompt cache wraps encode_prompt: Wan's umT5 skips its padded positions on a CPU / MPS encoder.
@@ -16135,6 +16198,7 @@ class VideoBackend:
                     if load_bg_compile is not None:
                         load_bg_compile.close()
                         load_bg_compile = None
+                    stop_background_pins(pipe)
                     del pipe
                     clear_gpu_cache()
                     raise RuntimeError("Video load was cancelled or superseded.")
@@ -22071,7 +22135,12 @@ class VideoBackend:
             # Last: a load replacing this model tears it down while a reference to the old pipe can survive, which
             # kept its pinned / host copies and VRAM held through the new load's sizing.
             from .video_teardown import release_pipe_references
+            from . import diffusion_gguf_dense_cache
 
+            for attr in ("transformer", "transformer_2"):
+                model = getattr(getattr(state, "pipe", None), attr, None)
+                if model is not None:
+                    diffusion_gguf_dense_cache.uninstall(model)
             release_pipe_references(getattr(state, "pipe", None))
             del state
             try:

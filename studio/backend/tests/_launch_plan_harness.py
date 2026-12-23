@@ -289,6 +289,10 @@ PROFILES = {
         "bigub_lib": True,
         "env": {"UNSLOTH_QWEN4_QSA_COMPACT": "off", "UNSLOTH_INKLING_CAUSAL_SEQS": "off"},
     },
+    # Text-only Inkling 2 on a build with r15's banded kernels (quantized K/V, no KQ mask for one slot, experts in the
+    # compute buffer between prompts), and on r14.2, which leaves that buffer empty.
+    "ink_r15": {"ink_banded_lib": "r15", "disable_vision": True},
+    "ink_r142": {"ink_banded_lib": "r142", "disable_vision": True},
     "rows_txt16_f11931": {
         "cpus": 16,
         "phys": 16,
@@ -477,6 +481,10 @@ PROFILES["r9700_hip_igpu"] = {"hc_lib": True, "second_gpu": "AMD Radeon Graphics
 _TORCH_IGPU = {**PROFILES["r9700_hip_igpu"], "rocm_torch": "gfx1201", "rocm_igpu": "gfx1036"}
 PROFILES["r9700_hip_torch_igpu"] = _TORCH_IGPU
 PROFILES["pin_oi_lib_torch_igpu"] = {**PROFILES["pin_oi_lib"], **_TORCH_IGPU}
+# The same desktops on a Vulkan build: the CPU graphics is listed before the card or after it (measured rows of an
+# R9700 and an RX 9060 XT host).
+PROFILES["vk_igpu_first"] = {"vk_igpu": (0, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 15824)}
+PROFILES["vk_igpu_last"] = {"vk_igpu": (1, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 21205)}
 PROFILES["r9700_hip_mask"] = {"hc_lib": True, "env": {"HIP_VISIBLE_DEVICES": "0"}}
 # 12 GB card on the 29 GB Ryzen 9700X host (AMD Strata study): experts spill, so Auto leaves the child unpinned.
 _POD_9700X = {"hc_lib": True, "ram_mib": 30680, "avail_mib": 28596}
@@ -622,6 +630,7 @@ def cells(full = None):
     ):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", vram, 4, 64, profile)
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
+    add("rocm-linux", "qwen38_27b_q4kxl", 24, 4, 64, "pin_oi_lib")
     for group in ("rocm-linux", "cuda-linux"):
         for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
             add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
@@ -805,6 +814,10 @@ def cells(full = None):
         add("cuda-linux", "muse_glimmer_q4kxl", 110, 4, 128, profile)
     for vram in (16, 24, 32, 48):
         add("vulkan-linux", "muse_glimmer_q4kxl", vram, 4, 64)
+    # A Radeon beside the CPU's graphics: the plan of the card alone.
+    for vram, profile in ((16, "vk_igpu_last"), (24, "vk_igpu_last"), (32, "vk_igpu_first")):
+        add("vulkan-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
+    add("vulkan-win", "muse_glimmer_q4kxl", 32, 4, 64, "vk_igpu_first")
     # Inkling-2-Mini DSpark on a 24 GB card with 512 MiB in use: the projector moves to the CPU (no Q8_0
     # file) so DSpark stays; the kill switch keeps the projector on the GPU and drops DSpark.
     for group in ("cuda-linux", "cuda-win"):
@@ -836,6 +849,11 @@ def cells(full = None):
     for group in ("cuda-linux", "cuda-win", "rocm-linux"):
         for profile in ("ink_once", "ink_once_off", "ink_once_user", "ink_once_18g"):
             add(group, "inkling2_mini_q4kxl", 8, 4, 24, profile)
+    # One-slot Inkling 2 without a KQ mask: 2,048-token prompt steps on 8 GB, as an older build keeps them on 512.
+    for vram in (8, 10, 12):
+        add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, "ink_r15")
+    add("cuda-win", "inkling2_mini_q4kxl", 8, 4, 64, "ink_r15")
+    add("cuda-linux", "inkling2_mini_q4kxl", 8, 4, 64, "ink_r142")
     # Row 172: a 32K text-only Qwen4-35B-A3B on a 24 GB card, at 27.5 GiB and 22.6 GiB available.
     for group in ("cuda-linux", "cuda-win"):
         for profile in ("c32k_txt", "c32k_txt_off", "c32k_txt_c2", "c32k_txt_off_c2"):
@@ -1088,7 +1106,11 @@ def make_tools(
     for lib, raw in {**_LIBS["base"], **_LIBS[libs]}.items():
         if build == "static" and "ggml" in lib:
             continue
-        with open(os.path.join(bindir, lib), "wb") as f:
+        path = os.path.join(bindir, lib)
+        # A link left by an earlier run with LAUNCH_PLAN_REAL_LIBS: writing through it would overwrite the release's file.
+        if os.path.islink(path):
+            os.remove(path)
+        with open(path, "wb") as f:
             f.write(raw)
     server = os.path.join(bindir, "llama-server")
     fake = _FAKE_SERVER.format(
@@ -1860,6 +1882,12 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 pci_id = "",
             )
         ]
+        if PROFILES[cell["profile"]].get("vk_igpu"):
+            _at, _name, _free = PROFILES[cell["profile"]]["vk_igpu"]
+            rows.insert(
+                _at, dict(rows[0], is_igpu = True, name = _name, free_mib = _free, total_mib = _free)
+            )
+            rows = [dict(row, index = i) for i, row in enumerate(rows)]
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [dict(r) for r in rows])
     else:
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [])
@@ -2004,6 +2032,19 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in prof["lib_names"] or _names_reads(
             d, g, name, *a, **k
         )
+    if prof.get("ink_banded_lib"):
+        _ink_reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: (
+            name == "LLAMA_INKLING_BANDED_CAUSAL" or _ink_reads(d, g, name, *a, **k)
+        )
+        for _probe in (
+            "_gpu_lib_has_banded_quant_kv",
+            "_llama_lib_has_multi_seq_dense",
+            "_llama_lib_has_banded_pos",
+        ):
+            setattr(L, _probe, lambda *a, **k: True)
+        L._moe_cache_borrows_compute = lambda *a, **k: prof["ink_banded_lib"] == "r15"
+        B._installed_llama_cuda_sms = staticmethod(lambda *a, **k: frozenset({75, 80, 86, 89, 120}))
     if prof.get("pin_oi_lib"):
         _oi_reads = L._lib_reads_env
         _oi_names = frozenset(row.env for row in L._PIN_OPT_INS)

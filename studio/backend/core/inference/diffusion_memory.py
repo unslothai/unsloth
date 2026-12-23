@@ -11763,6 +11763,15 @@ def start_background_pins(pipe: Any) -> int:
     return len(pinners)
 
 
+def background_pins_fit(pipe: Any, spare_mib: int) -> bool:
+    """Whether every deferred pin fits the pin budget with ``spare_mib`` left; False with none or an unread budget."""
+    pinners = list(getattr(pipe, _PENDING_PINS_ATTR, None) or ())
+    budget = _pin_budget_mib() if pinners else None
+    if budget is None:
+        return False
+    return sum(p.outstanding_bytes() for p in pinners) + (int(spare_mib) << 20) <= budget << 20
+
+
 def finish_background_pins(
     pipe: Any,
     cancel: Any = None,

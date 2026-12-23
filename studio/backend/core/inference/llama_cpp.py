@@ -5667,6 +5667,39 @@ def _plan_again_on_one_card(load: Callable):
     return wrapped
 
 
+class _InklingMaskPlan(Exception):
+    """Plan again without _inkling2_one_slot_causal: only plans with an expert cache on pinned experts were measured."""
+
+
+_INKLING_MASK_PLAN = threading.local()
+
+
+def _plan_again_with_inkling_mask(load: Callable):
+    """The longer context and the wider step of one Inkling 2 slot can cost the expert cache, known only at the end."""
+
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            try:
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            except _InklingMaskPlan:
+                if self._cancel_event.is_set() or (
+                    load_cancel_event is not None and load_cancel_event.is_set()
+                ):
+                    logger.info("Load cancelled while Auto planned one Inkling 2 slot")
+                    return False
+                _INKLING_MASK_PLAN.active = True
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            finally:
+                _INKLING_MASK_PLAN.active = False
+
+    return wrapped
+
+
 def _drafter_set_bytes(sizes: Mapping[str, int], name: str) -> int:
     """Total listed bytes of ``name``'s whole shard set (its own size when single)."""
     return (sizes.get(name, 0) or 0) + sum(
@@ -8158,6 +8191,49 @@ def _llama_lib_has_qsa_kv_rows(lib_dir: Path, env: Optional[Mapping[str, str]] =
 # unslothai/llama.cpp (multi-slot Inkling 2): per-cell keys, not the KQ mask.
 _INKLING2_CAUSAL_SEQS_ENV = "LLAMA_INKLING_BANDED_CAUSAL_SEQS"
 _INKLING_CAUSAL_SEQS_SWITCH_ENV = "UNSLOTH_INKLING_CAUSAL_SEQS"
+# One slot of Inkling 2: the distance of a cell already hides the future, so builds that read this env keep no KQ mask on
+# CUDA or the CPU (r14.2, r15: 799 / 1,137 MiB of compute at -ub 512 / 2048, the same at 93K and 149K context).
+_INKLING2_CAUSAL_ENV = "LLAMA_INKLING_BANDED_CAUSAL"
+# "0": one-slot launches price that mask, take the compute buffer as lost for the expert cache (llama.cpp fills it with
+# experts between prompts) and keep 1 MiB of --fit-target per 4 tokens of -ub for the growth after the first prompt.
+_INKLING_ONE_SLOT_FIT_ENV = "UNSLOTH_INKLING_ONE_SLOT_FIT"
+# At 128 an RTX 3060 Ti and an RTX 3060 had 247 MiB free at the lowest (-ub 2048).
+_INKLING_ONE_SLOT_REGROWTH_MIB = 160
+# Largest card class measured with that reserve (12 GB), in free MiB.
+_INKLING_ONE_SLOT_FREE_MIB = 13 * 1024
+_MOE_CACHE_BORROW_RE = re.compile(rb"moved %zu layers \(%s\) to the compute buffer")
+
+
+def _inkling2_one_slot_causal(
+    binary: Optional[str], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """Whether one Inkling 2 slot on CUDA keeps no KQ mask and fills its compute buffer with cached experts."""
+    env = os.environ if env is None else env
+    if _moe_switch(_INKLING_ONE_SLOT_FIT_ENV, env) == "off":
+        return False
+    if _INKLING2_CAUSAL_ENV in env:
+        # llama.cpp reads it with atoi: a value without a leading number is 0.
+        match = re.match(r"\s*[+-]?\d+", str(env.get(_INKLING2_CAUSAL_ENV) or ""))
+        if not match or int(match.group(0)) == 0:
+            return False
+    try:
+        return (
+            bool(binary)
+            and _lib_reads_env(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _INKLING2_CAUSAL_ENV)
+            and _moe_cache_borrows_compute(binary)
+        )
+    except Exception:
+        return False
+
+
+def _moe_cache_borrows_compute(binary: Optional[str]) -> bool:
+    """Whether libllama keeps cached experts in the compute buffer between prompts."""
+    try:
+        return bool(binary) and _lib_dir_matches(
+            _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _MOE_CACHE_BORROW_RE
+        )
+    except Exception:
+        return False
 
 
 def _inkling2_causal_seqs(binary: Optional[str], env: Optional[Mapping[str, str]] = None) -> bool:
@@ -15017,6 +15093,34 @@ def _cache_fit_target_argv(
     return out
 
 
+# RX 9060 XT 16 GB, Qwen4-35B-A3B UD-Q4_K_XL with KV lending: 1120 leaves 329 to 348 MiB free at the lowest point, 512 left 10 and
+# 992 left 215. Not higher: at 1248 the draft context keeps its idle 626 MiB compute buffer and 14 MiB were left.
+_QWEN4_ROCM_LEND_FIT_TARGET = 1120
+
+
+def _rocm_lend_fit_target_argv(
+    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+) -> Optional[list[str]]:
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+        lends = int(env.get("LLAMA_KV_LEND") or 0) > 0
+    except ValueError:
+        return None
+    if (
+        arch not in _QWEN4_ARCHS
+        or not 0 < have < _QWEN4_ROCM_LEND_FIT_TARGET
+        or not lends
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    out = list(cmd)
+    at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+    out[at] = str(_QWEN4_ROCM_LEND_FIT_TARGET)
+    return out
+
+
 _GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
 _NEMOCHONK_ARCHS = frozenset({"nemochonk"})
 
@@ -15442,6 +15546,8 @@ _MOE_CACHE_EARLY_SCOPE_MARKER = b"LLAMA_MOE_CACHE_EARLY_SCOPE"
 _KV_LEND_CELLS = 20480
 # 12 GB class (measured at 12000 MiB free); 10 GB cards were not measured
 _KV_LEND_FREE_MIB = (10 * 1024, 13 * 1024)
+# 8 GB class (RTX 3060 Ti)
+_KV_LEND_FREE_MIB_8 = (6656, 8192)
 # 16 GB class (RX 9060 XT, RTX 5060 Ti)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 # 24 GB class (RTX 4090 at 24100 MiB free)
@@ -15486,6 +15592,15 @@ def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 def _kv_lend_keep_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return env.get(_KV_LEND_KEEP_ENV, "2").strip() not in ("", "0") and _kv_lend_launch(cmd, env)
+
+
+def _kv_lend_pinned_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """A KV lend launch that pins its experts: memory-mapped ones upload too slowly for the larger cache to pay (8 GB)."""
+    return _argv_loads_pinned(cmd, env) and _kv_lend_launch(cmd, env)
+
+
+def _kv_lend_keep_pinned_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _argv_loads_pinned(cmd, env) and _kv_lend_keep_launch(cmd, env)
 
 
 def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -15725,6 +15840,31 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
+    # Inkling 2 on 8 GB: a build whose growth keeps the MoE cache; older builds take the next row (RTX 3060 Ti: +11%).
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _kv_lend_keep_pinned_launch,
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_8,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = _KV_LEND_KEEP_SETS,
+        markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
+    ),
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _kv_lend_pinned_launch,
+        value = str(_KV_LEND_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_8,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
+        markers = (_KV_LEND_FREE_KEEP_MARKER,),
+    ),
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
@@ -15784,6 +15924,17 @@ _PIN_OPT_INS = (
             ("gate", frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K})),
             ("down", frozenset({_GGML_TYPE_Q5_K, _GGML_TYPE_Q6_K})),
         ),
+    ),
+    # Out of memory: free the idle work buffers of the other contexts on the card and try once more. After a long prompt the
+    # text model keeps its own, and the first picture stopped the server (RX 7900 XTX, Qwen3.8-27B). No effect otherwise.
+    _PinOptIn(
+        "GGML_CUDA_POOL_CROSS_FLUSH",
+        "UNSLOTH_POOL_CROSS_FLUSH",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        None,
+        backends = frozenset({"rocm"}),
+        single_gpu = False,
+        when = _argv_keeps_projector_on_gpu,
     ),
     # MULTI measured no gain on gfx1200 or gfx1151, so only gfx1201 takes it.
     _PinOptIn(
@@ -18432,6 +18583,7 @@ class LlamaCppBackend:
         self._metal_ubatch_raise: bool = False
         self._moe_reduce_inplace: bool = False
         self._inkling2_seqs: bool = False
+        self._inkling2_one_slot: bool = False
         # None resolves the installed build on first use.
         self._inkling2_banded_support: Optional[_Inkling2BandedSupport] = None
         self._inkling2_metal_indexed: Optional[bool] = None
@@ -22040,8 +22192,11 @@ class LlamaCppBackend:
             if loaded:
                 own = getattr(self, "_planned_vram_mib", None) or {}
                 free = [(i, f + int(own.get(i, 0))) for i, f in free]
-            if gpu_ids is not None:
-                wanted = {int(i) for i in gpu_ids}
+            cards = self._cards_beside_igpu(binary) if len(free) > 1 else None
+            wanted = self._wanted_gpus(binary, cards, gpu_ids, extra_args)
+            if cards and not wanted <= cards:
+                return False  # the user's pick is the CPU's graphics, where nobody measured the drafter
+            if wanted:
                 free = [g for g in free if g[0] in wanted] or free
             free_bytes = sum(max(0, int(f)) for _i, f in free) * 1024 * 1024
             if not free:
@@ -22096,8 +22251,9 @@ class LlamaCppBackend:
             if callable(poll) and poll() is None:
                 own = getattr(self, "_planned_vram_mib", None) or {}
                 free = [(i, f + int(own.get(i, 0))) for i, f in free]
-            if gpu_ids is not None:
-                wanted = {int(i) for i in gpu_ids}
+            cards = self._cards_beside_igpu(binary) if len(free) > 1 else None
+            wanted = self._wanted_gpus(binary, cards, gpu_ids, extra_args)
+            if wanted:
                 free = [g for g in free if g[0] in wanted] or free
             free_bytes = sum(max(0, int(f)) for _i, f in free) * 1024 * 1024
             if free_bytes <= 0:
@@ -22127,11 +22283,38 @@ class LlamaCppBackend:
             logger.debug("Projector VRAM prediction failed: %s", exc)
             return False
 
+    def _cards_beside_igpu(self, binary: Optional[str]) -> Optional[set[int]]:
+        """The graphics cards of a PC whose CPU graphics is listed too: Auto launches on the cards, and the
+        other's memory is system RAM. None without such a mix."""
+        if self._is_vulkan_backend(binary):
+            rows = {r["index"]: not r.get("is_igpu") for r in self._run_vulkan_probe(binary)}
+        else:  # a shared pool has a total of 0
+            memory = self._get_gpu_memory(binary, for_llama_server = True)
+            rows = {idx: total > 0 for idx, _free, total in memory}
+        cards = {idx for idx, card in rows.items() if card}
+        return cards if cards and len(cards) < len(rows) else None
+
+    def _wanted_gpus(
+        self,
+        binary: Optional[str],
+        cards: Optional[set[int]],
+        gpu_ids: Optional[Iterable[int]],
+        extra_args: Optional[list[str]],
+    ) -> set[Optional[int]]:
+        """The user's pick, else ``cards``. Beside CPU graphics ``--device`` counts too; its "none" is a None."""
+        picked = {int(i) for i in gpu_ids or ()}
+        if not cards:
+            return picked
+        devices = self._effective_device_ids(extra_args, os.environ) or ()
+        ordinals = [self._device_ordinal(d) for d in devices]
+        named = self._physical_ordinals(ordinals, os.environ, self._is_vulkan_backend(binary))
+        return set(named) or picked or cards
+
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
         kind = self._mtp_draft_gpu_backend(binary)
         if kind == "vulkan" and (
             self._vulkan_targets_are_amd_igpus(binary)
-            or self._vulkan_targets_are_amd_discrete(binary)
+            or self._vulkan_targets_are_amd_discrete(binary, self._cards_beside_igpu(binary))
         ):
             return "amd-vulkan"
         return "apu" if kind == "unified" and self._amd_apu_wants_unified_memory() else kind
@@ -33775,6 +33958,8 @@ class LlamaCppBackend:
                 self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra
             ) * (masks - 1)
             return int(mask_cell * n_kv + self._INKLING2_CAUSAL_SEQS_BYTES_PER_UB * ub)
+        if slots == 1 and getattr(self, "_inkling2_one_slot", False):
+            mask_cell -= self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra
         return int(mask_cell * n_kv + self._INKLING2_BANDED_POS_BYTES_PER_UB * ub)
 
     def _inkling2_fit_regrowth_mib(
@@ -40335,13 +40520,14 @@ class LlamaCppBackend:
         cards: Optional[Sequence],
         user_args: Optional[Sequence[str]],
     ) -> list[str]:
-        if (
-            len(cards or ()) != 1
-            or fit_target_margin_in(user_args or (), os.environ) is not None
-            or self._mtp_draft_gpu_backend(cmd[0]) != "cuda"
-        ):
+        if len(cards or ()) != 1 or fit_target_margin_in(user_args or (), os.environ) is not None:
             return cmd
-        raised = _cache_fit_target_argv(cmd, env, getattr(self, "_architecture", None))
+        raise_target = {"cuda": _cache_fit_target_argv, "rocm": _rocm_lend_fit_target_argv}.get(
+            self._mtp_draft_gpu_backend(cmd[0])
+        )
+        if raise_target is None:
+            return cmd
+        raised = raise_target(cmd, env, getattr(self, "_architecture", None))
         if raised is None:
             return cmd
         logger.info(
@@ -40487,6 +40673,7 @@ class LlamaCppBackend:
     @_with_gguf_load_marker
     @holds_inference
     @_retry_failed_auto_tensor_split
+    @_plan_again_with_inkling_mask
     @_plan_again_on_one_card
     def load_model(
         self,
@@ -40694,6 +40881,9 @@ class LlamaCppBackend:
             _weak_link_keep: dict[str, int] = {}
             # The spill raise was kept only because the expert cache would serve its evictions.
             _raise_rides_cache = False
+            # Share of the experts that a raised micro-batch's compute buffer holds between prompts (_borrowed_share).
+            _raise_borrows = 0.0
+            _borrowed_flat: Optional[int] = None
             # The expert cache was dropped for the --fit split's CPU experts on a weak link.
             _weak_link_cpu_experts = False
             _thin_cache_cpu_experts = False
@@ -41665,6 +41855,7 @@ class LlamaCppBackend:
                 self._moe_reduce_inplace = False
             # A previous Inkling load's value must not reach another architecture's plan.
             self._inkling2_seqs = False
+            self._inkling2_one_slot = False
             if self._architecture in _INKLING2_ARCHS:
                 self._inkling2_banded_support = self.inkling2_banded_support(binary)
                 _ink = self._inkling2_banded_support
@@ -41672,6 +41863,12 @@ class LlamaCppBackend:
                     _ink.banded_pos
                     and _ink.backend in ("cuda", "cpu")
                     and _inkling2_causal_seqs(binary)
+                )
+                self._inkling2_one_slot = bool(
+                    _ink.banded_pos
+                    and _ink.backend == "cuda"
+                    and not getattr(_INKLING_MASK_PLAN, "active", False)
+                    and _inkling2_one_slot_causal(binary)
                 )
                 self._inkling2_metal_indexed = (
                     self._inkling2_banded_support.backend == "metal"
@@ -48665,6 +48862,53 @@ class LlamaCppBackend:
                         )
                         _pre_compute = _pre_raise[3] + _ctx_compute(_pre_raise[2])
 
+                        def _borrowed_share() -> float:
+                            # What the raise adds to the compute buffer holds cached experts again between prompts.
+                            if (
+                                not getattr(self, "_inkling2_one_slot", False)
+                                or n_parallel != 1
+                                or _moe_ub_switch != "auto"
+                                or _moe_switch(_MOE_CACHE_ENV) == "off"
+                                or not self._moe_cache_auto_eligible(
+                                    caps = server_caps,
+                                    gpu_memory_mode = gpu_memory_mode,
+                                    use_fit = use_fit,
+                                    experts_on_host = _moe_experts_on_host,
+                                    discrete_gpu = _moe_spill_discrete_gpu,
+                                    gpu_indices = gpu_indices,
+                                    detected_gpus = _detected_gpus,
+                                    is_vulkan_backend = is_vulkan_backend,
+                                    tensor_parallel = tensor_parallel,
+                                    extra_args = extra_args,
+                                    env = os.environ,
+                                )
+                            ):
+                                return 0.0
+                            _experts = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
+                            _grown = (
+                                _compute_buffer_pipeline
+                                + _ctx_compute(_effective_ubatch)
+                                - _pre_compute
+                            )
+                            return max(0.0, _grown / _experts) if _experts else 0.0
+
+                        def _raise_keeps_cache(after: Optional[float]) -> bool:
+                            # The raise must not push this launch under the smallest expert cache Auto adds.
+                            if (
+                                after is None
+                                or n_parallel != 1
+                                or not getattr(self, "_inkling2_one_slot", False)
+                            ):
+                                return True
+                            _admits = functools.partial(
+                                _moe_cache_share_admits,
+                                drafter = _mtp_will_engage,
+                                switch = _moe_switch(_MOE_CACHE_ENV),
+                                all_moe = self._moe_cache_all_moe(model_path),
+                                min_share = self._moe_cache_all_min_share(model_path),
+                            )
+                            return _admits(after) or not _admits(_share_before)
+
                         def _raise_fits_now() -> bool:
                             # A share of zero also reads "nothing resident" when the raise pushes
                             # the dense weights off the card: price that by the shortfall.
@@ -48776,8 +49020,30 @@ class LlamaCppBackend:
                                 _share_before, _share_after, switch = _moe_ub_switch
                             )
                         )
+                        if (
+                            not _cache_serves_raise
+                            and _share_after is not None
+                            and not _moe_spill_raise_keeps_experts(
+                                _share_before, _share_after, switch = _moe_ub_switch
+                            )
+                        ):
+                            _raise_borrows = _borrowed_share()
+                            if (
+                                _raise_borrows > 0
+                                and _moe_spill_raise_keeps_experts(
+                                    _share_before,
+                                    _share_after + _raise_borrows,
+                                    switch = _moe_ub_switch,
+                                )
+                                and _raise_keeps_cache(_share_after + _raise_borrows)
+                            ):
+                                _share_after += _raise_borrows
+                                _raise_rides_cache = True
+                            else:
+                                _raise_borrows = 0.0
                         if _cache_serves_raise:
                             _share_after = _share_before
+                            _raise_borrows = _borrowed_share()
                         _full_raise = (
                             n_batch,
                             n_ubatch,
@@ -48799,8 +49065,9 @@ class LlamaCppBackend:
                         ) -> Optional[tuple[int, Optional[float]]]:
                             # A smaller raise grows the compute buffer less: keep the context and
                             # most of the prompt speed-up before trading context for the full one.
-                            nonlocal n_ubatch, _effective_ubatch
+                            nonlocal n_ubatch, _effective_ubatch, _raise_borrows
                             nonlocal _compute_buffer_pipeline, _compute_buffer_tensor
+                            _raise_borrows = 0.0
                             _default_ub = (
                                 _pre_raise[1]
                                 if _pre_raise[1] is not None
@@ -48878,8 +49145,12 @@ class LlamaCppBackend:
                                     per_device_tensor = True,
                                 ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
                                 _partial_after = _moe_resident_share_now()
+                                if cached and _partial_after is not None:
+                                    _raise_borrows = _borrowed_share()
+                                    _partial_after += _raise_borrows
                                 if (
                                     _win_drop_keeps_cache(_partial_after)
+                                    and _raise_keeps_cache(_partial_after)
                                     and (
                                         _room_keeps(_partial_after, _ub)
                                         if _cache_room_rule and cached
@@ -48890,6 +49161,7 @@ class LlamaCppBackend:
                                     and _raise_fits_now()
                                 ):
                                     return _ub, _partial_after
+                            _raise_borrows = 0.0
                             return None
 
                         _raise_ok = (
@@ -48900,6 +49172,7 @@ class LlamaCppBackend:
                                 _share_before, _share_after, switch = _moe_ub_switch
                             )
                         ) and _win_drop_keeps_cache(_share_after)
+                        _raise_ok = _raise_ok and _raise_keeps_cache(_share_after)
                         if _moe_ub_switch == "auto" and not _raise_ok:
                             _partial = _partial_raise()
                             _raise_ok = _partial is not None
@@ -48919,6 +49192,8 @@ class LlamaCppBackend:
                                         _share_before, _share_after, switch = _moe_ub_switch
                                     )
                                 )
+                                if _raise_borrows > 0:
+                                    _raise_rides_cache = True
                             else:
                                 (
                                     n_batch,
@@ -50687,6 +50962,8 @@ class LlamaCppBackend:
                         _moe_share = (
                             _moe_resident_share_now() if _moe_cache_switch == "auto" else None
                         )
+                        if _moe_share is not None and _raise_rides_cache:
+                            _moe_share += _raise_borrows
                         if (
                             _moe_cache_switch == "auto"
                             and self._moe_cache_all_moe(model_path)
@@ -50765,6 +51042,17 @@ class LlamaCppBackend:
                                 _moe_host_short = _fitter_vram_shortfall()
                             except Exception as e:
                                 logger.debug(f"MoE cache host share unpriceable ({e})")
+                        if _raise_borrows > 0 and _raise_rides_cache:
+                            # With the cache every routed expert is in host RAM already: the wider compute
+                            # buffer moves none there and takes nothing from the prompt cache.
+                            _borrowed_flat = _fit_load_mode_kwargs["compute_buffer_flat"]
+                            _borrowed = min(_borrowed_flat, int(_raise_borrows * _moe_expert_bytes))
+                            _fit_load_mode_kwargs = {
+                                **_fit_load_mode_kwargs,
+                                "compute_buffer_flat": _borrowed_flat - _borrowed,
+                            }
+                            if _moe_host_short is not None:
+                                _moe_host_short -= _borrowed
                         _moe_host_expert_bytes = _moe_cache_host_expert_bytes(
                             _moe_expert_bytes, _moe_host_short
                         )
@@ -51262,6 +51550,8 @@ class LlamaCppBackend:
                     if _raise_rides_cache and not (_moe_cache_candidate and _moe_cache_ram_ok):
                         # The cache the full raise counted on is not added: residency decides again, except
                         # for weak-link CPU experts (prefill gains, decode flat), which keep the raise that fits.
+                        if _borrowed_flat is not None:
+                            _fit_load_mode_kwargs["compute_buffer_flat"] = _borrowed_flat
                         if _weak_link_cpu_experts:
                             if (
                                 _full_fits
@@ -52350,6 +52640,18 @@ class LlamaCppBackend:
                         n_parallel = n_parallel,
                         n_ctx_max = None if effective_ctx > 0 else self._context_length,
                     )
+                    if (
+                        self._inkling2_one_slot
+                        and n_parallel == 1
+                        and _moe_cache_candidate
+                        and _moe_cache_ram_ok
+                        and _fit_devices == 1
+                        and sys.platform.startswith("linux")
+                        and 0
+                        < max(self._detected_gpu_free_mib or (0,))
+                        <= _INKLING_ONE_SLOT_FREE_MIB
+                    ):
+                        _regrowth_mib = min(_regrowth_mib, _INKLING_ONE_SLOT_REGROWTH_MIB)
                 elif (
                     _placed_by_fitter
                     and not _spill_mtp_stands_down
@@ -52722,6 +53024,17 @@ class LlamaCppBackend:
                         )
                         if _lone is not None:
                             raise _OneCardPlan(_lone, _chosen, _this_plan)
+                    if (
+                        self._inkling2_one_slot
+                        and n_parallel == 1
+                        and not (
+                            _moe_cache_candidate
+                            and _moe_cache_ram_ok
+                            and _placed_by_fitter
+                            and not _moe_cache_on_mmap
+                        )
+                    ):
+                        raise _InklingMaskPlan()
                     if (
                         gpu_memory_mode != "manual"
                         and gpu_indices
@@ -70594,6 +70907,7 @@ _binary_scan.register(
     _QSA_KV_ROWS_RE,
     *_INKLING2_BANDED_POS_RES,
     _MOE_CACHE_PROMPT_REUSE_RE,
+    _MOE_CACHE_BORROW_RE,
     _DFLASH2_TAP_FIX_RE,
     _KV_HOST_FALLBACK_RE,
     _DSV41_BOS_SINK_GUARD_RE,
@@ -70601,6 +70915,7 @@ _binary_scan.register(
     *(
         re.compile(re.escape(name.encode()) + b"\0")
         for name in (
+            _INKLING2_CAUSAL_ENV,
             _INKLING2_CAUSAL_SEQS_ENV,
             _RS_KEEP_OPEN_CELLS_ENV,
             _QSA_COMPACT_ALLFIT_ENV,

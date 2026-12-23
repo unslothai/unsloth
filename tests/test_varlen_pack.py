@@ -519,3 +519,44 @@ def test_policy_and_reference_take_the_same_path_when_graphs_switch_off_in_betwe
         graphs_possible[0] = True
         backbone(input_ids = ids, attention_mask = am, use_cache = False)
     assert backbone.calls == ["padded", "padded", "packed", "packed"]
+
+
+@pytest.mark.parametrize("pair_share", [False, True])
+def test_the_reference_pass_reads_no_lengths_again(monkeypatch, pair_share):
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "0")
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "100000")
+    built = []
+    for module, name in ((vp, "build_varlen_layout"), (dps, "build_pair_layout")):
+        build = getattr(module, name)
+        monkeypatch.setattr(
+            module,
+            name,
+            lambda *a, _build = build, _name = name, **k: built.append(_name) or _build(*a, **k),
+        )
+    lm = _CausalLM().eval()
+    backbone, _ = _hook(lm, pair_share = pair_share)
+    ids, am = _batch([9, 4, 12, 6], 12)
+    with torch.no_grad():
+        first = backbone(input_ids = ids, attention_mask = am)[0]
+        again = backbone(input_ids = ids, attention_mask = am)[0]
+        once = list(built)
+        other = backbone(input_ids = ids.clone(), attention_mask = am)[0]
+    assert once == ["build_pair_layout"] * pair_share + ["build_varlen_layout"]
+    assert len(built) == 2 * len(once)
+    for got in (again, other):
+        torch.testing.assert_close(got, first, rtol = 0, atol = 0)
+    assert backbone.calls == ["packed"] * 3
+
+
+def test_a_model_that_fails_the_sharing_check_still_packs_the_reference_pass(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "0")
+    lm = _CausalLM().eval()
+    backbone, _ = _hook(lm, pair_share = True)
+    ids, am = _batch([9, 4, 12, 6], 12)
+    state = getattr(backbone, dps._STATE)
+    # The policy pass shared its prompts, then the check turned sharing off.
+    state.shared_layouts[(id(ids), id(am))] = (object(), ids, am)
+    setattr(backbone, dps._UNSAFE, True)
+    with torch.no_grad():
+        backbone(input_ids = ids, attention_mask = am)
+    assert backbone.calls == ["packed"]
