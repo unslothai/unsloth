@@ -2373,3 +2373,148 @@ def test_rename_no_replace_concurrent_creation_race_never_overwrites(move_env, m
         assert src.read_bytes() == b"original-file"
         assert dst.read_bytes() == b"competing-process-data"
     assert not list((move_env["tmp_path"] / ".model-moves").glob("*.json"))
+
+
+def _write_adapter_gguf(path: Path, base_name: str) -> None:
+    import struct
+
+    keys = {b"general.type": b"adapter", b"adapter.unsloth.base_gguf": base_name.encode()}
+    with path.open("wb") as stream:
+        stream.write(struct.pack("<4sIQQ", b"GGUF", 3, 0, len(keys)))
+        for key, value in keys.items():
+            stream.write(
+                struct.pack("<Q", len(key)) + key + struct.pack("<IQ", 8, len(value)) + value
+            )
+
+
+@pytest.mark.parametrize("move_dir", [False, True])
+def test_move_rejects_gguf_base_referenced_by_external_unsloth_lora_manifest(move_env, move_dir):
+    import json
+
+    from utils.models.gguf_lora import GGUF_LORA_MANIFEST, resolve_gguf_lora
+
+    folder_a, folder_b = move_env["folder_a"], move_env["folder_b"]
+    folder_c = move_env["tmp_path"] / "custom_c"
+    folder_c.mkdir()
+    move_env["folders"].append({"id": 3, "path": str(folder_c), "recursive": False})
+
+    if move_dir:
+        src = folder_a / "base-bundle"
+        src.mkdir()
+        base = src / "demo.gguf"
+    else:
+        src = folder_a / "demo.gguf"
+        base = src
+    base.write_bytes(b"base-weights")
+
+    adapter_dir = folder_c / "my-lora"
+    adapter_dir.mkdir()
+    adapter_file = adapter_dir / "tuned.gguf"
+    _write_adapter_gguf(adapter_file, base.name)
+    (adapter_dir / GGUF_LORA_MANIFEST).write_text(
+        json.dumps({"lora_gguf": adapter_file.name, "base_gguf": str(base.resolve())})
+    )
+    move_env["rows"].append(_row(src, "custom"))
+
+    assert resolve_gguf_lora(adapter_dir).base_gguf == str(base.resolve())
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(src), str(folder_b)))
+    assert exc.value.status_code == 409
+    assert base.exists()
+    assert not (folder_b / src.name).exists()
+
+    # Leaving a compatibility symlink preserves the external manifest reference.
+    result = asyncio.run(
+        model_mover.move_local_model_response(str(src), str(folder_b), leave_symlink = True)
+    )
+    assert result.status == "moved"
+    assert result.symlink_created is True
+    assert src.is_symlink()
+    resolved = resolve_gguf_lora(adapter_dir)
+    assert resolved is not None and Path(resolved.base_gguf).read_bytes() == b"base-weights"
+
+
+def test_move_rejects_gguf_base_referenced_by_external_export_metadata(move_env):
+    import json
+
+    from utils.models.gguf_lora import resolve_gguf_lora
+
+    folder_a, folder_b = move_env["folder_a"], move_env["folder_b"]
+    folder_c = move_env["tmp_path"] / "custom_c"
+    folder_c.mkdir()
+    move_env["folders"].append({"id": 3, "path": str(folder_c), "recursive": False})
+
+    base = folder_a / "demo.gguf"
+    base.write_bytes(b"base-weights")
+
+    export_dir = folder_c / "exported-lora"
+    gguf_subdir = export_dir / "gguf"
+    gguf_subdir.mkdir(parents = True)
+    (export_dir / "export_metadata.json").write_text(
+        json.dumps({"base_model": str(base.resolve())})
+    )
+    adapter = gguf_subdir / "tuned.gguf"
+    _write_adapter_gguf(adapter, base.name)
+    move_env["rows"].append(_row(base, "custom"))
+
+    assert resolve_gguf_lora(adapter).base_gguf == str(base.resolve())
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(base), str(folder_b)))
+    assert exc.value.status_code == 409
+    assert base.exists()
+    assert not (folder_b / base.name).exists()
+
+    result = asyncio.run(
+        model_mover.move_local_model_response(str(base), str(folder_b), leave_symlink = True)
+    )
+    assert result.status == "moved"
+    assert result.symlink_created is True
+    assert base.is_symlink()
+    resolved = resolve_gguf_lora(adapter)
+    assert resolved is not None and Path(resolved.base_gguf).read_bytes() == b"base-weights"
+
+
+@pytest.mark.parametrize("detection_mode", ["isjunction", "reparse_tag"])
+def test_move_rejects_windows_directory_junction_alias(move_env, monkeypatch, detection_mode):
+    folder_a, folder_b = move_env["folder_a"], move_env["folder_b"]
+    junction = folder_a / "junction-model"
+    junction.mkdir()
+    (junction / "weights.bin").write_bytes(b"weights")
+    move_env["rows"].append(_row(junction, "custom"))
+    assert not junction.is_symlink()
+
+    junction_str = os.fspath(junction)
+    if detection_mode == "isjunction":
+        monkeypatch.setattr(
+            move_storage.os.path,
+            "isjunction",
+            lambda p: os.fspath(p) == junction_str,
+            raising = False,
+        )
+    else:
+        monkeypatch.setattr(move_storage.os.path, "isjunction", None, raising = False)
+        real_lstat = os.lstat
+
+        class _JunctionStat:
+            st_reparse_tag = move_storage._IO_REPARSE_TAG_MOUNT_POINT
+
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        def fake_lstat(path, *args, **kwargs):
+            st = real_lstat(path, *args, **kwargs)
+            if os.fspath(path) == junction_str:
+                return _JunctionStat(st)
+            return st
+
+        monkeypatch.setattr(move_storage.os, "lstat", fake_lstat)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(junction), str(folder_b)))
+    assert exc.value.status_code == 400
+    assert "junction" in exc.value.detail.lower()
+    assert (junction / "weights.bin").read_bytes() == b"weights"
+    assert not (folder_b / junction.name).exists()

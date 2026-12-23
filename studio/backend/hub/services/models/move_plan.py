@@ -18,6 +18,7 @@ from hub.services.models import move_cache
 from hub.services.models.move_storage import (
     _identity,
     _is_dir_if_present,
+    _is_reparse_link,
     _raise_walk_error,
     _reject_protected_or_invalid_target,
 )
@@ -61,7 +62,7 @@ class MovePlan:
 
 def _files_identical(path_a: Path, path_b: Path) -> bool:
     try:
-        if path_a.is_symlink() or path_b.is_symlink():
+        if _is_reparse_link(path_a) or _is_reparse_link(path_b):
             return False
         st_a = path_a.stat()
         st_b = path_b.stat()
@@ -142,13 +143,13 @@ def _discover_gguf_companions(
 
     dst_comp = dst_parent / comp.name
     same_parent = (
-        _identity(comp.parent) == _identity(source_target.parent) and not comp.is_symlink()
+        _identity(comp.parent) == _identity(source_target.parent) and not _is_reparse_link(comp)
     )
     shared = (not same_parent) or _companion_used_by_sibling_gguf(comp, moving_shards)
 
     if shared:
         companion_copies.append((comp, dst_comp))
-    elif dst_comp.exists() or dst_comp.is_symlink():
+    elif dst_comp.exists() or _is_reparse_link(dst_comp):
         if not _files_identical(comp, dst_comp):
             raise HTTPException(
                 status_code = 409,
@@ -265,56 +266,69 @@ def _is_inside_source(path: Path, src: Path, src_real: Path) -> bool:
     return resolved == src_real or resolved.is_relative_to(src_real)
 
 
-def _check_local_adapter_paths(
-    src: Path,
+def _path_in_sources(
+    path: Path, sources: tuple[Path, ...], source_reals: tuple[Path, ...]
+) -> bool:
+    return any(
+        _is_inside_source(path, src, src_real) for src, src_real in zip(sources, source_reals)
+    )
+
+
+def _base_matches_sources(
+    base: object,
+    sources: tuple[Path, ...],
+    source_reals: tuple[Path, ...],
+    source_ids: set[str],
+) -> bool:
+    if not isinstance(base, str):
+        return False
+    cleaned = base.strip()
+    if not cleaned:
+        return False
+    try:
+        if _identity(cleaned) in source_ids:
+            return True
+    except OSError:
+        pass
+    return any(
+        _base_points_into_source(cleaned, src, src_real)
+        for src, src_real in zip(sources, source_reals)
+    )
+
+
+def _iter_external_search_dirs(
+    sources: tuple[Path, ...],
+    source_reals: tuple[Path, ...],
     *,
     scan_folders: tuple[Path, ...] = (),
     candidate_paths: tuple[Path, ...] = (),
-) -> None:
-    from utils.models.model_config import get_base_model_from_lora
+):
     from utils.paths.path_utils import is_move_staging_name
 
-    src_real = Path(os.path.realpath(src))
-    for root, _, files in os.walk(src, onerror = _raise_walk_error):
-        if "adapter_config.json" not in files:
-            continue
-        base = get_base_model_from_lora(root)
-        if _base_points_into_source(base, src, src_real):
-            raise HTTPException(
-                status_code = 409,
-                detail = "An adapter refers to a base model inside this folder. Leave a symlink in the original folder to preserve the reference.",
-            )
+    seen_dirs: set[str] = set()
 
-    seen_external: set[str] = set()
-
-    def _inspect_external_dir(directory: Path) -> None:
+    def _admit(directory: Path) -> bool:
         try:
-            if not directory.is_dir() or directory.is_symlink():
-                return
+            if not directory.is_dir() or _is_reparse_link(directory):
+                return False
             dir_id = _identity(directory)
         except OSError:
-            return
-        if dir_id in seen_external or _is_inside_source(directory, src, src_real):
-            return
-        seen_external.add(dir_id)
-        try:
-            if not (directory / "adapter_config.json").is_file():
-                return
-            base = get_base_model_from_lora(str(directory))
-        except OSError:
-            return
-        if _base_points_into_source(base, src, src_real):
-            raise HTTPException(
-                status_code = 409,
-                detail = "An external LoRA adapter refers to this base model path. Leave a symlink in the original folder to preserve the reference.",
-            )
+            return False
+        if dir_id in seen_dirs or _path_in_sources(directory, sources, source_reals):
+            return False
+        seen_dirs.add(dir_id)
+        return True
 
     for candidate in candidate_paths:
-        _inspect_external_dir(candidate)
+        if _admit(candidate):
+            yield candidate
         try:
-            if candidate.is_dir() and not candidate.is_symlink():
+            if candidate.is_dir() and not _is_reparse_link(candidate):
                 for child in candidate.iterdir():
-                    _inspect_external_dir(child)
+                    if _admit(child):
+                        yield child
+            elif candidate.is_file() and _admit(candidate.parent):
+                yield candidate.parent
         except OSError:
             continue
 
@@ -328,12 +342,14 @@ def _check_local_adapter_paths(
         if fid not in scan_ids:
             scan_ids.add(fid)
             roots_with_depth.append((folder, 4))
-    try:
-        parent_id = _identity(src.parent)
+    for src in sources:
+        try:
+            parent_id = _identity(src.parent)
+        except OSError:
+            continue
         if parent_id not in scan_ids:
+            scan_ids.add(parent_id)
             roots_with_depth.append((src.parent, 2))
-    except OSError:
-        pass
 
     for scan_root, max_depth in roots_with_depth:
         try:
@@ -342,13 +358,13 @@ def _check_local_adapter_paths(
         except OSError:
             continue
         base_depth = len(scan_root.parts)
-        for root, dirs, files in os.walk(scan_root, onerror = lambda _err: None):
+        for root, dirs, _files in os.walk(scan_root, onerror = lambda _err: None):
             root_path = Path(root)
-            if _is_inside_source(root_path, src, src_real):
+            if _path_in_sources(root_path, sources, source_reals):
                 dirs[:] = []
                 continue
-            if "adapter_config.json" in files:
-                _inspect_external_dir(root_path)
+            if _admit(root_path):
+                yield root_path
             if len(root_path.parts) - base_depth >= max_depth:
                 dirs[:] = []
                 continue
@@ -357,29 +373,182 @@ def _check_local_adapter_paths(
                 for name in dirs
                 if not name.startswith(".")
                 and not is_move_staging_name(name)
-                and not (root_path / name).is_symlink()
-                and not _is_inside_source(root_path / name, src, src_real)
+                and not _is_reparse_link(root_path / name)
+                and not _path_in_sources(root_path / name, sources, source_reals)
             ]
 
 
-def _check_dependent_adapters(sources: tuple[Path, ...]) -> None:
-    from utils.models.gguf_lora import is_adapter_gguf, resolve_gguf_lora
-    moving = {_identity(path) for path in sources}
-    for sibling in sources[0].parent.iterdir():
-        if sibling.suffix.lower() != ".gguf" or sibling in sources or not is_adapter_gguf(sibling):
+def _check_local_adapter_paths(
+    src: Path,
+    *,
+    scan_folders: tuple[Path, ...] = (),
+    candidate_paths: tuple[Path, ...] = (),
+) -> None:
+    from utils.models.gguf_lora import (
+        _STAMP_KEY,
+        GGUF_LORA_MANIFEST,
+        is_adapter_gguf,
+        read_gguf_lora_keys,
+        resolve_gguf_lora,
+    )
+    from utils.models.model_config import get_base_model_from_lora
+
+    src_real = Path(os.path.realpath(src))
+    internal_detail = (
+        "An adapter refers to a base model inside this folder. "
+        "Leave a symlink in the original folder to preserve the reference."
+    )
+    for root, dirs, files in os.walk(src, onerror = _raise_walk_error):
+        root_path = Path(root)
+        dirs[:] = [name for name in dirs if not _is_reparse_link(root_path / name)]
+        if "adapter_config.json" in files:
+            base = get_base_model_from_lora(root)
+            if _base_points_into_source(base, src, src_real):
+                raise HTTPException(status_code = 409, detail = internal_detail)
+        if GGUF_LORA_MANIFEST in files:
+            adapter = resolve_gguf_lora(root_path)
+            if adapter and _base_points_into_source(adapter.base_gguf, src, src_real):
+                base_parent = Path(os.path.realpath(Path(adapter.base_gguf).parent))
+                lora_parent = Path(os.path.realpath(Path(adapter.lora_gguf).parent))
+                if base_parent != lora_parent or not read_gguf_lora_keys(adapter.lora_gguf).get(
+                    _STAMP_KEY
+                ):
+                    raise HTTPException(status_code = 409, detail = internal_detail)
+        if "export_metadata.json" in files:
+            search_dirs = [root_path, *(root_path / name for name in dirs)]
+            for search_dir in search_dirs:
+                try:
+                    entries = list(search_dir.iterdir())
+                except OSError:
+                    continue
+                for entry in entries:
+                    if entry.suffix.lower() != ".gguf" or not entry.is_file():
+                        continue
+                    if not is_adapter_gguf(entry):
+                        continue
+                    adapter = resolve_gguf_lora(entry)
+                    if adapter and _base_points_into_source(adapter.base_gguf, src, src_real):
+                        base_parent = Path(os.path.realpath(Path(adapter.base_gguf).parent))
+                        lora_parent = Path(os.path.realpath(Path(adapter.lora_gguf).parent))
+                        if base_parent != lora_parent:
+                            raise HTTPException(status_code = 409, detail = internal_detail)
+
+    for directory in _iter_external_search_dirs(
+        (src,), (src_real,), scan_folders = scan_folders, candidate_paths = candidate_paths
+    ):
+        try:
+            if not (directory / "adapter_config.json").is_file():
+                continue
+            base = get_base_model_from_lora(str(directory))
+        except OSError:
             continue
-        adapter = resolve_gguf_lora(sibling)
-        if adapter and adapter.base_gguf and _identity(adapter.base_gguf) in moving:
+        if _base_points_into_source(base, src, src_real):
             raise HTTPException(
                 status_code = 409,
-                detail = "A LoRA adapter in this folder needs this base model. Move the folder together or leave a symbolic link.",
+                detail = "An external LoRA adapter refers to this base model path. Leave a symlink in the original folder to preserve the reference.",
             )
+
+
+def _check_dependent_adapters(
+    sources: tuple[Path, ...],
+    *,
+    scan_folders: tuple[Path, ...] = (),
+    candidate_paths: tuple[Path, ...] = (),
+) -> None:
+    from utils.models.gguf_lora import GGUF_LORA_MANIFEST, is_adapter_gguf, resolve_gguf_lora
+
+    source_reals = tuple(Path(os.path.realpath(path)) for path in sources)
+    source_ids = {_identity(path) for path in sources}
+    seen_ggufs: set[str] = set()
+    detail = "A LoRA adapter needs this base model. Move the folder together or leave a symbolic link."
+
+    def _check_gguf_file(gguf_path: Path) -> None:
+        if gguf_path.suffix.lower() != ".gguf":
+            return
+        if _path_in_sources(gguf_path, sources, source_reals):
+            return
+        try:
+            if not gguf_path.is_file():
+                return
+            gid = _identity(gguf_path)
+        except OSError:
+            return
+        if gid in seen_ggufs:
+            return
+        seen_ggufs.add(gid)
+        if not is_adapter_gguf(gguf_path):
+            return
+        adapter = resolve_gguf_lora(gguf_path)
+        if adapter and _base_matches_sources(adapter.base_gguf, sources, source_reals, source_ids):
+            raise HTTPException(status_code = 409, detail = detail)
+
+    # Check direct sibling GGUF adapters in each moving source's parent folder.
+    seen_parents: set[str] = set()
+    for src in sources:
+        try:
+            pid = _identity(src.parent)
+            if pid in seen_parents:
+                continue
+            seen_parents.add(pid)
+            entries = list(src.parent.iterdir())
+        except OSError:
+            continue
+        for sibling in entries:
+            if sibling.suffix.lower() == ".gguf":
+                _check_gguf_file(sibling)
+
+    # Check direct GGUF files listed in inventory candidates.
+    for candidate in candidate_paths:
+        if candidate.suffix.lower() == ".gguf":
+            _check_gguf_file(candidate)
+
+    # Check external adapter manifests and export metadata across scan roots and candidates.
+    for directory in _iter_external_search_dirs(
+        sources, source_reals, scan_folders = scan_folders, candidate_paths = candidate_paths
+    ):
+        try:
+            if (directory / GGUF_LORA_MANIFEST).is_file():
+                adapter = resolve_gguf_lora(directory)
+                if adapter and _base_matches_sources(
+                    adapter.base_gguf, sources, source_reals, source_ids
+                ):
+                    raise HTTPException(status_code = 409, detail = detail)
+        except HTTPException:
+            raise
+        except OSError:
+            pass
+
+        try:
+            has_export_meta = (directory / "export_metadata.json").is_file()
+        except OSError:
+            has_export_meta = False
+        if not has_export_meta:
+            continue
+        search_dirs = [directory]
+        try:
+            for child in directory.iterdir():
+                if (
+                    child.is_dir()
+                    and not _is_reparse_link(child)
+                    and not _path_in_sources(child, sources, source_reals)
+                ):
+                    search_dirs.append(child)
+        except OSError:
+            pass
+        for search_dir in search_dirs:
+            try:
+                entries = list(search_dir.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.suffix.lower() == ".gguf":
+                    _check_gguf_file(entry)
 
 
 def _prepare_move_plan(
     row: LocalModelInfo, source_target: Path, dst_parent: Path, protected: set[str]
 ) -> MovePlan:
-    if not source_target.exists() and not source_target.is_symlink():
+    if not source_target.exists() and not _is_reparse_link(source_target):
         raise HTTPException(status_code = 404, detail = "Model not found on device")
     _reject_protected_or_invalid_target(source_target, dst_parent, protected)
 
@@ -389,7 +558,7 @@ def _prepare_move_plan(
                 status_code = 400, detail = "Hugging Face model path is not a directory"
             )
         dst_repo = dst_parent / source_target.name
-        if dst_repo.exists() or dst_repo.is_symlink():
+        if dst_repo.exists() or _is_reparse_link(dst_repo):
             raise HTTPException(
                 status_code = 409,
                 detail = f"A model folder named '{source_target.name}' already exists in the destination",
@@ -403,7 +572,7 @@ def _prepare_move_plan(
 
     if source_target.is_dir():
         dst_dir = dst_parent / source_target.name
-        if dst_dir.exists() or dst_dir.is_symlink():
+        if dst_dir.exists() or _is_reparse_link(dst_dir):
             raise HTTPException(
                 status_code = 409,
                 detail = f"A model folder named '{source_target.name}' already exists in the destination",
@@ -461,7 +630,7 @@ def _prepare_move_plan(
         sources = (*moving_shards, *extra_move_sources)
         transfers = tuple((src, dst_parent / src.name) for src in sources)
         for _, dst_file in transfers:
-            if dst_file.exists() or dst_file.is_symlink():
+            if dst_file.exists() or _is_reparse_link(dst_file):
                 raise HTTPException(
                     status_code = 409,
                     detail = f"A file named '{dst_file.name}' already exists in the destination",
@@ -470,7 +639,7 @@ def _prepare_move_plan(
             # Staging materializes linked shards whose relative targets would break on rename.
             same_device = os.stat(source_target.parent).st_dev == os.stat(
                 dst_parent
-            ).st_dev and not any(shard.is_symlink() for shard in moving_shards)
+            ).st_dev and not any(_is_reparse_link(shard) for shard in moving_shards)
         except OSError:
             same_device = False
         return MovePlan(
@@ -532,12 +701,21 @@ def resolve_move(
             _check_local_adapter_paths(
                 source, scan_folders = scan_folders, candidate_paths = candidate_paths
             )
-        elif plan.kind == "hf_cache" and row.model_id:
-            move_cache._check_cache_destination(row, source, destination)
+            _check_dependent_adapters(
+                plan.sources, scan_folders = scan_folders, candidate_paths = candidate_paths
+            )
+        elif plan.kind == "hf_cache":
+            if row.model_id:
+                move_cache._check_cache_destination(row, source, destination)
+            _check_dependent_adapters(
+                plan.sources, scan_folders = scan_folders, candidate_paths = candidate_paths
+            )
         elif plan.kind == "files":
             _check_comfy_encoder_association(source, plan.primary_destination, scan_folders)
             if source.suffix.lower() == ".gguf":
-                _check_dependent_adapters(plan.sources)
+                _check_dependent_adapters(
+                    plan.sources, scan_folders = scan_folders, candidate_paths = candidate_paths
+                )
     # Existing shared dependencies still need reservations and commit-time checks.
     copies, reused = [], []
     for src, dst in plan.companion_copies:

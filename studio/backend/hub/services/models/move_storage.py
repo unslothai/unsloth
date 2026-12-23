@@ -63,10 +63,10 @@ def _identity(raw: str | os.PathLike) -> str:
 def _reject_protected_or_invalid_target(
     src_target: Path, dst_parent: Path, protected: set[str]
 ) -> None:
-    if src_target.is_symlink():
+    if _is_reparse_link(src_target):
         raise HTTPException(
             status_code = 400,
-            detail = "Cannot move a symbolic link alias; move the target model folder instead",
+            detail = "Cannot move a symbolic link or junction alias; move the target model folder instead",
         )
     resolved = _identity(src_target)
     for root in protected:
@@ -199,7 +199,7 @@ def _rename_no_replace_or_http(src: Path, dst: Path, conflict_detail: str) -> No
 
 def _publish_file_no_replace(src_file: Path, dst_file: Path) -> None:
     conflict_detail = f"A file named '{dst_file.name}' already exists in the destination"
-    if src_file.is_symlink():
+    if _is_reparse_link(src_file):
         _rename_no_replace_or_http(src_file, dst_file, conflict_detail)
         return
     try:
@@ -284,7 +284,7 @@ def _copy_dir_rebasing_symlinks(
         for dname in dirs:
             src_sub = root_path / dname
             dst_sub = dst_root_dir / dname
-            if src_sub.is_symlink():
+            if _is_reparse_link(src_sub):
                 _copy_symlink(src_sub, dst_sub)
             else:
                 dst_sub.mkdir(parents = True, exist_ok = True)
@@ -315,7 +315,7 @@ def _collect_dir_symlink_rewrites(
         next_dirs: list[str] = []
         for dname in dirs:
             src_sub = root_path / dname
-            if src_sub.is_symlink():
+            if _is_reparse_link(src_sub):
                 original_target = os.readlink(src_sub)
                 rebased, resolved = _rebased_symlink_target(
                     src_sub, src_real, dst_root_dir / dname, dst_dir
@@ -419,11 +419,20 @@ _CHMOD_SKIP_ERRNOS = frozenset(
 )
 
 
+_IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
 def _is_reparse_link(path: Path | os.DirEntry) -> bool:
     if path.is_symlink():
         return True
     isjunction = getattr(os.path, "isjunction", None)
-    return bool(isjunction and isjunction(os.fspath(path)))
+    if isjunction and isjunction(os.fspath(path)):
+        return True
+    try:
+        st = path.stat(follow_symlinks = False) if isinstance(path, os.DirEntry) else os.lstat(path)
+    except OSError:
+        return False
+    return getattr(st, "st_reparse_tag", 0) == _IO_REPARSE_TAG_MOUNT_POINT
 
 
 def _make_tree_writable_posix(root: Path) -> None:
@@ -532,7 +541,7 @@ def remove_tree(path: Path, *, ignore_errors: bool = False) -> None:
 
 
 def _stage_dir_blocking(src_target: Path, dst_parent: Path) -> Path:
-    if not src_target.exists() and not src_target.is_symlink():
+    if not src_target.exists() and not _is_reparse_link(src_target):
         raise HTTPException(status_code = 404, detail = "Model not found on device")
     staging = dst_parent / f"{MOVE_STAGING_PREFIX}{src_target.name}-{secrets.token_hex(6)}"
     try:
@@ -549,7 +558,7 @@ def _stage_files_blocking(
     staged: list[tuple[Path, Path, Path]] = []
     try:
         for src_file, dst_file in pairs:
-            if not src_file.exists() and not src_file.is_symlink():
+            if not src_file.exists() and not _is_reparse_link(src_file):
                 raise HTTPException(status_code = 404, detail = "Model not found on device")
             # copy2 applies the source mode only after writing the payload.
             fd, temp_path = tempfile.mkstemp(prefix = MOVE_STAGING_PREFIX, dir = dst_parent)

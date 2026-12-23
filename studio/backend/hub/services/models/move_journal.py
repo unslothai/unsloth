@@ -92,13 +92,14 @@ def fingerprint(root: Path) -> str:
         digest.update(ascii(fields).encode())
 
     add(root)
-    if not root.is_symlink() and root.is_dir():
+    if not storage._is_reparse_link(root) and root.is_dir():
         for folder, dirs, files in os.walk(root, onerror = storage._raise_walk_error):
             dirs.sort()
             # An absolute directory link can become dangling while the source
             # is parked. os.walk then lists it as a file. Hash by name only.
             for name in sorted(dirs + files):
                 add(Path(folder) / name)
+            dirs[:] = [name for name in dirs if not storage._is_reparse_link(Path(folder) / name)]
     return digest.hexdigest()
 
 
@@ -170,7 +171,9 @@ class Record(BaseModel):
                 and self.work.name == f"{MOVE_STAGING_PREFIX}stage-{path.stem}"
             )
             if _exists(self.work):
-                _require(not self.work.is_symlink() and _identity(self.work) == self.work_id)
+                _require(
+                    not storage._is_reparse_link(self.work) and _identity(self.work) == self.work_id
+                )
         for i, entry in enumerate(self.entries):
             _require(
                 entry.src.parent in self.parents
@@ -200,8 +203,10 @@ class Record(BaseModel):
         if not self.rewrites:
             return
         tree = next(e for e in self.entries if e.action == "move")
-        if not _exists(tree.src) or tree.src.is_symlink():
-            _require(not tree.dst.is_symlink() and _identity(tree.dst) == self.tree_id)
+        if not _exists(tree.src) or storage._is_reparse_link(tree.src):
+            _require(
+                not storage._is_reparse_link(tree.dst) and _identity(tree.dst) == self.tree_id
+            )
             for path, original, rebased, is_dir in self.rewrites:
                 _require(path.parent.resolve().is_relative_to(tree.dst.resolve()))
                 if not _exists(path) and is_dir:
@@ -215,7 +220,7 @@ class Record(BaseModel):
                 _require(self.aliases and tree.has_alias())
                 tree.src.unlink()
             rename_unused(tree.dst, tree.src)
-        _require(not tree.src.is_symlink() and _identity(tree.src) == self.tree_id)
+        _require(not storage._is_reparse_link(tree.src) and _identity(tree.src) == self.tree_id)
 
     def rollback(self) -> None:
         self._restore_tree()
@@ -232,7 +237,7 @@ class Record(BaseModel):
                 # A competing writer may have won publication.
                 continue
             if entry.dst.is_dir():
-                _require(self.work is not None and not entry.dst.is_symlink())
+                _require(self.work is not None and not storage._is_reparse_link(entry.dst))
                 rename_unused(entry.dst, self.work / "discard")
             else:
                 entry.dst.unlink()
@@ -255,13 +260,13 @@ class Record(BaseModel):
 
 
 def _remove(path: Path) -> None:
-    if not path.is_symlink() and path.is_dir():
+    if not storage._is_reparse_link(path) and path.is_dir():
         storage.remove_tree(path)
     else:
         try:
             path.unlink()
         except PermissionError:
-            if os.name != "nt" or path.is_symlink():
+            if os.name != "nt" or storage._is_reparse_link(path):
                 raise
             os.chmod(path, stat.S_IMODE(path.lstat().st_mode) | stat.S_IWRITE)
             path.unlink()
@@ -378,7 +383,7 @@ class MoveJournal:
 
 def _clear(path: Path, rec: Record) -> None:
     if rec.work and _exists(rec.work):
-        _require(not rec.work.is_symlink() and _identity(rec.work) == rec.work_id)
+        _require(not storage._is_reparse_link(rec.work) and _identity(rec.work) == rec.work_id)
         storage.remove_tree(rec.work)
     rec.sync_parents()
     path.with_suffix(".tmp").unlink(missing_ok = True)
