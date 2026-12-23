@@ -458,6 +458,8 @@ def test_only_shown_unanswered_questions_count_toward_the_streak():
     [
         "1. Capital of France?\n2. Capital of Japan?",
         "Capital of France?\n\nCapital of Japan?",
+        "**Which language?**\n**Which framework?**",
+        "Which language? (pick one)\nWhich framework?",
         "Which one?\n- Paris\n- Tokyo",
         "Why " + "really " * 40 + "?",
     ],

@@ -14582,7 +14582,7 @@ ASK_USER_MAX_OPTIONS = 4
 _ASK_USER_OPTION_CHARS = 400
 _ASK_USER_QUESTION_CHARS = 200
 _ASK_USER_MULTI_PART = re.compile(
-    r"\n\s*(?:[-*\u2022]|\d+[.)])\s|[?\uff1f\u061f]\s*\n(?s:.*)[?\uff1f\u061f]"
+    r"\n\s*(?:[-*\u2022]|\d+[.)])\s|[?\uff1f\u061f].*\n(?s:.*)[?\uff1f\u061f]"
 )
 
 # Not in ALL_TOOLS: only the Studio chat can show the card; the route offers it by name.
