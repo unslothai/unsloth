@@ -96,7 +96,6 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
     },
   );
   const render = (toolName = "terminal") => {
-    // By default the approval is for the tool the card is drawn for.
     if (!approvalFor) confirmation.toolName = toolName;
     index = 0;
     effects = [];
@@ -214,7 +213,6 @@ test("a newer explicit permission choice wins over a delayed Full Access acknowl
 
 test("a computer call offers Allow and Deny but never Always allow", async () => {
   const h = harness();
-  // A session that always allowed the tool by name still asks: the server decides when it stops.
   h.state.alwaysAllowToolsBySession.set("project-shared:chat-a", new Map([["computer", ""]]));
   const nodes = h.render("computer");
   h.runEffects();
@@ -256,7 +254,6 @@ test("an app new to the chat can be always allowed from its card, a risky call c
   const riskyNodes = risky.render("computer");
   assert.equal(controls(riskyNodes), "Allow|More ways to allow|Full Access|Deny");
 
-  // Ask mode asks every call anyway, so an Always allow there would promise what it can't keep.
   const asking = harness();
   Object.assign(asking.state.toolConfirmations.call, { computerUse: { risks: [], apps: ["Safari"] } });
   assert.equal(asking.render("computer").some((node) => String(node.props.children).startsWith("computerUse.approval.alwaysAllowApp")), false);
@@ -266,7 +263,7 @@ test("an app new to the chat can be always allowed from its card, a risky call c
 });
 
 test("an approval parked on a card still drawn for another tool is neither answered nor offered", async () => {
-  // tool_start stores the approval before the reused card redraws: the card (terminal here) is not the approval's tool.
+  // The approval can arrive before a reused card redraws for its tool.
   const allowed = harness({ alwaysAllowed: ["terminal"] });
   allowed.render(); allowed.runEffects(); await settle();
   assert.deepEqual(allowed.requests, [["project-shared", "approval-a", "allow", false]], "Always allow answers its own tool");
