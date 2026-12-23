@@ -92,6 +92,7 @@ from core.inference.context_window import (
     evicted_messages,
     first_changed_message,
     fit_rolling_context,
+    goes_on_from_notes,
     has_unpriced_media,
     image_dimensions,
     messages_with_priced_images,
@@ -2817,6 +2818,7 @@ def _archive_and_recall(
         gone = [
             original_of(message, branch_messages or []) or _without_recall(message, prefixes)
             for message in evicted_messages(before, fitted)
+            if not goes_on_from_notes(message)
         ]
         if background:
             # llama.cpp only: its streams gate the idle-gap worker (`inference_running`).
@@ -63504,12 +63506,30 @@ class LlamaCppBackend:
 
         def _recovery_turn(rows):
             for i in range(len(rows) - 1, -1, -1):
-                if (
-                    rows[i].get("role") == "user"
-                    and rows[i].get("content") != _continue_after_length_message()
-                ):
+                if rows[i].get("role") == "user" and not goes_on_from_notes(rows[i]):
                     return rows[i:]
             return rows
+
+        def _shorten_notes(rows, tools, reasoning_kw):
+            """Once the model went on to a call, the last part of its cut thought is the first to
+            go from a prompt that gets full."""
+            short = with_newest_notes_alone(rows)
+            if short is rows or not self._effective_context_length:
+                return
+            target = prompt_budget(
+                *local_fit_limits(
+                    self._effective_context_length, _iteration_max_tokens, compaction_percent
+                )
+            )
+            try:
+                if _fit_count_tokens(rows, tools, reasoning_kw) <= target * 3 // 4:
+                    return
+            except Exception:
+                logger.debug("notes of a cut thought: prompt count failed", exc_info = True)
+                return
+            _extend_live_branch(rows)
+            _projected.update((id(new), new) for new, old in zip(short, rows) if new is not old)
+            rows[:] = short
 
         def _evict_until_it_fits(
             candidate,
@@ -63747,6 +63767,7 @@ class LlamaCppBackend:
             refusal_as_event,
             thought_tail,
         )
+        from core.inference.cut_thought import with_newest_notes_alone
         from core.inference.edit_draft import EditDraft, SUBMIT_LINES
 
         _edit_draft = None
@@ -65313,7 +65334,11 @@ class LlamaCppBackend:
                                 _fits_c = _cap_left_c != 0 and _loop_continuation_fits(
                                     _cand_c, safe_tools, _reasoning_kw, True
                                 )
-                                pins = _recovery_turn(_cand_c) if _last_progress else ()
+                                pins = (
+                                    _recovery_turn(_cand_c)
+                                    if _last_progress and not _calls_go_on
+                                    else ()
+                                )
                                 if _cap_left_c != 0 and not _fits_c:
                                     _evicted_c = _evict_until_it_fits(
                                         _cand_c, safe_tools, _reasoning_kw, True, set(map(id, pins))
@@ -65427,7 +65452,7 @@ class LlamaCppBackend:
                             _cap_left_l = _loop_budget_left(_spent_l)
                             pins = (
                                 _recovery_turn(_cand_l)
-                                if tool_controller.history or _auto or _mcp_auto
+                                if not _goes_on and (tool_controller.history or _auto or _mcp_auto)
                                 else ()
                             )
                             _fits_l = _cap_left_l != 0 and _loop_continuation_fits(
@@ -65440,7 +65465,8 @@ class LlamaCppBackend:
                                 if _evicted_l is not None and _loop_continuation_fits(
                                     _evicted_l, safe_tools, _reasoning_kw
                                 ):
-                                    _cand_l = _evicted_l
+                                    # The next round's fit makes the room, and leaves a record.
+                                    _cand_l = _cand_l if _goes_on else _evicted_l
                                     _fits_l = True
                             if _cap_left_l == 0 or not _fits_l:
                                 logger.info(
@@ -66179,6 +66205,7 @@ class LlamaCppBackend:
                             continue_final_message = _merge_into_partial,
                         )
                         assistant_appended = True
+                        _shorten_notes(conversation, safe_tools, _reasoning_kw)
                     else:
                         assistant_msg.setdefault("tool_calls", []).append(
                             decision.as_assistant_tool_call()
@@ -68103,7 +68130,7 @@ class LlamaCppBackend:
                                 stream_payload.get("chat_template_kwargs"),
                                 True,
                                 set(map(id, _recovery_turn(_candidate_messages)))
-                                if _last_progress
+                                if _last_progress and not _reopens_thoughts
                                 else None,
                             )
                             if _evicted_f is not None and _continuation_would_be_served(
@@ -68231,7 +68258,9 @@ class LlamaCppBackend:
                             _shown_progress = _candidate_r[-2].get("content")
                             _next_cap_r = _remaining_output_budget()
                             _recovery_tail = _candidate_r[-2:]
-                            _recovery_protect = set(map(id, _recovery_turn(_candidate_r)))
+                            _recovery_protect = (
+                                None if _goes_on else set(map(id, _recovery_turn(_candidate_r)))
+                            )
                             _served_r = _next_cap_r != 0 and _continuation_would_be_served(
                                 _candidate_r, False, _reasoning_kw
                             )

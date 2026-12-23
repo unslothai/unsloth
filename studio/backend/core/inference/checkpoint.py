@@ -48,8 +48,10 @@ from core.inference.context_window import (
     estimate_messages_tokens_conservative,
     group_turns,
     has_unpriced_media,
+    is_users_turn,
     prompt_budget,
     truncate_oldest_messages,
+    window_groups,
 )
 from core.inference.instruction_pin import _has_non_text_part, is_substantive
 from core.inference.mcp_images import is_synthetic_image_turn
@@ -446,17 +448,20 @@ def _append_to_system(messages: list[dict], block: str) -> list[dict]:
 
 def _live_turn_groups(messages: list[dict]) -> list[list[dict]]:
     """The tool exchanges of the turn in progress, oldest first: the groups after the newest user
-    message, minus the last group, which `truncate_oldest_messages` always keeps."""
-    groups = group_turns(messages)
+    message, minus the last group, which `truncate_oldest_messages` always keeps. Notes of a cut
+    thought go with the call after them, whose place in the turn record names them."""
+    groups = window_groups(messages)
     newest = next(
-        (
-            index
-            for index in range(len(groups) - 1, -1, -1)
-            if any(message.get("role") == "user" for message in groups[index])
-        ),
+        (index for index in range(len(groups) - 1, -1, -1) if is_users_turn(groups[index])),
         None,
     )
-    return [] if newest is None else groups[newest + 1 : -1]
+    live: list[list[dict]] = []
+    for group in [] if newest is None else groups[newest + 1 : -1]:
+        if live and live[-1][-1].get("role") == "user":
+            live[-1] = live[-1] + group
+        else:
+            live.append(group)
+    return live
 
 
 def _followup_index(messages: list[dict], source: Optional[list[dict]]) -> Optional[int]:

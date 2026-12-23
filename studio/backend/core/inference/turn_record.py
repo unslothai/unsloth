@@ -23,6 +23,7 @@ from itertools import zip_longest
 from typing import NamedTuple, Optional
 
 from core.inference.context_window import _reply_shows_execution, compact_completed_tool_arguments
+from core.inference.cut_thought import notes_alone
 
 MAX_TOKENS = int(os.environ.get("UNSLOTH_TURN_RECORD_MAX_TOKENS", "8192"))
 # Share of the prompt budget each reset keeps free for the record; 0 turns it off.
@@ -140,10 +141,16 @@ def _exchanges(turn: list[dict]) -> list[_Exchange]:
     note, compacted arguments) replaces the one it was made from."""
     calls: dict[str, tuple[dict, str]] = {}
     found: list[_Exchange] = []
+    said = ""
     at: dict[tuple[str, str], int] = {}
     for message in turn:
         if message.get("role") == "assistant":
             note = _text_of(message).strip()
+            if not message.get("tool_calls"):
+                # The notes of a cut thought, when the model goes on from them to a call.
+                said = notes_alone(note)
+            elif said:
+                note, said = f"{said}\n\n{note}".strip(), ""
             for call in message.get("tool_calls") or ():
                 if isinstance(call, dict) and isinstance(call.get("id"), str):
                     calls[call["id"]] = (call, note)
@@ -830,7 +837,8 @@ class _Draft:
         if at is None or room < _MIN_TOKENS or projected[at].get("role") == "tool":
             return projected, tokens
         lines, source_of = _progress(dropped, live)
-        visible = _lines([m.body for m in live] + [m.note for m in live])
+        shown = [_text_of(message) for message in kept if message.get("role") == "assistant"]
+        visible = _lines([m.body for m in live] + [m.note for m in live] + shown)
         ranked = _ranked(_units(dropped, source_of, self._wanted, visible), self._items)
         host = self._host(dropped)
         name = dropped[-1].name

@@ -355,3 +355,79 @@ def test_the_thought_the_user_continues_is_part_of_it(monkeypatch):
     assert [message["role"] for message in second["messages"]] == ["user", "assistant", "user"]
     _goes_on(second, "one")
     assert texts[-1] == f"<think>{_thought('one', 220)}</think>Finished."
+
+
+def _asks_and_calls(
+    monkeypatch,
+    tmp_path,
+    streams,
+    output = None,
+    **kwargs,
+):
+    """A question of about 1,500 tokens, tools, and what each call returns."""
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: True)
+    from core.inference import tools
+    from core.rag import conversation_archive
+
+    monkeypatch.setattr(conversation_archive, "enabled", lambda: False)
+    if output is not None:
+        monkeypatch.setattr(tools, "execute_tool", lambda *_a, **_k: output)
+    monkeypatch.setattr(tools, "_get_workdir", lambda *_: str(tmp_path))
+    question = {"role": "user", "content": "Write words.py. " + _thought("the task", 125)}
+    return _run(monkeypatch, tmp_path, streams, messages = [question], **kwargs)
+
+
+def _calls(n, thought = "The file has to be read."):
+    return _reply("terminal", f'{{"command":"cat {n}"}}', "tool_calls", f"c{n}", thought, 30)
+
+
+def test_its_last_part_goes_first_once_the_model_went_on(monkeypatch, tmp_path):
+    """Else the prompt stays full for the rest of the run, and no result has room."""
+    result = "\n".join(f"line {n} of the listing" for n in range(60))
+    payloads, events = _asks_and_calls(
+        monkeypatch, tmp_path, [*_cut("one", 230), _calls(1), _ANSWER], result, thread_id = "t"
+    )
+    went_on, after = payloads[2]["messages"], payloads[3]["messages"]
+    assert _goes_on(payloads[2], "one", 230)
+    assert after[: len(went_on) - 2] == went_on[:-2]
+    note, go_on, _call, shown = after[-4:]
+    assert note == {"role": "assistant", "content": "In part one seven is the step."}
+    assert go_on == went_on[-1] and shown["content"].startswith(result[:600])
+    assert events[-1]["finish_reason"] == "stop"
+
+
+def test_it_stays_while_the_window_has_room(monkeypatch, tmp_path):
+    payloads, _ = _asks_and_calls(
+        monkeypatch,
+        tmp_path,
+        [*_cut("one", 230), _calls(1), _ANSWER],
+        "ok",
+        thread_id = "t",
+        window = 32768,
+    )
+    assert payloads[3]["messages"][:-2] == payloads[2]["messages"]
+
+
+@pytest.mark.parametrize("saved", [False, True], ids = ["temporary", "saved"])
+def test_a_later_cut_thought_goes_on_in_a_prompt_that_was_full(monkeypatch, tmp_path, saved):
+    """Newer notes take the place of older ones, and the calls between make room like any other."""
+    result = "\n".join(f"line {n} of the listing" for n in range(60))
+    streams = [*_cut("one", 230)]
+    for n in range(3):
+        streams += [_calls(2 * n), _calls(2 * n + 1), *_cut(f"p{n}", 90)]
+    payloads, events = _asks_and_calls(
+        monkeypatch, tmp_path, [*streams, _ANSWER], result, thread_id = "t" if saved else None
+    )
+    assert events[-1]["finish_reason"] == "stop"
+    replies, asked = _replies(payloads)
+    assert len(asked) == 4 and len(payloads) == len(streams) + 1
+    for payload in replies:
+        # A quarter of the window is left for the thought and the answer.
+        assert _count(payload["messages"], None, payload["tools"]) <= 3072 + 64
+        assert payload["messages"][0]["content"].startswith("Write words.py.")
+    for n in range(3):
+        _goes_on(
+            [p for p in replies if f"In part p{n} seven" in json.dumps(p["messages"])][0],
+            f"p{n}",
+            90,
+        )

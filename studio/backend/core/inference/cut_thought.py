@@ -244,7 +244,7 @@ class CutThought:
     def _room(self) -> int:
         """Tokens the whole thought had."""
         carried = int((len(self.text) - self.written) / self._per_token)
-        return max(self.window - max(0, self.prompt_tokens - carried), self.window // 4)
+        return max(self.window - max(0, self.prompt_tokens - carried), 1)
 
     @property
     def notes_tokens(self) -> int:
@@ -287,6 +287,26 @@ class CutThought:
         if not notes.strip():
             return f"Where I had got to:\n{self._last(self._room // 2)}"
         return f"{notes.strip()}\n\n{_LAST_PART}{self._last(self._room // 4)}"
+
+
+def notes_alone(text: str) -> str:
+    """Without the last part of the thought, which is there only to go on from."""
+    return text.partition(f"\n\n{_LAST_PART}")[0]
+
+
+def with_newest_notes_alone(messages: list[dict]) -> list[dict]:
+    """The same list when there is nothing to leave out."""
+    from core.inference.context_window import goes_on_from_notes
+
+    for at in range(len(messages) - 1, 0, -1):
+        if goes_on_from_notes(messages[at]):
+            notes = messages[at - 1]
+            text = notes.get("content")
+            short = notes_alone(text) if isinstance(text, str) else text
+            if short == text:
+                break
+            return [*messages[: at - 1], {**notes, "content": short}, *messages[at:]]
+    return messages
 
 
 _ENDS = re.compile(r'"finish_reason"\s*:\s*"')
