@@ -68,6 +68,7 @@ from core.training.diffusion_h3_clips import (
     h3_packed_sequence_length,
     h3_train_canvas,
     h3_video_latent_frames,
+    open_clip,
 )
 from core.training.diffusion_gc_budget import (
     OUT_OF_MEMORY,
@@ -635,7 +636,7 @@ def _pixel_aspect_key(path) -> tuple[str, ...]:
     from core.inference.video_frames import pixel_aspect
 
     try:
-        with av.open(str(path)) as container:
+        with open_clip(av, path) as container:
             aspect = pixel_aspect(container.streams.video[0])
     except Exception:  # noqa: BLE001 -- decode_clip raises the real error
         return ()
@@ -649,7 +650,7 @@ def _hdr_key(path) -> tuple[str, ...]:
     from core.inference.video_color import hdr_transfer
 
     try:
-        with av.open(str(path)) as container:
+        with open_clip(av, path) as container:
             next(
                 container.decode(video = 0), None
             )  # some HEVC clips carry the HLG tag only in the frame data
@@ -1230,7 +1231,7 @@ def _dataset_canvas(clip_path: str, short_edge: int) -> tuple[int, int]:
 
     from core.inference.video_frames import pixel_aspect
 
-    with av.open(str(clip_path)) as container:
+    with open_clip(av, clip_path) as container:
         stream = container.streams.video[0]
         source_w = stream.codec_context.width * pixel_aspect(stream)
         source_h = int(stream.codec_context.height)
