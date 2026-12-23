@@ -206,6 +206,25 @@ def test_the_rows_of_the_whole_table_count():
         _resize_vocab(model, 9)
 
 
+def test_a_trained_copy_of_the_embedding_is_still_a_chunk():
+    import transformers
+    from peft import LoraConfig, get_peft_model
+    from unsloth.models import fsdp2_load
+
+    model = transformers.AutoModelForCausalLM.from_config(_config("qwen3", False, 2))
+    table = model.get_input_embeddings()
+    table.weight = torch.nn.Parameter(table.weight.detach()[: VOCAB // 2].clone())
+    config = LoraConfig(target_modules = ["q_proj"], modules_to_save = ["embed_tokens"])
+    assert not fsdp2_load.has_sharded_vocab(model)
+    table.weight._unsloth_fsdp2_preload = {
+        "shape": (VOCAB, 32), "rows": (0, VOCAB // 2), "world": 2, "rank": 0
+    }  # fmt: skip
+    model = get_peft_model(model, config)
+    assert fsdp2_load.has_sharded_vocab(model)
+    with pytest.raises(RuntimeError, match = "UNSLOTH_FSDP2_SHARDED_LOAD=0"):
+        fsdp2_load.refuse_resize(model, VOCAB + 1)
+
+
 def test_a_tokenizer_longer_than_the_whole_table_is_refused(tmp_path):
     for error in _run(tmp_path, tokens = VOCAB + 1):
         assert "UNSLOTH_FSDP2_SHARDED_LOAD=0" in error

@@ -897,19 +897,20 @@ def has_preloaded_shards(model):
     return any(_preload(p) is not None for p in model.parameters())
 
 
-def _io_weights(model):
-    weights = []
+def _vocab_chunks(model):
+    """This rank's chunks among the input embedding and output head (inside PEFT's modules_to_save wrapper too)."""
+    chunks = []
     for getter in ("get_input_embeddings", "get_output_embeddings"):
         try:
-            weights.append(getattr(getattr(model, getter)(), "_parameters", {}).get("weight"))
+            chunks += filter(_sharded_chunk, getattr(model, getter)().parameters())
         except Exception:
             continue
-    return weights
+    return chunks
 
 
 def has_sharded_vocab(model):
     """True when this rank holds only its rows of the input embedding or of the output head."""
-    return any(_sharded_chunk(weight) for weight in _io_weights(model))
+    return bool(_vocab_chunks(model))
 
 
 def _keep_sharded_embedding(model, tokenizer):
@@ -950,8 +951,8 @@ def patch_loaded_model(model, tokenizer, **kwargs):
 
 def refuse_resize(model, rows):
     """A table of which this rank holds only a part cannot be resized."""
-    for weight in _io_weights(model):
-        if _sharded_chunk(weight) and table_rows(weight) != rows:
+    for weight in _vocab_chunks(model):
+        if table_rows(weight) != rows:
             raise RuntimeError(
                 f"Unsloth: the vocabulary has to be resized to {rows} rows, but the checkpoint has {table_rows(weight)} "
                 "and native FSDP2 sharded loading gave this rank only a part of them. Set "
@@ -976,7 +977,7 @@ def _guard_resize():
         **kwargs,
     ):
         if has_sharded_vocab(self):
-            rows = new_num_tokens or table_rows(self.get_input_embeddings().weight)
+            rows = new_num_tokens or table_rows(_vocab_chunks(self)[0])
             multiple = pad_to_multiple_of or 1
             refuse_resize(self, math.ceil(rows / multiple) * multiple)
             return self.get_input_embeddings()
