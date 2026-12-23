@@ -205,6 +205,7 @@ CELLS = {
             "nospec",
             "user_spec",
             "user_batch",
+            "user_headroom",
             "user_ngl",
             "rtx5070",
             "two_cards",
@@ -268,6 +269,7 @@ def _plan(tmp_path_factory, cells, env_extra):
         for cid, row in json.loads((cdir / "results.json").read_text(encoding = "utf-8")).items():
             summ = dict(kv.split("=", 1) for kv in H.summary(row, str(models_dir)).split())
             out[cid] = (H.normalize(row.get("argv") or [], str(models_dir)), summ)
+            out[cid + "/env"] = row.get("env_added") or {}
     return out
 
 
@@ -342,3 +344,38 @@ def test_a_user_setting_wins(plans):
         and plans["user_batch"][1]["b"] == "1024"
     )
     assert "--model-draft" not in plans["user_ngl"][0] and plans["user_ngl"][1]["ngl"] == "20"
+
+
+HEADROOM = "GGML_SCHED_PREFETCH_HEADROOM_MIB"
+
+
+@pytest.mark.parametrize("name", ["linux_v8", "linux_v12", "rtx5070", "win_v8", "win_v12"])
+def test_the_plan_keeps_the_prompt_prefetch(plans, name):
+    assert plans[f"{name}/env"][HEADROOM] == "256"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "linux_v12_off",
+        "linux_v16",
+        "linux_v24",
+        "dflash",
+        "nospec",
+        "user_spec",
+        "user_batch",
+        "old_build",
+        "rocm",
+        "t4",
+    ],
+)
+def test_no_other_plan_sets_the_headroom(plans, name):
+    assert HEADROOM not in plans[f"{name}/env"]
+
+
+def test_a_users_headroom_wins(plans):
+    assert plans["user_headroom"][1]["spec"] == "ngram-mod,dflash:3+md"
+    assert plans["user_headroom/env"].get(HEADROOM) in (None, "700")
+    assert lc._dflash_spill_chain_env({HEADROOM: "700"}) is None
+    assert lc._dflash_spill_chain_env({HEADROOM.lower(): "700"}) is None  # Windows ignores case
+    assert lc._dflash_spill_chain_env({"A": "1"}) == {"A": "1", HEADROOM: "256"}
