@@ -557,6 +557,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN root_path TEXT")
     if "mcp_server_ids" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN mcp_server_ids TEXT")
+    if "skill_choices" not in chat_project_cols:
+        conn.execute("ALTER TABLE chat_projects ADD COLUMN skill_choices TEXT")
+    if "folder_skills" not in chat_project_cols:
+        conn.execute(
+            "ALTER TABLE chat_projects ADD COLUMN folder_skills INTEGER NOT NULL DEFAULT 0"
+        )
     # The user's folder, never deleted; only root_path (Studio's own) is removed on project delete.
     if "working_folder" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folder TEXT")
@@ -2644,6 +2650,8 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "name": data["name"],
         "instructions": data.get("instructions") or "",
         "mcpServerIds": _json_loads(data.get("mcp_server_ids"), None),
+        "skillChoices": _json_loads(data.get("skill_choices"), None) or {},
+        "folderSkills": bool(data.get("folder_skills")),
         "rootPath": root_path or None,
         "sandboxPath": os.path.join(root_path, "sandbox") if root_path else None,
         "workingFolder": data.get("working_folder") or None,
@@ -3137,6 +3145,8 @@ def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
             "name",
             "instructions",
             "mcp_server_ids",
+            "skill_choices",
+            "folder_skills",
             "archived",
             "working_folder",
             "sandbox_working_folder",
@@ -4014,13 +4024,14 @@ def upsert_chat_project(
                 "SELECT 1 FROM chat_projects WHERE id = ?", (project["id"],)
             ).fetchone():
                 raise ProjectWorkingFolderConflictError(
-                    "This project already exists. Change its working folder from Edit project."
+                    "This project already exists. Change its working folder in its Settings tab."
                 )
         conn.execute(
             """
             INSERT INTO chat_projects
-                (id, name, instructions, mcp_server_ids, root_path, memory_mode, archived, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, name, instructions, mcp_server_ids, skill_choices, root_path, memory_mode,
+                 archived, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 instructions = excluded.instructions,
@@ -4034,6 +4045,7 @@ def upsert_chat_project(
                 project["name"],
                 project.get("instructions") or "",
                 json.dumps(project.get("mcpServerIds")),
+                json.dumps(project.get("skillChoices") or {}),
                 root_path,
                 # Insert only: a resave or reimport without the field must not reset it.
                 project.get("memoryMode") or "default",
@@ -4061,6 +4073,9 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
         "name": ("name", patch.get("name")),
         "instructions": ("instructions", patch.get("instructions")),
         "mcpServerIds": ("mcp_server_ids", json.dumps(patch.get("mcpServerIds"))),
+        # Merged in the database, where null drops a name, so two clients cannot undo each other.
+        "skillChoices": ("skill_choices", json.dumps(patch.get("skillChoices") or {})),
+        "folderSkills": ("folder_skills", 1 if patch.get("folderSkills") else 0),
         "archived": ("archived", 1 if patch.get("archived") else 0),
         "sandboxWorkingFolder": (
             "sandbox_working_folder",
@@ -4074,8 +4089,14 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
     values = []
     for key, (column, value) in allowed.items():
         if key in patch:
-            assignments.append(f"{column} = ?")
+            new = {
+                "skill_choices": "json_patch(COALESCE(skill_choices, '{}'), ?)",
+                "folder_skills": "(? AND working_folder IS ?)",
+            }.get(column, "?")
+            assignments.append(f"{column} = {new}")
             values.append(value)
+            if column == "folder_skills":
+                values.append(patch.get("folderSkillsFor"))
     if not assignments:
         return get_chat_project(id)
 
@@ -4101,16 +4122,21 @@ def set_chat_project_working_folder(
     folder_identity, stable_identity = (
         _working_folder_identities(path, identity) if path and identity else (None, None)
     )
+    # Another folder's skills were never agreed to, nor a new one's at the old path.
+    same_folder = path if project_working_folder_status(get_chat_project(id)) == "ok" else None
     conn = get_connection()
     try:
         conn.execute(
             "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
-            "working_folder_stable_identity = ?, updated_at = ? WHERE id = ?",
+            "working_folder_stable_identity = ?, updated_at = ?, "
+            "folder_skills = (folder_skills AND working_folder IS ?) "
+            "WHERE id = ?",
             (
                 path or None,
                 folder_identity,
                 stable_identity,
                 int(time.time() * 1000),
+                same_folder,
                 id,
             ),
         )

@@ -11,12 +11,12 @@ import { useT } from "@/i18n";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-import { setSkillEnabled, useSkillsCatalog } from "./api/skills-api";
+import { setChatSkillEnabled, useChatSkills } from "./api/project-skills";
 import { codeToolsOn, useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { skillsSwitchedOn, useSkillsSwitchStore } from "./stores/skills-switch-store";
 
 export function useSkillsSwitch(): [on: boolean, setOn: (on: boolean) => void, enabled: number] {
-  const { skills } = useSkillsCatalog();
+  const { skills } = useChatSkills();
   const on = useSkillsSwitchStore((s) => s.on);
   const setOn = useSkillsSwitchStore((s) => s.setOn);
   const enabledCount = skills.filter(
@@ -27,7 +27,7 @@ export function useSkillsSwitch(): [on: boolean, setOn: (on: boolean) => void, e
 
 export function SkillsMenuRows() {
   const t = useT();
-  const { skills } = useSkillsCatalog();
+  const { skills, projectId } = useChatSkills();
   const [skillsOn, setSkillsOn] = useSkillsSwitch();
   const toolsOn = useChatRuntimeStore(codeToolsOn);
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
@@ -37,7 +37,7 @@ export function SkillsMenuRows() {
     if (pending.has(name)) return;
     setPending((current) => new Set(current).add(name));
     try {
-      await setSkillEnabled(name, enabled);
+      await setChatSkillEnabled(name, enabled, projectId);
       if (enabled) setSkillsOn(true);
     } catch (cause) {
       toast.error(t("skills.updateError"), {
@@ -83,6 +83,11 @@ export function SkillsMenuRows() {
           );
         })}
       </div>
+      {projectId ? (
+        <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
+          {t("skills.projectOnly")}
+        </DropdownMenuLabel>
+      ) : null}
       {skillsOn && !toolsOn && usable.some((skill) => skill.enabled) ? (
         <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
           {t("skills.needsTools", { tools: t("settings.chat.menu.tools") })}

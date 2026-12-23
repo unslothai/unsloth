@@ -6630,12 +6630,13 @@ _TOOL_ARTIFACT_TIP = (
 
 _AGENT_SKILLS_CACHE_TTL_S = 1.0
 _AGENT_SKILLS_CACHE_LOCK = threading.Lock()
-# One entry per acting account (None is the owner); catalogs never cross accounts.
-_AGENT_SKILLS_CACHE: dict[Optional[str], tuple[float, list[dict]]] = {}
+# One entry per acting account (None is the owner) and project; catalogs never cross accounts.
+_AGENT_SKILLS_CACHE: dict[tuple, tuple[float, list[dict]]] = {}
 
 
-def _agent_skills_cache_key() -> Optional[str]:
-    return None if is_owner_context() else current_account_id()
+def _agent_skills_cache_key() -> tuple:
+    from core.inference.skills import current_project_skills
+    return (None if is_owner_context() else current_account_id(), current_project_skills())
 
 
 def _invalidate_agent_skills_cache() -> None:
@@ -6643,6 +6644,12 @@ def _invalidate_agent_skills_cache() -> None:
     with _AGENT_SKILLS_CACHE_LOCK:
         _AGENT_SKILLS_CACHE.clear()
     forget_silent_roots()
+
+
+async def _set_project_skill_scope(payload) -> None:
+    from core.inference.skills import session_project_skills, set_project_skills
+    session_id = getattr(payload, "session_id", None)
+    set_project_skills(await asyncio.to_thread(session_project_skills, session_id))
 
 
 def _enabled_agent_skills() -> list[dict]:
@@ -32181,6 +32188,7 @@ def _decode_audio_mono_with_av(
     import numpy as np
 
     from core.inference.audio_inputs import default_audio_stream
+    from utils.audio_resampler import AudioResampler
 
     # Write blocks into one buffer: collecting then joining kept two copies resident.
     joined = None
@@ -32221,7 +32229,8 @@ def _decode_audio_mono_with_av(
                     for resampled in resampler.resample(None):
                         append_resampled(resampled)
                 source = (frame.format.name, frame.layout.name, frame.sample_rate)
-                resampler = av.AudioResampler(
+                resampler = AudioResampler(
+                    av,
                     format = "flt",
                     layout = "mono",
                     rate = sample_rate,
@@ -38647,6 +38656,7 @@ async def produce_openai_chat_completions(
         or payload.provider_type
     ):
         raise HTTPException(status_code = 403, detail = "An image generator requires local owner chat.")
+    await _set_project_skill_scope(payload)
     request_image_model.set(payload.image_generator)
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
@@ -52021,6 +52031,7 @@ async def chat_count_tokens(
     ):
         raise HTTPException(status_code = 404, detail = "Model not found")
     # Admitted only while idle, not atomic by design; also blocks second-tab and /api runs the UI misses.
+    await _set_project_skill_scope(payload)
     from core.chat_memory import apply_to_request
 
     if model_slots.routed_generation_count() > 0:
@@ -53030,6 +53041,7 @@ async def anthropic_count_tokens(
             status_code = 400,
             detail = "Token counting is not available for a Connection model.",
         )
+    await _set_project_skill_scope(payload)
     await asyncio.to_thread(warm_anthropic_pdf_documents, payload.messages)
     # Reject malformed tools before the switch, like /messages, so an invalid
     # count request can't evict the loaded model.
@@ -53759,6 +53771,7 @@ async def anthropic_messages(
     """
     _mark_claude_code_thinking(payload, request)
     _admit_tool_access(payload)
+    await _set_project_skill_scope(payload)
     await asyncio.to_thread(warm_anthropic_pdf_documents, payload.messages)
     connection = await _request_connection(payload.model)
     if connection is not None:
@@ -63029,6 +63042,7 @@ async def _coalesced_image_generate(
     from core.inference.diffusion_cuda_graph import batch_rows
     from core.inference.diffusion_families import detect_family
     from core.inference.diffusion_flux3 import is_window_key as flux3_window_key
+    from core.inference.diffusion_multigpu import is_flux2_pair_key
     from core.inference.diffusion_zimage_cfg_split import is_pair_key as zimage_pair_key
     from core.inference.generation_ticket import (
         GenerationTicket,
@@ -63084,7 +63098,9 @@ async def _coalesced_image_generate(
         prompt_key, private = decided
     else:
         prompt_key, private = (), bool(loras)
-    rows_one_per_card = flux3_window_key(prompt_key) or zimage_pair_key(prompt_key)
+    rows_one_per_card = (
+        flux3_window_key(prompt_key) or zimage_pair_key(prompt_key) or is_flux2_pair_key(prompt_key)
+    )
 
     ticket = GenerationTicket()
     stopped = TicketStopEvent(ticket)
@@ -63121,7 +63137,7 @@ async def _coalesced_image_generate(
         except Exception:  # noqa: BLE001 -- no busy signal; render individually
             return False
         if current is None:
-            # A FLUX.3 pair member left out of the call that just fired rejoins before that call takes the slot:
+            # A two-card pair member left out of the call that just fired rejoins before that call takes the slot:
             # its reserved turn still holds the slot, so wait to pair behind it rather than render alone.
             queued = getattr(backend, "slot_turns_queued", None)
             return bool(rejoined and rows_one_per_card and callable(queued) and queued())

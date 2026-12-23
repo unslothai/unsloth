@@ -69,16 +69,15 @@ test("a long path keeps its tail, cut at a separator", () => {
   assert.ok(long.endsWith(short.slice(1)));
 });
 
-test("the landing page and the edit dialog both read the live folder state", () => {
+test("the landing page and the Settings tab both read the live folder state", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(
     page,
-    /<ProjectFolderChip\n\s*project=\{currentProject\}\n\s*onChange=\{\(\) => setEditingProject\(true\)\}/,
+    /<ProjectFolderChip\n\s*project=\{currentProject\}\n\s*onChange=\{\(\) => openProjectSettings\(projectId, true\)\}/,
   );
-  const dialog = readSrc("features/chat/components/edit-project-dialog.tsx");
-  assert.match(dialog, /const folder = projectFolderState\(saved\);/);
-  assert.match(dialog, /detail=\{folder\}/);
-  assert.match(dialog, /project\.workingFolderStatus \?\? ""/);
+  const settings = readSrc("features/chat/components/project-settings-panel.tsx");
+  assert.match(settings, /const folder = projectFolderState\(draft\);/);
+  assert.match(settings, /detail=\{folder\}/);
 });
 
 test("an unsent working-folder grant is dropped when it lapses", () => {

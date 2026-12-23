@@ -598,6 +598,9 @@ def _get(model_name: str | None = None):
             _install_torchao_stub_once()
             from sentence_transformers import SentenceTransformer
             from utils.hf_cache_settings import active_hf_hub_cache
+            from utils.torch_native_fallback import install as _keep_torch_bmm_working
+
+            _keep_torch_bmm_working()
 
             _gate_st_custom_modules()
             from utils.security import st_config_args
