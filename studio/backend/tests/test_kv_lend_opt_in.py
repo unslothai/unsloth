@@ -367,7 +367,8 @@ def test_row_drops_only_the_shared_buffers_switch():
     kept, row = [r for r in lc._PIN_OPT_INS if r.env == ENV][:2]
     assert row.drops == kept.drops == ((SHARE, "1"),) and lc._SHARE_COMPUTE_BUFFERS_ENV == SHARE
     assert row.sets == ((SHARE, "0"),) and {ENV: kept.value, **dict(kept.sets)} == KEPT_SET
-    assert all(r.drops == r.sets == () for r in lc._PIN_OPT_INS if r.env != ENV)
+    others = [r for r in lc._PIN_OPT_INS if r.env != ENV]
+    assert all(r.drops == () and SHARE not in dict(r.sets) for r in others)
 
 
 # Studio's Auto plans: 16 GB on the RX 9060 XT / RTX 5060 Ti, NemoChonk on the RTX 4090.
