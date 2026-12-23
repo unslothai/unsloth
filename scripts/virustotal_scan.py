@@ -28,9 +28,10 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from typing import Callable, Iterable, Iterator, Sequence
 
 
 API_ROOT = "https://www.virustotal.com/api/v3"
@@ -124,11 +125,11 @@ def parse_detections(raw: object) -> list[str]:
 
 
 def select_scan_targets(paths: Iterable[Path]) -> list[Path]:
-    """Filter a directory listing down to the bundles worth spending quota on."""
+    """Filter a directory listing down to the bundles worth spending quota on. Windows installers come first: they are what antivirus blocks, so a spent budget must not drop them."""
     targets = [
         path for path in paths if path.is_file() and not path.name.endswith(SKIPPED_SUFFIXES)
     ]
-    return sorted(targets, key = lambda path: path.name)
+    return sorted(targets, key = lambda path: (path.suffix != ".exe", path.name))
 
 
 def sha256_of(path: Path) -> str:
@@ -499,40 +500,58 @@ def _record(
     report.detections = parse_detections(raw_results)
 
 
-def scan_file(client: VirusTotalClient, path: Path, deadline: float) -> FileReport:
-    """Scan one bundle, degrading to an annotated row rather than raising."""
-    report = FileReport(name = path.name, size = path.stat().st_size)
-    report.sha256 = sha256_of(path)
-
+@contextmanager
+def _degrading(report: FileReport) -> Iterator[None]:
+    """Turn a failure into an annotated row rather than an exception."""
     try:
-        existing = client.lookup_hash(report.sha256, deadline = deadline)
-        if existing is not None:
-            attributes = _attributes(existing)
-            _record(
-                report,
-                "known to VirusTotal (no upload)",
-                attributes.get("last_analysis_stats"),
-                attributes.get("last_analysis_results"),
-                completed = False,
-            )
-            return report
-
-        analysis_id = client.upload(path, deadline = deadline)
-        attributes = _attributes(client.wait_for_analysis(analysis_id, deadline))
-        _record(
-            report,
-            "uploaded",
-            attributes.get("stats"),
-            attributes.get("results"),
-            completed = True,
-        )
+        yield
     except TimeoutError as error:
         report.source = "timed out"
         report.note = str(error)
     except Exception as error:
         report.source = "unavailable"
         report.note = f"{type(error).__name__}: {error}"
-    return report
+
+
+def submit_file(
+    client: VirusTotalClient, path: Path, deadline: float
+) -> tuple[FileReport, str | None]:
+    """Look one bundle up and upload it if VirusTotal has never seen it. Returns its row and the analysis still to wait for, if any."""
+    report = FileReport(name = path.name, size = path.stat().st_size)
+    report.sha256 = sha256_of(path)
+
+    with _degrading(report):
+        existing = client.lookup_hash(report.sha256, deadline = deadline)
+        if existing is None:
+            return report, client.upload(path, deadline = deadline)
+        attributes = _attributes(existing)
+        _record(
+            report,
+            "known to VirusTotal (no upload)",
+            attributes.get("last_analysis_stats"),
+            attributes.get("last_analysis_results"),
+            completed = False,
+        )
+    return report, None
+
+
+def scan_files(
+    client: VirusTotalClient, paths: Sequence[Path], deadline: float
+) -> Iterator[FileReport]:
+    """Scan the bundles, yielding each row once it is final. All are submitted before any is waited for, so VirusTotal can work on them side by side: one alone can take half the budget."""
+    submitted = [submit_file(client, path, deadline) for path in paths]
+    for report, analysis_id in submitted:
+        if analysis_id is not None:
+            with _degrading(report):
+                attributes = _attributes(client.wait_for_analysis(analysis_id, deadline))
+                _record(
+                    report,
+                    "uploaded",
+                    attributes.get("stats"),
+                    attributes.get("results"),
+                    completed = True,
+                )
+        yield report
 
 
 def _gha_escape(text: str) -> str:
@@ -644,15 +663,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     deadline = time.monotonic() + max(0.0, args.timeout_seconds)
 
     reports: list[FileReport] = []
-    for path in targets:
-        if time.monotonic() >= deadline:
-            report = FileReport(name = path.name, size = path.stat().st_size)
-            report.source = "skipped"
-            report.note = "overall scan timeout reached before this asset was submitted"
-            reports.append(report)
-            _emit(report)
-            continue
-        report = scan_file(client, path, deadline)
+    for report in scan_files(client, targets, deadline):
         reports.append(report)
         _emit(report)
 
