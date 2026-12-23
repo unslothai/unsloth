@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import json
 import types
@@ -338,7 +339,10 @@ def test_two_servers_writing_the_same_record_leave_a_whole_one(hub, monkeypatch)
         key = record.stem if n % 2 else f"other{n}"
         session = hub_replay._Session(key, None, None)
         session.answers = answers
-        hub_replay._write(session)
+        with contextlib.suppress(
+            PermissionError
+        ):  # Windows, while another thread replaces the file
+            hub_replay._write(session)
 
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(write, range(80)))
