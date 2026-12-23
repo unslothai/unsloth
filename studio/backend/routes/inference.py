@@ -44592,8 +44592,18 @@ def _add_audio_voices(
             entry["audio_family"] = family
 
 
-def _loaded_gguf_capabilities(llama_backend) -> dict:
-    """Read from the running server, so a load without vision or with another template says so."""
+def _serves_gguf_speech(llama_backend) -> bool:
+    """Same gate as /v1/audio/speech: _audio_type also matches whisper and audio_vlm."""
+    return bool(getattr(llama_backend, "_is_audio", False)) and (
+        getattr(llama_backend, "_audio_type", None) in _GGUF_TTS_AUDIO_TYPES
+    )
+
+
+def _loaded_gguf_capabilities(llama_backend) -> Optional[dict]:
+    """Read from the running server, so a load without vision or with another template says so.
+    None for a speech model."""
+    if _serves_gguf_speech(llama_backend):
+        return None
     flags = {
         name: getattr(llama_backend, name, None)
         for name in (
@@ -44692,15 +44702,13 @@ def _slot_model_objects() -> list[dict]:
         _native_ctx = _positive_int_or_none(getattr(llama_backend, "native_context_length", None))
         if _native_ctx is not None:
             entry["native_context_length"] = _native_ctx
-        # Same gate as /v1/audio/speech: _audio_type also matches whisper and audio_vlm.
-        if getattr(llama_backend, "_is_audio", False) and (
-            getattr(llama_backend, "_audio_type", None) in _GGUF_TTS_AUDIO_TYPES
-        ):
+        if _serves_gguf_speech(llama_backend):
             entry["task"] = _TTS_MODEL_TASK
             entry["audio_workflows"] = status_audio_workflows(True, llama_backend._audio_type)
             _add_audio_voices(entry, tts_voice_options(llama_backend._audio_type))
-        if "task" not in entry:
-            entry["capabilities"] = _loaded_gguf_capabilities(llama_backend)
+        capabilities = _loaded_gguf_capabilities(llama_backend)
+        if capabilities is not None:
+            entry["capabilities"] = capabilities
         models.append(entry)
 
     # Must not construct an unused orchestrator: its cold init runs device detection.
@@ -45369,10 +45377,14 @@ async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
             if native is not None:
                 # No running window before load, only its ceiling; clients such as Hermes read max_context_length (#23596).
                 obj["native_context_length"] = obj["max_context_length"] = native
-        # None for weights whose capabilities are only known once loaded.
-        capabilities = getattr(info, "_scan_chat_capabilities", {}).get(
-            quants[0] if quants else None
-        )
+        if is_gguf and loaded:
+            # Listed under another id than the running model: still that load, not the file's defaults.
+            capabilities = _loaded_gguf_capabilities(get_llama_cpp_backend())
+        else:
+            # None for weights whose capabilities are only known once loaded.
+            capabilities = getattr(info, "_scan_chat_capabilities", {}).get(
+                quants[0] if quants else None
+            )
         if capabilities is not None:
             obj["capabilities"] = capabilities
         display = getattr(info, "display_name", None)

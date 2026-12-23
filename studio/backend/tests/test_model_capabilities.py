@@ -253,6 +253,25 @@ def test_a_loaded_gguf_reports_the_running_server(monkeypatch):
     }
 
 
+def test_a_row_naming_the_loaded_weights_otherwise_reports_the_running_server(pins, monkeypatch):
+    for quant in ("Q4_K_M", "Q8_0"):
+        _gguf(pins / f"Chat-{quant}.gguf", _TOOLS)
+    path = str(pins / "Chat-Q8_0.gguf")
+    llama = _loaded_llama(
+        model_identifier = path,
+        gguf_path = path,
+        hf_variant = "Q8_0",
+        supports_tools = False,
+        is_vision = True,
+    )
+    monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: llama)
+    running = {"vision": True, "tools": False, "reasoning": False}
+    row = _row()
+    assert row["loaded"] is True and row["quant"] == "Q8_0"
+    assert row["capabilities"] == _row("org/Chat-GGUF:Q8_0")["capabilities"] == running
+    assert _row("org/Chat-GGUF:Q4_K_M")["capabilities"]["tools"] is True
+
+
 def test_a_loaded_speech_model_has_no_chat_capabilities(monkeypatch):
     llama = _loaded_llama(_is_audio = True, _audio_type = "snac")
     monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: llama)
