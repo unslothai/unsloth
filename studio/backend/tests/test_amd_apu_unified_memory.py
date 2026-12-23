@@ -36,20 +36,49 @@ def _no_host_carve_out(monkeypatch):
         monkeypatch.setattr(LlamaCppBackend, reader, staticmethod(lambda: None))
 
 
+_APUS = ("gfx1036", "gfx1103", "gfx1151")
+
+
 def _fake_torch(
     hip,
     archs,
     *,
     cuda_ok = True,
+    integrated = (),
 ):
     t = types.ModuleType("torch")
     t.version = types.SimpleNamespace(hip = hip)
     t.cuda = types.SimpleNamespace(
         is_available = lambda: cuda_ok,
         device_count = lambda: len(archs),
-        get_device_properties = lambda i: types.SimpleNamespace(gcnArchName = archs[i]),
+        get_device_properties = lambda i: types.SimpleNamespace(
+            gcnArchName = archs[i], **({"is_integrated": True} if archs[i] in integrated else {})
+        ),
     )
     return t
+
+
+def _host(
+    monkeypatch,
+    archs,
+    targets,
+    *,
+    backends = ("hip", "cpu"),
+    vulkan = False,
+    hip = "7.2.0",
+):
+    """A backend whose torch sees ``archs`` and whose package covers ``targets`` (None: it does not say)."""
+    monkeypatch.setitem(sys.modules, "torch", _fake_torch(hip, archs, integrated = _APUS))
+    for name, value in {
+        "_installed_llama_gfx_archs": frozenset(targets) if targets else None,
+        "_installed_ggml_backends": frozenset(backends),
+        "_is_vulkan_backend": vulkan,
+        "_is_sycl_only_backend": False,
+        "_integrated_cuda_unified_memory": False,
+    }.items():
+        monkeypatch.setattr(LlamaCppBackend, name, staticmethod(lambda *_a, _v = value: _v))
+    monkeypatch.setattr("core.inference.llama_cpp._metal_capable_host", lambda: False)
+    return LlamaCppBackend.__new__(LlamaCppBackend)
 
 
 @pytest.mark.parametrize(
@@ -69,6 +98,71 @@ def _fake_torch(
 def test_apu_unified_memory_gating(monkeypatch, hip, archs, expected):
     monkeypatch.setitem(sys.modules, "torch", _fake_torch(hip, archs))
     assert LlamaCppBackend._amd_apu_wants_unified_memory() is expected
+
+
+_GFX110X = ("gfx1100", "gfx1101", "gfx1102", "gfx1103")
+_GFX120X = ("gfx1200", "gfx1201")
+_RYZEN_DESKTOP = [
+    "gfx1201",
+    "gfx1036",
+]  # Radeon card in a Ryzen 7000 / 9000 with integrated graphics
+
+
+@pytest.mark.parametrize(
+    "archs,targets,mask,expected",
+    [
+        (_RYZEN_DESKTOP, _GFX120X, None, "rocm"),
+        (_RYZEN_DESKTOP[::-1], _GFX120X, None, "rocm"),
+        (_RYZEN_DESKTOP, None, None, "rocm"),  # source build: coverage unknown
+        (["gfx1036"], _GFX120X, "1", "unified"),  # the user picked the integrated GPU
+        (["gfx1036"], _GFX120X, None, "unified"),  # integrated GPU only
+        (["gfx1151"], ("gfx1151",), None, "unified"),  # Strix Halo alone
+        (["gfx1100", "gfx1151"], ("gfx1151",), None, "unified"),  # package for the APU only
+        (["gfx1100", "gfx1151"], _GFX110X, None, "rocm"),  # package for the card only
+        (
+            ["gfx1102", "gfx1103"],
+            _GFX110X,
+            None,
+            "rocm",
+        ),  # both usable, the card has its own memory
+        (["gfx1201"], _GFX120X, None, "rocm"),
+    ],
+)
+def test_backend_family_counts_only_usable_gpus(monkeypatch, archs, targets, mask, expected):
+    if mask is not None:
+        monkeypatch.setenv("HIP_VISIBLE_DEVICES", mask)
+    backend = _host(monkeypatch, archs, targets)
+    assert backend._mtp_draft_gpu_backend("/fake/llama-server") == expected
+    # The expert cache and the micro-batch ask the same question without a selection.
+    rows = [(i, 20000) for i, _ in enumerate(archs)]
+    assert backend._discrete_gpu_for_expert_spill(None, rows) is (expected == "rocm")
+
+
+def test_backend_family_beside_other_vendors(monkeypatch):
+    # An NVIDIA card with a CUDA build, whose torch is the ROCm one because of the AMD integrated GPU.
+    backend = _host(monkeypatch, ["gfx1036"], None, backends = ("cuda", "cpu"))
+    assert backend._mtp_draft_gpu_backend("/fake/llama-server") != "unified"
+    # The same card with its own torch: no ROCm device at all.
+    backend = _host(monkeypatch, ["sm_120"], None, backends = ("cuda", "cpu"), hip = None)
+    assert backend._mtp_draft_gpu_backend("/fake/llama-server") == "cuda"
+    backend = _host(monkeypatch, _RYZEN_DESKTOP, None, backends = ("vulkan", "cpu"), vulkan = True)
+    assert backend._mtp_draft_gpu_backend("/fake/llama-server") == "vulkan"
+
+
+def test_backend_family_without_torch(monkeypatch):
+    backend = _host(monkeypatch, [], _GFX120X)
+    monkeypatch.setitem(sys.modules, "torch", None)
+    assert backend._mtp_draft_gpu_backend("/fake/llama-server") == "rocm"
+
+
+def test_host_wide_checks_skip_an_integrated_gpu_llama_cpp_cannot_use(monkeypatch):
+    ask = lambda b: b._fit_trim_host_has_shared_memory_gpu(  # noqa: E731
+        "/fake/llama-server", is_vulkan_backend = False, gpu_indices = [0]
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_integrated_cuda_gpu_ids", staticmethod(lambda: set()))
+    assert ask(_host(monkeypatch, _RYZEN_DESKTOP, _GFX120X)) is False
+    assert ask(_host(monkeypatch, _RYZEN_DESKTOP, None)) is True
+    assert ask(_host(monkeypatch, ["gfx1151"], ("gfx1151",))) is True
 
 
 def test_apu_guard_scopes_to_selected_gpu(monkeypatch):

@@ -38,6 +38,7 @@ QWEN = ("Qwen/Qwen-Image", "qwen-image")
 GPU_BF16 = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16, ordinal = 0)
 ENVS = (
     RH.ROCM_IMAGE_HOSTED_INT8_ENV,
+    RH.ROCM_QWEN21_DISCRETE_HOSTED_INT8_ENV,
     "UNSLOTH_NATIVE_INT8_ACT",
     "UNSLOTH_NATIVE_INT8_ROT",
     "UNSLOTH_DIFFUSION_INT8_CONVROT",
@@ -151,14 +152,25 @@ def test_rocm_without_the_compiled_rdna_tier_is_untouched(monkeypatch, ready, pr
     assert RH.rocm_image_hosted_int8_reason(_fam(), "int8", GPU_BF16) is None
 
 
-@pytest.mark.parametrize("pair", [FLUX3, QWEN21])
 @pytest.mark.parametrize(
-    "arch, engaged",
-    [("gfx1151", True), ("gfx1100", False), ("gfx1201", False), ("gfx1101", False), ("", False)],
+    "pair, arch, engaged",
+    [
+        (FLUX3, "gfx1151", True),
+        (FLUX3, "gfx1100", False),
+        (FLUX3, "gfx1200", False),
+        (FLUX3, "gfx1201", False),
+        (FLUX3, "gfx1101", False),
+        (FLUX3, "", False),
+        (QWEN21, "gfx1151", True),
+        (QWEN21, "gfx1100", False),
+        (QWEN21, "gfx1200", True),
+        (QWEN21, "gfx1201", True),
+        (QWEN21, "gfx1101", False),
+        (QWEN21, "", False),
+    ],
 )
 def test_only_measured_archs_read_the_hosted_file(monkeypatch, pair, arch, engaged):
-    # The RDNA W8A8 kernels accept every gfx11xx / gfx12xx card; only gfx1151 was measured, so the others (and an
-    # unreadable arch) keep quantising the dense shards at load. The arch is the target card's, by its ordinal.
+    # The arch is the target card's, by its ordinal; an unreadable one keeps the dense shards.
     asked = _host(monkeypatch, rocm = True, arch = arch)
     card = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16, ordinal = 1)
     reason = RH.rocm_image_hosted_int8_reason(_fam(pair), "int8", card)

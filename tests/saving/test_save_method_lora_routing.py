@@ -330,7 +330,7 @@ def _routing_environment(monkeypatch, model, **overrides):
         _untie_merged_checkpoint = _not_reached,
         _release_layout_for_merged_save = lambda model, directory, method: False,
         _push_lfm3_audio_release_config = lambda model, save_directory, token = None: False,
-        _left_padding_side = lambda tokenizer: contextlib.nullcontext(),
+        _left_padding_side = lambda tokenizer, model = None: contextlib.nullcontext(),
         _restamp_index_total_size = _not_reached,
         _CastShardsOnWrite = _not_reached,
         ExitStack = contextlib.ExitStack,
