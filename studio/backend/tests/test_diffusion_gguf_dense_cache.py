@@ -688,6 +688,7 @@ def test_video_load_keeps_gguf_dense_weights_on_mps(monkeypatch, counted):
     _no_footprint_env(monkeypatch)
     monkeypatch.delenv(dc.ENV, raising = False)
     monkeypatch.delenv(video.VIDEO_GGUF_DENSE_CACHE_ENV, raising = False)
+    monkeypatch.setattr(dc, "_total_ram_bytes", lambda: 128 * dc._GIB)
     monkeypatch.setattr(dc, "_release_pool", lambda device: None)
     monkeypatch.setattr(dc, "free_bytes", lambda device = None, **_: _HUGE)
     layers = [_layer("Q4_K", torch.bfloat16, seed = s) for s in range(2)]
