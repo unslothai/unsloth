@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from core.inference import checkpoint
@@ -3508,6 +3510,81 @@ def test_a_change_after_the_reset_goes_with_the_carried_request():
     block = checkpoint._recap(prior + fresh, max_tokens = 1024, max_items = 8, carried = len(prior))
 
     assert prior[0] not in block or fresh[0] in block
+
+
+@pytest.mark.parametrize("carried", [0, 2])
+@pytest.mark.parametrize("budget", range(20, 200, 12))
+def test_a_later_change_does_not_split_the_opening_from_its_correction(carried, budget):
+    opening = "Remember that my boat is called Marigold."
+    correction = "No wait, write French poetry " + "with many careful details " * 6
+    change = "The boat has a new name: Clementine " + "after a long family debate " * 6
+    said = [opening, correction.strip(), *_SMALL_TALK[:3], change.strip(), *_SMALL_TALK[3:]]
+    cost = max(checkpoint.estimate_message_tokens(turn) for turn in _user_turns(*said[1:6]))
+
+    if carried:
+        items = checkpoint._recap(said, max_tokens = budget, max_items = 8, carried = carried)
+    else:
+        items = carried_forward_items(_user_turns(*said), max_tokens = budget)
+
+    assert items[-1] == said[-1]
+    if budget >= cost:
+        assert opening not in items or {said[1], said[5]} <= set(items)
+
+
+@pytest.mark.parametrize("carried", [0, 2])
+@pytest.mark.parametrize("budget", [40, 60, 80, 1024])
+@pytest.mark.parametrize("long", [0, 1, 2])
+def test_adding_one_change_does_not_push_out_another(carried, budget, long):
+    facts = ["Remember that my boat is called Marigold.", "Remember that my cat is called Alice."]
+    changes = ["The boat has a new name: Clementine.", "The cat has a new name: Bob."]
+    if long:
+        changes[long - 1] += " We talked it over at length" * 5
+    said = [*facts, *changes, *_SMALL_TALK[:5]]
+
+    if carried:
+        items = checkpoint._recap(said, max_tokens = budget, max_items = 8, carried = carried)
+    else:
+        items = carried_forward_items(_user_turns(*said), max_tokens = budget)
+
+    for fact, change in zip(facts, changes):
+        if checkpoint.estimate_message_tokens({"role": "user", "content": change}) <= budget:
+            assert fact not in items or change in items
+
+
+def test_a_repeated_question_does_not_push_out_a_carried_change():
+    change = "The boat has a new name: Clementine."
+    carried = ["Remember that my boat is called Marigold.", _SMALL_TALK[10], change]
+    carried += _SMALL_TALK[:5]
+    fresh = [_SMALL_TALK[9], _SMALL_TALK[10], _SMALL_TALK[8]]
+
+    block = checkpoint._recap(carried + fresh, max_tokens = 1024, max_items = 8, carried = len(carried))
+
+    assert change in block
+
+
+def test_a_carried_fact_that_fits_only_after_reselection_still_needs_its_change():
+    costs = {
+        "Marigold is my boat": 30,
+        "Alice is my cat": 43,
+        "Tuesday dentist visit": 66,
+        "The boat became Clementine": 16,
+        "The cat became Bob": 22,
+        "The dentist moved Thursday": 31,
+        "Why sky blue": 50,
+    }
+    said = list(costs)
+
+    for fresh in itertools.permutations(said[3:6]):
+        for budget in range(50, 260, 5):
+            block = checkpoint._recap(
+                [*said[:3], *fresh, said[6]],
+                max_tokens = budget,
+                max_items = 8,
+                carried = 3,
+                estimate_message = lambda message: costs[message["content"]],
+            )
+            for fact, change in zip(said[:3], said[3:6]):
+                assert fact not in block or change in block
 
 
 def _temporary_chat(*said, pad = 40):
