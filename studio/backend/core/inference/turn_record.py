@@ -254,11 +254,14 @@ def _status(exchange: _Exchange) -> str:
 
 
 def _printed(exchange: _Exchange, status: str) -> tuple[str, str]:
-    """One line of what a command printed: the last, or the first when the end was cut off."""
+    """One line of what a command printed: the last, or the first when the end was cut off or is one
+    of many lines alike, as in a table under its title."""
     lines = [line.strip() for line in exchange.text.splitlines() if line.strip()]
     if not lines or exchange.name not in _SHELLS or not status.startswith("finished"):
         return "", ""
-    return ("first line: ", lines[0]) if exchange.cut else ("last line: ", lines[-1])
+    shapes = [_DIGITS.sub("0", line) for line in lines]
+    alike = shapes.count(shapes[-1]) >= _ALIKE_RUN and shapes.count(shapes[0]) == 1
+    return ("first line: ", lines[0]) if exchange.cut or alike else ("last line: ", lines[-1])
 
 
 def _spans(reads: list[_Exchange]) -> list[list[float]]:

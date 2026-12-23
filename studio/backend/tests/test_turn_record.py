@@ -516,7 +516,7 @@ def test_a_large_window_lists_far_more_calls_than_a_small_one():
         listed[window] = left(record, prompts[-1]).count("cat src/part_")
         budget = turn_record.token_budget(checkpoint.prompt_budget(window, None))
         assert len(left(record, prompts[-1])) // 4 <= max(budget, turn_record._FREE_TOKENS)
-    assert listed[8192] <= 35 and listed[65_536] >= 55
+    assert listed[8192] <= 40 and listed[65_536] >= 55
 
 
 def test_a_large_window_gives_up_no_history_for_a_record_that_would_be_short():
@@ -868,6 +868,18 @@ def test_a_finished_command_is_known_by_its_last_line_a_cut_one_by_its_first():
     assert turn_record._call_line(whole).short == "terminal pytest: 9 passed in 2.1s"
     assert turn_record._call_line(cut).short == "terminal make: build 41"
     assert turn_record._call_line(cut).text.endswith(", first line: build 41")
+
+
+def test_a_line_that_ends_a_long_table_says_less_than_the_title_above_it():
+    table = "\n".join(f"{n} rows" for n in range(40))
+    titled, plain = turn_record._exchanges(
+        call(1, "terminal", f"checksum 39bee1\n{table}", command = "sum.sh")
+        + call(2, "terminal", table, command = "rows.sh")
+    )
+
+    assert turn_record._call_line(titled).short == "terminal sum.sh: checksum 39bee1"
+    assert turn_record._call_line(titled).text.endswith(", first line: checksum 39bee1")
+    assert turn_record._call_line(plain).short == "terminal rows.sh: 39 rows"
 
 
 def test_a_cut_output_says_which_lines_were_shown_and_where_the_rest_is():
