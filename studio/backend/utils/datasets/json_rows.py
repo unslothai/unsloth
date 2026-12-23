@@ -104,7 +104,9 @@ def _rows(files):
 def json_rows_dataset(files, cache_dir = None):
     """Every row of ``files`` as parsed by ``json``, so strings stay strings; None if no schema fits."""
     from datasets import Dataset
+    from datasets.exceptions import DatasetGenerationError
     from utils.datasets.cache_safe import PREPARATION_VERSION
+    from utils.datasets.memory_fallback import fits_in_memory, is_disk_full
 
     features = json_rows_features(files)
     if features is None:
@@ -114,11 +116,17 @@ def json_rows_dataset(files, cache_dir = None):
         (str(path), os.stat(path).st_size, os.stat(path).st_mtime_ns, PREPARATION_VERSION)
         for path in files
     ]
-    return Dataset.from_generator(
-        _rows,
-        features = features,
-        cache_dir = cache_dir,
-        gen_kwargs = {"files": stats},
-        # Long-context rows: a 1000-row writer batch held ~0.5 GB where the json loader held none.
-        writer_batch_size = 100,
-    )
+    try:
+        return Dataset.from_generator(
+            _rows,
+            features = features,
+            cache_dir = cache_dir,
+            gen_kwargs = {"files": stats},
+            # Long-context rows: a 1000-row writer batch held ~0.5 GB where the json loader held none.
+            writer_batch_size = 100,
+        )
+    except (OSError, DatasetGenerationError) as error:
+        full = is_disk_full(error) or is_disk_full(error.__cause__)
+        if not full or not fits_in_memory(sum(size for _, size, *_ in stats)):
+            raise
+        return Dataset.from_list(list(_rows(stats)), features = features)

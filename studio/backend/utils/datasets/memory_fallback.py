@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""datasets saves prepared rows beside the loaded data; these keep them in memory when that cannot be written."""
+
+import copy
+import errno
+import functools
+import logging
+import os
+
+logger = logging.getLogger(__name__)
+
+_DISK_FULL = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+_READ_ONLY = {errno.EACCES, errno.EPERM, errno.EROFS}
+
+
+def is_disk_full(error) -> bool:
+    # The datasets builder checks the room itself and raises without an errno.
+    return isinstance(error, OSError) and (
+        error.errno in _DISK_FULL or "Not enough disk space" in str(error)
+    )
+
+
+def in_memory(dataset):
+    """The same rows without cache files, which is what makes datasets write its results to memory."""
+    from datasets.table import InMemoryTable
+
+    dataset = copy.copy(dataset)
+    dataset._data = InMemoryTable(dataset._data.table)
+    if dataset._indices is not None:
+        dataset._indices = InMemoryTable(dataset._indices.table)
+    return dataset
+
+
+def _cache_refused(dataset, error: OSError) -> bool:
+    if not dataset.cache_files:
+        return False
+    if is_disk_full(error):
+        return True
+    # A map function can hit an unreadable file of its own, which memory does not help.
+    folder = os.path.dirname(dataset.cache_files[0]["filename"])
+    return error.errno in _READ_ONLY and os.path.dirname(str(error.filename)) == folder
+
+
+def fits_in_memory(size: int) -> bool:
+    import psutil
+
+    # Room for the formatted, tokenized and masked copies.
+    return 4 * size < psutil.virtual_memory().available
+
+
+def _with_fallback(method):
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except OSError as error:
+            if not _cache_refused(self, error) or not fits_in_memory(self.data.nbytes):
+                raise
+            logger.warning("Could not save prepared rows (%s); keeping them in memory", error)
+            return method(in_memory(self), *args, **kwargs)
+
+    run._studio_memory_fallback = True
+    return run
+
+
+def install() -> None:
+    from datasets import Dataset
+    for name in ("map", "shuffle", "sort", "train_test_split"):
+        method = getattr(Dataset, name)
+        if not hasattr(method, "_studio_memory_fallback"):
+            setattr(Dataset, name, _with_fallback(method))

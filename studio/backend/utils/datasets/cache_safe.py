@@ -23,6 +23,9 @@ def with_preparation_version(dataset):
     fingerprint = getattr(dataset, "_fingerprint", None)
     if isinstance(fingerprint, str):
         from datasets.fingerprint import Hasher
+        from utils.datasets import memory_fallback
+
+        memory_fallback.install()
         dataset._fingerprint = Hasher.hash((fingerprint, "studio_preparation", PREPARATION_VERSION))
     return dataset
 

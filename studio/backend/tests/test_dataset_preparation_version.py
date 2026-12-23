@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import errno
 import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -130,7 +132,7 @@ def test_a_link_out_of_a_saved_folder_is_not_copied(monkeypatch, load, tmp_path)
     try:
         (tmp_path / "saved" / "notes.txt").symlink_to(tmp_path / "other.txt")
     except OSError:
-        pytest.skip("links are not allowed here")
+        pytest.skip(reason = "this Windows account may not create links")
     monkeypatch.setattr(saved, "_can_write", lambda folder: False)
     monkeypatch.setattr(Path, "symlink_to", _refuse_link)
     assert load("saved")["text"][0] == "2+2?"
@@ -162,6 +164,58 @@ def test_a_locked_folder_is_seen_as_read_only(tmp_path):
         else:
             tmp_path.chmod(0o755)
     assert not list(tmp_path.iterdir())
+
+
+def _train_rows(dataset):
+    mapped = dataset.map(lambda row: {"text": _clean(row["text"])}).filter(lambda row: True)
+    return mapped.shuffle(seed = 1)["text"][:], mapped.cache_files
+
+
+@pytest.mark.parametrize("route", ["file", "dates", "saved", "saved_dict", "snapshot"])
+def test_a_full_disk_still_prepares_the_rows(monkeypatch, load, route):
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    assert _train_rows(load(route))[1]
+    monkeypatch.setattr(cache_safe, "PREPARATION_VERSION", 1_000)
+    _update_helper(monkeypatch, sys.modules[__name__], "_clean", lambda text: "fixed")
+    monkeypatch.setattr(datasets.Dataset, "from_generator", full)
+    dataset = load(route)
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", full)
+    assert _train_rows(dataset) == (["fixed"], [])
+
+
+def test_a_saved_folder_loads_without_any_writable_cache(monkeypatch, load):
+    def refuse(path):
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(saved, "_writable_view", refuse)
+    assert _train_rows(load("saved")) == (["2+2?"], [])
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or getattr(os, "geteuid", lambda: 1)() == 0,
+    reason = "chmod does not lock a folder on Windows or for root",
+)
+def test_a_cache_that_became_read_only_still_prepares_the_rows(monkeypatch, load):
+    folder = Path(load("file").cache_files[0]["filename"]).parent
+    folder.chmod(0o555)
+    try:
+        assert _train_rows(load("file")) == (["2+2?"], [])
+    finally:
+        folder.chmod(0o755)
+
+
+def test_an_error_of_the_map_function_is_not_retried(load):
+    calls = []
+
+    def unreadable(row):
+        calls.append(row)
+        raise PermissionError(errno.EACCES, "Permission denied", "clip.wav")
+
+    with pytest.raises(PermissionError):
+        load("file").map(unreadable)
+    assert len(calls) == 1
 
 
 def test_a_raised_version_reads_the_json_rows_again(monkeypatch, load):
