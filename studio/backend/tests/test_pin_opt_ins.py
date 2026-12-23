@@ -34,7 +34,8 @@ ALL = (
     "LLAMA_NEMOCHONK_LM_MIX",
     "LLAMA_Q35_ORDER",
     "LLAMA_SERVER_LM_TAIL_MERGE",
-    # 12 and 16 GB Gemma 4, 16 GB Qwen4 on ROCm, 24 GB NemoChonk
+    # 12 GB Gemma 4, 16 GB Gemma 4, 16 GB Inkling 2, 16 GB Qwen4 on ROCm, 24 GB NemoChonk
+    "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
