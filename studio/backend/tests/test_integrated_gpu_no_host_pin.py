@@ -573,6 +573,14 @@ _REACHED_THROUGH_A_GATE = {
         "core/training/diffusion_te_stream.py",
         "_Registered.__init__",
     ): "TextEncoderStreamer pins only within pin_budget, 0 unless host_pinning_allowed(device)",
+    (
+        "core/inference/diffusion_memory.py",
+        "wsl2_pin_headroom",
+    ): "held only while weights pin (_GroupPinner, pinned_arena_for_group_offload), freed after; WSL2 has no iGPU CUDA",
+    (
+        "core/inference/diffusion_offload_prefetch.py",
+        "_pin_or_pageable",
+    ): "streamed groups only (use_stream)",
     ("core/inference/diffusion_preview.py", "_device_map"): "exempt: tiny, async preview",
     (
         "core/inference/diffusion_preview.py",
@@ -825,6 +833,8 @@ def test_only_deviceless_sites_ask_the_predicate_without_a_device():
     allowed = {
         # probes and keys the current device by contract
         ("core/inference/diffusion_memory.py", "_offload_cost_measurements"),
+        # asked while planning, before the load has picked its device object
+        ("core/inference/diffusion_memory.py", "torchao_stream_staged"),
         # device == "cuda" (the current device) is checked first
         ("core/training/diffusion_dit_trainer.py", "_build_latent_cache"),
         ("core/training/diffusion_dit_trainer.py", "_load_warm_conditioning"),

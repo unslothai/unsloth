@@ -33,7 +33,6 @@ _FORMAT = 3
 _MAX_RECORDS = 200
 _MAX_BODY_BYTES = 16 << 20
 _AGENT_PATH = "/api/agent-harnesses"
-# Group 1 is the repo, group 2 the revision asked for.
 _LISTING = re.compile(r"^/api/models/([^/]+/[^/]+)(?:/revision/([^/]+))?$")
 _PATHS_INFO = re.compile(r"^/api/models/([^/]+/[^/]+)/paths-info/([^/]+)$")
 _RESOLVE = re.compile(r"^/([^/]+/[^/]+)/resolve/([^/]+)/.+$")
@@ -77,7 +76,6 @@ def enabled() -> bool:
 
 
 def _asked_for(method: str, path: str) -> Optional[tuple[str, str]]:
-    """(repo, revision) of a request whose answer can be kept."""
     if method == "GET":
         match = _LISTING.match(path)
     elif method == "POST":
@@ -299,13 +297,19 @@ def _write(session: _Session) -> None:
     answers = dict(session.answers)
     commits = _recorded_commits(answers)
     repos: dict[str, list[dict]] = {}
-    for key in list(answers):
+    for key, answer in list(answers.items()):
         method, url = _split_key(key)
         repo, revision = asked = _asked_for(method, _hub_path(url))
-        if method == "POST" and not (commits[asked] or _FIXED_REVISION.fullmatch(revision)):
-            del answers[key]  # no commit to compare: the later check could never notice an update
-        elif repo not in repos:
+        if repo not in repos:
             repos[repo] = _repo_state(repo)
+        if _FIXED_REVISION.fullmatch(revision) or _commit_of(method, answer):
+            continue
+        # paths-info names no commit: pin the one known now, else drop it; no later check could see its update.
+        on_disk = [state["ref"] for state in repos[repo] if state["ref"] and revision == "main"]
+        if known := [*commits[asked], *on_disk]:
+            answer["commit"] = known[0]
+        else:
+            del answers[key]
     if not answers:
         return
     folder = _records_dir()
@@ -443,25 +447,22 @@ def carry(run: Callable[..., None]) -> Callable[..., None]:
     return wrapper
 
 
-def _recorded_commits(answers: dict) -> dict[tuple[str, str], Optional[str]]:
-    """(repo, revision) -> the commit it was recorded at; None for a revision that is a commit itself or an unknown one."""
-    commits: dict[tuple[str, str], Optional[str]] = {}
+def _commit_of(method: str, answer: dict) -> Optional[str]:
+    if answer.get("commit"):
+        return answer["commit"]
+    if method == "GET":
+        return json.loads(base64.b64decode(answer["body"])).get("sha")
+    return dict(answer["headers"]).get("x-repo-commit")
+
+
+def _recorded_commits(answers: dict) -> dict[tuple[str, str], set[str]]:
+    commits: dict[tuple[str, str], set[str]] = {}
     for key, answer in answers.items():
         method, url = _split_key(key)
         asked = _asked_for(method, _hub_path(url))
-        commit = None
-        if _FIXED_REVISION.fullmatch(asked[1]):
-            pass
-        elif method == "GET":
-            commit = json.loads(base64.b64decode(answer["body"])).get("sha")
-        elif method == "HEAD":
-            commit = dict(answer["headers"]).get("x-repo-commit")
-        commits[asked] = commit or commits.get(asked)
-    for (repo, revision), commit in commits.items():
-        if commit is None and revision == "main":
-            # paths-info names no commit: take the one on disk. When the Hub is ahead of it, the check drops the record.
-            refs = (state["ref"] for state in _repo_state(repo))
-            commits[repo, revision] = next(filter(None, refs), None)
+        seen = commits.setdefault(asked, set())
+        if not _FIXED_REVISION.fullmatch(asked[1]) and (commit := _commit_of(method, answer)):
+            seen.add(commit)
     return commits
 
 
@@ -475,14 +476,14 @@ def _check_later(session: _Session) -> None:
 
 def check_for_updates(session: _Session) -> None:
     with _checking, always_live():
-        for (repo, revision), commit in _recorded_commits(session.answers).items():
+        for (repo, revision), commits in _recorded_commits(session.answers).items():
             # A commit asked for by name never moves; only the access to its repo can.
             branch = "main" if _FIXED_REVISION.fullmatch(revision) else revision
-            current = _current_commit(repo, branch, commit, session.token)
+            current = _current_commit(repo, branch, commits, session.token)
             if current is None:
                 logger.info("diffusion.hub_replay: %s can no longer be read", repo)
                 return _forget(session.key)
-            if commit and current != commit:
+            if commits - {current}:
                 logger.info(
                     "diffusion.hub_replay: %s has an update; the next load fetches it", repo
                 )
@@ -490,10 +491,10 @@ def check_for_updates(session: _Session) -> None:
 
 
 def _current_commit(
-    repo: str, branch: str, commit: Optional[str], token: Optional[str]
+    repo: str, branch: str, commits: set[str], token: Optional[str]
 ) -> Optional[str]:
     """The Hub's commit of ``branch``, None when the repo can no longer be read. Only a recent answer that confirms
-    ``commit`` is reused: an update or a refusal is asked about again by every record it concerns."""
+    every one of ``commits`` is reused: an update or a refusal is asked about again by every record it concerns."""
     from huggingface_hub import HfApi, constants
     from huggingface_hub.errors import HfHubHTTPError
     from hub.utils.hf_tokens import _probe_repo_access
@@ -503,7 +504,7 @@ def _current_commit(
     # The wall clock also counts the hours a laptop sleeps.
     now = time.time()
     when, current = _checked.pop(key, (0.0, ""))
-    if 0 <= now - when < _CHECK_HOLDS_SECONDS and commit in (None, current):
+    if 0 <= now - when < _CHECK_HOLDS_SECONDS and commits <= {current}:
         _checked[key] = (when, current)
         return current
     try:
@@ -520,6 +521,6 @@ def _current_commit(
     )
     if access is False:
         return None
-    if access and commit in (None, info.sha):
+    if access and commits <= {info.sha}:
         _checked[key] = (now, info.sha)
     return info.sha

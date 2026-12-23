@@ -209,6 +209,7 @@ from unsloth_zoo.patching_utils import (
     patch_compiled_autograd,
 )
 from ._uma_safetensors import is_integrated_unified_memory_gpu
+from ..rocm_build import is_rocm_torch
 
 try:
     from unsloth_zoo.block_swap import BlockSwap, find_decoder_layers
@@ -1224,6 +1225,16 @@ _FLEX_TUNED_BWD_KERNEL_OPTIONS = {
     "bwd_num_stages": 1,
     "bwd_num_warps": 4,
 }
+# ROCm: Inductor's 64 x 64 backward tile spills registers at head_dim 256. On gfx1151 (torch 2.11, ROCm 7.13)
+# Gemma 3 4B then got NaN gradients and an illegal memory access. 16 x 16 gives the SDPA gradients.
+_FLEX_ROCM_BWD_KERNEL_OPTIONS = {
+    "bwd_BLOCK_M1": 16,
+    "bwd_BLOCK_N1": 16,
+    "bwd_BLOCK_M2": 16,
+    "bwd_BLOCK_N2": 16,
+    "bwd_num_stages": 1,
+    "bwd_num_warps": 4,
+}
 _FLEX_TUNED_BWD_ENV_VAR = "UNSLOTH_FLEX_TUNED_BACKWARD"
 # The flex templates read "bwd_"-prefixed kernel_options from torch 2.10 on; older releases have no
 # per-direction keys, so the override is never passed there.
@@ -1231,7 +1242,7 @@ _FLEX_TUNED_BWD_MIN_TORCH = "2.10"
 
 
 def _flex_tuned_bwd_device_ok():
-    """True when every visible CUDA device has a capability the tuned backward was measured on.
+    """True on ROCm, or when every visible CUDA device has a capability the tuned backward was measured on.
 
     Read once when the flex forward is wrapped, at `import unsloth` (set the env var before it), never
     inside a compiled region.
@@ -1240,11 +1251,11 @@ def _flex_tuned_bwd_device_ok():
     if override == "0":
         return False
     try:
-        if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
+        if not torch.cuda.is_available():
             return False
         if Version(torch.__version__.split("+")[0]) < Version(_FLEX_TUNED_BWD_MIN_TORCH):
             return False
-        if override == "1":
+        if override == "1" or getattr(torch.version, "hip", None):
             return True
         return all(
             tuple(torch.cuda.get_device_capability(index)) in _FLEX_TUNED_BWD_CAPABILITIES
@@ -1254,12 +1265,18 @@ def _flex_tuned_bwd_device_ok():
         return False
 
 
+def _flex_tuned_bwd_tiles():
+    if getattr(torch.version, "hip", None):
+        return _FLEX_ROCM_BWD_KERNEL_OPTIONS
+    return _FLEX_TUNED_BWD_KERNEL_OPTIONS
+
+
 def _flex_tuned_bwd_kernel_options(head_dim, device_ok):
     """bwd_* kernel_options for this head dim on a measured device, else None."""
     low, high = _FLEX_TUNED_BWD_HEAD_DIM_RANGE
     if not device_ok or not isinstance(head_dim, int) or not (low < head_dim <= high):
         return None
-    return dict(_FLEX_TUNED_BWD_KERNEL_OPTIONS)
+    return dict(_flex_tuned_bwd_tiles())
 
 
 def _flex_tuned_bwd_fits(
@@ -1272,7 +1289,7 @@ def _flex_tuned_bwd_fits(
     its own tiles (a partial set merged with ours can break bwd_BLOCK_N1 % bwd_BLOCK_M1 == 0), nor when
     the block mask's sparse blocks are not multiples of our tiles (Inductor's defaults shrink to fit)."""
     if options is None:
-        options = _FLEX_TUNED_BWD_KERNEL_OPTIONS
+        options = _flex_tuned_bwd_tiles()
     requested = kwargs.get("kernel_options") or {}
     if any(k.startswith(caller_prefixes) for k in requested):
         return False
@@ -1514,6 +1531,73 @@ def _maskless_causal_sdpa_forward(module, query, key, value, args, kwargs):
     )
 
 
+# ROCm: Triton builds a new flex kernel for every row length, which takes seconds. Up to this many tokens SDPA
+# trains head_dim 256 about as fast as a flex kernel that is already built (gfx1151, Linux and Windows).
+_ROCM_SHORT_ROW_TOKENS = 512
+# Whole flex blocks stay on flex: it has a faster kernel for them, and only four such lengths to build.
+_ROCM_FLEX_BLOCK_TOKENS = 128
+_ROCM_SHORT_ROW_ENV_VAR = "UNSLOTH_ROCM_SHORT_ROW_SDPA"
+
+
+def _rocm_short_rows_to_sdpa():
+    """Read at wrap time. UNSLOTH_ROCM_SHORT_ROW_SDPA=0, or flex forced for large head dims, turns it off."""
+    if not _is_hip_build() or os.environ.get(_ROCM_SHORT_ROW_ENV_VAR, "").strip() == "0":
+        return False
+    if _flex_large_head_dim_override() is True:
+        return False
+    try:
+        from ..utils.rocm_sdpa_check import _REFUSED_ARCHS
+        arch = torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName
+        return str(arch).split(":", 1)[0] not in _REFUSED_ARCHS
+    except Exception:
+        return False
+
+
+def _dense_block_mask(block_mask, batch_size, q_len, kv_len, device):
+    """The boolean [B or 1, 1, Q, KV] mask a BlockMask stands for."""
+    batch = torch.arange(batch_size, device = device)[:, None, None, None]
+    head = torch.zeros((1, 1, 1, 1), dtype = batch.dtype, device = device)
+    q_idx = torch.arange(q_len, device = device)[None, None, :, None]
+    kv_idx = torch.arange(kv_len, device = device)[None, None, None, :]
+    return block_mask.mask_mod(batch, head, q_idx, kv_idx)
+
+
+def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
+    """SDPA output for a training call with a BlockMask over a short row, else None (the call stays on flex)."""
+    from torch.nn.attention.flex_attention import BlockMask
+
+    block_mask = args[0] if len(args) > 0 else kwargs.get("attention_mask", None)
+    if not isinstance(block_mask, BlockMask) or not (_is_4d(query) and _is_4d(key)):
+        return None
+    low, high = _FLEX_TUNED_BWD_HEAD_DIM_RANGE
+    if not low < query.shape[-1] <= high or not _flex_call_needs_backward(query, key, value):
+        return None
+    # flex positional order: attention_mask, scaling, softcap, s_aux.
+    if any(arg is not None for arg in args[2:]) or kwargs.get("kernel_options"):
+        return None
+    if any(kwargs.get(name) is not None for name in ("softcap", "s_aux", "position_bias")):
+        return None
+    tokens = query.shape[2]
+    if tokens != key.shape[2] or tokens > _ROCM_SHORT_ROW_TOKENS:
+        return None
+    if tokens % _ROCM_FLEX_BLOCK_TOKENS == 0:
+        return None
+    if block_mask.kv_num_blocks.shape[1] != 1:  # one mask per head
+        return None
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    mask = _dense_block_mask(block_mask, query.shape[0], tokens, tokens, query.device)
+    return ALL_ATTENTION_FUNCTIONS["sdpa"](
+        module,
+        query,
+        key,
+        value,
+        mask,
+        dropout = kwargs.get("dropout", 0.0),
+        scaling = args[1] if len(args) > 1 else kwargs.get("scaling", None),
+    )
+
+
 _CAUSAL_BLOCK_MASKS = {}
 _CAUSAL_BLOCK_SIZE = 128  # create_block_mask's default tile
 
@@ -1611,6 +1695,7 @@ def _wrap_flex_attention_forward(flex_attention_forward):
     if getattr(flex_attention_forward, "_unsloth_flex_kernel_options", False):
         return flex_attention_forward
 
+    short_rows_to_sdpa = _rocm_short_rows_to_sdpa()
     tuned_bwd_device_ok = _flex_tuned_bwd_device_ok()
     small_smem_device_ok = _flex_small_smem_device_ok()
     small_smem_autocasts = small_smem_device_ok and _flex_autocasts_cuda_inputs()
@@ -1633,6 +1718,10 @@ def _wrap_flex_attention_forward(flex_attention_forward):
                 kwargs["attention_mask"] = _causal_block_mask(query, key)
         elif _FLEX_MASKLESS_SDPA_ENABLED:
             _count_flex_reroute("flex")
+        if short_rows_to_sdpa:
+            output = _short_row_sdpa_forward(module, query, key, value, args, kwargs)
+            if output is not None:
+                return output
         requested = kwargs.get("kernel_options") or {}
         if not isinstance(requested, dict):
             requested = dict(requested)
@@ -5133,6 +5222,8 @@ def _trainer_marking_wrapper(original, when):
             _mark_trainer_models(self)
         elif when == "result" and isinstance(output, torch.nn.Module):
             _mark_unsloth_model(output)
+            from .loader_utils import refuse_training_all_cpu_load
+            refuse_training_all_cpu_load(output, getattr(self, "args", None))
         return output
 
     wrapper._unsloth_marks_models = True
@@ -5563,6 +5654,9 @@ def _broken_xformers_notice(
         return ""
     if own_guard:
         return text
+    # Plain `pip install` gets xformers 0.0.36+ with no kernels and an empty mslk: nothing is broken.
+    if isinstance(error, AttributeError) and "memory_efficient_attention" in text:
+        return ""
     return (
         f"Unsloth: xformers does not load with torch {torch_version}, using {fallback} "
         "(UNSLOTH_ENABLE_LOGGING=1 for the fix)."
@@ -12807,8 +12901,9 @@ def _prepare_model_for_qat(
     _reregister_unowned_require_grads_hooks(model, all_embeddings, unowned_require_grads)
     _patch_microscaling_qat_forwards(model)
     # fp8 fake quant backward: torchao rounds the gradient to float8 (zero / NaN); see _qat_fp8_ste.py.
-    from ._qat_fp8_ste import install_float8_fake_quant_ste
+    from ._qat_fp8_ste import install_float8_fake_quant_ste, keep_qat_dtype_tables_traceable
 
+    keep_qat_dtype_tables_traceable()
     install_float8_fake_quant_ste(model)
     # torchao swaps only Linear / Embedding: packed 3-D MoE expert stacks get their own weight fake quant.
     from .qat_expert_stacks import prepare_expert_stacks_for_qat
@@ -13617,10 +13712,19 @@ def _foreign_cuda_bytes(device):
 
 
 def _shares_host_memory(device):
-    """ROCm integrated GPU whose device memory is host RAM, so any program's allocations lower free memory."""
+    """Integrated GPU (AMD APU, or NVIDIA DGX Spark / Jetson on Linux) whose device memory is host RAM, so any
+    program's allocations lower free memory. An APU with a large BIOS carve-out has memory of its own."""
+    import platform, sys
     try:
-        if not getattr(torch.version, "hip", None) or device.type != "cuda":
+        if device.type != "cuda":
             return False
+        if not getattr(torch.version, "hip", None):
+            # RTX Spark on Windows: half the RAM is set aside for the GPU, and host programs do not lower CUDA's free
+            # memory (measured: 109.5 of 109.7 GiB free with 13 GiB of host RAM in use).
+            if sys.platform == "win32" or "microsoft" in platform.release().lower():
+                return False
+            if is_rocm_torch(torch):
+                return False  # a ROCm build that hides its version: its carve-out would not be read
         from unsloth_zoo.integrated_device import device_shares_host_memory
 
         index = torch.cuda.current_device() if device.index is None else device.index
@@ -15533,6 +15637,15 @@ def _memory_fraction(device):
         return 1.0
 
 
+def _host_embedding_saves_nothing(model, device, need):
+    """Whether host RAM is no better place for an embedding while `need` bytes are not free: on a GPU that shares its
+    memory with the CPU the copy takes the same RAM. It still helps under a max_memory or memory fraction cap."""
+    if not _shares_host_memory(device) or _offload_device_caps(model):
+        return False
+    free = torch.cuda.mem_get_info(device)[0] + torch.cuda.memory_reserved(device)
+    return free - torch.cuda.memory_allocated(device) < need
+
+
 def offload_embedding_if_tight(
     model,
     seq_len = None,
@@ -15554,6 +15667,8 @@ def offload_embedding_if_tight(
     reserve, _ = _training_reserve_bytes(model, seq_len, trainable = not at_load)
     if _offload_free_bytes(model, [weight.device])[weight.device] >= reserve:
         return False
+    if _host_embedding_saves_nothing(model, weight.device, reserve):
+        return False
     return _offload_embedding_for_room(model, require_frozen = not at_load)
 
 
@@ -15568,7 +15683,10 @@ def embedding_tight_at_load(
         return None
     try:
         reserve, _ = _training_reserve_bytes(model, seq_len, trainable = False)
-        return usable_cuda_bytes(device) - nbytes < reserve
+        usable = usable_cuda_bytes(device)
+        if _host_embedding_saves_nothing(model, device, reserve + nbytes):
+            return usable < nbytes  # the move holds both copies for a moment
+        return usable - nbytes < reserve
     except Exception:
         return None
 

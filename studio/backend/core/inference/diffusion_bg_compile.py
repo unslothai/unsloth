@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import functools
 import hashlib
 import json
 import os
@@ -1988,6 +1989,127 @@ class BackgroundCompile:
             "pause_wait_s": round(self.pause_wait_s, 3),
             "error": self.error,
         }
+
+
+def stop_between(modules: Any, halt: Callable[..., None]) -> Callable[[], None]:
+    """Call ``halt()`` before each module runs; returns the restore, after which ``halt`` never runs.
+    A compiled module gets it around its compiled call: a hook would become part of the graph,
+    and the next image would compile everything again."""
+    undo: list = []
+    active = [True]
+    for module in modules or ():
+        inner = getattr(module, "_compiled_call_impl", None)
+        if inner is None:
+            undo.append(module.register_forward_pre_hook(halt).remove)
+            continue
+
+        @functools.wraps(inner)
+        def call(
+            *args: Any,
+            _inner: Any = inner,
+            **kwargs: Any,
+        ) -> Any:
+            if active:
+                halt()
+            return _inner(*args, **kwargs)
+
+        module._compiled_call_impl = call
+
+        def restore(
+            _module: Any = module,
+            _call: Any = call,
+            _inner: Any = inner,
+        ) -> None:
+            if _module._compiled_call_impl is _call:
+                _module._compiled_call_impl = _inner
+
+        undo.append(restore)
+
+    def restore_all() -> None:
+        active.clear()
+        while undo:
+            undo.pop()()
+
+    return restore_all
+
+
+# Int8 models with LoRAs baked in at load only: a dense one would reload for its first LoRA
+# and redo it all a second later.
+AFTER_LOAD_ENV = "UNSLOTH_DIFFUSION_COMPILE_AFTER_LOAD"
+_AFTER_LOAD_IDLE_S = 1.0
+_AFTER_LOAD_POLL_S = 0.25
+_AFTER_LOAD_TRIES = 3
+_AFTER_LOAD_PASS = threading.Lock()
+
+
+def wait_after_load_pass(timeout: float = 10.0) -> None:
+    """Stop the pass and wait until it lets go of its model. Each turn stops it again: a render it starts now would
+    wait for the slot the teardown holds."""
+    from . import diffusion_batch_idle_race as batch_idle_race
+
+    deadline = time.monotonic() + timeout
+    while not _AFTER_LOAD_PASS.acquire(timeout = 0.05):
+        if time.monotonic() >= deadline:
+            return
+        batch_idle_race.activity()
+    _AFTER_LOAD_PASS.release()
+
+
+def after_load_enabled() -> bool:
+    raw = (os.environ.get(AFTER_LOAD_ENV) or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def after_load(
+    backend: Any,
+    state: Any,
+    logger: Any = None,
+) -> Optional[threading.Thread]:
+    if not after_load_enabled():
+        return None
+    ref = weakref.ref(state)
+    del state
+
+    def one_pass() -> bool:
+        live = ref()
+        return live is None or bool(backend.after_load_pass(live))
+
+    def run() -> None:
+        quiet_since = time.monotonic()
+        tries = 0
+        while tries < _AFTER_LOAD_TRIES:
+            time.sleep(_AFTER_LOAD_POLL_S)
+            live = ref()
+            ready = None if live is None else backend.after_load_ready(live)
+            del live
+            if ready is None:
+                return
+            if not ready:
+                quiet_since = time.monotonic()
+            elif time.monotonic() - quiet_since >= _AFTER_LOAD_IDLE_S:
+                tries += 1
+                with _AFTER_LOAD_PASS:
+                    # Caught in here: the error's frames hold the model.
+                    try:
+                        done = one_pass()
+                    except Exception as exc:  # noqa: BLE001 - the images compile as they did
+                        done = True
+                        if logger is not None:
+                            logger.warning(
+                                "diffusion.bg_compile: the pass after the load stopped: %s: %s",
+                                type(exc).__name__,
+                                exc,
+                            )
+                if done:
+                    return
+                quiet_since = time.monotonic()
+
+    from utils.account_context import account_thread
+
+    # As the account that loaded the model: its LoRA files are looked up again for the pass.
+    thread = account_thread(target = run, name = "unsloth-compile-after-load", daemon = True)
+    thread.start()
+    return thread
 
 
 def select_module(

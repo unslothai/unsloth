@@ -2601,7 +2601,10 @@ def test_the_memory_watchdog_also_stops_a_child_in_its_own_session(tmp_path):
         def stopped():
             # The child can exit between a pid_exists() check and the Process() lookup; gone counts as stopped.
             try:
-                return psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE
+                return psutil.Process(child_pid).status() in (
+                    psutil.STATUS_ZOMBIE,
+                    psutil.STATUS_DEAD,
+                )
             except psutil.NoSuchProcess:
                 return True
 

@@ -1470,6 +1470,9 @@ def _hf_static_varlen(layer, hidden_states, kwargs):
     the graph decision and the graph key (the compiled region gets them in _run otherwise)."""
     if not (_PACKED_GRAPHS and _HF_PACKED_GRAPHS):
         return kwargs
+    # Auto mode never records graphs on ROCm: joining there only raises the first step's peak memory.
+    if _CUDAGRAPH_MODE != "on" and is_rocm_torch(torch):
+        return kwargs
     module = sys.modules.get(_PACKED_MODULE)
     static = getattr(module, "block_varlen_static", None)
     if static is None or getattr(module, "BLOCK_VARLEN_KWARG", None) != _HF_VARLEN_KWARG:
@@ -5558,8 +5561,19 @@ def _shared_kv_scratch(layer, kwargs):
         scratch = type(shared)()
     except Exception:
         return kwargs, None
+    if "MistralLarge4" in type(attn).__name__:
+        _create_mistral_large4_kv_state(shared)
     _carry_shared_kv_side_state(shared, scratch)
     return {**kwargs, "shared_kv_states": scratch}, (shared, scratch)
+
+
+def _create_mistral_large4_kv_state(shared):
+    """unsloth_zoo creates it on the first writer's dict. Inside the block that is the scratch, so the readers never saw
+    it and the writers lost their K/V gradients under reentrant checkpointing."""
+    zoo = sys.modules.get("unsloth_zoo.temporary_patches.mistral_large4")
+    create = getattr(zoo, "_mistral_large4_kv_state", None)
+    if create is not None and hasattr(shared, "__dict__"):
+        create(shared)
 
 
 # unsloth_zoo's Gemma 3n reentrant-checkpoint gradient leaves: a UserDict attribute (transformers 5.23+), else a dict item.

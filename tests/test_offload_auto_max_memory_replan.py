@@ -162,8 +162,18 @@ def test_both_loaders_record_the_max_memory(loader):
     assert "planner_kwargs_with_max_memory" in ast.get_source_segment(src, calls[0])
 
 
-def _embedding_check(caps, held, card_free, reserve):
-    """offload_embedding_if_tight against a faked card: `held` bytes allocated, `card_free` usable, a `reserve` step."""
+def _embedding_check(
+    caps,
+    held,
+    card_free,
+    reserve,
+    shared = False,
+    fraction_free = None,
+    table = None,
+):
+    """offload_embedding_if_tight against a faked card: `held` bytes allocated, `card_free` usable, a `reserve` step.
+    `shared`: device memory is host RAM; `fraction_free`: usable under a memory fraction; `table`: ask
+    embedding_tight_at_load about a table of that size instead."""
     import torch
 
     ns = {"_OFFLOAD_EMBEDDING_AUTO": "auto"}
@@ -171,7 +181,9 @@ def _embedding_check(caps, held, card_free, reserve):
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in CAP_NAMES + (
             "_wrapper_chain",
+            "_host_embedding_saves_nothing",
             "offload_embedding_if_tight",
+            "embedding_tight_at_load",
         ):
             exec(ast.get_source_segment(base.SRC, node), ns)
     moved = []
@@ -181,11 +193,14 @@ def _embedding_check(caps, held, card_free, reserve):
                 is_available = lambda: True,
                 current_device = lambda: 0,
                 memory_allocated = lambda device = None: held,
+                memory_reserved = lambda device = None: held,
+                mem_get_info = lambda device = None: (card_free, CARD),
             ),
             device = torch.device,
         ),
+        _shares_host_memory = lambda device: shared,
         estimate_training_reserve_bytes = object(),
-        usable_cuda_bytes = lambda device: card_free,
+        usable_cuda_bytes = lambda device: card_free if fraction_free is None else fraction_free,
         _training_reserve_bytes = lambda *a, **k: (reserve, None),
         _offload_embedding_for_room = lambda model, **k: moved.append(model) or True,
     )
@@ -196,6 +211,8 @@ def _embedding_check(caps, held, card_free, reserve):
     )
     if caps is not None:
         model.__dict__["_unsloth_offload_max_memory"] = caps
+    if table is not None:
+        return ns["embedding_tight_at_load"](model, table, weight.device)
     return ns["offload_embedding_if_tight"](model), moved
 
 
@@ -208,3 +225,22 @@ def test_embedding_auto_offload_honours_the_load_max_memory():
     assert offloaded and len(moved) == 1
     # A cap with room keeps it on the GPU.
     assert _embedding_check({0: 12 * gib}, 5 * gib, 30 * gib, 4 * gib) == (False, [])
+
+
+def test_embedding_stays_when_the_gpu_shares_its_memory_with_the_cpu():
+    gib = 2**30
+    tight = (None, 5 * gib, 3 * gib, 4 * gib)
+    assert _embedding_check(*tight)[0]  # a card of its own: host RAM is extra room
+    # The copy in host RAM takes the same bytes, and every step would copy the rows across.
+    assert _embedding_check(*tight, shared = True) == (False, [])
+    # Caps the caller set still count: max_memory, and a memory fraction with RAM to spare outside it.
+    assert _embedding_check({0: 8 * gib}, 5 * gib, 30 * gib, 4 * gib, shared = True)[0]
+    assert _embedding_check(None, 5 * gib, 30 * gib, 4 * gib, shared = True, fraction_free = gib)[0]
+
+
+def test_gguf_embedding_goes_to_a_gpu_that_shares_its_memory_with_the_cpu():
+    gib = 2**30
+    check = lambda free, **kw: _embedding_check(None, 0, free, 4 * gib, table = 2 * gib, **kw)
+    assert [check(free) for free in (gib, 5 * gib, 7 * gib)] == [True, True, False]
+    # Only a table that cannot be copied at all stays where it was decoded.
+    assert [check(free, shared = True) for free in (gib, 5 * gib, 7 * gib)] == [True, False, False]
