@@ -1261,16 +1261,11 @@ def _zoo_seq_idx_conv():
 
 
 def _seq_idx_short_conv(fn):
-    """LFM2's hub conv `fn`, with packed calls sent to a kernel that takes seq_idx. Without the causal_conv1d
-    package, off CUDA and while compiling the hub wrapper runs a torch conv that raises on seq_idx or drops it."""
-    closure = _hub_closure(fn)
-    kernel, zoo_conv = closure.get("implementation"), _zoo_seq_idx_conv()
-    if zoo_conv is None or _is_unsloth_seq_idx_conv(kernel):
+    """LFM2's hub conv `fn`, with packed calls sent to a conv that takes seq_idx: the hub wrapper runs a torch
+    conv that raises on it or drops it, without the causal_conv1d package, off CUDA and while compiling."""
+    zoo_conv = _zoo_seq_idx_conv()
+    if zoo_conv is None:
         return fn
-    if kernel is closure.get("torch_function") or "seq_idx" not in closure.get(
-        "applicable_params", ()
-    ):
-        kernel = None
 
     @wraps(fn)
     def causal_conv1d_fn(
@@ -1284,13 +1279,6 @@ def _seq_idx_short_conv(fn):
         if seq_idx is None:
             return fn(hidden_states, weight, bias, activation = activation, **kwargs)
         dilation = kwargs.get("dilation", 1)
-        if (
-            kernel is not None
-            and dilation == 1
-            and hidden_states.is_cuda
-            and not torch.compiler.is_compiling()
-        ):
-            return kernel(hidden_states, weight, bias, activation = activation, seq_idx = seq_idx)
         return zoo_conv(hidden_states, weight, bias, activation, seq_idx, dilation = dilation)
 
     return causal_conv1d_fn
