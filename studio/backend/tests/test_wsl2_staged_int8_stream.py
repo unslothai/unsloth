@@ -586,6 +586,23 @@ def test_native_linux_ignores_the_video_switch(monkeypatch):
     assert not dm._pinned_memory_capped()
 
 
+@pytest.mark.parametrize("version, pins", [(WSL2, False), (NATIVE, True)])
+def test_the_ltx25_encoder_worker_is_a_video_load_too(monkeypatch, version, pins):
+    from core.inference import video_ltx25_te_worker as worker
+
+    _kernel(monkeypatch, version)
+    # a new process: nothing has set the switch there
+    monkeypatch.setattr(
+        dm, "_exact_pin_supported", lambda device = None: not dm._pinned_memory_capped()
+    )
+    monkeypatch.setattr(worker, "_pin_fits_twice", lambda tensors, widened = 0: True)
+    monkeypatch.setattr(dm, "_pin_host_weights", lambda *args, **kwargs: 7)
+    model = torch.nn.Linear(4, 4)
+    assert worker._pin_host_copy(model, {"device": "cuda:0", "resident": False}) == (
+        7 if pins else 0
+    )
+
+
 def test_the_load_entries_set_the_switch(monkeypatch):
     from core.inference import video as vmod
 
