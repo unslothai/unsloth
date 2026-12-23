@@ -211,7 +211,6 @@ class TestConsentGate:
         (model / "config.json").write_text(
             '{"auto_map":{"AutoModel":"outside/impl--modeling_remote.M"}}'
         )
-        # Named like an external key, but the model's own file.
         (model / "own" / "repo--local.py").write_text("X = 1\n")
         remote = tmp_path / "modeling_remote.py"
         remote.write_text(_HIGH["modeling_persist.py"])

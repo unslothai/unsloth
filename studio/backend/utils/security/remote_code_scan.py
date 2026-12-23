@@ -540,8 +540,6 @@ def remote_code_fingerprint(files: dict[str, str]) -> str:
 
 
 class RemoteCodeFiles(dict):
-    """{filename: content}, remembering which files came from another repo's ``auto_map`` code."""
-
     def __init__(self):
         super().__init__()
         # key -> (repo, filename there); an own file may be named "a/b--c.py", so the key cannot tell.

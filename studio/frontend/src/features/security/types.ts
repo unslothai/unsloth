@@ -20,7 +20,6 @@ export interface RemoteCodeFinding {
   snippet?: RemoteCodeSnippetRow[];
 }
 
-/** Python files the scan read from one place: a Hub repo id or a local folder. */
 export interface RemoteCodeSource {
   source: string;
   files: string[];

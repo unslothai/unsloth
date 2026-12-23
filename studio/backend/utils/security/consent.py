@@ -61,7 +61,6 @@ class RemoteCodeDecision:
     findings: list = field(default_factory = list)
     approvable: bool = True  # False for a hard block (user cannot override)
     block_cause: Optional[str] = None
-    # Every Python file the scan read: [{"source": repo id or folder, "files": [...]}].
     code_sources: list = field(default_factory = list)
 
     def blocked_message(self, subject: str = "Model") -> str:
@@ -280,7 +279,6 @@ def _managed_refusal(primary: str) -> RemoteCodeDecision:
 
 
 def _shown_source(target: str) -> str:
-    """Where a target's own files are: the scan of a local config file reads the folder around it."""
     from pathlib import Path
 
     from utils.paths import is_local_path, normalize_path
@@ -293,7 +291,6 @@ def _shown_source(target: str) -> str:
 
 
 def _code_sources(origins: dict) -> list:
-    """Groups ``{fingerprint key: (source, file)}`` by source; a repo reached twice is listed once."""
     grouped: dict = {}
     for source, filename in origins.values():
         entry = grouped.setdefault(_fingerprint_target_key(source), (source, set()))
@@ -302,7 +299,6 @@ def _code_sources(origins: dict) -> list:
 
 
 def _readable_findings(findings: list, origins: dict, *, name_source: bool) -> list:
-    """Replaces each finding's fingerprint key with the file it stands for."""
     for finding in findings:
         if finding["file"] in origins:
             source, filename = origins[finding["file"]]

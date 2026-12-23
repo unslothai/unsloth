@@ -2016,7 +2016,6 @@ async def scan_model_remote_code(
 
 
 def _shorten_local_sources(payload: dict) -> None:
-    """An API key caller gets a local folder's name, not its path."""
     for entry in payload["code_sources"]:
         source = entry["source"]
         if not is_local_path(source):
