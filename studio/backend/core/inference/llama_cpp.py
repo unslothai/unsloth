@@ -12595,6 +12595,9 @@ _QWEN4_RESIDENT_N_UBATCH = 2048
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
 _RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
 _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
+# From this context on, 2048 with the one-bit selection mask needs less VRAM than 512 with today's fp16 mask
+# (R9700 peak: 174 MiB less at 190,720 cells, 418 at 243,456, but 48 more at 131,072). Below it today's gate decides.
+_HIP_BIT_MASK_UBATCH_MIN_CTX = 190720
 # An Auto context may shrink for the resident micro-batch, keeping at least this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
@@ -15736,6 +15739,66 @@ _KV_LEND_KEEP_SETS = (
 )
 
 
+# Prompt kernels of the ROCm library with fp16 matrix instructions. One R9700 (gfx1201), Qwen4-35B-A3B UD-Q4_K_XL whole on
+# the card at the same context: 8K / 32K prompts 3,559 / 3,301 -> 6,611 / 6,398 tok/s with less VRAM, decode within 1%,
+# KLD against an fp32 reference lower than before at 8K, 32K and 128K. One switch turns all of them off.
+_HIP_PROMPT_KERNELS_SWITCH = "UNSLOTH_HIP_PROMPT_KERNELS"
+_HIP_PROMPT_KERNELS_ARCHS = frozenset({"gfx1201"})
+_HIP_QWEN4_PROMPT_KERNELS = (
+    "GGML_HIP_MOE_FFN_WMMA",
+    "GGML_HIP_GDN_CHUNK16",
+    "GGML_HIP_LI_WMMA",
+    "GGML_HIP_MM_F32_WMMA",
+)
+_QSA_BIT_MASK_ENV = "LLAMA_QSA_BIT_MASK"
+_QSA_BIT_MASK_SWITCH = "UNSLOTH_QSA_BIT_MASK"
+_HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
+
+
+def _hip_prompt_kernels_on() -> bool:
+    """Measured on Linux only."""
+    return sys.platform.startswith("linux") and _moe_switch(_HIP_PROMPT_KERNELS_SWITCH) != "off"
+
+
+def _hip_prompt_kernels_resident(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured only with the whole model on the card."""
+    return _hip_prompt_kernels_on() and _argv_fully_gpu_resident(cmd, env)
+
+
+def _hip_prompt_fa_512_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _hip_prompt_kernels_resident(cmd, env) and _cpu_fa_f16_kv_on(cmd, env)
+
+
+def _hip_libs_have_bit_mask(lib_dir: Optional[Path]) -> bool:
+    """Both halves of the one-bit selection mask: libllama builds it, the ROCm attention kernel reads it."""
+    return (
+        _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _QSA_BIT_MASK_ENV)
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _QSA_COMPACT_ALLFIT_ENV)
+        and _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["hip"], _HIP_FA_256_GROUP_ENV)
+    )
+
+
+def _hip_bit_mask_env_free(env: Mapping[str, str]) -> bool:
+    """The mask does nothing without the compact indexer, which the row adds only when it sets the mask itself."""
+    if _QSA_COMPACT_INDEXER_ENV in env:
+        return env[_QSA_COMPACT_INDEXER_ENV] == "1" and env.get(_QSA_BIT_MASK_ENV, "1") == "1"
+    return _QSA_BIT_MASK_ENV not in env and _moe_switch(_QWEN4_QSA_COMPACT_ENV) != "off"
+
+
+def _hip_bit_mask_argv_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured with one slot, flash attention and F16 K/V. The plan and the spawn both ask here."""
+    return (
+        _hip_prompt_kernels_resident(cmd, env)
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _cpu_fa_f16_kv_on(cmd, env)
+        and _hip_bit_mask_env_free(env)
+    )
+
+
+def _hip_qsa_bit_mask_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _hip_bit_mask_argv_ok(cmd, env) and _hip_libs_have_bit_mask(_llama_lib_dir(cmd[0]))
+
+
 # llama.cpp's verdict on LLAMA_KV_LEND at context creation ("<func>: KV lend: on, ..." / "<func>: KV lend off: <reason>").
 _KV_LEND_STATUS_RE = re.compile(
     r"^(?:[A-Z] )?(?:\d+\.\d+\.\d+\.\d+ [A-Z] )?\w+: KV lend(?:: on\b| off: )"
@@ -16144,6 +16207,65 @@ _PIN_OPT_INS = (
         # not gpu_only: a chat-only install plans this APU without a GPU count
         when = lambda cmd, env: not _args_keep_target_on_cpu(cmd, env),
         hip_archs = frozenset({"gfx1151"}),
+    ),
+    *(
+        _PinOptIn(
+            name,
+            name.replace("GGML_", "UNSLOTH_"),
+            _GGML_GPU_LIB_GLOBS["hip"],
+            _QWEN4_ARCHS,
+            backends = frozenset({"rocm"}),
+            when = _hip_prompt_kernels_resident,
+            gpu_only = True,
+            hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
+        )
+        for name in _HIP_QWEN4_PROMPT_KERNELS
+    ),
+    _PinOptIn(
+        "GGML_HIP_HC_UPMIX",
+        "UNSLOTH_HIP_HC_UPMIX",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        requires = ("GGML_HIP_HC_PROMPT_FUSE",),
+        when = _hip_prompt_kernels_resident,
+        gpu_only = True,
+        hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
+    ),
+    _PinOptIn(
+        _QSA_BIT_MASK_ENV,
+        _QSA_BIT_MASK_SWITCH,
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _hip_qsa_bit_mask_ok,
+        gpu_only = True,
+        sets = ((_QSA_COMPACT_INDEXER_ENV, "1"),),
+        hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
+    ),
+    _PinOptIn(
+        _HIP_FA_256_GROUP_ENV,
+        "UNSLOTH_HIP_FA_256_GROUP",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        requires = (_QSA_BIT_MASK_ENV,),
+        when = _hip_prompt_kernels_resident,
+        gpu_only = True,
+        hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
+    ),
+    # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
+    # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.
+    _PinOptIn(
+        "GGML_HIP_FA_512_GROUP",
+        "UNSLOTH_HIP_FA_512_GROUP",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _GEMMA4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _hip_prompt_fa_512_ok,
+        gpu_only = True,
+        expert_cpu_types = frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K}),
+        hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
     ),
     # Measured on Gemma 4 with MTP only; Inkling (looped layers) gained < 3%.
     _PinOptIn(
@@ -18747,6 +18869,7 @@ class LlamaCppBackend:
         self._qsa_kv_rows_ids: frozenset = frozenset()
         self._qsa_compact: bool = False
         self._metal_ubatch_raise: bool = False
+        self._hip_ubatch_raise: bool = False
         self._moe_reduce_inplace: bool = False
         self._inkling2_seqs: bool = False
         self._inkling2_one_slot: bool = False
@@ -33546,7 +33669,9 @@ class LlamaCppBackend:
         env: Optional[Mapping[str, str]] = None,
     ) -> Optional[int]:
         if getattr(self, "_architecture", None) != "qwen4exp" or not (
-            getattr(self, "_qsa_compact", False) or getattr(self, "_metal_ubatch_raise", False)
+            getattr(self, "_qsa_compact", False)
+            or getattr(self, "_metal_ubatch_raise", False)
+            or getattr(self, "_hip_ubatch_raise", False)
         ):
             return None
         if not caps.get("supports_spec_draft_n_ubatch"):
@@ -33579,6 +33704,53 @@ class LlamaCppBackend:
         if arch in _INKLING2_ARCHS:
             return int(n_parallel) > 1 and getattr(self, "_inkling2_seqs", False)
         return False
+
+    def _hip_bit_mask_raise(
+        self,
+        binary: Optional[str],
+        *,
+        gpu_ids: Sequence[int],
+        gpu_count: int,
+        n_ctx: int,
+        n_parallel: int,
+        flash_attn: bool,
+        extra_args: Optional[Iterable[str]],
+        cache_type_kv: Optional[str],
+        env: Mapping[str, str],
+    ) -> bool:
+        """Whether a Qwen4 launch planned at --ubatch-size 512 may read prompts at 2048 without taking more VRAM than
+        planned: the spawn then sets the one-bit selection mask (_hip_qsa_bit_mask_ok), which frees more than that costs."""
+        argv = [
+            "--fit",
+            "off",
+            "--parallel",
+            str(int(n_parallel)),
+            "--flash-attn",
+            "on" if flash_attn else "off",
+            *(extra_args or ()),
+        ]
+        if (
+            len(gpu_ids) != 1
+            or gpu_count != 1
+            or int(n_ctx) < _HIP_BIT_MASK_UBATCH_MIN_CTX
+            or (cache_type_kv or "f16").strip().lower() != "f16"
+            or _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
+            or any(str(env.get(name) or "").strip() for name in _CTX_OVERRIDE_ENVS)
+            or _moe_switch(_QSA_BIT_MASK_SWITCH) == "off"
+            or not _hip_bit_mask_argv_ok(argv, env)
+        ):
+            return False
+        try:
+            if self._mtp_draft_gpu_backend(binary) != "rocm":
+                return False
+            gfx = self._rocm_arch_by_physical_id().get(gpu_ids[0]) or (
+                _hip_listed_arch_for_load(binary, env) if gpu_ids[0] == 0 else None
+            )
+            return gfx in _HIP_PROMPT_KERNELS_ARCHS and _hip_libs_have_bit_mask(
+                _llama_lib_dir(binary)
+            )
+        except Exception:  # noqa: BLE001 -- unknown build or card: today's launch
+            return False
 
     def _qsa_rows_replace_mask(
         self,
@@ -42062,6 +42234,7 @@ class LlamaCppBackend:
             self._preempt_dsv4_pool = bool(_parking_planned and _has_dsv4_pool)
             self._reserves_micro_batch_outputs = self.reserves_micro_batch_outputs(binary)
             self._metal_ubatch_raise = False
+            self._hip_ubatch_raise = False
             try:
                 self._qsa_kv_rows_ids = (
                     self._cuda_ids_running_at_least(binary, _QSA_KV_ROWS_MIN_SM)
@@ -50257,7 +50430,44 @@ class LlamaCppBackend:
                                 _compute_buffer_pipeline,
                                 _compute_buffer_tensor,
                             ) = _pre_raise
-                            if _res_grows:
+                            if (
+                                _res_grows
+                                and _res_arch == "qwen4exp"
+                                and _res_ub_switch == "auto"
+                                and not _res_by_opt_in
+                                and self._hip_bit_mask_raise(
+                                    binary,
+                                    gpu_ids = [g[0] for g in _res_on],
+                                    gpu_count = len(_detected_gpus or ()),
+                                    n_ctx = effective_ctx,
+                                    n_parallel = int(n_parallel or 1),
+                                    flash_attn = planned_flash_attn,
+                                    extra_args = extra_args,
+                                    cache_type_kv = cache_type_kv,
+                                    env = os.environ,
+                                )
+                            ):
+                                self._hip_ubatch_raise = True
+                                if _mtp_will_engage and not self._qwen4_pinned_draft_n_ubatch(
+                                    server_caps, extra_args, os.environ
+                                ):
+                                    self._hip_ubatch_raise = False
+                            if self._hip_ubatch_raise:
+                                # The plan keeps the prices of 512, an upper bound for this launch.
+                                n_batch, n_ubatch = _res_n_batch, _res_n_ubatch
+                                self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
+                                logger.info(
+                                    "%s on GPU: --ubatch-size %s -> %s for faster prompt processing at the same "
+                                    "context; the one-bit selection mask frees more VRAM than it takes "
+                                    "(%s=0 or %s=off keeps %s).",
+                                    _res_label,
+                                    _res_from,
+                                    n_ubatch,
+                                    _HIP_PROMPT_KERNELS_SWITCH,
+                                    _res_env,
+                                    _res_from,
+                                )
+                            elif _res_grows:
                                 logger.info(
                                     "%s on GPU: keeping --ubatch-size %s; %s (+%.0f MiB "
                                     "compute buffer) would need %.0f MiB of a %.0f MiB GPU budget "
