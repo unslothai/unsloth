@@ -113,7 +113,17 @@ class DiffusionTrainer(UnslothTrainer):
         self.diffusion_profile = profile
         self._diffusion_metrics = defaultdict(list)
         diffusion_compile_mode(args)  # reject a bad value before any work
+        args._unsloth_noise_rank = None  # args from an earlier run may still carry one
         super().__init__(model, args, *pos, **kwargs)
+        if args.world_size > 1:
+            # Tensor parallel peers hold the same rows, so they must also share their noise.
+            layout = getattr(self.accelerator, "parallelism_config", None)
+            peers = layout.non_data_parallel_size if layout is not None else 1
+            ranks, rank = self.accelerator.__dict__.get("_unsloth_tp_data") or (
+                args.world_size // peers,
+                args.process_index // peers,
+            )
+            self.args._unsloth_noise_rank = rank if ranks > 1 else None
         # A globally normalized loss already includes gradient accumulation in its denominator.
         self.model_accepts_loss_kwargs = self._uses_global_masked_tokens()
         if diffusion_compile_mode(args) == "full" and profile.compile_backbone:
