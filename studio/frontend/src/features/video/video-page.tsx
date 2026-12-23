@@ -3007,6 +3007,12 @@ function VideoGenerator({
         pendingEvicted.current = [];
         dismissLoadFailureToasts();
         toast.success("Model loaded", evictedToastOptions(evicted));
+        if (loaded.load_notice) {
+          toast.warning("Damaged model file", {
+            description: loaded.load_notice,
+            duration: 15000,
+          });
+        }
         setBusy(null);
         quantRevert.current?.commitRecipeClaim?.();
         quantRevert.current = null;
