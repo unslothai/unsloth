@@ -446,7 +446,7 @@ def track(cancel: Any) -> None:
 
 
 def tracked(cancel: Any) -> bool:
-    """Whether ``cancel`` is a render Studio started itself (the race's), not a user's."""
+    """Whether ``cancel`` is a render Studio started itself, not a user's."""
     with _COND:
         return cancel in _RENDERS
 
