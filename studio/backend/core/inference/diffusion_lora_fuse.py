@@ -186,6 +186,8 @@ def fuse(
         return False
     import torch
 
+    from .lora_rounding import round_merged
+
     device = plan[0][2].device
     if any(w.device != device for _l, _a, w in plan):
         return False
@@ -223,8 +225,9 @@ def fuse(
                 d = _delta_fp32(layer, adapter)
                 delta = d if delta is None else delta + d
             with torch.no_grad():
-                # W + scale * (B @ A) in fp32, rounded to the weight dtype once (as a weight-patching loader does)
-                weight.copy_((weight.float() + delta).to(weight.dtype))
+                # W + scale * (B @ A) in fp32, rounded to the weight dtype once
+                merged = weight.float() + delta
+                weight.copy_(round_merged(merged, weight, weight.dtype, str(len(entries))))
             layer.merged_adapters = list(active)
             entries.append((layer, weight, backup))
         _sync(device)

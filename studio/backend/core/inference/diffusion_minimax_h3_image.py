@@ -31,7 +31,6 @@ import os
 import sys
 import time
 import types
-import zlib
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -6126,22 +6125,6 @@ def native_lora_deltas(deltas: dict, heads: int, head_dim: int) -> dict:
     return out
 
 
-def _round_at_random(w: Any, dtype: Any, seed: int) -> Any:
-    """Float32 ``w`` in ``dtype``, each value rounded to one of its two neighbours with the odds of their distance: the
-    mean stays ``w``. Rounding to the nearest returns the old weight for every change below half a step."""
-    import torch
-
-    near = w.to(dtype)
-    if near.dtype == w.dtype:
-        return near
-    toward = torch.where(near.float() > w, -math.inf, math.inf).to(dtype)
-    other = torch.nextafter(near, toward)
-    odds = (w - near.float()) / (other.float() - near.float())
-    generator = torch.Generator(device = w.device).manual_seed(seed)
-    draw = torch.rand(w.shape, device = w.device, generator = generator)
-    return torch.where(draw < odds, other, near)
-
-
 def merge_lora_deltas_(
     state: dict,
     deltas: dict,
@@ -6151,8 +6134,10 @@ def merge_lora_deltas_(
 ) -> set:
     """Add ``scale * B @ A`` (float32, on ``device``) to every ``<module>.weight`` of ``state`` a delta names; returns the
     merged module paths. Runs on the dense weights before any quantization. A LoRA's change is often smaller than the
-    16-bit step of the weight, so the sum stays float32 for a quantizer (``keep_float32``) and is else rounded at random."""
+    16-bit step of the weight: the sum stays float32 for a quantizer (``keep_float32``), else ``round_merged`` stores it."""
     import torch
+
+    from .lora_rounding import round_merged
 
     merged = set()
     for key in list(state):
@@ -6172,7 +6157,7 @@ def merge_lora_deltas_(
                 )
             w.addmm_(b.to(dev, torch.float32), a.to(dev, torch.float32), alpha = float(scale))
         if not keep_float32:
-            w = _round_at_random(w, weight.dtype, seed = zlib.crc32(module.encode()))
+            w = round_merged(w, weight, weight.dtype, module)
         state[key] = w.to(weight.device)
         merged.add(module)
     return merged

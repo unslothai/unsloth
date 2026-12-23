@@ -146,7 +146,8 @@ def _requant_(module: Any, kind: str, group: int, w: Any, seed: int) -> None:
 
     weight = module.weight
     if kind == "dense":
-        weight.data.copy_(w.to(weight.dtype))
+        from .lora_rounding import round_merged
+        weight.data.copy_(round_merged(w, weight.data, weight.dtype, str(seed)))
         return
     if group:
         from .diffusion_convrot import build_convrot_hadamard
