@@ -21,11 +21,11 @@ import {
 } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
+import { ChevronRightDoubleStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
-  ArrowRightDoubleIcon,
   Edit03Icon,
   StarIcon,
 } from "@hugeicons/core-free-icons";
@@ -554,7 +554,7 @@ export function BookmarksBar({ tab }: { tab: BrowserTab | undefined }) {
       {overflow.length > 0 ? (
         <BookmarkMenu
           label={t("browser.bookmarks.more")}
-          icon={ArrowRightDoubleIcon}
+          icon={ChevronRightDoubleStandardIcon}
           bookmarks={overflow}
           tabId={tab?.id}
         />

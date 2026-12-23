@@ -56,6 +56,7 @@ import {
   fileKind,
   formatSize,
 } from "@/features/library";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { type TranslationKey, translate, useLocale, useT } from "@/i18n";
 import {
   downloadFile,
@@ -66,7 +67,6 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import {
-  ArrowLeft01Icon,
   Cancel01Icon,
   Download01Icon,
   FilterMailIcon,
@@ -836,7 +836,7 @@ function ChatFilesContents({
             aria-label={t("chatFiles.summary.back")}
             className={cn(CHAT_FILE_ICON_BUTTON, "-me-1")}
           >
-            <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={1.75} className="size-4" />
+            <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-4" />
           </button>
         ) : null}
         <p className="min-w-0 truncate text-sm font-medium">
