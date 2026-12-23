@@ -266,7 +266,6 @@ export const en = {
       planEmpty: "No task list in this chat yet",
       tasksProgress: "{done} of {total} done",
       planCopy: "Copy as Markdown",
-      planCopied: "Copied",
       planSave: "Save as Markdown",
       planSaveFailed: "Couldn't save the to-dos",
       openResearch: "Open research here",
@@ -283,7 +282,6 @@ export const en = {
       activityFailed: "{count} failed",
       activityFinished: "{count} finished",
       activityClear: "Clear finished",
-      edits: "Changes",
       editsDescription: "Files this chat changed in its project",
       editsEmpty: "No changes in this chat yet",
       editsOpenFailed: "Couldn't open {name}",
@@ -328,7 +326,6 @@ export const en = {
       unmute: "Unmute tab",
       close: "Close",
       closeRight: "Close tabs to the right",
-      reopenClosed: "Reopen closed tab",
       pageOptions: "Page options",
     },
     siteInfo: {
@@ -1037,10 +1034,6 @@ export const en = {
   },
   chatFiles: {
     summary: {
-      activity: "Activity",
-      plan: "To-dos",
-      planProgress: "{done} of {total} done",
-      running: "Running",
       memoryFailed: "Couldn't change memory",
       back: "Back to summary",
       title: "Summary",
@@ -7946,7 +7939,6 @@ export const en = {
       queueStopped: "Prompt queue stopped",
       queueStoppedDescription: "A compare step failed; remaining prompts were not sent.",
       queueProgress: "Prompt {current} / {total}",
-      queuePaused: "Queue paused",
       queuePausedDescription: "The next prompt could not be sent. Resume the queue to try again.",
       messageNotQueued: "Message was not queued",
       messageNotQueuedDescription: "The chat or settings changed. Send it again.",

@@ -916,7 +916,7 @@ def _build_one(job: tuple, device: Any) -> None:
     _launch_rotq(kern, x2, h, q, s, 1, ng, g, bm, bk, per, group, _rotq_warps_for(device), stages)
 
 
-def _build_probe_kernels(device: Any) -> Optional[dict]:
+def _build_probe_kernels(device: Any, stop: Any = None) -> Optional[dict]:
     """Build the probe's kernels on ``parallel_build_workers()`` threads; the probe's own launches then hit Triton's
     cache. Stats ``{"built", "jobs", "threads", "s"}``, or None when off. Never raises (a build that fails here is
     built, and judged, by the probe)."""
@@ -933,6 +933,8 @@ def _build_probe_kernels(device: Any) -> Optional[dict]:
         t0 = time.perf_counter()
 
         def one(job: tuple) -> bool:
+            if stop is not None and stop.is_set():
+                return False
             _WARM.on = True
             try:
                 with torch.cuda.device(device):
@@ -1071,7 +1073,37 @@ def _probe_oom(torch: Any, exc: BaseException) -> bool:
         return False
 
 
-def prepare(device: Any = None) -> bool:
+def _parity_slot(arch: str) -> str:
+    # a probe with the packed kernel off by env never checks it: keep its verdict apart
+    slot = f"parity:{arch}" + (":rotq_rows" if rotq_fast_disabled() or _ROTQ_OVERRIDDEN else "")
+    if any(
+        zero_tail(_mm_cfg(m, k, arch)) for m, k in ((1, 1), (1024, _SHORT_K), (1024, _SHORT_K + 1))
+    ):
+        slot += ":zero_tail"
+    return slot
+
+
+def first_start(device: Any = None) -> bool:
+    """No parity result of this card in this process nor on disk: ``prepare`` will build and probe. Never raises."""
+    if rdna_triton_disabled():
+        return False
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+
+        key = _key(device)
+        arch = _device_gfx_arch(torch, key.index)
+        if key in _STATE["devices"] or not _ARCH.match(arch):
+            return False
+        return _stored_parity(key, _parity_slot(arch)) is None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def prepare(device: Any = None, stop: Any = None) -> bool:
+    """Whether the RDNA kernels run on ``device``, probed once. ``stop`` (an Event) set during the builds ends the call
+    with nothing decided or stored: the next call probes."""
     if rdna_triton_disabled():
         return False
     try:
@@ -1102,15 +1134,7 @@ def prepare(device: Any = None) -> bool:
         elif _ops() is None:
             why = "no torch.library.custom_op"
         else:
-            # a probe with the packed kernel off by env never checks it: keep its verdict apart
-            slot = f"parity:{arch}" + (
-                ":rotq_rows" if rotq_fast_disabled() or _ROTQ_OVERRIDDEN else ""
-            )
-            if any(
-                zero_tail(_mm_cfg(m, k, arch))
-                for m, k in ((1, 1), (1024, _SHORT_K), (1024, _SHORT_K + 1))
-            ):
-                slot += ":zero_tail"
+            slot = _parity_slot(arch)
             stored = _stored_parity(key, slot)
             if stored is not None:
                 why = stored[0]
@@ -1121,7 +1145,10 @@ def prepare(device: Any = None) -> bool:
                 build = None
                 try:
                     from .diffusion_rdna_int8_tile_race import suspended
-                    build = _build_probe_kernels(key)
+
+                    build = _build_probe_kernels(key, stop)
+                    if stop is not None and stop.is_set():
+                        return False
                     with suspended():
                         why = _probe(key)
                 except Exception as exc:  # noqa: BLE001 - a kernel that cannot build keeps the stock path

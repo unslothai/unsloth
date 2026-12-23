@@ -251,7 +251,6 @@ export const zhCN = {
       planEmpty: "此对话中还没有任务列表",
       tasksProgress: "已完成 {done}/{total}",
       planCopy: "复制为 Markdown",
-      planCopied: "已复制",
       planSave: "保存为 Markdown",
       planSaveFailed: "无法保存待办",
       openResearch: "在此打开研究",
@@ -268,7 +267,6 @@ export const zhCN = {
       activityFailed: "{count} 项失败",
       activityFinished: "{count} 项已完成",
       activityClear: "清除已完成",
-      edits: "更改",
       editsDescription: "此对话在其项目中更改的文件",
       editsEmpty: "此对话中还没有更改",
       editsOpenFailed: "无法打开 {name}",
@@ -313,7 +311,6 @@ export const zhCN = {
       unmute: "取消标签页静音",
       close: "关闭",
       closeRight: "关闭右侧标签页",
-      reopenClosed: "重新打开关闭的标签页",
       pageOptions: "页面选项",
     },
     siteInfo: {
@@ -1032,10 +1029,6 @@ export const zhCN = {
   },
   chatFiles: {
     summary: {
-      activity: "活动",
-      plan: "待办",
-      planProgress: "已完成 {done}/{total}",
-      running: "运行中",
       memoryFailed: "无法更改记忆",
       back: "返回摘要",
       title: "摘要",
@@ -7758,7 +7751,6 @@ export const zhCN = {
       queueStopped: "消息队列已停止",
       queueStoppedDescription: "某个对比步骤失败，剩余的提示词未发送。",
       queueProgress: "提示词 {current} / {total}",
-      queuePaused: "队列已暂停",
       queuePausedDescription: "无法发送下一条消息。请恢复队列以重试。",
       messageNotQueued: "消息未加入队列",
       messageNotQueuedDescription: "聊天或设置已更改。请重新发送。",

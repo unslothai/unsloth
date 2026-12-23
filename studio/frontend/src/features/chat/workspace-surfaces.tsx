@@ -142,7 +142,7 @@ const EDITS = { surface: "edits" } as const;
 
 registerSurface("edits", {
   icon: PlusMinusSquare01Icon,
-  title: "browser.surfaces.edits",
+  title: "browser.file.changes",
   description: "browser.surfaces.editsDescription",
   empty: "browser.surfaces.editsEmpty",
   useTarget: (given) => (useSurfaceHost(given).useHasEdits() ? EDITS : null),

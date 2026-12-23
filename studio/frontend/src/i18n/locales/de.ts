@@ -251,7 +251,6 @@ export const de = {
       planEmpty: "Noch keine Aufgabenliste in diesem Chat",
       tasksProgress: "{done} von {total} erledigt",
       planCopy: "Als Markdown kopieren",
-      planCopied: "Kopiert",
       planSave: "Als Markdown speichern",
       planSaveFailed: "Die To-dos konnten nicht gespeichert werden",
       openResearch: "Recherche hier öffnen",
@@ -268,7 +267,6 @@ export const de = {
       activityFailed: "{count} fehlgeschlagen",
       activityFinished: "{count} abgeschlossen",
       activityClear: "Abgeschlossene ausblenden",
-      edits: "Änderungen",
       editsDescription: "Dateien, die dieser Chat in seinem Projekt geändert hat",
       editsEmpty: "Noch keine Änderungen in diesem Chat",
       editsOpenFailed: "{name} konnte nicht geöffnet werden",
@@ -313,7 +311,6 @@ export const de = {
       unmute: "Tab-Ton einschalten",
       close: "Schließen",
       closeRight: "Tabs rechts schließen",
-      reopenClosed: "Geschlossenen Tab wieder öffnen",
       pageOptions: "Seitenoptionen",
     },
     siteInfo: {
@@ -1035,10 +1032,6 @@ export const de = {
   },
   chatFiles: {
     summary: {
-      activity: "Aktivität",
-      plan: "To-dos",
-      planProgress: "{done} von {total} erledigt",
-      running: "Läuft",
       memoryFailed: "Gedächtnis konnte nicht geändert werden",
       back: "Zurück zur Zusammenfassung",
       title: "Zusammenfassung",
@@ -7968,7 +7961,6 @@ export const de = {
       queueStoppedDescription:
         "Ein Vergleichsschritt ist fehlgeschlagen; die übrigen Nachrichten wurden nicht gesendet.",
       queueProgress: "Nachricht {current} / {total}",
-      queuePaused: "Warteschlange pausiert",
       queuePausedDescription: "Die nächste Nachricht konnte nicht gesendet werden. Setze die Warteschlange fort, um es erneut zu versuchen.",
       messageNotQueued: "Nachricht wurde nicht eingereiht",
       messageNotQueuedDescription: "Der Chat oder die Einstellungen haben sich geändert. Sende sie erneut.",

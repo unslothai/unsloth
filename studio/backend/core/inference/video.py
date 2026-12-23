@@ -80,7 +80,7 @@ from .diffusion_flow_shift import (
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard
 from .diffusion_component_sizes import video_family_has_no_text_encoder
-from . import hub_reachability, numpy_huge_pages
+from . import hub_reachability, hub_replay, numpy_huge_pages
 from .diffusion_comfy_quant import (
     comfy_fp8_backend,
     comfy_int8_backend,
@@ -397,7 +397,7 @@ from .video_minimax_h3_te import (
     h3_te_resident_gb,
 )
 from .stop_pacing import record_device_event as _record_device_event
-from .stop_pacing import stop_before_calls
+from .stop_pacing import StopRequested, stop_before_calls
 from .video_encode import encode_x264
 from .video_nvenc import encode_nvenc, nvenc_gpu, nvenc_requested
 from .video_stream_encode import (
@@ -2141,7 +2141,7 @@ def _decode_b64_media(data: Optional[str]) -> bytes:
 VIDEO_CONTINUATION_CONDITIONING = "v2v"
 
 
-class _VideoGenerationCancelled(Exception):
+class _VideoGenerationCancelled(StopRequested):
     """Unwinds a denoise loop that has no cooperative interrupt (no step callback);
     generate() maps it to the VIDEO_CANCELLED_MSG sentinel the routes 409 on."""
 
@@ -2235,6 +2235,40 @@ def _h3_encode_stop(pipe: Any, check_cancel: Any):
         getattr(getattr(pipe, name, None), "encoder", None) for name in ("vae", "audio_vae")
     ]
     return stop_before_calls(encoders, check_cancel, record_event = _record_device_event)
+
+
+def _video_stop_enabled() -> bool:
+    return os.environ.get("UNSLOTH_VIDEO_STOP", "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _video_stop(pipe: Any, fam: Any, check_cancel: Any):
+    """Checks a Stop before each prompt or picture encode, each part of the VAE decode, and the soundtrack."""
+    if not _video_stop_enabled() or fam.modular_workflow:  # MiniMax-H3 has its own checks
+        return contextlib.nullcontext()
+    names = ("text_encoder", "text_encoder_2", "image_encoder", "connectors", "vocoder")
+    vae = getattr(pipe, "vae", None)
+    parts = [getattr(pipe, name, None) for name in names]
+    parts += [getattr(vae, "encoder", None)]
+    parts += [getattr(getattr(pipe, "audio_vae", None), "decoder", None)]
+    # A two-card split retries on its own worker; a hook would break the graph of a compiled decode.
+    if not (
+        getattr(vae, "_unsloth_vae_multigpu", None)
+        or getattr(vae, "_unsloth_compiled_decode", False)
+    ):
+        decoder = getattr(vae, "decoder", None)
+        parts += [decoder]
+        # Wan calls its decoder per latent frame; the others put a whole clip or tile (28 s on a T4) in one call.
+        if type(vae).__name__ != "AutoencoderKLWan":
+            for block in getattr(decoder, "up_blocks", None) or ():
+                parts += list(getattr(block, "resnets", None) or ())
+    return stop_before_calls(
+        parts, check_cancel, record_event = _record_device_event, long_call_s = 0.5
+    )
 
 
 class _CompletedStepTicker:
@@ -8934,7 +8968,7 @@ class VideoBackend:
             )
 
         account_thread(
-            target = carry_load_budget(self._run_load),
+            target = carry_load_budget(hub_replay.carry(self._run_load)),
             kwargs = dict(
                 repo_id = repo_id,
                 display_repo_id = display_repo_id,
@@ -19670,6 +19704,8 @@ class VideoBackend:
                         logger.warning("video.h3_attn: gfx1151 video INT8 probe skipped: %s", exc)
 
                 def _on_denoise_entry() -> None:
+                    if cancel.is_set() and _video_stop_enabled():
+                        raise _VideoGenerationCancelled()
                     _gfx1151_video_probe()
                     _enter_denoise()
                     from .video_stream_residency import begin_denoise
@@ -19886,6 +19922,7 @@ class VideoBackend:
                         if check_h3_boundaries:
                             stack.enter_context(_h3_encode_stop(pipe, _check_cancel))
                             stack.enter_context(_h3_decode_stop(pipe, _check_cancel))
+                        stack.enter_context(_video_stop(pipe, fam, _check_cancel))
                         stack.enter_context(_completed_step_poller(_pump))
                         yield
 
@@ -20055,6 +20092,10 @@ class VideoBackend:
                     with grad_ctx, protect_ctx, draft_ctx, progress_ctx(), sigma_ctx:
                         output = render_thread.run("video", _render_streamed_after_oom)
                 except _VideoGenerationCancelled:
+                    from .diffusion_vae_oom import _clear_causal_cache
+
+                    # Stock Wan clears its feature cache (GiBs) only when the decode finishes.
+                    _clear_causal_cache(getattr(pipe, "vae", None))
                     # Unwinding by exception skips maybe_free_model_hooks(); offloaded modules would stay on GPU.
                     free_hooks = getattr(pipe, "maybe_free_model_hooks", None)
                     if callable(free_hooks):

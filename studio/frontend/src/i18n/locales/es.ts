@@ -251,7 +251,6 @@ export const es = {
       planEmpty: "Aún no hay lista de tareas en este chat",
       tasksProgress: "{done} de {total} hechos",
       planCopy: "Copiar como Markdown",
-      planCopied: "Copiado",
       planSave: "Guardar como Markdown",
       planSaveFailed: "No se han podido guardar las tareas",
       openResearch: "Abrir la investigación aquí",
@@ -268,7 +267,6 @@ export const es = {
       activityFailed: "{count} con error",
       activityFinished: "{count} terminadas",
       activityClear: "Borrar terminadas",
-      edits: "Cambios",
       editsDescription: "Archivos que este chat ha cambiado en su proyecto",
       editsEmpty: "Todavía no hay cambios en este chat",
       editsOpenFailed: "No se ha podido abrir {name}",
@@ -313,7 +311,6 @@ export const es = {
       unmute: "Activar sonido de la pestaña",
       close: "Cerrar",
       closeRight: "Cerrar pestañas a la derecha",
-      reopenClosed: "Volver a abrir la pestaña cerrada",
       pageOptions: "Opciones de la página",
     },
     siteInfo: {
@@ -1035,10 +1032,6 @@ export const es = {
   },
   chatFiles: {
     summary: {
-      activity: "Actividad",
-      plan: "Tareas",
-      planProgress: "{done} de {total} hechos",
-      running: "En curso",
       memoryFailed: "No se ha podido cambiar la memoria",
       back: "Volver al resumen",
       title: "Resumen",
@@ -7963,7 +7956,6 @@ export const es = {
       queueStoppedDescription:
         "Falló un paso de la comparación; los mensajes restantes no se enviaron.",
       queueProgress: "Mensaje {current} / {total}",
-      queuePaused: "Cola en pausa",
       queuePausedDescription: "No se ha podido enviar el siguiente mensaje. Reanuda la cola para volver a intentarlo.",
       messageNotQueued: "El mensaje no se ha añadido a la cola",
       messageNotQueuedDescription: "El chat o los ajustes han cambiado. Envíalo de nuevo.",
