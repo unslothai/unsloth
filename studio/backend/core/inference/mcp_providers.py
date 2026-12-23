@@ -336,7 +336,8 @@ _DISCORD_LINK_PREVIEWS = ("link", "article", "image", "video", "gifv")
 def _discord_embed(embed):
     shown = _pick(embed, "title description url")
     shown["fields"] = "; ".join(f"{f['name']}: {f['value']}" for f in embed.get("fields") or [])
-    return {k: v if k == "url" else str(v)[:300] for k, v in shown.items() if v}
+    shown = {k: v if k == "url" else str(v)[:300] for k, v in shown.items() if v}
+    return shown or {"type": "image" if embed.get("image") else "rich"}
 
 
 def _discord_media(row):
@@ -353,7 +354,7 @@ def _discord_media(row):
         "attachments": [
             _pick(a, "filename content_type size") for a in row.get("attachments") or []
         ],
-        "embeds": [e for e in embeds if e],
+        "embeds": embeds,
         "stickers": [s["name"] for s in row.get("sticker_items") or row.get("stickers") or []],
         "poll": ((row.get("poll") or {}).get("question") or {}).get("text"),
         "forwarded": [f for f in forwards if f.get("content") or _DISCORD_MEDIA & f.keys()],

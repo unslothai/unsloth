@@ -2202,14 +2202,17 @@ def test_discord_files_embeds_and_stickers_reach_the_model(provider_api, monkeyp
 
     alert = message(9, embeds = [{"type": "rich", "fields": [{"name": "Status", "value": "firing"}]}])
     poll = message(8, poll = {"question": {"text": "Lunch?"}, "answers": []})
-    pages["page"] = [alert, poll, blank]
+    chart = {"type": "rich", "image": {"url": cdn}}
+    picture = message(7, embeds = [chart, {"type": "rich", "footer": {"text": "v1"}}])
+    pages["page"] = [alert, poll, picture, blank]
     assert json.loads(_chat(server, "read_messages", channel_id = "456")) == {
         "notice": "No text available.",
-        "message_count": 3,
+        "message_count": 4,
         "visible_attachments": 0,
         "messages": [
             {**plain(alert), "embeds": [{"fields": "Status: firing"}]},
             {**plain(poll), "poll": "Lunch?"},
+            {**plain(picture), "embeds": [{"type": "image"}, {"type": "rich"}]},
         ],
     }
 
