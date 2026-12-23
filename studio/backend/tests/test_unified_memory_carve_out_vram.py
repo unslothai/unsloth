@@ -95,6 +95,8 @@ def _host_memory(
         "virtual_memory",
         lambda: types.SimpleNamespace(total = int(total_gb * GIB), available = int(available_gb * GIB)),
     )
+    # The host these tests describe has no container limit; the test run itself may have one.
+    monkeypatch.setattr(LlamaCppBackend, "_cgroup_available_memory_mib", staticmethod(lambda: None))
 
 
 def _util_row(
