@@ -4,6 +4,7 @@
 """Dataset format detection: Alpaca/ShareGPT/ChatML, multimodal/VLM structures, heuristic column mapping."""
 
 import re
+from itertools import islice
 
 from .cells import typed_csv_columns, wrapped_messages
 
@@ -16,6 +17,8 @@ def _keyword_in_column(keyword: str, col_name: str) -> bool:
 CONVERSATION_COLUMNS = ("messages", "conversations", "texts")
 _CHATML_KEYS = frozenset({"role", "content"})
 _SHAREGPT_KEYS = frozenset({"from", "value"})
+# One question and its answer per item: the_cauldron, FineVision.
+PAIR_KEYS = frozenset({"user", "assistant"})
 _TRACE_SUFFIXES = ("__trace", "_trace")
 _PLAIN_TEXT_SAMPLE_ROWS = 10
 
@@ -1070,6 +1073,62 @@ def _has_image_header(data: bytes) -> bool:
     return False
 
 
+def first_cell(
+    dataset,
+    column,
+    rows = None,
+):
+    for row in islice(dataset, rows):
+        cell = row[column]
+        if any(item is not None for item in (cell if isinstance(cell, list) else [cell])):
+            return cell
+    return None
+
+
+def is_text_chat(value, part_types = ("text",)) -> bool:
+    """Chat turns that hold no picture themselves, so it has to come from another column."""
+    if not isinstance(value, list) or not value:
+        return False
+    for turn in value:
+        if not isinstance(turn, dict) or not any(
+            keys <= turn.keys() for keys in (_CHATML_KEYS, _SHAREGPT_KEYS, PAIR_KEYS)
+        ):
+            return False
+        content = turn.get("content")
+        for part in content if isinstance(content, list) else []:
+            if not isinstance(part, dict) or part.get("type") not in part_types:
+                return False
+            if part.get("image") is not None or part.get("index") is not None:
+                return False
+    return True
+
+
+def _find_image_chat(dataset):
+    def _is_picture(value, named):
+        if named and isinstance(value, str) and value.startswith(("http://", "https://")):
+            return True
+        # Undecoded bytes under another name can be any file.
+        return _is_image_value(value) and (named or not isinstance(value, dict))
+
+    for row in islice(dataset, 32):
+        if not any(col in row for col in CONVERSATION_COLUMNS):
+            return None
+        chat_col = next((col for col in CONVERSATION_COLUMNS if is_text_chat(row.get(col))), None)
+        if chat_col is None:
+            continue
+        named = [
+            col
+            for col in row
+            if any(_keyword_in_column(keyword, col) for keyword in ("image", "images", "img"))
+        ]
+        for col in named + [col for col in row if col not in named]:
+            cell = row[col] if isinstance(row[col], list) else [row[col]]
+            images = [value for value in cell if value is not None]
+            if images and all(_is_picture(value, col in named) for value in images):
+                return col, chat_col
+    return None
+
+
 def detect_vlm_dataset_structure(dataset):
     """Detect which VLM dataset shape this is: standard VLM messages (image objects in content), Llava format (image indices plus a separate images column), or a simple image + text pair needing conversion."""
     # Imported here: this module is also loaded on its own by file path.
@@ -1170,6 +1229,16 @@ def detect_vlm_dataset_structure(dataset):
                 "text_column": None,
                 "messages_column": chat_col,
             }
+
+    image_chat = _find_image_chat(dataset)
+    if image_chat:
+        return {
+            "format": "sharegpt_with_images",
+            "needs_conversion": True,
+            "image_column": image_chat[0],
+            "text_column": None,
+            "messages_column": image_chat[1],
+        }
 
     metadata_patterns = {
         "suffixes": [

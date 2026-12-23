@@ -603,6 +603,35 @@ def _with_system_turn(convo, system):
     return convo
 
 
+def takes_system_beside_image(tokenizer):
+    """Llama 3.2 Vision's template raises on a system turn when the chat has an image."""
+    if not getattr(tokenizer, "chat_template", None):
+        tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    probe = "unsloth-studio-vision-probe"
+
+    def _renders(parts, *roles):
+        messages = [
+            {
+                "role": role,
+                "content": [
+                    *([{"type": "image"}] if role == "user" else []),
+                    {"type": "text", "text": f"{probe}-{role}"},
+                ]
+                if parts
+                else f"{probe}-{role}",
+            }
+            for role in roles
+        ]
+        try:
+            text = tokenizer.apply_chat_template(messages, tokenize = False)
+        except Exception:
+            return False
+        return f"{probe}-{roles[0]}" in text and "'type': 'text'" not in text
+
+    parts = _renders(True, "user", "assistant")
+    return _renders(parts, "system", "user", "assistant")
+
+
 def apply_chat_template_to_dataset(
     dataset_info,
     tokenizer,
