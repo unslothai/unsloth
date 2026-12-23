@@ -60161,7 +60161,7 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
     _direct_image_runs += 1
     headers = http_request.headers if http_request is not None else {}
     more = headers.get("x-unsloth-more-runs") == "1"
-    sequence = headers.get("x-unsloth-run-sequence") or ""
+    sequence = (current_account_id(), headers.get("x-unsloth-run-sequence") or "")
     # This run is the continuation its sequence was holding the queue for.
     _direct_sequences.pop(sequence, None)
     stops = _direct_stops
@@ -60176,8 +60176,8 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
     finally:
         _direct_image_runs -= 1
         _direct_image_last_end = time.monotonic()
-        # A stopped or failed run ends the sequence: the page sends no more.
-        if more and finished and stops == _direct_stops:
+        # A stopped or failed run ends the sequence, and so does a page that left: no more runs follow.
+        if more and finished and stops == _direct_stops and sequence not in _ended_sequences:
             _direct_sequences[sequence] = _direct_image_last_end + _DIRECT_SEQUENCE_HOLD_S
 
 
@@ -62039,10 +62039,13 @@ _direct_image_runs = 0
 _direct_image_last_end = 0.0
 # The page sends a multi-run Generate one request at a time: a queued job must not slip into the gap between two.
 # A request marked X-Unsloth-More-Runs holds the queue until the next run of its X-Unsloth-Run-Sequence arrives (or
-# Stop, or the hold lapses); holds are per sequence, so another client's run never releases one.
+# Stop, or the page leaves, or the hold lapses); holds are per account and sequence, so another client's run never
+# releases one.
 _DIRECT_RUN_SETTLE_S = 1.5
 _DIRECT_SEQUENCE_HOLD_S = 60.0
-_direct_sequences: dict[str, float] = {}
+_direct_sequences: dict[tuple[Any, str], float] = {}
+# Sequences whose page left: a run still rendering must not hold the queue when it ends. Ids are never reused.
+_ended_sequences: collections.deque[tuple[Any, str]] = collections.deque(maxlen = 256)
 # Bumped by Stop: a run that still returns (a Detailer keeps its render) must not re-arm the hold.
 _direct_stops = 0
 _image_queue = None
@@ -62206,6 +62209,19 @@ def _queued_job_or_404(queue, job_id: str):
     if job is None:
         raise HTTPException(status_code = 404, detail = "Queued image job not found.")
     return job
+
+
+@studio_router.post("/images/generate/end-sequence", status_code = 204)
+async def end_image_run_sequence(
+    request: Request, current_subject: str = Depends(get_current_subject)
+):
+    """No more runs of this X-Unsloth-Run-Sequence follow, so the queue need not wait for them. Stops nothing."""
+    sequence_id = request.headers.get("x-unsloth-run-sequence")
+    if sequence_id:
+        sequence = (current_account_id(), sequence_id)
+        _direct_sequences.pop(sequence, None)
+        _ended_sequences.append(sequence)
+    return Response(status_code = 204)
 
 
 @studio_router.post("/images/queue", response_model = ImageQueueJob)

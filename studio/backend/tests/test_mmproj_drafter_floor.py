@@ -252,15 +252,21 @@ def test_cards_where_bf16_fits_are_untouched(muse_plans, group, vram, profile):
     assert _plan(muse_plans, group, vram, profile) == _plan(muse_plans, group, vram, "mmfloor_off")
 
 
-@pytest.mark.parametrize("group", ["cuda-linux", "cuda-win"])
-def test_non_muse_dspark_keeps_drafter_with_cpu_projector(muse_plans, group):
+def test_non_muse_dspark_keeps_drafter_with_cpu_projector(muse_plans):
     # Inkling-2-Mini ships no Q8_0 projector: the BF16 one runs on the CPU and DSpark stays.
-    cid = f"{group}|inkling2_mini_q4kxl_dspark|v24|g4|r64|"
+    cid = "cuda-win|inkling2_mini_q4kxl_dspark|v24|g4|r64|"
     argv, summ, reason = muse_plans[cid + "x4_used512"]
     off_argv, off_summ, off_reason = muse_plans[cid + "x4_used512_mmoff"]
     assert "--no-mmproj-offload" in argv and "spec=dspark" in summ and reason is None
     assert "--no-mmproj-offload" not in off_argv
     assert "spec=ngram-mod" in off_summ and off_reason == "drafter_no_vram"
+
+
+def test_non_muse_dspark_fits_beside_the_projector_at_two_slots(muse_plans):
+    cid = "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r64|"
+    argv, summ, reason = muse_plans[cid + "x4_used512"]
+    assert "--no-mmproj-offload" not in argv and "spec=dspark" in summ and reason is None
+    assert argv == muse_plans[cid + "x4_used512_mmoff"][0]
 
 
 def test_drafter_kept_by_slot_rescue_leaves_projector_on_gpu(muse_plans):

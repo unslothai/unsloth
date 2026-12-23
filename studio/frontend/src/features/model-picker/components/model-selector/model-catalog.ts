@@ -1508,12 +1508,13 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
 
 /** With a repo default, keep it wherever it loads, else the largest smaller quant that runs.
  *  Without one, the largest comfortable quant, else the largest that runs, else the smallest.
- *  Null when nothing is sized. */
+ *  Null when nothing is sized. ``tablesStream``: on shared memory, lookup tables stay on disk, so `streamed` quants rank like the rest. */
 export function recommendedQuantForDevice<T extends GgufVariantSizes>(
   variants: readonly T[],
   fitOf: (sizeBytes: number) => GgufFitClass,
   preferred: T | null = null,
   gpuGb = 0,
+  tablesStream = false,
 ): T | null {
   // Judged on the download footprint, which includes companion GGUFs (mmproj, drafter).
   // A `streamed` quant (tables left on disk) runs but never outranks one that fits fully resident.
@@ -1546,7 +1547,7 @@ export function recommendedQuantForDevice<T extends GgufVariantSizes>(
     candidates.find((variant) => {
       const fit = fitOfVariant(variant);
       return hasDefault
-        ? fit !== "oom" && fit !== "streamed"
+        ? fit !== "oom" && (tablesStream || fit !== "streamed")
         : ggufFitIsComfortable(fit);
     }) ??
     candidates.find((variant) => fitOfVariant(variant) !== "oom") ??

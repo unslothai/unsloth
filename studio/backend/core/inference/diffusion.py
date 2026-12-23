@@ -460,8 +460,11 @@ from . import diffusion_render_thread as render_thread
 from .diffusion_postprocess import install as install_device_postprocess
 from .diffusion_reference_cache import install as install_reference_vae_cache
 from .diffusion_batched import (
+    HostMemoryLoadError,
     chunk_jobs,
+    host_memory_load_error,
     is_oom_error,
+    raise_if_host_memory_error,
     resolve_batch_jobs,
     split_chunk,
     uniform_prompt,
@@ -520,6 +523,7 @@ from .diffusion_te_prequant import (
     reuse_hosted_encoder_files,
     supplied_component_pipe_kwargs,
     te_prequant_pipe_kwargs,
+    unless_full_size_cached,
 )
 from .diffusion_te_preload import (
     bind_family as te_preload_bind_family,
@@ -8762,6 +8766,10 @@ class DiffusionBackend:
         failed_load_cleanup.wait_idle(logger)
         release_token = failed_load_cleanup.request()
         try:
+            # Before any thread builds a kernel.
+            from .._triton_guard import ensure_triton_builds
+
+            ensure_triton_builds(logger)
             # Resolve the base repo and estimate sizes here (both network) so begin_load returns instantly.
             fam = detect_family_for_pick(
                 kwargs["repo_id"], kwargs.get("gguf_filename"), kwargs.get("family_override")
@@ -14053,6 +14061,13 @@ class DiffusionBackend:
                                             local_files_only = local_files_only,
                                             cache_dir = hub_cache_dir(),
                                             logger = logger,
+                                            on_host_memory_error = functools.partial(
+                                                unless_full_size_cached,
+                                                fam,
+                                                "denoiser",
+                                                _base_local_dir or fetch_base,
+                                                "transformer",
+                                            ),
                                         )
                                     pipe_kwargs.update(seeded)
                                     if seeded:
@@ -15992,7 +16007,13 @@ class DiffusionBackend:
                     # Before placement, so offload hooks wrap the fp32 forward.
                     from .diffusion_te_fp32 import apply_te_fp32
 
-                    apply_te_fp32(pipe, family = fam, te_quant = te_quant, logger = logger)
+                    apply_te_fp32(
+                        pipe,
+                        family = fam,
+                        te_quant = te_quant,
+                        device = getattr(target, "device", None),
+                        logger = logger,
+                    )
                     # An explicit encoder mode that engaged nothing or partially must fail like the transformer.
                     if (
                         (te_quant is None or te_outcome.partial)
@@ -17485,8 +17506,9 @@ class DiffusionBackend:
         cancel_check: Optional[Callable[[], None]] = None,
         act_int8: Optional[bool] = None,
     ) -> Any:
-        """The native ``transformer`` from the local prequant cache, or None. CUDA only. Never raises. ``act_int8``:
-        the build's activation flag (default: the forced-offload build's, ``native_int8_act``)."""
+        """The native ``transformer`` from the local prequant cache, or None. CUDA only. Raises only when system
+        memory runs out. ``act_int8``: the build's activation flag (default: the forced-offload build's,
+        ``native_int8_act``)."""
         try:
             if fam is None or scheme is None or getattr(target, "device", None) != "cuda":
                 return None
@@ -17507,6 +17529,7 @@ class DiffusionBackend:
                 config_kwargs = config_kwargs,
                 logger = logger,
                 cancel_check = cancel_check,
+                on_host_memory_error = functools.partial(host_memory_load_error, fam, "denoiser"),
             )
             if module is not None:
                 logger.info(
@@ -17515,6 +17538,8 @@ class DiffusionBackend:
                     scheme,
                 )
             return module
+        except HostMemoryLoadError:
+            raise
         except Exception as exc:  # noqa: BLE001 - a cache problem is a miss
             logger.warning("diffusion.prequant_cache: native read skipped (%s)", exc)
             return None
@@ -17570,7 +17595,8 @@ class DiffusionBackend:
         config_kwargs: Optional[dict] = None,
         cancel_check: Optional[Callable[[], None]] = None,
     ) -> Any:
-        """Forced-offload native ``transformer`` built per tensor, or None for the dense load. Never raises."""
+        """Forced-offload native ``transformer`` built per tensor, or None for the dense load. Raises only when system
+        memory runs out: the dense load needs more."""
         try:
             if (
                 fam is None
@@ -17601,8 +17627,10 @@ class DiffusionBackend:
                     cancel_check = cancel_check,
                     cast_floats = keep_fp32_stream
                     and bool(getattr(transformer_cls, "_keep_in_fp32_modules", None)),
+                    reraise_oom = True,
                 )
         except Exception as exc:  # noqa: BLE001 - the dense load still runs
+            raise_if_host_memory_error(exc, fam, "denoiser")
             logger.warning("diffusion.transformer_quant: per-tensor native build skipped (%s)", exc)
             return None
 

@@ -3332,11 +3332,14 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             try:
                 # kernels and their workspaces follow the current device
                 with torch.cuda.device(card):
-                    embeds = self._run_encoder(token_ids, vision_inputs, card).to(self._device())
-                break
+                    embeds = self._run_encoder(token_ids, vision_inputs, card)
             except torch.OutOfMemoryError:
                 # leave the handler first: its traceback holds the failed encode's tensors
                 pass
+            else:
+                # not inside the scope above: an unindexed "cuda" would mean the second card there
+                embeds = embeds.to(self._device())
+                break
             if not self._encoder_card_oom():
                 raise RuntimeError(
                     "MiniMax-H3-Image: the text encoder ran out of memory on the second GPU and the first one has no "
@@ -7490,30 +7493,40 @@ GFX1201_RACE_ENV = "UNSLOTH_H3_IMAGE_GFX1201_RACE"
 _RDNA_RACE_ENVS = {"gfx1151": GFX1151_RACE_ENV, "gfx1201": GFX1201_RACE_ENV}
 
 
-def _rdna_image_race_arch(transformer: Any, dev: Any, dtype: Any, modules: list) -> Optional[str]:
-    """The Radeon arch whose INT8 attention kernel may race on this hosted INT8 DiT, else None (Linux only)."""
-    if sys.platform != "linux":
-        return None
+def _rdna_image_race(
+    transformer: Any, dev: Any, dtype: Any, modules: list, sage: Optional[bool]
+) -> tuple:
     import torch
     from . import diffusion_int8_attention as i8
     from .diffusion_minimax_h3_image_rdna import rdna_native_qkv
 
     try:
         device = torch.device(dev)
-        if dtype != torch.bfloat16 or device.type != "cuda" or not i8._is_rocm():
-            return None
+        if device.type != "cuda" or not i8._is_rocm():
+            return None, None
+        if sage is not False:
+            return None, "SageAttention runs the blocks"
+        if sys.platform != "linux":
+            return None, "it was measured on Linux only"
+        if dtype != torch.bfloat16:
+            return None, "it was measured in bfloat16 only"
         arch = i8._gfx_arch(i8._device_index(device))
-        if arch not in _RDNA_RACE_ENVS or os.environ.get(_RDNA_RACE_ENVS[arch], "").strip() == "0":
-            return None
-        ok = rdna_native_qkv(transformer) and all(
+        if arch not in _RDNA_RACE_ENVS:
+            return None, f"no measurement switched it on for {arch or 'this card'}"
+        if os.environ.get(_RDNA_RACE_ENVS[arch], "").strip() == "0":
+            return None, f"{_RDNA_RACE_ENVS[arch]}=0"
+        if not rdna_native_qkv(transformer):
+            return None, "it was measured on the hosted INT8 weights only and these are not"
+        if not all(
             m.heads == 56
             and i8._head_dim(m) == 128
             and getattr(m.processor, "_unsloth_stock_dispatch", False)
             for m in modules
-        )
-        return arch if ok else None
-    except Exception:  # noqa: BLE001
-        return None
+        ):
+            return None, "the attention blocks are not the measured ones"
+        return arch, None
+    except Exception as exc:  # noqa: BLE001
+        return None, f"the card check failed: {exc}"
 
 
 def _race_int8_kernel(
@@ -7541,8 +7554,16 @@ def _race_int8_kernel(
     if not block_modules or setting == "off" or (setting != "force" and forced):
         return 0, None
     rdna = setting != "force" and not KERNEL_AUTO
-    arch = rdna and sage is False and _rdna_image_race_arch(transformer, dev, dtype, block_modules)
+    arch, reason = (
+        _rdna_image_race(transformer, dev, dtype, block_modules, sage) if rdna else (None, None)
+    )
     if rdna and not arch:
+        if reason:
+            log.info(
+                "diffusion.int8_attention: Auto keeps the standard attention for %s (%s)",
+                type(transformer).__name__,
+                reason,
+            )
         return 0, None
     started = time.perf_counter()
     record: dict = {"mode": setting, "incumbent": "sage" if sage else "native"}

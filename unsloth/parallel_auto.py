@@ -1342,14 +1342,29 @@ def _loader_precision():
 
 def _config(name, call, revision):
     from transformers import AutoConfig
-    return AutoConfig.from_pretrained(
+
+    from .models.modelopt_fp8 import attach_hf_quant_config
+
+    hub_kwargs = {
+        "local_files_only": call.get("local_files_only", False),
+        "cache_dir": call.get("cache_dir", None),
+    }
+    config = AutoConfig.from_pretrained(
         name,
         token = call.get("token"),
         revision = revision,
         trust_remote_code = bool(call.get("trust_remote_code")),
-        local_files_only = call.get("local_files_only", False),
-        cache_dir = call.get("cache_dir", None),
+        **hub_kwargs,
     )
+    # Mirrors the loader: ModelOpt checkpoints may declare their format only in hf_quant_config.json.
+    attach_hf_quant_config(
+        config,
+        token = call.get("token"),
+        model_name = name,
+        revision = revision,
+        hub_kwargs = hub_kwargs,
+    )
+    return config
 
 
 def _model_types(name, call, revision):

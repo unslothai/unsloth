@@ -2393,12 +2393,16 @@ def _pin_kernel_preference(state_dict: Any, logger: Any = None) -> int:
 
 
 def _reports_rejected_cache_entry(fn: Any) -> Any:
-    """Flags a bad cache entry for rebuild; a forced fp8 accumulate mismatch leaves it alone."""
+    """Flags a bad cache entry for rebuild; a forced fp8 accumulate mismatch or a system-memory shortage leaves it alone."""
 
     @functools.wraps(fn)
     def wrapper(transformer_cls: Any, base: str, source: Any, *args: Any, **kwargs: Any) -> Any:
         out = fn(transformer_cls, base, source, *args, **kwargs)
-        if out is None and getattr(source, "kind", None) == "path":
+        if (
+            out is None
+            and getattr(source, "kind", None) == "path"
+            and not _LAST_FAILURE.host_memory
+        ):
             try:
                 if not hosted_fast_accum_conflict(
                     str(kwargs.get("scheme") or ""), kwargs.get("fast_accum")
@@ -2481,9 +2485,11 @@ def load_prequantized_transformer(
     always installed: a miss renders wrong pixels silently.
 
     Returns None on any problem so the caller quantises dense; never raises for a missing artifact.
-    ``on_host_memory_error(exc)``: raised instead on system-memory exhaustion, for a caller whose dense fallback is bigger.
+    ``on_host_memory_error(exc)``: the error to raise instead on system-memory exhaustion, for a caller whose dense
+    fallback is bigger; None keeps the fallback.
     """
     _LAST_FAILURE.text = None
+    _LAST_FAILURE.host_memory = False
     try:
         # Local request paths are arbitrary weights: always read weights_only, even when allowlisted.
         if source.kind == "path" and not _local_prequant_path_allowed(source.location):
@@ -2754,10 +2760,13 @@ def load_prequantized_transformer(
         ):
             raise
         _warn(logger, f"{scheme}:{source.kind}", exc)
-        if on_host_memory_error is not None:
-            from .diffusion_batched import is_host_memory_error
-            if is_host_memory_error(exc):
-                raise on_host_memory_error(exc) from exc
+        from .diffusion_batched import is_host_memory_error
+
+        _LAST_FAILURE.host_memory = is_host_memory_error(exc)
+        if on_host_memory_error is not None and _LAST_FAILURE.host_memory:
+            short = on_host_memory_error(exc)
+            if short is not None:
+                raise short from exc
         return None
 
 
