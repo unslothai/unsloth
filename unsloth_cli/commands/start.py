@@ -755,7 +755,6 @@ _OPENCODE_READ_ONLY_AGENTS = {
         "*/opencode/plans/*.md": "allow",
         "~/.opencode/plan/*": "allow",
     },
-    # "**" marks the rule as ours, the "*" after it hides the edit tools.
     "explore": {"**": "deny", "*": "deny"},
 }
 
@@ -7406,7 +7405,6 @@ def _opencode_agent_files(root: Path, name: str) -> list[dict]:
             try:
                 entry = yaml.safe_load(head)
             except yaml.YAMLError:
-                # OpenCode also accepts unquoted colons in a value.
                 entry = yaml.safe_load(
                     re.sub(r"(?m)^(\w+):[ \t]+([^\s\"'\[{|>].*:.*)$", r"\1: |-\n  \2", head)
                 )
@@ -7456,7 +7454,6 @@ def _set_opencode_asks(config: dict, ask: bool, v2: bool) -> None:
         root = Path(os.environ.get("OPENCODE_CONFIG_DIR") or root)
     user = _opencode_configs(root, *(() if v2 else ("config.json",)))
     project = _opencode_project_configs(v2)
-    # V1 applies the older tools form before any permission, so a project's would lose to ours.
     ruled = user if v2 else [*user, *({"tools": c.get("tools")} for c in project)]
     asks_edit = False
     for tool in ("edit", "bash", "webfetch", "external_directory", "task"):
@@ -7466,7 +7463,6 @@ def _set_opencode_asks(config: dict, ask: bool, v2: bool) -> None:
         if tool not in ("external_directory", "task") and permission.get(f"{tool}*") == "ask":
             stale.add(f"{tool}*")
         others = {name: rule for name, rule in permission.items() if name not in stale}
-        # V1 already asks for external_directory.
         wanted = ask and tool != "task" and (tool != "external_directory" or v2)
         if (
             not wanted
@@ -7477,7 +7473,6 @@ def _set_opencode_asks(config: dict, ask: bool, v2: bool) -> None:
             continue
         # V1 merges configs by key: a plain "bash" here would move the project's own "bash" ahead of its "*".
         key = tool if v2 or f"{tool}*" in others else f"{tool}*"
-        # The last match wins, so the ask stays where it was.
         permission = {
             key if name in stale else name: "ask" if name in stale else rule
             for name, rule in permission.items()
@@ -7503,7 +7498,6 @@ def _set_opencode_asks(config: dict, ask: bool, v2: bool) -> None:
                     del entry["permission"]
                 if not entry:
                     del agents[name]
-        # V2 reads the user's agent files before this config, V1 after it.
         entries = _opencode_agent_files(root, name) if v2 else []
         for c in user:
             entries += [_subdict(dict(c), key).get(name) for key in ("agent", "agents", "mode")]
@@ -7512,13 +7506,11 @@ def _set_opencode_asks(config: dict, ask: bool, v2: bool) -> None:
         if (
             not asks_edit
             or any(not pattern.strip("*") for pattern, _ in granular)
-            # V2 would bring a disabled agent back.
             or (v2 and any(e.get("disable") or e.get("disabled") for e in entries))
         ):
             continue
         rule = dict(base)
         for pattern, effect in granular:
-            # The last match wins, so a repeated pattern moves to its last place.
             rule.pop(pattern, None)
             rule[pattern] = effect
         rules = _subdict(entry, "permission")
