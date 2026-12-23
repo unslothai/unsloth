@@ -8313,6 +8313,7 @@ export const id = {
       droppedImagesFailed: "Tidak dapat melampirkan gambar yang diletakkan",
       droppedDocumentFailed: "Tidak dapat melampirkan dokumen yang diletakkan",
       audioReadFailed: "Tidak dapat membaca file audio itu.",
+      loadChatFailed: "Tidak dapat memuat chat ini",
       prepareAttachmentsFailed: "Tidak dapat menyiapkan lampiran",
       removeOrRetryFile: "Hapus file atau coba lagi, lalu kirim pesan Anda.",
       sendWithoutFile: "Kirim tanpa file",
