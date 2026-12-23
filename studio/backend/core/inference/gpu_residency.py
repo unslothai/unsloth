@@ -196,7 +196,8 @@ def _private_host_mib(server: Any) -> int:
 
         info = psutil.Process(pid).memory_info()
         # Windows: committed and in RAM, so neither free RAM nor the commit limit is promised more than it gets.
-        return min(int(info.rss), int(getattr(info, "private", info.rss))) >> 20
+        # macOS has no such split (rss includes file pages): nothing.
+        return min(int(info.rss), int(getattr(info, "private", 0))) >> 20
     except Exception:  # noqa: BLE001 - gone or unreadable
         return 0
 
