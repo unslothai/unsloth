@@ -11,7 +11,6 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_parallel_cp_compose_gloo import (  # noqa: E402
-    _TRANSFORMERS_MAJOR,
     _close,
     _cp_moe_needs_fused_experts,
     _same_rows,
