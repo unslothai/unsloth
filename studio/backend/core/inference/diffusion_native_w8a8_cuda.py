@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from typing import Any, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
 
@@ -272,18 +273,31 @@ def ready_int_mm(index: int) -> bool:
     its own stream, without the render lock. False while card ``index`` records a CUDA graph. Never raises."""
     if index in _INT_MM_READY:
         return True
+    start = time.perf_counter()
     try:
         import torch
 
         from .diffusion_cuda_graph import hold_device_off_capture
+
         with hold_device_off_capture(index) as safe, torch.inference_mode(False), torch.no_grad():
             if not safe:
                 return False
             with torch.cuda.device(index), torch.cuda.stream(torch.cuda.Stream(index)):
                 x = torch.ones((32, 32), device = torch.device("cuda", index), dtype = torch.int8)
                 torch._int_mm(x, x.t()).sum().item()  # RTX 30 takes only a transposed weight
-    except Exception:  # noqa: BLE001 - the check loads them
-        pass
+        _log().info(
+            "diffusion.native_rotq: cuBLAS loaded its INT8 kernels on cuda:%d in %.2f s, without the render lock",
+            index,
+            time.perf_counter() - start,
+        )
+    except Exception as exc:  # noqa: BLE001 - the check loads them, under the lock
+        _log().warning(
+            "diffusion.native_rotq: the first INT8 product failed on cuda:%d, the check loads cuBLAS's INT8 kernels "
+            "itself and a picture may wait for it (%s: %s)",
+            index,
+            type(exc).__name__,
+            str(exc)[:200],
+        )
     _INT_MM_READY.add(index)
     return True
 

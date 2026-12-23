@@ -8,6 +8,7 @@ import contextlib
 import dataclasses
 import json
 import threading
+import types
 import time
 
 import pytest
@@ -563,11 +564,23 @@ def test_a_check_makes_its_large_operands_in_short_steps(monkeypatch):
     assert len(stops) == 5
 
 
-def test_the_first_int8_product_runs_once_and_never_beside_a_capture(monkeypatch):
+@pytest.mark.parametrize("refuses", [False, True])
+def test_the_first_int8_product_has_a_layout_every_card_takes(monkeypatch, refuses):
+    """cuBLAS on RTX 30 refuses an INT8 weight that is not transposed; a refusal is a warning, once."""
     from core.inference import diffusion_cuda_graph
     from core.inference import diffusion_native_w8a8_cuda as native
 
-    safe, products, real = [False], [], torch.ones
+    safe, products, real, lines = [False], [], torch.ones, []
+
+    def int_mm(a, b):
+        if refuses or b.is_contiguous():
+            raise RuntimeError("CUBLAS_STATUS_NOT_SUPPORTED")
+        products.append(1)
+        return a
+
+    note = lambda level: lambda text, *args: lines.append((level, text % args))  # noqa: E731
+    log = types.SimpleNamespace(info = note("info"), warning = note("warning"))
+    monkeypatch.setattr(native, "_log", lambda: log)
     monkeypatch.setattr(native, "_INT_MM_READY", set())
     monkeypatch.setattr(
         diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(safe[0])
@@ -576,9 +589,12 @@ def test_the_first_int8_product_runs_once_and_never_beside_a_capture(monkeypatch
     monkeypatch.setattr(torch.cuda, "stream", lambda s: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "Stream", lambda i: None)
     monkeypatch.setattr(torch, "ones", lambda shape, device, dtype: real(shape, dtype = dtype))
-    monkeypatch.setattr(torch, "_int_mm", lambda a, b: products.append(b._is_view()) or a)
+    monkeypatch.setattr(torch, "_int_mm", int_mm)
     assert (
-        not native.ready_int_mm(0) and not products
+        not native.ready_int_mm(0) and not lines
     )  # a graph is recorded: the check comes back later
     safe[0] = True
-    assert native.ready_int_mm(0) and native.ready_int_mm(0) and products == [True]
+    assert native.ready_int_mm(0) and native.ready_int_mm(0)
+    assert products == ([] if refuses else [1])
+    assert [level for level, _ in lines] == (["warning"] if refuses else ["info"])
+    assert ("CUBLAS_STATUS_NOT_SUPPORTED" in lines[0][1]) == refuses
