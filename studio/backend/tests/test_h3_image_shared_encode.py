@@ -61,7 +61,6 @@ def pipe(backend, monkeypatch):
     handle = layers[0].register_forward_pre_hook(lambda *_: uploads.__setitem__(0, uploads[0] + 1))
     pipe.uploads = uploads
     prompt_cache.cache_for(pipe).clear()
-    pipe.__dict__.pop("_unsloth_h3_call_prompts", None)  # the last call's prompts
     yield pipe
     handle.remove()
     streamer.remove()
@@ -115,6 +114,11 @@ def _peers(pipe):
     return [p.prompt for p in encode.peers]
 
 
+def _assert_no_prompt_kept(pipe):
+    from core.inference import diffusion_minimax_h3_image_shared_encode as shared
+    assert not shared._WAITING and shared.CALL_PROMPTS_ATTR not in pipe.__dict__
+
+
 PROMPTS = ["a red cat on a chair", "two dogs", "the old harbour at night with many small boats"]
 
 
@@ -131,6 +135,7 @@ def test_waiting_requests_share_the_pass_and_keep_their_pictures(backend, pipe, 
     assert not errors
     assert together == alone
     assert pipe.uploads[0] == 1, "the waiting prompts are read in the first request's pass"
+    _assert_no_prompt_kept(pipe)
 
 
 def test_the_off_switch_keeps_one_pass_per_prompt(backend, pipe, monkeypatch):
@@ -159,6 +164,59 @@ def test_a_stopped_waiter_is_not_read(backend, pipe, monkeypatch):
         shared.withdraw(cancel)
         shared.withdraw(other)
     assert not _peers(pipe)
+
+
+def test_a_request_that_fails_before_its_slot_leaves_no_prompt(backend, pipe, monkeypatch):
+    from contextlib import contextmanager
+
+    from core.inference import diffusion_minimax_h3_image_shared_encode as shared
+
+    seen = []
+
+    @contextmanager
+    def no_slot(*_args, **_kwargs):
+        seen.append(shared._waiting_prompts())
+        raise TimeoutError("no slot")
+        yield
+
+    monkeypatch.setattr(backend, "_generation_slot", no_slot)
+    with pytest.raises(TimeoutError) as failure:  # kept, as a log or a task keeps it
+        backend.generate(prompt = "a lost prompt", seed = 1, **SIZE)
+    assert failure.value and seen == [["a lost prompt"]]
+    _assert_no_prompt_kept(pipe)
+
+
+def test_a_waiter_stopped_during_the_pass_is_not_stored(backend, pipe):
+    from core.inference import diffusion_minimax_h3_image_shared_encode as shared
+
+    stopped, live = threading.Event(), threading.Event()
+    handle = pipe.text_encoder.model.language_model.layers[9].register_forward_hook(
+        lambda *_: stopped.set()
+    )
+    try:
+        with shared.waiting(stopped, (PROMPTS[1],)), shared.waiting(live, (PROMPTS[2],)):
+            pipe.encode_prompt(PROMPTS[0], [])
+    finally:
+        handle.remove()
+    assert not pipe.encode_prompt.is_cached(PROMPTS[1], [])
+    assert pipe.encode_prompt.is_cached(PROMPTS[2], [])
+
+
+def test_no_room_to_keep_the_others_leaves_this_render_alone(backend, pipe, monkeypatch):
+    from core.inference import diffusion_minimax_h3_image_shared_encode as shared
+
+    want, _ = pipe.encode_prompt(PROMPTS[0], [])
+    from core.inference import diffusion_prompt_cache as prompt_cache
+
+    prompt_cache.cache_for(pipe).clear()
+
+    def full(*_args, **_kwargs):
+        raise torch.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(pipe.encode_prompt, "store", full)
+    with shared.waiting(threading.Event(), (PROMPTS[1],)):
+        got, _ = pipe.encode_prompt(PROMPTS[0], [])
+    assert torch.equal(got, want)
 
 
 def test_nothing_is_shared_while_the_encoder_stays_on_the_card(backend, pipe):
@@ -301,6 +359,36 @@ def test_an_encoder_on_a_second_card_reads_the_waiting_prompts_too(tmp_path_fact
         assert not shared.encoder_moves(pipe)
     finally:
         shared.withdraw(waiting)
+        pipe.release()
+
+
+def test_the_others_never_cost_the_second_card_its_layers(tmp_path_factory, monkeypatch):
+    import test_h3_image_encoder_card as two
+    from core.inference import diffusion_minimax_h3_image_shared_encode as shared
+    from core.inference import diffusion_prompt_cache as prompt_cache
+
+    pipe, built = two._load(two.release.__wrapped__(tmp_path_factory), monkeypatch, card = True)
+    monkeypatch.setattr(prompt_cache, "budget_bytes", lambda: 1 << 28)
+    assert prompt_cache.install(pipe, identity = {"load": "h3"})
+    want = pipe.encode_prompt(PROMPTS[0], [])[0].clone()
+    prompt_cache.cache_for(pipe).clear()
+    before = (pipe._unsloth_h3_plan.te_card, pipe._unsloth_h3_plan.te_resident_layers)
+    real, calls = two.h3i.qwen3vl_hidden_state, []
+
+    def hidden(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:  # after the waiting prompt's inputs: this prompt's own forward
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(two.h3i, "qwen3vl_hidden_state", hidden)
+    try:
+        with shared.waiting(threading.Event(), (PROMPTS[1],)):
+            got = pipe.encode_prompt(PROMPTS[0], [])[0]
+        plan = pipe._unsloth_h3_plan
+        assert torch.equal(got, want) and len(calls) == 3 and len(built) == 1
+        assert (plan.te_card, plan.te_resident_layers) == before
+    finally:
         pipe.release()
 
 

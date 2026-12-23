@@ -13,11 +13,11 @@ embeddings are the ones its own encode computes. Text-only requests; ``UNSLOTH_H
 
 from __future__ import annotations
 
+import functools
 import os
 import threading
-import weakref
 from contextlib import contextmanager
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 from loggers import get_logger
 
@@ -30,9 +30,8 @@ MAX_TOKENS = 2048
 ENCODER_LAYERS = 50
 CALL_PROMPTS_ATTR = "_unsloth_h3_call_prompts"
 
-# Cancel event of a request that waits for the slot -> its prompts, in arrival order. A request that fails while it
-# waits drops out with its event.
-_WAITING: "weakref.WeakKeyDictionary[threading.Event, tuple]" = weakref.WeakKeyDictionary()
+# Cancel event of a request that waits for the slot -> its prompts, in arrival order.
+_WAITING: "dict[threading.Event, tuple]" = {}
 _LOCK = threading.Lock()
 
 
@@ -40,8 +39,30 @@ def enabled() -> bool:
     return (os.environ.get(ENV) or "").strip().lower() not in ("0", "off", "false", "no")
 
 
+@contextmanager
+def waiting(cancel: threading.Event, prompts: Sequence[Any]) -> Iterator[None]:
+    """Around the wait for the slot of a text-only request, which calls ``withdraw`` once it has it."""
+    announce(cancel, prompts)
+    try:
+        yield
+    finally:
+        withdraw(cancel)
+
+
+def forgets_call_prompts(call: Callable) -> Callable:
+    """The pipe outlives the call: it must not keep the call's prompts."""
+
+    @functools.wraps(call)
+    def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return call(self, *args, **kwargs)
+        finally:
+            self.__dict__.pop(CALL_PROMPTS_ATTR, None)
+
+    return wrapped
+
+
 def announce(cancel: threading.Event, prompts: Sequence[Any]) -> None:
-    """A text-only request is about to wait for the slot."""
     texts = tuple(p for p in prompts if isinstance(p, str) and p)
     if texts and enabled():
         with _LOCK:
@@ -89,6 +110,7 @@ class SharedEncode:
     that reads it from disk, a user whose picture just finished is back in the line by then."""
 
     def __init__(self, pipe: Any, prompt: str) -> None:
+        from .diffusion_batch_idle_race import racing
         from .diffusion_prompt_cache import fresh_only
 
         self.peers: list = []
@@ -96,7 +118,13 @@ class SharedEncode:
         self._pipe = pipe
         self._encode = getattr(pipe, "encode_prompt", None)
         is_cached = getattr(self._encode, "is_cached", None)
-        self._on = enabled() and callable(is_cached) and not fresh_only() and encoder_moves(pipe)
+        self._on = (
+            enabled()
+            and callable(is_cached)
+            and not fresh_only()
+            and not racing()
+            and encoder_moves(pipe)
+        )
         # Asked now: the cache key names a loaded encoder.
         self._skip = {prompt}
         if self._on:
@@ -123,7 +151,7 @@ class SharedEncode:
         self.peers.clear()
         logger.warning(
             "diffusion.minimax_h3_image: waiting prompts are encoded one by one (%s)",
-            str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__,
+            type(exc).__name__,  # the message could quote another user's prompt
         )
 
     @contextmanager
@@ -149,7 +177,7 @@ class SharedEncode:
         try:
             yield
         except BaseException:
-            # Stopped, or out of memory (a second card then tries again with more room): this prompt alone from here.
+            # Stopped, or out of memory: this prompt alone from here.
             self.dropped, self._on = bool(self.peers), False
             self.peers.clear()
             raise
@@ -174,13 +202,18 @@ class SharedEncode:
         put = getattr(self._encode, "store", None)
         if not self.peers or not callable(put):
             return
-        for peer in self.peers:
-            tags = torch.full((len(peer.ids),), H3_IMAGE_TEXT_TAG, dtype = torch.long)
-            put((peer.hidden.to(device), tags), peer.prompt, [])
-        logger.info(
-            "diffusion.minimax_h3_image: %d waiting prompt(s) encoded in the same pass",
-            len(self.peers),
-        )
+        wanted, stored = set(self._known()), 0  # not of a request that was stopped meanwhile
+        try:
+            for peer in self.peers:
+                if peer.prompt in wanted:
+                    tags = torch.full((len(peer.ids),), H3_IMAGE_TEXT_TAG, dtype = torch.long)
+                    stored += bool(put((peer.hidden.to(device), tags), peer.prompt, []))
+        except Exception as exc:  # noqa: BLE001 - a full denoiser card: this render goes on
+            self._give_up(exc)
+        if stored:
+            logger.info(
+                "diffusion.minimax_h3_image: %d waiting prompt(s) encoded in the same pass", stored
+            )
         self.peers.clear()
 
 

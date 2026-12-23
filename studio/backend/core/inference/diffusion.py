@@ -20420,16 +20420,19 @@ class DiffusionBackend:
         if _hires_pass is None:
             bind_generation_cancel(cancel)
         stance_rows = len(prompts) if prompts else (len(seeds) if seeds else batch_size)
-        if (
+        h3_text_only = (
             getattr(getattr(self._state, "family", None), "name", None)
             == MINIMAX_H3_IMAGE_FAMILY_NAME
             and init_image is None
             and not reference_images
             and _hires_pass is None
-        ):
-            # Whoever renders before this request reads its prompt in the same pass over the text encoder.
-            h3_shared_encode.announce(cancel, prompts or (prompt,))
+            and not batch_idle_race.racing()
+        )
         with (
+            # Whoever renders before this request reads its prompt in the same pass over the text encoder.
+            h3_shared_encode.waiting(cancel, prompts or (prompt,))
+            if h3_text_only
+            else nullcontext(),
             nullcontext()
             if _hires_pass is not None
             else self._generation_slot(

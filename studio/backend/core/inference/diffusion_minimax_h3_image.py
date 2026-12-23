@@ -3328,27 +3328,26 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         together = h3_shared_encode.SharedEncode(self, prompt)
         while True:
             card = self._encoder_card()
-            if card is None:
-                try:
-                    embeds = self._run_encoder(token_ids, vision_inputs, self._device(), together)
-                    break
-                except torch.OutOfMemoryError:
-                    if not together.dropped:
-                        raise
-                together.dropped = False
-                _empty_cache()
-                continue  # the waiting prompts took the room: once more without them
             try:
                 # kernels and their workspaces follow the current device
-                with torch.cuda.device(card):
-                    embeds = self._run_encoder(token_ids, vision_inputs, card, together)
+                with torch.cuda.device(card) if card is not None else contextlib.nullcontext():
+                    embeds = self._run_encoder(
+                        token_ids, vision_inputs, card or self._device(), together
+                    )
             except torch.OutOfMemoryError:
+                if card is None and not together.dropped:
+                    raise
                 # leave the handler first: its traceback holds the failed encode's tensors
-                pass
             else:
-                # not inside the scope above: an unindexed "cuda" would mean the second card there
-                embeds = embeds.to(self._device())
+                if card is not None:
+                    # not inside the scope above: an unindexed "cuda" would mean the second card there
+                    embeds = embeds.to(self._device())
                 break
+            if together.dropped:
+                # the waiting prompts took the room: once more without them, every layer where it was
+                together.dropped = False
+                _empty_cache()
+                continue
             if not self._encoder_card_oom():
                 raise RuntimeError(
                     "MiniMax-H3-Image: the text encoder ran out of memory on the second GPU and the first one has no "
@@ -3554,6 +3553,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             vision_images.append(copies[1])
         return vae_images, vision_images
 
+    @h3_shared_encode.forgets_call_prompts
     def __call__(
         self,
         prompt: Any = None,
