@@ -1819,8 +1819,8 @@ def h3_gguf_host_shortfall(
         if total_mib is None:
             return None
         ram, swap = total_mib << 20, int(psutil.swap_memory().total)
-        # The load evicts a loaded model and its memory comes back (pinned pages are in no RSS): then only the whole
-        # RAM and swap are certain. With nothing loaded, the loader's live reading plus what Studio itself holds.
+        # The load evicts a loaded model, and what a model server gives back is not in Studio's own RSS: then only the
+        # whole RAM and swap are certain. With nothing loaded, the loader's live reading plus what Studio itself holds.
         if not (
             arbiter.residents()
             or arbiter._chat_occupied()
