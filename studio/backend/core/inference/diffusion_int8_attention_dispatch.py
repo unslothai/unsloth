@@ -814,6 +814,44 @@ def rocm_auto_dits(index: int) -> frozenset:
         return frozenset()
 
 
+def _auto_skip_reason(
+    dit: Any, pipe: Any, auto_dits: Any, rocm: bool, half: bool, speed_unset_only: bool
+) -> Optional[str]:
+    """Why Auto leaves this DiT on its own attention before any check or race, or None where it may race.
+    ``half``: a float32 denoiser that attends in float16 (``diffusion_fp16_attention``)."""
+    from .diffusion_native_quant import is_native_quantised
+
+    name = type(dit).__name__
+    if name not in auto_dits:
+        return "no measurement switched it on for this model, card and OS"
+    if speed_unset_only and name not in SPEED_UNSET_DITS and not half:
+        return "Speed is unset and this load gives it no speed profile"
+    if (
+        name in AUTO_QUANTIZED_ONLY
+        and not quantized_weights(dit)
+        # ROCm reads the hosted int8 file into Studio's own Linear class, no nn.Linear (as fp16-only cards do)
+        and not ((half or rocm) and is_native_quantised(dit))
+    ):
+        return "it was measured on INT8 weights only and these are not"
+    if name in AUTO_SINGLE_EXPERT_ONLY and two_expert_pipeline(pipe):
+        return "a second expert denoises too"
+    return None
+
+
+def _log_skips(skipped: dict, logger: Any) -> None:
+    """One line per DiT Auto left alone. A model on neither list says nothing: it is a candidate nowhere."""
+    if logger is None:
+        return
+    known = AUTO_DITS.union(*ROCM_AUTO_DITS.values())
+    for name, reason in skipped.items():
+        if name in known:
+            logger.info(
+                "diffusion.int8_attention: Auto keeps the standard attention for %s (%s)",
+                name,
+                reason,
+            )
+
+
 def _target_device(target: Any) -> str:
     return str(getattr(target, "torch_device", None) or getattr(target, "device", "") or "")
 
@@ -831,17 +869,20 @@ def _install(
 
     from . import diffusion_int8_attention as I8
     from .diffusion_fp16_attention import wanted as fp16_attention_wanted
-    from .diffusion_native_quant import is_native_quantised
 
     remove(pipe)
     setting = I8.mode(policy)
     if setting == "off" or not enabled():
         return 0
     forced = setting == "force" or I8.requested(requested)
-    if not forced and not speed_active:
-        return 0
     device = _target_device(target)
     if not device.startswith("cuda") or not torch.cuda.is_available():
+        return 0
+    if not forced and not speed_active:
+        _log_skips(
+            {type(d).__name__: "Speed is off, or starts at a later picture" for d in _dits(pipe)},
+            logger,
+        )
         return 0
     dev = torch.device(device)
     index = I8._device_index(dev)
@@ -850,8 +891,6 @@ def _install(
     auto_dits = AUTO_DITS
     if rocm and not forced:
         auto_dits = rocm_auto_dits(index)
-        if not auto_dits:
-            return 0
     dtype = getattr(target, "dtype", None)
     if str(dtype) not in ("torch.float16", "torch.bfloat16"):
         dtype = (
@@ -860,20 +899,17 @@ def _install(
     candidates = []
     cuda_only = set()
     family: dict = {}
+    skipped: dict = {}
     for dit in _dits(pipe):
         # a float32 denoiser on an fp16-only card reaches the kernel through diffusion_fp16_attention alone
         half = fp16_attention_wanted(dit, dev)
-        if not forced and (
-            type(dit).__name__ not in auto_dits
-            or (speed_unset_only and type(dit).__name__ not in SPEED_UNSET_DITS and not half)
-            or (
-                type(dit).__name__ in AUTO_QUANTIZED_ONLY
-                and not quantized_weights(dit)
-                # ROCm reads the hosted int8 file into Studio's own Linear class, no nn.Linear (as fp16-only cards do)
-                and not ((half or rocm) and is_native_quantised(dit))
-            )
-            or (type(dit).__name__ in AUTO_SINGLE_EXPERT_ONLY and two_expert_pipeline(pipe))
-        ):
+        reason = (
+            None
+            if forced
+            else _auto_skip_reason(dit, pipe, auto_dits, rocm, half, speed_unset_only)
+        )
+        if reason is not None:
+            skipped[type(dit).__name__] = reason
             continue
         native = set() if forced else native_block_modules(dit)
         mods = [
@@ -897,6 +933,7 @@ def _install(
         family.update((id(m), type(dit).__name__) for m in mods)
         if not forced and not rocm and type(dit).__name__ in AUTO_CUDA_ONLY:
             cuda_only.update(id(m) for m in mods)
+    _log_skips(skipped, logger)
     if not candidates or install_dispatch_route() == 0:
         return 0
     I8.int8_attention_op()

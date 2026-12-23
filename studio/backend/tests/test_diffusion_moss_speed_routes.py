@@ -222,6 +222,40 @@ def test_moss_races_the_kernel_on_a_hosted_int8_file_on_strix_halo(card, monkeyp
     assert D.install(pipe, _TARGET) == 0
 
 
+def test_a_skipped_auto_route_says_why(card, monkeypatch):
+    """Auto leaving INT8 attention off is one log line with the reason; an engaged route and "off" by request say none."""
+
+    class _Log:
+        def __init__(self):
+            self.lines = []
+
+        def info(self, message, *args):
+            self.lines.append(message % args)
+
+        debug = warning = info
+
+    def skips(pipe, **kwargs):
+        log = _Log()
+        D.install(pipe, _TARGET, logger = log, **kwargs)
+        return [line for line in log.lines if "Auto keeps the standard attention" in line]
+
+    _fake_cuda(monkeypatch)
+    dense, quantized = _Pipe(_tiny()), _Pipe(_quantize_one(_tiny()))
+    assert skips(quantized) == [] and skips(quantized, policy = "off") == []
+    (line,) = skips(dense)
+    assert "MOSSImageTransformer" in line and "INT8 weights only" in line
+    (line,) = skips(quantized, speed_active = False)
+    assert "Speed is off" in line
+    (line,) = skips(quantized, speed_unset_only = True)
+    assert "Speed is unset" in line
+    monkeypatch.setattr(I, "_is_rocm", lambda: True)
+    monkeypatch.setattr(I, "_gfx_arch", lambda index: "gfx1201")
+    (line,) = skips(quantized)
+    assert "no measurement" in line
+    other = type("SomeOtherDiT", (torch.nn.Module,), {})()
+    assert skips(_Pipe(other)) == []
+
+
 def test_a_request_by_name_routes_a_bf16_moss(card, monkeypatch):
     _fake_cuda(monkeypatch)
     pipe = _Pipe(_tiny())
