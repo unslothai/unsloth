@@ -9277,11 +9277,28 @@ def fix_dynamo_config_thread_visibility():
             if isinstance(module_dict.get(attr, None), ContextVar):
                 original_setattr(module, attr, ContextVar(f"{module_name}.{attr}", default = default))
 
+    # Patch objects torch builds while importing predate the wrapper above: recognise them by caller. On torch 2.16
+    # their exit writes the "unset" marker, which as a default reads as True (nested_graph_breaks, wrong gradients).
+    _config_file = getattr(getattr(original_setattr, "__code__", None), "co_filename", None)
+    _scoped_callers = ("__enter__", "__exit__", "load_config")
+
+    def _from_scoped_caller(frame):
+        # An alias re-enters through _patched_setattr, so that frame does not end the walk.
+        while frame is not None and (
+            frame.f_code.co_filename == _config_file or frame.f_code is _patched_setattr_code
+        ):
+            if frame.f_code.co_name in _scoped_callers:
+                return True
+            frame = frame.f_back
+        return False
+
     @functools.wraps(original_setattr)
     def _patched_setattr(self, name, value):
         original_setattr(self, name, value)
-        if _in_scoped_write():
+        if _in_scoped_write() or (_unset is not None and value is _unset):
             return  # transient patch / load_config write: keep it thread-local
+        if _from_scoped_caller(sys._getframe(1)):
+            return
         # Aliases (cache_size_limit -> recompile_limit) re-enter with the real name.
         if self.__dict__.get("__name__", None) in mirrored_modules:
             try:
@@ -9295,6 +9312,7 @@ def fix_dynamo_config_thread_visibility():
             except Exception:
                 pass
 
+    _patched_setattr_code = _patched_setattr.__code__
     _patched_setattr.__unsloth_patched__ = True
     ConfigModule.__setattr__ = _patched_setattr
 
