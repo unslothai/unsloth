@@ -1009,6 +1009,39 @@ def test_the_original_text_is_kept_when_a_newer_one_goes_back_in_its_place(chat)
     assert (workdir / "first.md").read_text(encoding = "utf-8") == "first note\n"
 
 
+def test_a_draft_moved_over_another_file_comes_back_before_that_file_changes(chat):
+    workdir, history = chat
+    draft, notes = workdir / "draft.md", workdir / "notes.md"
+    draft.write_text("my only note\n", encoding = "utf-8")
+    notes.write_text("original\n", encoding = "utf-8")
+    run = lambda code: execute_tool("python", {"code": f"import os; {code}"}, session_id = "s")
+    file_history.set_turn("chat-1", "u1")
+    _edit("notes.md", "original", "one")
+    notes.write_text("one\nfirst note\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    run("open('notes.md', 'w').write('stub\\n')")
+    notes.write_text("stub\nsecond note\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u3")
+    run("os.replace('draft.md', 'notes.md')")
+
+    _rewind(history, ["u1", "u2", "u3"])
+    assert draft.read_text(encoding = "utf-8") == "my only note\n"
+
+
+def test_a_folder_the_chat_replaced_with_a_file_comes_back(chat):
+    workdir, history = chat
+    (workdir / "config").mkdir()
+    (workdir / "config" / "settings.json").write_text("{}\n", encoding = "utf-8")
+    code = "import os; os.remove('config/settings.json'); os.rmdir('config'); open('config', 'w').write('x')"
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    execute_tool("python", {"code": code}, session_id = "s")
+
+    report = _rewind(history, ["u1"])
+    assert report.errors == [] and report.recreated == ["config/settings.json"]
+    assert (workdir / "config" / "settings.json").read_text(encoding = "utf-8") == "{}\n"
+
+
 def test_an_original_line_moved_out_of_a_skipped_file_is_kept(chat):
     workdir, history = chat
     notes = workdir / "notes.md"

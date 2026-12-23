@@ -572,7 +572,8 @@ class FileHistory:
             state = dict(self._load_state(workdir))
             theirs, wrote = self._others_edits(chat_id, workdir, first)
         back, skip = self._keep_others_text(theirs, wrote, state, last_after, target)
-        if back and any(str(up) in target for rel in target for up in PurePosixPath(rel).parents):
+        swapped = any(str(up) in target for rel in target for up in PurePosixPath(rel).parents)
+        if back and swapped:
             # A file and a folder of one name swapped places: no order of writes is safe for the text.
             back, skip = {}, set(target)
         # What takes nothing away goes first. Once a write fails (a file open elsewhere), the text it
@@ -584,6 +585,8 @@ class FileHistory:
         def turn(rel):
             # Two spellings can be one file (macOS, Windows): the old one goes before the new one comes.
             respelled = goal[rel][0] == "absent" and spelled[rel.casefold()] > 1
+            if swapped:
+                return not respelled, rel  # a parent's name before what goes inside it
             return not respelled, rel in state, rel not in back, rel
 
         for rel in sorted(target, key = turn):
@@ -734,7 +737,9 @@ class FileHistory:
                         cutoff = min(at, cutoff or at)
                         missing |= lines
         # Text that no version can give back may be in anything this chat wrote since.
-        skip = {rel for rel, at in wrote.items() if cutoff is not None and at >= cutoff}
+        skip = {
+            rel for rel, at in wrote.items() if rel in state and cutoff is not None and at >= cutoff
+        }
         for rel in target.keys() - skip if displaced else ():
             going = self._line_counts(self._version_now(state, rel)) or Counter()
             if displaced & (going - (self._line_counts(target[rel]) or Counter())):
