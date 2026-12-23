@@ -726,6 +726,24 @@ def sd_cpp_supports_sage_attn(binary: Optional[str]) -> bool:
     return text is not None and "--sage-attn" in text
 
 
+# Builds whose --prompt help says so give LLM text encoders the prompt as typed; older ones weight it for every model.
+_LITERAL_LLM_PROMPT_HELP = "LLM text encoders read it as typed"
+LLM_PROMPT_WEIGHTS_ENV = "SD_LLM_PROMPT_WEIGHTS"
+# sd.cpp has always sent these the prompt as typed.
+_NEVER_WEIGHTED_FAMILIES = frozenset({"moss-image", "minimax-h3-image"})
+
+
+def sd_cpp_weights_prompt(family: Any, binary: Optional[str]) -> bool:
+    """Whether ``binary`` reads (word:1.2), [word] and BREAK in this family's prompts as weights, not as text."""
+    if getattr(family, "name", None) in _NEVER_WEIGHTED_FAMILIES:
+        return False
+    slots = {entry[2] for entry in getattr(family, "sd_cpp_text_encoders", ())}
+    if not slots & {"llm", "qwen2vl"} or os.environ.get(LLM_PROMPT_WEIGHTS_ENV) == "1":
+        return True
+    text = _sd_cpp_probe_output(binary, "--help") if binary else None
+    return text is None or _LITERAL_LLM_PROMPT_HELP not in text
+
+
 def sd_cpp_lists_accelerator_device(binary: Optional[str]) -> bool:
     """Unreadable output does not mean no GPU; only a CPU-only listing or no binary returns False."""
     if not binary:
@@ -3852,8 +3870,6 @@ _UNREAD_LOADING_CARD = object()
 class SdCppDiffusionBackend:
     """Native sd.cpp backend with the diffusers ``DiffusionBackend`` method surface."""
 
-    # sd.cpp parses A1111 attention syntax ((word:1.2), [word]) in every prompt; it cannot be turned off.
-    parses_prompt_attention = True
     # Class-level defaults so an instance built with ``__new__`` answers before any load ran.
     _loading_cards = None
     _committed_loading_card: Optional[str] = None
@@ -3986,6 +4002,16 @@ class SdCppDiffusionBackend:
         return image_family_install_accelerator(
             self._resolved_accelerator(card), self._loading_family, card
         )
+
+    @property
+    def parses_prompt_attention(self) -> bool:
+        """Whether the loaded model's prompts go through sd.cpp's A1111 attention syntax, which has no off switch per
+        request. True with nothing loaded: older builds do so for every model."""
+        state = getattr(self, "_state", None)
+        if state is None:
+            return True
+        binary = getattr(state.server, "binary", None) or getattr(self._engine, "binary", None)
+        return sd_cpp_weights_prompt(state.family, binary)
 
     def _resolve_engine(self) -> SdCppEngine:
         """The SdCppEngine, installing the binary on first use. Raises if unusable."""
@@ -6781,6 +6807,7 @@ class SdCppDiffusionBackend:
             "prompt_hint": state.family.prompt_hint,
             # "server" = resident sd-server (load once); "oneshot" = legacy per-image sd-cli.
             "native_mode": state.mode,
+            "parses_prompt_attention": self.parses_prompt_attention,
             # txt2img always; reference and edit only where this build and its loaded assets run them.
             "workflows": workflows,
             "conditioning": conditioning,
