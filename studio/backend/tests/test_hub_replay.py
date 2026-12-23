@@ -576,7 +576,6 @@ def test_paths_info_only_record_detects_hub_commit_update(hub):
 
 
 def _ask_in_a_load(hub, ask, **settings):
-    """One load whose only Hub work is ``ask``; returns (its result, requests sent)."""
     backend = _Backend(hub.cache)
 
     def body(self, **kwargs):
@@ -592,7 +591,6 @@ def _ask_in_a_load(hub, ask, **settings):
 
 
 def test_paths_info_of_a_repo_with_no_known_commit_is_always_asked(hub):
-    """The answer names no commit and nothing is on disk: a kept one would never notice an update."""
     ask = lambda: [i.path for i in HfApi().get_paths_info("org/elsewhere", [FILE])]  # noqa: E731
     assert _ask_in_a_load(hub, ask) == ([FILE], 1)
     assert _ask_in_a_load(hub, ask) == ([FILE], 1)
@@ -607,7 +605,7 @@ def test_an_update_of_another_branch_is_noticed_and_main_does_not_hide_it(hub):
     assert _ask_in_a_load(hub, ask) == ("c" * 40, 2)
     assert _ask_in_a_load(hub, ask) == ("c" * 40, 0)
     hub_replay.check_for_updates(hub.checks[-1])
-    assert _ask_in_a_load(hub, ask) == ("c" * 40, 0)  # nothing changed: kept
+    assert _ask_in_a_load(hub, ask) == ("c" * 40, 0)
     hub.branches = {"refs/pr/1": "d" * 40}
     hub_replay.check_for_updates(hub.checks[-1])
     assert _ask_in_a_load(hub, ask) == ("d" * 40, 2)

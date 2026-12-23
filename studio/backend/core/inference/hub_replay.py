@@ -31,7 +31,6 @@ _FORMAT = 3
 _MAX_RECORDS = 200
 _MAX_BODY_BYTES = 16 << 20
 _AGENT_PATH = "/api/agent-harnesses"
-# Group 1 is the repo, group 2 the revision asked for.
 _LISTING = re.compile(r"^/api/models/([^/]+/[^/]+)(?:/revision/([^/]+))?$")
 _PATHS_INFO = re.compile(r"^/api/models/([^/]+/[^/]+)/paths-info/([^/]+)$")
 _RESOLVE = re.compile(r"^/([^/]+/[^/]+)/resolve/([^/]+)/.+$")
@@ -71,7 +70,6 @@ def enabled() -> bool:
 
 
 def _asked_for(method: str, path: str) -> Optional[tuple[str, str]]:
-    """(repo, revision) of a request whose answer can be kept."""
     if method == "GET":
         match = _LISTING.match(path)
     elif method == "POST":
@@ -300,12 +298,12 @@ def _write(session: _Session) -> None:
             repos[repo] = _repo_state(repo)
         if _FIXED_REVISION.fullmatch(revision) or _commit_of(method, answer):
             continue
-        # paths-info names no commit: note the one known now, as a later load may add answers of a newer one.
+        # paths-info names no commit: pin the one known now, else drop it; no later check could see its update.
         on_disk = [state["ref"] for state in repos[repo] if state["ref"] and revision == "main"]
         if known := [*commits[asked], *on_disk]:
             answer["commit"] = known[0]
         else:
-            del answers[key]  # the later check could never notice an update
+            del answers[key]
     if not answers:
         return
     folder = _records_dir()
@@ -452,7 +450,6 @@ def _commit_of(method: str, answer: dict) -> Optional[str]:
 
 
 def _recorded_commits(answers: dict) -> dict[tuple[str, str], set[str]]:
-    """(repo, revision) -> the commits its answers were given at; empty for a revision that is a commit itself."""
     commits: dict[tuple[str, str], set[str]] = {}
     for key, answer in answers.items():
         method, url = _split_key(key)
