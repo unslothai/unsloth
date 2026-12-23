@@ -2251,8 +2251,7 @@ class InferenceBackend:
         preserve_thinking: Optional[bool] = None,
         continue_final_message: bool = False,
     ) -> tuple:
-        """The tokenizer, the prompt, its reasoning markers with whether they are resolved, and the
-        BOS probe."""
+        """(tokenizer, prompt, (reasoning markers, resolved), BOS probe)."""
         model_info = self.models[self.active_model_name]
         tokenizer = model_info.get("tokenizer") or model_info.get("processor")
         tokenizer = getattr(tokenizer, "tokenizer", tokenizer)

@@ -655,7 +655,7 @@ def run_safetensors_tool_loop(
     reset_preview: Optional[Callable[[list, list], Optional[int]]] = None,
     # Tokens of a prompt by the model's own tokenizer and template, or None when it cannot be counted.
     count_prompt: Optional[Callable[[list, list], Optional[int]]] = None,
-    # Tokens of a text by the same tokenizer; raises while that cannot be asked.
+    # The same tokenizer on a text; raises while busy.
     count_text: Optional[Callable[[str], int]] = None,
 ) -> Generator[dict, None, None]:
     """Yields status, content, tool_start and tool_end events; content is cumulative per turn.
@@ -695,9 +695,7 @@ def run_safetensors_tool_loop(
         return _live_branch
 
     def _waiting_tokens(calls: list) -> int:
-        """What the calls that still wait in this reply will add to the prompt."""
         from core.inference.context_window import estimate_messages_tokens_dense
-
         if calls and count_text is not None:
             try:
                 return count_text("\n".join(str(call.get("content") or "") for call in calls))

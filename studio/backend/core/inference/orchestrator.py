@@ -3534,8 +3534,7 @@ class InferenceOrchestrator:
             if released or recall_limited:
                 from core.inference.turn_record import token_budget
 
-                # The first reset recalls in full. The same passages again at each later one would
-                # fill the room it made and bring on the next.
+                # Later recalls are budgeted, or each would bring on the next reset.
                 recall_budget = min(
                     recall_budget, token_budget(prompt_budget(context_length, fit_max_tokens))
                 )
@@ -4269,7 +4268,6 @@ class InferenceOrchestrator:
 
         _counts = fits_prompts(_model_info, tool_loop = True)
 
-        # Fitting one result asks for the same few prefixes again and again.
         @functools.lru_cache(maxsize = 64)
         def _count_text(text: str) -> int:
             return self.count_chat_tokens([{"role": "user", "content": text}], "")[0]
@@ -4319,7 +4317,6 @@ class InferenceOrchestrator:
             disable_parallel_tool_use = disable_parallel_tool_use,
             mcp_match_exchange = mcp_match_exchange,
             client_tool_names = client_tool_names,
-            # Only a fit that drops old results gives a new one their room.
             reset_preview = _reset_preview
             if context_overflow == "truncate_oldest" and _counts
             else None,
