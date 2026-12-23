@@ -1049,7 +1049,6 @@ def test_a_count_that_is_not_a_finite_number_never_reaches_the_bar(reply):
 
 
 def test_a_staged_attachment_follows_the_project_picked_for_the_draft():
-    """The same chat moves into the project: its file stays, and the next new chat still starts clean."""
     out = _run(
         textwrap.dedent(
             f"""
