@@ -297,7 +297,7 @@ import {
   requestTitle,
   titleCheckpoint,
 } from "./utils/chat-title";
-import { syncExportedRepositoryToBackend } from "./utils/delete-thread-message";
+import { noteMessagesStored, syncExportedRepositoryToBackend } from "./utils/delete-thread-message";
 import { getImageInputUnavailableReason } from "./utils/image-input-support";
 import {
   attachmentContentText,
@@ -3284,17 +3284,16 @@ function useStudioRuntimeAdapters(
           const ordered = orderParentsFirst(
             msgs.map((m) => ({ record: m, id: m.id, parentId: resolveParent(m) })),
           );
-          return completeLoad(
-            {
-              // savedBranchHead selects a leaf so import retains its descendants.
-              headId,
-              messages: ordered.map(({ record, parentId }) => ({
-                parentId,
-                message: toThreadMessage(record),
-              })),
-            },
+          const messages = ordered.map(({ record, parentId }) => ({
+            parentId,
+            message: toThreadMessage(record),
+          }));
+          // A parent link worked out here is not stored yet: the next save writes it.
+          noteMessagesStored(
             remoteId,
+            messages.filter(({ parentId }, i) => parentId === (ordered[i].record.parentId ?? null)),
           );
+          return completeLoad({ headId, messages }, remoteId);
         }
         return completeLoad(
           ExportedMessageRepository.fromArray(msgs.map(toThreadMessage)),

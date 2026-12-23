@@ -1774,6 +1774,7 @@ export async function getChatMessage(
 /** Set by routes/chat_history.py; exposed through the CORS middleware in main.py. */
 const CONFLICT_KIND_HEADER = "X-Unsloth-Conflict-Kind";
 const CONFLICT_KIND_PROTECTED = "protected";
+const CONFLICT_KIND_MISSING = "missing";
 
 /** The server owns this message and rejects every save; callers must stop, not back off. */
 export class ChatMessageProtectedError extends Error {
@@ -1786,6 +1787,13 @@ export class ChatMessageProtectedError extends Error {
     this.name = "ChatMessageProtectedError";
     this.threadId = threadId;
     this.messageId = messageId;
+  }
+}
+
+export class ChatMessagesMissingError extends Error {
+  constructor(threadId: string) {
+    super(`Thread ${threadId} lacks messages saved before`);
+    this.name = "ChatMessagesMissingError";
   }
 }
 
@@ -1836,6 +1844,8 @@ export async function syncChatMessages(
     pruneMissing?: boolean;
     deletedMessageIds?: string[];
     echo?: boolean;
+    /** Ids of messages left out because already stored; the backend refuses the save if it lacks one. */
+    storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {
   // Deletes always echo: publishForkBoundary reads the stored rows back.
@@ -1852,10 +1862,17 @@ export async function syncChatMessages(
         messages,
         pruneMissing: options.pruneMissing ?? false,
         deletedMessageIds: options.deletedMessageIds ?? [],
+        storedMessageIds: options.storedMessageIds ?? [],
       }),
     },
     [threadId],
   );
+  if (
+    response.status === 409 &&
+    response.headers?.get(CONFLICT_KIND_HEADER) === CONFLICT_KIND_MISSING
+  ) {
+    throw new ChatMessagesMissingError(threadId);
+  }
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
   confirmChatMessages(threadId, skipEcho ? messages : data.messages);
   // Pruning deletes messages, which other tabs must see immediately, so it does not coalesce.

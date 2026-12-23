@@ -4335,6 +4335,10 @@ class ChatMessageProtectedError(RuntimeError):
     """Raised when pruning would remove a message owned by a durable feature."""
 
 
+class ChatMessagesMissingError(RuntimeError):
+    """Raised when a save omits an already-stored message the thread lacks."""
+
+
 class CorruptSettingsError(RuntimeError):
     """Raised when a partial settings patch would overwrite corrupt settings."""
 
@@ -5433,6 +5437,20 @@ class ExternalImportMark(NamedTuple):
     revision: str = ""
 
 
+def _raise_if_chat_messages_missing(
+    conn: sqlite3.Connection, thread_id: str, stored_message_ids: Iterable[str]
+) -> None:
+    if not (expected := {str(message_id) for message_id in stored_message_ids}):
+        return
+    held = conn.execute(
+        "SELECT id FROM chat_messages WHERE thread_id = ? "
+        "UNION ALL SELECT message_id FROM chat_message_tombstones WHERE thread_id = ?",
+        (thread_id, thread_id),
+    )
+    if expected - {str(row[0]) for row in held}:
+        raise ChatMessagesMissingError("the thread no longer holds messages saved before")
+
+
 def sync_chat_messages(
     thread_id: str,
     messages: list[dict],
@@ -5440,6 +5458,7 @@ def sync_chat_messages(
     *,
     allow_research_update: bool = False,
     deleted_message_ids: Iterable[str] = (),
+    stored_message_ids: Iterable[str] = (),
     external_import_mark: Optional[ExternalImportMark] = None,
     return_rows: bool = True,
 ) -> Optional[list[dict]]:
@@ -5448,6 +5467,7 @@ def sync_chat_messages(
     try:
         conn.execute("BEGIN IMMEDIATE")
         _probe_chat_revisions(conn, thread_id, end = False)
+        _raise_if_chat_messages_missing(conn, thread_id, stored_message_ids)
         _ensure_chat_attachment_inventory_current(conn)
         # Dropping a message of a tombstoned run is a content decision, not a delete: its run row is gone, so nothing else holds it back from the prune.
         tombstoned_ids = {
@@ -5533,7 +5553,6 @@ def sync_chat_messages(
             _reconcile_chat_message_uploads(m, *deletions.get(m["id"], (set(), 0)))
             for m in messages
         ]
-        # The client resends the whole thread per run start/end: skip rows stored unchanged (O(thread) rewrite + media hashing).
         current_rows = _stored_chat_message_values(
             conn, thread_id, [m["id"] for m in reconciled_messages]
         )
