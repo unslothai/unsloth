@@ -12681,6 +12681,7 @@ _MOE_CACHE_DEVICE_ENV = "LLAMA_MOE_CACHE_DEVICE"
 _MOE_CACHE_MAPPING_ENVS = (_MOE_CACHE_DEVICE_ENV, _MOE_CACHE_MATERIALIZE_ENV)
 # llama.cpp checks the expert copy against free RAM only at load, not the prompt cache that grows later.
 _MOE_CACHE_COPY_RAM_ENV = "UNSLOTH_MOE_CACHE_COPY_RAM"
+_CUDA_REGISTER_HOST_ENV = "GGML_CUDA_REGISTER_HOST"
 # Per-expert scales keep these on host lookups, so llama.cpp copies few or none of their experts.
 _MOE_CACHE_HOST_LOOKUP_ARCHS = frozenset({"gemma4", "inkling2", "inkling2_loop"})
 # llama-server's host RAM, checkpoints included, beside experts, projector and prompt cache: measured 1.1-3.1 GB.
@@ -14724,6 +14725,18 @@ def _rocm_expert_copy_override(env: Mapping[str, str]) -> Optional[bool]:
         if value is not None and not re.match(r"\s*[+-]?0*[1-9]", value, re.ASCII):
             return False
     return True if _MOE_CACHE_MATERIALIZE_ENV in env else None
+
+
+def _cuda_pins_mapped_experts() -> bool:
+    """llama.cpp pins them at load on Windows even with the lookup off; Linux needs the env at 1."""
+    return sys.platform == "win32"
+
+
+def _cuda_expert_pin_bytes(expert_bytes: int, total_mib: Optional[int], avail_mib: int) -> int:
+    """What llama.cpp's moe_cache_pins locks: up to half the RAM and the free RAM, each less 4 GiB."""
+    avail = avail_mib * 1024**2
+    half = avail if total_mib is None else total_mib * 1024**2 // 2
+    return max(0, min(expert_bytes, half - 4 * 1024**3, avail - 4 * 1024**3))
 
 
 def _skip_mapped_experts_copy(cmd: Sequence[str], env: dict, name: Optional[str]) -> bool:
@@ -53337,6 +53350,7 @@ class LlamaCppBackend:
 
                 # Library paths so llama-server finds its shared libs and CUDA DLLs.
                 env = self._llama_server_env_for_binary(binary)
+                _moe_cache_reuploads = False
                 if self._moe_cache_flags and (_moe_cache_on_mmap_rocm or _moe_cache_copy_cuda):
                     _mapped_peak = self._host_peak_estimate_bytes
                     _copy_peak: Optional[int] = None
@@ -53453,6 +53467,42 @@ class LlamaCppBackend:
                             if _moe_cache_copy_cuda
                             else _MOE_CACHE_MATERIALIZE_ENV
                         )
+                        # The cache was admitted for experts the copy keeps off pageable memory.
+                        _moe_cache_reuploads = (
+                            _moe_cache_copy_cuda
+                            and not _copy_allowed
+                            and not self._moe_cache_pageable_admits(
+                                binary,
+                                rocm = False,
+                                is_vulkan_backend = False,
+                                host_expert_bytes = _moe_host_expert_bytes,
+                                growth_bytes = 0,
+                                env = {**env, _MOE_CACHE_DEVICE_ENV: "0"},
+                            )
+                        )
+                        if (
+                            _cuda_pins_mapped_experts()
+                            and _moe_cache_copy_cuda
+                            and not _copy_allowed
+                            and _copy_budget is not None
+                            and (
+                                _copy_peak is None
+                                or not self._rocm_expert_copy_fits(
+                                    _copy_peak
+                                    - _copy_surplus
+                                    - _moe_copied_bytes
+                                    + _cuda_expert_pin_bytes(
+                                        _moe_copied_bytes,
+                                        self._host_memory_capacity_mib(),
+                                        _copy_budget,
+                                    ),
+                                    _moe_copied_bytes,
+                                    _copy_budget,
+                                )
+                            )
+                        ):
+                            # Pinned uploads are faster, so the pin goes only where RAM is too short.
+                            env.setdefault(_CUDA_REGISTER_HOST_ENV, "0")
                     if _copy_allowed and _copy_peak is not None:
                         self._host_peak_estimate_bytes = _copy_peak
                         logger.info(
@@ -54580,6 +54630,10 @@ class LlamaCppBackend:
                             run_cmd, label.lstrip("-") or "retry"
                         )
                     # The cache only rides the first pinned launch: every retry re-places.
+                    if _moe_cache_reuploads:
+                        run_cmd = self._drop_moe_cache(
+                            run_cmd, "launch: no RAM for the expert copy, and this build re-uploads"
+                        )
                     if label or not (_argv_loads_pinned(run_cmd, env) or _moe_cache_on_mmap):
                         run_cmd = self._drop_moe_cache(
                             run_cmd, f"{label.lstrip('-') or 'unpinned'} launch"

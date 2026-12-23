@@ -342,6 +342,7 @@ def _cuda_cache_env(_moe_cache_host, monkeypatch):
         LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda *a: frozenset({"cuda"}))
     )
     monkeypatch.setattr(lc, "_ggml_cuda_toolkit", lambda *a, **k: (13, 0))
+    _reuse_build(monkeypatch, True)
     return _child_env(monkeypatch)
 
 
@@ -368,6 +369,53 @@ def test_cuda_skips_the_copy_when_no_prompt_cache_makes_room(
     assert placement._has_moe_cache(cmd) and int(kept) > 0, cmd
     assert _cuda_cache_env.get(lc._MOE_CACHE_DEVICE_ENV) == (None if switch else "0")
     assert lc._MOE_CACHE_MATERIALIZE_ENV not in _cuda_cache_env
+
+
+@pytest.mark.parametrize("fits", [False, True])
+def test_cuda_drops_the_cache_when_an_older_build_would_reupload_the_experts(
+    tmp_path, _cuda_cache_env, monkeypatch, fits
+):
+    _reuse_build(monkeypatch, False)
+    _copy_fits(monkeypatch, fits)
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert placement._has_moe_cache(cmd) is fits, cmd
+    assert not set(lc._MOE_CACHE_MAPPING_ENVS) & set(_cuda_cache_env)
+
+
+@pytest.mark.parametrize(
+    ("windows", "total_gib", "user", "expected"),
+    [
+        (True, 16, None, None),
+        (True, 128, None, "0"),
+        (True, 128, "1", "1"),
+        (False, 128, None, None),
+    ],
+)
+def test_windows_cuda_drops_the_pin_only_where_it_would_fill_the_ram(
+    tmp_path, _cuda_cache_env, monkeypatch, windows, total_gib, user, expected
+):
+    # RTX 5090, Windows, b13559: LLAMA_MOE_CACHE_DEVICE=0 alone still pinned every mapped expert.
+    if user:
+        monkeypatch.setenv(lc._CUDA_REGISTER_HOST_ENV, user)
+    else:
+        monkeypatch.delenv(lc._CUDA_REGISTER_HOST_ENV, raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_host_memory_capacity_mib", staticmethod(lambda: total_gib * 1024)
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_copy_cache_cap", lambda self, *a, **k: None)
+    monkeypatch.setattr(lc, "_cuda_pins_mapped_experts", lambda: windows)
+    _planned(tmp_path, "pin", avail_mib = 30 * 1024)
+    assert _cuda_cache_env.get(lc._MOE_CACHE_DEVICE_ENV) == "0"
+    assert _cuda_cache_env.get(lc._CUDA_REGISTER_HOST_ENV) == expected
+
+
+@pytest.mark.parametrize(
+    ("experts", "total", "avail", "pinned"),
+    [(20, 32, 23, 12), (20, 64, 23, 19), (20, 128, 60, 20), (20, 32, 3, 0), (20, None, 23, 19)],
+)
+def test_the_pin_estimate_follows_llama_cpps_budget(experts, total, avail, pinned):
+    total_mib = None if total is None else total * 1024
+    assert lc._cuda_expert_pin_bytes(experts * GIB, total_mib, avail * 1024) == pinned * GIB
 
 
 def test_cuda_with_room_for_the_copy_keeps_its_plan(tmp_path, _cuda_cache_env, monkeypatch):
