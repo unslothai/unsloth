@@ -598,6 +598,25 @@ def test_two_users_share_a_pair_and_each_gets_a_solo_picture(monkeypatch, studio
         _is_solo_render(monkeypatch, saved[name])
 
 
+def test_a_pair_is_budgeted_and_recorded_as_single_images(monkeypatch, studio):  # noqa: F811
+    guarded, peaks = [], []
+    guard, record = D._activation_guard_batch, D._record_peak_probe
+
+    def spy_guard(chunks):
+        guarded.append(max(len(chunk) for chunk in chunks))
+        return guard(chunks)
+
+    def spy_record(*args, **kwargs):
+        peaks.append(kwargs["batch_size"])
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(D, "_activation_guard_batch", spy_guard)
+    monkeypatch.setattr(D, "_record_peak_probe", spy_record)
+    replies, *_ = _two_users(monkeypatch, studio)
+    assert {r.status_code for r in replies.values()} == {200}
+    assert guarded == [1] and peaks == [1, 1]  # Carol's own call, then the pair
+
+
 @pytest.mark.parametrize("stoppers", [("alice",), ("bob",), ("alice", "bob")])
 def test_a_stop_during_a_pair_ends_only_its_own_request(monkeypatch, studio, stoppers):  # noqa: F811
     def stop(engine):
