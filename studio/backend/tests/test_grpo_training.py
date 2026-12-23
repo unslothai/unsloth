@@ -1537,6 +1537,25 @@ def test_train_grpo_with_a_processor_shows_the_model_every_prompt(
     assert "apply_chat_template" not in vars(processor)
 
 
+def test_a_processor_whose_template_shows_plain_text_renders_the_same_ids():
+    from core.training.preference import tool_call_rendering
+
+    chats = [[{"role": "user", "content": f"a b {i}"}] for i in range(3)]
+    processor, seen = _Processor(), []
+    render = processor.apply_chat_template
+    ids = lambda: [
+        processor.tokenizer(processor.apply_chat_template(c))["input_ids"] for c in chats
+    ]
+    before = ids()
+    processor.apply_chat_template = lambda turns, **kw: seen.append(turns) or render(turns, **kw)
+    own = processor.apply_chat_template
+    with tool_call_rendering(processor, _dataset([{"prompt": c} for c in chats])):
+        assert processor.apply_chat_template is own
+        assert len(seen) == 1  # one probe for the whole run, not one per batch
+        assert ids() == before
+        assert seen[1:] == chats
+
+
 # ---------------------------------------------------------------- held-out reward evaluation
 
 
