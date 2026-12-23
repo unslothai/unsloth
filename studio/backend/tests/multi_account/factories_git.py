@@ -3,6 +3,8 @@
 
 """Route isolation factories for a project's Git routes (#24966)."""
 
+from __future__ import annotations
+
 import os
 import subprocess
 from pathlib import Path
