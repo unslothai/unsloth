@@ -118,6 +118,9 @@
 		}
 	}
 
+	:root[data-file-drag] iframe {
+		pointer-events: none;
+	}
 	/* The custom Windows/Linux titlebar stays above modal backdrops so native
 	   window actions remain usable. Repeat the standard backdrop over the surface
 	   and page navigation. Window controls paint above it, keeping their glyphs
@@ -7276,7 +7279,7 @@ html[data-blocking-screen-open] .interface-zoom-position {
 	display: none;
 }
 
-html[data-browser-overlay-open] [data-find-bar-layer] {
+html[data-browser-overlay-open] [data-find-bar-layer]:not([data-find-target]) {
 	display: none;
 }
 
@@ -7341,7 +7344,6 @@ html[data-find-bar-open] [data-sonner-toaster][data-y-position="top"] {
 	background-color: color-mix(in srgb, var(--diff-remove) 14%, transparent);
 	background-image: repeating-linear-gradient(-45deg, var(--diff-remove) 0 1.5px, transparent 1.5px 3px);
 }
-/* Only unwrapped chunks skip layout off screen: only their heights are known up front. */
 html[data-code-block-containment="on"] [data-diff-view]:not([data-wrap]) > [data-diff-chunk] {
 	content-visibility: auto;
 	contain-intrinsic-height: auto calc(var(--diff-lines) * 1.55em + var(--diff-spacing) * var(--spacing));
