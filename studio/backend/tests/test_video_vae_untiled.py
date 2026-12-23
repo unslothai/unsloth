@@ -377,3 +377,83 @@ def test_fit_check_skips_the_hook_once_offloaded_and_survives_a_failing_hook(mon
     assert U.run_offload_hook_first(failing) is False
     plain = FakeVAE()
     assert U.run_offload_hook_first(plain) is False
+
+
+def _measured_room(
+    monkeypatch,
+    capability = (12, 0),
+    rocm = False,
+    platform = "linux",
+):
+    from core.inference import rocm_bf16
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda t: rocm)
+    monkeypatch.setattr(U.sys, "platform", platform)
+
+
+CUDA = types.SimpleNamespace(type = "cuda", index = 0)
+
+
+def test_wan22_5b_asks_for_its_measured_peak_on_an_rtx_card(monkeypatch):
+    # RTX 5060 Ti 16 GB, 1280x704x121: 11630 MiB reserved; 13808 MiB are free on an RTX 4070 Ti Super.
+    _measured_room(monkeypatch)
+    need = U.untiled_decode_bytes(WAN, tuple(Z.shape))
+    asked = U._needed_bytes(WAN, need, 2, CUDA) >> 20
+    assert 11630 + 512 <= asked <= 13151  # what a 16 GB card with only the VAE on it has left
+    assert int(need * U._MARGIN + U._MARGIN_BYTES) >> 20 > 13808
+
+
+@pytest.mark.parametrize(
+    "kw,itemsize,env",
+    [
+        ({"platform": "win32"}, 2, None),
+        ({"rocm": True}, 2, None),
+        ({"capability": (7, 5)}, 2, None),
+        ({}, 4, None),
+        ({}, 2, "0"),
+    ],
+)
+def test_unmeasured_setups_keep_the_generic_allowance(monkeypatch, kw, itemsize, env):
+    _measured_room(monkeypatch, **kw)
+    if env is not None:
+        monkeypatch.setenv(U.MEASURED_MARGIN_ENV, env)
+    assert U._needed_bytes(WAN, 2**30, itemsize, CUDA) == int(2**30 * U._MARGIN + U._MARGIN_BYTES)
+
+
+def test_only_wan22_5b_has_a_measured_allowance(monkeypatch):
+    _measured_room(monkeypatch)
+    assert set(U._MEASURED_MARGIN) == {WAN}
+
+
+def test_a_tiled_plan_kept_under_the_generic_allowance_is_picked_anew(monkeypatch, tmp_path):
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    _measured_room(monkeypatch)
+    monkeypatch.setattr(U, "_decode_device", lambda vae, z: CUDA)
+    monkeypatch.setattr(U, "_plan_key", lambda *a: "card|shape")
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 13151 * 2**20)
+    monkeypatch.setattr(U, "_free_bytes", lambda device: 13808 * 2**20)
+
+    def decode():
+        vae = FakeVAE()
+        assert U.install_untiled_decode(_pipe(vae), WAN)
+        return vae.decode(Z, return_dict = False)
+
+    monkeypatch.setenv(U.MEASURED_MARGIN_ENV, "0")
+    assert decode() == ("tiled",)
+    monkeypatch.delenv(U.MEASURED_MARGIN_ENV)
+    assert decode() == ("untiled",)
+    monkeypatch.setenv(U.MEASURED_MARGIN_ENV, "0")
+    assert decode() == ("tiled",)  # and the switch finds its own plan again
+
+
+def test_running_out_of_memory_under_the_measured_allowance_still_decodes_tiled(monkeypatch):
+    _measured_room(monkeypatch)
+    monkeypatch.setattr(U, "_decode_device", lambda vae, z: CUDA)
+    monkeypatch.setattr(U, "_plan_key", lambda *a: None)
+    monkeypatch.setattr(U, "_free_bytes", lambda device: 13808 * 2**20)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    vae = FakeVAE(oom_untiled = True)
+    assert U.install_untiled_decode(_pipe(vae), WAN)
+    assert vae.decode(Z, return_dict = False) == ("tiled",)
+    assert vae.decode._unsloth_untiled_stats["oom_fallback"] == 1

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Optional
@@ -35,6 +36,11 @@ _TEMPORAL_SCALE = {
 _MARGIN = 1.25
 _OOM = object()
 _MARGIN_BYTES = 2 * 2**30
+_MEASURED_MARGIN = {
+    name: m.measured_margin for name, m in _UNTILED.items() if m.measured_margin is not None
+}
+# "0": the generic allowance for every family, as before.
+MEASURED_MARGIN_ENV = "UNSLOTH_VIDEO_VAE_MEASURED_MARGIN"
 
 
 def _enabled() -> bool:
@@ -64,6 +70,24 @@ def untiled_decode_bytes(
     return int(coef * itemsize / 2 * batch * height * width + output)
 
 
+def _uses_measured_margin(family: str, itemsize: int, device: Any) -> bool:
+    """Whether the family's measured allowance holds here: a 16-bit decoder on an NVIDIA RTX 30 or newer, not on
+    Windows, where a decode that just misses spills into system RAM instead of failing."""
+    if family not in _MEASURED_MARGIN or itemsize != 2 or sys.platform == "win32":
+        return False
+    if os.environ.get(MEASURED_MARGIN_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    return _nvidia_sm80(device)
+
+
+def _needed_bytes(family: str, need: int, itemsize: int, device: Any) -> int:
+    """Free bytes an untiled decode estimated at ``need`` asks for."""
+    if _uses_measured_margin(family, itemsize, device):
+        factor, mib = _MEASURED_MARGIN[family]
+        return int(need * factor) + mib * 2**20
+    return int(need * _MARGIN + _MARGIN_BYTES)
+
+
 # Wan pairs two latent frames per decoder call when they fit, but only on NVIDIA sm80+ (T4 sm75 was
 # 11% slower); "0" disables it, "force" also pairs on CPU, ROCm, sm < 80.
 PAIR_FRAMES_ENV = "UNSLOTH_VIDEO_VAE_WAN_PAIR_FRAMES"
@@ -78,6 +102,10 @@ def _pair_frames_enabled(device: Any = None) -> bool:
         return False
     if raw == "force":
         return True
+    return _nvidia_sm80(device)
+
+
+def _nvidia_sm80(device: Any) -> bool:
     if getattr(device, "type", device) != "cuda":
         return False
     try:
@@ -734,7 +762,7 @@ def install_untiled_decode(
         fits = (
             need is not None
             and budget is not None
-            and need * _MARGIN + _MARGIN_BYTES <= budget
+            and _needed_bytes(family, need, itemsize, device) <= budget
             and not (oom_need and need >= oom_need[0])
         )
         pairable = _can_pair(shape, device)
@@ -807,6 +835,10 @@ def install_untiled_decode(
         card_budget = None
         if key is not None:
             key = f"{key}|{_plan_policy(latching)}"
+            if _uses_measured_margin(family, itemsize, device):
+                key = (
+                    f"{key}|measured"  # a plan kept under the generic allowance is picked anew once
+                )
             if latching:
                 if str(device) not in card_budgets:
                     card_budgets[str(device)] = _plan_budget(pipe, device)
@@ -900,7 +932,12 @@ def install_untiled_decode(
                 "?"
                 if need is None
                 else int(
-                    ((need + (extra if pair and extra else 0)) * _MARGIN + _MARGIN_BYTES) / 2**20
+                    (
+                        (need + extra) * _MARGIN + _MARGIN_BYTES
+                        if pair and extra
+                        else _needed_bytes(family, need, itemsize, device)
+                    )
+                    / 2**20
                 ),
                 "?" if free is None else int(free / 2**20),
                 ", the plan this shape decoded with before" if kept is not None else "",

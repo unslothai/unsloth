@@ -52,6 +52,9 @@ class UntiledVae:
     output_scale: Optional[tuple[int, int]] = None
     bytes_per_frame_latent_pixel: Optional[float] = None
     temporal_scale: Optional[int] = None
+    # (factor, MiB) on top of the estimate, from the measured peak of an untiled 16-bit decode on an NVIDIA RTX card;
+    # None: the generic allowance
+    measured_margin: Optional[tuple[float, int]] = None
 
 
 @dataclass(frozen = True)
