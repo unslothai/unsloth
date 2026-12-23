@@ -2829,7 +2829,7 @@ def _decode_rotary_seq_len(rotary_emb, kv_seq_len, position_ids):
 
 
 class _PerDeviceRopeCache:
-    """cos/sin per device, built only for the rows asked for (a row depends only on its position)."""
+    """cos/sin per device, built to the rows asked for (a row depends only on its position); index -1 is the CPU's."""
 
     _rope_rows_pick_factors = False
     _ROPE_HOST_SLOT = -1

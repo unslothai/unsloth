@@ -753,6 +753,7 @@ def _host_matmul_4bit(
     quant_state,
     out = None,
 ):
+    """X @ W.T for a 4-bit weight on the CPU, via bitsandbytes."""
     packed = getattr(quant_state, "packing_format_for_cpu", False)
     result = bnb.matmul_4bit(X, W if packed else W.t(), quant_state = quant_state)
     return result if out is None else out.copy_(result.view(out.shape))
