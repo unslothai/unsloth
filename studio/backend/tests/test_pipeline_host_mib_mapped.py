@@ -27,3 +27,21 @@ def test_mapped_weights_of_the_outgoing_model_are_not_credited_twice(tmp_path):
     if not mapped_host_mib(pipe.components):
         pytest.skip("no /proc/self/maps")
     assert dm.pipeline_host_mib(pipe) == 8
+
+
+def test_idle_staging_memory_of_the_outgoing_model_is_credited(monkeypatch):
+    """Blocks that stream unpinned leave torch's pinned pool full (2.7 GB on a 16 GB PC); the unload empties it."""
+    held = torch.nn.Linear(1, 1, bias = False)
+    held.weight = torch.nn.Parameter(torch.ones(8 << 20, dtype = torch.uint8), requires_grad = False)
+    pipe = types.SimpleNamespace(components = {"transformer": held})
+    stats = {"allocated_bytes.current": 2698 << 20, "active_bytes.current": 131 << 20}
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.cuda, "host_memory_stats", lambda: stats, raising = False)
+    assert dm.pipeline_host_mib(pipe) == 8 + 2567
+    assert dm.pipeline_host_mib(None) == 0
+
+    def unsupported():
+        raise RuntimeError("no host stats")
+
+    monkeypatch.setattr(torch.cuda, "host_memory_stats", unsupported, raising = False)
+    assert dm.pipeline_host_mib(pipe) == 8

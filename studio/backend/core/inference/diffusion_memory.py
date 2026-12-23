@@ -2663,8 +2663,22 @@ def _partial_pin_share_mib(modules: Iterable[Any], resident_mib: Optional[int]) 
     return max(0, sum(_module_pin_mib(m) for m in modules) - int(resident_mib or 0))
 
 
+def _idle_pinned_pool_mib() -> int:
+    """MiB of page-locked staging blocks torch's host allocator keeps for reuse; an unload empties that pool."""
+    try:
+        import torch
+
+        if not torch.cuda.is_initialized():
+            return 0
+        stats = torch.cuda.host_memory_stats()  # torch 2.9+
+        idle = int(stats["allocated_bytes.current"]) - int(stats["active_bytes.current"])
+        return max(0, idle) >> 20
+    except Exception:  # noqa: BLE001 - unreadable: credit nothing
+        return 0
+
+
 def pipeline_host_mib(pipe: Any) -> int:
-    """Host MiB held by ``pipe``'s components, which an unload hands back."""
+    """Host MiB an unload of ``pipe`` hands back: its components' weights and the staging pool their onloads filled."""
     if pipe is None:
         return 0
     total = 0
@@ -2679,7 +2693,7 @@ def pipeline_host_mib(pipe: Any) -> int:
         total = max(0, total - mapped_host_mib(components))
     except Exception:  # noqa: BLE001 - unsizeable: credit nothing
         return 0
-    return total
+    return total + _idle_pinned_pool_mib()
 
 
 def _module_host_mib_on_cpu(module: Any) -> int:
