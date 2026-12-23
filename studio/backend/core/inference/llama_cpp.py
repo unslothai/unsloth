@@ -2823,7 +2823,6 @@ def _archive_and_recall(
             before, fitted = turn_record.originals(before), turn_record.originals(conversation)
         # A refit can evict a turn still carrying a kept block: archive the client's wording.
         prefixes = _stored_recall_prefixes(thread_id)
-        # A message shown in short is archived as the model wrote it.
         gone = [
             _without_recall(source_of(message), prefixes)
             for message in evicted_messages(before, fitted)
@@ -67638,6 +67637,7 @@ class LlamaCppBackend:
                                     _result_max_tokens,
                                     _spent + _pending_args,
                                 ) // (len(_pending) + 1)
+                                _prompt_beside = _exact_prompt_tokens
                                 # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
                                 if (
                                     _result_budget < _MIN_USEFUL_RESULT_TOKENS
@@ -67698,6 +67698,8 @@ class LlamaCppBackend:
                                             _pending_args,
                                         )
                                         _turn_rescued[0] = _batch_marker
+                                        if _spent_every is not None:
+                                            _prompt_beside = _spent_every
                                 if _result_budget < int(
                                     self._effective_context_length * _PAGE_CONTEXT_SHARE
                                 ):
@@ -67737,9 +67739,7 @@ class LlamaCppBackend:
                                                 _result_budget,
                                                 _own_budget,
                                             )
-                                            _room_beside_call[0] = (
-                                                _exact_prompt_tokens + _result_budget
-                                            )
+                                            _room_beside_call[0] = _prompt_beside + _result_budget
                                             _result_budget = _own_budget
                                             _spent = min(_spent, _own[1])
                                 kwargs["result_budget_tokens"] = _result_budget
@@ -67954,7 +67954,6 @@ class LlamaCppBackend:
                         batch_mcp_images.append(_completion_images)
                     _shorten_call = _compact_after_execution
                     if _room_beside_call[0] is not None and not _shorten_call:
-                        # A result that fits beside the call leaves the call as the model wrote it.
                         try:
                             _shorten_call = (
                                 _fit_count_tokens(conversation, safe_tools, _reasoning_kw)

@@ -676,7 +676,6 @@ def compact_executed_call_arguments(messages: list[dict], call_id: str) -> list[
     return _compact_one_call(messages, call_id, None)
 
 
-# Of a thought that gives way to what its own call returned, how it ended stays.
 _THOUGHT_END_CHARS = 600
 
 
