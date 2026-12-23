@@ -11240,7 +11240,7 @@ const UserMessage: FC = () => {
             <ClawMessageFiles />
           </div>
           {hasContent ? (
-            <div className="flex w-full min-w-0 items-center justify-end gap-1.5">
+            <div className="group/user-bubble flex w-full min-w-0 items-center justify-end gap-1.5">
               <ClawChannelBadge />
               <ClawUserBubble>
                 <div className={cn("relative w-fit", CLAW_BUBBLE_MAX)}>

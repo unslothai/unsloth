@@ -44,7 +44,7 @@ export function ClawBubbleActions({ side, children }: { side: "start" | "end"; c
     <div
       className={cn(
         "pointer-events-none absolute inset-y-0 z-10 flex w-max flex-col justify-center",
-        side === "start" ? "left-full pl-1.5" : "right-full pr-1.5",
+        side === "start" ? "left-full pl-1.5" : "right-full pr-1.5 @md/bubbles:group-has-data-claw-channel/user-bubble:pr-9",
         "@max-md/bubbles:justify-end @max-md/bubbles:-bottom-3.5 @max-md/bubbles:px-0",
         side === "start" ? "@max-md/bubbles:right-2 @max-md/bubbles:left-auto" : "@max-md/bubbles:right-auto @max-md/bubbles:left-2",
       )}
