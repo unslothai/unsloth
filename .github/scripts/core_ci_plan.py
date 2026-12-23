@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""--plan runs before any install, so packaging may be missing and pip's vendored copy stands in."""
+"""Leaves out the "latest" Core leg while it would install what the pyproject leg installs; on any error all legs run.
+
+--plan runs before any install, so packaging may be missing and pip's vendored copy stands in."""
 
 from __future__ import annotations
 
