@@ -3683,7 +3683,7 @@ def test_tool_loop_refits_each_preflight_path_after_context_shrinking_respawn(mo
             payloads,
         )
         # Each window overflows by about one turn-group so both preflight paths must refit.
-        backend._effective_context_length = 2000
+        backend._effective_context_length = 20000
         monkeypatch.setattr(
             backend,
             "count_chat_tokens",
@@ -3693,17 +3693,17 @@ def test_tool_loop_refits_each_preflight_path_after_context_shrinking_respawn(mo
         )
 
         def fake_respawn():
-            backend._effective_context_length = 1000
+            backend._effective_context_length = 10000
             return True
 
         monkeypatch.setattr(backend, "_respawn_if_dead", fake_respawn)
         events = list(
             backend.generate_chat_completion_with_tools(
                 messages = [
-                    {"role": "user", "content": "u" * 400},
-                    {"role": "assistant", "content": "a" * 400},
-                    {"role": "user", "content": "u" * 400},
-                    {"role": "assistant", "content": "a" * 400},
+                    {"role": "user", "content": "u" * 4000},
+                    {"role": "assistant", "content": "a" * 4000},
+                    {"role": "user", "content": "u" * 4000},
+                    {"role": "assistant", "content": "a" * 4000},
                     {"role": "user", "content": "final"},
                 ],
                 tools = [{"type": "function", "function": {"name": "python"}}],
@@ -3714,10 +3714,10 @@ def test_tool_loop_refits_each_preflight_path_after_context_shrinking_respawn(mo
 
         notices = [event for event in events if event.get("type") == "context_truncated"]
         assert [notice["dropped_messages"] for notice in notices] == [2, 2]
-        assert [notice["context_length"] for notice in notices] == [2000, 1000]
-        assert [payload["max_tokens"] for payload in payloads] == [2000, 1000]
-        assert len(payloads[0]["messages"]) == 3
-        assert len(payloads[1]["messages"]) == 1
+        assert [notice["context_length"] for notice in notices] == [20000, 10000]
+        assert [payload["max_tokens"] for payload in payloads] == [20000, 10000]
+        turns = [[m for m in sent["messages"] if m["role"] != "system"] for sent in payloads]
+        assert [len(sent) for sent in turns] == [3, 1]
 
 
 @pytest.fixture
@@ -4240,7 +4240,7 @@ def test_a_respawn_refit_archives_what_it_evicts(monkeypatch):
         [httpx.ConnectError("server is down"), [_sse({"content": "OK"}), _done()]],
         payloads,
     )
-    backend._effective_context_length = 2000
+    backend._effective_context_length = 20000
     monkeypatch.setattr(
         backend,
         "count_chat_tokens",
@@ -4250,17 +4250,17 @@ def test_a_respawn_refit_archives_what_it_evicts(monkeypatch):
     )
 
     def fake_respawn():
-        backend._effective_context_length = 1000
+        backend._effective_context_length = 10000
         return True
 
     monkeypatch.setattr(backend, "_respawn_if_dead", fake_respawn)
     list(
         backend.generate_chat_completion_with_tools(
             messages = [
-                {"role": "user", "content": "u" * 400},
-                {"role": "assistant", "content": "a" * 400},
-                {"role": "user", "content": "u" * 400},
-                {"role": "assistant", "content": "a" * 400},
+                {"role": "user", "content": "u" * 4000},
+                {"role": "assistant", "content": "a" * 4000},
+                {"role": "user", "content": "u" * 4000},
+                {"role": "assistant", "content": "a" * 4000},
                 {"role": "user", "content": "final"},
             ],
             tools = [{"type": "function", "function": {"name": "python"}}],
@@ -4330,7 +4330,7 @@ def test_rolling_respawn_retry_refits_when_the_effective_context_changes(monkeyp
         payloads,
     )
     # Each window overflows by about one turn-group so both preflight paths must refit.
-    backend._effective_context_length = 2000
+    backend._effective_context_length = 20000
     monkeypatch.setattr(
         backend,
         "count_chat_tokens",
@@ -4340,17 +4340,17 @@ def test_rolling_respawn_retry_refits_when_the_effective_context_changes(monkeyp
     )
 
     def fake_respawn():
-        backend._effective_context_length = 1000
+        backend._effective_context_length = 10000
         return True
 
     monkeypatch.setattr(backend, "_respawn_if_dead", fake_respawn)
     events = list(
         backend.generate_chat_completion(
             messages = [
-                {"role": "user", "content": "u" * 400},
-                {"role": "assistant", "content": "a" * 400},
-                {"role": "user", "content": "u" * 400},
-                {"role": "assistant", "content": "a" * 400},
+                {"role": "user", "content": "u" * 4000},
+                {"role": "assistant", "content": "a" * 4000},
+                {"role": "user", "content": "u" * 4000},
+                {"role": "assistant", "content": "a" * 4000},
                 {"role": "user", "content": "final"},
             ],
             context_overflow = "truncate_oldest",
@@ -4363,10 +4363,10 @@ def test_rolling_respawn_retry_refits_when_the_effective_context_changes(monkeyp
         if isinstance(event, dict) and event.get("type") == "context_truncated"
     ]
     assert [notice["dropped_messages"] for notice in notices] == [2, 2]
-    assert [notice["context_length"] for notice in notices] == [2000, 1000]
-    assert [payload["max_tokens"] for payload in payloads] == [2000, 1000]
-    assert len(payloads[0]["messages"]) == 3
-    assert len(payloads[1]["messages"]) == 1
+    assert [notice["context_length"] for notice in notices] == [20000, 10000]
+    assert [payload["max_tokens"] for payload in payloads] == [20000, 10000]
+    turns = [[m for m in sent["messages"] if m["role"] != "system"] for sent in payloads]
+    assert [len(sent) for sent in turns] == [3, 1]
 
 
 def test_connect_error_after_tool_result_recovers_both_generation_paths(monkeypatch):
