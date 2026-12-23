@@ -381,15 +381,14 @@ export function updateMcpServer(
   if (payload.toolPermissions) body.tool_permissions = payload.toolPermissions;
   if (payload.disabledTools !== undefined)
     body.disabled_tools = payload.disabledTools;
-  const saved = trackMcpServerMutation(
-    mcpRequest<McpServerConfig>(`/${serverId}`, { method: "PUT", body }),
+  const stricter = Object.values(payload.toolPermissions ?? {}).some((choice) => choice !== "allow");
+  return trackMcpServerMutation(
+    mcpRequest<McpServerConfig>(`/${serverId}`, { method: "PUT", body }).then((server) => {
+      // A chat's remembered "Always allow" would answer the prompt this choice asks for.
+      if (stricter) announceMcpDataCleared(`mcp__${server.builtin_id ?? serverId}__`);
+      return server;
+    }),
   );
-  // A chat's remembered "Always allow" would answer the prompt this choice asks for.
-  if (!Object.values(payload.toolPermissions ?? {}).some((choice) => choice !== "allow")) return saved;
-  return saved.then((server) => {
-    announceMcpDataCleared(`mcp__${server.builtin_id ?? serverId}__`);
-    return server;
-  });
 }
 
 export function deleteMcpServer(serverId: string, ifUpdatedAt?: string): Promise<void> {
