@@ -1337,6 +1337,9 @@ def _hf_static_varlen(layer, hidden_states, kwargs):
     the graph decision and the graph key (the compiled region gets them in _run otherwise)."""
     if not (_PACKED_GRAPHS and _HF_PACKED_GRAPHS):
         return kwargs
+    # Auto mode never records graphs on ROCm: joining there only raises the first step's peak memory.
+    if _CUDAGRAPH_MODE != "on" and is_rocm_torch(torch):
+        return kwargs
     module = sys.modules.get(_PACKED_MODULE)
     static = getattr(module, "block_varlen_static", None)
     if static is None or getattr(module, "BLOCK_VARLEN_KWARG", None) != _HF_VARLEN_KWARG:
