@@ -12,8 +12,9 @@ type Hook = { value?: any; deps?: unknown[]; cleanup?: () => void };
 
 const SETTINGS = new URL("../src/features/settings/", import.meta.url);
 const SIGNED_OUT = "unsloth:auth-session-cleared";
+const SESSION_MARK = "unsloth_auth_session_mark";
 
-let signOut: () => void = () => {};
+let listeners: Record<string, (event: Props) => void>;
 let saved: { text: string; prompt: string; memories: Record<string, Record<string, string>> };
 let writes: unknown[];
 let inFlight: Promise<void> | undefined;
@@ -125,12 +126,13 @@ const memoryState = (query: string) => {
 beforeEach(() => {
   saved = { text: "saved text", prompt: "saved prompt", memories: { "": { a: "memory a", b: "memory b" }, p1: {} } };
   writes = [];
+  listeners = {};
   inFlight = undefined;
   projects = [{ id: "p1", name: "One" }];
   const globals = globalThis as any;
   globals.window = {
-    addEventListener: (type: string, listener: () => void) => {
-      if (type === SIGNED_OUT) signOut = listener;
+    addEventListener: (type: string, listener: (event: Props) => void) => {
+      listeners[type] = listener;
     },
   };
   globals.document = { getElementById: () => null };
@@ -164,7 +166,7 @@ beforeEach(() => {
     "@/lib/utils": { cn: () => "" },
     "@/lib/toast": { toast: { success: () => {} } },
     "@/lib/navigation-nonce": { createNavigationNonce: () => String(Math.random()) },
-    "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT },
+    "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT, AUTH_SESSION_MARK_KEY: SESSION_MARK },
     "@/features/chat": chat,
     "@/features/chat/api/chat-api": { listChatProjects: async () => projects },
     "./learned-memory-section": { LearnedMemorySection: "LearnedMemorySection" },
@@ -248,14 +250,24 @@ for (const [name, original, save, cancel] of BOXES) {
     assert.equal(view.has(cancel), false);
   });
 
-  test(`${name}: signing out drops the unsaved text`, async () => {
-    let view = await reopen(sections[name]);
-    await view.type("private");
-    view.close();
-    signOut();
-    view = await reopen(sections[name]);
-    assert.equal(view.text(), original);
-  });
+  for (const [where, type, event] of [
+    ["here", SIGNED_OUT, {}],
+    ["in another tab", "storage", { key: SESSION_MARK, newValue: null }],
+  ] as const) {
+    test(`${name}: signing out ${where} drops the unsaved text`, async () => {
+      let view = await reopen(sections[name]);
+      await view.type("private");
+      view.close();
+      listeners.storage({ key: "unrelated", newValue: null });
+      listeners.storage({ key: SESSION_MARK, newValue: "backfilled" });
+      view = await reopen(sections[name]);
+      assert.equal(view.text(), "private");
+      view.close();
+      listeners[type](event);
+      view = await reopen(sections[name]);
+      assert.equal(view.text(), original);
+    });
+  }
 }
 
 test("a value saved elsewhere does not replace the unsaved text, and shows after Cancel", async () => {

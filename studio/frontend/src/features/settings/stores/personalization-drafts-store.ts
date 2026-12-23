@@ -4,7 +4,7 @@
 // Memory only: unsaved text must survive closing Settings, never reach another account.
 
 import { create } from "zustand";
-import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth";
+import { AUTH_SESSION_CLEARED_EVENT, AUTH_SESSION_MARK_KEY } from "@/features/auth";
 
 export type MemoryDraft = { kind: "new" | "edit"; key: string; value: string };
 
@@ -37,7 +37,10 @@ export function updateMemoryDrafts(
 }
 
 if (typeof window !== "undefined") {
-  window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () =>
-    usePersonalizationDraftsStore.setState(NO_DRAFTS),
-  );
+  const clear = () => usePersonalizationDraftsStore.setState(NO_DRAFTS);
+  window.addEventListener(AUTH_SESSION_CLEARED_EVENT, clear);
+  // Another tab signing out reaches this one only as a storage event.
+  window.addEventListener("storage", ({ key, newValue }) => {
+    if ((key === AUTH_SESSION_MARK_KEY || key === null) && newValue === null) clear();
+  });
 }
