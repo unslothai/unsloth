@@ -51,7 +51,12 @@ from core.inference.diffusion_families import (
     resolve_local_gguf_child,
     supported_family_names,
 )
-from core.inference import hub_reachability, hub_replay, mlx_diffusion_convert as convert
+from core.inference import (
+    finished_images,
+    hub_reachability,
+    hub_replay,
+    mlx_diffusion_convert as convert,
+)
 from core.inference.mlx_diffusion_routing import mlx_capabilities
 from core.inference.diffusion_batched import SEED_MASK
 from loggers import get_logger
@@ -2031,6 +2036,29 @@ class MlxDiffusionBackend:
                 images = []
                 seeds_out = []
                 per_image: list[dict[str, float]] = []
+                finished = finished_images.current()
+
+                def result_so_far() -> dict[str, Any]:
+                    return {
+                        "images": list(images),
+                        "seed": base_seed,
+                        "seeds": list(seeds_out),
+                        "negative_prompt": (negative_prompt or None) if cfg and cfg > 1.0 else None,
+                        "repo_id": state.display_repo_id or state.repo_id,
+                        "model_kind": "gguf",
+                        "gguf_filename": state.gguf_filename,
+                        # The MLX build on top of the GGUF: on-load quantization varies with RAM and env.
+                        "transformer_quant": _dense_quant_name(state.dense_bits),
+                        "text_encoder_quant": _te_quant_name(state.te_bits),
+                        "memory_mode": None,
+                        "offload_policy": "none",
+                        "speed_mode": None,
+                        "cpu_offload": False,
+                        "workflow": "txt2img",
+                        "reference_resolution": None,
+                        "localized_edit": None,
+                    }
+
                 for index in range(batch):
                     image_seed = (base_seed + index) & SEED_MASK
                     offset = index * steps
@@ -2082,6 +2110,8 @@ class MlxDiffusionBackend:
                     per_image.append(timing)
                     images.append(image)
                     seeds_out.append(image_seed)
+                    if finished is not None and index + 1 < batch:
+                        finished.offer(images, result_so_far)
                 with self._lock:
                     if cancel.is_set():
                         raise RuntimeError(DIFFUSION_CANCELLED_MSG)
@@ -2097,25 +2127,7 @@ class MlxDiffusionBackend:
                     batch,
                     per_image,
                 )
-                return {
-                    "images": images,
-                    "seed": base_seed,
-                    "seeds": seeds_out,
-                    "negative_prompt": (negative_prompt or None) if cfg and cfg > 1.0 else None,
-                    "repo_id": state.display_repo_id or state.repo_id,
-                    "model_kind": "gguf",
-                    "gguf_filename": state.gguf_filename,
-                    # The MLX build on top of the GGUF: on-load quantization varies with RAM and env.
-                    "transformer_quant": _dense_quant_name(state.dense_bits),
-                    "text_encoder_quant": _te_quant_name(state.te_bits),
-                    "memory_mode": None,
-                    "offload_policy": "none",
-                    "speed_mode": None,
-                    "cpu_offload": False,
-                    "workflow": "txt2img",
-                    "reference_resolution": None,
-                    "localized_edit": None,
-                }
+                return result_so_far()
             except MlxCancelled as exc:
                 drop_exception_frames(exc)
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG) from None
