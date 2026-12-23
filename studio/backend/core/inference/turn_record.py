@@ -150,6 +150,11 @@ class _Line(NamedTuple):
     def short(self) -> str:
         return self.brief + self.said
 
+    @property
+    def short_cost(self) -> int:
+        # Pages on a shared line are named by their whole address.
+        return max(len(self.short), len(self.page)) + 6
+
 
 def token_budget(prompt_target: int) -> int:
     return min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
@@ -647,7 +652,7 @@ def _listed(lines: list[_Line], chars: float) -> dict[int, str]:
             listed[index] = lines[index].text
             continue
         names, full = names + full, 0
-        names -= len(lines[index].short) + 6
+        names -= lines[index].short_cost
         if names < 0:
             break
         listed[index] = lines[index].short
@@ -658,7 +663,7 @@ def _more_listed(lines: list[_Line], listed: dict[int, str], left: float) -> dic
     """Older calls by name in room that nothing else took: a call the model does not see, it makes again."""
     more = dict(listed)
     for index in range(min(listed, default = len(lines)) - 1, -1, -1):
-        left -= len(lines[index].short) + 6
+        left -= lines[index].short_cost
         if left < 0:
             break
         more[index] = lines[index].short
