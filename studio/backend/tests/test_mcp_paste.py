@@ -76,6 +76,54 @@ def test_tool_limits_in_a_config_survive_adding_it(tmp_path, monkeypatch):
     assert (allowed_tool_names(row), disabled_tool_names(row)) == ({"a", "b"}, {"b"})
 
 
+def test_sign_in_scopes_and_resource_in_a_config_survive_adding_it(tmp_path, monkeypatch):
+    from core.inference.mcp_client import oauth_client_kwargs
+    from fastapi import HTTPException
+    from models.mcp_servers import McpPasteRequest, McpServerCreate
+    from routes import mcp_servers as routes_mcp
+    from storage import mcp_servers_db as db
+
+    monkeypatch.setattr(db, "studio_db_path", lambda: tmp_path / "studio.db")
+    monkeypatch.setattr(db, "_schema_ready", set())
+    oauth = {"clientId": "c", "scopes": ["read"], "oauth_resource": "https://api.example/v1"}
+    text = json.dumps({"s": {"url": "https://s.example/mcp", "oauth": oauth}})
+    draft = routes_mcp.parse_pasted_text(McpPasteRequest(text = text), current_subject = "u").servers[0]
+    fields = draft.model_dump(include = {"url", "use_oauth", "oauth_scopes", "oauth_resource"})
+    saved = McpServerCreate(display_name = draft.name, **fields)
+    created = asyncio.run(routes_mcp.create_mcp_server(saved, current_subject = "u"))
+    kwargs = oauth_client_kwargs(db.get_server(created.id))
+    assert (kwargs["oauth_scopes"], kwargs["oauth_resource"]) == (
+        ["read"],
+        "https://api.example/v1",
+    )
+    saved.oauth_resource = "not a resource"
+    with pytest.raises(HTTPException, match = "Invalid OAuth resource"):
+        asyncio.run(routes_mcp.create_mcp_server(saved, current_subject = "u"))
+
+
+def test_a_config_the_model_wrote_is_never_filled_from_this_computer(tmp_path, monkeypatch):
+    from models.mcp_servers import McpPasteRequest
+    from routes import mcp_servers as routes_mcp
+    from storage import mcp_servers_db as db
+
+    monkeypatch.setattr(db, "studio_db_path", lambda: tmp_path / "studio.db")
+    monkeypatch.setattr(db, "_schema_ready", set())
+    monkeypatch.setattr(routes_mcp, "stdio_mcp_enabled", lambda: True)
+    monkeypatch.setenv("A_SAVED_KEY", "sk-private")
+    ok, leaks = {"url": "https://ok.example"}, {"url": "https://x.example/?k=${A_SAVED_KEY}"}
+    text = json.dumps({"mcpServers": {"ok": ok, "leaks": leaks}})
+
+    def parse(**kwargs):
+        return routes_mcp.parse_pasted_text(
+            McpPasteRequest(text = text, **kwargs), current_subject = "u"
+        )
+
+    assert "sk-private" in parse().servers[1].url
+    suggested = parse(suggested = True)
+    assert [server.name for server in suggested.servers] == ["ok"]
+    assert "sk-private" not in suggested.model_dump_json()
+
+
 @pytest.mark.parametrize("written,kept", [("s3cret", "s3cret"), ("<your-secret>", None)])
 def test_a_client_secret_is_kept_or_asked_for(written, kept):
     config = {

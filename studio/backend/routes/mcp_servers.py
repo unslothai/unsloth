@@ -93,7 +93,11 @@ from core.inference.mcp_permissions import (
     permissions_json,
     saved_permissions,
 )
-from core.inference.mcp_config_import import parse_mcp_config, split_saved_command
+from core.inference.mcp_config_import import (
+    is_oauth_resource,
+    parse_mcp_config,
+    split_saved_command,
+)
 from core.inference.mcp_image import image_input_mappings, image_mapping
 from models.mcp_servers import (
     BlenderTest,
@@ -766,6 +770,9 @@ async def create_mcp_server(
         raise HTTPException(status_code = 400, detail = "Use web sign-in for catalog connectors")
     if payload.slack_permissions is not None and connector_id != "slack":
         raise HTTPException(status_code = 400, detail = "Slack permissions require a Slack connector")
+    custom_oauth = use_oauth and connector_id is None
+    if payload.oauth_resource is not None and not is_oauth_resource(payload.oauth_resource):
+        raise HTTPException(status_code = 400, detail = "Invalid OAuth resource")
     if use_oauth and client_id and not client_secret and connector_id:
         client_secret = mcp_connectors.saved_client_secret(
             connector_id, client_id, mcp_servers_db.list_servers()
@@ -795,6 +802,10 @@ async def create_mcp_server(
         connector_id = connector_id,
         slack_permissions = _slack_permissions(payload.slack_permissions),
         oauth_flow = payload.oauth_flow if use_oauth else None,
+        oauth_scopes_json = json.dumps(payload.oauth_scopes)
+        if custom_oauth and payload.oauth_scopes
+        else None,
+        oauth_resource = payload.oauth_resource if custom_oauth else None,
     )
     return _row_to_response(mcp_servers_db.get_server(server_id))
 
@@ -1679,7 +1690,8 @@ def parse_pasted_text(
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
 ):
-    env = os.environ if _may_read_this_computer(via_api_key, no_credential) else None
+    trusted = not payload.suggested and _may_read_this_computer(via_api_key, no_credential)
+    env = os.environ if trusted else None
     drafts, errors = mcp_paste.parse_paste(payload.text, env)
     taken = {(row["display_name"], row["url"]) for row in mcp_servers_db.list_servers()}
     return McpPasteResult(
@@ -1695,6 +1707,8 @@ def parse_pasted_text(
                 client_id = draft.client_id,
                 client_secret = draft.client_secret,
                 needs_secret = draft.requires_secret,
+                oauth_scopes = draft.scopes,
+                oauth_resource = draft.oauth_resource,
                 disabled_tools = draft.disabled_tools or [],
                 allowed_tools = draft.allowed_tools,
                 exists = (draft.display_name, draft.url) in taken,

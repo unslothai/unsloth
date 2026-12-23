@@ -302,7 +302,8 @@ export function ConnectorsPage() {
   const [connectBusy, setConnectBusy] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
   const [draft, setDraft] = useState<{
-    name: string; url: string; clientId: string; disabledTools: string[]; allowedTools: string[] | null;
+    name: string; url: string; clientId: string;
+    extras: Pick<ConnectValues, "disabledTools" | "allowedTools" | "oauthScopes" | "oauthResource">;
   } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<McpServerConfig | null>(null);
   const [pendingClear, setPendingClear] = useState<{ server: McpServerConfig | null } | null>(null);
@@ -925,12 +926,15 @@ export function ConnectorsPage() {
 
   function signInTo(draft: McpPasteServer) {
     const next: View = { kind: "connect", entryId: null };
-    const limits = { disabledTools: draft.disabled_tools, allowedTools: draft.allowed_tools };
-    setDraft({ name: draft.name, url: draft.url, clientId: draft.client_id ?? "", ...limits });
+    const extras = {
+      disabledTools: draft.disabled_tools, allowedTools: draft.allowed_tools,
+      oauthScopes: draft.oauth_scopes, oauthResource: draft.oauth_resource,
+    };
+    setDraft({ name: draft.name, url: draft.url, clientId: draft.client_id ?? "", extras });
     navigate(next);
     void connect(null, {
       name: draft.name, url: draft.url, auth: "oauth", tokenHeader: "", token: "",
-      clientId: draft.client_id ?? "", clientSecret: draft.client_secret ?? "", ...limits,
+      clientId: draft.client_id ?? "", clientSecret: draft.client_secret ?? "", ...extras,
     }, null, next);
   }
 
@@ -1032,6 +1036,8 @@ export function ConnectorsPage() {
       slackPermissions: values.slackPermissions,
       disabledTools: values.disabledTools,
       allowedTools: values.allowedTools,
+      oauthScopes: values.oauthScopes,
+      oauthResource: values.oauthResource,
       headers,
       oauthClientId: auth === "oauth" ? clientId : null,
       oauthClientSecret: auth === "oauth" ? clientSecret : undefined,
@@ -1230,9 +1236,8 @@ export function ConnectorsPage() {
         }}
         onConnect={(values) => {
           void signIn.cancel(key);
-          const limits = !entry && !editing && draft?.url === values.url.trim()
-            ? { disabledTools: draft.disabledTools, allowedTools: draft.allowedTools } : {};
-          void connect(entry, { ...values, ...limits }, editing);
+          const extras = !entry && !editing && draft?.url === values.url.trim() ? draft.extras : {};
+          void connect(entry, { ...values, ...extras }, editing);
         }}
         onReopen={() => signIn.reopen(key)}
         onCancelSignIn={() => void signIn.cancel(key)}

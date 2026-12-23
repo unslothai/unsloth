@@ -42,6 +42,8 @@ export interface ConnectValues {
   slackPermissions?: SlackPermission[];
   disabledTools?: string[];
   allowedTools?: string[] | null;
+  oauthScopes?: string[] | null;
+  oauthResource?: string | null;
   /** undefined = unchanged, null = default. */
   icon?: string | null;
   iconShape?: ProviderIconShape;

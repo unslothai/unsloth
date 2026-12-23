@@ -299,23 +299,8 @@ def _parse_entry(
     ):
         return None, f"{label}: invalid OAuth scopes."
     resource = registration.get("oauth_resource")
-    if resource is not None:
-        try:
-            if not isinstance(resource, str):
-                raise ValueError
-            uri = urlsplit(resource)
-            if (
-                not uri.scheme
-                or not (uri.hostname or uri.path)
-                or uri.username is not None
-                or "#" in resource
-                or (uri.scheme in ("http", "https") and not uri.hostname)
-                or uri.port == 0
-                or any(ch.isspace() or ord(ch) < 32 for ch in resource)
-            ):
-                raise ValueError
-        except ValueError:
-            return None, f"{label}: invalid OAuth resource."
+    if resource is not None and not is_oauth_resource(resource):
+        return None, f"{label}: invalid OAuth resource."
     headers_raw = spec.get("headers")
     if headers_raw is not None and not isinstance(headers_raw, dict):
         return None, f"{label}: 'headers' must be an object."
@@ -344,6 +329,24 @@ def _parse_entry(
         client_secret = secret,
         **filters,
     ), None
+
+
+def is_oauth_resource(resource: object) -> bool:
+    if not isinstance(resource, str):
+        return False
+    try:
+        uri = urlsplit(resource)
+        return bool(
+            uri.scheme
+            and (uri.hostname or uri.path)
+            and uri.username is None
+            and "#" not in resource
+            and (uri.scheme not in ("http", "https") or uri.hostname)
+            and uri.port != 0
+            and not any(ch.isspace() or ord(ch) < 32 for ch in resource)
+        )
+    except ValueError:
+        return False
 
 
 def _looks_like_a_server(value: object) -> bool:

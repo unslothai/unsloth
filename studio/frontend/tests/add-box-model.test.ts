@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { registerBundlerResolver } from "./helpers/kit.ts";
-import { filledHeaders, githubLink, looksLikeSkill, tokenHeader } from "../src/features/connectors/add-box-model.ts";
+import { filledHeaders, githubLink, looksLikeSkill, suggestedConfig, tokenHeader } from "../src/features/connectors/add-box-model.ts";
 
 registerBundlerResolver();
 
@@ -44,4 +44,9 @@ test("a tool follows its own choice, then the app's, then whether it changes thi
 test("owner/repo is enough to import skills from GitHub", () => {
   assert.equal(githubLink("anthropics/skills"), "https://github.com/anthropics/skills");
   assert.equal(githubLink("https://github.com/a/b"), "https://github.com/a/b");
+});
+
+test("a suggested config shows what it sets, not only its command", () => {
+  assert.equal(suggestedConfig({ url: "npx x", headers: { NODE_OPTIONS: "--require y" } }), "npx x\nNODE_OPTIONS=--require y");
+  assert.equal(suggestedConfig({ url: "https://a.example", headers: {} }), "https://a.example");
 });

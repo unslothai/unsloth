@@ -29,3 +29,7 @@ export function tokenHeader(token: string): Record<string, string> {
 export function githubLink(text: string): string {
   return /^[\w.-]+\/[\w.-]+$/.test(text) ? `https://github.com/${text}` : text;
 }
+
+export function suggestedConfig(draft: { url: string; headers: Record<string, string> }): string {
+  return [draft.url, ...Object.entries(draft.headers).map(([key, value]) => `${key}=${value}`)].join("\n");
+}

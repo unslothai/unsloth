@@ -41,7 +41,7 @@ export default function ConnectAppCard({ name, reason, config, entryId }: {
     let stopped = false;
     const failed = (cause: unknown) => !stopped && setError(cause instanceof Error ? cause.message : String(cause));
     if (config) {
-      parseMcpPaste(config).then(({ servers }) => {
+      parseMcpPaste(config, true).then(({ servers }) => {
         if (stopped) return;
         setAdded(servers.filter((server) => server.exists).map((server) => server.name));
         setDrafts(servers.filter((server) => !server.exists));
