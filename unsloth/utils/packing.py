@@ -1755,14 +1755,10 @@ def _raise_packed_neftune_alpha(module, args, kwargs):
     if alpha is None or hasattr(embeddings, "_unsloth_neftune_raised"):
         return
     lengths = _host_segment_lengths(lengths)
-    total, longest = sum(lengths), max(lengths)
+    longest = max(lengths)
     blocks = sys.modules.get("unsloth.models._block_compile")
-    if (
-        blocks is not None
-        and blocks.packed_graph_layout(total)
-        and blocks.graph_bucket_length(total - lengths[-1]) == total
-    ):
-        longest = max(lengths[:-1])  # the last one is the padding bucket_training_inputs added
+    if blocks is not None and lengths in blocks.ROWS_LONGEST_IS_PADDING:
+        longest = max(lengths[:-1])
 
     raised = alpha * math.sqrt(input_ids.shape[1] / longest)
 

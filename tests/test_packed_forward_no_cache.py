@@ -226,3 +226,24 @@ def test_neftune_alpha_survives_a_failed_packed_forward(fails_in, retry_alpha):
     assert embed.neftune_noise_alpha == (retry_alpha or 5.0)
     assert not hasattr(embed, "_unsloth_neftune_raised")
     assert len(embed._forward_hooks) == 1
+
+
+def test_neftune_counts_a_long_last_document_of_a_full_row(monkeypatch):
+    import unsloth.models._block_compile as block_compile
+    from unsloth.utils.packing import install_packed_neftune_alpha
+
+    monkeypatch.setattr(block_compile, "graph_buckets_wanted", lambda: True)
+    model = _tiny().train()
+    install_packed_neftune_alpha(model)
+    embed = model.get_input_embeddings()
+    embed.neftune_noise_alpha = 5.0
+    seen = []
+    embed.register_forward_pre_hook(lambda module, _: seen.append(module.neftune_noise_alpha))
+    lengths = [4] * 11 + [20]  # 64 tokens, a bucket length without any padding
+    model(
+        input_ids = torch.ones(1, 64, dtype = torch.long),
+        position_ids = torch.cat([torch.arange(n) for n in lengths])[None],
+        packed_seq_lengths = torch.tensor(lengths, dtype = torch.int32),
+        use_cache = False,
+    )
+    assert seen == [pytest.approx(5.0 * (64 / 20) ** 0.5)]
