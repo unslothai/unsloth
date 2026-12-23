@@ -10919,6 +10919,8 @@ class VideoBackend:
             # Committed to the CPU build, so drop the stale VIDEO claim; release_if keeps the token check atomic.
             from .gpu_arbiter import VIDEO, release_if
             release_if(VIDEO, lambda: token is None or token == self._load_token)
+        page_read_ahead.note(resolved)
+        page_read_ahead.loaded("video")
 
     def _start_int8_check_builds(self, spec: Optional[dict], target: Any, token: int) -> None:
         """``start_prebuild`` for an offloaded INT8 ConvRot denoiser. Never raises."""

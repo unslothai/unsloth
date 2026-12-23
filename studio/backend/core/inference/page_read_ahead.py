@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -32,27 +33,25 @@ _RAM_BYTES_PER_S = 6 << 30
 # After a load started: how long the reader waits to hear whether that load wants the same files (not Linux, where the
 # load reads ahead itself).
 _SAME_FILES_WAIT_S = 60.0
+# Any "fuse.*" counts too (sshfs, rclone, s3fs ...).
 _NETWORK_FILESYSTEMS = frozenset(
-    (
-        "nfs",
-        "nfs4",
-        "cifs",
-        "smb3",
-        "smbfs",
-        "9p",
-        "sshfs",
-        "fuse.sshfs",
-        "fuse.rclone",
-        "ceph",
-        "afs",
-    )
+    ("nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "fuse", "ceph", "afs", "lustre", "zfs")
 )
 
+
+class _Load:
+    """One load's list. Its thread carries it: a stopped load that still runs cannot add to the next one's."""
+
+    def __init__(self, kind: str, account: str) -> None:
+        self.kind = kind
+        self.account = account
+        self.files: list[str] = []
+        self.loaded = False
+
+
 _lock = threading.Lock()
-_kind: Optional[str] = None
-_account = ""
-_files: list[str] = []
-_loaded = False
+_mine: ContextVar[Optional[_Load]] = ContextVar("page_read_ahead_load", default = None)
+_latest: Optional[_Load] = None
 _reader: Optional["_Reader"] = None
 _said: set[str] = set()
 
@@ -74,47 +73,57 @@ def _account_here() -> str:
     return str(current_account_id())
 
 
+def may_start() -> bool:
+    return enabled() and _reader is None and _latest is None
+
+
 def load_started(kind: str) -> None:
-    """A media load begins: it needs the disk itself, and starts a new list for its account."""
-    global _kind, _account, _loaded
+    """A media load begins on this thread: it needs the disk itself, and starts a new list for its account."""
+    global _latest
+    load = _Load(kind, _account_here())
+    _mine.set(load)
     with _lock:
-        _kind, _account, _loaded = kind, _account_here(), False
-        _files.clear()
+        _latest = load
         reader = _reader
     if reader is not None:
-        reader.make_way()
+        reader.make_way(load.account)
 
 
 def note(paths: Iterable[Any]) -> None:
-    """Weight files the running load reads, in its order."""
+    """Weight files the load on this thread reads, in its order."""
     try:
-        with _lock:
-            if _kind is None:
-                return
-            new = []
-            for path in paths:
-                real = os.path.realpath(path) if path else ""
-                if real and real not in _files and real not in new and os.path.isfile(real):
-                    new.append(real)
-            _files.extend(new)
-            kind = _kind if _loaded and new else None
-            reader = _reader
-        if reader is not None:
+        load = _mine.get()
+        if load is None:
+            return
+        new = []
+        for path in paths:
+            real = os.path.realpath(path) if path else ""
+            if real and real not in load.files and real not in new and os.path.isfile(real):
+                new.append(real)
+        load.files.extend(new)
+        reader = _reader
+        if reader is not None and load is _latest:
             reader.load_reads(new)
-        if kind is not None:
-            _save(kind)
+        if load.loaded and new:
+            _save(load)
     except Exception:  # noqa: BLE001 - only a list for the next start
         pass
 
 
 def loaded(kind: str) -> None:
     """The load succeeded: its list is what the next page opening reads."""
-    global _loaded
-    with _lock:
-        if _kind != kind:
-            return
-        _loaded = True
-    _save(kind)
+    load = _mine.get()
+    if load is None or load.kind != kind:
+        return
+    load.loaded = True
+    _save(load)
+
+
+def forget(account: str) -> None:
+    """The account is deleted: its lists name its files."""
+    for kind in ("images", "video"):
+        with contextlib.suppress(OSError):
+            _record_path(kind, account).unlink()
 
 
 def _stamp(path: str) -> list:
@@ -123,13 +132,12 @@ def _stamp(path: str) -> list:
     return [found.st_size, found.st_mtime_ns]
 
 
-def _save(kind: str) -> None:
+def _save(load: _Load) -> None:
     if not enabled():
         return
     try:
-        with _lock:
-            rows = [[path, *_stamp(path)] for path in _files]
-            target = _record_path(kind, _account)
+        rows = [[path, *_stamp(path)] for path in load.files]
+        target = _record_path(load.kind, load.account)
         if not rows:
             return
         target.parent.mkdir(parents = True, exist_ok = True)
@@ -172,16 +180,30 @@ def _on_battery() -> bool:
         return False
 
 
-def _linux_filesystem(path: str) -> str:
-    best, kind = "", ""
+def _linux_mount(path: str) -> tuple[str, str]:
+    """Source and type of the file system ``path`` is on."""
+    best, source, kind = "", "", ""
     with open("/proc/self/mounts", encoding = "utf-8", errors = "replace") as mounts:
         for line in mounts:
             parts = line.split()
             mount = parts[1].replace("\\040", " ")
             inside = path == mount or path.startswith(mount.rstrip("/") + "/")
             if inside and len(mount) >= len(best):
-                best, kind = mount, parts[2]
-    return kind
+                best, source, kind = mount, parts[0], parts[2]
+    return source, kind
+
+
+def _linux_drive_is_fast(path: str) -> bool:
+    from .diffusion_fast_load import _on_rotational_disk, _rotational
+
+    source, kind = _linux_mount(path)
+    if kind in _NETWORK_FILESYSTEMS or kind.startswith("fuse.") or _on_rotational_disk(path):
+        return False
+    # btrfs files carry a device number sysfs does not know; the mounted device answers
+    with contextlib.suppress(OSError):
+        if source.startswith("/dev/"):
+            return not _rotational(os.stat(source).st_rdev)
+    return True
 
 
 def _windows_drive_is_fast(path: str) -> bool:
@@ -237,8 +259,7 @@ def _drive_is_fast(path: str) -> bool:
     try:
         if sys.platform == "win32":
             return _windows_drive_is_fast(path)
-        from .diffusion_fast_load import _on_rotational_disk
-        return _linux_filesystem(path) not in _NETWORK_FILESYSTEMS and not _on_rotational_disk(path)
+        return _linux_drive_is_fast(path)
     except Exception:  # noqa: BLE001 - unknown: leave the disk alone
         return False
 
@@ -266,15 +287,65 @@ def _lowest_priority() -> None:
 
 
 def _chat_needs_the_pc() -> bool:
-    """A chat model loads, or chat answers. Only asks modules that are in already."""
+    """A chat model loads, or chat answers. Like the training question: only asks modules that are in already."""
     try:
         llama = sys.modules.get("core.inference.llama_cpp")
         if llama is not None and llama.chat_load_active():
+            return True
+        chat = sys.modules.get("core.inference.orchestrator")
+        backend = chat.peek_inference_backend() if chat is not None else None
+        slots = sys.modules.get("core.inference.model_slots")
+        if getattr(backend, "loading_models", None) or (slots is not None and slots.any_loading()):
             return True
         active = sys.modules.get("state.active_generations")
         return active is not None and active.count() > 0
     except Exception:  # noqa: BLE001 - unknown: go on
         return False
+
+
+def _training_needs_the_pc() -> bool:
+    try:
+        training = sys.modules.get("core.training.training")
+        backend = getattr(training, "_training_backend", None)
+        if backend is not None and backend.is_training_active():
+            return True
+        lora = sys.modules.get("core.training.diffusion_training_service")
+        service = getattr(lora, "_service", None)
+        return service is not None and service.is_active()
+    except Exception:  # noqa: BLE001 - unknown: go on
+        return False
+
+
+def _busy() -> str:
+    if _chat_needs_the_pc():
+        return "chat needs the PC"
+    return "training needs the PC" if _training_needs_the_pc() else ""
+
+
+def _open_shared(path: str) -> Any:
+    """Unbuffered; on Windows the file can still be deleted or replaced while it is open."""
+    if sys.platform != "win32":
+        return open(path, "rb", buffering = 0)
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    create = ctypes.WinDLL("kernel32", use_last_error = True).CreateFileW
+    create.restype = wintypes.HANDLE
+    create.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    # GENERIC_READ; share read, write and delete; OPEN_EXISTING
+    handle = create(path, 0x80000000, 7, None, 3, 0x80, None)
+    if handle in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY), "rb", buffering = 0)
 
 
 def _room_bytes() -> int:
@@ -290,8 +361,9 @@ def _room_bytes() -> int:
 
 
 class _Reader:
-    def __init__(self, files: list[str], logger: Any) -> None:
+    def __init__(self, files: list[str], logger: Any, account: str) -> None:
         self.files = files
+        self.account = account
         self.logger = logger
         self.read_bytes = 0
         self.cached_files = 0
@@ -301,11 +373,12 @@ class _Reader:
         self._wanted = threading.Event()
         self.thread = threading.Thread(target = self._run, name = "media-page-read-ahead", daemon = True)
 
-    def make_way(self) -> None:
-        """A load begins. On Linux it reads ahead itself and skips what is cached; elsewhere this reader goes on if the
-        load turns out to read the same files."""
-        if sys.platform.startswith("linux"):
+    def make_way(self, account: str) -> None:
+        """A load begins. On Linux it reads ahead itself and skips what is cached; elsewhere this reader goes on while
+        the same account's load announces only files of this list."""
+        if sys.platform.startswith("linux") or account != self.account:
             self._stop.set()
+            self._wanted.set()
         else:
             self._wanted.clear()
             self._hold.set()
@@ -313,21 +386,19 @@ class _Reader:
     def load_reads(self, paths: Iterable[str]) -> None:
         if not self._hold.is_set() or not paths:
             return
-        if set(paths) & set(self.files):
-            self._wanted.set()
-        elif not self._wanted.is_set():
+        if not set(paths) <= set(self.files):
             self._stop.set()
-            self._wanted.set()
+        self._wanted.set()
 
     def _blocked(self) -> str:
         """Why the reading has to end, or ''."""
-        if self._hold.is_set() and not self._wanted.is_set():
+        if self._hold.is_set() and not self._wanted.is_set() and not self._stop.is_set():
             self._wanted.wait(_SAME_FILES_WAIT_S)
             if not self._wanted.is_set():
                 return "a load started"
         if self._stop.is_set():
             return "a load started"
-        return "chat needs the PC" if _chat_needs_the_pc() else ""
+        return _busy()
 
     def _run(self) -> None:
         began = time.perf_counter()
@@ -335,7 +406,7 @@ class _Reader:
             _lowest_priority()
             self.ended = self._read()
         except Exception as exc:  # noqa: BLE001 - only a hint
-            self.ended = repr(exc)
+            self.ended = type(exc).__name__  # its text can name a file
         if self.logger is not None:
             self.logger.info(
                 "media page: %d file(s) of the last model, %.1f GiB read in %.1f s%s%s",
@@ -357,7 +428,7 @@ class _Reader:
                 return "not on a local SSD"
             mapped = _residency_map(path)
             try:
-                with open(path, "rb", buffering = 0) as handle:
+                with _open_shared(path) as handle:
                     size = os.fstat(handle.fileno()).st_size
                     at = got_here = 0
                     took = 0.0
@@ -414,22 +485,22 @@ def page_opened(
 ) -> bool:
     """Start the reader for ``kind`` ("images" or "video"); once per server start, never beside or after a load."""
     global _reader
-    if not enabled():
+    if not may_start():
         return False
-    if _reader is not None or _kind is not None:
-        return False
+    account = _account_here() if account is None else account
     files = recorded_files(kind, account)
     if not files:
         return _nothing_read(kind, "no list of an earlier load, or its files changed", logger)
-    if sum(os.path.getsize(path) for path in files) < _MIN_BYTES:
+    if sum(_stamp(path)[0] for path in files) < _MIN_BYTES:
         return _nothing_read(kind, "the files are small", logger)
     if _on_battery():
         return _nothing_read(kind, "the computer runs on battery", logger)
-    if _chat_needs_the_pc():
-        return _nothing_read(kind, "chat needs the PC", logger)
+    busy = _busy()
+    if busy:
+        return _nothing_read(kind, busy, logger)
     with _lock:
-        if _reader is not None or _kind is not None:
+        if _reader is not None or _latest is not None:
             return False
-        reader = _reader = _Reader(files, logger)
+        reader = _reader = _Reader(files, logger, account)
     reader.thread.start()
     return True

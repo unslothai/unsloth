@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -22,10 +23,8 @@ MIB = 1 << 20
 def _fresh():
     """The module as a new server has it."""
     return (
-        ("_kind", None),
-        ("_loaded", False),
+        ("_latest", None),
         ("_reader", None),
-        ("_files", []),
         ("_said", set()),
     )
 
@@ -44,6 +43,7 @@ def studio(monkeypatch, tmp_path):
     monkeypatch.setattr(pra, "_on_battery", lambda: False)
     monkeypatch.setattr(pra, "_drive_is_fast", lambda path: True)
     monkeypatch.setattr(pra, "_chat_needs_the_pc", lambda: False)
+    monkeypatch.setattr(pra, "_training_needs_the_pc", lambda: False)
     monkeypatch.setattr(pra, "_RAM_BYTES_PER_S", 1 << 60)  # nothing counts as RAM
     monkeypatch.setattr(pra, "_lowest_priority", lambda: None)
     monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: 65536)
@@ -115,7 +115,7 @@ def test_every_account_reads_its_own_list(studio, monkeypatch):
     who = ["owner"]
     monkeypatch.setattr(pra, "_account_here", lambda: who[0])
     pra.load_started("images")
-    who[0] = "someone else"  # the load's helper threads carry no account
+    who[0] = "someone else"  # the load keeps the account it began for
     pra.note(studio[:1])
     pra.loaded("images")
     assert (
@@ -171,6 +171,7 @@ def test_one_line_says_what_was_read_or_why_nothing(studio, monkeypatch):
     [
         ("_on_battery", lambda: True),
         ("_chat_needs_the_pc", lambda: True),
+        ("_training_needs_the_pc", lambda: True),
         ("enabled", lambda: False),
     ],
 )
@@ -191,10 +192,22 @@ def test_a_hard_disk_or_a_network_drive_is_left_alone(studio, monkeypatch):
 
 def test_an_unreadable_mount_table_or_a_failing_question_counts_as_slow(monkeypatch):
     monkeypatch.setattr(pra.sys, "platform", "linux")
-    monkeypatch.setattr(pra, "_linux_filesystem", lambda path: "nfs4")
+    for kind in ("nfs4", "fuse.s3fs"):
+        monkeypatch.setattr(pra, "_linux_mount", lambda path: ("server:/x", kind))
+        assert not pra._drive_is_fast("/x")
+    monkeypatch.setattr(pra, "_linux_mount", lambda path: 1 / 0)
     assert not pra._drive_is_fast("/x")
-    monkeypatch.setattr(pra, "_linux_filesystem", lambda path: 1 / 0)
-    assert not pra._drive_is_fast("/x")
+
+
+@pytest.mark.parametrize("spins", [True, False])
+def test_a_btrfs_file_asks_the_mounted_device(monkeypatch, tmp_path, spins):
+    from core.inference import diffusion_fast_load as fast
+
+    monkeypatch.setattr(pra.sys, "platform", "linux")
+    monkeypatch.setattr(pra, "_linux_mount", lambda path: ("/dev/null", "btrfs"))
+    device = os.stat("/dev/null").st_rdev
+    monkeypatch.setattr(fast, "_rotational", lambda number: spins and number == device)
+    assert pra._drive_is_fast(str(tmp_path)) is not spins
 
 
 @pytest.mark.parametrize(
@@ -273,6 +286,7 @@ def test_on_windows_it_goes_on_only_for_a_load_of_the_same_files(
     studio, monkeypatch, same, tmp_path
 ):
     reader, go = _held_reader(monkeypatch, studio)
+    monkeypatch.setattr(pra, "_open_shared", lambda path: open(path, "rb", buffering = 0))
     monkeypatch.setattr(pra.sys, "platform", "win32")
     pra.load_started("images")
     go.set()
@@ -285,6 +299,109 @@ def test_on_windows_it_goes_on_only_for_a_load_of_the_same_files(
     reader.thread.join(10)
     assert reader.read_bytes == (8 if same else 3) * MIB
     assert reader.ended == ("" if same else "a load started")
+
+
+def _windows_load(
+    monkeypatch,
+    files,
+    notes,
+    account = None,
+):
+    reader, go = _held_reader(monkeypatch, files)
+    monkeypatch.setattr(pra, "_open_shared", lambda path: open(path, "rb", buffering = 0))
+    monkeypatch.setattr(pra.sys, "platform", "win32")
+    if account is not None:
+        monkeypatch.setattr(pra, "_account_here", lambda: account)
+    pra.load_started("images")
+    for paths in notes:
+        pra.note(paths)
+    go.set()
+    reader.thread.join(10)
+    assert not reader.thread.is_alive()
+    return reader
+
+
+def test_a_model_that_shares_only_a_part_ends_it(studio, monkeypatch, tmp_path):
+    other = tmp_path / "other_dit.safetensors"
+    other.write_bytes(b"o")
+    reader = _windows_load(monkeypatch, studio, [studio[1:], [str(other)]])
+    assert reader.read_bytes == 3 * MIB and reader.ended == "a load started"
+
+
+def test_a_load_of_another_account_ends_it_without_a_wait(studio, monkeypatch):
+    reader = _windows_load(monkeypatch, studio, [], account = "someone else")
+    assert reader.read_bytes == 3 * MIB and reader.ended == "a load started"
+
+
+def test_a_stopped_load_cannot_add_its_files_to_the_next_one(studio, monkeypatch):
+    who = threading.local()
+    monkeypatch.setattr(pra, "_account_here", lambda: who.name)
+    began, go = threading.Event(), threading.Event()
+
+    def stopped():
+        who.name = "a"
+        pra.load_started("images")
+        began.set()
+        go.wait(10)
+        pra.note(studio[:1])
+
+    first = threading.Thread(target = stopped)
+    first.start()
+    assert began.wait(10)
+    who.name = "b"
+    pra.load_started("images")
+    pra.note(studio[1:])
+    go.set()
+    first.join(10)
+    pra.loaded("images")
+    assert pra.recorded_files("images", "b") == studio[1:]
+    assert pra.recorded_files("images", "a") == []
+    pra.forget("b")
+    assert pra.recorded_files("images", "b") == []
+
+
+def test_training_and_a_safetensors_chat_load_count(monkeypatch):
+    class Backend:
+        loading_models: set = set()
+        active = False
+
+        def is_training_active(self):
+            return self.active
+
+        is_active = is_training_active
+
+    backend = Backend()
+    for module, name in (
+        ("core.training.training", "_training_backend"),
+        ("core.training.diffusion_training_service", "_service"),
+    ):
+        fake = types.ModuleType(module)
+        setattr(fake, name, backend)
+        monkeypatch.setitem(sys.modules, module, fake)
+        backend.active = False
+        assert pra._busy() == ""
+        backend.active = True
+        assert pra._busy() == "training needs the PC"
+        monkeypatch.setitem(sys.modules, module, None)
+    chat = types.ModuleType("core.inference.orchestrator")
+    chat.peek_inference_backend = lambda: backend
+    monkeypatch.setitem(sys.modules, "core.inference.orchestrator", chat)
+    assert pra._busy() == ""
+    backend.loading_models = {"m"}
+    assert pra._busy() == "chat needs the PC"
+
+
+def test_a_file_being_read_can_be_deleted_and_replaced(tmp_path):
+    for name in ("deleted", "replaced"):
+        (tmp_path / name).write_bytes(b"old")
+    (tmp_path / "new").write_bytes(b"new")
+    with pra._open_shared(str(tmp_path / "deleted")) as handle:
+        os.unlink(tmp_path / "deleted")
+        assert not (tmp_path / "deleted").exists()
+        assert handle.read(3) == b"old"
+    with pra._open_shared(str(tmp_path / "replaced")):
+        os.replace(tmp_path / "new", tmp_path / "replaced")
+    assert (tmp_path / "replaced").read_bytes() == b"new"
 
 
 def test_a_chat_reply_ends_it(studio, monkeypatch):
@@ -309,11 +426,14 @@ def test_the_page_reads_after_its_imports_and_never_after_a_load(monkeypatch):
     thread.start()
     monkeypatch.setattr(torch_warmup, "_media_page_warm_thread", thread)
     monkeypatch.setattr(torch_warmup, "_media_load_started", False)
-    monkeypatch.setattr(pra, "enabled", lambda: True)
+    monkeypatch.setattr(torch_warmup, "_media_files_thread", None)
+    monkeypatch.setattr(pra, "may_start", lambda: True)
     monkeypatch.setattr(
         pra, "page_opened", lambda kind, logger, account: (order.append(kind), done.set())
     )
-    torch_warmup.read_last_model_on_page_open("video")
+    for _ in range(5):  # the page asks again while the first question waits
+        torch_warmup.read_last_model_on_page_open("video")
+    assert sum(t.name == "media-page-files" for t in threading.enumerate()) == 1
     gate.set()
     assert done.wait(10) and order == ["imports", "video"]
     monkeypatch.setattr(torch_warmup, "_media_load_started", True)

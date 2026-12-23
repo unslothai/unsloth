@@ -875,12 +875,19 @@ def warm_media_imports_on_page_open() -> bool:
     return True
 
 
+_media_files_thread: Optional[threading.Thread] = None
+
+
 def read_last_model_on_page_open(kind: str) -> None:
     """After the page's imports, read the files of the model ``kind`` ("images", "video") loaded last into the file
     cache (``page_read_ahead``)."""
     from core.inference import page_read_ahead  # noqa: PLC0415
 
-    if _media_load_started or not page_read_ahead.enabled():
+    global _media_files_thread
+    if _media_load_started or not page_read_ahead.may_start():
+        return
+    # the page asks for its gallery again and again, and a drive may not answer
+    if _media_files_thread is not None and _media_files_thread.is_alive():
         return
     from utils.account_context import current_account_id  # noqa: PLC0415
 
@@ -896,7 +903,8 @@ def read_last_model_on_page_open(kind: str) -> None:
         except Exception as exc:  # noqa: BLE001 - only a hint
             logger.debug("media page read-ahead skipped: %r", exc)
 
-    threading.Thread(target = run, name = "media-page-files", daemon = True).start()
+    _media_files_thread = threading.Thread(target = run, name = "media-page-files", daemon = True)
+    _media_files_thread.start()
 
 
 def hand_media_imports_to_load(reason: str, log = None) -> None:
