@@ -431,7 +431,6 @@ def test_packed_rows_with_router_aux_loss_keep_their_length(monkeypatch, where):
 
 @pytest.mark.parametrize("aux", [True, False])
 def test_router_aux_loss_turned_on_by_the_trainer_keeps_the_row(monkeypatch, aux):
-    """TRL asks for router logits in compute_loss (trainer.aux_loss_enabled), after the collator built the batch."""
     batch = _packed()
 
     class Collator:
