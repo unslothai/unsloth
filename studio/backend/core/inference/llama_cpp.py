@@ -6304,14 +6304,11 @@ _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB = 1024
 _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB = _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
 # Two reads a second against a load that took 6.6 GB of commit per second on an RTX 5090.
 _WINDOWS_LOAD_COMMIT_LOW_MIB = 4096
-# STATUS_NO_MEMORY, STATUS_COMMITMENT_LIMIT, STATUS_INSUFFICIENT_RESOURCES.
 _WINDOWS_NO_MEMORY_EXIT_CODES = frozenset({0xC0000017, 0xC000012D, 0xC000009A})
-# ERROR_COMMITMENT_LIMIT (1455) and ERROR_NOT_ENOUGH_MEMORY (8) as Windows words them in English.
 _WINDOWS_COMMIT_TEXT_RE = re.compile(
     r"paging file is too small|not enough memory resources are available", re.IGNORECASE
 )
 _CPP_BAD_ALLOC_RE = re.compile(r"\bstd::bad_alloc\b|\bbad allocation\b", re.IGNORECASE)
-# Host buffer types: CPU, CUDA_Host, ROCm_Host, Vulkan_Host.
 _HOST_ALLOC_FAILURE_RE = re.compile(
     r"cpu_buffer_type_alloc_buffer: failed to allocate buffer"
     r"|(?:unable|failed) to allocate (?:CPU|\w+_Host) buffer",
@@ -6321,7 +6318,6 @@ _ALLOC_SIZE_RE = re.compile(r"allocating ([\d.]+) MiB|buffer of size (\d+)", re.
 
 
 def _failed_alloc_mib(output: str) -> float:
-    """The largest allocation the output names, in MiB; 0 when it names none."""
     sizes = [
         float(mib) if mib else int(size) / 1024**2
         for mib, size in _ALLOC_SIZE_RE.findall(output or "")
@@ -38353,8 +38349,6 @@ class LlamaCppBackend:
     def _windows_ran_out_of_commit(
         output: str, returncode: Optional[int], commit_low_mib: Optional[int]
     ) -> bool:
-        """Whether a failed load on Windows shows that commit (RAM plus page file) ran out.
-        ``commit_low_mib``: the lowest commit room (page file growth included) read during the load."""
         if sys.platform != "win32":
             return False
         if returncode is not None and returncode & 0xFFFFFFFF in _WINDOWS_NO_MEMORY_EXIT_CODES:
@@ -38865,7 +38859,6 @@ class LlamaCppBackend:
                 "localhost bypasses it (NO_PROXY=127.0.0.1,localhost)."
             )
 
-        # No error text, but commit was nearly gone while it loaded: name that before the file.
         if (
             sys.platform == "win32"
             and commit_low_mib is not None
@@ -63566,7 +63559,6 @@ class LlamaCppBackend:
             )
         )
 
-    # Lowest free Windows commit plus page file growth (MiB) while the current load waited.
     _load_commit_low_mib: Optional[int] = None
 
     def _note_load_commit(self) -> None:

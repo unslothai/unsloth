@@ -2202,8 +2202,6 @@ class TestALoadReportsTheRejectedTemplate:
 
 
 class TestWindowsVirtualMemory:
-    """Commit (RAM plus page file) running out during a load; the texts are llama.cpp's own."""
-
     _GPU = (
         "ggml_backend_cuda_buffer_type_alloc_buffer: allocating 18570.95 MiB on device 0: "
         "cudaMalloc failed: out of memory\n"
@@ -2219,7 +2217,6 @@ class TestWindowsVirtualMemory:
         "llama_model_load: error loading model: MapViewOfFile failed: "
         "The paging file is too small for this operation to complete."
     )
-    # The last lines of a load on a Windows PC with an 800 MiB page file, stopped when commit was gone.
     _NO_ERROR = (
         "resolve_fused_ops: resolving fused top-k mask support:\n"
         "resolve_fused_ops: fused top-k mask enabled"
@@ -2261,7 +2258,6 @@ class TestWindowsVirtualMemory:
         assert "page file to automatic or make it larger" in summary
         assert "close other programs, or choose a smaller model" in summary
         assert "GGUF" not in summary
-        # The note about a remembered model cuts at 260 characters.
         assert len(summary) < 260
 
     @pytest.mark.parametrize("low", [None, 25_000])
@@ -2279,7 +2275,6 @@ class TestWindowsVirtualMemory:
         assert low.endswith("check that the GGUF file is valid.")
         for free in (None, 30_000):
             assert "virtual memory" not in self.summary(self._NO_ERROR, 1, free)
-        # Another error the server did name is not blamed on memory.
         assert "virtual memory" not in self.summary("error: something else went wrong", 1, 16)
 
     def test_a_damaged_file_is_named_even_when_commit_was_low(self):
@@ -2295,7 +2290,6 @@ class TestWindowsVirtualMemory:
         ("readings", "low"),
         [
             ([(53_619, 0), (587, 0), (None, 0), (60_000, 0)], 587),
-            # An automatic page file that grows during the load never ran short.
             ([(20_000, 40_000), (600, 40_000), (8_000, 30_000)], 38_000),
             ([(9_000, None)], 9_000),
             ([(None, 40_000)], None),
