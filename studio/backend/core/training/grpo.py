@@ -61,11 +61,12 @@ def _completion_text(completion: Any) -> str:
 
 
 class _AutoReference(str):
-    pass
+    """A `ground_truth` column picked by auto: only a cell with one answer counts."""
 
 
 def _single_answer(value: Any) -> Any:
     if isinstance(value, dict):
+        # Arrow fills the fields a row does not have with null.
         fields = {key: field for key, field in value.items() if field is not None}
         value = fields["target"] if list(fields) == ["target"] else None
     if isinstance(value, (list, tuple)):
