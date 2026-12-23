@@ -189,6 +189,8 @@ export interface McpPasteServer {
   client_id: string | null;
   client_secret: string | null;
   needs_secret: boolean;
+  oauth_scopes: string[] | null;
+  oauth_resource: string | null;
   disabled_tools: string[];
   allowed_tools: string[] | null;
   exists: boolean;
@@ -196,8 +198,9 @@ export interface McpPasteServer {
 
 export function parseMcpPaste(
   text: string,
+  suggested = false,
 ): Promise<{ servers: McpPasteServer[]; errors: string[] }> {
-  return mcpRequest("/parse", { method: "POST", body: { text } });
+  return mcpRequest("/parse", { method: "POST", body: { text, suggested } });
 }
 
 export interface McpStdioCommand {
@@ -305,6 +308,8 @@ export function createMcpServer(payload: {
   oauthFlow?: "web" | null;
   disabledTools?: string[];
   allowedTools?: string[] | null;
+  oauthScopes?: string[] | null;
+  oauthResource?: string | null;
 }): Promise<McpServerConfig> {
   return trackMcpServerMutation(
     mcpRequest("/", {
@@ -325,6 +330,8 @@ export function createMcpServer(payload: {
         oauth_flow: payload.oauthFlow ?? null,
         disabled_tools: payload.disabledTools ?? [],
         allowed_tools: payload.allowedTools ?? null,
+        oauth_scopes: payload.oauthScopes ?? null,
+        oauth_resource: payload.oauthResource ?? null,
       },
     }),
   );
@@ -374,9 +381,15 @@ export function updateMcpServer(
   if (payload.toolPermissions) body.tool_permissions = payload.toolPermissions;
   if (payload.disabledTools !== undefined)
     body.disabled_tools = payload.disabledTools;
-  return trackMcpServerMutation(
-    mcpRequest(`/${serverId}`, { method: "PUT", body }),
+  const saved = trackMcpServerMutation(
+    mcpRequest<McpServerConfig>(`/${serverId}`, { method: "PUT", body }),
   );
+  // A chat's remembered "Always allow" would answer the prompt this choice asks for.
+  if (!Object.values(payload.toolPermissions ?? {}).some((choice) => choice !== "allow")) return saved;
+  return saved.then((server) => {
+    announceMcpDataCleared(`mcp__${server.builtin_id ?? serverId}__`);
+    return server;
+  });
 }
 
 export function deleteMcpServer(serverId: string, ifUpdatedAt?: string): Promise<void> {

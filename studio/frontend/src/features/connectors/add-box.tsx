@@ -23,7 +23,7 @@ import { Upload01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { filledHeaders, githubLink, looksLikeSkill, tokenHeader } from "./add-box-model";
+import { filledHeaders, githubLink, looksLikeSkill, suggestedConfig, tokenHeader } from "./add-box-model";
 import { SecretInput } from "./connector-connect";
 import { ConnectorError, FieldRow } from "./connector-layout";
 
@@ -133,7 +133,7 @@ export function DraftCard({ draft, only, suggested, onAdded, onSignIn, onDismiss
         </span>
       </div>
       {suggested && (
-        <code className="max-h-32 overflow-auto rounded-lg bg-muted px-3 py-2 text-xs break-all whitespace-pre-wrap" data-suggested-config="">{draft.url}</code>
+        <code className="max-h-32 overflow-auto rounded-lg bg-muted px-3 py-2 text-xs break-all whitespace-pre-wrap" data-suggested-config="">{suggestedConfig(draft)}</code>
       )}
       {draft.exists && <p className="text-xs text-muted-foreground">{t("settings.connectors.alreadyAdded")}</p>}
       {draft.missing.map((key, index) => (

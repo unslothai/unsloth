@@ -57,6 +57,8 @@ class McpServerCreate(BaseModel):
     slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: DisabledTools = Field(default_factory = list)
     allowed_tools: Optional[DisabledTools] = None
+    oauth_scopes: Optional[DisabledTools] = None
+    oauth_resource: Optional[StrictStr] = Field(None, max_length = 2048)
 
 
 class McpServerUpdate(BaseModel):
@@ -223,6 +225,8 @@ class McpOauthComplete(BaseModel):
 
 class McpPasteRequest(BaseModel):
     text: StrictStr = Field(max_length = 200_000)
+    # Written by the model: never filled in from this computer's environment.
+    suggested: bool = False
 
 
 class McpPasteServer(BaseModel):
@@ -236,6 +240,8 @@ class McpPasteServer(BaseModel):
     client_id: Optional[str] = None
     client_secret: Optional[str] = None
     needs_secret: bool = False
+    oauth_scopes: Optional[list[str]] = None
+    oauth_resource: Optional[str] = None
     disabled_tools: list[str] = Field(default_factory = list)
     allowed_tools: Optional[list[str]] = None
     exists: bool = False
