@@ -9,7 +9,6 @@ import errno
 import hashlib
 import os
 import secrets
-import shutil
 import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -249,11 +248,17 @@ class Record(BaseModel):
                 _remove(entry.backup)
 
 
-def _remove(path: Path):
+def _remove(path: Path) -> None:
     if not path.is_symlink() and path.is_dir():
-        shutil.rmtree(path)
+        storage.remove_tree(path)
     else:
-        path.unlink()
+        try:
+            path.unlink()
+        except PermissionError:
+            if os.name != "nt" or path.is_symlink():
+                raise
+            os.chmod(path, stat.S_IMODE(path.lstat().st_mode) | stat.S_IWRITE)
+            path.unlink()
 
 
 def _lock(path: Path):
@@ -368,7 +373,7 @@ class MoveJournal:
 def _clear(path: Path, rec: Record) -> None:
     if rec.work and _exists(rec.work):
         _require(not rec.work.is_symlink() and _identity(rec.work) == rec.work_id)
-        shutil.rmtree(rec.work)
+        storage.remove_tree(rec.work)
     rec.sync_parents()
     path.with_suffix(".tmp").unlink(missing_ok = True)
     path.unlink(missing_ok = True)

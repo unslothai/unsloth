@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import os
+import stat
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -2038,3 +2039,156 @@ def test_move_copies_server_side_overrides_when_leaving_symlink(move_env, tmp_pa
         settings.resolve_override_for_load(str(dst_weight), variant = "Q4_K_M")[1]["max_seq_length"]
         == 16384
     )
+
+
+class _WinSymlinkPrivilegeError(OSError):
+    winerror = 1314
+
+
+@pytest.mark.parametrize("hardlink_fails", [False, True])
+@pytest.mark.parametrize(
+    "symlink_error",
+    [
+        PermissionError(errno.EPERM, "symlink privilege required"),
+        _WinSymlinkPrivilegeError("A required privilege is not held by the client"),
+    ],
+)
+def test_move_legacy_hf_cache_to_active_cache_falls_back_when_symlinks_unavailable(
+    move_env, monkeypatch, hardlink_fails, symlink_error
+):
+    legacy_hub = move_env["sources"].legacy_hf
+    legacy_hub.mkdir(parents = True, exist_ok = True)
+    hf_cache = move_env["hf_cache"]
+
+    repo = legacy_hub / "models--org--legacy"
+    blobs = repo / "blobs"
+    refs = repo / "refs"
+    snap = repo / "snapshots" / "rev1"
+    blobs.mkdir(parents = True)
+    refs.mkdir(parents = True)
+    snap.mkdir(parents = True)
+    (refs / "main").write_text("rev1")
+
+    blob_weights = blobs / "deadbeef"
+    blob_weights.write_bytes(b"safetensors-weights")
+    os.link(blob_weights, snap / "model.safetensors")
+
+    blob_gguf = blobs / "cafebabe"
+    blob_gguf.write_bytes(b"gguf-weights")
+    os.link(blob_gguf, snap / "model-Q4_K_M.gguf")
+
+    move_env["rows"].append(_row(repo, "hf_cache", model_id = "org/legacy", load_id = str(repo)))
+
+    def fail_symlink(*_args, **_kwargs):
+        raise symlink_error
+
+    monkeypatch.setattr(move_cache.os, "symlink", fail_symlink)
+    if hardlink_fails:
+
+        def fail_hardlink(*_args, **_kwargs):
+            raise OSError(errno.EOPNOTSUPP, "hardlinks unsupported")
+
+        monkeypatch.setattr(move_cache.os, "link", fail_hardlink)
+
+    result = asyncio.run(
+        model_mover.move_local_model_response(str(repo), str(hf_cache), leave_symlink = False)
+    )
+    dst_repo = hf_cache / repo.name
+    dst_snap = dst_repo / "snapshots" / "rev1"
+    dst_blobs = dst_repo / "blobs"
+
+    assert result.status == "moved"
+    assert not repo.exists()
+    assert not (dst_snap / "model.safetensors").is_symlink()
+    assert not (dst_snap / "model-Q4_K_M.gguf").is_symlink()
+    assert (dst_snap / "model.safetensors").read_bytes() == b"safetensors-weights"
+    assert (dst_snap / "model-Q4_K_M.gguf").read_bytes() == b"gguf-weights"
+    if hardlink_fails:
+        assert not (dst_snap / "model.safetensors").samefile(dst_blobs / "deadbeef")
+        assert not (dst_snap / "model-Q4_K_M.gguf").samefile(dst_blobs / "cafebabe")
+    else:
+        assert (dst_snap / "model.safetensors").samefile(dst_blobs / "deadbeef")
+        assert (dst_snap / "model-Q4_K_M.gguf").samefile(dst_blobs / "cafebabe")
+
+
+def test_move_hf_cache_does_not_swallow_non_privilege_symlink_errors(move_env, monkeypatch):
+    legacy_hub = move_env["sources"].legacy_hf
+    legacy_hub.mkdir(parents = True, exist_ok = True)
+    hf_cache = move_env["hf_cache"]
+    repo, blob = _write_hf_repo(legacy_hub, "models--org--enospc")
+    move_env["rows"].append(_row(repo, "hf_cache", model_id = "org/enospc", load_id = str(repo)))
+
+    def fail_enospc(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(move_cache.os, "symlink", fail_enospc)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(repo), str(hf_cache)))
+    assert exc.value.status_code == 500
+    assert blob.read_bytes() == b"weights-payload"
+    assert not (hf_cache / repo.name).exists()
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason = "Requires non-root POSIX directory permissions",
+)
+def test_cross_device_move_cleans_up_readonly_backup_without_following_symlinks(
+    move_env, monkeypatch
+):
+    folder_a, folder_b = move_env["folder_a"], move_env["folder_b"]
+    external_dir = move_env["tmp_path"] / "external_ro_dir"
+    external_dir.mkdir()
+    external_secret = external_dir / "secret.bin"
+    external_secret.write_bytes(b"external-secret")
+    external_secret.chmod(0o444)
+    external_dir.chmod(0o555)
+
+    external_file = move_env["tmp_path"] / "external_ro_file.bin"
+    external_file.write_bytes(b"external-file")
+    external_file.chmod(0o444)
+
+    src = folder_a / "readonly-model"
+    ro_sub = src / "ro_sub"
+    nested = ro_sub / "nested"
+    nested.mkdir(parents = True)
+    weights = nested / "weights.bin"
+    weights.write_bytes(b"model-weights")
+    weights.chmod(0o444)
+    (ro_sub / "ext_dir_link").symlink_to(external_dir)
+    (ro_sub / "ext_file_link").symlink_to(external_file)
+    nested.chmod(0o555)
+    ro_sub.chmod(0o555)
+
+    move_env["rows"].append(_row(src, "custom"))
+    real_prepare = move_plan._prepare_move_plan
+
+    def force_cross_device(row, source_target, dst_parent, protected):
+        plan = real_prepare(row, source_target, dst_parent, protected)
+        return replace(plan, same_device = False)
+
+    monkeypatch.setattr(move_plan, "_prepare_move_plan", force_cross_device)
+
+    dst = folder_b / "readonly-model"
+    try:
+        result = asyncio.run(model_mover.move_local_model_response(str(src), str(folder_b)))
+        assert result.status == "moved"
+        assert not src.exists()
+        assert (dst / "ro_sub" / "nested" / "weights.bin").read_bytes() == b"model-weights"
+        assert stat.S_IMODE((dst / "ro_sub").lstat().st_mode) == 0o555
+        assert stat.S_IMODE((dst / "ro_sub" / "nested").lstat().st_mode) == 0o555
+        assert not list(folder_a.glob(".unsloth-move-*"))
+        assert not list(folder_b.glob(".unsloth-move-*"))
+        assert not list((move_env["tmp_path"] / ".model-moves").glob("*.json"))
+        # Symlink targets outside the backup must never be modified or deleted.
+        assert stat.S_IMODE(external_dir.lstat().st_mode) == 0o555
+        assert external_secret.read_bytes() == b"external-secret"
+        assert stat.S_IMODE(external_file.lstat().st_mode) == 0o444
+        assert external_file.read_bytes() == b"external-file"
+    finally:
+        for d in (external_dir, dst / "ro_sub", dst / "ro_sub" / "nested", ro_sub, nested):
+            if d.exists() and not d.is_symlink():
+                d.chmod(0o755)
+        for f in (external_secret, external_file):
+            if f.exists() and not f.is_symlink():
+                f.chmod(0o644)

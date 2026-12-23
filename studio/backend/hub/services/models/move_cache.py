@@ -18,12 +18,16 @@ from hub.schemas.inventory import LocalModelInfo
 from hub.services.models import deletion, local_inventory
 from hub.services.models.move_storage import (
     _NO_HARDLINK_ERRNOS,
+    _NO_HARDLINK_WINERRORS,
+    _NO_SYMLINK_ERRNOS,
+    _NO_SYMLINK_WINERRORS,
     _copy_dir_rebasing_symlinks,
     _identity,
     _is_dir_if_present,
     _raise_walk_error,
     _rebased_symlink_target,
     copy_checked,
+    remove_tree,
 )
 from hub.utils.host_paths import scrub_paths
 from loggers import get_logger
@@ -138,17 +142,32 @@ def _check_download_state(repo: Path, repo_id: str) -> None:
         )
 
 
+def _materialize_snapshot_blob(blob: Path, entry: Path) -> None:
+    try:
+        os.link(blob, entry)
+    except OSError as exc:
+        if (
+            exc.errno not in _NO_HARDLINK_ERRNOS
+            and getattr(exc, "winerror", None) not in _NO_HARDLINK_WINERRORS
+        ):
+            raise
+        copy_checked(blob, entry)
+
+
 def _publish_snapshot_blob(blob: Path, entry: Path, active_cache: bool) -> None:
     # Local media loaders require GGUF files to resolve inside the snapshot.
     if not active_cache and entry.suffix.lower() == ".gguf":
-        try:
-            os.link(blob, entry)
-        except OSError as exc:
-            if exc.errno not in _NO_HARDLINK_ERRNOS:
-                raise
-            copy_checked(blob, entry)
-    else:
+        _materialize_snapshot_blob(blob, entry)
+        return
+    try:
         os.symlink(os.path.relpath(blob, entry.parent), entry)
+    except OSError as exc:
+        if (
+            exc.errno not in _NO_SYMLINK_ERRNOS
+            and getattr(exc, "winerror", None) not in _NO_SYMLINK_WINERRORS
+        ):
+            raise
+        _materialize_snapshot_blob(blob, entry)
 
 
 def _stage_hf_repo_blocking(
@@ -281,7 +300,7 @@ def _stage_hf_repo_blocking(
         for source, dest in reversed(directory_metadata):
             shutil.copystat(source, dest)
     except BaseException:
-        shutil.rmtree(staging, ignore_errors = True)
+        remove_tree(staging, ignore_errors = True)
         raise
 
     return staging, dst_repo, src_repo_real, external_blobs_to_check
