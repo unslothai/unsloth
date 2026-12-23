@@ -166,12 +166,12 @@ def test_a_result_no_longer_than_what_would_be_said_instead_is_kept():
         tools_module._REQUEST_RESULT_BUDGET.reset(token)
 
 
-def test_a_shortened_thought_is_known_as_a_copy():
-    from core.inference.context_window import original_of, without_own_text
+def test_a_shortened_thought_knows_its_source_and_has_its_own_calls():
+    from core.inference.context_window import source_of, without_own_text
 
     call = {"id": "c1", "function": {"name": "terminal", "arguments": "{}"}}
     message = {"role": "assistant", "reasoning_content": _thinks(900), "tool_calls": [call]}
     copy = without_own_text([message], "c1")[0]
-    assert copy is not message and original_of(copy, [message]) is message
-    other = {**message, "reasoning_content": "Another thought."}
-    assert original_of(message, [message]) is None and original_of(other, [message]) is None
+    assert copy is not message and source_of(copy) is message and source_of(message) is message
+    # The next call of a batch is added to both.
+    assert copy["tool_calls"] == [call] and copy["tool_calls"] is not message["tool_calls"]

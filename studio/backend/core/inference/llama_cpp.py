@@ -83,7 +83,7 @@ from core.inference.context_window import (
     compact_newest_tool_arguments,
     compact_refused_tool_arguments,
     _last_index_with_call,
-    original_of,
+    source_of,
     estimate_message_tokens_with_priced_images,
     _reply_floor,
     estimate_messages_tokens_conservative,
@@ -2113,7 +2113,7 @@ def _live_test(conversation: list[dict], branch: list[dict]) -> Callable[[dict],
     from core.inference.tools import _RECALL_BLOCK
 
     opener, closer = _RECALL_BLOCK.split("{text}")
-    live = {id(message) for message in conversation}
+    live = {id(source_of(message)) for message in conversation}
     recalled = [
         (message, text)
         for message in conversation
@@ -2133,7 +2133,7 @@ def _live_test(conversation: list[dict], branch: list[dict]) -> Callable[[dict],
                 del recalled[index]
                 break
 
-    return lambda message: id(message) in live
+    return lambda message: id(source_of(message)) in live
 
 
 def _with_transcript_link(messages: list[dict], thread_id: Optional[str]) -> list[dict]:
@@ -2816,7 +2816,7 @@ def _archive_and_recall(
         prefixes = _stored_recall_prefixes(thread_id)
         # A call whose arguments were elided is archived as the model wrote it.
         gone = [
-            original_of(message, branch_messages or []) or _without_recall(message, prefixes)
+            _without_recall(source_of(message), prefixes)
             for message in evicted_messages(before, fitted)
             if not goes_on_from_notes(message)
         ]
@@ -63042,13 +63042,12 @@ class LlamaCppBackend:
         def _new_to_branch(current: list[dict]) -> list[dict]:
             return [
                 message
-                for message in current
+                for message in map(source_of, current)
                 if id(message) not in _live_branch_ids
                 and id(message) not in _projected
                 and not _turn_record.owns(message)
-                # A half-written reply joins once it is whole, a call with its arguments elided never.
+                # A half-written reply joins once it is whole.
                 and not (_open_reply and message is _open_reply.message)
-                and original_of(message, _live_branch) is None
             ]
 
         def _extend_live_branch(current: list[dict]) -> list[dict]:
@@ -66266,9 +66265,10 @@ class LlamaCppBackend:
                         assistant_appended = True
                         _shorten_notes(conversation, safe_tools, _reasoning_kw)
                     else:
-                        assistant_msg.setdefault("tool_calls", []).append(
-                            decision.as_assistant_tool_call()
-                        )
+                        _next_call = decision.as_assistant_tool_call()
+                        assistant_msg.setdefault("tool_calls", []).append(_next_call)
+                        if source_of(assistant_msg) is not assistant_msg:
+                            source_of(assistant_msg)["tool_calls"].append(_next_call)
 
                     # Bypass wins here too, so a direct internal caller with both
                     # flags never prompts. "auto" pauses only high-risk calls; "off"

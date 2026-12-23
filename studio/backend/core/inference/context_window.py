@@ -260,10 +260,26 @@ def window_groups(messages: list[dict]) -> list[list[dict]]:
     return groups
 
 
+class Shortened(dict):
+    """A message shown shorter than the model wrote it. ``source`` is that message: what tracks
+    messages by identity must not take it for dropped."""
+
+    def __init__(self, message: dict, **shown):
+        super().__init__(message, **shown)
+        self.source = source_of(message)
+
+    def __reduce__(self):
+        return dict, (dict(self),)
+
+
+def source_of(message: dict) -> dict:
+    return message.source if isinstance(message, Shortened) else message
+
+
 def evicted_messages(before: list[dict], after: list[dict]) -> list[dict]:
     """Messages in ``before`` but not ``after``, by identity: two turns can be byte-identical."""
-    kept = {id(message) for message in after}
-    return [message for message in before if id(message) not in kept]
+    kept = {id(source_of(message)) for message in after}
+    return [message for message in before if id(source_of(message)) not in kept]
 
 
 def truncate_oldest_messages(
@@ -674,49 +690,14 @@ def without_own_text(messages: list[dict], call_id: str) -> list[dict]:
         return shortened
     end = thought[-_THOUGHT_END_CHARS:]
     end = end.partition(" ")[2] or end
-    return [*shortened[:at], {**shortened[at], "reasoning_content": end}, *shortened[at + 1 :]]
+    # Its own list of calls: later calls of the batch join the copy and its source.
+    cut = Shortened(shortened[at], reasoning_content = end, tool_calls = [*shortened[at]["tool_calls"]])
+    return [*shortened[:at], cut, *shortened[at + 1 :]]
 
 
 def compact_refused_tool_arguments(messages: list[dict], call_id: str) -> list[dict]:
     """Drop declined call's arguments, named as never sent; refusal replies still cost prompt."""
     return _compact_one_call(messages, call_id, _REFUSED_PHRASE)
-
-
-def original_of(message: dict, branch: list[dict]) -> Optional[dict]:
-    """The message of ``branch`` that ``message`` is a copy of, with its call arguments elided or
-    only the end of its thought."""
-
-    def signature(candidate: dict) -> list[tuple]:
-        return [
-            (call.get("id"), (call.get("function") or {}).get("name"))
-            for call in candidate.get("tool_calls") or ()
-            if isinstance(call, dict)
-        ]
-
-    calls = signature(message)
-    if not calls:
-        return None
-    elided = any(
-        _RECEIPT_LEAF.search(str((call.get("function") or {}).get("arguments") or ""))
-        for call in message.get("tool_calls") or ()
-        if isinstance(call, dict)
-    )
-    end = str(message.get("reasoning_content") or "")
-
-    def thought_cut(earlier: dict) -> bool:
-        thought = str(earlier.get("reasoning_content") or "")
-        return bool(end) and len(thought) > len(end) and thought.endswith(end)
-
-    return next(
-        (
-            earlier
-            for earlier in reversed(branch)
-            if earlier.get("role") == "assistant"
-            and signature(earlier) == calls
-            and (elided or thought_cut(earlier))
-        ),
-        None,
-    )
 
 
 def _last_index_with_call(messages: list[dict], call_id: str) -> int:
@@ -777,7 +758,7 @@ def _compact_one_call(
                 continue
             new_calls.append({**call, "function": {**function, "arguments": replacement}})
             changed = True
-        out.append({**message, "tool_calls": new_calls} if changed else message)
+        out.append(Shortened(message, tool_calls = new_calls) if changed else message)
     return out
 
 
@@ -880,7 +861,7 @@ def _with_receipts(
                 continue
             function = call["function"]
             new_calls.append({**call, "function": {**function, "arguments": replacement}})
-        out.append({**message, "tool_calls": new_calls})
+        out.append(Shortened(message, tool_calls = new_calls))
     return out, len(replacements)
 
 
