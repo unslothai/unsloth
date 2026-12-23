@@ -40,6 +40,8 @@ GLOBAL_CAP_BYTES = 2 << 30
 GC_AFTER_BYTES = 128 << 20
 # Each pass reads every file again; a longer chain of moved text leaves all of them alone.
 MAX_PLAN_PASSES = 10
+# The coarsest file time step (FAT): a write this soon after the last one can carry the same time.
+FRESH_NS = 2_000_000_000
 # Studio's own trees inside a chat folder: content addressed copies, the scratch dir, spilled output.
 _SKIP_PREFIXES = (".unsloth_attachments/", "unsloth-tmp/", ".unsloth_tool_output/")
 
@@ -82,6 +84,7 @@ class _Entry:
     kind: str  # "blob" or "untracked" (over the size cap or budget, or unreadable)
     blob: Optional[str]
     mode: Optional[int]
+    fresh: bool = False  # read within FRESH_NS of its file time
 
 
 @dataclass
@@ -261,6 +264,7 @@ class FileHistory:
     def _capture(self, workdir: str, rel: str, key: tuple, budget: Optional[list]) -> _Entry:
         mtime_ns, size, digest = key
         data, mode = None, None
+        fresh = abs(time.time_ns() - mtime_ns) < FRESH_NS
         if size <= MAX_FILE_BYTES and (budget is None or budget[0] >= size):
             try:
                 fd = os.open(
@@ -276,7 +280,7 @@ class FileHistory:
             return _Entry(mtime_ns, size, digest, "untracked", None, mode)
         if budget is not None:
             budget[0] -= len(data)
-        return _Entry(mtime_ns, size, digest, "blob", self._put_blob(data), mode)
+        return _Entry(mtime_ns, size, digest, "blob", self._put_blob(data), mode, fresh)
 
     def _sync(
         self,
@@ -307,14 +311,17 @@ class FileHistory:
                 continue
             key = _key(snap[rel])
             old = state.get(rel)
-            if old is not None and (old.mtime_ns, old.size, old.digest) == key:
+            same = old is not None and (old.mtime_ns, old.size, old.digest) == key
+            if same and not (old.fresh and old.digest is None):
                 continue
             # Same time and size but not hashed this time: only its content tells whether it changed.
             unhashed = old is not None and key == (old.mtime_ns, old.size, None)
             new = self._capture(workdir, rel, key, None if unhashed else budget)
+            if same and new.kind == "untracked":
+                continue  # unreadable just now, which says nothing about a change
             if old is not None and old.kind == new.kind == "blob" and old.blob == new.blob:
                 # Same content, so a known digest still holds; a probe that hashed nothing must not drop it.
-                old.mtime_ns, old.mode = new.mtime_ns, new.mode
+                old.mtime_ns, old.mode, old.fresh = new.mtime_ns, new.mode, new.fresh
                 old.digest = old.digest if new.digest is None else new.digest
                 self._db.execute(
                     "UPDATE workdir_state SET mtime_ns=?, digest=?, mode=? WHERE workdir=? AND rel_path=?",

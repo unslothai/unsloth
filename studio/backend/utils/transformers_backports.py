@@ -32,6 +32,16 @@ def install() -> None:
     fixes.fix_transformers_tokenizer_config_vocab_file_override()
 
 
+def restore_torch_jit_script() -> None:
+    """For a process that loads transformers models without importing unsloth. Never raises."""
+    try:
+        import torch
+        if not hasattr(torch.jit, "script"):
+            _load_import_fixes().fix_torch_jit_script_removed()
+    except Exception:  # noqa: BLE001 - only the models that need it fail, as before
+        pass
+
+
 def inline_install_source() -> str:
     """``_install_transformers_backports()`` as source, for a ``python -c`` child that cannot import
     backend modules."""

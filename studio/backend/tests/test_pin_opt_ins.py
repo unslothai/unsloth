@@ -41,14 +41,27 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
     "LLAMA_SERVER_LM_TAIL_MERGE",
     "LLAMA_HIP_PROMPT_DOWN_DMA",
+    "GGML_CUDA_POOL_CROSS_FLUSH",
     "GGML_HIP_MMVQ_MULTI",
     "GGML_HIP_MMVQ_DENSE_UNROLL",
     "GGML_HIP_MMVQ_DENSE_UNROLL",  # gfx1200 row
     "GGML_CUDA_MOE_REDUCE_COL_GRID",
+    # Qwen4 prompt kernels on gfx1201
+    "GGML_HIP_MOE_FFN_WMMA",
+    "GGML_HIP_GDN_CHUNK16",
+    "GGML_HIP_LI_WMMA",
+    "GGML_HIP_MM_F32_WMMA",
+    "GGML_HIP_HC_UPMIX",
+    "LLAMA_QSA_BIT_MASK",
+    "GGML_HIP_FA_256_GROUP",
+    "GGML_HIP_FA_512_GROUP",  # Gemma 4
     "LLAMA_MOE_CACHE_EARLY_RESIDENT",
     "GGML_CPU_FA_QUERY_TILES",
     "GGML_CPU_FA_PACK_K8",
@@ -950,6 +963,42 @@ def test_hip_mmvq_dense_mtp_on_one_rdna4_card_only(tmp_path, monkeypatch):
     assert _run(binary, [], hip_arch = "gfx1201", **q4) == ([], {})
 
 
+HIP_FA_512 = "GGML_HIP_FA_512_GROUP"
+
+
+def test_hip_fa_512_whole_gemma4_moe_on_one_gfx1201_card(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.delenv("UNSLOTH_HIP_PROMPT_KERNELS", raising = False)
+    binary = _build(tmp_path, {"libggml-hip.so": (HIP_FA_512,)})
+    moe = _gguf(tmp_path / "moe.gguf", _experts(Q4_K, Q4_K, Q5_K))
+    dense = _gguf(tmp_path / "dense.gguf", (("blk.0.ffn_up.weight", Q4_K),))
+    whole = ["--parallel", "4", "--flash-attn", "on", "-ngl", "-1", "--fit", "off"]
+    g4 = {"arch": "gemma4", "backend": "rocm", "hip_arch": "gfx1201"}
+    on, off = ([HIP_FA_512], {HIP_FA_512: "1"}), ([], {})
+    assert _run(binary, [*whole, "-m", moe], **g4) == on
+    assert _run(binary, [*whole, *MTP, "-m", moe], **g4) == on
+    assert _run(binary, [*whole, "-m", dense], **g4) == off
+    for extra in (["--fit", "on"], CACHE, ["--flash-attn", "off"], ["--cache-type-k", "q8_0"]):
+        assert _run(binary, [*whole, *extra, "-m", moe], **g4) == off
+    for change in (
+        {"hip_arch": "gfx1200"},
+        {"hip_arch": "gfx1151"},
+        {"hip_arch": None},
+        {"arch": "qwen4exp"},
+        {"backend": "vulkan"},
+        {"backend": "unified"},
+        {"n_gpus": 2},
+    ):
+        assert _run(binary, [*whole, "-m", moe], **{**g4, **change}) == off
+    assert _run(binary, [*whole, "-m", moe], env = {HIP_FA_512: "0"}, **g4) == ([], {HIP_FA_512: "0"})
+    for switch in ("UNSLOTH_HIP_FA_512_GROUP", "UNSLOTH_HIP_PROMPT_KERNELS"):
+        monkeypatch.setenv(switch, "0")
+        assert _run(binary, [*whole, "-m", moe], **g4) == off
+        monkeypatch.delenv(switch)
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(binary, [*whole, "-m", moe], **g4) == off
+
+
 def test_rx_9060_xt_is_known_without_rocm_torch():
     listed = [("ROCm0", "AMD Radeon RX 9060 XT (16304 MiB, 16236 MiB free)")]
     assert lc._hip_listed_arch(listed) == "gfx1200"
@@ -963,6 +1012,41 @@ def test_hip_mmvq_dense_needs_a_build_that_reads_it(tmp_path):
         raise AssertionError("a build without the switch must not pay the arch probe")
 
     assert _run(binary, MTP, arch = "qwen4exp", backend = "rocm", hip_arch = _arch) == ([], {})
+
+
+POOL_FLUSH = "GGML_CUDA_POOL_CROSS_FLUSH"
+PICTURES = ["--mmproj", "/m/mmproj-BF16.gguf"]
+
+
+def test_pool_flush_on_rocm_when_the_picture_encoder_is_on_the_card(tmp_path, monkeypatch):
+    binary = _build(tmp_path, {"libggml-hip.so": (POOL_FLUSH,), "libggml-cuda.so": (POOL_FLUSH,)})
+    on = ([POOL_FLUSH], {POOL_FLUSH: "1"})
+    for arch in ("qwen35", "gemma4", "qwen4exp", "llama"):
+        for args in (PICTURES, [*PICTURES, *MTP], ["--mmproj=/m/mmproj-BF16.gguf"]):
+            for n_gpus in (1, 2, None):
+                assert _run(binary, args, arch = arch, backend = "rocm", n_gpus = n_gpus) == on
+    by_env = {"LLAMA_ARG_MMPROJ": "/m/mmproj-BF16.gguf"}
+    assert _run(binary, [], env = dict(by_env), backend = "rocm") == (on[0], {**by_env, **on[1]})
+    # No projector, or one kept in RAM: nothing to share the card with.
+    for args in ([], MTP, [*PICTURES, "--no-mmproj-offload"]):
+        assert _run(binary, args, backend = "rocm") == ([], {})
+    for backend in ("cuda", "vulkan", "unified", "cpu", "unknown"):
+        assert _run(binary, PICTURES, backend = backend) == ([], {})
+    for value in ("0", "", "1"):
+        got = _run(binary, PICTURES, env = {POOL_FLUSH: value}, backend = "rocm")
+        assert got == ([], {POOL_FLUSH: value})
+    monkeypatch.setenv("UNSLOTH_POOL_CROSS_FLUSH", "0")
+    assert _run(binary, PICTURES, backend = "rocm") == ([], {})
+
+
+def test_pool_flush_reads_the_rocm_library(tmp_path):
+    for name, reads in (("libggml-hip.so", ()), ("libggml-cuda.so", (POOL_FLUSH,))):
+        assert _run(_build(tmp_path, {name: reads}), PICTURES, backend = "rocm") == ([], {})
+
+
+def test_pool_flush_on_windows(tmp_path):
+    binary = _build(tmp_path, {"ggml-hip.dll": (POOL_FLUSH,)})
+    assert _run(binary, PICTURES, backend = "rocm") == ([POOL_FLUSH], {POOL_FLUSH: "1"})
 
 
 COL_GRID = "GGML_CUDA_MOE_REDUCE_COL_GRID"

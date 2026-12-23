@@ -1147,6 +1147,9 @@ export const ptBR = {
   picker: {
     unifiedTightFit: "Ajuste apertado",
     unifiedTightFitHint: "Pode carregar com um contexto menor ou rodar mais devagar neste computador.",
+    unifiedTooLarge: "Grande demais para este computador",
+    unifiedTooLargeHint:
+      "Precisa de mais memória do que este computador tem. Parte dele seria lida do SSD, então as respostas seriam lentas. Escolha uma versão menor.",
     residentToRun: "para rodar",
     residentToRunHint: "Memória de GPU que a verificação de carregamento exige durante a execução",
     onDevice: "No dispositivo",
@@ -9096,6 +9099,7 @@ export const ptBR = {
       codexFastHint: "O modo rápido consome mais da cota da sua assinatura",
       fastMode: "Modo rápido",
       effort: "Esforço",
+      inklingTools: "Com as ferramentas ativadas, o Inkling 2 ainda pode pensar brevemente.",
     },
     toasts: {
       notAudioModel: "{model} ainda não é um modelo de áudio que o Unsloth consegue executar. A página Áudio lista as famílias compatíveis.",

@@ -39,6 +39,24 @@ def test_gemv_rows_cap_per_architecture(arch, cap, bnb_from, monkeypatch):
     assert U._GEMV_ROWS_BNB_FROM[0] == bnb_from
 
 
+@pytest.mark.parametrize(
+    "name, cap",
+    [
+        ("NVIDIA GeForce RTX 3070", 4),
+        ("NVIDIA GeForce RTX 3060", 4),
+        # Same chips, never measured: as before.
+        ("NVIDIA A10G", 1),
+        ("NVIDIA RTX A6000", 1),
+    ],
+)
+def test_rtx_30_reads_packed_weights_for_up_to_4_answers(name, cap, monkeypatch):
+    _fresh(monkeypatch, (8, 6))
+    monkeypatch.delenv("UNSLOTH_GEMV_MAX_ROWS", raising = False)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: name)
+    assert U._gemv_rows_cap(torch.device("cuda", 0)) == cap
+    assert U._GEMV_ROWS_BNB_FROM[0] == cap + 1
+
+
 def test_gemv_rows_env_override_keeps_t4_batch_4_on_the_gemv(monkeypatch):
     _fresh(monkeypatch, (7, 5))
     monkeypatch.setenv("UNSLOTH_GEMV_MAX_ROWS", "4")

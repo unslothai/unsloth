@@ -117,7 +117,7 @@ import {
   ModelRowMenu,
   type ModelSelectorChangeMeta,
   type PickerFitStatus,
-  VRAM_VERDICT,
+  fitVerdict,
   artifactForRepoId,
   audioPickIsRoutable,
   audioPipelineTagFor,
@@ -1176,13 +1176,15 @@ function FitBadge({
   status,
   revealOnHover = false,
   compact = false,
+  unifiedPool = false,
 }: {
   status: PickerFitStatus | null | undefined;
+  unifiedPool?: boolean;
   revealOnHover?: boolean;
   compact?: boolean;
 }) {
   const t = useT();
-  const verdict = status ? VRAM_VERDICT[status] : null;
+  const verdict = status ? fitVerdict(status, unifiedPool) : null;
   if (!verdict) {
     return null;
   }
@@ -2302,6 +2304,7 @@ export function ComposerModelPicker({
         inferenceGpu.memoryTotalGb > 0 || inferenceGpu.systemRamAvailableGb > 0,
       budgetKnown: inferenceGpu.budgetKnown,
       cardGb: 0,
+      tablesStream: inferenceGpu.unifiedLoadBudgetGb != null,
     }),
     [fitOf, inferenceGpu],
   );
@@ -5266,6 +5269,7 @@ export function ComposerModelPicker({
               <span className="-ml-[calc(2.75px*var(--ui-space-scale,1))] flex shrink-0 items-center gap-[calc(5px*var(--ui-space-scale,1))]">
                 {fit ? (
                   <FitBadge
+                    unifiedPool={inferenceGpu.unifiedLoadBudgetGb != null}
                     status={fit}
                     revealOnHover={!isChosen}
                     compact={true}
@@ -5848,7 +5852,10 @@ export function ComposerModelPicker({
             )}
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
-            <FitBadge status={fit} />
+            <FitBadge
+              status={fit}
+              unifiedPool={inferenceGpu.unifiedLoadBudgetGb != null}
+            />
             <span className="font-mono text-ui-10 tabular-nums text-muted-foreground">
               {formatBytes(quantBytes(variant))}
             </span>
@@ -7029,6 +7036,11 @@ export function ComposerModelPicker({
                   disabled={reasoning.disabled}
                 />
               </div>
+            ) : null}
+            {ownsReasoning && reasoning.thinksWithTools ? (
+              <p className="px-3 pb-1.5 text-ui-12 text-muted-foreground">
+                {t("composerModelPicker.foot.inklingTools")}
+              </p>
             ) : null}
           </div>
         ) : null}

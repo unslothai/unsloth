@@ -522,6 +522,8 @@ def finalize_packed_experts(model) -> int:
         for item in plan:
             _fill(item, shards)
     _drop_idle_decompress_hook(model)
+    # The merge converters were dropped above: a 16-bit export needs them back.
+    model._unsloth_per_expert_checkpoint = True
     fmt = plan[0]["fmt"]
     kind = {"nvfp4": "NVFP4", "nvfp4_modelopt": "ModelOpt NVFP4", "mxfp8": "MXFP8"}[fmt]
     if packed_experts_enabled():

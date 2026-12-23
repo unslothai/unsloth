@@ -586,7 +586,9 @@ class TestTheBudgetIsWhatThisProcessMayCharge:
         ) == backend._bounded_ctx_checkpoints(4, _caps())
 
     def test_every_budget_site_reads_the_capacity(self):
+        import ast
         import inspect
+        import textwrap
 
         from routes import inference as inference_routes
         from routes import models as models_routes
@@ -598,7 +600,15 @@ class TestTheBudgetIsWhatThisProcessMayCharge:
             inspect.getsource(LlamaCppBackend._bounded_ctx_checkpoints),
         ):
             assert "_host_memory_capacity_mib" in source
-            assert "_total_system_memory_mib" not in source
+            tree = ast.parse(textwrap.dedent(source))
+            # Not budgets: the Mac message's RAM and the integrated-GPU rule.
+            for call in ast.walk(tree):
+                if isinstance(call, ast.Call) and ast.unparse(call.func) in (
+                    "self._metal_too_large_message",
+                    "_igpu_own_memory_mib",
+                ):
+                    call.args = []
+            assert "_total_system_memory_mib" not in ast.unparse(tree)
 
 
 class TestTheCapSurvivesAWindowsDeviceRetry:

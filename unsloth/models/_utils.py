@@ -1531,6 +1531,73 @@ def _maskless_causal_sdpa_forward(module, query, key, value, args, kwargs):
     )
 
 
+# ROCm: Triton builds a new flex kernel for every row length, which takes seconds. Up to this many tokens SDPA
+# trains head_dim 256 about as fast as a flex kernel that is already built (gfx1151, Linux and Windows).
+_ROCM_SHORT_ROW_TOKENS = 512
+# Whole flex blocks stay on flex: it has a faster kernel for them, and only four such lengths to build.
+_ROCM_FLEX_BLOCK_TOKENS = 128
+_ROCM_SHORT_ROW_ENV_VAR = "UNSLOTH_ROCM_SHORT_ROW_SDPA"
+
+
+def _rocm_short_rows_to_sdpa():
+    """Read at wrap time. UNSLOTH_ROCM_SHORT_ROW_SDPA=0, or flex forced for large head dims, turns it off."""
+    if not _is_hip_build() or os.environ.get(_ROCM_SHORT_ROW_ENV_VAR, "").strip() == "0":
+        return False
+    if _flex_large_head_dim_override() is True:
+        return False
+    try:
+        from ..utils.rocm_sdpa_check import _REFUSED_ARCHS
+        arch = torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName
+        return str(arch).split(":", 1)[0] not in _REFUSED_ARCHS
+    except Exception:
+        return False
+
+
+def _dense_block_mask(block_mask, batch_size, q_len, kv_len, device):
+    """The boolean [B or 1, 1, Q, KV] mask a BlockMask stands for."""
+    batch = torch.arange(batch_size, device = device)[:, None, None, None]
+    head = torch.zeros((1, 1, 1, 1), dtype = batch.dtype, device = device)
+    q_idx = torch.arange(q_len, device = device)[None, None, :, None]
+    kv_idx = torch.arange(kv_len, device = device)[None, None, None, :]
+    return block_mask.mask_mod(batch, head, q_idx, kv_idx)
+
+
+def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
+    """SDPA output for a training call with a BlockMask over a short row, else None (the call stays on flex)."""
+    from torch.nn.attention.flex_attention import BlockMask
+
+    block_mask = args[0] if len(args) > 0 else kwargs.get("attention_mask", None)
+    if not isinstance(block_mask, BlockMask) or not (_is_4d(query) and _is_4d(key)):
+        return None
+    low, high = _FLEX_TUNED_BWD_HEAD_DIM_RANGE
+    if not low < query.shape[-1] <= high or not _flex_call_needs_backward(query, key, value):
+        return None
+    # flex positional order: attention_mask, scaling, softcap, s_aux.
+    if any(arg is not None for arg in args[2:]) or kwargs.get("kernel_options"):
+        return None
+    if any(kwargs.get(name) is not None for name in ("softcap", "s_aux", "position_bias")):
+        return None
+    tokens = query.shape[2]
+    if tokens != key.shape[2] or tokens > _ROCM_SHORT_ROW_TOKENS:
+        return None
+    if tokens % _ROCM_FLEX_BLOCK_TOKENS == 0:
+        return None
+    if block_mask.kv_num_blocks.shape[1] != 1:  # one mask per head
+        return None
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    mask = _dense_block_mask(block_mask, query.shape[0], tokens, tokens, query.device)
+    return ALL_ATTENTION_FUNCTIONS["sdpa"](
+        module,
+        query,
+        key,
+        value,
+        mask,
+        dropout = kwargs.get("dropout", 0.0),
+        scaling = args[1] if len(args) > 1 else kwargs.get("scaling", None),
+    )
+
+
 _CAUSAL_BLOCK_MASKS = {}
 _CAUSAL_BLOCK_SIZE = 128  # create_block_mask's default tile
 
@@ -1628,6 +1695,7 @@ def _wrap_flex_attention_forward(flex_attention_forward):
     if getattr(flex_attention_forward, "_unsloth_flex_kernel_options", False):
         return flex_attention_forward
 
+    short_rows_to_sdpa = _rocm_short_rows_to_sdpa()
     tuned_bwd_device_ok = _flex_tuned_bwd_device_ok()
     small_smem_device_ok = _flex_small_smem_device_ok()
     small_smem_autocasts = small_smem_device_ok and _flex_autocasts_cuda_inputs()
@@ -1650,6 +1718,10 @@ def _wrap_flex_attention_forward(flex_attention_forward):
                 kwargs["attention_mask"] = _causal_block_mask(query, key)
         elif _FLEX_MASKLESS_SDPA_ENABLED:
             _count_flex_reroute("flex")
+        if short_rows_to_sdpa:
+            output = _short_row_sdpa_forward(module, query, key, value, args, kwargs)
+            if output is not None:
+                return output
         requested = kwargs.get("kernel_options") or {}
         if not isinstance(requested, dict):
             requested = dict(requested)
@@ -6917,6 +6989,45 @@ def _install_bucket_dataloader_hook(Trainer):
     Trainer.get_train_dataloader = get_train_dataloader
 
 
+_MEDIA_MARKS = {
+    "gemma3": "token_type_ids",
+    "gemma4": "mm_token_type_ids",
+    "gemma4_unified": "mm_token_type_ids",
+}
+
+
+def _media_token_type_ids(input_ids, config):
+    """0 for text, 1 for image and 2 for video tokens, as the processor marks them."""
+    ids = torch.zeros_like(input_ids)
+    for name, mark in (("image_token_id", 1), ("video_token_id", 2)):
+        token = getattr(config, name, None)
+        if token is not None:
+            ids.masked_fill_(input_ids == token, mark)
+    return ids
+
+
+def _add_missing_media_marks(model, inputs):
+    """Without these marks the tokens of one image cannot all see each other. Transformers 5.0.0 to 5.5.4 also
+    refuse to train without them, even on text."""
+    import sys
+
+    if inputs.get("input_ids") is None:
+        return
+    inner = getattr(model, "module", model)
+    for attr in ("base_model", "model", "model"):
+        inner = getattr(inner, attr, inner)
+    config = getattr(inner, "config", None)
+    name = _MEDIA_MARKS.get(getattr(config, "model_type", None))
+    if name is None or inputs.get(name) is not None:
+        return
+    has_media = any(inputs.get(k) is not None for k in ("pixel_values", "pixel_values_videos"))
+    required = inner.training and hasattr(
+        sys.modules.get(type(inner).__module__), "create_causal_mask_mapping"
+    )
+    if has_media or required:
+        inputs[name] = _media_token_type_ids(inputs["input_ids"], config)
+
+
 def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
     num_items_in_batch = None
 
@@ -6961,30 +7072,7 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
             "Using gradient accumulation will be very slightly less accurate.\n"
             "Read more on gradient accumulation issues here: https://unsloth.ai/blog/gradient"
         )
-    # Gemma3 multimodal models on transformers 5.x require token_type_ids during training; for text-only SFT they are all zeros.
-    if "token_type_ids" not in inputs and "input_ids" in inputs:
-        _inner = model
-        for _attr in ("base_model", "model", "model"):
-            _inner = getattr(_inner, _attr, _inner)
-        if getattr(getattr(_inner, "config", None), "model_type", "") in ("gemma3",):
-            import sys as _sys
-
-            _mod = _sys.modules.get(type(_inner).__module__)
-            _has_ccm = _mod is not None and hasattr(_mod, "create_causal_mask_mapping")
-            if _has_ccm and _inner.training:
-                inputs["token_type_ids"] = torch.zeros_like(inputs["input_ids"])
-    # Gemma4 uses mm_token_type_ids, not token_type_ids, for VLM masking.
-    if "mm_token_type_ids" not in inputs and "input_ids" in inputs:
-        _inner = model
-        for _attr in ("base_model", "model", "model"):
-            _inner = getattr(_inner, _attr, _inner)
-        if getattr(getattr(_inner, "config", None), "model_type", "") in ("gemma4",):
-            import sys as _sys
-
-            _mod = _sys.modules.get(type(_inner).__module__)
-            _has_ccm = _mod is not None and hasattr(_mod, "create_causal_mask_mapping")
-            if _has_ccm and _inner.training:
-                inputs["mm_token_type_ids"] = torch.zeros_like(inputs["input_ids"])
+    _add_missing_media_marks(model, inputs)
 
     _unsloth_fp16_amp_init_scale(self)
     _unsloth_fp16_skip_watch(self)
@@ -7776,6 +7864,34 @@ def _trains_shifted_causal_labels(trainer):
         return bool(_loss_shifts_labels(trainer, head, False))
     except Exception:
         return False
+
+
+def eval_count_batch(trainer, inputs):
+    """`inputs` as `_get_num_items_in_batch` must see an evaluation batch: a causal loss never scores column 0, but
+    transformers 4.57 counts it, and so does 5.x once unsloth_zoo replaces `ForCausalLMLoss`."""
+    labels = inputs.get("labels")
+    if not isinstance(labels, torch.Tensor) or labels.dim() not in (1, 2):
+        return inputs
+    if isinstance(inputs.get("shift_labels"), torch.Tensor):
+        return {"labels": inputs["shift_labels"], "shift_labels": inputs["shift_labels"]}
+    try:
+        from unsloth_zoo.loss_utils import CAUSAL_LOSS_TYPES
+
+        model = getattr(trainer, "model", None)
+        head = _loss_head(model)
+        if (
+            getattr(head, "loss_type", None) not in CAUSAL_LOSS_TYPES
+            or getattr(getattr(head, "config", None), "is_encoder_decoder", False)
+            or _head_counts_unshifted_labels(model)
+        ):
+            return inputs
+    except Exception:
+        return inputs
+    # Right whether all columns or labels[..., 1:] are counted. A batch that scores nothing keeps column 0: 0 / 0 is nan.
+    scores = (labels[..., 1:] != -100).any()
+    labels = labels.clone()
+    labels[..., 0] = labels[..., 0].masked_fill(scores, -100)
+    return {"labels": labels}
 
 
 def _with_pad_target_masking(trainer, args, kwargs):

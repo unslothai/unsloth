@@ -1252,6 +1252,9 @@ export const pl = {
     unifiedTightFit: "Ciasne dopasowanie",
     unifiedTightFitHint:
       "Może wczytać się z krótszym kontekstem lub działać wolniej na tym komputerze.",
+    unifiedTooLarge: "Za duży dla tego komputera",
+    unifiedTooLargeHint:
+      "Wymaga więcej pamięci, niż ma ten komputer. Część byłaby odczytywana z dysku SSD, więc odpowiedzi byłyby wolne. Wybierz mniejszą wersję.",
     residentToRun: "do uruchomienia",
     residentToRunHint:
       "Pamięć GPU wymagana przez kontrolę ładowania podczas działania",
@@ -9517,6 +9520,7 @@ export const pl = {
       codexFastHint: "Tryb szybki zużywa więcej z limitu subskrypcji",
       fastMode: "Tryb szybki",
       effort: "Wysiłek",
+      inklingTools: "Przy włączonych narzędziach Inkling 2 może nadal krótko myśleć.",
     },
     toasts: {
       notAudioModel: "{model} nie jest jeszcze modelem audio, który Unsloth potrafi uruchomić. Strona Audio zawiera listę obsługiwanych rodzin.",

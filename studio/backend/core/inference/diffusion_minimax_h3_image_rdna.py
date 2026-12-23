@@ -334,8 +334,10 @@ def load_h3_image_rdna_transformer(
             isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
         ):
             raise
+        from .diffusion_batched import raise_if_host_memory_error
         from .diffusion_native_hosted import raise_if_allocation_failure
 
+        raise_if_host_memory_error(exc, "MiniMax-H3-Image", "denoiser")
         raise_if_allocation_failure(exc)
         _log(
             logger,

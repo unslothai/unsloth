@@ -1148,6 +1148,9 @@ export const de = {
   picker: {
     unifiedTightFit: "Knapp",
     unifiedTightFitHint: "Lädt auf diesem Computer eventuell nur mit kürzerem Kontext oder läuft langsamer.",
+    unifiedTooLarge: "Zu groß für diesen Computer",
+    unifiedTooLargeHint:
+      "Braucht mehr Speicher, als dieser Computer hat. Ein Teil würde von der SSD gelesen, daher wären Antworten langsam. Wähle eine kleinere Version.",
     residentToRun: "zum Ausführen",
     residentToRunHint: "GPU-Speicher, den die Ladeprüfung während der Ausführung verlangt",
     onDevice: "Auf dem Gerät",
@@ -9157,6 +9160,7 @@ export const de = {
       codexFastHint: "Im Schnellmodus erreichst du das Nutzungslimit deines Abos schneller",
       fastMode: "Schnellmodus",
       effort: "Aufwand",
+      inklingTools: "Mit aktivierten Tools denkt Inkling 2 eventuell trotzdem kurz nach.",
     },
     toasts: {
       notAudioModel: "{model} ist noch kein Audiomodell, das Unsloth ausführen kann. Die Seite Audio listet die unterstützten Modellfamilien auf.",

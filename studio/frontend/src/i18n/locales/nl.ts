@@ -1254,6 +1254,9 @@ export const nl = {
     unifiedTightFit: "Krap",
     unifiedTightFitHint:
       "Wordt op deze computer mogelijk geladen met een kortere context of werkt langzamer.",
+    unifiedTooLarge: "Te groot voor deze computer",
+    unifiedTooLargeHint:
+      "Heeft meer geheugen nodig dan deze computer heeft. Een deel zou van de SSD worden gelezen, dus antwoorden zouden traag zijn. Kies een kleinere versie.",
     residentToRun: "om te draaien",
     residentToRunHint:
       "GPU-geheugen dat de laadcontrole tijdens het draaien vereist",
@@ -9532,6 +9535,7 @@ export const nl = {
       codexFastHint: "In de snelle modus bereik je de gebruikslimiet van je abonnement sneller",
       fastMode: "Snelle modus",
       effort: "Inspanning",
+      inklingTools: "Met tools ingeschakeld kan Inkling 2 nog steeds kort nadenken.",
     },
     toasts: {
       notAudioModel: "{model} is nog geen audiomodel dat Unsloth kan draaien. De pagina Audio toont de ondersteunde families.",

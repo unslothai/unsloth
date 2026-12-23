@@ -1251,6 +1251,9 @@ export const es419 = {
     unifiedTightFit: "Ajuste justo",
     unifiedTightFitHint:
       "Puede cargarse con un contexto más corto o funcionar más lento en esta computadora.",
+    unifiedTooLarge: "Demasiado grande para esta computadora",
+    unifiedTooLargeHint:
+      "Necesita más memoria de la que tiene esta computadora. Una parte se leería del SSD y las respuestas serían lentas. Elige una versión más pequeña.",
     residentToRun: "para ejecutar",
     residentToRunHint:
       "Memoria de GPU que la comprobación de carga requiere durante la ejecución",
@@ -9559,6 +9562,7 @@ export const es419 = {
       codexFastHint: "El modo rápido consume más de la cuota de tu suscripción",
       fastMode: "Modo rápido",
       effort: "Esfuerzo",
+      inklingTools: "Con las herramientas activadas, Inkling 2 puede seguir pensando brevemente.",
     },
     toasts: {
       notAudioModel: "{model} todavía no es un modelo de audio que Unsloth pueda ejecutar. La página Audio muestra las familias compatibles.",

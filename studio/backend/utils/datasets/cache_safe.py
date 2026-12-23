@@ -15,7 +15,7 @@ _WINDOWS_SYMLINK_PRIVILEGE_ERROR = 1314
 
 # Raise this in any change that prepares the same training data into different rows. datasets hashes a map
 # function but not the helpers it imports, so it would keep serving the rows the old code prepared.
-PREPARATION_VERSION = 2
+PREPARATION_VERSION = 3
 
 
 def with_preparation_version(dataset):
