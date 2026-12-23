@@ -63,8 +63,11 @@ const { getTimeFormat, setTimeFormat, TIME_FORMAT_STORAGE_KEY, watchTimeFormat }
   await import("../src/lib/time-format.ts");
 const { getSpellCheck, setSpellCheck, SPELLCHECK_STORAGE_KEY, watchSpellCheck } =
   await import("../src/lib/spellcheck.ts");
+const { useInterfaceScaleStore } = await import(
+  "../src/features/settings/stores/interface-scale-store.ts"
+);
 const { BROWSER_ACCOUNT_KEY } = await import("../src/lib/account-transition.ts");
-const { markPending, readPending } = await import(
+const { forcePending, markPending, readPending } = await import(
   "../src/features/settings/lib/client-prefs-pending.ts"
 );
 
@@ -375,6 +378,34 @@ test("applying a theme sends every Glass field it sets, even ones that already m
   await settle();
   stop();
   assert.deepEqual(puts, [{ material: glass }]);
+});
+
+test("resetting the scale and composer position sends both, even if they already matched here", async () => {
+  freshBrowser();
+  useInterfaceScaleStore.getState().reset();
+  store.clear();
+  const { newChatComposerPosition } = useChatPreferencesStore.getState();
+  account = {
+    ...empty,
+    saved: true,
+    interfaceScale: 100,
+    chat: { newChatComposerPosition },
+  };
+  const stop = startClientPreferencesSync();
+  await settle();
+  puts.length = 0;
+  // Another device changes both here; this window never hears of it.
+  forcePending("scale", ["scale"], useInterfaceScaleStore.getState().reset);
+  forcePending("chat", ["newChatComposerPosition"], () =>
+    useChatPreferencesStore
+      .getState()
+      .setNewChatComposerPosition(newChatComposerPosition),
+  );
+  await settle();
+  stop();
+  assert.deepEqual(puts, [
+    { interfaceScale: 100, chat: { newChatComposerPosition } },
+  ]);
 });
 
 test("choices made here before the account had any are uploaded once", async () => {

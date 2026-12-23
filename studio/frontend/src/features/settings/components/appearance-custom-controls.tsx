@@ -81,6 +81,7 @@ import {
   rememberLook,
   resetLook,
 } from "../appearance-theme/snapshot";
+import { forcePending } from "../lib/client-prefs-pending";
 import { COLOR_THEMES } from "../lib/color-themes";
 import {
   GLASS_ELEMENT_OUTLINE,
@@ -1191,27 +1192,35 @@ export function ResetCustomizationButton() {
     interfaceScale === INTERFACE_SCALE_RANGE.default;
   const reset = async () => {
     const { before, restore } = await rememberLook();
-    void resetChatBackground();
+    const clearing = resetChatBackground();
     resetLook();
-    resetInterfaceScale();
-    setComposerPosition(COMPOSER_POSITION_DEFAULT);
-    toast.success(t("settings.appearance.custom.resetDone"), {
-      action: {
-        label: t("settings.appearance.themeFile.undo"),
-        onClick: () => {
-          setInterfaceScale(interfaceScale);
-          setComposerPosition(composerPosition);
-          // With no image before, one added since the reset stays.
-          void restore(before, before.background !== null).then((ok) =>
+    // The account can hold other values than this window shows.
+    forcePending("scale", ["scale"], resetInterfaceScale);
+    forcePending("chat", ["newChatComposerPosition"], () =>
+      setComposerPosition(COMPOSER_POSITION_DEFAULT),
+    );
+    await clearing;
+    const imageKept =
+      before.background !== null &&
+      useBackgroundStore.getState().value?.blob === before.background.blob;
+    const action = {
+      label: t("settings.appearance.themeFile.undo"),
+      onClick: () => {
+        setInterfaceScale(interfaceScale);
+        setComposerPosition(composerPosition);
+        // With no image before, one added since the reset stays.
+        void restore(before, before.background !== null && !imageKept).then(
+          (ok) =>
             ok
               ? toast(t("settings.appearance.themeFile.undone"))
               : toast.warning(
                   t("settings.appearance.themeFile.undoneWithoutBackground"),
                 ),
-          );
-        },
+        );
       },
-    });
+    };
+    if (imageKept) toast.error(t("chatBackground.storageError"), { action });
+    else toast.success(t("settings.appearance.custom.resetDone"), { action });
   };
   return (
     <SettingsResetButton

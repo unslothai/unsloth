@@ -335,7 +335,12 @@ test("startup, live changes, and both resets use the local scale", async () => {
   assert.match(reset, /interfaceScale === INTERFACE_SCALE_RANGE\.default;/);
   assert.match(
     reset,
-    /void resetChatBackground\(\);\s*resetLook\(\);\s*resetInterfaceScale\(\);/,
+    /const clearing = resetChatBackground\(\);\s*resetLook\(\);[\s\S]*forcePending\("scale", \["scale"\], resetInterfaceScale\);/,
+  );
+  // A wallpaper that could not be cleared is reported, not called a success.
+  assert.match(
+    reset,
+    /await clearing;\s*const imageKept =\s*before\.background !== null &&\s*useBackgroundStore\.getState\(\)\.value\?\.blob === before\.background\.blob;[\s\S]*if \(imageKept\) toast\.error\(t\("chatBackground\.storageError"\)/,
   );
   assert.match(general, /INTERFACE_SCALE_STORAGE_KEY/);
 });

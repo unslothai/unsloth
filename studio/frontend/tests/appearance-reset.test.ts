@@ -209,7 +209,10 @@ test("undo puts back the look, the holiday state and the background image", asyn
   const { contrast, reduceMotion } =
     useAppearanceCustomStore.getState().customization;
   assert.deepEqual([contrast, reduceMotion], [60, "off"]);
-  assert.deepEqual(backgroundWrites, [image]);
+  assert.equal(backgroundWrites.length, 1);
+  assert.equal(backgroundWrites[0]?.visibility, 70);
+  // By identity: deepEqual treats two blobs of one size as equal.
+  assert.equal(backgroundWrites[0]?.blob, image.blob);
 });
 
 test("undo reports a background image it could not store, and can leave the image alone", async () => {

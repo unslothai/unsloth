@@ -57,7 +57,7 @@ test("Reset customization offers and restores the composer position", () => {
   assert.match(reset, /isDefaultComposerPosition\(composerPosition\) &&/);
   assert.match(
     reset,
-    /resetInterfaceScale\(\);\s*setComposerPosition\(COMPOSER_POSITION_DEFAULT\);/,
+    /forcePending\("chat", \["newChatComposerPosition"\], \(\) =>\s*setComposerPosition\(COMPOSER_POSITION_DEFAULT\),\s*\);/,
   );
   assert.match(
     reset,
