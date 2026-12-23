@@ -651,7 +651,7 @@ class FileHistory:
         chat, and the files to leave alone."""
         back: dict = {}
         as_it_is: dict = {}  # rel -> what stays lost if a file in ``back`` is left alone after all
-        cutoff, missing, unsure = None, set(), False
+        cutoff, missing, unsure = None, Counter(), False
         for rel, edits in theirs.items():
             now = self._version_now(state, rel)
             last = edits[-1][2]
@@ -659,7 +659,7 @@ class FileHistory:
             held = self._line_counts(now)
             given_back = self._line_counts(last) if can_go_back else held
             still_there, gone_now, gone_back = True, None, None
-            lost_now, lost_back = set(), set()
+            lost_now, lost_back = Counter(), Counter()
             # One edit at a time: the lines of every version of a large file do not fit in memory.
             for at, old, new in edits:
                 old, new = self._line_counts(old), self._line_counts(new)
@@ -673,10 +673,10 @@ class FileHistory:
                 can_go_back = can_go_back and not (typed & held) - given_back
                 if lines := typed - held:
                     gone_now = gone_now or at
-                    lost_now |= lines.keys()
+                    lost_now |= lines
                 if lines := typed - given_back:
                     gone_back = gone_back or at
-                    lost_back |= lines.keys()
+                    lost_back |= lines
             if still_there:
                 continue
             if can_go_back:
@@ -690,8 +690,8 @@ class FileHistory:
         while not settled:
             settled = True
             for rel in [rel for rel in back if wrote[rel] >= cutoff]:
-                held = self._line_counts(self._version_now(state, rel)) or {}
-                if unsure or missing & (held.keys() - self._line_counts(back[rel]).keys()):
+                held = self._line_counts(self._version_now(state, rel)) or Counter()
+                if unsure or missing & (held - self._line_counts(back[rel])):
                     del back[rel]
                     at, lines = as_it_is[rel]
                     cutoff, settled = min(cutoff, at or cutoff), False

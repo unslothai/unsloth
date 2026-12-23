@@ -926,21 +926,22 @@ def test_text_typed_into_a_file_the_chat_made_and_removed_is_put_back(chat):
     assert (workdir / "made.md").read_text(encoding = "utf-8") == "one\nby hand\n"
 
 
-def test_a_file_holding_what_another_one_lost_is_left_alone(chat):
+@pytest.mark.parametrize("note_b", ["note B\n", "note A\nnote B\n"])
+def test_a_file_holding_what_another_one_lost_is_left_alone(chat, note_b):
     workdir, history = chat
     a, b = workdir / "a.md", workdir / "b.md"
     file_history.set_turn("chat-1", "u1")
     _edit("a.md", "", "a\n")
     _edit("b.md", "", "b\n")
-    a.write_text("a\nnote A\n", encoding = "utf-8")
-    b.write_text("b\nnote B\n", encoding = "utf-8")
+    a.write_text("a\nnote A\nnote A\n", encoding = "utf-8")
+    b.write_text(f"b\n{note_b}", encoding = "utf-8")
     move = "open('b.md', 'w').write(open('a.md').read()); open('a.md', 'w').write('stub\\n')"
     execute_tool("python", {"code": move}, session_id = "s")
     # a.md is edited last by hand, so nothing can go back into it.
     a.write_text("stub\nmore\n", encoding = "utf-8")
 
     assert _rewind(history, ["u1"]).conflicts == ["a.md", "b.md"]
-    assert b.read_text(encoding = "utf-8") == "a\nnote A\n"
+    assert b.read_text(encoding = "utf-8") == "a\nnote A\nnote A\n"
 
 
 def test_a_file_deleted_by_hand_and_made_again_is_left_alone(chat):
