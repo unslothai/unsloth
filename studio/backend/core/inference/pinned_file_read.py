@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fill the page-locked copy of a mapped weight with plain reads of its file instead of page faults.
-
-Copying out of a file mapping reads a cold disk one fault at a time: an LTX-2.5 GGUF came in at 115 to 128 MiB/s from
-a disk that gives one plain reader 460 to 516. Only bytes that are still the file's are read this way; a weight that was
-written since it was mapped, one that is already in the page cache, or anything unknown is copied as before."""
+"""Plain reads of a cold mapped weight's file instead of page faults: 460 to 516 MiB/s against 115 to 128 on an LTX-2.5 GGUF."""
 
 from __future__ import annotations
 
@@ -20,10 +16,9 @@ PIN_FILE_READ_ENV = "UNSLOTH_DIFFUSION_PIN_FILE_READ"
 _BLOCK_BYTES = 8 << 20
 _MIN_BYTES = 256 << 10
 _LOOK_BYTES = 1 << 20
-# Above this the copy out of the mapping stays: 8 threads faulting an NVMe disk are as fast as plain reads or faster.
+# Above this the copy out of the mapping stays: NVMe faults with 8 threads are as fast as plain reads.
 _FAST_ENOUGH_BPS = 1 << 30
-# 0 = the copy out of the mapping, else plain reads by so many threads at once: one is best on a disk that seeks or is
-# throttled, more on a network disk. Each is measured over this much, the fastest one reads the rest.
+# 0 = the copy out of the mapping, else plain reads by that many threads at once.
 _WAYS = (0, 1, 4)
 _PROBE_BYTES = 256 << 20
 _PROBE_S = 1.5
@@ -43,9 +38,7 @@ def pin_file_read_enabled() -> bool:
 
 
 class _Pace:
-    """Picks the way to read a cold file. ``with pace.turn() as way`` runs one read; ``pace.count`` its bytes. Only time in
-    which something is read counts, and a way ends its measurement with every read that began in it. The chosen one is
-    watched: a disk can be fast for the part it has just read and slow for the rest."""
+    """Picks the way to read a cold file and keeps watching it: ``with pace.turn() as way`` runs one read, ``pace.count`` its bytes."""
 
     def __init__(
         self,
@@ -134,8 +127,7 @@ class _Pace:
 
 
 class PinnedFileReader:
-    """``fill(dst, src)`` puts the file's bytes of the mapped host tensor ``src`` into ``dst``; False: copy it as before.
-    The mappings are read once, so make one after the weights are in place and keep it no longer than they are."""
+    """``fill(dst, src)`` puts the file's bytes of mapped ``src`` into ``dst``, or returns False. The mappings are read once: build it after the weights are in place and drop it before they go."""
 
     def __init__(self, pace: Optional[_Pace] = None) -> None:
         import ctypes
@@ -162,7 +154,6 @@ class PinnedFileReader:
                 self._dirty = _dirty_ranges()
 
     def _source(self, src: Any) -> Optional[tuple]:
-        """``(address, bytes, file offset, path, inode)`` of a contiguous tensor that lies in one file mapping."""
         from .rocm_shared_mapping import _find
 
         if src.device.type != "cpu" or not src.is_contiguous() or src.is_conj() or src.is_neg():
@@ -182,13 +173,12 @@ class PinnedFileReader:
         return self._dirty is not None and not _overlaps(self._dirty, start, start + size)
 
     def _missing(self, start: int, size: int) -> int:
-        """About how many bytes are not in the page cache. One page of every MiB is asked: every page would cost a warm
-        start a tenth of its copy, and a wrong guess only picks the slower way."""
+        """About how many bytes are not cached: one page per MiB is asked, as every page would cost a warm start a tenth of its copy."""
         vector = self._vector()
         asked = missing = 0
         for at in range(start, start + size, _LOOK_BYTES):
             if self._mincore(at & -self._page, 1, vector) != 0:
-                return 0  # unknown: the copy
+                return 0
             asked += 1
             missing += not vector[0] & 1
         return size * missing // asked
@@ -251,7 +241,6 @@ class PinnedFileReader:
             return False
 
     def wants(self, src: Any) -> bool:
-        """Whether ``src`` is cold and this disk is better read from the file."""
         if not self._maps or self.pace.keeps_mapping:
             return False
         try:
@@ -261,7 +250,6 @@ class PinnedFileReader:
             return False
 
     def copy(self, src: Any) -> Optional[Any]:
-        """A plain host copy of ``src``, or None: copy it as before."""
         import torch
 
         if not self.wants(src):
@@ -283,8 +271,6 @@ class PinnedFileReader:
 def pinned_file_reader(
     sources: Iterable[Any], pace: Optional[_Pace] = None
 ) -> Optional[PinnedFileReader]:
-    """A reader when one of ``sources`` lies in a mapped file, else None (also when off, or not on Linux). ``pace``: what
-    an earlier one learned about the disk."""
     if not pin_file_read_enabled():
         return None
     reader = None

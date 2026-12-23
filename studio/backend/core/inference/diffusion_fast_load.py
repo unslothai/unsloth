@@ -407,8 +407,7 @@ def pipeline_component_files(
     return files
 
 
-# Below this one plain reader is waited for: page faults beside it share a disk that serves so many requests a second,
-# and each fault asks for little. RTX 2080 Ti box: 170 MiB/s with both, 350 to 500 for the reader alone.
+# A disk is fast from this rate: on an RTX 2080 Ti box a slow one gave one plain reader 350 to 500 MiB/s, 170 beside page faults.
 _SLOW_DISK_BPS = 600 << 20
 _SLOW_DISK_LOOK_BYTES = 256 << 20
 _SLOW_DISK_LOOK_S = 1.0
@@ -420,7 +419,7 @@ def _wait_on_a_slow_disk(
     logger: Any = None,
     clock: Any = time.perf_counter,
 ) -> None:
-    """Return at once when the reader is fast, else when it has read everything; ``check`` raises for a stopped load."""
+    """Return once the reader is judged fast (600 MiB/s, after 256 MiB or 1 s), else when it has finished; ``check`` raises for a stopped load."""
     began = clock()
     slow = None
     while not handle.join(0.02):
@@ -454,10 +453,7 @@ def component_read_ahead(
     check: Any = None,
     logger: Any = None,
 ) -> Iterator[None]:
-    """Around a ``from_pretrained`` of ``source``: one plain reader goes through the files of the components it loads
-    itself (``given`` are passed in, a denoiser is read later), alone on a slow disk. Loading faults them in from a
-    mapping, 150 MiB/s on a disk that reads at 350 to 500. A fast disk overtakes the reader, which then skips what is
-    cached. ``check`` raises when the load was stopped."""
+    """Around a ``from_pretrained`` of ``source``: one plain reader reads ahead the components it loads itself, not ``given`` (passed in) or the denoiser."""
     handle = None
     try:
         import torch
@@ -476,7 +472,6 @@ def component_read_ahead(
             if files:
                 with open(os.path.join(snapshot, "model_index.json"), encoding = "utf-8") as index:
                     order = list(json.load(index))
-                # diffusers loads them in this order
                 files.sort(key = lambda path: order.index(os.path.basename(os.path.dirname(path))))
                 handle = start_prefetch(
                     files, logger = logger, threads = 1, read_bytes = 8 << 20, what = " (video load)"

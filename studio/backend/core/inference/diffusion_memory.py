@@ -11105,8 +11105,7 @@ def registered_pinned_empty(
 
 
 def registered_host_copy(src: Any, reader: Any = None) -> Any:
-    """A contiguous copy of host tensor ``src`` in CUDA-registered (pinned) memory; ``reader`` (``PinnedFileReader``)
-    reads a cold mapped source from its file."""
+    """Pinned copy of host tensor ``src``; ``reader`` (``PinnedFileReader``) reads a cold mapped source from its file."""
     import numpy as np
     import torch
 

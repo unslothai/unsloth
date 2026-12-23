@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Page-locked copies of mapped weights read from the file itself: the same bytes, and only where they are the file's."""
-
 import hashlib
 import os
 import sys
@@ -30,7 +28,6 @@ def _sha(tensor):
 
 @pytest.fixture
 def mapped(tmp_path):
-    """A file of random bytes and its copy-on-write mapping, as safetensors and Studio's GGUF reader make it."""
     path = tmp_path / "weights.bin"
     path.write_bytes(np.random.default_rng(3).integers(0, 256, 12 << 20, dtype = np.uint8).tobytes())
     return path, torch.from_numpy(np.memmap(path, dtype = np.uint8, mode = "c"))
@@ -38,7 +35,6 @@ def mapped(tmp_path):
 
 @pytest.fixture
 def reader(monkeypatch, mapped):
-    """Every byte counts as cold and the file is read by plain reads."""
     monkeypatch.setattr(pfr.PinnedFileReader, "_missing", lambda _s, _at, size: size)
     made = pfr.PinnedFileReader(pfr._Pace((1,)))
     yield made
@@ -46,7 +42,7 @@ def reader(monkeypatch, mapped):
 
 
 def _weights(base):
-    # Offsets as in real files: 8-byte aligned in safetensors, 32 in GGUF, never on a page.
+    # Offsets as in real files: aligned, but never on a page.
     return {
         "int8": base[72 : 72 + SIZE].view(torch.int8).view(1536, 2048),
         "bf16": base[SIZE + 136 : 2 * SIZE + 136].view(torch.bfloat16).view(-1, 512),
@@ -89,7 +85,7 @@ def test_every_weight_has_the_files_bytes(mapped, monkeypatch, smaps):
 def test_a_weight_that_was_changed_keeps_its_changes(mapped, monkeypatch, smaps):
     monkeypatch.setattr(pfr.PinnedFileReader, "_missing", lambda _s, _at, size: size)
     src = _weights(mapped[1])["int8"]
-    src[700, 5] ^= 1  # a LoRA merged in place: the file no longer has these bytes
+    src[700, 5] ^= 1
     made = pfr.PinnedFileReader(pfr._Pace((1,)))
     if smaps:
         from core.inference.rocm_shared_mapping import _dirty_ranges
@@ -134,10 +130,10 @@ def test_rocm_keeps_its_path(mapped, tmp_path, monkeypatch):
 def test_what_is_not_the_files_bytes_is_copied_as_before(mapped, reader):
     int8 = _weights(mapped[1])["int8"]
     for src in (
-        int8[:, ::2],  # strided
+        int8[:, ::2],
         int8.t(),
-        torch.randn(1024, 1024),  # own memory: a cast or merged weight
-        mapped[1][:1000],  # too small to be worth it
+        torch.randn(1024, 1024),
+        mapped[1][:1000],
     ):
         assert reader.fill(torch.empty(src.shape, dtype = src.dtype), src) is False
     assert reader.read_bytes == 0
@@ -178,7 +174,6 @@ def _run(
     reads = 80,
     workers = 1,
 ):
-    """Reads of 64 MiB that take ``seconds[way]`` of a fake clock each; returns the way of every read."""
     used, lock = [], threading.Lock()
 
     def work():
@@ -217,10 +212,10 @@ class _Clock:
         (
             {0: 0.02, 1: 0.001, 4: 0.001},
             0,
-        ),  # NVMe: 3 GiB/s through the mapping, nothing else is tried
+        ),
         ({0: 0.55, 1: 0.13, 4: 0.18}, 1),  # the slow disk that was measured: 115, 490 and 355 MiB/s
-        ({0: 0.55, 1: 0.5, 4: 0.13}, 4),  # a network disk
-        ({0: 0.20, 1: 0.19, 4: 0.21}, 0),  # no clear winner: as before
+        ({0: 0.55, 1: 0.5, 4: 0.13}, 4),
+        ({0: 0.20, 1: 0.19, 4: 0.21}, 0),
     ],
 )
 def test_the_fastest_way_reads_the_rest(seconds, best, workers):
@@ -232,13 +227,12 @@ def test_the_fastest_way_reads_the_rest(seconds, best, workers):
 
 
 def test_a_disk_that_turns_slow_is_measured_again():
-    """The RTX 2080 Ti box: the first part came at 2 GiB/s, the rest at 120 MiB/s, and the mapping had been kept."""
     pace, seconds = pfr._Pace(clock = _Clock()), {0: 0.02, 1: 0.13, 4: 0.18}
     assert set(_run(pace, seconds, reads = 40)) == {0}
     seconds[0] = 0.55
     used = _run(pace, seconds, reads = 60)
     assert pace.way == used[-1] == 1 and used.count(0) < 20
-    # and back: the disk is free again, plain reads twice as slow as they were are looked at once more
+    # and back: the mapping is fast again and is chosen once more.
     seconds.update({0: 0.02, 1: 0.5})
     assert _run(pace, seconds, reads = 60)[-1] == 0
     # a disk that never settles is not measured for ever
@@ -249,7 +243,6 @@ def test_a_disk_that_turns_slow_is_measured_again():
 
 
 def test_time_between_reads_is_not_the_disks():
-    """An encoder computes between two layers."""
     pace = pfr._Pace(clock = _Clock())
     for _ in range(12):
         _run(pace, {0: 0.02}, reads = 1)
@@ -280,8 +273,6 @@ def test_only_so_many_read_at_once():
 
 
 class _Buffer:
-    """``_RegisteredHostBuffer`` without a card."""
-
     def __init__(self, nbytes):
         self.data = np.zeros(nbytes, dtype = np.uint8)
         self.__array_interface__ = self.data.__array_interface__
@@ -302,7 +293,7 @@ def test_the_background_pin_reads_the_file_and_keeps_the_bytes(mapped, monkeypat
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     weights = _weights(mapped[1])
     changed = weights["bf16"]
-    changed[1500, 3] = 7.0  # far from its neighbours: a written page is the whole page
+    changed[1500, 3] = 7.0  # one written page makes the whole weight a copy, so none of it is read
     want = {name: _sha(t) for name, t in weights.items()}
     params = {name: torch.nn.Parameter(t, requires_grad = False) for name, t in weights.items()}
     group = types.SimpleNamespace(cpu_param_dict = {p: p.data for p in params.values()})
@@ -325,7 +316,7 @@ def test_the_switch_turns_it_off(monkeypatch, mapped):
     made = pfr.pinned_file_reader(weights)
     assert made is not None
     made.close()
-    assert pfr.pinned_file_reader([torch.randn(1024, 1024)]) is None  # nothing of it is a file's
+    assert pfr.pinned_file_reader([torch.randn(1024, 1024)]) is None
     monkeypatch.setattr(pfr.sys, "platform", "win32")
     assert pfr.pinned_file_reader(weights) is None
 
@@ -382,8 +373,6 @@ def test_a_video_load_reads_ahead_only_what_it_loads_itself(tmp_path, monkeypatc
 
 
 class _Reader:
-    """A prefetch that gets ``rate`` bytes a second on a fake clock."""
-
     def __init__(
         self,
         rate,

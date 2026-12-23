@@ -945,7 +945,6 @@ def _in_spans(spans: list, address: int) -> bool:
     return i >= 0 and spans[i][0] <= address < spans[i][1]
 
 
-# The file reader of the encode that runs now, and what the encodes before it learned about the disk.
 _FILE: dict = {"reader": None, "pace": None}
 
 
@@ -955,7 +954,7 @@ def _host_tensors(model: Any) -> Any:
 
 @contextlib.contextmanager
 def _file_reads(model: Any, wanted: bool) -> Any:
-    """A short host reads the checkpoint again for every prompt: cold weights come through plain reads meanwhile."""
+    """Cold mapped weights are read from the file during the encode; the pace it learns carries to the next one."""
     reader = None
     if wanted:
         from core.inference.pinned_file_read import pinned_file_reader
@@ -1413,7 +1412,7 @@ class _Onload:
         if hit is not None and hit[0] == tensor.data_ptr():
             return hit[1]
         reader = _FILE["reader"]
-        # Through the bounded buffer: a whole second copy of an embedding is what a short host has no room for.
+        # Bounded buffer: a whole second copy of an embedding does not fit a short host.
         if self._mapped_source(tensor) or (reader is not None and reader.wants(tensor)):
             import torch
             if self._bounce is None:
