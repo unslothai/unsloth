@@ -226,6 +226,8 @@ def test_streamed_text_rotary_after_edit(monkeypatch, text_first, host_rows):
 
     monkeypatch.setattr(go, "TorchDeviceBackend", lambda _: backend)
     monkeypatch.setattr(go, "send_to_device", lambda x, *a, **k: x)
+    # Before the stand-in: the install sets this method too, and its real pinning needs an accelerator.
+    memory.install_group_offload_buffer_restore()
     monkeypatch.setattr(
         go.ModuleGroup,
         "_pinned_memory_tensors",

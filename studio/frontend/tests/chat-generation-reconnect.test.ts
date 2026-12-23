@@ -407,6 +407,19 @@ test("missing history rows select the legacy stream", async () => {
   }
 });
 
+test("only a local durable chat requests the selected model's launch settings", async () => {
+  const markers: (string | null)[] = [];
+  globalThis.fetch = async (_input, init) => {
+    markers.push(new Headers(init?.headers).get("X-Unsloth-Chat-Model"));
+    return Response.json(run("queued", 1), { status: 202 });
+  };
+  for (const routing of [{}, { provider_id: "id" }, { provider_type: "custom" }, { external_model: "m" }]) {
+    const input = createInput();
+    await createChatGenerationRun({ ...input, requestPayload: { ...input.requestPayload, ...routing } });
+  }
+  assert.deepEqual(markers, ["1", null, null, null]);
+});
+
 test("an ambiguous create retries the same run instead of starting generation twice", async () => {
   const bodies: string[] = [];
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {

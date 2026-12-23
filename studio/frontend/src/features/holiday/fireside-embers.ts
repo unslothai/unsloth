@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { onHolidayFrame } from "./frame-clock.ts";
+import { surface2D } from "./canvas-2d.ts";
+import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
+
+/** Per-frame drag tuned at 30 frames a second, scaled to `dt` so a slower clock does not let embers fly farther. */
+export function emberDrag30(dt: number): [number, number, number] {
+  const frames = dt * 30;
+  return [0.96 ** frames, 0.995 ** frames, 0.97 ** frames];
+}
 
 export type Embers = { destroy: () => void };
 
@@ -18,7 +25,6 @@ type Ember = {
   spark: boolean;
 };
 
-const FPS = 30;
 const MAX_DPR = 1.5;
 const RATE = 4;
 const MAX = 34;
@@ -125,33 +131,67 @@ function drifter(w: number, h: number, seed: boolean): Ember {
   };
 }
 
+// The sidebar fire's fade to the top, as [height from the bottom edge (0..1), alpha] stops: the stops of the mask on
+// .holiday-fireside-glow in index.css. The canvas fades its own sprites by it: a CSS mask over the animated canvas
+// made the software compositor redraw a masked offscreen surface on every frame.
+export const FIRESIDE_FADE: readonly [number, number][] = [
+  [0, 1],
+  [0.22, 0.85],
+  [0.48, 0.5],
+  [0.72, 0.2],
+  [1, 0],
+];
+
+/** The alpha of a [position, alpha] gradient at `up` (0 at the bottom edge, 1 at the top), linear between stops. */
+export function fadeAlpha(
+  fade: readonly [number, number][],
+  up: number,
+): number {
+  const at = Math.min(1, Math.max(0, up));
+  for (let i = 1; i < fade.length; i++) {
+    if (at <= fade[i][0]) {
+      const [a0, v0] = fade[i - 1];
+      const [a1, v1] = fade[i];
+      return a1 > a0 ? v0 + ((v1 - v0) * (at - a0)) / (a1 - a0) : v1;
+    }
+  }
+  return fade[fade.length - 1][1];
+}
+
 export function createEmbers(
   host: HTMLElement,
-  { ambient = false }: { ambient?: boolean } = {},
+  {
+    ambient = false,
+    fade = null,
+  }: { ambient?: boolean; fade?: readonly [number, number][] | null } = {},
 ): Embers | null {
   const canvas = document.createElement("canvas");
   canvas.setAttribute("aria-hidden", "true");
   canvas.style.cssText = "display:block;width:100%;height:100%";
   host.appendChild(canvas);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) {
+  const surface = surface2D(canvas);
+  if (!surface) {
     canvas.remove();
     return null;
   }
+  const { ctx, buffer } = surface;
   let w = 0;
   let h = 0;
   const resize = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
     w = host.clientWidth;
     h = host.clientHeight;
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
+    buffer.width = Math.round(w * dpr);
+    buffer.height = Math.round(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
   resize();
   const observer = new ResizeObserver(resize);
   observer.observe(host);
 
+  // Each sprite's alpha takes the fade at its height (fadeAlpha), as the mask over this canvas did per pixel.
+  const fadeAt = (y: number): number =>
+    fade && h > 0 ? fadeAlpha(fade, (h - y) / h) : 1;
   const stamps = sprites();
   let flames: Flame[] = [];
   let flameCarry = 0;
@@ -163,7 +203,7 @@ export function createEmbers(
   let lastDraw = 0;
 
   const frame = (now: number) => {
-    if (now - lastDraw < 1000 / FPS - 1) {
+    if (now - lastDraw < holidayFrameMs() - 1) {
       return;
     }
     lastDraw = now;
@@ -242,7 +282,10 @@ export function createEmbers(
         Math.floor(t * FLAME_STOPS.length),
       );
       ctx.globalAlpha =
-        (dark ? 0.32 : 0.3) * Math.min(1, f.age * 10) * (1 - t) ** 0.8;
+        (dark ? 0.32 : 0.3) *
+        Math.min(1, f.age * 10) *
+        (1 - t) ** 0.8 *
+        fadeAt(f.y);
       ctx.drawImage(
         stamps[stop],
         f.x + lick * t - size,
@@ -254,19 +297,21 @@ export function createEmbers(
     });
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = dark ? "lighter" : "source-over";
+    const [sparkDrag, emberDrag, sideDrag] = emberDrag30(dt);
     embers = embers.filter((e) => {
       e.age += dt;
       if (e.age >= e.life) {
         return false;
       }
-      e.vy *= e.spark ? 0.96 : 0.995;
-      e.vx *= 0.97;
+      e.vy *= e.spark ? sparkDrag : emberDrag;
+      e.vx *= sideDrag;
       e.x += (e.vx + Math.sin(e.age * 2.2 + e.phase) * e.sway * 0.6) * dt;
       e.y += e.vy * dt;
       const t = e.age / e.life;
       const [r, g, b] = color(t);
       const flicker = 0.75 + 0.25 * Math.sin(e.age * 18 + e.phase);
-      const a = Math.min(1, e.age * 6) * (1 - t) ** 1.3 * flicker;
+      const a =
+        Math.min(1, e.age * 6) * (1 - t) ** 1.3 * flicker * fadeAt(e.y);
       ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${a * 0.22})`;
       ctx.beginPath();
       ctx.arc(e.x, e.y, e.size * 3.2, 0, Math.PI * 2);

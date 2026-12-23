@@ -30,6 +30,7 @@ import {
   updateBannerAllowed,
   updateBannerComponents,
   updateComponentKey,
+  updateComponentName,
   updateComponentsLabel,
   updateToastTag,
 } from "@/lib/llama-job-lifecycle";
@@ -168,14 +169,16 @@ function VersionLine({
       )}
       title={
         bundled
-          ? `${lead ?? `${row.component} ${from} \u2192`} ${to}${sizeSuffix}`
+          ? `${lead ?? `${updateComponentName(row.component)} ${from} \u2192`} ${to}${sizeSuffix}`
           : undefined
       }
       data-testid="llama-update-version-line"
     >
       {lead ? `${lead} ` : null}
       {bundled && !lead ? (
-        <span className="text-foreground">{row.component} </span>
+        <span className="text-foreground">
+          {updateComponentName(row.component)}{" "}
+        </span>
       ) : null}
       {lead ? null : <>{from} &rarr; </>}
       <span className="font-medium text-foreground">{to}</span>
@@ -272,7 +275,9 @@ export function LlamaUpdateBanner({
   const toastLabel = updateComponentsLabel(components);
   const label =
     components.length > 1
-      ? new Intl.ListFormat(locale, { type: "conjunction" }).format(components)
+      ? new Intl.ListFormat(locale, { type: "conjunction" }).format(
+          components.map(updateComponentName),
+        )
       : toastLabel;
   const bundled = rows.length > 1;
   const llamaRow = rows.find((row) => row.component === "llama.cpp") ?? null;
@@ -417,8 +422,8 @@ export function LlamaUpdateBanner({
   // Bundles leave versions and the restart note to What's new so the line fits.
   const releaseOf = (row: UpdateRow) =>
     !bundled && row.versionChanged && row.latestTag
-      ? `${row.component} ${row.latestTag.replace(/^(b\d+)-.+$/, "$1")}`
-      : row.component;
+      ? `${updateComponentName(row.component)} ${row.latestTag.replace(/^(b\d+)-.+$/, "$1")}`
+      : updateComponentName(row.component);
   const releases = new Intl.ListFormat(locale, { type: "conjunction" }).format(
     rows.map(releaseOf),
   );
@@ -449,7 +454,7 @@ export function LlamaUpdateBanner({
     title =
       phaseIndex >= 0
         ? t("runtimeUpdate.installingPhase", {
-            component: rows[phaseIndex].component,
+            component: updateComponentName(rows[phaseIndex].component),
             current: phaseIndex + 1,
             total: rows.length,
           })

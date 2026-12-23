@@ -11,7 +11,12 @@ import * as savedUsage from "../src/features/chat/utils/saved-context-usage.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Record_ = Record<string, unknown>;
-type SyncOptions = { pruneMissing?: boolean; deletedMessageIds?: string[]; echo?: boolean };
+type SyncOptions = {
+  pruneMissing?: boolean;
+  deletedMessageIds?: string[];
+  echo?: boolean;
+  storedMessageIds?: string[];
+};
 
 type ApiModule = {
   syncChatMessages: (threadId: string, messages: Record_[], options?: SyncOptions) => Promise<Record_[]>;
@@ -20,11 +25,11 @@ type ApiModule = {
   confirmedChatMessageIds: (threadId: string) => Set<string>;
 };
 
-function jsonResponse(status: number, body: unknown) {
+function jsonResponse(status: number, body: unknown, conflict: string | null = null) {
   return {
     status,
     ok: status >= 200 && status < 300,
-    headers: { get: () => null },
+    headers: { get: (name: string) => (name === "X-Unsloth-Conflict-Kind" ? conflict : null) },
     async json() {
       return body;
     },
@@ -122,6 +127,18 @@ test("a failed no-echo sync still throws", async () => {
   await assert.rejects(module.syncChatMessages("t1", sent, { echo: false }));
 });
 
+test("messages left out are named, and a backend that lacks one is told apart from other conflicts", async () => {
+  const options = { echo: false, storedMessageIds: ["m1"] };
+  const { module, requests } = apiHarness(jsonResponse(200, { messages: [] }));
+  await module.syncChatMessages("t1", [sent[1]], options);
+  assert.deepEqual(JSON.parse(String(requests[0].init?.body)).storedMessageIds, ["m1"]);
+
+  for (const [kind, name] of [["missing", "ChatMessagesMissingError"], ["thread-collision", "Error"]]) {
+    const refused = apiHarness(jsonResponse(409, { detail: "no" }, kind));
+    await assert.rejects(refused.module.syncChatMessages("t1", [sent[1]], options), { name });
+  }
+});
+
 test("only rows the server accepted or returned count as confirmed", async () => {
   const failed = apiHarness(jsonResponse(500, { detail: "boom" }));
   await assert.rejects(failed.module.saveChatMessage(sent[1]));
@@ -168,6 +185,7 @@ function exportHarness() {
       "../api/chat-api": { listChatMessages: async () => [] },
       "./chat-history-storage": {
         ensureStoredChatThread: async () => {},
+        isThreadIncognito: () => false,
         saveStoredChatMessage: async (record: Record_) => record,
         syncStoredChatMessages: async (_id: string, records: Record_[], opts: SyncOptions) => {
           options.push(opts);

@@ -144,6 +144,7 @@ POST /tokenize|POST /detokenize|POST /v1/chat/completions|POST /v1/chat/count_to
 POST /v1/embeddings|POST /v1/messages|POST /v1/messages/count_tokens|POST /v1/responses|POST /v1/systemone
 POST /v1/audio/speech""".replace("\n", "|").split("|") if entry}
 KEYED_ROUTES = {tuple(entry.split()) for entry in """
+POST /v1/chat/compact
 GET /metrics|GET /slots|POST /models/load|POST /models/unload
 POST /v1/load|POST /v1/unload|GET /v1/load-progress|POST /v1/validate|GET /v1/status|GET /v1/llama-flags
 POST /v1/estimate-memory|POST /v1/mlx-drafters|POST /v1/int8-prefill-availability|POST /v1/ane-prefill-availability

@@ -17,7 +17,7 @@ import { useLocale, useT } from "@/i18n";
 import { formatNumber } from "@/lib/intl-cache";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import {
-  AiBrain01Icon,
+  AiMagicIcon,
   BookOpen01Icon,
   BubbleChatIcon,
   MaskTheater01Icon,
@@ -107,6 +107,17 @@ export function CharacterEditorPage({
     : assistant
       ? t("characters.assistants.newTitle")
       : t("characters.editor.newTitle");
+  const modelSection = (
+    <EditorSection icon={AiMagicIcon} title={t("characters.speakerModel.section")} memory={{ scope: sectionScope, id: "model" }} defaultOpen={Boolean(assistant || speakerModelOf(draft))}>
+      <SpeakerModelEditor
+        model={speakerModelOf(draft)?.model}
+        onChange={(model) => {
+          set("model", model);
+          if (assistant) set("assistant", { ...assistant, preferredModel: preferredModelOf(model) });
+        }}
+      />
+    </EditorSection>
+  );
   // No overflow-x clip on this main: WebKit draws its sticky descendants at stale offsets while scrolling (bugs.webkit.org/328074).
   return (
     <main className="mx-auto w-full max-w-6xl 4xl:max-w-7xl px-6 pb-6 pt-3 font-heading max-sm:px-4 sm:px-10 [&_[data-slot=textarea]]:rounded-lg">
@@ -224,6 +235,8 @@ export function CharacterEditorPage({
             </p>
           </EditorCard>
 
+          {assistant ? modelSection : null}
+
           {assistant ? (
             <EditorCard>
               <EditorField label={t("characters.assistants.summary")} htmlFor="assistant-summary" hint={t("characters.assistants.summaryHint")}>
@@ -270,15 +283,7 @@ export function CharacterEditorPage({
             />
           </EditorSection>
 
-          <EditorSection icon={AiBrain01Icon} title={t("characters.speakerModel.section")} memory={{ scope: sectionScope, id: "model" }} defaultOpen={Boolean(speakerModelOf(draft))}>
-            <SpeakerModelEditor
-              model={speakerModelOf(draft)?.model}
-              onChange={(model) => {
-                set("model", model);
-                if (assistant) set("assistant", { ...assistant, preferredModel: preferredModelOf(model) });
-              }}
-            />
-          </EditorSection>
+          {assistant ? null : modelSection}
 
           {promptKept || kept.examples || kept.lorebook || kept.personality ? (
             <h2 className="mt-2 px-1 text-ui-13 font-semibold uppercase tracking-[0.06em] text-muted-foreground">

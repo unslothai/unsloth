@@ -1501,8 +1501,12 @@ def test_the_launch_wires_the_projector_allowance_into_the_fit():
     assert "soft_overhead=_fit_soft_overhead" in compact
 
 
-def test_pass_through_adapter_paths_follow_llama_cpp_parsing():
+def test_pass_through_adapter_paths_follow_llama_cpp_parsing(monkeypatch):
+    import core.inference.llama_cpp as llama_cpp
     from core.inference.llama_cpp import _sidecar_adapter_paths
+
+    # On Windows the child loads a drive-lettered file, so the C:/ case below is priced there.
+    monkeypatch.setattr(llama_cpp.sys, "platform", "linux")
 
     assert _sidecar_adapter_paths(["--lora", "/a.gguf,/b.gguf"]) == ["/a.gguf", "/b.gguf"]
     assert _sidecar_adapter_paths(["--lora-scaled=/a.gguf:0.5"]) == ["/a.gguf"]

@@ -4,8 +4,9 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { AttachmentAdapter, PendingAttachment } from "@assistant-ui/react";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import * as images from "../src/features/chat/image-normalize.ts";
+import { ImageInputUnavailableError } from "../src/features/chat/utils/image-input-support.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 // Exercise the shipped adapter without mounting the app or a model.
@@ -18,16 +19,25 @@ const adapterCode = ts.transpileModule(
 const photo = new File(["photo"], "image.jpg", { type: "image/jpeg" });
 const dataURL = "data:image/jpeg;base64,cGhvdG8=";
 
-function adapter() {
+function adapter(overrides: Record<string, unknown> = {}) {
   const errors: string[] = [];
+  const toastIds: unknown[] = [];
   const deps = {
     ...images,
+    ImageInputUnavailableError,
     useChatRuntimeStore: { getState: () => ({ params: {}, models: [] }) },
     parseExternalModelId: () => null,
     chatModelLoaded: () => false,
+    characterModelAnswers: () => false,
     mcpToolOnlyEnabled: async () => false,
     isMcpToolOnly: () => false,
-    toast: { error: (message: string) => errors.push(message) },
+    toast: {
+      error: (message: string, options?: { id: string }) => {
+        errors.push(message);
+        toastIds.push(options?.id);
+      },
+    },
+    ...overrides,
   };
   const instance: AttachmentAdapter = new Function(
     ...Object.keys(deps),
@@ -35,7 +45,7 @@ function adapter() {
   )(...Object.values(deps));
   const add = instance.add({ file: photo });
   assert.ok(Symbol.asyncIterator in add);
-  return { instance, add, errors };
+  return { instance, add, errors, toastIds };
 }
 
 function installReader(t: TestContext) {
@@ -187,3 +197,29 @@ test("a send after a failed read keeps the message and reports the missing image
   assert.deepEqual(sent.content, []);
   assert.match(errors.at(-1) ?? "", /image\.jpg.*sent without it/);
 });
+
+for (const [label, refusal, expected, overrides] of [
+  [
+    "a model without vision",
+    "No vision",
+    ImageInputUnavailableError,
+    { chatModelLoaded: () => true, getImageInputUnavailableReason: () => "No vision" },
+  ],
+  [
+    "an unreadable MCP server list",
+    "No MCP servers",
+    new Error("No MCP servers"),
+    { mcpToolOnlyEnabled: async () => null, MCP_LOOKUP_FAILED: "No MCP servers" },
+  ],
+] as const) {
+  test(`${label} refuses every image of a batch with one toast`, async () => {
+    const { instance, add, errors, toastIds } = adapter(overrides);
+    const second = instance.add({ file: photo });
+    assert.ok(Symbol.asyncIterator in second);
+    await assert.rejects(add.next(), expected);
+    await assert.rejects(second.next(), expected);
+    assert.deepEqual(errors, [refusal, refusal]);
+    assert.ok(toastIds[0]);
+    assert.equal(toastIds[0], toastIds[1]);
+  });
+}

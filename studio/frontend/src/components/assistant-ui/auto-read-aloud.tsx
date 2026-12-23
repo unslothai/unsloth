@@ -4,6 +4,7 @@
 import { decideAutoRead, useChatActive } from "@/features/chat";
 import { useVoiceSettingsStore } from "@/features/settings";
 import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
+import { dictationRecording } from "@/features/chat/adapters/dictation-progress";
 import { speakAutomatically, threadAutoReads } from "@/features/chat/voice/speech-routing";
 import {
   type AssistantRuntime,
@@ -45,6 +46,7 @@ export const AutoReadAloud: FC = () => {
     if (decision.kind !== "speak" || !active) return;
     if (!autoReads()) return;
     if (lastSpokenRef.current === decision.messageId) return;
+    if (dictationRecording()) return;
     lastSpokenRef.current = decision.messageId;
     try {
       speakAutomatically(() => thread.message({ id: decision.messageId }).speak());
@@ -90,6 +92,7 @@ export const AutoReadAloud: FC = () => {
     if (
       !ttsEnabled ||
       !autoReadAloud ||
+      dictationRecording() ||
       state.speech ||
       decision.kind !== "speak" ||
       typeof source?.taskId !== "string" ||

@@ -11,6 +11,7 @@ import {
   getInferenceStatus,
   isExternalModelId,
   isSpeechOnlyStatus,
+  newChatsStartTemporary,
   resolveInferenceCheckpointId,
   useChatRuntimeStore,
 } from "@/features/chat";
@@ -1885,7 +1886,7 @@ export function ModelsPage() {
       const chatRuntime = useChatRuntimeStore.getState();
       chatRuntime.setActiveThreadId(null);
       chatRuntime.setActiveProjectId(null);
-      chatRuntime.setIncognito(false);
+      chatRuntime.setIncognito(newChatsStartTemporary());
       requestModelConfigHandoff(request);
       const { requestId } = request;
       void navigate({ to: "/chat", search: { new: requestId } }).catch(() => {

@@ -49,7 +49,7 @@ from core.inference.diffusion_multigpu import (
     with_load_selection,
 )
 from core.inference.sd_cpp_multigpu import split_for_load
-from core.inference import sd_cpp_replicas
+from core.inference import hub_replay, page_read_ahead, sd_cpp_replicas
 from core.inference.diffusion_families import (
     krea2_raw_checkpoint,
     krea2_sd_cpp_flow_shift,
@@ -120,6 +120,7 @@ from core.inference.sd_cpp_engine import (
 )
 from core.inference.sd_cpp_server import SdCppLatentFormatError, SdCppServer
 from loggers import get_logger
+from utils import binary_scan
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
 from utils.card_names import (
@@ -543,8 +544,33 @@ def classify_start_status(binary: str, returncode: int) -> Optional[tuple[str, s
     return None
 
 
+# A runnable verdict holds per binary version, bin-dir listing and env; the TTL bounds a host library
+# removed outside the bin dir. Unrunnable or flaky answers are never cached, so a repair is seen at once.
+_RUNNABLE_TTL_S = 300.0
+
+
 def _server_binary_runnable(binary: str) -> bool:
     """Probes runnability with the server's env before a multi-GB asset download; only OSError or exit 126/127/0xC0000135 means unrunnable."""
+    try:
+        bindir = os.stat(os.path.dirname(os.path.abspath(str(binary))) or ".")
+        extra = (
+            binary_scan.env_key(runtime_env(binary)),
+            (bindir.st_ino, bindir.st_mtime_ns, getattr(bindir, "st_ctime_ns", 0)),
+        )
+    except Exception:  # noqa: BLE001 - no cache key: probe live, as before
+        return _probe_server_binary_runnable(binary)[0]
+    return binary_scan.probe(
+        binary,
+        "sd_server_runnable",
+        lambda: _probe_server_binary_runnable(binary),
+        extra = extra,
+        ttl = _RUNNABLE_TTL_S,
+        keep = lambda verdict: verdict == (True, True),
+    )[0]
+
+
+def _probe_server_binary_runnable(binary: str) -> tuple[bool, bool]:
+    """(runnable, decisive): a flaky probe passes but is not evidence worth keeping."""
     import subprocess
 
     try:
@@ -559,9 +585,9 @@ def _server_binary_runnable(binary: str) -> bool:
     except OSError as exc:
         # cannot exec at all (wrong arch / no execute bit / missing loader)
         note_native_start_failure(NATIVE_FAILURE_EXEC, f"{os.path.basename(str(binary))}: {exc}")
-        return False
+        return False, True
     except Exception:  # noqa: BLE001 -- don't block on a flaky probe
-        return True
+        return True, False
     # Negative = signal death (e.g. SIGILL); Windows loader failures are large positive codes.
     failure = classify_start_status(binary, proc.returncode)
     if failure is not None:
@@ -570,7 +596,7 @@ def _server_binary_runnable(binary: str) -> bool:
         proc.returncode >= 0
         and proc.returncode not in (126, 127)
         and proc.returncode not in _WINDOWS_IMAGE_LOAD_FAILURE_STATUSES
-    )
+    ), True
 
 
 def _usable_or_discard_managed(binary: str) -> bool:
@@ -599,15 +625,12 @@ _HELP_TEXT_CACHE_MAX = 8
 _help_text_cache_lock = threading.Lock()
 
 
-def _help_cache_key(binary: str) -> Optional[tuple[str, int, int]]:
+def _help_cache_key(binary: str) -> Optional[tuple]:
     # A bare name is resolved by the spawn through PATH, not by stat; only explicit paths are cached.
     if not os.path.dirname(binary):
         return None
-    try:
-        st = os.stat(binary)
-    except (OSError, ValueError):
-        return None
-    return (os.path.abspath(binary), int(st.st_size), int(st.st_mtime_ns))
+    # (realpath, dev, ino, size, mtime_ns, ctime_ns): a same-size, same-mtime replace re-probes.
+    return binary_scan.file_identity(binary)
 
 
 def _sd_cpp_probe_output(binary: str, *args: str) -> Optional[str]:
@@ -708,6 +731,22 @@ def sd_cpp_lists_accelerator_device(binary: Optional[str]) -> bool:
     if not binary:
         return False
     return accelerator_verdict_keeps_gpu(sd_cpp_accelerator_device_verdict(binary))
+
+
+def h3_gpu_build_expected(binary: Optional[str], accelerator: str) -> bool:
+    """Whether a MiniMax-H3 load can be expected to render on the GPU, before anything is installed: the installed
+    build lists one, or the pinned release ships ``accelerator`` for this host. Unknown is False."""
+    if binary is None:
+        import platform
+        return bool(
+            _installer_module().pinned_release_ships(
+                system = platform.system(), machine = platform.machine(), accelerator = accelerator
+            )
+        )
+    if _tree_installing:
+        return False
+    with _tree_reader(binary):
+        return sd_cpp_accelerator_device_verdict(binary) is True
 
 
 def accelerator_verdict_keeps_gpu(verdict: Optional[bool]) -> bool:
@@ -2564,37 +2603,15 @@ def _superseded_legacy_server(binary: Optional[str], accelerator: str) -> bool:
         return False
 
 
-_ARCH_MARKER_CACHE: dict[tuple[str, int, int, str], bool] = {}
 _SD_CPP_LIBS = ("stable-diffusion.dll", "libstable-diffusion.so", "libstable-diffusion.dylib")
 
 
 def _file_carries_marker(path: str, marker: str) -> Optional[bool]:
-    try:
-        st = os.stat(path)
-        key = (str(path), int(st.st_size), int(st.st_mtime_ns), marker)
-    except OSError:
-        return None
-    hit = _ARCH_MARKER_CACHE.get(key)
-    if hit is not None:
-        return hit
-    needle = marker.encode()
-    chunk = 8 << 20
-    found = False
-    try:
-        with open(path, "rb") as fh:
-            tail = b""
-            while True:
-                block = fh.read(chunk)
-                if not block:
-                    break
-                if needle in tail + block:
-                    found = True
-                    break
-                tail = block[-(len(needle) - 1) :] if len(needle) > 1 else b""
-    except OSError:
-        return None
-    _ARCH_MARKER_CACHE[key] = found
-    return found
+    """None when the file is missing or unreadable; one cached read answers every registered marker."""
+    from core.inference.sd_cpp_cudnn import SD_CPP_FILE_GLOBS
+
+    found = binary_scan.contains_each_or_none(path, [marker.encode()], family = SD_CPP_FILE_GLOBS)
+    return None if found is None else found[0]
 
 
 def binary_carries_marker(
@@ -2657,6 +2674,26 @@ def _family_reads_vision(fam: Any) -> bool:
 
 # Marker of builds keeping reference alpha (e112ab5) and no centre-crop (78557f8/e012065).
 _REFERENCE_FIDELITY_MARKER = "error: allocate memory for channel promotion"
+
+
+def _register_sd_cpp_markers() -> None:
+    """Every family arch / edit marker joins the first read of an sd.cpp binary or its library."""
+    from core.inference import diffusion_families
+    from core.inference.sd_cpp_cudnn import SD_CPP_FILE_GLOBS
+
+    markers = {_REFERENCE_FIDELITY_MARKER}
+    for fam in getattr(diffusion_families, "_FAMILIES", ()):
+        for attr in ("sd_cpp_arch_marker", "sd_cpp_edit_marker"):
+            value = getattr(fam, attr, None)
+            if isinstance(value, str) and value:
+                markers.add(value)
+    binary_scan.register(SD_CPP_FILE_GLOBS, *(m.encode() for m in sorted(markers)))
+
+
+try:
+    _register_sd_cpp_markers()
+except Exception:  # noqa: BLE001 - registration only batches reads; each query still answers alone
+    pass
 
 
 def _native_condition_images(
@@ -3552,6 +3589,14 @@ class _SdGen:
     pass_offset: int = 0
 
 
+def _batch_gen(passes: tuple[int, ...], batch_size: Any) -> _SdGen:
+    """sd.cpp samples a batch one image after another, each restarting its step count: one bar for the whole batch."""
+    # A 1-step pass prints only "1/1", so nothing marks the next image: track one image, as before.
+    if min(passes) > 1:
+        passes = passes * max(1, int(batch_size or 1))
+    return _SdGen(total_steps = sum(passes), passes = passes if len(passes) > 1 else ())
+
+
 def _estimate_eta(total_steps: int, step: int, first_step_at: float, now: float) -> Optional[float]:
     steps_since_first = step - 1
     if not first_step_at or steps_since_first <= 0:
@@ -4163,7 +4208,7 @@ class SdCppDiffusionBackend:
             )
 
         account_thread(
-            target = self._run_load,
+            target = hub_replay.carry(self._run_load),
             kwargs = dict(
                 repo_id = repo_id,
                 display_repo_id = display_repo_id,
@@ -4222,6 +4267,7 @@ class SdCppDiffusionBackend:
         started: Optional[SdCppServer] = None
         # Once, before anything asks: every resolution in this load must give the same answer.
         self._loading_card = selected_card_identity(gpu_ordinal)
+        page_read_ahead.load_started("images")
         try:
             # Resolve the binary up front so an install failure surfaces before the multi-GB pull.
             mode, server_binary, engine = self._resolve_backend()
@@ -4331,6 +4377,7 @@ class SdCppDiffusionBackend:
                 except Exception as exc:  # noqa: BLE001 -- bookkeeping never fails a load
                     logger.debug("sd_cpp.companion_link_record_failed: %s", exc)
 
+            page_read_ahead.note(paths.values())
             files = SdCppModelFiles(
                 diffusion_model = paths["diffusion_model"],
                 vae = paths.get("vae"),
@@ -4748,6 +4795,7 @@ class SdCppDiffusionBackend:
                     self._stop_reserved(orphan)
                 if superseded:
                     return
+                page_read_ahead.loaded("images")
                 logger.info(
                     "sd_cpp.loaded: repo=%s gguf=%s device=%s mode=%s speed=%s offload_flags=%s",
                     state.repo_id,
@@ -5397,12 +5445,15 @@ class SdCppDiffusionBackend:
             )
 
         cancel = threading.Event()
-        from core.inference.generation_ticket import bind_generation_cancel
+        from core.inference.generation_ticket import (
+            bind_generation_cancel,
+            generation_lock,
+        )
 
         bind_generation_cancel(cancel)
         from hub.services.models.account_access import media_generation_slot
 
-        with self._generate_lock, media_generation_slot("diffusion"):
+        with generation_lock(self._generate_lock), media_generation_slot("diffusion"):
             with self._lock:
                 state = self._state
                 if state is None:
@@ -5428,7 +5479,7 @@ class SdCppDiffusionBackend:
                 self._active_generate_cancel = cancel
                 self._active_generate_account = current_account_id()
                 # Publish step 0 before slow setup so a reload probe does not read idle.
-                self._gen = _SdGen(total_steps = int(steps))
+                self._gen = _batch_gen((int(steps),), batch_size)
             try:
                 ref_pngs: list[bytes] = []
                 edit_only = bool(getattr(state.family, "edit", False))
@@ -5509,8 +5560,7 @@ class SdCppDiffusionBackend:
                         steps = int(steps),
                     )
                     # sd.cpp samples the base and Hires schedules separately, each reporting its own denominator.
-                    passes = (int(steps), int(hires_plan.refine_steps))
-                    self._gen = _SdGen(total_steps = sum(passes), passes = passes)
+                    self._gen = _batch_gen((int(steps), int(hires_plan.refine_steps)), batch_size)
                 if seed is None:
                     seed = int.from_bytes(os.urandom(6), "big") & ((1 << 53) - 1)
                 else:
@@ -5658,7 +5708,7 @@ class SdCppDiffusionBackend:
     @holds_inference
     def _generate_on_replicas(self, pool: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
         # Held while queued too, as a render waiting on _generate_lock is on the one-server path.
-        return pool.run(kwargs)
+        return pool.run_batch(kwargs)
 
     def _start_replica(self, pool: Any, lane: Any, mmap: bool) -> "_SdCppReplicaLane":
         """Start one more sd-server for ``pool``'s load, masked to ``lane``'s card, and the lane backend driving it."""
@@ -6399,6 +6449,17 @@ class SdCppDiffusionBackend:
             gen.eta_seconds = _estimate_eta(gen.total_steps, gen.step, gen.first_step_at, now)
 
     def generate_progress(self) -> dict[str, Any]:
+        pool = getattr(self, "_replicas", None)
+        split = pool.split_progress() if pool is not None else None
+        if split is not None and split[1] > 0:
+            step, steps, since = split
+            return {
+                "active": True,
+                "step": step,
+                "total_steps": steps,
+                "fraction": min(step / steps, 1.0),
+                "eta_seconds": _estimate_eta(steps, step, since, time.time()),
+            }
         gen = self._gen
         if gen is None or gen.total_steps <= 0:
             # A render on a card replica when the primary is idle.

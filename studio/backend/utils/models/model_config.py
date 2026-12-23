@@ -865,14 +865,17 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent.parent.parent)
 
 
 _VISION_FIELDS = ("vision_config", "img_processor", "image_token_index", "projector_config")
+# Empty vision fields mean no vision only for the suffixes below; Qwen3-Omni and Molmo2 ship them too.
+_NO_VISION_ARCH_SUFFIXES = ("ForCausalLM", "AudioForConditionalGeneration")
 
 
 def _has_explicit_vision(config) -> bool:
-    """Same rule as _raw_config_has_vision_config: on a causal LM an empty field (None / {}) is text only."""
     architectures = getattr(config, "architectures", None) or []
-    causal_lm = any(isinstance(x, str) and x.endswith("ForCausalLM") for x in architectures)
+    no_vision = any(
+        isinstance(x, str) and x.endswith(_NO_VISION_ARCH_SUFFIXES) for x in architectures
+    )
     return any(
-        getattr(config, key) not in (None, {}) or not causal_lm
+        getattr(config, key) not in (None, {}) or not no_vision
         for key in _VISION_FIELDS
         if hasattr(config, key)
     )
@@ -1001,10 +1004,11 @@ def _raw_config_has_vision_config(
             return None
         architectures = config.get("architectures") or []
         model_type = config.get("model_type")
-        # Empty modality fields mean text only on a causal LM (LFM3); Qwen3-Omni and Molmo2 VLMs ship them too.
-        causal_lm = any(isinstance(x, str) and x.endswith("ForCausalLM") for x in architectures)
+        no_vision = any(
+            isinstance(x, str) and x.endswith(_NO_VISION_ARCH_SUFFIXES) for x in architectures
+        )
         explicit_vision = any(
-            config[key] not in (None, {}) or not causal_lm
+            config[key] not in (None, {}) or not no_vision
             for key in _VISION_FIELDS
             if key in config
         )
@@ -1051,6 +1055,24 @@ def _config_json_already_cached(model_name: str, revision: Optional[str] = None)
         return True
 
 
+def _offline_metadata_target(model_name: str, hf_token = None) -> str:
+    """What to read ``model_name``'s config and tokenizer from offline: itself, or the snapshot folder of the
+    downloaded copy Unsloth loads in its place (either load mode) when this caller may read that copy."""
+    if is_local_path(model_name) or _config_json_already_cached(model_name):
+        return model_name
+    try:
+        from utils.models.unsloth_mirror import cached_mirror_snapshot
+        found = cached_mirror_snapshot(model_name, True) or cached_mirror_snapshot(
+            model_name, False
+        )
+    except Exception as exc:
+        logger.debug("Could not look for a downloaded copy of '%s': %s", model_name, exc)
+        return model_name
+    if not found or _offline_cache_read_refused(hf_token, found[0], found[0], True):
+        return model_name
+    return found[1]
+
+
 def _build_vision_check_inline_helpers() -> str:
     vlm_types, vlm_classes, audio_types = _detection_sets()
     return (
@@ -1061,9 +1083,11 @@ def _build_vision_check_inline_helpers() -> str:
         "def _is_vlm(config):\n"
         "    architectures = getattr(config, 'architectures', None) or []\n"
         "    model_type = getattr(config, 'model_type', None)\n"
-        "    causal_lm = any(isinstance(x, str) and x.endswith('ForCausalLM') for x in architectures)\n"
+        "    no_vision = any(isinstance(x, str) and x.endswith("
+        + repr(_NO_VISION_ARCH_SUFFIXES)
+        + ") for x in architectures)\n"
         "    explicit_vision = any(\n"
-        "        getattr(config, key) not in (None, {}) or not causal_lm\n"
+        "        getattr(config, key) not in (None, {}) or not no_vision\n"
         "        for key in " + repr(_VISION_FIELDS) + "\n"
         "        if hasattr(config, key)\n"
         "    )\n"
@@ -1396,6 +1420,25 @@ _vision_detection_cache: Dict[_CapabilityCacheKey, bool] = {}
 _vision_cache_lock = threading.Lock()
 
 
+def local_gguf_projector(
+    gguf_file: str,
+    selected_path: str,
+    companion_roots: Optional[Tuple[str, ...]] = None,
+    accept: Optional[Callable[[str], bool]] = None,
+) -> Optional[str]:
+    roots = companion_roots or (_local_gguf_companion_search_root(selected_path, gguf_file),)
+    for root in roots:
+        found = detect_mmproj_file(
+            gguf_file,
+            search_root = root,
+            allow_disjoint_search_root = companion_roots is not None,
+            accept = accept,
+        )
+        if found:
+            return found
+    return _detect_split_quant_root_mmproj(gguf_file, accept) if companion_roots is None else None
+
+
 def _is_vision_model_or_none(
     model_name: str,
     hf_token: Optional[str] = None,
@@ -1424,24 +1467,7 @@ def _is_vision_model_or_none(
         else:
             gguf_file = detect_gguf_model(local_path)
         if gguf_file:
-            companion_root = _local_gguf_companion_search_root(local_path, gguf_file)
-            companion_roots = gguf_companion_roots or (companion_root,)
-            mmproj_file = next(
-                (
-                    found
-                    for root in companion_roots
-                    if (
-                        found := detect_mmproj_file(
-                            gguf_file,
-                            search_root = root,
-                            allow_disjoint_search_root = gguf_companion_roots is not None,
-                        )
-                    )
-                ),
-                None,
-            )
-            if mmproj_file is None and gguf_companion_roots is None:
-                mmproj_file = _detect_split_quant_root_mmproj(gguf_file)
+            mmproj_file = local_gguf_projector(gguf_file, local_path, gguf_companion_roots)
             # An audio-only projector serves this model's audio input, never an image.
             is_vision = mmproj_file is not None and (
                 not require_image or mmproj_accepts_image(mmproj_file)
@@ -1469,6 +1495,9 @@ def _is_vision_model_or_none(
         resolved_name = model_name
     # Key on effective offline (kwarg OR env) so an offline probe can't poison a later lookup.
     effective_offline = bool(local_files_only or hf_env_offline())
+    if hf_env_offline() and revision is None:
+        resolved_name = _offline_metadata_target(resolved_name, hf_token)
+        model_name = resolved_name
     # Uncached, so use is_vision_model(); None marks a transient failure the caller must not cache, and the code-free raw-config reader runs first.
     if _offline_cache_read_refused(hf_token, model_name, resolved_name, effective_offline):
         return False
@@ -1756,6 +1785,8 @@ def detect_audio_type_checked(
 
     # Key on effective offline (kwarg OR env) so an offline negative can't poison a later probe.
     effective_offline = bool(local_files_only or hf_env_offline())
+    if hf_env_offline() and revision is None:
+        model_name = _offline_metadata_target(model_name, hf_token)
     audio_cpp_type = _audio_cpp_repo_audio_type(str(model_name), hf_token, effective_offline)
     if audio_cpp_type is not None:
         return audio_cpp_type or None, True
@@ -1872,7 +1903,13 @@ def _classify_audio_tokenizer(tok_config: dict, read_model_config) -> Tuple[Opti
     model_config = read_model_config()
     if model_config is None:
         return None, False
-    return ("audio_vlm" if model_config.get("audio_config") else None), True
+    from core.inference.local_model_resolver import _host_serves_mlx
+
+    thinker = model_config.get("thinker_config")
+    mlx_hears_thinker = (
+        isinstance(thinker, dict) and thinker.get("audio_config") and _host_serves_mlx()
+    )
+    return ("audio_vlm" if model_config.get("audio_config") or mlx_hears_thinker else None), True
 
 
 def _detect_audio_from_tokenizer(
@@ -2456,7 +2493,8 @@ def detect_mmproj_file(
     seen_resolved: set[Path] = set()
     for d in scan_order:
         try:
-            files = list(_iter_gguf_files(d, recursive = d == recursive_root))
+            # Sorted: ties below keep the first candidate, so directory order must not pick it (BF16 vs Q8_0).
+            files = sorted(_iter_gguf_files(d, recursive = d == recursive_root))
         except OSError:
             continue
         for f in files:
@@ -3097,7 +3135,9 @@ def _local_gguf_companion_search_root(selected_path: str, gguf_file: str) -> str
     return str(search_dir)
 
 
-def _detect_split_quant_root_mmproj(gguf_file: str) -> Optional[str]:
+def _detect_split_quant_root_mmproj(
+    gguf_file: str, accept: Optional[Callable[[str], bool]] = None
+) -> Optional[str]:
     """Projector beside a named split-quant folder (``X-Q4_K_M/X-Q4_K_M-00001-of-N.gguf``) in a scan
     folder, admitted only when its name or metadata identifies the weight."""
     # Shard 1 carries the identity metadata and is the file load opens.
@@ -3130,7 +3170,7 @@ def _detect_split_quant_root_mmproj(gguf_file: str) -> Optional[str]:
 
     def _pairs(projector: str) -> bool:
         # By name first: the parent can hold other quants' weights, whose headers stay unread.
-        if not _is_mmproj(Path(projector).name):
+        if not _is_mmproj(Path(projector).name) or (accept is not None and not accept(projector)):
             return False
         try:
             if not Path(projector).resolve().is_relative_to(scan_root):

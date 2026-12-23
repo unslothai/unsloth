@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { onHolidayFrame } from "./frame-clock.ts";
+import { surface2D } from "./canvas-2d.ts";
+import { compositorSteps } from "./compositor-steps.ts";
+import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
+import { createSnowSprites } from "./snow-sprites.ts";
 
 export type SnowOptions = {
   color: string;
@@ -14,10 +17,9 @@ export type SnowOptions = {
 export type Snow = {
   update: (next: Partial<SnowOptions>) => void;
   destroy: () => void;
-  readonly renderer: "webgl" | "2d";
+  readonly renderer: "webgl" | "2d" | "sprites";
 };
 
-const FPS = 30;
 const MAX_DPR = 1.5;
 const DENSITY = 1 / 10000;
 const BAND_DENSITY = 1 / 12000;
@@ -236,6 +238,7 @@ function createWebGL(
 
   return loop(
     canvas,
+    canvas,
     opts,
     "webgl",
     (t, w, h, px, color) => {
@@ -259,27 +262,69 @@ function createWebGL(
   );
 }
 
+function tintedSprite(color: [number, number, number]): HTMLCanvasElement {
+  const [r, g, b] = color.map((c) => Math.round(c * 255));
+  return sprite(`rgb(${r} ${g} ${b})`);
+}
+
+function flakeAlpha(depth: number): number {
+  return 0.4 + depth * 0.55;
+}
+
+// Snow drawn at a random point of its cycle, as if it had been falling for a while.
+function snowStart(): number {
+  return performance.now() - Math.random() * 60_000;
+}
+
+function createSprites(
+  host: HTMLElement,
+  opts: SnowOptions,
+  flakes: Flake[],
+): Snow {
+  const sprites = createSnowSprites(
+    host,
+    flakes.map((f) => ({
+      size: flakeSize(f.depth),
+      alpha: flakeAlpha(f.depth),
+      path: (t, w, h) => flakeAt(f, t, w, h),
+    })),
+    snowStart(),
+    MAX_DPR,
+  );
+  sprites.paint(tintedSprite(rgb(opts.color)));
+  return {
+    renderer: "sprites",
+    update(next) {
+      if (next.color !== undefined) {
+        sprites.paint(tintedSprite(rgb(next.color)));
+      }
+    },
+    destroy: sprites.destroy,
+  };
+}
+
 function create2D(
   canvas: HTMLCanvasElement,
   opts: SnowOptions,
   flakes: Flake[],
 ): Snow | null {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) {
+  const surface = surface2D(canvas);
+  if (!surface) {
     return null;
   }
+  const { ctx, buffer } = surface;
   let tint = "";
   let img = sprite("#ffffff");
   return loop(
     canvas,
+    buffer,
     opts,
     "2d",
     (t, w, h, px, color) => {
       const hex = color.join();
       if (hex !== tint) {
         tint = hex;
-        const [r, g, b] = color.map((c) => Math.round(c * 255));
-        img = sprite(`rgb(${r} ${g} ${b})`);
+        img = tintedSprite(color);
       }
       ctx.setTransform(px, 0, 0, px, 0, 0);
       ctx.clearRect(0, 0, w, h);
@@ -291,7 +336,7 @@ function create2D(
           continue;
         }
         const s = flakeSize(f.depth);
-        ctx.globalAlpha = (0.4 + f.depth * 0.55) * fade;
+        ctx.globalAlpha = flakeAlpha(f.depth) * fade;
         ctx.drawImage(img, x - s / 2, y - s / 2, s, s);
       }
       ctx.globalAlpha = 1;
@@ -303,6 +348,7 @@ function create2D(
 
 function loop(
   canvas: HTMLCanvasElement,
+  buffer: { width: number; height: number },
   initial: SnowOptions,
   renderer: "webgl" | "2d",
   draw: (
@@ -321,8 +367,7 @@ function loop(
   let px = 1;
   let stop: (() => void) | null = null;
   let last = 0;
-  const start = performance.now() - Math.random() * 60_000;
-  const frameMs = 1000 / FPS;
+  const start = snowStart();
 
   const paint = (now: number) => {
     last = now;
@@ -336,7 +381,7 @@ function loop(
       stop = null;
       return;
     }
-    if (now - last >= frameMs - 1) {
+    if (now - last >= holidayFrameMs() - 1) {
       paint(now);
     }
   };
@@ -349,8 +394,8 @@ function loop(
     w = canvas.clientWidth;
     h = canvas.clientHeight;
     px = Math.min(window.devicePixelRatio || 1, MAX_DPR);
-    canvas.width = Math.max(1, Math.round(w * px));
-    canvas.height = Math.max(1, Math.round(h * px));
+    buffer.width = Math.max(1, Math.round(w * px));
+    buffer.height = Math.max(1, Math.round(h * px));
     paint(performance.now());
   };
   const ro = new ResizeObserver(resize);
@@ -422,10 +467,11 @@ export function createSnow(host: HTMLElement, opts: SnowOptions): Snow | null {
       return gl;
     }
   }
+  const flakes = makeFlakes(Math.round(n * 0.6), band, sparse);
+  if (sparse && !opts.still && compositorSteps()) {
+    return createSprites(host, opts, flakes);
+  }
   // A canvas keeps the first context type it is asked for, so 2D gets a fresh one.
   const canvas = mount();
-  return wrap(
-    create2D(canvas, opts, makeFlakes(Math.round(n * 0.6), band, sparse)),
-    canvas,
-  );
+  return wrap(create2D(canvas, opts, flakes), canvas);
 }

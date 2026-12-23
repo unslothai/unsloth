@@ -347,6 +347,9 @@
       "_SPEC_KIND_CAPABILITY": {
         "kind": "assign"
       },
+      "_STREAM_JSON_DATA": {
+        "kind": "assign"
+      },
       "_SWA_CACHE": {
         "kind": "assign"
       },
@@ -355,6 +358,9 @@
       },
       "_SWA_PATTERN_SOURCE_RE": {
         "kind": "assign"
+      },
+      "_StreamingJsonData": {
+        "kind": "class"
       },
       "_TARGET_KV_EXCLUDES_NEXTN_ARCHS": {
         "kind": "assign"
@@ -1293,13 +1299,13 @@
       "NUDGE_TOOL_CALLS_STATUS": {
         "kind": "assign"
       },
-      "RAG_MAX_SEARCHES_PER_TURN": {
-        "kind": "assign"
-      },
-      "RAG_SEARCH_CAP_NUDGE": {
-        "kind": "assign"
-      },
       "RAG_SEARCH_TOOLS": {
+        "kind": "assign"
+      },
+      "RAG_STALE_SEARCH_LIMIT": {
+        "kind": "assign"
+      },
+      "RAG_STALE_SEARCH_NUDGE": {
         "kind": "assign"
       },
       "RENDER_HTML_REPEAT_NUDGE": {
@@ -1542,6 +1548,9 @@
         "kind": "assign"
       },
       "_INFERENCE_WRAPPER_OPENERS": {
+        "kind": "assign"
+      },
+      "_JSON_NAME_OFFSETS": {
         "kind": "assign"
       },
       "_KIMI_ARG_BEGIN": {
@@ -1810,6 +1819,9 @@
       "_STREAM_FUNCTION_REPR": {
         "kind": "assign"
       },
+      "_STREAM_JSON_ARRAY": {
+        "kind": "assign"
+      },
       "_STREAM_NAMED_CALL": {
         "kind": "assign"
       },
@@ -1852,6 +1864,10 @@
           "_clean": {
             "decorators": [],
             "signature": "self, text: str, start: int"
+          },
+          "_unchanged_from_floor": {
+            "decorators": [],
+            "signature": "self, text: str, local"
           },
           "unchanged": {
             "decorators": [],
@@ -2288,11 +2304,6 @@
         "decorators": [],
         "kind": "def",
         "signature": "text: str, start: int, enabled_tool_names"
-      },
-      "_raw_decode_at": {
-        "decorators": [],
-        "kind": "def",
-        "signature": "decoder: json.JSONDecoder, text: str, i: int"
       },
       "_safe_cut": {
         "decorators": [],
@@ -3127,7 +3138,7 @@
       "parse_tool_calls_from_text": {
         "decorators": [],
         "kind": "def",
-        "signature": "content: str, *, id_offset: int=0, allow_incomplete: bool=True, enabled_tool_names=None, with_spans: bool=False"
+        "signature": "content: str, *, id_offset: int=0, allow_incomplete: bool=True, enabled_tool_names=None, with_spans: bool=False, client_calls: bool=False"
       },
       "strip_outside_think": {
         "decorators": [],

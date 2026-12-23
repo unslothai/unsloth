@@ -14,7 +14,8 @@ from unsloth_cli import _inference
     [
         (404, None, "Update Studio"),
         ({"enabled": False, "managed_by_env": True}, None, "UNSLOTH_CHAT_IMAGE_SWAP"),
-        ({"enabled": False}, {"is_mlx": True}, "GGUF or Transformers"),
+        ({"enabled": False}, {"is_npu": True}, "GGUF, MLX or Transformers"),
+        ({"enabled": False}, {"is_mlx": True}, None),
         ({"enabled": False}, {"is_gguf": True}, None),
     ],
 )

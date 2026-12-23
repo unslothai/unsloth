@@ -1303,6 +1303,7 @@ def parse_tool_calls_from_text(
     allow_incomplete: bool = True,
     enabled_tool_names = None,
     with_spans: bool = False,
+    client_calls: bool = False,
 ):
     """Rehearsals in think blocks are skipped, not run; the block stays so literal tags in args survive."""
     _think_spans = _think_spans_outside_tool_markup(content)
@@ -1358,7 +1359,10 @@ def parse_tool_calls_from_text(
             continue
         if not allow_incomplete:
             close_re = _TC_END_TAG_RE if kind == "json" else _TC_GEMMA_END_TAG_RE
-            if close_re.match(content, _LEADING_WS_RE.match(content, brace_end + 1).end()) is None:
+            after = _LEADING_WS_RE.match(content, brace_end + 1).end()
+            if close_re.match(content, after) is None and not (
+                client_calls and kind == "json" and content.startswith("{", after)
+            ):
                 continue
         try:
             if kind == "json":
@@ -1370,6 +1374,13 @@ def parse_tool_calls_from_text(
                     raise
                 if relaxed_end is not None:
                     covered_until = max(covered_until, relaxed_end + 1)
+                if (
+                    client_calls
+                    and obj.get("type", "function") == "function"
+                    and isinstance(obj.get("function"), dict)
+                    and obj.keys() <= {"type", "id", "index", "function"}
+                ):
+                    obj = obj["function"]
                 name = obj.get("name", "")
                 # Accept "parameters" (Llama-3.2) and "args" (TML Inkling) as aliases.
                 arguments = obj.get("arguments")
@@ -1406,7 +1417,7 @@ def parse_tool_calls_from_text(
             span_end = close_m.end()
         glued = None
         if (
-            allow_incomplete
+            (allow_incomplete or client_calls)
             and kind == "json"
             and close_m is None
             and name
@@ -1419,6 +1430,8 @@ def parse_tool_calls_from_text(
             for g_idx, (g_start, g_name, g_args) in enumerate(glued):
                 g_end = glued[g_idx + 1][0] if g_idx + 1 < len(glued) else coverage[idx][1]
                 parsed_items.append((g_start, g_end, g_name, g_args))
+            continue
+        if not allow_incomplete and close_m is None:
             continue
         parsed_items.append((start, span_end, name, arguments))
 

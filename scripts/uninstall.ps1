@@ -36,7 +36,7 @@ Stops running Unsloth Studio servers, then removes the install dir, launcher
 data, CLI shim, desktop and Start Menu shortcuts, the user PATH entry and the
 PathBackup registry key. In a default-mode install it also removes the shared
 prebuilts that sit beside the install dir:
-%USERPROFILE%\.unsloth\{llama.cpp,node,whisper.cpp,audio.cpp,.cache}. The Hugging
+%USERPROFILE%\.unsloth\{llama.cpp,.backend-cache,node,whisper.cpp,audio.cpp,.cache}. The Hugging
 Face cache is left in place (only audio.cpp's unsloth-audiocpp-links beside it
 goes), as is anything else you keep under %USERPROFILE%\.unsloth.
 A shared uv package cache (`uv cache dir`) is also left when install reused one.
@@ -1030,6 +1030,13 @@ Environment:
                                 ".whisper.cpp.install.lock", ".audio.cpp.install.lock", ".sd.cpp.install.lock")) {
             _RemoveLockFile (Join-Path $masterRoot $lockName)
         }
+        $masterParked = Join-Path $masterRoot ".backend-cache"
+        foreach ($parked in @(Get-ChildItem -LiteralPath $masterParked -Directory -Force -Filter "llama.cpp.*" -ErrorAction SilentlyContinue)) {
+            if (Test-Path -LiteralPath (Join-Path $parked.FullName ".unsloth-studio-owned") -PathType Leaf) {
+                _RemovePath $parked.FullName
+            }
+        }
+        _RemoveDirIfEmpty $masterParked
         # Shared .staging is pruned only when empty; never remove its contents.
         _RemoveDirIfEmpty (Join-Path $masterRoot ".staging")
         if (Test-Path -LiteralPath $masterRoot) {
@@ -1043,6 +1050,7 @@ Environment:
     }
     # Shared llama.cpp build + cache, siblings of studio under ~/.unsloth in default mode.
     if ($defaultLlamaCpp) { _RemovePath $defaultLlamaCpp }
+    if ($defaultUnslothHome) { _RemovePath (Join-Path $defaultUnslothHome ".backend-cache") }
     # Require our marker: an upstream git clone produces the same directory name.
     if ($defaultSdCpp -and (Test-Path -LiteralPath $defaultSdCpp) -and -not (Test-Path -LiteralPath (Join-Path $defaultSdCpp ".unsloth-studio-owned") -PathType Leaf)) {
         _Substep "keeping sd.cpp without Unsloth owner marker: $defaultSdCpp" "Yellow"

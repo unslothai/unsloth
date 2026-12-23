@@ -3030,6 +3030,7 @@ INT8_ATTENTION_AUTO_TABLES = {
         }
     ),
     "AUTO_QUANTIZED_ONLY": frozenset({"MOSSImageTransformer"}),
+    "FP16_CARD_NATIVE_DITS": frozenset({"Krea2Transformer2DModel"}),
     "AUTO_SINGLE_EXPERT_ONLY": frozenset({"WanTransformer3DModel"}),
     "AUTO_CUDA_ONLY": frozenset(
         {
@@ -3049,8 +3050,15 @@ INT8_ATTENTION_AUTO_TABLES = {
         ("gfx1200", "linux"): frozenset(
             {"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}
         ),
-        ("gfx1151", "linux"): frozenset({"QwenImage21Transformer2DModel", "WanTransformer3DModel"}),
-        ("gfx1151", "win32"): frozenset({"QwenImage21Transformer2DModel"}),
+        ("gfx1151", "linux"): frozenset(
+            {
+                "Krea2Transformer2DModel",
+                "MOSSImageTransformer",
+                "QwenImage21Transformer2DModel",
+                "WanTransformer3DModel",
+            }
+        ),
+        ("gfx1151", "win32"): frozenset({"MOSSImageTransformer", "QwenImage21Transformer2DModel"}),
         ("gfx1201", "linux"): frozenset(
             {
                 "Flux3Transformer2DModel",

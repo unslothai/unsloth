@@ -8,7 +8,7 @@ INSTALL_SH="$SCRIPT_DIR/../../install.sh"
 
 _FUNC_FILE=$(mktemp)
 for _f in run_install_cmd_retry _ric_tee _ric_run _run_install_cmd_once _mirror_retry_install _mirror_failed_host \
-    _uv_damaged_wheels _repair_uv_damaged_wheels tauri_log tauri_stream_log tauri_clear_install_error _uv_download_markers; do
+    _uv_damaged_wheels _uv_entry_point_rejected _repair_uv_damaged_wheels tauri_log tauri_stream_log tauri_clear_install_error _uv_download_markers; do
     sed -n "/^$_f()/,/^}/p" "$INSTALL_SH" >> "$_FUNC_FILE"
 done
 # shellcheck disable=SC1090
@@ -66,6 +66,14 @@ error: Failed to install: alpha_pkg-1.0-py3-none-any.whl (alpha-pkg==1.0)
 EOF
 [ "$(_uv_damaged_wheels "$WORK/unreadable.log" | tr '\n' ' ')" = "alpha-pkg " ]
 check "names packages whose cached archive cannot be read" $?
+cat > "$WORK/entrypoint.log" <<'EOF'
+error: Failed to install: rocm_sdk_core-7.13.0-py3-none-linux_x86_64.whl (rocm-sdk-core==7.13.0)
+  cause: The wheel is invalid: Invalid entry point name in [console_scripts]: "amdclang++"
+EOF
+[ -z "$(_uv_damaged_wheels "$WORK/entrypoint.log")" ]
+check "does not call an invalid entry point a damaged cache entry" $?
+_uv_entry_point_rejected "$WORK/entrypoint.log"
+check "recognises the invalid entry point rejection" $?
 
 echo "=== retry loop with a stub uv ==="
 mkdir -p "$WORK/stub"
@@ -102,6 +110,22 @@ PATH="$WORK/stub:$PATH" UNSLOTH_INSTALL_RETRIES=2 run_install_cmd_retry "install
 rc=$?
 [ "$rc" = 2 ] && [ "$(wc -l < "$STUB_STATE/cleans")" -eq 1 ]
 check "a package still damaged after its clean is not cleaned again (exit $rc)" $?
+
+cat > "$WORK/stub/uv" <<'EOF'
+#!/bin/sh
+[ "$1" = cache ] && { echo x >> "$STUB_STATE/cleans"; exit 0; }
+echo "error: Failed to install: rocm_sdk_core-7.13.0-py3-none-linux_x86_64.whl (rocm-sdk-core==7.13.0)"
+echo '  cause: The wheel is invalid: Invalid entry point name in [console_scripts]: "amdclang++"'
+exit 2
+EOF
+rm -f "$STUB_STATE/cleans"
+: > "$_SUBSTEPS"
+PATH="$WORK/stub:$PATH" UNSLOTH_INSTALL_RETRIES=3 run_install_cmd_retry "install PyTorch" uv pip install x > /dev/null 2>&1
+rc=$?
+[ "$rc" = 2 ] && [ ! -e "$STUB_STATE/cleans" ]
+check "an invalid entry point is not retried or cache-cleaned (exit $rc)" $?
+grep -q 'uv 0.13.x' "$_SUBSTEPS"
+check "the hint names uv 0.13.x" $?
 
 echo "=== real uv, damaged cache archive ==="
 if ! command -v uv > /dev/null 2>&1; then

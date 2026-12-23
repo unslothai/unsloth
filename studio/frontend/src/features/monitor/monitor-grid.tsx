@@ -34,14 +34,15 @@ export type MonitorWidget = {
   id: string;
   title: string;
   span: WidgetSpan;
+  wideWhenNarrow?: boolean;
   element: ReactNode;
 };
 
 const SPAN_CLASS: Record<WidgetSpan, string> = {
   1: "",
-  2: "@2xl/page:col-span-2",
-  3: "@2xl/page:col-span-2 @5xl/page:col-span-3",
-  4: "@2xl/page:col-span-2 @5xl/page:col-span-4",
+  2: "@md/page:col-span-2",
+  3: "@md/page:col-span-2 @5xl/page:col-span-3",
+  4: "@md/page:col-span-2 @5xl/page:col-span-4",
 };
 const HEIGHT_STEP_PX = 8;
 const EDGES = [
@@ -328,6 +329,7 @@ function WidgetFrame({
       className={cn(
         "group/frame @container/page relative grid min-w-0",
         SPAN_CLASS[span],
+        span === 1 && widget.wideWhenNarrow && "@md/page:@max-5xl/page:col-span-2",
         dragging && "z-40 opacity-80 shadow-2xl",
       )}
       style={height != null ? { minHeight: height } : undefined}
@@ -440,7 +442,7 @@ export function MonitorGrid({
   return (
     <div
       ref={gridRef}
-      className="grid grid-cols-1 gap-3 @2xl/page:grid-cols-2 @5xl/page:grid-cols-4"
+      className="grid grid-cols-1 gap-3 @max-5xl/monitor:gap-2.5 @md/page:grid-cols-2 @5xl/page:grid-cols-4"
     >
       {visible.map((id) => {
         const widget = byId.get(id);

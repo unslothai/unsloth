@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import type { CarriedPart as Carried } from "../src/features/chat/utils/chat-generation-recovery.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
@@ -624,6 +624,7 @@ async function recoverRun(
     watchResearchRun: async function* () {},
     isPermanentResearchError: () => false,
     toast: { error() {} },
+    notifyPromptQueueRunFailed() {},
     ...options.context,
   });
   vm.runInContext(executable, context);

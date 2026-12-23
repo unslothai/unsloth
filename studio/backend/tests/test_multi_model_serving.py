@@ -133,6 +133,32 @@ def _serving(info):
 _MUSIC, _SPEECH = {"audio_music": {"modes": []}}, {"is_audio": True, "audio_type": "csm"}
 
 
+def test_kept_mlx_chat_speaker_serves_read_aloud_and_unnamed_speech(backends):
+    info = {
+        "is_audio": False,
+        "is_mlx": True,
+        "audio_type": "audio_vlm",
+        "speaks": True,
+        "audio_options": [{"name": "voice", "values": ["female", "male"]}],
+    }
+    speaker = model_slots.ExtraSlot(FakeLlama(), _serving(info), "owner")
+    model_slots.slots[:] = [speaker]
+
+    async def route():
+        await inf._route_to_kept_audio_model("speak")
+        return model_slots.routed_slot.get()
+
+    assert asyncio.run(route()) is None
+    assert "audio_workflows" not in inf._openai_model_objects()[-1]
+    info["audio_workflows"] = ["speak"]
+    assert asyncio.run(route()) is speaker
+    entry = inf._openai_model_objects()[-1]
+    assert entry["id"] == "org/Audio"
+    assert "task" not in entry
+    assert entry["audio_workflows"] == ["speak"]
+    assert entry["audio_voices"] == ["female", "male"]
+
+
 @pytest.mark.parametrize(
     "workflow, primary, kept",
     [

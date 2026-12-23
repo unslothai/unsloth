@@ -224,7 +224,7 @@ class _Llada2Graph:
                     forward()
             torch.cuda.current_stream().wait_stream(stream)
             self.graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(self.graph, stream = stream):
+            with torch.cuda.graph(self.graph, stream = stream, capture_error_mode = "thread_local"):
                 self.logits = forward()
 
     def __call__(self, ids, start):

@@ -186,6 +186,7 @@ export function currentContextUsageSettingsKey(
     state.params.maxTokens,
     state.loadedChatTemplateOverride,
     state.autoCompactEnabled,
+    state.autoCompactPercent,
     state.supportsTools,
     state.toolsEnabled,
     state.codeToolsEnabled,
@@ -362,6 +363,7 @@ export async function refreshContextUsage(
       payloadThreadId,
       countHistory.messages,
       rolling,
+      runMessages,
     );
     if (!canPublish()) return;
 
@@ -406,6 +408,15 @@ export async function refreshContextUsage(
     // The endpoint counts with whatever is resident, never the model asked for: a load from
     // another tab returns another tokenizer's total, which the checkpoint guards cannot see.
     if (countedModel != null && countedModel !== capturedCheckpoint) {
+      replayQueued = false;
+      return;
+    }
+    if (
+      inputTokens > store.loadedContextLength &&
+      usageBeforeCount?.contextTokens != null && !usageBeforeCount.estimated &&
+      (!usageBeforeCount.modelId || usageBeforeCount.modelId === checkpoint) &&
+      runMessages.at(-1)?.metadata?.custom?.contextTruncation
+    ) {
       replayQueued = false;
       return;
     }

@@ -339,7 +339,6 @@ def _name_tables() -> dict[str, object]:
 
 
 def _name_table_py_literal(path: Path, name: str) -> list:
-    """A module-level list-of-pairs literal, read without importing the module."""
     import ast
 
     tree = ast.parse(path.read_text(encoding = "utf-8"))
@@ -353,7 +352,10 @@ def _name_table_py_literal(path: Path, name: str) -> list:
         )
         for target in targets:
             if isinstance(target, ast.Name) and target.id == name:
-                return [tuple(pair) for pair in ast.literal_eval(node.value)]
+                rows = ast.literal_eval(node.value)
+                return (
+                    list(rows.items()) if isinstance(rows, dict) else [tuple(pair) for pair in rows]
+                )
     raise AssertionError(f"{name} not found in {path}")
 
 
@@ -382,6 +384,14 @@ def _resolve(where: str, rows, gpu_name: str) -> str | None:
 
 class TestGpuNameArchParity:
     """All four name -> gfx tables must resolve the same GPU the same way."""
+
+    def test_chat_only_hip_names_match_documented_arch(self):
+        rows = _name_table_py_literal(
+            PACKAGE_ROOT / "studio/backend/core/inference/llama_cpp.py", "_HIP_LISTED_ARCH_BY_NAME"
+        )
+        assert rows
+        for name, arch in rows:
+            assert arch == _AMD_DOCUMENTED_ARCH[name], name
 
     def test_every_copy_is_non_empty(self):
         for where, rows in _name_tables().items():
@@ -547,6 +557,7 @@ _REGISTERED_TABLE_FILES = {
     "studio/install_python_stack.py",
     "studio/install_llama_prebuilt.py",
     "studio/backend/utils/hardware/hardware.py",
+    "studio/backend/core/inference/llama_cpp.py",
     "tests/_zoo_rocm_spoof.py",
 }
 

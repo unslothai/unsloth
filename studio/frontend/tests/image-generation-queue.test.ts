@@ -80,7 +80,7 @@ test("while a render runs the page offers Queue beside Stop, and Generate queues
   assert.match(page, /queueWaiting,\s*canQueue,\s*\}\);/);
   // Queue reuses Generate's validation and request, then hands the runs to the server.
   assert.match(page, /if \(toQueue && !compare && !external\) \{[\s\S]*?enqueueDiffusionImage\(requestFor\(i\)\)/);
-  assert.match(page, /res = await generateDiffusionImage\(requestFor\(i\), { id: sequenceId, more: i < runTotal - 1 }\);/);
+  assert.match(page, /res = await generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\);/);
 });
 
 test("an image picked during a run keeps the stage until the page knows nothing runs or waits", () => {

@@ -1653,6 +1653,36 @@ def _evaluated_spans(template: str) -> tuple:
 _NUMERIC_MEMBER = re.compile(r"([A-Za-z_]\w*|\)|\])((?:\s*\.\s*\d+)+)")
 
 
+# The GGUF copy has no generation prefix; the safetensors repo's ends with the bare model header.
+_INKLING_EFFORT_MACRO = "emit_thinking_effort()"
+_INKLING_HEADER_PREFIX = re.compile(
+    r"\{%-?\s*if add_generation_prompt\s*-?%\}\s*\{\{-?\s*\""
+    + re.escape(_INKLING_ROLE_OPEN)
+    + r"\"\s*-?\}\}\s*\{%-?\s*endif\s*-?%\}\s*\Z"
+)
+
+
+def open_inkling_answer_without_thinking(template: Optional[str]) -> Optional[str]:
+    """Inkling 2 Mini's template with the answer opened at effort "none", else None. Not with tools: the model then says it can call one instead of calling it."""
+    if not template or not (
+        _INKLING_EFFORT_MACRO in template and _INKLING_THOUGHT_OPEN in template
+    ):
+        return None
+    if _INKLING_HEADER_PREFIX.search(template):
+        opening = _INKLING_TEXT_OPEN
+    elif "add_generation_prompt" not in template:
+        opening = _INKLING_ROLE_OPEN + _INKLING_TEXT_OPEN
+    else:
+        return None
+    return (
+        template.rstrip()
+        + '\n{%- if add_generation_prompt and not tools and reasoning_effort is defined and reasoning_effort == "none" -%}'
+        + '{{- "'
+        + opening
+        + '" -}}{%- endif -%}'
+    )
+
+
 def repair_numeric_member_access(template) -> Optional[str]:
     """llama.cpp's Jinja rejects x.0 and silently disables object arguments; a chain is rewritten whole."""
     if not isinstance(template, str) or not template:
@@ -2923,6 +2953,7 @@ def last_user_text(messages: list) -> str:
 
 _STRUCTURED_IMAGE_TYPES = ("image", "image_url", "input_image")
 _STRUCTURED_VIDEO_TYPES = ("video", "video_url", "input_video")
+_STRUCTURED_AUDIO_TYPES = ("audio",)
 
 
 def _count_structured_parts(content, types) -> int:
@@ -2939,9 +2970,13 @@ def count_structured_images(content) -> int:
     return _count_structured_parts(content, _STRUCTURED_IMAGE_TYPES)
 
 
-def flatten_part_lists(messages: list, image_marker: Optional[str] = None) -> Optional[list]:
+def flatten_part_lists(
+    messages: list,
+    image_marker: Optional[str] = None,
+    audio_marker: Optional[str] = None,
+) -> Optional[list]:
     """String content for a template that concatenates ``message['content']``: parts in order, an
-    image as ``image_marker``. None when nothing is a part list or a part has nowhere to go."""
+    image as ``image_marker``, a clip as ``audio_marker``. None when a part has nowhere to go."""
 
     def typed(text):
         # The template never names the marker, so the sweep left a typed one; only images may mark.
@@ -2967,6 +3002,8 @@ def flatten_part_lists(messages: list, image_marker: Optional[str] = None) -> Op
                 text = typed(part.get("text"))
             elif str(part.get("type", "")).lower() in _STRUCTURED_IMAGE_TYPES and image_marker:
                 text = image_marker
+            elif str(part.get("type", "")).lower() in _STRUCTURED_AUDIO_TYPES and audio_marker:
+                text = audio_marker
             else:
                 return None
             if isinstance(text, str) and text:
@@ -2980,8 +3017,12 @@ def count_structured_videos(content) -> int:
     return _count_structured_parts(content, _STRUCTURED_VIDEO_TYPES)
 
 
+def count_structured_audios(content) -> int:
+    return _count_structured_parts(content, _STRUCTURED_AUDIO_TYPES)
+
+
 def structured_media_reprs(content) -> set:
-    media_types = _STRUCTURED_IMAGE_TYPES + _STRUCTURED_VIDEO_TYPES
+    media_types = _STRUCTURED_IMAGE_TYPES + _STRUCTURED_VIDEO_TYPES + _STRUCTURED_AUDIO_TYPES
     if isinstance(content, list):
         values = (
             {str(content), json.dumps(content, ensure_ascii = False)}
@@ -3351,12 +3392,13 @@ def fit_reasoning_kwargs(tokenizer, kwargs: dict) -> dict:
             }
     if "reasoning_effort" in kwargs:
         from core.inference.llama_cpp import _fit_reasoning_effort_to_template
-        kwargs = {
-            **kwargs,
-            "reasoning_effort": _fit_reasoning_effort_to_template(
-                template, kwargs["reasoning_effort"]
-            ),
-        }
+
+        requested = kwargs["reasoning_effort"]
+        fitted = _fit_reasoning_effort_to_template(template, requested)
+        kwargs = {k: v for k, v in kwargs.items() if k != "reasoning_effort"}
+        # None means the template's validator would likely reject the level, so leave it unset.
+        if fitted is not None or requested is None:
+            kwargs["reasoning_effort"] = fitted
     return kwargs
 
 
@@ -3370,9 +3412,10 @@ def apply_chat_template_for_generation(
     preserve_thinking: Optional[bool] = None,
     continue_final_message: bool = False,
     image_marker: Optional[str] = None,
+    audio_marker: Optional[str] = None,
 ) -> str:
     """Richest kwargs first, one group dropped per TypeError; continue_final_message resumes partial turn.
-    A template that cannot take part lists is retried on flattened content, images as ``image_marker``."""
+    A template that cannot take part lists is retried on flattened content, media as the markers."""
     from core.inference.mcp_images import prepare_image_turn_boundaries
 
     for template in _selected_chat_template_strings(tokenizer, tools):
@@ -3538,7 +3581,7 @@ def apply_chat_template_for_generation(
                 return _render_with_fallback(_split_parallel_tool_calls(repaired))
             except Exception:
                 pass
-        flattened = flatten_part_lists(normalized, image_marker)
+        flattened = flatten_part_lists(normalized, image_marker, audio_marker)
         if flattened is not None:
             try:
                 return _render_with_fallback(flattened)

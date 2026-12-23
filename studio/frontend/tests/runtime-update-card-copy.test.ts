@@ -23,7 +23,7 @@ test("the summary leads with the runtime and its short release tag", () => {
     LLAMA.indexOf("const releaseOf"),
     LLAMA.indexOf('.join(" · ")'),
   );
-  assert.match(summary, /\$\{row\.component\} \$\{row\.latestTag\.replace\(/);
+  assert.match(summary, /\$\{updateComponentName\(row\.component\)\} \$\{row\.latestTag\.replace\(/);
   assert.equal("b12128-mix-2f23ac9".replace(/^(b\d+)-.+$/, "$1"), "b12128");
   assert.equal("v0.4.0".replace(/^(b\d+)-.+$/, "$1"), "v0.4.0");
   assert.match(summary, /^\s*releases,$/m);

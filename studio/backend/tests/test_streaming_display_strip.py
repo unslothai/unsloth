@@ -99,6 +99,26 @@ def test_prose_turns_skip_the_full_rescan(monkeypatch):
     assert len(calls) == 1
 
 
+def test_function_close_requires_the_whole_tag(monkeypatch):
+    monkeypatch.setattr(inference, "_STREAM_SCAN_FAST", True)
+    monkeypatch.setattr(inference, "_STREAM_FUNCTION_CLOSE", True)
+    prefix = "<functions>schema</functions>\n<function_results>data</function_results>"
+    for names in (None, set(), _NAMES):
+        strip = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = names)
+        for tail in ("</function>after", "<function=python>x</function>", "</param>  more"):
+            for end in range(1, len(prefix + tail) + 1):
+                buf = (prefix + tail)[:end]
+                assert strip.strip(buf) == _strip_tool_xml_for_display(
+                    buf, auto_heal_tool_calls = True, enabled_tool_names = names
+                )
+                if end <= len(prefix) or buf == prefix + "</function":
+                    assert not strip._marked
+            assert strip.strip("reset") == "reset"
+    monkeypatch.setattr(inference, "_STREAM_FUNCTION_CLOSE", False)
+    assert strip.strip(prefix) == prefix
+    assert strip._marked
+
+
 def test_orphan_parameter_only_needs_a_tail_check(monkeypatch):
     monkeypatch.setattr(inference, "_STREAM_SCAN_FAST", True)
     for names in (None, set(), _NAMES):

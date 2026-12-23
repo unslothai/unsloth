@@ -10,6 +10,8 @@ import contextvars
 import gzip
 import http.client
 import json
+import os
+import stat
 import threading
 import time
 import zlib
@@ -85,39 +87,50 @@ def github_rate_limit_remaining() -> float:
 
 
 def read_install_marker(
-    binary_path: Optional[str],
-    *,
-    marker_name: str,
-    cache: dict[str, Optional[dict]],
-    log_message: str,
+    binary_path: Optional[str], *, marker_name: str, cache: dict[str, tuple], log_message: str
 ) -> Optional[dict]:
     """Walk up from binary_path to find the install marker JSON. None = no marker (source build / custom path) or unusable JSON. "Unusable" includes JSON that parses but is not an object: a marker holding ``[]`` or ``123`` reaches every caller as something without ``.get``, and the update planner, the backend picker and crash recovery then raise AttributeError on what is only a corrupt file."""
     if not binary_path:
         return None
-    cached = cache.get(binary_path)
-    if cached is not None or binary_path in cache:
-        return cached
     p = Path(binary_path)
-    marker: Optional[dict] = None
     # Cover all managed binary layouts (binary is 1-4 dirs deep).
+    found, stamp = None, None
     for parent in list(p.parents)[:5]:
         candidate = parent / marker_name
-        if candidate.is_file():
-            try:
-                marker = json.loads(candidate.read_text(encoding = "utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-                logger.debug(log_message, path = str(candidate), error = str(exc))
-                marker = None
-            else:
-                if not isinstance(marker, dict):
-                    logger.debug(
-                        log_message,
-                        path = str(candidate),
-                        error = f"marker is {type(marker).__name__}, not an object",
-                    )
-                    marker = None
+        try:
+            st = os.stat(candidate)
+        except (OSError, ValueError):
+            continue
+        if stat.S_ISREG(st.st_mode):
+            found = candidate
+            stamp = (
+                str(candidate),
+                st.st_dev,
+                st.st_ino,
+                st.st_size,
+                st.st_mtime_ns,
+                getattr(st, "st_ctime_ns", 0),
+            )
             break
-    cache[binary_path] = marker
+    cached = cache.get(binary_path)
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == stamp:
+        return cached[1]
+    marker: Optional[dict] = None
+    if found is not None:
+        try:
+            marker = json.loads(found.read_text(encoding = "utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            logger.debug(log_message, path = str(found), error = str(exc))
+            marker = None
+        else:
+            if not isinstance(marker, dict):
+                logger.debug(
+                    log_message,
+                    path = str(found),
+                    error = f"marker is {type(marker).__name__}, not an object",
+                )
+                marker = None
+    cache[binary_path] = (stamp, marker)
     return marker
 
 

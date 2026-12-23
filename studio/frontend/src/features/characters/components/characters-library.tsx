@@ -252,6 +252,7 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
               selected={selected.includes(character.id)}
               onOpen={() => void navigate({ to: "/characters/$characterId", params: { characterId: character.id } })}
               onChat={() => void startChat([character.id])}
+              onTemporaryChat={() => void startChat([character.id], { temporary: true })}
               onToggleSelect={() =>
                 setPicked((current) =>
                   current.includes(character.id)
