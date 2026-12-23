@@ -436,9 +436,9 @@ def test_a_long_race_is_keyed_by_the_implementation_that_served_it(machine, monk
     machine["new_process"]()
     serving["impl"] = "cuda"
     assert D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 16384)
-    assert timed == ["triton", "triton", "cuda"]  # a loss is timed twice before it is stored
+    assert timed == ["triton", "cuda"]
     machine["new_process"]()
     assert D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 16384)
     serving["impl"] = "triton"
     assert not D._race_wins("cuda:0", torch.bfloat16, 2, 64, None, "native", 16384)
-    assert timed == ["triton", "triton", "cuda"]  # a loss is timed twice before it is stored
+    assert timed == ["triton", "cuda"]

@@ -2011,11 +2011,11 @@ def _median_ms(fns: dict, rounds: int = 5) -> dict:
 
 def _race_ms(fns: dict, burst: bool = True) -> dict:
     """``_median_ms`` for a race whose verdict is stored: at working clocks, best of alternating rounds."""
-    from .diffusion_race_timing import time_arms
+    from .diffusion_race_timing import BURST_S, time_arms
 
     _RACE.path = False
     try:
-        return time_arms(fns, burst)
+        return time_arms(fns, BURST_S if burst else 0.0)
     finally:
         _RACE.path = None
 
@@ -2302,14 +2302,14 @@ def _check(
     }
 
     def measure(first: bool) -> Times:
-        got, steady, busy = Times(), True, 0.0
+        got, steady = Times(), True
         for tokens in RACE_TOKENS:
             with torch.no_grad():
                 ms = _race_ms(fns[tokens], burst = tokens == RACE_TOKENS[0])
             got.update({(tokens, name): value for name, value in ms.items()})
             steady = steady and getattr(ms, "steady", True)
-            busy += getattr(ms, "busy_ms", 0.0)
-        got.steady, got.busy_ms = steady, busy
+            got.awake_s = getattr(ms, "awake_s", got.awake_s)
+        got.steady = steady
         return got
 
     def rows(got: dict) -> dict:

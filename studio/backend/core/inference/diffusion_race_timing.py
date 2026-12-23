@@ -2,9 +2,10 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 """Timing for kernel races whose winner is stored on disk.
 
-A card that idled runs its first milliseconds at idle clocks, and another thread may be using it. A race timed then can
-name the slower kernel, and storing that verdict keeps the slower kernel at every later start. RTX 5090, Qwen-Image-2.1
-attention at 4096 tokens: 5.35 ms INT8 against 4.23 ms torch, normally 0.76 against 1.62; 46 of 81 logged races."""
+A card that idled a few seconds starts at low clocks, and its memory clock comes back last: on an RTX 5090 only after
+0.26 to 0.33 s of work. A race timed before that can name the slower kernel, and storing that verdict keeps the slower
+kernel at every later start. Qwen-Image-2.1 attention at 4096 tokens there: 5.35 ms INT8 against 4.23 ms torch,
+normally 0.76 against 1.62; 46 of 81 logged races."""
 
 from __future__ import annotations
 
@@ -12,69 +13,82 @@ import math
 import time
 from typing import Any, Callable
 
-# real work before the first timed call: at least this long, then until a pass is no longer faster than the one before
+# work without a longer break than GAP_S after which every clock is up; a loss timed earlier does not count
+AWAKE_S = 0.4
+GAP_S = 0.5
+# work before the first timed call of a race that ``settle`` may repeat
 BURST_S = 0.08
-BURST_MAX_S = 0.2
+# a race that is still unsteady or implausible after this much work is not stored
+DOUBT_S = 1.0
 ROUNDS = 4
-# both halves of a race, and two races of one arm, agree within this factor
+# both halves of a race agree within this factor
 STEADY = 1.15
 # arms shorter than this are timed several calls at a time
 MIN_SAMPLE_MS = 0.5
 MAX_REPS = 8
-TRIES = 3
-# no further try starts once the tries after the first would take longer than this
-RETRY_S = 0.3
-# a race that kept the card busy this long raised its clocks by itself: a loss needs no second one
-SUSTAINED_MS = 300.0
+
+# card -> (start, end) of its unbroken timed work, in perf_counter seconds
+_WORK: dict = {}
 
 
 class Times(dict):
-    """Best ms per arm. ``steady``: both halves agree; ``busy_ms``: timed GPU work; ``settled``: may be stored."""
+    """Best ms per arm. ``steady``: both halves agree; ``awake_s``: unbroken work up to the last sample;
+    ``settled``: may be stored."""
 
     steady = True
     settled = True
-    busy_ms = 0.0
+    awake_s = math.inf
 
 
 def _agree(a: dict, b: dict) -> bool:
     return all(max(a[name], b[name]) <= STEADY * min(a[name], b[name]) for name in a)
 
 
+def _card() -> int:
+    import torch
+    try:
+        return int(torch.cuda.current_device())
+    except Exception:  # noqa: BLE001 -- no card (tests)
+        return -1
+
+
 def time_arms(
     fns: dict,
-    burst: bool = True,
+    burst_s: float = AWAKE_S,
     rounds: int = ROUNDS,
     stream: Any = None,
     check: Callable[[], None] = lambda: None,
 ) -> Times:
-    """Best CUDA-event ms per callable over ``rounds`` rounds in alternating order (A B, B A, ...), after a burst of
-    the same work. ``burst`` False: the caller has just timed other arms on this card. ``stream``: the arms' stream
-    (default: the current one). ``check`` runs before every sample and may raise to give up the race."""
+    """Best CUDA-event ms per callable over ``rounds`` rounds in alternating order (A B, B A, ...), once the card has
+    worked for ``burst_s`` without a break. ``stream``: the arms' stream (default: the current one). ``check`` runs
+    before every sample and may raise to give up the race."""
     import torch
 
-    busy = [0.0]
+    card = _card()
+
+    def awake() -> float:
+        start, end = _WORK[card]
+        return end - start
 
     def once(fn: Callable, calls: int) -> float:
         check()
+        now = time.perf_counter()
+        start, end = _WORK.get(card, (now, now))
+        if not 0.0 <= now - end <= GAP_S:
+            start = now
         a, b = torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True)
         a.record(stream) if stream is not None else a.record()
         for _ in range(calls):
             fn()
         b.record(stream) if stream is not None else b.record()
         b.synchronize()
-        ms = a.elapsed_time(b)
-        busy[0] += ms
-        return ms / calls
+        _WORK[card] = (start, time.perf_counter())
+        return a.elapsed_time(b) / calls
 
-    start, last, passes = time.perf_counter(), None, 0
-    while True:
+    passes = 0
+    while passes < 2 or awake() < burst_s:
         now = {name: once(fn, 1) for name, fn in fns.items()}
         passes += 1
-        spent = time.perf_counter() - start
-        level = last is not None and all(now[name] >= 0.9 * last[name] for name in now)
-        if passes >= 2 and (not burst or spent >= BURST_MAX_S or (spent >= BURST_S and level)):
-            break
-        last = now
     calls = {
         name: max(1, min(MAX_REPS, math.ceil(MIN_SAMPLE_MS / max(ms, 1e-6))))
         for name, ms in now.items()
@@ -86,7 +100,7 @@ def time_arms(
         for name in names if r % 2 == 0 else names[::-1]:
             half[name] = min(half.get(name, math.inf), once(fns[name], calls[name]))
     out = Times({name: min(halves[0][name], halves[1][name]) for name in names})
-    out.steady, out.busy_ms = _agree(*halves), busy[0]
+    out.steady, out.awake_s = _agree(*halves), awake()
     return out
 
 
@@ -97,26 +111,19 @@ def settle(
 ) -> Times:
     """Repeat ``measure(first)`` (flat ``{arm: ms}``) until its verdict may be stored, keeping each arm's best.
 
-    One steady race is enough when the new kernel wins everywhere (``wins``). A loss counts once a second race agrees
-    with it, or the race alone kept the card busy for ``SUSTAINED_MS``. An implausible or unsteady result is never
-    settled: it decides for this process only."""
+    One steady race is enough when the new kernel wins everywhere (``wins``): low clocks slow it down more. A loss
+    counts once the card has worked for ``AWAKE_S``. A result that is still implausible or unsteady after ``DOUBT_S``
+    of work is not settled: it decides for this process only."""
     best = Times()
-    spent = 0.0
-    for attempt in range(TRIES):
-        start = time.perf_counter()
-        got = measure(attempt == 0)
-        took = time.perf_counter() - start
-        again = attempt > 0 and _agree(got, best)
+    while True:
+        got = measure(not best)
         best = Times({name: min(ms, best.get(name, ms)) for name, ms in got.items()})
-        steady = getattr(got, "steady", True)
-        sure = again or getattr(got, "busy_ms", 0.0) >= SUSTAINED_MS
-        best.settled = steady and plausible(best) and (wins(best) or sure)
-        if best.settled:
-            break
-        spent += took if attempt else 0.0
-        if spent + took > RETRY_S:
-            break
-    return best
+        awake = getattr(got, "awake_s", math.inf)
+        best.settled = (
+            getattr(got, "steady", True) and plausible(best) and (wins(best) or awake >= AWAKE_S)
+        )
+        if best.settled or awake >= DOUBT_S:
+            return best
 
 
 __all__: list[Any] = ["Times", "settle", "time_arms"]

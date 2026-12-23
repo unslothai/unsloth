@@ -149,7 +149,7 @@ def _stored(found):
 
 
 @pytest.mark.parametrize("row", WRONG)
-@pytest.mark.parametrize("wake_ms", [30, 60, 100, 150])
+@pytest.mark.parametrize("wake_ms", [30, 100, 200, 330, 600])
 def test_a_race_that_starts_at_idle_clocks_still_picks_int8(monkeypatch, row, wake_ms):
     card = Card(monkeypatch, _waking(row, wake_ms, noise = 0.03, seed = wake_ms))
     found = card.race()
@@ -197,18 +197,23 @@ def test_noise_never_stores_a_wrong_pick(monkeypatch, seed):
 
 
 @pytest.mark.parametrize(
-    "cost",
-    [_fixed((1.6217, 0.7575, 0.1723, 0.1407)), _fixed(WRONG[10]), _fixed(REAL[1])],
-    ids = ["int8 wins", "disturbed", "int8 loses"],
+    "cost, limit",
+    [
+        (_fixed((1.6217, 0.7575, 0.1723, 0.1407)), 150.0),
+        (_fixed(REAL[1]), 500.0),
+        (_waking(WRONG[10], 330), 500.0),
+        (_fixed(WRONG[10]), 1200.0),
+    ],
+    ids = ["int8 wins", "int8 loses", "idle clocks", "disturbed"],
 )
-def test_the_race_stays_under_half_a_second(monkeypatch, cost):
+def test_the_race_stays_short(monkeypatch, cost, limit):
     card = Card(monkeypatch, cost)
     card.race()
-    assert card.now < 500.0
+    assert card.now < limit
 
 
 def test_a_slow_card_is_timed_once(monkeypatch):
-    """60 ms per call keeps the card busy by itself: a loss is believed without a second race."""
+    """60 ms per call wakes the card by itself: a loss is believed without a second race."""
     card = Card(monkeypatch, _fixed((55.0, 60.0, 5.0, 6.0)))
     found = card.race()
     assert found["min_tokens"] is None and _stored(found)
@@ -266,6 +271,38 @@ def test_a_long_race_is_stored_only_once_it_settles(monkeypatch, disk):
     calls = card.calls
     disk()
     assert D._race_wins(*args) and card.calls == calls
+
+
+def test_a_loss_at_low_memory_clock_is_not_stored_before_the_card_is_awake(monkeypatch, disk):
+    """The long races have no second size to compare with: only enough work tells a slow clock from a slow kernel."""
+    card = Card(
+        monkeypatch,
+        lambda name, tokens, now: 3.0
+        if now < 330 and name == "int8"
+        else 2.0
+        if name != "int8"
+        else 1.0,
+    )
+    assert D._race_wins(*KEY, lambda q, k, v: card.run("incumbent", q), NAME, 16384)
+
+
+def test_a_race_without_repeats_waits_for_every_clock(monkeypatch):
+    """The VAE races store their first result."""
+    from core.inference.diffusion_race_timing import time_arms
+
+    card = Card(monkeypatch, _waking(WRONG[10], 330))
+    x = torch.zeros(1, 4096)
+    fns = {name: (lambda name = name: card.run(name, x)) for name in ("incumbent", "int8")}
+    ms = time_arms(fns)
+    assert ms.steady and ms["int8"] < 0.6 * ms["incumbent"]
+    card.now += 200.0  # a short break: the clocks stay up
+    before = card.now
+    time_arms(fns)
+    assert card.now - before < 40.0
+    card.now += 5000.0  # idle again
+    before = card.now
+    time_arms(fns)
+    assert card.now - before > 400.0
 
 
 def test_a_race_can_be_given_up_between_two_calls(monkeypatch):
