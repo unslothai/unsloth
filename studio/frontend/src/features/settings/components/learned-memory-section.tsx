@@ -30,11 +30,14 @@ import {
   type LearnedMemory,
   requestLearnedMemory as requestMemory,
 } from "../api/learned-memory";
+import {
+  type MemoryDraft,
+  updateMemoryDrafts,
+  usePersonalizationDraftsStore,
+} from "../stores/personalization-drafts-store";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
-
-type MemoryDraft = { kind: "new" | "edit"; key: string; value: string };
 
 function newMemoryDraft(): MemoryDraft {
   return {
@@ -62,7 +65,15 @@ export function LearnedMemorySection() {
   const memoryScopeRequested = useSettingsDialogStore(
     (state) => state.memoryScopeRequested,
   );
-  const [projectId, setProjectId] = useState(memoryScopeRequested?.projectId ?? "");
+  const [draftScope] = useState(() =>
+    memoryScopeRequested
+      ? ""
+      : (Object.keys(usePersonalizationDraftsStore.getState().memories).at(-1) ??
+        ""),
+  );
+  const [projectId, setProjectId] = useState(
+    memoryScopeRequested?.projectId ?? draftScope,
+  );
   useEffect(() => {
     if (!memoryScopeRequested) return;
     setProjectId(memoryScopeRequested.projectId ?? "");
@@ -73,9 +84,15 @@ export function LearnedMemorySection() {
   >([]);
   useEffect(() => {
     void listChatProjects()
-      .then(setProjects)
+      .then((loaded) => {
+        setProjects(loaded);
+        // A draft can outlive its project.
+        if (!loaded.some((project) => project.id === draftScope)) {
+          setProjectId((id) => (id === draftScope ? "" : id));
+        }
+      })
       .catch(() => {});
-  }, []);
+  }, [draftScope]);
   return (
     <div ref={ref}>
       <SettingsSection
@@ -141,7 +158,12 @@ function MemoryEditor({
 }) {
   const factId = useId();
   const [memory, setMemory] = useState<LearnedMemory | null>(null);
-  const [draft, setDraft] = useState(newMemoryDraft);
+  // Untouched text stays here; the store holds only what was typed.
+  const [blank, setBlank] = useState(newMemoryDraft);
+  const typed = usePersonalizationDraftsStore((state) =>
+    state.memories[projectId]?.at(-1),
+  );
+  const draft = blank.kind === "edit" ? blank : (typed ?? blank);
   const [confirmClear, setConfirmClear] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -207,14 +229,26 @@ function MemoryEditor({
       setBusy(false);
     }
   }
+  function discardDraft(discarded: MemoryDraft) {
+    updateMemoryDrafts(projectId, (drafts) =>
+      drafts.filter(
+        ({ key, value }) =>
+          key !== discarded.key || value !== discarded.value,
+      ),
+    );
+    setBlank(newMemoryDraft());
+  }
   async function saveDraft() {
     if (await save({ key: draft.key, value: draft.value })) {
-      setDraft(newMemoryDraft());
+      discardDraft(draft);
     }
   }
   async function deleteMemory(key: string) {
-    if ((await save({ key, value: null })) && key === draft.key) {
-      setDraft(newMemoryDraft());
+    if (await save({ key, value: null })) {
+      updateMemoryDrafts(projectId, (drafts) =>
+        drafts.filter((other) => other.key !== key),
+      );
+      if (key === blank.key) setBlank(newMemoryDraft());
     }
   }
   const count = Object.keys(memory?.entries ?? {}).length;
@@ -285,7 +319,20 @@ function MemoryEditor({
               size="sm"
               disabled={busy}
               onClick={() => {
-                setDraft({ kind: "edit", key: entryKey, value: entry.value });
+                const kept = usePersonalizationDraftsStore
+                  .getState()
+                  .memories[projectId]?.find(({ key }) => key === entryKey);
+                if (kept) {
+                  updateMemoryDrafts(projectId, (drafts) => [
+                    ...drafts.filter((other) => other !== kept),
+                    kept,
+                  ]);
+                }
+                setBlank(
+                  kept
+                    ? newMemoryDraft()
+                    : { kind: "edit", key: entryKey, value: entry.value },
+                );
                 document.getElementById(factId)?.focus();
               }}
             >
@@ -330,9 +377,14 @@ function MemoryEditor({
           }
           value={draft.value}
           disabled={!memory || busy}
-          onChange={(event) =>
-            setDraft({ ...draft, value: event.target.value })
-          }
+          onChange={(event) => {
+            const next = { ...draft, value: event.target.value };
+            updateMemoryDrafts(projectId, (drafts) => [
+              ...drafts.filter(({ key }) => key !== next.key),
+              ...(next.kind === "edit" || next.value ? [next] : []),
+            ]);
+            if (blank.kind === "edit") setBlank(newMemoryDraft());
+          }}
         />
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <span className="text-xs tabular-nums text-muted-foreground">
@@ -346,7 +398,7 @@ function MemoryEditor({
               <Button
                 variant="ghost"
                 disabled={busy}
-                onClick={() => setDraft(newMemoryDraft())}
+                onClick={() => discardDraft(draft)}
               >
                 Cancel
               </Button>
@@ -408,7 +460,9 @@ function MemoryEditor({
               variant="destructive"
               onClick={() => {
                 void save({ clear: true }).then((saved) => {
-                  if (saved) setDraft(newMemoryDraft());
+                  if (!saved) return;
+                  updateMemoryDrafts(projectId, () => []);
+                  setBlank(newMemoryDraft());
                 });
               }}
             >
