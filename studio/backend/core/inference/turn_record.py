@@ -38,12 +38,8 @@ _CHARS_PER_TOKEN = 3.2
 _SUBJECT_KEYS = ("url", "query", "command", "path", "file_path", "code")
 
 _HEADER = (
-    "[Compacted to save room: {} earlier tool results of this request were removed and this "
-    "list replaces them.]"
-)
-_HEADER_ONE = (
-    "[Compacted to save room: 1 earlier tool result of this request was removed and this "
-    "list replaces it.]"
+    "[Compacted to save room: {} earlier tool result{} of this request {} removed and this "
+    "list replaces {}.]"
 )
 _QUOTES = "Exact quotes from the removed results that match the request:"
 _RECENT = "The newest removed results{cut}:"
@@ -540,7 +536,7 @@ def _render(
     recent: Sequence[_Recent] = (),
     searchable: bool = False,
 ) -> str:
-    out = [_HEADER.format(count) if count > 1 else _HEADER_ONE]
+    out = [_HEADER.format(count, *(("", "was", "it") if count == 1 else ("s", "were", "them")))]
     # The output of these is below, so their last line would only repeat it.
     listed = {**listed, **{part.source: lines[part.source].above for part in recent}}
     hidden = set(range(len(lines))) - set(listed) - {unit.source for unit in units}
