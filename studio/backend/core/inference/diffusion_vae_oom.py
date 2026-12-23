@@ -20,6 +20,8 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 
 OOM_RETRY_ENV = "UNSLOTH_VAE_OOM_RETRY"
 HOST_MARGIN_MIB = 2048
+# More free memory than when a batch did not fit, by this much: try it whole again.
+BATCH_RETRY_MIB = 256
 _SESSION_ATTR = "_unsloth_vae_oom_session"
 _PIPE_ATTR = "_unsloth_vae_oom_pipe"
 
@@ -877,6 +879,97 @@ def _climb(vae: Any, session: "DecodeSession", steps: list, attempt: Callable, s
     return False, None, None
 
 
+def _join_rows(parts: list) -> Any:
+    """One decode result from one-image results: a bare tensor, a tuple or a DecoderOutput, as the VAE returns it."""
+    import torch
+
+    first = parts[0]
+    if isinstance(first, torch.Tensor):
+        return torch.cat(parts)
+    if isinstance(first, tuple):
+        return (torch.cat([part[0] for part in parts]),)
+    return type(first)(sample = torch.cat([part.sample for part in parts]))
+
+
+class _BatchSplit:
+    """A batch that ran out of memory, decoded one image at a time with everything left on the card. Remembers that
+    batch shape, so a repeat skips the whole-batch try, until the pipeline, the resolution or the free memory changes."""
+
+    def __init__(self, vae: Any, stats: dict, logger: Any) -> None:
+        self.vae, self.stats, self.logger = vae, stats, logger
+        self.memo: Optional[tuple] = (
+            None  # (batch shape, pipeline ref, MiB free when it did not fit)
+        )
+
+    def _free_mib(self, z: Any) -> Optional[float]:
+        try:
+            from .diffusion_vae_tiling import _free_mib
+            return _free_mib(self.vae, z)[0]
+        except Exception:  # noqa: BLE001 - unreadable (or no CUDA card): nothing is remembered
+            return None
+
+    def remembers(self, z: Any) -> bool:
+        if self.memo is None:
+            return False
+        shape, pipe, floor = self.memo
+        now = tuple(getattr(z, "shape", ()))
+        if now[1:] != shape[1:] or pipe is not self.vae.__dict__.get(_PIPE_ATTR):
+            self.memo = None
+        elif now == shape:
+            free = self._free_mib(z)
+            if free is None or free > floor + BATCH_RETRY_MIB:
+                self.memo = None
+        return self.memo is not None and now == shape
+
+    def decode(
+        self,
+        inner: Callable,
+        z: Any,
+        args: tuple,
+        kwargs: dict,
+        known: bool = False,
+    ) -> Any:
+        """None when ``z`` is no batch or one image does not fit either."""
+        import torch
+
+        if getattr(z, "ndim", 0) < 4 or z.shape[0] < 2:
+            return None
+        rows, free = int(z.shape[0]), None
+        if not known:
+            _release_cache(z, self.vae)
+            free = self._free_mib(z)
+
+        def row(value: Any, i: int) -> Any:
+            batched = isinstance(value, torch.Tensor) and value.ndim and value.shape[0] == rows
+            return value[i : i + 1] if batched else value
+
+        try:
+            out = _join_rows(
+                [
+                    inner(row(z, i), *(row(a, i) for a in args), **{k: row(v, i) for k, v in kwargs.items()})
+                    for i in range(rows)
+                ]
+            )  # fmt: skip
+        except Exception as exc:  # noqa: BLE001
+            if not is_oom(exc):
+                raise
+            drop_tracebacks(exc)
+            self.stats["oom"] += 1
+            self.memo = None
+            return None
+        if free is not None:
+            self.memo = (tuple(z.shape), self.vae.__dict__.get(_PIPE_ATTR), free)
+        self.stats["recovered"] += 1
+        self.stats["recovered_by"] = "one_by_one"
+        if self.logger is not None:
+            self.logger.info(
+                "diffusion.vae_oom: %s decoded %d images one at a time (together they ran out of memory)",
+                type(self.vae).__name__,
+                rows,
+            )
+        return out
+
+
 _RETRY_LAYER = "vae_oom_retry"
 _SCOPE_LAYER = "vae_oom_scope"
 
@@ -921,7 +1014,7 @@ def install(
 
     def make_retry(inner: Callable, layer: Any) -> Callable:
         depth = [0]
-        too_big: set = set()  # batch shapes decoded one image at a time
+        split = _BatchSplit(vae, stats, logger)
 
         def _attempt(z: Any, args: tuple, kwargs: dict, tiled: bool) -> Any:
             prev = bool(getattr(vae, "use_tiling", False))
@@ -964,39 +1057,6 @@ def install(
                     # A later rewrap drops the scope; put it back on top for the next decode.
                     ensure_outermost(vae, logger)
 
-        def _one_by_one(z: Any, args: tuple, kwargs: dict) -> Any:
-            """A batch that ran out of memory, one image at a time (the VAE's own slicing) with everything left on the
-            card; None when it is no batch or one image does not fit either. A batch shape that needed it once is not
-            tried whole again on this VAE."""
-            if getattr(z, "ndim", 0) < 4 or z.shape[0] < 2:
-                return None
-            shape = tuple(z.shape)
-            if shape not in too_big:
-                _release_cache(z, vae)
-            try:
-                parts = [inner(one, *args, **kwargs) for one in z.split(1)]
-            except Exception as exc:  # noqa: BLE001
-                if not is_oom(exc):
-                    raise
-                drop_tracebacks(exc)
-                stats["oom"] += 1
-                too_big.discard(shape)
-                return None
-            import torch
-
-            too_big.add(shape)
-            plain = isinstance(parts[0], tuple)
-            images = torch.cat([part[0] if plain else part.sample for part in parts])
-            stats["recovered"] += 1
-            stats["recovered_by"] = "one_by_one"
-            if logger is not None:
-                logger.info(
-                    "diffusion.vae_oom: %s decoded %d images one at a time (together they ran out of memory)",
-                    type(vae).__name__,
-                    len(parts),
-                )
-            return (images,) if plain else type(parts[0])(sample = images)
-
         def _retrying(z: Any, args: tuple, kwargs: dict, holder: dict) -> Any:
             stats["calls"] += 1
             tiled_now = bool(getattr(vae, "use_tiling", False))
@@ -1017,8 +1077,8 @@ def install(
                 steps = steps[start + 1 :]
             else:
                 gate_owned = False
-                if tuple(getattr(z, "shape", ())) in too_big:
-                    out = _one_by_one(z, args, kwargs)
+                if split.remembers(z):
+                    out = split.decode(inner, z, args, kwargs, known = True)
                     if out is not None:
                         return out
                     _release_cache(z, vae)
@@ -1031,7 +1091,7 @@ def install(
                     drop_tracebacks(exc)
                     holder.setdefault("first_oom", exc)
                     stats["oom"] += 1
-                out = _one_by_one(z, args, kwargs)
+                out = split.decode(inner, z, args, kwargs)
                 if out is not None:
                     return out
                 if gate_owned:

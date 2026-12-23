@@ -2725,22 +2725,37 @@ def test_release_resident_groups_device_filter(monkeypatch):
 class _BatchVae(_VaeLike):
     """The decode's need grows with the images in the batch, as a real one."""
 
+    bare = False
+
+    def _free(self):
+        return self.budget.cap - self.budget.resident([*self.pipe_modules, self])
+
     def _decode(
         self,
         z,
+        temb = None,
         return_dict = True,
     ):
         self.seen.append(z.shape[0])
-        if (
-            self.budget.resident([*self.pipe_modules, self]) + self.untiled_need * z.shape[0]
-            > self.budget.cap
-        ):
+        assert temb is None or temb.shape[0] == z.shape[0]
+        if self.untiled_need * z.shape[0] > self._free():
             raise _FakeOOM()
         out = z.repeat_interleave(8, -1).repeat_interleave(8, -2)
+        if temb is not None:
+            out = out + temb.view(-1, 1, 1, 1)
+        if self.bare:
+            return out
         return types.SimpleNamespace(sample = out) if return_dict else (out,)
 
 
-def _batch_setup(need, cap):
+def _batch_setup(
+    monkeypatch,
+    need = 1000,
+    cap = 8192 + 4096 + 1500,
+):
+    from core.inference import diffusion_vae_tiling as T
+
+    monkeypatch.setattr(T, "_free_mib", lambda vae, z, cached = True: (vae._free(), 1.0))
     transformer = _on_card(8192)
     vae = _BatchVae(_Budget(cap), [transformer], need, need)
     vae.to(_CARD)
@@ -2749,40 +2764,79 @@ def _batch_setup(need, cap):
     return vae, pipe
 
 
-@pytest.mark.parametrize("return_dict", [True, False])
-def test_a_batch_that_runs_out_of_memory_is_decoded_one_image_at_a_time(monkeypatch, return_dict):
-    """Four images do not fit beside the denoiser, one does: nothing is moved off the card, same pictures."""
-    vae, pipe = _batch_setup(need = 1000, cap = 8192 + 4096 + 1500)
+def _seen(
+    vae,
+    batch,
+    side = 8,
+):
+    vae.seen.clear()
+    vae._decode(torch.ones(batch, 4, side, side))
+    return list(vae.seen)
+
+
+@pytest.mark.parametrize("kind", ["output", "tuple", "tensor", "temb"])
+def test_a_batch_that_runs_out_of_memory_is_decoded_one_image_at_a_time(monkeypatch, kind):
+    """Four images do not fit beside the denoiser, one does: nothing is moved, same pictures in the same order."""
+    vae, pipe = _batch_setup(monkeypatch)
+    vae.bare = kind == "tensor"
     moved = []
     monkeypatch.setattr(O, "_to_host", moved.append)
     z = torch.arange(4 * 4 * 8 * 8.0).reshape(4, 4, 8, 8)
-    out = vae._decode(z, return_dict = return_dict)
-    out = out.sample if return_dict else out[0]
-    assert torch.equal(out, z.repeat_interleave(8, -1).repeat_interleave(8, -2))
+    want = z.repeat_interleave(8, -1).repeat_interleave(8, -2)
+    temb = torch.arange(4.0) if kind == "temb" else None
+    out = vae._decode(z, temb, return_dict = kind != "tuple")
+    out = {"tuple": lambda: out[0], "tensor": lambda: out}.get(kind, lambda: out.sample)()
+    assert torch.equal(out, want if temb is None else want + temb.view(-1, 1, 1, 1))
     assert vae.seen == [4, 1, 1, 1, 1] and moved == []
     assert vae._unsloth_vae_oom_stats["recovered_by"] == "one_by_one"
 
 
-def test_a_batch_shape_that_ran_out_once_is_not_tried_whole_again():
-    vae, _pipe = _batch_setup(need = 1000, cap = 8192 + 4096 + 1500)
-    first = vae._decode(torch.ones(4, 4, 8, 8)).sample
-    vae.seen.clear()
-    assert torch.equal(vae._decode(torch.ones(4, 4, 8, 8)).sample, first)
-    assert vae.seen == [1, 1, 1, 1]
-    vae.seen.clear()
-    vae._decode(torch.ones(1, 4, 8, 8))
-    assert vae.seen == [1]  # other shapes are decoded as before
+def test_a_batch_shape_that_ran_out_once_is_not_tried_whole_again(monkeypatch):
+    vae, _pipe = _batch_setup(monkeypatch)
+    assert _seen(vae, 4) == [4, 1, 1, 1, 1]
+    assert _seen(vae, 4) == [1, 1, 1, 1]
+    assert _seen(vae, 1) == [1] and _seen(vae, 4) == [1, 1, 1, 1]
     # one image no longer fits: the whole ladder is there again
     vae.untiled_need = 2000
     vae.budget.cap = 4096 + 8000
-    vae.seen.clear()
-    assert vae._decode(torch.ones(4, 4, 8, 8)).sample.shape[0] == 4
-    assert vae.seen == [1, 4, 1, 4] and vae._unsloth_vae_oom_stats["recovered_by"] == "freed"
+    assert _seen(vae, 4) == [1, 4, 1, 4]
+    assert vae._unsloth_vae_oom_stats["recovered_by"] == "freed"
 
 
-def test_one_image_that_does_not_fit_still_frees_the_card():
-    vae, pipe = _batch_setup(need = 2000, cap = 4096 + 8000)
-    out = vae._decode(torch.ones(4, 4, 8, 8))
-    assert out.sample.shape[0] == 4
-    assert vae.seen == [4, 1, 4] and vae._unsloth_vae_oom_stats["recovered_by"] == "freed"
+@pytest.mark.parametrize("change", ["memory", "resolution", "pipeline", "unreadable"])
+def test_the_remembered_batch_shape_is_dropped(monkeypatch, change):
+    vae, _pipe = _batch_setup(monkeypatch)
+    _seen(vae, 4)
+    if change == "memory":
+        vae.budget.cap += O.BATCH_RETRY_MIB
+        assert _seen(vae, 4) == [1, 1, 1, 1]  # no more room than noise
+        vae.budget.cap += 4000
+        assert _seen(vae, 4) == [4] and _seen(vae, 4) == [4]
+        return
+    if change == "resolution":
+        _seen(vae, 1, side = 16)
+    elif change == "pipeline":
+        other = _Pipe(transformer = _pipe.components["transformer"], vae = vae)
+        assert O.install(vae, pipe = other)
+    else:
+        from core.inference import diffusion_vae_tiling as T
+        monkeypatch.setattr(T, "_free_mib", lambda *a, **k: None)
+    assert _seen(vae, 4) == [4, 1, 1, 1, 1]
+
+
+def test_joining_the_images_out_of_memory_still_frees_the_card(monkeypatch):
+    vae, _pipe = _batch_setup(monkeypatch, need = 2000, cap = 8192 + 4096 + 2500)
+
+    def full(parts):
+        raise _FakeOOM()
+
+    monkeypatch.setattr(O, "_join_rows", full)
+    assert _seen(vae, 4) == [4, 1, 1, 1, 1, 4]
+    assert vae._unsloth_vae_oom_stats["recovered_by"] == "freed"
+
+
+def test_one_image_that_does_not_fit_still_frees_the_card(monkeypatch):
+    vae, pipe = _batch_setup(monkeypatch, need = 2000, cap = 4096 + 8000)
+    assert _seen(vae, 4) == [4, 1, 4]
+    assert vae._unsloth_vae_oom_stats["recovered_by"] == "freed"
     assert _devices(pipe)["transformer"] == _CARD
