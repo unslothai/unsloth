@@ -129,6 +129,11 @@ export function DraftCard({ draft, only, suggested, pick, app, onAdded, onSignIn
   }
 
   const started = useRef(false);
+  // Closing the dialog cancels, like the button.
+  useEffect(() => () => {
+    run.current += 1;
+    started.current = false;
+  }, []);
   useEffect(() => {
     if (started.current || suggested || !only || app || draft.local || draft.use_oauth || draft.missing.length || draft.exists || draft.turned_off) return;
     started.current = true;
@@ -419,6 +424,8 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<Found | null>(null);
+  const [handled, setHandled] = useState<ReadonlySet<number>>(new Set());
+  const left = useRef(0);
   const [pick, setPick] = useState<ServerPick | null>(firstPick ?? null);
   const [folder, setFolder] = useState("");
   const [ready, setReady] = useState<{ server: McpServerConfig; checked: Promise<unknown> } | null>(null);
@@ -435,7 +442,11 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
       if (attempt.current !== mine) return;
       const nothing = next.kind === "apps" ? !next.drafts.length : !next.skills.length;
       if (nothing) setError(next.kind === "apps" ? next.errors.join("\n") || t("settings.connectors.nothingFound") : t("settings.connectors.noSkillsThere"));
-      else setFound(next);
+      else {
+        left.current = next.kind === "apps" ? next.drafts.length : 0;
+        setHandled(new Set());
+        setFound(next);
+      }
     } catch (cause) {
       if (attempt.current === mine) setError(errorText(cause));
     } finally {
@@ -485,6 +496,13 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
     else void readSkills(picked);
   }
 
+  /** Counted outside state: two cards can finish at once. */
+  function finish(index: number): boolean {
+    left.current -= 1;
+    setHandled((current) => new Set(current).add(index));
+    return left.current === 0;
+  }
+
   function clear() {
     attempt.current += 1;
     setBusy(false);
@@ -503,7 +521,7 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
   });
 
   if (ready) {
-    return <ServerReady {...ready} pick={pick} onTry={tryInChat} onSettings={() => onSettings(ready.server)} />;
+    return <ServerReady {...ready} pick={pick} onTry={(prompt) => tryInChat(prompt, ready.server.id)} onSettings={() => onSettings(ready.server)} />;
   }
 
   return (
@@ -626,28 +644,26 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
       {found?.kind === "apps" && (
         <>
           {found.drafts.map((draft, index) => {
+            if (handled.has(index)) return null;
             const app = pick ? null : listedApp(draft, lists.apps.catalog.filter((entry) => !lists.apps.addedIds.has(entry.id)));
             return (
               <DraftCard
-                key={`${draft.name}:${draft.url}:${index}`}
+                key={index}
                 draft={draft}
                 only={found.asked && found.drafts.length === 1}
                 pick={pick}
                 app={app && { name: app.name, id: app.id, open: () => lists.apps.onPick(app) }}
                 onAdded={(server, toolCount) => {
-                  const rest = found.drafts.filter((other) => other !== draft);
-                  const checked = onAdded(server, toolCount, rest.length === 0);
-                  if (rest.length) setFound({ ...found, drafts: rest });
-                  else if (server.is_enabled && toolCount !== null) setReady({ server, checked });
+                  const last = finish(index);
+                  const checked = onAdded(server, toolCount, last);
+                  if (last && server.is_enabled && toolCount !== null) setReady({ server, checked });
                 }}
                 onSignIn={(asked) => {
                   clear();
                   onSignIn(asked);
                 }}
                 onDismiss={() => {
-                  const rest = found.drafts.filter((other) => other !== draft);
-                  if (rest.length) setFound({ ...found, drafts: rest });
-                  else clear();
+                  if (finish(index)) clear();
                 }}
               />
             );

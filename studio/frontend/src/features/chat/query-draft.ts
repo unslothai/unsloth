@@ -24,6 +24,19 @@ export function seedQueryDraft(text: string, temporary: boolean): string {
   return nonce;
 }
 
+let serverForNewChat: string | null = null;
+
+// Kept out of the URL: a link from another page must not switch an app on.
+export function sendServerToNewChat(id: string): void {
+  serverForNewChat = id;
+}
+
+export function takeServerForNewChat(): string | null {
+  const id = serverForNewChat;
+  serverForNewChat = null;
+  return id;
+}
+
 const RESUME_KEY = "chat-query-resume";
 
 // A query chat interrupted by sign-in reopens after it; an account switch clears session storage.

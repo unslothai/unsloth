@@ -63,7 +63,7 @@ test("a pasted config that signs in keeps its headers and stays off when it says
 });
 
 test("words search the list, anything runnable or pasted is read instead", () => {
-  assert.deepEqual(["google drive", "npx foo", "a.example", "KEY=1 tool", "/bin/tool"].map(isSearch), [true, false, false, false, false]);
+  assert.deepEqual(["google drive", "npx foo", "a.example", "KEY=1 tool", "/bin/tool", "github-mcp-server stdio"].map(isSearch), [true, false, false, false, false, false]);
 });
 
 test("a listed app is matched by address or package, never by a lookalike", () => {

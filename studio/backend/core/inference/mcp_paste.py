@@ -132,20 +132,28 @@ _RUNNERS = {
     "docker run": (2, "Docker"),
     "podman run": (2, "Docker"),
 }
-_NAMES_PACKAGE = {"--package", "-p", "--from", "--spec"}
+_NAMES_PACKAGE = {"npm": {"--package", "-p"}, "PyPI": {"--from", "--spec"}, "Docker": set()}
 _TAKES_VALUE = {
-    "npm": {"--registry", "--cache", "-c", "--call", "-w", "--workspace"},
-    "PyPI": {
-        "--with",
-        "--python",
-        "--index-url",
-        "--index",
-        "--extra-index-url",
-        "--with-editable",
-    },
+    "npm": set("--registry --cache -c --call -w --workspace".split()),
+    "PyPI": set(
+        "-w --with --with-editable --with-requirements -p --python --index --default-index -i "
+        "--index-url --extra-index-url -f --find-links --env-file --cache-dir --config-file "
+        "--directory --project --prerelease --resolution --exclude-newer --pip-args".split()
+    ),
     "Docker": set(
         "-e --env --env-file -v --volume --mount --name --network --net -p --publish -u --user "
-        "-w --workdir --entrypoint --platform --pull -l --label --memory -m --cpus --add-host".split()
+        "-w --workdir --entrypoint --platform --pull -l --label --memory -m --cpus --add-host "
+        "--gpus --device --cap-add --cap-drop --security-opt --shm-size --tmpfs -h --hostname "
+        "--restart --runtime --dns --ulimit --log-driver".split()
+    ),
+}
+_ALONE = {
+    "npm": set(
+        "-y --yes --no-install -q --quiet --silent --prefer-offline --offline --bun".split()
+    ),
+    "PyPI": set("-q --quiet -v --verbose --isolated --no-cache --refresh --offline -U".split()),
+    "Docker": set(
+        "-i --interactive -t --tty -it -ti --rm -d --detach --init --read-only --privileged".split()
     ),
 }
 
@@ -165,11 +173,13 @@ def package(url: str) -> tuple[Optional[str], Optional[str]]:
     rest = iter(words[length:])
     for word in rest:
         flag, joined, value = word.partition("=")
-        if registry != "Docker" and flag in _NAMES_PACKAGE:
+        if flag in _NAMES_PACKAGE[registry]:
             word = value if joined else next(rest, "")
         elif word.startswith("-"):
             if not joined and flag in _TAKES_VALUE[registry]:
                 next(rest, None)
+            elif not joined and word not in _ALONE[registry]:
+                break  # Its value could pass for the package: no name is better than a wrong one.
             continue
         return re.sub(r"//[^/@]*@", "//", word) or None, registry
     return None, registry

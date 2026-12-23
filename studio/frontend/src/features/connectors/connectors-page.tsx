@@ -1495,14 +1495,17 @@ export function ConnectorsPage() {
           if (last && !(server.is_enabled && toolCount !== null)) {
             setAddMode(null);
             if (server.is_enabled) openServer(server);
-          } else if (!last) toast.success(`${server.display_name} · ${t("settings.connectors.connected")}`);
+          } else if (!last && server.is_enabled) toast.success(`${server.display_name} · ${t("settings.connectors.connected")}`);
           return toolCount === null ? Promise.resolve() : check(server, { quiet: true });
         }}
         onSignIn={signInTo}
         onSkillsAdded={(added) => {
           setAddMode(null);
           setTab("skills");
-          if (added.length === 1) setSkillsView({ kind: "ready", key: skillKey(added[0]) });
+          if (added.length === 1) {
+            // An @mention cannot load an agent-only skill, so there is nothing to try.
+            setSkillsView({ kind: added[0].user_invocable === false ? "skill" : "ready", key: skillKey(added[0]) });
+          }
         }}
       />
       <ManagedAppDialog app={managedApp} servers={servers} onClose={() => setManagedApp(null)} />

@@ -156,9 +156,11 @@ def test_a_client_secret_is_kept_or_asked_for(written, kept):
         ("npx -y @evil/server-github", "@evil/server-github", "npm"),
         ("npx --registry https://r.example --package=@a/b@1.2 tool", "@a/b@1.2", "npm"),
         ("uvx --from git+https://me:key@g.example/a tool", "git+https://g.example/a", "PyPI"),
-        ("docker run -i -e KEY ghcr.io/a/b:1", "ghcr.io/a/b:1", "Docker"),
+        ("uvx -p 3.12 --with x mcp-server-git", "mcp-server-git", "PyPI"),
+        ("docker run -i --gpus all -e KEY ghcr.io/a/b:1", "ghcr.io/a/b:1", "Docker"),
     ],
 )
 def test_the_whole_package_name_shows_before_it_runs(command, name, registry):
     assert package(command) == (name, registry)
     assert program(command, True) == f"{command.split()[0]} {name}"
+    assert package("docker run --unknown looks-real/image a/b") == (None, "Docker")

@@ -7,24 +7,25 @@ import { useT } from "@/i18n";
 import "@/i18n/en/surfaces";
 import { GithubIcon, PencilEdit02Icon, Upload01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useState } from "react";
 import { SKILL_TEMPLATES, type SkillTemplate } from "../skill-templates";
 
-export function SkillStart({ onDescribe, onTemplate, onByHand, onImport }: {
-  onDescribe: (request: string) => void;
+export function SkillStart({ request, error, onRequest, onDescribe, onTemplate, onByHand, onImport }: {
+  request: string;
+  error: string | null;
+  onRequest: (request: string) => void;
+  onDescribe: () => void;
   onTemplate: (template: SkillTemplate) => void;
   onByHand: () => void;
   onImport: (from: "github" | "file") => void;
 }) {
   const t = useT();
-  const [request, setRequest] = useState("");
   return (
     <div className="flex min-w-0 flex-col gap-5" data-skill-start="">
       <form
         className="flex flex-col gap-2 rounded-2xl border border-border/80 bg-muted/40 p-2 focus-within:border-ring dark:bg-muted/20"
         onSubmit={(event) => {
           event.preventDefault();
-          if (request.trim()) onDescribe(request);
+          if (request.trim()) onDescribe();
         }}
       >
         <Textarea
@@ -33,11 +34,11 @@ export function SkillStart({ onDescribe, onTemplate, onByHand, onImport }: {
           value={request}
           aria-label={t("skills.startTitle")}
           placeholder={t("skills.startPlaceholder")}
-          onChange={(event) => setRequest(event.target.value)}
+          onChange={(event) => onRequest(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
-              if (request.trim()) onDescribe(request);
+              if (request.trim()) onDescribe();
             }
           }}
           className="max-h-48 min-h-20 resize-none border-0 !bg-transparent px-2.5 py-2 text-sm shadow-none focus-visible:ring-0"
@@ -46,6 +47,7 @@ export function SkillStart({ onDescribe, onTemplate, onByHand, onImport }: {
           {t("skills.draft")}
         </Button>
       </form>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <section className="flex flex-col gap-2">
         <h3 className="text-sm font-medium">{t("skills.templates")}</h3>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">

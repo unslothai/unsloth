@@ -9,10 +9,12 @@ import { ArrowUp02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
+import { sendServerToNewChat } from "../query-draft";
 
 export function useTryInChat() {
   const navigate = useNavigate();
-  return (text: string) => {
+  return (text: string, serverId?: string) => {
+    if (serverId) sendServerToNewChat(serverId);
     useSettingsDialogStore.getState().closeDialog();
     void navigate({ to: "/chat", search: { q: text } });
   };

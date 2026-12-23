@@ -154,6 +154,8 @@ export function ChatSkillsDialog({
   const [writing, setWriting] = useState(false);
   const [writeError, setWriteError] = useState<string | null>(null);
   const [change, setChange] = useState("");
+  const [request, setRequest] = useState("");
+  const [template, setTemplate] = useState<DraftedSkill | null>(null);
   const [draft, setDraft] = useState<EditDraft | null>(null);
   const [manifests, setManifests] = useState<ReadonlyMap<string, SkillManifest>>(
     () => new Map(),
@@ -179,6 +181,8 @@ export function ChatSkillsDialog({
       setStarting(true);
       setWriteError(null);
       setChange("");
+      setRequest("");
+      setTemplate(null);
       setDraft(null);
       setEditing(false);
       setSourceDirty(false);
@@ -246,18 +250,20 @@ export function ChatSkillsDialog({
   const editable = selected !== null && isEditable(selected);
   const reading = view.kind === "skill" && selected !== null && !broken && !editing;
   const newStarted =
-    newDraft.name !== "" || newDraft.description !== "" || newDraft.instructions !== "";
-  const dirty = view.kind === "new" ? newStarted : draft !== null || sourceDirty;
+    newDraft !== template && (newDraft.name !== "" || newDraft.description !== "" || newDraft.instructions !== "");
+  const dirty = view.kind === "new" ? newStarted || request.trim() !== "" : draft !== null || sourceDirty;
   const busy = pending !== null || creating || exporting;
 
-  async function write(prompt: string, request: string) {
+  async function write(prompt: string, about: string, before: DraftedSkill | null) {
     const controller = new AbortController();
     drafting.current?.abort();
     drafting.current = controller;
     const taken = new Set(skills.map((skill) => skill.name));
+    let shown = false;
     const show = (text: string) => {
       if (drafting.current !== controller) return;
-      const drafted = parseSkillDraft(text, request);
+      shown = true;
+      const drafted = parseSkillDraft(text, about);
       setNewDraft({ ...drafted, name: freeSkillName(drafted.name, taken) });
     };
     setStarting(false);
@@ -270,6 +276,9 @@ export function ChatSkillsDialog({
       if (drafting.current === controller && !controller.signal.aborted) {
         setWriteError(describe(cause) ?? t("desktopStartup.somethingWrong"));
       }
+      // Half a rewrite must not replace the draft it started from.
+      if (before) setNewDraft(before);
+      else if (drafting.current === controller && !shown) setStarting(true);
     } finally {
       if (drafting.current === controller) {
         drafting.current = null;
@@ -278,13 +287,20 @@ export function ChatSkillsDialog({
     }
   }
 
-  function describeSkill(request: string) {
+  function describeSkill() {
     setNewDraft(EMPTY_DRAFT);
-    void write(draftPrompt(request), request);
+    void write(draftPrompt(request), request, null);
+  }
+
+  function backToStart() {
+    setNewDraft(EMPTY_DRAFT);
+    setTemplate(null);
+    setWriteError(null);
+    setStarting(true);
   }
 
   function revise() {
-    if (change.trim() && !writing) void write(revisePrompt(newDraft, change), newDraft.description);
+    if (change.trim() && !writing) void write(revisePrompt(newDraft, change), newDraft.description, newDraft);
   }
 
   function stopWriting() {
@@ -472,14 +488,23 @@ export function ChatSkillsDialog({
             </DialogHeader>
             <div className="hover-scrollbar min-h-0 min-w-0 max-h-[min(70dvh,680px)] -mr-7 overflow-y-auto pr-7 max-sm:flex-1 max-sm:max-h-none">
               <SkillStart
+                request={request}
+                error={writeError}
+                onRequest={setRequest}
                 onDescribe={describeSkill}
                 onTemplate={({ name, description, instructions, example }) => {
-                  setNewDraft({
+                  const drafted = {
                     name: freeSkillName(name, new Set(skills.map((skill) => skill.name))), description, instructions, example,
-                  });
+                  };
+                  setNewDraft(drafted);
+                  setTemplate(drafted);
+                  setWriteError(null);
                   setStarting(false);
                 }}
-                onByHand={() => setStarting(false)}
+                onByHand={() => {
+                  setWriteError(null);
+                  setStarting(false);
+                }}
                 onImport={onImport}
               />
             </div>
@@ -628,9 +653,8 @@ export function ChatSkillsDialog({
                       <Button type="button" variant="outline" disabled={creating} onClick={revise}>{t("skills.change")}</Button>
                     ) : (
                       <Button type="button" variant="ghost" disabled={creating} onClick={() => {
-                        setNewDraft(EMPTY_DRAFT);
-                        setWriteError(null);
-                        setStarting(true);
+                        if (newStarted) setConfirmingDiscard(() => backToStart);
+                        else backToStart();
                       }}>
                         {t("characters.editor.back")}
                       </Button>

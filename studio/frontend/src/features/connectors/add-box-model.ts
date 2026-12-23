@@ -38,7 +38,7 @@ const COMMANDS = /^(\$\s*)?(npx|bunx|uvx|uv|npm|pnpm|yarn|bun|deno|docker|podman
 
 export function isSearch(text: string): boolean {
   const typed = text.trim();
-  return typed.length <= 40 && !COMMANDS.test(typed) && !/[\n/\\{}[\]"=:<>|]|^[-$]|\s--?\w|\.\w/.test(typed);
+  return typed.length <= 40 && !COMMANDS.test(typed) && !/\bmcp-|-(mcp|server)\b/i.test(typed) && !/[\n/\\{}[\]"=:<>|]|^[-$]|\s--?\w|\.\w/.test(typed);
 }
 
 export function matchesWords(query: string, ...texts: string[]): boolean {
