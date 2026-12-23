@@ -141,13 +141,15 @@ def _up_to_its_break(raw: str) -> str:
     return raw[: max(len(kept), raw.rfind("\\n", len(kept)) + 2)]
 
 
-def _in_brief(value, limit: int):
+def _in_brief(value, limit: int, outlined: bool):
     """The same value with every long text in it in short."""
     if isinstance(value, str):
-        return _in_short(value, limit)
+        return _in_short(value, limit, outlined)
     if isinstance(value, dict):
-        return {key: _in_brief(item, limit) for key, item in value.items()}
-    return [_in_brief(item, limit) for item in value] if isinstance(value, list) else value
+        return {key: _in_brief(item, limit, outlined) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_in_brief(item, limit, outlined) for item in value]
+    return value
 
 
 def _with_last_string(value, text: str):
@@ -199,25 +201,36 @@ def _outline(text: str, limit: int) -> str:
     )
 
 
-def _in_short(text: str, limit: int) -> str:
+def _in_short(
+    text: str,
+    limit: int,
+    outlined: bool = True,
+) -> str:
     """The end of a text that goes on, and before it an outline of the rest: a model that sees only
     the end writes again what stood before."""
     if len(text) <= limit:
         return text
+    if not outlined:
+        return _from_line(text, limit)
     end = _from_line(text, limit - limit // 4)
     outline = _outline(text[: -len(end)], limit // 4)
     return f"{outline}\n{end}" if outline else _from_line(text, limit)
 
 
 def open_call(
-    calls: list[dict], text: str, *, render: Callable[[Optional[dict]], Optional[str]], limit: int
+    calls: list[dict],
+    text: str,
+    *,
+    render: Callable[[Optional[dict]], Optional[str]],
+    limit: int,
+    outlined: bool = True,
 ) -> Optional[tuple[str, list[dict]]]:
     """A cut reply in the model's own words, for it to go on with, and its calls as far as they
     count; None where nothing is written in the last one yet. A call that is ``asked`` for the value
     it ends in goes on in that. ``render`` gives the prompt that ends
     in one assistant message, or that asks for one. Of the value being written an outline and the
     last part are kept, of finished ones as much as leaves it half the room, all in ``limit``
-    characters."""
+    characters. Not ``outlined``, where the model wrote the outline off, only the last part is."""
     *whole, last = [{**call, "function": dict(call["function"])} for call in calls]
     # A value it is asked for may be empty. One the window cut there is begun again.
     asked = last.pop("asked", False)
@@ -233,9 +246,9 @@ def open_call(
         ``values`` each, 0 for as they are."""
         parsed = [*arguments, _parsed(raw + _CUT_HERE)]
         end = next(reversed(_strings(parsed[-1])))[: -len(_CUT_HERE)]
-        end = _in_short(end, size) if size else ""
+        end = _in_short(end, size, outlined) if size else ""
         if values:
-            parsed = _in_brief(parsed, values)
+            parsed = _in_brief(parsed, values, outlined)
         parsed[-1] = _with_last_string(parsed[-1], end + _CUT_HERE)
         message = {
             "role": "assistant",
@@ -275,7 +288,7 @@ def open_call(
     if shown and len(shown) > limit:
         # The format spells some characters with more than one.
         body = _strings(_parsed(raw + _CUT_HERE))[-1][: -len(_CUT_HERE)]
-        size = size * len(_in_short(body, size)) // (len(shown) - len(opening))
+        size = size * len(_in_short(body, size, outlined)) // (len(shown) - len(opening))
         shown = _as_written(raw, size, values)
     broken = _up_to_its_break(written_in)
     if shown and broken != raw:

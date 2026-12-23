@@ -440,6 +440,13 @@ def _module(part, functions = 9):
     )
 
 
+# Few functions, each long enough for an outline of them all to be short.
+_LONG = "".join(
+    f"def step_{n}(value):\n"
+    + "".join(f"    value = value + {n} * {k}  # one more line\n" for k in range(26))
+    + "    return value\n\n\n"
+    for n in range(14)
+)
 _TESTED = _module("first") + "def test_all():\n    assert step_1(1) == 2\n\n\ntest_all()\n"
 
 
@@ -668,24 +675,36 @@ def test_an_outline_the_model_copies_gets_into_no_file(monkeypatch, tmp_path, fi
     )
     # The lines that stand for others are gone, and the model goes on from before them.
     assert ran == [json.loads(raw)]
-    assert _open_text(payloads[2]).endswith("return value + 40\\n\\n\\n")
+    shown = _open_text(payloads[2])
+    assert shown.endswith("return value + 40\\n\\n\\n") and "lines…]" not in shown
 
 
-def test_a_reply_that_only_copies_the_outline_leaves_the_note(monkeypatch, tmp_path):
-    raw = json.dumps({"command": "cat > a.py <<'EOF'\n" + _module("first", 60)})
-    first = _pieces("terminal", raw, [raw.index("def step_40")])[0]
-    copy = "\\n\\n\\ndef step_0(value: int) -> int:  [\\u20266 lines\\u2026]\\n"
-    ran = []
-    payloads, _ = _run(
-        monkeypatch,
-        tmp_path,
-        [first, _reply("terminal", copy + '"}', "tool_calls"), _ANSWER],
-        ran = ran,
-    )
-    assert not ran and len(payloads) == 3
-    noted = payloads[2]["messages"][-1]["content"]
-    assert noted.startswith("This call did not run")
-    assert _saved(tmp_path, noted).rstrip().endswith("return value + 39")
+def test_a_reply_that_only_copies_the_outline_is_asked_once_more_without_it(monkeypatch, tmp_path):
+    raw = json.dumps({"command": "cat > a.py <<'EOF'\n" + _LONG})
+    cut = raw.index("def step_10")
+    first = _pieces("terminal", raw, [cut], tokens = 6000)[0]
+    head = {"index": 0, "id": "srv1", "type": "function"}
+    copy = "\\n\\n\\ndef step_0(value):  [\\u202628 lines\\u2026]\\n" + '"}'
+    second = [
+        _sse({"tool_calls": [{**head, "function": {"name": "terminal", "arguments": copy}}]}),
+        _finish("tool_calls"),
+        _usage(20),
+        _done(),
+    ]
+    for again in (False, True):
+        ran = []
+        last = second if again else _pieces("terminal", raw, [cut])[1]
+        payloads, _ = _run(
+            monkeypatch, tmp_path, [first, second, last, _ANSWER], ran = ran, window = 8192
+        )
+        shown = [_open_text(payload) for payload in payloads[1:3]]
+        assert ["lines…]" in text for text in shown] == [True, False]
+        if not again:
+            assert ran == [json.loads(raw)]
+            continue
+        noted = payloads[3]["messages"][-1]["content"]
+        assert not ran and noted.startswith("This call did not run")
+        assert _saved(tmp_path, noted).rstrip() == json.loads(raw[:cut] + '"}')["command"].rstrip()
 
 
 @pytest.mark.parametrize("ends", ["def step_1(value):\\n    return", '"}]}'])

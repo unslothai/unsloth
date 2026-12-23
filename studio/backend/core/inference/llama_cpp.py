@@ -63037,6 +63037,7 @@ class LlamaCppBackend:
         _live_branch_ids: set[int] = {id(message) for message in conversation}
         _projected = {}
         _open_reply: Optional[OpenReply] = None
+        _outlined = True
 
         def _new_to_branch(current: list[dict]) -> list[dict]:
             return [
@@ -63667,6 +63668,7 @@ class LlamaCppBackend:
                     prompt_tokens = prompt_tokens,
                     window = window,
                 ),
+                outlined = _outlined,
             )
             if opened is None:
                 return None
@@ -65707,14 +65709,18 @@ class LlamaCppBackend:
                         )
                         _own_words = before_the_outline(_last_call["arguments"], _shown_of_it)
                         if _own_words != _last_call["arguments"]:
-                            # It goes on from before the copy, or not at all if that is all it wrote.
+                            # It goes on from before the copy, once without an outline to copy.
                             _last_call["arguments"], _iter_finish_reason = _own_words, "length"
-                            _copied_alone = len(_own_words) <= _shown_of_it + 1
+                            _new_words = _own_words[_shown_of_it:].replace("\\n", "").strip()
+                            _copied_alone = not (_outlined or _new_words)
+                            _outlined = _copied_alone
                         elif _iter_finish_reason != "length" and not is_whole(
                             {"function": _last_call}
                         ):
                             # Taken up again, and still not written to its end.
                             _iter_finish_reason, _calls_go_on = "length", False
+                        else:
+                            _outlined = True
                         _open_reply = None
                     elif _resume_kind is not None:
                         _carried = len(_resumed_reasoning or trailing_assistant_text(conversation))
