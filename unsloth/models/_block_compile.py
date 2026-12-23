@@ -766,6 +766,8 @@ def _pack_padded_without_graphs():
     return bool(stats) and stats.get("compiled", 0) > 0 and stats.get("eager", 0) == 0
 
 
+ROWS_LONGEST_IS_PADDING = set()
+
 _BUCKET_PACKED_KEYS = (
     "packed_seq_lengths",
     "cu_seq_lens_q",
@@ -977,6 +979,9 @@ def bucket_training_inputs(
                 BUCKET_STATS["skipped"] += 1
                 return inputs
             out["packed_seq_lengths"] = torch.cat([lengths, lengths.new_tensor([extra])])
+            row = tuple(out["packed_seq_lengths"].tolist())
+            if extra > max(row[:-1]):
+                ROWS_LONGEST_IS_PADDING.add(row)
             for key in ("cu_seq_lens_q", "cu_seq_lens_k"):
                 cu = inputs.get(key)
                 if isinstance(cu, torch.Tensor) and cu.dim() == 1 and cu.numel() > 0:
