@@ -317,8 +317,8 @@ def _case(
             for n, p in model.named_parameters()
             if n.rsplit(".", 2)[-2] == "experts" and p.ndim == 3
         ]
-        # transformers 4 keeps one module per expert: its linears are sliced like any other.
-        assert stacks or not _transformers_5()
+        # transformers 4 stacks only the gpt-oss experts; the others are per-expert linears, sliced as such.
+        assert stacks or not (_transformers_5() or arch == "gpt_oss")
         for name, param in stacks:
             info = getattr(param, loading._PRELOAD)
             assert info["shape"][0] == experts, (name, info)
