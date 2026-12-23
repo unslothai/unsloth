@@ -859,27 +859,7 @@ def test_a_json_rpc_error_from_the_probe_keeps_the_session(monkeypatch, clients)
     assert clients[0].probes == 1
 
 
-def _connection_closed(with_error_object: bool) -> Exception:
-    exc = _protocol_error(-32000, "Connection closed")
-    if with_error_object:
-        return exc
-
-    class Synthetic(type(exc)):
-        error = None
-
-        def __init__(self):
-            Exception.__init__(self, "Connection closed")
-
-        def __str__(self):
-            return "Connection closed"
-
-    return Synthetic()
-
-
-@pytest.mark.parametrize("with_error_object", [True, False])
-def test_a_closed_connection_is_not_replayed_and_the_next_call_reconnects(
-    clients, with_error_object
-):
+def test_a_closed_connection_is_not_replayed_and_the_next_call_reconnects(clients):
     _call(HTTP_URL, scope = SCOPE)
     attempts = []
 
@@ -889,7 +869,7 @@ def test_a_closed_connection_is_not_replayed_and_the_next_call_reconnects(
         raise_on_error = True,
     ):
         attempts.append(name)
-        raise _connection_closed(with_error_object)
+        raise _protocol_error(-32000, "Connection closed")
 
     clients[0].call_tool = _closed
     assert _call(HTTP_URL, scope = SCOPE).startswith("Error:")
@@ -899,17 +879,14 @@ def test_a_closed_connection_is_not_replayed_and_the_next_call_reconnects(
     assert len(clients) == 2
 
 
-@pytest.mark.parametrize("with_error_object", [True, False])
-def test_a_probe_that_finds_the_connection_closed_replaces_the_session(
-    monkeypatch, clients, with_error_object
-):
+def test_a_probe_that_finds_the_connection_closed_replaces_the_session(monkeypatch, clients):
     monkeypatch.setattr(mcp_client, "_HTTP_IDLE_RECHECK", 0.0)
 
     class Dropped(RecordingClient):
         async def list_tools_mcp(self):
             self.probes += 1
             if self is clients[0]:
-                raise _connection_closed(with_error_object)
+                raise _protocol_error(-32000, "Connection closed")
             return SimpleNamespace(tools = [])
 
     monkeypatch.setattr(

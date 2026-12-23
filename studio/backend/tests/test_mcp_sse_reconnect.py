@@ -108,10 +108,12 @@ class _Server:
             self.proc.wait(15)
             raise RuntimeError(f"server died:\n{first}{self.proc.stdout.read()}")
         self.port = int(first.split()[1])
+        self._log = []
+        threading.Thread(target = self._drain, daemon = True).start()
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
-                raise RuntimeError(f"server died:\n{self.proc.stdout.read()}")
+                raise RuntimeError("server died:\n" + "".join(self._log))
             try:
                 socket.create_connection(("127.0.0.1", self.port), 0.5).close()
                 return
@@ -119,6 +121,10 @@ class _Server:
                 time.sleep(0.2)
         self.proc.kill()
         raise RuntimeError("server never came up")
+
+    def _drain(self) -> None:
+        # An unread pipe fills up and blocks the server.
+        self._log.extend(self.proc.stdout)
 
     def kill(self) -> None:
         self.proc.kill()
