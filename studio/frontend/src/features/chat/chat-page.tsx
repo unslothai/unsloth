@@ -211,6 +211,10 @@ import {
   clearAutoOpenedArtifacts,
   useChatArtifactsStore,
 } from "./artifacts/store";
+import {
+  applyTemporaryChatDefault,
+  newChatsStartTemporary,
+} from "./utils/temporary-chat-default";
 import { isKnownTextOnlySelection } from "./utils/model-vision-capability";
 import { McpServersDialogMount } from "./mcp-composer-button";
 import { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
@@ -2282,6 +2286,7 @@ function ProjectLanding({
       await deleteChatProject(projectId, { deleteFiles });
       notifyChatHistoryUpdated();
       useChatRuntimeStore.getState().setActiveProjectId(null);
+      applyTemporaryChatDefault();
       navigate({ to: "/chat", search: { new: createThreadNonce() } });
     } catch (err) {
       toast.error(translate("projectsPage.deleteProjectFailed"), {
@@ -3112,6 +3117,7 @@ export function ChatPage({
       .then((thread) => {
         if (canceled || thread) return;
         useChatRuntimeStore.getState().setActiveThreadId(null);
+        applyTemporaryChatDefault();
         toast.info(translate("chatPage.toast.chatNotFound"), {
           description: translate("chatPage.toast.chatNotFoundDescription"),
         });
@@ -3298,7 +3304,7 @@ export function ChatPage({
     const runtime = useChatRuntimeStore.getState();
     runtime.setActiveThreadId(null);
     runtime.setActiveProjectId(currentProjectId);
-    runtime.setIncognito(false);
+    runtime.setIncognito(!currentProjectId && newChatsStartTemporary());
     navigate({
       to: "/chat",
       search: currentProjectId
@@ -5124,6 +5130,7 @@ export function ChatPage({
   const exitCompare = useCallback(() => {
     // the composer and menu exit paths rely on the last non-compare view.
     const saved = viewBeforeCompareRef.current ?? lastNonCompareViewRef.current;
+    if (!saved?.thread && !saved?.project) applyTemporaryChatDefault();
     // direct compare URLs have no saved view, so return to a fresh chat.
     if (!saved) {
       navigate({ to: "/chat" });
