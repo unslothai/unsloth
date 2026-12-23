@@ -80,8 +80,9 @@ export function GitSignIn({
   const step = signInStep(account, refused);
   if (!step || !account || !(needed || waiting)) return null;
   const { code, error, install } = account;
-  const openWithCode = async () => {
-    if (code) await copy(code);
+  // Safari blocks a tab opened after an await.
+  const openWithCode = () => {
+    if (code) void copy(code);
     openExternalLink(DEVICE_PAGE);
   };
   return (
@@ -148,7 +149,7 @@ export function GitSignIn({
               type="button"
               variant="dark"
               size="xs"
-              onClick={() => void openWithCode()}
+              onClick={openWithCode}
             >
               {t("chatExtras.git.openWithCode")}
             </Button>
