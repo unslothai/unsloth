@@ -10953,7 +10953,6 @@ def _offload_groups(module: Any) -> list:
 
 
 def host_copied_ids(modules: Iterable[Any]) -> set:
-    """ids of the tensors in ``modules`` that a later pin of their offload group overwrites from a host copy."""
     return {
         id(t)
         for module in modules

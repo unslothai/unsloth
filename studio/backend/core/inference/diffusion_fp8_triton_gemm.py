@@ -30,17 +30,15 @@ _MIN_TRITON = (3, 2)
 _SKIP_RETRY_S = 30.0
 _SKIP_RETRY_MAX_S = 960.0
 
-# fp16 sums: only weights shift down (``acc16_weight``); shifting activation rows rounds their ordinary values away.
+# Only weights shift down: shifting activation rows rounds their ordinary values away.
 ACC16_ENV = "UNSLOTH_DIFFUSION_FP8_SHORT_SUMS"
 _ACC16_K = 128
-_ACC16_LIMIT = 64000.0  # of fp16's 65504: room for the rounding of the partial sums
-# (BLOCK_M, BLOCK_N, GROUP_M, warps, stages): fastest on an RTX 5090. Fixed: a race would store clock noise.
+_ACC16_LIMIT = 64000.0
+# Fixed, not autotuned: a race would store clock noise.
 _TILE16_SMALL = (128, 128, 8, 4, 4)
 _TILE16_LARGE = (256, 128, 8, 8, 3)
 _TILE16_ELEMS = 1 << 25
-_ACC16_CAPS = frozenset(
-    {(12, 0)}
-)  # measured faster on these; a set ACC16_ENV that is not an off word enables the rest
+_ACC16_CAPS = frozenset({(12, 0)})
 
 _LOCK = threading.RLock()
 _STATE: dict = {
@@ -241,7 +239,7 @@ if triton is not None:
         BLOCK_K: tl.constexpr,
         GROUP_M: tl.constexpr,
     ):
-        # a [M, K], w [N, K] row-major; K a multiple of BLOCK_K (no tail mask).
+        # K a multiple of BLOCK_K: no tail mask.
         pid = tl.program_id(0)
         num_m = tl.cdiv(M, BLOCK_M)
         num_n = tl.cdiv(N, BLOCK_N)
@@ -255,7 +253,7 @@ if triton is not None:
             a = a_desc.load([off_m, k * BLOCK_K])
             w = w_desc.load([off_n, k * BLOCK_K])
             acc += tl.dot(a, w.T, out_dtype = tl.float16).to(tl.float32)
-        # an fp16 sum overflowed (inf / NaN): repeat the tile in fp32, so an unshifted weight stays right.
+        # fp16 overflow (inf / NaN): repeat in fp32, so an unshifted weight stays right.
         if tl.max(tl.max(tl.where(tl.abs(acc) <= 3.0e38, 0, 1), axis = 1), axis = 0) != 0:
             acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.float32)
             for k in range(0, tl.cdiv(K, BLOCK_K)):
@@ -374,7 +372,7 @@ def _within(w: Any) -> bool:
 
 def _known(w: Any) -> Optional[bool]:
     ref, ok = _STATE["shifted"].get(int(w.data_ptr()), (None, None))
-    # A reused address keeps only a False: streamed weights get a new storage per onload and must not be read each time.
+    # A reused address keeps only a False: streamed weights get new storage per onload.
     return None if ok and ref.cdata != w.untyped_storage()._cdata else ok
 
 
@@ -384,7 +382,6 @@ def _note(w: Any, ok: bool) -> None:
 
 
 def weight_shifted(w: Any) -> bool:
-    """Whether no code sum of [N, K] ``w`` overflows fp16. Read once; unseen and inside a graph capture: False."""
     known = _known(w)
     if known is None:
         if _capturing(w.device):
@@ -962,7 +959,7 @@ def verify(index: int, output_dtype: Any) -> bool:
 # Accuracy check shapes (M, K, N): Flux-class token rows at 512^2 / 1024^2, attention / FF-out K.
 _ACC_SHAPES = ((512, 3072, 3072), (512, 9216, 3072), (4096, 3072, 3072), (4096, 9216, 3072))
 _ACC_RATIO = 1.05
-# Short sums: the multiply's own error may grow this much (the total keeps _ACC_RATIO), so a slightly wrong kernel fails.
+# Short sums: the multiply's own error may grow this much; the total keeps _ACC_RATIO.
 _ACC16_CODE_RATIO = 1.25
 # Absolute floor on the mean relative error vs fp64: 1/64 of half an ulp of the output dtype (bf16 2**-8, fp16
 # 2**-11). An fp32-level difference that small changes about 1 in 64 output roundings or fewer, by one ulp; a reduced
@@ -1126,7 +1123,6 @@ def verify_accuracy(index: int) -> bool:
 
 
 def _acc16_close(row: dict) -> bool:
-    """bf16 output vs fp64, two limits: total error (vs pre-fp8 values) and the multiply's own (vs unshifted codes)."""
     return bool(
         row["total_short"] <= _ACC_RATIO * row["total_fp32"]
         and row["codes_short"] <= _ACC16_CODE_RATIO * row["codes_fp32"]
