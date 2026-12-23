@@ -30,6 +30,7 @@ import {
   type ModelInventoryFormat,
   classifyUnslothSupport,
   hfApiToken,
+  isTextDiffusionLm,
   looksLikeLocalPath,
   matchTokens,
   modelSearchTerms,
@@ -126,11 +127,14 @@ function buildTrainModelVramViews(
       totalParams:
         result?.totalParams ??
         (parsedParamCount === null ? undefined : parsedParamCount * 1e9),
-      offloadRamGb: autoOffloads(
-        hubTrainingModelTypeFlags(id, result, undefined, undefined),
-      )
-        ? gpu.systemRamTotalGb
-        : 0,
+      // The text-diffusion loader cannot offload layers.
+      offloadRamGb:
+        !isTextDiffusionLm(id, result?.tags) &&
+        autoOffloads(
+          hubTrainingModelTypeFlags(id, result, undefined, undefined),
+        )
+          ? gpu.systemRamTotalGb
+          : 0,
     };
   });
   const fitMap = buildModelVramMap(models, trainingMethod, gpu);

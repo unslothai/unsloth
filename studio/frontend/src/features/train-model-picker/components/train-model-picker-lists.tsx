@@ -280,7 +280,7 @@ export function TrainModelHubList({
                   <TooltipContent side="left" className="max-w-xs break-all">
                     {id}
                     {fit && fit.est > 0 && gpuTotalGb != null && (
-                      <span className="mt-1 block text-ui-10">
+                      <span className="mt-1 block break-normal text-ui-10">
                         {exceeds || offloads
                           ? t("studio.modelPicker.vramNeeds", {
                               est: fit.est,

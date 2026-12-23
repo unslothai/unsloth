@@ -11,6 +11,7 @@ import { buildModelVramMap } from "../src/lib/vram.ts";
 import { registerStoreStubResolver } from "./helpers/kit.ts";
 
 registerStoreStubResolver();
+const { isTextDiffusionLm } = await import("../src/features/hub/lib/model-capabilities.ts");
 const { autoOffloads } = await import("../src/features/training/api/mappers.ts");
 
 const GPU = { available: true, memoryTotalGb: 8 };
@@ -59,4 +60,11 @@ test("each row is judged by its own model type", () => {
   }
   assert.equal(autoOffloads(config, {}, host("mlx")), false);
   assert.equal(autoOffloads(config, {}, host("rocm", true)), false);
+});
+
+test("text-diffusion models, whose loader cannot offload, are told apart by id or tag", () => {
+  assert.equal(isTextDiffusionLm("GSAI-ML/LLaDA-8B-Instruct"), true);
+  assert.equal(isTextDiffusionLm("me/finetune", ["Dream"]), true);
+  assert.equal(isTextDiffusionLm("unsloth/gemma-4-E4B-it", ["gemma4"]), false);
+  assert.equal(isTextDiffusionLm("unsloth/Qwen3.5-9B"), false);
 });
