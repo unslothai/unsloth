@@ -39967,7 +39967,9 @@ class LlamaCppBackend:
         if (
             _moe_switch(_HYBRID_KEEP_SWITCH) == "off"
             or _HYBRID_KEEP_ENV in env
-            or n_parallel != 1  # with more slots a helper request takes another one
+            # With more slots a helper request takes another one; extras' --parallel beats Studio's.
+            or n_parallel != 1
+            or _extra_args_n_parallel(cmd, env) != 1
             or len(sized) != 2
             or not sized[1].isdigit()
             or not 0 < int(sized[1]) < _LLAMA_CACHE_RAM_DEFAULT_MIB

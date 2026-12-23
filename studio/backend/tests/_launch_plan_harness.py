@@ -157,6 +157,12 @@ PROFILES = {
         "extra_args": ["--ctx-checkpoints", "26"],
     },
     "c80k_np2": {"ctx": 81920, "n_parallel": 2, "hybrid_keep_lib": True},
+    "c80k_user_np2": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "extra_args": ["--parallel", "2"],
+    },
     "txt16_kvr": {
         "cpus": 16,
         "phys": 16,

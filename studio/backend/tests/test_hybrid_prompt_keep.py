@@ -97,6 +97,7 @@ def plans(tmp_path_factory):
         for profile in ("c80k", "c80k_old", "c80k_off")
     ]
     cells += [_cell(Q4, 32, p, 25.4) for p in ("c80k_user_cache", "c80k_user_ckpt", "c80k_np2")]
+    cells.append(_cell(Q4, 32, "c80k_user_np2", 26))
     cells += [_cell(m, 32, p) for m in (IQ3, "gemma4_26b_a4b_q4kxl") for p in ("c80k", "c80k_old")]
     cells += [H.cell_from_id(f"cuda-win|{IQ3}|v16|g4|r32|{p}") for p in ("c80k", "c80k_old")]
     return H.plan_variants(tmp_path_factory.mktemp("hybrid_keep"), [(cells, {})])[0]
@@ -131,6 +132,7 @@ def test_user_values_and_two_slots_are_left_alone(plans):
     assert _row(plans, _cell(Q4, 32, "c80k_user_cache", 25.4)) == (900, 26, None)
     assert _row(plans, _cell(Q4, 32, "c80k_user_ckpt", 25.4)) == (831, 26, None)
     assert _row(plans, _cell(Q4, 32, "c80k_np2", 25.4))[2] is None
+    assert _row(plans, _cell(Q4, 32, "c80k_user_np2", 26)) == (385, 26, None)
 
 
 def test_a_drafter_reserve_is_not_part_of_a_saved_chat(plans):
