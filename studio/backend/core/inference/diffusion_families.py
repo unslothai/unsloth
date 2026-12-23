@@ -1415,7 +1415,6 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # No te_quant_auto: 3 of 4 ComfyUI templates keep this encoder bf16; int8/fp8 explicit.
         # Measured closer to fp32 encode; not FLUX.3 klein base or Krea 2.
         te_fp32_compute = True,
-        # LPIPS to the fp32 encode's image, 24 prompts: 0.050 -> 0.036.
         te_fp16_weights = (2560,),
         aliases = ("zimage", "z_image"),
         # LoRA training via the DiT trainer (bf16); defaults to the prequant nf4 repo for QLoRA
