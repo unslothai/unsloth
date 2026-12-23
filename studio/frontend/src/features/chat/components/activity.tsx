@@ -213,6 +213,8 @@ const ROW =
 const ROW_BUTTON =
   "peer flex min-h-menu-row min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none";
 
+const OPEN_CORNERS = "rounded-sm";
+
 function Elapsed({ id }: { id: string }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -286,13 +288,13 @@ const Row = memo(function Row({ item, tr }: { item: Item; tr: ActivityTranslate 
   const expandable = Boolean(item.detail);
   return (
     <li className="flex flex-col" data-activity-row={item.state}>
-      <div className={ROW}>
+      <div className={cn(ROW, open && OPEN_CORNERS)}>
         <button
           type="button"
           aria-expanded={expandable ? open : undefined}
           onClick={expandable ? () => setOpen(item.id, !open) : item.open}
           onMouseEnter={titleWhenCut(text)}
-          className={ROW_BUTTON}
+          className={cn(ROW_BUTTON, open && OPEN_CORNERS)}
         >
           <StateIcon item={item} />
           <span

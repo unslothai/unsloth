@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { classifyUnslothSupport } from "../src/features/hub/lib/unsloth-support.ts";
 import { ggufRepoParams } from "../src/lib/model-size.ts";
 

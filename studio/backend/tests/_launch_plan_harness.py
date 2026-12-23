@@ -107,6 +107,7 @@ PROFILES = {
     "pin_oi_lib_fp4_off": {"pin_oi_lib": True, "env": {"UNSLOTH_CPU_FP4_ROWS4": "off"}},
     # A build that reads every pin opt-in but predates the later fixes some rows ask for: no row marker bytes.
     "pin_oi_lib_nomark": {"pin_oi_lib": True, "pin_oi_no_markers": True},
+    "pin_oi_lib_no_keep": {"pin_oi_lib": True, "pin_oi_no_keep": True},
     "pin_oi_lib_loop_fix": {"pin_oi_lib": True, "pin_oi_loop_fix": True},
     "pin_oi_lib_loop_off": {
         "pin_oi_lib": True,
@@ -595,7 +596,8 @@ def cells(full = None):
     for profile in ("hip_cpu_miss_lib", "hip_cpu_miss_lib_on_nofix", "hip_cpu_miss_lib_on"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
     add("rocm-linux", "qwen4_35b_a3b_iq3xxs", 16, 4, 64, "hip_cpu_miss_lib")
-    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
+    for profile in ("pin_oi_lib", "pin_oi_lib_no_keep"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, profile)
     add("cuda-linux", "inkling2_mini_q4kxl_dspark", 24, 4, 32, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_fp4_off"):
         add("cpu-linux", "inkling2_mini_q4kxl", 0, 0, 32, profile)
@@ -727,6 +729,10 @@ def cells(full = None):
         add(group, ink_ds, 24, 4, 32)
     for group in ("rocm-linux", "cuda-linux"):
         add(group, ink_ds, 24, 4, 32, "mainline_off")
+    # A build with the Inkling slot keys must not trade serving slots for a little more context.
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (24, 32):
+            add(group, ink_ds, vram, 4, 32, "bigub_rows")
     # Muse Glimmer 1.5 (dense iSWA + mmproj) and NemoChonk (hybrid MoE, MTP sidecar) over the card sizes.
     for model in ("muse_glimmer_q4kxl", "nemochonk_95b_a7b_q4kxl"):
         for group in ("cuda-linux", "cuda-win"):
@@ -1951,6 +1957,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 if prof.get("pin_oi_no_markers")
                 else frozenset(m for row in L._PIN_OPT_INS for m in getattr(row, "markers", ()))
             )
+            if prof.get("pin_oi_no_keep"):
+                _oi_marks -= {getattr(L, "_KV_LEND_KEEP_MARKER", None)}
             if prof.get("pin_oi_loop_fix"):
                 _oi_marks |= {m for row in L._PIN_OPT_INS for m in getattr(row, "absent", ())}
             L._lib_has_bytes = lambda d, g, m, *a, **k: m in _oi_marks or _oi_has(d, g, m, *a, **k)

@@ -458,10 +458,11 @@ class FileHistory:
         snap,
         paths = None,
         complete = True,
+        still_running = False,
     ) -> Optional[int]:
         if token.done:
             return None
-        token.done = True
+        token.done = not still_running
         with self._lock:
             try:
                 checkpoint = self._transaction(
@@ -476,11 +477,15 @@ class FileHistory:
                     ),
                 )
             finally:
-                running = self._active.get(token.workdir, [])
-                if token in running:
-                    running.remove(token)
-                if not running:
-                    self._active.pop(token.workdir, None)
+                if still_running:
+                    # The user works on while it runs: its writes cannot be told apart from theirs.
+                    token.ambiguous = True
+                else:
+                    running = self._active.get(token.workdir, [])
+                    if token in running:
+                        running.remove(token)
+                    if not running:
+                        self._active.pop(token.workdir, None)
             if checkpoint is not None:
                 self._trim_chat(token.chat_id)
             return checkpoint
@@ -560,7 +565,8 @@ class FileHistory:
                 row[0]: (row[1], row[2])
                 for row in self._db.execute(
                     "SELECT fv.rel_path, fv.after_kind, fv.after_blob FROM file_versions fv"
-                    " JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.chat_id=? AND c.workdir=? ORDER BY c.id",
+                    " JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.chat_id=? AND c.workdir=?"
+                    " AND c.ambiguous=0 ORDER BY c.id",
                     (chat_id, workdir),
                 )
             }
@@ -874,10 +880,11 @@ def end_call(
     snap,
     paths = None,
     complete = True,
+    still_running = False,
 ) -> None:
     if token is None:
         return
     try:
-        store().end(token, snap, paths, complete)
+        store().end(token, snap, paths, complete, still_running)
     except Exception:
         logger.warning("file history: could not record a tool call", exc_info = True)

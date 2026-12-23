@@ -113,13 +113,14 @@ import {
 import { MAX_CHAT_IMAGE_BYTES } from "../image-normalize";
 import { decodeHtmlAttachmentBytes } from "../attachment-content";
 import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
-import { summaryOutputs } from "../lib/chat-summary";
+import { summaryOutputs, withoutFolderFiles } from "../lib/chat-summary";
 import { matchRanges } from "../lib/match-ranges";
 import {
   useActivitySidebar,
   useActivitySidebarFits,
 } from "../stores/activity-sidebar-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { useSideChatFileSessions } from "../stores/side-chat-files";
 import { userPromptPreview } from "../utils/rewind";
 import {
   CHAT_FILE_ICON_BUTTON,
@@ -153,8 +154,16 @@ export function ChatFilesBridge() {
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
   const projectId = useChatProjectScope();
   const threadId = remoteId ?? activeThreadId ?? undefined;
+  const { projects } = useChatProjects();
+  const ownFolder = projects.some(
+    ({ id, workingFolder }) => id === projectId && Boolean(workingFolder),
+  );
+  const edits = useChatEdits();
+  const folderSession = sandboxSessionIdFor(threadId, projectId);
+  const [found, setFound] = useState<ChatFile[]>([]);
+  const sideSessions = useSideChatFileSessions();
   const sessionKey = [
-    ...new Set([sandboxSessionIdFor(threadId, projectId), threadId]),
+    ...new Set([folderSession, threadId, ...sideSessions]),
   ]
     .filter((id): id is string => Boolean(id))
     .join("\u0000");
@@ -179,7 +188,7 @@ export function ChatFilesBridge() {
   }, [sessionKey]);
 
   // Tools write to the folder without always naming the file.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: uploads only triggers a re-list.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: uploads and side chat saves only trigger a re-list.
   useEffect(() => {
     if (!sessionKey || (running && listedKey.current === sessionKey)) {
       return;
@@ -201,12 +210,13 @@ export function ChatFilesBridge() {
     return () => {
       live = false;
     };
-  }, [sessionKey, running, uploads]);
+  }, [sessionKey, running, uploads, sideSessions]);
 
   const folders = listed?.key === sessionKey ? listed.folders : NO_FOLDERS;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new chat drops the last one's files at once.
   useEffect(() => {
+    setFound([]);
     useChatFiles.setState({ files: [] });
   }, [sessionKey]);
 
@@ -214,10 +224,20 @@ export function ChatFilesBridge() {
   useEffect(() => {
     const messages =
       settled ?? aui.thread().getState().messages.slice(0, settledCount);
-    return scheduleChatFiles(messages, folders, (files) =>
-      useChatFiles.setState({ files }),
-    );
+    return scheduleChatFiles(messages, folders, setFound);
   }, [aui, sessionKey, settled, settledCount, folders]);
+  useEffect(() => {
+    useChatFiles.setState({
+      files:
+        ownFolder && folderSession
+          ? withoutFolderFiles(
+              found,
+              folderSession,
+              new Set(edits.map(({ path }) => path)),
+            )
+          : found,
+    });
+  }, [found, ownFolder, folderSession, edits]);
   useEffect(() => () => useChatFiles.setState({ files: [] }), []);
 
   return null;
@@ -1075,7 +1095,7 @@ export function ChatFilesPanel() {
             <div className="p-3">
               <ProjectFilesPanel
                 projectId={projectId}
-                className="mt-0 rounded-none bg-transparent p-0"
+                className="mt-0 rounded-none bg-transparent p-0 dark:bg-transparent"
                 changedByChat={changedByChat(edits)}
                 refreshKey={`${turns}:${edits.reduce((sum, file) => sum + file.edits.length, 0)}`}
                 onOpenChange={(path, status) => {
@@ -1171,9 +1191,9 @@ export async function openProjectChange(
   );
 }
 
-export function openProjectFile(projectId: string, path: string): Promise<boolean> {
+export async function openProjectFile(projectId: string, path: string): Promise<boolean> {
   const sessionId = sandboxSessionIdFor(undefined, projectId) ?? "";
-  return openChatFile({
+  const opened = await openChatFile({
     id: `project:${path}`,
     name: path.split("/").pop() || path,
     kind: "file",
@@ -1181,6 +1201,10 @@ export function openProjectFile(projectId: string, path: string): Promise<boolea
     prompt: null,
     sandbox: { sessionId, name: path },
   }, { load: () => readProjectFile(projectId, path) });
+  const { activeTabId, fileViews, setFileView } = useBrowserStore.getState();
+  if (opened && activeTabId && fileViews[activeTabId]?.mode === "changes")
+    setFileView(activeTabId, { mode: "preview" });
+  return opened;
 }
 
 export function rereadProject(): void {
@@ -1314,20 +1338,7 @@ export function ActivityPages({
 }) {
   const files = useChatFiles((state) => state.files);
   const [view, setView] = useState<ChatFilesView>(DEFAULT_VIEW);
-  const projectId = useFilesProjectId();
-  const { projects } = useChatProjects();
-  const ownFolder = projects.some(
-    ({ id, workingFolder }) => id === projectId && Boolean(workingFolder),
-  );
-  const edits = useChatEdits();
-  const outputs = useMemo(
-    () =>
-      summaryOutputs(
-        files,
-        ownFolder ? new Set(edits.map(({ path }) => path)) : undefined,
-      ),
-    [files, ownFolder, edits],
-  );
+  const outputs = useMemo(() => summaryOutputs(files), [files]);
   const jump: JumpToMessage = (messageId, findTarget) => {
     onClose();
     requestJumpToMessage(messageId, findTarget);

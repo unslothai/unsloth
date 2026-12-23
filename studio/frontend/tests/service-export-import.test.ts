@@ -5,19 +5,17 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
 import { strToU8, zipSync } from "fflate";
-import { type ViteDevServer, createServer } from "vite";
+import type { ViteDevServer } from "vite";
 import type { ParsedConversation } from "../src/features/chat/types.ts";
 import { serviceExportToRecord } from "../src/features/chat/utils/service-export-import.ts";
 import { zipEntries } from "../src/features/chat/utils/zip-entries.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 let vite: ViteDevServer;
 let parseImportText: (text: string, filename: string) => ParsedConversation[];
 
 before(async () => {
-  vite = await createServer({
-    appType: "custom",
-    server: { middlewareMode: true },
-  });
+  vite = await createSsrServer();
   const loaded = await vite.ssrLoadModule("/src/features/chat/utils/chat-import.ts");
   parseImportText = loaded.parseImportText as typeof parseImportText;
 });
