@@ -126,7 +126,8 @@ def test_the_record_does_not_grow_with_the_number_of_resets():
 
     sizes = [len(shown(record, prompt)[0]) for prompt in prompts if shown(record, prompt)]
     assert resets >= 20 and all(len(shown(record, prompt)) <= 1 for prompt in prompts)
-    assert max(sizes) - min(sizes) < 40
+    # A quarter of the window, however much was removed.
+    assert max(sizes) <= 4 * 1024
     assert "Harbour fee: 412" in shown(record, prompts[-1])[0]
 
 
@@ -260,7 +261,7 @@ def test_a_heading_goes_with_the_passage_below_it_and_a_hashtag_does_not(gap):
 
     record, prompts, _ = loop("What is the ferry fare?", [page(100, 0, body), *reads(8)])
 
-    text = shown(record, prompts[-1])[0]
+    text = shown(record, prompts[-1])[0].partition("Other exact passages")[0]
     assert "] ## Prices\nFerry fare: 88 euros" in text and "#Barbie" not in text
 
 
@@ -287,6 +288,72 @@ def test_requests_in_other_languages_find_their_line(question, line):
     record, prompts, _ = loop(question, reads(10, {1: line}))
 
     assert line in shown(record, prompts[-1])[0]
+
+
+def _minutes(notes_each):
+    """A page of chapters. Each has one decision among notes that read alike."""
+    things = "lamp fence drain stove cellar pump ladder bench gutter hedge".split()
+    decided = {
+        "Harbour": "dredge the inner basin",
+        "Schools": "hire eleven music teachers",
+        "Roads": "close Miller Lane to lorries",
+        "Water": "replace the Oakfield pumping station",
+        "Culture": "lend the bronze heron to Tarnby",
+        "Housing": "sell the old barracks to a cooperative",
+    }
+    text = ""
+    for at, (chapter, what) in enumerate(decided.items()):
+        notes = [
+            f"{chapter}, note {n}: the {things[(n * 7 + at) % 10]} near number {n * 37 % 900} was "
+            f"looked at and comes up again in {n % 7 + 2} weeks.\n"
+            for n in range(1, notes_each)
+        ]
+        notes.insert(9 + 3 * at, f"After a long debate the board decided to {what}.\n")
+        text += f"## {chapter}\n" + "".join(notes)
+    return text, list(decided.values())
+
+
+@pytest.mark.parametrize("window", [4096, 8192])
+def test_a_request_that_names_nothing_gets_an_overview(window):
+    text, decided = _minutes(35 * window // 4096)
+    size = window // 3
+    parts = [page(at, at, text[at : at + size], len(text)) for at in range(0, len(text), size)]
+
+    question = f"Read {URL} and summarise it: one line for every chapter."
+    record, prompts, resets = loop(question, parts, context_length = window)
+
+    notes = shown(record, prompts[-1])[0]
+    last = json.dumps(prompts[-1])
+    assert resets and "Other exact passages from the removed results:" in notes
+    # Each of the last two pages can end in the middle of one.
+    assert sum(what in last for what in decided) >= 5
+
+
+@pytest.mark.parametrize("window", [4096, 32768])
+def test_a_newest_result_that_fills_the_prompt_leaves_room_for_a_short_list(window):
+    target = window - window // 4
+    numbers = "\n".join(map(str, range(1, 300)))
+    first = call(0, "terminal", numbers, command = "seq 1 299")
+    newest = call(1, "terminal", "x" * 4 * (target - 280), command = "cat big.txt")
+
+    record, prompts, resets = loop(
+        "Run seq 1 299, then cat big.txt.", [first, newest], context_length = window
+    )
+
+    notes = shown(record, prompts[-1])
+    assert resets == 1 and target - target // 16 < count(prompts[-1]) <= target
+    assert "1. terminal seq 1 299" in notes[0] and "] 299" not in notes[0]
+
+
+def test_the_newest_command_output_leaves_no_room_for_an_overview():
+    runs = [
+        call(n, "terminal", "".join(f"cc part{n}_{i}.c\n" for i in range(90)), command = f"make {n}")
+        for n in range(9)
+    ]
+    record, prompts, resets = loop("Build it.", runs)
+
+    notes = shown(record, prompts[-1])[0]
+    assert resets and "The newest removed results" in notes and "Other exact passages" not in notes
 
 
 def test_page_text_stays_quoted_tool_output():
