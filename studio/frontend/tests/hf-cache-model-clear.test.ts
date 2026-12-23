@@ -246,7 +246,7 @@ test("successful model Clear uses the Hub API's normal inventory refresh and lif
   });
   assert.deepEqual(
     events.splice(0).filter((event) => event.startsWith("deleted:")),
-    ["deleted:Org/A", "deleted:Org/B", "deleted:Org/Base"],
+    ["deleted:Org/Base", "deleted:Org/A", "deleted:Org/B"],
   );
   const run = drive({ remove: hub.deleteCachedModel });
   run.render().open();

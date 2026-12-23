@@ -477,12 +477,12 @@ export async function deleteCachedModel(
   try {
     await throwIfNotOk(response);
     discardDeletedModelInventoryHints(repoId, variant);
+    bumpInventoryVersion();
+    notifyModelDeleted(repoId);
     for (const copy of together) {
       discardDeletedModelInventoryHints(copy.repo_id);
       notifyModelDeleted(copy.repo_id);
     }
-    bumpInventoryVersion();
-    notifyModelDeleted(repoId);
   } catch (error) {
     // A group delete that stops midway has already removed some copies.
     if (together.length > 0) bumpInventoryVersion();
