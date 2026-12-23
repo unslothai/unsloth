@@ -3815,14 +3815,15 @@ class TestTheContextFloorFollowsThePlacementPath:
 class TestTheResolutionTriesOfflineFirst:
     """A repo already on disk must be priced offline, so resolution tries forced-offline first."""
 
-    def test_the_first_attempt_runs_under_forced_offline(self, tmp_path, monkeypatch):
+    def test_the_first_attempt_reads_only_the_cache(self, tmp_path, monkeypatch):
         gguf = _write_gguf(tmp_path, "qwen3", _GQA_FIELDS)
         seen = []
 
         import contextlib
 
         @contextlib.contextmanager
-        def _forced():
+        def _scope(offline):
+            assert offline
             seen.append("offline")
             yield True
 
@@ -3830,7 +3831,7 @@ class TestTheResolutionTriesOfflineFirst:
         monkeypatch.setitem(
             __import__("sys").modules,
             "utils.utils",
-            SimpleNamespace(force_hf_offline = _forced),
+            SimpleNamespace(hub_scope = _scope),
         )
         cfg = SimpleNamespace(identifier = "org/cached", gguf_file = gguf, is_gguf = True)
         monkeypatch.setattr(ri.ModelConfig, "from_identifier", staticmethod(lambda **kw: cfg))
@@ -3856,14 +3857,15 @@ class TestTheResolutionTriesOfflineFirst:
         import contextlib
 
         @contextlib.contextmanager
-        def _forced():
+        def _scope(offline):
+            assert offline
             yield True
 
         monkeypatch.setattr(ri, "_estimate_target_is_on_this_disk", lambda ident: True)
         monkeypatch.setitem(
             __import__("sys").modules,
             "utils.utils",
-            SimpleNamespace(force_hf_offline = _forced),
+            SimpleNamespace(hub_scope = _scope),
         )
         monkeypatch.setattr(ri.ModelConfig, "from_identifier", staticmethod(_from_identifier))
         ri._estimate_config_cache.clear()
