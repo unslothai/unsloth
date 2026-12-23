@@ -2196,12 +2196,29 @@ def _json_response(parts: list[bytes]) -> Response:
     return Response(content = b"".join(parts), media_type = "application/json")
 
 
+def _agent_session(thread: Optional[dict]) -> Optional[str]:
+    """The sandbox session of a conversation the agent writes; None for Chat's own."""
+    from core.inference.tools import project_session_id
+
+    if not thread or not thread.get("projectId") or not thread_system_project(thread["id"]):
+        return None
+    return project_session_id(thread["projectId"])
+
+
+def _shown_message(message: dict, agent_session: Optional[str]) -> dict:
+    return chat_display.card_message(message, agent_session) if agent_session else message
+
+
 @router.get("/threads/{thread_id}/messages", response_model = ChatMessageListResponse)
 def get_thread_messages(thread_id: str, current_subject: str = Depends(get_current_subject)):
-    if get_chat_thread(thread_id) is None:
+    thread = get_chat_thread(thread_id)
+    if thread is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    session = _agent_session(thread)
     parts = [b'{"messages":']
-    _append_messages_json(parts, [ChatMessage(**m) for m in list_chat_messages(thread_id)])
+    _append_messages_json(
+        parts, [ChatMessage(**_shown_message(m, session)) for m in list_chat_messages(thread_id)]
+    )
     parts.append(b"}")
     return _json_response(parts)
 
@@ -2226,9 +2243,11 @@ def delta_thread_messages(
     """The thread's message ids in list order, plus only the messages that are not in `known` as
     they are now, with their digests: the reader keeps the rest from its earlier answer. With
     view=display, a thread the server writes has long tool results cut to a preview."""
-    if get_chat_thread(thread_id) is None:
+    thread = get_chat_thread(thread_id)
+    if thread is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
-    display = payload.view == "display" and bool(thread_system_project(thread_id))
+    session = _agent_session(thread)
+    display = payload.view == "display" and session is not None
     held: dict[str, bytes] = {}
 
     def have(message_id: str, digest: str) -> bool:
@@ -2244,6 +2263,7 @@ def delta_thread_messages(
         have = have if display else None,
     )
     for row in changed:
+        row = _shown_message(row, session)
         if display:
             row = chat_display.trimmed_message(row)
         encoded = _MESSAGE_JSON.dump_json(ChatMessage(**row), by_alias = True)
@@ -2448,12 +2468,13 @@ def get_thread_message(
     message_id: str,
     current_subject: str = Depends(get_current_subject),
 ):
-    if get_chat_thread(thread_id) is None:
+    thread = get_chat_thread(thread_id)
+    if thread is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     message = get_chat_message(thread_id, message_id)
     if message is None:
         raise HTTPException(status_code = 404, detail = f"Message {message_id} not found")
-    return ChatMessage(**message)
+    return ChatMessage(**_shown_message(message, _agent_session(thread)))
 
 
 @router.get("/threads/{thread_id}/messages/{message_id}/tool-results/{tool_call_id}")
@@ -2464,6 +2485,8 @@ def get_thread_tool_result(
     current_subject: str = Depends(get_current_subject),
 ):
     message = get_chat_message(thread_id, message_id)
+    if message is not None:
+        message = _shown_message(message, _agent_session(get_chat_thread(thread_id)))
     found = chat_display.tool_result(message, tool_call_id) if message is not None else None
     if found is None:
         raise HTTPException(status_code = 404, detail = "Tool result not found")

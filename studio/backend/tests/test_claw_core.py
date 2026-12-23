@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import io
 import json
 import os
 import stat
@@ -349,6 +351,35 @@ def test_history_messages_merge_owner_turns_and_replay_tools():
     ]
     assert prompt.has_tool_history(messages)
     assert prompt.history_messages(thread, with_tools = False) == [messages[0], messages[-1]]
+
+
+def test_a_viewed_image_is_replayed_as_an_image_and_never_as_text():
+    from core.inference import mcp_images
+
+    buffer = io.BytesIO()
+    Image.effect_noise((64, 64), 90).save(buffer, "PNG")
+    data = base64.b64encode(buffer.getvalue()).decode()
+    marked = "\n__MCP_IMAGES__:" + json.dumps([{"data": data, "mimeType": "image/png"}])
+    call = {"type": "tool-call", "toolCallId": "c", "toolName": "view_image", "argsText": "{}"}
+    thread = _thread(
+        [
+            ("user", "look", None),
+            ("assistant", [{**call, "result": "cat.png" + marked}, *_say("A cat.")], None),
+            ("user", "again", None),
+        ]
+    )
+    history_sent = prompt.history_messages(thread)
+    assert history_sent[2]["content"] == "cat.png" + marked
+    assert prompt.history_messages(thread) == history_sent
+    promoted: list = []
+    seeing = mcp_images.promote_history(history_sent, vision = True, promoted_out = promoted)
+    blind = mcp_images.promote_history(history_sent, vision = False)
+    assert len(promoted) == 1 and seeing[2]["content"] == blind[2]["content"] == "cat.png"
+    assert data[:40] not in json.dumps(blind)
+    texts = [
+        p.get("text", "") for m in seeing if isinstance(m["content"], list) for p in m["content"]
+    ]
+    assert texts and not any(data[:40] in text for text in texts)
 
 
 def test_replayed_tool_calls_are_verbatim_and_valid_json():
