@@ -15,11 +15,12 @@ import threading
 import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import lru_cache
+from functools import lru_cache, wraps
 from typing import Any, Callable
 
 from utils.cpu_threads import fit_threads_to_affinity, runtime_capped_openblas_loaded
 from utils.hardware.hardware import DeviceType, get_device
+from utils.process_lifetime import forks_wait
 from utils.transformers_dtype import dtype_kwargs
 from utils.utils import hf_env_offline
 
@@ -575,6 +576,35 @@ def _route_linears_through_onednn(model) -> int:
     return len(linears)
 
 
+# On the CPU a batch of long texts takes seconds, and starting a tool waits for it. Eight at a time
+# are no slower; short texts keep the library's batch.
+_CPU_BATCH = 8
+_SHORT_TEXT_CHARS = 400
+
+
+def _on_cpu(model) -> bool:
+    return getattr(getattr(model, "device", None), "type", "cpu") == "cpu"
+
+
+def _batch_kwargs(model, texts) -> dict:
+    long = any(isinstance(t, str) and len(t) > _SHORT_TEXT_CHARS for t in texts)
+    return {"batch_size": _CPU_BATCH} if long and _on_cpu(model) else {}
+
+
+def _let_forks_wait(model) -> None:
+    """Each batch of an encode, not the whole of it: starting a tool waits for one batch at most."""
+    forward = getattr(model, "forward", None)
+    if forward is None or not _on_cpu(model):
+        return
+
+    @wraps(forward)
+    def gated(*args, **kwargs):
+        with forks_wait():
+            return forward(*args, **kwargs)
+
+    model.forward = gated
+
+
 def _get(model_name: str | None = None):
     """Cached SentenceTransformer, (re)loading on a name change. Loaded in fp16 on an
     accelerator for a ~1.5x speedup at negligible accuracy loss, fp32 on CPU; see ``_load_dtype``
@@ -663,6 +693,7 @@ def _get(model_name: str | None = None):
                 finally:
                     _emit_load_reports(report)
             _route_linears_through_onednn(_model)
+            _let_forks_wait(_model)
             _name = name
             if download_pending:
                 # Retire only once the model is constructed: retiring earlier let a failed construction fall through
@@ -712,6 +743,7 @@ def _st_encode(
                     normalize_embeddings = normalize,
                     convert_to_numpy = True,
                     show_progress_bar = False,
+                    **_batch_kwargs(model, texts),
                 )
         finally:
             os.environ["TOKENIZERS_PARALLELISM"] = "false"

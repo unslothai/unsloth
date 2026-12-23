@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import signal
 import sys
+import contextlib
 import contextvars
 import functools
 import threading
@@ -384,6 +385,77 @@ if hasattr(os, "register_at_fork"):
         before = _suspend_native_caches,
         after_in_parent = _resume_native_caches_in_parent,
         after_in_child = _resume_native_caches_in_child,
+    )
+
+
+_FORK_WAIT_SECONDS = 60.0
+
+
+class _ForkGate:
+    """OpenBLAS stops its worker threads before a fork. A product another thread is computing then never
+    ends, and neither does the fork, which holds the GIL: the whole process stands still."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._computing = 0
+        self._forks = 0
+        self._mine = threading.local()
+
+    @contextlib.contextmanager
+    def computing(self):
+        depth = getattr(self._mine, "depth", 0)
+        if not depth:
+            with self._changed:
+                # A waiting fork goes first, or a loop of small steps would never let it in.
+                self._changed.wait_for(lambda: not self._forks, _FORK_WAIT_SECONDS)
+                self._computing += 1
+        self._mine.depth = depth + 1
+        try:
+            yield
+        finally:
+            self._mine.depth = depth
+            if not depth:
+                with self._changed:
+                    self._computing -= 1
+                    self._changed.notify_all()
+
+    def before_fork(self) -> None:
+        with self._changed:
+            self._forks += 1
+            free = getattr(self._mine, "depth", 0) or self._changed.wait_for(
+                lambda: not self._computing, _FORK_WAIT_SECONDS
+            )
+        if not free:
+            import logging
+            logging.getLogger(__name__).warning(
+                "Starting a process while a matrix product has been running for %.0f s.",
+                _FORK_WAIT_SECONDS,
+            )
+
+    def after_fork(self) -> None:
+        with self._changed:
+            self._forks = max(0, self._forks - 1)
+            self._changed.notify_all()
+
+
+_fork_gate = _ForkGate()
+
+
+def forks_wait():
+    """Around a matrix product on the CPU: a fork in another thread starts after it."""
+    return _fork_gate.computing()
+
+
+def _fresh_fork_gate() -> None:
+    global _fork_gate
+    _fork_gate = _ForkGate()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before = lambda: _fork_gate.before_fork(),
+        after_in_parent = lambda: _fork_gate.after_fork(),
+        after_in_child = _fresh_fork_gate,
     )
 
 

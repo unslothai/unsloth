@@ -18,6 +18,8 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 
+from utils.process_lifetime import forks_wait
+
 from . import hnsw_runtime, vec_ann
 
 logger = logging.getLogger(__name__)
@@ -248,7 +250,8 @@ def _search_entry(np, entry: _Entry, vector, fetch: int):
     store = entry.store
     f = min(int(fetch), n)
     if n <= _BLOCK:
-        scores = store.mat[:n] @ q
+        with forks_wait():
+            scores = store.mat[:n] @ q
         idx = _top(np, scores, f)
         best = scores[idx]
     else:
@@ -258,7 +261,8 @@ def _search_entry(np, entry: _Entry, vector, fetch: int):
         # Running top-f: scratch is O(block + fetch), not O(scope).
         for s0 in range(0, n, _BLOCK):
             out = buf[: min(n, s0 + _BLOCK) - s0]
-            np.matmul(store.mat[s0 : s0 + len(out)], q, out = out)
+            with forks_wait():
+                np.matmul(store.mat[s0 : s0 + len(out)], q, out = out)
             part = _top(np, out, min(f, len(out)))
             idx = np.concatenate([idx, part + s0])
             best = np.concatenate([best, out[part]])

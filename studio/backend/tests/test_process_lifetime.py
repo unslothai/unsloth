@@ -10,6 +10,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -666,3 +667,142 @@ def test_an_older_process_lifetime_still_gets_the_parent_death_binding(monkeypat
     native_path_leases.run_without_native_path_secret(lambda: None)
 
     assert calls == ["bind"]
+
+
+_FORK_WHILE_SEARCHING = """
+import subprocess, sys, threading, time
+sys.path.insert(0, {backend!r})
+import numpy as np
+from core.rag import vec_cache
+
+rows = np.random.rand(200_000, 384).astype("float32")
+store = vec_cache._Store.__new__(vec_cache._Store)
+store.mat, store.rowids, store.ids = rows, np.arange(len(rows)), range(len(rows))
+entry = type("Entry", (), {{"n": len(rows), "store": store}})()
+searches, stop = [0], threading.Event()
+
+
+def search():
+    while not stop.is_set():
+        vec_cache._search_entry(np, entry, rows[0], 5)
+        searches[0] += 1
+
+
+worker = threading.Thread(target = search, daemon = True)
+worker.start()
+forks, end = 0, time.monotonic() + 4
+while time.monotonic() < end:
+    subprocess.run(["true"], preexec_fn = lambda: None, check = True)
+    forks += 1
+stop.set()
+worker.join(20)
+print("searched", searches[0] > 5, "forked", forks > 5, "ended", not worker.is_alive())
+"""
+
+
+def test_starting_a_tool_during_a_document_search_does_not_freeze_the_backend():
+    """OpenBLAS stops its threads before a fork: a product in another thread and the fork then never end."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("needs a fork and a threaded OpenBLAS")
+    pytest.importorskip("numpy")
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _FORK_WHILE_SEARCHING.format(backend = str(_BACKEND))],
+        stdout = subprocess.PIPE,
+        stderr = subprocess.STDOUT,
+        text = True,
+        env = {**os.environ, "OPENBLAS_NUM_THREADS": "4"},
+        start_new_session = True,
+    )
+    try:
+        out, _ = proc.communicate(timeout = 60)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        pytest.fail("the process stands still")
+    assert "searched True forked True ended True" in out, out
+
+
+_forks = pytest.mark.skipif(not hasattr(os, "register_at_fork"), reason = "no fork here")
+
+
+def _fork():
+    subprocess.run([sys.executable, "-c", ""], preexec_fn = lambda: None, check = True)
+
+
+class _SlowModel:
+    device = None
+
+    def __init__(self, seconds):
+        self.seconds, self.seen, self.started = seconds, [], threading.Event()
+
+    def forward(self, batch):
+        self.started.set()
+        time.sleep(self.seconds)
+        self.seen.append(batch)
+        return batch
+
+
+@_forks
+def test_forks_wait_for_one_batch_of_the_embedder():
+    from core.rag import embeddings
+
+    model = _SlowModel(0.4)
+    embeddings._let_forks_wait(model)
+    encode = threading.Thread(target = lambda: [model.forward(k) for k in range(20)], daemon = True)
+    encode.start()
+    assert model.started.wait(10)
+    both = [threading.Thread(target = _fork, daemon = True) for _ in range(2)]
+    [t.start() for t in both]
+    [t.join(30) for t in both]
+    assert (
+        1 <= len(model.seen) <= 6
+    ), "a fork waits for the batch in flight, not for the whole encode"
+    encode.join(30)
+    assert model.seen == list(range(20))
+    assert (pl._fork_gate._computing, pl._fork_gate._forks) == (0, 0)
+
+
+@_forks
+def test_a_fork_from_inside_a_product_does_not_wait_for_itself():
+    start = time.monotonic()
+    with pl.forks_wait(), pl.forks_wait():
+        _fork()
+    assert time.monotonic() - start < 30
+    assert (pl._fork_gate._computing, pl._fork_gate._forks) == (0, 0)
+
+
+@_forks
+def test_a_fork_starts_after_the_bound_and_says_so(monkeypatch, caplog):
+    monkeypatch.setattr(pl, "_FORK_WAIT_SECONDS", 0.3)
+    entered, leave = threading.Event(), threading.Event()
+
+    def compute():
+        with pl.forks_wait():
+            entered.set()
+            leave.wait(30)
+
+    worker = threading.Thread(target = compute, daemon = True)
+    worker.start()
+    assert entered.wait(10)
+    _fork()
+    leave.set()
+    worker.join(30)
+    assert "while a matrix product has been running" in caplog.text
+    assert (pl._fork_gate._computing, pl._fork_gate._forks) == (0, 0)
+
+
+def test_long_texts_are_embedded_eight_at_a_time_on_the_cpu_only():
+    from core.rag import embeddings
+
+    class Device:
+        def __init__(self, type):
+            self.type = type
+
+    model = _SlowModel(0)
+    model.device = Device("cpu")
+    assert embeddings._batch_kwargs(model, ["short", "x" * 2000]) == {"batch_size": 8}
+    assert embeddings._batch_kwargs(model, ["short"] * 64) == {}
+    model.device = Device("cuda")
+    assert embeddings._batch_kwargs(model, ["x" * 2000]) == {}
+    embeddings._let_forks_wait(model)
+    assert "forward" not in vars(model)
