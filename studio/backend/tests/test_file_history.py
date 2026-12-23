@@ -997,6 +997,24 @@ def test_text_goes_back_into_a_folder_the_chat_replaced_with_a_file(chat):
     assert report.errors == [] and report.deleted == ["copy.md", "folder"]
     assert (workdir / "folder" / "notes.md").read_text(encoding = "utf-8") == "one\nby hand\n"
 
+    undo = _rewind(history, [report.undo_turn_id])
+    assert undo.errors == [] and (workdir / "folder").read_text(encoding = "utf-8") == "x"
+    assert (workdir / "copy.md").read_text(encoding = "utf-8") == "one\nby hand\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses symlinks")
+def test_only_an_empty_folder_of_the_workspace_makes_way_for_a_file(chat):
+    workdir, _history = chat
+    outside = workdir.parent / "outside"
+    for folder in (outside / "empty", workdir / "used" / "empty", workdir / "bare" / "empty"):
+        folder.mkdir(parents = True)
+    (workdir / "used" / "mine.txt").write_text("mine\n", encoding = "utf-8")
+    (workdir / "link").symlink_to(outside)
+    for rel in ("link", "link/empty", "used", "bare"):
+        file_history._remove_empty_folder(str(workdir), rel)
+    assert (outside / "empty").is_dir() and (workdir / "used" / "empty").is_dir()
+    assert not (workdir / "bare").exists()
+
 
 def test_a_file_deleted_by_hand_and_made_again_is_left_alone(chat):
     workdir, history = chat
