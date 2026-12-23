@@ -125,6 +125,11 @@ _load_every_command = not _windows_studio_mutation_entry and (
 )
 del _cli_args
 
+# Before any command module: several import studio.backend at module level.
+from unsloth_cli._studio_package import use_own_studio_package as _use_own_studio_package
+
+_use_own_studio_package()
+
 if _load_every_command:
     from unsloth_cli.commands.train import train
     from unsloth_cli.commands.inference import inference

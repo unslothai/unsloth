@@ -546,6 +546,9 @@ class _HookState:
         # Decided per loss: graphs may switch off between policy and reference; padded vs packed rounds differently.
         self.bucket = _packed_bucket() if varlen else None
         self.pending = []
+        # By the ids of (input_ids, attention_mask); the tensors are kept, so no id is reused while this loss runs.
+        self.shared_layouts = {}
+        self.packed_layouts = {}
 
 
 def _neftune_active(causal_lm):
@@ -618,6 +621,13 @@ def _pre_hook(module, args, kwargs):
         if state.pair_share:
             DECLINED_COUNT += 1
         return _varlen_pre(module, state, kwargs)
+    # TRL >= 1.0 gives the reference pass the policy's very tensors: reading lengths again waits for the policy pass.
+    key = (id(input_ids), id(attention_mask))
+    if key in state.shared_layouts:
+        return _shared_kwargs(state, state.shared_layouts[key][0], kwargs)
+    if key in state.packed_layouts:
+        DECLINED_COUNT += 1
+        return _varlen_pre(module, state, kwargs)
     _LAST_SIZED = None
     min_saved = None
     cost = []
@@ -656,6 +666,11 @@ def _pre_hook(module, args, kwargs):
         ):
             COST_DECLINED_COUNT += 1
         return _varlen_pre(module, state, kwargs)
+    state.shared_layouts[key] = (layout, input_ids, attention_mask)
+    return _shared_kwargs(state, layout, kwargs)
+
+
+def _shared_kwargs(state, layout, kwargs):
     new_kwargs = dict(kwargs)
     new_kwargs["input_ids"] = layout.flat_ids
     new_kwargs["position_ids"] = layout.position_ids
@@ -679,19 +694,24 @@ def _packed_bucket():
 
 
 def _varlen_pre(module, state, kwargs):
-    if state.bucket is None or getattr(module, _varlen_pack._UNSAFE, False):
-        return None
-    try:
-        layout = _varlen_pack.build_varlen_layout(
-            kwargs["input_ids"],
-            kwargs["attention_mask"],
-            max_row_length = _segment_cap(state.causal_lm),
-            bucket = state.bucket,
-        )
-    except Exception as exc:
-        _log(f"varlen layout failed ({exc!r}); padded forward")
-        layout = None
-    if layout is None:
+    input_ids, attention_mask = kwargs["input_ids"], kwargs["attention_mask"]
+    key = (id(input_ids), id(attention_mask))
+    layout = None
+    if key in state.packed_layouts:
+        layout = state.packed_layouts[key][0]
+    elif state.bucket is not None:
+        try:
+            layout = _varlen_pack.build_varlen_layout(
+                input_ids,
+                attention_mask,
+                max_row_length = _segment_cap(state.causal_lm),
+                bucket = state.bucket,
+            )
+        except Exception as exc:
+            _log(f"varlen layout failed ({exc!r}); padded forward")
+    if state.varlen:
+        state.packed_layouts[key] = (layout, input_ids, attention_mask)
+    if layout is None or getattr(module, _varlen_pack._UNSAFE, False):
         return None
     state.pending.append(("varlen", layout, kwargs))
     return (), _varlen_pack.packed_kwargs(kwargs, layout)

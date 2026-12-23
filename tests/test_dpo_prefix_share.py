@@ -752,6 +752,29 @@ def _hooked_qwen_sized_backbone():
     return lm
 
 
+def test_the_reference_pass_shares_without_reading_lengths_again(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "0")
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "0")
+    backbone = _hooked_qwen_sized_backbone().model
+    rng = random.Random(3)
+    ids, am, _ = _batch(
+        [_rand_tokens(rng, 40) for _ in range(2)],
+        [_rand_tokens(rng, 5), _rand_tokens(rng, 9)],
+        [_rand_tokens(rng, 7), _rand_tokens(rng, 4)],
+    )
+    build, built = dps.build_pair_layout, []
+    monkeypatch.setattr(
+        dps, "build_pair_layout", lambda *args, **kwargs: built.append(1) or build(*args, **kwargs)
+    )
+    engaged = dps.ENGAGED_COUNT
+    policy = backbone(input_ids = ids, attention_mask = am)[0]
+    reference = backbone(input_ids = ids, attention_mask = am)[0]
+    assert len(built) == 1 and dps.ENGAGED_COUNT - engaged == 2
+    assert torch.equal(reference, policy)
+    backbone(input_ids = ids.clone(), attention_mask = am)
+    assert len(built) == 2
+
+
 def test_cost_probe_runs_only_for_a_batch_that_would_share(monkeypatch):
     # The GEMM probe costs memory (and time) on the first batch: a batch the token gates already
     # decline must never run it; a batch that passes them runs it once.
