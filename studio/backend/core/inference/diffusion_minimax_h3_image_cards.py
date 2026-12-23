@@ -5,8 +5,8 @@
 
 One card rebuilds the encoder from its file and rereads most of it from disk for every new prompt. With a second card
 the encoder is loaded once (at the first prompt, as before) and stays: as many layers as fit live on the second card,
-the rest stream to it from host copies, made while the first image is denoised (:class:`EncoderFill`). The first card gets the encoder's room back
-for DiT blocks, so fewer of them take host RAM."""
+the rest stream to it from host copies, made while the first image is denoised (:class:`EncoderFill`). The first card
+gets the encoder's room back for DiT blocks, so fewer of them take host RAM."""
 
 from __future__ import annotations
 
@@ -314,7 +314,8 @@ def stream_encoder_layers(
 ) -> Any:
     """Stream ``layers[resident:]`` to the second card from host copies that stay between prompts: pinned up to the
     pin budget, then plain ones, both only while ``HOST_FLOOR_GB`` of RAM stays free, asked again before every layer
-    (another program may grow meanwhile); the rest off the file for each prompt. File pages alone do not last: Kaggle rereads every one of them although the RAM is there."""
+    (another program may grow meanwhile); the rest off the file for each prompt. File pages alone do not last: Kaggle
+    rereads every one of them although the RAM is there."""
     from . import diffusion_minimax_h3_image as h3i
     from .diffusion_memory import _pin_budget_mib
     from .diffusion_offload_prefetch import stream_module_list
