@@ -805,6 +805,13 @@ const tokenStyle = (
   return { style, hasBackground };
 };
 
+export const lineForeground = (
+  foreground: ReturnType<typeof fenceLineForeground>,
+): { className?: string; style?: CSSProperties } =>
+  foreground
+    ? styledSpan(TOKEN_CLASS, { "--sdm-c": foreground.light, "--shiki-dark": foreground.dark })
+    : {};
+
 /** One line of a fence; `line` is never mutated after commit, so the shallow memo holds. */
 export const FenceLine = memo(function FenceLine({
   line,
@@ -852,16 +859,16 @@ export const FenceLine = memo(function FenceLine({
   );
 });
 
-const FenceTokenChunk = memo(function FenceTokenChunk({
+export const FenceTokenChunk = memo(function FenceTokenChunk({
   tokens,
   foreground,
   start,
-  highlighted,
+  highlighted = Number.POSITIVE_INFINITY,
 }: {
   tokens: readonly FenceToken[];
   foreground: ReturnType<typeof fenceLineForeground>;
   start: number;
-  highlighted: number;
+  highlighted?: number;
 }) {
   return <>{(highlighted >= tokens.length ? tokens : tokens.slice(0, highlighted)).map((token, index) => {
     if (foreground?.inherited[start + index]) return token.content;

@@ -258,6 +258,14 @@ def safe_torch_swap():
         ):
             if name in sys.modules:
                 mp.setattr(sys.modules[name], start, lambda logger = None: False)
+        # Answers kept for the whole process: neither torch may read the other's (both name the CPU and its dtypes
+        # alike), and the fake one has no pinned kernels to ask for.
+        from core.inference import diffusion_attention, diffusion_sdpa_pin
+
+        mp.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
+        mp.setattr(
+            diffusion_sdpa_pin, "_KNOWN", dict.fromkeys(diffusion_sdpa_pin._OPERATORS, False)
+        )
         yield
 
 

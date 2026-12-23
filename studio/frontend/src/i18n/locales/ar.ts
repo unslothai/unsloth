@@ -3898,9 +3898,11 @@ export const ar = {
         description:
           "استخدم النموذج المحمّل في تطبيق Claude Desktop. يؤدي الاتصال إلى إعادة تشغيل Claude.",
         disconnect: "قطع الاتصال",
+        open: "فتح",
         quitBody:
           "يجب إغلاقه للتبديل. ستفقد أي شيء لم ترسله.",
         quitTitle: "Claude Desktop مفتوح",
+        stateChanged: "تغيّرت حالة الاتصال. حاول مرة أخرى.",
       },
       dryRun: {
         title: "المعاينة دون تشغيل",
@@ -4059,6 +4061,10 @@ export const ar = {
       turnNavigationDescription: "اعرض رسائلك كشريط على الحافة اليسرى للمحادثات الطويلة. مرّر المؤشر لمعاينة جولة، وانقر للانتقال إليها، وأضف إشارات مرجعية للعثور عليها لاحقًا.",
       composerPosition: "موضع حقل الكتابة",
       composerPositionDescription: "مكان حقل الكتابة عند بدء محادثة جديدة، من أعلى الصفحة إلى أسفلها.",
+      temporaryByDefault: "بدء الدردشات الجديدة كدردشات مؤقتة",
+      temporaryByDefaultDescription: "إبقاء الدردشات الجديدة خارج سجلك حتى تحفظها.",
+      temporaryByDefaultHint:
+        "ينطبق على «دردشة جديدة» وعند فتح Unsloth. تظل الدردشات داخل مشروع أو قسم في الشريط الجانبي والدردشات مع الشخصيات محفوظة. يمكنك إيقافه لدردشة واحدة من زر الدردشة المؤقتة في الأعلى.",
       projectAttachments: "مشاركة الملفات عبر المشروع",
       projectAttachmentsDescription:
         "أتِح مرفقات الدردشة الجديدة لكل دردشة في المشروع.",
@@ -4567,6 +4573,10 @@ export const ar = {
       accessFullHint: "يمكنه استخدام واجهة Unsloth البرمجية كاملة، بما في ذلك تحميل النماذج وتنزيلها وحذفها",
       accessInferenceHint: "يمكنه الدردشة مع النماذج المحمّلة وعرضها، لكنه لا يستطيع تحميل النماذج أو إلغاء تحميلها أو تنزيلها أو تغيير الإعدادات",
       accessInferenceBadge: "الاستدلال",
+      accessSwitchAllow: "السماح بتبديل النموذج",
+      accessSwitchHint: "يمكنه أيضًا تحميل نموذج آخر تم تنزيله عندما يسمّيه الطلب، ما دام خيار «تبديل النموذج حسب الطلب» مفعّلًا",
+      accessSwitchStop: "إيقاف تبديل النموذج",
+      accessSwitchBadge: "الاستدلال + التبديل",
       accessError: "تعذّر تغيير صلاحية هذا المفتاح",
       createTokenHint: "إنشاء توكن باسم \"{name}\"",
       defaultTokenName: "توكن جديد {n}",

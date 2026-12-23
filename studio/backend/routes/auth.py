@@ -787,6 +787,7 @@ async def change_password(
 
 
 def _row_to_api_key_response(row: dict) -> ApiKeyResponse:
+    access = row.get("access") or storage.API_KEY_ACCESS_FULL
     return ApiKeyResponse(
         id = row["id"],
         name = row["name"],
@@ -796,9 +797,9 @@ def _row_to_api_key_response(row: dict) -> ApiKeyResponse:
         expires_at = row.get("expires_at"),
         is_active = bool(row["is_active"]),
         purpose = row.get("purpose"),
-        access = storage.API_KEY_ACCESS_INFERENCE
-        if row.get("access") not in (None, storage.API_KEY_ACCESS_FULL)
-        else storage.API_KEY_ACCESS_FULL,
+        access = access
+        if access in storage.API_KEY_ACCESS_LEVELS
+        else storage.API_KEY_ACCESS_INFERENCE,
     )
 
 

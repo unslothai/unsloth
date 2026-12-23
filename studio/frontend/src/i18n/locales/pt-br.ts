@@ -3919,9 +3919,11 @@ export const ptBR = {
         description:
           "Use o modelo carregado no app Claude Desktop. Conectar reinicia o Claude.",
         disconnect: "Desconectar",
+        open: "Abrir",
         quitBody:
           "Ele precisa ser encerrado para alternar. Tudo o que você não enviou será perdido.",
         quitTitle: "O Claude Desktop está aberto",
+        stateChanged: "A conexão mudou. Tente novamente.",
       },
       dryRun: {
         title: "Visualizar sem iniciar",
@@ -4077,6 +4079,10 @@ export const ptBR = {
       turnNavigationDescription: "Mostra suas mensagens como uma barra na borda esquerda de chats longos. Passe o cursor para ver um turno, clique para ir até ele e marque turnos para encontrá-los depois.",
       composerPosition: "Posição da caixa de texto",
       composerPositionDescription: "Onde a caixa de texto fica ao começar uma nova conversa, do topo da página até embaixo.",
+      temporaryByDefault: "Iniciar novos chats como temporários",
+      temporaryByDefaultDescription: "Novos chats ficam fora do histórico até você salvá-los.",
+      temporaryByDefaultHint:
+        "Vale para Novo chat e ao abrir o Unsloth. Chats em um projeto ou seção da barra lateral, e chats com um personagem, continuam sendo salvos. Desative para um único chat com o botão de chat temporário no topo.",
       projectAttachments: "Compartilhar arquivos em todo o projeto",
       projectAttachmentsDescription:
         "Disponibiliza novos anexos para todos os chats do projeto.",
@@ -4585,6 +4591,10 @@ export const ptBR = {
       accessFullHint: "Pode usar toda a API do Unsloth, incluindo carregar, baixar e excluir modelos",
       accessInferenceHint: "Pode conversar com os modelos carregados e listá-los, mas não pode carregar, descarregar ou baixar modelos nem alterar configurações",
       accessInferenceBadge: "Inferência",
+      accessSwitchAllow: "Permitir trocar de modelo",
+      accessSwitchHint: "Também pode carregar outro modelo baixado quando uma requisição o nomeia, enquanto “Trocar de modelo por requisição” estiver ativado",
+      accessSwitchStop: "Não permitir mais trocar de modelo",
+      accessSwitchBadge: "Inferência + troca",
       accessError: "Não foi possível alterar o acesso desta chave",
       createTokenHint: 'Criar um token chamado "{name}"',
       defaultTokenName: "Novo token {n}",
