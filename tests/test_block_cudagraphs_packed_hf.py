@@ -406,6 +406,133 @@ def test_packing_self_check_runs_quiet(monkeypatch):
     assert entered and seen and all(n >= 1 for n in seen)
 
 
+@pytest.fixture
+def compiled_backbone(monkeypatch):
+    from torch._dynamo.testing import CompileCounter
+
+    transformers = pytest.importorskip("transformers")
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
+    counter, real = CompileCounter(), torch.compile
+    monkeypatch.setattr(torch, "compile", lambda fn = None, **kw: real(fn, backend = counter))
+    config = transformers.Qwen3Config(
+        vocab_size = 97,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 3,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        max_position_embeddings = 128,
+    )
+    config._attn_implementation = "sdpa"
+    torch.manual_seed(0)
+    torch._dynamo.reset()
+    backbone = transformers.Qwen3ForCausalLM(config).model
+    layer = type(backbone.layers[0])
+    monkeypatch.setattr(layer, "forward", layer.forward)
+    bc._wrap(layer, dict(bc._COMPILE_OPTIONS))
+    norm = real(backbone.norm.forward, backend = counter)
+    monkeypatch.setattr(backbone.norm, "forward", norm)
+    yield backbone, counter
+    bc._WRAPPED_CLASSES.discard(layer)
+    torch._dynamo.reset()
+
+
+def test_packing_self_check_compiles_one_block_per_kind(compiled_backbone):
+    from unsloth.models import rl
+
+    backbone, counter = compiled_backbone
+    assert bc.compiled_block_kinds(backbone) == [backbone.layers[0]]
+    assert rl._packing_honored(backbone, None, packed_lengths = True)
+    assert counter.frame_count == 1
+    assert not any(block._forward_hooks for block in backbone.layers)
+    assert not bc._QUIET_STOCK[0] and not bc._AUTO_QUIET[0]
+    backbone.train()
+    backbone(input_ids = torch.randint(10, 90, (1, 44)), use_cache = False)
+    assert counter.frame_count > 1
+
+
+@pytest.mark.parametrize("broken", ["compiled", "uncompiled"])
+def test_packing_self_check_finds_an_attention_that_ignores_documents(
+    compiled_backbone, monkeypatch, broken
+):
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+    from unsloth.models import rl
+
+    real = ALL_ATTENTION_FUNCTIONS["sdpa"]
+    dropped = []
+
+    def attend(module, query, key, value, attention_mask, **kwargs):
+        if torch.compiler.is_compiling() == (broken == "compiled"):
+            dropped.append(broken)
+            attention_mask = torch.ones(44, 44, dtype = torch.bool).tril()[
+                : query.shape[2], : query.shape[2]
+            ]
+        return real(module, query, key, value, attention_mask, **kwargs)
+
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", attend)
+    backbone, _ = compiled_backbone
+    assert not rl._packing_honored(backbone, None, packed_lengths = True)
+
+
+def test_packing_self_check_reads_borders_the_model_keeps_only_during_its_forward(
+    compiled_backbone, monkeypatch
+):
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+    from unsloth.models import rl
+
+    real, document = ALL_ATTENTION_FUNCTIONS["sdpa"], [None]
+
+    def attend(module, query, key, value, attention_mask, **kwargs):
+        total = query.shape[2]
+        mask = torch.ones(total, total, dtype = torch.bool).tril()
+        if document[0] is not None:
+            mask = mask & (document[0][:, None] == document[0][None])
+        return real(module, query, key, value, mask, **kwargs)
+
+    def enter(module, args, kwargs):
+        lengths = kwargs["packed_seq_lengths"].long()
+        document[0] = torch.repeat_interleave(torch.arange(len(lengths)), lengths)
+
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", attend)
+    backbone, counter = compiled_backbone
+    backbone.register_forward_pre_hook(enter, with_kwargs = True)
+    backbone.register_forward_hook(lambda *_: document.__setitem__(0, None))
+    assert rl._packing_honored(backbone, None, packed_lengths = True)
+    assert counter.frame_count == 1
+
+
+def test_packing_self_check_reads_gemma3n_blocks(monkeypatch):
+    transformers = pytest.importorskip("transformers")
+    from unsloth.models import rl
+
+    config = transformers.Gemma3nTextConfig(
+        vocab_size = 128,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 4,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 16,
+        layer_types = ["sliding_attention", "full_attention"] * 2,
+        vocab_size_per_layer_input = 128,
+        hidden_size_per_layer_input = 16,
+        num_kv_shared_layers = 2,
+        laurel_rank = 8,
+        activation_sparsity_pattern = [0.0] * 4,
+    )
+    torch.manual_seed(0)
+    backbone = transformers.Gemma3nForCausalLM(config).float().model
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
+    layer = type(backbone.layers[0])
+    bc._WRAPPED_CLASSES.add(layer)
+    try:
+        assert len(bc.compiled_block_kinds(backbone)) == 2
+        assert rl._packing_honored(backbone, None, packed_lengths = True)
+    finally:
+        bc._WRAPPED_CLASSES.discard(layer)
+
+
 # Gemma 3 trains on flex: a static packed row's BlockMask is checked once, then its traced attention runs varlen.
 
 
