@@ -293,13 +293,19 @@ def _write(session: _Session) -> None:
     answers = dict(session.answers)
     commits = _recorded_commits(answers)
     repos: dict[str, list[dict]] = {}
-    for key in list(answers):
+    for key, answer in list(answers.items()):
         method, url = _split_key(key)
         repo, revision = asked = _asked_for(method, _hub_path(url))
-        if method == "POST" and not (commits[asked] or _FIXED_REVISION.fullmatch(revision)):
-            del answers[key]  # no commit to compare: the later check could never notice an update
-        elif repo not in repos:
+        if repo not in repos:
             repos[repo] = _repo_state(repo)
+        if _FIXED_REVISION.fullmatch(revision) or _commit_of(method, answer):
+            continue
+        # paths-info names no commit: note the one known now, as a later load may add answers of a newer one.
+        on_disk = [state["ref"] for state in repos[repo] if state["ref"] and revision == "main"]
+        if known := [*commits[asked], *on_disk]:
+            answer["commit"] = known[0]
+        else:
+            del answers[key]  # the later check could never notice an update
     if not answers:
         return
     folder = _records_dir()
@@ -437,25 +443,23 @@ def carry(run: Callable[..., None]) -> Callable[..., None]:
     return wrapper
 
 
-def _recorded_commits(answers: dict) -> dict[tuple[str, str], Optional[str]]:
-    """(repo, revision) -> the commit it was recorded at; None for a revision that is a commit itself or an unknown one."""
-    commits: dict[tuple[str, str], Optional[str]] = {}
+def _commit_of(method: str, answer: dict) -> Optional[str]:
+    if answer.get("commit"):
+        return answer["commit"]
+    if method == "GET":
+        return json.loads(base64.b64decode(answer["body"])).get("sha")
+    return dict(answer["headers"]).get("x-repo-commit")
+
+
+def _recorded_commits(answers: dict) -> dict[tuple[str, str], set[str]]:
+    """(repo, revision) -> the commits its answers were given at; empty for a revision that is a commit itself."""
+    commits: dict[tuple[str, str], set[str]] = {}
     for key, answer in answers.items():
         method, url = _split_key(key)
         asked = _asked_for(method, _hub_path(url))
-        commit = None
-        if _FIXED_REVISION.fullmatch(asked[1]):
-            pass
-        elif method == "GET":
-            commit = json.loads(base64.b64decode(answer["body"])).get("sha")
-        elif method == "HEAD":
-            commit = dict(answer["headers"]).get("x-repo-commit")
-        commits[asked] = commit or commits.get(asked)
-    for (repo, revision), commit in commits.items():
-        if commit is None and revision == "main":
-            # paths-info names no commit: take the one on disk. When the Hub is ahead of it, the check drops the record.
-            refs = (state["ref"] for state in _repo_state(repo))
-            commits[repo, revision] = next(filter(None, refs), None)
+        seen = commits.setdefault(asked, set())
+        if not _FIXED_REVISION.fullmatch(asked[1]) and (commit := _commit_of(method, answer)):
+            seen.add(commit)
     return commits
 
 
@@ -474,7 +478,7 @@ def check_for_updates(session: _Session) -> None:
 
     api = HfApi(token = session.token or False)
     with always_live():
-        for (repo, revision), commit in _recorded_commits(session.answers).items():
+        for (repo, revision), commits in _recorded_commits(session.answers).items():
             branch = None if _FIXED_REVISION.fullmatch(revision) else revision
             try:
                 current = api.model_info(repo, revision = branch, timeout = _CHECK_TIMEOUT_SECONDS).sha
@@ -493,7 +497,7 @@ def check_for_updates(session: _Session) -> None:
             if not readable:
                 logger.info("diffusion.hub_replay: %s can no longer be read", repo)
                 return _forget(session.key)
-            if commit and current != commit:
+            if commits - {current}:
                 logger.info(
                     "diffusion.hub_replay: %s has an update; the next load fetches it", repo
                 )

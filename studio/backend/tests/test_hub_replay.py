@@ -613,6 +613,24 @@ def test_an_update_of_another_branch_is_noticed_and_main_does_not_hide_it(hub):
     assert _ask_in_a_load(hub, ask) == ("d" * 40, 2)
 
 
+@pytest.mark.parametrize("first", ("listing", "sizes"))
+def test_an_older_answer_is_noticed_beside_a_newer_one_added_later(hub, first):
+    old = {
+        "listing": lambda: HfApi().model_info(REPO).sha,
+        "sizes": lambda: [i.path for i in HfApi().get_paths_info(REPO, [FILE])],
+    }[first]
+
+    def both():
+        old()
+        return HfApi().get_hf_file_metadata(url = huggingface_hub.hf_hub_url(REPO, FILE)).commit_hash
+
+    assert _ask_in_a_load(hub, old)[1] == 1
+    hub.sha = NEW
+    assert _ask_in_a_load(hub, both) == (NEW, 1)
+    hub_replay.check_for_updates(hub.checks[-1])
+    assert _ask_in_a_load(hub, both) == (NEW, 2)
+
+
 def test_a_commit_asked_for_by_name_survives_an_update_of_main_but_not_lost_access(hub):
     def ask():
         HfApi().get_paths_info(REPO, [FILE], revision = OLD)
