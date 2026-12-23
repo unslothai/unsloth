@@ -165,8 +165,7 @@ ROCM_KERNEL_CONFIGS: dict = {
         64: {"bm": 128, "bn": 32, "warps": 4, "stages": 1, "pv": "f16_t", "kscale": "tile"},
     },
     # R9700, Qwen-Image-2.1 1024^2 joint length (4160 / 4301 tokens, 32 heads): gfx1151's short config was within 1%
-    # of a 60-config sweep's best, 2.68 / 2.88 ms per call vs 5.69 / 6.15 ms for AOTriton flash. Head dim 128 only and
-    # no long variant: neither was measured on gfx1201.
+    # of a 60-config sweep's best, 2.68 / 2.88 ms per call vs 5.69 / 6.15 ms for AOTriton flash. Head dim 128 only.
     "gfx1201": {
         128: {"bm": 64, "bn": 32, "warps": 4, "stages": 1, "pv": "f16_t", "kscale": "tile"},
     },
@@ -174,6 +173,16 @@ ROCM_KERNEL_CONFIGS: dict = {
 # gfx1200 / gfx1100: gfx1201's config won or was within 3% of a 49-config sweep (Qwen-Image-2.1 1024^2, Triton 3.6).
 ROCM_KERNEL_CONFIGS["gfx1200"] = ROCM_KERNEL_CONFIGS["gfx1201"]
 ROCM_KERNEL_CONFIGS["gfx1100"] = ROCM_KERNEL_CONFIGS["gfx1201"]
+# R9700, MiniMax-H3 video (15431 rows, 56 heads): 128-row tiles + block V^T 54.5 ms per call vs 57.8, same error. Only
+# measured there, so gfx1200 / gfx1100 keep the short config at every length.
+ROCM_KERNEL_CONFIGS["gfx1201"] = {
+    128: {
+        **ROCM_KERNEL_CONFIGS["gfx1201"][128],
+        "long_keys": 8000,
+        "long": {"bm": 128},
+        "long_vblk_heads": (56,),
+    },
+}
 # Triton stand-in when the CUDA kernel cannot load, tuned on sm80 / sm89 / sm120 (sm86 = sm80, fits its 99 KB smem).
 # 16-bit P.V beat int8 P.V on every card; sm75 has no entry (Triton cannot compile its int8 dot).
 _TRITON_SM80: dict = {

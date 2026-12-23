@@ -12,8 +12,9 @@ and the context embedder, as the torchao build quantises them) becomes a ``Nativ
 codes, nothing quantised at load; the curve-form AdaLN is installed by ``h3_prepare_prequant_model``.
 
 Explicit ``transformer_quant="int8"``, and Auto (an unset precision) on the same cards (``UNSLOTH_H3_VIDEO_RDNA_AUTO=0``
-opts Auto out); gfx1151 only (``ROCM_IMAGE_HOSTED_INT8_ARCHS``), bf16
-only. Kill switches: ``UNSLOTH_H3_VIDEO_RDNA_W8A8=0`` (this route) and the shared ones (``UNSLOTH_NATIVE_INT8_ACT=0``,
+opts Auto out); gfx1151 (``ROCM_IMAGE_HOSTED_INT8_ARCHS``) and gfx1201 (``H3_VIDEO_RDNA_EXTRA_ARCHS``), bf16
+only. Kill switches: ``UNSLOTH_H3_VIDEO_RDNA_W8A8=0`` (this route), ``UNSLOTH_H3_VIDEO_RDNA_GFX1201=0`` (gfx1151 only)
+and the shared ones (``UNSLOTH_NATIVE_INT8_ACT=0``,
 ``UNSLOTH_NATIVE_INT8_RDNA_TRITON=0``, ``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``, ``UNSLOTH_DIFFUSION_INT8_CONVROT=0``).
 Torch-free at import."""
 
@@ -27,6 +28,11 @@ H3_VIDEO_RDNA_ENV = "UNSLOTH_H3_VIDEO_RDNA_W8A8"
 H3_VIDEO_FAMILY = "minimax-h3"
 RDNA_H3_VIDEO_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot denoiser (measured on gfx1151)"
 H3_VIDEO_RDNA_AUTO_ENV = "UNSLOTH_H3_VIDEO_RDNA_AUTO"
+H3_VIDEO_RDNA_GFX1201_ENV = "UNSLOTH_H3_VIDEO_RDNA_GFX1201"
+# gfx1201 (R9700 32 GB): the same denoiser Linears as MiniMax-H3-Image (66.3 GB bf16, 20.3 GB int8), whose RDNA route
+# runs 1.40 s/step there vs 2.93 on torchao's per-Linear torch._int_mm (2048x2048, the same hosted ConvRot codes). Off
+# this route Linux Auto runs the video denoiser on that torchao path, and Windows (torchao stub) loads it bf16.
+H3_VIDEO_RDNA_EXTRA_ARCHS = frozenset({"gfx1201"})
 RDNA_H3_VIDEO_AUTO_REASON = (
     "auto: int8 W8A8 on the RDNA Triton kernels (2.0-2.3x faster than GGUF Q8_0 on gfx1151)"
 )
@@ -48,6 +54,15 @@ def rdna_h3_video_auto_enabled() -> bool:
     if raw in _ON:
         return True
     return RDNA_H3_VIDEO_AUTO_MEASURED
+
+
+def h3_video_rdna_archs() -> frozenset:
+    """The gfx archs whose cards may read the hosted H3 video denoiser on the RDNA kernels."""
+    from .diffusion_rocm_hosted_int8 import ROCM_IMAGE_HOSTED_INT8_ARCHS
+
+    if (os.environ.get(H3_VIDEO_RDNA_GFX1201_ENV) or "").strip().lower() in _OFF:
+        return ROCM_IMAGE_HOSTED_INT8_ARCHS
+    return ROCM_IMAGE_HOSTED_INT8_ARCHS | H3_VIDEO_RDNA_EXTRA_ARCHS
 
 
 def rdna_h3_video_auto_reason(
@@ -101,7 +116,7 @@ def rdna_h3_video_w8a8_reason(
             return None
         if dtype is None:
             dtype = getattr(target, "dtype", None)
-        if not rdna_card_ready(device, dtype, probe = probe):
+        if not rdna_card_ready(device, dtype, probe = probe, archs = h3_video_rdna_archs()):
             return None
         return RDNA_H3_VIDEO_W8A8_REASON
     except Exception:  # noqa: BLE001 - unanswerable keeps today's answer
