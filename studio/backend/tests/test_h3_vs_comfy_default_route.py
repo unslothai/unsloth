@@ -22,7 +22,9 @@ def _src(name: str) -> str:
 
 
 def test_the_tiers_are_published_on_the_system_route():
-    assert '"diffusers_offload_tiers": _diffusers_offload_tiers()' in _src("get_system_info")
+    assert '"diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info)' in _src(
+        "get_system_info"
+    )
 
 
 def test_the_route_reader_is_torch_free_and_keyed_by_lowercased_repo(monkeypatch):
@@ -32,7 +34,7 @@ def test_the_route_reader_is_torch_free_and_keyed_by_lowercased_repo(monkeypatch
     namespace: dict = {"_nvidia_backend": lambda: True}
     exec(_src("_diffusers_offload_tiers"), namespace)  # noqa: S102 -- the real body
     tiers = namespace["_diffusers_offload_tiers"]()
-    assert list(tiers) == ["minimaxai/minimax-h3"]
+    assert "minimaxai/minimax-h3" in tiers
     for tier in tiers["minimaxai/minimax-h3"]:
         assert set(tier) == {"gpu_gb", "system_ram_gb", "requires_quantised_streaming"}
         assert tier["requires_quantised_streaming"] is True
@@ -213,7 +215,7 @@ def test_the_guard_prices_a_streamed_conditioner_at_the_streamed_set_floor(monke
 
 
 def test_the_vram_tier_admits_only_cards_that_render_the_default_request(monkeypatch):
-    """The picker's tier covers the guard's floor for the default request; it keeps the old charge, so 12 GB keeps GGUF."""
+    """The picker's tier keeps the old charge, so 12 GB cards are not in it (see test_h3_12gb_picker_row.py)."""
     monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", raising = False)
     monkeypatch.delenv("UNSLOTH_H3_TE_STREAM", raising = False)
     from core.inference.video_families import detect_video_family

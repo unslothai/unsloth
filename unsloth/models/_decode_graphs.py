@@ -289,6 +289,14 @@ def install_rollout_stop_check():
         except TypeError:
             return False
         device = bound.get("device")
+        cache = bound.get("cache")
+        # A returned cache must roll back the extra step: the fast decode path's tuple cannot (transformers raises on it).
+        if (
+            cache is not None
+            and bound.get("cache_is_returned", False)
+            and not getattr(cache, "is_croppable", False)
+        ):
+            return False
         if has_compiled:
             if getattr(device, "type", None) != "cuda" or bound.get("is_compiled", False):
                 return False
@@ -298,14 +306,6 @@ def install_rollout_stop_check():
             _ROLLOUT_STOP_CHECK["deferred"] += 1
             return True
         if getattr(device, "type", None) != "cuda" or bound.get("is_assistant", False):
-            return False
-        cache = bound.get("cache")
-        # A returned cache must roll back the extra step; transformers checks the same.
-        if (
-            cache is not None
-            and bound.get("cache_is_returned", False)
-            and not getattr(cache, "is_croppable", False)
-        ):
             return False
         _ROLLOUT_STOP_CHECK["deferred"] += 1
         return True
@@ -575,6 +575,7 @@ def plan_call(
     max_len = 0,
     bsz = None,
     eager = False,
+    lifted = False,
 ):
     """Returns (graph, token) or (eager, None); kept graphs are freed first if the call would not
     fit; a too-big call runs eagerly up front, not via OOM redo; eager only makes room"""
@@ -588,6 +589,9 @@ def plan_call(
     ):
         return "graph", None
     bsz, prompt = int(bsz or input_ids.shape[0]), int(input_ids.shape[1])
+    if lifted and max_len:
+        # offload_layers: a cache that outgrows its first buffers takes the layers' memory (before_cache_growth).
+        max_len = min(max_len, prompt + increment)
     rows, kv, work = _call_bytes(model.config, bsz, prompt, dtype, increment, max_len)
     if rows is None:
         return "graph", None
@@ -985,36 +989,89 @@ def alloc_decode_buffers(
     attn.half_head_dim = head_dim // 2
 
 
-def resize_decode_buffers(attn, increment, bsz, n_heads, n_kv_heads, head_dim):
+def _grown_rows(rows, increment):
+    # Each growth re-captures: double, capped at the hint, so O(log n) re-captures.
+    grown = max(rows + increment, 2 * rows)
+    if MAX_LEN_HINT + 1 > rows:
+        grown = min(grown, MAX_LEN_HINT + 1)
+    return _round_up(grown, BUCKET)
+
+
+def cache_growth(attn):
+    """(rows now, rows after the next resize_decode_buffers, bytes per row) of `attn`'s KV cache, or None without one."""
+    paged = attn.__dict__.get("paged_attention")
+    if paged is None:
+        return None
+    rows = paged.shape[0]
+    store = attn.__dict__.get("_unsloth_graph_buffers") or {}
+    graph_backed = any(bufs[0] is paged for bufs in store.values())
+    grown = _grown_rows(rows, KV_CACHE_INCREMENT) if graph_backed else rows + KV_CACHE_INCREMENT
+    return rows, grown, paged[0].numel() * paged.element_size()
+
+
+def kept_cache_rows(attn, bsz):
+    """KV cache rows a new call of this batch size finds already allocated (kept graphs)."""
+    store = attn.__dict__.get("_unsloth_graph_buffers") or {}
+    return max((bufs[0].shape[0] for key, bufs in store.items() if key[0] == bsz), default = 0)
+
+
+def grow_layer_cache(attn, past_key_values, index):
+    """The next growth of one layer's KV cache ahead of its step, into new buffers: running out of memory changes
+    nothing. The step's views of the old cache move along, or its memory would stay until the last layer has grown."""
+    _, _, bsz, n_kv_heads, head_dim = attn.paged_attention.shape
+    seq_len = past_key_values[index][0].shape[-2]
+    resize_decode_buffers(
+        attn, KV_CACHE_INCREMENT, bsz, attn.attention.shape[1], n_kv_heads, head_dim, in_place = False,
+    )  # fmt: skip
+    if isinstance(past_key_values, list):
+        past_key_values[index] = tuple(
+            kv[:seq_len].permute(1, 2, 0, 3)
+            for kv in (attn.paged_attention_K, attn.paged_attention_V)
+        )
+
+
+def drop_graphs(model):
+    """Frees the captured steps ahead of a cache growth, which would drop them anyway; the buffers stay."""
+    for state in _states(model):
+        state.clear()
+
+
+def resize_decode_buffers(
+    attn,
+    increment,
+    bsz,
+    n_heads,
+    n_kv_heads,
+    head_dim,
+    in_place = True,
+):
     """The eager growth of the KV cache by `increment` rows (new rows zeroed with graphs on)."""
     global BUFFER_EPOCH
     rows = attn.paged_attention.shape[0]
     store = attn.__dict__.get("_unsloth_graph_buffers") or {}
     graph_backed = any(bufs[0] is attn.paged_attention for bufs in store.values())
     if graph_backed:
-        # Each growth re-captures: double, capped at the hint, so O(log n) re-captures.
-        grown = max(rows + increment, 2 * rows)
-        if MAX_LEN_HINT + 1 > rows:
-            grown = min(grown, MAX_LEN_HINT + 1)
-        increment = _round_up(grown, BUCKET) - rows
+        increment = _grown_rows(rows, increment) - rows
     old = attn.paged_attention
-    if _vmm_buffer(old) is None:
+    scores = (bsz, n_heads, 1, attn.attention.shape[-1] + increment)
+    if in_place and _vmm_buffer(old) is None:
         old.resize_((rows + increment, 2, bsz, n_kv_heads, head_dim))
+        attn.attention.resize_(scores)
     else:
         # A VMM range cannot resize_: a new cache (new addresses, as resize_ gives), the rows copied over.
         shape = (rows + increment, 2, bsz, n_kv_heads, head_dim)
         with _no_inference_tensors():
-            grown = _vmm_zeros(shape, old.dtype, old.device)
+            grown = _vmm_zeros(shape, old.dtype, old.device) if graph_backed else None
             if grown is None:
                 grown = torch.zeros(shape, dtype = old.dtype, device = old.device)
+            scores = torch.empty(scores, dtype = attn.attention.dtype, device = old.device)
         grown[:rows].copy_(old)
         for key, bufs in list(store.items()):
             if bufs[0] is old:
-                store[key] = (grown, *bufs[1:])
-        attn.paged_attention = grown
+                store[key] = (grown, *bufs[1:-1], scores)
+        attn.paged_attention, attn.attention = grown, scores
     attn.paged_attention_K = attn.paged_attention[:, 0]
     attn.paged_attention_V = attn.paged_attention[:, 1]
-    attn.attention.resize_((bsz, n_heads, 1, attn.attention.shape[-1] + increment))
     if graph_backed:
         attn.paged_attention[rows:].zero_()
         BUFFER_EPOCH += 1
@@ -1456,7 +1513,9 @@ def _eligible(model, layers):
     config = getattr(model, "config", None)
     if getattr(config, "model_type", None) not in _SUPPORTED_MODEL_TYPES:
         return "model type"
-    if getattr(layers, "_unsloth_block_swap", None) is not None:
+    swap = getattr(layers, "_unsloth_block_swap", None)
+    # `lifted`: every offloaded layer is in GPU memory for this generate (_decode_promote).
+    if swap is not None and getattr(swap, "lifted", False) is not True:
         return "block swap"
     # Accelerate-offloaded weights are onloaded per forward at fresh addresses; a replay would read freed ones.
     if any("_unsloth_accelerate_onload" in m.__dict__ for m in (model, *layers)):
@@ -1640,6 +1699,11 @@ def decode_step(
         or state.rope_len != rope_len
     ):
         reason = _eligible(model, layers)
+        if reason == "block swap":
+            # Only for this call: a later one may have its offloaded layers in GPU memory again.
+            state.ineligible_epoch = GENERATION_EPOCH
+            state.eager_steps += 1
+            return None
         if reason is not None:
             state.disabled = reason
             return None

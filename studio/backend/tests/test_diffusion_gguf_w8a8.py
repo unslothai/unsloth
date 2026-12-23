@@ -420,12 +420,18 @@ def test_install_marks_the_linears_of_the_int8_build_only(w8, monkeypatch):
         dict(device = "mps"),
         dict(dtype = torch.float16),
         dict(cap = (10, 0)),  # B200: INT8 measured slower than bf16
-        dict(cap = (12, 0)),  # RTX 50: not measured yet
         dict(ready = False),
+        dict(cap = (12, 0), ready = False),  # RTX 50 whose kernel checks fail
     ],
 )
 def test_other_loads_keep_the_bf16_multiply(w8, monkeypatch, case):
     assert _install(w8, monkeypatch, **case)[:2] == (0, [])
+
+
+@pytest.mark.parametrize("cap", [(8, 9), (12, 0)])  # RTX 40, RTX 50
+def test_measured_cards_take_the_int8_multiply(w8, monkeypatch, cap):
+    count, marked = _install(w8, monkeypatch, cap = cap)[:2]
+    assert count and len(marked) == count
 
 
 def test_the_checks_start_with_the_load_only_when_it_will_multiply_in_int8(w8, monkeypatch):

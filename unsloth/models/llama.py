@@ -35,7 +35,12 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
-from ._decode_promote import generate_with_decode_promote, demote_for_training
+from ._decode_promote import (
+    generate_with_decode_promote,
+    demote_for_training,
+    before_cache_growth,
+    layers_lifted,
+)
 from ._utils import __version__, importlib_version
 from ._utils import move_to_device
 from ._utils import per_layer_device, refresh_moved_layer_devices
@@ -241,7 +246,7 @@ from transformers import (
 from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING
 from transformers import set_seed as transformers_set_seed
 from peft import LoraConfig, TaskType, get_peft_model as _get_peft_model
-from peft import PeftModelForCausalLM, PeftModelForSequenceClassification
+from peft import PeftModel, PeftModelForCausalLM, PeftModelForSequenceClassification
 # Deferred to first call: a module-scope bind out of `unsloth.save` closes an import cycle.
 
 
@@ -2186,6 +2191,8 @@ def _LlamaModel_fast_forward_inference(
 
         next_decoder_cache = []
         block_swap = getattr(self.model.layers, "_unsloth_block_swap", None)
+        if block_swap is not None and static is None:
+            before_cache_growth(self, self.model.layers, block_swap, kv_seq_len, past_key_values)
         refresh_moved_layer_devices(self.model.layers, block_swap)
 
         for idx, decoder_layer in enumerate(self.model.layers):
@@ -3614,6 +3621,7 @@ def unsloth_fast_generate(self, *args, **kwargs):
                 else:
                     plan, token = _decode_graphs.plan_call(
                         self, ids, dtype, KV_CACHE_INCREMENT, plan_len, bsz = bsz, eager = short,
+                        lifted = layers_lifted(self),
                     )  # fmt: skip
                     if short:
                         plan, token = "eager", None
@@ -5778,6 +5786,8 @@ class FastLlamaModel:
                 raise TypeError(
                     "Unsloth: Your model already has LoRA adapters. Your new parameters are different."
                 )
+        if isinstance(model, PeftModel):
+            raise RuntimeError("Unsloth: You already added LoRA adapters to your model!")
 
         if loftq_config is None:
             loftq_config = {}

@@ -42,6 +42,9 @@ PLAYWRIGHT_CHANNEL = os.environ.get("STUDIO_PLAYWRIGHT_CHANNEL") or None
 
 # The web check fires 5s after mount and llama.cpp's after 1s; this is the ceiling.
 SETTLE_MS = int(os.environ.get("STUDIO_UI_BANNER_SETTLE_MS", "9000"))
+# How long a card that must not open is watched after its status answer: the card's own 1s timer
+# (FIRST_CHECK_DELAY_MS in use-llama-update-check.ts), in case that answer was another reader's, plus 2s.
+RUNTIME_ABSENT_MS = int(os.environ.get("STUDIO_UI_BANNER_ABSENT_MS", "3000"))
 SETTLED_MS = int(os.environ.get("STUDIO_UI_BANNER_SETTLED_MS", "10000"))
 
 # Must match the name use-web-update-check.ts reads. Short but nonzero so the card still mounts late.
@@ -877,14 +880,38 @@ def settle_cards(page, timeout_ms: int = SETTLED_MS) -> None:
                 continue
 
 
-def boot(page, path: str) -> None:
+def boot(
+    page,
+    path: str,
+    *,
+    runtime_card: bool = True,
+) -> None:
+    """Load `path` and wait for both cards. runtime_card = False: that card must stay away, so its
+    status answer bounds the wait instead of the full timeout."""
+    answered: list[str] = []
+
+    def on_finished(request) -> None:
+        if "/api/llama/update-status" in request.url:
+            answered.append(request.url)
+
+    page.on("requestfinished", on_finished)
     goto_with_socket_backoff(page, f"{BASE}{path}", wait_until = "domcontentloaded")
     # The seed script shortens the app card's 5s to E2E_DELAY_MS; llama.cpp keeps its 1s.
     for testid in ("web-update-banner", "llama-update-banner"):
+        timeout_ms = SETTLE_MS
+        if testid == "llama-update-banner" and not runtime_card:
+            deadline = time.monotonic() + SETTLE_MS / 1000
+            while not answered and time.monotonic() < deadline:
+                page.wait_for_timeout(100)
+            if answered:
+                timeout_ms = RUNTIME_ABSENT_MS
         try:
-            page.wait_for_selector(f'[data-testid="{testid}"]', state = "attached", timeout = SETTLE_MS)
+            page.wait_for_selector(
+                f'[data-testid="{testid}"]', state = "attached", timeout = timeout_ms
+            )
         except PlaywrightTimeoutError:
             pass
+    page.remove_listener("requestfinished", on_finished)
     settle_cards(page)
     settle_stack(page)
     landed = page.evaluate("location.pathname")
@@ -1251,7 +1278,7 @@ def main() -> int:
 
             # whisper.cpp rides along with llama.cpp and audio.cpp: alone it never opens the runtime card.
             llama_payload[0] = WHISPER_STATUS
-            boot(page, "/")
+            boot(page, "/", runtime_card = False)
             cards = page.locator('[data-testid="llama-update-banner"]').count()
             check(
                 f"{width}x{height}: a whisper.cpp-only release opens no runtime card",

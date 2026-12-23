@@ -60,6 +60,9 @@ AUTO_DITS = frozenset(
 )
 # Quantized-only under Auto; measured vs INT8-ConvRot, so a bf16 load keeps its attention.
 AUTO_QUANTIZED_ONLY = frozenset({"MOSSImageTransformer"})
+# Float32 on an fp16-only card: Auto stays with float16 attention. T4, two cards, 24 prompts, LPIPS to float32: float16
+# 0.101, INT8 0.116, and INT8 saves only 3 of 43 s.
+FP16_CARD_NATIVE_DITS = frozenset({"Krea2Transformer2DModel"})
 # Auto skips two-expert pipelines: Wan 2.2 A14B drifts to another clip; 5B keeps its race.
 AUTO_SINGLE_EXPERT_ONLY = frozenset({"WanTransformer3DModel"})
 
@@ -98,6 +101,7 @@ AUTO_CUDA_ONLY = frozenset(
 # there (11% faster but LPIPS 0.025 mean, 0.057 max). UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN=0 keeps Klein
 # on flash on these two cards.
 # gfx1151, MOSS-Image on its hosted int8 file, against torch SDPA: 15 to 18% faster on Linux, 2.7% on Windows.
+# gfx1151 Linux, Krea-2-Turbo, against torch SDPA: 10% faster.
 _ROCM_CONSUMER_ARCHS = frozenset({"gfx1100", "gfx1200"})
 _ROCM_CONSUMER_KLEIN = "Flux3Transformer2DModel"
 ROCM_CONSUMER_KLEIN_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN"
@@ -105,7 +109,12 @@ ROCM_AUTO_DITS: dict = {
     ("gfx1100", "linux"): frozenset({"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}),
     ("gfx1200", "linux"): frozenset({"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}),
     ("gfx1151", "linux"): frozenset(
-        {"MOSSImageTransformer", "QwenImage21Transformer2DModel", "WanTransformer3DModel"}
+        {
+            "Krea2Transformer2DModel",
+            "MOSSImageTransformer",
+            "QwenImage21Transformer2DModel",
+            "WanTransformer3DModel",
+        }
     ),
     ("gfx1151", "win32"): frozenset({"MOSSImageTransformer", "QwenImage21Transformer2DModel"}),
     ("gfx1201", "linux"): frozenset(
@@ -828,6 +837,8 @@ def _auto_skip_reason(
     name = type(dit).__name__
     if name not in auto_dits:
         return "no measurement switched it on for this model, card and OS"
+    if half and name in FP16_CARD_NATIVE_DITS:
+        return "float16 attention is closer to float32 on this card"
     if speed_unset_only and name not in SPEED_UNSET_DITS and not half:
         return "Speed is unset and this load gives it no speed profile"
     if (

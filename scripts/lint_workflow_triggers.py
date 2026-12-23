@@ -33,6 +33,9 @@ except ImportError:
     print("ERROR: PyYAML is required. Install with 'pip install pyyaml'", file = sys.stderr)
     sys.exit(2)
 
+# `yaml.safe_load` then parses with libyaml, about ten times faster, where PyYAML was built with it.
+yaml.SafeLoader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ENC = "utf-8"
 
