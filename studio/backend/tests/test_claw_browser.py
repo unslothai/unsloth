@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 
 from core.claw import browser, jobs, prompt
 from core.claw import service as claw_service
+from core.claw.engine import TurnFailed
 from core.inference.browser_agent import execute_browser_tool
 from state import browser_actions
 from utils.account_context import current_account_id
@@ -173,3 +174,22 @@ async def test_gate_questions_are_settled_from_telegram_or_the_window(claw, ask)
     assert await ask(f"/{key}/settled", decision = "deny") == {"ok": True}
     assert (await edited(message)).startswith("Denied in Unsloth")
     assert await service.broker.decide(key, "allow", "telegram") == "stale"
+
+
+async def test_a_finished_job_withdraws_its_open_browser_question(claw):
+    service, script, _fake = claw
+    opened = []
+
+    def reply(messages, context, thread):
+        question = {"host_id": HOST_A, "question_id": 3, "ask": "open", "host": "example.com"}
+        opened.append(service.broker.open_browser(question, service.turn_info_for(thread)))
+        return TurnFailed("timeout", "out of time")
+
+    script.reply = reply
+    jobs.manage({"action": "add", "name": "probe", "schedule": "every 2h", "goal": "x"}, "UTC")
+    _run_job(service, "probe")
+    (finished,) = await _job_finished(service, "probe", 1)
+    (request,) = opened
+    assert finished["thread_id"] == request.thread_id
+    assert await _until(lambda: request.outcome == "cancelled", 2)
+    assert await service.broker.decide(request.key, "allow", "studio") == "stale"

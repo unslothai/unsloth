@@ -7,7 +7,9 @@ import contextlib
 import json
 import os
 import stat
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -18,6 +20,7 @@ from PIL import Image
 
 from core.claw import config as claw_config
 from core.claw import (
+    conversation,
     delivery,
     history,
     jobs,
@@ -467,3 +470,23 @@ def test_past_conversations_find_an_old_decision_in_chat_only(ws):
     assert old_id not in past(old, query = "pace")
     assert past(current, query = "Iceland trip").startswith("No earlier conversation")
     assert is_always_safe_tool("search_past_conversations")
+
+
+def test_reports_queued_at_once_are_all_kept(monkeypatch):
+    read, all_read = store.get_state, threading.Barrier(3)
+
+    def read_together(*args):
+        items = read(*args)
+        # Unlocked callers all meet here holding the same list; locked ones time out alone.
+        with contextlib.suppress(threading.BrokenBarrierError):
+            all_read.wait(0.3)
+        return items
+
+    store.set_state(conversation.DELIVERIES_KEY, [{"id": "written"}])
+    monkeypatch.setattr(store, "get_state", read_together)
+    with ThreadPoolExecutor(3) as pool:
+        for report in ("a", "b"):
+            pool.submit(conversation.Conversation.queue_deliveries, [{"id": report}])
+        pool.submit(conversation._drop_written, ["written"])
+    kept = read(conversation.DELIVERIES_KEY)
+    assert sorted(item["id"] for item in kept) == ["a", "b"]

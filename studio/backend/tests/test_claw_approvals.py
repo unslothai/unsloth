@@ -11,8 +11,10 @@ import time
 import anyio
 import pytest
 
-from core.claw import approvals, engine, workspace
+from core.claw import approvals, engine, tools, workspace
 from core.claw.engine import TurnFailed
+from core.inference import os_sandbox
+from core.inference import tools as studio_tools
 from core.inference.llama_keepwarm import unattended_activity
 from state import tool_approvals, tool_policy
 
@@ -125,6 +127,25 @@ def test_the_claw_rule_table(tmp_path, name, arguments, full_access, risky, ever
             mode, full_access, str(tmp_path), trusted_prefixes = ("mcp__trusted__",)
         )
         assert rule(name, dict(arguments)) is want, mode
+
+
+@pytest.mark.parametrize("mode", ["never", "risky"])
+def test_a_too_large_workspace_is_explained_when_nothing_will_ask(monkeypatch, tmp_path, mode):
+    def refuse(plan):
+        raise os_sandbox.WorkdirUnsafeError(os_sandbox.WORKDIR_TOO_LARGE_REFUSAL)
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", refuse)
+    context = tools.ClawContext("chat", str(tmp_path), full_access = False, timezone = "UTC")
+    token = tools.activate(context)
+    try:
+        with _override(approvals.claw_confirmation_rule(mode, False, str(tmp_path))):
+            python = studio_tools.execute_tool("python", {"code": "print(1)"})
+            terminal = studio_tools.execute_tool("terminal", {"command": "ls"})
+    finally:
+        tools.deactivate(token)
+    studio = f"Execution error: {os_sandbox.WORKDIR_TOO_LARGE_REFUSAL}"
+    want = approvals.WORKSPACE_TOO_LARGE_MESSAGE if mode == "never" else studio
+    assert [python, terminal] == [want, want]
 
 
 def _start_frame(approval_id):
