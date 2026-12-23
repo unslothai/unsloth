@@ -103,6 +103,7 @@ def test_the_worker_counts_for_the_app(monkeypatch):
         monkeypatch.setattr(worker, name, lambda *a, _answer = answer, **k: _answer)
     monkeypatch.setattr(worker, "_send_response", lambda queue, reply: sent.append(reply))
     monkeypatch.setattr(hardware, "detect_hardware", lambda *a, **k: None)
+    monkeypatch.setattr(hardware, "DEVICE", hardware.DeviceType.CPU)
     monkeypatch.setattr(inference, "InferenceBackend", lambda *a, **k: backend)
     monkeypatch.setattr(LogConfig, "setup_logging", staticmethod(lambda *a, **k: None))
     # It marks the log handlers of the whole process, which here is the test run.
