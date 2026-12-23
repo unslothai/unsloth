@@ -290,8 +290,7 @@ def install_rollout_stop_check():
             return False
         device = bound.get("device")
         cache = bound.get("cache")
-        # A returned cache must roll back the extra step; transformers checks the same,
-        # but only for its own Cache classes: the fast decode path returns a tuple.
+        # A returned cache must roll back the extra step: the fast decode path's tuple cannot (transformers raises on it).
         if (
             cache is not None
             and bound.get("cache_is_returned", False)
