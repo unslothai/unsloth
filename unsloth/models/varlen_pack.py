@@ -137,6 +137,7 @@ def varlen_model_eligible(causal_lm, backbone, device) -> bool:
                 and not getattr(config, "is_encoder_decoder", False)
                 # Gemma 2's softcapping attention without flash masks the whole row and ignores packing.
                 and not getattr(config, "attn_logit_softcapping", None)
+                and not getattr(config, "attention_dropout", 0)  # Granite: dense attention only
                 and not any(getattr(config, a, None) is not None for a in _SSM_MOE_ATTRS)
                 and not _length_dependent_rope(config)
                 and not any(type(p).__name__ == "DTensor" for p in causal_lm.parameters())
