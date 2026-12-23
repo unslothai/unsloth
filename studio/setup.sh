@@ -5506,7 +5506,10 @@ if [ -n "${WHISPER_SERVER_PATH:-}" ] || [ -n "${UNSLOTH_WHISPER_CPP_PATH:-}" ]; 
     verbose_substep "whisper.cpp: using a user-configured binary/dir; skipping managed install"
 elif [ "${UNSLOTH_SKIP_WHISPER_INSTALL:-0}" = "1" ]; then
     verbose_substep "whisper.cpp: install skipped (UNSLOTH_SKIP_WHISPER_INSTALL=1)"
+    # Studio's own update installs a missing whisper.cpp; this tells it that it was left out on purpose.
+    printf 'skipped\n' > "$STUDIO_HOME/.whisper-cpp-choice" 2>/dev/null || true
 else
+    rm -f "$STUDIO_HOME/.whisper-cpp-choice" 2>/dev/null || true
     if [ "$_RUNTIME_ROOT_IS_CUSTOM" = true ]; then
         _assert_studio_owned_or_absent "$WHISPER_CPP_DIR" "whisper.cpp install" "$_RUNTIME_ROOT_IS_CUSTOM"
     fi
