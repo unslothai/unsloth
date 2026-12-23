@@ -47790,36 +47790,43 @@ class _ResponsesReasoningExtractor:
         text: str = "",
         reasoning_content: Any = None,
     ) -> tuple[str, str]:
-        reasoning, visible = self._split(text, reasoning_content)
-        if reasoning:
-            self._stray_close.arm()
-        return reasoning, self._stray_close.feed(visible)
+        reasoning_parts: list[str] = []
+        visible_parts: list[str] = []
+
+        def think(part: str) -> None:
+            if part:
+                reasoning_parts.append(part)
+                self._stray_close.arm()
+
+        def show(part: str) -> None:
+            visible_parts.append(self._stray_close.feed(part))
+
+        self._split(text, reasoning_content, think, show)
+        return "".join(reasoning_parts), "".join(visible_parts)
 
     def finish(self) -> tuple[str, str]:
         reasoning, visible = self._finish_split()
         return reasoning, self._stray_close.feed(visible) + self._stray_close.flush()
 
-    def _split(self, text: str, reasoning_content: Any) -> tuple[str, str]:
-        reasoning_parts: list[str] = []
-        visible_parts: list[str] = []
+    def _split(self, text: str, reasoning_content: Any, think, show) -> None:
         structured_reasoning = _coerce_responses_reasoning_text(reasoning_content)
         if structured_reasoning:
-            reasoning_parts.append(structured_reasoning)
+            think(structured_reasoning)
             # The server split the reasoning out, so tags in the answer are literal text.
             self._parse_think_markers = False
         if text:
             self._buffer += text
             self._fed += len(text)
         if not self._parse_think_markers:
-            visible_parts.append(self._buffer)
+            show(self._buffer)
             self._buffer = ""
-            return "".join(reasoning_parts), "".join(visible_parts)
+            return
 
         while self._buffer:
             if self._wrap is not None:
                 take = int(self._wrap.get("len", 0)) - self._wrap_taken
                 if take > 0:
-                    reasoning_parts.append(self._buffer[:take])
+                    think(self._buffer[:take])
                     self._wrap_taken += min(take, len(self._buffer))
                     self._buffer = self._buffer[take:]
                     continue
@@ -47836,11 +47843,11 @@ class _ResponsesReasoningExtractor:
                 later = self._next_later_wrap()
                 gap = None if later is None else later["at"] - (self._fed - len(self._buffer))
                 if gap is None or gap >= len(self._buffer):
-                    visible_parts.append(self._buffer)
+                    show(self._buffer)
                     self._buffer = ""
                     break
                 if gap > 0:
-                    visible_parts.append(self._buffer[:gap])
+                    show(self._buffer[:gap])
                     self._buffer = self._buffer[gap:]
                     continue
                 if _RESPONSES_THINK_OPEN.startswith(self._buffer):
@@ -47860,9 +47867,7 @@ class _ResponsesReasoningExtractor:
             if self._in_reasoning:
                 close_idx = self._buffer.find(_RESPONSES_THINK_CLOSE)
                 if close_idx != -1:
-                    reasoning_parts.append(
-                        self._buffer[:close_idx].replace(_RESPONSES_THINK_OPEN, "")
-                    )
+                    think(self._buffer[:close_idx].replace(_RESPONSES_THINK_OPEN, ""))
                     self._buffer = self._buffer[close_idx + len(_RESPONSES_THINK_CLOSE) :]
                     self._in_reasoning = False
                     continue
@@ -47873,7 +47878,7 @@ class _ResponsesReasoningExtractor:
                 if keep == len(self._buffer):
                     break
                 emit = self._buffer[:-keep] if keep else self._buffer
-                reasoning_parts.append(emit.replace(_RESPONSES_THINK_OPEN, ""))
+                think(emit.replace(_RESPONSES_THINK_OPEN, ""))
                 self._buffer = self._buffer[-keep:] if keep else ""
                 break
 
@@ -47899,18 +47904,18 @@ class _ResponsesReasoningExtractor:
                     self._single_block = False
                     continue
                 self._parse_think_markers = False
-                visible_parts.append(self._buffer)
+                show(self._buffer)
                 self._buffer = ""
                 break
 
             open_idx = self._buffer.find(_RESPONSES_THINK_OPEN)
             close_idx = self._buffer.find(_RESPONSES_THINK_CLOSE)
             if close_idx != -1 and (open_idx == -1 or close_idx < open_idx):
-                visible_parts.append(self._buffer[:close_idx])
+                show(self._buffer[:close_idx])
                 self._buffer = self._buffer[close_idx + len(_RESPONSES_THINK_CLOSE) :]
                 continue
             if open_idx != -1:
-                visible_parts.append(self._buffer[:open_idx])
+                show(self._buffer[:open_idx])
                 self._buffer = self._buffer[open_idx + len(_RESPONSES_THINK_OPEN) :]
                 self._in_reasoning = True
                 continue
@@ -47921,11 +47926,9 @@ class _ResponsesReasoningExtractor:
             )
             if keep == len(self._buffer):
                 break
-            visible_parts.append(self._buffer[:-keep] if keep else self._buffer)
+            show(self._buffer[:-keep] if keep else self._buffer)
             self._buffer = self._buffer[-keep:] if keep else ""
             break
-
-        return "".join(reasoning_parts), "".join(visible_parts)
 
     def _server_splits(self) -> bool:
         # Once the server has split reasoning out in this request, only its recorded wraps are reasoning.

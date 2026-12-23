@@ -114,3 +114,25 @@ def test_codex_and_chat_replies(answer, shown, size):
     parts.append(extractor.finish())
     assert "".join(p[0] for p in parts) == THOUGHT
     assert "".join(p[1] for p in parts) == shown
+
+
+@pytest.mark.parametrize("size", [1, 5, 100])
+def test_only_the_closer_after_the_reasoning_is_dropped(size):
+    said = "</think> is the tag. "
+    reply = f"{said}<think>{THOUGHT}</think></think>Hello"
+    extractor = inference._ResponsesReasoningExtractor(
+        parse_think_markers = True,
+        single_block = True,
+        think_provenance = {"later": [{"at": len(said), "len": len(THOUGHT)}]},
+    )
+    parts = [extractor.feed(chunk) for chunk in _chunks(reply, size)] + [extractor.finish()]
+    assert "".join(p[0] for p in parts) == THOUGHT
+    assert "".join(p[1] for p in parts) == f"{said}Hello"
+
+
+def test_a_stream_cut_without_a_finish_keeps_its_last_text():
+    emitter = AnthropicPassthroughEmitter()
+    events = []
+    for delta in ({"reasoning_content": THOUGHT}, {"content": "</thi"}):
+        events += emitter.feed_chunk({"choices": [{"delta": delta}]})
+    assert _blocks(events + emitter.finish()) == [["thinking", THOUGHT], ["text", "</thi"]]

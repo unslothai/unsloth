@@ -1308,15 +1308,7 @@ class AnthropicPassthroughEmitter:
                 if kind == "text" and value:
                     events.extend(self._emit_text_delta(value))
 
-        if content and self._healer is not None and not self._healer.dormant:
-            # Healer output: held or promoted spans become synthetic tool_use blocks; the rest streams as text
-            for kind, value in self._healer.feed(content):
-                if kind == "text":
-                    events.extend(self._emit_text_delta(value))
-                else:
-                    events.extend(self._emit_healed_tool_use(value))
-        elif content:
-            events.extend(self._emit_text_delta(content))
+        events.extend(self._emit_content(content))
 
         tool_calls = delta.get("tool_calls") or []
         for tc in tool_calls:
@@ -1398,6 +1390,7 @@ class AnthropicPassthroughEmitter:
         if self._reasoning_text_open:
             self._reasoning_text_open = False
             events.extend(self._emit_text_delta("</think>"))
+        events.extend(self._emit_content(self._stray_close.flush()))
         if self._healer is not None:
             # Last-chance heal of any held residue (e.g. an unclosed tool block).
             for kind, value in self._healer.finalize(promote = self._stop_reason != "max_tokens"):
@@ -1431,6 +1424,20 @@ class AnthropicPassthroughEmitter:
                 {"type": "message_stop"},
             )
         )
+        return events
+
+    def _emit_content(self, content: str) -> list[str]:
+        if not content:
+            return []
+        if self._healer is None or self._healer.dormant:
+            return self._emit_text_delta(content)
+        # Healer output: held or promoted spans become synthetic tool_use blocks; the rest streams as text
+        events: list[str] = []
+        for kind, value in self._healer.feed(content):
+            if kind == "text":
+                events.extend(self._emit_text_delta(value))
+            else:
+                events.extend(self._emit_healed_tool_use(value))
         return events
 
     def _emit_text_delta(self, content: str) -> list[str]:
