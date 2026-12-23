@@ -10775,15 +10775,60 @@ def disable_torchcodec_if_broken():
         _warn_mismatch()
 
 
+_AUDIO_HEAD_BYTES = 1 << 20  # FFmpeg grows its probe buffer past a few KB
+_AUDIO_PLAYLIST_MARKS = (b"#EXTM3U", b"ffconcat")
+
+
+def _audio_head(source):
+    import io
+
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return bytes(source[:_AUDIO_HEAD_BYTES])
+    if isinstance(source, (str, os.PathLike)):
+        try:
+            with open(source, "rb") as handle:
+                return handle.read(_AUDIO_HEAD_BYTES)
+        except OSError:
+            return b""
+    if isinstance(source, io.IOBase) and source.seekable():
+        at = source.tell()
+        try:
+            return source.read(_AUDIO_HEAD_BYTES) or b""
+        finally:
+            source.seek(at)
+    return b""
+
+
+def _audio_refuse_playlist(source):
+    """Raise ValueError when ``source`` looks like an HLS, concat or DASH playlist: FFmpeg would open the files it names, so a dataset clip could pull in other files of the machine. Kept identical to studio/backend/utils/media_playlist.py; a test holds the two together."""
+    raw = _audio_head(source)
+    # FFmpeg skips leading ID3v2 tags before it probes the format.
+    while raw[:3] == b"ID3" and len(raw) >= 10:
+        size = 10 + (
+            (raw[6] & 0x7F) << 21 | (raw[7] & 0x7F) << 14 | (raw[8] & 0x7F) << 7 | (raw[9] & 0x7F)
+        )
+        raw = raw[size + (10 if raw[5] & 0x10 else 0) :]
+    head = raw.lstrip(b"\xef\xbb\xbf \t\r\n")
+    # Mirrors FFmpeg's dash_probe: case-insensitive "<MPD" plus a DASH profile, up to the first NUL.
+    text = raw.split(b"\x00", 1)[0].lower()
+    dash = b"<mpd" in text and (b"dash:profile" in text or b"3gpp:pss:profile:dash1" in text)
+    if head.startswith(_AUDIO_PLAYLIST_MARKS) or dash:
+        raise ValueError("Playlists are not accepted as media uploads.")
+
+
 def _audio_av_open(av, source):
     """Open ``source`` for reading with undecodable metadata ignored. PyAV 19 removed ``metadata_errors`` from ``av.open``, so passing it there raises TypeError before anything is read; retry without it."""
+    # `file` stays allowed for a path, so a playlist that names local files is refused here.
+    _audio_refuse_playlist(source)
+    local = isinstance(source, (str, os.PathLike))
+    options = {"protocol_whitelist": "file" if local else "none"}
     try:
-        return av.open(source, mode = "r", metadata_errors = "ignore")
+        return av.open(source, mode = "r", metadata_errors = "ignore", container_options = options)
     except TypeError as exc:
         if "metadata_errors" not in str(exc):
             raise
         # format = None spelled out to distinguish this from Path.open for the encoding lint.
-        return av.open(source, mode = "r", format = None)
+        return av.open(source, mode = "r", format = None, container_options = options)
 
 
 def _audio_decode_with_av(source, stream_index = None):
