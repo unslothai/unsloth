@@ -108,6 +108,7 @@ def test_connect_writes_a_profile_that_points_at_studio(library):
 
     profile = _json(library / f"{desktop.PROFILE_ID}.json")
     assert profile["inferenceProvider"] == "gateway"
+    assert profile["deploymentMode"] == "3p"
     assert profile["inferenceGatewayBaseUrl"] == BASE
     assert profile["inferenceGatewayApiKey"] == "sk-unsloth-key"
     assert profile["inferenceModels"] == [
