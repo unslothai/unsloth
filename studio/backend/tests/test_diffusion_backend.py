@@ -15863,6 +15863,9 @@ def _gguf_int8_setup(
     backend = DiffusionBackend()
     _force_cuda_target(backend, monkeypatch)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_GGUF_INT8", raising = False)
+    # a family that is converted at load, on an install that checked and compiled for it
+    monkeypatch.setattr(dmod.gguf_int8, "LOAD_FAMILIES", {"z-image"})
+    monkeypatch.setattr(dmod.gguf_int8, "load_is_prepared", lambda *a: True)
     monkeypatch.setattr(dmod, "dense_transformer_supported", lambda target: True)
     monkeypatch.setattr(
         dmod, "select_transformer_quant_scheme", lambda target, mode, family = None, **_kw: "int8"
@@ -15984,10 +15987,12 @@ def test_the_stored_gguf_load_waits_for_the_running_render(fake_runtime, tmp_pat
     backend._generate_lock.acquire()
     backend._active_generate_cancel = running
     worker = threading.Thread(target = backend._load_stored_gguf_for_loras, args = ([("a", 1.0)],))
-    worker.start()
-    worker.join(1.0)
-    assert worker.is_alive() and not running.is_set()  # not cancelled, unlike by a new model
-    backend._active_generate_cancel = None
-    backend._generate_lock.release()
+    try:
+        worker.start()
+        worker.join(1.0)
+        assert worker.is_alive() and not running.is_set()  # not cancelled, unlike by a new model
+    finally:
+        backend._active_generate_cancel = None
+        backend._generate_lock.release()
     worker.join(20)
     assert not worker.is_alive() and backend.status()["gguf_int8"] is False

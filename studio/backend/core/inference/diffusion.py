@@ -15879,7 +15879,7 @@ class DiffusionBackend:
                         gguf_int8.allow_steps(pipe)
                     if gguf_int8.multiply_in_int8(pipe, fam, target, speed_applied, logger):
                         transformer_quant_decline = gguf_int8.steps_reason(gguf_filename)
-                    elif gguf_int8.first_start(pipe, target):
+                    elif gguf_int8.waits_for_check(pipe):
                         transformer_quant_decline = gguf_int8.FIRST_START_REASON
                     if vae_fp16:
                         speed_applied["vae_fp16_decode"] = True

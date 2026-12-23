@@ -200,6 +200,10 @@ def speed_optim() -> str:
     return SPEED_OPTIM
 
 
+def waits_for_check(pipe: Any) -> bool:
+    return bool(getattr(pipe, "__dict__", {}).get(_HELD_ATTR))
+
+
 def wants_load(pipe: Any) -> bool:
     return getattr(pipe, "__dict__", {}).get(WANTED_ATTR) is not None
 
