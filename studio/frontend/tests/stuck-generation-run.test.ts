@@ -502,6 +502,17 @@ test("a legacy fallback releases the durable claim at once", () => {
   );
 });
 
+test("a stalled reply is reported to the prompt queue, which nothing else would pause", () => {
+  assert.match(
+    readText("../src/features/chat/api/chat-adapter.ts"),
+    /generationStalled = true;[^}]*notifyPromptQueueRunFailed\(/,
+  );
+  assert.match(
+    readText("../src/features/chat/runtime-provider.tsx"),
+    /if \(followStalled\) notifyPromptQueueRunFailed\(threadId\);/,
+  );
+});
+
 test("the initial durable stream marks itself interrupted when it stalls", () => {
   // The adapter's own follower also gives up; without the marker the next reload re-follows.
   const adapter = readText("../src/features/chat/api/chat-adapter.ts");

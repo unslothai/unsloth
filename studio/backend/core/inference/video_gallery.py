@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any, BinaryIO, Optional, Union
 
 from core.inference import gallery_flags
-from core.inference.video_color import copy_color_tags, tagged_rgb_kwargs
+from core.inference.video_color import copy_color_tags, sdr_image, tagged_rgb_kwargs
+from core.inference.video_frames import square_pixels
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.paths import ensure_account_dir, ensure_dir, studio_root
@@ -235,13 +236,15 @@ def first_frame_webp(
         from PIL import Image
     except Exception as exc:  # noqa: BLE001 -- a missing decoder dependency makes thumbnails unavailable
         raise RuntimeError("Thumbnail generation needs the 'av' and 'Pillow' packages.") from exc
+    from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
+
     if isinstance(source, Path):
         target, protocols = str(source), "file"
     else:
         target, protocols = source, "none"
     options = {"protocol_whitelist": protocols} if container else {}
     try:
-        with av.open(target, format = container, options = options) as src:
+        with av.open(target, format = container, container_options = options) as src:
             if not src.streams.video:
                 raise RuntimeError("Thumbnail generation failed: the clip has no video stream.")
             stream = src.streams.video[0]
@@ -252,13 +255,16 @@ def first_frame_webp(
             frame = next(src.decode(stream), None)
             if frame is None:
                 raise RuntimeError("Thumbnail generation failed: the clip has no decodable frames.")
-            image = frame.to_image(**tagged_rgb_kwargs(frame))
+            image = square_pixels(frame.to_image(**tagged_rgb_kwargs(frame)), stream)
+            # Phone clips store portrait as a display matrix that to_image() ignores.
+            image = apply_display_rotation(image, display_rotation_degrees(frame, stream), Image)
             scale = min(1, width / image.width, (max_height or width * 4) / image.height)
             if scale < 1:
                 image = image.resize(
                     (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
                     Image.LANCZOS,
                 )
+            image = sdr_image(image, stream)
             buf = io.BytesIO()
             image.save(buf, format = "WEBP", quality = 85, method = 4)
             return buf.getvalue()

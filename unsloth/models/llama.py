@@ -204,6 +204,7 @@ from .vision import (
     _resolve_offload_embedding,
     gguf_input_embedding_on_host,
     offload_input_embedding,
+    restore_embedding_for_trained_tokens,
     restore_input_embedding,
     settle_gguf_host_embedding,
 )
@@ -510,6 +511,16 @@ def _cached_prefill_defaults(
     return position_ids, attention_mask
 
 
+def _cached_decode_position_ids(past_key_values, input_ids, position_ids):
+    # Decode reads position_ids.max(); with none passed, continue after the cache as transformers does.
+    if position_ids is None:
+        past_len = past_key_values[0][0].shape[-2]
+        position_ids = torch.full(
+            (input_ids.shape[0], 1), past_len, dtype = torch.long, device = input_ids.device
+        )
+    return position_ids
+
+
 def _slice_position_ids(position_ids, seq_length):
     if position_ids is not None and 0 < seq_length < position_ids.shape[-1]:
         position_ids = position_ids[..., -seq_length:]
@@ -521,10 +532,14 @@ def _fast_prepare_inputs_for_generation(
     input_ids,
     attention_mask = None,
     inputs_embeds = None,
+    cache = None,
     **kwargs,
 ):
-    # transformers 5.24 generate passes the cache as `cache`; the fast forwards read past_key_values.
+    # transformers 5.24 generate passes the cache as `cache` and rejects it unless a signature names it.
+    # Named here, not in the forwards: Trainer would keep a dataset column called `cache`.
     past_key_values = pop_cache_kwarg(kwargs)
+    if cache is not None:
+        past_key_values = cache
     if past_key_values is not None:
         kwargs["past_key_values"] = past_key_values
     original_attention_mask = attention_mask
@@ -1552,6 +1567,12 @@ def _split_layer_rope_tables(model, device, position_embeddings, rope_len, rows)
         return None
 
     def device_of(layer):
+        # A layer with no published device would be answered with cuda:0, the wrong card for every rank but the first.
+        if (
+            "_per_layer_device" not in layer.__dict__
+            and "_per_layer_device_index" not in layer.__dict__
+        ):
+            return device
         return per_layer_device(layer)[0]
 
     try:
@@ -2376,6 +2397,10 @@ def CausalLM_fast_forward(fast_forward_inference):
         if past_key_values is not None and len(past_key_values) == 0:
             past_key_values = None
         if past_key_values is not None and input_ids is not None and input_ids.shape[1] == 1:
+            position_ids = _cached_decode_position_ids(past_key_values, input_ids, position_ids)
+            # As in the prefill branch below: else a decode step without return_dict returns a tuple.
+            if return_dict is None:
+                return_dict = config_return_dict(self.config)
             if labels is None and shift_labels is None and _decode_graphs.enabled():
                 graphed = _decode_graphs.decode_step(
                     self, fast_forward_inference, _decode_logits, _decode_step_mask, input_ids,
@@ -5417,10 +5442,8 @@ class FastLlamaModel:
             cast_host_read_tables(model, False, correct_dtype)
         except Exception:
             pass
-        model, tokenizer = patch_model_and_tokenizer(
-            model, tokenizer, downcast_rope = True, correct_dtype = correct_dtype
-        )
-        return model, tokenizer
+        from .fsdp2_load import patch_loaded_model
+        return patch_loaded_model(model, tokenizer, downcast_rope = True, correct_dtype = correct_dtype)
 
     @staticmethod
     @seed_default_lora_init
@@ -6027,6 +6050,7 @@ class FastLlamaModel:
             except torch.OutOfMemoryError as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
+        restore_embedding_for_trained_tokens(model)
         from ._utils import record_added_rows
 
         record_added_rows(model, getattr(lora_config, "trainable_token_indices", None))
@@ -6443,7 +6467,7 @@ class FastLlamaModel:
                 "Unsloth: I think you're passing a tokenizer, not the model to for_inference!"
             )
         _tensor_parallel_for_inference(model)
-        restore_fp8_lora_for_inference(model)
+        restore_fp8_lora_for_inference(model, keep_if_short = True)
         # Training's NF4 dequant cache (kernels/dequant_cache.py) would hold memory generation may need.
         from ..kernels.dequant_cache import clear_dequant_cache
 

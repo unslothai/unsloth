@@ -135,6 +135,15 @@ test("font styles and token backgrounds retain their spans", () => {
   assert.match(html, /--shiki-dark-bg:#ff0000/);
 });
 
+test("an italic comment keeps its own span and the rest of its line still shares one color", () => {
+  const italic = { color: "#A0A1A7", "--shiki-dark": "#7F848E", "--shiki-light-font-style": "italic", "--shiki-dark-font-style": "italic" };
+  const line = [token("a"), token("b"), token("# why", undefined, undefined, { htmlStyle: italic })];
+  assert.deepEqual(fenceLineForeground(line)?.inherited, [true, true, false]);
+  const html = render(line);
+  assert.equal(spanCount(html), 2);
+  assert.match(html, /--shiki-light-font-style:italic/);
+});
+
 test("attributes and unrecognized styles leave line inheritance unchanged", () => {
   for (const special of [
     token("attributed", undefined, undefined, {

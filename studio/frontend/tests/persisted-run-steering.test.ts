@@ -125,23 +125,23 @@ test("reservation cancellation before signal propagation does not stop the follo
   assert.equal(w.calls(), 0);
 });
 
-test("a genuine persistence failure after a steer abort still stops the queue", async () => {
+test("a genuine persistence failure after a steer abort is reported to the queue", async () => {
   const w = pendingRun(false);
   const next = w.run.next();
   w.controller.abort();
   w.reject(new Error("history write failed"));
   await assert.rejects(next, /history write failed/);
-  assert.deepEqual(w.stops, [["chat"]]);
+  assert.deepEqual(w.stops, []);
   assert.deepEqual(w.failures, ["chat"]);
   assert.equal(w.calls(), 0);
 });
 
-test("a genuine history persistence failure still stops and reports the affected queue", async () => {
+test("a genuine history persistence failure is reported to the affected queue, not deleted with it", async () => {
   const w = pendingRun();
   const next = w.run.next();
   w.reject(new Error("history write failed"));
   await assert.rejects(next, /history write failed/);
-  assert.deepEqual(w.stops, [["chat"]]);
+  assert.deepEqual(w.stops, []);
   assert.deepEqual(w.failures, ["chat"]);
   assert.equal(w.calls(), 0);
   assert.equal(w.released(), 1);

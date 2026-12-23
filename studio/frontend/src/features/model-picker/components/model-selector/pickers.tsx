@@ -9264,6 +9264,7 @@ export function HubModelPicker({
           onOpenChange={(next) => {
             if (!next) setInfoModel(null);
           }}
+          providerId={infoModel.model.providerId}
           modelId={infoModel.providerModelId}
           displayName={infoModel.model.name}
           providerName={infoModel.model.providerName}

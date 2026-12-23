@@ -217,6 +217,7 @@ def test_builtin_specs_cover_every_former_install_site():
         "flux3_rope",
         "flux3_fp16_attn",
         "flux3_qk_rope",
+        "moss_fp16_attn",
         "rocm_fused",
         "mps_glue",
         "qwenimage_real_rope",

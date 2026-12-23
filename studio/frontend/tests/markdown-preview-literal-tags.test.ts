@@ -52,6 +52,10 @@ const { MarkdownPreview } = loadWithStubs<typeof MarkdownPreviewModule>(
       codePlugin: createCodePlugin(),
     },
     "@streamdown/math": streamdownMath,
+    "./dollar-math": {
+      dollarMath: streamdownMath.createMathPlugin({ singleDollarTextMath: true }),
+      withDollarMath: latex.preprocessLaTeX,
+    },
     "@/components/assistant-ui/mermaid-plugin": mermaidPlugin,
     "@/lib/markdown-plugins": markdownPlugins,
     "@/lib/open-link": { openLink: () => false },

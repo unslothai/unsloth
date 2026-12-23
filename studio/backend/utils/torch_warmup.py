@@ -6,8 +6,10 @@ never half-initialised; get_device() blocks until hardware stage ends, so use as
 
 from __future__ import annotations
 
+import contextvars
 import importlib
 import importlib.machinery
+import importlib.util
 import os
 import sys
 import threading
@@ -831,6 +833,91 @@ def prewarm_diffusers_if_image_models_exist(*, warm_quantization: bool = True) -
     if warm_quantization:
         _prewarm_quant_probe()
     return True
+
+
+MEDIA_PAGE_WARM_ENV_VAR = "UNSLOTH_STUDIO_MEDIA_PAGE_WARM"
+# Below this much free RAM the import waits for the load, which plans its memory first.
+_MEDIA_PAGE_WARM_MIN_FREE_MIB = 4096
+_media_page_warm_lock = threading.Lock()
+_media_page_warm_thread: Optional[threading.Thread] = None
+_media_load_started = False
+
+
+def warm_media_imports_on_page_open() -> bool:
+    """Import the image / video stack once the Images or Video page is open, so the first load does not wait for it.
+    Chat never calls this: idle Chat keeps its memory. UNSLOTH_STUDIO_MEDIA_PAGE_WARM=0 leaves the import to the load."""
+    global _media_page_warm_thread
+    if _diffusers_prewarmed or _media_import_claimed or _media_load_started:
+        return False
+    if os.environ.get(MEDIA_PAGE_WARM_ENV_VAR, "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    if (
+        os.environ.get(DISABLE_ENV_VAR) == "1"
+        or os.environ.get(DIFFUSERS_PREWARM_DISABLE_ENV_VAR) == "1"
+    ):
+        return False
+    with _media_page_warm_lock:
+        if _media_load_started:
+            return False
+        if _media_page_warm_thread is not None and _media_page_warm_thread.is_alive():
+            return False
+        _media_page_warm_thread = threading.Thread(
+            # The request's context: local models are listed per account.
+            target = contextvars.copy_context().run,
+            args = (_warm_media_page,),
+            name = "media-page-warm",
+            daemon = True,
+        )
+        _media_page_warm_thread.start()
+    return True
+
+
+def hand_media_imports_to_load(reason: str, log = None) -> None:
+    """Call before a load imports anything: two threads inside transformers can each get a half-initialized module.
+    Waits for the import already running and keeps the page from starting another."""
+    from utils.lean_media_imports import install_lean_media_imports  # noqa: PLC0415
+
+    global _media_load_started
+    # Not in gate_torch_stack_import: training and chat workers reach that one too.
+    install_lean_media_imports()
+    with _media_page_warm_lock:
+        _media_load_started = True
+        thread = _media_page_warm_thread
+    if thread is None or not thread.is_alive():
+        return
+    waited = time.perf_counter()
+    thread.join(_dynamo_gate_timeout())
+    (log or logger).info(
+        "%s: waited %.1fs for the import the page started", reason, time.perf_counter() - waited
+    )
+
+
+def _media_stack_installed() -> bool:
+    return all(importlib.util.find_spec(name) for name in ("torch", "diffusers"))
+
+
+def _warm_media_page() -> None:
+    try:
+        if not _media_stack_installed():
+            return
+        from utils.host_memory import usable_host_ram_mib  # noqa: PLC0415
+        from utils.lean_media_imports import install_lean_media_imports  # noqa: PLC0415
+
+        free = usable_host_ram_mib()
+        if free is not None and free < _MEDIA_PAGE_WARM_MIN_FREE_MIB:
+            logger.debug("media page warm skipped: %s MiB of RAM free", free)
+            return
+        if not _a_local_model_would_load_through_diffusers():
+            return
+        # Same order as a load: one finished torch._dynamo import before anything that reaches it.
+        join_background_warm()
+        install_lean_media_imports()
+        if _media_load_started or not gate_torch_stack_import("media page", logger):
+            return
+        if not _media_load_started:
+            prewarm_diffusers_if_image_models_exist(warm_quantization = False)
+    except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
+        logger.debug("media page warm skipped: %r", exc)
 
 
 def warm_status() -> dict:

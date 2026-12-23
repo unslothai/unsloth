@@ -101,6 +101,7 @@ function bridges(view: View): number {
     closeEditorPreview: () => {},
     TemporaryChatSaveBridge: "temporary-save",
     ChatFilesBridge: "chat-files",
+    WorkspaceBridges: "workspace-bridges",
     currentProject: { name: "Project" },
     currentProjectItems: [],
     rotateProjectNewThreadNonce: () => {},
@@ -123,4 +124,10 @@ test("the Files menu shows for a project chat, not for the empty project page or
   assert.ok(headerMenu({ mode: "single", threadId: "t1" }, "t1"));
   assert.ok(headerMenu({ mode: "single" }, null));
   assert.equal(headerMenu({ mode: "compare" }, "t1"), null);
+});
+
+test("a chat without files or a project asks for a folder, and a started one is moved, not replaced", () => {
+  const source = (name: string) => readFileSync(new URL(`../src/features/chat/components/${name}.tsx`, import.meta.url), "utf8");
+  assert.match(source("chat-files-menu"), /if \(!projectId && !hasFiles\) \{\s*return <ChooseFolder/);
+  assert.match(source("folder-chooser"), /activeThreadId !== threadId\) return;\s*if \(menu\) \{\s*menu\.moveToProject\(id\);/);
 });

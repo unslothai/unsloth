@@ -1283,6 +1283,29 @@ def test_approval_allow_runs_the_tool(executed, monkeypatch):
     assert _events(lines, "tool_start")[0]["awaiting_confirmation"] is True
 
 
+def test_an_app_approval_names_the_connection_it_asks_for(executed, monkeypatch):
+    monkeypatch.setattr(loop_mod, "begin_tool_decision", lambda session, approval: {"slot": True})
+    monkeypatch.setattr(
+        loop_mod, "wait_tool_decision", lambda slot, approval, cancel_event = None: "allow"
+    )
+    monkeypatch.setattr(loop_mod, "abort_tool_decision", lambda slot, approval: None)
+    monkeypatch.setattr(
+        loop_mod,
+        "bind_mcp_approval",
+        lambda slot, name: b"\x0a\x0b" if name.startswith("mcp__") else None,
+    )
+
+    token = loop_mod.connection_token(b"\x0a\x0b")
+    for name, expected in (("python", None), ("mcp__srv__whoami", token)):
+        lines = _run(
+            FakeTransport([_call_turn(name = name, arguments = '{"query":"1"}'), _answer_turn()]),
+            tools = [_tool(name)],
+            permission_mode = "ask",
+            confirm_calls = True,
+        )
+        assert _events(lines, "tool_start")[0].get("mcp_connection") == expected
+
+
 def test_approval_deny_does_not_run_the_tool(executed, monkeypatch):
     monkeypatch.setattr(loop_mod, "begin_tool_decision", lambda session, approval: {"slot": True})
     monkeypatch.setattr(

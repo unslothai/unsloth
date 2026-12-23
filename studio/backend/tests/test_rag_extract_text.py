@@ -470,6 +470,7 @@ def test_unread_scanned_pages_are_named_beside_the_typed_text(rag_home, monkeypa
     )
     assert result["text"] == "Typed first page."
     assert "page 2 of contract.pdf" in result["warning"]
+    assert result["unread_pages"] == [2]
     assert _uploads_left() == []
 
 
