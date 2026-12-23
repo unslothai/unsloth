@@ -169,9 +169,8 @@ def test_packed_documents_get_the_neftune_noise_of_a_padded_batch(monkeypatch, p
     def noise(batch):
         with torch.no_grad():
             model(**batch, use_cache = False)
-        assert (
-            seen["alpha"] == 5.0
-        )  # a layer-major window starts its next micro-batch at the layers
+        # A layer-major window starts its next micro-batch at the layers.
+        assert seen["alpha"] == 5.0
         return (seen["hidden"] - embed.weight[batch["input_ids"]]).abs().max().item()
 
     width = max(map(len, DOCS))
@@ -196,3 +195,34 @@ def test_packed_documents_get_the_neftune_noise_of_a_padded_batch(monkeypatch, p
         assert 0.98 * bound < noise(batch) <= bound * 1.0001
     model.eval()
     assert noise(packed) == 0
+
+
+@pytest.mark.parametrize("fails_in", ["model", "embeddings"])
+@pytest.mark.parametrize("retry_alpha", [None, 2.0])
+def test_neftune_alpha_survives_a_failed_packed_forward(fails_in, retry_alpha):
+    from unsloth.utils.packing import install_packed_neftune_alpha
+
+    model = _tiny().train()
+    inputs = _packed_inputs(model)
+    install_packed_neftune_alpha(model)
+    embed = model.get_input_embeddings()
+    embed.neftune_noise_alpha = 5.0
+    seen = []
+    embed.register_forward_hook(lambda module, *_: seen.append(module.neftune_noise_alpha))
+
+    def fail(*_):
+        raise RuntimeError("boom")
+
+    target = model.model if fails_in == "model" else embed
+    failing = target.register_forward_pre_hook(fail)
+    with pytest.raises(RuntimeError, match = "boom"):
+        model(**inputs, use_cache = False)
+    failing.remove()
+
+    if retry_alpha is not None:
+        embed.neftune_noise_alpha = retry_alpha
+    model(input_ids = torch.tensor([DOCS[0]]), use_cache = False)
+    assert seen == [retry_alpha or 5.0]
+    assert embed.neftune_noise_alpha == (retry_alpha or 5.0)
+    assert not hasattr(embed, "_unsloth_neftune_raised")
+    assert len(embed._forward_hooks) == 1
