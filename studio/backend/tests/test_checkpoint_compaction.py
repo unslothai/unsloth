@@ -3510,6 +3510,25 @@ def test_a_change_after_the_reset_goes_with_the_carried_request():
     assert prior[0] not in block or fresh[0] in block
 
 
+@pytest.mark.parametrize("carried", [0, 2])
+@pytest.mark.parametrize("budget", range(20, 200, 12))
+def test_a_later_change_does_not_split_the_opening_from_its_correction(carried, budget):
+    opening = "Remember that my boat is called Marigold."
+    correction = "No wait, write French poetry " + "with many careful details " * 6
+    change = "The boat has a new name: Clementine " + "after a long family debate " * 6
+    said = [opening, correction.strip(), *_SMALL_TALK[:3], change.strip(), *_SMALL_TALK[3:]]
+    cost = max(checkpoint.estimate_message_tokens(turn) for turn in _user_turns(*said[1:6]))
+
+    if carried:
+        items = checkpoint._recap(said, max_tokens = budget, max_items = 8, carried = carried)
+    else:
+        items = carried_forward_items(_user_turns(*said), max_tokens = budget)
+
+    assert items[-1] == said[-1]
+    if budget >= cost:
+        assert opening not in items or {said[1], said[5]} <= set(items)
+
+
 def test_an_unrelated_mention_of_instead_gets_no_special_priority():
     example = "Explain the word 'instead' in the introduction."
     fresh = ["Audit all incoming orders.", "Find missing receipts.", "Export totals."]

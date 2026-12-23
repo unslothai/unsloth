@@ -311,17 +311,27 @@ def _pick(
     updates = [i for i in recent[1:] if _TASK_UPDATE.search(entries[i][0])]
     order = recent[:1] + spend + updates + recent[1:]
     chosen = _walk(order)
-    if len(unit) > 1 and _item(unit[0])[0] in chosen:
-        missing = [index for index in unit[1:] if _item(index)[0] not in chosen]
-        # Missing units over budget: opening is usually the only fit; dropping it buys nothing.
-        if any(_takeable(index) for index in missing):
-            # Whole or nothing: half a unit carries the abandoned request without its correction.
-            chosen = _walk(_after(unit[0])) or chosen
+    opening = _item(unit[0])[0]
+
+    def _split(needed: list[int]) -> bool:
+        """The opening is in without a request it needs. One that can never fit is not waited for."""
+        return opening in chosen and any(
+            _takeable(index) and _item(index)[0] not in chosen for index in needed
+        )
+
+    # Whole or nothing: half a unit carries the abandoned request without its correction.
+    if _split(unit[1:]):
+        order = _after(unit[0])
+        chosen = _walk(order)
     # Nor is a reserved request carried without the newest thing said about its subject.
     kept = [i for i in unit if _item(i)[0] in chosen]
     later = _later_about([entries[i][0] for i in kept], {i: entries[i][0] for i in recent})
     owed = [i for i in later if _item(i)[0] not in chosen]
-    return _walk(recent[:1] + owed + order) if owed else chosen
+    if owed:
+        chosen = _walk(recent[:1] + owed + order)
+        if _split(unit[1:] + owed):
+            chosen = _walk(recent[:1] + owed + _after(unit[0]))
+    return chosen
 
 
 def _select_items(
