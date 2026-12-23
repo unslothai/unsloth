@@ -139,7 +139,7 @@ def test_max_new_tokens_override_masks_like_the_direct_limit(tmp_path, kind, rou
     )
     lines = [l for l in out.stdout.splitlines() if l.startswith("PROBE ")]
     if not lines:
-        if "unsloth_zoo" in out.stderr and "cpu" in out.stderr and "No module" in out.stderr:
+        if "No module named 'unsloth_zoo.cpu" in out.stderr:
             pytest.skip(reason = "installed unsloth_zoo predates the CPU backend")
         raise AssertionError(out.stdout[-4000:] + out.stderr[-4000:])
     result = json.loads(lines[-1][6:])

@@ -86,9 +86,8 @@ export function offloadSupported(
 ): boolean {
   return (
     config.trainingMethod !== "full" &&
-    // GRPO generation and preference pairs are not planned around swapped layers.
+    // GRPO generation is not planned around swapped layers.
     config.trainingMethod !== "grpo" &&
-    config.trainingMethod !== "preference" &&
     !config.isEmbeddingModel &&
     (!config.isAudioModel || config.isVisionModel) &&
     config.modelType !== "embeddings" &&

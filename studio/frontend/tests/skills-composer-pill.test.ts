@@ -20,7 +20,7 @@ test("an unset skills switch follows whether any skill is ticked", async () => {
 test("Skills switched off sends no skill tools, and ticking a skill switches it back on", async () => {
   const ADAPTER = await read("../src/features/chat/api/chat-adapter.ts");
   const API = await read("../src/features/chat/api/skills-api.ts");
-  assert.match(ADAPTER, /useSkillsSwitchStore\.getState\(\)\.on === false \? \[\] : getSkillsSnapshot\(\)\.skills/);
+  assert.match(ADAPTER, /useSkillsSwitchStore\.getState\(\)\.on === false \? \[\] : skills/);
   assert.match(API, /if \(updated\.enabled\) \{\s*useSkillsSwitchStore\.getState\(\)\.setOn\(true\);/);
 });
 

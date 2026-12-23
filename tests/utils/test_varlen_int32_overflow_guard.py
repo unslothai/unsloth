@@ -107,7 +107,8 @@ def _run(
     monkeypatch.setattr(ad, "HAS_FLASH_ATTENTION", True)
     ad._VARLEN_INT32_WARNED[0] = False
 
-    q = torch.zeros((1, 16, 4, 128), requires_grad = requires_grad)
+    # Half precision: an fp32 model runs in SDPA whatever the backend.
+    q = torch.zeros((1, 16, 4, 128), dtype = torch.bfloat16, requires_grad = requires_grad)
     kwargs = {"softcap": softcap} if softcap is not None else None
     config = ad.AttentionConfig(
         backend = backend,
@@ -122,6 +123,8 @@ def _run(
 
 @pytest.mark.parametrize("backend", [ad.XFORMERS, ad.FLASH_VARLEN])
 def test_oversized_partition_falls_back_to_sdpa(monkeypatch, backend):
+    # Flash varlen normally splits the row first (test_varlen_int32_split.py); without the split it falls back too.
+    monkeypatch.setattr(ad, "_VARLEN_INT32_SPLIT_DISABLED", True)
     assert _run(monkeypatch, backend, n_docs = 20000, requires_grad = True) == ad.SDPA
 
 
@@ -181,6 +184,7 @@ def test_padded_tail_segment_counts_toward_the_bound(monkeypatch, backend):
     monkeypatch.setattr(ad, "build_xformers_block_causal_mask", lambda *a, **k: object())
     monkeypatch.setattr(ad, "build_sdpa_packed_attention_mask", lambda *a, **k: None)
     monkeypatch.setattr(ad, "_VARLEN_INT32_GUARD_DISABLED", False)
+    monkeypatch.setattr(ad, "_VARLEN_INT32_SPLIT_DISABLED", True)
     monkeypatch.setattr(ad, "HAS_FLASH_ATTENTION", True)
     ad._VARLEN_INT32_WARNED[0] = False
 
@@ -190,7 +194,7 @@ def test_padded_tail_segment_counts_toward_the_bound(monkeypatch, backend):
         torch.arange(n_docs + 1, dtype = torch.int32),
         1,
     )
-    q = torch.zeros((1, 16, total, 128), requires_grad = True)
+    q = torch.zeros((1, 16, total, 128), dtype = torch.bfloat16, requires_grad = True)
     config = ad.AttentionConfig(backend = backend, n_kv_heads = 16, n_groups = 1)
     ad.run_attention(config = config, context = context, Q = q, K = q, V = q)
     # Per segment SDPA (#12740): 8127 one-token docs and padded tail, two calls, never varlen.
@@ -235,9 +239,10 @@ def test_gradient_checkpointing_picks_the_same_backend_in_both_passes(monkeypatc
             monkeypatch.setattr(ad, "build_xformers_block_causal_mask", lambda *a, **k: object())
             monkeypatch.setattr(ad, "build_sdpa_packed_attention_mask", lambda *a, **k: None)
             monkeypatch.setattr(ad, "_VARLEN_INT32_GUARD_DISABLED", False)
+            monkeypatch.setattr(ad, "_VARLEN_INT32_SPLIT_DISABLED", True)
             monkeypatch.setattr(ad, "HAS_FLASH_ATTENTION", True)
             ad._VARLEN_INT32_WARNED[0] = False
-            q = torch.zeros((1, 16, 4, 128))
+            q = torch.zeros((1, 16, 4, 128), dtype = torch.bfloat16)
             ctx = _context(20000, 4, requires_grad = True)
             ad.run_attention(
                 config = ad.AttentionConfig(backend = backend, n_kv_heads = 16, n_groups = 1),
