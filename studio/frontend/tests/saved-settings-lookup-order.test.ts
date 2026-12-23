@@ -25,6 +25,14 @@ const currentRuntimePerModelConfig = () => ({});
 type Pick = { id: string; config?: unknown };
 type Load = (pick: Pick) => Promise<void>;
 
+function pendingLookup() {
+  let resolve!: (row: unknown) => void;
+  const promise = new Promise<unknown>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
 /** selectModel up to where it owns the load, recording what would go on to load. */
 function modelSlot() {
   const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
@@ -69,7 +77,7 @@ test("an API page reload loads with the saved settings", async () => {
 
 test("a reload still reading its saved settings yields to a later pick", async () => {
   const { loaded, selectModel } = modelSlot();
-  const lookup = Promise.withResolvers<unknown>();
+  const lookup = pendingLookup();
   const reload = reloadWith(selectModel, () => lookup.promise)({ id: "a" });
   await selectModel({ id: "b" });
   lookup.resolve({ nBatch: 512 });
@@ -102,7 +110,7 @@ test("a compare pane stopped while reading its saved settings does not load", as
   for (const stop of [false, true]) {
     const { loaded, selectModel } = modelSlot();
     const controller = new AbortController();
-    const lookup = Promise.withResolvers<unknown>();
+    const lookup = pendingLookup();
     const pending = paneLoad(selectModel, () => lookup.promise, controller.signal)();
     if (stop) controller.abort();
     lookup.resolve({ nBatch: 512 });
@@ -113,7 +121,7 @@ test("a compare pane stopped while reading its saved settings does not load", as
 
 test("a compare pane still reading its saved settings yields to a later pick", async () => {
   const { loaded, selectModel } = modelSlot();
-  const lookup = Promise.withResolvers<unknown>();
+  const lookup = pendingLookup();
   const pending = paneLoad(selectModel, () => lookup.promise, new AbortController().signal)();
   await selectModel({ id: "b" });
   lookup.resolve(null);
