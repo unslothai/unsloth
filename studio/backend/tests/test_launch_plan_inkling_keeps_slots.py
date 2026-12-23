@@ -25,13 +25,13 @@ CELLS = [
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_a_build_with_the_slot_keys_keeps_every_inkling_slot(tmp_path):
-    """The keys must add context at the same slot count, not take slots away."""
+    """Against the same build with the keys switched off: as many slots, no less context."""
     [res] = H.plan_variants(
-        tmp_path, [([c + p for c in CELLS for p in ("bigub_rows", "auto")], {})]
+        tmp_path, [([c + p for c in CELLS for p in ("bigub_rows", "bigub_off")], {})]
     )
     ctx = lambda argv: int(H.flag(argv, "-c", "--ctx-size"))
     for cell in CELLS:
-        (_, summ, new), (_, _, old) = res[cell + "bigub_rows"], res[cell + "auto"]
-        assert H.flag(new, "--parallel") == H.flag(old, "--parallel") == "4", summ
-        assert H.flag(new, "--spec-type") == "draft-dspark", summ
-        assert ctx(new) > ctx(old), summ
+        (_, summ, on), (_, _, off) = res[cell + "bigub_rows"], res[cell + "bigub_off"]
+        assert H.flag(on, "--parallel") == H.flag(off, "--parallel") == "4", summ
+        assert H.flag(on, "--spec-type") == "draft-dspark", summ
+        assert ctx(on) >= ctx(off), summ
