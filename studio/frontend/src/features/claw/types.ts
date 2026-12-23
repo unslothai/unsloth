@@ -76,6 +76,7 @@ export interface ClawStatus {
   summary_open?: boolean | null;
   menu_pins?: ClawMenuPin[];
   chat_view?: ClawChatView;
+  expand_thinking?: boolean;
   name: string;
   access: "sandbox" | "full";
   timezone: string;
@@ -162,16 +163,6 @@ export interface ClawRun {
   retry_at: number | null;
 }
 
-export interface ClawJobDay {
-  slug: string;
-  title: string;
-  kind: ClawJob["kind"];
-  at: number;
-  count: number;
-  more: boolean;
-  last: ClawRun;
-}
-
 export type ClawSchedule = TaskSchedule | { kind: "interval"; minutes: number };
 
 export interface ClawJob {
@@ -181,6 +172,8 @@ export interface ClawJob {
   spec: ClawSchedule;
   enabled: boolean;
   finished: boolean;
+  completed: boolean;
+  created_at: number | null;
   deliver: "on_finding" | "always" | "never";
   timeout_minutes: number;
   next_run_at: number | null;
@@ -221,6 +214,20 @@ export interface ClawConversation {
   opening: string | null;
   created_at: number;
   updated_at: number | null;
+  reply: string | null;
+  done: boolean;
+}
+
+export interface ClawChatStep {
+  id: string;
+  at: number;
+  ask: string | null;
+  job: string | null;
+  job_kind: string | null;
+  failed: boolean;
+  reply: string | null;
+  tools: { type: "tool-call"; toolName: string; args: { path?: string }; provenance: { mcp_server: string } | null }[];
+  files: { id: string; name: string; mime?: string | null }[];
 }
 
 export interface ClawConversationOpening {

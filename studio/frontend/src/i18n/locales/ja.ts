@@ -9448,6 +9448,20 @@ export const ja = {
     },
   },
   claw: {
+    task: {
+      complete: "完了にする",
+      reopen: "未完了に戻す",
+      progress: "進捗",
+      created: "スケジュールされたタスクを作成しました",
+      started: "会話を開始しました",
+      earlier: "以前の更新を表示",
+      stopped: "{name} は今後実行されません",
+    },
+    archived: {
+      title: "以前のメッセージをアーカイブしました",
+      hint: "{name} は引き続き検索できます。",
+      count: "アーカイブしたメッセージ",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "ジョブを予約",
@@ -9489,10 +9503,10 @@ export const ja = {
       stopping: "停止しています…",
       stopHint: "返信、タスク、ハートビートチェックを停止し、Unsloth と一緒に起動する設定もオフにします。",
       startHint: "ここと Telegram での返信、タスクの実行、ハートビートチェックを開始します。",
-      new: "新しい会話",
-      newTooltip: "現在の会話は「以前の会話」に移動します。メモリーファイルは保持されます。",
       startFailed: "{name} を起動できませんでした",
       stopFailed: "{name} を停止できませんでした",
+      askNew: "新しいチャットを開始しますか?",
+      askNewBody: "このチャットはアクティビティから引き続き開けます。{name} のメモリも保持されます。",
       newFailed: "新しい会話を始められませんでした",
     },
     header: {
@@ -9618,9 +9632,12 @@ export const ja = {
     },
     message: {
       fromTelegram: "Telegram から送信",
+      open: "{name} を開く",
       download: "{name} をダウンロード",
     },
     replies: {
+      expand: "思考を常に表示",
+      expandHint: "すべての返信で思考とステップを開きます",
       job: {
         failed: "{name}が失敗しました",
         paused: "{name}は失敗が続いたため一時停止しました",
@@ -9718,6 +9735,7 @@ export const ja = {
       turnFailedBody: "Unsloth Agent を開いて再試行してください。",
     },
     settings: {
+      scope: "これらの設定は Unsloth エージェントの {name} にのみ適用されます。",
       menu: {
         title: "エージェントメニュー",
         description: "エージェントの + メニューの項目を表示、非表示、並べ替えできます。",
@@ -9915,7 +9933,6 @@ export const ja = {
     memory: {
       allInLibrary: "ライブラリですべて表示",
       noFiles: "{name}が作成したファイルがここに表示されます",
-      fileFailed: "{file}をダウンロードできませんでした",
       size: "{name} が読み込む {cap} のうち {size}",
       overCap: "上限を超えています: {name} には先頭と末尾だけが見え、中間は見えません。",
       tidy: "{name} に整理を頼む",

@@ -4,7 +4,7 @@
 import "@/i18n/en/surfaces";
 import { Clock01Icon, LeftToRightListBulletIcon, Settings01Icon, BlockGameIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type CSSProperties, type ReactElement, type ReactNode, Suspense, isValidElement, lazy, useCallback, useRef, useState } from "react";
+import { type CSSProperties, type ReactElement, type ReactNode, Suspense, isValidElement, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
 import { SegmentedPill } from "@/components/segmented-control";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -35,9 +35,11 @@ import { clawRunState, modelLabel } from "./claw-state";
 import { useClawLifecycle } from "./use-claw-lifecycle";
 import { ClawAvatarEditor, ClawAvatarImage, ClawNameField } from "./claw-avatar";
 import { ClockOffIcon, FilterLinesIcon, SummaryIcon } from "./summary-icon";
-import type { TimelineFilter, TimelineStatus } from "./timeline";
-import { uncoverPanel, useSummaryCovered } from "./panel-room";
+import type { TaskFilter, TaskFilterStatus } from "./activity-tasks";
+import { ClawTaskPage } from "./claw-task";
+import { uncoverPanel, useSummaryCovered, useSummaryPops } from "./panel-room";
 import { useClawView } from "./use-claw-view";
+import { showTask, useShownTask } from "./use-tasks";
 
 const ClawJobsPane = lazy(() =>
   import("../jobs/claw-jobs-pane").then((module) => ({ default: module.ClawJobsPane })),
@@ -98,7 +100,7 @@ export function ClawAvatar({ size, badge = true }: { size: "sm" | "lg"; badge?: 
 
 function askForPanel(): void {
   uncoverPanel();
-  setClawPanelOpen(true);
+  if (!useClawStore.getState().summaryPopup) setClawPanelOpen(true);
 }
 
 export function useOpenPanel(): (tab: PanelTab) => void {
@@ -106,6 +108,7 @@ export function useOpenPanel(): (tab: PanelTab) => void {
   return useCallback(
     (tab: PanelTab) => {
       askForPanel();
+      showTask(null);
       setPane(tab === "activity" ? "chat" : tab);
     },
     [setPane],
@@ -161,10 +164,10 @@ function FilterMenu({ active, id, children }: { active: boolean; id: string; chi
 function ActivityFilterMenu({
   value,
   onChange,
-}: { value: TimelineFilter; onChange: (next: TimelineFilter) => void }): ReactElement {
+}: { value: TaskFilter; onChange: (next: TaskFilter) => void }): ReactElement {
   const t = useT();
   const { status, hideScheduled } = value;
-  const statuses: [TimelineStatus, TranslationKey][] = [
+  const statuses: [TaskFilterStatus, TranslationKey][] = [
     ["progress", "claw.panel.inProgress"],
     ["attention", "claw.panel.needsAttention"],
     ["completed", "claw.panel.completed"],
@@ -232,20 +235,23 @@ function NeedsYou(): ReactElement | null {
   );
 }
 
-export function useTogglePanel(): { shown: boolean; toggle: () => void } {
+export function useTogglePanel(): { shown: boolean; popup: boolean; toggle: () => void } {
   const panelOpen = useClawStore((state) => state.panelOpen);
   const { pane, setPane } = useClawView();
   const covered = useSummaryCovered();
-  const shown = !covered && (panelOpen || pane !== "chat");
+  const pops = useSummaryPops();
+  const popupOpen = useClawStore((state) => state.summaryPopup);
+  const shown = !covered && (pops ? popupOpen : panelOpen || pane !== "chat");
   const toggle = useCallback(() => {
     if (shown) {
-      setClawPanelOpen(false);
+      if (pops) useClawStore.setState({ summaryPopup: false });
+      else setClawPanelOpen(false);
       if (pane !== "chat") setPane("chat");
     } else {
       askForPanel();
     }
-  }, [shown, pane, setPane]);
-  return { shown, toggle };
+  }, [shown, pops, pane, setPane]);
+  return { shown, popup: shown && pops, toggle };
 }
 
 export function SummaryToggle(): ReactElement {
@@ -254,7 +260,7 @@ export function SummaryToggle(): ReactElement {
   return (
     <button
       type="button"
-      className={panelIconButton()}
+      className={panelIconButton("aria-pressed:bg-nav-surface-hover")}
       onClick={toggle}
       aria-label={t("claw.panel.summary")}
       aria-pressed={shown}
@@ -272,22 +278,39 @@ export function ClawSidePanel(): ReactElement {
   const { pane } = useClawView();
   const openPanel = useOpenPanel();
   const visible = TAB_OF[pane];
+  const task = useShownTask();
   const labels: Record<VisibleTab, string> = {
     activity: t("claw.panel.activity"),
     library: t("claw.tabs.library"),
     settings: t("claw.tabs.settings"),
   };
-  const [filter, setFilter] = useState<TimelineFilter>({ status: null, hideScheduled: false });
+  const [filter, setFilter] = useState<TaskFilter>({ status: null, hideScheduled: false });
   const asideRef = useRef<HTMLElement>(null);
-  const { toggle } = useTogglePanel();
+  const { popup, toggle } = useTogglePanel();
+  useEffect(() => {
+    if (!popup) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const typing = event.target instanceof Element && event.target.closest("input, textarea, [contenteditable='true']");
+      if (event.key === "Escape" && !event.defaultPrevented && !typing) toggle();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [popup, toggle]);
   const { width, max, scale, stored, setWidth, resetWidth } = useClawPanelWidth();
   return (
     <aside
       ref={asideRef}
       style={{ "--claw-panel-width": `${width * scale}px` } as CSSProperties}
-      className="relative z-[45] flex h-full min-h-0 w-(--claw-panel-width) shrink-0 flex-col border-l border-border bg-background dark:border-border/60 max-md:absolute max-md:inset-0 max-md:z-50 max-md:w-full max-md:border-l-0"
+      className={cn(
+        "z-[45] flex min-h-0 w-(--claw-panel-width) flex-col bg-background",
+        popup
+          ? "absolute top-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px)+4px)] right-3 bottom-3 max-w-[calc(100%-1.5rem)] animate-in fade-in zoom-in-95 origin-top-right overflow-hidden rounded-[24px] border border-border/40 shadow-xl duration-150"
+          : "relative h-full shrink-0 border-l border-border dark:border-border/60 max-md:absolute max-md:inset-0 max-md:z-50 max-md:w-full max-md:border-l-0",
+      )}
+      data-claw-summary-popup={popup || undefined}
       data-claw-panel={pane === "chat" ? "activity" : pane}
     >
+      {popup ? null : (
       <PanelResizeHandle
         edge="left"
         open
@@ -313,11 +336,24 @@ export function ClawSidePanel(): ReactElement {
         dataSlot="claw-panel-resize-handle"
         className="max-md:hidden"
       />
+      )}
+      {task ? (
+        <ClawTaskPage key={task} task={task} toggle={popup ? null : <SummaryToggle />} notice={<NeedsYou />} />
+      ) : (
+      <>
+      {popup ? (
+        <div className={cn("h-4 shrink-0", pane === "chat" && "[&>button]:absolute [&>button]:top-3 [&>button]:left-3 [&>button]:z-10")}>
+          {pane === "chat" ? <ActivityFilterMenu value={filter} onChange={setFilter} /> : null}
+        </div>
+      ) : (
       <div className="flex h-[var(--studio-chat-header-height,48px)] shrink-0 items-start justify-between pt-[var(--studio-chat-header-padding-top,11px)] pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))] pl-[calc(0.75rem*var(--ui-space-scale,1))] [&>*]:flex [&>*]:h-[var(--studio-chat-control-height,34px)] [&>*]:items-center">
-        {pane === "chat" ? <ActivityFilterMenu value={filter} onChange={setFilter} /> : <span />}
-        <SummaryToggle />
+        <span>{pane === "chat" ? <ActivityFilterMenu value={filter} onChange={setFilter} /> : null}</span>
+        <span>
+          <SummaryToggle />
+        </span>
       </div>
-      <div className={cn("shrink-0", SLIDE_IN)}>
+      )}
+      <div className={cn("shrink-0", !popup && SLIDE_IN)}>
         <ClawIdentity showMeter={showMeter} />
         <Tabs
           value={visible}
@@ -361,7 +397,7 @@ export function ClawSidePanel(): ReactElement {
         </Tabs>
       </div>
       <NeedsYou />
-      <div className={cn("relative flex min-h-0 flex-1 flex-col overflow-y-auto", SLIDE_IN)} data-claw-panel-scroll="">
+      <div className={cn("relative flex min-h-0 flex-1 flex-col overflow-y-auto", !popup && SLIDE_IN)} data-claw-panel-scroll="">
         <div aria-hidden={true} className="pointer-events-none sticky top-0 z-10 -mb-1 h-3 shrink-0 bg-gradient-to-b from-background to-transparent" data-claw-panel-fade="" />
         {pane === "chat" ? (
           <ClawActivityPane filter={filter} />
@@ -383,6 +419,8 @@ export function ClawSidePanel(): ReactElement {
           </Suspense>
         )}
       </div>
+      </>
+      )}
     </aside>
   );
 }

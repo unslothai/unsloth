@@ -9555,6 +9555,20 @@ export const hi = {
     },
   },
   claw: {
+    task: {
+      complete: "पूर्ण के रूप में चिह्नित करें",
+      reopen: "अपूर्ण के रूप में चिह्नित करें",
+      progress: "प्रगति",
+      created: "शेड्यूल किया गया कार्य बनाया गया",
+      started: "बातचीत शुरू हुई",
+      earlier: "पहले के अपडेट दिखाएँ",
+      stopped: "{name} फिर से नहीं चलेगा",
+    },
+    archived: {
+      title: "पुराने संदेश संग्रहीत किए गए",
+      hint: "{name} अब भी उनमें खोज सकता है।",
+      count: "संग्रहीत संदेश",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "जॉब शेड्यूल करें",
@@ -9596,10 +9610,10 @@ export const hi = {
       stopping: "रुक रहा है…",
       stopHint: "जवाब, टास्क और हार्टबीट जाँचें रोकता है, और Unsloth के साथ शुरू होना बंद करता है।",
       startHint: "यहाँ और Telegram पर जवाब देना, टास्क चलाना और हार्टबीट जाँचें करना शुरू करता है।",
-      new: "नई बातचीत",
-      newTooltip: "मौजूदा बातचीत पिछली बातचीतों में चली जाती है। मेमोरी फ़ाइलें रखी जाती हैं।",
       startFailed: "{name} शुरू नहीं हो सका",
       stopFailed: "{name} रोका नहीं जा सका",
+      askNew: "नई चैट शुरू करें?",
+      askNewBody: "आप यह चैट गतिविधि से फिर भी खोल सकते हैं, और {name} की मेमोरी बनी रहती है।",
       newFailed: "नई बातचीत शुरू नहीं हो सकी",
     },
     header: {
@@ -9727,9 +9741,12 @@ export const hi = {
     },
     message: {
       fromTelegram: "Telegram से भेजा गया",
+      open: "{name} खोलें",
       download: "{name} डाउनलोड करें",
     },
     replies: {
+      expand: "सोच हमेशा दिखाएँ",
+      expandHint: "हर जवाब में सोच और चरण खोलता है",
       job: {
         failed: "{name} विफल रहा",
         paused: "{name} बार-बार विफल रहा और रोक दिया गया",
@@ -9827,6 +9844,7 @@ export const hi = {
       turnFailedBody: "फिर से कोशिश करने के लिए Unsloth Agent खोलें।",
     },
     settings: {
+      scope: "ये सेटिंग केवल आपके Unsloth एजेंट {name} पर लागू होती हैं।",
       menu: {
         title: "एजेंट मेनू",
         description: "एजेंट के + मेनू में आइटम दिखाएँ, छिपाएँ और उनका क्रम बदलें।",
@@ -10024,7 +10042,6 @@ export const hi = {
     memory: {
       allInLibrary: "लाइब्रेरी में सभी देखें",
       noFiles: "{name} की बनाई फ़ाइलें यहाँ दिखती हैं",
-      fileFailed: "{file} डाउनलोड नहीं हो सकी",
       size: "{size}, {name} {cap} तक पढ़ता है",
       overCap: "सीमा से ज़्यादा: {name} शुरुआत और अंत देखता है, बीच का हिस्सा नहीं।",
       tidy: "{name} से इसे व्यवस्थित करने को कहें",

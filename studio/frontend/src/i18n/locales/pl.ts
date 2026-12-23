@@ -10009,6 +10009,20 @@ export const pl = {
     },
   },
   claw: {
+    task: {
+      complete: "Oznacz jako ukończone",
+      reopen: "Oznacz jako nieukończone",
+      progress: "Postęp",
+      created: "Utworzono zaplanowane zadanie",
+      started: "Rozpoczęto rozmowę",
+      earlier: "Pokaż wcześniejsze aktualizacje",
+      stopped: "{name} nie uruchomi się ponownie",
+    },
+    archived: {
+      title: "Wcześniejsze wiadomości zarchiwizowane",
+      hint: "{name} nadal może je przeszukiwać.",
+      count: "Zarchiwizowane wiadomości",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "Zaplanuj zadanie",
@@ -10050,10 +10064,10 @@ export const pl = {
       stopping: "Zatrzymywanie…",
       stopHint: "Wstrzymuje odpowiedzi, zadania i sprawdzenia heartbeat oraz wyłącza uruchamianie razem z Unsloth.",
       startHint: "Zaczyna odpowiadać tutaj i na Telegramie, uruchamiać zadania i wykonywać sprawdzenia heartbeat.",
-      new: "Nowa rozmowa",
-      newTooltip: "Bieżąca rozmowa trafi do Wcześniejszych rozmów. Pliki pamięci zostają zachowane.",
       startFailed: "Nie udało się uruchomić {name}",
       stopFailed: "Nie udało się zatrzymać {name}",
+      askNew: "Rozpocząć nowy czat?",
+      askNewBody: "Ten czat nadal otworzysz w Aktywności, a {name} zachowa pamięć.",
       newFailed: "Nie udało się rozpocząć nowej rozmowy",
     },
     header: {
@@ -10181,9 +10195,12 @@ export const pl = {
     },
     message: {
       fromTelegram: "Wysłano z Telegrama",
+      open: "Otwórz {name}",
       download: "Pobierz {name}",
     },
     replies: {
+      expand: "Zawsze pokazuj myślenie",
+      expandHint: "Rozwija myślenie i kroki w każdej odpowiedzi",
       job: {
         failed: "{name}: niepowodzenie",
         paused: "{name}: kolejne niepowodzenia, wstrzymano",
@@ -10281,6 +10298,7 @@ export const pl = {
       turnFailedBody: "Otwórz Unsloth Agent, aby spróbować ponownie.",
     },
     settings: {
+      scope: "Te ustawienia dotyczą tylko Twojego agenta Unsloth: {name}.",
       menu: {
         title: "Menu agenta",
         description: "Pokazuj, ukrywaj i zmieniaj kolejność elementów w menu + agenta.",
@@ -10478,7 +10496,6 @@ export const pl = {
     memory: {
       allInLibrary: "Zobacz wszystkie w bibliotece",
       noFiles: "Tutaj pojawią się pliki utworzone przez {name}",
-      fileFailed: "Nie udało się pobrać {file}",
       size: "{size} z {cap}, które czyta {name}",
       overCap: "Ponad limit: {name} widzi początek i koniec, bez środka.",
       tidy: "Poproś {name} o uporządkowanie",

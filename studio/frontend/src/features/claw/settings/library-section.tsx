@@ -47,7 +47,7 @@ import { AppSuggestions } from "../chat/claw-greeting";
 import { MemoryList } from "../memory/memory-list";
 import { type ClawLibraryTab, useClawStore } from "../store";
 import type { ClawSettings, DeepPartial } from "../types";
-import { SETTINGS_CARD } from "./settings-ui";
+import { useCardClass, useLibraryHost } from "./library-host";
 
 type Save = (patch: DeepPartial<ClawSettings>) => Promise<boolean>;
 
@@ -71,7 +71,8 @@ function useServers() {
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
   const [failed, setFailed] = useState(false);
   const mcpOpen = useMcpServersDialogStore((state) => state.open);
-  const settingsOpen = useSettingsDialogStore((state) => state.open);
+  const inDialog = useLibraryHost() !== null;
+  const settingsOpen = useSettingsDialogStore((state) => state.open) && !inDialog;
   useEffect(() => {
     if (mcpOpen || settingsOpen) return;
     listMcpServers().then(
@@ -145,12 +146,19 @@ function Row({
     </>
   );
   return (
-    <div className="flex min-w-0 items-center gap-3 py-1">
+    <div
+      className={cn(
+        "flex min-w-0 items-center gap-3",
+        onOpen
+          ? "-mx-2.5 my-0.5 rounded-md px-2.5 py-0.5 transition-colors has-[[data-claw-library-open]:focus-visible]:ring-1 has-[[data-claw-library-open]:focus-visible]:ring-ring has-[[data-claw-library-open]:hover]:bg-muted dark:has-[[data-claw-library-open]:hover]:bg-muted/70"
+          : "py-1",
+      )}
+    >
       {onOpen ? (
         <button
           type="button"
           onClick={onOpen}
-          className="-mx-2.5 flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl px-2.5 py-1.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-muted/70"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 py-1.5 text-left focus-visible:outline-none"
           data-claw-library-open=""
         >
           {text}
@@ -285,6 +293,7 @@ function SkillRow({
   dim,
 }: { skill: SkillRecord; dim: boolean }): ReactElement {
   const t = useT();
+  const host = useLibraryHost();
   const [busy, setBusy] = useState(false);
   return (
     <div data-claw-skill={skill.name}>
@@ -292,12 +301,11 @@ function SkillRow({
         title={skill.name}
         note={skill.description}
         dim={dim}
-        onOpen={() =>
-          useClawStore.setState({
-            skillsOpen: true,
-            skillKey: `${skill.source}:${skill.name}`,
-          })
-        }
+        onOpen={() => {
+          const skillKey = `${skill.source}:${skill.name}`;
+          if (host) host.openSkills(skillKey);
+          else useClawStore.setState({ skillsOpen: true, skillKey });
+        }}
       >
         <span className="shrink-0 text-xs text-muted-foreground max-sm:hidden">
           {t(SOURCE_KEYS[skill.source])}
@@ -335,6 +343,8 @@ export function LibrarySection({
   name: string;
 }): ReactElement {
   const t = useT();
+  const host = useLibraryHost();
+  const card = useCardClass();
   const tab = useClawStore((state) => state.libraryTab);
   const [query, setQuery] = useState("");
   const catalog = useSkillsCatalog();
@@ -354,10 +364,11 @@ export function LibrarySection({
     apps: apps.length,
     mcp: mcp.length,
   };
-  const openMcp = () => useMcpServersDialogStore.getState().setOpen(true);
+  // The MCP dialog belongs to the chat page; the Settings dialog has its own page for servers.
+  const openMcp = () => (host ? openApps() : useMcpServersDialogStore.getState().setOpen(true));
   const add: Record<ClawLibraryTab, (() => void) | null> = {
     memory: null,
-    skills: () => useClawStore.setState({ skillsOpen: true }),
+    skills: () => (host ? host.openSkills() : useClawStore.setState({ skillsOpen: true })),
     apps: () => openApps(),
     mcp: openMcp,
   };
@@ -409,7 +420,7 @@ export function LibrarySection({
         settings={settings}
         save={save}
         onManage={
-          tab === "apps"
+          tab === "apps" || host
             ? () => openApps(row.server.id)
             : () =>
                 useMcpServersDialogStore.setState({
@@ -422,7 +433,7 @@ export function LibrarySection({
   }
   const action = add[tab];
   return (
-    <div className="border-b border-border pb-7" data-claw-library={tab}>
+    <div className={host ? undefined : "border-b border-border pb-7"} data-claw-library={tab}>
       <StudioSettingsSection
         title={t("claw.settings.library.label")}
         actionAlign="center"
@@ -456,7 +467,7 @@ export function LibrarySection({
           >
             <TabsList
               unstyled={true}
-              className="w-full flex-wrap justify-start! gap-0.5 @xs:gap-1"
+              className={cn("w-full flex-wrap justify-start! gap-0.5 @xs:gap-1", host && "-ml-2 @xs:-ml-3")}
               aria-label={t("claw.settings.library.label")}
             >
               {TABS.map((value) => (
@@ -493,10 +504,14 @@ export function LibrarySection({
               />
             </div>
           ) : null}
-          {tab === "memory" ? (
-            <MemoryList />
-          ) : tab === "apps" && !failed && !loading && apps.length === 0 ? null : (
-            <div className={SETTINGS_CARD}>
+          {host || tab === "memory" ? (
+            // Stays mounted in the dialog: a half-typed memory survives a look at another tab.
+            <div className={tab === "memory" ? "contents" : "hidden"}>
+              <MemoryList />
+            </div>
+          ) : null}
+          {tab === "memory" || (tab === "apps" && !failed && !loading && apps.length === 0) ? null : (
+            <div className={card}>
               {body}
               {tab === "mcp" ? (
                 <p
@@ -517,7 +532,7 @@ export function LibrarySection({
             <AppSuggestions
               fallback={
                 apps.length === 0 && !failed && !loading ? (
-                  <div className={SETTINGS_CARD}>
+                  <div className={card}>
                     <Note>{t("claw.settings.library.noApps")}</Note>
                   </div>
                 ) : null

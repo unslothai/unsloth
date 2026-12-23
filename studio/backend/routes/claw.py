@@ -97,8 +97,16 @@ class MenuPins(_Body):
     items: list[Literal["chat_view", "run_settings", "reboot", "delete"]] = Field(max_length = 4)
 
 
+class ConversationDone(_Body):
+    done: bool
+
+
 class ChatView(_Body):
     view: Literal["simple", "advanced"]
+
+
+class ExpandThinking(_Body):
+    on: bool
 
 
 class QuestionSettled(_Body):
@@ -389,10 +397,36 @@ async def claw_chat_view(payload: ChatView, subject: str = Depends(owner)):
     return {"view": payload.view}
 
 
+@router.put("/expand-thinking")
+async def claw_expand_thinking(payload: ExpandThinking, subject: str = Depends(owner)):
+    from core.claw import store
+    from core.claw.service import EXPAND_THINKING_STATE_KEY
+
+    await asyncio.to_thread(store.set_state, EXPAND_THINKING_STATE_KEY, payload.on)
+    return {"on": payload.on}
+
+
 @router.delete("/notices/{notice_id}")
 async def claw_dismiss_notice(notice_id: str, subject: str = Depends(owner)):
     from core.claw.channels.studio import dismiss_notice
     return {"dismissed": await asyncio.to_thread(dismiss_notice, notice_id)}
+
+
+def _conversation_view(thread: dict, current: Optional[str]) -> dict:
+    from core.claw import progress, titles
+
+    titled = titles.titled(thread.get("title"))
+    last = progress.latest(thread["id"])
+    return {
+        "thread_id": thread["id"],
+        "title": thread.get("title"),
+        "titled": titled,
+        "opening": None if titled else titles.opening(thread["id"])["user"],
+        "created_at": thread.get("createdAt"),
+        "updated_at": thread.get("updatedAt"),
+        "reply": last["reply"],
+        "done": progress.is_done(thread["id"], current, last["asked_at"]),
+    }
 
 
 @router.get("/conversations")
@@ -409,7 +443,7 @@ async def claw_conversations(
         before = (int(created), thread_id)
 
     def listing() -> dict:
-        from core.claw import store, titles, workspace
+        from core.claw import store, workspace
         from storage import studio_db
 
         current = store.get_state("thread_id")
@@ -419,19 +453,7 @@ async def claw_conversations(
             if project_id
             else []
         )
-        items = []
-        for thread in threads[:limit]:
-            titled = titles.titled(thread.get("title"))
-            items.append(
-                {
-                    "thread_id": thread["id"],
-                    "title": thread.get("title"),
-                    "titled": titled,
-                    "opening": None if titled else titles.opening(thread["id"])["user"],
-                    "created_at": thread.get("createdAt"),
-                    "updated_at": thread.get("updatedAt"),
-                }
-            )
+        items = [_conversation_view(thread, current) for thread in threads[:limit]]
         next_cursor = None
         if len(threads) > limit:
             last = items[-1]
@@ -476,6 +498,32 @@ async def claw_conversation_opening(
         state = await service.models.model_state()
         model = state.get("model") if state.get("ready") else None
     return {**view, "model": model}
+
+
+@router.get("/conversations/{thread_id}/progress")
+async def claw_conversation_progress(thread_id: str, subject: str = Depends(owner)):
+    from core.claw import progress, store
+    def read() -> dict:
+        view = _conversation_view(_listed_thread(thread_id), store.get_state("thread_id"))
+        return {**view, "steps": progress.steps(thread_id)}
+
+    return await asyncio.to_thread(read)
+
+
+@router.put("/conversations/{thread_id}/done")
+async def claw_conversation_done(
+    thread_id: str,
+    payload: ConversationDone,
+    subject: str = Depends(owner),
+):
+    from core.claw import progress
+
+    def save() -> None:
+        _listed_thread(thread_id)
+        progress.mark(thread_id, payload.done)
+
+    await asyncio.to_thread(save)
+    return {"done": payload.done}
 
 
 @router.delete("/conversations/{thread_id}")
@@ -700,16 +748,6 @@ async def claw_unpair(request: Request, subject: str = Depends(owner)):
     return {"unpaired": True}
 
 
-@router.get("/activity")
-async def claw_activity(request: Request, subject: str = Depends(owner)):
-    def listing() -> dict:
-        from core.claw import store
-        days = store.runs_by_day(_time_zone(_service(request)))
-        return {"days": [{**day, "last": _run_view(day["last"])} for day in days]}
-
-    return await asyncio.to_thread(listing)
-
-
 @router.get("/jobs")
 async def claw_jobs(request: Request, subject: str = Depends(owner)):
     return await asyncio.to_thread(_jobs_view, _service(request))
@@ -735,6 +773,8 @@ def _jobs_view(service) -> dict:
             "spec": job["schedule"],
             "enabled": job["enabled"],
             "finished": jobs.is_finished(job),
+            "completed": jobs.is_finished(job) or job["completedAt"] is not None,
+            "created_at": job["createdAt"],
             "deliver": job["deliver"],
             "timeout_minutes": -(-int(job["timeoutS"] or 0) // 60),
             "next_run_at": job["nextRunAt"],
@@ -908,13 +948,18 @@ async def claw_job_runs(
 @router.post("/jobs/{slug}/{action}")
 async def claw_job_action(
     slug: str,
-    action: Literal["run", "pause", "resume"],
+    action: Literal["run", "pause", "resume", "complete"],
     request: Request,
     subject: str = Depends(owner),
 ):
-    await asyncio.to_thread(_job_or_404, slug)
+    from core.claw import store
+
+    job = await asyncio.to_thread(_job_or_404, slug)
     service = _service(request)
-    message = await asyncio.to_thread(_manage_job, action, slug, _time_zone(service))
+    verb = "pause" if action == "complete" else action
+    message = await asyncio.to_thread(_manage_job, verb, slug, _time_zone(service))
+    if action == "complete":
+        await asyncio.to_thread(store.update_job, job["id"], completedAt = store.now_ms())
     _jobs_moved(service)
     return {"message": message}
 

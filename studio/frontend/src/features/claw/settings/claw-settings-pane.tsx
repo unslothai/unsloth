@@ -7,6 +7,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ComponentProps,
   type ReactElement,
+  type ReactNode,
   useEffect,
   useState,
 } from "react";
@@ -14,7 +15,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { useLocale, useT } from "@/i18n";
 import { withTimeFormat } from "@/lib/time-format";
-import { chooseChatView } from "../chat-view";
+import { chooseChatView, chooseExpandThinking } from "../chat-view";
 import { ClawZonePicker } from "../pickers";
 import { useClawStore } from "../store";
 import type { ClawSettings, DeepPartial } from "../types";
@@ -156,7 +157,11 @@ export function ClawSettingsPane(): ReactElement {
   );
 }
 
-export function ClawSettingsSections({ settings, save }: { settings: ClawSettings; save: Save }): ReactElement {
+export function ClawSettingsSections({
+  settings,
+  save,
+  library,
+}: { settings: ClawSettings; save: Save; library?: ReactNode }): ReactElement {
   const t = useT();
   const status = useClawStore((state) => state.status);
   const [now] = useState(() => Date.now());
@@ -175,6 +180,7 @@ export function ClawSettingsSections({ settings, save }: { settings: ClawSetting
     : t("claw.settings.claw.stopped");
   return (
     <>
+      {library}
       <SettingsSection title={t("settings.general.permissions.sectionTitle")} anchor="approvals">
         <ClawPermissionList
           value={permissionOf(settings)}
@@ -292,6 +298,13 @@ export function ClawSettingsSections({ settings, save }: { settings: ClawSetting
             },
           ]}
         />
+        <SettingsRow label={t("claw.replies.expand")} description={t("claw.replies.expandHint")}>
+          <Switch
+            checked={Boolean(status?.expand_thinking)}
+            onCheckedChange={chooseExpandThinking}
+            aria-label={t("claw.replies.expand")}
+          />
+        </SettingsRow>
         <SettingsRow label={t("claw.settings.limits.toolCalls")} field={true}>
           <NumberField
             value={settings.chat.max_tool_calls}

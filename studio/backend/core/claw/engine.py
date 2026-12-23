@@ -112,6 +112,32 @@ def model_fields(model: Optional[str]) -> tuple[dict, Optional[dict]]:
     return fields, provider
 
 
+def connection_compaction(config: dict, model: str) -> dict:
+    """When a cloud conversation compacts, as Chat's apiCompactionRequestFields sends it."""
+    from core.inference.context_window import prompt_trigger
+    from routes.providers import cached_catalog_chat_context
+
+    window = cached_catalog_chat_context(config["provider_type"], model)
+    percent = (config.get("auto_compact_percent_by_model") or {}).get(
+        model, config.get("auto_compact_percent")
+    )
+    tokens = config.get("auto_compact_tokens")
+    fields: dict = {"context_window": window} if window else {}
+    if percent is not None:
+        fields["compaction_percent"] = percent
+        if window:
+            fields.update(
+                compaction_threshold = prompt_trigger(window, percent), compaction_uncapped = True
+            )
+    elif tokens is not None:
+        fields.update(compaction_threshold = min(tokens, window or tokens), compaction_uncapped = True)
+    elif window:
+        fields["compaction_threshold"] = min(2_000_000, int(window * 0.75))
+    if config.get("compaction_mode") in ("rolling", "checkpoint"):
+        fields["compaction_mode"] = config["compaction_mode"]
+    return fields
+
+
 async def run_turn(
     app: Any,
     *,
@@ -173,6 +199,11 @@ async def run_turn(
             **fields,
             **((sampling or {}) if provider is None else {}),
             **(extra_fields or {}),
+            **(
+                connection_compaction(provider, fields["external_model"])
+                if provider is not None
+                else {}
+            ),
         }
     )
     for name, value in (private_attrs or {}).items():

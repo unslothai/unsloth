@@ -9487,6 +9487,20 @@ export const ko = {
     },
   },
   claw: {
+    task: {
+      complete: "완료로 표시",
+      reopen: "미완료로 표시",
+      progress: "진행 상황",
+      created: "예약된 작업 생성됨",
+      started: "대화 시작됨",
+      earlier: "이전 업데이트 보기",
+      stopped: "{name}이(가) 더 이상 실행되지 않습니다",
+    },
+    archived: {
+      title: "이전 메시지 보관됨",
+      hint: "{name}이(가) 계속 검색할 수 있습니다.",
+      count: "보관된 메시지",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "작업 예약",
@@ -9528,10 +9542,10 @@ export const ko = {
       stopping: "중지 중…",
       stopHint: "답변, 작업, 하트비트 확인을 멈추고 Unsloth와 함께 시작하는 옵션을 끕니다.",
       startHint: "여기와 Telegram에서 답변하고, 작업을 실행하고, 하트비트 확인을 시작합니다.",
-      new: "새 대화",
-      newTooltip: "현재 대화는 이전 대화로 이동합니다. 메모리 파일은 유지됩니다.",
       startFailed: "{name}을(를) 시작하지 못했습니다",
       stopFailed: "{name}을(를) 중지하지 못했습니다",
+      askNew: "새 채팅을 시작할까요?",
+      askNewBody: "이 채팅은 활동에서 계속 열 수 있으며 {name}의 메모리는 유지됩니다.",
       newFailed: "새 대화를 시작하지 못했습니다",
     },
     header: {
@@ -9657,9 +9671,12 @@ export const ko = {
     },
     message: {
       fromTelegram: "Telegram에서 보냄",
+      open: "{name} 열기",
       download: "{name} 다운로드",
     },
     replies: {
+      expand: "생각 과정 항상 표시",
+      expandHint: "모든 답변에서 생각 과정과 단계를 펼칩니다",
       job: {
         failed: "{name} 실패",
         paused: "{name} 작업이 계속 실패해 일시중지됨",
@@ -9757,6 +9774,7 @@ export const ko = {
       turnFailedBody: "다시 시도하려면 Unsloth Agent를 여세요.",
     },
     settings: {
+      scope: "이 설정은 Unsloth 에이전트 {name}에만 적용됩니다.",
       menu: {
         title: "에이전트 메뉴",
         description: "에이전트의 + 메뉴 항목을 표시하거나 숨기고 순서를 바꿉니다.",
@@ -9954,7 +9972,6 @@ export const ko = {
     memory: {
       allInLibrary: "라이브러리에서 모두 보기",
       noFiles: "{name}이(가) 만든 파일이 여기에 표시됩니다",
-      fileFailed: "{file}을(를) 다운로드할 수 없습니다",
       size: "{size} / {name}이(가) 읽는 {cap}",
       overCap: "한도 초과: {name}은(는) 처음과 끝만 보고 중간은 보지 못합니다.",
       tidy: "{name}에게 정리 부탁하기",

@@ -3069,7 +3069,8 @@ export function ChatPage({
   const t = useT();
   const claw = surface === "claw";
   const clawCurrentThreadId = useClawStore((state) => state.status?.thread_id ?? null);
-  const clawThreadId = claw ? (clawSearch?.conversation ?? clawCurrentThreadId) : null;
+  const pastClawChat = claw ? clawSearch?.conversation : undefined;
+  const clawThreadId = claw ? (pastClawChat ?? clawCurrentThreadId) : null;
   const clawThreadSearch = useMemo<ChatSearch>(
     () => (clawThreadId ? { thread: clawThreadId } : {}),
     [clawThreadId],
@@ -3153,6 +3154,10 @@ export function ChatPage({
         toast.info(translate("chatPage.toast.chatNotFound"), {
           description: translate("chatPage.toast.chatNotFoundDescription"),
         });
+        if (claw && pastClawChat) {
+          navigate({ to: "/agent", replace: true });
+          return;
+        }
         navigate({
           to: "/chat",
           search: search.project
@@ -3170,7 +3175,7 @@ export function ChatPage({
     return () => {
       canceled = true;
     };
-  }, [active, claw, navigate, search.thread]);
+  }, [active, claw, navigate, pastClawChat, search.thread]);
 
   const [modelSelectorOpen, setModelSelectorOpen] = useState(false);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);

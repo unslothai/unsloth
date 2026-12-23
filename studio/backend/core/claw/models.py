@@ -46,7 +46,7 @@ class ModelKeeper:
                 "loading": False,
                 "model": configured,
                 "context": None,
-                "vision": False,
+                "vision": await asyncio.to_thread(connection_vision, configured),
             }
         try:
             status = await asyncio.create_task(
@@ -388,6 +388,34 @@ def _window_model_notice(waiting: str, model: str, wait_s: float) -> str:
 def model_label(model: str) -> str:
     name = (model.rstrip("/").split("/")[-1] or model).split(":")[0]
     return name[:-5] if name.lower().endswith("-gguf") else name
+
+
+def connection_vision(model: str) -> Optional[bool]:
+    """Whether a connection's model reads pictures; None when no list says so."""
+    from core.inference.openai_codex_client import offered_subscription_model
+    from core.inference.providers import get_provider_info
+    from routes.inference import (
+        _CATALOG_VISION_NAMESPACES,
+        _TEXT_ONLY_PROVIDER_TYPES,
+        _connection_model_ref,
+    )
+    from routes.providers import cached_catalog_model_inputs
+    from storage import providers_db
+
+    provider_id, name = _connection_model_ref(model) or (None, None)
+    config = providers_db.get_provider(provider_id) if provider_id else None
+    kind = (config or {}).get("provider_type")
+    info = get_provider_info(kind) or {}
+    if not info.get("supports_vision") or kind in _TEXT_ONLY_PROVIDER_TYPES:
+        return False
+    known = ((info.get("model_capabilities") or {}).get(name) or {}).get("vision")
+    if known is None and kind == "openai_codex":
+        known = (offered_subscription_model(provider_id, name) or {}).get("vision")
+    if known is not None:
+        return bool(known)
+    namespace = "openai" if kind == "openai_codex" else _CATALOG_VISION_NAMESPACES.get(kind, kind)
+    inputs = cached_catalog_model_inputs(namespace, name)
+    return None if inputs is None else "image" in inputs
 
 
 def is_connection(model: Optional[str]) -> bool:

@@ -49,6 +49,7 @@ import {
   useChatPreferencesStore,
   useChatRuntimeStore,
 } from "@/features/chat";
+import { useInClawThread } from "@/features/claw";
 import { FIND_SKIP_ATTRIBUTE } from "@/features/find-in-page";
 import { prefersReducedMotion } from "@/features/settings";
 import { useT } from "@/i18n";
@@ -66,6 +67,11 @@ const REPLY_PREVIEW_CHARS = 480;
 const PREVIEW_HIDE_DELAY_MS = 150;
 const PYRAMID_REACH = 2;
 const JUMP_ALIGN_FRAMES = 4;
+
+function useTurnRailEnabled(): boolean {
+  const enabled = useChatPreferencesStore((state) => state.showTurnNavigation);
+  return !useInClawThread() && enabled;
+}
 
 function useIsTurnBookmarked(
   threadId: string | undefined,
@@ -101,7 +107,7 @@ type BookmarkTurnMenuItemProps = { className?: string; ownTurn?: boolean };
 
 // gated so a disabled rail mounts no thread subscriptions per message
 export const BookmarkTurnMenuItem: FC<BookmarkTurnMenuItemProps> = (props) => {
-  const enabled = useChatPreferencesStore((state) => state.showTurnNavigation);
+  const enabled = useTurnRailEnabled();
   return enabled ? <BookmarkTurnMenuItemInner {...props} /> : null;
 };
 
@@ -165,7 +171,7 @@ async function jumpToMessageIn(
 export const TurnNavigator: FC<{
   viewportRef: RefObject<HTMLElement | null>;
 }> = memo(({ viewportRef }) => {
-  const enabled = useChatPreferencesStore((state) => state.showTurnNavigation);
+  const enabled = useTurnRailEnabled();
   const detachFromBottom = useDetachThreadFromBottom();
   useEffect(() => {
     const listener: JumpToMessage = (messageId, findTarget) => {

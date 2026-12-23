@@ -9947,6 +9947,20 @@ export const tr = {
     },
   },
   claw: {
+    task: {
+      complete: "Tamamlandı olarak işaretle",
+      reopen: "Tamamlanmadı olarak işaretle",
+      progress: "İlerleme",
+      created: "Zamanlanmış görev oluşturuldu",
+      started: "Konuşma başladı",
+      earlier: "Önceki güncellemeleri göster",
+      stopped: "{name} bir daha çalışmayacak",
+    },
+    archived: {
+      title: "Önceki mesajlar arşivlendi",
+      hint: "{name} bunlarda arama yapmaya devam edebilir.",
+      count: "Arşivlenen mesajlar",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "İş planla",
@@ -9988,10 +10002,10 @@ export const tr = {
       stopping: "Durduruluyor…",
       stopHint: "Yanıtları, işleri ve kalp atışı kontrollerini durdurur, Unsloth ile birlikte başlamayı kapatır.",
       startHint: "Burada ve Telegram'da yanıt vermeye, işleri çalıştırmaya ve kalp atışı kontrolleri yapmaya başlar.",
-      new: "Yeni konuşma",
-      newTooltip: "Geçerli konuşma Önceki konuşmalar bölümüne taşınır. Bellek dosyaları korunur.",
       startFailed: "{name} başlatılamadı",
       stopFailed: "{name} durdurulamadı",
+      askNew: "Yeni sohbet başlatılsın mı?",
+      askNewBody: "Bu sohbeti Etkinlik bölümünden açmaya devam edebilirsiniz ve {name} belleğini korur.",
       newFailed: "Yeni konuşma başlatılamadı",
     },
     header: {
@@ -10119,9 +10133,12 @@ export const tr = {
     },
     message: {
       fromTelegram: "Telegram'dan gönderildi",
+      open: "Aç: {name}",
       download: "{name} dosyasını indir",
     },
     replies: {
+      expand: "Düşünmeyi her zaman göster",
+      expandHint: "Her yanıtta düşünmeyi ve adımları açar",
       job: {
         failed: "{name} başarısız oldu",
         paused: "{name} sürekli başarısız oldu ve duraklatıldı",
@@ -10219,6 +10236,7 @@ export const tr = {
       turnFailedBody: "Yeniden denemek için Unsloth Agent'u açın.",
     },
     settings: {
+      scope: "Bu ayarlar yalnızca Unsloth ajanınız {name} için geçerlidir.",
       menu: {
         title: "Ajan menüsü",
         description: "Ajanın + menüsündeki öğeleri gösterin, gizleyin ve yeniden sıralayın.",
@@ -10416,7 +10434,6 @@ export const tr = {
     memory: {
       allInLibrary: "Tümünü kitaplıkta gör",
       noFiles: "{name} tarafından oluşturulan dosyalar burada görünür",
-      fileFailed: "{file} indirilemedi",
       size: "{size} / {name} ajanının okuduğu {cap}",
       overCap: "Sınır aşıldı: {name} başını ve sonunu görür, ortasını görmez.",
       tidy: "{name} toparlasın",

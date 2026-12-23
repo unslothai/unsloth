@@ -9969,6 +9969,20 @@ export const cs = {
     },
   },
   claw: {
+    task: {
+      complete: "Označit jako dokončené",
+      reopen: "Označit jako nedokončené",
+      progress: "Průběh",
+      created: "Naplánovaná úloha vytvořena",
+      started: "Konverzace zahájena",
+      earlier: "Zobrazit dřívější aktualizace",
+      stopped: "{name} se už nespustí",
+    },
+    archived: {
+      title: "Starší zprávy archivovány",
+      hint: "{name} v nich může dál hledat.",
+      count: "Archivované zprávy",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "Naplánovat úlohu",
@@ -10010,10 +10024,10 @@ export const cs = {
       stopping: "Zastavování…",
       stopHint: "Zastaví odpovědi, úlohy a kontroly heartbeat a vypne spouštění s Unsloth.",
       startHint: "Začne odpovídat tady i na Telegramu, spouštět úlohy a provádět kontroly heartbeat.",
-      new: "Nová konverzace",
-      newTooltip: "Aktuální konverzace se přesune do Dřívějších konverzací. Soubory paměti zůstanou.",
       startFailed: "{name} se nepodařilo spustit",
       stopFailed: "{name} se nepodařilo zastavit",
+      askNew: "Začít nový chat?",
+      askNewBody: "Tento chat můžete dál otevřít v Aktivitě a {name} si ponechá paměť.",
       newFailed: "Novou konverzaci se nepodařilo začít",
     },
     header: {
@@ -10140,9 +10154,12 @@ export const cs = {
     },
     message: {
       fromTelegram: "Odesláno z Telegramu",
+      open: "Otevřít: {name}",
       download: "Stáhnout {name}",
     },
     replies: {
+      expand: "Vždy zobrazit přemýšlení",
+      expandHint: "Rozbalí přemýšlení a kroky v každé odpovědi",
       job: {
         failed: "{name}: selhání",
         paused: "{name}: opakovaná selhání, pozastaveno",
@@ -10240,6 +10257,7 @@ export const cs = {
       turnFailedBody: "Otevřete Unsloth Agent a zkuste to znovu.",
     },
     settings: {
+      scope: "Tato nastavení platí jen pro vašeho agenta Unsloth: {name}.",
       menu: {
         title: "Nabídka agenta",
         description: "Zobrazte, skryjte a přeuspořádejte položky v nabídce + agenta.",
@@ -10437,7 +10455,6 @@ export const cs = {
     memory: {
       allInLibrary: "Zobrazit vše v knihovně",
       noFiles: "Zde se zobrazí soubory, které {name} vytvoří",
-      fileFailed: "Soubor {file} se nepodařilo stáhnout",
       size: "{size} z {cap}, které {name} čte",
       overCap: "Nad limitem: {name} vidí začátek a konec, ne prostředek.",
       tidy: "Požádat {name} o úklid",

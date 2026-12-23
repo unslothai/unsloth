@@ -10052,6 +10052,20 @@ export const es419 = {
     },
   },
   claw: {
+    task: {
+      complete: "Marcar como completada",
+      reopen: "Marcar como no completada",
+      progress: "Progreso",
+      created: "Tarea programada creada",
+      started: "Conversación iniciada",
+      earlier: "Mostrar actualizaciones anteriores",
+      stopped: "{name} no se volverá a ejecutar",
+    },
+    archived: {
+      title: "Mensajes anteriores archivados",
+      hint: "{name} todavía puede buscar en ellos.",
+      count: "Mensajes archivados",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "Programar un trabajo",
@@ -10093,10 +10107,10 @@ export const es419 = {
       stopping: "Deteniendo…",
       stopHint: "Detiene las respuestas, los trabajos y las verificaciones de latido, y desactiva el inicio junto con Unsloth.",
       startHint: "Empieza a responder aquí y en Telegram, a ejecutar trabajos y a hacer verificaciones de latido.",
-      new: "Conversación nueva",
-      newTooltip: "La conversación actual pasa a Conversaciones anteriores. Los archivos de memoria se conservan.",
       startFailed: "No se pudo iniciar {name}",
       stopFailed: "No se pudo detener {name}",
+      askNew: "¿Iniciar un chat nuevo?",
+      askNewBody: "Podrás seguir abriendo este chat desde Actividad y {name} conserva su memoria.",
       newFailed: "No se pudo empezar una conversación nueva",
     },
     header: {
@@ -10223,9 +10237,12 @@ export const es419 = {
     },
     message: {
       fromTelegram: "Enviado desde Telegram",
+      open: "Abrir {name}",
       download: "Descargar {name}",
     },
     replies: {
+      expand: "Mostrar siempre el razonamiento",
+      expandHint: "Abre el razonamiento y los pasos en cada respuesta",
       job: {
         failed: "{name} falló",
         paused: "{name} falló varias veces y se pausó",
@@ -10323,6 +10340,7 @@ export const es419 = {
       turnFailedBody: "Abre Unsloth Agent para volver a intentarlo.",
     },
     settings: {
+      scope: "Esta configuración solo se aplica a tu agente de Unsloth, {name}.",
       menu: {
         title: "Menú del agente",
         description: "Muestra, oculta y reordena los elementos del menú + del agente.",
@@ -10520,7 +10538,6 @@ export const es419 = {
     memory: {
       allInLibrary: "Ver todo en la biblioteca",
       noFiles: "Aquí aparecen los archivos que crea {name}",
-      fileFailed: "No se pudo descargar {file}",
       size: "{size} de los {cap} que lee {name}",
       overCap: "Supera el límite: {name} ve el inicio y el final, no la parte del medio.",
       tidy: "Pedirle a {name} que lo ordene",

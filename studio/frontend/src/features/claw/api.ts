@@ -4,10 +4,10 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import type {
+  ClawChatStep,
   ClawConversation,
   ClawConversationOpening,
   ClawJob,
-  ClawJobDay,
   ClawJobDetail,
   ClawJobs,
   ClawMadeFile,
@@ -58,6 +58,8 @@ export const saveClawMenuPins = (items: ClawMenuPin[]) =>
   call<{ items: ClawMenuPin[] }>("/menu-pins", json("PUT", { items }));
 export const saveClawChatView = (view: ClawChatView) =>
   call<{ view: ClawChatView }>("/chat-view", json("PUT", { view }));
+export const saveClawExpandThinking = (on: boolean) =>
+  call<{ on: boolean }>("/expand-thinking", json("PUT", { on }));
 export const stopClawTurn = () => call<{ stopped: boolean }>("/turn/stop", json("POST"));
 export const retryClaw = () => call<{ reply: string }>("/retry", json("POST"));
 export const newClawConversation = (reuseEmpty = false) =>
@@ -68,6 +70,10 @@ export const listClawConversations = (cursor?: string | null) =>
   );
 export const getClawConversationOpening = (threadId: string) =>
   call<ClawConversationOpening>(`/conversations/${encodeURIComponent(threadId)}/opening`);
+export const getClawConversationProgress = (threadId: string) =>
+  call<ClawConversation & { steps: ClawChatStep[] }>(`/conversations/${encodeURIComponent(threadId)}/progress`);
+export const markClawConversation = (threadId: string, done: boolean) =>
+  call<{ done: boolean }>(`/conversations/${encodeURIComponent(threadId)}/done`, json("PUT", { done }));
 export const deleteClawConversation = (threadId: string) =>
   call<{ deleted: true }>(`/conversations/${encodeURIComponent(threadId)}`, json("DELETE"));
 export const saveClawSummaryOpen = (open: boolean) => call<{ open: boolean }>("/summary", json("PUT", { open }));
@@ -106,7 +112,6 @@ export const cancelTelegramPairing = () =>
   call<{ cancelled: boolean }>("/telegram/pairing", json("DELETE"));
 export const unpairTelegram = () => call<{ unpaired: true }>("/telegram/owner", json("DELETE"));
 
-export const getClawActivity = () => call<{ days: ClawJobDay[] }>("/activity");
 export const getClawJobs = () => call<ClawJobs>("/jobs");
 export const getClawJob = (slug: string) =>
   call<ClawJobDetail>(`/jobs/${encodeURIComponent(slug)}`);
@@ -120,7 +125,7 @@ export const previewClawSchedule = (schedule: string) =>
   call<ClawSchedulePreview>("/schedule/preview", json("POST", { schedule }));
 export const getClawJobRuns = (slug: string) =>
   call<{ runs: ClawRun[] }>(`/jobs/${encodeURIComponent(slug)}/runs?limit=50`);
-export const clawJobAction = (slug: string, action: "run" | "pause" | "resume") =>
+export const clawJobAction = (slug: string, action: "run" | "pause" | "resume" | "complete") =>
   call<{ message: string }>(`/jobs/${encodeURIComponent(slug)}/${action}`, json("POST"));
 export const patchClawJob = (
   slug: string,

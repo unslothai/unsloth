@@ -328,6 +328,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
   agent: [
     "settings.general.permissions.sectionTitle",
     "claw.settings.approvals.custom",
+    "claw.settings.library.label",
     "claw.settings.claw.label",
     "claw.settings.timezone.label",
     "claw.settings.studio.knowledge",
@@ -335,6 +336,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "claw.settings.browser.label",
     "claw.settings.telegram.label",
     "claw.replies.view",
+    "claw.replies.expand",
     "claw.settings.limits.toolCalls",
     "claw.settings.limits.jobTime",
     "claw.settings.menu.title",

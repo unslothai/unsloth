@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  AiMagicIcon,
   ChefHatIcon,
   DashboardCircleIcon,
   Download01Icon,
@@ -17,7 +18,6 @@ import {
   MaskTheater02Icon,
   ActivityIcon,
 } from "@hugeicons/core-free-icons";
-import { SlothIcon } from "@/features/claw/sloth-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { Reorder, useDragControls } from "motion/react";
@@ -55,7 +55,7 @@ const ITEM_META: Record<
   characters: { icon: MaskTheater02Icon, labelKey: "shell.navigation.characters" },
   assistants: { icon: AssistantIcon, labelKey: "shell.navigation.assistants" },
   monitor: { icon: ActivityIcon, labelKey: "shell.navigation.monitor" },
-  claw: { icon: SlothIcon, labelKey: "shell.navigation.claw" },
+  claw: { icon: AiMagicIcon, labelKey: "shell.navigation.claw" },
 };
 
 function FixedRow({ icon, label }: { icon: IconSvgElement; label: string }) {
@@ -162,7 +162,7 @@ export function SidebarNavCustomizer() {
   return (
     <div className="flex flex-col rounded-[22px] border border-border/70 p-2.5">
       <FixedRow icon={PencilEdit02Icon} label={t("shell.navigation.newChat")} />
-      <FixedRow icon={SlothIcon} label={t("shell.navigation.claw")} />
+      <FixedRow icon={AiMagicIcon} label={t("shell.navigation.claw")} />
       <Reorder.Group
         axis="y"
         values={movable.map((item) => item.id)}

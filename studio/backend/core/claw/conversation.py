@@ -232,7 +232,7 @@ class Conversation:
             "session_id": workspace.session_id(),
             "context_overflow": "truncate_oldest",
             "breakdown": True,
-            **claw.tool_fields("chat", state.get("vision", False), context = context),
+            **claw.tool_fields("chat", bool(state.get("vision")), context = context),
             **({"studio_tool_history": True} if prompt.has_tool_history(history) else {}),
         }
         for key in (

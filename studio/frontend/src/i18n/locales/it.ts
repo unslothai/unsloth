@@ -9631,6 +9631,20 @@ export const it = {
     },
   },
   claw: {
+    task: {
+      complete: "Segna come completata",
+      reopen: "Segna come non completata",
+      progress: "Avanzamento",
+      created: "Attività pianificata creata",
+      started: "Conversazione iniziata",
+      earlier: "Mostra aggiornamenti precedenti",
+      stopped: "{name} non verrà più eseguita",
+    },
+    archived: {
+      title: "Messaggi precedenti archiviati",
+      hint: "{name} può ancora cercarvi.",
+      count: "Messaggi archiviati",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "Pianifica un'attività",
@@ -9672,10 +9686,10 @@ export const it = {
       stopping: "Arresto…",
       stopHint: "Ferma risposte, attività e controlli heartbeat, e disattiva l'avvio insieme a Unsloth.",
       startHint: "Inizia a rispondere qui e su Telegram, a eseguire le attività e a fare i controlli heartbeat.",
-      new: "Nuova conversazione",
-      newTooltip: "La conversazione attuale passa in Conversazioni precedenti. I file di memoria vengono conservati.",
       startFailed: "Impossibile avviare {name}",
       stopFailed: "Impossibile fermare {name}",
+      askNew: "Iniziare una nuova chat?",
+      askNewBody: "Puoi ancora aprire questa chat da Novità e {name} mantiene la sua memoria.",
       newFailed: "Impossibile iniziare una nuova conversazione",
     },
     header: {
@@ -9804,9 +9818,12 @@ export const it = {
     },
     message: {
       fromTelegram: "Inviato da Telegram",
+      open: "Apri {name}",
       download: "Scarica {name}",
     },
     replies: {
+      expand: "Mostra sempre il ragionamento",
+      expandHint: "Apre il ragionamento e i passaggi in ogni risposta",
       job: {
         failed: "{name} non riuscito",
         paused: "{name} non è riuscito più volte ed è in pausa",
@@ -9904,6 +9921,7 @@ export const it = {
       turnFailedBody: "Apri Unsloth Agent per riprovare.",
     },
     settings: {
+      scope: "Queste impostazioni valgono solo per il tuo agente Unsloth, {name}.",
       menu: {
         title: "Menu dell'agente",
         description: "Mostra, nascondi e riordina le voci del menu + dell'agente.",
@@ -10101,7 +10119,6 @@ export const it = {
     memory: {
       allInLibrary: "Vedi tutti nella libreria",
       noFiles: "I file creati da {name} appaiono qui",
-      fileFailed: "Impossibile scaricare {file}",
       size: "{size} dei {cap} che {name} legge",
       overCap: "Oltre il limite: {name} vede l'inizio e la fine, non la parte centrale.",
       tidy: "Chiedi a {name} di riordinarlo",

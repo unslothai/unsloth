@@ -3,6 +3,7 @@
 
 import "@/i18n/en/surfaces";
 import {
+  AiMagicIcon,
   Brain03Icon,
   BubbleChatSearchIcon,
   Clock01Icon,
@@ -23,7 +24,6 @@ import { FileSearchIcon } from "@/lib/hugeicons-derived";
 import { InternetGlyph } from "@/lib/internet-icon";
 import { cn } from "@/lib/utils";
 import { WrenchIcon } from "@/lib/wrench-icon";
-import { SlothIcon } from "../sloth-icon";
 import type { ReplyStep, ReplyStepId } from "./reply-steps";
 
 const ICONS: Partial<Record<ReplyStepId, IconSvgElement>> = {
@@ -36,7 +36,7 @@ const ICONS: Partial<Record<ReplyStepId, IconSvgElement>> = {
   skills: Scroll01Icon,
   knowledge: FileSearchIcon,
   past: BubbleChatSearchIcon,
-  unsloth: SlothIcon,
+  unsloth: AiMagicIcon,
   research: Telescope02Icon,
 };
 

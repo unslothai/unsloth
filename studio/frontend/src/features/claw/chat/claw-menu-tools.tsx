@@ -3,7 +3,6 @@
 
 import "@/i18n/en/surfaces";
 import {
-  ArrowDown01Icon,
   Clock01Icon,
   ImageIcon,
   McpServerIcon,
@@ -45,6 +44,7 @@ import { ConnectorLogo } from "@/features/connectors";
 import { type KnowledgeBase, listKnowledgeBases } from "@/features/rag";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { FileSearchIcon } from "@/lib/hugeicons-derived";
 import { InternetGlyph } from "@/lib/internet-icon";
@@ -174,7 +174,7 @@ function CreateImageRow({
           }}
         >
           <span className="truncate">{generatorRepo(known).split("/").pop()?.replace(/-GGUF$/i, "")}</span>
-          <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-3 shrink-0" />
+          <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={2} className="size-3 shrink-0" />
         </span>
       ) : null}
     </DropdownMenuItem>

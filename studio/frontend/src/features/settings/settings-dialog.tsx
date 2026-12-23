@@ -22,6 +22,7 @@ import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/l
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import {
+  AiMagicIcon,
   Download01Icon,
   Refresh01Icon,
   Cursor02Icon,
@@ -41,7 +42,6 @@ import {
   UserCircleIcon,
   MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
-import { SlothIcon } from "@/features/claw/sloth-icon";
 import { ShieldCogIcon } from "@/lib/shield-cog-icon";
 import {
   AssistantIcon,
@@ -307,7 +307,7 @@ const TABS: TabDef[] = [
   {
     id: "agent",
     labelKey: "shell.navigation.claw",
-    icon: SlothIcon,
+    icon: AiMagicIcon,
   },
   {
     id: "personalization",

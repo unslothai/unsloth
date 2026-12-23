@@ -11,7 +11,7 @@ import { type FileViewMode, type OpenFileInput, chatTabs, useBrowserStore } from
 import { type SurfaceTarget, surfaceOpenKey } from "./surfaces";
 
 export { ClearBrowsingDataDialog } from "./clear-data-dialog";
-export { BrowserToggleButton, openBrowserPage } from "./browser-toggle";
+export { BrowserToggleButton } from "./browser-toggle";
 export { SurfaceTabIdContext } from "./surface-tab-context";
 export { canAskWhereToSave, saveLinkAs } from "./downloads";
 export { formatSize } from "./download-format";

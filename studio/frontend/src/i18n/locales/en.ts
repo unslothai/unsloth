@@ -9601,6 +9601,20 @@ export const en = {
     },
   },
   claw: {
+    task: {
+      complete: "Mark as complete",
+      reopen: "Mark as not complete",
+      progress: "Progress",
+      created: "Scheduled task created",
+      started: "Conversation started",
+      earlier: "Show earlier updates",
+      stopped: "{name} won't run again",
+    },
+    archived: {
+      title: "Earlier messages archived",
+      hint: "{name} can still search them.",
+      count: "Messages archived",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "Schedule a job",
@@ -9642,11 +9656,11 @@ export const en = {
       stopping: "Stopping…",
       stopHint: "Stop replies, jobs and heartbeats",
       startHint: "Start replies, jobs and heartbeats",
-      new: "New conversation",
-      newTooltip: "New conversation (memory is kept)",
       startFailed: "Couldn't start {name}",
       stopFailed: "Couldn't stop {name}",
-      newFailed: "Couldn't start a new conversation",
+      askNew: "Start a new chat?",
+      askNewBody: "You can still open this chat from Activity, and {name} keeps its memory.",
+      newFailed: "Couldn't start a new chat",
     },
     header: {
       nameHint: "Change the name in Memory › IDENTITY.md",
@@ -9686,7 +9700,7 @@ export const en = {
       past: "Earlier",
       pastHeading: "Earlier conversations",
       jobRun: "Job run",
-      none: "No earlier conversations yet. New conversation moves the current one here.",
+      none: "No earlier conversations yet. New chat moves the current one here.",
       loadFailed: "Couldn't load the conversations.",
       started: "Started {when}",
       today: "today {time}",
@@ -9732,7 +9746,7 @@ export const en = {
       skills: "Choose and manage skills",
       stop: "Stop the current reply",
       retry: "Retry the last failed message",
-      new: "New conversation (memory kept)",
+      new: "New chat (memory kept)",
       nameArg: "NAME",
       idArg: "ID",
       questionArg: "QUESTION",
@@ -9773,9 +9787,12 @@ export const en = {
     },
     message: {
       fromTelegram: "Sent from Telegram",
+      open: "Open {name}",
       download: "Download {name}",
     },
     replies: {
+      expand: "Always show thinking",
+      expandHint: "Opens the thinking and steps in every reply",
       job: {
         failed: "{name} failed",
         paused: "{name} kept failing and was paused",
@@ -9873,6 +9890,7 @@ export const en = {
       turnFailedBody: "Open Agent to try again.",
     },
     settings: {
+      scope: "These settings only apply to your Unsloth agent, {name}.",
       menu: {
         title: "Agent menu",
         description: "Show, hide and reorder items in the agent's + menu.",
@@ -10070,7 +10088,6 @@ export const en = {
     memory: {
       allInLibrary: "See all in Library",
       noFiles: "Files {name} makes show up here",
-      fileFailed: "Couldn't download {file}",
       size: "{size} of the {cap} {name} reads",
       overCap: "Over the limit: {name} sees its start and end, not the middle.",
       tidy: "Ask {name} to tidy it",

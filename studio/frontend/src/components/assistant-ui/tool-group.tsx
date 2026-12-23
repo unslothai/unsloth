@@ -1,5 +1,6 @@
 "use client";
 
+import { useTraceExpanded, useTraceVisibility } from "@/components/assistant-ui/trace-expanded";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import {
   memo,
@@ -82,7 +83,7 @@ function ToolGroupRoot({
 }: ToolGroupRootProps) {
   const collapsibleRef = useRef<HTMLDivElement>(null);
   // Without this sync, a hand-expanded group stays open while every card inside it closes.
-  const visibility = useChatPreferencesStore((state) => state.toolVisibility);
+  const visibility = useTraceVisibility(useChatPreferencesStore((state) => state.toolVisibility));
   const [uncontrolledState, setUncontrolledState] = useState(() => ({
     visibility,
     active: defaultOpen,
@@ -300,9 +301,10 @@ const ToolGroupImpl: FC<
         ),
     [startIndex, endIndex],
   );
+  const traceExpanded = useTraceExpanded();
   // Only collapsed suppresses the forced opens below. Auto and expanded want it open anyway.
   const collapseByDefault = useChatPreferencesStore(
-    (state) => state.toolVisibility === "collapsed",
+    (state) => !traceExpanded && state.toolVisibility === "collapsed",
   );
   const paneScope = useToolPaneScope();
   const unresolvedScope = useUnresolvedToolPaneScope();
@@ -346,7 +348,7 @@ const ToolGroupImpl: FC<
   // With the fold preference on, this run shows only while the turn's first thinking block is open;
   // own-output and awaiting calls are never folded.
   const foldToolActivity = useChatPreferencesStore((state) =>
-    foldIsActive(state.foldToolActivityIntoThinking, state.toolVisibility),
+    !traceExpanded && foldIsActive(state.foldToolActivityIntoThinking, state.toolVisibility),
   );
   const roundKey = useMessageMemo(
     (message) => {

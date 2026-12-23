@@ -3,6 +3,7 @@
 
 "use client";
 
+import { useTraceExpanded } from "@/components/assistant-ui/trace-expanded";
 import { CodeIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Spinner } from "@/components/ui/spinner";
@@ -124,8 +125,9 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
   const taskLabel = isRunning ? null : backgroundTaskLabel(output);
   const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const background = useBackgroundTask(threadId, taskLabel, BACKGROUND_TAIL_LINES);
+  const traceExpanded = useTraceExpanded();
   const collapseByDefault = useChatPreferencesStore(
-    (state) => state.toolVisibility === "collapsed",
+    (state) => !traceExpanded && state.toolVisibility === "collapsed",
   );
   const scriptCell = code ? (
     <div className="mt-1 pl-5">

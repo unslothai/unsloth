@@ -53,10 +53,15 @@ interface ClawStore extends ClawEventState {
   introIn: string | null;
   newJobOpen: boolean;
   runSettingsOpen: boolean;
-  panelCrowded: boolean;
+  summaryPopup: boolean;
+  task: string | null;
   skillKey: string | null;
   libraryTab: ClawLibraryTab;
   chatThreadId: string | null;
+  /** The current chat has no messages yet. */
+  emptyChat: boolean;
+  /** The past chat that was open when the Agent page was left. */
+  leftChat: string | null;
   withdrawing: string[];
   setStatus: (status: ClawStatus) => void;
   apply: (event: ClawEvent) => void;
@@ -126,9 +131,12 @@ const INITIAL = {
   settingsSection: null,
   skillsOpen: false,
   introIn: null,
+  emptyChat: false,
+  leftChat: null,
   newJobOpen: false,
   runSettingsOpen: false,
-  panelCrowded: false,
+  summaryPopup: false,
+  task: null,
   skillKey: null,
   libraryTab: "memory",
   chatThreadId: null,

@@ -15,6 +15,8 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
   type ReactNode,
@@ -25,6 +27,7 @@ import {
 import { toast } from "sonner";
 import { getClawSettings, patchClawSettings } from "../api";
 import { CLAW_AGENT_FILL, CLAW_BUBBLE } from "./claw-bubbles";
+import { useLibraryHost } from "../settings/library-host";
 import { useClawStore } from "../store";
 import { useClawView } from "./use-claw-view";
 
@@ -58,7 +61,7 @@ export function ClawGreeting({
   const user = addressName({ nickname, displayName }, "");
   return (
     <div
-      className="mx-auto flex w-full max-w-xl flex-col items-start gap-1.5"
+      className="mx-auto mt-3 flex w-full max-w-[calc(var(--custom-chat-max-width,48rem)-1.5rem)] flex-col items-start gap-1.5 text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]"
       data-claw-greeting=""
     >
       <Bubble>
@@ -86,7 +89,8 @@ function useUnconnectedApps() {
   const [servers, setServers] = useState<McpServerConfig[] | null>(null);
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
   const before = useRef<Set<string> | null>(null);
-  const settingsOpen = useSettingsDialogStore((state) => state.open);
+  const host = useLibraryHost();
+  const settingsOpen = useSettingsDialogStore((state) => state.open) && !host;
   useEffect(() => {
     listConnectorCatalog().then(setCatalog, () => setCatalog([]));
   }, []);
@@ -137,7 +141,8 @@ function useUnconnectedApps() {
     connect: (entryId: string) => {
       // Paired with the agent itself: a second reader of the same bot would take its messages.
       if (entryId === TELEGRAM) {
-        openSettings("telegram");
+        if (host) host.showTelegram();
+        else openSettings("telegram");
         return;
       }
       before.current = new Set(servers?.map(({ id }) => id));
@@ -162,7 +167,7 @@ export function AppSuggestions({
     <>
       {before}
       <section
-        className={cn("w-full overflow-hidden rounded-3xl", CLAW_AGENT_FILL, before && "mt-2")}
+        className={cn("w-full overflow-hidden rounded-3xl", CLAW_AGENT_FILL, before && "mt-2 max-w-xl")}
         data-claw-connect=""
       >
         <h2 className="px-5 pt-4 pb-2 font-heading text-ui-16 font-medium">
@@ -182,6 +187,7 @@ export function AppSuggestions({
                 type="button"
                 onClick={() => connect(id)}
                 aria-label={`${t("settings.connectors.connect")}: ${name}`}
+                title={`${t("settings.connectors.connect")}: ${name}`}
                 className="group/app flex w-full cursor-pointer items-center gap-3 rounded-2xl px-2.5 py-2 text-left transition-colors hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
               >
                 <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-background">
@@ -198,11 +204,16 @@ export function AppSuggestions({
                 </span>
                 <span
                   className={cn(
-                    buttonVariants({ variant: "outline", size: "sm" }),
+                    buttonVariants({ variant: "outline", size: before ? "sm" : "icon-sm" }),
                     "shrink-0 rounded-full",
                   )}
+                  data-claw-app-connect=""
                 >
-                  {t("settings.connectors.connect")}
+                  {before ? (
+                    t("settings.connectors.connect")
+                  ) : (
+                    <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} className="size-4" />
+                  )}
                 </span>
               </button>
             </li>

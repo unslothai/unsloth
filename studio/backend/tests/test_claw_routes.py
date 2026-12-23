@@ -374,6 +374,7 @@ def test_jobs_are_managed_from_the_window(api):
     [
         ("summary", "summary_open", None, {"open": False}, False, {"open": "x"}),
         ("chat-view", "chat_view", "simple", {"view": "advanced"}, "advanced", {"view": "x"}),
+        ("expand-thinking", "expand_thinking", False, {"on": True}, True, {"on": "x"}),
         ("menu-pins", "menu_pins", [], {"items": ["reboot"] * 2}, ["reboot"], {"items": ["x"]}),
     ],
 )

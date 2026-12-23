@@ -9655,6 +9655,20 @@ export const th = {
     },
   },
   claw: {
+    task: {
+      complete: "ทำเครื่องหมายว่าเสร็จแล้ว",
+      reopen: "ทำเครื่องหมายว่ายังไม่เสร็จ",
+      progress: "ความคืบหน้า",
+      created: "สร้างงานตามกำหนดเวลาแล้ว",
+      started: "เริ่มการสนทนาแล้ว",
+      earlier: "แสดงการอัปเดตก่อนหน้า",
+      stopped: "{name} จะไม่ทำงานอีก",
+    },
+    archived: {
+      title: "เก็บข้อความก่อนหน้าแล้ว",
+      hint: "{name} ยังค้นหาข้อความเหล่านี้ได้",
+      count: "ข้อความที่เก็บ",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "ตั้งเวลางาน",
@@ -9696,10 +9710,10 @@ export const th = {
       stopping: "กำลังหยุด…",
       stopHint: "หยุดการตอบ งาน และการตรวจสอบฮาร์ตบีต และปิดการเริ่มพร้อม Unsloth",
       startHint: "เริ่มตอบที่นี่และใน Telegram รันงาน และตรวจสอบฮาร์ตบีต",
-      new: "การสนทนาใหม่",
-      newTooltip: "การสนทนาปัจจุบันจะย้ายไปที่การสนทนาก่อนหน้า ไฟล์หน่วยความจำยังเก็บไว้",
       startFailed: "เริ่ม {name} ไม่สำเร็จ",
       stopFailed: "หยุด {name} ไม่สำเร็จ",
+      askNew: "เริ่มแชทใหม่ไหม",
+      askNewBody: "คุณยังเปิดแชทนี้ได้จากกิจกรรม และ {name} ยังเก็บความจำไว้",
       newFailed: "เริ่มการสนทนาใหม่ไม่สำเร็จ",
     },
     header: {
@@ -9827,9 +9841,12 @@ export const th = {
     },
     message: {
       fromTelegram: "ส่งจาก Telegram",
+      open: "เปิด {name}",
       download: "ดาวน์โหลด {name}",
     },
     replies: {
+      expand: "แสดงการคิดเสมอ",
+      expandHint: "เปิดการคิดและขั้นตอนในทุกคำตอบ",
       job: {
         failed: "{name} ล้มเหลว",
         paused: "{name} ล้มเหลวซ้ำๆ และถูกหยุดชั่วคราว",
@@ -9927,6 +9944,7 @@ export const th = {
       turnFailedBody: "เปิด Unsloth Agent เพื่อลองอีกครั้ง",
     },
     settings: {
+      scope: "การตั้งค่าเหล่านี้ใช้กับ {name} เอเจนต์ Unsloth ของคุณเท่านั้น",
       menu: {
         title: "เมนูเอเจนต์",
         description: "แสดง ซ่อน และจัดลำดับรายการในเมนู + ของเอเจนต์",
@@ -10124,7 +10142,6 @@ export const th = {
     memory: {
       allInLibrary: "ดูทั้งหมดในคลัง",
       noFiles: "ไฟล์ที่ {name} สร้างจะแสดงที่นี่",
-      fileFailed: "ดาวน์โหลด {file} ไม่สำเร็จ",
       size: "{size} จาก {cap} ที่ {name} อ่าน",
       overCap: "เกินขีดจำกัด: {name} เห็นเฉพาะส่วนต้นและส่วนท้าย ไม่เห็นส่วนกลาง",
       tidy: "ขอให้ {name} จัดระเบียบ",

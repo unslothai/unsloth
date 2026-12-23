@@ -17,7 +17,7 @@ from core.claw.conversation import save_message
 from core.claw.engine import TRANSIENT_CODES, TurnFailed, answer_parts, chat_sampling
 from core.claw.lane import _file_view, final_text, reply_text
 from core.claw.live import RunMirror
-from core.claw.models import is_connection
+from core.claw.models import connection_vision, is_connection
 
 if TYPE_CHECKING:
     from core.claw.service import ClawService
@@ -314,7 +314,8 @@ class JobRunner:
 
     async def wait_model(self, job: dict, cancel: threading.Event) -> dict:
         if job.get("model") and is_connection(job["model"]):
-            return {"ready": True, "vision": False, "context": None}
+            vision = await asyncio.to_thread(connection_vision, job["model"])
+            return {"ready": True, "vision": vision, "context": None}
         return await self.claw.models.ensure_model(cancel, notify = False, wait_s = 15 * 60)
 
     async def job_turn(
@@ -351,7 +352,7 @@ class JobRunner:
             owner_subject = claw.owner_subject,
             messages = messages,
             tool_fields = claw.tool_fields(
-                kind, state.get("vision", False), nudge = True, context = context
+                kind, bool(state.get("vision")), nudge = True, context = context
             ),
             model = model,
             timezone = job["timezone"],

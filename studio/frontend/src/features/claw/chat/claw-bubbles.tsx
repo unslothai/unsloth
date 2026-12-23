@@ -15,6 +15,7 @@ import { ToolConfirmationControls } from "@/components/assistant-ui/tool-confirm
 import { ToolCardsOpenContext } from "@/components/assistant-ui/tool-fallback";
 import { awaitsConfirmation } from "@/components/assistant-ui/tool-fold-exemptions";
 import { SandboxMediaFigure } from "@/components/assistant-ui/tool-ui-image-generation";
+import { useTraceExpanded } from "@/components/assistant-ui/trace-expanded";
 import { useMessageMemo } from "@/components/assistant-ui/use-message-memo";
 import { resolveReasoningGroupDuration, useChatRuntimeStore } from "@/features/chat";
 import { useLocale, useT } from "@/i18n";
@@ -171,7 +172,11 @@ type Parts = ComponentProps<typeof MessagePrimitive.Parts>["components"];
 export function ClawReplyWork({ parts, plain, note }: { parts: Parts; plain: Parts; note?: ReactNode }): ReactElement | null {
   const t = useT();
   const id = useId();
-  const [open, setOpen] = useState(false);
+  const expanded = useTraceExpanded();
+  // A click wins until the setting changes.
+  const [choice, setChoice] = useState({ expanded, open: expanded });
+  if (choice.expanded !== expanded) setChoice({ expanded, open: expanded });
+  const { open } = choice;
   const due = useClawReplyDue();
   const running = useAuiState(
     ({ message, thread }) =>
@@ -206,11 +211,14 @@ export function ClawReplyWork({ parts, plain, note }: { parts: Parts; plain: Par
     type: "button" as const,
     "aria-expanded": open,
     "aria-controls": id,
-    onClick: () => setOpen((shown) => !shown),
+    onClick: () => setChoice({ expanded, open: !open }),
   };
   const typing = <ClawTyping icon={now ? <StepIcon step={now} className="size-4.5" /> : null} note={note} />;
   return (
-    <div className="claw-row flex w-full flex-col items-start" data-claw-work={busy ? "busy" : "done"}>
+    <div
+      className={cn("claw-row flex w-full flex-col items-start", open && details && "last:pb-3")}
+      data-claw-work={busy ? "busy" : "done"}
+    >
       {busy ? (
         details ? (
           <button {...toggle} className="cursor-pointer rounded-full" title={now ? stepLabel(now, t) : undefined}>
@@ -243,7 +251,7 @@ export function ClawReplyWork({ parts, plain, note }: { parts: Parts; plain: Par
       {open && details ? (
         <div
           id={id}
-          className="mt-1.5 flex w-full min-w-0 flex-col gap-3 rounded-[calc(23px*var(--ui-space-scale,1))] border border-border/70 px-4 py-3.5"
+          className="mt-1.5 flex w-full min-w-0 flex-col gap-3 rounded-[calc(23px*var(--ui-space-scale,1))] border border-border px-4 pt-3.5 pb-4.5 [&>:last-child_[data-slot=reasoning-end-rule]]:hidden"
           data-claw-work-details=""
         >
           <ToolCardsOpenContext.Provider value={direct}>

@@ -4,6 +4,7 @@
 // Thread window glue (maths in thread-window.ts). One shared propless slot element lets React
 // skip unchanged rows; a components object would re-render every row.
 
+import { useTraceVisibility } from "@/components/assistant-ui/trace-expanded";
 import { AuiProvider, useAui, useAuiState } from "@assistant-ui/react";
 import {
   type FC,
@@ -485,8 +486,8 @@ function useThreadWindow(
   const adjustScroll = useAdjustForContentInsertedAbove();
 
   // Read imperatively: a useAuiState selector on messages would walk the thread every keystroke.
-  const thinking = useChatPreferencesStore((state) => state.thinkingVisibility);
-  const tools = useChatPreferencesStore((state) => state.toolVisibility);
+  const thinking = useTraceVisibility(useChatPreferencesStore((state) => state.thinkingVisibility));
+  const tools = useTraceVisibility(useChatPreferencesStore((state) => state.toolVisibility));
   // One object per setting pair: the meta caches compare it by identity.
   const expanded = useMemo(
     (): Expanded => ({ reasoning: thinking === "expanded", tools: tools === "expanded" }),

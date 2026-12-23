@@ -9535,6 +9535,20 @@ export const ar = {
     },
   },
   claw: {
+    task: {
+      complete: "وضع علامة مكتمل",
+      reopen: "وضع علامة غير مكتمل",
+      progress: "التقدم",
+      created: "تم إنشاء مهمة مجدولة",
+      started: "بدأت المحادثة",
+      earlier: "عرض التحديثات السابقة",
+      stopped: "لن يتم تشغيل {name} مرة أخرى",
+    },
+    archived: {
+      title: "تمت أرشفة الرسائل السابقة",
+      hint: "لا يزال بإمكان {name} البحث فيها.",
+      count: "الرسائل المؤرشفة",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "جدولة مهمة",
@@ -9576,10 +9590,10 @@ export const ar = {
       stopping: "جارٍ الإيقاف…",
       stopHint: "يوقف الردود والمهام وفحوص النبض، ويلغي التشغيل مع بدء Unsloth.",
       startHint: "يبدأ الرد هنا وعلى Telegram، وتشغيل المهام، وإجراء فحوص النبض.",
-      new: "محادثة جديدة",
-      newTooltip: "تنتقل المحادثة الحالية إلى «المحادثات السابقة». يُحتفظ بملفات الذاكرة.",
       startFailed: "تعذّر تشغيل {name}",
       stopFailed: "تعذّر إيقاف {name}",
+      askNew: "هل تريد بدء محادثة جديدة؟",
+      askNewBody: "سيظل بإمكانك فتح هذه المحادثة من النشاط، ويحتفظ {name} بذاكرته.",
       newFailed: "تعذّر بدء محادثة جديدة",
     },
     header: {
@@ -9706,9 +9720,12 @@ export const ar = {
     },
     message: {
       fromTelegram: "أُرسلت من Telegram",
+      open: "فتح {name}",
       download: "تنزيل {name}",
     },
     replies: {
+      expand: "إظهار التفكير دائمًا",
+      expandHint: "يفتح التفكير والخطوات في كل رد",
       job: {
         failed: "فشلت {name}",
         paused: "تكرر فشل {name} وتم إيقافها مؤقتًا",
@@ -9806,6 +9823,7 @@ export const ar = {
       turnFailedBody: "افتح Unsloth Agent لإعادة المحاولة.",
     },
     settings: {
+      scope: "تنطبق هذه الإعدادات فقط على وكيل Unsloth الخاص بك، {name}.",
       menu: {
         title: "قائمة الوكيل",
         description: "إظهار العناصر في قائمة + الخاصة بالوكيل وإخفاؤها وإعادة ترتيبها.",
@@ -10003,7 +10021,6 @@ export const ar = {
     memory: {
       allInLibrary: "عرض الكل في المكتبة",
       noFiles: "تظهر هنا الملفات التي ينشئها {name}",
-      fileFailed: "تعذّر تنزيل {file}",
       size: "{size} من أصل {cap} يقرؤها {name}",
       overCap: "تجاوز الحد: يرى {name} بدايته ونهايته، لا وسطه.",
       tidy: "اطلب من {name} ترتيبه",

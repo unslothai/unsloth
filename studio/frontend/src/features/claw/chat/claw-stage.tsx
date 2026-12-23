@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { TraceExpandedContext } from "@/components/assistant-ui/trace-expanded";
 import { Spinner } from "@/components/ui/spinner";
 import { useIsAccountOwner } from "@/features/auth";
 import { useBrowserPanelAvailable } from "@/features/browser";
@@ -27,8 +28,8 @@ import { ClawStoppedStand } from "./claw-composer";
 import { ClawGreeting } from "./claw-greeting";
 import { useClawAnswering } from "./claw-queue";
 import { ClawSetupCard } from "./claw-setup-card";
-import { ClawSidePanel } from "./claw-side-panel";
-import { usePanelCrowded, useSummaryCovered } from "./panel-room";
+import { ClawSidePanel, useTogglePanel } from "./claw-side-panel";
+import { useSummaryPopup } from "./panel-room";
 import { useClawView } from "./use-claw-view";
 
 export const CLAW_PANE_TOP =
@@ -46,10 +47,8 @@ export function ClawStage({
   const status = useClawStore((state) => state.status);
   const unavailable = useClawStore((state) => state.unavailable);
   const { pane } = useClawView();
-  const panelOpen = useClawStore((state) => state.panelOpen);
-  const covered = useSummaryCovered();
-  const stage = useRef<HTMLDivElement>(null);
-  usePanelCrowded(stage);
+  useSummaryPopup(pane);
+  const { shown: summaryShown, popup, toggle: toggleSummary } = useTogglePanel();
   const skillsOpen = useClawStore((state) => state.skillsOpen);
   const skillKey = useClawStore((state) => state.skillKey);
   const panelAvailable = useBrowserPanelAvailable();
@@ -81,10 +80,15 @@ export function ClawStage({
   const setup = status !== null && !status.configured && !status.running;
   return (
     <ClawThreadContext.Provider value={value}>
-      <div ref={stage} className="relative flex min-h-0 min-w-0 flex-1 basis-0">
+    <TraceExpandedContext.Provider value={Boolean(status?.expand_thinking)}>
+      <div className="relative flex min-h-0 min-w-0 flex-1 basis-0">
       <div className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col" data-claw-stage={pane}>
         {panelAvailable && status?.running ? <ClawBrowserHost /> : null}
-        <div ref={chatColumn} className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col">
+        <div
+          ref={chatColumn}
+          className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col"
+          onPointerDown={popup ? toggleSummary : undefined}
+        >
           {status === null ? (
             <div className={cn("flex flex-1 items-center justify-center", CLAW_PANE_TOP)}>
               {unavailable ? (
@@ -110,7 +114,7 @@ export function ClawStage({
           )}
         </div>
       </div>
-      {!covered && (panelOpen || pane !== "chat") && status !== null ? <ClawSidePanel /> : null}
+      {summaryShown && status !== null ? <ClawSidePanel /> : null}
       {skillsOpen ? (
         <ChatSkillsDialog
           open={true}
@@ -119,6 +123,7 @@ export function ClawStage({
         />
       ) : null}
       </div>
+    </TraceExpandedContext.Provider>
     </ClawThreadContext.Provider>
   );
 }
@@ -137,6 +142,10 @@ function ClawEmptyState(): ReactElement | null {
     return () => window.removeEventListener("pointermove", done);
   }, [dragging]);
   const shown = empty && !sending && Boolean(status?.thread_id);
+  useEffect(() => {
+    useClawStore.setState({ emptyChat: shown });
+    return () => useClawStore.setState({ emptyChat: false });
+  }, [shown]);
   const threadId = status?.thread_id ?? null;
   const due = shown && Boolean(status?.intro);
   const introIn = useClawStore((state) => state.introIn);

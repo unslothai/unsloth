@@ -9384,6 +9384,20 @@ export const zhCN = {
     },
   },
   claw: {
+    task: {
+      complete: "标记为已完成",
+      reopen: "标记为未完成",
+      progress: "进度",
+      created: "已创建计划任务",
+      started: "对话已开始",
+      earlier: "显示更早的更新",
+      stopped: "{name} 将不再运行",
+    },
+    archived: {
+      title: "较早的消息已归档",
+      hint: "{name} 仍可搜索这些消息。",
+      count: "已归档消息",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "安排任务",
@@ -9425,10 +9439,10 @@ export const zhCN = {
       stopping: "正在停止…",
       stopHint: "停止回复、任务和心跳检查，并关闭随 Unsloth 启动。",
       startHint: "开始在这里和 Telegram 上回复、运行任务并进行心跳检查。",
-      new: "新对话",
-      newTooltip: "当前对话会移到较早的对话中。记忆文件会保留。",
       startFailed: "无法启动 {name}",
       stopFailed: "无法停止 {name}",
+      askNew: "开始新聊天？",
+      askNewBody: "您仍可从“动态”中打开此聊天，{name} 会保留记忆。",
       newFailed: "无法开始新对话",
     },
     header: {
@@ -9554,9 +9568,12 @@ export const zhCN = {
     },
     message: {
       fromTelegram: "从 Telegram 发送",
+      open: "打开 {name}",
       download: "下载 {name}",
     },
     replies: {
+      expand: "始终显示思考过程",
+      expandHint: "在每条回复中展开思考过程和步骤",
       job: {
         failed: "{name} 运行失败",
         paused: "{name} 多次失败，已暂停",
@@ -9654,6 +9671,7 @@ export const zhCN = {
       turnFailedBody: "打开 Unsloth Agent 重试。",
     },
     settings: {
+      scope: "这些设置仅适用于你的 Unsloth 智能体 {name}。",
       menu: {
         title: "智能体菜单",
         description: "显示、隐藏和重新排列智能体 + 菜单中的项目。",
@@ -9851,7 +9869,6 @@ export const zhCN = {
     memory: {
       allInLibrary: "在资料库中查看全部",
       noFiles: "{name} 创建的文件会显示在这里",
-      fileFailed: "无法下载 {file}",
       size: "{size} / {name} 读取的上限 {cap}",
       overCap: "超出上限：{name} 只能看到开头和结尾，看不到中间部分。",
       tidy: "让 {name} 整理",

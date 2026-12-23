@@ -2,13 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { Alert02Icon, ArrowLeft01Icon, CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
+import { Alert02Icon, CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactElement, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { type TranslationKey, useT } from "@/i18n";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
 import { createWakeDedupe } from "@/lib/wake-dedupe";
 import { ClawApiError, getClawFile, saveClawFile } from "../api";
@@ -57,12 +58,43 @@ export function ClawMemoryPane(): ReactElement {
   return <MemoryEditor key={file} file={file} />;
 }
 
+/** Its own part: only a page with the agent's message box can ask. */
+function TidyButton({
+  file,
+  cap,
+  name,
+  save,
+}: { file: string; cap: number; name: string; save: () => Promise<boolean> }): ReactElement {
+  const t = useT();
+  const ask = useAskClaw();
+  return (
+    <Button
+      size="xs"
+      variant="outline"
+      className="rounded-full"
+      onClick={() => {
+        void save().then((done) => {
+          if (done) ask(t("claw.memory.tidyPrompt", { file, cap: kb(cap) }));
+        });
+      }}
+      data-claw-tidy=""
+    >
+      {t("claw.memory.tidy", { name })}
+    </Button>
+  );
+}
+
 type SaveState = "idle" | "saving" | "saved" | "conflict" | "error";
 
-function MemoryEditor({ file }: { file: string }): ReactElement {
+/** With `saveRef` it sits under its own row in the settings, which closes it. */
+export function MemoryEditor({
+  file,
+  saveRef,
+}: { file: string; saveRef?: RefObject<(() => Promise<boolean>) | null> }): ReactElement {
   const t = useT();
   const { setPane } = useClawView();
-  const ask = useAskClaw();
+  const inline = saveRef !== undefined;
+  const root = useRef<HTMLDivElement>(null);
   const name = useClawStore((state) => state.status?.name) || t("claw.defaultName");
   const doc = useRef<MemoryDoc | null>(null);
   const timer = useRef<number | undefined>(undefined);
@@ -122,7 +154,17 @@ function MemoryEditor({ file }: { file: string }): ReactElement {
   const latest = useRef(save);
   useEffect(() => {
     latest.current = save;
-  }, [save]);
+    if (!saveRef) return;
+    saveRef.current = save;
+    return () => {
+      saveRef.current = null;
+    };
+  }, [save, saveRef]);
+
+  const loaded = parts !== null;
+  useEffect(() => {
+    if (inline && loaded) root.current?.parentElement?.scrollIntoView({ block: "nearest" });
+  }, [inline, loaded]);
 
   useEffect(() => {
     void load();
@@ -184,36 +226,57 @@ function MemoryEditor({ file }: { file: string }): ReactElement {
   const nearCap = cap != null && bytes >= cap * NEARLY_FULL;
   const overCap = cap != null && bytes > cap;
   const title = t(memoryTitleKey(file));
+  const status = (
+    <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground" role="status" data-claw-memory-state={state}>
+      {state === "saving" ? (
+        t("claw.memory.saving")
+      ) : state === "saved" ? (
+        <>
+          <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={1.75} className="size-3.5" />
+          {t("claw.memory.saved")}
+        </>
+      ) : null}
+    </span>
+  );
   return (
-    <div className="mx-auto flex w-full max-w-[calc(44rem*var(--ui-space-scale,1))] flex-1 flex-col gap-4 px-5 pb-10" data-claw-pane="memory" data-claw-memory-open={file}>
-      <div className="flex min-h-7 items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={() => void back()}
-          className="-ml-1.5 flex w-fit cursor-pointer items-center gap-1 rounded-full py-1 pr-2.5 pl-1 text-ui-13 text-muted-foreground transition-colors hover:bg-nav-surface-hover hover:text-foreground"
-          data-claw-customize-back=""
-        >
-          <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} className="size-4" />
-          {t("claw.settings.library.memory")}
-        </button>
-        <span className="flex items-center gap-1 text-xs text-muted-foreground" role="status" data-claw-memory-state={state}>
-          {state === "saving" ? (
-            t("claw.memory.saving")
-          ) : state === "saved" ? (
-            <>
-              <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={1.75} className="size-3.5" />
-              {t("claw.memory.saved")}
-            </>
-          ) : null}
-        </span>
-      </div>
-      <div className="flex flex-col gap-0.5">
-        <h2 className="flex items-baseline justify-between gap-3 text-ui-15 font-semibold text-foreground">
-          {title}
-          <span className="text-xs font-normal text-muted-foreground">{file}</span>
-        </h2>
-        <p className="text-ui-13 text-muted-foreground">{t(memoryDescriptionKey(file))}</p>
-      </div>
+    <div
+      ref={root}
+      className={
+        inline
+          ? "flex flex-col gap-3 pt-1 pb-4"
+          : "mx-auto flex w-full max-w-[calc(44rem*var(--ui-space-scale,1))] flex-1 flex-col gap-4 px-5 pb-10"
+      }
+      data-claw-pane={inline ? undefined : "memory"}
+      data-claw-memory-open={file}
+    >
+      {inline ? (
+        <p className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground">
+          {t(memoryDescriptionKey(file))}
+          {status}
+        </p>
+      ) : (
+        <>
+          <div className="flex min-h-7 items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => void back()}
+              className="-ml-1.5 flex w-fit cursor-pointer items-center gap-1 rounded-full py-1 pr-2.5 pl-1 text-ui-13 text-muted-foreground transition-colors hover:bg-nav-surface-hover hover:text-foreground"
+              data-claw-customize-back=""
+            >
+              <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={2} className="size-4" />
+              {t("claw.settings.library.memory")}
+            </button>
+            {status}
+          </div>
+          <div className="flex flex-col gap-0.5">
+            <h2 className="flex items-baseline justify-between gap-3 text-ui-15 font-semibold text-foreground">
+              {title}
+              <span className="text-xs font-normal text-muted-foreground">{file}</span>
+            </h2>
+            <p className="text-ui-13 text-muted-foreground">{t(memoryDescriptionKey(file))}</p>
+          </div>
+        </>
+      )}
       {state === "conflict" ? (
         <div className="flex flex-col gap-3 rounded-2xl bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300" data-claw-conflict="">
           <span className="flex items-center gap-2">
@@ -275,19 +338,7 @@ function MemoryEditor({ file }: { file: string }): ReactElement {
               <span className={overCap ? "text-amber-600 dark:text-amber-400" : undefined}>
                 {overCap ? t("claw.memory.overCap", { name }) : t("claw.memory.size", { size: kb(bytes), cap: kb(cap), name })}
               </span>
-              <Button
-                size="xs"
-                variant="outline"
-                className="rounded-full"
-                onClick={() => {
-                  void save().then((done) => {
-                    if (done) ask(t("claw.memory.tidyPrompt", { file, cap: kb(cap) }));
-                  });
-                }}
-                data-claw-tidy=""
-              >
-                {t("claw.memory.tidy", { name })}
-              </Button>
+              {inline ? null : <TidyButton file={file} cap={cap} name={name} save={save} />}
             </div>
           ) : null}
         </>

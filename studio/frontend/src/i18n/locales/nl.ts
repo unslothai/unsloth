@@ -10024,6 +10024,20 @@ export const nl = {
     },
   },
   claw: {
+    task: {
+      complete: "Markeren als voltooid",
+      reopen: "Markeren als niet voltooid",
+      progress: "Voortgang",
+      created: "Geplande taak gemaakt",
+      started: "Gesprek gestart",
+      earlier: "Eerdere updates tonen",
+      stopped: "{name} wordt niet meer uitgevoerd",
+    },
+    archived: {
+      title: "Eerdere berichten gearchiveerd",
+      hint: "{name} kan ze nog steeds doorzoeken.",
+      count: "Gearchiveerde berichten",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "Taak plannen",
@@ -10065,10 +10079,10 @@ export const nl = {
       stopping: "Stoppen…",
       stopHint: "Stopt antwoorden, taken en heartbeat-controles, en zet starten met Unsloth uit.",
       startHint: "Begint met antwoorden hier en op Telegram, taken uitvoeren en heartbeat-controles doen.",
-      new: "Nieuw gesprek",
-      newTooltip: "Het huidige gesprek gaat naar Eerdere gesprekken. Geheugenbestanden blijven bewaard.",
       startFailed: "Kan {name} niet starten",
       stopFailed: "Kan {name} niet stoppen",
+      askNew: "Nieuwe chat starten?",
+      askNewBody: "Je kunt deze chat nog openen via Activiteit en {name} behoudt het geheugen.",
       newFailed: "Kan geen nieuw gesprek beginnen",
     },
     header: {
@@ -10195,9 +10209,12 @@ export const nl = {
     },
     message: {
       fromTelegram: "Verzonden vanuit Telegram",
+      open: "{name} openen",
       download: "{name} downloaden",
     },
     replies: {
+      expand: "Denkproces altijd tonen",
+      expandHint: "Opent het denkproces en de stappen in elk antwoord",
       job: {
         failed: "{name} is mislukt",
         paused: "{name} mislukte steeds en is gepauzeerd",
@@ -10295,6 +10312,7 @@ export const nl = {
       turnFailedBody: "Open Unsloth Agent om het opnieuw te proberen.",
     },
     settings: {
+      scope: "Deze instellingen gelden alleen voor je Unsloth-agent, {name}.",
       menu: {
         title: "Agentmenu",
         description: "Toon, verberg en herschik items in het +-menu van de agent.",
@@ -10492,7 +10510,6 @@ export const nl = {
     memory: {
       allInLibrary: "Alles bekijken in Bibliotheek",
       noFiles: "Bestanden die {name} maakt, verschijnen hier",
-      fileFailed: "Kan {file} niet downloaden",
       size: "{size} van de {cap} die {name} leest",
       overCap: "Boven de limiet: {name} ziet het begin en het einde, niet het midden.",
       tidy: "{name} vragen het op te ruimen",

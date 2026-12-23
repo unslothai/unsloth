@@ -80,6 +80,7 @@ _ADDED_COLUMNS = (
     ("claw_job_runs", "restarts", "INTEGER NOT NULL DEFAULT 0"),
     ("claw_job_runs", "attempt", "INTEGER NOT NULL DEFAULT 0"),
     ("claw_job_runs", "not_before", "INTEGER"),
+    ("claw_jobs", "completed_at", "INTEGER"),
 )
 
 RUN_HISTORY_LIMIT = 50
@@ -415,6 +416,8 @@ def _job_from_row(row: sqlite3.Row) -> dict:
         "nextRunAt": row["next_run_at"],
         "anchorAt": row["anchor_at"],
         "consecutiveFailures": row["consecutive_failures"],
+        "createdAt": row["created_at"],
+        "completedAt": row["completed_at"],
     }
 
 
@@ -485,11 +488,14 @@ _JOB_COLUMNS = {
     "consecutiveFailures": "consecutive_failures",
     "timeoutS": "timeout_s",
     "timezone": "timezone",
+    "completedAt": "completed_at",
 }
 
 
 def update_job(job_id: str, **fields: Any) -> Optional[dict]:
     sets, values = [], []
+    if fields.get("enabled"):
+        fields["completedAt"] = None
     for key, value in fields.items():
         if key == "schedule":
             value = json.dumps(value)
@@ -712,36 +718,6 @@ def recent_runs(job_id: str, limit: int = 10) -> list[dict]:
             (job_id, limit),
         ).fetchall()
     return [_run_from_row(row) for row in rows]
-
-
-def runs_by_day(tz: str) -> list[dict]:
-    with connect() as conn:
-        rows = conn.execute(
-            "SELECT r.*, j.slug, j.title, j.kind, COALESCE(r.started_at, r.created_at) AS at"
-            " FROM claw_job_runs r JOIN claw_jobs j ON j.id = r.job_id ORDER BY at DESC"
-        ).fetchall()
-    days: dict[tuple[str, str], dict] = {}
-    kept: dict[str, int] = {}
-    oldest: dict[str, dict] = {}
-    for row in rows:
-        key = (row["job_id"], local_time(row["at"], tz).date().isoformat())
-        entry = days.get(key)
-        if entry is None:
-            entry = days[key] = {
-                "slug": row["slug"],
-                "title": row["title"],
-                "kind": row["kind"],
-                "at": row["at"],
-                "count": 0,
-                "more": False,
-                "last": _run_from_row(row),
-            }
-        entry["count"] += 1
-        kept[row["job_id"]] = kept.get(row["job_id"], 0) + 1
-        oldest[row["job_id"]] = entry
-    for job_id, entry in oldest.items():
-        entry["more"] = kept[job_id] >= RUN_HISTORY_LIMIT
-    return list(days.values())
 
 
 def last_delivered_message(job_id: str) -> Optional[str]:

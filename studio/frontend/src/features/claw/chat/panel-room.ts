@@ -1,50 +1,45 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type RefObject, useLayoutEffect } from "react";
-import { useShallow } from "zustand/react/shallow";
+import { useEffect } from "react";
 import { useBrowserStore } from "@/features/browser";
 import { useRunSettingsDock } from "@/features/chat";
-import { useClawPanelWidth } from "@/hooks/use-claw-panel-width";
+import { isMobileViewport, useIsMobile } from "@/hooks/use-mobile";
+import type { ClawTab } from "../claw-search";
 import { useClawStore } from "../store";
 
-const CHAT_MIN_PX = 360;
+const sidePanelDocked = (state: { open: boolean; floating: boolean }) => state.open && !state.floating;
+const summaryPops = () => !isMobileViewport() && sidePanelDocked(useBrowserStore.getState());
 
-const browserDocked = (state: { open: boolean; floating: boolean }) => state.open && !state.floating;
+/** Beside the side panel the summary is a popup over the chat, closed until asked for. */
+export function useSummaryPops(): boolean {
+  const docked = useBrowserStore(sidePanelDocked);
+  return !useIsMobile() && docked;
+}
 
-export function usePanelCrowded(stage: RefObject<HTMLElement | null>): void {
-  const docked = useBrowserStore(browserDocked);
-  const { width, scale } = useClawPanelWidth();
-  useLayoutEffect(() => {
-    const el = stage.current;
-    const set = (panelCrowded: boolean) => {
-      if (useClawStore.getState().panelCrowded !== panelCrowded) useClawStore.setState({ panelCrowded });
-    };
-    if (!(docked && el)) {
-      set(false);
-      return;
-    }
-    const measure = () => set(el.clientWidth < (width + CHAT_MIN_PX) * scale);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [docked, width, scale, stage]);
+export function useSummaryPopup(pane: ClawTab): void {
+  const pops = useSummaryPops();
+  useEffect(() => {
+    if (!pops) useClawStore.setState({ summaryPopup: false });
+  }, [pops]);
+  useEffect(() => {
+    if (pane !== "chat" && summaryPops()) useClawStore.setState({ summaryPopup: true });
+  }, [pane]);
 }
 
 export function uncoverPanel(): void {
-  if (useClawStore.getState().panelCrowded) useBrowserStore.getState().closePanel();
-  useClawStore.setState({ runSettingsOpen: false });
+  const browser = useBrowserStore.getState();
+  if (browser.fullView) browser.setFullView(false);
+  useClawStore.setState({ runSettingsOpen: false, summaryPopup: summaryPops() });
 }
 
 export function showAgentRunSettings(): void {
-  useClawStore.setState({ runSettingsOpen: true });
+  useClawStore.setState({ runSettingsOpen: true, summaryPopup: false });
 }
 
 export function useSummaryCovered(): boolean {
-  const { runSettingsOpen, panelCrowded } = useClawStore(
-    useShallow(({ runSettingsOpen, panelCrowded }) => ({ runSettingsOpen, panelCrowded })),
-  );
+  const runSettingsOpen = useClawStore((state) => state.runSettingsOpen);
   const floats = useRunSettingsDock((state) => state.slot !== null);
-  return panelCrowded || (runSettingsOpen && !floats);
+  const fullView = useBrowserStore((state) => state.open && state.fullView);
+  return fullView || (runSettingsOpen && !floats);
 }

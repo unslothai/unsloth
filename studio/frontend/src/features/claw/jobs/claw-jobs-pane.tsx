@@ -5,8 +5,9 @@ import "@/i18n/en/surfaces";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { browserTimeZone } from "@/lib/time-format";
-import { ArrowLeft01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useCallback, useEffect, useState } from "react";
 import { getClawJobs } from "../api";
@@ -88,7 +89,7 @@ export function ClawJobsPane(): ReactElement {
             className="-ml-2 flex cursor-pointer items-center gap-1.5 rounded-full py-1 pr-3 pl-1.5 text-ui-15 text-muted-foreground transition-colors hover:bg-nav-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             data-claw-jobs-back=""
           >
-            <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} className="size-4 rtl:rotate-180" />
+            <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={2} className="size-4 rtl:rotate-180" />
             {t("scheduledTasks.title")}
           </button>
         </h2>

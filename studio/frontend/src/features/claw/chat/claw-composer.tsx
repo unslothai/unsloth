@@ -174,7 +174,7 @@ export function ClawComposerSlot({ children }: { children: ReactNode }): ReactEl
     const job = runThreads[thread.threadId];
     return (
       <div
-        className="mx-auto flex h-12 w-fit max-w-full items-center gap-3 rounded-full bg-muted/60 pr-1.5 pl-5 text-sm"
+        className="mx-auto flex h-12 w-fit max-w-full items-center gap-3 rounded-full border border-border/60 bg-popover pr-1.5 pl-5 text-sm shadow-[0_1px_4px_rgb(0_0_0/0.04)]"
         data-claw-composer-stand=""
       >
         <span className="min-w-0 truncate text-muted-foreground">

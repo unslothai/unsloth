@@ -5,7 +5,6 @@ import "@/i18n/en/surfaces";
 import { useAuiState } from "@assistant-ui/react";
 import {
   Alert02Icon,
-  ArrowDown01Icon,
   Attachment01Icon,
   Clock01Icon,
   Download04Icon,
@@ -13,6 +12,7 @@ import {
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { type FC, type ReactNode, useEffect, useState } from "react";
 import { AudioPlayer } from "@/components/assistant-ui/audio-player";
@@ -25,7 +25,7 @@ import { clawSentFileUrl, clawWorkspaceFileUrl } from "../api";
 import { useClawBubbles, useInClawThread } from "../claw-thread-context";
 import { jobTitle } from "../jobs/job-name";
 import { deliveryOf, shownBefore } from "./job-notice";
-import { downloadClawFile, sizeLabel } from "../file-download";
+import { downloadClawFile, openClawFile, sizeLabel } from "../file-download";
 import { useClawStore } from "../store";
 import { clawTime } from "../time-zone";
 import type { ClawFileView } from "../types";
@@ -86,36 +86,55 @@ export const ClawChannelBadge: FC = () => {
   );
 };
 
-const FileChip: FC<{ name: string; detail: string; url: string }> = ({ name, detail, url }) => {
+const FileChip: FC<{ name: string; detail: string; url: string; mime?: string }> = ({ name, detail, url, mime }) => {
   const t = useT();
   return (
+    <div className="flex max-w-64 items-center self-start rounded-md border border-border/70 bg-background text-ui-13 transition-colors hover:bg-muted">
     <button
       type="button"
-      onClick={() => void downloadClawFile(url, name)}
-      title={t("claw.message.download", { name })}
-      className="flex max-w-64 items-center gap-2 rounded-md border border-border/70 bg-background px-3 py-2 text-left text-ui-13 transition-colors hover:bg-muted"
+      onClick={() => void openClawFile(url, name, mime)}
+      title={t("claw.message.open", { name })}
+      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-2 pl-3 text-left"
+      data-claw-open-file=""
     >
       <HugeiconsIcon icon={Attachment01Icon} strokeWidth={1.75} className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">{name}</span>
         {detail ? <span className="block truncate text-muted-foreground">{detail}</span> : null}
       </span>
-      <HugeiconsIcon icon={Download04Icon} strokeWidth={1.75} className="size-4 shrink-0 text-muted-foreground" />
     </button>
+    <button
+      type="button"
+      onClick={() => void downloadClawFile(url, name)}
+      aria-label={t("claw.message.download", { name })}
+      title={t("claw.message.download", { name })}
+      className="mx-1.5 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground"
+    >
+      <HugeiconsIcon icon={Download04Icon} strokeWidth={1.75} className="size-4" />
+    </button>
+    </div>
   );
 };
 
-const ImageTile: FC<{ url: string; name: string; caption?: string; align: "start" | "end" }> = ({
+const ImageTile: FC<{ url: string; name: string; mime?: string; caption?: string; align: "start" | "end" }> = ({
   url,
   name,
+  mime,
   caption,
   align,
 }) => {
+  const t = useT();
   const src = useClawFileUrl(url);
   return (
     <figure className={cn("flex max-w-72 flex-col gap-1", align === "end" ? "items-end" : "items-start")}>
       {src ? (
-        <button type="button" onClick={() => void downloadClawFile(url, name)} className="block">
+        <button
+          type="button"
+          onClick={() => void openClawFile(url, name, mime)}
+          title={t("claw.message.open", { name })}
+          className="block cursor-pointer"
+          data-claw-open-file=""
+        >
           <img
             src={src}
             alt={caption || name}
@@ -167,9 +186,9 @@ export const ClawMessageFiles: FC = () => {
           return <AudioTile key={file.path} url={url} name={file.name} detail={sizeLabel(file.bytes)} align="end" />;
         }
         return file.kind === "image" ? (
-          <ImageTile key={file.path} url={url} name={file.name} align="end" />
+          <ImageTile key={file.path} url={url} name={file.name} mime={file.mime} align="end" />
         ) : (
-          <FileChip key={file.path} name={file.name} detail={sizeLabel(file.bytes)} url={url} />
+          <FileChip key={file.path} name={file.name} detail={sizeLabel(file.bytes)} url={url} mime={file.mime} />
         );
       })}
     </div>
@@ -189,9 +208,9 @@ export const ClawSentFiles: FC = () => {
           return <AudioTile key={file.id} url={url} name={file.name} detail={detail} align="start" />;
         }
         return (file.mime ?? "").startsWith("image/") ? (
-          <ImageTile key={file.id} url={url} name={file.name} caption={file.caption} align="start" />
+          <ImageTile key={file.id} url={url} name={file.name} mime={file.mime} caption={file.caption} align="start" />
         ) : (
-          <FileChip key={file.id} name={file.name} detail={detail} url={url} />
+          <FileChip key={file.id} name={file.name} detail={detail} url={url} mime={file.mime} />
         );
       })}
     </div>
@@ -264,7 +283,7 @@ export const ClawUserBubble: FC<{ children: ReactNode }> = ({ children }) => {
       <summary className="ml-auto flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-full bg-muted/60 px-3 py-1 text-ui-12 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground [&::-webkit-details-marker]:hidden">
         <HugeiconsIcon icon={heartbeat ? FavouriteIcon : Clock01Icon} strokeWidth={1.75} className="size-3.5" />
         {heartbeat ? t("claw.delivery.heartbeatBrief") : t("claw.delivery.jobBrief", { name: meta.job ?? "" })}
-        <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-3 transition-transform group-open/brief:rotate-180" />
+        <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={2} className="size-3 transition-transform group-open/brief:rotate-180" />
       </summary>
       <div className="mt-2 flex justify-end">{children}</div>
     </details>

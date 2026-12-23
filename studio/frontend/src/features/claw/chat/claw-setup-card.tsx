@@ -2,8 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { PowerIcon } from "@hugeicons/core-free-icons";
-import { SlothIcon } from "@/features/claw/sloth-icon";
+import { AiMagicIcon, PowerIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useState } from "react";
 import { toast } from "sonner";
@@ -61,7 +60,7 @@ export function ClawSetupCard(): ReactElement {
       <section className="mt-[6vh] flex w-full max-w-xl flex-col gap-8" data-claw-setup="">
         <div className="flex flex-col items-center gap-2 text-center">
           <span className="mb-2 flex size-12 items-center justify-center rounded-2xl bg-muted text-foreground/70">
-            <HugeiconsIcon icon={SlothIcon} strokeWidth={1.75} className="size-6" />
+            <HugeiconsIcon icon={AiMagicIcon} strokeWidth={1.75} className="size-6" />
           </span>
           <h2 className="font-heading text-2xl tracking-[-0.02em]">{t("claw.setup.title")}</h2>
           <p className="text-sm text-muted-foreground">{t("claw.setup.intro")}</p>

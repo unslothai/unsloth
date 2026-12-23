@@ -7,7 +7,7 @@ export {
   useRunningOutsideClaw,
   useWaitingOutsideClaw,
 } from "./attention";
-export { reopenAgent } from "./agent-reopened";
+export { leaveAgent, reopenAgent, returnToAgent } from "./agent-reopened";
 export { ClawEventsMount } from "./claw-events-mount";
 export { ClawNotifier } from "./claw-notifier";
 export { type ClawSearch, validateClawSearch } from "./claw-search";

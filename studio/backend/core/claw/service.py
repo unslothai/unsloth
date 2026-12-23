@@ -38,6 +38,7 @@ INTRO_STATE_KEY = "intro_seen_at"
 SUMMARY_STATE_KEY = "summary_open"
 MENU_PINS_STATE_KEY = "menu_pins"
 CHAT_VIEW_STATE_KEY = "chat_view"
+EXPAND_THINKING_STATE_KEY = "expand_thinking"
 
 JOB_TOOLS = [
     "web_search",
@@ -942,6 +943,7 @@ class ClawService:
             "summary_open": store.get_state(SUMMARY_STATE_KEY),
             "menu_pins": store.get_state(MENU_PINS_STATE_KEY) or [],
             "chat_view": store.get_state(CHAT_VIEW_STATE_KEY) or "simple",
+            "expand_thinking": bool(store.get_state(EXPAND_THINKING_STATE_KEY)),
             "name": name or "Slothy",
             "access": "full"
             if (self.full_access if self.running else config.get("access") == "full")

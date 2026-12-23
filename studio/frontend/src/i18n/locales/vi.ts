@@ -9952,6 +9952,20 @@ export const vi = {
     },
   },
   claw: {
+    task: {
+      complete: "Đánh dấu hoàn thành",
+      reopen: "Đánh dấu chưa hoàn thành",
+      progress: "Tiến độ",
+      created: "Đã tạo tác vụ theo lịch",
+      started: "Đã bắt đầu cuộc trò chuyện",
+      earlier: "Hiện các cập nhật trước đó",
+      stopped: "{name} sẽ không chạy nữa",
+    },
+    archived: {
+      title: "Đã lưu trữ các tin nhắn trước",
+      hint: "{name} vẫn có thể tìm kiếm trong đó.",
+      count: "Tin nhắn đã lưu trữ",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "Lên lịch công việc",
@@ -9993,10 +10007,10 @@ export const vi = {
       stopping: "Đang dừng…",
       stopHint: "Dừng trả lời, tác vụ và kiểm tra heartbeat, đồng thời tắt tự khởi động cùng Unsloth.",
       startHint: "Bắt đầu trả lời ở đây và trên Telegram, chạy tác vụ và kiểm tra heartbeat.",
-      new: "Cuộc trò chuyện mới",
-      newTooltip: "Cuộc trò chuyện hiện tại được chuyển vào Cuộc trò chuyện trước đó. Các tệp bộ nhớ được giữ lại.",
       startFailed: "Không thể khởi động {name}",
       stopFailed: "Không thể dừng {name}",
+      askNew: "Bắt đầu cuộc trò chuyện mới?",
+      askNewBody: "Bạn vẫn có thể mở cuộc trò chuyện này từ Hoạt động và {name} vẫn giữ bộ nhớ.",
       newFailed: "Không thể bắt đầu cuộc trò chuyện mới",
     },
     header: {
@@ -10124,9 +10138,12 @@ export const vi = {
     },
     message: {
       fromTelegram: "Gửi từ Telegram",
+      open: "Mở {name}",
       download: "Tải xuống {name}",
     },
     replies: {
+      expand: "Luôn hiện suy nghĩ",
+      expandHint: "Mở suy nghĩ và các bước trong mỗi câu trả lời",
       job: {
         failed: "{name} thất bại",
         paused: "{name} liên tục thất bại và đã bị tạm dừng",
@@ -10224,6 +10241,7 @@ export const vi = {
       turnFailedBody: "Mở Unsloth Agent để thử lại.",
     },
     settings: {
+      scope: "Các cài đặt này chỉ áp dụng cho tác nhân Unsloth của bạn, {name}.",
       menu: {
         title: "Menu tác tử",
         description: "Hiện, ẩn và sắp xếp lại các mục trong menu + của tác tử.",
@@ -10421,7 +10439,6 @@ export const vi = {
     memory: {
       allInLibrary: "Xem tất cả trong Thư viện",
       noFiles: "Tệp do {name} tạo sẽ xuất hiện ở đây",
-      fileFailed: "Không thể tải xuống {file}",
       size: "{size} trên {cap} mà {name} đọc",
       overCap: "Vượt quá giới hạn: {name} thấy phần đầu và phần cuối, không thấy phần giữa.",
       tidy: "Nhờ {name} dọn gọn",

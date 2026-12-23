@@ -53,6 +53,7 @@ import {
   reasoningRoundKey,
 } from "@/components/assistant-ui/thinking-fold";
 import { toolRunIsExempt } from "@/components/assistant-ui/tool-fold-exemptions";
+import { useTraceExpanded, useTraceVisibility } from "@/components/assistant-ui/trace-expanded";
 import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { useCollapseScrollLock } from "@/hooks/use-collapse-scroll-lock";
 import { formatWorkedFor } from "@/lib/format-worked-for";
@@ -602,8 +603,9 @@ function ReasoningTail({
 // answer. Later reasoning groups in that span render as plain rounds inside it, following its
 // open state, and the tool groups between them do the same (see tool-group.tsx).
 const ReasoningGroupImpl: ReasoningGroupComponent = (props) => {
+  const traceExpanded = useTraceExpanded();
   const foldToolActivity = useChatPreferencesStore((state) =>
-    foldIsActive(state.foldToolActivityIntoThinking, state.toolVisibility),
+    !traceExpanded && foldIsActive(state.foldToolActivityIntoThinking, state.toolVisibility),
   );
   const folded = useMessageMemo(
     (message) =>
@@ -791,8 +793,8 @@ const ReasoningGroupBlock = ({
     [foldLead, startIndex, endIndex],
   );
 
-  const visibility = useChatPreferencesStore(
-    (state) => state.thinkingVisibility,
+  const visibility = useTraceVisibility(
+    useChatPreferencesStore((state) => state.thinkingVisibility),
   );
 
   // null until toggled by hand, then it outranks the setting for the round.

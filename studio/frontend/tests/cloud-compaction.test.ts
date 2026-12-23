@@ -159,7 +159,7 @@ test("the thread says whether history was summarized or had to be dropped", () =
   assert.equal(COMPACTION_NOTICE_LABEL.compacted, "Context compacted");
 
   const divider = readSrc("components/assistant-ui/compaction-divider.tsx");
-  assert.match(divider, /label=\{COMPACTION_NOTICE_LABEL\[kind\]\}/);
+  assert.match(divider, /label=\{own\?\.title \?\? COMPACTION_NOTICE_LABEL\[kind\]\}/);
   assert.match(divider, /data-compaction-kind=\{kind\}/);
   // The divider is the record; only history dropped without a summary also raises a toast.
   const adapter = readSrc("features/chat/api/chat-adapter.ts");

@@ -48,6 +48,7 @@ import {
   stopClawTurn,
   useClawAnswering,
   useClawBubbles,
+  useClawThread,
   useClawComposerPlaceholder,
   useClawComposerSubmit,
   useClawImagePick,
@@ -2430,8 +2431,22 @@ const CompactionRowDivider: FC = () => {
     ({ thread, message }) =>
       compactionDividerRows(thread.messages).get(message.id) ?? null,
   );
+  const t = useT();
+  const claw = useClawThread();
+  const bubbles = useClawBubbles();
   if (!truncation) return null;
-  return <CompactionDivider truncation={truncation} />;
+  if (!claw) return <CompactionDivider truncation={truncation} />;
+  return (
+    <CompactionDivider
+      truncation={truncation}
+      className={bubbles ? "mt-4 mb-1" : undefined}
+      archivedText={{
+        title: t("claw.archived.title"),
+        hint: t("claw.archived.hint", { name: claw.name }),
+        count: t("claw.archived.count"),
+      }}
+    />
+  );
 };
 
 /**

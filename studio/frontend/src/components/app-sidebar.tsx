@@ -108,6 +108,7 @@ import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useHoverFlyout } from "@/hooks/use-hover-flyout";
 import { NAV_FLYOUT_INTENT, NAV_TOOLTIP_INTENT } from "@/lib/hover-intent";
 import {
+  AiMagicIcon,
   ArchiveIcon,
   Cancel01Icon,
   GiftIcon,
@@ -151,7 +152,6 @@ import {
   AiTranslateIcon,
   MaskTheater02Icon,
 } from "@hugeicons/core-free-icons";
-import { SlothIcon } from "@/features/claw/sloth-icon";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { AiSpeechIcon, ChipIcon, FilterHorizontalCircleIcon, MessageCircleIcon, PinSolidIcon, Settings01Icon, TestTubeOutlineIcon, StarPointedIcon, TrashIcon, withNoticeDot, AssistantIcon } from "@/lib/hugeicons-derived";
@@ -407,6 +407,7 @@ import { useUnseenScheduledRuns } from "@/features/scheduled-tasks";
 // eslint-disable-next-line no-restricted-imports -- the index would load the whole Claw window at startup.
 import {
   reopenAgent,
+  returnToAgent,
   useClawAttention,
   useRunningOutsideClaw,
   useWaitingOutsideClaw,
@@ -469,7 +470,7 @@ type NavRowDef = {
 };
 
 const CLOCK_NOTICE_ICON = withNoticeDot(Clock01Icon);
-const SLOTH_NOTICE_ICON = withNoticeDot(SlothIcon);
+const AGENT_NOTICE_ICON = withNoticeDot(AiMagicIcon);
 
 // row kebab with centred dots: Hugeicons draws them half a unit low.
 const MoreVerticalCenteredIcon = MoreVerticalIcon.map(([tag, attrs]) => [
@@ -3747,7 +3748,7 @@ export function AppSidebar() {
       },
     },
     claw: {
-      icon: clawAttention.notice ? SLOTH_NOTICE_ICON : SlothIcon,
+      icon: clawAttention.notice ? AGENT_NOTICE_ICON : AiMagicIcon,
       label: t("shell.navigation.claw"),
       description:
         clawAttention.approvals > 0
@@ -3757,12 +3758,12 @@ export function AppSidebar() {
       dot: clawAttention.notice,
       badge: clawAttention.approvals > 0 ? String(clawAttention.approvals) : undefined,
       onClick: () => {
-        // Again on its page: a new chat, unless this is the second half of a double click.
+        // Again on its page: offers a new chat, unless this is the second half of a double click.
         if (pathname === "/agent") {
           if (Date.now() - agentOpenedAt.current > 600) reopenAgent();
         } else {
           agentOpenedAt.current = Date.now();
-          navigateFromRow({ to: "/agent" });
+          navigateFromRow({ to: "/agent", search: returnToAgent() });
         }
         closeMobileIfOpen();
       },

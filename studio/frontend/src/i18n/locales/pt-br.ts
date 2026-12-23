@@ -9585,6 +9585,20 @@ export const ptBR = {
     },
   },
   claw: {
+    task: {
+      complete: "Marcar como concluída",
+      reopen: "Marcar como não concluída",
+      progress: "Progresso",
+      created: "Tarefa agendada criada",
+      started: "Conversa iniciada",
+      earlier: "Mostrar atualizações anteriores",
+      stopped: "{name} não será executada novamente",
+    },
+    archived: {
+      title: "Mensagens anteriores arquivadas",
+      hint: "{name} ainda pode pesquisar nelas.",
+      count: "Mensagens arquivadas",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "Agendar um trabalho",
@@ -9626,10 +9640,10 @@ export const ptBR = {
       stopping: "Parando…",
       stopHint: "Interrompe respostas, tarefas e verificações de heartbeat, e desativa o início junto com o Unsloth.",
       startHint: "Começa a responder aqui e no Telegram, a executar tarefas e a fazer verificações de heartbeat.",
-      new: "Nova conversa",
-      newTooltip: "A conversa atual vai para Conversas anteriores. Os arquivos de memória são mantidos.",
       startFailed: "Não foi possível iniciar {name}",
       stopFailed: "Não foi possível parar {name}",
+      askNew: "Iniciar um novo chat?",
+      askNewBody: "Você ainda pode abrir este chat em Atividade, e {name} mantém a memória.",
       newFailed: "Não foi possível começar uma nova conversa",
     },
     header: {
@@ -9756,9 +9770,12 @@ export const ptBR = {
     },
     message: {
       fromTelegram: "Enviada pelo Telegram",
+      open: "Abrir {name}",
       download: "Baixar {name}",
     },
     replies: {
+      expand: "Sempre mostrar o raciocínio",
+      expandHint: "Abre o raciocínio e as etapas em cada resposta",
       job: {
         failed: "{name} falhou",
         paused: "{name} falhou várias vezes e foi pausado",
@@ -9856,6 +9873,7 @@ export const ptBR = {
       turnFailedBody: "Abra o Unsloth Agent para tentar de novo.",
     },
     settings: {
+      scope: "Estas configurações se aplicam apenas ao seu agente do Unsloth, {name}.",
       menu: {
         title: "Menu do agente",
         description: "Mostre, oculte e reordene os itens do menu + do agente.",
@@ -10053,7 +10071,6 @@ export const ptBR = {
     memory: {
       allInLibrary: "Ver tudo na biblioteca",
       noFiles: "Os arquivos criados por {name} aparecem aqui",
-      fileFailed: "Não foi possível baixar {file}",
       size: "{size} dos {cap} que {name} lê",
       overCap: "Acima do limite: {name} vê o começo e o fim, não o meio.",
       tidy: "Pedir para {name} organizar",

@@ -9620,6 +9620,20 @@ export const he = {
     },
   },
   claw: {
+    task: {
+      complete: "סימון כהושלם",
+      reopen: "סימון כלא הושלם",
+      progress: "התקדמות",
+      created: "נוצרה משימה מתוזמנת",
+      started: "השיחה התחילה",
+      earlier: "הצגת עדכונים קודמים",
+      stopped: "{name} לא יפעל שוב",
+    },
+    archived: {
+      title: "הודעות קודמות הועברו לארכיון",
+      hint: "{name} עדיין יכול לחפש בהן.",
+      count: "הודעות בארכיון",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "תזמון משימה",
@@ -9661,10 +9675,10 @@ export const he = {
       stopping: "עוצר…",
       stopHint: "עוצר תשובות, משימות ובדיקות דופק, ומבטל את ההפעלה יחד עם Unsloth.",
       startHint: "מתחיל לענות כאן וב-Telegram, להריץ משימות ולבצע בדיקות דופק.",
-      new: "שיחה חדשה",
-      newTooltip: "השיחה הנוכחית עוברת לשיחות קודמות. קובצי הזיכרון נשמרים.",
       startFailed: "לא ניתן להפעיל את {name}",
       stopFailed: "לא ניתן לעצור את {name}",
+      askNew: "להתחיל צ'אט חדש?",
+      askNewBody: "עדיין אפשר לפתוח את הצ'אט הזה מהפעילות, והזיכרון של {name} נשמר.",
       newFailed: "לא ניתן להתחיל שיחה חדשה",
     },
     header: {
@@ -9791,9 +9805,12 @@ export const he = {
     },
     message: {
       fromTelegram: "נשלח מ-Telegram",
+      open: "פתח את {name}",
       download: "הורדת {name}",
     },
     replies: {
+      expand: "הצגת החשיבה תמיד",
+      expandHint: "פותח את החשיבה והשלבים בכל תשובה",
       job: {
         failed: "{name} נכשל",
         paused: "{name} נכשל שוב ושוב והושהה",
@@ -9891,6 +9908,7 @@ export const he = {
       turnFailedBody: "פתח את Unsloth Agent כדי לנסות שוב.",
     },
     settings: {
+      scope: "ההגדרות האלה חלות רק על סוכן Unsloth שלך, {name}.",
       menu: {
         title: "תפריט הסוכן",
         description: "הצגה, הסתרה וסידור מחדש של פריטים בתפריט + של הסוכן.",
@@ -10088,7 +10106,6 @@ export const he = {
     memory: {
       allInLibrary: "הצגת הכול בספרייה",
       noFiles: "קבצים ש-{name} יוצר מופיעים כאן",
-      fileFailed: "לא ניתן להוריד את {file}",
       size: "{size} מתוך {cap} ש-{name} קורא",
       overCap: "מעבר למגבלה: {name} רואה את ההתחלה והסוף, לא את האמצע.",
       tidy: "לבקש מ-{name} לסדר",

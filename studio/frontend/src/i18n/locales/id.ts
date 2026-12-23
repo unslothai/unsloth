@@ -9956,6 +9956,20 @@ export const id = {
     },
   },
   claw: {
+    task: {
+      complete: "Tandai sebagai selesai",
+      reopen: "Tandai sebagai belum selesai",
+      progress: "Progres",
+      created: "Tugas terjadwal dibuat",
+      started: "Percakapan dimulai",
+      earlier: "Tampilkan pembaruan sebelumnya",
+      stopped: "{name} tidak akan berjalan lagi",
+    },
+    archived: {
+      title: "Pesan sebelumnya diarsipkan",
+      hint: "{name} masih dapat mencarinya.",
+      count: "Pesan yang diarsipkan",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "Jadwalkan tugas",
@@ -9997,10 +10011,10 @@ export const id = {
       stopping: "Menghentikan…",
       stopHint: "Menghentikan balasan, tugas, dan pemeriksaan heartbeat, serta menonaktifkan mulai bersama Unsloth.",
       startHint: "Mulai membalas di sini dan di Telegram, menjalankan tugas, dan melakukan pemeriksaan heartbeat.",
-      new: "Percakapan baru",
-      newTooltip: "Percakapan saat ini dipindahkan ke Percakapan sebelumnya. File memori tetap disimpan.",
       startFailed: "Tidak dapat memulai {name}",
       stopFailed: "Tidak dapat menghentikan {name}",
+      askNew: "Mulai obrolan baru?",
+      askNewBody: "Obrolan ini tetap bisa dibuka dari Aktivitas, dan memori {name} tetap tersimpan.",
       newFailed: "Tidak dapat memulai percakapan baru",
     },
     header: {
@@ -10128,9 +10142,12 @@ export const id = {
     },
     message: {
       fromTelegram: "Dikirim dari Telegram",
+      open: "Buka {name}",
       download: "Unduh {name}",
     },
     replies: {
+      expand: "Selalu tampilkan pemikiran",
+      expandHint: "Membuka pemikiran dan langkah di setiap balasan",
       job: {
         failed: "{name} gagal",
         paused: "{name} terus gagal dan dijeda",
@@ -10228,6 +10245,7 @@ export const id = {
       turnFailedBody: "Buka Unsloth Agent untuk mencoba lagi.",
     },
     settings: {
+      scope: "Pengaturan ini hanya berlaku untuk agen Unsloth Anda, {name}.",
       menu: {
         title: "Menu agen",
         description: "Tampilkan, sembunyikan, dan urutkan ulang item di menu + agen.",
@@ -10425,7 +10443,6 @@ export const id = {
     memory: {
       allInLibrary: "Lihat semua di Pustaka",
       noFiles: "File yang dibuat {name} muncul di sini",
-      fileFailed: "Tidak dapat mengunduh {file}",
       size: "{size} dari {cap} yang dibaca {name}",
       overCap: "Melebihi batas: {name} melihat awal dan akhirnya, bukan bagian tengah.",
       tidy: "Minta {name} merapikannya",

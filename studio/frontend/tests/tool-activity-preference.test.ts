@@ -530,10 +530,12 @@ function preferenceBinding(
   const declaration = find(scope, (node) => {
     if (!ts.isVariableDeclaration(node) || !node.initializer) return false;
     const init = node.initializer;
+    // The agent's own setting is read around the store's.
     return (
       ts.isCallExpression(init) &&
       ts.isIdentifier(init.expression) &&
-      init.expression.text === "useChatPreferencesStore" &&
+      ["useChatPreferencesStore", "useTraceVisibility"].includes(init.expression.text) &&
+      identifiersIn(init).has("useChatPreferencesStore") &&
       identifiersIn(init).has("toolVisibility")
     );
   })[0] as ts.VariableDeclaration | undefined;

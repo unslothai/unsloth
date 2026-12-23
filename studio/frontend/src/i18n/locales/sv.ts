@@ -9796,6 +9796,20 @@ export const sv = {
     },
   },
   claw: {
+    task: {
+      complete: "Markera som klar",
+      reopen: "Markera som inte klar",
+      progress: "Förlopp",
+      created: "Schemalagd uppgift skapad",
+      started: "Konversationen startade",
+      earlier: "Visa tidigare uppdateringar",
+      stopped: "{name} körs inte igen",
+    },
+    archived: {
+      title: "Tidigare meddelanden arkiverade",
+      hint: "{name} kan fortfarande söka i dem.",
+      count: "Arkiverade meddelanden",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "Schemalägg ett jobb",
@@ -9837,10 +9851,10 @@ export const sv = {
       stopping: "Stoppar…",
       stopHint: "Stoppar svar, uppgifter och heartbeat-kontroller, och stänger av start med Unsloth.",
       startHint: "Börjar svara här och på Telegram, köra uppgifter och göra heartbeat-kontroller.",
-      new: "Ny konversation",
-      newTooltip: "Den aktuella konversationen flyttas till Tidigare konversationer. Minnesfilerna behålls.",
       startFailed: "Det gick inte att starta {name}",
       stopFailed: "Det gick inte att stoppa {name}",
+      askNew: "Starta en ny chatt?",
+      askNewBody: "Du kan fortfarande öppna chatten från Aktivitet, och {name} behåller sitt minne.",
       newFailed: "Det gick inte att starta en ny konversation",
     },
     header: {
@@ -9968,9 +9982,12 @@ export const sv = {
     },
     message: {
       fromTelegram: "Skickat från Telegram",
+      open: "Öppna {name}",
       download: "Ladda ned {name}",
     },
     replies: {
+      expand: "Visa alltid tänkandet",
+      expandHint: "Öppnar tänkandet och stegen i varje svar",
       job: {
         failed: "{name} misslyckades",
         paused: "{name} misslyckades flera gånger och pausades",
@@ -10068,6 +10085,7 @@ export const sv = {
       turnFailedBody: "Öppna Unsloth Agent för att försöka igen.",
     },
     settings: {
+      scope: "De här inställningarna gäller bara din Unsloth-agent, {name}.",
       menu: {
         title: "Agentmeny",
         description: "Visa, dölj och ändra ordning på objekt i agentens +-meny.",
@@ -10265,7 +10283,6 @@ export const sv = {
     memory: {
       allInLibrary: "Visa alla i biblioteket",
       noFiles: "Filer som {name} skapar visas här",
-      fileFailed: "Det gick inte att ladda ner {file}",
       size: "{size} av de {cap} som {name} läser",
       overCap: "Över gränsen: {name} ser början och slutet, inte mitten.",
       tidy: "Be {name} städa den",

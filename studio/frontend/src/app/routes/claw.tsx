@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 // eslint-disable-next-line no-restricted-imports -- the index would load the whole Claw window at startup.
-import { validateClawSearch } from "@/features/claw/startup";
+import { leaveAgent, validateClawSearch } from "@/features/claw/startup";
 import { createRoute, redirect } from "@tanstack/react-router";
 import { requireAuth } from "../auth-guards";
 import { Route as rootRoute } from "./__root";
@@ -13,6 +13,7 @@ export const Route = createRoute({
   staticData: { titleKey: "shell.navigation.claw" },
   validateSearch: (search: Record<string, unknown>) => validateClawSearch(search),
   beforeLoad: () => requireAuth(),
+  onLeave: ({ search }) => leaveAgent(search),
   component: () => null,
 });
 

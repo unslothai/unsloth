@@ -3,6 +3,7 @@
 
 "use client";
 
+import { useTraceVisibility } from "@/components/assistant-ui/trace-expanded";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -114,7 +115,7 @@ function ToolFallbackRoot({
   ...props
 }: ToolFallbackRootProps) {
   const collapsibleRef = useRef<HTMLDivElement>(null);
-  const visibility = useChatPreferencesStore((state) => state.toolVisibility);
+  const visibility = useTraceVisibility(useChatPreferencesStore((state) => state.toolVisibility));
   const [uncontrolledState, setUncontrolledState] = useState(() => ({
     visibility,
     active: defaultOpen,

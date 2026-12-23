@@ -17,6 +17,7 @@ from core.claw.channels.base import Outgoing
 from core.claw.conversation import USAGE_PREFIX
 from core.claw.engine import TurnFailed, _task_cancelling, answer_parts, chat_sampling
 from core.claw.live import RunMirror
+from core.claw.models import is_connection
 
 if TYPE_CHECKING:
     from core.claw.service import ClawService
@@ -26,6 +27,7 @@ logger = get_logger(__name__)
 
 RETRY_DELAYS_S = (5, 10, 20, 40, 80, 160, 300)
 ACK_AFTER_S = 20.0
+_REFUSES_PICTURES = re.compile(r"image|vision|multi-?modal", re.IGNORECASE)
 
 
 class ChatLane:
@@ -256,6 +258,8 @@ class ChatLane:
         claw = self.claw
         attempt = 0
         with_tools = True
+        pictures = True
+        attached = any(f.get("kind") == "image" for item in batch for f in item["files"])
         while True:
             cancel = claw.cancel_event("chat")
             self.cancel = cancel
@@ -263,6 +267,8 @@ class ChatLane:
                 raise TurnFailed("cancelled")
             try:
                 state = await claw.models.ensure_model(cancel, origins = tuple(self.reach))
+                if not pictures:
+                    state = {**state, "vision": False}
                 return await self.run_chat(thread_id, context, state, cancel, batch, with_tools)
             except TurnFailed as failure:
                 if failure.code == "cancelled" or not claw.running:
@@ -283,6 +289,15 @@ class ChatLane:
                             "doesn't use them."
                         ),
                     )
+                    continue
+                if (
+                    failure.code == "failed"
+                    and pictures
+                    and is_connection(claw.models.turn_model())
+                    and (_REFUSES_PICTURES.search(failure.message) or (attached and not with_tools))
+                ):
+                    pictures = False
+                    claw.emit("notice", "The model refused the picture; answering without it.")
                     continue
                 if failure.code == "failed" and with_tools:
                     with_tools = False
@@ -320,7 +335,8 @@ class ChatLane:
             history.pop()
         if not history:
             raise TurnFailed("empty", "Nothing to answer.")
-        if state.get("vision"):
+        # None is a connection nobody lists: send it, and answer() drops it if refused.
+        if state.get("vision", False) is not False:
             images = [f for item in queued for f in item["files"] if f.get("kind") == "image"]
             if images:
                 history[-1] = {
@@ -352,7 +368,7 @@ class ChatLane:
             run_id = str(uuid.uuid4()),
             owner_subject = claw.owner_subject,
             messages = messages,
-            tool_fields = claw.tool_fields("chat", state.get("vision", False), context = context),
+            tool_fields = claw.tool_fields("chat", bool(state.get("vision")), context = context),
             model = model,
             timezone = claw.timezone,
             cancel_event = cancel,

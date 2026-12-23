@@ -3,6 +3,7 @@
 
 import type { ReactElement } from "react";
 import { publicAssetUrl } from "@/components/mascot-img";
+import { cn } from "@/lib/utils";
 
 const LOGOS: [RegExp, string][] = [
   [/\btelegram\b/i, "telegram"],
@@ -19,6 +20,7 @@ const LOGOS: [RegExp, string][] = [
   [/\bstripe\b/i, "stripe"],
   [/\bdropbox\b/i, "dropbox"],
 ];
+const BLACK = new Set(["github", "notion"]);
 const EMOJI: [RegExp, string][] = [
   [/\bhugging ?face\b|\bgguf\b|\bmodels?\b/i, "🤗"],
   [/\be-?mails?\b|\binbox\b|\bmail\b/i, "📧"],
@@ -39,15 +41,15 @@ const EMOJI: [RegExp, string][] = [
   [/\bhello\b|\bhi\b|\bhey\b/i, "👋"],
 ];
 
-export function TopicIcon({ text, fallback }: { text: string; fallback: string }): ReactElement {
+export function TopicIcon({ text, fallback, small }: { text: string; fallback: string; small?: boolean }): ReactElement {
   for (const [pattern, logo] of LOGOS) {
     if (pattern.test(text)) {
-      return <img src={publicAssetUrl(`connector-logos/${logo}.svg`)} alt="" className="size-5" draggable={false} />;
+      return <img src={publicAssetUrl(`connector-logos/${logo}.svg`)} alt="" className={cn(small ? "mx-px size-4 shrink-0" : "size-5", BLACK.has(logo) && "dark:invert")} draggable={false} />;
     }
   }
   const emoji = EMOJI.find(([pattern]) => pattern.test(text))?.[1] ?? fallback;
   return (
-    <span className="text-ui-20 leading-none" aria-hidden={true}>
+    <span className={small ? "flex w-4.5 shrink-0 justify-center text-ui-15 leading-none" : "text-ui-20 leading-none"} aria-hidden={true}>
       {emoji}
     </span>
   );

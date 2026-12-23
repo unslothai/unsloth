@@ -9655,6 +9655,20 @@ export const fr = {
     },
   },
   claw: {
+    task: {
+      complete: "Marquer comme terminé",
+      reopen: "Marquer comme non terminé",
+      progress: "Progression",
+      created: "Tâche planifiée créée",
+      started: "Conversation commencée",
+      earlier: "Afficher les mises à jour précédentes",
+      stopped: "{name} ne s'exécutera plus",
+    },
+    archived: {
+      title: "Messages précédents archivés",
+      hint: "{name} peut toujours y effectuer des recherches.",
+      count: "Messages archivés",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "Planifier une tâche",
@@ -9696,10 +9710,10 @@ export const fr = {
       stopping: "Arrêt…",
       stopHint: "Arrête les réponses, les tâches et les vérifications de pulsation, et désactive le démarrage avec Unsloth.",
       startHint: "Commence à répondre ici et sur Telegram, à exécuter les tâches et à faire les vérifications de pulsation.",
-      new: "Nouvelle conversation",
-      newTooltip: "La conversation actuelle passe dans Conversations précédentes. Les fichiers de mémoire sont conservés.",
       startFailed: "Impossible de démarrer {name}",
       stopFailed: "Impossible d'arrêter {name}",
+      askNew: "Démarrer un nouveau chat ?",
+      askNewBody: "Vous pourrez toujours ouvrir ce chat depuis Activité, et {name} garde sa mémoire.",
       newFailed: "Impossible de commencer une nouvelle conversation",
     },
     header: {
@@ -9828,9 +9842,12 @@ export const fr = {
     },
     message: {
       fromTelegram: "Envoyé depuis Telegram",
+      open: "Ouvrir {name}",
       download: "Télécharger {name}",
     },
     replies: {
+      expand: "Toujours afficher la réflexion",
+      expandHint: "Ouvre la réflexion et les étapes dans chaque réponse",
       job: {
         failed: "Échec de {name}",
         paused: "{name} : échecs répétés, mise en pause",
@@ -9928,6 +9945,7 @@ export const fr = {
       turnFailedBody: "Ouvrez Unsloth Agent pour réessayer.",
     },
     settings: {
+      scope: "Ces réglages ne s'appliquent qu'à votre agent Unsloth, {name}.",
       menu: {
         title: "Menu de l'agent",
         description: "Affichez, masquez et réorganisez les éléments du menu + de l'agent.",
@@ -10125,7 +10143,6 @@ export const fr = {
     memory: {
       allInLibrary: "Tout voir dans la bibliothèque",
       noFiles: "Les fichiers créés par {name} apparaissent ici",
-      fileFailed: "Impossible de télécharger {file}",
       size: "{size} sur les {cap} que {name} lit",
       overCap: "Au-delà de la limite : {name} voit le début et la fin, pas le milieu.",
       tidy: "Demander à {name} de le ranger",

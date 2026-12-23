@@ -9560,6 +9560,20 @@ export const zhTW = {
     },
   },
   claw: {
+    task: {
+      complete: "標記為已完成",
+      reopen: "標記為未完成",
+      progress: "進度",
+      created: "已建立排程任務",
+      started: "對話已開始",
+      earlier: "顯示較早的更新",
+      stopped: "{name} 將不再執行",
+    },
+    archived: {
+      title: "較早的訊息已封存",
+      hint: "{name} 仍可搜尋這些訊息。",
+      count: "已封存訊息",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "排程工作",
@@ -9601,10 +9615,10 @@ export const zhTW = {
       stopping: "正在停止…",
       stopHint: "停止回覆、工作和心跳檢查，並關閉隨 Unsloth 啟動。",
       startHint: "開始在這裡和 Telegram 上回覆、執行工作並進行心跳檢查。",
-      new: "新對話",
-      newTooltip: "目前的對話會移到較早的對話。記憶檔案會保留。",
       startFailed: "無法啟動 {name}",
       stopFailed: "無法停止 {name}",
+      askNew: "開始新聊天？",
+      askNewBody: "您仍可從「動態」開啟此聊天，{name} 會保留記憶。",
       newFailed: "無法開始新對話",
     },
     header: {
@@ -9730,9 +9744,12 @@ export const zhTW = {
     },
     message: {
       fromTelegram: "從 Telegram 傳送",
+      open: "開啟 {name}",
       download: "下載 {name}",
     },
     replies: {
+      expand: "一律顯示思考過程",
+      expandHint: "在每則回覆中展開思考過程與步驟",
       job: {
         failed: "{name} 執行失敗",
         paused: "{name} 多次失敗，已暫停",
@@ -9830,6 +9847,7 @@ export const zhTW = {
       turnFailedBody: "開啟 Unsloth Agent 再試一次。",
     },
     settings: {
+      scope: "這些設定僅適用於你的 Unsloth 代理 {name}。",
       menu: {
         title: "代理程式選單",
         description: "顯示、隱藏和重新排列代理程式 + 選單中的項目。",
@@ -10027,7 +10045,6 @@ export const zhTW = {
     memory: {
       allInLibrary: "在檔案庫中檢視全部",
       noFiles: "{name} 建立的檔案會顯示在這裡",
-      fileFailed: "無法下載 {file}",
       size: "{size} / {name} 讀取的 {cap}",
       overCap: "超過上限：{name} 只看得到開頭和結尾，看不到中間部分。",
       tidy: "請 {name} 整理",

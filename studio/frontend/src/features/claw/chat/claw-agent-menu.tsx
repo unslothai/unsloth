@@ -5,7 +5,6 @@ import "@/i18n/en/surfaces";
 import {
   BubbleChatIcon,
   Clock01Icon,
-  InternetIcon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
   PinIcon,
@@ -28,7 +27,6 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { openBrowserPage } from "@/features/browser";
 import { isExternalModelId } from "@/features/chat";
 import { useT } from "@/i18n";
 import { FilterHorizontalCircleIcon, PinSolidIcon, TrashIcon } from "@/lib/hugeicons-derived";
@@ -66,12 +64,10 @@ function togglePin(item: ClawMenuPin): void {
 export function ClawAgentMenu({
   running,
   canToggle,
-  browser,
   onNewConversation,
 }: {
   running: boolean;
   canToggle: boolean;
-  browser: boolean;
   onNewConversation: () => void;
 }): ReactElement {
   const t = useT();
@@ -165,15 +161,9 @@ export function ClawAgentMenu({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className={cn(MENU, "w-52")}>
           {running ? (
-            <DropdownMenuItem onSelect={onNewConversation} title={t("claw.actions.newTooltip")}>
+            <DropdownMenuItem onSelect={onNewConversation} title={t("claw.actions.askNewBody", { name })}>
               <Glyph icon={PencilEdit02Icon} />
-              {t("claw.actions.new")}
-            </DropdownMenuItem>
-          ) : null}
-          {browser ? (
-            <DropdownMenuItem onSelect={openBrowserPage}>
-              <Glyph icon={InternetIcon} />
-              {t("browser.title")}
+              {t("shell.navigation.newChat")}
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuItem onSelect={() => openPanel("jobs")}>

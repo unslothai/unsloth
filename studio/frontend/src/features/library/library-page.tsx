@@ -25,6 +25,7 @@ import { createHaystackCache, haystackHasTerms, searchTerms } from "@/lib/search
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 import {
+  AiMagicIcon,
   Cancel01Icon,
   FlimSlateIcon,
   Download01Icon,
@@ -33,7 +34,6 @@ import {
   PencilEdit02Icon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
-import { SlothIcon } from "@/features/claw/sloth-icon";
 import { Folder01Icon, FolderClosedIcon, FolderExportIcon } from "@/lib/folder-icons";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { AiSpeechIcon, MessageCircleIcon, StarPointedIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
@@ -111,7 +111,7 @@ const EMPTY_COPY: Record<LibraryTab, EmptyCopy> = {
   suggested: [Upload01Icon, "library.empty.suggestedTitle", "library.empty.suggestedDescription"],
   favorites: [StarPointedIcon, "library.empty.favoritesTitle", "library.empty.favoritesDescription"],
   folders: [FolderClosedIcon, "library.empty.foldersTitle", "library.empty.foldersDescription"],
-  agent: [SlothIcon, "library.empty.agentTitle", "library.empty.agentDescription"],
+  agent: [AiMagicIcon, "library.empty.agentTitle", "library.empty.agentDescription"],
   images: [ImageIcon, "library.empty.imagesTitle", "library.empty.imagesDescription"],
   videos: [FlimSlateIcon, "library.empty.videosTitle", "library.empty.videosDescription"],
   audio: [AiSpeechIcon, "library.empty.audioTitle", "library.empty.audioDescription"],

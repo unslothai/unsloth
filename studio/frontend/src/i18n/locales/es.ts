@@ -9627,6 +9627,20 @@ export const es = {
     },
   },
   claw: {
+    task: {
+      complete: "Marcar como completada",
+      reopen: "Marcar como no completada",
+      progress: "Progreso",
+      created: "Tarea programada creada",
+      started: "Conversación iniciada",
+      earlier: "Mostrar actualizaciones anteriores",
+      stopped: "{name} no volverá a ejecutarse",
+    },
+    archived: {
+      title: "Mensajes anteriores archivados",
+      hint: "{name} todavía puede buscar en ellos.",
+      count: "Mensajes archivados",
+    },
     defaultName: "Slothy",
     menu: {
       scheduleJob: "Programar un trabajo",
@@ -9668,10 +9682,10 @@ export const es = {
       stopping: "Deteniendo…",
       stopHint: "Detiene las respuestas, los trabajos y las comprobaciones de latido, y desactiva el inicio junto con Unsloth.",
       startHint: "Empieza a responder aquí y en Telegram, a ejecutar trabajos y a hacer comprobaciones de latido.",
-      new: "Conversación nueva",
-      newTooltip: "La conversación actual pasa a Conversaciones anteriores. Los archivos de memoria se conservan.",
       startFailed: "No se pudo iniciar {name}",
       stopFailed: "No se pudo detener {name}",
+      askNew: "¿Empezar un chat nuevo?",
+      askNewBody: "Podrás seguir abriendo este chat desde Actividad y {name} conserva su memoria.",
       newFailed: "No se pudo empezar una conversación nueva",
     },
     header: {
@@ -9799,9 +9813,12 @@ export const es = {
     },
     message: {
       fromTelegram: "Enviado desde Telegram",
+      open: "Abrir {name}",
       download: "Descargar {name}",
     },
     replies: {
+      expand: "Mostrar siempre el razonamiento",
+      expandHint: "Abre el razonamiento y los pasos en cada respuesta",
       job: {
         failed: "{name} ha fallado",
         paused: "{name} ha fallado varias veces y se ha pausado",
@@ -9899,6 +9916,7 @@ export const es = {
       turnFailedBody: "Abre Unsloth Agent para volver a intentarlo.",
     },
     settings: {
+      scope: "Estos ajustes solo se aplican a tu agente de Unsloth, {name}.",
       menu: {
         title: "Menú del agente",
         description: "Muestra, oculta y reordena los elementos del menú + del agente.",
@@ -10096,7 +10114,6 @@ export const es = {
     memory: {
       allInLibrary: "Ver todo en la biblioteca",
       noFiles: "Aquí aparecen los archivos que crea {name}",
-      fileFailed: "No se pudo descargar {file}",
       size: "{size} de los {cap} que lee {name}",
       overCap: "Supera el límite: {name} ve el principio y el final, no la parte central.",
       tidy: "Pedir a {name} que lo ordene",
