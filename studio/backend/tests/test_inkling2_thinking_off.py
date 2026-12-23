@@ -168,6 +168,20 @@ def test_a_users_own_template_is_never_touched():
     assert _backend(override = own)._effective_chat_template(own) == own
 
 
+@pytest.mark.parametrize(
+    "env, extra_args",
+    [
+        ({"LLAMA_ARG_CHAT_TEMPLATE": "chatml"}, None),
+        ({"LLAMA_ARG_CHAT_TEMPLATE_FILE": "/mine.jinja"}, None),
+        ({}, ["--no-jinja"]),
+    ],
+)
+def test_a_template_from_the_env_or_no_jinja_is_never_overruled(monkeypatch, env, extra_args):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert _backend()._effective_chat_template(None, extra_args) is None
+
+
 @pytest.mark.parametrize("model_id", sorted(set(FAMILIES) - {"unsloth/Inkling-2-Mini"}))
 def test_other_models_keep_their_template(model_id):
     assert open_inkling_answer_without_thinking(FAMILIES[model_id].get("chat_template")) is None
