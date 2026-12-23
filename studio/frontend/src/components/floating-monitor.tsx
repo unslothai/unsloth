@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
+import { EnergyCard } from "@/features/monitor/electricity-ui";
 import {
   FLOATING_PANEL_POSITION_KEYS,
   type PanelResizeOptions,
@@ -409,7 +411,13 @@ function FloatingMonitorPanel({
 
   const scaleStyle = scale === 1 ? undefined : monitorScaleStyle(scale);
 
-  const zIndex = useFloatingPanelZIndex("resource-monitor");
+  const panelLayer = useFloatingPanelZIndex("resource-monitor");
+  const editingResources = useSettingsDialogStore(
+    (state) => state.open && state.activeTab === "resources",
+  );
+  // The System dialog is on z-50. Keep the monitor mounted in place behind
+  // it so zooming or dragging cannot obscure tariff fields or their actions.
+  const zIndex = editingResources ? 49 : panelLayer;
   const raisePanel = useFloatingPanelOrderStore((state) => state.raise);
 
   useEffect(() => {
@@ -849,6 +857,7 @@ function FloatingMonitorPanel({
                 <TelemetryRows row={row} />
               </MonitorSection>
             ))}
+            {showDetails && <EnergyCard compact />}
             {npu && (
               <MonitorSection title={npu.name}>
                 <MeterRow

@@ -3424,6 +3424,8 @@ def get_system_info(
     refresh_memory: bool = False,
     gpu_max_age: Optional[float] = None,
     probe_media: bool = False,
+    gpu_power_history: bool = False,
+    cpu_power_history: bool = False,
 ):
     """Get system information.
 
@@ -3537,7 +3539,13 @@ def get_system_info(
 
     ml_packages = _ml_package_versions(pkg_version, PackageNotFoundError)
 
+    history = {}
+    if gpu_power_history:
+        from utils import gpu_power
+        history["gpu_power_history"] = gpu_power.history(gpu_info)
+
     return {
+        **history,
         "memory_refreshed": refresh_memory,
         "platform": platform.platform(),
         "python_version": platform.python_version(),

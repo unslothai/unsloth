@@ -1809,3 +1809,106 @@ def test_remove_hides_a_shared_row_for_that_caller_only():
     assert monitor.remove(shared, subject = "alice") == "removed"
     assert monitor.get(shared, subject = "alice") is None
     assert monitor.get(shared, subject = "bob") is not None
+
+
+def test_energy_feed_isolated_from_monitor_history_and_receipts(monkeypatch):
+    receipts = []
+    monitor = ApiMonitor(terminal_callback = receipts.append)
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    app = FastAPI()
+    app.include_router(inference_route.studio_router)
+    app.dependency_overrides[get_current_subject] = lambda: "alice"
+    with TestClient(app) as client:
+        initial = client.get("/monitor/energy")
+        assert initial.status_code == 200
+        cursor = initial.json()["cursor"]
+        for i in range(1000):
+            entry = _start(monitor, subject = "alice", via_api_key = bool(i % 2))
+            monitor.set_usage(entry, completion_tokens = 10)
+            monitor.finish(entry)
+            monitor.finish(entry)
+        for _ in range(49):
+            monitor.finish(_start(monitor, subject = "bob"))
+        assert len(monitor.snapshot()) == 50
+        assert len(receipts) == 500
+        page = client.get("/monitor/energy", params = {"after": cursor}).json()
+        assert not page["partial"]
+        assert len(page["entries"]) == 1000
+        assert len({r["id"] for r in page["entries"]}) == 1000
+        assert sum(r["completion_tokens"] for r in page["entries"]) == 10000
+        assert set(page["entries"][0]) == {
+            "id",
+            "status",
+            "started_at",
+            "finished_at",
+            "completion_tokens",
+        }
+        assert not client.get("/monitor/energy", params = {"after": page["cursor"]}).json()["entries"]
+
+
+def test_energy_buffer_overflow_clear_restart_and_scope():
+    m = ApiMonitor()
+    assert hasattr(m, "energy_snapshot")
+    a = m.energy_snapshot("alice")["cursor"]
+    b = m.energy_snapshot("bob")["cursor"]
+    for _ in range(1025):
+        m.finish(_start(m, subject = "alice"))
+    page = m.energy_snapshot("alice", a)
+    assert page["partial"] and len(page["entries"]) == 1024
+    assert not m.energy_snapshot("bob", b)["entries"]
+    assert m.energy_snapshot("bob", page["cursor"])["partial"]
+    assert not m.energy_snapshot("bob", page["cursor"])["entries"]
+    m.clear(subject = "alice")
+    assert m.energy_snapshot("alice", page["cursor"])["partial"]
+    assert not m.energy_snapshot("bob", b)["partial"]
+    assert ApiMonitor().energy_snapshot("alice", a)["partial"]
+    disabled = ApiMonitor(enabled = False).energy_snapshot("alice")
+    assert not disabled["logging_enabled"] and not disabled["entries"]
+
+
+def test_energy_running_failed_and_expired(monkeypatch):
+    m = ApiMonitor()
+    assert hasattr(m, "energy_snapshot")
+    cursor = m.energy_snapshot("u")["cursor"]
+    entry = _start(m, subject = "u")
+    assert m.energy_snapshot("u", cursor)["entries"][0]["status"] == "running"
+    m.fail(entry, "failure")
+    page = m.energy_snapshot("u", cursor)
+    assert [r["status"] for r in page["entries"]] == ["error"]
+    assert m.remove(entry, subject = "u") == "removed"
+    assert m.energy_snapshot("u", page["cursor"])["partial"]
+    future = __import__("time").monotonic() + 300
+    monkeypatch.setattr("core.inference.api_monitor.time.monotonic", lambda: future)
+    assert m.energy_snapshot("u", cursor)["partial"]
+
+
+def test_energy_expiry_uses_one_timer_and_stops_when_idle(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    clock = [100.0]
+    timers = []
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    loop = SimpleNamespace(call_later = lambda delay, fn: timers.append((delay, fn)))
+    monkeypatch.setattr("core.inference.api_monitor.time.monotonic", lambda: clock[0])
+
+    async def poll():
+        monkeypatch.setattr(
+            inference_route, "asyncio", SimpleNamespace(get_running_loop = lambda: loop)
+        )
+        for _ in range(20):
+            await inference_route.get_monitor_energy(current_subject = "alice")
+        clock[0] += 30
+        await inference_route.get_monitor_energy(current_subject = "bob")
+        assert len(timers) == 1
+        clock[0] = 161
+        timers.pop()[1]()
+        assert len(timers) == 1
+        clock[0] += 61
+        timers.pop()[1]()
+        assert not timers
+        await inference_route.get_monitor_energy(current_subject = "alice")
+        assert len(timers) == 1
+
+    asyncio.run(poll())

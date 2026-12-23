@@ -792,13 +792,23 @@ export function SettingsDialog() {
     if (!open) {
       return;
     }
+    let cancelled = false;
     const frame = window.requestAnimationFrame(() => {
       if (document.activeElement !== tabButtonRefs.current[activeTab]) {
         focusTabButton(activeTab);
       }
+      if (stacked && activeTab === "resources") {
+        const center = () => {
+          if (!cancelled) tabButtonRefs.current.resources?.scrollIntoView({
+            block: "nearest", inline: "center", behavior: "instant",
+          });
+        };
+        center();
+        if (document.fonts?.status === "loading") void document.fonts.ready.then(center);
+      }
     });
-    return () => window.cancelAnimationFrame(frame);
-  }, [open, activeTab, focusTabButton]);
+    return () => { cancelled = true; window.cancelAnimationFrame(frame); };
+  }, [open, activeTab, focusTabButton, stacked]);
 
   const renderNavTab = (tab: TabDef) => {
     const active = activeTab === tab.id;
@@ -914,6 +924,7 @@ export function SettingsDialog() {
           </DialogDescription>
           <div
             data-stacked={stacked || undefined}
+            data-energy-settings={(isOwner && activeTab === "resources") || undefined}
             className="group/settings flex h-full min-h-0 min-w-0 w-full data-stacked:flex-col"
           >
             {/* Match the app shell: tabs on the sidebar fill, content on the
@@ -921,6 +932,8 @@ export function SettingsDialog() {
             <aside
               className={cn(
                 "font-heading flex w-[min(calc(248px*var(--ui-space-scale,1)),50%)] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground px-2 py-2 dark:border-r-0 group-data-stacked/settings:w-full group-data-stacked/settings:border-r-0 group-data-stacked/settings:border-b group-data-stacked/settings:border-sidebar-border",
+                // Reserve the close target before the deferred System pane mounts.
+                stacked && activeTab === "resources" && "pe-13",
                 !stacked && "md:max-lg:w-[min(calc(208px*var(--ui-space-scale,1)),50%)]",
               )}
             >

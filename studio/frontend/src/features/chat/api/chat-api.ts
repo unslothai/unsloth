@@ -415,9 +415,42 @@ export async function getInferenceStatus(
   return parseJsonOrThrow<InferenceStatusResponse>(response);
 }
 
-export async function getApiMonitor(): Promise<ApiMonitorResponse> {
-  const response = await authFetch("/api/inference/monitor");
-  return parseJsonOrThrow<ApiMonitorResponse>(response);
+// The energy sampler and Live monitor may poll in the same frame.
+// Share only in-flight reads. Never cache responses across completed requests.
+let monitorRead:Promise<ApiMonitorResponse>|undefined;
+export function getApiMonitor():Promise<ApiMonitorResponse>{
+ if(!monitorRead){
+ const controller=new AbortController();
+ const timeout=setTimeout(()=>controller.abort(),5000);
+ monitorRead=authFetch("/api/inference/monitor",{signal:controller.signal})
+ .then(response=>parseJsonOrThrow<ApiMonitorResponse>(response))
+ .finally(()=>{clearTimeout(timeout);monitorRead=undefined;});
+ }
+ return monitorRead;
+}
+
+type EnergyMonitor = Pick<ApiMonitorResponse, "server_time" | "logging_enabled"> & {
+  cursor?: string;
+  partial?: boolean;
+  legacy?: boolean;
+  entries: Pick<ApiMonitorEntry, "id" | "started_at" | "finished_at" | "status" |
+    "completion_tokens" | "kind">[];
+};
+let retryEnergyAt = 0;
+export async function getEnergyMonitor(after?: string): Promise<EnergyMonitor> {
+  if (Date.now() >= retryEnergyAt) {
+    const timeout = disposableTimeoutSignal(2500);
+    try {
+      const url = "/api/inference/monitor/energy" + (after ? "?after=" + encodeURIComponent(after) : "");
+      const response = await authFetch(url, { signal: timeout.signal, cache: "no-store" });
+      if (response.status !== 404 && response.status !== 405)
+        return await parseJsonOrThrow<EnergyMonitor>(response);
+      retryEnergyAt = Date.now() + 60000;
+    } finally {
+      timeout.dispose();
+    }
+  }
+  return { ...await getApiMonitor(), legacy: true };
 }
 
 export async function getApiMonitorEntry(

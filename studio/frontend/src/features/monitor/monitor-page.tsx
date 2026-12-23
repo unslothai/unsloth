@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { EnergyCard } from "./electricity-ui";
 import {
   formatGiB,
   formatTemperature,
@@ -1423,6 +1424,7 @@ function CopySummaryButton({ build }: { build: () => string }): ReactElement {
 }
 
 export function useMonitorCards(view: MonitorView, paused: boolean) {
+  const t = useT();
   useTimeFormat();
   const temperatureUnit = useTemperatureUnit();
   const detailed = view === "detailed";
@@ -1562,6 +1564,12 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
         windowMs={windowMs}
       />
     ),
+  });
+  widgets.push({
+    id: "electricity",
+    title: t("electricity.title"),
+    span: 4,
+    element: <EnergyCard />,
   });
   if (detailed) {
     widgets.push(

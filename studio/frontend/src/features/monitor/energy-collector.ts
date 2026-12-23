@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { useEffect } from "react";
+import { create } from "zustand";
+import { syncClock, translateGpuTrace, type ClockSync } from "./sensor-energy.ts";
+import { fetchSystemInfo } from "@/hooks/use-system";
+import { getEnergyMonitor } from "@/features/chat/api/chat-api";
+import {
+  type Plan,
+  type Disk,
+  energyStore,
+  deferred,
+  key,
+  liveKey,
+  day,
+  type Sample,
+  type RequestWindow,
+  book,
+  initial,
+  valid,
+  watts,
+  record,
+  nextDelay,
+  samplerLifecycle,
+  snapshotFull,
+  erase,
+} from "./electricity";
+
+let store: ReturnType<typeof energyStore> | undefined;
+function db() {
+  return (store ??= energyStore(localStorage));
+}
+function write<T>(fn: () => T) {
+  if (!navigator.locks)
+    throw Error("Energy tracking requires a secure context with Web Locks.");
+  return navigator.locks.request(key + ".write", fn);
+}
+type State = Disk & {
+  sample: Sample | null;
+  session: string;
+  error: string;
+  tracking: boolean;
+  busy: boolean;
+  backupFailed?: boolean;
+};
+export const usePower = create<State>(() => ({
+  plan: initial,
+  history: book(),
+  revision: 0,
+  sample: null,
+  session: "",
+  error: "",
+  tracking: false,
+  busy: false,
+}));
+const failed = () =>
+  usePower.setState({
+    error: "Local statistics unavailable. Check storage access and free space.",
+  });
+// Keep only the active writer's in-flight plan boundaries. Durable history
+// contains charges, never a second archive of historical tariff schedules.
+const changes: { revision: number; at: number; before: Plan }[] = [];
+function publish(d: Disk) {
+  const s = usePower.getState();
+  if (s.revision !== d.revision) {
+    if (!s.tracking || s.plan.enabled !== d.plan.enabled || s.revision + 1 !== d.revision) changes.length = 0;
+    else if (d.changedAt != null) {
+      changes.push({ revision: d.revision, at:d.changedAt, before:s.plan });
+      if (changes.length > 16) changes.shift();
+    }
+  }
+  const session = s.tracking ? s.session : d.history.session ?? d.history.days[day(d.history.last)]?.session ?? "";
+  usePower.setState({ ...d, session, error: "" });
+}
+function backup(d: Disk) {
+  try {
+    db().rollbackSnapshot(d);
+    usePower.setState({backupFailed:false});
+  } catch {
+    // v2 already committed. Retrying the whole operation would use a stale revision.
+    usePower.setState({backupFailed:true});
+  }
+}
+export async function changePlan(plan: Plan, expected: number) {
+  await write(() => {
+    const d = db().read();
+    if (d.revision !== expected) throw Error("revision");
+    if (!valid(plan))
+      throw Error("Check rates, efficiency and the order of your intervals.");
+    if (JSON.stringify(plan) === JSON.stringify(d.plan)) {
+      backup(d);
+      return;
+    }
+    if (
+      plan.currency !== d.plan.currency &&
+      Object.values(d.history.days).some((row) => row.sum.cost > 0)
+    )
+      throw Error("currency");
+    if (d.plan.enabled !== plan.enabled) {
+      delete d.history.cursor;
+      delete d.history.outageFrom;
+      delete d.history.interrupted;
+      d.history.paused = true;
+      if (d.history.pending) d.history.generation.incomplete = true;
+      d.history.pending = false;
+      d.history.running = [];
+    }
+    const saved = db().checkpoint({ ...d, plan, changedAt: Date.now() });
+    publish(saved);
+    backup(saved);
+    usePower.setState({ sample: null, busy: false });
+  });
+}
+export async function removeDays(from: string, to: string, expected: number) {
+  await write(() => {
+    const d = db().read();
+    if (d.revision !== expected) throw Error("revision");
+    const now = Date.now();
+    const intersects = (at: number) => from <= day(at) && day(at) <= to;
+    const reset = intersects(now) || (!!d.history.last && intersects(d.history.last));
+    erase(d.history, from, to);
+    // A delayed completion can still be in the server buffer after a date was erased.
+    // Its cursor expires after 60s of inactivity. Also retain guards for a live outage.
+    d.removed = [...(d.removed ?? []).filter(x => now-x.at < 120000 ||
+      (d.history.outageFrom != null && x.at >= d.history.outageFrom)), {from,to,at:now}];
+    if (reset) {
+      d.history.paused = true;
+      delete d.history.interrupted;
+    }
+    const saved = db().checkpoint({ ...d, changedAt: now, resetAt: reset ? now : d.resetAt });
+    publish(saved);
+    backup(saved);
+  });
+}
+function sensor(w: number | null | undefined) {
+  return w != null && Number.isFinite(w) && w >= 0 ? w : null;
+}
+export function EnergyCollector() {
+  const enabled = usePower((s) => s.plan.enabled);
+  useEffect(() => {
+    const sync = () => {
+      try {
+        publish(db().read());
+      } catch {
+        failed();
+      }
+    };
+    sync();
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === liveKey && event.newValue) {
+        try {
+          publish(db().read(false, day(Date.now())));
+        } catch {
+          failed();
+        }
+      } else if (event.key === key || event.key === null) sync();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    return samplerLifecycle(document, window, collect);
+  }, [enabled]);
+  return null;
+}
+
+function collect() {
+    let cancelled = false,
+      timer: number | undefined;
+    let session = String(performance.timeOrigin);
+    const controller = new AbortController();
+    let release: () => void = () => {};
+    const run = async () => {
+      if (cancelled) return;
+      usePower.setState({ session, tracking: true });
+      let starting = true;
+      let lastServer = 0;
+      let sync: ClockSync | undefined;
+      let held: Sample | undefined;
+      let tail: RequestWindow[] = [];
+      const baseline = usePower.getState().history;
+      const resume = baseline.session === session && !baseline.paused;
+      let cursor = resume ? baseline.cursor : undefined;
+      let outageFrom = resume ? baseline.outageFrom : undefined;
+      let legacy = false;
+      let pending: Disk["history"][typeof deferred];
+      let previous: Sample | null = null,
+        revision = -1;
+      const tick = async () => {
+        const started = performance.now();
+        let earliestCpuPoll = started;
+        try {
+          const d = usePower.getState();
+          if (!d.plan.enabled) return;
+          const system = await fetchSystemInfo({
+            force: true, gpuMaxAgeMs: 1000, powerHistory: d.plan.mode !== "cpu", cpuHistory: true,
+          });
+          const measured = Date.now(), mono = performance.now();
+          if (cancelled) return;
+          // Read the cursor after the sensor boundary so a slow sensor cannot
+          // hide a completion between polls. Keep the hardware timestamp fixed.
+          let deadline: number | undefined;
+          const api = await Promise.race([
+            getEnergyMonitor(cursor).catch(() => null),
+            new Promise<null>(resolve => {
+              deadline = window.setTimeout(() => resolve(null), 2500);
+            }),
+          ]).finally(() => window.clearTimeout(deadline));
+          if (cancelled) return;
+          const gpu = system?.gpu?.available
+            ? system.gpu
+            : system?.inference_gpu;
+          const devices = gpu?.available ? gpu.devices : [],
+            draws = devices.map((x) => sensor(x.power_draw_w));
+          const cpu = system?.cpu as {
+            power_draw_w?: number;
+            sampled_at_ms?: number;
+            sample_age_ms?: number;
+            power_history?: [number, number][];
+          } | undefined;
+          const age = cpu?.sample_age_ms ?? 0;
+          const sample: Sample = {
+            t: measured, mono, zone: new Date(measured).getTimezoneOffset(),
+            cpuStamp: cpu?.sampled_at_ms, cpuAge: age, cpuTrace: cpu?.power_history,
+            gpuSet: JSON.stringify([gpu?.backend, gpu?.backend_cuda_visible_devices,
+              devices.map((device, i) => JSON.stringify([device.index_kind, device.index,
+                device.visible_ordinal ?? device.index ?? i, device.name, device.memory_total_gb])).sort()]),
+            cpu: age >= 0 && age <= 8000 ? sensor(cpu?.power_draw_w) : null,
+            gpu:
+              draws.length && draws.every((x) => x != null)
+                ? draws.reduce<number>((s, x) => s + (x ?? 0), 0)
+                : null,
+          };
+          // A slow /system response can consume the whole three-second period.
+          // Leave one LHM publication (2 s plus jitter) after the actual reading.
+          // Time spent awaiting the optional request monitor counts towards it.
+          if (d.plan.mode !== "gpu" && sample.cpu != null && sample.cpuStamp != null)
+            earliestCpuPoll = mono + 2500;
+          // A single missed metadata poll is recoverable. Keep the hardware
+          // point and ask for the same cursor before settling this interval.
+          if (!api && cursor && previous && !held && measured - previous.t <= 4000) {
+            held = sample;
+            return;
+          }
+          const requests: RequestWindow[] = [];
+          // Translation only. Stretching a server interval by the ratio of
+          // polling delays changes the price of an otherwise identical request.
+          const serverNow = api?.server_time ? api.server_time * 1000 : measured;
+          const latency = performance.now() - mono;
+          const observation = api?.server_time
+            ? syncClock(sync, measured + latency, latency, serverNow) : undefined;
+          const jump = observation?.jump ?? false;
+          if (observation) sync = observation;
+          const serverOffset = sync?.offset;
+          sample.sync = sync;
+          if (!jump && devices.length === 1 && d.plan.mode !== "cpu") {
+            sample.gpuTrace = translateGpuTrace(system?.gpu_power_history, serverOffset);
+          }
+          const serverBefore = lastServer || serverNow - (measured - (previous?.t ?? measured));
+          const uncertain = !api || api.logging_enabled === false || jump ||
+            api.partial === true || legacy !== !!api.legacy ||
+            serverNow <= serverBefore || (!!api.legacy && snapshotFull(api.entries ?? [], serverBefore));
+          const localTime = (seconds: number) => seconds * 1000 + (serverOffset ?? 0);
+          const nextTail: RequestWindow[] = [];
+          const include = (q: RequestWindow) => {
+            if (q.done && d.removed?.some(x=>q.end<=x.at && x.from<=day(q.end) && day(q.end)<=x.to)) return;
+            if (q.done && q.end > measured) {
+              // The monitor may see a completion just after this measurement.
+              // Keep its tokens until the next sample covers the actual end.
+              nextTail.push(q);
+              if (q.start < measured) requests.push({...q, end: measured, done:false, tokens:0});
+            } else requests.push(q);
+          };
+          const carried = new Set(tail.map(q => q.id));
+          for (const q of tail) include(q);
+          for (const e of api?.entries ?? []) {
+            if (e.kind === "lifecycle" || carried.has(e.id)) continue;
+            if (e.finished_at && e.finished_at * 1000 <= serverBefore && api?.legacy) continue;
+            const end = e.finished_at
+              ? localTime(e.finished_at)
+              : sample.t;
+            include({
+              id: e.id,
+              recovered: !api?.legacy && !!cursor && outageFrom != null && end > outageFrom,
+              partial:
+                uncertain || !lastServer ||
+                serverNow <= serverBefore ||
+                api?.logging_enabled === false ||
+                e.status === "error" ||
+                e.status === "cancelled" ||
+                (e.status === "completed" && (!e.finished_at || e.completion_tokens == null)),
+              start: localTime(e.started_at),
+              end,
+              tokens: e.completion_tokens ?? 0,
+              done: e.status !== "running",
+            });
+          }
+          if (!previous && !d.history.paused && d.history.last && d.history.last < sample.t &&
+              d.history.days[day(d.history.last)]?.session === session && !d.sample) {
+            previous = { t: d.history.last, zone: new Date(d.history.last).getTimezoneOffset(),
+              cpu: null, gpu: null };
+            revision = d.revision;
+          }
+          // A Desktop sensor may start after the UI. Wait for the first usable
+          // baseline only on a fresh session. Retain the original boundary for
+          // real outages or completions that arrive while the meter is starting.
+          if (starting) {
+            const warmup = previous ? sample.t - previous.t : 0;
+            if (requests.length || d.history.pending || d.history.session === session ||
+                warmup < 0 || warmup >= 15000 || (previous && revision !== d.revision)) {
+              starting = false;
+            } else if (watts(d.plan, sample) == null) {
+              if (!previous) {
+                previous = sample;
+                revision = d.revision;
+                if (api) cursor = api.cursor;
+                legacy = !!api?.legacy;
+                lastServer = api && api.logging_enabled !== false ? serverNow : 0;
+              }
+              usePower.setState({ sample: null, busy: false, error: "" });
+              return;
+            } else {
+              previous = null;
+              starting = false;
+            }
+          }
+          const edits = changes.filter(c => c.revision > revision && c.revision <= d.revision);
+          const reset = previous && revision !== d.revision &&
+            d.resetAt != null && previous.t <= d.resetAt;
+          if (reset && d.resetAt != null && d.resetAt < sample.t) {
+            // The post-delete interval has no power baseline. Only retain known completions.
+            previous = {t:d.resetAt, zone:sample.zone, gpu:null, cpu:null};
+            pending = undefined;
+            held = undefined;
+          }
+          if (previous && (!reset || (d.resetAt != null && sample.t > d.resetAt))) {
+            const unknownPlan = d.revision - revision !== edits.length;
+
+            const before = unknownPlan ? {...previous, cpu:null, gpu:null} : previous;
+            let committedRevision: number | undefined;
+            let retry = false;
+            await write(() => {
+              if (cancelled) return;
+              const recoveredDay = requests.some(q => q.done && day(q.end) !== day(sample.t)) ||
+                (pending?.cpuThrough != null && day(pending.cpuThrough) !== day(sample.t));
+              const latest = recoveredDay ? db().read() : db().read(false, day(sample.t));
+              if (latest.revision !== d.revision || !latest.plan.enabled) {
+                publish(latest);
+                retry = true;
+                return;
+              }
+              const h = latest.history;
+              const last = h.last || before.t;
+              if (pending && !unknownPlan && !h.paused) h[deferred] = pending;
+              // Never mutate a published snapshot, even on quota failure.
+              for (const date of new Set([day(last), day(before.t), day(sample.t)])) {
+                const row = h.days[date];
+                if (row)
+                  h.days[date] = {
+                    ...row,
+                    sum: { ...row.sum },
+                    run: { ...row.run },
+                  };
+              }
+              h.generation = { ...h.generation };
+              if (!h.last || h.paused) h.last = before.t;
+              // A new leader or resumed page can also see a corrected wall clock.
+              if (h.last > before.t && before.mono != null) {
+                h.last = before.t;
+                if (h.pending) h.generation.incomplete = true;
+                h.pending = false;
+                h.running = [];
+              }
+              h.legacy = !!api?.legacy;
+              if (record(h, latest.plan, before, sample, session, requests, uncertain || unknownPlan, edits, held) === false) {
+                held = sample;
+                retry = true;
+                return;
+              }
+              if (h.last === sample.t || h[deferred]?.through === sample.t) {
+                if (api) {
+                  // If a completed event still awaits a sensor endpoint, retain the
+                  // earlier cursor for handoff. Replays before h.last are ignored.
+                  h.cursor = nextTail.length || h[deferred]?.requests.length ? cursor : api.cursor;
+                  delete h.outageFrom;
+                } else if (cursor) h.outageFrom ??= before.t;
+                const updated = recoveredDay ? db().checkpoint(latest) : db().append(latest, last);
+                pending = h[deferred];
+                committedRevision = updated.revision;
+                publish(updated);
+              }
+            });
+            if (cancelled || retry) return;
+            if (committedRevision !== undefined) {
+              revision = committedRevision;
+            } else if (usePower.getState().revision !== d.revision) {
+              previous = null;
+              lastServer = 0;
+              return;
+            }
+          } else {
+            revision = d.revision;
+            pending = undefined;
+          }
+          // Acknowledge the sensor and completion cursor together only after a
+          // successful write. A retry replays the same uncommitted interval.
+          if (api || reset) {
+            cursor = api?.cursor;
+            outageFrom = undefined;
+          } else if (cursor && previous) outageFrom ??= previous.t;
+          legacy = !!api?.legacy;
+          lastServer = api && api.logging_enabled !== false ? serverNow : 0;
+          previous = sample;
+          changes.length = 0;
+          held = undefined;
+          tail = nextTail;
+          usePower.setState({
+            sample,
+            busy: requests.some((q) => !q.done),
+            error: "",
+          });
+        } catch {
+          // Keep the last durable baseline. record() marks outages over 15 s.
+          if (!cancelled) failed();
+        } finally {
+          if (!cancelled) {
+            const now = performance.now();
+            timer = window.setTimeout(tick, Math.max(nextDelay(now - started), earliestCpuPoll - now));
+          }
+        }
+      };
+      void tick();
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    };
+    if (navigator.locks) {
+      const signal = controller.signal;
+      // Web Locks forbids combining ifAvailable and signal. Only the queued
+      // request can be aborted, so check lifetime again inside the probe.
+      void navigator.locks.request(key, {ifAvailable:true}, async lock => {
+        if (cancelled) return;
+        if (lock) return run();
+        // Follow the current session when ownership moves between live tabs.
+        return navigator.locks.request(key, {signal}, () => {
+          if (cancelled) return;
+          const d = db().read(false, day(Date.now()));
+          session = d.history.session || session;
+          publish(d);
+          return run();
+        });
+      }).catch(() => { if (!cancelled) failed(); });
+    } else failed();
+    return () => {
+      cancelled = true;
+      changes.length = 0;
+      controller.abort();
+      window.clearTimeout(timer);
+      release();
+      usePower.setState({ tracking: false, sample: null, busy: false });
+    };
+}

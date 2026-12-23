@@ -26447,6 +26447,17 @@ async def _forward_remote_approval_call(
     return content
 
 
+@studio_router.get("/monitor/energy")
+async def get_monitor_energy(
+    after: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+):
+    """Content-free, opt-in telemetry. Keep the existing monitor response unchanged."""
+    snapshot = api_monitor.energy_snapshot(current_subject, after)
+    if snapshot["logging_enabled"]:
+        api_monitor.schedule_energy_expiry(asyncio.get_running_loop())
+    return snapshot
+
+
 @studio_router.get("/monitor")
 async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
     """Return recent OpenAI-compatible API activity for Unsloth."""
