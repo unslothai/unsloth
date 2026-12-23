@@ -144,7 +144,6 @@ def test_recovery_follows_progress_but_stops_a_cycle(monkeypatch):
 
 
 def test_automatic_recall_is_not_copied_into_the_transcript(sandbox):
-    """Each reset recalls passages from turns the file already holds."""
     copy = "Use the 2024 dataset for every chart."
     recall = [
         {
