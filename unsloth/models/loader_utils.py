@@ -3283,6 +3283,20 @@ def _keep_fp8_checkpoint_for_int8(
     return isinstance(block_size, (list, tuple)) and len(block_size) == 2
 
 
+def _checkpoint_quant_config(config, model_name, revision, token):
+    """The checkpoint's quantization config, also from NVIDIA ModelOpt's hf_quant_config.json when config.json has none."""
+    quant = getattr(config, "quantization_config", None) or getattr(
+        getattr(config, "text_config", None), "quantization_config", None
+    )
+    if quant:
+        return quant
+    from .modelopt_fp8 import attach_hf_quant_config
+
+    if attach_hf_quant_config(config, token = token, model_name = model_name, revision = revision):
+        return config.quantization_config
+    return None
+
+
 def _fp8_load_as_is(
     model_name,
     revision = None,
@@ -3307,10 +3321,7 @@ def _fp8_load_as_is(
     except Exception:
         # Unreadable here (a Mistral-format checkpoint, say): leave it to the loader's own fallbacks.
         return True
-    text_config = getattr(config, "text_config", None)
-    quant = getattr(config, "quantization_config", None) or getattr(
-        text_config, "quantization_config", None
-    )
+    quant = _checkpoint_quant_config(config, model_name, revision, token)
     if (
         quant
         and not _is_fp8_weight_quant_config(quant)
@@ -3340,9 +3351,7 @@ def _fp8_checkpoint_is_prequantized(
         )
     except Exception:
         return False
-    quant = getattr(config, "quantization_config", None) or getattr(
-        getattr(config, "text_config", None), "quantization_config", None
-    )
+    quant = _checkpoint_quant_config(config, model_name, revision, token)
     return bool(quant) and _is_fp8_weight_quant_config(quant)
 
 
@@ -5772,9 +5781,12 @@ def check_and_disable_bitsandbytes_loading(
             return True, False, None
 
     if str(quant_method).lower() == "modelopt":
-        # Whoever loads the weights (vLLM included), a merged_16bit save must dequantize them.
+        # Whoever loads the weights (vLLM included), a merged_16bit save must dequantize them, or refuse NVFP4.
         from .modelopt_fp8 import enable_modelopt_merged_save
+        from .modelopt_nvfp4 import refuse_modelopt_nvfp4_merged_save
+
         enable_modelopt_merged_save(model_config)
+        refuse_modelopt_nvfp4_merged_save()
     if rewrite_modelopt and str(quant_method).lower() == "modelopt":
         from .modelopt_nvfp4 import arm_modelopt_nvfp4_loading
         if arm_modelopt_nvfp4_loading(model_config, verbose = verbose) is not None:
