@@ -77,6 +77,7 @@ def test_worker_thread_hash_follows_mirrored_write():
         second.set()
         thread.join()
         setattr(inductor_config, name, before)
+        restored_hash = inductor_config.get_hash()
         if marker is not None:
             inductor_config.post_grad_custom_post_pass = marker
-    assert inductor_config.get_hash() != main_hash
+    assert restored_hash != main_hash
