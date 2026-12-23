@@ -60,10 +60,31 @@ def _completion_text(completion: Any) -> str:
     return "" if completion is None else str(completion)
 
 
+def _nested_answer(value: Any) -> Any:
+    """The answer inside a dict cell such as verl's {"style": "rule", "ground_truth": "4"}, or None."""
+    for key in ("ground_truth", "answer", "target") if isinstance(value, dict) else ():
+        answer = value.get(key)
+        if isinstance(answer, (str, int, float)) and str(answer).strip():
+            return None if _holds_json_dicts(answer) else answer
+    return None
+
+
+def _holds_json_dicts(answer: Any) -> bool:
+    """Code tasks store their test cases as JSON text, which no completion can match."""
+    if not isinstance(answer, str) or not answer.lstrip().startswith(("{", "[")):
+        return False
+    try:
+        cases = json.loads(answer)
+    except (ValueError, RecursionError):  # LaTeX, an interval, ...
+        return False
+    return isinstance(cases, dict) or any(isinstance(case, dict) for case in cases)
+
+
 def _answer_text(value: Any) -> str:
     """Rewards compare against the first non-blank answer, as SFT trains the first SQuAD answer."""
     if isinstance(value, dict) and "content" not in value:
-        value = value.get("value", value.get("text"))
+        answer = value.get("value", value.get("text"))
+        value = _nested_answer(value) if answer is None else answer
     if isinstance(value, (list, tuple)) and value and not isinstance(value[0], dict):
         value = next((v for v in value if v is not None and str(v).strip()), None)
     if value is None:
@@ -561,6 +582,10 @@ def resolve_columns(
         reference = (first_row or {}).get("answers")
         if isinstance(reference, dict) and "text" in reference:
             names.append("answers")
+        # Only for rewards that need it: an answer column also adds `context` to the prompt.
+        if needs_answer_column(rewards):
+            if _nested_answer((first_row or {}).get("reward_model")) is not None:
+                names.append("reward_model")
         answer = next((c for c in names if c != prompt), None)
     if answer is None and needs_answer_column(rewards):
         raise GRPOConfigError(
@@ -971,6 +996,40 @@ def build_prompt_dataset(
     )
     selector = choice or pair or prompt_col
     return mapped, selector, answer_col or (prompt_col if answer_from_messages else None)
+
+
+def check_answers(
+    dataset,
+    mapped,
+    prompt_col,
+    answer_col: Optional[str],
+    rewards: Iterable[dict],
+    most: float = 0.5,
+) -> Optional[str]:
+    """A warning when some rows of build_prompt_dataset's result have no answer to score against; raises when more
+    than the share `most` has none, as the answer rewards would then be 0 whatever the model writes."""
+    import pyarrow.compute as pc
+
+    kinds = {r["type"] for r in rewards if float(r.get("weight", 1.0))} & ANSWER_REWARDS
+    if not kinds or "answer" not in mapped.column_names:
+        return None
+    blank = pc.sum(pc.equal(pc.utf8_trim_whitespace(mapped.data.column("answer")), "")).as_py()
+    if not blank:
+        return None
+    text = _final_assistant if answer_col == prompt_col else _answer_text
+    cells = enumerate(row[answer_col] for row in dataset.select_columns([answer_col]))
+    row, cell = next((i, c) for i, c in cells if not (text(c) or "").strip())
+    cell = repr(cell)
+    message = (
+        f"{blank:,} of {len(mapped):,} rows have no answer in column {answer_col!r}, so they "
+        f"always score 0 on {' and '.join(sorted(kinds))} (for example row {row + 1}: "
+        f"{cell if len(cell) <= 120 else cell[:117] + '...'})."
+    )
+    if blank > most * len(mapped):
+        raise GRPOConfigError(
+            f"{message} Set another answer column, or remove the rewards that need one."
+        )
+    return message
 
 
 # ---------------------------------------------------------------- trainer arguments and metrics
