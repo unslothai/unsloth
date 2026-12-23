@@ -209,6 +209,7 @@ from unsloth_zoo.patching_utils import (
     patch_compiled_autograd,
 )
 from ._uma_safetensors import is_integrated_unified_memory_gpu
+from ..rocm_build import is_rocm_torch
 
 try:
     from unsloth_zoo.block_swap import BlockSwap, find_decoder_layers
@@ -1322,6 +1323,8 @@ _FLEX_SMALL_SMEM_KERNEL_OPTIONS = {
 # Smallest shared memory per block the tiles above were measured to fit (sm86 / sm89).
 _FLEX_SMALL_SMEM_MIN_SHARED_MEMORY = 101376
 _FLEX_SMALL_SMEM_CAPABILITY_MAJOR = 8
+# RTX 50 / RTX PRO Blackwell, also 101376 B. DGX Spark (sm121) is not measured.
+_FLEX_SMALL_SMEM_CAPABILITIES = ((12, 0),)
 _FLEX_SMALL_SMEM_ENV_VAR = "UNSLOTH_FLEX_SMALL_SMEM_TILES"
 # flex_decoding (no-grad query below 128) holds next_pow2(q_len * query heads per kv head) query rows
 # in one tile. At head_dim 256 on these cards up to 64 rows fit (one-token decode: 16), 128 need
@@ -1350,8 +1353,8 @@ def _flex_decode_rows(query, key):
 
 
 def _flex_small_smem_device_ok():
-    """Every visible device is sm8x with too little shared memory for the default head_dim 256 tiles
-    but enough for ours, torch >= 2.10. Read at wrap time. UNSLOTH_FLEX_SMALL_SMEM_TILES=0 disables."""
+    """Every visible device is sm8x or sm120 with too little shared memory for the default head_dim 256
+    tiles but enough for ours, torch >= 2.10. Read at wrap time. UNSLOTH_FLEX_SMALL_SMEM_TILES=0 disables."""
     if os.environ.get(_FLEX_SMALL_SMEM_ENV_VAR, "").strip() == "0":
         return False
     try:
@@ -1363,7 +1366,11 @@ def _flex_small_smem_device_ok():
         if count < 1:
             return False
         for index in range(count):
-            if torch.cuda.get_device_capability(index)[0] != _FLEX_SMALL_SMEM_CAPABILITY_MAJOR:
+            capability = tuple(torch.cuda.get_device_capability(index))
+            if (
+                capability[0] != _FLEX_SMALL_SMEM_CAPABILITY_MAJOR
+                and capability not in _FLEX_SMALL_SMEM_CAPABILITIES
+            ):
                 return False
             shared_memory = torch.cuda.get_device_properties(index).shared_memory_per_block_optin
             if not (
@@ -1397,7 +1404,7 @@ def _flex_small_smem_short_query_fits(query):
 
 
 def _flex_small_smem_kernel_options(head_dim, device_ok):
-    """fwd_* / bwd_* kernel_options that fit an sm86 / sm89 card at this head dim, else None."""
+    """fwd_* / bwd_* kernel_options that fit a small shared memory card at this head dim, else None."""
     low, high = _FLEX_TUNED_BWD_HEAD_DIM_RANGE
     if not device_ok or not isinstance(head_dim, int) or not (low < head_dim <= high):
         return None
@@ -2223,7 +2230,7 @@ def _flex_preferred_fits(config, dtype = None):
     try:
         if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
             return True
-        # sm86 / sm89, torch >= 2.10: small tiles fit 2-byte dtypes only; fp32 (or forced fp32) overflows smem.
+        # sm86 / sm89 / sm120, torch >= 2.10: small tiles fit 2-byte dtypes only; fp32 (or forced fp32) overflows smem.
         if _flex_small_smem_device_ok():
             return not _flex_attention_runs_float32(dtype)
         return all(
@@ -5574,6 +5581,9 @@ def _broken_xformers_notice(
         return ""
     if own_guard:
         return text
+    # Plain `pip install` gets xformers 0.0.36+ with no kernels and an empty mslk: nothing is broken.
+    if isinstance(error, AttributeError) and "memory_efficient_attention" in text:
+        return ""
     return (
         f"Unsloth: xformers does not load with torch {torch_version}, using {fallback} "
         "(UNSLOTH_ENABLE_LOGGING=1 for the fix)."
@@ -13315,9 +13325,9 @@ def auto_plan_depth(prefetch_depth):
     return 1 if hasattr(BlockSwap, "stats") else 2
 
 
-def planned_prefetch_depth(device_map_planner_kwargs):
-    # The depth "auto" sized the slot pool with; the swapper must allocate the same pool.
-    depth = (device_map_planner_kwargs or {}).get("prefetch_depth", 2)
+def planned_prefetch_depth(device_map_planner_kwargs, auto_depth = None):
+    # Must equal the depth "auto" sized the slot pool with (auto_depth where it fell back).
+    depth = (device_map_planner_kwargs or {}).get("prefetch_depth", auto_depth or 2)
     return depth if depth == "auto" else int(depth)
 
 
@@ -13628,10 +13638,19 @@ def _foreign_cuda_bytes(device):
 
 
 def _shares_host_memory(device):
-    """ROCm integrated GPU whose device memory is host RAM, so any program's allocations lower free memory."""
+    """Integrated GPU (AMD APU, or NVIDIA DGX Spark / Jetson on Linux) whose device memory is host RAM, so any
+    program's allocations lower free memory. An APU with a large BIOS carve-out has memory of its own."""
+    import platform, sys
     try:
-        if not getattr(torch.version, "hip", None) or device.type != "cuda":
+        if device.type != "cuda":
             return False
+        if not getattr(torch.version, "hip", None):
+            # RTX Spark on Windows: half the RAM is set aside for the GPU, and host programs do not lower CUDA's free
+            # memory (measured: 109.5 of 109.7 GiB free with 13 GiB of host RAM in use).
+            if sys.platform == "win32" or "microsoft" in platform.release().lower():
+                return False
+            if is_rocm_torch(torch):
+                return False  # a ROCm build that hides its version: its carve-out would not be read
         from unsloth_zoo.integrated_device import device_shares_host_memory
 
         index = torch.cuda.current_device() if device.index is None else device.index
@@ -15544,6 +15563,15 @@ def _memory_fraction(device):
         return 1.0
 
 
+def _host_embedding_saves_nothing(model, device, need):
+    """Whether host RAM is no better place for an embedding while `need` bytes are not free: on a GPU that shares its
+    memory with the CPU the copy takes the same RAM. It still helps under a max_memory or memory fraction cap."""
+    if not _shares_host_memory(device) or _offload_device_caps(model):
+        return False
+    free = torch.cuda.mem_get_info(device)[0] + torch.cuda.memory_reserved(device)
+    return free - torch.cuda.memory_allocated(device) < need
+
+
 def offload_embedding_if_tight(
     model,
     seq_len = None,
@@ -15565,6 +15593,8 @@ def offload_embedding_if_tight(
     reserve, _ = _training_reserve_bytes(model, seq_len, trainable = not at_load)
     if _offload_free_bytes(model, [weight.device])[weight.device] >= reserve:
         return False
+    if _host_embedding_saves_nothing(model, weight.device, reserve):
+        return False
     return _offload_embedding_for_room(model, require_frozen = not at_load)
 
 
@@ -15579,7 +15609,10 @@ def embedding_tight_at_load(
         return None
     try:
         reserve, _ = _training_reserve_bytes(model, seq_len, trainable = False)
-        return usable_cuda_bytes(device) - nbytes < reserve
+        usable = usable_cuda_bytes(device)
+        if _host_embedding_saves_nothing(model, device, reserve + nbytes):
+            return usable < nbytes  # the move holds both copies for a moment
+        return usable - nbytes < reserve
     except Exception:
         return None
 

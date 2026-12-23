@@ -13,7 +13,12 @@ torch = pytest.importorskip("torch")
 def _fake_platform(monkeypatch, windows_rocm):
     # Patch the one ROCm probe, not sys.platform: psutil and others read it at import.
     import core._torchao_stub as stub
+
     monkeypatch.setattr(stub, "_is_windows_rocm", lambda: windows_rocm)
+    # Not Linux with a gfx11 card either, also when the test host is one.
+    import core._rocm_wide_head_sdpa as guard
+
+    monkeypatch.setattr(guard, "_linux_may_have_gfx11", lambda: False)
 
 
 @pytest.mark.parametrize("windows_rocm", [True, False])

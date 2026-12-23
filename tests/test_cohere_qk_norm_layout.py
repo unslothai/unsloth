@@ -51,6 +51,7 @@ def _load(attention_stubs):
         "get_cp_manager": lambda: None,
         "get_packed_info_from_kwargs": lambda kwargs, device: None,
         "select_attention_backend": lambda use_varlen: "sdpa",
+        "SDPA": "sdpa",
         "resolve_prefix_seg_info": lambda *args, **kwargs: None,
         "AttentionConfig": lambda **kwargs: kwargs,
         "AttentionContext": lambda **kwargs: kwargs,

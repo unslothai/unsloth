@@ -24,10 +24,10 @@ import {
 } from "@/features/chat";
 import { publicModelId } from "@/features/hub";
 import { isServedByLlamaCpp } from "@/features/model-picker";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useT } from "@/i18n";
 import type { TranslationKey } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { AiSpeechIcon, MessageCircleIcon } from "@/lib/hugeicons-derived";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
@@ -591,8 +591,8 @@ export function UsageExamples({
       ? (storedPrefs.apiExampleLang as ExampleType)
       : "curl",
   );
-  const [copiedUrl, setCopiedUrl] = useState(false);
-  const [copiedAgent, setCopiedAgent] = useState(false);
+  const { copied: copiedUrl, copy: copyUrl } = useCopyFeedback(1800);
+  const { copied: copiedAgent, copy: copyAgent } = useCopyFeedback(1800);
   const [agent, setAgent] = useState<string>(
     storedPrefs.apiExampleAgent ?? DEFAULT_AGENT,
   );
@@ -829,20 +829,6 @@ export function UsageExamples({
       ? "javascript"
       : "python";
 
-  const handleCopyUrl = async () => {
-    if (cloudflareUrl && (await copyToClipboard(cloudflareUrl))) {
-      setCopiedUrl(true);
-      setTimeout(() => setCopiedUrl(false), 1800);
-    }
-  };
-
-  const handleCopyAgent = async () => {
-    if (await copyToClipboard(agentCommand)) {
-      setCopiedAgent(true);
-      setTimeout(() => setCopiedAgent(false), 1800);
-    }
-  };
-
   const [language, variant] = exampleParts(lang);
   const pickExample = (next: ExampleType) => {
     setLang(next);
@@ -900,7 +886,7 @@ export function UsageExamples({
               </div>
               <button
                 type="button"
-                onClick={handleCopyUrl}
+                onClick={() => void copyUrl(cloudflareUrl)}
                 className={cn(
                   "flex min-w-0 items-center gap-1 rounded-full px-1.5 py-1 text-ui-11 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                   !useTunnel && "opacity-50",
@@ -1052,7 +1038,7 @@ export function UsageExamples({
             </code>
             <button
               type="button"
-              onClick={handleCopyAgent}
+              onClick={() => void copyAgent(agentCommand)}
               className="absolute top-1.5 right-2 flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               aria-label={t("settings.apiKeys.copySnippet")}
             >

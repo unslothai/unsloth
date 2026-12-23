@@ -340,6 +340,7 @@ from .loader_utils import (
     load_may_need_host_tables,
     load_needs_host_tables,
     resolve_auto_block_swap,
+    auto_block_swap_last_depth,
     auto_block_swap_last_plan,
     auto_block_swap_spans_gpus,
     auto_plan_expert_lora_note,
@@ -5712,6 +5713,7 @@ class FastBaseModel:
         _ddp_auto_swap = False
         _expert_lora_note = None
         _expert_lora_rank = None
+        _auto_depth = None
         _offload_layers_auto = _offload_layers == "auto"
         if _offload_layers == "auto":
             _gguf_plan_kwargs, _gguf_plan_skip = (
@@ -5742,6 +5744,7 @@ class FastBaseModel:
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
             _expert_lora_rank = auto_plan_expert_lora_rank() or 0
+            _auto_depth = auto_block_swap_last_depth()
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = False
@@ -6932,7 +6935,7 @@ class FastBaseModel:
         finish_block_swap_load(
             model,
             _block_swap_state,
-            planned_prefetch_depth(device_map_planner_kwargs),
+            planned_prefetch_depth(device_map_planner_kwargs, _auto_depth),
             auto = _offload_layers_auto,
         )
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
@@ -6952,7 +6955,9 @@ class FastBaseModel:
             and use_gradient_checkpointing
         ):
             # "auto" planned no layer; the trainer still re-plans for its real batch.
-            model._unsloth_offload_layers_auto = planned_prefetch_depth(device_map_planner_kwargs)
+            model._unsloth_offload_layers_auto = planned_prefetch_depth(
+                device_map_planner_kwargs, _auto_depth
+            )
 
         # Run last: patch_model_and_tokenizer drops embedding _hf_hook; split models hit cross-device lookups
         _base = model.get_base_model() if hasattr(model, "get_base_model") else model
