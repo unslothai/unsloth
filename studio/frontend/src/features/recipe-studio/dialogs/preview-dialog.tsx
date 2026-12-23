@@ -472,7 +472,7 @@ function RunDialogBody({
                     setLlmParallelDraft("");
                     return;
                   }
-                  const parsed = Number(trimmed);
+                  const parsed = Number(normalizeTypedNumber(trimmed, true));
                   if (!Number.isFinite(parsed)) {
                     setLlmParallelDraft(
                       settings.llmParallelRequests === null

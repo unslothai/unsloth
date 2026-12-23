@@ -257,7 +257,7 @@ export function DetailerField({
               value={options.steps === null ? "" : String(options.steps)}
               onChange={(e) => {
                 const raw = e.target.value.trim();
-                const n = Number(raw);
+                const n = Number(normalizeTypedNumber(raw, true));
                 set("steps", raw === "" || !Number.isFinite(n) || n < 1 ? null : Math.round(n));
               }}
             />
