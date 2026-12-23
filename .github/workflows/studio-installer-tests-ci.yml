@@ -42,7 +42,6 @@ on:
       - '.github/**'
       - 'docker/**'
       - 'scripts/**'
-      # Backend, desktop and CLI files that an installer suite runs or compares.
       - 'studio/src-tauri/icons/icon.png'
       - 'studio/src-tauri/src/diagnostics/report.rs'
       - 'studio/backend/utils/hardware/npu.py'
@@ -144,7 +143,6 @@ jobs:
         with:
           python-version: '3.12'
 
-      # node and uv are optional; dependent suites self-skip without them.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'
@@ -206,7 +204,7 @@ jobs:
 
       - name: Shell installer tests
         if: '!cancelled()'
-        # Auto-discovered; tests/studio/test_ci_shell_suite_coverage.py guards discovery and skips.
+        # Auto-discovered; tests/studio/test_ci_shell_suite_coverage.py guards that.
         # Skipped: test_install_rollback_lifecycle.sh (covered by cross-platform-parity-ci.yml).
         run: |
           set -euo pipefail
@@ -223,7 +221,7 @@ jobs:
           [ "$found" -gt 0 ] || { echo "::error::no shell tests discovered under tests/sh"; exit 1; }
           export suite_logs
           suite_logs=$(mktemp -d "$RUNNER_TEMP/shell-suites.XXXXXX")
-          # Suites own fixtures; keep output and status apart; collect all even on failure.
+          # Output and status go to separate files; all suites run even on failure.
           failed=0
           printf '%s\0' "${suites[@]}" | xargs -0 -P 4 -n 1 bash -c '
               s=$1

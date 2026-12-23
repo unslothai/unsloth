@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# tests/studio outside install/, minus the files other workflows name (scripts/ci_run_elsewhere.py).
-
 name: Studio contract tests CI
 
 on:
@@ -26,7 +24,6 @@ on:
       - 'docker/jupyter/**'
       - 'scripts/**'
       - 'unsloth_cli/**'
-      # Single backend files that a contract compares with the frontend or the scripts.
       - 'studio/backend/__init__.py'
       - 'studio/backend/core/export/export.py'
       - 'studio/backend/core/inference/media_chat_tools.py'
@@ -97,7 +94,6 @@ jobs:
         with:
           python-version: '3.12'
 
-      # node and uv are optional; dependent suites self-skip without them.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '22'

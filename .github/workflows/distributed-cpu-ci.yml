@@ -100,9 +100,7 @@ jobs:
       UNSLOTH_TEST_RANK_ZYGOTE_STATS: /tmp/unsloth_rank_zygote_stats
       PYTEST_ADDOPTS: --durations=40
     strategy:
-      # The multi-rank shards of Repo tests (CPU). Together with core-repo-tests-ci.yml's matrix and the Studio
-      # workflows every tests/ file lands in exactly one shard
-      # (tests/test_ci_repo_cpu_shards.py reads them all). fail-fast off to show every red shard.
+      # With core-repo-tests-ci.yml's matrix and the Studio workflows, each tests/ file lands in exactly one shard (tests/test_ci_repo_cpu_shards.py).
       fail-fast: false
       matrix:
         include:

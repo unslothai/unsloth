@@ -17,7 +17,6 @@ _DISTRIBUTED_CI = _CORE_CI.with_name("distributed-cpu-ci.yml")
 _SHARD_JOBS = ((_CORE_CI, "core-repo-tests"), (_DISTRIBUTED_CI, "distributed-cpu-tests"))
 _TESTS_DIR = REPO_ROOT / "tests"
 _CROSS_CI = _CORE_CI.with_name("studio-cross-tests-ci.yml")
-# Whole directories, minus every path another workflow names (scripts/ci_run_elsewhere.py).
 _WHOLE_DIRECTORY_JOBS = (
     (_CORE_CI.with_name("studio-contract-tests-ci.yml"), "studio-contract-tests"),
     (_CORE_CI.with_name("studio-installer-tests-ci.yml"), "studio-installer-tests"),
@@ -58,7 +57,7 @@ def _parse(selection: str) -> tuple:
         if token.startswith(("--ignore=", "--ignore-glob=")):
             ignores.append(token.split("=", 1)[1].rstrip("/"))
         elif token == "--deselect":
-            index += 1  # a test id, or a whole file that another shard runs
+            index += 1  # a test id, or a file another shard runs
             if tokens[index].endswith(".py"):
                 ignores.append("deselect:" + tokens[index])
         elif token.startswith("-"):

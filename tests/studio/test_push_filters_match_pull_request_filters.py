@@ -17,7 +17,7 @@ DELIBERATELY_UNFILTERED_ON_PUSH = {
     "security-audit.yml",
 }
 
-# One broad list on push, so a gap in a pull request's list shows on main; test_these_start_together_on_main.
+# One broad push list, so a PR-list gap shows on main (test_these_start_together_on_main).
 RUNS_EVERYTHING_ON_MAIN = {
     "studio-backend-ci.yml",
     "studio-contract-tests-ci.yml",
@@ -124,7 +124,6 @@ def test_the_push_filter_matches_the_pull_request_filter(name):
 
 
 def test_these_start_together_on_main():
-    """Equal lists, and every file that starts one on a pull request starts all of them on main."""
     import subprocess
     import sys
 

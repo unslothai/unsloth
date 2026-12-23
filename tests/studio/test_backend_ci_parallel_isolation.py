@@ -76,7 +76,7 @@ def _expand(line: str, entry: dict) -> str:
 
 
 def _commands_in(job_name: str, backend: bool | None = None) -> list[str]:
-    """Expands `${{ matrix.selection }}` from this job's own matrix; `backend` keeps only studio/backend (True) or root (False) steps."""
+    """Expands `${{ matrix.selection }}` from this job's matrix; `backend` keeps studio/backend (True) or root (False) steps."""
     job = _jobs()[job_name]
     commands = []
     elsewhere = " ".join(f"--ignore={path}" for path in sorted(set(named_paths()) - ALSO_HERE))
@@ -202,11 +202,7 @@ def _over_the_backend(command: str) -> bool:
 
 
 def _backend_parallel() -> list[str]:
-    """Every -n run of backend tests: the five matrix shards and any step that names its own files.
-
-    A step such as "Backend tests that need unsloth_zoo" runs a fixed file list under -n 4 on the
-    same four vCPUs, so the backend isolation rules apply to it exactly as to a matrix shard.
-    """
+    """Every -n backend run, matrix shards and named-file steps alike; they share the same four vCPUs."""
     return [
         command
         for job_name in ("pytest", "studio-cross-tests")

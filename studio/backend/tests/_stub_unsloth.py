@@ -25,7 +25,7 @@ def stubbed_unsloth():
             try:
                 importlib.import_module(name)
                 continue
-            except Exception:  # noqa: BLE001 - unusable here either way, so stub it
+            except Exception:  # noqa: BLE001 - unusable here either way
                 pass
             module = types.ModuleType(name)
             for attr in attrs:

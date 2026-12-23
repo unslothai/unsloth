@@ -226,7 +226,6 @@ jobs:
 
       - name: Install what the repo tests add
         if: '!cancelled()'
-        # After the backend suites, which run without uv on PATH and without unsloth installed.
         run: |
           pip install uv typer
           # The unsloth_zoo step above lowered transformers; without the newest one the qwen4_moe tests skip.

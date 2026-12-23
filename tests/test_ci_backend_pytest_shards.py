@@ -11,7 +11,6 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 _TESTS_CI = REPO_ROOT / ".github" / "workflows" / "studio-backend-ci.yml"
-# Backend files that read unsloth/ or unsloth_cli/ broadly; the shards ignore them.
 _CROSS_CI = REPO_ROOT / ".github" / "workflows" / "studio-cross-tests-ci.yml"
 _CROSS_STEP = "Backend tests that read unsloth or the CLI"
 _BACKEND_TESTS = REPO_ROOT / "studio" / "backend" / "tests"

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A path-gated Studio job must fail, not go stale, when a test reads a file its paths leave out."""
+"""Path-gated Studio jobs must fail, not go stale, when a test reads a file their paths leave out."""
 
 import os
 import stat

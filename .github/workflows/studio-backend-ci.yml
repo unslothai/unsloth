@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# The Studio backend's own tests; its files that also read unsloth/ broadly run in studio-cross-tests-ci.yml.
-
 name: Backend CI
 
 on:
@@ -300,7 +298,6 @@ jobs:
 
       - name: Take read permission from every file whose change does not start this workflow
         if: github.event_name == 'pull_request'
-        # A test that reads an unlisted file fails here: list its path above, or name it in studio-cross-tests-ci.yml.
         run: python scripts/ci_lock_untriggered_paths.py .github/workflows/studio-backend-ci.yml
 
       - name: Backend tests
