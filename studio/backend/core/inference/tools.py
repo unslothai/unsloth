@@ -145,6 +145,7 @@ from core.inference.providers import _metadata_host as _provider_metadata_host
 from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_limit
 from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
+from core.inference.nearest_text import nearest_text
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
 from integrations.blender import hosted as hosted_blender
 from core.research.redaction import _sanitize_public_query
@@ -13659,11 +13660,7 @@ def _edit_file_create(
         st = None
     # Refused: a FIFO reports size 0 and opening it with no writer blocks forever.
     if st is None or not S_ISREG(st.st_mode) or st.st_size:
-        return (
-            f"Error: '{name}' already exists. An empty 'old_string' only "
-            "creates a new file; to change this one, pass the exact text to "
-            "replace."
-        )
+        return _edit_already_exists(name)
     # Guarded like any other edit, so a chat that filled it in is not clobbered.
     error = _edit_file_write(target, new, newline, "", expect = b"", workdir = workdir)
     if error:
@@ -13673,6 +13670,11 @@ def _edit_file_create(
 
 # Each entry is a full scan of up to 16 MiB; bounds a model-generated batch.
 _MAX_EDITS_PER_CALL = 100
+
+# What a failed edit shows of the file, over all edits of the call that had no match.
+_NEAREST_CHARS = 2000
+_NEAREST_SHOWN = 3
+_NEAREST_FILE_BYTES = 1024 * 1024
 
 # Bounds the matches one replace_all may expand into.
 _MAX_MATCH_SPANS = 10_000
@@ -13733,6 +13735,77 @@ def _edit_match_examples(text: str, old: str, start: int) -> str:
     )
 
 
+def _edit_nearest(before: str, sent: str, what: str, room: int) -> str:
+    near = nearest_text(before, sent, room)
+    if near is None:
+        return ""
+    lines = f"lines {near.first}-{near.last}" if near.last > near.first else f"line {near.first}"
+    return f"\nNearest to {what} in the file, {lines}:\n{near.text}"
+
+
+def _edit_not_found(
+    before: str, edits: "list[tuple[str, str, bool]]", first: int, name: str
+) -> str:
+    """Names every edit of the call that has no match and shows the text each comes nearest to: one
+    written from memory is mostly a few words off, and is sent again as it was if only told so."""
+    missing = [n for n, (old, _, _) in enumerate(edits, 1) if n >= first and old not in before]
+    error = (
+        f"Error: edit {first}'s 'old_string' was not found in {name}. It must match the file byte "
+        "for byte, including indentation. Nothing was written."
+    )
+    if len(missing) > 1:
+        error += f" Not found either: {', '.join(f'edit {n}' for n in missing[1:])}."
+    shown = missing[:_NEAREST_SHOWN]
+    near = "".join(
+        _edit_nearest(before, edits[n - 1][0], f"edit {n}", _NEAREST_CHARS // len(shown))
+        for n in shown
+    )
+    if not near:
+        return error + " Read the file and copy the text to replace out of it."
+    return f"{error} Copy the text to replace out of the file.{near}"
+
+
+def _edit_already_exists(name: str) -> str:
+    return (
+        f"Error: '{name}' already exists. An empty 'old_string' only creates a new file; to change "
+        "this one, pass the exact text to replace."
+    )
+
+
+def _edit_instead_of_create(target: str, new: str, session_id: "str | None") -> str:
+    """What a create refused because the file is there goes on with. A text about as long as the file
+    is a new version of all of it, so it is kept for the model to put in place; a shorter one is a
+    new version of a part, so the part is shown."""
+    try:
+        with open(target, "rb") as fh:
+            data = fh.read(_NEAREST_FILE_BYTES + 1)
+    except OSError:
+        return ""
+    before, _, _, error = _edit_file_decode(data, target)
+    if error or len(data) > _NEAREST_FILE_BYTES:
+        return ""
+    if new.strip("\n") == before.strip("\n"):
+        return " It already holds exactly what you sent."
+    if len(new) * 2 < len(before):
+        return _edit_nearest(before, new, "what you sent", _NEAREST_CHARS)
+    workdir = _get_workdir(session_id) if session_id else None
+    kept, complete = _spill_full_output(new, workdir, _spill_scope(session_id, None))
+    if not kept or not complete:
+        return " To replace all of it, write the file with python."
+    place = os.path.realpath(target)
+    root = os.path.realpath(workdir)
+    if place.startswith(root + os.sep):
+        place = os.path.relpath(place, root)
+    how = (
+        f"run `cp {shlex.quote(kept)} {shlex.quote(place)}` in the terminal"
+        if _posix_tools_available()
+        else "copy that file over it"
+    )
+    return (
+        f" What you sent is saved in {kept}: to replace all of '{os.path.basename(target)}', {how}."
+    )
+
+
 def _edit_file_apply_all(
     before: str, edits: "list[tuple[str, str, bool]]", name: str
 ) -> "tuple[str, int, str, str, int, str]":
@@ -13754,18 +13827,7 @@ def _edit_file_apply_all(
             )
         start = before.find(old)
         if start < 0:
-            return (
-                "",
-                0,
-                "",
-                "",
-                0,
-                (
-                    f"Error: edit {index}'s 'old_string' was not found in {name}. It must "
-                    "match the file byte for byte, including indentation. Read the file and "
-                    "copy the text to replace out of it."
-                ),
-            )
+            return "", 0, "", "", 0, _edit_not_found(before, edits, index, name)
         # str.count misses overlapping candidates, e.g. two blank lines in a run of three.
         if not replace_all and before.find(old, start + 1) >= 0:
             return (
@@ -13902,6 +13964,8 @@ def _edit_file_apply(
         )
         if result.startswith("Created "):
             created.append(target)
+        elif result == _edit_already_exists(name) and os.path.isfile(target):
+            result += _edit_instead_of_create(target, edits[0][1], session_id)
         return result
     for index, (old, new, _) in enumerate(edits, 1):
         if not old:
