@@ -117,6 +117,9 @@ def floor_tile_cannot_fit(vae: Any, z: Any) -> bool:
     if need is None:
         return False
     free = _device_free_bytes(getattr(z, "device", None))
+    if free is not None and need > free and _device_type(z) == "mps":
+        from .video_vae_untiled import flushed_mps_free_bytes
+        free = flushed_mps_free_bytes(z.device)
     return free is not None and need > free
 
 
