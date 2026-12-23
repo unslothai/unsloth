@@ -513,6 +513,8 @@ class ChatProjectPatch(BaseModel):
         None
     )
     folderSkills: Optional[bool] = None
+    # The folder that yes was given for: a yes for any other folder leaves them off.
+    folderSkillsFor: Optional[str] = None
     sandboxWorkingFolder: Optional[bool] = None
     memoryMode: Optional[ProjectMemoryMode] = None
     archived: Optional[bool] = None

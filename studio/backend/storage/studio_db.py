@@ -4079,10 +4079,14 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
     values = []
     for key, (column, value) in allowed.items():
         if key in patch:
-            merged = column == "skill_choices"
-            new = "json_patch(COALESCE(skill_choices, '{}'), ?)" if merged else "?"
+            new = {
+                "skill_choices": "json_patch(COALESCE(skill_choices, '{}'), ?)",
+                "folder_skills": "(? AND working_folder IS ?)",
+            }.get(column, "?")
             assignments.append(f"{column} = {new}")
             values.append(value)
+            if column == "folder_skills":
+                values.append(patch.get("folderSkillsFor"))
     if not assignments:
         return get_chat_project(id)
 

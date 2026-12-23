@@ -16,7 +16,7 @@ export function ProjectSkillsSection({ projectId, folder, value, onChange }: {
   projectId: string;
   folder: string | null;
   value: { choices: Record<string, boolean>; folder: boolean };
-  onChange: (change: Pick<ProjectPatch, "skillChoices" | "folderSkills">) => void;
+  onChange: (change: Pick<ProjectPatch, "skillChoices" | "folderSkills" | "folderSkillsFor">) => void;
 }) {
   const t = useT();
   const { skills, initialized } = useSkillsCatalog();
@@ -52,7 +52,7 @@ export function ProjectSkillsSection({ projectId, folder, value, onChange }: {
           >
             <Switch
               checked={value.folder}
-              onCheckedChange={(next) => onChange({ folderSkills: next })}
+              onCheckedChange={(next) => onChange({ folderSkills: next, folderSkillsFor: folder })}
               aria-label={t("projectDialog.edit.folderSkills", { count: inFolder.length })}
               data-folder-skills=""
             />

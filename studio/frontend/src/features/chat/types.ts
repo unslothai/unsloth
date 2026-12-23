@@ -43,6 +43,8 @@ export interface ProjectRecord {
 /** A skill's null puts it back to its switch in Settings; the names left out stay as they are. */
 export type ProjectPatch = Omit<Partial<ProjectRecord>, "skillChoices"> & {
   skillChoices?: Record<string, boolean | null>;
+  /** The folder a `folderSkills` yes was given for. */
+  folderSkillsFor?: string | null;
 };
 
 export interface ThreadRecord {

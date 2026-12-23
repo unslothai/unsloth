@@ -55,6 +55,10 @@ def _patch(project, **changes):
     return patch_project(project, ChatProjectPatch(**changes), "owner")
 
 
+def _allow_folder(project, folder):
+    return _patch(project, folderSkills = True, folderSkillsFor = os.path.realpath(folder))
+
+
 def _names(project):
     async def request():
         await inference._set_project_skill_scope(
@@ -93,7 +97,7 @@ def test_folder_skills_wait_for_a_yes_then_come_first(repo):
     assert [skill["name"] for skill in found["skills"]] == ["release", "mobile-ui"]
     assert _names("mobile") == ["backend-api", "mobile-ui"]
     assert "was not found" in _read("release", "mobile")
-    _patch("mobile", folderSkills = True)
+    _allow_folder("mobile", repo)
     assert _names("mobile") == ["backend-api", "mobile-ui", "release"]
     assert "STEPS OF the folder's own" in _read("mobile-ui", "mobile")
     assert "STEPS OF mobile-ui" in _read("mobile-ui", "api")
@@ -106,11 +110,16 @@ def test_folder_skills_wait_for_a_yes_then_come_first(repo):
 
 
 def test_the_yes_is_for_one_folder_and_not_for_an_api_key(repo, monkeypatch):
-    _patch("mobile", folderSkills = True)
+    _allow_folder("mobile", repo)
     other = os.path.realpath(repo.parent)
     info = os.stat(other)
     changed = studio_db.set_chat_project_working_folder("mobile", other, (info.st_dev, info.st_ino))
     assert changed["folderSkills"] is False
+    # Saved late, or from a tab that still shows the folder before.
+    assert _allow_folder("mobile", repo).folderSkills is False
+    assert _patch("mobile", folderSkills = True).folderSkills is False
+    assert _allow_folder("mobile", other).folderSkills is True
+    assert _patch("mobile", folderSkills = False).folderSkills is False
     monkeypatch.setattr("routes.chat_history.via_api_key_context", lambda: True)
     for change in ({"folderSkills": True}, {"skillChoices": {"mobile-ui": True}}):
         with pytest.raises(HTTPException, match = "403"):
@@ -172,7 +181,7 @@ def test_one_skills_change_keeps_what_another_client_saved(home):
 
 
 def test_every_tool_call_sees_its_own_projects_skills(repo, monkeypatch):
-    _patch("mobile", folderSkills = True)
+    _allow_folder("mobile", repo)
     seen = []
     monkeypatch.setattr(
         tools, "_ask_user_result", lambda _: seen.append(skills.current_project_skills()) or ""
