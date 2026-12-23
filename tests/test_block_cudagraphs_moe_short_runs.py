@@ -249,6 +249,27 @@ def test_rows_already_at_a_bucket_length_get_graphs(monkeypatch, payback, length
     assert all(len({layout for _, layout in one}) == 1 for one in passes)
 
 
+@pytest.mark.parametrize("cuts_pad", [True, False])
+def test_the_routers_loss_trl_turns_on_by_itself(monkeypatch, cuts_pad):
+    """aux_loss_enabled only: rows keep their length until the verdict, later pads come with the real token count."""
+    run = _Run(monkeypatch, 3000)
+    run.trainer.aux_loss_enabled = True
+    monkeypatch.setattr(bc, "_router_mask_cuts_pad", lambda model: cuts_pad)
+    collate, rows = run.collate, []
+    run.collate = lambda batch: rows.append((batch, collate(batch))) or rows[-1][1]
+    auto = run.train(20)
+    padded = [i for i, (a, b) in enumerate(rows) if a["input_ids"].shape != b["input_ids"].shape]
+    if not cuts_pad:
+        assert not padded and set(run.regions) == PLAIN and auto["phase"] == "off"
+        return
+    assert auto["phase"] == "on" and bc._CUDAGRAPH_STATE["off"] is None
+    assert set(run.regions[-BLOCKS:]) == {("graphs", "static")}
+    assert padded and padded[0] >= bc._SHORT_RUN_PASSES
+    for i in padded:
+        before, after = rows[i]
+        assert after[bc._ROUTER_REAL_KEY] == before["input_ids"].shape[1]
+
+
 def test_rows_that_never_get_the_static_layout_end_the_graphs(monkeypatch):
     run = _Run(monkeypatch, 3000)
     monkeypatch.setattr(_Packed, "never", True)
