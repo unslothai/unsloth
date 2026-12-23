@@ -33,6 +33,8 @@ def test_only_a_table_that_alone_holds_its_file_gets_its_own_copy(windows, monke
     table, other = torch.arange(64.0), torch.ones(8)
     base = None if case == "heap" else 4096
     monkeypatch.setattr(dm, "_mapped_file_base", lambda _address: base)
+    trimmed = []
+    monkeypatch.setattr(dm, "_trim_mapping", trimmed.append)
     streamed = {"read": {"w": other}, "packed": {"w": object()}}.get(case, {})
     if case == "no_ram":
         monkeypatch.setattr(dm, "_pin_budget_mib", lambda: None)
@@ -42,6 +44,7 @@ def test_only_a_table_that_alone_holds_its_file_gets_its_own_copy(windows, monke
     monkeypatch.setattr(dm, "_offload_groups", lambda _m: [group])
     own = dm.own_copies_of_mapped_leftovers(module)
     assert [t is module.table for t, _copy in own] == ([True] if case == "alone" else [])
+    assert trimmed == ([4096] if case == "alone" else [])
     if own:
         assert own[0][1].tolist() == table.tolist() and own[0][1].data_ptr() != table.data_ptr()
 
@@ -62,6 +65,23 @@ def test_the_idle_job_swaps_the_table_under_the_generation_lock(windows, monkeyp
     releaser.join()
     assert module.table.data_ptr() == fresh.data_ptr() and not lock.locked()
     assert len(seen) >= 2
+
+
+def test_the_trim_walks_every_region_of_its_file_and_no_other(monkeypatch):
+    import ctypes
+
+    calls = []
+
+    class _Unlock:
+        def __call__(self, at, size):
+            calls.append((at, size))
+
+    kernel32 = types.SimpleNamespace(VirtualUnlock = _Unlock())
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: kernel32, raising = False)
+    regions = {4096: (4096, 8192), 8192: (4096, 20480), 20480: (20480, 24576)}
+    monkeypatch.setattr(dm, "_mapped_region", regions.get)
+    dm._trim_mapping(4096)
+    assert calls == [(4096, 4096), (8192, 12288)]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason = "Windows file mappings")

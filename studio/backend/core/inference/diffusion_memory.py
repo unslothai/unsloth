@@ -10725,8 +10725,8 @@ def rebuild_dropped_host_copies(groups: Iterable[Any]) -> int:
     return sum(int(live.nbytes) for live in lives.values())
 
 
-def _mapped_file_base(address: int) -> Optional[int]:
-    """Native Windows: the start of the file mapping ``address`` lies in; None for ordinary memory."""
+def _mapped_region(address: int) -> Optional[tuple[int, int]]:
+    """Native Windows: (start of the file mapping ``address`` lies in, end of its region); None for ordinary memory."""
     import ctypes
     from ctypes import wintypes
 
@@ -10748,7 +10748,27 @@ def _mapped_file_base(address: int) -> Optional[int]:
     query.restype = ctypes.c_size_t
     if not query(address, ctypes.byref(info), ctypes.sizeof(info)):
         return None
-    return info.AllocationBase if info.Type == 0x40000 else None  # MEM_MAPPED
+    if info.Type != 0x40000:  # MEM_MAPPED
+        return None
+    return int(info.AllocationBase), int(info.BaseAddress) + int(info.RegionSize)
+
+
+def _mapped_file_base(address: int) -> Optional[int]:
+    region = _mapped_region(address)
+    return None if region is None else region[0]
+
+
+def _trim_mapping(base: int) -> None:
+    """Take a mapping's pages out of the working set (VirtualUnlock of unlocked pages does that) without the GIL:
+    unmapping 9 GB of them holds it for 0.7 s, which stops every request."""
+    import ctypes
+
+    unlock = ctypes.WinDLL("kernel32", use_last_error = True).VirtualUnlock
+    unlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    at = base
+    while (region := _mapped_region(at)) is not None and region[0] == base:
+        unlock(at, region[1] - at)
+        at = region[1]
 
 
 def own_copies_of_mapped_leftovers(module: Any) -> list:
@@ -10770,15 +10790,19 @@ def own_copies_of_mapped_leftovers(module: Any) -> list:
                 if type(src) is not torch.Tensor:
                     return []  # a packed weight: its file is not looked up
                 read.add(base(src))
-        left = []
+        left, files = [], set()
         for tensor in _unique_tensors(module):
             at = base(tensor.data)
             if at is not None and at not in read:
                 left.append(tensor)
+                files.add(at)
         budget = _pin_budget_mib()
         if budget is None or sum(int(t.nbytes) for t in left) >> 20 > budget:
             return []
-        return [(t, t.data.clone()) for t in left]
+        own = [(t, t.data.clone()) for t in left]
+        for at in files:
+            _trim_mapping(at)
+        return own
     except Exception:  # noqa: BLE001 - the file stays mapped until the unload
         return []
 
