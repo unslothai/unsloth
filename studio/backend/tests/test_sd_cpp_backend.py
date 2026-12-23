@@ -1875,7 +1875,6 @@ _GGML_ABORT = (
 
 
 def _off_a_physical_mac(monkeypatch):
-    """The text encoder is not on Metal, whichever machine (or earlier test) runs this: no encoder rung first."""
     import core.inference.sd_cpp_args as sd_cpp_args
     monkeypatch.setattr(sd_cpp_args, "metal_te_on_gpu", lambda: False)
 
