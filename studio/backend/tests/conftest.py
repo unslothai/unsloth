@@ -1053,7 +1053,7 @@ def _no_live_metal_wired_ceiling(monkeypatch):
     # written against a CPU or CUDA host expect to be silent. Tests of the budget itself,
     # or of the Metal path, set it explicitly or ask for real_apple_metal_budget.
     monkeypatch.setattr(
-        LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0)
+        LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda **_kw: 0)
     )
 
 
