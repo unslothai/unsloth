@@ -145,6 +145,7 @@ jobs:
           assert lib.ui8_abi_version() == m.ABI_VERSION == 1, lib.ui8_abi_version()
           assert lib.ui8_num_tiles(80) > 0 and lib.ui8_num_tiles(75) > 0 and lib.ui8_num_tiles(100) > 0
           assert hasattr(lib, "ui8_rotq")  # the sm_100 rotation + act quant (family 100)
+          assert hasattr(lib, "ui8_qkv_rope") and hasattr(lib, "ui8_swiglu")  # FLUX.3's fused epilogues (family 80)
           print(m.LIB_PATH, os.path.getsize(m.LIB_PATH), "tiles", lib.ui8_num_tiles(80), lib.ui8_num_tiles(75),
                 lib.ui8_num_tiles(100))
           EOF

@@ -269,6 +269,9 @@ function Install-UnslothStudio {
         )
     }
     $script:WoaTorchAudio = $false
+    # Newest torch minor (exclusive) with a win_arm64 flash-attn build. Raise with NVIDIA_WOA_FLASH_ATTN_RELEASES
+    # in wheel_utils.py and $WoaTorchCeiling in setup.ps1. dev0 sorts below every 2.16 build.
+    $script:WoaTorchCeiling = "2.16.0.dev0"
 
     # Wheels PyPI lacks for win_arm64 (pyarrow, sqlite-vec), built and signed by
     # .github/workflows/woa-wheelhouse.yml. UNSLOTH_WOA_WHEELHOUSE overrides.
@@ -1531,7 +1534,11 @@ function Install-UnslothStudio {
         $_woaMaxCuda = if ($_woaDriverCap) { "$($_woaDriverCap[0]).$($_woaDriverCap[1])" } else { "" }
         foreach ($candidate in $candidates) {
             if (-not (Test-WoaCudaWheel -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -Project "torch")) { continue }
-            $_woaTorchVersion = Get-WoaCudaWheelVersion -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -MaxCuda $_woaMaxCuda
+            $_woaTorchVersion = Get-WoaCudaWheelVersion -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -Below $script:WoaTorchCeiling -MaxCuda $_woaMaxCuda
+            # The nightly index keeps old 2.15 dev builds: only a release is worth stopping at, else take the newest.
+            if (-not $_woaTorchVersion -or $_woaTorchVersion -match '(?i)\d(a|b|rc)\d|\.dev\d') {
+                $_woaTorchVersion = Get-WoaCudaWheelVersion -IndexUrl $candidate -PythonMinor $PythonMinor -AbiTag $_woaAbiTag -MaxCuda $_woaMaxCuda
+            }
             # An index qualifies only with a torchvision build PAIRED to that torch, or a lagging nightly or partial mirror leaves torchvision resolving against a torch it was not built for.
             # The newest torch is not the only candidate: a nightly torchvision lags by days, so the newest COMPLETE pair is searched for, a few versions deep.
             $_woaVisionVersion = $null

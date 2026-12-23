@@ -4,6 +4,7 @@
 "use client";
 
 import { ROW_DISTANT_ATTRIBUTE } from "@/components/assistant-ui/distant-rows";
+import { isAutomaticRunStart } from "@/components/assistant-ui/automatic-run-start";
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 import { useAui, useAuiEvent } from "@assistant-ui/react";
 import {
@@ -113,6 +114,7 @@ export function useIntentAwareAutoScroll(): {
   const cleanupRef = useRef<(() => void) | null>(null);
 
   const userDetachedRef = useRef(false);
+  const parkedRef = useRef(false);
   const followUntilRef = useRef(0);
   const runStartedHereRef = useRef(false);
   // runEnd fires before the last chunk commits, so the hold outlives it briefly.
@@ -293,11 +295,10 @@ export function useIntentAwareAutoScroll(): {
         settleCheckDue = false;
       };
 
-      let parked = false;
       let pendingInitialPin = false;
 
       const detach = (): void => {
-        parked = false;
+        parkedRef.current = false;
         userDetachedRef.current = true;
         followUntilRef.current = 0;
         // Hygiene: `following` checks userDetached first, so a queued check cannot re-pin anyway.
@@ -318,7 +319,7 @@ export function useIntentAwareAutoScroll(): {
         pendingInitialPin = false;
         el.scrollTo({ top: ceiling, behavior: "instant" });
         detach();
-        parked = true;
+        parkedRef.current = true;
         return true;
       };
 
@@ -360,7 +361,7 @@ export function useIntentAwareAutoScroll(): {
         if (pendingInitialPin && el.querySelector("[data-role]") !== null) {
           pendingInitialPin = false;
           if (el.scrollHeight > el.clientHeight) {
-            parked = false;
+            parkedRef.current = false;
             userDetachedRef.current = false;
             extendFollow();
           }
@@ -391,7 +392,7 @@ export function useIntentAwareAutoScroll(): {
       };
 
       scrollImplRef.current = (behavior = "auto") => {
-        parked = false;
+        parkedRef.current = false;
         userDetachedRef.current = false;
         followUntilRef.current = performance.now() + FOLLOW_SETTLE_MS;
         if (el.scrollHeight > el.clientHeight) {
@@ -642,6 +643,7 @@ export function useIntentAwareAutoScroll(): {
       // Only a fresh attach pins: React re-runs the composed ref on unrelated renders for the same element.
       if (!isRebind) {
         userDetachedRef.current = false;
+        parkedRef.current = false;
 
         // Pin on first attach, covering thread.initialize firing before the ref is bound.
         extendFollow();
@@ -688,14 +690,14 @@ export function useIntentAwareAutoScroll(): {
       const unsubscribePreferences = useChatPreferencesStore.subscribe(
         (state, prev) => {
           if (
-            !parked ||
+            !parkedRef.current ||
             !state.autoScrollWhileGenerating ||
             prev.autoScrollWhileGenerating ||
             !aui.thread().getState().isRunning
           ) {
             return;
           }
-          parked = false;
+          parkedRef.current = false;
           userDetachedRef.current = false;
           extendFollow();
           requestTick();
@@ -743,8 +745,16 @@ export function useIntentAwareAutoScroll(): {
   }, []);
 
   useAuiEvent("thread.runStart", () => {
-    runStartedHereRef.current = true;
     runEndAtRef.current = Number.NEGATIVE_INFINITY;
+    if (
+      userDetachedRef.current &&
+      !parkedRef.current &&
+      isAutomaticRunStart(aui.threadListItem().getState().id)
+    ) {
+      runStartedHereRef.current = false;
+      return;
+    }
+    runStartedHereRef.current = true;
     pinToBottom("instant");
   });
   useAuiEvent("thread.runEnd", () => {

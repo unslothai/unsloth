@@ -6,12 +6,29 @@ from __future__ import annotations
 
 import ast
 import functools
+import http.client
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 
 import pytest
+
+# IncompleteRead (a body cut short) is not an OSError, hence the HTTPException.
+NETWORK_ERRORS = (OSError, http.client.HTTPException)
+
+
+def read_url(request, timeout: float) -> bytes:
+    """Timeouts and unreachable hosts are not retried, so an outage costs one wait per file."""
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout = timeout) as r:
+                return r.read()
+        except (http.client.HTTPException, ConnectionError, urllib.error.HTTPError) as e:
+            if attempt == 2 or (isinstance(e, urllib.error.HTTPError) and e.code < 500):
+                raise
+        time.sleep(attempt + 1)
 
 
 @functools.lru_cache(maxsize = None)
@@ -23,13 +40,12 @@ def fetch_text(repo: str, ref: str, path: str) -> str | None:
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(req, timeout = 15) as r:
-            return r.read().decode("utf-8", errors = "replace")
+        return read_url(req, 15).decode("utf-8", errors = "replace")
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None
         pytest.skip(f"GitHub fetch failed ({e.code}) for {url}")
-    except (urllib.error.URLError, TimeoutError) as e:
+    except NETWORK_ERRORS as e:
         pytest.skip(f"GitHub fetch failed ({e}) for {url}")
 
 

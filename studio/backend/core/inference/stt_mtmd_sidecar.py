@@ -109,6 +109,10 @@ _MAX_TRANSCRIPT_TOKENS = 16384
 _AUTO_CONTEXT_MIN = 4096
 _MAX_CONTEXT_LENGTH = 65536
 _CONTEXT_MARGIN = 64
+# One answer must not judge a long file that is mostly silence.
+_NO_SPEECH_CHECK_SECONDS = 30.0
+_NO_SPEECH_CHECK_TOKENS = 4
+_NO_SPEECH_ANSWER = "language None"
 
 
 def _auto_start_size(hint: Optional[int]) -> int:
@@ -1303,7 +1307,9 @@ class MtmdSttSidecar:
             self._active_requests += 1
             self._cancel_idle_unload_locked()
         try:
-            payload, _ = _transcription_payload(wav_bytes, audio_seconds, language, prompt)
+            payload, assistant_prefix = _transcription_payload(
+                wav_bytes, audio_seconds, language, prompt
+            )
             input_tokens = self._count_prompt_tokens(
                 port, payload, cancel_event = cancel_event, api_key = api_key
             )
@@ -1338,6 +1344,9 @@ class MtmdSttSidecar:
                     "Choose Auto or a larger context, or use a shorter recording."
                 )
             payload["max_tokens"] = min(payload["max_tokens"], available)
+            if assistant_prefix and audio_seconds and audio_seconds <= _NO_SPEECH_CHECK_SECONDS:
+                if not self._hears_speech(port, payload, cancel_event, api_key):
+                    return self._transcription("", language, audio_seconds, model_id)
             # Outside the lock so unload (including training's) remains bounded.
             text = self._post_transcribe(
                 port,
@@ -1360,12 +1369,48 @@ class MtmdSttSidecar:
             with self._lock:
                 self._active_requests -= 1
                 self._schedule_idle_unload_locked()
+        return self._transcription(text, language, audio_seconds, model_id)
+
+    @staticmethod
+    def _transcription(
+        text: str, language: Optional[str], audio_seconds: Optional[float], model_id: str
+    ) -> dict:
         return {
             "text": text,
             "language": normalize_whisper_language(language),
             "duration": audio_seconds,
             "model": model_id,
         }
+
+    def _hears_speech(
+        self,
+        port: int,
+        payload: dict,
+        cancel_event: Optional[threading.Event],
+        api_key: Optional[str],
+    ) -> bool:
+        """Given a language, Qwen3-ASR invents words for silence; left open it says "language None"."""
+        probe = {
+            key: value
+            for key, value in payload.items()
+            if key not in ("continue_final_message", "add_generation_prompt")
+        }
+        probe["messages"] = [m for m in payload["messages"] if m["role"] != "assistant"]
+        probe["max_tokens"] = _NO_SPEECH_CHECK_TOKENS
+        try:
+            status, body = self._server_json(
+                port,
+                "/v1/chat/completions",
+                probe,
+                api_key = api_key,
+                cancel_event = cancel_event,
+            )
+            answer = body["choices"][0]["message"]["content"] if status == 200 else ""
+        except Exception:
+            if cancel_event is not None and cancel_event.is_set():
+                raise
+            return True
+        return not str(answer or "").startswith(_NO_SPEECH_ANSWER)
 
     def prepare_cold_start(
         self,

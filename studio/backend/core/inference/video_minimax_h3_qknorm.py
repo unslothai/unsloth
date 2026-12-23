@@ -60,6 +60,8 @@ PERSIST_SOURCES = (
 )
 _CHECK_ERRORS = [0]  # launch / JIT / timing failure in _check: the verdict is never stored
 _FUSED_SLACK = 1.05
+# One card's rope / fused read 0.90 to 1.39 over 40 races: a rope win inside this factor waits for the re-timed races.
+_NEAR_TIE = 1.25
 
 
 def qk_rope_enabled() -> bool:
@@ -777,7 +779,10 @@ def _optimistic_order(found: dict) -> list:
     ms = found.get("ms")
     if not isinstance(ms, dict):
         return []
-    return _pick_order({m: bool(found.get(m)) for m in MODES}, {**ms, "stock": float("inf")})
+    order = _pick_order({m: bool(found.get(m)) for m in MODES}, {**ms, "stock": float("inf")})
+    if order == ["rope", "fused"] and ms["fused"] <= _NEAR_TIE * ms["rope"]:
+        order.reverse()
+    return order
 
 
 def _recheck(key: tuple, x: Any, found: dict) -> dict:
