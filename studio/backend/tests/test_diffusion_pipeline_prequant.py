@@ -991,7 +991,7 @@ def test_a_seeded_int8_denoiser_takes_its_loras_before_the_compile(
 ):
     """No second quantize, and the adapters stay layers beside the int8 weights, resident or streamed."""
     backend, spy = _load_backend(monkeypatch, offload = policy)
-    monkeypatch.setattr(dmod, "torchao_offload_plan", lambda plan, _scheme: plan)
+    monkeypatch.setattr(dmod, "torchao_offload_plan", lambda plan, _scheme, **_k: plan)
     events: list = []
     baked = (("styleA", "/a.safetensors", 0.8),)
     monkeypatch.setattr(DiffusionBackend, "_resolve_lora_set", lambda *_a, **_k: baked)
@@ -1044,7 +1044,7 @@ def test_a_lora_load_quantises_the_released_weights_when_the_hosted_file_does_no
 
 def test_a_lora_the_seeded_int8_denoiser_cannot_take_fails_the_load(fake_runtime, monkeypatch):
     backend, _spy = _load_backend(monkeypatch)
-    monkeypatch.setattr(dmod, "torchao_offload_plan", lambda plan, _scheme: plan)
+    monkeypatch.setattr(dmod, "torchao_offload_plan", lambda plan, _scheme, **_k: plan)
     monkeypatch.setattr(
         DiffusionBackend, "_resolve_lora_set", lambda *_a, **_k: (("bad", "/b.safetensors", 1.0),)
     )
