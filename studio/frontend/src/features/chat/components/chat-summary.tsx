@@ -21,7 +21,6 @@ import { openExternalLink, openLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import {
-  Activity01Icon,
   Attachment01Icon,
   CheckListIcon,
   CheckmarkCircle02Icon,
@@ -33,6 +32,7 @@ import {
   Telescope02Icon,
   Brain03Icon,
   InternetIcon,
+  ListChecksIcon,
   McpServerIcon,
   SparklesIcon,
   MoreHorizontalIcon,
@@ -436,7 +436,7 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
       {running ? (
         <SummaryRow
           data="running"
-          icon={summaryGlyph(Activity01Icon)}
+          icon={summaryGlyph(ListChecksIcon)}
           label={t("browser.surfaces.activityRunning")}
           meta={running}
           onClick={open}

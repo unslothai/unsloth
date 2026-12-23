@@ -55366,7 +55366,8 @@ def _nudge_retry_messages(
 def _take_answer_stops(body: dict, llama_backend, enable_thinking) -> Optional[list[str]]:
     stops = body.get("stop")
     applies = getattr(llama_backend, "_answer_stops", lambda *_: None)
-    if not stops or applies(stops, enable_thinking) is None:
+    # The settings this body sends decide whether the model still thinks, as on Studio's own path.
+    if not stops or applies(stops, enable_thinking, body.get("chat_template_kwargs")) is None:
         return None
     del body["stop"]
     if body["stream"]:
