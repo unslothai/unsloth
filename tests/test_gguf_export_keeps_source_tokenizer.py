@@ -119,6 +119,25 @@ def test_an_older_unsloth_zoo_cannot_carry_the_missing_space(
     assert out.exists() is written
 
 
+@pytest.mark.parametrize("arch, written", [("gemma2", True), ("gemma3", False)])
+def test_gemma_3_converts_from_tokenizer_json(tmp_path, monkeypatch, arch, written):
+    # A merged folder converted later: Gemma 2 needs tokenizer.model, Gemma 3 would only get worse by it.
+    from unsloth_zoo import llama_cpp
+
+    monkeypatch.setattr(llama_cpp, "_patch_source_tokenizer", lambda *a: a, raising = False)
+    _save_sentencepiece(tmp_path, add_space_prefix = False)
+    header = (tmp_path / "tok.gguf").read_bytes()
+    name = struct.pack("<Q", 20) + b"general.architecture" + struct.pack("<I", 8)
+    old, new = (name + struct.pack("<Q", len(a)) + a.encode() for a in ("llama", arch))
+    assert old in header
+    (tmp_path / "gemma.gguf").write_bytes(header.replace(old, new))
+    tokenizer = types.SimpleNamespace(name_or_path = "gemma", get_vocab = dict)
+    monkeypatch.setitem(gp._GGUF_SENTENCEPIECE_SOURCES, "gemma", str(tmp_path / "gemma.gguf"))
+    out = tmp_path / "tokenizer.model"
+    assert gp.write_gguf_sentencepiece_model(tokenizer, str(out)) is written
+    assert out.exists() is written
+
+
 def test_the_pre_tokenizer_name_is_saved(tmp_path):
     # The converter cannot tell MiniMax-M2 from its tokenizer once a BOS is in front, and stopped.
     alphabet = _alphabet() + ["~~"]

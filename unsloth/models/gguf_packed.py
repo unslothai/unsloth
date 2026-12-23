@@ -3501,7 +3501,9 @@ def write_gguf_sentencepiece_model(tokenizer, path):
         return False
     space_prefix = metadata.get("tokenizer.ggml.add_space_prefix") is not False
     if not space_prefix and not _converter_keeps_source_tokenizer():
-        return False  # Gemma: from tokenizer.model alone the converter puts a space in front of every text
+        return False  # Gemma 2: from tokenizer.model alone the converter cuts runs of spaces differently
+    if str(metadata.get("general.architecture")).startswith(("gemma3", "gemma-embedding")):
+        return False  # as above, and its converter reads tokenizer.json right when there is no tokenizer.model
     kinds = list(kinds)
     if 2 not in kinds:
         # A GGUF may list the unknown token as control; sentencepiece needs exactly one unknown token.
