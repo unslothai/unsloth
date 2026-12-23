@@ -5,6 +5,7 @@ import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { type Plugin, defineConfig } from "vite";
+import { assistantUiInner } from "./vite-plugin-assistant-ui-inner";
 import { chatPagePreload } from "./vite-plugin-chat-preload";
 import { childSelectorOrder } from "./vite-plugin-child-selectors";
 import { englishSplit } from "./vite-plugin-english-split";
@@ -35,8 +36,8 @@ const TAP_ENTRIES = new Map([
 function assistantUiTapStandIn() {
   return {
     name: "assistant-ui-tap-stand-in",
-    resolveId(id: string, _importer?: string, options?: { isEntry?: boolean }) {
-      return TAP_STAND_IN.get(id) ?? (options?.isEntry ? TAP_ENTRIES.get(id) : undefined) ?? null;
+    resolveId(id: string, importer?: string, options?: { isEntry?: boolean }) {
+      return TAP_STAND_IN.get(id) ?? (options?.isEntry ? TAP_ENTRIES.get(id) : undefined) ?? assistantUiInner(id, importer) ?? null;
     },
   };
 }
