@@ -230,3 +230,62 @@ def test_reference_audio_takes_mono_and_channels_last(tmp_path):
             ve.write_reference_audio(container, stream, wave, 16000, av)
         with av.open(path) as container:
             assert container.streams.audio[0].codec_context.channels == 2
+
+
+@pytest.mark.parametrize("stop_at, enabled", [(1, True), (121, True), (1, False)])
+def test_a_stop_during_the_export_ends_it(monkeypatch, stop_at, enabled):
+    import io
+    import threading
+
+    from core.inference.video import VideoBackend
+    from core.inference.video_families import VIDEO_CANCELLED_MSG
+
+    for name in ("UNSLOTH_STUDIO_VIDEO_FRAME_THREADS", "UNSLOTH_STUDIO_VIDEO_ENCODER"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("UNSLOTH_VIDEO_STOP", "1" if enabled else "0")
+    backend = VideoBackend()
+    args = (_clip(121, 48, 64), 24, torch.zeros(2, 242000), object())
+    kwargs = {"audio_sample_rate": 48000}
+    before = backend._detached_encoder(args, kwargs, threading.Event(), None)(False)
+    event = threading.Event()
+    frame, sound = ve.x264_frame, eu._write_audio
+    seen, soundtracks = [], []
+
+    def next_frame(*a, **k):
+        seen.append(1)
+        if len(seen) == stop_at:
+            event.set()
+        return frame(*a, **k)
+
+    monkeypatch.setattr(ve, "x264_frame", next_frame)
+    monkeypatch.setattr(
+        eu, "_write_audio", lambda *a, **k: (soundtracks.append(1), sound(*a, **k))[1]
+    )
+    monkeypatch.setattr(eu, "encode_video", lambda *a, **k: pytest.fail("stock exporter ran"))
+    with pytest.raises(RuntimeError) as stopped:
+        backend._detached_encoder(args, kwargs, event, None)(False)
+    assert str(stopped.value) == VIDEO_CANCELLED_MSG
+    assert len(seen) == (stop_at if enabled else 121)
+    assert len(soundtracks) == (0 if enabled else 1)
+
+    seen.append(1)
+    after = backend._detached_encoder(args, kwargs, threading.Event(), None)(False)
+    with av.open(io.BytesIO(after)) as movie:
+        assert len(movie.streams.audio) == 1 and sum(1 for _ in movie.decode(video = 0)) == 121
+    assert after == before
+
+
+def test_an_unload_does_not_end_an_export_but_the_users_stop_does():
+    import threading
+
+    from core.inference.stop_pacing import StopRequested, check_export_stop, stoppable_export
+    from core.inference.video_batch import AllCancelled
+
+    event = AllCancelled(threading.Event(), lambda: [], hard = lambda: True)
+    assert event.is_set()
+    with stoppable_export(event):
+        check_export_stop()
+        event.set()
+        with pytest.raises(StopRequested):
+            check_export_stop()
+    check_export_stop()
