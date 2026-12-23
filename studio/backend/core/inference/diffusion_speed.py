@@ -1246,10 +1246,17 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
                     weight.data = weight.data.contiguous(memory_format = fmt)
         fell_back: list = []
 
+        def in_fp32(z: Any, *args: Any, **kwargs: Any) -> Any:
+            for part in parts:
+                part.to(torch.float32)  # every call: running out of memory can stop it halfway
+            return original(z.to(torch.float32), *args, **kwargs)
+
         @functools.wraps(original)
         def decode(z: Any, *args: Any, **kwargs: Any) -> Any:
-            if fell_back or not torch.is_tensor(z):
+            if not torch.is_tensor(z):
                 return original(z, *args, **kwargs)
+            if fell_back:
+                return in_fp32(z, *args, **kwargs)
             out = original(z.to(torch.float16), *args, **kwargs)
             sample = out[0] if isinstance(out, tuple) else getattr(out, "sample", out)
             if not torch.is_tensor(sample) or bool(torch.isfinite(sample).all()):
@@ -1265,10 +1272,9 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
                 logger.warning(
                     "diffusion.speed: fp16 VAE decode was not finite; decoding in fp32 from now on"
                 )
-            for part in parts:
-                part.to(torch.float32)
             fell_back.append(True)
-            return original(z, *args, **kwargs)
+            del out, sample
+            return in_fp32(z, *args, **kwargs)
 
         vae.decode = decode
         vae._unsloth_half_decode = True

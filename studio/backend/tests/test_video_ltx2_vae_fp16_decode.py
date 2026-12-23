@@ -21,6 +21,7 @@ from core.inference import diffusion_flux3_half_attn as cards
 from core.inference import (
     diffusion_memory,
     diffusion_speed,
+    diffusion_vae_oom,
     video_ltx2_vae_tiles,
     video_vae_untiled,
 )
@@ -157,6 +158,29 @@ def test_a_non_finite_decode_is_done_again_in_fp32(route):
         got = _decode(pipe)
         assert got.dtype is F32
         torch.testing.assert_close(got, want, rtol = 0, atol = 1e-4)
+
+
+def test_the_fp32_repeat_survives_running_out_of_memory_while_widening(monkeypatch):
+    want = _decode(_pipe())
+    pipe = _pipe()
+    _speed(pipe)
+    decoder = pipe.vae.decoder
+    decoder.conv_in.register_forward_hook(
+        lambda m, a, out: out * float("inf") if out.dtype is F16 else out
+    )
+    diffusion_vae_oom.install(pipe.vae, None, pipe = pipe)
+    apply, refused = torch.nn.Module._apply, []
+
+    def full_once(self, *args, **kwargs):
+        if self is decoder.conv_out.conv and not refused:
+            refused.append(True)
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+        return apply(self, *args, **kwargs)
+
+    monkeypatch.setattr(torch.nn.Module, "_apply", full_once)
+    got = _decode(pipe)
+    assert refused and got.dtype is F32
+    torch.testing.assert_close(got, want, rtol = 0, atol = 1e-4)
 
 
 @pytest.fixture
