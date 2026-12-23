@@ -163,6 +163,8 @@ def _stand_in_for_the_card(monkeypatch, tmp_path):
         device = backend = "cuda"
         dtype = torch.bfloat16
 
+    monkeypatch.setattr(gi8, "_CHECKED", {0})  # not the first load of an install
+    monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
     monkeypatch.setattr(gi8, "takes", lambda fam, s, target, name: real_takes(fam, s, _Card, name))
     monkeypatch.setattr(
         d.DiffusionBackend,
@@ -211,22 +213,13 @@ def test_a_tiny_gguf_renders_as_int8_and_takes_a_lora_from_the_same_file(tmp_pat
     assert np.array_equal(picture(), stored)
 
 
-def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_path, monkeypatch):
-    base, picks = tmp_path / "base", tmp_path / "picks"
-    picks.mkdir()
-    model = _transformer()
-    _write_base(base, model)
-    _write_gguf(picks / "tiny-Q4_0.gguf", model)
-    _write_lora(tmp_path / "style.safetensors")
-
+def _stand_in_for_the_kernels(monkeypatch):
     # The maths is the kernels' reference; only the card questions are answered for the CPU.
-    _stand_in_for_the_card(monkeypatch, tmp_path)
     monkeypatch.setattr(gc, "_guard", lambda compiled, eager, logger: eager)
     gc.uninstall_all()
     speed = lambda *a, **k: {"compiled_dequant": k["is_gguf"] and gc.install_compiled_dequant()}  # noqa: E731
     monkeypatch.setattr(autoopt, "run_speed_layer", speed)
     monkeypatch.setattr(w8, "_refusal", lambda *a: None)
-    monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
     monkeypatch.setattr(w8, "_card_ready", lambda *a: True)
     monkeypatch.setattr(w8, "_multiply_refusal", lambda *a: None)
     monkeypatch.setattr(rotq, "start_builds", lambda *a, **k: None)
@@ -237,6 +230,18 @@ def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_pa
         "resolve_diffusion_device_target",
         lambda *a, **k: dataclasses.replace(real_target(*a, **k), dtype = torch.bfloat16),
     )
+
+
+def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_path, monkeypatch):
+    base, picks = tmp_path / "base", tmp_path / "picks"
+    picks.mkdir()
+    model = _transformer()
+    _write_base(base, model)
+    _write_gguf(picks / "tiny-Q4_0.gguf", model)
+    _write_lora(tmp_path / "style.safetensors")
+
+    _stand_in_for_the_card(monkeypatch, tmp_path)
+    _stand_in_for_the_kernels(monkeypatch)
     backend = d.DiffusionBackend()
     load = dict(gguf_filename = "tiny-Q4_0.gguf", base_repo = str(base), family_override = "z-image")
     render = dict(prompt = "a cat", width = 256, height = 256, steps = 2, seed = 0)
@@ -316,12 +321,76 @@ def test_a_lora_picked_before_the_load_stages_no_full_transformer(monkeypatch):
     assert len(asked) == 2
 
 
-def test_the_multiply_is_checked_on_idle_time_and_not_under_a_render(monkeypatch):
+def _wait_for_the_check():
+    import threading
+    for thread in threading.enumerate():
+        if thread.name == "unsloth-gguf-int8-check":
+            thread.join(30)
+            assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("lora", [False, True])
+def test_the_first_load_of_an_install_starts_as_stored_and_checks_after_a_picture(
+    tmp_path, monkeypatch, lora
+):
+    from core.inference import diffusion_cuda_graph
+
+    base, picks = tmp_path / "base", tmp_path / "picks"
+    picks.mkdir()
+    model = _transformer()
+    _write_base(base, model)
+    _write_gguf(picks / "tiny-Q4_0.gguf", model)
+    _write_lora(tmp_path / "style.safetensors")
+    _stand_in_for_the_card(monkeypatch, tmp_path)
+    _stand_in_for_the_kernels(monkeypatch)
+    checks, resets = [], []
+    monkeypatch.setattr(gi8, "_CHECKED", set())
+    monkeypatch.setattr(gi8, "IDLE_CHECK_S", 0.5)
+    monkeypatch.setattr(w8, "_multiply_refusal", lambda index: checks.append(index))
+    monkeypatch.setattr(
+        diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(True)
+    )
+    monkeypatch.setattr(diffusion_cuda_graph, "reset_all", lambda graphs: resets.append(graphs))
+    backend = d.DiffusionBackend()
+    load = dict(gguf_filename = "tiny-Q4_0.gguf", base_repo = str(base), family_override = "z-image")
+    render = dict(prompt = "a cat", width = 256, height = 256, steps = 2, seed = 0)
+    if lora:
+        render["loras"] = [("style", 1.0)]
+
+    def picture():
+        before = w8.call_count()
+        return np.asarray(backend.generate(**render)["images"][0]), w8.call_count() - before
+
+    try:
+        backend.load_pipeline(str(picks), transformer_quant = "off", **load)
+        stored = picture()[0]
+        backend.load_pipeline(str(picks), **load)
+        assert _packed(backend)[1] == 0 and w8.SPEED_OPTIM not in backend.status()["speed_optims"]
+        reason = lambda: backend.status()["resolved"]["transformer_quant"]["reason"]  # noqa: E731
+        assert reason() == gi8.FIRST_START_REASON
+        first, calls = picture()
+        assert calls == 0 and np.array_equal(first, stored) and not checks
+        resets.clear()
+        _wait_for_the_check()
+        assert checks == [0] and len(resets) == 1
+        assert w8.SPEED_OPTIM in backend.status()["speed_optims"]
+        assert "turned into INT8 as it is used" in reason()
+        second, calls = picture()
+        assert calls > 0 and 0 < np.abs(second.astype(int) - stored.astype(int)).mean() < 8
+        if not lora:
+            backend.load_pipeline(str(picks), **load)
+            assert _packed(backend)[0] == 0 and checks == [0]
+    finally:
+        gc.uninstall_all()
+
+
+def test_the_check_waits_for_a_picture_and_for_idle_time(monkeypatch):
     import threading
 
     from core.inference import diffusion_cuda_graph, diffusion_vae_fold_race
 
-    ran, busy = [], [False]
+    ran, busy, renders = [], [False], [0]
+    monkeypatch.setattr(gi8, "_CHECKED", set())
     monkeypatch.setattr(gi8, "IDLE_CHECK_S", 0.3)
     monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
     monkeypatch.setattr(w8, "_multiply_refusal", lambda index: ran.append(lock.locked()))
@@ -330,14 +399,24 @@ def test_the_multiply_is_checked_on_idle_time_and_not_under_a_render(monkeypatch
         diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(True)
     )
     lock, pipe = threading.Lock(), torch.nn.Identity()
-    gi8.check_multiply_on_idle(pipe, None, lock).join(10)
-    assert ran == [True] and not lock.locked()
-    with lock:
-        gi8.check_multiply_on_idle(pipe, None, lock).join(10)
-    busy[0] = True
-    waiting = gi8.check_multiply_on_idle(pipe, None, lock)
+    start = lambda: gi8.check_on_idle(  # noqa: E731
+        pipe, None, lock, renders = lambda: renders[0], engaged = lambda: None
+    )
+    waiting = start()
     waiting.join(1)
-    assert waiting.is_alive() and len(ran) == 1
+    assert waiting.is_alive() and not ran  # no picture yet
+    busy[0], renders[0] = True, 1
+    waiting.join(1)
+    assert waiting.is_alive() and not ran  # another one is queued
+    busy[0] = False
+    waiting.join(10)
+    assert ran == [True] and not lock.locked() and gi8.checked(None)
+
+    busy[0], renders[0] = True, gi8.RENDERS_WITHOUT_IDLE  # one after the other, no idle time
+    start().join(10)
+    assert ran == [True, True]
+    renders[0] = 0
+    waiting = start()
     del pipe
     waiting.join(10)
-    assert not waiting.is_alive() and len(ran) == 1
+    assert not waiting.is_alive() and len(ran) == 2

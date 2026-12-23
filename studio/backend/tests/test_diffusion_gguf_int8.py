@@ -196,6 +196,7 @@ def test_int8_only_where_the_text_encoder_stays_on_the_card_too(monkeypatch, tot
     from core.inference import diffusion_memory as dm
     from core.inference.diffusion_families import detect_family
 
+    monkeypatch.setattr(gi8, "checked", lambda target: True)
     monkeypatch.setattr(d, "_planned_quant_scheme", lambda *a, **k: "int8")
     monkeypatch.setattr(d, "auto_bf16_when_resident_cap_reason", lambda *a, **k: None)
     fam = detect_family("black-forest-labs/flux-3-image-klein")

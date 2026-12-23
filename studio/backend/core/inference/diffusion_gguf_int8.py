@@ -85,9 +85,46 @@ def steps_reason(gguf_filename: Optional[str]) -> str:
     )
 
 
+FIRST_START_REASON = (
+    "the first load with this card, driver and PyTorch runs the GGUF file as stored. Studio checks its INT8 kernels "
+    "after the first picture and then uses them"
+)
+
+
 def allow_steps(pipe: Any) -> None:
     """This load may turn its packed weights into INT8 at every multiply (``multiply_in_int8``)."""
     pipe.__dict__[STEPS_ATTR] = True
+
+
+_CHECKED: set = set()  # card indexes whose per-multiply kernels were checked in this process
+_SOURCES = (
+    "diffusion_gguf_w8a8.py",
+    "diffusion_gguf_rotq_triton.py",
+    "diffusion_native_w8a8_cuda.py",
+    "diffusion_int8_gemm.py",
+)
+_HELD_ATTR = "_unsloth_gguf_int8_held"  # [(Linear, its mark)] of a load that waits for the check
+
+
+def _store() -> Any:
+    from .diffusion_probe_cache import Namespace
+    return Namespace("gguf_int8", _SOURCES)
+
+
+def checked(target: Any) -> bool:
+    """Whether this install checked the INT8 kernels on this card (same driver, PyTorch and switches). The first load
+    does not: the check takes 5 to 21 s there, so that load runs the file as stored and ``check_on_idle`` follows."""
+    from . import diffusion_gguf_w8a8 as w8a8
+    try:
+        index = w8a8._card_index(target)
+        return index in _CHECKED or _store().get(f"cuda:{index}", "checked") is True
+    except Exception:  # noqa: BLE001 - unknown: not checked
+        return False
+
+
+def _note_checked(index: int) -> None:
+    _CHECKED.add(index)
+    _store().put(f"cuda:{index}", "checked", True)
 
 
 def multiply_in_int8(
@@ -97,74 +134,131 @@ def multiply_in_int8(
     speed_applied: dict,
     logger: Any = None,
 ) -> bool:
-    """After a speed layer: marks the packed Linears of an ``allow_steps`` pipe once the compiled dequant is in."""
+    """After a speed layer: marks the packed Linears of an ``allow_steps`` pipe once the compiled dequant is in. On a
+    card this install has not checked, the marks wait on the pipe for ``check_on_idle`` and this load starts as stored."""
     if not getattr(pipe, "__dict__", {}).get(STEPS_ATTR) or not speed_applied.get(
         "compiled_dequant"
     ):
         return False
     from . import diffusion_gguf_w8a8 as w8a8
 
-    marked = w8a8.install(
-        getattr(pipe, "transformer", None),
-        family,
-        target,
-        families = (getattr(family, "name", None),),
-        logger = logger,
-    )
-    if marked:
-        speed_applied[w8a8.SPEED_OPTIM] = True
-    return bool(marked)
+    transformer, name = getattr(pipe, "transformer", None), getattr(family, "name", None)
+    if checked(target):
+        marked = w8a8.install(transformer, family, target, families = (name,), logger = logger)
+        if marked:
+            speed_applied[w8a8.SPEED_OPTIM] = True
+        return bool(marked)
+    try:
+        if transformer is not None and w8a8._refusal(family, target, None) is None:
+            w8a8.mark(transformer, name)
+            pipe.__dict__[_HELD_ATTR] = [
+                (m, getattr(m, w8a8._MARK)) for m in w8a8._marked(transformer)
+            ]
+            w8a8.unmark(transformer)
+    except Exception as exc:  # noqa: BLE001 - a faster multiply only
+        w8a8.unmark(transformer)
+        pipe.__dict__.pop(_HELD_ATTR, None)
+        if logger is not None:
+            logger.info("diffusion.gguf_w8a8: bf16 multiply kept (%s)", exc)
+    return False
 
 
-IDLE_CHECK_S = 10.0
+def speed_optim() -> str:
+    from .diffusion_gguf_w8a8 import SPEED_OPTIM
+    return SPEED_OPTIM
 
 
-def check_multiply_on_idle(
+def first_start(pipe: Any, target: Any) -> bool:
+    """This load would use an INT8 path, but the install has not checked the kernels on this card yet."""
+    return bool(getattr(pipe, "__dict__", {}).get(STEPS_ATTR)) and not checked(target)
+
+
+IDLE_CHECK_S = 3.0
+RENDERS_WITHOUT_IDLE = 3
+
+
+def check_on_idle(
     pipe: Any,
     target: Any,
     lock: Any,
     *,
+    renders: Callable[[], int],
+    engaged: Callable[[], None],
     logger: Any = None,
 ) -> Any:
-    """A model converted at the load needs the per-multiply kernels only once a LoRA comes, and their check takes 12 s
-    the first time on an install. It runs here once nothing was asked of Studio for ``IDLE_CHECK_S``, under the render
-    ``lock``, so that LoRA does not wait for it. Returns the thread."""
+    """Checks the per-multiply kernels under the render ``lock`` once Studio had nothing to do for ``IDLE_CHECK_S`` after
+    the first picture, or after ``RENDERS_WITHOUT_IDLE`` pictures in a row. A pipe that waits for it multiplies in INT8
+    from the next picture on (``engaged``); one converted at its load is then ready for a LoRA. Returns the thread."""
     held = weakref.ref(pipe)
+    del pipe
 
-    def run() -> None:
-        from . import diffusion_gguf_w8a8 as w8a8
-        from .diffusion_cuda_graph import hold_device_off_capture
+    def take_lock() -> bool:
         from .diffusion_vae_fold_race import _last_request, studio_busy
 
         quiet = time.monotonic()
-        while time.monotonic() - max(quiet, _last_request()) < IDLE_CHECK_S:
+        while held() is not None:
+            if renders() >= RENDERS_WITHOUT_IDLE:
+                if lock.acquire(timeout = 0.25):
+                    return True
+                continue
             time.sleep(0.25)
-            if held() is None:
-                return
-            if studio_busy():
+            if studio_busy() or renders() < 1:
                 quiet = time.monotonic()
-        if not lock.acquire(blocking = False):
+            elif time.monotonic() - max(quiet, _last_request()) >= IDLE_CHECK_S:
+                if lock.acquire(blocking = False):
+                    return True
+        return False
+
+    def run() -> None:
+        if not take_lock():
             return
         try:
-            index, start = w8a8._card_index(target), time.perf_counter()
-            with hold_device_off_capture(index) as safe:
-                if safe and held() is not None:
-                    w8a8._multiply_refusal(index)
-                    if logger is not None:
-                        logger.info(
-                            "diffusion.gguf_w8a8: INT8 multiply checked on idle time in %.1f s, ready for a LoRA",
-                            time.perf_counter() - start,
-                        )
-        except Exception:  # noqa: BLE001 - the load that needs it checks again
-            pass
+            from .diffusion_cuda_graph import hold_device_off_capture
+
+            from . import diffusion_gguf_w8a8 as w8a8
+            with hold_device_off_capture(w8a8._card_index(target)) as safe:
+                model = held()
+                if safe and model is not None:
+                    _check(model, target, engaged, logger)
+        except Exception as exc:  # noqa: BLE001 - a faster multiply only: the next load checks
+            if logger is not None:
+                logger.info("diffusion.gguf_w8a8: the check on idle time failed (%s)", exc)
         finally:
             lock.release()
 
-    if not enabled():
-        return None
     thread = threading.Thread(target = run, name = "unsloth-gguf-int8-check", daemon = True)
     thread.start()
     return thread
+
+
+def _check(pipe: Any, target: Any, engaged: Callable[[], None], logger: Any) -> None:
+    from . import diffusion_gguf_rotq_triton as gguf_rotq
+    from . import diffusion_gguf_w8a8 as w8a8
+
+    start, index = time.perf_counter(), w8a8._card_index(target)
+    marks = pipe.__dict__.pop(_HELD_ATTR, None) or []
+    linears = [module for module, _mark in marks]
+    builds = gguf_rotq.start_builds(linears, index) if linears else None
+    why = w8a8._multiply_refusal(index)
+    if linears and why is None:
+        gguf_rotq.prepare(linears, index, builds)
+    elif builds is not None:
+        builds.shutdown(wait = False, cancel_futures = True)
+    _note_checked(index)
+    if why is None and marks:
+        for module, mark in marks:
+            setattr(module, w8a8._MARK, mark)
+        engaged()
+    if logger is not None:
+        logger.info(
+            "diffusion.gguf_w8a8: INT8 multiply checked on idle time in %.1f s%s",
+            time.perf_counter() - start,
+            f": {why}"
+            if why
+            else f", {len(marks)} GGUF linears multiply in INT8 from here on"
+            if marks
+            else "",
+        )
 
 
 LOAD_CALL_ATTR = "_unsloth_gguf_int8_load_call"

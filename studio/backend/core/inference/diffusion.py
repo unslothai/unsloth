@@ -15876,6 +15876,8 @@ class DiffusionBackend:
                         gguf_int8.allow_steps(pipe)
                     if gguf_int8.multiply_in_int8(pipe, fam, target, speed_applied, logger):
                         transformer_quant_decline = gguf_int8.steps_reason(gguf_filename)
+                    elif gguf_int8.first_start(pipe, target):
+                        transformer_quant_decline = gguf_int8.FIRST_START_REASON
                     if vae_fp16:
                         speed_applied["vae_fp16_decode"] = True
                     # After the speed layer, so it wraps the fused / single-frame _decode the layer installed.
@@ -16471,9 +16473,6 @@ class DiffusionBackend:
                         te_residency.maybe_install(pipe, plan, logger = logger)
                     if gguf_int8_plan is not None:
                         gguf_int8.mark(pipe)
-                        gguf_int8.check_multiply_on_idle(
-                            pipe, target, self._generate_lock, logger = logger
-                        )
                     state = _LoadState(
                         pipe = pipe,
                         family = family_for_checkpoint(
@@ -16531,6 +16530,8 @@ class DiffusionBackend:
                         self._publish_state_locked(state)
                         state_committed = True
                         commit_load_budget_fraction("image")
+                    if gguf_int8.first_start(pipe, target):
+                        self._check_gguf_int8_on_idle(state, target)
                     try:
                         from .diffusion_multigpu import build_token_split_replica_at_load
                         build_token_split_replica_at_load(pipe, logger)
@@ -17085,6 +17086,9 @@ class DiffusionBackend:
                 fam, target, requested, base_repo = base, prequant_path = prequant_path
             )
             if gguf_int8.steps_only() or not gguf_int8.takes(fam, scheme, target, gguf_filename):
+                return None
+            # a new install compiles for the INT8 path: its first load takes the stored file and checks later
+            if not gguf_int8.checked(target):
                 return None
             # a card whose INT8 was measured slower than bf16 (B200)
             if auto_bf16_when_resident_cap_reason(fam.name, _auto_bf16_capability(target)):
@@ -20173,6 +20177,34 @@ class DiffusionBackend:
             args, kwargs = call
             state = None
             self.load_pipeline(*args, **kwargs)
+
+    def _check_gguf_int8_on_idle(self, state: Any, target: Any) -> None:
+        """After a commit: the per-multiply kernels are checked between pictures, not under a load or a LoRA."""
+        held = weakref.ref(state.pipe)
+
+        def current() -> Any:
+            now = self._state
+            return now if now is not None and now.pipe is held() else None
+
+        def engaged() -> None:
+            now = current()
+            if now is None:
+                return
+            # the recorded steps replay the bf16 multiply
+            cuda_graph.reset_all(getattr(now, "cuda_graphs", ()))
+            object.__setattr__(now, "speed_optims", (*now.speed_optims, gguf_int8.speed_optim()))
+            entry = (now.resolved or {}).get("transformer_quant")
+            if isinstance(entry, dict):
+                entry["reason"] = gguf_int8.steps_reason(now.gguf_filename)
+
+        gguf_int8.check_on_idle(
+            state.pipe,
+            target,
+            self._generate_lock,
+            renders = lambda: getattr(current(), "generation_count", 0),
+            engaged = engaged,
+            logger = logger,
+        )
 
     def _stored_gguf_call(self) -> Optional[tuple]:
         return gguf_int8.stored_load_call(getattr(self._state, "pipe", None))
