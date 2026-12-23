@@ -108,6 +108,31 @@ def test_multi_gpu_string_left_to_transformers(monkeypatch):
     assert exclude_no_placement_params("sequential", Model, None) == "sequential"
 
 
+class HostProbe(Model):
+    created = []
+
+    def __init__(self, config = None):
+        super().__init__(config)
+        HostProbe.created.append(torch.empty(1).device.type)
+
+
+class NeedsValues(Model):
+    def __init__(self, config = None):
+        super().__init__(config)
+        int(torch.ones(1).sum().item())  # fails on the meta device
+
+
+def test_skeleton_allocates_nothing_on_the_host():
+    """The skeleton is read for names only, so no tensor is created on the host (Qwen4-35B-A3B: 41 GB)."""
+    HostProbe.created.clear()
+    check(exclude_no_placement_params({"": 0}, HostProbe, None), 0)
+    assert HostProbe.created == ["meta"]
+
+
+def test_skeleton_falls_back_when_init_needs_values():
+    check(exclude_no_placement_params({"": 0}, NeedsValues, None), 0)
+
+
 def test_real_qwen4_exp_on_meta(monkeypatch):
     mod = pytest.importorskip("transformers.models.qwen4_exp.modeling_qwen4_exp")
     from transformers.models.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
