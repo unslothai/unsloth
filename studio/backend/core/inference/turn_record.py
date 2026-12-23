@@ -521,35 +521,33 @@ def _standing_out(units: list[_Unit]) -> list[_Unit]:
     results = len({unit.source for unit in units})
     if results < _ALIKE_RESULTS:
         return []
-    words = {
-        id(unit): {
+    words = [
+        {
             word
             for word, *_ in _words(_URL.sub(" ", unit.text))
             if word not in _FUNCTION_WORDS and word.isalpha()
         }
         for unit in units
-    }
-    used_in: dict[str, set] = {}
-    for unit in units:
-        for word in words[id(unit)]:
-            used_in.setdefault(word, set()).add(unit.source)
+    ]
+    pairs = {(word, unit.source) for unit, own in zip(units, words) for word in own}
+    used_in = Counter(word for word, _ in pairs)
     unusual = {
-        id(unit): sum(math.log(results / len(used_in[word])) for word in words[id(unit)])
-        / (math.log(results) * len(words[id(unit)]))
-        for unit in units
-        if words[id(unit)] and not unit.own
+        unit.order: sum(math.log(results / used_in[word]) for word in own)
+        / (math.log(results) * len(own))
+        for unit, own in zip(units, words)
+        if own and not unit.own
     }
     if not unusual or sorted(unusual.values())[len(unusual) // 2] > _ALIKE_MOST:
         return []
-    found = [unit for unit in units if unusual.get(id(unit), 0) >= _STANDS_OUT]
-    found.sort(key = lambda unit: (-unusual[id(unit)], unit.order))
+    found = sorted((-value, order) for order, value in unusual.items() if value >= _STANDS_OUT)
     # One from each result first: all of a result of another kind, a search before a walk, stands out.
     nth: Counter = Counter()
-    turns = {}
-    for unit in found:
-        turns[id(unit)] = nth[unit.source]
-        nth[unit.source] += 1
-    return sorted(found, key = lambda unit: turns[id(unit)])[:64]
+    turns = []
+    for place, (_, order) in enumerate(found):
+        source = units[order].source
+        turns.append((nth[source], place, units[order]))
+        nth[source] += 1
+    return [unit for *_, unit in sorted(turns)][:64]
 
 
 def _covering(units: list[_Unit], weight: dict) -> list[_Unit]:
@@ -632,23 +630,17 @@ def _fill(
 
 
 def _call_lines(lines: list[_Line], listed: dict[int, str]) -> list[str]:
+    """A line for each call; pages read to the end one after the other share theirs."""
     out: list[str] = []
-    pages: list[int] = []
-    for index in [*sorted(listed), None]:
-        joins = index is not None and lines[index].page and listed[index] != lines[index].above
-        if pages and not (joins and index == pages[-1] + 1):
-            if len(pages) > 1:
-                urls = ", ".join(lines[page].page for page in pages)
-                out.append(
-                    f"{pages[0] + 1}-{pages[-1] + 1}. web_search, all read to the end: {urls}"
-                )
-            else:
-                out.append(f"{pages[0] + 1}. {listed[pages[0]]}")
-            pages = []
-        if joins:
-            pages.append(index)
-        elif index is not None:
-            out.append(f"{index + 1}. {listed[index]}")
+    order = sorted(listed)
+    key = lambda place: (order[place] - place, bool(lines[order[place]].page))
+    for (_, pages), run in groupby(range(len(order)), key = key):
+        calls = [order[place] for place in run]
+        if pages and len(calls) > 1:
+            urls = ", ".join(lines[index].page for index in calls)
+            out.append(f"{calls[0] + 1}-{calls[-1] + 1}. web_search, all read to the end: {urls}")
+        else:
+            out += [f"{index + 1}. {listed[index]}" for index in calls]
     return out
 
 
