@@ -6,9 +6,13 @@ with a real module, a real ``torch.compile`` and a card that only says it is a R
 
 from __future__ import annotations
 
+import ast
+import gc
 import threading
 import time
 import types
+import weakref
+from pathlib import Path
 
 import pytest
 
@@ -259,3 +263,58 @@ def test_an_out_of_memory_answer_leaves_the_check_to_the_third_image(monkeypatch
     assert _ask(lock) is True
     rc._IDLE_THREADS[0].join(10)
     assert rc.rocm_block_compile_known(0) is None and not lock.locked()
+
+
+def test_an_unload_right_after_an_image_frees_the_model(monkeypatch):
+    # The idle check still sleeps then: a pipeline it held would keep its memory reserved past the unload.
+    engine, _log = _engine(monkeypatch)
+    monkeypatch.setattr(rc, "_IDLE_S", 1.5)
+    _render(engine)
+    thread = rc._IDLE_THREADS[0]
+    pipe = weakref.ref(engine._state.pipe)
+    engine.unload()
+    assert thread.is_alive()
+    gc.collect()
+    assert pipe() is None
+    thread.join(10)
+    assert not thread.is_alive()
+
+
+def test_every_place_that_arms_a_compile_makes_a_radeon_wait():
+    for name in ("diffusion.py", "video.py"):
+        tree = ast.parse((Path(dmod.__file__).parent / name).read_text(encoding = "utf-8"))
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "bg_compile.arm"
+        ]
+        assert calls and all("waits" in {k.arg for k in call.keywords} for call in calls)
+
+
+def test_stop_and_unload_during_the_compile_end_cleanly(monkeypatch):
+    engine, log = _engine(monkeypatch, slow_compile = 1.0)
+    for _ in range(3):
+        _render(engine)
+    job = engine._state.bg_compile
+    assert job.compiling()
+    renders = len(engine._state.pipe.outputs)
+    errors: list = []
+
+    def fourth() -> None:
+        try:
+            _render(engine)
+        except RuntimeError as exc:
+            errors.append(str(exc))
+
+    waiting = threading.Thread(target = fourth)
+    waiting.start()
+    assert _wait(lambda: engine._active_generate_cancel is not None)
+    engine.cancel_generate()
+    waiting.join(10)
+    assert errors == [dmod.DIFFUSION_CANCELLED_MSG]
+    assert job.compiling() and len(engine._state.pipe.outputs) == renders
+    pipe = weakref.ref(engine._state.pipe)
+    engine.unload()
+    assert not job._thread.is_alive() and engine._state is None
+    gc.collect()
+    assert pipe() is None

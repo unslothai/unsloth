@@ -15407,6 +15407,7 @@ class VideoBackend:
                         quant = transformer_quant_engaged,
                         attention_backend = attention_engaged,
                     )[1],
+                    waits = getattr(target, "backend", None) == "rocm",
                 )
                 if bg_module is not None
                 else None

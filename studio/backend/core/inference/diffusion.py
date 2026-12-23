@@ -16217,6 +16217,7 @@ class DiffusionBackend:
                             bg_module,
                             logger = logger,
                             seed_dir = getattr(compile_ctx, "dir", None),
+                            waits = getattr(target, "backend", None) == "rocm",
                         )
                         if bg_module is not None
                         else None
@@ -19872,12 +19873,21 @@ class DiffusionBackend:
                 return
             from . import diffusion_rocm_compile
 
+            # weak: an unload during the idle wait must free the pipeline
+            ref = weakref.ref(state)
+
+            def wanted() -> bool:
+                current = ref()
+                return (
+                    current is not None and self._state is current and bool(current.speed_deferred)
+                )
+
             diffusion_rocm_compile.probe_when_idle(
                 getattr(target, "ordinal", None),
                 lock = self._generate_lock,
                 busy = self._te_restore_busy,
-                wanted = lambda: self._state is state and state.speed_deferred,
-                mark = lambda: state.generation_count,
+                wanted = wanted,
+                mark = lambda: getattr(ref(), "generation_count", None),
             )
         except Exception as exc:  # noqa: BLE001 - the third image runs the check
             logger.debug("diffusion.speed: idle ROCm compile probe not started: %s", exc)
