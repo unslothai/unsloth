@@ -38,6 +38,8 @@ from unsloth_cli.commands.start import (
 )
 
 _MAX_RESULT_CHARACTERS = 100_000
+# Claude Code measures the JSON, where escapes lengthen a full answer, and swaps anything longer for a file path. 500,000 is its ceiling.
+_MAX_CLAUDE_JSON_CHARACTERS = 500_000
 _CANCEL_POLL_SECONDS = 0.1
 _CANCEL_GRACE_SECONDS = 2.0
 # A server that accepts and never answers would block the child and the parent forever; 0 restores the unbounded wait.
@@ -422,7 +424,7 @@ def _response(
                     "idempotentHint": read_only,
                     "openWorldHint": True,
                 },
-                "_meta": {"anthropic/maxResultSizeChars": _MAX_RESULT_CHARACTERS},
+                "_meta": {"anthropic/maxResultSizeChars": _MAX_CLAUDE_JSON_CHARACTERS},
             }
 
         description = tool_description or _SUBAGENT_DESCRIPTION

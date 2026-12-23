@@ -37,7 +37,7 @@ def test_protocol_lists_and_calls_local_agent():
     assert tool["name"] == "unsloth_agent"
     assert "spawn an Unsloth or local agent" in tool["description"]
     assert tool["inputSchema"]["required"] == ["task"]
-    assert tool["_meta"]["anthropic/maxResultSizeChars"] == 100_000
+    assert tool["_meta"]["anthropic/maxResultSizeChars"] == 500_000
 
     called = bridge._response(
         {
@@ -331,6 +331,13 @@ def test_an_answer_past_the_limit_says_it_was_truncated():
     answer = _call_worker(lambda _: bridge._result_text(stdout))["structuredContent"]["answer"]
     assert len(answer) == bridge._MAX_RESULT_CHARACTERS
     assert answer.endswith("[Local agent output truncated]")
+
+
+def test_a_full_answer_fits_the_size_claude_code_is_told():
+    stdout = json.dumps({"type": "result", "result": '"a"\n\t' * 40_000})
+    evidence = _call_worker(lambda _: bridge._result_text(stdout))["structuredContent"]
+    tools = bridge._response({"id": 1, "method": "tools/list"})["result"]["tools"]
+    assert len(json.dumps(evidence)) <= tools[0]["_meta"]["anthropic/maxResultSizeChars"]
 
 
 @pytest.mark.parametrize("failed", [False, True])
