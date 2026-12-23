@@ -12,6 +12,8 @@ on:
       - 'studio/backend/tests/test_video_minimax_h3_vae.py'
       - 'studio/backend/tests/test_video_batch_decode_cancel.py'
       - 'studio/backend/tests/test_video_batch.py'
+      - 'studio/backend/tests/test_h3_encode_stop.py'
+      - 'studio/backend/tests/test_h3_te_stop.py'
       - 'studio/backend/vendor/diffusers_ideogram4_6/**'
       - 'studio/backend/tests/test_diffusion_ideogram4_6.py'
       - 'studio/backend/core/inference/**'
@@ -38,6 +40,8 @@ on:
       - 'studio/backend/tests/test_video_minimax_h3_vae.py'
       - 'studio/backend/tests/test_video_batch_decode_cancel.py'
       - 'studio/backend/tests/test_video_batch.py'
+      - 'studio/backend/tests/test_h3_encode_stop.py'
+      - 'studio/backend/tests/test_h3_te_stop.py'
       - 'studio/backend/vendor/diffusers_ideogram4_6/**'
       - 'studio/backend/tests/test_diffusion_ideogram4_6.py'
       - 'studio/backend/core/inference/**'
@@ -158,6 +162,11 @@ jobs:
         run: |
           python -m pip install --no-deps "$(grep -m1 -E '^kernels==' requirements/extras-no-deps.txt)"
           python -m pytest tests/test_video_batch_decode_cancel.py -q -rxXs --tb=short --timeout=600
+
+      # Last: diffusers' group offloading needs the accelerate the Ideogram step installs.
+      - name: MiniMax-H3 Stop during prompt and reference encoding
+        working-directory: studio/backend
+        run: python -m pytest tests/test_h3_encode_stop.py tests/test_h3_te_stop.py -q -rxXs --tb=short --timeout=600
 
   # Slow cells (about 200 tiny-VAE decodes, over an hour on two cores), sharded over six jobs.
   seam-matrix-full:

@@ -4,6 +4,7 @@
 import "@/i18n/en/surfaces";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
+  ArrowUpIcon,
   CornerDownRightIcon,
   ListEndIcon,
 } from "lucide-react";
@@ -46,32 +47,133 @@ const IME_STUCK_TIMEOUT_MS = 2500;
 type PromptQueueListProps = {
   entry: PromptQueueUIEntry;
   items: PromptQueueUIItem[];
+  sendsNow: boolean;
   onEdit: (id: string, prompt: string) => boolean;
+  onEditDraft: (id: string, draft: string | null) => boolean;
   onRemove: (id: string) => boolean;
   onMove: (id: string, targetId: string) => boolean;
   onSteer: (id: string) => boolean;
   onResume: () => void;
+  onClear: () => void;
 };
 
 const MENU_OR_TRIGGER = "[data-slot='dropdown-menu-content'], [data-queue-menu]";
+const HEADER_BUTTON_CLASS =
+  "h-6 px-2 text-xs font-normal text-muted-foreground hover:text-foreground focus-visible:bg-accent pointer-coarse:h-11";
+
+function focusComposerAfterKey(event: { detail: number }) {
+  if (event.detail === 0) {
+    document.querySelector<HTMLElement>(COMPOSER_INPUT_SELECTOR)?.focus();
+  }
+}
+
+function PromptQueueHeader({
+  entry,
+  items,
+  onResume,
+  onClear,
+}: Pick<PromptQueueListProps, "entry" | "items" | "onResume" | "onClear">) {
+  const t = useT();
+  const itemsKey = items.map((item) => item.id).join();
+  const [confirmingKey, setConfirmingKey] = useState<string | null>(null);
+  const confirming = confirmingKey === itemsKey;
+  return (
+    <div
+      data-queue-header=""
+      className="flex min-h-8 items-center gap-1 border-b border-border/60 px-(--prompt-queue-padding) py-1 text-xs text-muted-foreground [&_button]:border-0 [&_button]:shadow-none"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !confirming) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setConfirmingKey(null);
+      }}
+    >
+      <span role="status" className="min-w-0 flex-1 truncate px-1">
+        {confirming
+          ? t("promptQueue.clearConfirm")
+          : t("promptQueue.count", { count: items.length })}
+        {!confirming && entry.held && (
+          <>
+            {" · "}
+            <span>{t("promptQueue.paused")}</span>
+          </>
+        )}
+      </span>
+      {!confirming && entry.paused && (
+        <Button
+          key="resume"
+          type="button"
+          variant="ghost"
+          size="sm"
+          className={HEADER_BUTTON_CLASS}
+          onClick={(event) => {
+            onResume();
+            focusComposerAfterKey(event);
+          }}
+        >
+          <QueueResumeIcon className="size-3" />
+          {t("promptQueue.resume")}
+        </Button>
+      )}
+      <Button
+        key={confirming ? "confirm" : "clear"}
+        type="button"
+        variant="ghost"
+        size="sm"
+        className={cn(HEADER_BUTTON_CLASS, confirming && "text-destructive hover:text-destructive")}
+        onClick={(event) => {
+          if (!confirming && items.length > 1) {
+            setConfirmingKey(itemsKey);
+            return;
+          }
+          onClear();
+          focusComposerAfterKey(event);
+        }}
+      >
+        {t("promptQueue.clearAll")}
+      </Button>
+      {/* Last: a double click on Clear all lands here. */}
+      {confirming && (
+        <Button
+          key="cancel"
+          type="button"
+          variant="ghost"
+          size="sm"
+          autoFocus={true}
+          className={HEADER_BUTTON_CLASS}
+          onClick={() => setConfirmingKey(null)}
+        >
+          {t("promptQueue.cancel")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 // A focused row button shows its label below it, over the next 32px row; it must not take that row's clicks.
 const ROW_TOOLTIP_CLASS = "prompt-queue-option-tooltip pointer-events-none";
 
 export function PromptQueueList({
   entry,
   items,
+  sendsNow,
   onEdit,
+  onEditDraft,
   onRemove,
   onMove,
   onSteer,
   onResume,
+  onClear,
 }: PromptQueueListProps) {
   const t = useT();
   const followUpBehavior = useChatPreferencesStore((s) => s.followUpBehavior);
   const setFollowUpBehavior = useChatPreferencesStore((s) => s.setFollowUpBehavior);
   const sendShortcut = useChatPreferencesStore((s) => s.sendShortcut);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  const [parkedEdit] = useState(() =>
+    items.find((item) => item.editDraft !== undefined),
+  );
+  const [editingId, setEditingId] = useState(parkedEdit?.id ?? null);
+  const [draft, setDraft] = useState(parkedEdit?.editDraft ?? "");
   const [announcement, setAnnouncement] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
@@ -93,6 +195,9 @@ export function PromptQueueList({
     (item) => item.id === editingId && item.canEdit,
   );
   const activeEditingId = editingItem?.id;
+  const firstPausedId = entry.held
+    ? undefined
+    : items.find((item) => item.status === "paused")?.id;
   const movableItems = items.filter((item) => item.canEdit && item.canRemove);
   const {
     listRef,
@@ -134,7 +239,22 @@ export function PromptQueueList({
     [],
   );
 
+  const parkEditRef = useRef(() => {});
+  useEffect(() => {
+    parkEditRef.current = () => {
+      if (activeEditingId) onEditDraft(activeEditingId, draft);
+    };
+  }, [activeEditingId, draft, onEditDraft]);
+  useEffect(() => () => parkEditRef.current(), []);
+
   function startEditing(item: PromptQueueUIItem) {
+    if (!onEditDraft(item.id, item.prompt)) {
+      setAnnouncement(t("promptQueue.announceEditFailed"));
+      return;
+    }
+    if (activeEditingId && activeEditingId !== item.id) {
+      onEditDraft(activeEditingId, null);
+    }
     setComposing(false);
     setDraft(item.prompt);
     setEditingId(item.id);
@@ -142,6 +262,7 @@ export function PromptQueueList({
 
   function finishEditing() {
     const id = editingId;
+    if (id) onEditDraft(id, null);
     setEditingId(null);
     setDraft("");
     // restore focus after the editor's row controls return.
@@ -171,6 +292,14 @@ export function PromptQueueList({
       data-queue-frame=""
       className="relative z-0 mx-(--prompt-queue-margin) mb-[calc(-8px*var(--ui-space-scale,1))] overflow-hidden rounded-t-xl border border-border/60 bg-background dark:bg-[color-mix(in_srgb,var(--card)_50%,var(--background))]"
     >
+      {(items.length > 1 || entry.paused) && (
+        <PromptQueueHeader
+          entry={entry}
+          items={items}
+          onResume={onResume}
+          onClear={onClear}
+        />
+      )}
       <div
         ref={listRef}
         className="max-h-[28dvh] overflow-y-auto px-(--prompt-queue-padding) pt-1 pb-3 text-muted-foreground [&_button]:border-0 [&_button]:shadow-none [&_.aui-button-icon:focus-visible]:bg-accent"
@@ -354,30 +483,39 @@ export function PromptQueueList({
                         </span>
                       ) : null}
                     </span>
-                    {index === 0 && entry.paused && (
+                    {item.id === firstPausedId && (
                       <span className="hidden shrink-0 px-1 text-xs text-muted-foreground sm:inline">
                         {t("promptQueue.paused")}
                       </span>
                     )}
                     <TooltipIconButton
                       type="button"
-                      tooltip={t("promptQueue.steerTooltip")}
+                      tooltip={t(sendsNow ? "promptQueue.sendNowTooltip" : "promptQueue.steerTooltip")}
                       tooltipClassName={ROW_TOOLTIP_CLASS}
-                      aria-label={t("promptQueue.steerLabel", { position })}
+                      aria-label={t(
+                        sendsNow ? "promptQueue.sendNowLabel" : "promptQueue.steerLabel",
+                        { position },
+                      )}
                       disabled={!item.canEdit || !item.canRemove}
                       className="h-7 w-auto shrink-0 gap-1.5 px-2 font-normal text-muted-foreground hover:text-foreground pointer-coarse:h-11"
                       onClick={() => {
                         setAnnouncement(
                           t(
                             onSteer(item.id)
-                              ? "promptQueue.announceSteered"
+                              ? sendsNow
+                                ? "promptQueue.announceSentNow"
+                                : "promptQueue.announceSteered"
                               : "promptQueue.announceSteerFailed",
                           ),
                         );
                       }}
                     >
-                      <CornerDownRightIcon className="size-4" />
-                      <span>{t("promptQueue.steer")}</span>
+                      {sendsNow ? (
+                        <ArrowUpIcon className="size-4" />
+                      ) : (
+                        <CornerDownRightIcon className="size-4" />
+                      )}
+                      <span>{t(sendsNow ? "promptQueue.sendNow" : "promptQueue.steer")}</span>
                     </TooltipIconButton>
                     <TooltipIconButton
                       type="button"
@@ -515,12 +653,6 @@ export function PromptQueueList({
                           {t("promptQueue.queueingHintShared")}
                         </TooltipContent>
                       </Tooltip>
-                      {entry.paused && (
-                        <DropdownMenuItem onSelect={onResume}>
-                          <QueueResumeIcon className="size-3.5" />
-                          {t("promptQueue.resume")}
-                        </DropdownMenuItem>
-                      )}
                     </NonModalDropdownMenu>
                   </div>
                 )}
