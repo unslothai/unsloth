@@ -688,6 +688,14 @@ export function EditsPanel() {
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const [commit, setCommit] = useState<GitCommit | null>(null);
   const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  const workingFolder = projects.find(
+    ({ id }) => id === projectId,
+  )?.workingFolder;
+  const [tickedIn, setTickedIn] = useState(workingFolder);
+  if (tickedIn !== workingFolder) {
+    setTickedIn(workingFolder);
+    setTicked({});
+  }
   const [question, setQuestion] = useState<GitQuestion | null>(null);
   const { busy, act } = useGitAction();
   const listRef = useRef<HTMLUListElement>(null);
