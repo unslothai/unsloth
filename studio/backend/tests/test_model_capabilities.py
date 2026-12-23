@@ -302,3 +302,16 @@ def test_a_loaded_transformers_model_reports_its_capabilities(monkeypatch):
         "reasoning_style": "enable_thinking",
         "reasoning_always_on": False,
     }
+
+
+def test_a_separate_tool_use_template_counts_for_tools_only(monkeypatch):
+    templates = {
+        "default": "{% if enable_thinking %}<think>{% endif %}",
+        "tool_use": _TOOLS + "<tool_call>",
+    }
+    info = {"chat_template_info": {"template": templates}}
+    backend = SimpleNamespace(active_model_name = "org/Chat", models = {"org/Chat": info})
+    monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: _FakeLlama(loaded = False))
+    monkeypatch.setattr(inf, "_peek_inference_backend", lambda: backend)
+    (entry,) = inf._slot_model_objects()
+    assert entry["capabilities"]["tools"] is True and entry["capabilities"]["reasoning"] is True

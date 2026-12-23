@@ -44765,8 +44765,13 @@ def _slot_model_objects() -> list[dict]:
         if _serving["parallel_slots"] is not None:
             entry["parallel_slots"] = _serving["parallel_slots"]
         if "task" not in entry:
+            features = dict(_sf_rendered_features(backend, model_info)[0])
+            # A request with tools renders the "tool_use" template of a model that ships one.
+            features["supports_tools"] = _sf_rendered_features(backend, model_info, ({},))[0].get(
+                "supports_tools"
+            )
             entry["capabilities"] = describe_capabilities(
-                _sf_rendered_features(backend, model_info)[0],
+                features,
                 vision = bool(model_info.get("is_vision")),
             )
         models.append(entry)
