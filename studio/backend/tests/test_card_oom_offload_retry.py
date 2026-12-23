@@ -356,6 +356,24 @@ def test_a_video_model_set_to_fast_is_not_offloaded(video_runtime, monkeypatch):
     assert spy.seeded == ["int8"]
 
 
+@pytest.mark.parametrize("scheme", ["fp8", "int8"])
+def test_a_video_model_set_to_fast_uses_the_full_size_model_on_disk(
+    video_runtime, monkeypatch, scheme
+):
+    import core.inference.diffusion_te_prequant as te
+    import core.inference.video as V
+
+    spy = _video(monkeypatch, [CARD, None], tier = 48)
+    monkeypatch.setattr(te, "_dense_component_cached", lambda *_a, **_k: True)
+    monkeypatch.setattr(V, "_video_native_hosted_scheme", lambda *_a, **_k: "int8")
+    status = VideoBackend().load_pipeline(
+        video.FAMILIES["wan2.2-ti2v-5b"], transformer_quant = scheme, memory_mode = "fast"
+    )
+    assert (spy.seeded, spy.hosted) == ([scheme], [])
+    assert spy.plans[-1].offload_policy == "none"
+    assert status["resolved"]["memory_mode"]["reason"] != dm.CARD_OOM_REASON
+
+
 def _h3(
     monkeypatch,
     outcomes,

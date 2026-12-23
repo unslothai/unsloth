@@ -1284,20 +1284,17 @@ def _memory_mode_resolved(memory_mode: Any, plan: Any, offload_policy: str) -> t
     )
 
 
-def _refuse_fast_after_card_oom(fam: Any, memory_mode: Any, source: str) -> None:
-    """``fast`` asked for no offloading: an error, unless the full-size denoiser is on disk."""
+def _fast_uses_full_size_after_card_oom(fam: Any, memory_mode: Any, source: str) -> bool:
+    """``fast`` asked for no offloading: the full-size denoiser when it is on disk, else an error."""
     from .diffusion_batched import card_memory_load_error
     from .diffusion_te_prequant import _dense_component_cached
     from .video_denoiser_prequant import denoiser_components
 
-    if (
-        card_oom_retry_enabled()
-        and normalize_memory_mode(memory_mode) == MEMORY_MODE_FAST
-        and not all(
-            _dense_component_cached(source, component) for component in denoiser_components(fam)
-        )
-    ):
-        raise card_memory_load_error(fam, "denoiser")
+    if not card_oom_retry_enabled() or normalize_memory_mode(memory_mode) != MEMORY_MODE_FAST:
+        return False
+    if all(_dense_component_cached(source, component) for component in denoiser_components(fam)):
+        return True
+    raise card_memory_load_error(fam, "denoiser")
 
 
 def _ltx23_prequant_serves(
@@ -14386,18 +14383,24 @@ class VideoBackend:
             if not denoiser_injected and take_card_oom() and seed_streamed is None:
                 # The card was fuller than planned: once more from the same file, offloaded.
                 self._raise_if_video_load_superseded(_load_token)
-                _refuse_fast_after_card_oom(fam, memory_mode, _base_local_dir or fetch_base)
+                full_size = _fast_uses_full_size_after_card_oom(
+                    fam, memory_mode, _base_local_dir or fetch_base
+                )
                 if ltx25_encoder_on_card and card_oom_retry_enabled():
                     # Started for the plan that did not fit: off the card now, back under the new plan below.
                     _stop_ltx25_encoder(ltx25_client)
                     ltx25_encoder_moves = True
                 clear_gpu_cache()
                 device_memory = settled_snapshot_device_memory(target)
-                offloaded = card_oom_offload_plan(
-                    _plan_for_te_scale(settled_te_scale, log = False, denoiser_gb = denoiser_seed_gb)[
-                        0
-                    ],
-                    target,
+                offloaded = (
+                    None
+                    if full_size
+                    else card_oom_offload_plan(
+                        _plan_for_te_scale(
+                            settled_te_scale, log = False, denoiser_gb = denoiser_seed_gb
+                        )[0],
+                        target,
+                    )
                 )
                 seed_streamed = _video_torchao_seed_placement(
                     fam, denoiser_seed_scheme, target, offloaded
