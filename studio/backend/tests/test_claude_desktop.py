@@ -255,9 +255,7 @@ def client(library, monkeypatch):
 
     monkeypatch.setattr(route.storage, "revoke_matching_api_key", revoke_matching)
     calls["valid"] = True
-    monkeypatch.setattr(
-        route.storage, "validate_api_key_account", lambda key, touch: calls["valid"] or None
-    )
+    monkeypatch.setattr(route.storage, "desktop_key_active", lambda *args: calls["valid"])
     return TestClient(app, base_url = BASE), calls
 
 
@@ -899,3 +897,28 @@ def test_a_sealed_profile_key_is_revoked_only_in_the_database_that_made_it(libra
     assert not auth_db.desktop_key_active(row["id"], row["created_at"])
     assert auth_db.validate_api_key(raw) is None
     assert route._revoke(desktop.state()), "a retried disconnect must not get stuck"
+
+
+def test_a_key_claude_sealed_in_its_profile_survives_a_studio_restart(
+    library, auth_db, monkeypatch
+):
+    raw, row = auth_db.create_api_key(auth_db.DEFAULT_ADMIN_USERNAME, name = desktop.KEY_NAME)
+    desktop.connect(
+        BASE,
+        raw,
+        "model",
+        key_id = row["id"],
+        key_created_at = row["created_at"],
+        key_proof = auth_db.desktop_key_proof(row["id"], raw),
+        studio = route._this_studio(),
+    )
+    _seal(library)
+    monkeypatch.setattr(desktop, "pids", lambda: [4242])
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda *args, **kwargs: None)
+
+    route.shutdown()
+    monkeypatch.setattr(route, "_alive", lambda holder: False)
+    route.recover(8888)
+
+    assert auth_db.validate_api_key(raw) == auth_db.DEFAULT_ADMIN_USERNAME
+    assert desktop.connected()

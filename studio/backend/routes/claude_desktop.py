@@ -142,14 +142,16 @@ def _alive(holder: object) -> bool:
 
 
 def _still_serves(record: dict, port: Optional[int]) -> bool:
-    if not (record.get("studio") and desktop.connected() and _running()):
+    key_id = record.get("key_id")
+    if not record.get("studio") or key_id is None or record.get("pending_key"):
         return False
-    key = desktop.profile_key(record)
     base = urlsplit(record.get("base", ""))
-    return bool(
-        key
-        and port == (base.port or (443 if base.scheme == "https" else 80))
-        and storage.validate_api_key_account(key, touch = False)
+    return (
+        port == (base.port or (443 if base.scheme == "https" else 80))
+        and desktop.connected()
+        # By row: Claude Desktop may have sealed the key in its profile.
+        and storage.desktop_key_active(int(key_id), record.get("key_created_at"))
+        and _running()
     )
 
 
