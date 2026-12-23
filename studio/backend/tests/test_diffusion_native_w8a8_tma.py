@@ -16,7 +16,7 @@ import types
 
 import pytest
 
-# One group, so one worker fills _REFERENCE for every test.
+# One group, so one worker fills _MEMO for every test.
 pytestmark = [
     pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason = "needs torch"),
     pytest.mark.xdist_group("diffusion_native_w8a8_tma"),
@@ -195,12 +195,33 @@ def test_tma_oom_propagates(cr, monkeypatch):
         cr._gemm_launch(*_ops(2048))
 
 
-# The probe operands are seeded, so each test asks for the same few products of up to 300 x 4096 x 16384.
-_REFERENCE: dict = {}
+# The probe operands are seeded, so every test draws the same tensors and asks for the same products (up to 300 x 4096 x
+# 16384). Copies are handed out: a probe must be able to free its operands.
+_MEMO: dict = {}
 
 
-def _memoized(reference):
-    """``reference_gemm`` computed once per distinct operands, keyed on their contents."""
+@pytest.fixture(scope = "module", autouse = True)
+def _drop_memo():
+    yield
+    _MEMO.clear()
+
+
+def _drawn_once(randint):
+    """``torch.randint``, once per generator state; a repeat leaves the generator where the draw would."""
+
+    def run(*args, generator, **kw):
+        key = (args, repr(kw), generator.get_state().numpy().tobytes())
+        if key not in _MEMO:
+            _MEMO[key] = (randint(*args, generator = generator, **kw), generator.get_state())
+        drawn, after = _MEMO[key]
+        generator.set_state(after)
+        return drawn.clone()
+
+    return run
+
+
+def _computed_once(reference):
+    """``reference_gemm``, once per distinct operands, keyed on their contents."""
     import torch
 
     def run(*operands):
@@ -210,9 +231,9 @@ def _memoized(reference):
             if x is not None:
                 digest.update(x.contiguous().reshape(-1).view(torch.uint8).numpy())
         key = digest.digest()
-        if key not in _REFERENCE:
-            _REFERENCE[key] = reference(*operands)
-        return _REFERENCE[key].clone()
+        if key not in _MEMO:
+            _MEMO[key] = reference(*operands)
+        return _MEMO[key].clone()
 
     return run
 
@@ -233,7 +254,8 @@ class _Probe:
         from core.inference import diffusion_int8_gemm as g8
 
         self.tma_calls = []
-        monkeypatch.setattr(cr, "reference_gemm", _memoized(cr.reference_gemm))
+        monkeypatch.setattr(torch, "randint", _drawn_once(torch.randint))
+        monkeypatch.setattr(cr, "reference_gemm", _computed_once(cr.reference_gemm))
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: cap)
         monkeypatch.setattr(torch.cuda, "synchronize", lambda dev = None: None)
         monkeypatch.setattr(torch, "device", lambda kind, index = None: "cpu")
