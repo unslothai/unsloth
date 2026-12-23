@@ -246,8 +246,16 @@ H3_RELEASED_CARD_OTHER_GB = 2.0
 
 
 def h3_host_released_floor_enabled() -> bool:
+    """Also off when the blocks may not stay on the card, or keep their host copies there."""
+    from .video_minimax_h3_residency import h3_dit_resident_enabled, h3_resident_unpin_enabled
+
     value = os.environ.get(H3_HOST_RELEASED_FLOOR_ENV, "").strip().lower()
-    return platform.system() == "Linux" and value not in ("0", "off", "false", "no")
+    return (
+        platform.system() == "Linux"
+        and value not in ("0", "off", "false", "no")
+        and h3_dit_resident_enabled()
+        and h3_resident_unpin_enabled()
+    )
 
 
 def h3_predicted_released_gb(card_gb: float) -> float:

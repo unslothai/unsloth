@@ -272,6 +272,10 @@ def test_the_picker_offers_it_on_nvidia_only(host, monkeypatch):
     host(total_gb = 30.1, available_gb = 29.0)  # the load refuses this PC
     assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == usual
     host(total_gb = 32.0, available_gb = 28.0)
+    for name in (ENV, residency_mod.H3_DIT_RESIDENT_ENV, residency_mod.H3_RESIDENT_UNPIN_ENV):
+        with monkeypatch.context() as m:
+            m.setenv(name, "0")
+            assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == usual
     monkeypatch.setattr(platform, "system", lambda: "Windows")
     assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == usual
 

@@ -1543,14 +1543,8 @@ def _h3_released_floor_applies() -> bool:
 
     from .diffusion_memory import _torch_is_rocm
     from .video_minimax_h3 import h3_host_released_floor_enabled
-    from .video_minimax_h3_residency import h3_dit_resident_enabled, h3_resident_unpin_enabled
 
-    return (
-        h3_host_released_floor_enabled()
-        and h3_dit_resident_enabled()
-        and h3_resident_unpin_enabled()
-        and not _torch_is_rocm(torch)
-    )
+    return h3_host_released_floor_enabled() and not _torch_is_rocm(torch)
 
 
 def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> float:
