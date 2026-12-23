@@ -181,7 +181,11 @@ export function ClawSettingsSections({
   return (
     <>
       {library}
-      <SettingsSection title={t("settings.general.permissions.sectionTitle")} anchor="approvals">
+      <SettingsSection
+        title={t("settings.general.permissions.sectionTitle")}
+        description={<strong className="font-semibold text-foreground">{t("claw.settings.access.agentOnly")}</strong>}
+        anchor="approvals"
+      >
         <ClawPermissionList
           value={permissionOf(settings)}
           onChange={(permission) => void save(permissionSettings(permission))}

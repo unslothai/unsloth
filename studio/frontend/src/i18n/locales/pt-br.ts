@@ -9932,6 +9932,7 @@ export const ptBR = {
         hintChosen: "{name} carrega este modelo ao iniciar e de novo sempre que for necessário. Se o Unsloth tiver outro modelo carregado no lugar dele, {name} responde com esse.",
       },
       access: {
+        agentOnly: "Estas permissões se aplicam apenas ao Agent.",
         fullDisabled: "O acesso total está desativado neste Unsloth.",
         confirmIntro: "As ferramentas de {name} serão executadas fora do sandbox, incluindo:",
         confirmRisks: "Isso inclui as configurações do Unsloth e o token do bot do Telegram. Ações arriscadas ainda perguntam antes. Os riscos incluem perda ou exposição de dados e injeção de prompt. Você pode desativar isso a qualquer momento.",

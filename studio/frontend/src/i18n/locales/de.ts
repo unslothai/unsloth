@@ -9996,6 +9996,7 @@ export const de = {
         hintChosen: "{name} lädt dieses Modell beim Start und danach jedes Mal, wenn es gebraucht wird. Ist in Unsloth stattdessen ein anderes Modell geladen, antwortet {name} mit diesem.",
       },
       access: {
+        agentOnly: "Diese Berechtigungen gelten nur für Agent.",
         fullDisabled: "Vollzugriff ist für dieses Unsloth ausgeschaltet.",
         confirmIntro: "Die Tools von {name} laufen außerhalb der Sandbox, darunter:",
         confirmRisks: "Das umfasst auch die Einstellungen von Unsloth und das Telegram-Bot-Token. Riskante Aktionen fragen weiterhin vorher. Zu den Risiken gehören Datenverlust, Datenoffenlegung und Prompt Injection. Du kannst das jederzeit wieder ausschalten.",

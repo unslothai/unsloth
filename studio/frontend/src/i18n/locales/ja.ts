@@ -9794,6 +9794,7 @@ export const ja = {
         hintChosen: "{name} は起動時と、必要になるたびにこのモデルを読み込みます。Unsloth で別のモデルが読み込まれている場合は、{name} はそのモデルで応答します。",
       },
       access: {
+        agentOnly: "これらの権限は Agent にのみ適用されます。",
         fullDisabled: "この Unsloth ではフルアクセスがオフになっています。",
         confirmIntro: "{name} のツールがサンドボックスの外で実行されます。対象:",
         confirmRisks: "Unsloth の設定と Telegram ボットトークンも含まれます。危険な操作は引き続き事前に確認します。データの損失や漏えい、プロンプトインジェクションのリスクがあります。いつでもオフにできます。",

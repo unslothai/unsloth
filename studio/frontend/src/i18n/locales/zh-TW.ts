@@ -9906,6 +9906,7 @@ export const zhTW = {
         hintChosen: "{name} 會在啟動時以及每次需要時載入這個模型。如果 Unsloth 載入的是其他模型，{name} 會改用那個模型回覆。",
       },
       access: {
+        agentOnly: "這些權限僅適用於 Agent。",
         fullDisabled: "這個 Unsloth 已關閉完整存取權。",
         confirmIntro: "{name} 的工具會在沙箱外執行，包括：",
         confirmRisks: "這包括 Unsloth 的設定和 Telegram 機器人權杖。有風險的動作仍會先詢問。風險包括資料遺失或外洩以及提示詞注入。你可以隨時關閉。",

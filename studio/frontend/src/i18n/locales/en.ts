@@ -9949,6 +9949,7 @@ export const en = {
         hintChosen: "{name} loads this model when it starts, and again whenever it's needed. If Unsloth has a different model loaded instead, {name} answers with that one.",
       },
       access: {
+        agentOnly: "These permissions only apply to Agent.",
         fullDisabled: "Full access is off in Unsloth",
         confirmIntro: "{name}'s tools will run outside the sandbox, including:",
         confirmRisks: "This includes Unsloth's settings and the Telegram bot token. Risky actions still ask first. Risks include data loss or exposure and prompt injection. You can turn this off anytime.",

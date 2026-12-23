@@ -10371,6 +10371,7 @@ export const nl = {
         hintChosen: "{name} laadt dit model bij het starten, en opnieuw wanneer het nodig is. Als Unsloth in plaats daarvan een ander model geladen heeft, antwoordt {name} met dat model.",
       },
       access: {
+        agentOnly: "Deze machtigingen gelden alleen voor Agent.",
         fullDisabled: "Volledige toegang is uitgeschakeld voor deze Unsloth.",
         confirmIntro: "De tools van {name} draaien buiten de sandbox, waaronder:",
         confirmRisks: "Dit omvat ook de instellingen van Unsloth en het Telegram-bottoken. Riskante acties vragen het nog steeds eerst. Risico's zijn onder meer gegevensverlies, datalekken en promptinjectie. Je kunt dit altijd uitzetten.",

@@ -9833,6 +9833,7 @@ export const ko = {
         hintChosen: "{name}은(는) 시작할 때, 그리고 필요할 때마다 이 모델을 로드합니다. Unsloth에 대신 다른 모델이 로드되어 있으면 {name}은(는) 그 모델로 답변합니다.",
       },
       access: {
+        agentOnly: "이 권한은 Agent에만 적용됩니다.",
         fullDisabled: "이 Unsloth에서는 전체 액세스가 꺼져 있습니다.",
         confirmIntro: "{name}의 도구가 샌드박스 밖에서 실행됩니다. 포함 항목:",
         confirmRisks: "Unsloth 설정과 Telegram 봇 토큰도 포함됩니다. 위험한 동작은 계속 먼저 묻습니다. 데이터 손실이나 노출, 프롬프트 인젝션 위험이 있습니다. 언제든지 끌 수 있습니다.",

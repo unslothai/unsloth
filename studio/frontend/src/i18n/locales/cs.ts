@@ -10316,6 +10316,7 @@ export const cs = {
         hintChosen: "{name} tento model načte při spuštění a pak znovu, kdykoli bude potřeba. Pokud je v Unsloth místo něj načtený jiný model, {name} odpovídá tím.",
       },
       access: {
+        agentOnly: "Tato oprávnění platí jen pro Agent.",
         fullDisabled: "Plný přístup je v tomto Unsloth vypnutý.",
         confirmIntro: "Nástroje agenta {name} poběží mimo sandbox, včetně:",
         confirmRisks: "Zahrnuje to i nastavení Unsloth a token bota Telegram. Rizikové akce se dál nejdřív zeptají. Mezi rizika patří ztráta nebo únik dat a prompt injection. Můžete to kdykoli vypnout.",
