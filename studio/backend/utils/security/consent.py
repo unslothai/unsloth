@@ -279,6 +279,19 @@ def _managed_refusal(primary: str) -> RemoteCodeDecision:
     )
 
 
+def _shown_source(target: str) -> str:
+    """Where a target's own files are: the scan of a local config file reads the folder around it."""
+    from pathlib import Path
+
+    from utils.paths import is_local_path, normalize_path
+
+    if is_local_path(target):
+        path = Path(normalize_path(target)).expanduser()
+        if path.is_file():
+            return str(path.parent)
+    return target
+
+
 def _code_sources(origins: dict) -> list:
     """Groups ``{fingerprint key: (source, file)}`` by source; a repo reached twice is listed once."""
     grouped: dict = {}
@@ -466,9 +479,10 @@ def evaluate_remote_code_consent_for_targets(
         # Namespace filenames by (casing-normalized) target so two repos' same-named files stay distinct.
         target_key = _fingerprint_target_key(target)
         external = getattr(files, "external", {})
+        source = _shown_source(target)
         for filename, body in files.items():
             combined[f"{target_key}\0{filename}"] = body
-            origins[f"{target_key}\0{filename}"] = external.get(filename, (target, filename))
+            origins[f"{target_key}\0{filename}"] = external.get(filename, (source, filename))
 
     if not has_remote_code:
         return RemoteCodeDecision(

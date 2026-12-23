@@ -226,6 +226,13 @@ class TestConsentGate:
         ]
         assert {f["file"] for f in d.findings} == {"outside/impl/modeling_remote.py"}
 
+    def test_a_config_file_target_lists_the_folder_around_it(self, tmp_path):
+        config = tmp_path / "codec.json"
+        config.write_text('{"auto_map":{"AutoModel":"modeling_ok.M"}}')
+        (tmp_path / "modeling_ok.py").write_text(_BENIGN["modeling_ok.py"])
+        d = evaluate_remote_code_consent(str(config), trust_remote_code = True)
+        assert d.code_sources == [{"source": str(tmp_path), "files": ["modeling_ok.py"]}]
+
     def test_findings_name_the_file_without_the_fingerprint_namespace(self):
         a, b = _with_auto_map(_HIGH)
         with a, b:
