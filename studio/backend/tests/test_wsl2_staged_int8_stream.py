@@ -172,13 +172,10 @@ def test_only_native_linux_plans_a_pin_of_the_streamed_part(monkeypatch, version
     assert dm.plan_pins_streamed_part(planned[-1]) is partial
 
 
-@pytest.mark.parametrize("staged", [True, False])
-def test_a_wsl2_vm_without_room_for_the_host_copy_streams_the_mapped_file(monkeypatch, staged):
-    # Krea-2's int8 blocks (13.8 GB) in a 16 GB VM: as on native Linux with that much free RAM
+def test_a_wsl2_vm_without_room_for_the_host_copy_keeps_its_pick(monkeypatch):
+    # Krea-2's int8 blocks (13.8 GB) in a 16 GB VM: same answer as native Linux with that much free RAM
     _kernel(monkeypatch, WSL2)
-    monkeypatch.setenv(SWITCH, "1" if staged else "0")
-    want = "int8" if staged else PIPELINE_SEED_DECLINED
-    assert _auto_pick("krea/Krea-2-Turbo", 12_282, 15_700, 12_000) == want
+    assert _auto_pick("krea/Krea-2-Turbo", 12_282, 15_700, 12_000) == PIPELINE_SEED_DECLINED
 
 
 def _int8_net(blocks = 4, width = 64):
@@ -231,9 +228,9 @@ def test_int8_denoiser_blocks_keep_the_copy_stream(monkeypatch):
     assert dm._torchao_group_offload_kwargs(net, dict(asked), [0])["use_stream"] is False
 
 
-@pytest.mark.parametrize("case", ("prefetch_off", "pins_off", "rocm", "windows"))
-def test_staging_needs_the_block_prefetcher_and_a_pinned_window(monkeypatch, case):
-    _kernel(monkeypatch, WSL2)
+@pytest.mark.parametrize("case", ("prefetch_off", "pins_off", "rocm", "windows", "native"))
+def test_only_wsl2_with_the_block_prefetcher_stages(monkeypatch, case):
+    _kernel(monkeypatch, NATIVE if case == "native" else WSL2)
     monkeypatch.setattr(dm, "host_pinning_allowed", lambda device = None: True)
     if case == "prefetch_off":
         monkeypatch.setenv(op.ASYNC_PREFETCH_ENV, "0")
@@ -245,15 +242,6 @@ def test_staging_needs_the_block_prefetcher_and_a_pinned_window(monkeypatch, cas
         monkeypatch.setattr(dm.sys, "platform", "win32")
         monkeypatch.setenv(dm.WINDOWS_PIN_STREAMED_ENV, "0")
     assert dm.torchao_stream_staged() is False
-
-
-def test_native_linux_pins_before_the_placement_where_ram_allows(monkeypatch):
-    """Both kernels may stage, but only WSL2 leaves a denoiser that fits host RAM unpinned."""
-    monkeypatch.setattr(dm, "host_pinning_allowed", lambda device = None: True)
-    _kernel(monkeypatch, NATIVE)
-    assert dm.torchao_stream_staged() is True and dm._wsl2_stages_int8() is False
-    _kernel(monkeypatch, WSL2)
-    assert dm._wsl2_stages_int8() is True
 
 
 class _Stream:

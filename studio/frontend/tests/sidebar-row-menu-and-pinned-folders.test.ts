@@ -311,6 +311,12 @@ test("the project page edits through the same dialog the sidebar opens", async (
   );
 });
 
+test("a folder without chats opens project home, a closed one once its chats have loaded", () => {
+  assert.match(APP_SIDEBAR, /return Boolean\(pages\?\.loaded && !pages\.error\) && !sortedChatsByProjectId\.get\(projectId\)\?\.length;/);
+  assert.match(APP_SIDEBAR, /if \(!expanded && !atHome\) setHomeIfEmptyId\(project\.id\);/);
+  assert.match(APP_SIDEBAR, /if \(isFolderEmpty\(homeIfEmptyId\)\) openProject\(homeIfEmptyId\);/);
+});
+
 // In one-list mode its chats are already Recents rows, so expanding would draw them twice.
 test("a pinned folder in one list is a way in, not a second copy of its chats", () => {
   assert.match(
@@ -324,7 +330,7 @@ test("a pinned folder in one list is a way in, not a second copy of its chats", 
   );
   assert.match(
     APP_SIDEBAR,
-    /if \(listsChats\) toggleProjectCollapsed\(project\.id\);\n\s*else openProject\(project\.id\);/,
+    /if \(!listsChats \|\| \(expanded && !atHome && isFolderEmpty\(project\.id\)\)\) \{\n\s*openProject\(project\.id\);/,
   );
   for (const gated of [
     /\{expanded && \(\n\s*<ProgressiveRows\n\s*items=\{visibleChats\}/,

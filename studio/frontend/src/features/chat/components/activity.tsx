@@ -213,6 +213,8 @@ const ROW =
 const ROW_BUTTON =
   "peer flex min-h-menu-row min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none";
 
+const OPEN_CORNERS = "rounded-sm";
+
 function Elapsed({ id }: { id: string }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -263,7 +265,12 @@ function Detail({ item }: { item: Item }) {
       ) : null}
       {receipt ? (
         <div className="max-h-80 overflow-auto rounded-sm bg-muted/50">
-          <DiffView diff={output} name={item.subject} wrap={true} className="py-0" />
+          <DiffView
+            diff={output}
+            name={item.subject}
+            wrap={true}
+            className="py-0"
+          />
         </div>
       ) : output ? (
         <pre className="max-h-60 overflow-auto rounded-sm bg-muted/50 px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground/80 select-text">
@@ -281,13 +288,13 @@ const Row = memo(function Row({ item, tr }: { item: Item; tr: ActivityTranslate 
   const expandable = Boolean(item.detail);
   return (
     <li className="flex flex-col" data-activity-row={item.state}>
-      <div className={ROW}>
+      <div className={cn(ROW, open && OPEN_CORNERS)}>
         <button
           type="button"
           aria-expanded={expandable ? open : undefined}
           onClick={expandable ? () => setOpen(item.id, !open) : item.open}
           onMouseEnter={titleWhenCut(text)}
-          className={ROW_BUTTON}
+          className={cn(ROW_BUTTON, open && OPEN_CORNERS)}
         >
           <StateIcon item={item} />
           <span
@@ -486,6 +493,12 @@ function useActivityItems(chat: string): Item[] {
     }
     return items;
   }, [tools, runId, runStatus, runTitle, runMessageId, sideRunning, t]);
+}
+
+export function useFinishedSteps(): { finished: number; failed: number } {
+  const items = useActivityItems(useBrowserStore((state) => state.chat));
+  const { finished, failed } = arrangeActivity(items, NONE);
+  return { finished: finished.length, failed };
 }
 
 const GROUP_LABEL = "px-3 text-ui-12 font-medium text-muted-foreground";

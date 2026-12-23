@@ -1272,7 +1272,12 @@ _BLOCK_SWAP_PLANNER_KEYS = (
 
 
 # What the last resolve_auto_block_swap planned that the loaded model must carry to get_peft_model.
-_LAST_AUTO_PLAN = {"expert_lora_note": None, "expert_lora_rank": None, "plan": None}
+_LAST_AUTO_PLAN = {
+    "expert_lora_note": None,
+    "expert_lora_rank": None,
+    "plan": None,
+    "prefetch_depth": None,
+}
 
 
 def expert_lora_shortfall_note(plan):
@@ -1304,6 +1309,23 @@ def auto_block_swap_last_plan():
     return _LAST_AUTO_PLAN.get("plan")
 
 
+def auto_block_swap_last_depth():
+    return _LAST_AUTO_PLAN["prefetch_depth"]
+
+
+def _plan_with_fewest_slots(plan_block_swap, *args, **kwargs):
+    """Retry with one layer fetched ahead only when the default depth is refused: one slot less, but slower steps."""
+    try:
+        return plan_block_swap(*args, **kwargs), None
+    except Exception as error:
+        if type(error).__name__ != "DeviceMapInfeasible" or "prefetch_depth" in kwargs:
+            raise
+        try:
+            return plan_block_swap(*args, **{**kwargs, "prefetch_depth": 1}), 1
+        except Exception:
+            raise error from None
+
+
 def resolve_auto_block_swap(
     device_map,
     model_name,
@@ -1333,6 +1355,7 @@ def resolve_auto_block_swap(
     _LAST_AUTO_PLAN["expert_lora_note"] = None
     _LAST_AUTO_PLAN["expert_lora_rank"] = None
     _LAST_AUTO_PLAN["plan"] = None
+    _LAST_AUTO_PLAN["prefetch_depth"] = None
 
     if skip_reason is not None:
         return _none(skip_reason)
@@ -1423,7 +1446,8 @@ def resolve_auto_block_swap(
             plan_block_swap, model_name, max_memory, max_seq_length, {**options, **config_kwargs}
         )
         return 0, device_map, needed or None
-    plan = plan_block_swap(
+    plan, _LAST_AUTO_PLAN["prefetch_depth"] = _plan_with_fewest_slots(
+        plan_block_swap,
         model_name,
         max_memory = max_memory,
         seq_len = max_seq_length,
@@ -1435,6 +1459,10 @@ def resolve_auto_block_swap(
         "Unsloth: "
         + plan.describe().splitlines()[0].replace("block swap:", "offload_layers = 'auto':")
     )
+    if _LAST_AUTO_PLAN["prefetch_depth"] is not None:
+        print(
+            "Unsloth: offload_layers = 'auto': memory is tight, so one layer is fetched ahead instead of two."
+        )
     note = expert_lora_shortfall_note(plan)
     if note is not None:
         _LAST_AUTO_PLAN["expert_lora_note"] = note
@@ -1539,9 +1567,13 @@ def _plan_host_tables(plan_block_swap, model_name, max_memory, seq_len, options)
 
     def plan(**extra):
         try:
-            return plan_block_swap(
-                model_name, max_memory = max_memory, seq_len = seq_len, **{**options, **extra}
-            )
+            return _plan_with_fewest_slots(
+                plan_block_swap,
+                model_name,
+                max_memory = max_memory,
+                seq_len = seq_len,
+                **{**options, **extra},
+            )[0]
         except DeviceMapInfeasible:
             return None
 

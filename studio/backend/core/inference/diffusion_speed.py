@@ -2080,12 +2080,13 @@ def _rocm_fused_vae_planned(pipe: Any) -> bool:
 
 def _vae_decode_compile_allowed(pipe: Any, speed_mode: str) -> bool:
     """U-Nets always; DiTs only in max mode or when the env forces it; never for a VAE with an attention head wider
-    than 256 on Windows ROCm, where compiled decode skips the routing that keeps it off the broken fused kernels."""
+    than 256 where ROCm computes it wrong: compiled decode skips the routing that keeps it off those fused kernels."""
     if _fused_vae_planned(pipe) or _rocm_fused_vae_planned(pipe):
         return False
-    from .diffusion_vae_attn_chunked import vae_has_untrusted_head, windows_rocm
+    from .diffusion_vae_attn_chunked import rocm_wide_heads_untrusted, vae_has_untrusted_head
 
-    if windows_rocm() and vae_has_untrusted_head(getattr(pipe, "vae", None)):
+    vae = getattr(pipe, "vae", None)
+    if rocm_wide_heads_untrusted(getattr(vae, "device", None)) and vae_has_untrusted_head(vae):
         return False
     if _denoiser_unet(pipe) is not None:
         return True

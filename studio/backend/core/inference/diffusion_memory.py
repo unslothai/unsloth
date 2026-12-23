@@ -2515,8 +2515,8 @@ def torchao_offload_plan(
     """Placement a torchao ``scheme`` denoiser survives under ``plan``, or None (sequential offload: never measured).
     ``reclaimable_host_mib``: host RAM the outgoing pipeline frees before this one pins. ``streamed_mib``: what of the
     denoiser streams (``streamed_denoiser_mib``), so a host too small to pin it whole pins that part only. ``staged``:
-    the caller reads the denoiser from its hosted file, so blocks the host cannot pin may stream unpinned
-    (``torchao_stream_staged``)."""
+    the caller reads the denoiser from its hosted file, so it also takes a stream with no up-front pin where
+    ``torchao_stream_staged`` (WSL2) or ``torchao_stream_unpinned`` (native) runs one."""
     if plan_keeps_transformer_resident(plan):
         return plan
     policy = getattr(plan, "offload_policy", OFFLOAD_NONE)
@@ -2535,7 +2535,7 @@ def torchao_offload_plan(
         whole = _low_vram_whole_module(plan)
         if whole is not None and _model_offload_fits_quantised(whole):
             return whole
-        if not (streams and staged and _plan_on_discrete_cuda(plan) and torchao_stream_staged()):
+        if not (streams and staged and _plan_on_discrete_cuda(plan) and torchao_stream_unpinned()):
             return None
         return _partial_pin_plan(plan if policy != OFFLOAD_MODEL else torchao_streaming_plan(plan))
     if policy != OFFLOAD_MODEL:
@@ -2547,13 +2547,31 @@ def torchao_offload_plan(
 STAGED_TORCHAO_STREAM_ENV = "UNSLOTH_DIFFUSION_STAGED_TORCHAO_STREAM"
 
 
-def torchao_stream_staged(device: Any = None) -> bool:
-    """Whether torchao denoiser blocks that host RAM cannot pin may stream from pageable memory: the block prefetcher
-    copies each one through its bounded pinned window (``GroupPrefetcher._bound_staging``), as it does for the bf16
-    blocks loaded otherwise, which are twice the bytes. NVIDIA cards. WSL2 stages also after it refused to pin."""
+def torchao_stream_staged() -> bool:
+    """Whether torchao denoiser blocks may stream from pageable host memory: the block prefetcher copies each one
+    through its bounded pinned window (``GroupPrefetcher._bound_staging``), as it does for the bf16 blocks loaded
+    otherwise, which are twice the bytes. Only on WSL2 with an NVIDIA card, for what it does not let Studio pin."""
     if (
         _env_off(STAGED_TORCHAO_STREAM_ENV)
         or _env_off(GROUP_OFFLOAD_PIN_ENV)
+        or not _streaming_prefetch_enabled()
+        or not host_pinning_allowed()
+    ):
+        return False
+    from .diffusion_offload_prefetch import async_prefetch_enabled
+
+    return async_prefetch_enabled() and _is_wsl2_nvidia()
+
+
+def torchao_stream_unpinned(device: Any = None) -> bool:
+    """``torchao_stream_staged`` for native Windows and Linux with an NVIDIA card: blocks that fit host RAM pin as
+    before, only the ones that do not stream from the mapped file."""
+    if (
+        _is_wsl2()
+        or _env_off(STAGED_TORCHAO_STREAM_ENV)
+        or _env_off(PARTIAL_DENOISER_PIN_ENV)
+        or (os.environ.get(GROUP_OFFLOAD_PIN_ENV) or "").strip()
+        or _pinned_memory_capped()
         or not _streaming_prefetch_enabled()
         or not host_pinning_allowed(device)
     ):
@@ -2561,20 +2579,7 @@ def torchao_stream_staged(device: Any = None) -> bool:
     from .diffusion_offload_prefetch import async_prefetch_enabled
 
     torch = sys.modules.get("torch")
-    if not async_prefetch_enabled() or (torch is not None and is_rocm_torch(torch)):
-        return False
-    if _is_wsl2():
-        return True
-    return (
-        not _env_off(PARTIAL_DENOISER_PIN_ENV)
-        and not (os.environ.get(GROUP_OFFLOAD_PIN_ENV) or "").strip()
-        and not _pinned_memory_capped()
-    )
-
-
-def _wsl2_stages_int8() -> bool:
-    """WSL2 with RAM for the whole host copy: nothing pins before the placement, whatever the plan expected."""
-    return _is_wsl2() and torchao_stream_staged()
+    return async_prefetch_enabled() and not (torch is not None and is_rocm_torch(torch))
 
 
 def _plan_on_discrete_cuda(plan: Any) -> bool:
@@ -2601,8 +2606,8 @@ def _torchao_stream_pinnable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
 
 
 def _torchao_stream_stageable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
-    """``_wsl2_stages_int8``, and the pageable host copy fits the same share of free host RAM a pin has to fit."""
-    if not _wsl2_stages_int8():
+    """``torchao_stream_staged``, and the pageable host copy fits the same share of free host RAM a pin has to fit."""
+    if not torchao_stream_staged():
         return False
     try:
         est = plan.estimates
@@ -2706,7 +2711,7 @@ def _mark_partial_denoiser_pins(pipe: Any, modules: Iterable[Any], device: Any) 
     if (
         not getattr(pipe, _PARTIAL_PIN_ATTR, False)
         or not modules
-        or not (_partial_denoiser_pin_supported(device) or torchao_stream_staged(device))
+        or not (_partial_denoiser_pin_supported(device) or torchao_stream_unpinned(device))
     ):
         return False
     if not all(
@@ -2876,7 +2881,7 @@ def _torchao_group_offload_kwargs(
         if (
             kwargs.get("offload_type") == "block_level"
             and not _WSL2_VIDEO_LOAD.is_set()
-            and _wsl2_stages_int8()
+            and torchao_stream_staged()
         ):
             return kwargs
     safe = {
@@ -10777,7 +10782,7 @@ def _pins_int8_later(module: Any) -> bool:
         bool(classes)
         and classes <= _TORCHAO_STREAM_SAFE_CLASSES
         and not _WSL2_VIDEO_LOAD.is_set()
-        and _wsl2_stages_int8()
+        and torchao_stream_staged()
     )
 
 
