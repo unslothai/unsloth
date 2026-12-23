@@ -2685,9 +2685,9 @@ def _auto_bos_gap(tokenizer, text = "<|im_start|>user\nA<|im_end|>\n"):
 # Caller text is spliced into Jinja '...' / "..." literals: a bare quote closes the literal, a
 # backslash reads as an escape, and \r becomes \n before unescaping.
 def _choose_ollama_modelfile(tokenizer, mapped):
-    """`mapped` (the base model's Modelfile), unless the tokenizer's stock chat template uses other turns (#25268)."""
-    # Match the tail: get_chat_template prepends a BOS or role mapping and fills in the system message.
-    # Reading chat_template, not only _ollama_modelfile, also covers a tokenizer reloaded from a checkpoint.
+    """The base model's `mapped` Modelfile, unless the tokenizer's stock chat template has other turns."""
+    # Tail match: get_chat_template prepends text and fills in the system message, and a reloaded
+    # tokenizer has only its chat_template.
     stock = [
         modelfile
         for template, _, _, modelfile in CHAT_TEMPLATES.values()
