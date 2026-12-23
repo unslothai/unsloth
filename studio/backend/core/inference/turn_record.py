@@ -164,6 +164,16 @@ class _Line(NamedTuple):
         return len(self.shared or max(self.short, self.page, key = len)) + 6
 
 
+class _Fitted(NamedTuple):
+    made: list[dict]
+    prompt: list[dict]
+    cost: int
+    # Whether it names every removed call, and how many quotes it has and lacks.
+    every: bool
+    quotes: int
+    missing: bool
+
+
 def token_budget(prompt_target: int) -> int:
     return min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
 
@@ -614,12 +624,15 @@ def _standing_out(units: list[_Unit]) -> list[_Unit]:
     if not unusual or sorted(unusual.values())[len(unusual) // 2] > _ALIKE_MOST:
         return []
     found = sorted((-value, order) for order, value in unusual.items() if value >= _STANDS_OUT)
-    # One from each result first: all of a result of another kind, a search before a walk, stands out.
+    # One from each result first, and last what stands out as a whole: a search before a walk.
+    passages = Counter(units[order].source for order in unusual)
+    standing = Counter(units[order].source for _, order in found)
     nth: Counter = Counter()
     turns = []
     for place, (_, order) in enumerate(found):
         source = units[order].source
-        turns.append((nth[source], place, units[order]))
+        whole = 2 * standing[source] > max(4, passages[source])
+        turns.append((whole, nth[source], place, units[order]))
         nth[source] += 1
     return [unit for *_, unit in sorted(turns)][:64]
 
@@ -690,8 +703,11 @@ def _said_again(text: str, above: str) -> str:
 
 
 def _label(unit: _Unit, lines: list[_Line], named: set[int]) -> str:
-    line = lines[unit.source]
-    name = "" if unit.source in named else f". {line.page or line.brief}"
+    line, name = lines[unit.source], ""
+    if unit.source not in named:
+        folder = line.shared and line.page.removesuffix(line.shared[1:]) + "/"
+        near = folder and any(lines[index].page.startswith(folder) for index in named)
+        name = f". {line.shared if near else line.page or line.brief}"
     where = f", character {unit.where}" if unit.where is not None else ""
     return f"{unit.source + 1}{name}{where}"
 
@@ -1034,16 +1050,16 @@ class _Draft:
         )
         focus = self.wanted | _features(doing[:8000])
 
-        def compose(chars: float, brief: bool) -> tuple[list[str], bool, int]:
+        def compose(chars: float, brief: bool) -> tuple[list[str], bool, int, bool]:
             for part in _LIST_PARTS:
-                texts, every, missing, quotes = compose_with(chars, chars * part, brief)
-                if not missing or brief:
+                told = compose_with(chars, chars * part, brief)
+                if brief or not told[-1]:
                     break
-            return texts, every, quotes
+            return told
 
         def compose_with(
             chars: float, calls: float, brief: bool
-        ) -> tuple[list[str], bool, bool, int]:
+        ) -> tuple[list[str], bool, int, bool]:
             older = lines[: notes.last]
             listed = notes.listed(calls)
             if brief:
@@ -1084,18 +1100,18 @@ class _Draft:
             left = chars - _size(notes.texts(listed, *parts)) - len(_OVERVIEW) - 1
             if not brief and not recent and not unusual and left >= _RECENT_MIN_CHARS:
                 parts[2] = _overview(units, picked, left)
-            left = chars - _size(notes.texts(listed, *parts))
-            listed = _more_listed(older, listed, left)
+            # Not while a quote has no room: names can take more tokens than guessed.
+            if not missing:
+                left = chars - _size(notes.texts(listed, *parts))
+                listed = _more_listed(older, listed, left)
             every = len(listed) == len(older)
-            return notes.texts(listed, *parts), every, missing, len(picked) + len(others)
+            return notes.texts(listed, *parts), every, len(picked) + len(others), missing
 
-        def fit(
-            room: int, brief: bool = False
-        ) -> Optional[tuple[list[dict], list[dict], int, bool, int]]:
+        def fit(room: int, brief: bool = False) -> Optional[_Fitted]:
             chars = room * _CHARS_PER_TOKEN
             best, longest = None, 0
             for _ in range(6):
-                texts, every, quotes = compose(chars, brief)
+                texts, *has = compose(chars, brief)
                 made = notes.messages(texts)
                 candidate = [*projected[:at], *made, *projected[at:]]
                 try:
@@ -1106,7 +1122,7 @@ class _Draft:
                 if 0 < cost <= tokens + room:
                     grown = best is not None
                     if size > longest:
-                        best, longest = (made, candidate, cost, every, quotes), size
+                        best, longest = _Fitted(made, candidate, cost, *has), size
                     if grown or brief or size < 0.8 * chars or used > 0.85 * room:
                         break
                     chars *= 0.95 * room / used
@@ -1117,16 +1133,17 @@ class _Draft:
             return best
 
         best = fit(room)
-        if most > room and not (best and best[3]):
-            fuller = fit(most, brief = True)
-            # The name of each call is not worth a quote.
-            if fuller and fuller[3] and (not best or fuller[4] >= best[4]):
-                best = fuller
+        if most > room and not (best and best.every and not best.missing):
+            # What the calls returned counts before their names.
+            wider = [fit(most)] if best is None or best.missing else []
+            named = fit(most, brief = True)
+            options = [best, *wider, named if named and named.every else None]
+            worth = lambda option: (option.quotes, option.every, -option.cost)
+            best = max(filter(None, options), key = worth, default = None)
         if best is None:
             return projected, tokens
-        made, candidate, cost, *_ = best
-        self.record._keep(made)
-        return candidate, cost
+        self.record._keep(best.made)
+        return best.prompt, best.cost
 
 
 __all__ = ["TurnRecord", "recall_budget", "room_for", "token_budget"]
