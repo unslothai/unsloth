@@ -4253,7 +4253,6 @@ function VideoGenerator({
   const ejecting = useRef(false);
   const handleEject = useCallback(() => ejectWithToast(ejecting, handleUnload), [handleUnload]);
 
-  // A stopped load ends at its next check, so the unload can take a few seconds: the button says so meanwhile.
   const [stoppingLoad, setStoppingLoad] = useState(false);
   // Cancelling a load IS the unload; only cache remains, so reloading resumes.
   const handleCancelLoad = useCallback(async () => {

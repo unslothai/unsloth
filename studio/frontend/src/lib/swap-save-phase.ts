@@ -5,7 +5,6 @@
 
 export const SAVING_CHAT_CONTEXT = "saving_chat_context";
 
-/** Video only: a load that was stopped before this one still holds its memory. */
 export const WAITING_FOR_PREVIOUS_LOAD = "waiting_for_previous_load";
 
 /** onSaving fires per saving tick; stop() is idempotent and drops an in-flight read. */

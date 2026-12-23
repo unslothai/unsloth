@@ -2868,7 +2868,6 @@ class _VideoLoadingState:
     fetch_plan: dict[str, "_PlannedFetch"] = field(default_factory = dict)
     # Dead ``<key>.<8 hex>.incomplete`` sizes when a plan first named the file; a re-plan only adds entries.
     incomplete_baseline: dict[str, int] = field(default_factory = dict)
-    # Everything is on disk, but the load stopped before this one still holds its memory.
     waiting: bool = False
 
 
@@ -8371,7 +8370,6 @@ class VideoLoadStopped(RuntimeError):
     """This load was stopped or replaced. Best-effort handlers inside a load must let it through."""
 
 
-# How long the Stop request waits for the load it stopped, and the next load for that one, to give its memory back.
 VIDEO_STOP_WAIT_S = 10.0
 VIDEO_NEXT_LOAD_WAIT_S = 300.0
 
@@ -8393,7 +8391,7 @@ def _leaves_load_assembly(run_load: Callable[..., None]) -> Callable[..., None]:
 class VideoBackend:
     """One loaded video pipeline; loads swap it atomically (same model as images)."""
 
-    # The one load reading weights into memory: (its token, its thread). The next load and the Stop request wait for it.
+    # (token, thread) of the load reading weights; the next load and Stop wait for it.
     _assembly_owner: Optional[tuple[Optional[int], int]] = None
 
     def __init__(self) -> None:
@@ -8996,8 +8994,7 @@ class VideoBackend:
         return self.status()
 
     def _enter_load_assembly(self, token: Optional[int], cancel_event: Any) -> None:
-        """Wait until an earlier load that was stopped has given its memory back: two MiniMax-H3 loads at once ran
-        a 128 GB PC out of memory. Raises when this load is stopped meanwhile, or after VIDEO_NEXT_LOAD_WAIT_S."""
+        """Wait for a stopped load to free its memory: two H3 loads at once ran a 128 GB PC out of memory."""
         deadline = time.monotonic() + VIDEO_NEXT_LOAD_WAIT_S
         waited = False
         with self._assembly_changed:
@@ -9033,7 +9030,7 @@ class VideoBackend:
             return
         try:
             if token != self._load_token:
-                # Stopped: nothing of it was committed, and its modules, hooks and offload groups are reference cycles.
+                # Stopped: nothing was committed, but its modules and hooks are reference cycles that only gc frees.
                 import gc
 
                 gc.collect()
@@ -9041,7 +9038,7 @@ class VideoBackend:
                 release_pinned_host_memory()
                 reclaim_host_memory(logger = logger)
                 logger.info("video.load_stopped: the stopped load gave its memory back")
-        except Exception as exc:  # noqa: BLE001 -- cleanup is best effort, the slot must still be handed on
+        except Exception as exc:  # noqa: BLE001 -- best effort
             logger.warning("video.load_stopped: cleanup failed: %s", exc)
         finally:
             with self._assembly_changed:
@@ -9049,8 +9046,7 @@ class VideoBackend:
                 self._assembly_changed.notify_all()
 
     def stopped_load_running(self) -> bool:
-        """A load that was stopped is still giving its memory back. The Stop request polls this after its unload(); it
-        is not part of unload(), because a chat or image load that evicts the video model must not wait here."""
+        """Whether a stopped load still holds memory. Kept out of unload() so an evicting load never waits."""
         owner = self._assembly_owner
         return owner is not None and owner[0] is not None and owner[0] != self._load_token
 
@@ -15858,7 +15854,6 @@ class VideoBackend:
         )
 
         def stop_check() -> None:
-            # Called between the parts of this load: a stopped one must not go on filling the card and system RAM.
             if _load_token is None or _load_token == self._load_token:
                 return
             stop_background_pins(pipe)
@@ -15868,7 +15863,7 @@ class VideoBackend:
             self._raise_if_video_load_superseded(_load_token)
 
         stop_check()
-        # This load's own event (checked just above): a later load replaces self._cancel_event.
+        # This load's own event: a later load replaces self._cancel_event.
         stop_event = self._cancel_event if _load_token is not None else None
         transformer_quant_engaged: Optional[str] = None
         transformer_quant_reason = "released bfloat16 components"

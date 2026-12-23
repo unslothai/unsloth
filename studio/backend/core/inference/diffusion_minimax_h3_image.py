@@ -5643,10 +5643,7 @@ def load_hosted_prequant_transformer(
 
     The checkpoint is Studio's prequant container over the diffusers-layout model INCLUDING ``pdd_proj_out.*``, with a
     curve-form or table-form AdaLN that ``h3_image_prepare_prequant_model`` installs on the skeleton before the state
-    dict is assigned. Nothing is fetched unless ``hosted_prequant_available`` finds the file.
-
-    Reading it out of system memory raises unless the released shards are on disk (``dense_cached``): they are never
-    downloaded for that."""
+    dict is assigned. Out of system memory it raises unless ``dense_cached`` (shards on disk, never downloaded for that)."""
     from .video_minimax_h3_te import H3HostMemoryError, h3_host_memory_error
     try:
         from .diffusion_families import (

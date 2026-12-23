@@ -1395,8 +1395,7 @@ async def unload_video_model(
             return MediaUnloadOutcome(unloaded = False, outcome = outcome)
     else:
         status_dict = await asyncio.to_thread(backend.unload, **unload_kwargs)
-    # A stopped load ends at its next check: answer once its memory is back, so "stopped" is true. Bounded (one
-    # component read from a slow disk cannot be interrupted), and on the event loop, so quitting Studio joins no thread.
+    # Answer once the stopped load's memory is back, so "stopped" is true; bounded, as a read cannot be interrupted.
     from core.inference.video import VIDEO_STOP_WAIT_S
 
     stopped_load_running = getattr(backend, "stopped_load_running", None)

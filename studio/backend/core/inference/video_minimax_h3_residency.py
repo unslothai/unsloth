@@ -790,7 +790,6 @@ class H3Residency:
         self.compact_pending = False
         # video_minimax_h3_te.H3TeDeviceShare
         self.te_share: Any = None
-        # stop_check(): raises once the load that is placing the blocks was stopped (set for the load only)
         self.stop_check: Any = None
 
     @property

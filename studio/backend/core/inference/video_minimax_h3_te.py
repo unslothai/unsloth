@@ -477,8 +477,7 @@ def _validate_comfy_quant(blob: Any, name: str) -> None:
 
 
 class H3HostMemoryError(RuntimeError):
-    """An int8 part of MiniMax-H3 did not fit system memory: raised instead of the usual None, because the 16-bit files
-    the caller would fall back to need more."""
+    """An int8 MiniMax-H3 part ran out of system memory: raised instead of None, since the 16-bit fallback needs more."""
 
 
 def h3_host_memory_error(part: str, dense_gb: float, exc: BaseException) -> H3HostMemoryError:

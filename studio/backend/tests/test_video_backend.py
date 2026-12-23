@@ -719,7 +719,6 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     # A CLASS named as diffusers names it: the cache layer matches on type(...).__name__.
     diffusers.FirstBlockCacheConfig = FirstBlockCacheConfig
 
-    # It asks the real torch about its kernels; this fake has none.
     monkeypatch.setattr("core.inference.diffusion_sdpa_pin.install", lambda: None)
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)

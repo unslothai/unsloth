@@ -122,8 +122,7 @@ def is_oom_error(exc: BaseException) -> bool:
 
 
 def is_host_memory_error(exc: BaseException) -> bool:
-    """System RAM or the Windows page file ran out (never a GPU OOM), walking the cause chain. ``os error 1455`` is
-    matched by number: Windows translates the text."""
+    """System RAM or the Windows page file ran out, never a GPU OOM. Match 1455 by number; Windows translates the text."""
     seen = set()
     cur: Optional[BaseException] = exc
     while cur is not None and id(cur) not in seen:

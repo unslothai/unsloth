@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A load that was stopped can hold its memory for a few seconds: the page says so on the button and, for the next
-// load, on its toast.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -20,7 +17,6 @@ test("the Video page names both waits", () => {
   const page = readSrc("features/video/video-page.tsx");
   assert.match(page, /p\.phase === WAITING_FOR_PREVIOUS_LOAD\) \{\s*return \{\s*title: "Waiting for the previous load to stop…"/);
   assert.match(page, /stoppingLoad && busy === "unloading"/);
-  // A page opened during the wait resumes tracking that load.
   assert.match(page, /p\.phase === "finalizing" \|\| p\.phase === WAITING_FOR_PREVIOUS_LOAD\) \{\s*setBusy\("loading"\)/);
 });
 

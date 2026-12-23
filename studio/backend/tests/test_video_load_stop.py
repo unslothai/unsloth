@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stop during a video load: the load ends at its next check, the next load and the Stop request wait for it, and an int8 part
-that runs out of system memory never pulls the 16-bit files instead."""
-
 from __future__ import annotations
 
 import sys
@@ -35,8 +32,6 @@ PAGEFILE = "Die Auslagerungsdatei ist zu klein, um diesen Vorgang durchzufuehren
 
 
 class _SlowLoads:
-    """A load_pipeline that holds "memory" from its start until ``let_go`` is set, as one uninterruptible read does."""
-
     def __init__(self, backend) -> None:
         self.backend = backend
         self.inside = 0
@@ -100,7 +95,6 @@ def test_the_next_load_waits_until_the_stopped_one_let_go(slow):
     first = _worker(backend, 1)
     assert loads.started[1].wait(20)
     backend.unload()
-    # unload() moved the token on: the next load is number 2 there and here.
     second = _worker(backend, 2)
     assert not loads.started[2].wait(1.0), "the second load started beside the stopped one"
     loads.let_go.set()
@@ -222,9 +216,6 @@ def test_a_failed_load_hands_the_slot_on(slow, monkeypatch):
     assert seen == [2]
 
 
-# ── the MiniMax-H3 loader ───────────────────────────────────────────────────
-
-
 def _load_h3(backend, **overrides):
     diffusers = sys.modules["diffusers"]
     diffusers.ComponentsManager = _FakeComponentsManager
@@ -312,9 +303,6 @@ def test_a_stop_ends_the_block_by_block_placement(monkeypatch):
     residency.stop_check = None
     residency.apply(False, 10)
     assert placed == [0, 1, 2, *range(10)]
-
-
-# ── int8 parts that run out of system memory ────────────────────────────────
 
 
 @pytest.mark.parametrize(

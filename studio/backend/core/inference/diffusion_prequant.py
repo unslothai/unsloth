@@ -2449,8 +2449,7 @@ def load_prequantized_transformer(
     always installed: a miss renders wrong pixels silently.
 
     Returns None on any problem so the caller quantises dense; never raises for a missing artifact.
-    ``on_host_memory_error(exc)``: the error to raise instead when the read ran out of system memory, for a caller
-    whose dense fallback is larger still.
+    ``on_host_memory_error(exc)``: raised instead on system-memory exhaustion, for a caller whose dense fallback is bigger.
     """
     _LAST_FAILURE.text = None
     try:
