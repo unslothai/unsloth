@@ -15815,7 +15815,9 @@ class VideoBackend:
             if ltx25_client is not None:
                 from .diffusion_memory import request_background_module_pins
                 from .video_ltx25 import encoder_host_copy_mib
-                request_background_module_pins(pipe, encoder_host_copy_mib(ltx25_client.config))
+
+                encoder = getattr(ltx25_client, "config", None)
+                request_background_module_pins(pipe, encoder_host_copy_mib(encoder))
             offload_policy, vae_tiling = apply_memory_plan(
                 pipe,
                 plan,
