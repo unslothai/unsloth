@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextvars
+import errno
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Optional
 
@@ -115,6 +116,33 @@ def is_oom_error(exc: BaseException) -> bool:
         if any(klass.__name__.startswith("OutOfMemory") for klass in type(cur).__mro__):
             return True
         if "out of memory" in str(cur).lower():
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def is_host_memory_error(exc: BaseException) -> bool:
+    """System RAM or the Windows page file ran out, never a GPU OOM. Match 1455 by number; Windows translates the text."""
+    seen = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, MemoryError) or getattr(cur, "winerror", None) == 1455:
+            return True
+        if isinstance(cur, OSError) and cur.errno == errno.ENOMEM:
+            return True
+        text = str(cur).lower()
+        # An ImportError "cannot allocate memory in static TLS block" is the loader, not RAM.
+        if not isinstance(cur, ImportError) and any(
+            mark in text
+            for mark in (
+                "os error 1455",
+                "error code: <1455>",
+                "paging file is too small",
+                "defaultcpuallocator",
+                "cannot allocate memory",
+            )
+        ):
             return True
         cur = cur.__cause__ or cur.__context__
     return False

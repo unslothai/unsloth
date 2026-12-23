@@ -336,13 +336,13 @@
  },
  "flags": {
   "anima": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": false,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
   },
   "chroma": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": false,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
@@ -430,7 +430,7 @@
    "vae_fused_encoder": true
   },
   "hidream-i1": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": false,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
@@ -454,13 +454,13 @@
    "vae_fused_encoder": true
   },
   "ideogram-4": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": false,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
   },
   "ideogram-4.6": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": false,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
@@ -484,7 +484,7 @@
    "vae_fused_encoder": true
   },
   "lumina-2": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": false,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
@@ -496,7 +496,7 @@
    "vae_fused_encoder": true
   },
   "minimax-h3-image": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": false,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
@@ -531,7 +531,7 @@
    "vae_fused_encoder": true
   },
   "qwen-image-2.1": {
-   "cudnn_benchmark": true,
+   "cudnn_benchmark": false,
    "filter_reduction_configs": true,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true

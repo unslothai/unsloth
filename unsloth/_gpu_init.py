@@ -558,6 +558,7 @@ from .import_fixes import (
     patch_peft_lora_only_bias,
     fix_peft_stale_torchao_import_error,
     fix_peft_torchao_missing_tensor_subclass,
+    fix_transformers_torchao_buffer_init,
     patch_accelerate_recursively_apply,
 )
 
@@ -673,6 +674,7 @@ patch_peft_lora_only_bias()
 fix_peft_stale_torchao_import_error()
 # peft.tuners.lora.model imported dispatch_torchao by value, so both copies must be replaced.
 fix_peft_torchao_missing_tensor_subclass()
+fix_transformers_torchao_buffer_init()
 # After the PEFT import shims above: on an import failure the guard would silently not install.
 patch_peft_bin_load_old_torch()
 patch_accelerate_recursively_apply()
@@ -739,6 +741,7 @@ del patch_peft_shared_active_adapter
 del patch_peft_lora_only_bias
 del fix_peft_stale_torchao_import_error
 del fix_peft_torchao_missing_tensor_subclass
+del fix_transformers_torchao_buffer_init
 del patch_accelerate_recursively_apply
 
 # Torch 2.4 has including_emulation
