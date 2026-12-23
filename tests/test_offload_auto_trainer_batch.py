@@ -130,6 +130,21 @@ def test_a_batch_that_never_fits_is_refused_before_anything_moves():
     assert not state.extended and not state.removed
 
 
+@pytest.mark.parametrize("name, refused", [("SFTTrainer", 13), ("DPOTrainer", 7)])
+def test_a_dataset_shorter_than_the_batch_is_one_smaller_batch(name, refused):
+    # 11 GiB free with every layer that can move swapped: 0.85 of 12 rows fits, of 13 not.
+    for count in (refused - 1, refused):
+        ns, state, model = _loaded(free = 3 * GIB, swapped = 3)
+        data = _rows(*[2048] * count)
+        trainer = _named(name, model, batch_size = 64, train_dataset = data)
+        if count == refused:
+            with pytest.raises(RuntimeError, match = "cannot fit per_device_train_batch_size = 64"):
+                ns["replan_auto_offload_for_trainer"](trainer)
+        else:
+            ns["replan_auto_offload_for_trainer"](trainer)
+            assert len(model._unsloth_block_swap.indices) == 11
+
+
 def test_auto_find_batch_size_is_left_to_lower_the_batch():
     ns, state, model = _loaded(free = 5 * GIB, swapped = 3)
     trainer = _trainer(model, batch_size = 16, train_dataset = _rows(*[2048] * 20))

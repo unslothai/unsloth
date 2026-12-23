@@ -16882,6 +16882,9 @@ def replan_auto_offload_for_trainer(trainer):
             seq_len = longest
             shorter, _ = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
             reserve = min(reserve, shorter + buckets)
+        # A dataset shorter than the batch is one smaller batch.
+        count = getattr(getattr(trainer, "train_dataset", None), "num_rows", None) or batch_size
+        train_rows = min(train_rows, count * (train_rows // batch_size))
         # The load-time plan never refused: only a batch it did not know can be. auto_find_batch_size lowers its own.
         if (
             training_step_bytes is not None
