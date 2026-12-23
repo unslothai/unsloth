@@ -511,7 +511,8 @@ def _installed(
 def test_fp16_weights_are_the_default_for_measured_families(monkeypatch):
     monkeypatch.delenv(te32.TE_FP32_ENV, raising = False)
     on = {f.name for f in families._FAMILIES if te32.te_compute_mode(f) == te32.MODE_FP16}
-    assert on == {"flux.2-klein"} and _family("flux.2-klein").te_fp16_weights == (2560,)
+    assert on == {"flux.2-klein", "z-image"}
+    assert all(_family(name).te_fp16_weights == (2560,) for name in on)
     assert all(f.te_fp32_compute for f in families._FAMILIES if f.te_fp16_weights)
     klein, moss = _family("flux.2-klein"), _family("moss-image")
     for value, want in (("0", (None, None)), ("1", ("fp32", "fp32")), ("fp16", ("fp16", "fp16"))):
