@@ -191,12 +191,14 @@ def test_lifted_layers_given_back_while_decoding_change_no_token(load_in_4bit, m
     def generate(promote, room = None):
         monkeypatch.setenv("UNSLOTH_DECODE_PROMOTE", promote)
         grown.clear()
-        # No room once the generate runs, so the growth past 768 rows takes the layers' memory.
-        monkeypatch.setattr(
-            P,
-            "_usable_bytes",
-            lambda m, d: room if room is not None and swap.lifted else usable(m, d),
-        )
+        lifted = []
+
+        def usable_bytes(model, device):
+            # No room once the layers are on the card, so the growth past 768 rows takes their memory for good.
+            lifted.append(swap.lifted)
+            return usable(model, device) if room is None or not any(lifted) else room
+
+        monkeypatch.setattr(P, "_usable_bytes", usable_bytes)
         before = G.stats(model).get("replays", 0)
         out = model.generate(
             **enc, max_new_tokens = 900, min_new_tokens = 900, do_sample = False, use_cache = True,
