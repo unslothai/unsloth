@@ -119,3 +119,73 @@ def test_a_forward_that_stops_halfway_leaves_the_next_one_right(monkeypatch):
     handle.remove()
     with torch.no_grad():
         assert torch.equal(ref(ids), m(ids))
+
+
+def test_removing_the_offload_hooks_restores_the_stock_lookup(monkeypatch):
+    monkeypatch.delenv(EMBED_HOST_ENV, raising = False)
+    ref, m = _TinyLM(), _streamed()
+    assert mem._keep_token_table_on_host(m) is True
+    mem._remove_group_offload_hooks(m)
+    assert "forward" not in m.embed_tokens.__dict__
+    assert mem._keep_token_table_on_host(m) is False  # no groups left
+    ids = torch.tensor([[4, 1]])
+    with torch.no_grad():
+        assert torch.equal(ref(ids), m(ids))
+
+
+class _Pipe:
+    def __init__(self):
+        self.transformer = torch.nn.Module()
+        self.transformer.transformer_blocks = torch.nn.ModuleList([torch.nn.Linear(2, 2)])
+        self.text_encoder = _TinyLM()
+        self.components = {"transformer": self.transformer, "text_encoder": self.text_encoder}
+
+
+@pytest.mark.parametrize(
+    "small_host, capped, env, expected",
+    [
+        (False, False, None, [(8, False)]),
+        (False, True, None, [(2, False)]),
+        (False, False, "3", [(3, False)]),
+        (True, False, None, []),
+    ],
+)
+def test_encoder_prefetch_depth_and_route(monkeypatch, small_host, capped, env, expected):
+    """Low-RAM hosts run their own encoder prefetcher; capped pinned memory (WSL2) and the override bound the depth."""
+    import inspect
+
+    import diffusers.hooks as hooks
+
+    from core.inference import diffusion_offload_prefetch as op
+
+    if env is None:
+        monkeypatch.delenv(op.PREFETCH_DEPTH_ENV, raising = False)
+    else:
+        monkeypatch.setenv(op.PREFETCH_DEPTH_ENV, env)
+    stock = hooks.apply_group_offloading
+
+    def on_cpu(module, **kwargs):
+        kwargs.update(onload_device = torch.device("cpu"), use_stream = False, record_stream = False)
+        kwargs.pop("non_blocking", None)
+        kwargs.pop("low_cpu_mem_usage", None)
+        stock(module, **kwargs)
+
+    on_cpu.__signature__ = inspect.signature(stock)
+    monkeypatch.setattr(hooks, "apply_group_offloading", on_cpu)
+    monkeypatch.setattr(mem, "host_pinning_allowed", lambda *a, **k: True)
+    monkeypatch.setattr(mem, "_pinned_memory_capped", lambda: capped)
+    monkeypatch.setattr(mem, "_streamed_pin_plan", lambda *a, **k: (False, False))
+    monkeypatch.setattr(mem, "_pin_top_level_group", lambda *a, **k: True)
+    calls = []
+    monkeypatch.setattr(
+        op,
+        "install_group_prefetch",
+        lambda module, device, logger = None, *, depth = None, carry = True: (
+            calls.append((depth, carry)) if isinstance(module, _TinyLM) else None
+        ),
+    )
+    pipe = _Pipe()
+    if small_host:
+        pipe._unsloth_small_host = {"components": {"text_encoder": "memory-mapped"}}
+    assert mem._apply_group_offload(pipe, "cuda", None, stream_text_encoders = True)
+    assert calls == expected

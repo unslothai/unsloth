@@ -1044,6 +1044,13 @@ def _host_rows_forward(self: Any, input: Any) -> Any:
     return rows.to(self.__dict__[_HOST_ROWS_ATTR])
 
 
+def release_host_rows(target: Any) -> None:
+    """Undo ``keep_h3_embedding_on_host``: the lookup runs wherever the table is moved next."""
+    for sub in target.modules():
+        if sub.__dict__.pop(_HOST_ROWS_ATTR, None) is not None:
+            sub.__dict__.pop("forward", None)
+
+
 def _host_rows_table(target: Any) -> Any:
     """The table ``keep_h3_embedding_on_host`` will take out of the stream (same static checks), or None."""
     try:

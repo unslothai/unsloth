@@ -748,6 +748,7 @@ class GroupPrefetcher:
         self.capturing = False
         self.stats = {"forwards": 0, "copies": 0, "prefetched": 0, "missed": 0, "dropped": 0}
         self.carried: set = set()
+        self.carries = True
         self.armed = False
         self.interleaved = False
         self.graph_hold = False
@@ -1019,7 +1020,8 @@ class GroupPrefetcher:
 
     def carry_usable(self) -> bool:
         return bool(
-            not getattr(self, "interleaved", False)
+            getattr(self, "carries", True)
+            and not getattr(self, "interleaved", False)
             and not getattr(self, "graph_hold", False)
             and not getattr(self, "slot_of", None)
             and cross_forward_enabled()
@@ -1515,9 +1517,11 @@ def install_group_prefetch(
     logger: Any = None,
     *,
     depth: Optional[int] = None,
+    carry: bool = True,
 ) -> int:
     """Drive ``module``'s streamed diffusers offload groups with a ``GroupPrefetcher``. Returns the number of groups
-    covered (0: unchanged, e.g. kill switch, no CUDA, disk offload, or an older diffusers without stream groups)."""
+    covered (0: unchanged, e.g. kill switch, no CUDA, disk offload, or an older diffusers without stream groups).
+    ``carry = False``: nothing is copied for a next forward (an encoder's would sit on the card through the denoise)."""
     if not async_prefetch_enabled():
         return 0
     top = None
@@ -1572,6 +1576,7 @@ def install_group_prefetch(
         if top is not None:
             groups = [top] + groups
         pf = GroupPrefetcher(module, groups, device, prefetch_depth() if depth is None else depth)
+        pf.carries = carry
         pf.fence_first = top is None
         if seed_group_order_enabled():
             # block_level runs the top group, then the list in order: prefetch from the first forward

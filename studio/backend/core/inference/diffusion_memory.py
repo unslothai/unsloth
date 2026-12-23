@@ -9599,6 +9599,9 @@ def _remove_group_offload_hooks(module: Any) -> None:
                 registry.remove_hook(hook, recurse = True)
     except Exception:  # noqa: BLE001 - the fallback reports its own failure
         pass
+    with contextlib.suppress(Exception):
+        from .video_minimax_h3_te import release_host_rows
+        release_host_rows(module)
 
 
 # "0" treats native Windows as capped again (streamed weights stay pageable, as WSL2).
@@ -12132,13 +12135,26 @@ def _apply_group_offload(
                     _keep_token_table_on_host(module, logger)
                 installed += 1
                 _pin_vision_embedding_device(module)
-                if use_stream and ekwargs.get("record_stream"):
+                if use_stream and ekwargs.get("record_stream") and not small_host:
                     # leaves are small: stock diffusers is one leaf ahead and waits on the host for every copy
                     from .diffusion_offload_prefetch import (
+                        DEFAULT_PREFETCH_DEPTH,
                         MAX_PREFETCH_DEPTH,
                         install_group_prefetch as install_leaf_prefetch,
+                        prefetch_depth_override,
                     )
-                    install_leaf_prefetch(module, onload, logger, depth = MAX_PREFETCH_DEPTH)
+
+                    # unpinned leaves are pinned as they are copied: WSL2 has room for few at once
+                    ahead = (
+                        DEFAULT_PREFETCH_DEPTH if _pinned_memory_capped() else MAX_PREFETCH_DEPTH
+                    )
+                    install_leaf_prefetch(
+                        module,
+                        onload,
+                        logger,
+                        depth = prefetch_depth_override() or ahead,
+                        carry = False,
+                    )
                 if te_room > 0:
                     # vision tower last, as on the streaming tier: a text prompt never runs it, an edit streams it once
                     te_room -= _keep_groups_resident(
