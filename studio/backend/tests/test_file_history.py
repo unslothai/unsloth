@@ -944,6 +944,30 @@ def test_a_file_holding_what_another_one_lost_is_left_alone(chat, note_b):
     assert b.read_text(encoding = "utf-8") == "a\nnote A\nnote A\n"
 
 
+def test_a_copy_stays_while_the_text_cannot_go_back_into_its_own_file(chat, monkeypatch):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    _edit("notes.md", "", "one\n")
+    (workdir / "notes.md").write_text("one\nby hand\n", encoding = "utf-8")
+    move = "open('copy.md', 'w').write(open('notes.md').read()); open('notes.md', 'w').write('stub\\n')"
+    execute_tool("python", {"code": move}, session_id = "s")
+    write = file_history._safe_write
+
+    def locked(root, rel, *args):
+        if rel == "notes.md":
+            raise PermissionError("in use")
+        return write(root, rel, *args)
+
+    monkeypatch.setattr(file_history, "_safe_write", locked)
+    report = _rewind(history, ["u1"])
+    assert len(report.errors) == 1 and report.conflicts == ["copy.md"] and not report.deleted
+    assert (workdir / "copy.md").read_text(encoding = "utf-8") == "one\nby hand\n"
+
+    monkeypatch.setattr(file_history, "_safe_write", write)
+    report = _rewind(history, ["u1"])
+    assert report.restored == ["notes.md"] and report.deleted == ["copy.md"]
+
+
 def test_a_file_deleted_by_hand_and_made_again_is_left_alone(chat):
     workdir, history = chat
     file_history.set_turn("chat-1", "u1")

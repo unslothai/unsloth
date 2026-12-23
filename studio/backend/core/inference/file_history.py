@@ -571,7 +571,9 @@ class FileHistory:
             state = dict(self._load_state(workdir))
             theirs, wrote = self._others_edits(chat_id, workdir, first)
         back, skip = self._keep_others_text(theirs, wrote, state, last_after)
-        for rel in sorted(target):
+        # Someone's text goes back first: while it cannot (a file open elsewhere), copies of it stay.
+        stuck = False
+        for rel in sorted(target, key = lambda rel: (rel not in back, rel)):
             kind, blob, mode = target[rel] if force else back.get(rel, target[rel])
             current = state.get(rel)
             now = self._version_now(state, rel)
@@ -580,7 +582,7 @@ class FileHistory:
                 continue
             if now == (kind, blob):
                 continue
-            if (now != last_after.get(rel) or rel in skip) and not force:
+            if (now != last_after.get(rel) or rel in skip or stuck) and not force:
                 report.conflicts.append(rel)
                 continue
             bucket = (
@@ -601,6 +603,7 @@ class FileHistory:
                 bucket.append(rel)
             except OSError as exc:
                 report.errors.append(f"{rel}: {exc}")
+                stuck = stuck or rel in back
         if dry_run:
             return
         with self._lock:
