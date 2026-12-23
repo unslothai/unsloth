@@ -262,18 +262,61 @@ def _check_pairs_render_apart(dataset, render) -> None:
             )
 
 
+def text_tokenizer(tokenizer):
+    """The tokenizer inside a vision model's processor, with the processor's chat template; else the tokenizer itself."""
+    inner = getattr(tokenizer, "tokenizer", None)
+    if not callable(inner):
+        return tokenizer
+    if getattr(tokenizer, "chat_template", None):
+        inner.chat_template = tokenizer.chat_template
+    return inner
+
+
+def _typed_text(turns):
+    """One chat or a batch with plain text content written as [{"type": "text", "text": ...}]."""
+    if turns and isinstance(turns[0], list):
+        return [_typed_text(chat) for chat in turns]
+    return [
+        {**turn, "content": [{"type": "text", "text": turn["content"]}]}
+        if isinstance(turn.get("content"), str)
+        else turn
+        for turn in turns
+    ]
+
+
+def _typed_text_render(tokenizer):
+    """The renderer for a vision model whose chat template skips plain text content (LLaVA, Granite Vision), else None."""
+    if "type" not in str(getattr(tokenizer, "chat_template", None)):
+        return None
+    render = tokenizer.apply_chat_template
+
+    def typed(conversation, *args, **kwargs):
+        return render(_typed_text(conversation), *args, **kwargs)
+
+    def shows_text(form):
+        try:
+            return "probe" in form([{"role": "user", "content": "probe"}], tokenize = False)
+        except Exception:
+            return False
+
+    return typed if not shows_text(render) and shows_text(typed) else None
+
+
 @contextmanager
 def tool_call_rendering(tokenizer, *datasets):
-    """Adapt the tool calls to the chat template while TRL renders the pairs, or one or a batch of GRPO prompts."""
+    """Adapt the tool calls and the text content to the chat template while TRL renders the pairs, or one or a batch
+    of GRPO prompts."""
     from utils.datasets.chat_templates import _drop_none_values
 
     features = str([getattr(dataset, "features", None) for dataset in datasets])
-    if not any(f"'{key}'" in features for key in _TOOL_FIELDS):
+    has_tools = any(f"'{key}'" in features for key in _TOOL_FIELDS)
+    typed = _typed_text_render(tokenizer)
+    if not has_tools and typed is None:
         yield
         return
     own = vars(tokenizer).get("apply_chat_template")
-    render = tokenizer.apply_chat_template
-    form = _tool_call_form(render)
+    render = typed or tokenizer.apply_chat_template
+    form = _tool_call_form(render) if has_tools else None
 
     def apply_chat_template(conversation, *args, **kwargs):
         if conversation and isinstance(conversation[0], list):
@@ -294,11 +337,11 @@ def tool_call_rendering(tokenizer, *datasets):
             )
         return _without_tool_calls(turns)
 
-    for dataset in datasets:
+    for dataset in datasets if has_tools else ():
         columns = getattr(dataset, "column_names", ("chosen",))
         if dataset is not None and {"chosen", "completion"} & set(columns):
             _check_pairs_render_apart(dataset, apply_chat_template)
-    tokenizer.apply_chat_template = apply_chat_template
+    tokenizer.apply_chat_template = apply_chat_template if has_tools else typed
     try:
         yield
     finally:
