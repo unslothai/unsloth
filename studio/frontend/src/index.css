@@ -3129,6 +3129,14 @@ html[data-chat-font] .aui-root {
 	.settings-page {
 		@apply flex min-w-0 max-w-full flex-col gap-6;
 	}
+
+	/* Off-screen sections then skip style and layout work, which is most of a theme change's
+	   cost; `auto` keeps the size each one had when visible, so the scrollbar stays exact. */
+	.settings-page > * {
+		content-visibility: auto;
+		contain-intrinsic-size: auto 480px;
+	}
+
 	.settings-page > :has(.settings-heading):not(:first-child) {
 		margin-top: calc(var(--spacing) * 3);
 	}
