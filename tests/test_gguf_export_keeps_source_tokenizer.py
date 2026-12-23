@@ -302,7 +302,7 @@ def test_two_ggufs_of_one_folder_keep_their_own_scores(tmp_path):
         for score, name in ((-9.0, "tok.gguf"), (-5.0, "other.gguf"))
     }
     for score, tokenizer in loaded.items():
-        out = tmp_path / str(score)
+        out = tmp_path / "saved"  # the second save replaces the file of the first
         tokenizer.save_pretrained(str(out))
         model = spm.SentencePieceProcessor(model_file = str(out / "tokenizer.model"))
         assert model.GetScore(3) == score

@@ -3453,7 +3453,9 @@ def _save_gguf_sentencepiece_models():
         files = original(self, save_directory, *args, **kwargs)
         path = os.path.join(os.fspath(save_directory), "tokenizer.model")
         try:
-            if not os.path.exists(path) and write_gguf_sentencepiece_model(self, path):
+            # A file from an earlier save into this folder can belong to another tokenizer.
+            if path not in files and write_gguf_sentencepiece_model(self, path + ".tmp"):
+                os.replace(path + ".tmp", path)
                 files = tuple(files) + (path,)
         except Exception as error:
             print(
