@@ -202,7 +202,9 @@ def _fp16_linear_forward(self: Any, x: Any) -> Any:
     if weight.dtype != torch.float16:
         weight = _hold_as_fp16(self)
     bias = self.bias.to(torch.float16) if self.bias is not None else None
-    return F.linear(x.to(torch.float16), weight, bias)
+    out = F.linear(x.to(torch.float16), weight, bias)
+    # A stock layer (a KV cache, per-row positions) runs in fp32 around it, and attention wants one dtype.
+    return out.float() if x.dtype == torch.float32 else out
 
 
 def _fp16_upcast_hook(state: _Fp16State) -> Any:
@@ -450,8 +452,10 @@ def apply_te_fp32(
         try:
             import torch
 
+            from .rocm_bf16 import is_rocm_torch
+
             # ROCm is not measured: only when asked for.
-            supported = (torch.version.hip is None or _fp16_by_request()) and _split_supported(
+            supported = (not is_rocm_torch(torch) or _fp16_by_request()) and _split_supported(
                 torch.device(device), torch.float16
             )
         except Exception:  # noqa: BLE001 - no such device: the stored dtype

@@ -554,8 +554,12 @@ def test_fp16_weights_encode_closer_to_fp32(fp16_gemm, monkeypatch, stored):
     assert not any(m.weight.is_inference() for m in linears)
 
 
-def test_rocm_keeps_the_stored_dtype_unless_asked(fp16_gemm, monkeypatch):
-    monkeypatch.setattr(torch.version, "hip", "7.13")
+@pytest.mark.parametrize("wheel", ["pytorch.org", "AMD SDK"])
+def test_rocm_keeps_the_stored_dtype_unless_asked(fp16_gemm, monkeypatch, wheel):
+    if wheel == "AMD SDK":  # torch.version.hip is unset there
+        monkeypatch.setattr(torch, "__version__", "2.11.0+rocm7.13")
+    else:
+        monkeypatch.setattr(torch.version, "hip", "7.13")
     enc = _tiny_qwen3().to(torch.bfloat16)
     pipe, out = _installed(enc)
     assert "skipped" in out and te32.te_compute_tag(pipe) is None
@@ -629,6 +633,8 @@ def test_padded_prompts_and_a_kv_cache(fp16_gemm):
     assert (
         _rel(last(enc, use_cache = True), want) < 0.01 and state.fused == 4
     )  # a cache: stock layers
+    rows = torch.arange(16).repeat(3, 1)  # positions per row: stock layers without a cache
+    assert _rel(last(enc, position_ids = rows), want) < 0.01 and state.fused == 4
 
 
 def test_a_tied_head_leaves_the_embedding_alone(fp16_gemm):

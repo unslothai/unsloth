@@ -199,39 +199,24 @@ def _float_mask(state: Any, mask: Any, dtype: Any) -> Any:
     return state.mask[1]
 
 
-def _layer_forward(
-    self: Any,
-    hidden_states: Any,
-    attention_mask: Any = None,
-    position_ids: Any = None,
-    past_key_values: Any = None,
-    use_cache: Any = False,
-    position_embeddings: Any = None,
-    **kwargs: Any,
-) -> Any:
+def _layer_forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
     import torch
 
     state, x, seq = self._unsloth_te_fp16_state, hidden_states, hidden_states.shape[1]
-    cos, sin = position_embeddings if position_embeddings is not None else (None, None)
+    attention_mask = kwargs.get("attention_mask")
+    cos, sin = kwargs.get("position_embeddings") or (None, None)
     if (
-        state.as_stored()
+        args
+        or state.as_stored()
         or x.dtype != torch.float32
         or cos is None
         or cos.shape[0] != 1
-        or past_key_values is not None
+        # transformers 5.27 renamed the layer's past_key_values to cache
+        or any(kwargs.get(k) is not None for k in ("past_key_values", "past_key_value", "cache"))
         or kwargs.get("output_attentions")
         or (attention_mask is not None and tuple(attention_mask.shape[1:]) != (1, seq, seq))
     ):
-        return type(self).forward(
-            self,
-            hidden_states,
-            attention_mask = attention_mask,
-            position_ids = position_ids,
-            past_key_values = past_key_values,
-            use_cache = use_cache,
-            position_embeddings = position_embeddings,
-            **kwargs,
-        )
+        return type(self).forward(self, hidden_states, *args, **kwargs)
     with on_card(x.device):
         return _fused_layer(self, state, x, attention_mask, cos, sin)
 
