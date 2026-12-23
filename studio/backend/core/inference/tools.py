@@ -14579,8 +14579,11 @@ DEEP_RESEARCH_TOOL = {
 
 
 ASK_USER_MAX_OPTIONS = 4
-_ASK_USER_OPTION_CHARS = 120
+_ASK_USER_OPTION_CHARS = 400
 _ASK_USER_QUESTION_CHARS = 200
+_ASK_USER_MULTI_PART = re.compile(
+    r"\n[^\S\n]*(?:[-*\u2022]|\d+[.)])\s|[?\uff1f\u061f].*\n(?s:.*)[?\uff1f\u061f]"
+)
 
 # Not in ALL_TOOLS: only the Studio chat can show the card; the route offers it by name.
 ASK_USER_TOOL = {
@@ -14638,26 +14641,33 @@ def ask_user_options(raw) -> list[str]:
         if not isinstance(item, (str, int, float)) or isinstance(item, bool):
             continue
         option = re.sub(r"^\s*(?:[-*\u2022]|\d+[.)]|[A-Da-d][.)])\s+", "", _well_formed(str(item)))
-        option = " ".join(option.split())[:_ASK_USER_OPTION_CHARS]
+        option = " ".join(option.split())
         if option and option.casefold() not in {o.casefold() for o in options}:
             options.append(option)
     return options[:ASK_USER_MAX_OPTIONS]
 
 
 def _ask_user_result(arguments: dict) -> str:
-    question = " ".join(_well_formed(str(arguments.get("question") or "")).split())
+    asked = _well_formed(str(arguments.get("question") or "")).strip()
+    question = " ".join(asked.split())
     options = ask_user_options(arguments.get("options"))
     if not question:
         return "Error: ask_user needs a short question for the user."
-    if len(question) > _ASK_USER_QUESTION_CHARS or "\n" in str(arguments.get("question")).strip():
+    if len(question) > _ASK_USER_QUESTION_CHARS or _ASK_USER_MULTI_PART.search(asked):
         return (
-            "Error: ask_user takes one short single-line question, and this one was not "
-            "shown. Ask only the most important question, or answer without asking."
+            "Error: ask_user takes one short question, and this one was not shown. "
+            "Ask only the most important question, or answer without asking."
         )
     if len(options) < 2:
         return (
             f"Error: ask_user needs 2 to {ASK_USER_MAX_OPTIONS} distinct short options for the "
             "user to pick from. Ask again with an options list, or answer without asking."
+        )
+    if any(len(option) > _ASK_USER_OPTION_CHARS for option in options):
+        return (
+            f"Error: ask_user options can have at most {_ASK_USER_OPTION_CHARS} characters each, "
+            "and this question was not shown. Ask again with shorter options, or answer without "
+            "asking."
         )
     listed = "; ".join(options)
     return (
