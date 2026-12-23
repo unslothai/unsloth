@@ -135,6 +135,34 @@ PROFILES = {
         "avail_mib": 22600,
     },
     "c112k_kvr": {"ctx": 114688, "help_extra": "kv_resident"},
+    # An 80K context on one slot, on a build that reads LLAMA_SERVER_CACHE_HYBRID_KEEP and on one that does not.
+    "c80k": {"ctx": 81920, "n_parallel": 1, "hybrid_keep_lib": True},
+    "c80k_old": {"ctx": 81920, "n_parallel": 1},
+    "c80k_off": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "env": {"UNSLOTH_SERVER_CACHE_HYBRID_KEEP": "off"},
+    },
+    "c80k_user_cache": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "extra_args": ["--cache-ram", "900"],
+    },
+    "c80k_user_ckpt": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "extra_args": ["--ctx-checkpoints", "26"],
+    },
+    "c80k_np2": {"ctx": 81920, "n_parallel": 2, "hybrid_keep_lib": True},
+    "c80k_user_np2": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "extra_args": ["--parallel", "2"],
+    },
     "txt16_kvr": {
         "cpus": 16,
         "phys": 16,
@@ -261,6 +289,10 @@ PROFILES = {
         "bigub_lib": True,
         "env": {"UNSLOTH_QWEN4_QSA_COMPACT": "off", "UNSLOTH_INKLING_CAUSAL_SEQS": "off"},
     },
+    # Text-only Inkling 2 on a build with r15's banded kernels (quantized K/V, no KQ mask for one slot, experts in the
+    # compute buffer between prompts), and on r14.2, which leaves that buffer empty.
+    "ink_r15": {"ink_banded_lib": "r15", "disable_vision": True},
+    "ink_r142": {"ink_banded_lib": "r142", "disable_vision": True},
     "rows_txt16_f11931": {
         "cpus": 16,
         "phys": 16,
@@ -808,6 +840,11 @@ def cells(full = None):
     for group in ("cuda-linux", "cuda-win", "rocm-linux"):
         for profile in ("ink_once", "ink_once_off", "ink_once_user", "ink_once_18g"):
             add(group, "inkling2_mini_q4kxl", 8, 4, 24, profile)
+    # One-slot Inkling 2 without a KQ mask: 2,048-token prompt steps on 8 GB, as an older build keeps them on 512.
+    for vram in (8, 10, 12):
+        add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, "ink_r15")
+    add("cuda-win", "inkling2_mini_q4kxl", 8, 4, 64, "ink_r15")
+    add("cuda-linux", "inkling2_mini_q4kxl", 8, 4, 64, "ink_r142")
     # Row 172: a 32K text-only Qwen4-35B-A3B on a 24 GB card, at 27.5 GiB and 22.6 GiB available.
     for group in ("cuda-linux", "cuda-win"):
         for profile in ("c32k_txt", "c32k_txt_off", "c32k_txt_c2", "c32k_txt_off_c2"):
@@ -1060,7 +1097,11 @@ def make_tools(
     for lib, raw in {**_LIBS["base"], **_LIBS[libs]}.items():
         if build == "static" and "ggml" in lib:
             continue
-        with open(os.path.join(bindir, lib), "wb") as f:
+        path = os.path.join(bindir, lib)
+        # A link left by an earlier run with LAUNCH_PLAN_REAL_LIBS: writing through it would overwrite the release's file.
+        if os.path.islink(path):
+            os.remove(path)
+        with open(path, "wb") as f:
             f.write(raw)
     server = os.path.join(bindir, "llama-server")
     fake = _FAKE_SERVER.format(
@@ -1858,6 +1899,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     OL.layout_from_gguf = _layout_memo(OL.layout_from_gguf)
     L._linux_math_core_count = lambda *x, **k: phys
+    # The cells are x86 PCs without AMX, whatever machine plans them.
+    L._cpu_repack_types = lambda env = None: L._REPACK_TYPES_X86
     CQ._cgroup_cpu_limit = lambda *x, **k: None
     if hasattr(B, "_get_gpu_memory_nvml"):
         B._get_gpu_memory_nvml = staticmethod(lambda *x, **k: [])
@@ -1974,6 +2017,19 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in prof["lib_names"] or _names_reads(
             d, g, name, *a, **k
         )
+    if prof.get("ink_banded_lib"):
+        _ink_reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: (
+            name == "LLAMA_INKLING_BANDED_CAUSAL" or _ink_reads(d, g, name, *a, **k)
+        )
+        for _probe in (
+            "_gpu_lib_has_banded_quant_kv",
+            "_llama_lib_has_multi_seq_dense",
+            "_llama_lib_has_banded_pos",
+        ):
+            setattr(L, _probe, lambda *a, **k: True)
+        L._moe_cache_borrows_compute = lambda *a, **k: prof["ink_banded_lib"] == "r15"
+        B._installed_llama_cuda_sms = staticmethod(lambda *a, **k: frozenset({75, 80, 86, 89, 120}))
     if prof.get("pin_oi_lib"):
         _oi_reads = L._lib_reads_env
         _oi_names = frozenset(row.env for row in L._PIN_OPT_INS)
@@ -1995,6 +2051,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
         L._cpu_has_avx512_vnni = lambda: True
+    if prof.get("hybrid_keep_lib") and hasattr(L, "_HYBRID_KEEP_ENV"):
+        _hk_reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(
+            d, g, name, *a, **k
+        )
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
@@ -2243,6 +2304,8 @@ def summary(row, models_dir = None):
         "load=%s" % (flag(a, "--load-mode") or "-"),
         "mmproj=%s" % (os.path.basename(mmproj) if isinstance(mmproj, str) else "-"),
     ]
+    if "--no-repack" in a:
+        parts.append("repack=off")
     if flag(a, "--image-max-tokens"):
         parts.append("img=%s" % flag(a, "--image-max-tokens"))
     if flag(a, "--kv-resident"):

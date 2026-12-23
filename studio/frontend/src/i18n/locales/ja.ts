@@ -1145,6 +1145,9 @@ export const ja = {
   picker: {
     unifiedTightFit: "ぎりぎり",
     unifiedTightFitHint: "このコンピューターでは短いコンテキストで読み込まれるか、動作が遅くなる可能性があります。",
+    unifiedTooLarge: "このコンピューターには大きすぎます",
+    unifiedTooLargeHint:
+      "このコンピューターの搭載量より多くのメモリが必要です。一部を SSD から読み込むため、応答が遅くなります。より小さいバージョンを選んでください。",
     residentToRun: "実行に必要",
     residentToRunHint: "実行中に読み込みチェックが必要とする GPU メモリ",
     onDevice: "デバイス上",

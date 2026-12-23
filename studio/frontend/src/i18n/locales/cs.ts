@@ -1245,6 +1245,9 @@ export const cs = {
     unifiedTightFit: "Těsně se vejde",
     unifiedTightFitHint:
       "Na tomto počítači se model může načíst s kratším kontextem nebo běžet pomaleji.",
+    unifiedTooLarge: "Pro tento počítač příliš velký",
+    unifiedTooLargeHint:
+      "Potřebuje více paměti, než tento počítač má. Část by se četla z SSD, takže by odpovědi byly pomalé. Vyberte menší verzi.",
     residentToRun: "ke spuštění",
     residentToRunHint: "Paměť GPU, kterou kontrola načtení vyžaduje za běhu",
     onDevice: "V zařízení",
