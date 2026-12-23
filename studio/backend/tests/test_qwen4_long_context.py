@@ -13,6 +13,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import _launch_plan_harness as H  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 
 try:
@@ -64,10 +67,16 @@ def _plan(
     env = None,
     explicit = False,
     total = 12288,
+    free = 11700,
     ram = 58 * 1024,
 ):
     return lc._qwen4_long_context(
-        cmd, env or {}, explicit_ctx = explicit, total_mib = total, available_mib = ram
+        cmd,
+        env or {},
+        explicit_ctx = explicit,
+        total_mib = total,
+        free_mib = free,
+        available_mib = ram,
     )
 
 
@@ -121,9 +130,36 @@ def test_other_launches_keep_their_plan(cmd, env):
     assert _plan(cmd, env) is None
 
 
-def test_a_users_shared_compute_buffers_keep_the_plan(monkeypatch):
-    monkeypatch.setenv("LLAMA_SHARE_COMPUTE_BUFFERS", "1")
-    assert _plan(_cmd(32768)) is None
+def test_a_card_other_programs_fill_keeps_its_plan():
+    for explicit in (False, True):
+        assert _plan(_cmd(65536, *MTP), explicit = explicit, free = 10800)
+        for free in (None, 4000, 10239):
+            assert _plan(_cmd(65536, *MTP), explicit = explicit, free = free) is None
+
+
+def test_a_failed_launch_starts_again_without_lending(tmp_path):
+    """The first child exits at startup; the next one is the plan Studio has without lending, expert cache included."""
+    profiles = {
+        "lend_auto": {"pin_oi_lib": True},
+        "lend_picked": {"pin_oi_lib": True, "ctx": 131072},
+        "lend_full_card": {"pin_oi_lib": True, "free_mib": 4000},
+    }
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r64|"
+    fails, off = H.plan_variants(
+        tmp_path,
+        [
+            ([cell + p for p in profiles], {}, {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"}),
+            ([cell + p for p in profiles], {ENV: "0"}),
+        ],
+        profiles,
+    )
+    assert "LLAMA_KV_LEND" not in fails[cell + "lend_full_card"][0]["env_added"]
+    for name in ("lend_auto", "lend_picked"):
+        row, _, argv = fails[cell + name]
+        assert row["env_added"]["LLAMA_KV_LEND"] == "20480"
+        assert argv[argv.index("-c") + 1] == "131072"
+        assert "LLAMA_KV_LEND" not in row["retry_env_added"]
+        assert H.normalize(row["retry_argv"], str(tmp_path / "models")) == off[cell + name][2]
 
 
 def _build(tmp_path, body):
@@ -158,6 +194,10 @@ def test_only_builds_with_the_growth_fix_lend(tmp_path, monkeypatch):
         assert not lc._qwen4_lends(binary, 12288, Q4)
         monkeypatch.delenv(name)
     assert lc._qwen4_lends(binary, 12288, Q4) and not lc._qwen4_lends(None, 12288, Q4)
+    # llama.cpp does not lend with shared compute buffers, so the resident window stays.
+    monkeypatch.setenv("LLAMA_SHARE_COMPUTE_BUFFERS", "1")
+    assert not lc._qwen4_lends(binary, 12288, Q4)
+    monkeypatch.delenv("LLAMA_SHARE_COMPUTE_BUFFERS")
     # Other files, other cards and Windows keep the plan they have.
     assert not lc._qwen4_lends(binary, 12288, Q4.replace("Q4_K_XL", "IQ3_XXS"))
     assert not lc._qwen4_lends(binary, 12288, None)

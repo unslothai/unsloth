@@ -14449,6 +14449,8 @@ _QWEN4_LONG_CTX_PICKED = 131072
 # Saved prompts grow with the context: after a 120K chat llama-server held 31.5 GB instead of 27.0 GB (RTX 3060, 64 GB plan),
 # and 26.8 instead of 25.3 GB with the plan of a 32 GB PC, which has no room for that. Same limit as the 48K plan.
 _QWEN4_LONG_CTX_MIN_RAM_MIB = 48 * 1024
+# Measured down to 10,800 MiB free. A nearly full card has no expert cache left for the KV cache to grow into.
+_QWEN4_LONG_CTX_MIN_FREE_MIB = 10 * 1024
 
 
 def _qwen4_lend_card(total_mib: Optional[int]) -> Optional[tuple]:
@@ -14468,6 +14470,8 @@ def _qwen4_lends(
         return False
     if any(name in os.environ for name in ("LLAMA_KV_LEND", *_KV_RESIDENT_USER_ENVS)):
         return False
+    if os.environ.get(_SHARE_COMPUTE_BUFFERS_ENV) == "1":
+        return False
     libs = _llama_lib_dir(binary)
     return _lib_reads_env(libs, _LLAMA_LIB_GLOBS, "LLAMA_KV_LEND") and _lib_has_bytes(
         libs, _LLAMA_LIB_GLOBS, _KV_LEND_FREE_KEEP_MARKER
@@ -14480,18 +14484,19 @@ def _qwen4_long_context(
     *,
     explicit_ctx: bool,
     total_mib: Optional[int],
+    free_mib: Optional[int],
     available_mib: Optional[int],
 ) -> Optional[tuple[int, int]]:
     """(context, cells the KV cache starts with) for a spilled Qwen4's final argv, or None to launch it as it is."""
     card = _qwen4_lend_card(total_mib)
     if (
         card is None
+        or (free_mib or 0) < _QWEN4_LONG_CTX_MIN_FREE_MIB
         or not _argv_moe_cache_auto(cmd)
         or _last_flag_value(cmd, frozenset({"--fit"})) != "on"
         or not _kv_offload_from_args(cmd, env)
         or _extra_args_set_any_flag(cmd, ("--kv-resident",))
         or any(name in env for name in _KV_RESIDENT_USER_ENVS + _CTX_OVERRIDE_ENVS)
-        or os.environ.get(_SHARE_COMPUTE_BUFFERS_ENV) == "1"
         or "-c" not in cmd
     ):
         return None
@@ -45738,12 +45743,14 @@ class LlamaCppBackend:
                                                     _GGML_GPU_LIB_GLOBS["cuda"],
                                                     "GGML_CUDA_KV_RESIDENT",
                                                 )
-                                                and not _qwen4_lends(
-                                                    binary,
-                                                    total_by_idx.get(_detected_gpus[0][0])
-                                                    if _detected_gpus
-                                                    else None,
-                                                    model_path,
+                                                and not (
+                                                    (self._host_ram_budget_mib() or 0)
+                                                    >= _QWEN4_LONG_CTX_MIN_RAM_MIB
+                                                    and _qwen4_lends(
+                                                        binary,
+                                                        total_by_idx.get(ranked[0][0]),
+                                                        model_path,
+                                                    )
                                                 )
                                             )
 
@@ -53540,11 +53547,6 @@ class LlamaCppBackend:
                     and _lib_reads_env(
                         _llama_lib_dir(binary), _GGML_GPU_LIB_GLOBS["cuda"], "GGML_CUDA_KV_RESIDENT"
                     )
-                    and not _qwen4_lends(
-                        binary,
-                        total_by_idx.get(_detected_gpus[0][0]) if _detected_gpus else None,
-                        model_path,
-                    )
                 )
                 _long_ctx = (
                     _qwen4_long_context(
@@ -53552,6 +53554,7 @@ class LlamaCppBackend:
                         os.environ,
                         explicit_ctx = explicit_ctx,
                         total_mib = total_by_idx.get(_detected_gpus[0][0]),
+                        free_mib = _detected_gpus[0][1],
                         available_mib = self._host_ram_budget_mib(),
                     )
                     if self._is_qwen4_model(model_path)
@@ -54653,7 +54656,9 @@ class LlamaCppBackend:
                     _did_ubatch_retry = False
                     _did_keep_tail_retry = False
                     _ctx_halvings = 0
-                    for _spawn_attempt in range(5 + _CTX_HALVE_MAX + int(_plain_window)):
+                    for _spawn_attempt in range(
+                        5 + _CTX_HALVE_MAX + int(_plain_window or bool(_long_ctx))
+                    ):
                         if _spawn_attempt:
                             run_cmd = self._drop_managed_lazy_mode(run_cmd, "startup")
                         # Drops an orphan Popen a concurrent load may have stored before we
@@ -55821,9 +55826,10 @@ class LlamaCppBackend:
                             and _crashed_proc.poll() is not None
                             and _crashed_proc.returncode != 0
                         )
-                        if _grow_plain and _startup_crashed:
+                        if (_grow_plain or _lend_now) and _startup_crashed:
                             logger.warning(
-                                "The launch with the grown context failed. Retrying the stock plan."
+                                "The launch with the grown context failed. Retrying the stock plan. Crash log: %s",
+                                self._llama_log_path,
                             )
                             continue
                         # Split-axis aborts and old builds refusing tensor-mode quantized KV are not
