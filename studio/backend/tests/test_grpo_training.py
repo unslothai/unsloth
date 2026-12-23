@@ -345,6 +345,18 @@ def test_numeric_match_tells_tiny_scientific_answers_apart():
     assert _score({**wide, "tolerance": 5}, ["4", "4 × 10^0"], ["0.5", "0.5"]) == [1, 1]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_tiny_e_notation_uses_the_same_tolerance_as_powers_of_ten(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    completions = [_chat("1.6e-19"), "0", "9e-31", "-1.6e-19", "1.600001e-19"]
+    for answer in ("1.6e-19", "1.6E−19", r"1.6 \times 10^{-19}"):
+        assert _score(spec, completions, [answer] * 5) == [1, 0, 0, 0, 1]
+    assert _score(spec, ["9e-31"], ["0.0000001"]) == [0]
+    # An exponent in the working does not change the tolerance for a final decimal.
+    assert _score(spec, ["Used 1e-9. Final: 0.0000015"], ["0.000001"]) == [1]
+    assert _score({**spec, "tolerance": 0.01}, ["0"], ["1.6e-19"]) == [1]
+
+
 def test_numeric_match_preserves_math_minus():
     for mode in ("auto", "last_number"):
         spec = {"type": "numeric_match", "extract": mode}
