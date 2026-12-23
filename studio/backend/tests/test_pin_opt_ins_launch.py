@@ -293,7 +293,6 @@ def test_draw_and_prompt_memory_rows_reach_the_cuda_launches_they_help(plans):
         "q38_16": {HEADROOM: "128"},
     }
     for key, cell in CELLS.items():
-        # The 16 GB Radeon rule for Gemma 4 sets the host switch itself.
         names = (BSUM, FREE_FLOOR, HEADROOM) + (() if cell.startswith("rocm") else (HOST_FAST,))
         got = {n: _env(plans[key], n) for n in names if _env(plans[key], n) is not None}
         assert got == want.get(key, {}), key

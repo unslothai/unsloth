@@ -588,7 +588,7 @@ QWEN38 = {"LLAMA_MTP_VERIFY_KV": "1"}
     "args,env,free,want",
     [
         (SPILLED, QWEN38, 15900, "128"),
-        (SPILLED, {}, 15900, None),  # Qwen3.5 / 3.6
+        (SPILLED, {}, 15900, None),
         (SPILLED, QWEN38, 24100, None),
         (["--fit", "off", *MTP], QWEN38, 15900, None),
         (["--fit", "on", "--fit-target", "1024", *MTP], QWEN38, 15900, None),

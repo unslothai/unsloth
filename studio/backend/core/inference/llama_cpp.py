@@ -15101,7 +15101,6 @@ def _moe_cache_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _dense_fit_at_floor(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """--fit places the layers and leaves no more than Studio's floor free, without the MoE cache."""
     if _moe_cache_on(cmd, env) or not fit_is_effectively_on(cmd, env):
         return False
     try:
@@ -15372,8 +15371,7 @@ _PIN_OPT_INS = (
         None,
         gpu_only = True,
     ),
-    # The token of a plain temperature 1 chain (Inkling 2's defaults) is drawn from sums the GPU makes, not from a
-    # copy of the whole 200K row. RTX 4090: decode +3.3%, same seeded text.
+    # Plain temperature-1 chains (Inkling 2's defaults) draw from GPU-side sums: RTX 4090 decode +3.3%.
     _PinOptIn(
         "LLAMA_LOGITS_BSUM",
         "UNSLOTH_LOGITS_BSUM",
@@ -15381,8 +15379,7 @@ _PIN_OPT_INS = (
         _INKLING2_ARCHS,
         gpu_only = True,
     ),
-    # Expert-cache prompts of Gemma 4 keep their warm input buffer. RTX 4090 held to 16 GB: prompts +4.0%, same text
-    # and free VRAM. LLAMA_MOE_PROMPT_STAGE_ANY stays off: it adds 1.3% and takes 40 MiB of the free VRAM.
+    # Gemma 4 expert-cache prompts +4.0% at 16 GB. LLAMA_MOE_PROMPT_STAGE_ANY stays off: it costs 1.3% and 40 MiB VRAM.
     _PinOptIn(
         "LLAMA_LM_HOST_FAST",
         "UNSLOTH_GEMMA_LM_HOST_FAST",
@@ -15391,22 +15388,18 @@ _PIN_OPT_INS = (
         when = _moe_cache_on,
         free_mib = _KV_LEND_FREE_MIB_16,
     ),
-    # A spilled Qwen3.8 is fitted to 512 MiB free. llama.cpp then drops the early weight uploads of a prompt, because
-    # less than 512 MiB stays free beside their buffer. RTX 4090 held to 16 GB: prompts +5.9%, lowest free VRAM 254 ->
-    # 144 MiB. 192 is too much: 191 MiB stay free there and the uploads stop after a few prompts.
+    # RTX 4090 at 16 GB: prompts +5.9% at 128; 192 is too much: 191 MiB stay free and uploads stop after a few prompts.
     _PinOptIn(
         "GGML_SCHED_PREFETCH_HEADROOM_MIB",
         "UNSLOTH_QWEN38_PREFETCH_HEADROOM",
         _GGML_BASE_LIB_GLOBS,
         frozenset({"qwen35"}),
-        requires = ("LLAMA_MTP_VERIFY_KV",),  # Studio sets it for Qwen3.8 with MTP only
+        requires = ("LLAMA_MTP_VERIFY_KV",),
         when = _dense_fit_at_floor,
         value = "128",
         free_mib = _KV_LEND_FREE_MIB_16,
     ),
-    # Long prompts of the expert cache fill the card up to this rest (llama.cpp: 128 MiB). Qwen4 Q4 on an RTX 4090 held
-    # to 16 GB: 190 instead of 128 MiB stay free at the lowest point, same speed. 24 GB keeps 128: 256 read a prompt 6%
-    # slower next to a second user there.
+    # Qwen4 Q4 at 16 GB: 190 vs 128 MiB free at the low point, same speed. 256 was 6% slower on 24 GB with a 2nd user.
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
         "UNSLOTH_MOE_PROMPT_FREE_FLOOR",
