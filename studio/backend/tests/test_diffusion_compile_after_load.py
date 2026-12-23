@@ -7,6 +7,7 @@ import contextlib
 import logging
 import threading
 import time
+import types
 
 import pytest
 
@@ -784,17 +785,23 @@ def test_a_quantised_nvidia_load_traces_after_the_load(monkeypatch, device, enga
     assert d._after_load_mode(*asked, **facts) is None
 
 
-def test_a_model_split_over_two_cards_is_left_alone(engine, monkeypatch):
-    from core.inference import diffusion_bg_compile as bg
-    from core.inference import diffusion_tp2
+@pytest.mark.parametrize("split", ["", "tensor", "layer", "cfg", "replicas"])
+def test_a_load_on_two_cards_is_left_alone(engine, monkeypatch, split):
+    from core.inference import diffusion_multigpu as mg, diffusion_tp2
 
-    started = []
+    class Pipe:
+        transformer = engine.dit
+
+    started, pipe = [], Pipe()
+    state = types.SimpleNamespace(pipe = pipe, after_load = "compile")
     monkeypatch.setattr(bg, "after_load", lambda *a: started.append(a))
-    monkeypatch.setattr(diffusion_tp2, "is_installed", lambda module: False)
-    engine.b._arm_after_load(engine.state)
-    monkeypatch.setattr(diffusion_tp2, "is_installed", lambda module: True)
-    engine.b._arm_after_load(engine.state)
-    assert len(started) == 1
+    monkeypatch.setattr(diffusion_tp2, "is_installed", lambda module: split == "tensor")
+    monkeypatch.setattr(mg, "is_split", lambda p: split == "layer")
+    monkeypatch.setattr(engine.b, "card_replicas_serving", lambda: split == "replicas")
+    monkeypatch.setattr(mg, "_CFG_ROUTERS", {pipe: object()} if split == "cfg" else {})
+    engine.b._arm_after_load(state)
+    assert len(started) == (0 if split else 1)
+    assert state.after_load == (None if split else "compile")
 
 
 def test_a_stopped_pass_leaves_no_traceback_in_the_log(caplog):

@@ -1762,6 +1762,18 @@ def _is_source_sized(workflow: str, family: Any = None) -> bool:
     return workflow in ("img2img", "inpaint", "upscale")
 
 
+def _on_two_cards(pipe: Any) -> bool:
+    from .diffusion_multigpu import _CFG_ROUTERS, is_split
+    from .diffusion_tp2 import is_installed
+
+    if is_installed(getattr(pipe, "transformer", None)) or is_split(pipe):
+        return True
+    try:
+        return _CFG_ROUTERS.get(pipe) is not None
+    except TypeError:  # not weakly referenceable: never armed
+        return False
+
+
 def _compiled_blocks(transformer: Any) -> list:
     """The denoiser's blocks between which a render can stop. A hook inside a compiled denoiser would change its graph; a
     streamed block compiles below its offload hook, so a hook on the block itself stays outside."""
@@ -22787,9 +22799,10 @@ class DiffusionBackend:
         if getattr(state, "after_load", None) is None:
             return
         try:
-            from .diffusion_tp2 import is_installed
-            if is_installed(getattr(state.pipe, "transformer", None)):
-                return  # split over two cards: not measured
+            if self.card_replicas_serving() or _on_two_cards(state.pipe):
+                # not measured, and it could start a second card's copy for no picture; Stop waits for a step again too
+                object.__setattr__(state, "after_load", None)
+                return
             bg_compile.after_load(self, state, logger)
         except Exception as exc:  # noqa: BLE001 - the first image does it, as before
             logger.warning("diffusion.bg_compile: nothing runs after the load: %s", exc)
