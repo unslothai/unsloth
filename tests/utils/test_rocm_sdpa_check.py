@@ -639,3 +639,28 @@ def test_refused_rocm_sdpa_runs_math_in_row_chunks(rocm, monkeypatch, entry):
     assert rows == [3, 3, 3, 3], rows
     assert set(seen) == {(False, False, True)}, seen
     assert out.shape == Q.shape
+
+
+@pytest.mark.parametrize("entry", ["unsloth", "hugging_face"])
+def test_refused_rocm_sdpa_chunk_replay_stays_on_math(rocm, monkeypatch, entry):
+    # Backward recomputes each chunk outside the forward's sdpa_kernel scope; it must stay math only.
+    verdict, seen = rocm
+    verdict.update(flash = False, efficient = False, source = "arch")
+    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+
+    def squaring(q, k, v, *args, **kwargs):
+        seen.append(_flags())
+        return q * q  # saves q, so backward replays the chunk
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", squaring)
+    Q, K, V = _qkv()
+    Q.requires_grad_(True)
+    if entry == "hugging_face":
+        ad._install_rocm_sdpa_guard()
+        out = F.scaled_dot_product_attention(Q, K, V, is_causal = True)
+    else:
+        out = ad.scaled_dot_product_attention(Q, K, V, is_causal = True)
+    seen.clear()
+    out.sum().backward()
+    assert len(seen) == 4, seen
+    assert set(seen) == {(False, False, True)}, seen

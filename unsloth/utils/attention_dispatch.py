@@ -147,6 +147,12 @@ def _sdpa_rows(sdpa, query, key, value, attn_mask, is_causal, start, stop, kwarg
     return sdpa(query, key, value, attn_mask = attn_mask, **kwargs)
 
 
+def _math_sdpa_rows(*part):
+    # Checkpoint replays this in backward, after the caller's sdpa_kernel scope has exited.
+    with _sdpa_kernel(_CUDNN_FREE_BACKENDS[4]):
+        return _sdpa_rows(*part)
+
+
 def _rocm_chunked_math_sdpa(sdpa, args, kwargs):
     """sdpa(*args, **kwargs) in query-row chunks when its scores exceed the budget, else None."""
     if len(args) > len(_SDPA_ARG_NAMES) or torch.compiler.is_compiling():
@@ -187,7 +193,7 @@ def _rocm_chunked_math_sdpa(sdpa, args, kwargs):
             call,
         )
         if recompute:
-            outs.append(torch.utils.checkpoint.checkpoint(_sdpa_rows, *part, use_reentrant = False))
+            outs.append(torch.utils.checkpoint.checkpoint(_math_sdpa_rows, *part, use_reentrant = False))
         else:
             outs.append(_sdpa_rows(*part))
     return torch.cat(outs, dim = -2)
