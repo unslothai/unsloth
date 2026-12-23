@@ -10800,7 +10800,7 @@ def _audio_head(source):
 
 
 def _audio_refuse_playlist(source):
-    """Raise ValueError when ``source`` looks like an HLS, concat or DASH playlist: FFmpeg would open the files it names, so a dataset clip could pull in other files of the machine. Kept identical to studio/backend/utils/media_playlist.py; a test holds the two together."""
+    # FFmpeg would open the files a playlist names. Keep identical to studio/backend/utils/media_playlist.py.
     raw = _audio_head(source)
     # FFmpeg skips leading ID3v2 tags before it probes the format.
     while raw[:3] == b"ID3" and len(raw) >= 10:
@@ -10809,7 +10809,6 @@ def _audio_refuse_playlist(source):
         )
         raw = raw[size + (10 if raw[5] & 0x10 else 0) :]
     head = raw.lstrip(b"\xef\xbb\xbf \t\r\n")
-    # Mirrors FFmpeg's dash_probe: case-insensitive "<MPD" plus a DASH profile, up to the first NUL.
     text = raw.split(b"\x00", 1)[0].lower()
     dash = b"<mpd" in text and (b"dash:profile" in text or b"3gpp:pss:profile:dash1" in text)
     if head.startswith(_AUDIO_PLAYLIST_MARKS) or dash:

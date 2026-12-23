@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An audio clip of a dataset never makes FFmpeg open other files, in the library as in Studio.
-Needs no audio package (one test uses PyAV when it is there), so CI always runs it."""
-
 from __future__ import annotations
 
 import ast
@@ -14,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("torch")  # importing unsloth needs it
+pytest.importorskip("torch")
 
 from unsloth import import_fixes  # noqa: E402
 
@@ -45,8 +42,6 @@ def _wav() -> bytes:
 
 
 class _Av:
-    """Records each open; ``old`` still takes ``metadata_errors``, as PyAV did before 19."""
-
     def __init__(self, old: bool):
         self.old, self.opened = old, []
 
@@ -108,7 +103,6 @@ _RENAME = {
 
 
 def _normalized(path: Path, name: str, rename: dict) -> str:
-    """The body without what may differ: names, annotations, docstrings and imports."""
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
     fn.name = "f"
