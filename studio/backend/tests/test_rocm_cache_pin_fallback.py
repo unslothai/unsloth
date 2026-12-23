@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm: more free RAM never costs a spilled MoE model its expert cache. Where the pinned load has no
-room for the cache, the launch takes the memory-mapped one instead of none."""
+"""ROCm: where the pinned load has no room for the expert cache but RAM holds the memory-mapped one, the
+launch takes that instead of none."""
 
 from __future__ import annotations
 
@@ -23,10 +23,12 @@ QWEN, GEMMA = "qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl"
 # (model, card GB, PC GB, available GB with room around the hole, available GB inside it)
 WINDOWS = (
     (QWEN, 24, 32, (28, 29), (30,)),
-    (QWEN, 24, 64, (22, 35), (24, 28, 30, 33)),
+    (QWEN, 24, 64, (22, 35), (28, 30, 33)),
     (QWEN, 16, 64, (28, 36), (30, 33)),
     (GEMMA, 16, 64, (21, 29), (24, 27)),
 )
+# RAM short of the mapped experts: the pinned load without the cache stays.
+SHORT = (24, 26)
 
 
 def _cells(group):
@@ -41,9 +43,13 @@ def _cells(group):
             profile = "auto",
             avail_gb = avail,
         )
-        for model, vram, ram, around, hole in WINDOWS
+        for model, vram, ram, around, hole in (*WINDOWS, (QWEN, 24, 64, SHORT, ()))
         for avail in (*around, *hole)
     ]
+
+
+def _is_short(cid):
+    return any(cid.endswith(f"|{QWEN}|v24|g4|r64|avail{avail}") for avail in SHORT)
 
 
 def _in_hole(cid):
@@ -67,13 +73,22 @@ def _cache(plan):
     return H.flag(plan[2], "--moe-cache-mib")
 
 
-def test_every_ram_level_keeps_the_expert_cache(plans):
-    assert not [cid for cid, plan in plans[0].items() if _cache(plan) is None]
+def test_the_expert_cache_stays_wherever_ram_holds_the_experts(plans):
+    assert not [
+        cid for cid, plan in plans[0].items() if _cache(plan) is None and not _is_short(cid)
+    ]
+
+
+def test_ram_short_of_the_mapped_experts_keeps_the_pinned_load(plans):
+    short = [plan for cid, plan in plans[0].items() if _is_short(cid)]
+    assert len(short) == 2 * len(SHORT)
+    for plan in short:
+        assert _cache(plan) is None and H.flag(plan[2], "--load-mode") == "none"
 
 
 def test_the_switch_brings_the_hole_back_and_nothing_else_changes(plans):
     on, off = plans
-    lost = [cid for cid, plan in off.items() if _cache(plan) is None]
+    lost = [cid for cid, plan in off.items() if _cache(plan) is None and not _is_short(cid)]
     assert lost and all(_in_hole(cid) for cid in lost)
     for cid, plan in on.items():
         if cid not in lost:
@@ -83,7 +98,7 @@ def test_the_switch_brings_the_hole_back_and_nothing_else_changes(plans):
 def test_the_mapped_plan_keeps_context_drafter_and_projector(plans):
     on, off = plans
     for cid, plan in on.items():
-        if _cache(off[cid]) is not None:
+        if _cache(off[cid]) is not None or _is_short(cid):
             continue
         assert H.flag(plan[2], "--load-mode") is None, cid
         for flag in ("-c", "--parallel", "--spec-type", "--spec-draft-n-max", "--mmproj"):

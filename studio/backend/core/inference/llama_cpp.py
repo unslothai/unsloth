@@ -51404,6 +51404,8 @@ class LlamaCppBackend:
                             )
                         elif (
                             _lowram_fixed
+                            # RAM short of the mapped experts stops a ROCm GPU; the pinned load there fits.
+                            and not _rocm_try_mapped
                             and _cache_mmap_left
                             and _pin_refused
                             and _moe_expert_bytes > 0
