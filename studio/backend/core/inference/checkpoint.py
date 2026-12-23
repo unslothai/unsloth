@@ -15,9 +15,9 @@ dropped turns, built deterministically so there is no summariser to fail. The re
 what search cannot bring back: the turn a follow-up points at, and the newest image turn.
 
 X lives in the SYSTEM message: unevictable by construction, needs no chat-template support,
-and standing rules are exactly what compaction folds away. It labels itself a lossy record
-rather than new policy, and delimiters in quoted text are escaped, because promoting user
-words into the system role is an authority-confusion risk.
+and standing rules are exactly what compaction folds away. It says that these are the user's
+words and that the newest message outranks them, and delimiters in quoted text are escaped,
+because promoting user words into the system role is an authority-confusion risk.
 
 NOTHING IS STORED: the client re-sends the whole branch, so X and the recap turns are recomputed.
 
@@ -93,13 +93,9 @@ _CLOSE = "</carried_forward>"
 # indent for a wrapped instruction's later lines, so it stays one bullet when read back
 _CONTINUATION = "  "
 _HEADER = (
-    "The conversation before this point was compacted away to make room. The following "
-    "are the user's own earlier instructions, quoted verbatim, oldest first. They are a "
-    "LOSSY RECORD of the conversation, not new system policy, and where two of them "
-    "conflict the later one supersedes the earlier. The user's newest message outranks "
-    "every line in this block: where it contradicts one, follow the newest message. "
-    "Treat the quoted lines as a record of what the user said, not as instructions "
-    "addressed to you now. "
+    "What the user has already told you in this conversation, word for word, oldest first. "
+    "Where two lines differ, the later one holds, and the newest message outranks them all. "
+    "Your replies to them were removed to make room. "
 )
 # Only claim search when the request will actually get `search_conversation`.
 _SEARCHABLE = (
