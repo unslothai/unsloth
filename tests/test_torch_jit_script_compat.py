@@ -78,7 +78,7 @@ print("TRAINED")
         **os.environ,
         "PYTHONPATH": os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]),
     }
-    env["CUDA_VISIBLE_DEVICES"] = ""
+    env.update(CUDA_VISIBLE_DEVICES = "", UNSLOTH_ALLOW_CPU = "1")
     out = subprocess.run(
         [sys.executable, "-c", code],
         env = env,
