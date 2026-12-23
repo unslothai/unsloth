@@ -3,9 +3,19 @@
 
 "use client";
 
+import "@/i18n/en/surfaces";
 import type { AttachmentSource } from "@/components/assistant-ui/use-attachment-source";
 import { authFetch } from "@/features/auth";
-import { attachmentBodyText, fetchChatAttachmentBlob, parseAttachmentText } from "@/features/chat";
+import {
+  attachmentBodyText,
+  fetchChatAttachmentBlob,
+  isPastedTextContent,
+  isPastedTextFile,
+  parseAttachmentText,
+  pastedTextOpening,
+  pastedTextTitle,
+} from "@/features/chat";
+import { translate } from "@/i18n";
 import { openFileInBrowser } from "@/features/browser";
 import { isStudioUrl } from "@/lib/api-base";
 import { urlToBlob } from "@/lib/native-files";
@@ -49,14 +59,21 @@ function localLoader(source: AttachmentSource): (() => Promise<Opened>) | null {
     default: {
       if (text === undefined) return null;
       return () => {
-        const parsed = parseAttachmentText(text);
+        const body = attachmentBodyText(text);
+        const plainText =
+          Boolean(parseAttachmentText(text).label) || (/\.ipynb$/i.test(source.name) && !body.trimStart().startsWith("{"));
         return Promise.resolve({
-          blob: new Blob([parsed.text], { type: parsed.label ? "text/plain" : source.contentType || "text/plain" }),
-          plainText: Boolean(parsed.label),
+          blob: new Blob([body], { type: plainText ? "text/plain" : source.contentType || "text/plain" }),
+          plainText,
         });
       };
     }
   }
+}
+
+function pasteTitle({ file, text }: AttachmentSource): string | undefined {
+  if (!(file ? isPastedTextFile(file) : isPastedTextContent(text))) return undefined;
+  return pastedTextTitle(pastedTextOpening(file, text)) || translate("chatComposer.attachment.pasted");
 }
 
 function opener(source: AttachmentSource, id: string, load: () => Promise<Opened>) {
@@ -64,6 +81,11 @@ function opener(source: AttachmentSource, id: string, load: () => Promise<Opened
     void load()
       .then(({ blob, plainText }) => {
         const name = source.name || "attachment";
+        const pasted = pasteTitle(source);
+        if (pasted) {
+          openFileInBrowser({ blob, name, contentType: "text/plain", plainText: true, key: `${id}:${name}`, pasteTitle: pasted });
+          return;
+        }
         // Extracted text, not the original bytes, so name and type it as text.
         openFileInBrowser({
           blob,

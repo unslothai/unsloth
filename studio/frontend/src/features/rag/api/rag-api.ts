@@ -97,6 +97,7 @@ export async function extractDocumentText(
   text: string;
   truncated: boolean;
   warning?: string;
+  unread_pages?: number[];
   blocks?: unknown[];
 }> {
   const form = new FormData();
@@ -115,6 +116,7 @@ export async function extractDocumentText(
     text: string;
     truncated: boolean;
     warning?: string;
+    unread_pages?: number[];
     blocks?: unknown[];
   };
 }

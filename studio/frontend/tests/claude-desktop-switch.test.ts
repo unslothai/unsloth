@@ -7,21 +7,42 @@ import { desktopAction } from "../src/features/settings/components/claude-deskto
 
 const app = { installed: true, local: true, running: true, model: "Qwen" };
 
-for (const connected of [false, true]) {
-  const action = connected ? "/disconnect" : "/connect";
-  test(`${action} stops if another client already switched profiles`, () => {
+for (const intent of ["connect", "disconnect"] as const) {
+  const connected = intent === "disconnect";
+  test(`${intent} says so if another client already switched profiles`, () => {
     const changed = { ...app, connected: !connected };
-    assert.equal(desktopAction(connected, changed, false), null);
-    assert.equal(desktopAction(connected, changed, true), null);
+    assert.equal(desktopAction(intent, changed, false), "changed");
+    assert.equal(desktopAction(intent, changed, true), "changed");
   });
 
-  test(`${action} asks before quitting an open app`, () => {
+  test(`${intent} asks before quitting an open app`, () => {
     const current = { ...app, connected };
-    assert.equal(desktopAction(connected, current, false), "confirm");
-    assert.equal(desktopAction(connected, current, true), action);
+    assert.equal(desktopAction(intent, current, false), "confirm");
+    assert.equal(desktopAction(intent, current, true), `/${intent}`);
     assert.equal(
-      desktopAction(connected, { ...current, running: false }, false),
-      action,
+      desktopAction(intent, { ...current, running: false }, false),
+      `/${intent}`,
     );
   });
 }
+
+test("open never quits the app and needs a connection", () => {
+  for (const running of [false, true]) {
+    const current = { ...app, connected: true, running };
+    assert.equal(desktopAction("open", current, false), "/open");
+  }
+  const disconnected = { ...app, connected: false, running: false };
+  assert.equal(desktopAction("open", disconnected, false), "changed");
+});
+
+test("nothing happens for a missing app or a remote browser", () => {
+  const current = { ...app, connected: true };
+  assert.equal(
+    desktopAction("open", { ...current, installed: false }, false),
+    null,
+  );
+  assert.equal(
+    desktopAction("open", { ...current, local: false }, false),
+    null,
+  );
+});

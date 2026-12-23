@@ -1347,6 +1347,7 @@ def extract_text(
     result = {"filename": filename, "text": text, "truncated": truncated}
     if warning:
         result["warning"] = warning
+        result["unread_pages"] = unread
     return result
 
 

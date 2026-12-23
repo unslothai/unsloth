@@ -542,7 +542,16 @@ export const pl = {
     annotate: {
       countOne: "1 adnotacja",
       countMany: "Adnotacje: {count}",
-      cancel: "Anuluj",
+      clear: "Wyczyść",
+      cleared: "Wyczyszczono adnotacje",
+      removed: "Usunięto adnotację",
+      undo: "Cofnij",
+      remove: "Usuń adnotację",
+      lost: "Nie znaleziono tutaj, nie zostanie wysłana",
+      line: "Wiersz {line}",
+      lines: "Wiersze {from}–{to}",
+      pageNumber: "Strona {page}",
+      slide: "Slajd {slide}",
       send: "Wyślij",
       move: "Przenieś",
       placeholder: "Opisz zmianę lub zadaj pytanie",
@@ -2611,6 +2620,11 @@ export const pl = {
         audioUploadFailed: "Nie udało się przetranskrybować nagrania.",
         audioUploadCancel: "Anuluj transkrypcję",
         audioUploadTranscribing: "Transkrybowanie dźwięku…",
+        recordingTranscribe: "Transkrybuj nagranie",
+        recordingDescription: "{file} zostanie zamieniony na tekst na Twoim serwerze Unsloth i dołączony do wiadomości. Długie nagrania mogą zająć kilka minut. Transkrypcja zostanie też zapisana na stronie Audio.",
+        recordingPercent: "Transkrypcja {percent}%",
+        recordingPercentLeft: "Transkrypcja {percent}%, pozostało około {minutes} min",
+        recordingStopped: "Transkrypcja została zatrzymana, ponieważ zmieniono czat.",
         sectionTitle: "Dyktowanie",
         micTargetLabel: "Przycisk mikrofonu",
         micTargetAsr: "Transkrybuj za pomocą ASR",
@@ -3519,6 +3533,8 @@ export const pl = {
         loadError: "Nie udało się wczytać ustawienia renderowania na GPU.",
         saveError: "Nie udało się zapisać ustawienia renderowania na GPU.",
         restartError: "Nie udało się ponownie uruchomić Unsloth.",
+        releaseMemory: "Zwalniaj nieużywaną pamięć VRAM",
+        releaseMemoryDescription: "Sterownik NVIDIA zatrzymuje pamięć VRAM, której Unsloth już nie używa. Ta opcja ją oddaje, więc więcej zostaje dla modeli. Dodaje w ~/.nv regułę sterownika, która obejmuje też inne aplikacje WebKitGTK.",
       },
       theme: {
         title: "Styl wizualny",
@@ -4168,9 +4184,11 @@ export const pl = {
         description:
           "Używaj załadowanego modelu w aplikacji Claude Desktop. Połączenie uruchamia Claude ponownie.",
         disconnect: "Rozłącz",
+        open: "Otwórz",
         quitBody:
           "Aby przełączyć, musi zostać zamknięty. Wszystko, czego nie wysłano, zostanie utracone.",
         quitTitle: "Claude Desktop jest otwarty",
+        stateChanged: "Połączenie się zmieniło. Spróbuj ponownie.",
       },
       dryRun: {
         title: "Podgląd bez uruchamiania",
@@ -4344,6 +4362,10 @@ export const pl = {
       turnNavigationDescription: "Pokazuje Twoje wiadomości jako pasek przy lewej krawędzi długich czatów. Najedź, aby zobaczyć podgląd tury, kliknij, aby do niej przejść, i dodaj zakładkę, aby łatwo ją znaleźć.",
       composerPosition: "Położenie pola wiadomości",
       composerPositionDescription: "Gdzie znajduje się pole wiadomości po rozpoczęciu nowego czatu, od góry strony aż do dołu.",
+      temporaryByDefault: "Rozpoczynaj nowe czaty jako tymczasowe",
+      temporaryByDefaultDescription: "Nowe czaty nie trafiają do historii, dopóki ich nie zapiszesz.",
+      temporaryByDefaultHint:
+        "Dotyczy opcji Nowy czat i otwarcia Unsloth. Czaty w projekcie lub sekcji paska bocznego oraz czaty z postacią nadal są zapisywane. Dla jednego czatu wyłączysz to przyciskiem czatu tymczasowego u góry.",
       projectAttachments: "Udostępniaj pliki w całym projekcie",
       projectAttachmentsDescription:
         "Udostępniaj nowe załączniki czatu wszystkim czatom w projekcie.",
@@ -4805,6 +4827,10 @@ export const pl = {
       accessFullHint: "Może korzystać z całego API Unsloth, w tym wczytywać, pobierać i usuwać modele",
       accessInferenceHint: "Może rozmawiać z wczytanymi modelami i je wyświetlać, ale nie może wczytywać, zwalniać ani pobierać modeli ani zmieniać ustawień",
       accessInferenceBadge: "Inferencja",
+      accessSwitchAllow: "Zezwól na przełączanie modeli",
+      accessSwitchHint: "Może też wczytać inny pobrany model, gdy żądanie go wskaże, o ile opcja „Przełączaj model według żądania” jest włączona",
+      accessSwitchStop: "Zablokuj przełączanie modeli",
+      accessSwitchBadge: "Inferencja + przełączanie",
       accessError: "Nie udało się zmienić dostępu tego klucza",
       createTokenHint: "Utwórz token o nazwie „{name}”",
       defaultTokenName: "Nowy token {n}",
@@ -7430,6 +7456,8 @@ export const pl = {
       emptyDocument: "Ten plik jest pusty.",
       cannotPreview:
         "Nie można tu wyświetlić podglądu tego pliku. Pobierz go, aby go otworzyć.",
+      locked: "Ten plik jest chroniony hasłem.",
+      wrongPassword: "Nieprawidłowe hasło. Spróbuj ponownie.",
       noPreview: "Brak podglądu dla tego typu pliku.",
       tooLargeToPreview:
         "Ten plik jest zbyt duży, aby wyświetlić tu jego podgląd. Pobierz go, aby go otworzyć.",
@@ -7443,6 +7471,8 @@ export const pl = {
         "Ten plik nie jest prawidłowym tekstem UTF-16, więc otwiera się tu tylko do odczytu.",
       readOnlyNotUtf8:
         "Ten plik nie jest tekstem UTF-8, więc otwiera się tu tylko do odczytu. Niektóre znaki mogą być wyświetlane nieprawidłowo.",
+      goToPage: "Przejdź do strony",
+      cellOutput: "Wynik komórki",
     },
     viewer: {
       scale: "Skala",
@@ -8259,6 +8289,18 @@ export const pl = {
     stopResearch: "Zatrzymaj badanie",
     stoppingResearch: "Zatrzymywanie badania",
     waitingForDocuments: "Oczekiwanie na dokumenty…",
+    attachment: {
+      reading: "Odczytywanie…",
+      failed: "Nie udało się odczytać pliku",
+      retry: "Spróbuj ponownie",
+      locked: "Plik {name} jest chroniony hasłem.",
+      toolOnly: "Plik {name} nie zawiera czytelnego tekstu. Może go otworzyć tylko narzędzie python.",
+      unreadable: "Nie udało się odczytać pliku {name}.",
+      long: "Bardzo długi: około {tokens} tokenów",
+      longerThanModel: "Dłuższy niż {limit} tokenów, które czyta ten model",
+      pasted: "Wklejony tekst",
+      showInTextField: "Pokaż w polu",
+    },
     enhanceNeedsModel:
       "Przeredagowuje Twoją wiadomość za pomocą wczytanego modelu. Najpierw wczytaj model.",
     enhanceNeedsText:
@@ -8332,6 +8374,8 @@ export const pl = {
       droppedDocumentFailed: "Nie udało się załączyć upuszczonego dokumentu",
       audioReadFailed: "Nie udało się odczytać tego pliku audio.",
       prepareAttachmentsFailed: "Nie udało się przygotować załączników",
+      removeOrRetryFile: "Usuń go lub spróbuj ponownie, a potem wyślij wiadomość.",
+      sendWithoutFile: "Wyślij bez niego",
       retrySend: "Spróbuj wysłać ponownie.",
       waitingForResponse: "Oczekiwanie na zakończenie bieżącej odpowiedzi",
       waitingForImages: "Oczekiwanie na upuszczone obrazy",
@@ -8350,6 +8394,7 @@ export const pl = {
       imageEditOtherChatDescription: "Otwórz oryginalny czat i ponów edycję.",
       nothingToExport: "Nie ma jeszcze rozmowy do wyeksportowania.",
     },
+    projectFiles: "Pliki projektu",
   },
   chatCompare: {
     unavailable: "Porównanie niedostępne",
