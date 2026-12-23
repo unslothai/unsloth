@@ -1513,6 +1513,19 @@ export async function searchProjectFiles(
   return parseJsonOrThrow<ProjectFileSearch>(response);
 }
 
+export async function searchAllProjectFiles(
+  projectId: string,
+  q: string,
+  signal?: AbortSignal,
+): Promise<ProjectFileSearch> {
+  const query = new URLSearchParams({ q, show_hidden: "true" });
+  const response = await authFetch(
+    `${projectFilesUrl(projectId, "files/search")}?${query}`,
+    { signal },
+  );
+  return parseJsonOrThrow<ProjectFileSearch>(response);
+}
+
 export async function readProjectFile(
   projectId: string,
   path: string,

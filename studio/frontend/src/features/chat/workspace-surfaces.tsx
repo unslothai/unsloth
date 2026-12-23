@@ -145,6 +145,7 @@ registerSurface("edits", {
   title: "browser.surfaces.edits",
   description: "browser.surfaces.editsDescription",
   empty: "browser.surfaces.editsEmpty",
+  shortcut: "openSidePanelChanges",
   useTarget: (given) => (useSurfaceHost(given).useHasEdits() ? EDITS : null),
   component: EditsPanel,
 });
@@ -186,7 +187,17 @@ function WorkspaceShortcuts() {
     viewShortcut(activity),
   );
   useShortcut("openSidePanelFiles", openView(FILES), viewShortcut(true));
+  useShortcut(
+    "openSidePanelChanges",
+    openView(EDITS),
+    viewShortcut(host.useHasEdits()),
+  );
   useShortcut("openSidePanelSideChat", openView(SIDE), viewShortcut(true));
+  useShortcut(
+    "toggleSidePanel",
+    () => useBrowserStore.getState().togglePanel(),
+    viewShortcut(true),
+  );
   return null;
 }
 

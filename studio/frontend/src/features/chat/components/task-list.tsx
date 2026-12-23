@@ -38,6 +38,7 @@ import {
   parseTaskList,
   taskListMarkdown,
   taskProgress,
+  updatesTaskList,
 } from "../lib/task-list";
 import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
 
@@ -55,7 +56,9 @@ export function useTaskListRunning(): boolean {
 }
 
 export function TaskListBridge() {
-  const running = useAuiState(({ thread }) => thread.isRunning);
+  const running = useAuiState(
+    ({ thread }) => thread.isRunning && updatesTaskList(thread.messages.at(-1)),
+  );
   const serialized = useAuiState(({ thread }) => {
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
     return JSON.stringify(latestTaskList(thread.messages, live));

@@ -958,3 +958,21 @@ def test_a_nested_repositorys_filter_does_not_run(tmp_path):
     os.utime(sub / "keep.py", (1, 1))
     assert "Subproject commit" in project_files.git_file_diff(str(repo), "sub")["diff"]
     assert not mark.exists()
+
+
+def test_search_finds_hidden_files_only_when_they_are_shown(tmp_path):
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "deploy.yml").write_text("x")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "deploy.yml").write_text("x")
+    (tmp_path / ".ssh").mkdir()
+    (tmp_path / ".ssh" / "deploy.yml").write_text("x")
+    (tmp_path / ".marker-deploy.yml").write_text("x")
+
+    def paths(**options):
+        found = project_files.search_files(str(tmp_path), "deploy.yml", **options)
+        return [r["path"] for r in found["results"]]
+
+    assert paths() == []
+    skipped = frozenset({".marker-deploy.yml"})
+    assert paths(show_hidden = True, skip_names = skipped) == [".github/deploy.yml"]
