@@ -108,7 +108,7 @@ def test_a_page_is_cut_between_lines_or_sentences(monkeypatch, window, unit):
         reads.append(page)
         start = _next_start(out) if cut else None
     assert len(reads) > 1 and "".join(reads) == "".join(facts)
-    assert sum(read.count(fact.strip()) for read in reads for fact in facts[1000:1200]) == 200
+    assert sum(read.count(fact.strip()) for read in reads for fact in facts[1000:]) == 3000
 
 
 def test_text_without_a_break_near_the_cut_is_cut_where_the_room_ends(monkeypatch):
