@@ -691,7 +691,7 @@ def _own_result(
     line: _Line, units: list[_Unit], recent: list[_Recent], overview: list[_Unit]
 ) -> str:
     """What is left of the newest removed result, in its place."""
-    if recent and recent[0].whole and not units:
+    if recent and recent[0].whole and not any(unit.own for unit in units):
         return recent[0].text
     out = [_CUT + line.state if recent else _REMOVED + line.state + line.printed]
     for title, parts in ((_OWN_QUOTES, units), (_OWN_OVERVIEW, overview)):
