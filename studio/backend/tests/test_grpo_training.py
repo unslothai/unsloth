@@ -1764,7 +1764,9 @@ def test_prepare_grpo_dataset_normalizes_input_output_turns_and_tool_outputs():
         _dataset(rows), {"rewards": [{"type": "numeric_match"}]}
     )
     assert info["dataset"][0] == {
-        "prompt": [{"role": "user", "content": "2 + 2?", "reasoning_content": None, "thinking": None}],
+        "prompt": [
+            {"role": "user", "content": "2 + 2?", "reasoning_content": None, "thinking": None}
+        ],
         "answer": "4",
     }
     assert info["dataset"][1]["prompt"] == [
