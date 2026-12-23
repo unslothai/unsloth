@@ -14582,6 +14582,10 @@ _QWEN4_LONG_CTX_ENV = "UNSLOTH_QWEN4_LONG_CONTEXT"
 # (min MiB, max MiB, Auto context, start cells) of the measured 12 GB card. Smaller cards cannot hold old and new KV cache.
 _QWEN4_LONG_CTX_CARDS = ((11 * 1024, 12 * 1024 + 512, 131072, 20480),)
 _QWEN4_LONG_CTX_PICKED = 131072
+# Only the benchmarked files.
+_QWEN4_LONG_CTX_QUANTS = ("qwen4-35b-a3b-ud-q4_k_xl", "qwen4-35b-a3b-ud-iq3_xxs")
+# At 48, UD-IQ3_XXS fell to 243 MiB free on a 12 GB card that started with 10,800.
+_QWEN4_LONG_CTX_IQ3_RESERVE_MIB = 80
 # Saved prompts grow with the context: a 120K chat held 31.5 GB, not 27.0 GB (64 GB PC); 32 GB PCs have no room.
 _QWEN4_LONG_CTX_MIN_RAM_MIB = 48 * 1024
 # Measured down to 10,800 MiB free; a fuller card has no expert cache left for the KV cache to grow into.
@@ -14597,8 +14601,7 @@ def _qwen4_lends(
 ) -> bool:
     if not binary or not sys.platform.startswith("linux") or _qwen4_lend_card(total_mib) is None:
         return False
-    # Only the benchmarked quant, as for the 48K plan.
-    if not os.path.basename(model_path or "").lower().startswith("qwen4-35b-a3b-ud-q4_k_xl"):
+    if not os.path.basename(model_path or "").lower().startswith(_QWEN4_LONG_CTX_QUANTS):
         return False
     if any(_moe_switch(name) == "off" for name in (_QWEN4_LONG_CTX_ENV, "UNSLOTH_KV_LEND")):
         return False
@@ -15089,7 +15092,11 @@ def _cache_fit_target_argv(
         return None
     out = list(cmd)
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
-    out[at] = str(int(_LLAMA_FIT_TARGET_DEFAULT_MIB))
+    want = int(_LLAMA_FIT_TARGET_DEFAULT_MIB)
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if "LLAMA_KV_LEND" in env and model.startswith(_QWEN4_LONG_CTX_QUANTS[1]):
+        want += _QWEN4_LONG_CTX_IQ3_RESERVE_MIB
+    out[at] = str(want)
     return out
 
 
