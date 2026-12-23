@@ -1654,6 +1654,21 @@ def _variant_reason(variants: tuple[tuple[str, str], ...], base: Optional[str]) 
     return None
 
 
+# The variants match by name alone; these need the released repo or Studio's mirror, as a fine-tune can keep the name.
+_TURING_AUTO_INT8_RELEASE_ONLY = frozenset({"qwen/qwen-image-2.1"})
+
+
+def _only_named_like_a_release(base: Optional[str]) -> bool:
+    from .diffusion_families import canonical_base
+
+    path = str(base or "").replace("\\", "/").strip().rstrip("/").lower()
+    names = {repo.rsplit("/", 1)[-1] for repo in _TURING_AUTO_INT8_RELEASE_ONLY}
+    return (
+        path.rsplit("/", 1)[-1] in names
+        and canonical_base(path).lower() not in _TURING_AUTO_INT8_RELEASE_ONLY
+    )
+
+
 def turing_auto_int8_reason(
     target: Any,
     family: Optional[str],
@@ -1664,6 +1679,8 @@ def turing_auto_int8_reason(
         _FAMILY_TURING_AUTO_INT8_VARIANTS.get(key, ()), base
     )
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
+        return None
+    if _only_named_like_a_release(base):
         return None
     return reason
 
