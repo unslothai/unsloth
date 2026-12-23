@@ -69767,15 +69767,25 @@ class LlamaCppBackend:
                                 # reserves room away and can starve a read the request
                                 # had space for.
                                 _result_max_tokens = _iteration_max_tokens
+                                # A checkpoint reset at the next fit keeps only what it was priced
+                                # for, so that result is priced against the reset below instead.
+                                _next_fit_resets = (
+                                    context_overflow == "truncate_oldest"
+                                    and _preflight_succeeded
+                                    and _request_uses_checkpoint(context_policy)
+                                    and _iteration_can_reset
+                                    and not _archive_is_degraded()
+                                )
                                 # prompt_budget's quarter-window reply reserve emptied results
                                 # past 75% of the window with auto-compaction off (#13784), and
-                                # with it on elided finished calls just short of the threshold
-                                # (#25533); the threshold starts compaction at the next fit, so
-                                # the result may cross it. The admission gate's reply floor
-                                # prices only exact counts with no unpriced media; the quarter
-                                # reserve covers either error.
+                                # with a rolling fit elided finished calls just short of the
+                                # threshold (#25533); that fit compacts once the prompt crosses
+                                # it, so the result may. The admission gate's reply floor prices
+                                # only exact counts with no unpriced media; the quarter reserve
+                                # covers either error.
                                 if (
-                                    (
+                                    not _next_fit_resets
+                                    and (
                                         _exact_prompt_tokens is not None
                                         or (_compact_after_execution and _compacted_turn_tokens)
                                     )
@@ -69810,9 +69820,32 @@ class LlamaCppBackend:
                                     _result_max_tokens,
                                     _spent + _pending_args,
                                 ) // (len(_pending) + 1)
+                                # Short of the threshold the reset compacts the history anyway, so
+                                # a result it makes room for keeps the finished calls' arguments
+                                # (#25533); the pricing below reads the same cached reset.
+                                _reset_frees_room = False
+                                if (
+                                    _next_fit_resets
+                                    and _result_budget < _MIN_USEFUL_RESULT_TOKENS
+                                    and _turn_rescued[0] is None
+                                ):
+                                    _price = _after_reset(_size_probe, _result_budget)
+                                    _reset_frees_room = (
+                                        _price is not None
+                                        and tool_result_budget(
+                                            self._effective_context_length,
+                                            _iteration_max_tokens,
+                                            min(_spent, _price) + _pending_args,
+                                        )
+                                        // (len(_pending) + 1)
+                                        >= _MIN_USEFUL_RESULT_TOKENS
+                                    )
                                 # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
                                 if (
-                                    _result_budget < _MIN_USEFUL_RESULT_TOKENS
+                                    (
+                                        _result_budget < _MIN_USEFUL_RESULT_TOKENS
+                                        and not _reset_frees_room
+                                    )
                                     or _turn_rescued[0] is not None
                                 ) and self._effective_context_length:
                                     _compact_after = _result_budget < _MIN_USEFUL_RESULT_TOKENS
