@@ -400,7 +400,7 @@ def processor_cls() -> Any:
                 key = qkvg[1].unflatten(-1, (attn.num_kv_heads, attn.head_dim))
                 value = qkvg[2].unflatten(-1, (attn.num_kv_heads, attn.head_dim))
                 gate = qkvg[3]
-                del qkvg  # held, it would keep the projections alive through the attention
+                del qkvg  # otherwise the projections stay alive through attention
             else:
                 query = attn.to_q(hidden_states).unflatten(-1, (attn.num_heads, attn.head_dim))
                 key = attn.to_k(hidden_states).unflatten(-1, (attn.num_kv_heads, attn.head_dim))
@@ -444,7 +444,7 @@ def _make_swiglu_forward(stock: Any) -> Any:
         if self.__dict__.get(_SWIGLU_INT8_ATTR, False) and not torch.is_grad_enabled():
             pair = _small_host.shared_int8_linears(hidden_states, (self.gate, self.up))
             if pair is not None:
-                # in place: both outputs are fresh, and only the product may be alive in ``down``
+                # in place: pair is fresh, and del frees it before down runs
                 hidden_states = F.silu(pair[0], inplace = True).mul_(pair[1])
                 del pair
                 return self.down(hidden_states)
@@ -486,8 +486,7 @@ def _patch_swiglu(logger: Any = None) -> bool:
 
 
 def share_small_host_int8(transformer: Any, logger: Any = None) -> int:
-    """``gate`` and ``up`` of every block read the same rows, so a rotated small-host int8 build prepares them once;
-    returns how many blocks. The attention processor does the same for its four projections."""
+    """Flag each block's SwiGLU so ``gate`` and ``up`` share one prepared input; returns how many blocks."""
     if type(transformer).__name__ != CLASS_NAME or not _patch_swiglu(logger):
         return 0
     blocks = [b.ff for b in transformer.transformer_blocks if getattr(b, "ff", None) is not None]

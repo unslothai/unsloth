@@ -104,8 +104,6 @@ def test_device_gate_turing_only(monkeypatch):
 
 @pytest.mark.parametrize("cap", [(7, 5), (7, 0), (8, 0), (8, 6), (8, 9), (9, 0), (12, 0)])
 def test_only_turing_shares_the_prepared_input(monkeypatch, cap):
-    """Every other card answers None, so each layer runs its own unchanged forward."""
-
     class OnCard(torch.Tensor):
         is_cuda = property(lambda self: True)
 

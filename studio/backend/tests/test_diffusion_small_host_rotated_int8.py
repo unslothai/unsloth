@@ -236,9 +236,6 @@ def test_a_qwen_image_load_is_unchanged(monkeypatch):
     assert len(gemms) == 2
 
 
-# ----------------------------------------------------------------------- layers that read the same rows
-
-
 def _tiny_krea2(monkeypatch):
     diffusers = pytest.importorskip("diffusers")
     if not hasattr(diffusers, "Krea2Transformer2DModel"):
@@ -271,7 +268,6 @@ def _tiny_krea2(monkeypatch):
         dit, compute_dtype = torch.float32, work_device = "cpu", act_int8 = True, rot_group = 16
     )
     monkeypatch.setattr(sh.int8_linear_class(), "_int8_act_ok", lambda self, x: bool(self.act_int8))
-    # in the order of a load: convert, share, split
     assert pkv.share_small_host_int8(dit) == 2
     monkeypatch.setattr(sh, "_INT8_ACT_COUNTS", {"int8_act": 0, "dequant": 0})
     return dit, pkv
@@ -316,7 +312,7 @@ def test_layers_with_the_same_input_prepare_it_once(monkeypatch, two_cards):
     finally:
         pkv.uninstall_swiglu_shared()
     assert torch.equal(got, want)
-    # per block and card: four projections and gate / up
+    # per block and card: 3 prepares saved by attention, 1 by gate/up
     assert each - once == 2 * (1 + two_cards) * (3 + 1)
     assert calls_shared == calls
 
@@ -355,7 +351,6 @@ def test_shared_outputs_are_freed_before_the_next_layer(monkeypatch):
 
 
 def test_a_hooked_layer_keeps_its_own_forward(monkeypatch):
-    """An offload hook on one layer must see its call, so the whole group runs on its own."""
     dit, pkv = _tiny_krea2(monkeypatch)
     ff, seen = dit.transformer_blocks[0].ff, []
     x = torch.randn(1, 20, ff.up.in_features)

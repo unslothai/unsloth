@@ -920,7 +920,6 @@ def _int8_linear_class():
             return int8_act_device_ok(x.device)
 
         def _int8_rows(self, x):
-            """``x``'s rows, rotated and as int8, with their scales."""
             x2 = x.reshape(-1, self.in_features)
             if self.rot_group:
                 x2 = _rotate_rows(x2, self.rot_group)
@@ -970,8 +969,7 @@ _INT8_CLS = None
 
 
 def shared_int8_linears(x: Any, linears: tuple) -> Optional[list]:
-    """``[m(x) for m in linears]`` with ``x`` rotated and quantised once, bit for bit the same; None when one of them
-    is not a rotated int8 Linear that would run ``torch._int_mm`` on ``x``."""
+    """``[m(x) for m in linears]``, bit for bit, with ``x`` rotated and quantised once; None when it does not apply."""
     first = linears[0]
     if _INT8_CLS is None or any(type(m) is not _INT8_CLS for m in linears) or not first.rot_group:
         return None
@@ -980,7 +978,7 @@ def shared_int8_linears(x: Any, linears: tuple) -> Optional[list]:
     from .diffusion_int8_gemm import _hooked
 
     if any(
-        # a layer that waits in system memory, or whose hooks move it, keeps its own forward
+        # an offloaded or hooked layer keeps its own forward
         m.rot_group != first.rot_group
         or m.qweight.device != x.device
         or _hooked(m)
