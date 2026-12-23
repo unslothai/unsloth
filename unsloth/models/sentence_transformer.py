@@ -605,6 +605,10 @@ def _adapter_repo_base(model_name, **hub_kwargs):
     return _adapter_base(config_file) if config_file else None
 
 
+# Overlapping loads would restore each other's patch and leave it installed.
+_ADAPTER_LOADER_LOCK = threading.RLock()
+
+
 @contextlib.contextmanager
 def _adapter_base_loader(
     model_name,
@@ -615,53 +619,54 @@ def _adapter_base_loader(
     from peft import PeftModel
     from transformers.utils import find_adapter_config_file
 
-    original, left_out = AutoModel.from_pretrained, []
-    # These versions match no key of a PEFT adapter and leave it untrained, with only a load report.
-    drops_adapter = Version("5.0.0") <= Version(transformers.__version__) < Version("5.6.0")
+    with _ADAPTER_LOADER_LOCK:
+        original, left_out = AutoModel.from_pretrained, []
+        # These versions match no key of a PEFT adapter and leave it untrained, with only a load report.
+        drops_adapter = Version("5.0.0") <= Version(transformers.__version__) < Version("5.6.0")
 
-    def load(name, *args, **kwargs):
-        config_file = None
-        if name == model_name:
-            if os.path.isdir(name):
-                reads_folder = _reads_config_as_complete_model() and os.path.isfile(
-                    os.path.join(name, "config.json")
-                )
-                wanted = _is_adapter_only_folder(name) and (
-                    trainable or drops_adapter or reads_folder
-                )
-            else:
-                wanted = trainable or drops_adapter
-            config_file = find_adapter_config_file(name, **hub_kwargs) if wanted else None
-        base = _adapter_base(config_file) if config_file else None
-        if not base:
-            return original(name, *args, **kwargs)
-        kwargs.pop("revision", None)
-        model = original(base, *args, **kwargs)
-        if trainable:
-            left_out.append(name)
-        else:
-            # Injects in place; the encoder stays unwrapped, as AutoModel leaves it.
-            PeftModel.from_pretrained(model, name, autocast_adapter_dtype = False, **hub_kwargs)
-            model._hf_peft_config_loaded = True
-        return model
-
-    original_config = AutoConfig.from_pretrained
-
-    def load_config(name, *args, **kwargs):
-        try:
-            return original_config(name, *args, **kwargs)
-        except Exception:
-            base = _adapter_repo_base(name, **hub_kwargs) if name == model_name else None
+        def load(name, *args, **kwargs):
+            config_file = None
+            if name == model_name:
+                if os.path.isdir(name):
+                    reads_folder = _reads_config_as_complete_model() and os.path.isfile(
+                        os.path.join(name, "config.json")
+                    )
+                    wanted = _is_adapter_only_folder(name) and (
+                        trainable or drops_adapter or reads_folder
+                    )
+                else:
+                    wanted = trainable or drops_adapter
+                config_file = find_adapter_config_file(name, **hub_kwargs) if wanted else None
+            base = _adapter_base(config_file) if config_file else None
             if not base:
-                raise
+                return original(name, *args, **kwargs)
             kwargs.pop("revision", None)
-            return original_config(base, *args, **kwargs)
+            model = original(base, *args, **kwargs)
+            if trainable:
+                left_out.append(name)
+            else:
+                # Injects in place; the encoder stays unwrapped, as AutoModel leaves it.
+                PeftModel.from_pretrained(model, name, autocast_adapter_dtype = False, **hub_kwargs)
+                model._hf_peft_config_loaded = True
+            return model
 
-    AutoModel.from_pretrained, AutoConfig.from_pretrained = load, load_config
-    try:
-        yield left_out
-    finally:
-        AutoModel.from_pretrained, AutoConfig.from_pretrained = original, original_config
+        original_config = AutoConfig.from_pretrained
+
+        def load_config(name, *args, **kwargs):
+            try:
+                return original_config(name, *args, **kwargs)
+            except Exception:
+                base = _adapter_repo_base(name, **hub_kwargs) if name == model_name else None
+                if not base:
+                    raise
+                kwargs.pop("revision", None)
+                return original_config(base, *args, **kwargs)
+
+        AutoModel.from_pretrained, AutoConfig.from_pretrained = load, load_config
+        try:
+            yield left_out
+        finally:
+            AutoModel.from_pretrained, AutoConfig.from_pretrained = original, original_config
 
 
 def _set_encoder(transformer_module, model):

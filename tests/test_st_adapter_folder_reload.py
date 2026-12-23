@@ -152,6 +152,34 @@ def test_a_folder_saved_with_the_base_config_loads(base_dir, tmp_path, for_infer
     assert transformers.AutoModel.from_pretrained == original
 
 
+def test_overlapping_loads_restore_auto_model():
+    import threading
+    from unsloth.models.sentence_transformer import _adapter_base_loader
+
+    original = transformers.AutoModel.from_pretrained
+    entered, second_entered, leave = (threading.Event() for _ in range(3))
+
+    def first():
+        with _adapter_base_loader("first"):
+            entered.set()
+            leave.wait(10)
+
+    def second():
+        with _adapter_base_loader("second"):
+            second_entered.set()
+
+    threads = [threading.Thread(target = first), threading.Thread(target = second)]
+    threads[0].start()
+    assert entered.wait(10)
+    threads[1].start()
+    assert not second_entered.wait(0.3)
+    leave.set()
+    for thread in threads:
+        thread.join(10)
+    assert second_entered.is_set()
+    assert transformers.AutoModel.from_pretrained == original
+
+
 def test_a_merged_folder_keeps_its_config(base_dir, tmp_path):
     model = _trained(base_dir)
     folder = str(tmp_path / "merged")
