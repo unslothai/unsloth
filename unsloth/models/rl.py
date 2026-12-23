@@ -1142,21 +1142,26 @@ def _wrap_nonfinite_loss_log(trainer_cls):
         try:
             return original(self, *args, **kwargs)
         finally:
-            steps = self._globalstep_last_logged - logged
-            if not steps:
-                self._total_loss_scalar = total
-            else:
+            last = self._globalstep_last_logged
+            # [finite sum, finite steps, non-finite steps] on the state, which each train() makes anew.
+            seen = vars(self.state).setdefault("_unsloth_finite_loss", [0.0, 0, 0])
+            if last != logged:
                 tr_loss.zero_()
-                # [finite sum, finite steps, non-finite steps] on the state, which each train() makes anew.
-                seen = vars(self.state).setdefault("_unsloth_finite_loss", [0.0, 0, 0])
                 window = self._total_loss_scalar - start
                 if math.isfinite(window):
                     seen[0] += window
-                    seen[1] += steps
+                    seen[1] += last - logged
                     if seen[2]:
                         self._total_loss_scalar = seen[0] * (seen[1] + seen[2]) / seen[1]
                 else:
-                    seen[2] += steps
+                    seen[2] += last - logged
+            else:
+                self._total_loss_scalar = total
+                rest_steps = self.state.global_step - last
+                if seen[2] and rest_steps and self.control.should_training_stop:
+                    # transformers adds the steps after the last log line itself, then divides by every step.
+                    rest, finite = tr_loss.item(), seen[1] + rest_steps
+                    self._total_loss_scalar = (seen[0] + rest) * (finite + seen[2]) / finite - rest
 
     wrapped._unsloth_nonfinite_loss_log = True
     trainer_cls._maybe_log_save_evaluate = wrapped

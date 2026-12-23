@@ -18,6 +18,8 @@ from transformers import (
 
 from unsloth.models import rl
 
+NAN = float("nan")
+
 
 class _Config(PretrainedConfig):
     model_type = "unsloth_nan_loss_test"
@@ -51,7 +53,7 @@ class _NoStep(torch.optim.SGD):
 def _train(
     tmp_path,
     wrap,
-    bad,
+    step_losses,
     accumulation = 1,
     logging_steps = 1,
 ):
@@ -59,14 +61,12 @@ def _train(
         if wrap:
             _maybe_log_save_evaluate = trl.SFTTrainer._maybe_log_save_evaluate
 
-    rows = [
-        {"x": torch.full((2,), float("nan") if i in bad else 1.0)} for i in range(6 * accumulation)
-    ]
+    rows = [{"x": torch.full((2,), x**0.5)} for x in step_losses for _ in range(accumulation)]
     args = TrainingArguments(
         output_dir = str(tmp_path),
         per_device_train_batch_size = 1,
         gradient_accumulation_steps = accumulation,
-        max_steps = 6,
+        max_steps = len(step_losses),
         learning_rate = 0.0,
         max_grad_norm = 0.0,
         logging_steps = logging_steps,
@@ -91,23 +91,41 @@ def _train(
 @pytest.mark.parametrize("accumulation, logging_steps", [(1, 1), (2, 1), (1, 2)])
 @pytest.mark.parametrize("step", [0, 2])
 def test_later_log_lines_are_finite_again(tmp_path, step, accumulation, logging_steps):
-    bad = {step * accumulation}
-    losses, train_loss = _train(tmp_path, True, bad, accumulation, logging_steps)
+    step_losses = [NAN if i == step else 1.0 for i in range(6)]
+    losses, train_loss = _train(tmp_path, True, step_losses, accumulation, logging_steps)
     line = step // logging_steps
     assert math.isnan(losses[line])
     assert [x for i, x in enumerate(losses) if i != line] == [1.0] * (len(losses) - 1)
     assert train_loss == pytest.approx(1.0)
 
 
-@pytest.mark.parametrize("bad", [range(6), range(2, 6)])
-def test_a_run_that_stays_nan_reports_a_nan_train_loss(tmp_path, bad):
-    losses, train_loss = _train(tmp_path, True, bad)
-    assert [math.isnan(x) for x in losses] == [i in bad for i in range(6)]
+@pytest.mark.parametrize("step_losses", [[NAN] * 6, [1.0, 1.0, NAN, NAN, NAN, NAN]])
+def test_a_run_that_stays_nan_reports_a_nan_train_loss(tmp_path, step_losses):
+    losses, train_loss = _train(tmp_path, True, step_losses)
+    assert [math.isnan(x) for x in losses] == [math.isnan(x) for x in step_losses]
     assert math.isnan(train_loss)
 
 
+@pytest.mark.parametrize(
+    "step_losses, expected",
+    [
+        ([NAN, 1.0, 4.0, 4.0, 9.0], (4 + 4 + 9) / 3),
+        ([1.0, 1.0, 4.0, NAN, 9.0], (1 + 1 + 9) / 3),
+        ([NAN, 1.0, 9.0], 9.0),
+        ([1.0, NAN, 4.0, 4.0, NAN], NAN),
+    ],
+)
+def test_steps_after_the_last_log_line_count_the_same(tmp_path, step_losses, expected):
+    _, train_loss = _train(tmp_path, True, step_losses, logging_steps = 2)
+    assert train_loss == pytest.approx(expected, nan_ok = True)
+
+
 def test_finite_runs_log_the_same(tmp_path):
-    assert _train(tmp_path / "a", True, ()) == _train(tmp_path / "b", False, ())
+    step_losses = [1.0, 4.0, 2.0, 3.0, 5.0]
+    runs = [
+        _train(tmp_path / str(wrap), wrap, step_losses, logging_steps = 2) for wrap in (True, False)
+    ]
+    assert runs[0] == runs[1]
 
 
 def test_trainer_that_keeps_its_own_running_loss():
@@ -123,7 +141,7 @@ def test_trainer_that_keeps_its_own_running_loss():
 
     rl._wrap_nonfinite_loss_log(_Iterative)
     trainer = _Iterative()
-    for loss in (1.0, float("nan"), 2.0):
+    for loss in (1.0, NAN, 2.0):
         trainer.state.global_step += 1
         trainer.tr_loss += loss
         trainer._maybe_log_save_evaluate()
