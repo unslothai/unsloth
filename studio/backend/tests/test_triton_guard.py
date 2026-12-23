@@ -1,0 +1,281 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A machine where Triton cannot build its C helper still renders. Each case runs in its own process: the guard
+changes sys.modules and torch's compile switch for good."""
+
+import json
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+_BACKEND = Path(__file__).resolve().parents[1]
+
+_PRELUDE = """
+import contextlib, json, logging, os, sys, types
+sys.path.insert(0, {backend!r})
+import torch
+import torch._dynamo
+records = []
+class Keep(logging.Handler):
+    def emit(self, record):
+        if record.levelno >= logging.WARNING:
+            records.append(record.getMessage())
+logging.getLogger().addHandler(Keep())
+torch.cuda.is_available = lambda: True
+def out(**kw):
+    print("RESULT " + json.dumps(kw))
+"""
+
+# A CUDA driver on a host without a card: the C build is the real one, with whatever CC points at.
+_REAL_TRITON = """
+import triton
+import triton.backends.nvidia.driver as nv
+from triton.backends import backends
+for name, backend in backends.items():
+    backend.driver.is_active = staticmethod(lambda name = name: name == "nvidia")
+"""
+
+_STUB_TRITON = """
+builds = []
+class Driver:
+    @property
+    def active(self):
+        builds.append(1)
+        return build()
+stub = types.ModuleType("triton")
+stub.jit = lambda fn = None, **kw: fn
+stub.__version__ = "3.9.0"
+stub.__path__ = []
+runtime = types.ModuleType("triton.runtime")
+runtime.driver = Driver()
+runtime.__path__ = []
+stub.runtime = runtime
+for name in [n for n in sys.modules if n == "triton" or n.startswith("triton.")]:
+    del sys.modules[name]
+sys.modules["triton"], sys.modules["triton.runtime"] = stub, runtime
+from core import _linux_cc, _triton_guard as guard
+healthy = types.SimpleNamespace(utils = types.SimpleNamespace(launch = 1))
+"""
+
+
+def _run(body: str, env: dict | None = None) -> dict:
+    code = _PRELUDE.format(backend = str(_BACKEND)) + textwrap.dedent(body)
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output = True,
+        text = True,
+        timeout = 600,
+        env = {**os.environ, "UNSLOTH_TRITON_GUARD": "1", **(env or {})},
+        cwd = str(_BACKEND),
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    line = [x for x in done.stdout.splitlines() if x.startswith("RESULT ")][-1]
+    # The backends log through structlog, which prints to stdout.
+    printed = [x for x in done.stdout.splitlines() if "[warning" in x and "Triton" in x]
+    return {**json.loads(line[len("RESULT ") :]), **({"printed": printed} if printed else {})}
+
+
+def _cc(tmp_path: Path, text: str) -> str:
+    path = tmp_path / "cc"
+    path.write_text("#!/bin/sh\n" + text)
+    path.chmod(0o755)
+    return str(path)
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason = "runs a POSIX shell as the compiler"
+)
+@pytest.mark.parametrize("backend", ["image", "video"])
+def test_a_load_without_python_headers_leaves_no_kernel_to_fail(tmp_path, backend):
+    """Real Triton, real load entry, a compiler that fails as it does without Python.h, then a kernel of a render."""
+    pytest.importorskip("triton")
+    cc = _cc(
+        tmp_path,
+        'echo "driver.c:3:10: fatal error: Python.h: No such file or directory" >&2\nexit 1\n',
+    )
+    got = _run(
+        _REAL_TRITON
+        + f"""
+import subprocess
+from core.inference import diffusion_nvfp4_bias as bias
+if {backend!r} == "image":
+    from core.inference import diffusion as mod
+    instance = mod.DiffusionBackend()
+    mod.detect_family_for_pick = lambda *a, **k: (_ for _ in ()).throw(ValueError("stop here"))
+else:
+    from core.inference import video as mod
+    instance = mod.VideoBackend()
+    mod._detect_load_family = lambda *a, **k: (_ for _ in ()).throw(ValueError("stop here"))
+instance._run_load(repo_id = "a/b", _load_token = instance._load_token)
+# the render: a CPU tensor stands in for the card's
+torch.cuda.device = lambda *a: contextlib.nullcontext()
+bias._eligible = lambda o, b: bias._HAVE_TRITON
+x = torch.ones(4, 8)
+try:
+    result = bias.fused_bias_add_(x, torch.ones(8)).sum().item()
+except subprocess.CalledProcessError as exc:
+    result = "CalledProcessError"
+from core.inference.diffusion_speed import torch_compile_runtime_available
+out(result = result, compile = torch_compile_runtime_available())
+""",
+        {"CC": cc, "TRITON_CACHE_DIR": str(tmp_path / "cache")},
+    )
+    assert got["result"] == 64.0
+    assert got["compile"] is False
+    assert len(got["printed"]) == 1 and "restart Studio" in got["printed"][0]
+    assert "Python.h" in got["printed"][0]
+
+
+def test_every_holder_of_triton_is_switched_off_and_the_reason_is_logged_once():
+    got = _run(
+        _STUB_TRITON
+        + """
+def build():
+    raise RuntimeError("no compiler")
+_linux_cc.system_c_compiler = lambda: None
+_linux_cc.ziglang_binary = lambda: None
+import functools
+holder = types.ModuleType("core.inference.holder")
+holder.triton = stub
+holder._HAVE_TRITON = True
+def _kernels():
+    try:
+        import triton
+        return "kernels"
+    except Exception:
+        return None
+holder._kernels = functools.lru_cache(_kernels)
+before = holder._kernels()
+sys.modules["core.inference.holder"] = holder
+verdicts = [guard.ensure_triton_builds(), guard.ensure_triton_builds()]
+def imports(name):
+    try:
+        __import__(name)
+        return True
+    except ImportError:
+        return False
+try:
+    from torch.backends import python_native
+    native_off = python_native.is_dsl_disabled("triton")
+except ImportError:
+    native_off = True  # older than torch 2.12: it has no such kernels
+f = torch.compile(lambda x: x + 1, backend = lambda gm, inputs: 1 / 0)
+out(before = before, verdicts = verdicts, builds = len(builds), held = holder.triton is None, flag = holder._HAVE_TRITON,
+    kernels = holder._kernels(), imports = [imports("triton"), imports("triton.runtime")],
+    eager = f(torch.zeros(1)).item(), native_off = native_off, warnings = records, platform = sys.platform)
+"""
+    )
+    assert got["before"] == "kernels"
+    assert got["verdicts"] == [False, False] and got["builds"] == 1
+    assert got["held"] and got["flag"] is False and got["kernels"] is None
+    assert got["imports"] == [False, False]
+    assert got["eager"] == 1.0
+    assert got["native_off"] is True, "torch.bmm would import the Triton that is now off"
+    assert len(got["warnings"]) == 1
+    if got["platform"].startswith("linux"):
+        assert "no C compiler was found" in got["warnings"][0]
+
+
+def test_a_healthy_machine_keeps_triton_and_runs_no_compiler():
+    got = _run(
+        _STUB_TRITON
+        + """
+def build():
+    return healthy
+import subprocess
+def refuse(*a, **k):
+    raise AssertionError("started a process")
+subprocess.run = subprocess.Popen = subprocess.check_call = refuse
+verdicts = [guard.ensure_triton_builds(), guard.ensure_triton_builds()]
+out(verdicts = verdicts, builds = len(builds), kept = sys.modules["triton"] is stub, disabled = bool(torch._dynamo.config.disable),
+    reason = guard.triton_off_reason(), warnings = records)
+"""
+    )
+    assert got == {
+        "verdicts": [True, True],
+        "builds": 1,
+        "kept": True,
+        "disabled": False,
+        "reason": None,
+        "warnings": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "error",
+    ["MemoryError()", "torch.OutOfMemoryError('CUDA out of memory')", "KeyboardInterrupt()"],
+)
+def test_out_of_memory_and_an_interrupt_are_raised_and_triton_stays_on(error):
+    got = _run(
+        _STUB_TRITON
+        + f"""
+def build():
+    raise {error}
+try:
+    guard.ensure_triton_builds()
+    raised = None
+except BaseException as exc:
+    raised = type(exc).__name__
+def build():
+    return healthy
+out(raised = raised, kept = sys.modules["triton"] is stub, later = guard.ensure_triton_builds(), builds = len(builds))
+"""
+    )
+    assert got["raised"] == error.split("(")[0].split(".")[-1]
+    assert got["kept"] and got["later"] and got["builds"] == 2
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason = "the per-kernel C build is checked on Linux"
+)
+@pytest.mark.parametrize("shared_launch, expected", [(True, True), (False, False)])
+def test_a_cached_helper_is_no_proof_for_a_triton_that_compiles_c_per_kernel(
+    shared_launch, expected
+):
+    got = _run(
+        _STUB_TRITON
+        + f"""
+def build():
+    return types.SimpleNamespace(utils = types.SimpleNamespace(**({{"launch": 1}} if {shared_launch} else {{}})))
+_linux_cc.python_headers_present = lambda: False
+_linux_cc.system_c_compiler = lambda: sys.executable
+out(verdict = guard.ensure_triton_builds(), warnings = records)
+"""
+    )
+    assert got["verdict"] is expected
+    assert len(got["warnings"]) == (0 if expected else 1)
+    if not expected:
+        assert "Python.h" in got["warnings"][0] and "-dev" in got["warnings"][0]
+
+
+def test_without_a_card_nothing_is_checked_or_remembered():
+    got = _run(
+        _STUB_TRITON
+        + """
+def build():
+    return healthy
+torch.cuda.is_available = lambda: False
+first = (guard.ensure_triton_builds(), len(builds))
+torch.cuda.is_available = lambda: True
+out(first = first, second = (guard.ensure_triton_builds(), len(builds)))
+"""
+    )
+    assert got == {"first": [True, 0], "second": [True, 1]}
+
+
+def test_the_switch_turns_the_check_off():
+    got = _run(
+        _STUB_TRITON
+        + """
+def build():
+    raise RuntimeError("no compiler")
+out(verdict = guard.ensure_triton_builds(), builds = len(builds), kept = sys.modules["triton"] is stub)
+""",
+        {"UNSLOTH_TRITON_GUARD": "0"},
+    )
+    assert got == {"verdict": True, "builds": 0, "kept": True}

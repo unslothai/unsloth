@@ -212,6 +212,21 @@ def test_installer_adds_ziglang_without_a_compiler(ips, monkeypatch):
     assert ips._calls == [("Installing a user-level C compiler", ips.ZIGLANG_SPEC)]
 
 
+@pytest.mark.parametrize("present", [True, False])
+def test_installer_names_the_missing_python_headers(ips, monkeypatch, tmp_path, present):
+    import sysconfig
+
+    if present:
+        (tmp_path / "Python.h").write_text("")
+    notes = []
+    monkeypatch.setattr(ips, "_note", lambda text, *a, **k: notes.append(text))
+    monkeypatch.setattr(ips.shutil, "which", lambda n: f"/usr/bin/{n}")
+    monkeypatch.setattr(sysconfig, "get_paths", lambda *a, **k: {"include": str(tmp_path)})
+    ips._ensure_user_c_compiler()
+    assert ips._calls == []
+    assert [("Python.h" in n and "-dev" in n) for n in notes] == ([] if present else [True])
+
+
 def test_installer_respects_kill_switch_and_existing_install(ips, monkeypatch):
     monkeypatch.setattr(ips.shutil, "which", lambda n: None)
     monkeypatch.setenv("UNSLOTH_USER_CC_FALLBACK", "0")

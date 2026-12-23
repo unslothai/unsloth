@@ -8704,6 +8704,10 @@ class DiffusionBackend:
         failed_load_cleanup.wait_idle(logger)
         release_token = failed_load_cleanup.request()
         try:
+            # First on the GPU: a machine where Triton cannot build its C helper renders on the plain paths.
+            from .._triton_guard import ensure_triton_builds
+
+            ensure_triton_builds(logger)
             # Resolve the base repo and estimate sizes here (both network) so begin_load returns instantly.
             fam = detect_family_for_pick(
                 kwargs["repo_id"], kwargs.get("gguf_filename"), kwargs.get("family_override")

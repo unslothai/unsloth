@@ -370,6 +370,10 @@ def torch_compile_runtime_available() -> bool:
     """Triton has no Windows wheel; TORCHDYNAMO_DISABLE is honored on every platform."""
     if os.environ.get("TORCHDYNAMO_DISABLE", "").strip() not in ("", "0"):
         return False
+    from .._triton_guard import triton_off_reason
+
+    if triton_off_reason() is not None:
+        return False
     if sys.platform != "win32":
         return True
     try:

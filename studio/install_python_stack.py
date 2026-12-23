@@ -11346,7 +11346,22 @@ def _host_has_c_compiler() -> bool:
     )
 
 
+def _note_missing_python_headers() -> None:
+    """uv takes a distro Python of the right version when it has none of its own; that one lacks Python.h by default."""
+    import sysconfig
+
+    include = sysconfig.get_paths().get("include") or ""
+    if not IS_LINUX or os.path.isfile(os.path.join(include, "Python.h")):
+        return
+    version = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    _note(
+        f"Python.h is missing, so the faster GPU kernels stay off -- install python{version}-dev "
+        "(Ubuntu / Debian) or python3-devel (Fedora)"
+    )
+
+
 def _ensure_user_c_compiler() -> None:
+    _note_missing_python_headers()
     if not IS_LINUX or _host_has_c_compiler():
         return
     if (os.environ.get(USER_CC_FALLBACK_ENV) or "1").strip().lower() in ("0", "off", "false", "no"):
