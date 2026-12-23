@@ -70,7 +70,7 @@ def test_image_url_detection_uses_path_before_query_and_fragment():
         ("https://example.org/download?image=photo.webp#zoom", True),
         ("https://example.org/chart.jpg?size=2", True),
         ("https://www.bing.com/th?id=OHR.Cat_1920x1080.jpg", True),
-        ("https://example.org/_next/image?url=/chart.png", True),
+        ("https://example.org/_next/image?url=%2Fchart.png&w=640&q=75", True),
         ("https://example.org/download?file=chart.png&token=abc", True),
         ("https://example.org/w/index.php?title=File:Cat.jpg&action=edit", False),
         ("https://example.org/watch?v=abc How do I save a .png? Thanks", False),

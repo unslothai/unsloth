@@ -810,7 +810,7 @@ def _is_image_value(value) -> bool:
     )
     # Only these may be followed by more parameters: "?title=File:a.jpg&action=edit" is a page.
     _IMAGE_QUERY_KEYS = (
-        r"file|filename|image|img|src|path|asset|photo|picture|attachment|name|key|object|blob"
+        r"file|filename|image|img|src|path|asset|photo|picture|attachment|name|key|object|blob|url"
     )
     if isinstance(value, str) and len(value) < 1000:
         lower = value.strip().lower()
