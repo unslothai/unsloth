@@ -6,7 +6,9 @@ weights there, so save_pretrained_torchao raised `Unsupported tensor type` after
 writes torchao's plain int4 format, with exactly the weights the fake quantizer trained on."""
 
 import importlib.util
+import inspect
 import json
+import warnings
 
 import pytest
 import torch
@@ -14,7 +16,7 @@ import torch
 pytest.importorskip("torchao.quantization.qat")
 quant_api = pytest.importorskip("torchao.quantization.quant_api")
 if not hasattr(quant_api, "Float8DynamicActivationInt4WeightConfig"):
-    pytest.skip("torchao without fp8-int4", allow_module_level = True)
+    pytest.skip(reason = "this torchao has no fp8-int4 config", allow_module_level = True)
 
 import transformers
 import unsloth  # noqa: F401
@@ -25,6 +27,10 @@ packs_with_mslk = pytest.mark.skipif(
     int(transformers.__version__.split(".")[0]) < 5
     and importlib.util.find_spec("mslk") is not None,
     reason = "transformers 4 pickles MSLK's packed weights as before",
+)
+needs_plain_fp8_int4 = pytest.mark.skipif(
+    "activation_dtype" not in inspect.signature(Int4Tensor.__new__).parameters,
+    reason = "torchao < 0.17 has no plain fp8-int4 weights; test_old_torchao_* covers it",
 )
 NAME = "model.layers.0.self_attn.q_proj.weight"
 
@@ -39,8 +45,16 @@ def packing_without_mslk(monkeypatch):
         scale = torch.ones(columns // group_size // 8 or 1, 8, rows, dtype = torch.float8_e4m3fn)
         return torch.zeros(rows, columns // 2, dtype = torch.int8), (scale, torch.ones(rows))
 
+    packed = preshuffled.Int4PreshuffledTensor
+    from_hp = packed.from_hp
+
+    def from_hp_on_cpu(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(torch.Tensor, "cuda", lambda self: self)
+            return from_hp(*args, **kwargs)
+
     monkeypatch.setattr(preshuffled, "quantize_int4_preshuffle", quantize)
-    monkeypatch.setattr(torch.Tensor, "cuda", lambda self, *args, **kwargs: self)
+    monkeypatch.setattr(packed, "from_hp", from_hp_on_cpu)
 
 
 def _model(dtype = torch.bfloat16):
@@ -70,6 +84,7 @@ def _dense(weight):
     return (groups * weight.scale.transpose(-2, -1)[..., None]).view(weight.shape)
 
 
+@needs_plain_fp8_int4
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 def test_exported_weight_is_the_trained_weight(dtype):
     from unsloth.models._fp8_int4_export import fp8_int4_plain_tensor
@@ -89,7 +104,9 @@ def test_exported_weight_is_the_trained_weight(dtype):
 
 def _check_saved(folder, trained):
     config = json.loads((folder / "config.json").read_text())["quantization_config"]
-    assert "Float8DynamicActivationInt4WeightConfig" in json.dumps(config)
+    text = json.dumps(config)
+    assert "Float8DynamicActivationInt4WeightConfig" in text
+    assert '"int4_packing_format": "plain"' in text and "preshuffled" not in text
     reloaded = transformers.AutoModelForCausalLM.from_pretrained(folder)
     quantized = {n: p for n, p in reloaded.named_parameters() if isinstance(p, Int4Tensor)}
     assert quantized.keys() == trained.keys() and NAME in quantized
@@ -107,6 +124,7 @@ def _trained_weights(model):
         }
 
 
+@needs_plain_fp8_int4
 @packs_with_mslk
 def test_full_finetune_export_saves_and_reloads(tmp_path):
     from unsloth.save import _unsloth_save_torchao_with_attached_config
@@ -116,12 +134,44 @@ def test_full_finetune_export_saves_and_reloads(tmp_path):
     _check_saved(tmp_path / "out", trained)
 
 
+@needs_plain_fp8_int4
+@packs_with_mslk
+def test_lora_export_saves_the_merged_weight(tmp_path, monkeypatch):
+    from peft import LoraConfig, get_peft_model
+    from unsloth.models._qat_lora_merged import qat_lora_merged_weight
+    from unsloth.save import unsloth_save_pretrained_torchao
+
+    # conftest makes unsloth_zoo believe this is a CUDA host; the 16-bit merge asks for its name.
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *args: "")
+    _model().save_pretrained(tmp_path / "base")
+    _tokenizer().save_pretrained(tmp_path / "base")
+    base = transformers.AutoModelForCausalLM.from_pretrained(
+        tmp_path / "base", torch_dtype = torch.bfloat16
+    )
+    model = get_peft_model(
+        base, LoraConfig(r = 4, target_modules = ["q_proj", "down_proj"], task_type = "CAUSAL_LM")
+    )
+    merged = _model()
+    with torch.no_grad():
+        for name, layer in model.base_model.model.named_modules():
+            if hasattr(layer, "lora_B"):
+                A, B = layer.lora_A["default"].weight, layer.lora_B["default"].weight
+                B.normal_(0, 0.02)
+                weight = merged.get_submodule(name).weight
+                weight.copy_(qat_lora_merged_weight(weight, A, B, layer.scaling["default"]))
+    _, trained = _trained_weights(merged)
+    model = _prepare_model_for_qat(model, "fp8-int4", lora_default = "auto")
+    unsloth_save_pretrained_torchao(model, str(tmp_path / "out"), _tokenizer())
+    _check_saved(tmp_path / "out-torchao", trained)
+
+
+@needs_plain_fp8_int4
 @packs_with_mslk
 @pytest.mark.parametrize("wrap", ["plain", "per_module", "hf"])
 def test_given_config_saves_and_reloads(tmp_path, wrap):
-    """The path a merged LoRA QAT export takes, and quantization without QAT."""
+    """Quantization without QAT."""
     from torchao.quantization import ModuleFqnToConfig
-    from unsloth.save import _unsloth_save_torchao_with_given_config
+    from unsloth.save import unsloth_save_pretrained_torchao
 
     model = _model()
     config = Float8DynamicActivationInt4WeightConfig()
@@ -130,10 +180,54 @@ def test_given_config_saves_and_reloads(tmp_path, wrap):
         config = ModuleFqnToConfig({n: config for n in names if n != "lm_head"})
     elif wrap == "hf":
         config = transformers.TorchAoConfig(quant_type = config)
-    _unsloth_save_torchao_with_given_config(model, str(tmp_path / "out"), _tokenizer(), config)
+    unsloth_save_pretrained_torchao(model, str(tmp_path / "out"), _tokenizer(), config)
     _, trained = _trained_weights(_model())
     trained.pop("lm_head.weight")
     _check_saved(tmp_path / "out-torchao", trained)
+
+
+@pytest.fixture
+def old_torchao(monkeypatch):
+    """torchao < 0.17: Int4Tensor has no activation_dtype."""
+
+    class OldInt4Tensor:
+        def __new__(
+            cls,
+            qdata,
+            scale,
+            zero_point,
+            block_size,
+            shape,
+            act_pre_scale = None,
+        ):
+            raise AssertionError("must not be built")
+
+    monkeypatch.setattr("torchao.quantization.Int4Tensor", OldInt4Tensor)
+
+
+@packs_with_mslk
+def test_old_torchao_is_reported_before_training_and_before_the_model_changes(
+    tmp_path, old_torchao
+):
+    from unsloth.save import unsloth_save_pretrained_torchao
+
+    with pytest.warns(UserWarning, match = "needs torchao 0.17 or newer"):
+        model = _prepare_model_for_qat(_model(), "fp8-int4")
+    linear = model.model.layers[0].self_attn.q_proj
+    weight = linear.weight.detach().clone()
+    for config in (None, Float8DynamicActivationInt4WeightConfig()):
+        with pytest.raises(ImportError, match = "pip install --upgrade torchao"):
+            unsloth_save_pretrained_torchao(model, str(tmp_path / "out"), _tokenizer(), config)
+        assert model.model.layers[0].self_attn.q_proj is linear
+        assert hasattr(linear, "weight_fake_quantizer") and torch.equal(linear.weight, weight)
+    assert not list(tmp_path.iterdir())
+
+
+@needs_plain_fp8_int4
+def test_a_savable_torchao_warns_about_nothing():
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message = ".*torchao 0.17.*")
+        _prepare_model_for_qat(_model(), "fp8-int4")
 
 
 def test_other_configs_are_untouched():

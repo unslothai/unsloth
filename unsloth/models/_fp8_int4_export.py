@@ -8,18 +8,20 @@ torchao's safetensors support knows Int4Tensor but not the preshuffled one, so s
 hours and then raised `Unsupported tensor type`. The plain format is saved and loaded by both, can be sliced, and is
 packed for the GPU by the server that loads it.
 
-torchao's own plain quantizer skips the rowwise fp8 stage that the preshuffled one and the QAT fake quantizer run
-(torchao < 0.17 even adds a zero point), which moves a few percent of the codes. So the weight is quantized here with
-the fake quantizer's steps: the codes times their scale are the trained weight bit for bit. This needs no MSLK."""
+torchao's own plain quantizer skips the rowwise fp8 stage that the preshuffled one and the QAT fake quantizer run,
+which moves a few percent of the codes. So the weight is quantized here with the fake quantizer's steps: the codes
+times their scale are the trained weight bit for bit. This needs no MSLK, but torchao 0.17: before it, Int4Tensor
+had no fp8 activations, so no savable form of these weights exists."""
 
 import dataclasses
 import functools
 import importlib.util
+import inspect
 import warnings
 
 import torch
 
-__all__ = ["fp8_int4_plain_tensor", "savable_torchao_config"]
+__all__ = ["fp8_int4_plain_tensor", "savable_torchao_config", "warn_if_fp8_int4_is_not_savable"]
 
 _GROUP_SIZE = 128
 
@@ -104,6 +106,30 @@ def _preshuffled_is_savable():
     )
 
 
+def _plain_fp8_int4_problem():
+    """Why this torchao cannot hold fp8-int4 weights in the plain format, or None when it can."""
+    from torchao.quantization import Int4Tensor
+
+    if "activation_dtype" in inspect.signature(Int4Tensor.__new__).parameters:
+        return None
+    from importlib.metadata import version
+
+    return (
+        f"saving fp8-int4 weights with transformers {version('transformers')} needs torchao 0.17 or newer, but "
+        f"torchao {version('torchao')} is installed: pip install --upgrade torchao"
+    )
+
+
+def warn_if_fp8_int4_is_not_savable():
+    """Said before training, not after it: the run itself works on an older torchao."""
+    problem = None if _preshuffled_is_savable() else _plain_fp8_int4_problem()
+    if problem is not None:
+        warnings.warn(
+            f"Unsloth: this model can train, but {problem} before save_pretrained_torchao.",
+            stacklevel = 3,
+        )
+
+
 def savable_torchao_config(config):
     """`config` with preshuffled int4 weights switched to the plain format, where a save could not write them.
     Takes a torchao config, a per-module dict of them (FqnToConfig) or a transformers TorchAoConfig."""
@@ -132,5 +158,8 @@ def _savable(config):
     if packing != "preshuffled":
         return config
     if type(config).__name__ == "Float8DynamicActivationInt4WeightConfig":
+        problem = _plain_fp8_int4_problem()
+        if problem is not None:
+            raise ImportError(f"Unsloth: {problem}")
         return _plain_config_class()(int4_packing_format = type(packing)("plain"))
     return dataclasses.replace(config, int4_packing_format = type(packing)("plain"))

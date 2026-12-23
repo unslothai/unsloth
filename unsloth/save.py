@@ -89,6 +89,7 @@ from .models.loader_utils import (
     _tokenizer_revision,
     _tokenizer_wants_local_only,
 )
+from .models._fp8_int4_export import savable_torchao_config
 from .models._utils import (
     _is_unsloth_pipeline_parallel,
     _is_unsloth_tensor_parallel,
@@ -9637,7 +9638,7 @@ def _unsloth_save_torchao_with_attached_config(
         from .models._qat_lora_merged import warn_base_only_qat_export
 
         warn_base_only_qat_export(model)
-        torchao_config = _merged_torchao_config_for_peft_qat(model)
+        torchao_config = savable_torchao_config(_merged_torchao_config_for_peft_qat(model))
         untied_lm_head = _peft_untied_lm_head(model)
         _strip_torchao_fake_quantization(model)
         _unsloth_save_torchao_with_given_config(
@@ -9974,9 +9975,6 @@ def _unsloth_save_torchao_with_given_config(
         )
         from torchao import quantize_
 
-        from .models._fp8_int4_export import savable_torchao_config
-
-        torchao_config = savable_torchao_config(torchao_config)
         if isinstance(torchao_config, TorchAoConfig):
             quantization_config = torchao_config
         else:
@@ -10937,6 +10935,7 @@ def unsloth_save_pretrained_torchao(
     is_peft = isinstance(self, (PeftModelForCausalLM, PeftModel))
 
     if torchao_config is not None:
+        torchao_config = savable_torchao_config(torchao_config)
         if has_qat_config:
             # The 16-bit save below must see plain modules, not fake-quantized ones.
             _strip_torchao_fake_quantization(self)
