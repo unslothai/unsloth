@@ -1038,14 +1038,13 @@ def _release_cached_device_memory(device: Optional[str]) -> None:
 
 
 def _free_card_for_encode(config: dict) -> None:
-    """Hand this process's cached memory back before the worker encodes: always for a worker that loads its weights
-    per encode, and for one that keeps them only when the card is short (after an untiled decode the cache can hold
-    nearly all of it, and the worker, another process, then dies in a failed launch)."""
+    """Release this process's cached blocks for the worker's encode. A resident worker needs it only when its card is
+    short and this process holds memory there (a worker on a second card gains nothing from a flush of the first)."""
     device = config.get("device")
     if config.get("resident"):
         from .video_ltx25_te_worker import ENCODE_MARGIN_MIB, _encode_room_mib
         room = _encode_room_mib({"device": device})
-        if room is None or room >= ENCODE_MARGIN_MIB:
+        if room is None or room >= ENCODE_MARGIN_MIB or _server_reserved_mib(device) == 0:
             return
     _release_cached_device_memory(device)
 

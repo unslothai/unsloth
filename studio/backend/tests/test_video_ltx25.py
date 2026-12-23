@@ -3031,18 +3031,23 @@ def test_the_client_lets_the_worker_pin_only_after_a_render(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "resident, free_mib, frees",
-    [(False, 20000, True), (True, 20000, False), (True, 300, True)],
+    "resident, free_mib, reserved_mib, frees",
+    [
+        (False, 20000, 9000, True),
+        (True, 20000, 9000, False),
+        (True, 300, 9000, True),
+        (True, 300, 0, False),
+    ],
 )
 def test_client_frees_the_servers_cached_blocks_before_an_encode(
-    monkeypatch, resident, free_mib, frees
+    monkeypatch, resident, free_mib, reserved_mib, frees
 ):
     """A cache miss releases the server's cached blocks before its reservation is sent; for a worker that keeps its
-    weights on the card, only when the card is short."""
+    weights on the card, only when the card is short and the server holds memory there."""
     import torch
 
     events = []
-    state = {"reserved": 9000 << 20}
+    state = {"reserved": reserved_mib << 20}
 
     def empty_cache():
         events.append("empty_cache")
@@ -3070,22 +3075,16 @@ def test_client_frees_the_servers_cached_blocks_before_an_encode(
     def fake_put(msg):
         events.append("put")
         sent.append(msg)
-        client._resp.put(
-            {
-                "type": "embeds",
-                "id": msg["id"],
-                "embeds": torch.zeros(1, 2, 3),
-                "mask": torch.ones(1, 2),
-            }
-        )
+        embeds, mask = torch.zeros(1, 2, 3), torch.ones(1, 2)
+        reply = {"rows": [(embeds, mask)]} if msg.get("rows") else {"embeds": embeds, "mask": mask}
+        client._resp.put({"type": "embeds", "id": msg["id"], **reply})
 
     client._cmd.put = fake_put
     client.encode(["p"], 2)
     client.encode(["p"], 2)
-    if frees:
-        assert events == ["empty_cache", "put"] and sent[0]["server_reserved_mib"] == 6000
-    else:
-        assert events == ["put"] and sent[0]["server_reserved_mib"] == 9000
+    client.encode_rows(["q"], 2)
+    assert events == (["empty_cache", "put"] if frees else ["put"]) * 2
+    assert [m["server_reserved_mib"] for m in sent] == [6000 if frees else reserved_mib] * 2
 
 
 def test_release_cached_device_memory_skips_hosts_without_a_card(monkeypatch):
