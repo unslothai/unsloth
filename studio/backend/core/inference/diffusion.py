@@ -22084,7 +22084,10 @@ class DiffusionBackend:
                         )
                         steps_done[0] += progress_steps
                         if finished is not None and pending:
-                            finished.offer(images, _result_so_far)
+                            # Named here: on a Mac this may run as the fallback of the MLX engine.
+                            finished.offer(
+                                images, lambda: {**_result_so_far(), "engine": "diffusers"}
+                            )
                 except BaseException:
                     if previewer is not None:
                         previewer.finish()

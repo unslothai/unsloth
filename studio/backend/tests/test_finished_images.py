@@ -322,18 +322,19 @@ def test_an_account_sees_only_its_own_finished_images():
 
 def _collect(render):
     """Runs ``render`` inside a scope; returns its result and the (indices, seeds so far) of each offer."""
-    offers = []
+    offers, engines = [], []
 
     def save(result, indices, _seconds):
         assert len(result["images"]) == len(result["seeds"]) == indices.stop
         offers.append((list(indices), result["seeds"]))
+        engines.append(result.get("engine"))
         return [{"id": str(i)} for i in indices]
 
     finished = fi.FinishedImages(save, None)
     with fi.collecting(finished):
         result = render()
     finished.wait()
-    return result, offers
+    return result, offers, engines
 
 
 @pytest.mark.parametrize(
@@ -352,15 +353,17 @@ def test_the_engine_offers_what_is_done_while_more_is_left(
 ):
     backend = _load_zimage_backend(tmp_path)
     object.__setattr__(backend._state, "pipe", _CountingPipe(max_images = fits))
-    result, seen = _collect(lambda: backend.generate(prompt = "p", seeds = [1, 2, 3, 4]))
+    result, seen, engines = _collect(lambda: backend.generate(prompt = "p", seeds = [1, 2, 3, 4]))
     assert seen == offers
+    # Not left to the active engine, which is MLX when this runs as its fallback.
+    assert engines == ["diffusers"] * len(offers)
     assert result["seeds"] == [1, 2, 3, 4]
 
 
 def test_the_mlx_engine_offers_every_image_but_the_last(env):  # noqa: F811
     backend, _runtime, _calls = env
     _load(backend)
-    result, seen = _collect(
+    result, seen, _engines = _collect(
         lambda: backend.generate(
             prompt = "a fox", width = 256, height = 256, steps = 1, seed = 7, batch_size = 3
         )
