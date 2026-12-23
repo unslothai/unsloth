@@ -74,6 +74,5 @@ def test_qwen4_launches_without_the_prompt_pause(tmp_path):
         assert dflt[cid][2] == forced[cid][2], cid
     assert dflt[gemma][0]["env_added"].get(pause) == "1"
     assert pause not in dflt[qwen4][0]["env_added"]
-    # Shares the qwen4exp architecture but is not Qwen4.
     row, summ, _ = other[flash_next]
     assert row["env_added"].get(KA) == row["env_added"].get(pause) == "1", summ
