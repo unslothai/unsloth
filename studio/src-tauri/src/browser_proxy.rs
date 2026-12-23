@@ -9,6 +9,7 @@
 use crate::browser_webview::{host_is_private, ip_is_private, is_private_lan_literal};
 use hyper_util::client::proxy::matcher::Matcher;
 use std::collections::hash_map::RandomState;
+use std::collections::HashSet;
 use std::hash::{BuildHasher, Hasher};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Mutex, OnceLock};
@@ -85,6 +86,8 @@ impl LocalProxy {
                     _ = connections.join_next(), if !connections.is_empty() => {}
                 }
             }
+            // Refuse new connections before the tunnels go: locals drop in reverse order.
+            drop(listener);
             // JoinSet aborts the open tunnels on drop.
         });
         Ok(Self {
@@ -580,31 +583,46 @@ async fn connect_within(host: &str, port: u16) -> Result<TcpStream, Refusal> {
     dial(addresses).await
 }
 
-/// Whether any DNS answer is private. Fake-IP answers (198.18.0.0/15) pass only once the resolver
-/// probe confirms fake-IP DNS; literals are refused earlier by `public_host`.
 async fn answers_are_private(answers: &[IpAddr]) -> bool {
-    if answers
-        .iter()
-        .any(|&ip| ip_is_private(ip) && !is_fake_ip(ip))
-    {
+    let private = answers.iter().copied().filter(|&ip| ip_is_private(ip));
+    let Some(pools) = fake_ip_pools(private) else {
         return true;
-    }
-    answers.iter().any(|&ip| is_fake_ip(ip)) && !resolver_is_fake_ip().await
+    };
+    !pools.is_empty() && !pools.is_subset(&resolver_fake_ip_pools().await)
 }
 
-fn is_fake_ip(ip: IpAddr) -> bool {
-    matches!(ip, IpAddr::V4(v4) if u32::from(v4) >> 17 == 0xc612_0000 >> 17)
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum FakeIpPool {
+    BenchmarkV4,
+    MihomoV6,
+    ClashVergeV6,
+}
+
+/// Keep in sync with tools.py. One unknown address invalidates the entire set.
+fn fake_ip_pools(ips: impl Iterator<Item = IpAddr>) -> Option<HashSet<FakeIpPool>> {
+    ips.map(|ip| match ip {
+        IpAddr::V4(v4) if u32::from(v4) >> 17 == 0xc612_0000 >> 17 => Some(FakeIpPool::BenchmarkV4),
+        IpAddr::V6(v6) => match v6.segments() {
+            [0xfdfe, 0xdcba, 0x9876, 0, ..] => Some(FakeIpPool::MihomoV6),
+            [0x2001, 2, 0, 0, ..] => Some(FakeIpPool::ClashVergeV6),
+            _ => None,
+        },
+        _ => None,
+    })
+    .collect()
 }
 
 const FAKE_IP_PROBE_TTL: Duration = Duration::from_secs(60);
-static FAKE_IP_RESOLVER: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+static FAKE_IP_RESOLVER: Mutex<Option<(Instant, HashSet<FakeIpPool>)>> = Mutex::new(None);
 
-/// Whether an unregistered name resolves into the fake-IP range. Without this, any public domain could point into it.
-async fn resolver_is_fake_ip() -> bool {
-    let cached = *FAKE_IP_RESOLVER.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((checked, answer)) = cached {
+async fn resolver_fake_ip_pools() -> HashSet<FakeIpPool> {
+    if let Some((checked, answer)) = FAKE_IP_RESOLVER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
         if checked.elapsed() < FAKE_IP_PROBE_TTL {
-            return answer;
+            return answer.clone();
         }
     }
     let label = RandomState::new().build_hasher().finish();
@@ -614,12 +632,12 @@ async fn resolver_is_fake_ip() -> bool {
     );
     let answer = match probe.await {
         Ok(Ok(addresses)) => {
-            let answers: Vec<IpAddr> = addresses.map(|address| address.ip()).collect();
-            !answers.is_empty() && answers.into_iter().all(is_fake_ip)
+            fake_ip_pools(addresses.map(|address| address.ip())).unwrap_or_default()
         }
-        _ => false,
+        _ => HashSet::new(),
     };
-    *FAKE_IP_RESOLVER.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), answer));
+    *FAKE_IP_RESOLVER.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some((Instant::now(), answer.clone()));
     answer
 }
 
@@ -923,6 +941,10 @@ async fn serve_with_local(mut client: TcpStream, proxies: Proxies, local: Option
         let _ = reply(&mut client, "400 Bad Request").await;
         return;
     };
+    if crate::browser_adblock::blocks(&request.host).await {
+        let _ = reply(&mut client, "403 Forbidden").await;
+        return;
+    }
     let (mut rest, mut established) = (rest, false);
     if let Some(url::Origin::Tuple(scheme, host, port)) = local {
         if is_private_lan_literal(host) {
@@ -986,13 +1008,17 @@ async fn serve_with_local(mut client: TcpStream, proxies: Proxies, local: Option
     }
     let (mut upstream, early) = match opened {
         Ok(opened) => opened,
-        Err(Refusal::Private) => {
-            log::info!("browser proxy refused private host {}", request.host);
-            let _ = reply(&mut client, "403 Forbidden").await;
-            return;
-        }
-        Err(Refusal::Unreachable | Refusal::ProxyDown) => {
-            let _ = reply(&mut client, "502 Bad Gateway").await;
+        Err(refusal) => {
+            let status = if matches!(refusal, Refusal::Private) {
+                log::info!("browser proxy refused private host {}", request.host);
+                "403 Forbidden"
+            } else {
+                "502 Bad Gateway"
+            };
+            // Inside an open tunnel this would load as the site's own empty page.
+            if !established {
+                let _ = reply(&mut client, status).await;
+            }
             return;
         }
     };
@@ -1605,6 +1631,8 @@ mod tests {
             "198.18.0.1",
             "3323068417",
             "[::ffff:c612:1]",
+            "[fdfe:dcba:9876::d]",
+            "[2001:2::d]",
         ] {
             assert_eq!(
                 connect(host, 80).await.err(),
@@ -1620,15 +1648,39 @@ mod tests {
             |list: &[&str]| -> Vec<IpAddr> { list.iter().map(|ip| ip.parse().unwrap()).collect() };
         let fake = ips(&["198.18.0.24"]);
         let edges = ips(&["198.19.255.254", "198.17.255.255", "198.20.0.1"]);
-        for (resolver, fake_refused) in [(true, false), (false, true)] {
-            *FAKE_IP_RESOLVER.lock().unwrap() = Some((Instant::now(), resolver));
-            assert_eq!(answers_are_private(&fake).await, fake_refused, "{resolver}");
+        let mihomo = ips(&["198.18.0.13", "fdfe:dcba:9876::d"]);
+        let verge = ips(&["2001:2::d", "198.18.0.13"]);
+        for (probe, allow_v4, allow_mihomo, allow_verge) in [
+            (vec![], false, false, false),
+            (
+                vec!["198.18.0.99", "2606:4700:4700::1111"],
+                false,
+                false,
+                false,
+            ),
+            (vec!["198.18.0.99", "fd00::1"], false, false, false),
+            (vec!["198.18.0.99"], true, false, false),
+            (vec!["198.18.0.99", "fdfe:dcba:9876::99"], true, true, false),
+            (vec!["198.18.0.99", "2001:2::99"], true, false, true),
+        ] {
+            let pools = fake_ip_pools(ips(&probe).into_iter()).unwrap_or_default();
+            *FAKE_IP_RESOLVER.lock().unwrap() = Some((Instant::now(), pools));
+            assert_eq!(answers_are_private(&fake).await, !allow_v4, "{probe:?}");
+            assert_eq!(answers_are_private(&edges).await, !allow_v4, "{probe:?}");
             assert_eq!(
-                answers_are_private(&edges).await,
-                fake_refused,
-                "{resolver}"
+                answers_are_private(&mihomo).await,
+                !allow_mihomo,
+                "{probe:?}"
             );
-            for private in ["10.0.0.1", "192.168.1.1", "127.0.0.1", "::ffff:198.18.0.1"] {
+            assert_eq!(answers_are_private(&verge).await, !allow_verge, "{probe:?}");
+            for private in [
+                "10.0.0.1",
+                "192.168.1.1",
+                "127.0.0.1",
+                "::ffff:198.18.0.1",
+                "fdfe:dcba:9876:1::1",
+                "2001:2:0:1::1",
+            ] {
                 assert!(
                     answers_are_private(&ips(&["198.18.0.7", private])).await,
                     "{private}"
@@ -1770,6 +1822,26 @@ mod tests {
         assert_eq!(seen.await.unwrap().as_deref(), Some(expected.as_str()));
     }
 
+    /// The only test that flips the switch, so parallel tests never see it off.
+    #[tokio::test]
+    async fn ad_hosts_are_refused_before_any_route_unless_switched_off() {
+        crate::browser_adblock::block_for_test(&["googlesyndication.com", "doubleclick.net"]);
+        for request in [
+            tunnel("pagead2.googlesyndication.com:443"),
+            "GET http://ad.doubleclick.net/x HTTP/1.1\r\n\r\n".to_string(),
+        ] {
+            let (proxies, seen) = system_proxy_answering("HTTP/1.1 200 OK\r\n\r\n").await;
+            let response = exchange(proxies, &request).await;
+            assert!(response.starts_with("HTTP/1.1 403 Forbidden"), "{response}");
+            assert!(!seen.is_finished());
+        }
+        // No request here: a DNS-level ad blocker would fail the private-answer check instead.
+        crate::browser_adblock::browser_adblock_set(false);
+        let blocked = crate::browser_adblock::blocks("pagead2.googlesyndication.com").await;
+        crate::browser_adblock::browser_adblock_set(true);
+        assert!(!blocked);
+    }
+
     /// Opens a tunnel to `target`, then sends `inner` through it once the tunnel is up.
     async fn exchange_in_tunnel(proxies: Matcher, target: &str, inner: &str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1803,6 +1875,14 @@ mod tests {
             "GET http://{UNRESOLVABLE}/a?q=1 HTTP/1.1\r\n{host}{auth}\r\nConnection: close\r\n\r\n"
         );
         assert_eq!(seen.await.unwrap().as_deref(), Some(expected.as_str()));
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_plain_http_tunnel_is_closed_not_answered_with_an_empty_page() {
+        let down = Matcher::builder().http("http://127.0.0.1:1").build();
+        let inner = format!("GET /a HTTP/1.1\r\nHost: {UNRESOLVABLE}\r\n\r\n");
+        let target = format!("{UNRESOLVABLE}:80");
+        assert_eq!(exchange_in_tunnel(down, &target, &inner).await, "");
     }
 
     #[tokio::test]
@@ -1993,32 +2073,35 @@ mod tests {
         assert!(response.starts_with("HTTP/1.1 403"));
 
         let address = owner.address;
-        let mut client = TcpStream::connect(address).await.unwrap();
-        client.write_all(tunnel(&target).as_bytes()).await.unwrap();
-        let (mut server, _) = listener.accept().await.unwrap();
-        let mut established = vec![0; ESTABLISHED.len()];
-        client.read_exact(&mut established).await.unwrap();
-        assert_eq!(established, ESTABLISHED);
-        client.write_all(b"before close").await.unwrap();
-        let mut data = [0; 12];
-        server.read_exact(&mut data).await.unwrap();
-        assert_eq!(&data, b"before close");
+        let mut tunnels = Vec::new();
+        for _ in 0..8 {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            client.write_all(tunnel(&target).as_bytes()).await.unwrap();
+            let (mut server, _) = listener.accept().await.unwrap();
+            let mut established = vec![0; ESTABLISHED.len()];
+            client.read_exact(&mut established).await.unwrap();
+            assert_eq!(established, ESTABLISHED);
+            client.write_all(b"before close").await.unwrap();
+            let mut data = [0; 12];
+            server.read_exact(&mut data).await.unwrap();
+            assert_eq!(&data, b"before close");
+            tunnels.extend([client, server]);
+        }
         drop(owner);
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), server.read(&mut data))
-                .await
-                .unwrap()
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), client.read(&mut data))
-                .await
-                .unwrap()
-                .unwrap(),
-            0
-        );
-        assert!(TcpStream::connect(address).await.is_err());
+        // Once any tunnel is gone the port must already refuse new connections. Checked side by
+        // side, because Windows retries a refused connection before it gives up.
+        let mut checks = tokio::task::JoinSet::new();
+        for mut side in tunnels {
+            checks.spawn(async move {
+                let mut data = [0; 1];
+                let read = tokio::time::timeout(Duration::from_secs(2), side.read(&mut data));
+                assert_eq!(read.await.unwrap().unwrap(), 0);
+                assert!(TcpStream::connect(address).await.is_err());
+            });
+        }
+        while let Some(check) = checks.join_next().await {
+            check.unwrap();
+        }
     }
 
     /// A SOCKS5 proxy that wants `u`/`p`, records the CONNECT it gets, answers with a domain-typed

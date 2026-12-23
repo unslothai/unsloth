@@ -360,3 +360,75 @@ def test_the_layer_forward_calls_the_request_path_hook():
     src = inspect.getsource(nq)
     assert "_cut.native_prepare_or_defer(self.weight_q" in src
     assert "_cut.native_prepare(self.weight_q" not in src
+
+
+def test_host_offloaded_cpu_int8_weight_stages_temporarily_during_idle_race(env, monkeypatch):
+    """A streamed sm75 weight on the host at idle is staged and raced before render 2; kill switch = inline."""
+    table, raced, _ = env
+    monkeypatch.delenv(cut.NATIVE_DEFER_STAGE_ENV, raising = False)
+
+    cpu_w = torch.zeros((64, 64), dtype = torch.int8, device = "cpu")
+    staged_calls = []
+
+    def fake_stage(card, wq):
+        staged_calls.append((card, tuple(wq.shape), wq.device.type))
+        return _Wq(*wq.shape)
+
+    monkeypatch.setattr(cut, "_native_stage_weight", fake_stage)
+    key = (0, 64, 64)
+    cut._NATIVE_DEFERRED[key] = 0
+    import weakref
+    from functools import partial
+
+    defer.schedule(
+        0,
+        [partial(cut._native_defer_unit, key, weakref.ref(cpu_w), torch.float16)],
+        None,
+        before = cut._native_defer_before,
+        after = cut._native_defer_after,
+        owner = 0,
+        drain = False,
+        promote_after = cut._NATIVE_TRICKLE_AFTER,
+    )
+    defer.render_end()
+    _wait_state("done")
+    assert staged_calls == [(0, (64, 64), "cpu")]
+    assert len(raced) == _P
+    assert cut._NATIVE_PLAN[key] == _TILES
+    assert key not in cut._NATIVE_INLINE
+    assert cpu_w.device.type == "cpu"
+
+    cut._NATIVE_PLAN.clear()
+    cut._NATIVE_RACES.clear()
+    raced.clear()
+    staged_calls.clear()
+    monkeypatch.setenv(cut.NATIVE_DEFER_STAGE_ENV, "0")
+    cut._NATIVE_DEFERRED[key] = 0
+    defer.schedule(
+        0,
+        [partial(cut._native_defer_unit, key, weakref.ref(cpu_w), torch.float16)],
+        None,
+        before = cut._native_defer_before,
+        after = cut._native_defer_after,
+        owner = 0,
+        drain = False,
+        promote_after = cut._NATIVE_TRICKLE_AFTER,
+    )
+    defer.render_end()
+    _wait_state("done")
+    assert staged_calls == []
+    assert raced == []
+    assert key in cut._NATIVE_INLINE
+
+
+def test_native_stage_fits_checks_free_vram_headroom(monkeypatch):
+    w = torch.zeros((4096, 4096), dtype = torch.int8)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda card = 0: (512 << 20, 16 << 30))
+    import sys
+    import types
+
+    fake_hw = types.SimpleNamespace(trusted_mem_get_info = lambda dev: (512 << 20, 16 << 30))
+    monkeypatch.setitem(sys.modules, "utils.hardware", fake_hw)
+    assert cut._native_stage_fits(0, w) is True
+    fake_hw.trusted_mem_get_info = lambda dev: (100 << 20, 16 << 30)
+    assert cut._native_stage_fits(0, w) is False

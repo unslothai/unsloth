@@ -107,11 +107,15 @@ def _fuse_qkv(transformer: Any, logger: Any) -> int:
 
     pads = [p for p in _row_pads(transformer) if p[1] in ("to_q", "to_k", "to_v")]
     _unwrap(pads)
+    # the parent holds the projection; a wrapper still holding it keeps the source alive until pass end (OOM at 32 GB)
+    for _parent, _leaf, wrapper in pads:
+        wrapper._modules.pop("inner", None)
     try:
         fused = fuse_h3_qkv_(transformer, logger = logger)
     finally:
         for parent, leaf, wrapper in pads:
             if leaf in parent._modules:  # left unfused
+                wrapper._modules["inner"] = parent._modules[leaf]
                 setattr(parent, leaf, wrapper)
     for parent, _leaf, _wrapper in pads:
         if getattr(parent, "fused_projections", False) and type(
@@ -179,9 +183,14 @@ def _on_rocm(device: Any) -> bool:
 
 def _rocm_miopen_immediate(device: Any, logger: Any) -> bool:
     """As the generic image load (this one never reaches ``apply_speed_optims``); process-global, so not under the
-    speed switch."""
+    speed switch. Also seeds the shipped MIOpen user db before H3-Image's first conv locks MIOpen's db path."""
     if not _on_rocm(device):
         return False
+    try:
+        from . import diffusion_rocm_miopen_db as rocm_miopen_db
+        rocm_miopen_db.seed_process(device, logger)
+    except Exception:  # noqa: BLE001 - MIOpen keeps its own db
+        pass
     try:
         from .diffusion_speed import _enable_miopen_immediate
         return _enable_miopen_immediate(logger)
@@ -190,9 +199,7 @@ def _rocm_miopen_immediate(device: Any, logger: Any) -> bool:
 
 
 def _dit_streamer_keeps_parameters(pipe: Any) -> bool:
-    """Only the pinned streamer copies into the same parameters; ``ModuleListStreamer`` swaps in new ones per call,
-    so the GEMM would always fall back while the row pads were already lost. A ``ModuleListStreamer`` with nothing
-    left to stream (every block resident: the pinned one refuses "nothing streams") swaps no parameter either."""
+    """Whether the DiT streamers keep their parameters: a streaming pageable one that swaps per call drops the GEMM."""
     from .diffusion_minimax_h3_image import ModuleListStreamer
 
     streamers = [
@@ -201,7 +208,9 @@ def _dit_streamer_keeps_parameters(pipe: Any) -> bool:
         if getattr(s, "_unsloth_role", None) == "transformer"
     ]
     return bool(streamers) and not any(
-        isinstance(s, ModuleListStreamer) and int(getattr(s, "streamed", 1) or 0) > 0
+        isinstance(s, ModuleListStreamer)
+        and int(getattr(s, "streamed", 1) or 0) > 0
+        and not getattr(s, "keeps_parameters", False)
         for s in streamers
     )
 
@@ -258,6 +267,9 @@ def _install(
     )
     if resident and _fuse_qkv(transformer, logger):
         levers.append("h3_fused_qkv")
+    if route in ("resident", "streamed"):
+        from .diffusion_int8_gemm import ROTQ_WITHOUT_GEMM_ATTR
+        transformer.__dict__[ROTQ_WITHOUT_GEMM_ATTR] = True
     if route == "resident":
         from . import diffusion_int8_gemm as int8_gemm
         if int8_gemm.install(transformer, logger):
@@ -285,7 +297,11 @@ def _install(
         install_strided_attention,
         shared_qkv_count,
     )
-    from .video_minimax_h3_qknorm import video_qk_rope_rounding
+    from .video_minimax_h3_qknorm import (
+        ROUNDING_EAGER,
+        rocm_qk_rope_enabled,
+        video_qk_rope_rounding,
+    )
 
     from .diffusion_minimax_h3_image import _module_dtype
 
@@ -309,8 +325,8 @@ def _install(
             fallback = h3_attention_backend(fallback, requested = None, target = target)
         except Exception:  # noqa: BLE001 - keep the generic pick
             pass
-    # fp16 contract: the strided processor reads q / k / v from each Linear's own forward (its float32 rescale
-    # kept), so only the shared QKV quant, which calls the int8 weights directly, stays off there
+    # The generic shared QKV kernels bypass the fp16 contract. The native-default processor
+    # can share the input inside the fp32 epilogue path without bypassing any rescale.
     strided = _enabled(STRIDED_ATTN_ENV) and (not fp16_contract or fp16_strided_enabled())
     engaged = apply_attention_backend(
         pipe,
@@ -346,16 +362,30 @@ def _install(
         rdna_qkv = rdna_native_qkv(transformer)
     # the env switch also engages over a default SDPA pick (sm75, gfx1151), with the stock q/k norm + RoPE
     int8_forced = int8_attention.mode(int8_policy) == "force"
+    # ROCm: fused q/k norm + RoPE over the stock dispatch, in eager rounding, so an exact kernel keeps stock's bytes
+    rocm_qk = (
+        not (fused or native_default or int8_forced)
+        and not fp16_contract
+        and _on_rocm(dev)
+        and str(dtype) == "torch.bfloat16"
+        and image_qk_rope_enabled(resident)
+        and rocm_qk_rope_enabled()
+    )
+    # bf16 (no native RDNA Q / K / V): only the q/k norm + RoPE changes, each projection keeps its own forward
+    rocm_stock = rocm_qk and not rdna_qkv
     if (
-        (fused or native_default or int8_forced or rdna_qkv)
+        (fused or native_default or int8_forced or rdna_qkv or rocm_stock)
         and strided
         and install_strided_attention(
             transformer,
             logger = logger,
-            qk_rope = image_qk_rope_enabled(resident) if (fused or native_default) else False,
-            qk_rope_rounding = video_qk_rope_rounding(),
+            qk_rope = image_qk_rope_enabled(resident)
+            if (fused or native_default or rocm_qk)
+            else False,
+            qk_rope_rounding = ROUNDING_EAGER if rocm_qk else video_qk_rope_rounding(),
             **({"shared_qkv": False, "native_default": native_default} if fp16_contract else {}),
             **({"stock_dispatch": True} if rdna_qkv else {}),
+            **({"stock_dispatch": True, "shared_qkv": False} if rocm_stock else {}),
         )
     ):
         levers.append("h3_strided_attn")

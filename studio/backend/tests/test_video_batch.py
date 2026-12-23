@@ -477,7 +477,7 @@ def test_a_rider_from_another_account_is_persisted_as_that_account(monkeypatch, 
     assert backend.generate_outcome("ride", "acct-bob")["phase"] == "completed"
 
 
-def test_a_compiled_and_graphed_denoiser_batches_eager_without_compiling_or_capturing(
+def test_a_forced_batch_on_a_compiled_and_graphed_wan_load_renders_each_clip_alone(
     monkeypatch, saved
 ):
     pytest.importorskip("torch")
@@ -507,17 +507,21 @@ def test_a_compiled_and_graphed_denoiser_batches_eager_without_compiling_or_capt
     _solo(backend, "a dog", 2, "solo-dog")
     compiled_before = len(compiles)
     assert compiled_before > 0
-    bypassed_during: list = []
+    rows: list = []
     pipe.transformer.register_forward_pre_hook(
-        lambda module, args: bypassed_during.append(
-            (int(args[0].shape[0]) if args else None, graphs.bypassed)
-        )
+        lambda module, args, kwargs: rows.append(
+            int(kwargs.get("hidden_states", args[0] if args else None).shape[0])
+        ),
+        with_kwargs = True,
     )
-    _batch(backend, [("a cat", 1, "b-cat"), ("a dog", 2, "b-dog")])
-    # No compile for the batch shape; the graphs are bypassed while the batch denoises, restored after.
+    backend.begin_generate(prompt = "a cat", seed = 1, video_id = "b-cat", batch_open = True, **_SHAPE)
+    with pytest.raises(RuntimeError, match = VIDEO_GENERATION_BUSY_MSG):
+        backend.begin_generate(prompt = "a dog", seed = 2, video_id = "b-dog", join = True, **_SHAPE)
+    _wait_idle(backend)
+    _solo(backend, "a dog", 2, "b-dog")
+    assert set(rows) == {1}
     assert len(compiles) == compiled_before
-    assert bypassed_during and all(on for _, on in bypassed_during)
-    assert graphs.bypassed is False
+    assert True not in graphs.seen and graphs.bypassed is False
     assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
     assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
 
@@ -690,6 +694,110 @@ def test_everyone_stopping_stops_the_denoise(monkeypatch, saved):
     assert backend._gen.get("error") == VIDEO_CANCELLED_MSG
 
 
+class _DecodeCalls:
+    """Counts the VAE decoder calls and runs ``then`` after the first one."""
+
+    def __init__(self, backend, then):
+        self.count = 0
+        self.decoder = backend._state.pipe.vae.decoder
+        self.then = then
+
+    def __enter__(self):
+        def done(*_):
+            self.count += 1
+            if self.count == 1:
+                self.then()
+
+        self.handle = self.decoder.register_forward_hook(done)
+        return self
+
+    def __exit__(self, *_exc):
+        self.handle.remove()
+
+
+_FIVE_LATENT_FRAMES = dict(_SHAPE, num_frames = 17, width = 64, height = 64)
+
+
+@pytest.mark.parametrize("enabled, tiled", [(True, False), (True, True), (False, False)])
+@pytest.mark.parametrize(
+    "family", ["Wan-AI/Wan2.2-TI2V-5B-Diffusers", "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"]
+)
+def test_a_stop_during_the_wan_decode_skips_its_remaining_calls(
+    monkeypatch, enabled, tiled, family
+):
+    monkeypatch.setenv("UNSLOTH_VIDEO_STOP", "1" if enabled else "0")
+    backend = _backend(monkeypatch, family = family)
+    vae = backend._state.pipe.vae
+    if tiled:
+        from core.inference.diffusion_vae_fused import install_wan_tile_batch
+        vae.enable_tiling(
+            tile_sample_min_height = 48,
+            tile_sample_min_width = 48,
+            tile_sample_stride_height = 32,
+            tile_sample_stride_width = 32,
+        )
+        if not install_wan_tile_batch(vae):
+            pytest.skip("unrecognised diffusers tile loop")
+    args = dict(_FIVE_LATENT_FRAMES, prompt = "a fox", seed = 17)
+    whole = pickle.loads(backend.generate(**args)["mp4_bytes"])
+    hooks = tuple(vae.decoder._forward_pre_hooks)
+    with _DecodeCalls(backend, backend.cancel_generate) as calls:
+        with pytest.raises(RuntimeError) as error:
+            backend.generate(**args)
+    assert str(error.value) == VIDEO_CANCELLED_MSG
+    assert calls.count == (1 if enabled else 5)
+    # The Stop is not a failure of the batched tiles, and leaves no feature cache or hook behind.
+    assert not getattr(vae, "_unsloth_vae_fused_failed", False)
+    assert all(value is None for value in vae._feat_map)
+    assert tuple(vae.decoder._forward_pre_hooks) == hooks
+    again = pickle.loads(backend.generate(**args)["mp4_bytes"])
+    assert (again == whole).all()
+
+
+@pytest.mark.parametrize("attr", ["_unsloth_vae_multigpu", "_unsloth_compiled_decode"])
+def test_a_split_or_compiled_wan_decode_gets_no_hook(monkeypatch, attr):
+    backend = _backend(monkeypatch)
+    state = backend._state
+    decoder = state.pipe.vae.decoder
+    before = len(decoder._forward_pre_hooks)
+    for value, added in ((None, 1), (True, 0)):
+        setattr(state.pipe.vae, attr, value)
+        with video_module._video_stop(state.pipe, state.family, lambda: None):
+            assert len(decoder._forward_pre_hooks) == before + added
+
+
+@pytest.mark.parametrize("stopped", [("lead",), ("ride",), ("lead", "ride")])
+def test_a_stop_during_a_batched_decode_spares_the_other_clip(monkeypatch, saved, stopped):
+    backend = _backend(monkeypatch)
+    account = video_module.current_account_id()
+
+    def render(then):
+        saved.clear()
+        with _DecodeCalls(backend, then) as calls:
+            for prompt, seed, video_id, extra in (
+                ("a cat", 1, "lead", {"batch_open": True}),
+                ("a dog", 2, "ride", {"join": True}),
+            ):
+                backend.begin_generate(
+                    prompt = prompt, seed = seed, video_id = video_id, **_FIVE_LATENT_FRAMES, **extra
+                )
+            assert backend.seal_batch() == 2
+            _wait_idle(backend)
+        return calls.count
+
+    def stop():
+        for video_id in stopped:
+            assert backend.cancel_generate(expected_video_id = video_id, expected_account = account)
+
+    assert render(lambda: None) == 10
+    whole = {video_id: _frames(saved, video_id) for video_id in saved}
+    # Both clips decode while either is still wanted.
+    assert render(stop) == (1 if len(stopped) == 2 else 10)
+    assert set(saved) == set(whole) - set(stopped)
+    for video_id in saved:
+        assert (_frames(saved, video_id) == whole[video_id]).all()
+
+
 # ---- who may join ---------------------------------------------------------------------------------
 
 
@@ -820,9 +928,14 @@ def test_a_job_whose_rider_stopped_before_the_seal_keeps_its_slot_and_records_th
     backend = _backend(monkeypatch)
     encodes, handoffs = _watch_encodes(backend, monkeypatch)
     recorded: list = []
-    monkeypatch.setattr(
-        video_gallery, "record_job_outcome", lambda video_id, **kw: recorded.append((video_id, kw))
-    )
+    persisted = threading.Event()
+
+    def record(video_id, **kw):
+        recorded.append((video_id, kw))
+        if video_id == "ride":
+            persisted.set()
+
+    monkeypatch.setattr(video_gallery, "record_job_outcome", record)
     account = video_module.current_account_id()
     backend.begin_generate(prompt = "a cat", seed = 1, video_id = "lead", batch_open = True, **_SHAPE)
     backend.begin_generate(prompt = "a dog", seed = 2, video_id = "ride", join = True, **_SHAPE)
@@ -833,6 +946,8 @@ def test_a_job_whose_rider_stopped_before_the_seal_keeps_its_slot_and_records_th
     # The leader renders alone and encodes after the lock, but the job keeps its slot, so its end
     # settles and persists the stopped rider.
     assert handoffs == [] and encodes == [{"locked": False, "slot_busy": True, "tail": False}]
+    # The worker marks the job idle before recording stopped riders outside the lock.
+    assert persisted.wait(10)
     assert [video_id for video_id, kw in recorded if kw.get("error") == VIDEO_CANCELLED_MSG] == [
         "ride"
     ]
@@ -928,8 +1043,14 @@ def test_a_compiled_denoiser_or_whole_call_activation_scales_render_alone(monkey
         _state(pipe = types.SimpleNamespace(transformer = compiled))
     )
     monkeypatch.setattr(video_batch, "eager_batch_available", lambda: True)
+    # Forced: compiled Wan stays serial, compiled LTX-2.5 batches eager.
+    assert "compiled" in video_batch.load_decline_reason(
+        _state(pipe = types.SimpleNamespace(transformer = compiled))
+    )
     assert (
-        video_batch.load_decline_reason(_state(pipe = types.SimpleNamespace(transformer = compiled)))
+        video_batch.load_decline_reason(
+            _state(family = _LTX25, pipe = types.SimpleNamespace(transformer = compiled))
+        )
         is None
     )
     monkeypatch.delenv(video_batch.ENV)
@@ -1036,6 +1157,7 @@ def _entry(
         clip_key = ("wan2.2-ti2v-5b", 1280, 704, frames),
         steps = steps,
         pinned_model = ("wan",),
+        batch_target = ("wan",),
         starting = False,
         arrival = 0,
     ), video_routes
@@ -1101,6 +1223,129 @@ def test_batch_mates_key_on_the_guidance_the_clip_runs(
 @pytest.fixture(params = ["page", "api"])
 def kind(request):
     return request.param
+
+
+_RESIDENT = ("Lightricks/LTX-2.5", "pipeline", None, None, "ltx-2.5", ())
+_LTX25 = detect_video_family("Lightricks/LTX-2.5-Diffusers")
+_A14B = detect_video_family("Wan-AI/Wan2.2-T2V-A14B-Diffusers")
+# A stand-in: no batch family ships a flow-shift control yet (the request validator refuses one).
+_SHIFTED = dataclasses.replace(_LTX25, default_flow_shift = 12.0, default_audio_flow_shift = 3.0)
+
+
+def _admitted(
+    name,
+    kind,
+    fam = _LTX25,
+    target = _RESIDENT,
+    **fields,
+):
+    entry, routes = _entry(name, name, kind = kind)
+    entry.clip_key = (fam.name, 768, 512, 121)
+    page = entry.page
+    for key, value in fields.items():
+        setattr(page, key, value)
+    if kind == "page":
+        page.model = fields.get("model")
+        entry.pinned_model = target
+        shifts = (page.guidance_2, page.flow_shift, getattr(page, "audio_flow_shift", None))
+    else:
+        entry.page = None
+        entry.pinned_model = None
+        entry.batch_target = target
+        entry.body = types.SimpleNamespace(
+            last_frame = None,
+            reference_images = None,
+            guidance = None,
+            fps = None,
+            model = fields.get("model"),
+        )
+        entry.inputs = types.SimpleNamespace(reference_audios = None, decoded_images = None)
+        shifts = (None, None, None)
+    entry.batch_guidance = routes._queued_guidance(fam, {"guidance": fam.default_guidance}, None)
+    entry.batch_fps = 24
+    entry.batch_shifts = routes._queued_batch_shifts(fam, *shifts)
+    return entry, routes
+
+
+@pytest.mark.parametrize("other", ["api", "chat"])
+@pytest.mark.parametrize("page_first", [True, False])
+def test_a_page_clip_and_an_api_clip_on_one_resident_share_a_denoise(
+    monkeypatch, other, page_first
+):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    page, routes = _admitted("p", "page")
+    api, _ = _admitted("a", other, model = "ltx-2.5")
+    head, mate = (page, api) if page_first else (api, page)
+    assert routes._batch_shape(head) == routes._batch_shape(mate)
+    assert routes._batch_mates(head, [head, mate]) == [mate]
+
+
+@pytest.mark.parametrize(
+    "fam, page_fields, api_target, together",
+    [
+        (_LTX25, {}, _RESIDENT, True),
+        (_LTX25, {"model": "Lightricks/LTX-2.5"}, _RESIDENT, True),
+        (_LTX25, {"guidance_2": 2.0}, _RESIDENT, True),
+        (_LTX25, {}, ("Lightricks/LTX-2.5", "gguf", "Q4_K_M", None, "ltx-2.5", ()), False),
+        (_LTX25, {}, ("switch", "Lightricks/LTX-2.5", None, "pipeline", None), False),
+        (_LTX25, {}, None, False),
+        (_SHIFTED, {"flow_shift": 12.0, "audio_flow_shift": 3.0}, _RESIDENT, True),
+        (_SHIFTED, {"flow_shift": 9.0}, _RESIDENT, False),
+        (_SHIFTED, {"audio_flow_shift": 2.0}, _RESIDENT, False),
+        (_A14B, {"guidance_2": 2.0}, _RESIDENT, False),
+        (_A14B, {}, _RESIDENT, True),
+    ],
+    ids = [
+        "same_resident",
+        "page_names_the_resident",
+        "guidance_2_unread",
+        "another_build",
+        "a_switch",
+        "no_known_build",
+        "released_shifts_spelled_out",
+        "flow_shift",
+        "audio_flow_shift",
+        "guidance_2_second_expert",
+        "wan_same_resident",
+    ],
+)
+def test_page_and_api_clips_split_on_the_build_and_shifts_they_run(
+    monkeypatch, fam, page_fields, api_target, together
+):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    page, routes = _admitted("p", "page", fam, **page_fields)
+    api, _ = _admitted("a", "api", fam, target = api_target)
+    assert routes._batch_mates(page, [page, api]) == ([api] if together else [])
+    assert routes._batch_mates(api, [api, page]) == ([page] if together else [])
+
+
+def test_a_page_clip_pinned_to_another_resident_never_rides_with_an_api_clip(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    page, routes = _admitted(
+        "p", "page", target = ("Lightricks/LTX-2.5", "gguf", "Q8_0", None, "ltx-2.5", ())
+    )
+    api, _ = _admitted("a", "api")
+    chat, _ = _admitted("c", "chat")
+    assert routes._batch_mates(api, [api, chat, page]) == [chat]
+    assert routes._batch_mates(page, [page, api, chat]) == []
+
+
+def test_a_lone_clip_has_no_mates_from_any_entry_point(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    for kind in ("page", "api", "chat"):
+        entry, routes = _admitted("x", kind)
+        assert routes._batch_shape(entry) is not None
+        assert routes._batch_mates(entry, [entry]) == []
+    page, _ = _admitted("p", "page")
+    api, _ = _admitted("a", "api")
+    monkeypatch.setenv(video_batch.ENV, "off")
+    assert routes._batch_mates(page, [page, api]) == []
+
+
+def test_the_engine_key_ignores_guidance_2_a_family_never_reads():
+    assert video_batch.batch_guidance_2(_LTX25, 2.0) is None
+    assert video_batch.batch_guidance_2(_A14B, 2.0) == 2.0
+    assert video_batch.batch_guidance_2(_A14B, None) is None
 
 
 def test_the_drainer_opens_a_batch_hands_over_its_mates_and_seals(monkeypatch):

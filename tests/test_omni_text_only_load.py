@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """text_only = True must not send Qwen3-Omni to AutoModelForCausalLM, which rejects its config."""
 
+import re
+
 import pytest
 import torch
 from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
@@ -227,6 +229,12 @@ def test_a_kept_qwen3_omni_wrapper_forwards_through_its_thinker(capsys, monkeypa
         fresh(input_ids = ids)
 
 
+def _thinker_decoder(model):
+    """Path of the thinker's text decoder: transformers 5.27 nests it as thinker.model.language_model."""
+    inner = model.thinker.model
+    return "thinker.model.language_model" if hasattr(inner, "language_model") else "thinker.model"
+
+
 def test_a_kept_wrapper_trains_through_peft():
     peft = pytest.importorskip("peft")
     from unsloth.models.vision import _text_trainable_core
@@ -236,7 +244,9 @@ def test_a_kept_wrapper_trains_through_peft():
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
     model.enable_input_require_grads()
     config = peft.LoraConfig(
-        r = 2, target_modules = r"thinker\.model\.layers\.\d+\.self_attn\.q_proj", lora_alpha = 4
+        r = 2,
+        target_modules = re.escape(_thinker_decoder(model)) + r"\.layers\.\d+\.self_attn\.q_proj",
+        lora_alpha = 4,
     )
     peft_model = peft.get_peft_model(model, config)
     peft_model.train()
@@ -270,20 +280,24 @@ def test_a_kept_wrapper_scopes_lora_to_the_thinker_decoder():
     if "language_tags" not in inspect.signature(get_peft_regex).parameters:
         pytest.skip("this unsloth_zoo's get_peft_regex takes no language_tags")
     model = _text_trainable_core(_tiny_omni(), text_intent = False)
-    assert _text_core_decoder_prefix(model) == "thinker.model"
+    decoder = _thinker_decoder(model)
+    assert _text_core_decoder_prefix(model) == decoder
     default_tags = inspect.signature(get_peft_regex).parameters["language_tags"].default
-    regex = get_peft_regex(model, language_tags = list(default_tags) + [re.escape("thinker.model")])
+    regex = get_peft_regex(model, language_tags = list(default_tags) + [re.escape(decoder)])
     targets = [name for name, _ in model.named_modules() if re.fullmatch(regex, name)]
-    assert any(name.startswith("thinker.model.layers.") for name in targets)
+    assert any(name.startswith(decoder + ".layers.") for name in targets)
     assert not any(
         name.startswith(("talker.", "code2wav.", "thinker.audio_tower.")) for name in targets
     )
     before = get_peft_regex(model)
-    assert not any(
-        name.startswith("thinker.model.layers.")
+    reached_by_default = any(
+        name.startswith(decoder + ".layers.")
         for name, _ in model.named_modules()
         if re.fullmatch(before, name)
     )
+    # Up to transformers 5.2x the decoder is thinker.model, which no default tag names, so only the
+    # extra tag reaches it; 5.27's thinker.model.language_model already matches the "language" tag.
+    assert reached_by_default == (decoder != "thinker.model")
     assert _text_core_decoder_prefix(_tiny_omni()) is None
 
 
@@ -307,7 +321,7 @@ def test_get_peft_model_passes_the_thinker_decoder_as_a_language_tag(monkeypatch
     model = vision._text_trainable_core(_tiny_omni(), text_intent = False)
     with pytest.raises(RuntimeError, match = "captured"):
         vision.FastBaseModel.get_peft_model(model, r = 2)
-    assert "thinker\\.model" in seen["language_tags"]
+    assert re.escape(_thinker_decoder(model)) in seen["language_tags"]
     seen.clear()
     thinker = vision._text_trainable_core(_tiny_omni(), text_intent = True)
     with pytest.raises(RuntimeError, match = "captured"):
@@ -566,7 +580,7 @@ def _kept_wrapper_peft(monkeypatch, **peft_kwargs):
 
 def test_a_qualified_target_on_a_kept_wrapper_reaches_peft_unchanged(monkeypatch):
     """get_peft_regex treats entries as leaves, so a full path raised "No layers to finetune"."""
-    target = "thinker.model.layers.0.self_attn.q_proj"
+    target = _thinker_decoder(_tiny_omni()) + ".layers.0.self_attn.q_proj"
     peft_model = _kept_wrapper_peft(monkeypatch, target_modules = [target])
     trained = {n for n, p in peft_model.named_parameters() if p.requires_grad}
     assert trained and all(target in n for n in trained)

@@ -301,6 +301,61 @@ EPI_TORCHAO = 0
 EPI_NATIVE = 1
 
 
+SETTLED_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_SETTLED"
+# (tiles under ``_LARGE_M`` rows, tiles from there on) served without a race, by ``tiles`` entry: the first that passes
+# its probe. ``race`` ranks its finalists by short bursts, where the tiles fastest under a render's load look slow.
+_SETTLED = {
+    (8, 6): (
+        ((128, 128, 64, 64, 64, 64, 4, 4), (128, 128, 64, 64, 64, 64, 4, 1)),
+        (
+            (128, 256, 64, 64, 64, 64, 3, 4),
+            (128, 256, 64, 64, 64, 64, 4, 4),
+            (256, 128, 64, 64, 64, 64, 3, 4),
+        ),
+    )
+}
+
+
+def settles(index: int) -> Optional[tuple]:
+    """Card ``index``'s (small, large) tile candidates, before their probe; None = race. ``SETTLED_ENV=0``: race."""
+    raw = (os.environ.get(SETTLED_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no") or mode() != "auto":
+        return None
+    try:
+        import torch
+
+        cap = tuple(int(v) for v in torch.cuda.get_device_capability(index))
+        known = tiles(family(cap)) if cap in _SETTLED else ()
+        pair = tuple(
+            tuple(known.index(t) for t in want if t in known) for want in _SETTLED.get(cap, ())
+        )
+        return pair if pair and all(pair) else None
+    except Exception:  # noqa: BLE001 - unknown card or library: it races
+        return None
+
+
+def settled_tiles(index: int) -> Optional[tuple]:
+    pair = settles(index)
+    if pair is None:
+        return None
+    ok = probed_tiles(index)
+    pair = tuple(next((t for t in want if t in ok), None) for want in pair)
+    return None if None in pair else pair
+
+
+def settled_entry(
+    index: int, pair: tuple, xs_dtype: Any, ws_dtype: Any, bias: bool
+) -> Optional[dict]:
+    """A plan entry of ``pair`` (``settled_tiles``) at every race point, None where the shape races. Probes nothing."""
+    import torch
+
+    fam = family(torch.cuda.get_device_capability(index))
+    out = out_dtype_for(fam)
+    if not all(has_kernel(fam, t, out, xs_dtype, ws_dtype, bias) for t in pair):
+        return None
+    return {m: pair[m >= _LARGE_M] for m in race_points()}
+
+
 def has_kernel(
     fam: int,
     tile: int,
@@ -1269,6 +1324,52 @@ _NATIVE_DEFERRED: dict = {}
 _NATIVE_INLINE: set = set()
 # back-to-back renders before a never-idle client's queued shapes race one per render end
 _NATIVE_TRICKLE_AFTER = 3
+# "0": a host-offloaded weight is not staged for the idle race; its shape races inline, as before
+NATIVE_DEFER_STAGE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER_STAGE"
+_NATIVE_STAGE_HEADROOM_BYTES = 256 << 20
+
+
+def native_defer_stage_enabled() -> bool:
+    raw = (os.environ.get(NATIVE_DEFER_STAGE_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def _native_stageable(weight_q: Any) -> bool:
+    import torch
+    return (
+        native_defer_stage_enabled()
+        and isinstance(weight_q, torch.Tensor)
+        and weight_q.device.type == "cpu"
+        and weight_q.dtype == torch.int8
+        and weight_q.ndim == 2
+    )
+
+
+def _native_stage_fits(card: int, weight_q: Any) -> bool:
+    import torch
+
+    need = int(weight_q.numel()) * int(weight_q.element_size()) + _NATIVE_STAGE_HEADROOM_BYTES
+    try:
+        from utils.hardware import trusted_mem_get_info
+        free, _total = trusted_mem_get_info(torch.device("cuda", card))
+    except Exception:  # noqa: BLE001
+        try:
+            free, _total = torch.cuda.mem_get_info(card)
+        except Exception:  # noqa: BLE001
+            return False
+    return int(free) >= need
+
+
+def _native_stage_weight(card: int, weight_q: Any) -> Any:
+    """A temporary ``cuda:<card>`` copy of a host-offloaded weight for one idle race; None = race it inline."""
+    import torch
+
+    if not (_native_stageable(weight_q) and _native_stage_fits(card, weight_q)):
+        return None
+    try:
+        return weight_q.detach().to(device = torch.device("cuda", card))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def native_prepare_or_defer(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
@@ -1355,25 +1456,39 @@ def _native_defer_unit(key: tuple, ref: Any, x_dtype: Any) -> Any:
     if weight_q is None:
         _NATIVE_DEFERRED.pop(key, None)  # unloaded: the next load that needs it queues it again
         return 0
-    if not weight_q.is_cuda:
-        _NATIVE_INLINE.add(key)  # group offload parked it on the host between renders
-        _NATIVE_DEFERRED.pop(key, None)
-        return 0
     import torch
 
     from . import diffusion_int8_cutlass_defer as defer
 
     card = key[0] if key[0] is not None else 0
+    needs_stage = not weight_q.is_cuda
+    if needs_stage and not _native_stageable(weight_q):
+        _NATIVE_INLINE.add(key)  # group offload parked it on the host between renders
+        _NATIVE_DEFERRED.pop(key, None)
+        return 0
     # idle-only (``defer.race_idle``): a render arriving stops the race at its next timing check
     stop = defer.unit_stop()
     with hold_device_off_capture(card) as safe:
         if not safe:
             return False
+        if needs_stage and stop is not None and stop.fired:
+            return False
+        staged = None
+        target = weight_q
+        if needs_stage:
+            staged = _native_stage_weight(card, weight_q)
+            if staged is None:
+                _NATIVE_INLINE.add(key)
+                _NATIVE_DEFERRED.pop(key, None)
+                return 0
+            target = staged
         races = _NATIVE_RACES.get(key)
         try:
             with torch.cuda.device(card), race_stop(stop):  # this thread's current card is 0
-                native_prepare(weight_q, x_dtype, False)
+                native_prepare(target, x_dtype, False)
         finally:
+            staged = None
+            target = None
             if stop is not None and stop.fired:
                 # nothing was stored: the shape stays queued for a later idle spell, on the stock path meanwhile
                 _NATIVE_PLAN.pop(key, None)

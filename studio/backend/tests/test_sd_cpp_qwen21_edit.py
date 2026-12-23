@@ -188,7 +188,10 @@ def test_an_unreadable_build_advertises_no_edit_and_no_fidelity(tmp_path, monkey
     def _refuse(*a, **k):
         raise PermissionError(13, "denied")
 
-    monkeypatch.setattr(bk, "open", _refuse, raising = False)
+    from utils import binary_scan
+
+    binary_scan.clear()
+    monkeypatch.setattr(binary_scan, "open", _refuse, raising = False)
     b = SdCppDiffusionBackend(engine = _FakeEngine())
     b._state = _state(
         mode = "server",

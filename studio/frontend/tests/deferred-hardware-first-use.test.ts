@@ -260,7 +260,7 @@ test("a deferred verdict neither redirects nor blocks Train entry points on a gu
   await assert.rejects(beforeLoad({ location: { pathname: "/settings" }, preload: false }), /redirected/);
 
   assert.match(
-    readSrc("features/settings/tabs/data-tab.tsx"),
+    readSrc("features/settings/tabs/import-export-tab.tsx"),
     /s\.isTrainUnavailable\(\) && !s\.capabilitiesUnknown\(\)/,
   );
 });

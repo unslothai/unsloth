@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import operator
 import os
+import sys
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -74,6 +75,13 @@ def prefix_grouper_enabled(model = None) -> bool:
 # attention_dispatch.APPLIES_PREFIX_SEG_INFO; spelled out so this module loads without attention_dispatch.
 APPLIES_PREFIX_SEG_INFO = "_unsloth_applies_prefix_seg_info"
 _APPLIED_CACHE = "_unsloth_prefix_seg_info_applied"
+_APPLIED_EPOCH = "_unsloth_prefix_seg_info_epoch"
+
+
+def _tree_namespace_epoch() -> int:
+    rl = sys.modules.get(__name__.rsplit(".", 2)[0] + ".models.rl")
+    epoch = getattr(rl, "_TREE_NAMESPACE_EPOCH", None)
+    return epoch[0] if isinstance(epoch, list) and epoch else 0
 
 
 def _running_forward(module):
@@ -112,8 +120,10 @@ def prefix_seg_info_applied(model) -> bool:
     declared = getattr(model, APPLIES_PREFIX_SEG_INFO, None)
     if isinstance(declared, bool):
         return declared
+    epoch = _tree_namespace_epoch()
     cached = getattr(model, _APPLIED_CACHE, None)
-    if isinstance(cached, bool):
+    # A compile since the check released the tree wrappers (rl.release_tree_namespace_patches): check again.
+    if isinstance(cached, bool) and getattr(model, _APPLIED_EPOCH, epoch) == epoch:
         return cached
     applied = False
     try:
@@ -132,6 +142,7 @@ def prefix_seg_info_applied(model) -> bool:
         applied = False
     try:
         setattr(model, _APPLIED_CACHE, applied)
+        setattr(model, _APPLIED_EPOCH, epoch)
     except Exception:
         pass
     if not applied and os.environ.get("UNSLOTH_ENABLE_LOGGING", "0") in ("1", "True", "true"):

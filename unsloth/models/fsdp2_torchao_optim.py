@@ -86,7 +86,13 @@ def _key_dtensor_by_local_class():
             return key
         names, attributes = flatten()
         local_class = type(local)
-        extra = f"{local_class.__module__}.{local_class.__qualname__}|{names}|{attributes}"
+        # Packed state layout (e.g. block size) lives only in the inner tensor shapes.
+        inner = [
+            (tuple(t.shape), tuple(t.stride()), str(t.dtype))
+            for t in (getattr(local, name, None) for name in names)
+            if isinstance(t, torch.Tensor)
+        ]
+        extra = f"{local_class.__module__}.{local_class.__qualname__}|{names}|{attributes}|{inner}"
         return hashlib.blake2b((key + extra).encode(), digest_size = 16).hexdigest()
 
     setattr(_stable_hash_for_caching, _MARK, True)

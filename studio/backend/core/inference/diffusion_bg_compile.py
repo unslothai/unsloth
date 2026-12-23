@@ -158,7 +158,7 @@ def warm_engage_imports(logger: Any = None) -> int:
     """Model-free first-use work of the engagement; returns how many steps ran."""
 
     def _zoo_patch_utils() -> None:
-        # Import only: diffusion_patch_backend._helpers() keeps its own retry (import unsloth) for the 3rd image.
+        # Import only: the UNSLOTH_IS_PRESENT retry lives in diffusion_patch_backend._helpers().
         import unsloth_zoo.temporary_patches.utils  # noqa: F401
 
     def _vae_kernels() -> None:
@@ -295,6 +295,26 @@ def idle_grace_seconds() -> float:
     if value != value:  # NaN
         value = _IDLE_GRACE_S
     return max(0.0, min(_IDLE_GRACE_MAX_S, value))
+
+
+STARVED_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_STARVED_S"
+# Limit ~ compile seconds / saved share of a render: denoiser 8-16 s (4-7 s warm) for 21-26%, SDXL per block 74-136 s.
+_STARVED_S = 40.0
+_STARVED_WARM_S = 25.0
+_STARVED_BLOCKS_S = 1000.0
+
+
+def starved_limit_seconds(per_block: bool = False, warm: bool = False) -> float:
+    raw = (os.environ.get(STARVED_ENV) or "").strip()
+    try:
+        value = float(raw) if raw else None
+    except ValueError:
+        value = None
+    if value is None or value != value:
+        if per_block:
+            return _STARVED_BLOCKS_S
+        return _STARVED_WARM_S if warm else _STARVED_S
+    return value if value > 0 else float("inf")
 
 
 # Mid-trace freeze via sys.monitoring PY_START (3.12+): park only the compile thread, only inside torch's compile,
@@ -1222,13 +1242,30 @@ def _capture_armed(module: Any) -> bool:
     )
 
 
+_STANCE_POLL_S = 0.05
+_STANCE_RETRIES = 3
+
+
+def _stance_mark() -> tuple:
+    """(process_stance entries so far, whether one is held now)."""
+    try:
+        from .diffusion_batch_race import stance_mark
+        return stance_mark()
+    except Exception:  # noqa: BLE001
+        return (0, False)
+
+
 # Every armed denoiser, image or video, so a process-wide set_stance can stay off while any of them compiles.
 _INSTANCES: "weakref.WeakSet[BackgroundCompile]" = weakref.WeakSet()
+# A load arms one while a render scans: a WeakSet iterates in Python, so an unlocked add raises mid-scan.
+_INSTANCES_LOCK = threading.Lock()
 
 
 def any_compiling() -> bool:
     """A background compile thread (any backend) is compiling now: set_stance is process wide."""
-    for bg in list(_INSTANCES):
+    with _INSTANCES_LOCK:
+        armed = list(_INSTANCES)
+    for bg in armed:
         try:
             if getattr(bg, "stopped_while_held", False) and bg._pause_depth:
                 continue
@@ -1284,6 +1321,10 @@ class BackgroundCompile:
         self.idle = idle_only_enabled()
         self._idle_grace_s = idle_grace_seconds()
         self._release_at = 0.0
+        self.held_s = 0.0
+        self._held_from: Optional[float] = None
+        # A render starting later than this left the compile idle time: not back to back.
+        self._gap_at = float("inf")
         self._tid: Optional[int] = None
         self._freeze_ok = False
         self._frozen = False
@@ -1301,7 +1342,8 @@ class BackgroundCompile:
         self._stopped_how = ""
         # A frozen compile holds dynamo's compile_lock: freeze only once the proxy that thaws it is in place.
         self._lock_proxy = False
-        _INSTANCES.add(self)
+        with _INSTANCES_LOCK:
+            _INSTANCES.add(self)
 
     def yields(self) -> bool:
         return bool(getattr(self.module, "_unsloth_bg_yield", False)) and yield_enabled()
@@ -1367,6 +1409,9 @@ class BackgroundCompile:
                 self._freezes_at_pause = self.freezes
                 self._refusals = {}
                 self._pause_t0 = t0
+                if t0 >= self._gap_at:
+                    self.held_s = 0.0
+                self._held_from = t0 if self._parked else None
                 self._stopped_after = None
                 if self._freeze_ok and not self._parked:
                     _FREEZE_TARGET[0] = self
@@ -1397,8 +1442,9 @@ class BackgroundCompile:
             if not self._pause_depth:
                 self._release_epoch += 1
                 if self.idle:
+                    self._count_held(time.perf_counter())
                     self._frame_memo = {}
-                    self._release_at = time.perf_counter() + self._idle_grace_s
+                    self._release_at = self._gap_at = time.perf_counter() + self._idle_grace_s
                     if (
                         self._freeze_ok
                         and self.freezes == self._freezes_at_pause
@@ -1428,6 +1474,29 @@ class BackgroundCompile:
                     # the next pause() waits for a fresh park, after the block graph this release owes
                     self._parked = False
             self._cv.notify_all()
+
+    def starved(self, warm: bool = False) -> bool:
+        if not self.idle or self.held_s < starved_limit_seconds(self.yields(), warm):
+            return False
+        # Under a held pause or stance the compile cannot run: waiting for it could hang.
+        return (
+            time.perf_counter() < self._gap_at and not self._pause_depth and not _stance_mark()[1]
+        )
+
+    def finish(self, cancel: Any = None) -> float:
+        with self._cv:
+            if not self._pause_depth:
+                self._release_at = 0.0
+            self._cv.notify_all()
+        waited = self.wait(cancel)
+        # A cancelled wait is no idle time: the next back-to-back render waits for the rest.
+        self._gap_at = time.perf_counter() + self._idle_grace_s
+        return waited
+
+    def _count_held(self, now: float) -> None:
+        if self._held_from is not None:
+            self.held_s += now - self._held_from
+            self._held_from = None
 
     def _log_unfrozen(self) -> None:
         if self.logger is None:
@@ -1510,6 +1579,8 @@ class BackgroundCompile:
                 _FROZEN_JOB[0] = self
                 self._disarm_freeze()
             self._parked = True
+            if self._pause_depth and self._held_from is None:
+                self._held_from = now
             if self._pause_depth and self._stopped_after is None:
                 self._stopped_after = now - self._pause_t0
                 self._stopped_how = "frozen" if frozen else "block boundary"
@@ -1531,6 +1602,7 @@ class BackgroundCompile:
                 if not frozen:
                     self._thaw = False
                 end = time.perf_counter()
+                self._count_held(end)  # a thaw or close under a held pause
                 self.paused_s += end - now
                 self._last_yield = end
 
@@ -1771,11 +1843,23 @@ class BackgroundCompile:
                     if device is not None:
                         torch.cuda.set_device(device)
                     args, kwargs = _rebuild(spec, clones)
-                    mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
                     # Past the gate: a frame of this module on the stack refuses every freeze.
                     call = self._gate[1] if self._gate is not None else self.module
-                    with mode:
-                        call(*args, **kwargs)
+                    # Inline (the freeze refuses helper frames): a held stance runs eager; wait it out and redo any overlapped call.
+                    for _attempt in range(_STANCE_RETRIES):
+                        self._wait_out_stance()
+                        before = _stance_mark()
+                        mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
+                        with mode:
+                            call(*args, **kwargs)
+                        after = _stance_mark()
+                        # a stance taken after the wait and dropped during the call still ran it eager
+                        if not before[1] and not after[1] and after[0] == before[0]:
+                            break
+                    else:
+                        raise RuntimeError(
+                            "a torch.compile stance overlapped every compile attempt"
+                        )
                     if torch.cuda.is_available():
                         from .diffusion_cuda_graph import synchronize_outside_capture
                         synchronize_outside_capture()
@@ -1823,6 +1907,21 @@ class BackgroundCompile:
             with self._cv:
                 self._disarm_freeze()
                 self._cv.notify_all()
+
+    def _wait_out_stance(self) -> None:
+        """Parked (a render's pause returns at once) while a stance or a pause is held."""
+        if not _stance_mark()[1]:
+            return
+        with self._cv:
+            self._parked = True
+            self._cv.notify_all()
+        try:
+            while _stance_mark()[1] or self._pause_depth:
+                if self._closed.wait(_STANCE_POLL_S):
+                    raise _Closed()
+        finally:
+            with self._cv:
+                self._parked = False
 
     def _offload(self) -> None:
         """Under model offload nothing else moves the denoiser back before the next render's text encoder loads."""
@@ -1874,6 +1973,7 @@ class BackgroundCompile:
             "paused_s": round(self.paused_s, 2),
             "float_seeds": self.float_seeds,
             "idle_only": self.idle,
+            "held_s": round(self.held_s, 3),
             "freezes": self.freezes,
             "thaws": self.thaws,
             "pause_wait_s": round(self.pause_wait_s, 3),
@@ -1910,7 +2010,12 @@ def select_module(
         modules = _denoiser_modules(pipe)
     except Exception:  # noqa: BLE001
         return None
-    return modules[0] if len(modules) == 1 else None
+    if len(modules) != 1:
+        return None
+    from .diffusion_tp2 import is_installed
+
+    # replays rebuild the prefix KV cache objects TPStack keys its per-card caches on, and share its comm buffers
+    return None if is_installed(modules[0]) else modules[0]
 
 
 def arm(

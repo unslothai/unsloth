@@ -35,6 +35,8 @@ export type ViewerImage = {
   /** Shown as is when `load` fails, e.g. a remote image whose host doesn't allow CORS reads. */
   fallbackUrl?: string;
   source?: string;
+  /** At fit size a click on the picture closes the viewer, as for a portrait; zoomed in, it stays. */
+  closeOnClick?: boolean;
 };
 
 type ImageViewerState = {
@@ -169,7 +171,13 @@ function ViewerBody() {
   const index = useImageViewerStore((state) => state.index);
   const { close, step } = useImageViewerStore.getState();
   const image = images[index];
-  const loaded = useImageBlob(image);
+  const fetched = useImageBlob(image);
+  // A file that arrived but doesn't decode, e.g. a damaged image or text saved in an imported chat.
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
+  const loaded: Loaded | null =
+    fetched && "url" in fetched && fetched.url === brokenUrl
+      ? { key: fetched.key, failed: true }
+      : fetched;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [natural, setNatural] = useState<{
     key: string;
@@ -193,6 +201,7 @@ function ViewerBody() {
       setZoom({ key: image.key, value: fitZoom(), fit: true });
   });
   const fitted = Boolean(zoom?.fit && image && zoom.key === image.key);
+  const closesOnClick = fitted && image?.closeOnClick === true;
   // biome-ignore lint/correctness/useExhaustiveDependencies: refit only when fit mode or the image's size changes
   useEffect(() => {
     const stage = stageRef.current;
@@ -278,9 +287,12 @@ function ViewerBody() {
                 height: event.currentTarget.naturalHeight || 1,
               })
             }
+            onError={() => setBrokenUrl(loaded.url)}
+            onClick={() => closesOnClick && close()}
             className={cn(
               "m-auto max-w-none rounded-lg shadow-2xl",
               scale === null && "invisible",
+              closesOnClick && "cursor-zoom-out",
             )}
             style={
               size && scale !== null

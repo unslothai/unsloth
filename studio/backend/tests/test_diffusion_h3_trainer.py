@@ -864,6 +864,8 @@ def test_a_mostly_silent_soundtrack_is_refused_rather_than_padded(tmp_path):
             return [] if frame is None else [frame]
 
     class _Container:
+        streams = types.SimpleNamespace(audio = [0])
+
         def __init__(self, n):
             self._n = n
 
@@ -913,6 +915,8 @@ def test_a_soundtrack_that_is_silent_throughout_is_refused(tmp_path):
 
     def container_of(fill):
         class _Container:
+            streams = types.SimpleNamespace(audio = [0])
+
             def __enter__(self):
                 return self
 
@@ -1398,6 +1402,8 @@ def test_the_audio_decode_stops_at_the_training_window(tmp_path):
             return [] if frame is None else [frame]
 
     class _Container:
+        streams = types.SimpleNamespace(audio = [0])
+
         def __enter__(self):
             return self
 
@@ -1630,6 +1636,51 @@ def test_the_canvas_follows_the_displayed_orientation_not_the_coded_one(tmp_path
     assert wide_w > wide_h, (wide_w, wide_h)
     assert tall_h > tall_w, "a rotated clip must train on a portrait canvas"
     assert (tall_w, tall_h) == (wide_h, wide_w)
+
+
+def _two_track_video(
+    path,
+    default: int,
+    seconds: int = 3,
+) -> None:
+    av = pytest.importorskip("av")
+    np = pytest.importorskip("numpy")
+
+    with av.open(str(path), "w", format = "mp4") as out:
+        video = out.add_stream("libx264", rate = 24)
+        video.width, video.height = 160, 96
+        video.pix_fmt = "yuv420p"
+        tracks = [out.add_stream("aac", rate = 44_100) for _ in range(2)]
+        for index, track in enumerate(tracks):
+            track.disposition = av.stream.Disposition.default.value if index == default else 0
+        for index in range(24 * seconds):
+            plane = np.full((96, 160, 3), index % 255, dtype = np.uint8)
+            for packet in video.encode(av.VideoFrame.from_ndarray(plane, format = "rgb24")):
+                out.mux(packet)
+        t = np.arange(44_100 * seconds, dtype = np.float32) / 44_100
+        for track, freq in zip(tracks, (440.0, 880.0)):
+            tone = (0.3 * np.sin(2 * np.pi * freq * t)).astype(np.float32).reshape(1, -1)
+            frame = av.AudioFrame.from_ndarray(tone, format = "fltp", layout = "mono")
+            frame.sample_rate = 44_100
+            for packet in [*track.encode(frame), *track.encode()]:
+                out.mux(packet)
+        for packet in video.encode():
+            out.mux(packet)
+
+
+def _pitch(samples, rate) -> float:
+    import numpy as np
+    return float(np.fft.rfftfreq(len(samples), 1 / rate)[np.abs(np.fft.rfft(samples)).argmax()])
+
+
+@pytest.mark.parametrize("default, freq", [(0, 440), (1, 880)])
+def test_decode_clip_trains_on_the_default_audio_track(tmp_path, default, freq):
+    from core.training.diffusion_h3_clips import decode_clip
+
+    _two_track_video(tmp_path / "dubbed.mp4", default)
+    _, waveform = decode_clip(tmp_path / "dubbed.mp4", num_frames = 48, width = 64, height = 64)
+    rate = H3_AUDIO_SAMPLING_RATE
+    assert abs(_pitch(waveform[0, rate // 4 : rate], rate) - freq) < 5
 
 
 def test_decode_clip_returns_the_rotated_picture(tmp_path):

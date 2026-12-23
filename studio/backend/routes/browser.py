@@ -14,6 +14,7 @@ import hmac
 import html as _html
 import json
 import re
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -64,8 +65,16 @@ _MAX_BROWSER_FETCH_BYTES = 50 * 1024 * 1024
 # HTML goes into srcdoc and the page cache; more would stall the renderer.
 _MAX_BROWSER_HTML_BYTES = 10 * 1024 * 1024
 _FETCH_TIMEOUT_S = 25
+_SIZE_LIMIT_RE = re.compile(r"exceeds the (\d+) byte limit")
 _MAX_REFRESH_DELAY_S = 10
-_BROWSER_UA = _USER_AGENTS[1]
+_HOST_UA_PLATFORM = {"win32": "Windows NT", "darwin": "Macintosh"}.get(sys.platform, "X11; Linux")
+_DEFAULT_BROWSER_UA = next(
+    agent for agent in _USER_AGENTS if _HOST_UA_PLATFORM in agent and "Chrome/" in agent
+)
+_BROWSER_UA_RE = re.compile(
+    r"Mozilla/5\.0 \([ -~]*?(?:\b(?:Chrome|Firefox|CriOS|FxiOS|EdgiOS)/\d|\bVersion/\d[\d.]* (?:Mobile/\w+ )?Safari/)[ -~]*",
+    re.ASCII,
+)
 _HTML_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 # Own pool, so slow sites can't starve chat inference's default executor.
 _FETCH_POOL = ThreadPoolExecutor(max_workers = 8, thread_name_prefix = "browser-fetch")
@@ -171,7 +180,10 @@ _MODULE_TIMEOUT_S = 8
 # Separate from _FETCH_POOL, whose workers wait on these.
 _MODULE_POOL = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "browser-module")
 # (url, integrity, credentials) -> (expiry, code or None); kept only while the response says fresh, failures never.
-_MODULE_CACHE: "OrderedDict[tuple[str, str, bool], tuple[float, Optional[str]]]" = OrderedDict()
+# Keyed on the user agent too: a site may serve each browser its own build.
+_MODULE_CACHE: "OrderedDict[tuple[str, str, bool, str], tuple[float, Optional[str]]]" = (
+    OrderedDict()
+)
 _MODULE_CACHE_LOCK = threading.Lock()
 _MODULE_CACHE_TTL_S = 600
 _MODULE_CACHE_ENTRIES = 128
@@ -546,15 +558,16 @@ _FRAME_HTML = r"""<!doctype html>
         // Throttle to 200 ms: some sites replaceState per scroll.
         let reportedUrl = pageUrl;
         let urlTimer = 0;
-        const reportUrl = () => {
-          if (urlTimer) return;
-          urlTimer = setTimeout(() => {
-            urlTimer = 0;
-            if (pageUrl === reportedUrl) return;
-            reportedUrl = pageUrl;
-            post({ type: "url", url: pageUrl });
-          }, 200);
+        let pushed = false;
+        const sendUrl = () => {
+          clearTimeout(urlTimer);
+          urlTimer = 0;
+          if (pageUrl === reportedUrl) return;
+          reportedUrl = pageUrl;
+          post({ type: "url", url: pageUrl, pushed });
+          pushed = false;
         };
+        const reportUrl = () => { urlTimer ||= setTimeout(sendUrl, 200); };
         const setRoute = (state, title, next) => {
           try { originalReplace.call(history, state, title, next ? shellPath(next) : undefined); }
           catch {
@@ -585,6 +598,7 @@ _FRAME_HTML = r"""<!doctype html>
         const pushRoute = (state, title, next) => {
           routes[route].scroll = { x: scrollX, y: scrollY };
           routes[route].skip = navigator.userActivation?.hasBeenActive === false;
+          if (!routes[route].skip) pushed = true;
           setRoute(state, title, next);
           routes.splice(++route);
           routes[route] = { state: history.state, url: pageUrl };
@@ -834,6 +848,8 @@ _FRAME_HTML = r"""<!doctype html>
           const title = document.title || "";
           if (title === lastTitle) return;
           lastTitle = title;
+          // Address first, or the title goes to the page before.
+          sendUrl();
           post({ type: "title", title });
         });
         const observeTitle = () => {
@@ -1219,10 +1235,13 @@ _ANNOTATE_JS = r"""
           // A list item marks its own line, not the lists nested under it.
           const NESTED = "ul, ol, table, pre, blockquote, div";
           const MEDIA = /^(img|picture|video|svg)$/i;
-          const PAD = 5, DRAG = 4, MAX_QUOTE = 280, PIN = 28;
+          const PAD = 5, DRAG = 4, MAX_QUOTE = 4000, PIN = 28;
           // An element covering most of the view is a layout box, not something to ask about.
           const MAX_SHARE = 0.6;
-          const marks = new Map();
+          const MAX_PARTS = 50, MAX_KEY = 120, RETRY_MS = 500, MAX_RETRIES = 20;
+          const FIELD = /^(input|textarea|select)$/i;
+          const marks = new Map(), gone = new Map();
+          let retry = 0, retries = 0;
           let on = false, press = null, hover = null, nextId = 1, color = "#3b82f6";
           let frame = 0, pending = null, lastMove = null, overlay = null;
           const send = (event, data) => post({ type: "annotate", event, ...data });
@@ -1234,7 +1253,7 @@ _ANNOTATE_JS = r"""
           };
           const rangeOf = (element) => {
             const range = document.createRange();
-            if (MEDIA.test(element.tagName) || /^(input|textarea|select)$/i.test(element.tagName) || !element.textContent.trim()) {
+            if (MEDIA.test(element.tagName) || FIELD.test(element.tagName) || !element.textContent.trim()) {
               range.selectNode(element);
               return range;
             }
@@ -1253,7 +1272,7 @@ _ANNOTATE_JS = r"""
               while (element && element !== document.body && !hasOwnText(element)) element = element.parentElement;
             }
             if (!element || element === document.body || element === document.documentElement || tooBig(element)) return null;
-            return [rangeOf(element)];
+            return [element];
           };
           const overlaps = (a, b) =>
             a.width > 0 && a.height > 0 && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
@@ -1276,7 +1295,7 @@ _ANNOTATE_JS = r"""
             const kept = found.filter(({ element }) =>
               mostlyInside(element) || !found.some((other) => other.element !== element && element.contains(other.element)));
             const hits = kept.filter(({ element }) => !kept.some((other) => other.element !== element && other.element.contains(element)));
-            return hits.map(({ range }) => range);
+            return hits.map(({ element }) => element);
           };
           // What a blank area is pinned to: a bar fixed on screen it sits on, else the content of
           // whatever scrolls under it, so the area keeps to its place on the page as it scrolls.
@@ -1293,21 +1312,47 @@ _ANNOTATE_JS = r"""
             }
             return document.documentElement;
           };
+          const partOf = (element) => {
+            const path = [];
+            for (let node = element; node.parentElement; node = node.parentElement) path.unshift([...node.parentElement.children].indexOf(node));
+            return { path, tag: element.tagName.toLowerCase(), text: keyOf(element) };
+          };
+          const keyOf = (element) => {
+            if (MEDIA.test(element.tagName)) return (element.getAttribute("alt") || element.getAttribute("aria-label") || "").slice(0, MAX_KEY);
+            return element === document.documentElement ? "" : textOf([element]).slice(0, MAX_KEY);
+          };
+          const findPart = ({ path, tag, text }) => {
+            const matches = (element) => element?.tagName.toLowerCase() === tag && (!text || keyOf(element) === text);
+            let element = document.documentElement;
+            for (const step of path) element = element?.children[step];
+            if (matches(element)) return element;
+            let found = null;
+            if (text) for (const candidate of [...document.getElementsByTagName(tag)].slice(0, 5000)) {
+              if (!matches(candidate)) continue;
+              if (found) return null;
+              found = candidate;
+            }
+            return found;
+          };
+          const elementsOf = (mark) => {
+            if (mark.elements?.every((element) => element.isConnected)) return mark.elements;
+            mark.unfound = true;
+            if (performance.now() - (mark.soughtAt ?? -RETRY_MS) < RETRY_MS / 2) return null;
+            mark.soughtAt = performance.now();
+            const found = mark.saved.parts.map(findPart).filter(Boolean);
+            mark.elements = found.length * 2 >= mark.saved.parts.length ? found : null;
+            mark.unfound = !mark.elements;
+            return mark.elements;
+          };
           // Where a mark is now: a drag as drawn, a click around its target, a blank area by its anchor.
           const markBox = (mark) => {
-            if (mark.ranges) {
-              const box = boxOf(mark.ranges);
-              if (!box || !mark.frame) return box;
-              // Scale by the zoom change since the drag, as the content did.
-              const { dx, dy, width, height, zoom } = mark.frame;
-              const k = zoomOf() / zoom;
-              return { left: box.left + PAD + dx * k, top: box.top + PAD + dy * k, width: width * k, height: height * k };
-            }
-            const { element, dx, dy, width, height, zoom } = mark.anchor;
-            if (!element.isConnected) return null;
-            const rect = element.getBoundingClientRect();
-            const k = zoomOf() / zoom;
-            return { left: rect.left + dx * k, top: rect.top + dy * k, width: width * k, height: height * k };
+            const elements = elementsOf(mark);
+            if (!elements) return null;
+            const { area, drag } = mark.saved;
+            const rect = area ? elements[0].getBoundingClientRect() : boxOf(elements.map(rangeOf));
+            if (!rect || !drag) return rect;
+            const k = zoomOf() / drag.zoom, pad = area ? 0 : PAD;
+            return { left: rect.left + pad + drag.dx * k, top: rect.top + pad + drag.dy * k, width: drag.width * k, height: drag.height * k };
           };
           const boxOf = (ranges) => {
             let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
@@ -1321,30 +1366,77 @@ _ANNOTATE_JS = r"""
             if (!Number.isFinite(left)) return null;
             return { left: left - PAD, top: top - PAD, width: right - left + PAD * 2, height: bottom - top + PAD * 2 };
           };
-          const quoteOf = (ranges) => {
-            const text = ranges.map((range) => {
-              const node = range.startContainer.childNodes?.[range.startOffset];
-              // A field says what it holds, or what it is for; never a password, which the chat would keep.
-              if (node instanceof Element && /^(input|textarea|select)$/i.test(node.tagName)) {
-                const value = node.type === "password" ? "" : node.value;
-                return value || node.getAttribute("placeholder") || node.getAttribute("aria-label") || "";
+          const fieldName = (field) =>
+            (/^(button|submit|reset)$/i.test(field.type) && field.value) || field.getAttribute("aria-label") || field.labels?.[0]?.textContent ||
+            field.getAttribute("placeholder") || field.getAttribute("title") || field.getAttribute("name") || field.type || "";
+          const textOf = (elements) =>
+            elements.map((element) => {
+              if (FIELD.test(element.tagName)) return fieldName(element);
+              const range = rangeOf(element);
+              if (!element.querySelector("textarea, script, style, noscript")) return range.toString();
+              const copy = range.cloneContents();
+              for (const node of copy.querySelectorAll("textarea, script, style, noscript")) node.remove();
+              return copy.textContent;
+            }).join(" ").replace(/\s+/g, " ").trim();
+          const WORD = /[\u3001-\u9fff\uac00-\ud7af\uff00-\uffef]|[^\s\u3001-\u9fff\uac00-\ud7af\uff00-\uffef]+/g;
+          const UNREAD = "textarea, input, select, script, style, noscript";
+          const wordsIn = (elements, area) => {
+            if (elements.some((element) => element.matches(UNREAD) || element.querySelector(UNREAD))) return null;
+            const centred = (rect) => {
+              const middle = rect.top + rect.height / 2;
+              return overlaps(rect, area) && middle >= area.top && middle <= area.bottom;
+            };
+            let first = null, last = null;
+            for (const element of elements) {
+              const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+              for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                for (const { index, 0: word } of node.data.matchAll(WORD)) {
+                  const at = document.createRange();
+                  at.setStart(node, index);
+                  at.setEnd(node, index + word.length);
+                  if (![...at.getClientRects()].some(centred)) continue;
+                  first ||= { element, at };
+                  last = { element, at };
+                }
               }
+            }
+            if (!first) return null;
+            const from = elements.indexOf(first.element), to = elements.indexOf(last.element);
+            return elements.slice(from, to + 1).map((element) => {
+              const range = rangeOf(element);
+              if (element === first.element) range.setStart(first.at.startContainer, first.at.startOffset);
+              if (element === last.element) range.setEnd(last.at.endContainer, last.at.endOffset);
               return range.toString();
             }).join(" ").replace(/\s+/g, " ").trim();
+          };
+          const quoteOf = (elements, area) => {
+            const text = (area && wordsIn(elements, area)) || textOf(elements);
             return text.length > MAX_QUOTE ? text.slice(0, MAX_QUOTE - 1) + "…" : text;
           };
+          const elementOf = (elements) => {
+            let element = elements[0];
+            while (!elements.every((other) => element.contains(other)) && element.parentElement) element = element.parentElement;
+            const plain = /^[A-Za-z][\w-]{0,30}$/;
+            const steps = [];
+            for (let node = element; node && steps.length < 4; node = node.parentElement) {
+              const tag = node.tagName.toLowerCase(), id = node.getAttribute("id") || "";
+              if (plain.test(id)) { steps.unshift(`${tag}#${id}`); break; }
+              const names = [...node.classList].filter((name) => plain.test(name)).slice(0, 2);
+              const twins = [...(node.parentElement?.children || [])].filter((other) => other.tagName === node.tagName);
+              steps.unshift([tag, ...names].join(".") + (twins.length > 1 ? `:nth-of-type(${twins.indexOf(node) + 1})` : ""));
+            }
+            while (steps.length > 1 && steps.join(" > ").length > 160) steps.shift();
+            return { tag: element.tagName.toLowerCase(), selector: steps.join(" > ") };
+          };
           // The first picture marked, by its alt text; null when none is.
-          const pictureOf = (ranges) => {
-            for (const range of ranges) {
-              const picture = range.cloneContents().querySelector("img, picture, video, svg");
+          const pictureOf = (elements) => {
+            for (const element of elements) {
+              const picture = MEDIA.test(element.tagName) ? element : element.querySelector("img, picture, video, svg");
               if (picture) return (picture.getAttribute("alt") || picture.getAttribute("aria-label") || "").slice(0, 300);
             }
             return null;
           };
-          const same = (a, b) =>
-            a === b || (a && b && a.length === b.length && a.every((range, index) =>
-              range.startContainer === b[index].startContainer && range.startOffset === b[index].startOffset &&
-              range.endContainer === b[index].endContainer && range.endOffset === b[index].endOffset));
+          const same = (a, b) => a === b || (a && b && a.length === b.length && a.every((element, index) => element === b[index]));
 
           // Drawn here rather than in the panel, so outlines follow the pointer and the page with no
           // round trip. A closed shadow root keeps the page's styles off them.
@@ -1395,71 +1487,108 @@ _ANNOTATE_JS = r"""
             if (!on) return;
             const zoom = zoomOf();
             overlay.style.zoom = zoom === 1 ? "" : String(1 / zoom);
-            place(outline, hover ? boxOf(hover) : null);
+            place(outline, hover ? boxOf(hover.map(rangeOf)) : null);
             const rects = [];
+            let unfound = false;
             for (const [id, mark] of marks) {
+              mark.unfound = false;
               const box = markBox(mark);
+              if (mark.unfound) unfound = true;
               place(mark.box, box);
               place(mark.pin, box && pinBox(box), "flex");
               mark.at = box;
-              rects.push([id, box]);
+              if (box) mark.seen = true;
+              rects.push(box || mark.seen ? [id, box] : [id, box, true]);
             }
             send("rects", { rects });
+            if (!unfound) retries = 0;
+            else if (!retry && retries < MAX_RETRIES) retry = setTimeout(() => { retry = 0; retries++; redraw(); }, RETRY_MS);
           };
           const redraw = () => { if (on && !frame) frame = requestAnimationFrame(draw); };
           const setHover = (next) => {
             if (same(next, hover)) return;
             hover = next;
-            place(outline, next ? boxOf(next) : null);
+            place(outline, next ? boxOf(next.map(rangeOf)) : null);
           };
-          const createMark = (target, details) => {
+          const attach = (mark) => {
+            if (!on || mark.box) return;
+            mark.box = document.createElement("div");
+            mark.box.className = "mark";
+            mark.pin = document.createElement("div");
+            mark.pin.className = "pin";
+            mark.pin.textContent = mark.label || "";
+            root.append(mark.box, mark.pin);
+          };
+          const detach = (mark) => {
+            mark.box?.remove();
+            mark.pin?.remove();
+            mark.box = mark.pin = mark.at = null;
+          };
+          const createMark = (elements, saved, details) => {
             const id = nextId++;
-            const box = document.createElement("div");
-            box.className = "mark";
-            const pin = document.createElement("div");
-            pin.className = "pin";
-            root.append(box, pin);
-            const mark = { ...target, box, pin, at: null };
+            const mark = { elements, saved, seen: true };
+            attach(mark);
             mark.at = markBox(mark);
-            place(box, mark.at);
-            place(pin, mark.at && pinBox(mark.at), "flex");
+            place(mark.box, mark.at);
+            place(mark.pin, mark.at && pinBox(mark.at), "flex");
             marks.set(id, mark);
-            send("mark", { id, rect: mark.at, ...details });
+            send("mark", { id, rect: mark.at, element: elementOf(elements), anchor: saved, ...details });
           };
-          const addMark = (ranges, area = null) => {
-            if (!ranges || !ranges.length) return;
-            const quote = quoteOf(ranges);
-            const picture = pictureOf(ranges);
+          const addMark = (elements, area = null) => {
+            if (!elements || !elements.length) return;
+            const quote = quoteOf(elements, area && new DOMRect(area.left, area.top, area.width, area.height));
+            const picture = pictureOf(elements);
             if (!quote && picture === null) return;
+            const kept = elements.slice(0, MAX_PARTS);
+            const saved = { parts: kept.map(partOf) };
             // Keep a drag's box as drawn, not shrunk to its text.
-            const content = area && boxOf(ranges);
-            const frame = content
-              ? { dx: area.left - content.left - PAD, dy: area.top - content.top - PAD, width: area.width, height: area.height, zoom: zoomOf() }
-              : null;
-            createMark({ ranges, frame }, { quote, image: picture !== null, alt: picture || "", area: false });
+            const content = area && boxOf(kept.map(rangeOf));
+            if (content) saved.drag = { dx: area.left - content.left - PAD, dy: area.top - content.top - PAD, width: area.width, height: area.height, zoom: zoomOf() };
+            createMark(kept, saved, { quote, image: picture !== null, alt: picture || "", area: false });
           };
           // An area with nothing in it marks that part of the page itself.
           const addArea = (area) => {
             const element = anchorOf(area);
             const rect = element.getBoundingClientRect();
-            const anchor = { element, dx: area.left - rect.left, dy: area.top - rect.top, width: area.width, height: area.height, zoom: zoomOf() };
-            createMark({ anchor }, { quote: "", image: false, alt: "", area: true });
+            const drag = { dx: area.left - rect.left, dy: area.top - rect.top, width: area.width, height: area.height, zoom: zoomOf() };
+            const share = (part, whole) => Math.round(Math.min(100, Math.max(0, (part / whole) * 100)) * 10) / 10;
+            const box = { left: share(drag.dx, rect.width), top: share(drag.dy, rect.height), width: share(drag.width, rect.width), height: share(drag.height, rect.height) };
+            createMark([element], { parts: [{ ...partOf(element), text: "" }], area: true, drag }, { quote: "", image: false, alt: "", area: true, box });
           };
-          // The panel numbers the marks, matching the order they take in the chat.
           const number = (numbers) => {
             if (!Array.isArray(numbers)) return;
             for (const entry of numbers) {
-              const mark = Array.isArray(entry) ? marks.get(Number(entry[0])) : null;
-              const value = Array.isArray(entry) ? Number(entry[1]) : NaN;
-              if (mark && Number.isInteger(value) && value > 0 && value < 1000) mark.pin.textContent = String(value);
+              if (!Array.isArray(entry)) continue;
+              const id = Number(entry[0]), value = Number(entry[1]);
+              if (!Number.isSafeInteger(id) || !Number.isInteger(value) || value % 1000 < 1 || value > 1999) continue;
+              let mark = marks.get(id);
+              if (!mark) {
+                mark = gone.get(id) || (entry[2]?.parts?.length ? { saved: entry[2], elements: null } : null);
+                if (!mark) continue;
+                gone.delete(id);
+                marks.set(id, mark);
+                nextId = Math.max(nextId, id + 1);
+                attach(mark);
+              }
+              mark.label = String(value % 1000);
+              if (mark.pin) mark.pin.textContent = mark.label;
+              if (value > 1000) reveal(mark);
             }
+            retries = 0;
+            redraw();
+          };
+          const reveal = (mark) => {
+            const box = markBox(mark);
+            if (!box || (box.top >= 0 && box.top + box.height <= innerHeight)) return;
+            if (mark.saved.area) scrollBy({ top: box.top - innerHeight / 3 });
+            else mark.elements[0].scrollIntoView({ block: "center" });
           };
           const forget = (id) => {
             const mark = marks.get(id);
             if (!mark) return;
-            mark.box.remove();
-            mark.pin.remove();
+            detach(mark);
             marks.delete(id);
+            gone.set(id, mark);
           };
           // A press on a mark's pin reopens its comment.
           const pinAt = (x, y) => {
@@ -1511,15 +1640,15 @@ _ANNOTATE_JS = r"""
             // Before the mark, so the panel keeps the comment it had open.
             send("up");
             if (box) {
-              const ranges = blocksIn(new DOMRect(box.left, box.top, box.width, box.height));
-              ranges.length ? addMark(ranges, box) : addArea(box);
+              const elements = blocksIn(new DOMRect(box.left, box.top, box.width, box.height));
+              elements.length ? addMark(elements, box) : addArea(box);
             }
             else if (pin !== null) send("open", { id: pin });
             else addMark(blockAt(document.elementFromPoint(event.clientX, event.clientY) || event.target));
           };
           const onLeave = (event) => { if (!event.relatedTarget && !press) setHover(null); };
           const onKey = (event) => {
-            if (event.key !== "Escape") return;
+            if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
             swallow(event);
             send("escape");
           };
@@ -1545,11 +1674,16 @@ _ANNOTATE_JS = r"""
             window.addEventListener("scroll", redraw, true);
             window.addEventListener("resize", redraw);
             document.documentElement.appendChild(overlay);
+            for (const mark of marks.values()) attach(mark);
+            retries = 0;
             redraw();
           };
           const stop = () => {
             if (!on) return;
             on = false;
+            for (const mark of marks.values()) detach(mark);
+            clearTimeout(retry);
+            retry = 0;
             for (const [type, listener] of listeners) window.removeEventListener(type, listener, true);
             document.removeEventListener("mouseout", onLeave, true);
             window.removeEventListener("scroll", redraw, true);
@@ -1561,7 +1695,6 @@ _ANNOTATE_JS = r"""
             if (pending) cancelAnimationFrame(pending);
             frame = 0;
             pending = press = hover = lastMove = overlay = root = null;
-            marks.clear();
           };
           return { start, stop, forget, number, redraw };
 """
@@ -1807,7 +1940,7 @@ def _fresh_for(cache_control: Optional[str], age: Optional[str]) -> float:
     return float(min(max(lifetime, 0), _MODULE_CACHE_TTL_S))
 
 
-def _module_cached(key: tuple[str, str, bool]) -> tuple[bool, Optional[str]]:
+def _module_cached(key: tuple[str, str, bool, str]) -> tuple[bool, Optional[str]]:
     with _MODULE_CACHE_LOCK:
         hit = _MODULE_CACHE.get(key)
         if hit is None or time.monotonic() >= hit[0]:
@@ -1816,7 +1949,7 @@ def _module_cached(key: tuple[str, str, bool]) -> tuple[bool, Optional[str]]:
         return True, hit[1]
 
 
-def _cache_module(key: tuple[str, str, bool], code: Optional[str], fresh_for: float) -> None:
+def _cache_module(key: tuple[str, str, bool, str], code: Optional[str], fresh_for: float) -> None:
     global _module_cache_chars
     size = len(code or "")
     if fresh_for <= 0 or size > _MODULE_CACHE_CHARS // 4:
@@ -1840,9 +1973,10 @@ def _fetch_module(
     credentials: bool,
     deadline: float,
     cancel_event: Optional[threading.Event],
+    user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> Optional[str]:
     """A self-contained module's code, safe to inline; None to leave its tag alone."""
-    key = (url, integrity, credentials)
+    key = (url, integrity, credentials, user_agent)
     found, code = _module_cached(key)
     if found:
         return code
@@ -1851,7 +1985,7 @@ def _fetch_module(
         error, body, content_type = _fetch_url_raw(
             url,
             timeout = _MODULE_TIMEOUT_S,
-            extra_headers = {"User-Agent": _BROWSER_UA, "Accept": "*/*"},
+            extra_headers = {"User-Agent": user_agent, "Accept": "*/*"},
             deadline = deadline,
             raw_bytes_max = _MAX_MODULE_BYTES,
             meta_out = meta,
@@ -1985,6 +2119,7 @@ def _inline_module_scripts(
     page: str,
     base_url: str,
     cancel_event: Optional[threading.Event] = None,
+    user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> str:
     """Inline the page's self-contained module scripts, which the sandbox can't load itself."""
     tags: list[tuple[re.Match[str], str, str, bool]] = []
@@ -2014,7 +2149,9 @@ def _inline_module_scripts(
         return page
     deadline = time.monotonic() + _MODULE_TIMEOUT_S
     codes = list(
-        _MODULE_POOL.map(lambda tag: _fetch_module(*tag[1:], deadline, cancel_event), tags)
+        _MODULE_POOL.map(
+            lambda tag: _fetch_module(*tag[1:], deadline, cancel_event, user_agent), tags
+        )
     )
     parts: list[str] = []
     end = 0
@@ -2052,6 +2189,7 @@ def _fetch(
     request: BrowserFetchRequest,
     cancel_event: threading.Event,
     subject: Optional[str] = None,
+    user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> tuple[Optional[str], bytes, str, dict]:
     meta: dict = {}
     jar = None if request.credentials == "omit" else subject
@@ -2082,7 +2220,7 @@ def _fetch(
         request.url,
         timeout = _FETCH_TIMEOUT_S,
         extra_headers = {
-            "User-Agent": _BROWSER_UA,
+            "User-Agent": user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
         },
@@ -2139,6 +2277,7 @@ def _build_response(
     content_type: str,
     meta: dict,
     cancel_event: Optional[threading.Event] = None,
+    user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> Response:
     """build the panel response in the fetch pool to keep large pages off the event loop."""
     is_html = _is_html(body, content_type)
@@ -2151,6 +2290,10 @@ def _build_response(
         logger.info("browser_fetch_failed", host = host, error = error)
         if meta.get("bot_check"):
             raise HTTPException(status_code = 502, detail = {"message": error, "botCheck": True})
+        if limit := _SIZE_LIMIT_RE.search(error):
+            raise HTTPException(
+                status_code = 502, detail = {"message": error, "sizeLimit": int(limit.group(1))}
+            )
         raise HTTPException(status_code = 502, detail = error)
 
     final_url = meta.get("url") or url
@@ -2158,11 +2301,14 @@ def _build_response(
         if len(body) > _MAX_BROWSER_HTML_BYTES:
             raise HTTPException(
                 status_code = 502,
-                detail = f"(page exceeds the {_MAX_BROWSER_HTML_BYTES} byte limit for the panel)",
+                detail = {
+                    "message": f"(page exceeds the {_MAX_BROWSER_HTML_BYTES} byte limit for the panel)",
+                    "sizeLimit": _MAX_BROWSER_HTML_BYTES,
+                },
             )
         page, own_base, refresh = _prepare_page(_decode_html(body, meta.get("charset")), final_url)
         base_url = own_base or final_url
-        page = _inline_module_scripts(page, base_url, cancel_event)
+        page = _inline_module_scripts(page, base_url, cancel_event, user_agent)
         payload = {
             "url": final_url,
             "base": base_url,
@@ -2283,6 +2429,7 @@ def _page_request(
     request: BrowserPageRequest,
     cancel_event: threading.Event,
     subject: Optional[str] = None,
+    user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> dict:
     """The page's request, made as its browser would make a same-origin one; every status is the page's."""
     origin = _origin(request.page)
@@ -2412,7 +2559,7 @@ def _page_request(
     error, raw, _content_type = _fetch_url_raw(
         request.url,
         timeout = _FETCH_TIMEOUT_S,
-        extra_headers = {"User-Agent": _BROWSER_UA},
+        extra_headers = {"User-Agent": user_agent},
         deadline = time.monotonic() + _FETCH_TIMEOUT_S,
         raw_bytes_max = _MAX_PAGE_RESPONSE_BYTES,
         post_data = body,
@@ -2487,9 +2634,10 @@ def _fetch_and_build(
     request: BrowserFetchRequest,
     cancel_event: threading.Event,
     subject: Optional[str] = None,
+    user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> Response:
-    error, body, content_type, meta = _fetch(request, cancel_event, subject)
-    return _build_response(request.url, error, body, content_type, meta, cancel_event)
+    error, body, content_type, meta = _fetch(request, cancel_event, subject, user_agent)
+    return _build_response(request.url, error, body, content_type, meta, cancel_event, user_agent)
 
 
 async def _run_in_pool(
@@ -2533,6 +2681,14 @@ async def _run_in_pool(
         task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
 
 
+def _page_user_agent(http_request: Request) -> str:
+    """The viewer's own browser user agent, which the page's scripts and subresources already report."""
+    agent = http_request.headers.get("user-agent") or ""
+    if len(agent) <= 512 and _BROWSER_UA_RE.fullmatch(agent):
+        return agent
+    return _DEFAULT_BROWSER_UA
+
+
 def _cookie_jar_key(current_subject: str) -> str:
     """Cookie jars key on the immutable account_id: a deleted or renamed account's username can be reused."""
     account = current_account()
@@ -2550,9 +2706,10 @@ async def browser_fetch(
     """Fetch a page: HTML as JSON for the shell, anything else raw with its content type."""
     request.url = _normalize_url_scheme(request.url.strip())
     jar_key = _cookie_jar_key(current_subject)
+    user_agent = _page_user_agent(http_request)
     return await _run_in_pool(
         _FETCH_POOL,
-        lambda request, cancel: _fetch_and_build(request, cancel, jar_key),
+        lambda request, cancel: _fetch_and_build(request, cancel, jar_key, user_agent),
         request,
         http_request,
         slots = _FETCH_SLOTS,
@@ -2567,9 +2724,10 @@ async def browser_page_request(
 ):
     """A page's fetch or XHR to its own site, which its opaque-origin sandbox can't make (browser_network.py)."""
     jar_key = _cookie_jar_key(current_subject)
+    user_agent = _page_user_agent(http_request)
     return await _run_in_pool(
         _REQUEST_POOL,
-        lambda request, cancel: _page_request(request, cancel, jar_key),
+        lambda request, cancel: _page_request(request, cancel, jar_key, user_agent),
         request,
         http_request,
         slots = _PAGE_REQUEST_SLOTS,

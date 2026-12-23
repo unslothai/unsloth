@@ -69,6 +69,7 @@ export interface VideoGenerationDefaults {
 import type { MultiGpuStatus } from "@/lib/multi-gpu-placement";
 
 export interface VideoStatus {
+  resident_load_id?: string | null;
   loaded: boolean;
   /** Per transformer scheme, why the loaded family or card refuses it (null = nothing known); absent on older backends. */
   precision_options?: Record<string, string | null> | null;
@@ -122,6 +123,8 @@ export interface VideoStatus {
   // nothing is loaded or the backend does not record it.
   // The names are memory_mode, speed_mode, attention_backend, int8_attention and transformer_cache.
   resolved?: Record<string, VideoResolvedControl> | null;
+  // A damaged model file the load refused, for a warning toast; absent on older backends.
+  load_notice?: string | null;
   // Adapters merged into the denoiser at load (VideoLoadRequest.loras); absent on an older backend.
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
@@ -150,6 +153,7 @@ export interface VideoGenerateProgress {
 export interface VideoLoadProgress {
   phase:
     | "downloading"
+    | "waiting_for_previous_load"
     | "finalizing"
     | "saving_chat_context"
     | "ready"

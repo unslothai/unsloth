@@ -22,7 +22,6 @@ const PASTED_TEXT_NAME_SCAN_CHARS = 256;
 const PASTED_TEXT_NAME_TOTAL_SCAN_CHARS = 64 * 1024;
 const PASTED_TEXT_FALLBACK_NAME = "Pasted text";
 const PASTED_TEXT_TAG = "pasted_text";
-export const PASTED_TEXT_PREVIEW_MAX_CHARS = 100_000;
 const ATTACHMENT_SAMPLE_CHARS = 512;
 const UNSAFE_NAME_CHARS = /[\\/:*?"<>|\p{Cc}]/gu;
 
@@ -95,6 +94,10 @@ export function shouldAttachPastedText(
   return text.length >= minChars;
 }
 
+const NAMES_SOMETHING = /[\p{L}\p{N}]/u;
+const FENCE_LINE = /^\s*(?:```|~~~)/;
+const LINE_MARKER = /^\s*(?:#{1,6}|>|[-*+])\s+/;
+
 function firstTextLine(text: string): string {
   const limit = Math.min(text.length, PASTED_TEXT_NAME_TOTAL_SCAN_CHARS);
   let start = 0;
@@ -105,11 +108,17 @@ function firstTextLine(text: string): string {
       start + PASTED_TEXT_NAME_SCAN_CHARS,
     );
     const line = text.slice(start, stop);
-    if (line.trim().length > 0) return line;
+    if (NAMES_SOMETHING.test(line) && !FENCE_LINE.test(line)) {
+      return line.replace(LINE_MARKER, "");
+    }
     if (end === -1) return "";
     start = end + 1;
   }
   return "";
+}
+
+export function pastedTextTitle(text: string): string {
+  return firstTextLine(text).replace(/[\s\p{Cc}]+/gu, " ").trim();
 }
 
 export function pastedTextFileName(text: string): string {
@@ -129,10 +138,13 @@ export function pastedTextFileName(text: string): string {
   return `${snippet.length > 0 ? snippet : PASTED_TEXT_FALLBACK_NAME}.txt`;
 }
 
-export function createPastedTextFile(text: string): File {
+export function createPastedTextFile(
+  text: string,
+  lastModified = Date.now(),
+): File {
   const file = new File([text], pastedTextFileName(text), {
     type: PASTED_TEXT_MIME,
-    lastModified: Date.now(),
+    lastModified,
   });
   pastedTextFiles.add(file);
   pastedTextByFile.set(file, text);
@@ -145,6 +157,54 @@ export function isPastedTextFile(file: File | undefined): boolean {
 
 export function pastedTextOf(file: File | undefined): string | undefined {
   return file === undefined ? undefined : pastedTextByFile.get(file);
+}
+
+const MAX_DRAFT_PASTE_CHARS = 250_000;
+
+export function draftPasteOf(
+  file: File | undefined,
+  queryChat = false,
+): string | undefined {
+  const text = pastedTextOf(file);
+  return text !== undefined &&
+    (queryChat || text.length <= MAX_DRAFT_PASTE_CHARS)
+    ? text
+    : undefined;
+}
+
+const PASTED_TEXT_OPENING_CHARS = 8 * 1024;
+
+export function pastedTextOpening(
+  file: File | undefined,
+  sentText: string | undefined,
+): string {
+  const text = pastedTextOf(file);
+  if (text !== undefined) return text.slice(0, PASTED_TEXT_OPENING_CHARS);
+  return attachmentContentSample(sentText ?? "", PASTED_TEXT_OPENING_CHARS);
+}
+
+export type ComposerPaste = { id: string; file: File; text: string };
+
+export function composerPastes(
+  attachments: readonly { readonly id: string }[],
+): ComposerPaste[] {
+  return attachments.flatMap((attachment) => {
+    const file = (attachment as { file?: File }).file;
+    const text = pastedTextOf(file);
+    return file === undefined || text === undefined
+      ? []
+      : [{ id: attachment.id, file, text }];
+  });
+}
+
+export function draftWithPastes(
+  text: string,
+  pastes: readonly ComposerPaste[],
+): string {
+  if (pastes.length === 0) return text;
+  return [text, ...pastes.map((paste) => paste.text)]
+    .filter((part) => part.trim().length > 0)
+    .join("\n\n");
 }
 
 /** The tag and size are the only paste markers that survive a reload. */
@@ -192,19 +252,6 @@ function attachmentBodyRange(content: string): { start: number; end: number } {
     end: content.endsWith(closing)
       ? Math.max(content.length - closing.length, headerEnd + 1)
       : content.length,
-  };
-}
-
-export function pastedTextContentPreview(content: string): {
-  text: string;
-  remaining: number;
-} {
-  const { start, end } = attachmentBodyRange(content);
-  const length = end - start;
-  const taken = Math.min(length, PASTED_TEXT_PREVIEW_MAX_CHARS);
-  return {
-    text: content.slice(start, start + taken),
-    remaining: length - taken,
   };
 }
 
@@ -274,6 +321,7 @@ export function pasteLongTextAsFile(
   addFile: (file: File) => void | Promise<void>,
   onError?: () => void,
   minChars?: number,
+  asMarkdown?: () => string | null,
 ): boolean {
   if (event.defaultPrevented) return false;
   const { clipboardData } = event;
@@ -281,7 +329,7 @@ export function pasteLongTextAsFile(
   if (clipboardHasFileEntries(clipboardData)) return false;
   if (clipboardAdvertisesFiles(clipboardData)) return false;
 
-  const text = clipboardText(clipboardData);
+  const text = asMarkdown?.() ?? clipboardText(clipboardData);
   if (!shouldAttachPastedText(text, minChars)) return false;
 
   let file: File;
@@ -299,15 +347,4 @@ export function pasteLongTextAsFile(
     onError?.();
   }
   return true;
-}
-
-export function pastedTextPreview(text: string): {
-  text: string;
-  remaining: number;
-} {
-  const remaining = Math.max(text.length - PASTED_TEXT_PREVIEW_MAX_CHARS, 0);
-  return {
-    text: remaining > 0 ? text.slice(0, PASTED_TEXT_PREVIEW_MAX_CHARS) : text,
-    remaining,
-  };
 }

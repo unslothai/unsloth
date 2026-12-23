@@ -6,6 +6,7 @@ import { apiUrl } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { openStreamResponse } from "@/lib/open-stream-response";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
+import { terminalJobStatus } from "../types/rag";
 import type {
   DocumentUploadResult,
   FolderSyncJob,
@@ -95,6 +96,7 @@ export async function extractDocumentText(
   text: string;
   truncated: boolean;
   warning?: string;
+  unread_pages?: number[];
   blocks?: unknown[];
 }> {
   const form = new FormData();
@@ -112,6 +114,7 @@ export async function extractDocumentText(
     text: string;
     truncated: boolean;
     warning?: string;
+    unread_pages?: number[];
     blocks?: unknown[];
   };
 }
@@ -579,7 +582,7 @@ export function watchProjectFolderJob(projectId: string, jobId: string): void {
         try {
           const job = await getFolderSyncJob(jobId);
           consecutiveFailures = 0;
-          if (job.status === "completed" || job.status === "failed") {
+          if (terminalJobStatus(job.status)) {
             break;
           }
         } catch (error) {

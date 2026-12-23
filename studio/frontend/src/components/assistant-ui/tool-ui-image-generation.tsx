@@ -4,7 +4,9 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
+import { openImageViewer } from "@/components/image-viewer";
 import { FIND_SKIP_ATTRIBUTE } from "@/features/find-in-page";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import {
@@ -204,7 +206,14 @@ function SandboxMediaFigure({
   caption: string;
 }) {
   const { ref, state } = useSandboxImage<HTMLDivElement>(url, kind === "video" ? videoMimeForName(filename) : undefined);
+  const t = useT();
   const loaded = state.status === "loaded" ? state.url : null;
+  const handleOpen = () => {
+    if (state.status !== "loaded") return;
+    // The blob, not its URL: that is revoked when this card unmounts.
+    const { blob } = state;
+    openImageViewer([{ key: url, title, fileName: filename, load: () => Promise.resolve(blob) }]);
+  };
   const handleDownload = () => {
     if (!loaded) return;
     if (kind === "image") {
@@ -217,6 +226,7 @@ function SandboxMediaFigure({
   };
   return (
     <figure
+      data-chat-sandbox-path={url}
       className="m-0 flex max-w-full flex-col items-start gap-2 align-top"
       style={{ width: INLINE_IMAGE_MAX_WIDTH, maxWidth: "100%" }}
     >
@@ -236,11 +246,19 @@ function SandboxMediaFigure({
             className="aspect-square w-full rounded-2xl bg-muted/20"
           />
         ) : kind === "image" ? (
-          <img
-            src={loaded}
-            alt={title}
-            className="block h-auto max-h-[min(70dvh,620px)] max-w-full rounded-2xl object-contain"
-          />
+          <button
+            type="button"
+            // On an overlay: the frame clips an outer ring, and the image covers an inset one.
+            className="relative block max-w-full cursor-zoom-in rounded-2xl after:pointer-events-none after:absolute after:inset-0 after:rounded-2xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+            onClick={handleOpen}
+            aria-label={t("library.viewer.openImageNamed", { prompt: title })}
+          >
+            <img
+              src={loaded}
+              alt={title}
+              className="block h-auto max-h-[min(70dvh,620px)] max-w-full rounded-2xl object-contain"
+            />
+          </button>
         ) : (
           <video
             src={loaded}
@@ -297,6 +315,7 @@ function GeneratedImagePlaceholder({ label }: { label: string }) {
 }
 
 const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
+  toolCallId,
   args,
   result,
   status,
@@ -459,9 +478,14 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
   }
 
   return (
-    <ToolFallbackRoot open={open} onOpenChange={setOpen}>
+    <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
+      open={open}
+      onOpenChange={setOpen}
+    >
       <ToolFallbackTrigger
         toolName={isRunning ? runningLabel : completedLabel}
+        unapprovedName="Image generation"
         status={status}
         icon={ImageGlyph}
       />
@@ -480,6 +504,7 @@ const ImageGenerationToolUIImpl: ToolCallMessagePartComponent = ({
         ) : null}
         {imagePart ? (
           <figure
+            data-chat-tool-image=""
             className="m-0 flex max-w-full flex-col items-start gap-2 align-top"
             style={imageFrameStyle}
           >
@@ -579,6 +604,7 @@ const VIDEO_FILE = /\.(mp4|webm|mov)$/i;
 
 /** `generate_video`: the .mp4 the video model loaded in Unsloth wrote into the chat's sandbox. */
 const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
+  toolCallId,
   args,
   result,
   status,
@@ -607,9 +633,14 @@ const VideoGenerationToolUIImpl: ToolCallMessagePartComponent = ({
       : "Generated video";
 
   return (
-    <ToolFallbackRoot open={open} onOpenChange={setOpen}>
+    <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
+      open={open}
+      onOpenChange={setOpen}
+    >
       <ToolFallbackTrigger
         toolName={isRunning ? runningLabel : completedLabel}
+        unapprovedName="Video generation"
         status={status}
         icon={VideoGlyph}
       />

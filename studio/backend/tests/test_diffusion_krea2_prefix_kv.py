@@ -498,3 +498,198 @@ def test_the_op_forwards_the_auto_pick_of_its_own_transformer(dit, monkeypatch):
         setattr(dit, A.ATTENTION_AUTO_PICK_ATTR, True)
         dit(**_inputs((6,)))
     assert seen == [False] * BLOCKS + [True] * BLOCKS
+
+
+def _rdna_quantized_krea2():
+    """Real 2-block Krea-2 (dim=256, GQA 2:1, intermediate=256) with NativeWeightOnlyLinear ConvRot g256."""
+    from core.inference import diffusion_native_quant as nq
+
+    torch.manual_seed(7)
+    model = diffusers.Krea2Transformer2DModel(
+        in_channels = 8,
+        num_layers = BLOCKS,
+        attention_head_dim = 128,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        intermediate_size = 256,
+        timestep_embed_dim = 16,
+        text_hidden_dim = DIM,
+        num_text_layers = LAYERS,
+        text_num_attention_heads = 2,
+        text_num_key_value_heads = 2,
+        text_intermediate_size = 32,
+        num_layerwise_text_blocks = 1,
+        num_refiner_text_blocks = 1,
+        axes_dims_rope = (32, 48, 48),
+    ).eval()
+    cls = nq.native_linear_class()
+    for blk in model.transformer_blocks:
+        for name in ("to_q", "to_k", "to_v", "to_gate"):
+            q = cls(getattr(blk.attn, name), nq.NATIVE_INT8, act_int8 = True, rot_group = 256)
+            q._rdna = True
+            q._rdna_on = lambda _x: True
+            setattr(blk.attn, name, q)
+        q_out = cls(blk.attn.to_out[0], nq.NATIVE_INT8, act_int8 = True, rot_group = 256)
+        q_out._rdna = True
+        q_out._rdna_on = lambda _x: True
+        blk.attn.to_out[0] = q_out
+        for name in ("gate", "up", "down"):
+            q = cls(getattr(blk.ff, name), nq.NATIVE_INT8, act_int8 = True, rot_group = 256)
+            q._rdna = True
+            q._rdna_on = lambda _x: True
+            setattr(blk.ff, name, q)
+    return model
+
+
+def _stub_rdna_ops(monkeypatch):
+    from core.inference import diffusion_convrot as convrot
+    from core.inference import diffusion_native_w8a8_rdna as rdna
+
+    counts = {"rotq": 0, "mm": 0}
+    h = convrot.build_convrot_hadamard(256, device = torch.device("cpu"), dtype = torch.float32)
+
+    def rotq(x, group):
+        assert group == 256
+        counts["rotq"] += 1
+        xf = x.float().reshape(*x.shape[:-1], -1, group)
+        xr = (xf @ h.T).reshape(x.shape)
+        s = xr.abs().amax(dim = -1, keepdim = True).clamp(min = 1e-12) / 127.0
+        xq = (xr / s).round().clamp(-127, 127).to(torch.int8)
+        return xq, s.squeeze(-1).to(torch.float32)
+
+    def w8a8_mm(xq, xs, wq, ws, bias, out_dtype):
+        counts["mm"] += 1
+        acc = xq.reshape(-1, xq.shape[-1]).to(torch.int32) @ wq.to(torch.int32).T
+        y = acc.float() * xs.reshape(-1, 1) * ws.reshape(1, -1)
+        if bias is not None:
+            y = y + bias.float()
+        return y.reshape(*xq.shape[:-1], wq.shape[0]).to(out_dtype)
+
+    monkeypatch.setattr(rdna, "rotq", rotq)
+    monkeypatch.setattr(rdna, "w8a8_mm", w8a8_mm)
+    return counts
+
+
+def test_shared_rotq_deduplicates_rdna_attention_and_swiglu_bit_identically(monkeypatch):
+    import copy
+
+    monkeypatch.delenv(trim.TEXT_TRIM_ENV, raising = False)
+    monkeypatch.delenv(pkv.PREFIX_ENV, raising = False)
+    monkeypatch.delenv(pkv.BACKEND_ENV, raising = False)
+    monkeypatch.setattr(trim, "BUCKET", 8)
+    monkeypatch.setattr(pkv, "_rocm_torch", lambda: True)
+    counts = _stub_rdna_ops(monkeypatch)
+    base = _rdna_quantized_krea2()
+    shared_m = copy.deepcopy(base)
+    for blk in shared_m.transformer_blocks:
+        for mod in (
+            blk.attn.to_q,
+            blk.attn.to_k,
+            blk.attn.to_v,
+            blk.attn.to_gate,
+            blk.attn.to_out[0],
+            blk.ff.gate,
+            blk.ff.up,
+            blk.ff.down,
+        ):
+            mod._rdna_on = lambda _x: True
+    kw = _inputs((6,))
+    try:
+        monkeypatch.setenv(pkv.SHARED_ROTQ_ENV, "0")
+        assert pkv.install(base) == BLOCKS
+        assert trim.install_for_pipe(_Pipe(base))
+        assert all(pkv._SWIGLU_SHARED_ATTR not in b.ff.__dict__ for b in base.transformer_blocks)
+        with torch.no_grad():
+            ref = base(**kw)[0]
+        assert counts == {"rotq": 16, "mm": 16}
+
+        counts["rotq"] = counts["mm"] = 0
+        monkeypatch.delenv(pkv.SHARED_ROTQ_ENV, raising = False)
+        assert pkv.install(shared_m) == BLOCKS
+        assert trim.install_for_pipe(_Pipe(shared_m))
+        with torch.no_grad():
+            got = shared_m(**kw)[0]
+        # 4->1 in attn + 2->1 in SwiGLU per block (to_out and down stay 1 each): 16 -> 8 rotq, 16 -> 16 mm.
+        assert counts == {"rotq": 8, "mm": 16}
+        assert torch.equal(got, ref)
+    finally:
+        trim.uninstall(base)
+        trim.uninstall(shared_m)
+        pkv.uninstall_swiglu_shared(shared_m)
+
+
+def test_shared_rotq_falls_back_when_a_projection_has_a_forward_hook(monkeypatch):
+    monkeypatch.delenv(trim.TEXT_TRIM_ENV, raising = False)
+    monkeypatch.delenv(pkv.PREFIX_ENV, raising = False)
+    monkeypatch.delenv(pkv.BACKEND_ENV, raising = False)
+    monkeypatch.delenv(pkv.SHARED_ROTQ_ENV, raising = False)
+    monkeypatch.setattr(trim, "BUCKET", 8)
+    monkeypatch.setattr(pkv, "_rocm_torch", lambda: True)
+    counts = _stub_rdna_ops(monkeypatch)
+    model = _rdna_quantized_krea2()
+    kw = _inputs((6,))
+    fired = []
+    try:
+        assert pkv.install(model) == BLOCKS
+        assert trim.install_for_pipe(_Pipe(model))
+        with torch.no_grad():
+            ref = model(**kw)[0]
+        assert counts == {"rotq": 8, "mm": 16}
+        counts["rotq"] = counts["mm"] = 0
+        h1 = model.transformer_blocks[0].attn.to_k.register_forward_hook(
+            lambda m, i, o: fired.append("to_k")
+        )
+        h2 = model.transformer_blocks[1].ff.up.register_forward_hook(
+            lambda m, i, o: fired.append("up")
+        )
+        try:
+            with torch.no_grad():
+                got = model(**kw)[0]
+        finally:
+            h1.remove()
+            h2.remove()
+        assert fired == ["to_k", "up"]
+        # blk0 attn falls back (+3 rotq) and blk1 ff falls back (+1 rotq) -> 8 + 4 = 12 rotq, still 16 mm.
+        assert counts == {"rotq": 12, "mm": 16}
+        assert torch.equal(got, ref)
+    finally:
+        trim.uninstall(model)
+        pkv.uninstall_swiglu_shared(model)
+
+
+def test_shared_rotq_never_arms_off_rocm_or_for_swapped_cuda_linears(monkeypatch):
+    """NVIDIA keeps one rotation per Linear: no SwiGLU patch, no processor flag, and a swapped CUDA ConvRot
+    Linear is never a candidate even on a ROCm build."""
+    from core.inference import diffusion_int8_gemm as gemm
+
+    monkeypatch.delenv(trim.TEXT_TRIM_ENV, raising = False)
+    monkeypatch.delenv(pkv.PREFIX_ENV, raising = False)
+    monkeypatch.delenv(pkv.BACKEND_ENV, raising = False)
+    monkeypatch.delenv(pkv.SHARED_ROTQ_ENV, raising = False)
+    monkeypatch.setattr(trim, "BUCKET", 8)
+    monkeypatch.setattr(pkv, "_rocm_torch", lambda: False)
+    pkv.uninstall_swiglu_shared()
+    stock = transformer_krea2.Krea2SwiGLU.__dict__["forward"]
+    counts = _stub_rdna_ops(monkeypatch)
+    model = _rdna_quantized_krea2()
+    try:
+        assert not pkv.shared_rotq_enabled()
+        assert pkv.install(model) == BLOCKS
+        assert transformer_krea2.Krea2SwiGLU.__dict__["forward"] is stock
+        for blk in model.transformer_blocks:
+            assert blk.attn.processor._unsloth_shared_rotq is False
+            assert pkv._SWIGLU_SHARED_ATTR not in blk.ff.__dict__
+        assert trim.install_for_pipe(_Pipe(model))
+        with torch.no_grad():
+            model(**_inputs((6,)))
+        assert counts == {"rotq": 16, "mm": 16}
+    finally:
+        trim.uninstall(model)
+        pkv.uninstall_swiglu_shared(model)
+
+    class _Swapped(torch.nn.Linear):
+        pass
+
+    lin = _Swapped(8, 8)
+    monkeypatch.setattr(gemm, "_swapped_rec", lambda m: ("v2", 256, True, m.weight, False))
+    assert not pkv._shared_rotq_candidate(lin, gemm)

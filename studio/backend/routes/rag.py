@@ -1061,6 +1061,8 @@ def folder_job_events(
                 if event["status"] == "completed"
                 else "error"
                 if event["status"] == "failed"
+                else "cancelled"
+                if event["status"] == "cancelled"
                 else "progress"
             )
             yield f"data: {json.dumps(view)}\n\n"
@@ -1341,6 +1343,7 @@ def extract_text(
     result = {"filename": filename, "text": text, "truncated": truncated}
     if warning:
         result["warning"] = warning
+        result["unread_pages"] = unread
     return result
 
 

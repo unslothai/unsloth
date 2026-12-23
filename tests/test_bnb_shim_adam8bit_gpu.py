@@ -66,6 +66,8 @@ def run(
 TRAIN = """
 import json, sys, torch
 import bitsandbytes as bnb
+if getattr(bnb, "__unsloth_shim__", False):
+    import unsloth.optimizers.own_8bit  # as Unsloth's GPU init: the stand-in's 8-bit embedding state
 cls_name, out_path, save_path, resume_path, steps, save_at = sys.argv[1:7]
 steps, save_at = int(steps), int(save_at)
 dev = "cuda"
@@ -159,12 +161,19 @@ def _assert_same(a, b):
                 assert int(v) == int(w), (n, k)
 
 
-def test_stand_in_states_and_paths(tmp_path):
-    out = run(TRAIN, argv = ("AdamW8bit", str(tmp_path / "a.pt"), "-", "-", "12", "0"))
+@pytest.mark.parametrize("emb_env, emb_kind", [(None, "torch.uint8"), ("0", "torch.float32")])
+def test_stand_in_states_and_paths(tmp_path, emb_env, emb_kind):
+    # >= 4096 elements: 8-bit; below it: 32-bit. The optim_bits=32 embedding override: 8-bit state where
+    # Unsloth's own kernel steps it (CUDA, not ROCm), 32-bit with UNSLOTH_OWN_8BIT_EMBEDDING_STATE=0.
+    if emb_env is None and not NVIDIA:
+        emb_kind = "torch.float32"
+    extra = {} if emb_env is None else {"UNSLOTH_OWN_8BIT_EMBEDDING_STATE": emb_env}
+    out = run(
+        TRAIN, argv = ("AdamW8bit", str(tmp_path / "a.pt"), "-", "-", "12", "0"), extra_env = extra
+    )
     assert out["shim"] is True
-    # >= 4096 elements: 8-bit; below it, and the optim_bits=32 embedding override: 32-bit.
     assert out["kinds"] == {
-        "emb": "torch.float32",
+        "emb": emb_kind,
         "w1": "torch.uint8",
         "w2": "torch.uint8",
         "w3": "torch.uint8",
@@ -177,7 +186,9 @@ def test_bit_identical_to_installed_bitsandbytes_and_checkpoints_cross(tmp_path)
     if not _bnb_usable():
         pytest.skip("no working bitsandbytes installed")
     load = lambda p: torch.load(p, weights_only = False)
-    order = _order_env()  # the stand-in decays on the installed bitsandbytes' side of the step
+    # the stand-in decays on the installed bitsandbytes' side of the step, and keeps bitsandbytes' 32-bit
+    # embedding state (Unsloth's 8-bit embedding state is its own, not bitsandbytes')
+    order = {**_order_env(), "UNSLOTH_OWN_8BIT_EMBEDDING_STATE": "0"}
     for cls in ("AdamW8bit", "hf"):  # the class, and transformers' AdamW(optim_bits=8) route
         real, mine = tmp_path / f"real_{cls}.pt", tmp_path / f"shim_{cls}.pt"
         real_ck, mine_ck = tmp_path / f"real_{cls}_ck.pt", tmp_path / f"shim_{cls}_ck.pt"
@@ -202,6 +213,84 @@ def test_bit_identical_to_installed_bitsandbytes_and_checkpoints_cross(tmp_path)
     )
     _assert_same(load(tmp_path / "real_AdamW8bit.pt"), load(a))
     _assert_same(load(tmp_path / "real_AdamW8bit.pt"), load(b))
+
+
+# A rare embedding row shares its 256-element block with a frequent one: its second moment falls below the
+# block's smallest nonzero code. On the 8-bit embedding state it keeps a nonzero code (else m / eps throws the row
+# off once its gradient stops); an ordinary 8-bit weight with the same gradients encodes it to zero.
+V_FLOOR = """
+import json, sys, torch
+import bitsandbytes as bnb
+import unsloth.optimizers.own_8bit
+dev = "cuda"
+emb = torch.nn.Embedding(8, 128, device = dev)
+lin = torch.nn.Parameter(emb.weight.detach().clone())
+bnb.optim.GlobalOptimManager.get_instance().register_module_override(emb, "weight", {"optim_bits": 32})
+opt = bnb.optim.AdamW(
+    [emb.weight, lin], lr = 1e-3, betas = (0.9, 0.999), eps = 1e-8, optim_bits = 8, is_paged = False,
+    min_8bit_size = 0,
+)
+scale = torch.ones(8, 1, device = dev)
+scale[1::2] = 1e-6  # odd rows: rare, a millionth of the gradient of the row they share a block with
+for t in range(6):
+    g = torch.randn(8, 128, device = dev, generator = torch.Generator(device = dev).manual_seed(t)) * scale
+    emb.weight.grad, lin.grad = g.clone(), g.clone()
+    opt.step()
+own = sys.modules.get("unsloth.optimizers.own_8bit")
+rare = lambda p: opt.state[p]["state2"].view(8, 128)[1::2]
+print("OUT " + json.dumps({
+    "emb_kind": str(opt.state[emb.weight]["state1"].dtype),
+    "floored": bool(own is not None and own.v_floor(emb.weight)),
+    "emb_zero_codes": int((rare(emb.weight) == 0).sum()),
+    "lin_zero_codes": int((rare(lin) == 0).sum()),
+}))
+"""
+
+
+@pytest.mark.skipif(not NVIDIA, reason = "8-bit embedding state is CUDA only")
+@pytest.mark.parametrize("multi_tensor", ["1", "0"])
+def test_embedding_state_second_moment_keeps_a_code(multi_tensor):
+    out = run(V_FLOOR, extra_env = {"UNSLOTH_BNB_SHIM_MULTI_TENSOR": multi_tensor})
+    assert out["emb_kind"] == "torch.uint8" and out["floored"], out
+    assert (
+        out["lin_zero_codes"] > 0
+    ), out  # the case is live: bitsandbytes' encoding drops these to 0
+    assert out["emb_zero_codes"] == 0, out
+
+
+# The multi-tensor and per-tensor routes give 8-bit embedding state the same update rule (bfloat16 weight, weight
+# decay: the floor must not switch on the fused decay rounding of adamw_4bit_unsloth).
+ROUTE_PARITY = """
+import json, sys, torch
+import bitsandbytes as bnb
+import unsloth.optimizers.own_8bit
+dev = "cuda"
+torch.manual_seed(0)
+emb = torch.nn.Embedding(64, 640, device = dev, dtype = torch.bfloat16)
+bnb.optim.GlobalOptimManager.get_instance().register_module_override(emb, "weight", {"optim_bits": 32})
+opt = bnb.optim.AdamW([emb.weight], lr = 1e-2, weight_decay = 0.1, optim_bits = 8, is_paged = False)
+for t in range(8):
+    g = torch.randn(64, 640, device = dev, generator = torch.Generator(device = dev).manual_seed(t))
+    emb.weight.grad = (g * torch.rand(64, 1, device = dev) ** 8).to(torch.bfloat16)
+    opt.step()
+st = opt.state[emb.weight]
+print("OUT " + json.dumps({
+    "kind": str(st["state1"].dtype),
+    "w": emb.weight.detach().view(torch.int16).double().sum().item(),
+    "w_bytes": emb.weight.detach().view(torch.int16).cpu().tolist()[:4],
+    "s1": st["state1"].double().sum().item(),
+    "s2": st["state2"].double().sum().item(),
+    "zero_v": int((st["state2"] == 0).sum()),
+}))
+"""
+
+
+@pytest.mark.skipif(not NVIDIA, reason = "8-bit embedding state is CUDA only")
+def test_embedding_state_routes_agree():
+    multi = run(ROUTE_PARITY, extra_env = {"UNSLOTH_BNB_SHIM_MULTI_TENSOR": "1"})
+    single = run(ROUTE_PARITY, extra_env = {"UNSLOTH_BNB_SHIM_MULTI_TENSOR": "0"})
+    assert multi["kind"] == "torch.uint8", multi
+    assert multi == single, (multi, single)
 
 
 KERNEL_VS_TORCH = """

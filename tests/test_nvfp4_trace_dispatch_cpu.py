@@ -193,10 +193,13 @@ def test_real_cpu_trace_and_backward_match_eager(N):
     gm = make_fx(
         lambda x: N.nvfp4_linear(x, packed, scale, global_scale, bias), tracing_mode = "real"
     )(X)
-    traced = torch.jit.trace(
-        lambda x: N.nvfp4_linear(x, packed, scale, global_scale, bias), (X,), check_trace = False
-    )
-    for out in (eager, gm(X), traced(X)):
+    outs = [eager, gm(X)]
+    if hasattr(torch.jit, "trace"):
+        traced = torch.jit.trace(
+            lambda x: N.nvfp4_linear(x, packed, scale, global_scale, bias), (X,), check_trace = False
+        )
+        outs.append(traced(X))
+    for out in outs:
         torch.testing.assert_close(out, want)
     Xg = X.clone().requires_grad_()
     with torch.autograd.forward_ad.dual_level():

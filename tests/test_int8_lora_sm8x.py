@@ -44,10 +44,18 @@ _TYPES = {
         "*bf16",
         "*bf16",
         "*bf16",
+        "*bf16",
+        "*bf16",
         "i32",
         "i32",
         "i32",
         "i32",
+        "i32",
+        "i32",
+        "i32",
+        "i32",
+        "fp32",
+        "fp32",
     ),
 }
 
@@ -57,7 +65,11 @@ def _compile_sm80(kernel, constexprs, warps, stages):
     types = _TYPES[kernel.__name__]
     sig = dict(zip(names, types))
     sig.update({name: "constexpr" for name in constexprs})
-    attrs = {(names.index(n),): [["tt.divisibility", 16]] for n in names[: len(types)] if n != "M"}
+    attrs = {
+        (names.index(n),): [["tt.divisibility", 16]]
+        for n, t in zip(names, types)
+        if n != "M" and not t.startswith("fp")
+    }
     try:
         src = ASTSource(fn = kernel, signature = sig, constexprs = constexprs, attrs = attrs)
     except TypeError:
@@ -84,6 +96,8 @@ def _cases(arch):
     bm, br, gm, dwarps, dstages = arch.dgrad_tile
     dg = {
         "HAS_D": True,
+        "HAS_L": False,
+        "BLOCK_LR": 16,
         "INV_SQRT_G": 1.0 / 128**0.5,
         "G": IL.GROUP,
         "BLOCK_M": bm,

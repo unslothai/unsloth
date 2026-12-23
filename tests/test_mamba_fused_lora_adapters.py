@@ -28,6 +28,35 @@ ARCHS = {
     "mamba": ("MambaConfig", "MambaForCausalLM", "MambaMixer"),
     "falcon_mamba": ("FalconMambaConfig", "FalconMambaForCausalLM", "FalconMambaMixer"),
 }
+
+
+def _has_fused(arch):
+    """Whether this transformers' mixer has a fused ``mamba_inner_fn`` training branch.
+
+    transformers 5.25 dropped FalconMambaMixer's (it normalizes dt before dt_proj, which the fused
+    kernel cannot); its forward now always takes the torch path, covered by the eval / raw-read tests.
+    """
+    modeling = importlib.import_module(f"transformers.models.{arch}.modeling_{arch}")
+    mixer_cls = getattr(modeling, ARCHS[arch][2])
+    # transformers 4.x: the branch is in cuda_kernels_forward and the global is None without mamba_ssm.
+    forward = getattr(mixer_cls, "cuda_kernels_forward", None) or mixer_cls.forward
+    return "mamba_inner_fn" in inspect.unwrap(forward).__code__.co_names
+
+
+def _kernel_slot(modeling):
+    """(owner, attribute) the fused kernel is called through.
+
+    transformers 5.27 + kernels 0.19 make the global a kernels ``Func`` module whose per-mixer copies
+    unpickle as ``type(<global>)()``, so the stub goes behind its forward and the global keeps its type.
+    """
+    entry = modeling.mamba_inner_fn
+    if isinstance(entry, torch.nn.Module):
+        return entry, "forward"
+    return modeling, "mamba_inner_fn"
+
+
+# Archs whose mixer calls the fused kernel the stub stands in for.
+FUSED_ARCHS = [arch for arch in ARCHS if _has_fused(arch)]
 # out_proj is read raw too, but PEFT refuses LoRA on it for these model types.
 RAW = ("x_proj", "dt_proj")
 
@@ -146,7 +175,8 @@ def _build(
             **k,
         )
 
-    monkeypatch.setattr(modeling, "mamba_inner_fn", mamba_inner_fn)
+    if _has_fused(arch):
+        monkeypatch.setattr(*_kernel_slot(modeling), mamba_inner_fn)
     monkeypatch.setattr(mixer_cls, "forward", mixer_cls.forward)  # undo what the fix installs
     monkeypatch.setattr(mixer_cls, "__setattr__", mixer_cls.__setattr__)
     if hasattr(mixer_cls, "cuda_kernels_forward"):
@@ -223,7 +253,7 @@ def _legacy(arch):
     return hasattr(getattr(modeling, ARCHS[arch][2]), "slow_forward")
 
 
-@pytest.mark.parametrize("arch", list(ARCHS))
+@pytest.mark.parametrize("arch", FUSED_ARCHS)
 def test_plain_lora_keeps_fused_kernel_with_merged_weights(monkeypatch, arch):
     model, calls = _build(monkeypatch, arch, ["in_proj", *RAW])
     ids = torch.randint(0, 64, (2, 8))
@@ -283,17 +313,18 @@ def _assert_fused_with_merged_x_proj(model, calls, ids):
     assert grads and all(g is not None and g.abs().sum() > 0 for g in grads)
 
 
-@pytest.mark.parametrize("arch", list(ARCHS))
+@pytest.mark.parametrize("arch", FUSED_ARCHS)
 def test_kernel_global_reassigned_after_patching_is_gated_again(monkeypatch, arch):
     # transformers 5.5 / 5.10 MambaMixer.__init__ reassigns the module's mamba_inner_fn, e.g. when a
     # second model is built after the first was patched.
     model, calls = _build(monkeypatch, arch, ["in_proj", "x_proj"])
     modeling = importlib.import_module(f"transformers.models.{arch}.modeling_{arch}")
-    modeling.mamba_inner_fn = inspect.unwrap(modeling.mamba_inner_fn)
+    owner, name = _kernel_slot(modeling)
+    monkeypatch.setattr(owner, name, inspect.unwrap(getattr(owner, name)))
     _assert_fused_with_merged_x_proj(model, calls, torch.randint(0, 64, (2, 8)))
 
 
-@pytest.mark.parametrize("arch", list(ARCHS))
+@pytest.mark.parametrize("arch", FUSED_ARCHS)
 def test_routing_state_is_per_thread(monkeypatch, arch):
     # nn.DataParallel replicas run concurrently: another thread's frame or force-slow must not leak in.
     model, calls = _build(monkeypatch, arch, ["in_proj", "x_proj"])
@@ -369,7 +400,7 @@ def _slow_calls(arch, leaf):
     return f"self.{leaf}(" in inspect.getsource(inspect.unwrap(slow))
 
 
-@pytest.mark.parametrize("arch", list(ARCHS))
+@pytest.mark.parametrize("arch", FUSED_ARCHS)
 def test_dt_proj_lora_trains_on_fused_kernel(monkeypatch, arch):
     model, calls = _build(monkeypatch, arch, ["in_proj", "dt_proj"])
     ids = torch.randint(0, 64, (2, 8))
@@ -439,7 +470,7 @@ def test_multiple_active_adapters_route_to_non_fused_path(monkeypatch, arch):
     assert grads and all(g is not None for g in grads)
 
 
-@pytest.mark.parametrize("arch", list(ARCHS))
+@pytest.mark.parametrize("arch", FUSED_ARCHS)
 def test_fused_path_kept_without_raw_weight_adapters(monkeypatch, arch):
     model, calls = _build(monkeypatch, arch, ["in_proj"])
     ids = torch.randint(0, 64, (2, 8))
@@ -452,7 +483,7 @@ def test_fused_path_kept_without_raw_weight_adapters(monkeypatch, arch):
     assert grads and all(g is not None for g in grads)
 
 
-@pytest.mark.parametrize("arch", list(ARCHS))
+@pytest.mark.parametrize("arch", FUSED_ARCHS)
 def test_disabled_adapter_keeps_raw_weights(monkeypatch, arch):
     model, calls = _build(monkeypatch, arch, ["in_proj", "x_proj"])
     ids = torch.randint(0, 64, (2, 8))

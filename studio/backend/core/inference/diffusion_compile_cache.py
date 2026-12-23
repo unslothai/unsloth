@@ -274,6 +274,7 @@ _GRAPH_SWITCHES = {
     "UNSLOTH_DIFFUSION_MOSS_SHARED_QKV": "flag:on",
     "UNSLOTH_DIFFUSION_MOSS_SITU_FUSED": "tri:auto",
     "UNSLOTH_DIFFUSION_MOSS_QK_ROPE": "flag:off",
+    "UNSLOTH_DIFFUSION_KREA2_SHARED_ROTQ": "flag:on",
     "UNSLOTH_DIFFUSION_INT8_MLP_FAST_ACT_QUANT": "flag:on",
     "UNSLOTH_DIFFUSION_INT8_SWIGLU_STREAMED": "flag:on",
     "UNSLOTH_DIFFUSION_INT8_ROTQUANT_H16": "tri:auto",
@@ -295,6 +296,7 @@ _GRAPH_SWITCHES = {
     "UNSLOTH_DIFFUSION_PATCH_QWENIMAGE21_DENSE_FUSED": "flag:on",
     "UNSLOTH_DIFFUSION_PATCH_QWENIMAGE21_QKROPE": "flag:on",
     "UNSLOTH_DIFFUSION_PATCH_FLUX_CONVROT_FUSED": "flag:on",
+    "UNSLOTH_DIFFUSION_PATCH_FLUX_CONVROT_FUSED_LOAD": "flag:on",
     "UNSLOTH_DIFFUSION_PATCH_MOSS_FUSED": "flag:on",
 }
 _OFF_WORDS = ("0", "off", "false", "no", "none")
@@ -671,6 +673,12 @@ def begin(
         pin_autotune_key(logger)
     except Exception as exc:  # noqa: BLE001 - optimisation only
         _warn(logger, f"compile-cache: autotune key not pinned: {exc}")
+    try:
+        # A bundle compiled under another inductor dir keeps that dir's paths in its kernels.
+        from .diffusion_aot_cache import relocate_pickled_autotune_paths
+        relocate_pickled_autotune_paths(logger)
+    except Exception as exc:  # noqa: BLE001 - optimisation only
+        _warn(logger, f"compile-cache: autotune paths not relocated: {exc}")
 
     # The manifest is the commit point and only names a fully written bundle.
     published = _read_manifest(ctx.manifest_path)

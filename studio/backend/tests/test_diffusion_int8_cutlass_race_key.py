@@ -88,8 +88,8 @@ _UNRELATED = {
     ),
     "a comment in the Triton launch": (
         "gemm",
-        "            ACT = int(act),\n",
-        "            ACT = int(act),  # tanh GELU epilogue\n",
+        "            ACT = int(act),\n            num_warps = warps,\n",
+        "            ACT = int(act),  # tanh GELU epilogue\n            num_warps = warps,\n",
     ),
     "a docstring of the race": (
         "cut",

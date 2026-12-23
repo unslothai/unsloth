@@ -48,7 +48,7 @@ test("the edit box keeps the prompt's line at full width, with the standard butt
   // The dialog pair: outline Cancel, dark action, both default size.
   assert.match(
     editComposer,
-    /<Button type="button" variant="outline">\s*Cancel/,
+    /<Button type="button" variant="outline">\s*\{t\("common\.cancel"\)\}/,
   );
   assert.match(editComposer, /type="submit"\s*variant="dark"\s*disabled=/);
 });
@@ -61,16 +61,7 @@ test("Send is disabled once the edit leaves nothing to send", () => {
   assert.match(editComposer, /disabled=\{researchActive \|\| editEmpty\}/);
 });
 
-test("a pasted-text chip without its File previews instead of inlining", () => {
-  const chip = block(attachment, "const PastedTextAttachmentUI: FC<{");
-  assert.match(
-    chip,
-    /const canInline = isComposer && attachment\.file !== undefined;/,
-  );
-  assert.match(chip, /onClick=\{canInline \? showInTextField : undefined\}/);
-  assert.match(
-    chip,
-    /\{canInline \? \(\s*chip\s*\) : \(\s*<PastedTextPreviewDialog/,
-  );
-  assert.match(chip, /\{isComposer && <AttachmentCardRemove \/>\}/);
+test("a paste opens like any attachment, and can go back in the box even once sent", () => {
+  assert.match(attachment, /<AttachmentPreviewDialog redactFromReload=\{isComposer\}>\{chip\}</);
+  assert.match(attachment, /pastedTextOf\(file\) \?\? pastedTextContentBody\(sentText \?\? ""\)/);
 });

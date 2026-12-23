@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { SidebarRowsRequest } from "../api/chat-api";
+import { isAsleep } from "./chat-sleep.ts";
 
 export const SIDEBAR_PAGE_SIZE = 20;
 
@@ -12,6 +13,7 @@ export function sidebarRowQuery(
 ): SidebarRowQuery {
   return {
     archived: query.archived ?? false,
+    sleeping: query.sleeping ?? false,
     projectId: query.projectId ?? null,
     unfiledOnly: query.unfiledOnly ?? false,
     includeIds: query.includeIds ?? null,
@@ -29,6 +31,8 @@ interface QueryRow {
   id: string;
   projectId?: string | null;
   threadIds?: string[];
+  sleepUntil?: number | null;
+  sleepEvent?: string | null;
 }
 
 /** The server's filter and order on the client, for a server without the paged route. */
@@ -38,11 +42,13 @@ export function applySidebarRowQuery<T extends QueryRow>(
 ): T[] {
   const include = query.includeIds ? new Set(query.includeIds) : null;
   const exclude = new Set(query.excludeIds);
+  const now = Date.now();
   const out = rows.filter((row) => {
     if (include && !include.has(row.id) && !row.threadIds?.some((id) => include.has(id))) {
       return false;
     }
     if (exclude.has(row.id)) return false;
+    if (!query.archived && isAsleep(row, now) !== query.sleeping) return false;
     if (
       query.projectId !== null &&
       (row.projectId ?? null) !== query.projectId

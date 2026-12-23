@@ -20,6 +20,7 @@ import {
 } from "./working-folder-picker";
 import { LinkedFoldersManager } from "@/features/rag/components/linked-folders-manager";
 import { isModEnter } from "@/features/settings/lib/keyboard-shortcuts";
+import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
@@ -32,7 +33,8 @@ import {
   renameChatProject,
   updateChatProjectInstructions,
 } from "../hooks/use-chat-projects";
-import type { ProjectRecord } from "../types";
+import type { ProjectMemoryMode, ProjectRecord } from "../types";
+import { ProjectMemorySection } from "./project-memory";
 import { listMcpServers, type McpServerConfig } from "../api/mcp-servers-api";
 import { updateStoredChatProject } from "../utils/chat-history-storage";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
@@ -94,6 +96,7 @@ function ProjectFolderSandbox({
   onChange: (checked: boolean) => void;
   disabled: boolean;
 }) {
+  const t = useT();
   return (
     <div className="flex flex-col gap-1 px-1">
       <label className="flex items-center gap-2 text-ui-13">
@@ -102,12 +105,10 @@ function ProjectFolderSandbox({
           disabled={disabled}
           onCheckedChange={(next) => onChange(next === true)}
         />
-        Keep the sandbox on in this folder
+        {t("projectDialog.edit.sandboxLabel")}
       </label>
       <p className="text-ui-13 text-muted-foreground">
-        When Sandbox is High, Python and Terminal can change files only in this
-        folder and cannot read your other files. Builds that need folders
-        outside it may fail.
+        {t("projectDialog.edit.sandboxHint")}
       </p>
     </div>
   );
@@ -122,6 +123,7 @@ function ProjectMcpServers({
   onChange: (value: string[] | null) => void;
   disabled: boolean;
 }) {
+  const t = useT();
   const [servers, setServers] = useState<McpServerConfig[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
 
@@ -143,7 +145,7 @@ function ProjectMcpServers({
   return (
     <fieldset disabled={disabled} className="flex flex-col gap-1.5">
       <legend className="text-ui-15 font-medium text-foreground">
-        MCP servers
+        {t("projectDialog.edit.mcpServers")}
       </legend>
       <label className="flex items-center gap-2 text-ui-13">
         <Checkbox
@@ -154,20 +156,20 @@ function ProjectMcpServers({
             else if (servers) onChange(servers.map((server) => server.id));
           }}
         />
-        Use a specific set of servers for this project
+        {t("projectDialog.edit.mcpCustom")}
       </label>
       <p className="text-ui-13 text-muted-foreground">
-        Applies when MCP is on in a chat. Servers disabled globally stay off.
+        {t("projectDialog.edit.mcpHint")}
       </p>
       {loadFailed ? (
         <p role="status" className="text-ui-13 text-muted-foreground">
-          Could not load MCP servers.
+          {t("projectDialog.edit.mcpLoadFailed")}
         </p>
       ) : value !== null && servers ? (
         <div className="max-h-28 space-y-1 overflow-y-auto">
           {servers.length === 0 ? (
             <p className="text-ui-13 text-muted-foreground">
-              No MCP servers enabled globally.
+              {t("projectDialog.edit.mcpNone")}
             </p>
           ) : (
             servers.map((server) => (
@@ -206,11 +208,15 @@ export function EditProjectDialog({
   onOpenChange: (open: boolean) => void;
   onDelete: (project: ProjectRecord) => void;
 }) {
+  const t = useT();
   const [name, setName] = useState(project?.name ?? "");
   const [instructions, setInstructions] = useState(project?.instructions ?? "");
   const [mcpServerIds, setMcpServerIds] = useState(project?.mcpServerIds ?? null);
   const [sandboxFolder, setSandboxFolder] = useState(
     project?.sandboxWorkingFolder ?? false,
+  );
+  const [memoryMode, setMemoryMode] = useState<ProjectMemoryMode>(
+    project?.memoryMode ?? "default",
   );
   const [busy, setBusy] = useState(false);
   const [folderBusy, setFolderBusy] = useState(false);
@@ -232,6 +238,7 @@ export function EditProjectDialog({
     setInstructions(project?.instructions ?? "");
     setMcpServerIds(project?.mcpServerIds ?? null);
     setSandboxFolder(project?.sandboxWorkingFolder ?? false);
+    setMemoryMode(project?.memoryMode ?? "default");
     setBusy(false);
     setFolderBusy(false);
   }
@@ -254,8 +261,13 @@ export function EditProjectDialog({
       mcpServerIds.some((id) => !previousMcpServerIds.includes(id)));
   const sandboxChanged =
     sandboxFolder !== (project.sandboxWorkingFolder ?? false);
+  const memoryModeChanged = memoryMode !== (project.memoryMode ?? "default");
   const dirty =
-    nameChanged || instructionsChanged || mcpChanged || sandboxChanged;
+    nameChanged ||
+    instructionsChanged ||
+    mcpChanged ||
+    sandboxChanged ||
+    memoryModeChanged;
 
   function close() {
     if (busy || folderBusy) return;
@@ -284,9 +296,13 @@ export function EditProjectDialog({
           sandboxWorkingFolder: sandboxFolder,
         });
       }
+      if (memoryModeChanged) {
+        await updateStoredChatProject(target.id, { memoryMode });
+        void refreshContextUsage({ invalidate: true });
+      }
       onOpenChange(false);
     } catch (err) {
-      toast.error("Failed to save project", {
+      toast.error(t("projectDialog.edit.saveFailed"), {
         description: err instanceof Error ? err.message : undefined,
       });
     } finally {
@@ -321,10 +337,11 @@ export function EditProjectDialog({
         }}
       >
         <DialogHeader>
-          <DialogTitle className="text-ui-21">Edit project</DialogTitle>
+          <DialogTitle className="text-ui-21">
+            {t("projectDialog.edit.title")}
+          </DialogTitle>
           <DialogDescription className="sr-only">
-            Rename this project, set instructions, choose its working folder,
-            and manage source folders for document search.
+            {t("projectDialog.edit.description")}
           </DialogDescription>
         </DialogHeader>
         {/* The same name field the create dialog uses. */}
@@ -358,8 +375,8 @@ export function EditProjectDialog({
             autoFocus={true}
             disabled={busy || folderBusy}
             maxLength={120}
-            placeholder="Project name"
-            aria-label="Project name"
+            placeholder={t("projectDialog.create.projectName")}
+            aria-label={t("projectDialog.create.projectName")}
             className="min-w-0 flex-1 bg-transparent py-4 pr-4 pl-3.5 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
           />
         </div>
@@ -368,10 +385,10 @@ export function EditProjectDialog({
             htmlFor="edit-project-instructions"
             className="text-ui-15 font-medium text-foreground"
           >
-            Instructions
+            {t("projectDialog.edit.instructions")}
           </label>
           <p className="text-ui-13 text-muted-foreground">
-            Sent with every chat in this project, ahead of the conversation.
+            {t("projectDialog.edit.instructionsHint")}
           </p>
           <Textarea
             id="edit-project-instructions"
@@ -379,10 +396,17 @@ export function EditProjectDialog({
             onChange={(e) => setInstructions(e.target.value)}
             disabled={busy || folderBusy}
             rows={4}
-            placeholder="How should the model answer in this project?"
+            placeholder={t("projectDialog.edit.instructionsPlaceholder")}
             className="mt-0.5 resize-none rounded-xl"
           />
         </div>
+        <ProjectMemorySection
+          key={`memory-${project.id}`}
+          projectId={project.id}
+          value={memoryMode}
+          onChange={setMemoryMode}
+          disabled={busy || folderBusy}
+        />
         <ProjectMcpServers
           key={`mcp-${project.id}`}
           value={mcpServerIds}
@@ -405,11 +429,10 @@ export function EditProjectDialog({
         {/* The Sources tab's own manager, so a folder linked here is linked there. */}
         <div className="flex flex-col gap-1.5">
           <h3 className="text-ui-15 font-medium text-foreground">
-            Source folders
+            {t("projectDialog.sourceFolders.title")}
           </h3>
           <p className="text-ui-13 text-muted-foreground">
-            Keep supported documents in sync for chats to search. Linking does
-            not grant access to edit the original files.
+            {t("projectDialog.sourceFolders.description")}
           </p>
           <div className="mt-0.5">
             <LinkedFoldersManager
@@ -428,7 +451,7 @@ export function EditProjectDialog({
               onDelete(project);
             }}
           >
-            Delete project
+            {t("projectsPage.deleteProject")}
           </Button>
           <span className="flex flex-wrap gap-2">
             <Button
@@ -437,14 +460,14 @@ export function EditProjectDialog({
               disabled={busy || folderBusy}
               onClick={close}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               type="button"
               onClick={() => void save()}
               disabled={busy || folderBusy || !trimmedName}
             >
-              {busy ? "Saving…" : "Save"}
+              {busy ? t("projectDialog.edit.saving") : t("common.save")}
             </Button>
           </span>
         </DialogFooter>

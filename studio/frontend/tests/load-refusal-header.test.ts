@@ -145,7 +145,7 @@ test("a chat load refused inside a padded body is recognised by its wording", as
 test("Images, Video and chat raise the refusal under its title, with the owner's settings link", () => {
   const media = [
     "if (isMultiModelRefusal(null, refusalHeadersOf(failure), text)) {",
-    "{ description: text || fallback, action: modelMemorySettingsAction() }",
+    "description: text || fallback,\n      action: modelMemorySettingsAction(),",
     'reportLoadFailure(err, "Failed to start load");',
   ];
   const pins: [string, string[]][] = [

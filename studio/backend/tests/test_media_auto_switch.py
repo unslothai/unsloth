@@ -219,6 +219,48 @@ def test_the_index_is_keyed_by_task(catalog, tmp_path):
     assert mas.resolve_local_media_model("unsloth/Wan2.2", task = mas.IMAGE_TASK) is None
 
 
+def test_one_scan_fills_both_task_indexes(catalog, monkeypatch, tmp_path):
+    import core.inference.media_model_index as mmi
+
+    for name, task in (("flux", mas.IMAGE_TASK), ("wan", mas.VIDEO_TASK), ("sd", mas.IMAGE_TASK)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "model_index.json").write_text("{}")
+        catalog.append(_info(f"org/{name}", tmp_path / name, task = task))
+    weights = tmp_path / "z-image-Q4_K_M.gguf"
+    weights.write_bytes(b"\0")
+    catalog.append(_info("z-image", weights, task = mas.IMAGE_TASK, model_format = "gguf"))
+    catalog.append(_info("org/llm", tmp_path, task = None))
+    scans = []
+    rows = models_route.collect_local_models
+    monkeypatch.setattr(
+        models_route,
+        "collect_local_models",
+        lambda root, **kw: (scans.append(1), rows(root, **kw))[1],
+    )
+
+    resolved = []
+    resolve = mmi._resolve_load_dir
+    monkeypatch.setattr(
+        mmi, "_resolve_load_dir", lambda path: (resolved.append(path.name), resolve(path))[1]
+    )
+
+    assert mas.available_media_model_ids(mas.IMAGE_TASK) == ["org/flux", "org/sd", "z-image"]
+    assert sorted(resolved) == ["flux", "sd", "z-image-Q4_K_M.gguf"]
+    assert mas.available_media_model_ids(mas.VIDEO_TASK) == ["org/wan"]
+    assert len(scans) == 1
+    assert resolved[3:] == ["wan"]
+    mmi.invalidate_index()
+    assert mas.available_media_model_ids(mas.VIDEO_TASK) == ["org/wan"]
+    assert len(scans) == 2
+    mmi.invalidate_index()
+    scans.clear()
+    for task in (mas.IMAGE_TASK, mas.VIDEO_TASK):
+        alone = mmi._mark_ambiguous_builds(mmi._build_index(task))
+        assert mmi._cached_index(task) == alone
+    # one walk per fresh build, and one shared by both cached lookups
+    assert len(scans) == 3
+
+
 def test_what_the_index_refuses_to_advertise(catalog, tmp_path):
     half = tmp_path / "half"
     half.mkdir()
@@ -1774,6 +1816,73 @@ def test_cpu_switch_ignores_a_chat_load_under_always(flux, enabled, backend, loa
         _switch("black-forest-labs/FLUX.1-dev")
 
     assert [pick.model_id for _owner, pick in loads] == ["black-forest-labs/FLUX.1-dev"]
+
+
+@pytest.mark.parametrize("api", [False, True])
+@pytest.mark.parametrize(
+    "size, explicit, refusal",
+    [((512, 64), False, "1:4 to 4:1"), ((4097, 16), True, "4096px"), ((512, 64), True, None)],
+)
+def test_ltx25_start_frame_checked_before_switch(
+    api, size, explicit, refusal, catalog, enabled, tmp_path, backend, loads, monkeypatch
+):
+    import base64
+    import io
+    from PIL import Image
+    from routes import video as routes
+
+    target = "unsloth/LTX-2.5-GGUF"
+    repo, _ = _hf_cache_repo(
+        tmp_path, target, files = ["ltx-2.5-22b-distilled-transformer-Q4_K_M.gguf"]
+    )
+    catalog.append(_gguf_image_info(target, repo, task = mas.VIDEO_TASK))
+    backend.repo_id = "other/resident"
+    state = types.SimpleNamespace(family = _a_real_video_family("ltx-2.5"), h3_task = None)
+    engine = _video_load_backend(generation_snapshot = lambda: (backend.status(), state))
+    engine._state = state
+    monkeypatch.setattr(video_module, "get_video_backend", lambda: engine)
+    opened = []
+    original_open = Image.open
+
+    def count_open(*args, **kwargs):
+        opened.append(1)
+        return original_open(*args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", count_open)
+    if not refusal:
+
+        def reserve(**kw):
+            assert kw.get("decoded_reference_images") is None
+            return {"width": 768, "height": 512}
+
+        monkeypatch.setattr(engine, "begin_generate", reserve)
+        monkeypatch.setattr(routes, "_remember_job", lambda job: None)
+        monkeypatch.setattr(routes, "_note_generation_account", lambda: None)
+
+    buf = io.BytesIO()
+    Image.new("RGB", size).save(buf, format = "PNG")
+    image = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    body = {"prompt": "waves", "model": target}
+    if api:
+        body["input_reference"] = {"image_url": image}
+        if explicit:
+            body["size"] = "768x512"
+        resp = _client(routes.openai_router, "/v1").post("/v1/videos", json = body)
+    else:
+        body["first_frame"] = image
+        if explicit:
+            body.update(width = 768, height = 512)
+        resp = _client(video_router, "/api/inference").post(
+            "/api/inference/video/generate", json = body
+        )
+    if refusal:
+        assert resp.status_code == 400 and refusal in resp.text, resp.text
+        if api:
+            assert resp.json()["error"]["param"] == "input_reference"
+        assert not loads and backend.repo_id == "other/resident"
+        assert len(opened) == 1
+    else:
+        assert resp.status_code == 200 and len(loads) == 1, resp.text
 
 
 def test_the_video_route_refuses_a_flow_control_the_target_does_not_expose(monkeypatch):

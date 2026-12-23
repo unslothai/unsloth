@@ -148,11 +148,12 @@ def test_mxfp4_mse_matches_the_full_search_and_never_loses(spread):
     }  # only ever the next exponent up, and it occurs
 
 
-def test_mxfp4_row_chunks_match_one_pass(monkeypatch):
+@pytest.mark.parametrize("fmt, method", [("nvfp4", "max6"), ("nvfp4", "4over6"), ("mxfp4", None)])
+def test_row_chunks_match_one_pass(monkeypatch, fmt, method):
     w = _weight(N = 40, K = 256)
-    whole = fq.mxfp4_quantize_weight(w, "mse")
-    monkeypatch.setattr(fq, "_ROW_CHUNK", 7)
-    chunked = fq.mxfp4_quantize_weight(w, "mse")
+    whole = fq.fp4_quantize_weight(w, fmt, method)
+    monkeypatch.setattr(fq, "_CHUNK_ELEMENTS", 7 * 256)
+    chunked = fq.fp4_quantize_weight(w, fmt, method)
     assert all(torch.equal(_bytes(a), _bytes(b)) for a, b in zip(whole, chunked))
 
 
@@ -193,6 +194,24 @@ def test_tiny_magnitude_weights_keep_finite_scales_with_search():
     W = _decode(packed, scale, global_scale)
     assert torch.isfinite(global_scale).all() and torch.isfinite(W).all()
     assert torch.equal(W, w.float())
+
+
+def test_e2m1_signed_ties_neighbours_and_saturation():
+    mids = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0])
+    low = torch.arange(7, dtype = torch.uint8)
+    for x, expected in (
+        (mids.nextafter(torch.zeros_like(mids)), low),
+        (mids, low + low % 2),
+        (mids.nextafter(torch.full_like(mids, 9.0)), low + 1),
+    ):
+        for dtype in (torch.float32, torch.bfloat16, torch.float16):
+            if dtype != torch.float32 and not torch.equal(x.to(dtype).float(), x):
+                continue
+            assert torch.equal(fq._round_e2m1(x.to(dtype)), expected)
+            assert torch.equal(fq._round_e2m1(-x.to(dtype)), expected + (expected != 0).byte() * 8)
+    big = torch.tensor([6.0, 7.0, 1e30, float("inf"), -0.0, 0.0])
+    assert fq._round_e2m1(big).tolist() == [7, 7, 7, 7, 0, 0]
+    assert fq._round_e2m1(-big).tolist() == [15, 15, 15, 15, 0, 0]
 
 
 def test_e2m1_magnitude_equals_the_code_round_trip():

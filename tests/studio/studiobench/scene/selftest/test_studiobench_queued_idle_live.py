@@ -16,6 +16,7 @@ _STUDIO_TESTS = _HERE.parents[3]
 if str(_STUDIO_TESTS) not in sys.path:
     sys.path.insert(0, str(_STUDIO_TESTS))
 
+from _en_catalog import en_string  # noqa: E402
 from studiobench.analysis import parity as P  # noqa: E402
 
 _DOM_JS = _STUDIO_TESTS / "studiobench" / "scene" / "dom.js"
@@ -41,6 +42,12 @@ _QUEUE_BUTTON_RUNNING = """
 _QUEUE_BUTTON_IDLE = """
 <button class="aui-composer-send ml-1.5 size-9 rounded-full" aria-label="Queue message">
   <span class="aui-sr-only">Queue message</span>
+</button>
+"""
+
+_SEND_HELD_BUTTON = """
+<button class="aui-composer-send ml-1.5 size-9 rounded-full" aria-label="Send message">
+  <span class="aui-sr-only">Send message</span>
 </button>
 """
 
@@ -101,6 +108,11 @@ STREAMING = dict(
 )
 QUEUED_IDLE = dict(
     control = _QUEUE_BUTTON_IDLE,
+    queue_stack = True,
+    statuses = ["complete", "complete", "complete", "complete"],
+)
+HELD_QUEUE = dict(
+    control = _SEND_HELD_BUTTON,
     queue_stack = True,
     statuses = ["complete", "complete", "complete", "complete"],
 )
@@ -179,6 +191,12 @@ def test_a_waiting_queue_is_not_read_as_a_blind_probe(page):
     assert blind["queued_idle"] is False, blind
 
 
+def test_a_held_queue_reads_as_settled(page):
+    cap = _capture(page, HELD_QUEUE)
+    assert cap["streaming"] is False, cap
+    assert cap["in_flight"] == [] and cap["in_flight_unplaced"] is False, cap
+
+
 def test_a_settled_queued_idle_pair_is_scored_rather_than_refused(page):
     """Reading the queue button as running would refuse a settled pair before its digests are compared."""
     base = _capture(page, QUEUED_IDLE, tail = "alpha")
@@ -208,16 +226,12 @@ def test_what_reading_the_queue_surface_gives_up(page):
     assert cap["queued_idle"] is True, cap
 
 
-#: The probes read the DOM in English, so the button labels live in this catalog.
-_EN_LOCALE = _THREAD_TSX.parents[2] / "i18n" / "locales" / "en.ts"
-
-
 def _en_string(key: str) -> str:
-    """Reads promptQueue.<key> from en.ts by regex; a missing key fails rather than returning empty."""
-    src = _EN_LOCALE.read_text(encoding = "utf-8")
-    match = re.search(rf"(?m)^\s*{re.escape(key)}:\s*\"((?:[^\"\\]|\\.)*)\",?\s*$", src)
-    assert match, f"the en catalog no longer defines promptQueue.{key} ({_EN_LOCALE})"
-    return match.group(1)
+    """The probes read the DOM in English; a missing promptQueue.<key> raises rather than returning empty."""
+    return en_string(f"promptQueue.{key}")
+
+
+IDLE_QUEUE_LABEL = 'queueEntry?.held ? t("promptQueue.sendLabel") : followUpLabel'
 
 
 def test_the_shipped_composer_still_renders_the_two_queue_buttons():
@@ -225,10 +239,13 @@ def test_the_shipped_composer_still_renders_the_two_queue_buttons():
     if not _THREAD_TSX.exists():
         pytest.skip(f"the shipped composer is not in this checkout: {_THREAD_TSX}")
     src = _THREAD_TSX.read_text(encoding = "utf-8")
-    assert src.count("aria-label={followUpLabel}") == 2, (
-        "ComposerRightControls no longer renders the Queue button in exactly two places; "
-        "re-read which of them can appear on an idle thread"
+    names = re.findall(r"aria-label=\{([^{}]*\bfollowUpLabel)\}", src)
+    # The idle button turns into a plain Send while the queue holds its prompts for the user (#24923).
+    assert sorted(names) == ["followUpLabel", IDLE_QUEUE_LABEL], (
+        f"ComposerRightControls names its Queue buttons {names}, not one while running and one "
+        "while idle; re-read which of them can appear on an idle thread"
     )
+    assert _en_string("sendLabel") == "Send message"
     assert re.search(
         r'followUpBehavior === "queue"\s*\?\s*"promptQueue\.queueButton"\s*:\s*"promptQueue\.steerButton"',
         src,
@@ -258,7 +275,7 @@ def test_the_shipped_composer_still_renders_the_two_queue_buttons():
         f"{region_label!r}, so dom.promptQueue() finds nothing and generating() silently "
         "reads a queued-idle thread as streaming"
     )
-    assert 'aria-label="Stop queued message"' in src
+    assert 'aria-label={t("chatComposer.stopQueuedMessage")}' in src
 
 
 #: Overlays are walked from `document`, outside `.aui-thread-root`, so they skip the stream.

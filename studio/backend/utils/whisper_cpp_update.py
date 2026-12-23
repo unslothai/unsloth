@@ -93,10 +93,7 @@ def _resolve_prebuilt_for_host(
     )
 
 
-def _installed_whisper_version(binary: Optional[str]) -> Optional[str]:
-    """Best-effort ``v<A.B.C>`` from ``whisper-server --version``. None when the binary is missing, reports no version, or cannot run. Used only for the markerless source-build downgrade guard, so it fails open to None."""
-    if not binary:
-        return None
+def _version_output(binary: str) -> Optional[str]:
     try:
         proc = subprocess.run(
             [binary, "--version"],
@@ -108,7 +105,22 @@ def _installed_whisper_version(binary: Optional[str]) -> Optional[str]:
         )
     except Exception:  # pragma: no cover - defensive
         return None
-    m = re.search(r"v?(\d+\.\d+\.\d+)", (proc.stderr or "") + (proc.stdout or ""))
+    if proc.returncode != 0:
+        return None  # a failed run is retried, never kept
+    return (proc.stderr or "") + (proc.stdout or "")
+
+
+def _installed_whisper_version(binary: Optional[str]) -> Optional[str]:
+    """Best-effort ``v<A.B.C>`` from ``whisper-server --version``. None when the binary is missing, reports no version, or cannot run. Used only for the markerless source-build downgrade guard, so it fails open to None."""
+    if not binary:
+        return None
+    from utils import binary_scan
+
+    # Once per binary version: an update or replace changes the key and re-runs it.
+    output = binary_scan.probe(
+        binary, "whisper_server_version", lambda: _version_output(binary), keep = bool
+    )
+    m = re.search(r"v?(\d+\.\d+\.\d+)", output or "")
     if not m:
         return None
     return f"v{m.group(1)}"

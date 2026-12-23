@@ -285,6 +285,7 @@ _run_install_cmd_once() {
     shift
     [ -z "${_ric_log:-}" ] || rm -f "$_ric_log"
     _ric_log=""
+    _ric_entry_point=false
     if [ -n "${_ric_torch_mirror:-}" ]; then
         _ric_n=$#
         for _ric_arg in "$@"; do
@@ -313,6 +314,7 @@ _run_install_cmd_once() {
             return 0
         fi
         _ric_damaged=$(_uv_damaged_wheels "$_log")
+        if _uv_entry_point_rejected "$_log"; then _ric_entry_point=true; fi
         if [ -n "${_UNSLOTH_MIRROR_SPARE:-}" ]; then _ric_log=$_log; else rm -f "$_log"; fi
         tauri_stream_log stdout "ERROR_OUTPUT" "$_label failed (exit code $_rc)"
         step "error" "$_label failed (exit code $_rc)" "$C_ERR" >&2
@@ -341,20 +343,35 @@ _run_install_cmd_once() {
     _redact_install_output "$_log" >&2
     tauri_stream_log stderr "ERROR_OUTPUT" "$_label failed (exit code $_rc)"
     _ric_damaged=$(_uv_damaged_wheels "$_log")
+    if _uv_entry_point_rejected "$_log"; then _ric_entry_point=true; fi
     if [ -n "${_UNSLOTH_MIRROR_SPARE:-}" ]; then _ric_log=$_log; else rm -f "$_log"; fi
     return $_rc
 }
 
-# uv reuses a damaged cached wheel on every run, --refresh included (#17375).
+# uv reuses a damaged cached wheel on every run, --refresh included (#17375); an
+# unreadable archive-v0 entry fails the same way (#22078). Copy failures do not
+# count: a cache clean cannot fix an unwritable site-packages.
 _uv_damaged_wheels() {
     [ -f "$1" ] || return 0
     awk '
-        p != "" && /^[ \t]*(cause|Caused by): The wheel is invalid/ { print tolower(p) }
+        # uv 0.14+ rejects a console-script name it considers invalid (AMD ships "amdclang++"): a
+        # permanent wheel rejection, so no cache clean can fix it (#24546).
+        p != "" && /^[ \t]*(cause|Caused by): The wheel is invalid: Invalid entry point name/ { p = ""; next }
+        p != "" && /^[ \t]*(cause|Caused by): The wheel is invalid/ { print tolower(p); p = "" }
+        p != "" && /^[ \t]*(cause|Caused by): [Ff]ailed to (open file.*archive-v0|read directory.*archive-v0)/ { print tolower(p); p = "" }
+        /^[ \t]*(cause|Caused by):/ { next }
         { p = "" }
         /Failed to install: [^ ]+ \(/ {
             p = $0; sub(/.*Failed to install: [^ ]+ \(/, "", p); sub(/(==| @ ).*/, "", p)
             if (p !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/) p = ""
         }' "$1"
+}
+
+# uv 0.14+ validates console-script names and rejects the AMD ROCm wheels ("amdclang++"). That is a
+# permanent wheel rejection, so the caller stops with the uv downgrade hint instead of retrying (#24546).
+_uv_entry_point_rejected() {
+    [ -f "$1" ] || return 1
+    grep -q 'Invalid entry point name' "$1" 2>/dev/null
 }
 
 _repair_uv_damaged_wheels() {
@@ -394,6 +411,11 @@ run_install_cmd_retry() {
         # AND-OR (not `if`) preserves the real failure code for the rollback path.
         _run_install_cmd_once "$@" && return 0
         _ricr_rc=$?
+        # A wheel uv rejects outright is not transient: retrying and cleaning its cache cannot help.
+        if [ "$_ric_entry_point" = true ]; then
+            substep "uv rejected a wheel's console script (Invalid entry point name): uv ${UV_CAP_VERSION:-0.14.0} and newer refuse AMD's ROCm wheels. Re-run with network access so Studio can fetch its own pinned uv, or put a uv 0.13.x first on PATH." "$C_WARN"
+            return "$_ricr_rc"
+        fi
         # Not an attempt: uv names one damaged package per run.
         _repair_uv_damaged_wheels && continue
         if [ "$_ricr_attempt" -ge "$_ricr_max" ]; then
@@ -3605,7 +3627,7 @@ _mirror_spare_export() {
 
 # ── Install uv ──
 tauri_log "STEP" "Installing uv package manager"
-# 0.13.4 is the first uv whose bundled roots drop the compromised emSign CAs (GHSA-hq85-5cpj-mr62); anything older can be served forged PyPI wheels. It also clears 0.9.3, the first uv whose managed-Python manifest carries CPython 3.13.9 (older tops out at 3.13.8, which cannot import torch, see PYTHON_SKIP).
+# 0.13.4 is the first uv whose bundled roots drop the compromised emSign CAs; anything older can be served forged PyPI wheels. It also clears 0.9.3, the first uv whose managed-Python manifest carries CPython 3.13.9 (older tops out at 3.13.8, which cannot import torch, see PYTHON_SKIP).
 UV_MIN_VERSION="0.13.4"
 # The floor before this raised it. An offline host may keep a uv between the two, since those installs worked without touching the network; below it the installer rejected the uv outright and still has to, or it proceeds on a uv missing flags it is about to be handed (--default-index, --torch-backend).
 UV_OFFLINE_MIN_VERSION="0.8.16"
@@ -3692,6 +3714,7 @@ _python_request() {  # requested version -> what uv is asked for
 }
 
 _uv_version_ok() {  # uv command, floor (defaults to UV_MIN_VERSION)
+    _uv_is_astral "$1" || return 1
     _floor=${2:-$UV_MIN_VERSION}
     _raw=$("$1" --version 2>/dev/null | awk '{print $2}') || return 1
     [ -n "$_raw" ] || return 1
@@ -3705,9 +3728,22 @@ _uv_version_ok() {  # uv command, floor (defaults to UV_MIN_VERSION)
     return 0
 }
 
+_uv_below_cap() {  # uv command; nonzero for a uv at or above UV_CAP_VERSION (a prerelease of it included)
+    _ubc_raw=$("$1" --version 2>/dev/null | awk '{print $2}') || return 0
+    _ubc_ver=${_ubc_raw%%[-+]*}
+    case "$_ubc_ver" in
+        ''|*[!0-9.]*) return 0 ;;
+    esac
+    ! version_ge "$_ubc_ver" "$UV_CAP_VERSION"
+}
+
 # ── uv from a pinned release ──
 # Mirrors Install-UvFromRelease in install.ps1; bumping the version means bumping every hash (<asset>.sha256) and every _uv_pinned_wheel entry.
 UV_PINNED_VERSION="0.13.5"
+# First uv that refuses console-script names outside [A-Za-z0-9._-] (astral-sh/uv#23558, no opt-out).
+# AMD's rocm-sdk-core ships "amdclang++", so a newer uv cannot install ROCm torch (#24546). A uv
+# at or above this is left alone and Studio runs the pinned release from its own directory instead.
+UV_CAP_VERSION="0.14.0"
 # sha256 of astral's versioned install.sh for UV_PINNED_VERSION (the release's uv-installer.sh asset), checked before the
 # unpinned-host fallback runs it.
 UV_INSTALLER_SH_SHA256="1c6e7f025499664633ac2dce43a210800510e9ef0625c52e034a8afdf8bf177a"
@@ -3819,14 +3855,14 @@ _uv_probe_terminate() {
 _uv_probe_exec() {
     _upe_secs="${_UV_PROBE_SECONDS:-20}"
     if command -v timeout >/dev/null 2>&1 && timeout -k 1 5 true >/dev/null 2>&1; then
-        timeout -k 5 "$_upe_secs" "$1" --version >/dev/null 2>&1 </dev/null
+        timeout -k 5 "$_upe_secs" "$1" "${2:---version}" >"${3:-/dev/null}" 2>/dev/null </dev/null
         return $?
     fi
     # Monitor mode gives the probe its own process group so signals reach its children.
     _upe_monitor=off
     case "$-" in *m*) _upe_monitor=on ;; esac
     [ "$_upe_monitor" = on ] || set -m 2>/dev/null || :
-    "$1" --version >/dev/null 2>&1 </dev/null &
+    "$1" "${2:---version}" >"${3:-/dev/null}" 2>/dev/null </dev/null &
     _upe_pid=$!
     [ "$_upe_monitor" = on ] || set +m 2>/dev/null || :
     _upe_target="$_upe_pid"
@@ -3862,6 +3898,28 @@ _uv_probe_exec() {
     _UV_PROBE_PID=""
     unset _upe_pid _upe_waited _upe_target _upe_pgid _upe_self
     return $_upe_rc
+}
+
+# Asks --help, not --version: another program named uv (#21474) answers --version too.
+# Read through a file, not $(), so a lingering child cannot hang the install; setup.sh mirrors this.
+_uv_is_astral() {
+    # No temp file to ask with: refuse the uv, and say it went unchecked.
+    _UV_ASTRAL_UNCHECKED=false
+    if ! _uia_file=$(mktemp 2>/dev/null); then
+        _UV_ASTRAL_UNCHECKED=true
+        return 1
+    fi
+    _uia_rc=1
+    # Match only the venv line: COLUMNS wraps descriptions and CLICOLOR_FORCE colours the name.
+    _uia_esc=$(printf '\033')
+    if _uv_probe_exec "$1" --help "$_uia_file" \
+       && grep -Eq "^[[:space:]]*(${_uia_esc}\[[0-9;]*m)*venv(${_uia_esc}\[[0-9;]*m)*([[:space:]]|\$)" \
+            "$_uia_file" 2>/dev/null; then
+        _uia_rc=0
+    fi
+    rm -f "$_uia_file" 2>/dev/null || :
+    unset _uia_file _uia_esc
+    return $_uia_rc
 }
 
 _uv_install_pinned() {
@@ -3967,14 +4025,33 @@ https://github.com/astral-sh/uv/releases/download/$UV_PINNED_VERSION"
 # Only installed when no usable uv is on PATH; never written to a shell profile.
 _STUDIO_UV_DIR=""
 _STUDIO_UV_STALE=false
-if [ "$_STUDIO_KEEPS_TOOLS" = true ] && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; then
+# A non-astral uv on PATH (#21474) is the user's: the pinned uv goes to Studio's own dir, not ~/.local/bin, and a copy left there stays fresh, as Studio puts it first at runtime.
+_UV_PATH_FOREIGN=""
+if command -v uv >/dev/null 2>&1 && ! _uv_is_astral uv; then
+    _UV_PATH_FOREIGN=$(command -v uv)
+fi
+# An astral uv at or above UV_CAP_VERSION (#24546) stays the user's too: never replaced or downgraded,
+# the pinned uv goes to Studio's own dir, ahead of it for this run and at runtime only. Offline it is kept.
+_UV_PATH_TOO_NEW=""
+if [ -z "$_UV_PATH_FOREIGN" ] && command -v uv >/dev/null 2>&1 && _uv_version_ok uv && ! _uv_below_cap uv; then
+    _UV_PATH_TOO_NEW=$(command -v uv)
+fi
+if [ -n "$_UV_PATH_TOO_NEW" ] \
+   || { { [ "$_STUDIO_KEEPS_TOOLS" = true ] || [ -n "$_UV_PATH_FOREIGN" ] || [ -x "$STUDIO_HOME/uv/uv" ]; } \
+        && [ -z "${UV_INSTALL_DIR:-}${UV_UNMANAGED_INSTALL:-}${XDG_BIN_HOME:-}" ]; }; then
     _STUDIO_UV_DIR="$STUDIO_HOME/uv"
     if [ -x "$_STUDIO_UV_DIR/uv" ]; then
         # Studio puts this one first at runtime, so a stale copy is replaced even when PATH has a good uv.
-        if _uv_version_ok "$_STUDIO_UV_DIR/uv"; then export PATH="$_STUDIO_UV_DIR:$PATH"; else _STUDIO_UV_STALE=true; fi
+        if _uv_version_ok "$_STUDIO_UV_DIR/uv" && _uv_below_cap "$_STUDIO_UV_DIR/uv"; then
+            export PATH="$_STUDIO_UV_DIR:$PATH"
+        else
+            _STUDIO_UV_STALE=true
+        fi
     fi
 fi
-if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STALE" = true ]; then
+if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STALE" = true ] || ! _uv_below_cap uv; then
+    [ -z "$_UV_PATH_TOO_NEW" ] || [ "$(command -v uv)" != "$_UV_PATH_TOO_NEW" ] \
+        || substep "uv $("$_UV_PATH_TOO_NEW" --version 2>/dev/null | awk '{print $2}') rejects AMD ROCm wheels (#24546); Studio uses its own uv $UV_PINNED_VERSION and leaves $_UV_PATH_TOO_NEW alone"
     # Raising the floor pulled every 0.8.16-0.13.3 host into this block, and those installs used to succeed without touching the network, so a download failure must not be fatal for them. An unreadable version counts as present: that is a minimal image without awk, not an old uv.
     _uv_present_before=false
     if command -v uv >/dev/null 2>&1; then
@@ -4028,8 +4105,15 @@ if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STAL
     fi
     if [ "$_uv_refreshed" = false ] && [ "$_uv_present_before" = false ]; then
         tauri_log "ERROR" "Could not install uv"
-        step "error" "could not download uv, and none is installed" "$C_ERR"
-        substep "Check the network, or install uv manually: https://docs.astral.sh/uv/"
+        if [ -n "$_UV_PATH_FOREIGN" ]; then
+            _uv_foreign_why="is a different program"
+            [ "${_UV_ASTRAL_UNCHECKED:-false}" = false ] || _uv_foreign_why="could not be checked (mktemp failed)"
+            step "error" "could not download uv; the uv at $_UV_PATH_FOREIGN $_uv_foreign_why" "$C_ERR"
+            substep "Check the network, or put astral's uv ahead of it on PATH: https://docs.astral.sh/uv/"
+        else
+            step "error" "could not download uv, and none is installed" "$C_ERR"
+            substep "Check the network, or install uv manually: https://docs.astral.sh/uv/"
+        fi
         exit 1
     fi
     # Kept a uv below the floor: its bundled roots still trust the compromised emSign CA, so the OS
@@ -4046,6 +4130,25 @@ if ! command -v uv >/dev/null 2>&1 || ! _uv_version_ok uv || [ "$_STUDIO_UV_STAL
     # And put the pinned destination back in front. UV_INSTALL_DIR and friends can put uv somewhere other than ~/.local/bin, and both the line above and astral's env file prepend ~/.local/bin, so a stale uv there would shadow the pinned one we just verified.
     if [ -n "${_UNSLOTH_UV_BIN_DIR:-}" ] && [ "$_UNSLOTH_UV_BIN_DIR" != "$HOME/.local/bin" ]; then
         export PATH="$_UNSLOTH_UV_BIN_DIR:$PATH"
+    fi
+fi
+# The uv that runs next must be astral's (#21474); astral's installer may put it in a dir off PATH, behind the other program.
+if [ -n "$_UV_PATH_FOREIGN" ] && ! _uv_is_astral uv; then
+    for _uv_final_dir in "${_UNSLOTH_UV_BIN_DIR:-}" "${_STUDIO_UV_DIR:-}" "${UV_INSTALL_DIR:-}" \
+        "${UV_UNMANAGED_INSTALL:-}" "${XDG_BIN_HOME:-}"; do
+        if [ -n "$_uv_final_dir" ] && [ -x "$_uv_final_dir/uv" ] && _uv_is_astral "$_uv_final_dir/uv"; then
+            export PATH="$_uv_final_dir:$PATH"
+            break
+        fi
+    done
+    unset _uv_final_dir
+    if ! _uv_is_astral uv; then
+        tauri_log "ERROR" "Could not install uv"
+        _uv_foreign_why="is a different program"
+        [ "${_UV_ASTRAL_UNCHECKED:-false}" = false ] || _uv_foreign_why="could not be checked (mktemp failed)"
+        step "error" "the uv at $_UV_PATH_FOREIGN $_uv_foreign_why, and astral's uv is not on PATH" "$C_ERR"
+        substep "Put astral's uv ahead of it on PATH and re-run: https://docs.astral.sh/uv/"
+        exit 1
     fi
 fi
 
@@ -4179,12 +4282,122 @@ _macos_has_selected_install_name_tool() {
     return 1
 }
 
-# Without a real install_name_tool, shim a failing one for uv only, so uv keeps its warning path.
-_run_uv_venv() {  # label, uv-venv args...
+# uv writes a downloaded Python through <dir>, <dir>/.temp and <dir>/.lock; probe the nearest
+# existing ancestor so a missing <dir> is not created here.
+_uv_python_dir_is_writable() {
+    _uvp_probe=$1
+    while [ ! -e "$_uvp_probe" ] && [ "$_uvp_probe" != / ]; do
+        _uvp_probe=$(dirname "$_uvp_probe")
+    done
+    [ -d "$_uvp_probe" ] && _uv_cache_root_is_writable "$_uvp_probe" || return 1
+    if [ -d "$1/.temp" ]; then _uv_cache_root_is_writable "$1/.temp" || return 1; fi
+    if [ -e "$1/.lock" ]; then [ -w "$1/.lock" ] || return 1; fi
+    return 0
+}
+
+# A sudo run (macOS sudo keeps HOME) can leave uv's Python directory root-owned, failing every
+# download with os error 13 (#22156). Only after uv failed, and only for an unwritable default,
+# download into this install instead; a Python already there keeps working as before.
+_uv_python_dir_fallback() {
+    case "${UV_PYTHON_INSTALL_DIR-}" in *[![:space:]]*) return 1 ;; esac
+    _uvp_dir=$(uv python dir 2>/dev/null | tail -n 1)
+    case "$_uvp_dir" in /*) ;; *) return 1 ;; esac
+    _uv_python_dir_is_writable "$_uvp_dir" && return 1
+    UV_PYTHON_INSTALL_DIR="$STUDIO_HOME/python"
+    # Created even before a download: Studio reads it as this choice at runtime.
+    mkdir -p "$UV_PYTHON_INSTALL_DIR" 2>/dev/null || { unset UV_PYTHON_INSTALL_DIR; return 1; }
+    export UV_PYTHON_INSTALL_DIR
+    step "uv python" "$_uvp_dir is not writable (owned by another user?); using $UV_PYTHON_INSTALL_DIR" "$C_WARN"
+    return 0
+}
+
+# uv counts a managed Python with no interpreter as installed, so uv venv fails on it and a plain uv python install does nothing.
+_uv_repair_managed_python() {
+    _urmp_suffix=""
+    _urmp_range=false
+    case "$1" in
+        cpython-[0-9]*-*)
+            _urmp_version=${1#cpython-}
+            _urmp_version=${_urmp_version%%-*}
+            _urmp_suffix=${1#"cpython-$_urmp_version"}
+            ;;
+        ">="*)
+            [ "$1" = "$(_python_request "$PYTHON_VERSION")" ] || return 1
+            _urmp_version=$PYTHON_VERSION
+            _urmp_range=true
+            ;;
+        [0-9]*) _urmp_version=$1 ;;
+        *) return 1 ;;
+    esac
+    case "$_urmp_version" in
+        [0-9]*.[0-9]*.[0-9]*) _urmp_glob="cpython-$_urmp_version${_urmp_suffix:--*}" ;;
+        [0-9]*.[0-9]*) _urmp_glob="cpython-$_urmp_version.*${_urmp_suffix:--*}" ;;
+        *) return 1 ;;
+    esac
+    _urmp_minor=$(printf '%s' "$_urmp_version" | cut -d. -f1-2)
+    _urmp_store=$(uv python dir 2>/dev/null | tail -n 1)
+    [ -n "$_urmp_store" ] || return 1
+    # uv resolves a relative store from its working directory.
+    case "$_urmp_store" in /*) ;; *) _urmp_store="${UV_WORKING_DIR:-${UV_WORKING_DIRECTORY:-$PWD}}/$_urmp_store" ;; esac
+    _urmp_rc=1
+    for _urmp_dir in "$_urmp_store"/$_urmp_glob; do
+        [ -d "$_urmp_dir" ] || continue
+        _urmp_key=${_urmp_dir##*/}
+        # +freethreaded and +debug builds name their interpreter differently.
+        case "$_urmp_key" in *+*) continue ;; esac
+        # uv runs the interpreter from install/ when a build has one.
+        _urmp_base=$_urmp_dir
+        [ -d "$_urmp_dir/install" ] && _urmp_base=$_urmp_dir/install
+        [ -e "$_urmp_base/bin/python$_urmp_minor" ] && continue
+        _urmp_patch=${_urmp_key#cpython-}
+        [ "$_urmp_range" = true ] && _python_is_skipped "${_urmp_patch%%-*}" && continue
+        _urmp_rc=0
+        substep "uv's Python $_urmp_key is incomplete; reinstalling it." "$C_WARN"
+        # One build per call: uv refuses a whole batch over one it cannot resolve. The subshell keeps a mirror
+        # retry's switch to the mirror and spare use from later downloads; its traps clean up what the installer can't see.
+        (
+            _urmp_clean='rm -rf "${_UV_INSTALL_NAME_TOOL_SHIM_DIR:-}" "${_ric_log:-}" 2>/dev/null'
+            trap "$_urmp_clean; exit 129" HUP
+            trap "$_urmp_clean; exit 130" INT
+            trap "$_urmp_clean; exit 143" TERM
+            _run_uv_guarded "reinstall uv-managed Python" python install --reinstall --no-bin "$_urmp_key"
+        ) || true
+    done
+    return "$_urmp_rc"
+}
+
+_run_uv_venv_repairing() {
+    _run_uv_venv_once "$@" && return 0
+    _urv_rc=$?
+    _urv_request=""
+    _urv_prev=""
+    for _urv_arg in "$@"; do
+        [ "$_urv_prev" = --python ] && _urv_request=$_urv_arg
+        _urv_prev=$_urv_arg
+    done
+    _uv_repair_managed_python "$_urv_request" || return "$_urv_rc"
+    _run_uv_venv_once "$@"
+}
+
+_run_uv_venv() {
+    _run_uv_venv_repairing "$@" && return 0
+    _uvv_rc=$?
+    _uv_python_dir_fallback || return "$_uvv_rc"
+    _run_uv_venv_repairing "$@"
+}
+
+_run_uv_venv_once() {  # label, uv-venv args...
+    _uvvo_label="$1"
+    shift
+    _run_uv_guarded "$_uvvo_label" venv "$@"
+}
+
+# uv runs install_name_tool on the CPython it installs. With none real, shim a failing one for uv only, so uv keeps its warning path.
+_run_uv_guarded() {
     _uvv_label="$1"
     shift
     if [ "$OS" != "macos" ] || _macos_has_selected_install_name_tool; then
-        run_install_cmd "$_uvv_label" uv venv "$@"
+        run_install_cmd "$_uvv_label" uv "$@"
         return $?
     fi
 
@@ -4205,7 +4418,7 @@ _run_uv_venv() {  # label, uv-venv args...
     fi
 
     if run_install_cmd "$_uvv_label" env \
-        PATH="$_UV_INSTALL_NAME_TOOL_SHIM_DIR:$PATH" uv venv "$@"; then
+        PATH="$_UV_INSTALL_NAME_TOOL_SHIM_DIR:$PATH" uv "$@"; then
         _uvv_status=0
     else
         _uvv_status=$?
@@ -4368,7 +4581,10 @@ fi
 TORCHVISION_CONSTRAINT="torchvision>=0.19,<${_TORCHVISION_CEILING}"
 TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"
 _CU130_TORCH_CEILING="2.15.0"
-_CU130_NEW_INSTALL_TORCH="torch>=2.13.0,<2.14.0"
+# 2.14.1 exactly is the torch Studio's locked vLLM / SGLang (x86_64 only) share.
+_CU130_NEW_INSTALL_TORCH="torch>=2.14.1,<2.15.0"
+_CU130_NEW_INSTALL_VISION="torchvision>=0.29.0,<0.30.0"
+_CU130_NEW_INSTALL_FLOOR="${_CU130_NEW_INSTALL_TORCH#torch>=}"; _CU130_NEW_INSTALL_FLOOR="${_CU130_NEW_INSTALL_FLOOR%%,*}"
 # Apple Silicon: 2.13 is the first with fused MPS attention (mflux needs >=2.13); 2.15 lacks cp310/torchvision.
 _MACOS_TORCH_CEILING="2.15.0"
 _MACOS_NEW_INSTALL_TORCH="torch>=2.14.1,<2.15.0"
@@ -5525,10 +5741,14 @@ _detect_rocm_version_tag() {
     _rt_readings=$({
         _rocm_tag_from_amd_smi
         _rocm_tag_from_version_file
-        _rocm_tag_from_hipconfig
         _rocm_tag_from_dpkg
         _rocm_tag_from_rpm
     } 2>/dev/null) || _rt_readings=""
+    # ROCm 10 versions HIP on its own 7.x line, so hipconfig only counts below 10.
+    if ! printf '%s\n' "$_rt_readings" | grep -q '^rocm[1-9][0-9][0-9]*\.'; then
+        _rt_hip=$(_rocm_tag_from_hipconfig 2>/dev/null) || _rt_hip=""
+        [ -n "$_rt_hip" ] && _rt_readings=$(printf '%s\n%s' "$_rt_readings" "$_rt_hip")
+    fi
     _rt_best=$(printf '%s\n' "$_rt_readings" | _highest_rocm_tag) || _rt_best=""
     if [ -n "$_rt_best" ]; then
         _rt_seen=$(printf '%s\n' "$_rt_readings" \
@@ -5943,10 +6163,10 @@ _torch_release_in_window() {
 _cu130_torch213_route() {
     [ "$(_cu130_torch213_platform "$1")" = "yes" ] || { echo "no"; return; }
     [ "$(_cu130_torch213_host_ok)" = "yes" ] || { echo "no"; return; }
-    _pypi_unsloth_admits_torch "2.13.0"
+    _pypi_unsloth_admits_torch "${_CU130_NEW_INSTALL_FLOOR:-2.14.1}"
 }
 
-# New installs only: torch 2.13 has no cp313t wheel, and the kernel wheels need glibc 2.35.
+# New installs only: torch 2.13 / 2.14 have no cp313t wheel, and the kernel wheels need glibc 2.35.
 _cu130_torch213_host_ok() {
     _cth_gil=$("$VENV_DIR/bin/python" -c "import sysconfig; print('gil-disabled' if sysconfig.get_config_var('Py_GIL_DISABLED') else 'gil-enabled')" 2>/dev/null || echo "")
     [ "$_cth_gil" = "gil-enabled" ] || { echo "no"; return; }
@@ -7038,18 +7258,17 @@ case "$_torch_index_leaf" in
         ;;
 esac
 fi  # _torch_index_pinned guard (Radeon + Strix reroute)
-# New installs on this route get 2.13; preservation keeps 2.4-2.14 installs on their release.
 _PRESERVE_TORCH_CONSTRAINT="$TORCH_CONSTRAINT"
 _CU130_NEW_INSTALL_ROUTE=false
 _MACOS_NEW_INSTALL_ROUTE=false
 if [ "$SKIP_TORCH" = false ] && [ "$(_cu130_torch213_platform "$TORCH_INDEX_URL")" = "yes" ]; then
     _PRESERVE_TORCH_CONSTRAINT="torch>=2.4,<${_CU130_TORCH_CEILING}"
-    # An existing home never takes 2.13 unasked, even when its torch could not be read or kept.
+    # An existing home never takes the new release unasked, even when its torch could not be read or kept.
     # The PyPI check reads unsloth's metadata, so a --package other than unsloth keeps the default.
     if [ "$(printf '%s' "$PACKAGE_NAME" | tr '[:upper:]' '[:lower:]')" = "unsloth" ] \
        && { [ "$_EXISTING_INSTALL" = false ] || [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ]; } \
        && [ "$(_cu130_torch213_host_ok)" = "yes" ] \
-       && [ "$(_pypi_unsloth_admits_torch "2.13.0")" = "yes" ]; then
+       && [ "$(_pypi_unsloth_admits_torch "$_CU130_NEW_INSTALL_FLOOR")" = "yes" ]; then
         _CU130_NEW_INSTALL_ROUTE=true
     fi
 elif [ "$SKIP_TORCH" = false ] && [ "$(_macos_torch213_platform "$TORCH_INDEX_URL")" = "yes" ]; then
@@ -7082,7 +7301,7 @@ if [ "$SKIP_TORCH" = false ]; then
 fi
 if [ -z "$_PREV_TORCH_PIN" ] && [ "$_CU130_NEW_INSTALL_ROUTE" = true ]; then
     TORCH_CONSTRAINT="$_CU130_NEW_INSTALL_TORCH"
-    TORCHVISION_CONSTRAINT="torchvision>=0.28.0,<0.29.0"
+    TORCHVISION_CONSTRAINT="$_CU130_NEW_INSTALL_VISION"
 fi
 if [ -z "$_PREV_TORCH_PIN" ] && [ "$_MACOS_NEW_INSTALL_ROUTE" = true ]; then
     TORCH_CONSTRAINT="$_MACOS_NEW_INSTALL_TORCH"
@@ -7770,8 +7989,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.3}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.2"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.14}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.11"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.
@@ -7971,7 +8190,13 @@ if [ "$_MIGRATED" = true ]; then
     fi
 elif [ -n "$TORCH_INDEX_URL" ]; then
     if [ "$SKIP_TORCH" = true ]; then
-        substep "skipping PyTorch (--no-torch or Intel Mac x86_64)." "$C_WARN"
+        if [ "$_NO_TORCH_FLAG" != true ]; then
+            substep "skipping PyTorch (Intel Mac x86_64)." "$C_WARN"
+        elif [ "$TAURI_MODE" = true ]; then
+            substep "Chat only (no training) install: skipping PyTorch. Use Upgrade to full install in Settings to add training." "$C_WARN"
+        else
+            substep "Chat only (no training) install: skipping PyTorch (--no-torch)." "$C_WARN"
+        fi
     elif [ "$_amd_gpu_radeon" = true ]; then
         _radeon_url=$(get_radeon_wheel_url "$_torch_index_leaf")
         if [ -n "$_radeon_url" ]; then
@@ -8713,10 +8938,11 @@ if ! _path_has_dir "$_UNSLOTH_LOGIN_PATH" "$_LOCAL_BIN"; then  # not on a new sh
         fi
 fi
 
-# Persist uv's destination too, as astral's installer did; honour both of its opt-outs.
+# Also persist uv's destination, as astral's installer does, but never Studio's own: in a shell it would shadow the user's uv (#21474).
 if [ -n "${_UNSLOTH_UV_BIN_DIR:-}" ] \
    && [ -z "${UV_NO_MODIFY_PATH:-}" ] && [ -z "${UV_UNMANAGED_INSTALL:-}" ] \
-   && [ "$_STUDIO_HOME_REDIRECT" != "env" ]; then
+   && [ "$_STUDIO_HOME_REDIRECT" != "env" ] \
+   && [ "$_UNSLOTH_UV_BIN_DIR" != "${_STUDIO_UV_DIR:-}" ]; then
     if _unsloth_conda_env_active; then
         _uv_repoint_literal=$(printf '%s' "$_UNSLOTH_UV_BIN_DIR" | sed 's/[\\"$`]/\\&/g')
         # Also match the $HOME-relative spelling the shim block writes, across every astral startup file.

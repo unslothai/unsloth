@@ -398,3 +398,36 @@ def test_the_direct_promote_drives_diffusers_own_tensor_transfer():
     assert res._onload_pageable(group)
     for p in lin.parameters():
         assert p.data_ptr() == host[p].data_ptr()
+
+
+@pytest.mark.parametrize("owned", [False, True])
+def test_refit_partial_upload_rolls_back(monkeypatch, owned):
+    from core.inference import video_minimax_h3_residency as res
+
+    monkeypatch.setenv("UNSLOTH_H3_RESIDENT_UNPIN", "0")
+    residency = _residency(2)
+    good, bad = residency.blocks
+    for group in residency.blocks:
+        group.cpu_param_dict = group._init_cpu_param_dict()
+    residency.fit(residency.block_bytes[0])
+    previous = good.modules[0].weight.data_ptr()
+    p = bad.modules[0].weight
+    host = bad.cpu_param_dict[p]
+    if owned:
+        bad._unsloth_prefetcher = types.SimpleNamespace(owns = lambda g: g is bad)
+        bad.onload_ = bad.offload_ = lambda: pytest.fail("refit ran the prefetcher")
+
+    def fail(*args, **kwargs):
+        p.data = host.clone()
+        raise torch.OutOfMemoryError("second transfer")
+
+    with monkeypatch.context() as m:
+        m.setattr(bad, "_process_tensors_from_modules", fail)
+        with pytest.raises(torch.OutOfMemoryError, match = "second transfer"):
+            residency.fit(sum(residency.block_bytes))
+    residency.fit(residency.block_bytes[0])
+    assert good.modules[0].weight.data_ptr() == previous
+    assert not res.is_resident(bad)
+    assert p.data_ptr() == host.data_ptr()
+    residency.fit(sum(residency.block_bytes))
+    assert res.is_resident(bad) and torch.equal(p, host)

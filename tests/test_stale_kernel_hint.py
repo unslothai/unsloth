@@ -84,6 +84,15 @@ def test_a_published_cell_names_our_matching_wheel(monkeypatch, fixes, package, 
     )
 
 
+def test_torch_2_15_is_pointed_at_the_torch_2_14_wheel(monkeypatch, fixes):
+    _host(monkeypatch, fixes, torch_version = "2.15.0+cu132", cuda = "13.2")
+    hint = fixes.stale_kernel_hint("flash_attn", _STALE)
+    assert "built for a different torch than 2.15.0+cu132" in hint
+    assert hint.endswith(
+        "prebuilt-wheels-cu13/flash_attn-2.8.4+cu13torch2.14cxx11abiTRUE-cp313-cp313-linux_x86_64.whl"
+    )
+
+
 def test_the_wheel_names_are_the_published_ones(fixes):
     # Kept in step with the release the prebuilt workflow publishes (wheel_utils.py).
     source = (_REPO_ROOT / "studio" / "backend" / "utils" / "wheel_utils.py").read_text(

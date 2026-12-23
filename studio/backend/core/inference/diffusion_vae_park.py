@@ -158,7 +158,9 @@ def _host_buffer(tensor: Any) -> Any:
     """Host buffer like ``tensor``: pinned, or pageable if pinning fails, so an already-credited VAE still parks."""
     import torch
 
-    if torch.cuda.is_available():
+    from .host_pinning import host_pinning_allowed
+
+    if torch.cuda.is_available() and host_pinning_allowed(tensor.device):
         try:
             return torch.empty_strided(
                 tensor.size(), tensor.stride(), dtype = tensor.dtype, device = "cpu", pin_memory = True

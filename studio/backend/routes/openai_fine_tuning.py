@@ -707,7 +707,11 @@ def _batchable(request: TrainingStartRequest) -> bool:
         and not (request.resume_from_checkpoint or request.start_request_id)
         and not (request.local_eval_datasets or evaluation_enabled(request.eval_steps))
         and request.lora_dropout == 0
-        and not (request.use_dora or request.use_loftq)
+        and not (request.use_dora or request.use_loftq or request.use_pissa)
+        # The shared multi-LoRA trainer builds one optimizer at learning_rate for every adapter.
+        and request.loraplus_lr_ratio is None
+        # The shared multi-LoRA trainer is supervised; a GRPO run trains on its own.
+        and request.rl_method is None
         and request.lora_base_precision == "default"
         and request.qat_scheme is None
         and request.full_finetuning_precision == "default"
@@ -716,7 +720,15 @@ def _batchable(request: TrainingStartRequest) -> bool:
         )
         and request.lr_scheduler_type != "reduce_lr_on_plateau"
         and not request.offload_layers
-        and not (request.offload_optimizer_state or request.async_checkpoint)
+        and not (
+            request.offload_optimizer_state
+            or request.async_checkpoint
+            or request.nvtx_ranges
+            or request.fp8_experts_keep_sm80
+        )
+        # The shared multi-LoRA trainer has no label smoothing, NEFTune or CUDA graph switch.
+        and not (request.label_smoothing_factor or request.neftune_noise_alpha)
+        and request.block_cuda_graphs == "auto"
         and not (
             request.is_dataset_image
             or request.is_dataset_audio
@@ -982,12 +994,11 @@ async def _start_batch(group: list[_Queued]) -> Optional[bool]:
     if started is None or any(r.status == "error" or not r.job_id for r in started):
         for member in group:
             member.status = "queued"
-            if member.cancel_requested and member is not head:
+            if member.cancel_requested:
                 _finish(member, "cancelled")
+        if head.status != "queued":
+            return True
         if started is not None and (started[0].error in _BUSY_ERRORS or _training_busy()):
-            if head.cancel_requested:
-                _finish(head, "cancelled")
-                return True
             return False
         return None
     run_ids = [r.job_id for r in started]

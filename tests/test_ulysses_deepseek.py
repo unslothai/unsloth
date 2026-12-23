@@ -5,6 +5,7 @@
 indexer) and V4 (sink attention) on their own forwards. transformers' own forwards are the single-rank reference."""
 
 import os
+import sys
 import tempfile
 import types
 
@@ -141,6 +142,41 @@ def _model(kind):
     return model
 
 
+def _stock_shard_forward(module):
+    """Stock forward on a shard for negative controls; CP passes no mask, so build the one a shard-alone run sees."""
+    from unsloth.utils import ulysses_deepseek as ud
+
+    orig = module._unsloth_cp_orig_forward
+    compressor = getattr(sys.modules[type(module).__module__], "DeepseekV4Compressor", None)
+    if type(module).__name__ != "DeepseekV4Attention" or compressor is None:
+        return orig
+    if not ud._compressor_takes_mask(compressor.forward):
+        return orig
+
+    def forward(
+        hidden_states,
+        position_embeddings,
+        position_ids,
+        attention_mask = None,
+        *args,
+        **kwargs,
+    ):
+        if attention_mask is None:
+            batch, seq = hidden_states.shape[:2]
+            idx = torch.arange(seq, device = hidden_states.device)
+            diff = idx[:, None] - idx[None, :]
+            keep = (diff >= 0) & (diff < module.sliding_window)
+            sliding = hidden_states.new_zeros((batch, 1, seq, seq))
+            sliding = sliding.masked_fill(~keep, torch.finfo(hidden_states.dtype).min)
+            counts = torch.arange(seq + 1, device = hidden_states.device).expand(batch, -1)
+            attention_mask = {"sliding_attention": sliding, "compression": counts.contiguous()}
+        return orig(
+            hidden_states, position_embeddings, position_ids, attention_mask, *args, **kwargs
+        )
+
+    return forward
+
+
 def _manager(size, rank):
     manager = object.__new__(cp.ContextParallelManager)
     manager.size = size
@@ -177,7 +213,7 @@ def _parity_worker(rank, world, kind, control):
     if control:
         for module in model.modules():
             if getattr(module, "_unsloth_cp_orig_forward", None) is not None:
-                module.forward = module._unsloth_cp_orig_forward
+                module.forward = _stock_shard_forward(module)
     calls = []
     if not control:
         # The new path provably runs: once per layer, no silent fallback to the stock forward.
@@ -670,13 +706,11 @@ def test_ulysses_deepseek_imports_on_torch_without_amp_custom_fwd(device, monkey
 
 @pytest.mark.parametrize("chunk", ["100", "4"])
 def test_sparse_mla_kernel_route_matches_chunked(chunk, monkeypatch):
-    import functools
-
     from unsloth.utils import ulysses_deepseek as ud
 
     sparse_attention = pytest.importorskip("unsloth_zoo.sparse_attention")
     if not hasattr(sparse_attention, "sparse_gqa_attn"):
-        pytest.skip("unsloth_zoo without sparse_gqa_attn")
+        pytest.skip(reason = "installed unsloth_zoo predates sparse_gqa_attn, the kernel under test")
     monkeypatch.setenv("UNSLOTH_CP_ATTN_CHUNK", chunk)
     g = torch.Generator().manual_seed(0)
     q = torch.randn(1, 2, 12, 8, generator = g)
@@ -692,7 +726,10 @@ def test_sparse_mla_kernel_route_matches_chunked(chunk, monkeypatch):
     def run(route):
         leaves = [x.clone().requires_grad_() for x in (q, k, v)]
         if route:
-            fn = functools.partial(sparse_attention.sparse_gqa_attn, backend = "torch")
+
+            def fn(*args, backend = None):
+                return sparse_attention.sparse_gqa_attn(*args, backend = "torch")
+
             monkeypatch.setattr(ud, "_zoo_sparse_gqa", lambda: (fn, lambda *a: True))
             monkeypatch.setattr(ud, "_kernel_device_ok", lambda q: True)
         else:
@@ -706,3 +743,47 @@ def test_sparse_mla_kernel_route_matches_chunked(chunk, monkeypatch):
     torch.testing.assert_close(out, out_ref, rtol = 1e-5, atol = 1e-6)
     for got, want in zip(grads, grads_ref):
         torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)
+
+
+def test_sparse_mla_kernel_failure_falls_back_to_chunked(monkeypatch):
+    """A flex failure restores the chunked path (and stays there), never the zoo's per-head [K | V] torch fold."""
+    from unsloth.utils import ulysses_deepseek as ud
+
+    sa = pytest.importorskip("unsloth_zoo.sparse_attention")
+    if not hasattr(sa, "sparse_gqa_attn"):
+        pytest.skip(reason = "installed unsloth_zoo predates sparse_gqa_attn, the kernel under test")
+    monkeypatch.delenv("UNSLOTH_SPARSE_ATTN_BACKEND", raising = False)
+    monkeypatch.setenv("UNSLOTH_CP_ATTN_CHUNK", "4")
+    monkeypatch.setattr(sa, "_FAILED", {})
+    monkeypatch.setattr(sa, "SPARSE_ATTN_STATS", dict.fromkeys(sa.SPARSE_ATTN_STATS, 0))
+    monkeypatch.setattr(ud, "_SPARSE_MLA_KERNEL_FAILED", {}, raising = False)
+    calls = []
+
+    def broken_flex(*args, **kwargs):
+        calls.append(1)
+        raise RuntimeError("No valid triton configs")
+
+    # flex eligible (as on a GPU), then failing to compile.
+    monkeypatch.setattr(sa, "_flex_eligible", lambda *a, **k: True)
+    monkeypatch.setattr(sa, "_sparse_gqa_flex", broken_flex)
+    monkeypatch.setattr(ud, "_zoo_sparse_gqa", lambda: (sa.sparse_gqa_attn, lambda *a: True))
+    monkeypatch.setattr(ud, "_kernel_device_ok", lambda q: True)
+    g = torch.Generator().manual_seed(0)
+    q = torch.randn(1, 2, 12, 8, generator = g)
+    k = torch.randn(1, 2, 12, 8, generator = g)
+    v = torch.randn(1, 2, 12, 6, generator = g)
+    topk = torch.stack([torch.randperm(12, generator = g)[:5] for _ in range(12)]).unsqueeze(0)
+    topk = torch.minimum(topk, torch.arange(12).view(-1, 1)).int()
+    for _ in range(2):
+        leaves = [x.clone().requires_grad_() for x in (q, k, v)]
+        out = ud._sparse_mla_attention(*leaves, topk, 0.3, 0.0, True)
+        out.square().sum().backward()
+    assert sa.SPARSE_ATTN_STATS["torch"] == 0
+    assert len(calls) == 1  # latched: the second call goes straight to the chunked path
+    ref_leaves = [x.clone().requires_grad_() for x in (q, k, v)]
+    monkeypatch.setattr(ud, "_zoo_sparse_gqa", lambda: None)
+    ref = ud._sparse_mla_attention(*ref_leaves, topk, 0.3, 0.0, True)
+    ref.square().sum().backward()
+    torch.testing.assert_close(out, ref)
+    for got, want in zip(leaves, ref_leaves):
+        torch.testing.assert_close(got.grad, want.grad)

@@ -151,6 +151,7 @@ def _write_json(path: Path, meta: dict[str, Any]) -> None:
 
 
 def _protocol_options(source) -> dict:
+    # Pass as container_options: PyAV < 19 crashes on ``options`` for files that name their streams late (MPEG, FLV).
     # Playlists open what they name: a path may read files only, a buffer nothing.
     local = isinstance(source, (str, os.PathLike))
     return {"protocol_whitelist": "file" if local else "none"}
@@ -163,15 +164,21 @@ def _av_open(av, source):
     refuse_playlist(source)
     options = _protocol_options(source)
     try:
-        return av.open(source, mode = "r", metadata_errors = "ignore", options = options)
+        return av.open(source, mode = "r", metadata_errors = "ignore", container_options = options)
     except TypeError as exc:
         if "metadata_errors" not in str(exc):
             raise
-        return av.open(source, mode = "r", format = None, options = options)
+        return av.open(source, mode = "r", format = None, container_options = options)
+
+
+def default_audio_stream(container):
+    # PyAV < 13 has no streams.best, so it reads the first track.
+    best = getattr(container.streams, "best", None)
+    return best("audio") if best is not None else container.streams.audio[0]
 
 
 def _decoded_frames(av, container):
-    for packet in container.demux(container.streams.audio[0]):
+    for packet in container.demux(default_audio_stream(container)):
         try:
             frames = packet.decode()
         except av.error.InvalidDataError:
@@ -197,7 +204,7 @@ def transcode(
     max_seconds = MAX_SECONDS if max_seconds is None else max_seconds
     tmp = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:8]}.tmp")
     frames = channels = ceiling = 0
-    out = resampler = None
+    out = resampler = source = None
 
     def write(blocks) -> bool:
         nonlocal frames
@@ -228,7 +235,7 @@ def transcode(
                 raise AudioInputError(400, "This file has no audio stream.")
             try:
                 for frame in _decoded_frames(av, container):
-                    if resampler is None:
+                    if out is None:
                         rate = rate or min(int(frame.sample_rate or 0), MAX_RATE)
                         if rate <= 0:
                             raise AudioInputError(400, "This audio has no sample rate.")
@@ -240,12 +247,16 @@ def transcode(
                             else max(1, min(_MAX_CHANNELS, len(frame.layout.channels)))
                         )
                         layout = "stereo" if channels == 2 else "mono"
-                        resampler = av.AudioResampler(format = "s16", layout = layout, rate = rate)
                         ceiling = int(max_seconds * rate)
                         out = wave.open(str(tmp), "wb")
                         out.setnchannels(channels)
                         out.setsampwidth(2)
                         out.setframerate(rate)
+                    if (frame.format.name, frame.layout.name, frame.sample_rate) != source:
+                        if resampler is not None and write(resampler.resample(None)):
+                            break
+                        source = (frame.format.name, frame.layout.name, frame.sample_rate)
+                        resampler = av.AudioResampler(format = "s16", layout = layout, rate = rate)
                     if write(resampler.resample(frame)):
                         break
                 else:

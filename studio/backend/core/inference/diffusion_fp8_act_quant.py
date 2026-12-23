@@ -19,6 +19,8 @@ _WARPS = 4
 
 _LOCK = threading.Lock()
 _STATE: dict = {"verified": {}, "calls": 0, "reason": ""}
+# Bump when the check changes in a way the source digest of this file does not see.
+_PERSIST_VERSION = 1
 
 try:
     import triton
@@ -57,11 +59,25 @@ def enabled() -> bool:
     return os.environ.get(FAST_QUANT_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
 
 
+def _persist_extra() -> dict:
+    return {"version": _PERSIST_VERSION}
+
+
+def _store() -> Any:
+    from .diffusion_probe_cache import CardStore
+    return CardStore("fp8_act_quant", ("diffusion_fp8_act_quant.py",), extra = _persist_extra)
+
+
+# Verdicts of the on-device check, per card, across processes (driver, Triton, torch and this file in the key).
+_STORE = _store()
+
+
 def describe() -> dict:
     return {
         "verified": dict(_STATE["verified"]),
         "calls": _STATE["calls"],
         "reason": _STATE["reason"],
+        "persisted": dict(_STATE.get("persisted") or {}),
     }
 
 
@@ -129,6 +145,15 @@ def capturing(device: Any) -> bool:
         return True
 
 
+def _stored(index: Any) -> Optional[bool]:
+    found = _STORE.get(index, "check")
+    if not isinstance(found, dict) or not isinstance(found.get("ok"), bool):
+        return None  # a miss, or an entry this version cannot read: checked again
+    if not found["ok"]:
+        _STATE["reason"] = f"stored check: {str(found.get('reason') or 'mismatch')[:300]}"
+    return found["ok"]
+
+
 def ready(device: Any) -> bool:
     if triton is None or not enabled():
         return False
@@ -145,12 +170,54 @@ def ready(device: Any) -> bool:
         if state is None:
             import torch
             try:
-                state = torch.cuda.get_device_capability(index) >= (8, 9) and _verify(device)
+                state = torch.cuda.get_device_capability(index) >= (8, 9)
+                if state:
+                    stored = _stored(index)
+                    if stored is not None:
+                        state = stored
+                        _STATE.setdefault("persisted", {})[str(index)] = stored
+                    else:
+                        state = _verify(device)
+                        # Only a finished check is stored (an error below never is); the key holds the card,
+                        # driver, torch, Triton and this file, so a stored mismatch never outlives a change to them.
+                        _STORE.put(
+                            index,
+                            "check",
+                            {"ok": bool(state), "reason": "" if state else _STATE["reason"][:300]},
+                        )
             except Exception as exc:  # noqa: BLE001 - any compile / launch failure keeps the eager formula
                 _STATE["reason"] = f"{type(exc).__name__}: {exc}"[:2000]
                 state = False
             _STATE["verified"][index] = state
     return state
+
+
+def _warm_launch(device: Any) -> None:
+    import torch
+    x = torch.zeros((16, 256), dtype = torch.bfloat16, device = device)
+    _launch(x, torch.ones(1, dtype = torch.float32, device = device))
+
+
+def prewarm(device: Any) -> bool:
+    """Load-time ``ready`` plus one launch of the bfloat16 kernel, so the first denoise step pays neither the check
+    nor the Triton JIT. Same verdict as the first step would reach; never raises."""
+    try:
+        import torch
+
+        dev = torch.device(device)
+        if triton is None or not enabled() or dev.type != "cuda":
+            return False
+        if dev.index is None:
+            dev = torch.device("cuda", torch.cuda.current_device())
+        if not ready(dev):
+            return False
+        try:
+            _warm_launch(dev)
+        except Exception:  # noqa: BLE001 - the first call compiles instead
+            pass
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def quantize_static(x2: Any, scale: Any) -> Optional[Any]:

@@ -12,11 +12,13 @@ export const state = {
   servingCheckpoints: [] as string[],
   servingQuants: [] as (string | null)[],
   embeddingLoaded: false,
+  media: { loaded: false } as { loaded: boolean; repo_id?: string; resident_load_id?: string | null },
   generating: false,
   confirmAnswer: { proceed: true, forceCancelActive: false },
   confirmCalls: [] as { action: string; effect: string; model?: string }[],
   unloads: [] as UnloadPayload[],
   queueStops: [] as string[][],
+  newChatModel: "",
 };
 
 export function resetStub({
@@ -32,11 +34,13 @@ export function resetStub({
   state.servingCheckpoints = [...servingCheckpoints];
   state.servingQuants = [...servingQuants];
   state.embeddingLoaded = embeddingLoaded;
+  state.media = { loaded: false };
   state.generating = generating;
   state.confirmAnswer = { proceed: true, forceCancelActive: false };
   state.confirmCalls = [];
   state.unloads = [];
   state.queueStops = [];
+  state.newChatModel = "";
 }
 
 export async function getInferenceStatus() {
@@ -102,15 +106,20 @@ export function requestScopedLocalPromptQueueStop(threadIds: string[]) {
 export const useChatRuntimeStore = {
   getState: () => ({ params: { checkpoint: null }, clearCheckpoint() {} }),
 };
+export function trackNewChatModelEject() {
+  return (ejected: readonly string[]) => {
+    if (ejected.includes(state.newChatModel)) state.newChatModel = "";
+  };
+}
 
 export async function getDiffusionStatus() {
-  return { loaded: false };
+  return state.media;
 }
 export async function unloadDiffusionModel() {
   return { loaded: false };
 }
 export async function getVideoStatus() {
-  return { loaded: false };
+  return state.media;
 }
 export async function unloadVideoModel() {
   return { loaded: false };

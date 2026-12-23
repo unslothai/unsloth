@@ -793,7 +793,11 @@ def test_the_prefetch_reuses_a_base_asset_cached_under_the_other_root(monkeypatc
         ["ae.safetensors", "text_encoder/model.safetensors"],
         "no-access",
     )
-    assert seen == [("ae.safetensors", None), ("text_encoder/model.safetensors", "/live-hub")]
+    # The files download side by side, so only the root each one resolved through is pinned, not the order.
+    assert sorted(seen) == [
+        ("ae.safetensors", None),
+        ("text_encoder/model.safetensors", "/live-hub"),
+    ]
 
 
 def _stub_split_download(monkeypatch, per_file):

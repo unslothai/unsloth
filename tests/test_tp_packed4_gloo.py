@@ -458,3 +458,16 @@ def test_tp2_packed4_refusals_leave_the_model_untouched(kind):
             keys.append("trainable")
         for key in keys:
             assert res[key + "_unchanged"], key
+
+
+@pytest.mark.parametrize("kind", ["mxfp4", "nvfp4"])
+def test_packed4_lm_head_is_not_vocab_sharded(kind):
+    tpn = _unsloth()
+    model = _llama()
+    g = torch.Generator().manual_seed(0)
+    make = _mxfp4 if kind == "mxfp4" else _nvfp4
+    model.lm_head = make(model.config.vocab_size, model.config.hidden_size, g)
+    why = tpn._vocab_head_refusal(
+        model, model.lm_head, model.model.embed_tokens, 2, tpn._tp_chain(model)
+    )
+    assert why == "a quantized or already distributed lm_head", why

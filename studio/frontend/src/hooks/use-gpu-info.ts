@@ -21,6 +21,7 @@ import {
   gpuMemoryTotalsGb,
   gpuSharedHostMemoryGb,
   sharesHostMemory,
+  sharesHostMemoryDevice,
   systemRamAvailableOutsideSharedPoolGb,
 } from "./gpu-vram";
 import {
@@ -84,8 +85,7 @@ export interface GpuInfo {
   /** Whether host available memory was reported, including a real zero. */
   systemRamAvailableKnown?: boolean;
   systemRamTotalGb: number;
-  /** Apple Silicon only: what llama.cpp (and MLX) admit right now, `min(working set, free) * 0.85`
-   *  (`_apple_metal_memory_budget_bytes`). Null on every other host and on older backends. */
+  /** Apple: `min(working set, free) * 0.85` (`_apple_metal_memory_budget_bytes`). Other host-shared pools: the pool less the OS reserve; null otherwise. */
   unifiedLoadBudgetGb?: number | null;
   /** `min(working set, free + AGX in use) * 0.85`: the budget once the loader has freed a resident model. */
   unifiedLoadCeilingGb?: number | null;
@@ -93,6 +93,9 @@ export interface GpuInfo {
 
 /** `_APPLE_UNIFIED_MEMORY_FRACTION` in llama_cpp.py and mlx_inference.py. */
 const APPLE_UNIFIED_MEMORY_FRACTION = 0.85;
+/** Same reserve as `_reserve_mib("unified_memory")` in diffusion_memory.py. */
+const SHARED_POOL_OS_RESERVE_FRACTION = 0.2;
+const SHARED_POOL_OS_RESERVE_MIN_GB = 2;
 
 function finitePositive(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) && value > 0
@@ -140,6 +143,24 @@ function appleUnifiedLoadBudgetGb(
         4,
     ) / 4
   );
+}
+
+/** Non-Apple shared pool; the reserve comes out of host RAM, so a GTT pool capped below RAM is not charged it twice.
+ *  Also the post-unload ceiling: `vram_used_gb` is system-wide, so no unload is credited. */
+function sharedPoolLoadBudgetGb(
+  data: SystemInfoResponse | null,
+  totals: { dedicated: number; shared: number; total: number },
+): number {
+  const freeGb = finiteNonNegative(data?.memory?.available_gb);
+  const reserveGb = Math.max(
+    SHARED_POOL_OS_RESERVE_MIN_GB,
+    totals.total * SHARED_POOL_OS_RESERVE_FRACTION,
+  );
+  const usableGb = Math.min(
+    totals.total,
+    totals.dedicated + (freeGb ?? totals.shared) - reserveGb,
+  );
+  return Math.max(0, Math.floor(usableGb * 4) / 4);
 }
 
 const DEFAULT_GPU: GpuInfo = {
@@ -208,25 +229,43 @@ function toGpuInfo(
   if (!gpuData?.available || !devices.length) {
     return { ...DEFAULT_GPU, ...base, budgetKnown: data !== null };
   }
-  const memoryTotals = gpuMemoryTotalsGb(devices);
-  const loadDevice = pickLoadDevice(devices);
+  const runnable = devices.filter((device) =>
+    source === "inference_gpu"
+      ? device.no_llama_kernels !== true
+      : device.no_torch_kernels !== true,
+  );
+  const memoryTotals = gpuMemoryTotalsGb(runnable);
+  const loadDevice = pickLoadDevice(runnable);
+  const appleHost =
+    data?.device_backend === "mlx" || gpuData.backend === "metal";
+  // A Linux APU's BIOS carve-out reads as dedicated, but the OS still lives in the pool.
+  const sharedPool =
+    !appleHost &&
+    memoryTotals.shared > 0 &&
+    runnable.every(sharesHostMemoryDevice);
+  const loadBudgetGb = (afterUnload: boolean) =>
+    appleHost
+      ? appleUnifiedLoadBudgetGb(data, gpuData.backend, devices, afterUnload)
+      : sharedPool
+        ? sharedPoolLoadBudgetGb(data, memoryTotals)
+        : null;
   return {
     ...base,
-    // Raw: folding first collapsed multi-socket unified pools into one.
+    // Raw rows: folding first would collapse multi-socket pools; excluded pools stay in host RAM.
     systemRamAvailableGb: systemRamAvailableOutsideSharedPoolGb(
       base.systemRamAvailableGb,
-      gpuSharedHostMemoryGb(devices),
+      gpuSharedHostMemoryGb(runnable),
     ),
     sharedMemory: memoryTotals.shared > 0 && memoryTotals.dedicated === 0,
     // some(), unlike sharedMemory: one unified part already stops the total being a VRAM ceiling.
-    unifiedMemory: devices.some((device) => device.unified_memory === true),
+    unifiedMemory: runnable.some((device) => device.unified_memory === true),
     available: true,
     budgetKnown: true,
-    name: devices[0]?.name ?? "Unknown",
+    name: runnable[0]?.name ?? devices[0]?.name ?? "Unknown",
     memoryTotalGb: memoryTotals.total,
     dedicatedMemoryTotalGb: memoryTotals.dedicated,
     memorySharedGb: memoryTotals.shared,
-    maxDeviceMemoryGb: devices.reduce(
+    maxDeviceMemoryGb: runnable.reduce(
       (max, d) => Math.max(max, d.memory_total_gb ?? 0),
       0,
     ),
@@ -237,18 +276,9 @@ function toGpuInfo(
       sharedMemory: loadDevice?.shared_memory === true,
       unifiedMemory: loadDevice?.unified_memory === true,
     }),
-    deviceCount: devices.length,
-    unifiedLoadBudgetGb: appleUnifiedLoadBudgetGb(
-      data,
-      gpuData.backend,
-      devices,
-    ),
-    unifiedLoadCeilingGb: appleUnifiedLoadBudgetGb(
-      data,
-      gpuData.backend,
-      devices,
-      true,
-    ),
+    deviceCount: runnable.length,
+    unifiedLoadBudgetGb: loadBudgetGb(false),
+    unifiedLoadCeilingGb: loadBudgetGb(true),
   };
 }
 
@@ -286,6 +316,28 @@ function toGpuDevices(
         diffusionPinnable: false,
       }));
   }
+  // Without torch, nvidia-smi's rows are the ids a GGUF pick pins (#22649).
+  if (
+    !forDiffusion &&
+    inference?.gguf_gpu_ids_supported === true &&
+    (inference.devices ?? []).length > 0 &&
+    (data?.gpu?.devices ?? []).length === 0
+  ) {
+    return (inference.devices ?? [])
+      .filter((d) => typeof d.index === "number")
+      .map((d) => ({
+        index: d.index as number,
+        indexKind: "physical" as const,
+        name: d.name ?? `GPU ${d.index}`,
+        memoryTotalGb: d.memory_total_gb ?? 0,
+        ...deviceFreeMemory(d),
+        sharedMemory: d.shared_memory === true,
+        sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
+        unifiedMemory: d.unified_memory === true,
+        pinnable: true,
+        diffusionPinnable: false,
+      }));
+  }
   // Unpinnable configs must hide every pick surface; absent gguf_gpu_ids_supported means pinnable.
   const pinnableBackend = data?.gpu?.gguf_gpu_ids_supported !== false;
   // ROCm reuses torch.cuda.* and physical IDs; only the label differs.
@@ -309,6 +361,7 @@ function toGpuDevices(
       pcieLinkWidth: d.pcie_link_width,
       pcieLinkGen: d.pcie_link_gen,
       unifiedMemory: d.unified_memory === true,
+      noLlamaKernels: d.no_llama_kernels === true,
       // The XPU ban covers torch-xpu ordinals, not Vulkan ones.
       pinnable:
         pinnableBackend &&
@@ -505,6 +558,7 @@ export function cachedPinnableGpuIndexKind(
 export function cachedPinnableGpuContext(
   forDiffusion = false,
   devices?: SystemGpuDevice[],
+  forGguf = false,
 ): PinnableGpuContext {
   const cachedSystem = getCachedSystemInfo();
   const unavailableVulkan =
@@ -514,6 +568,7 @@ export function cachedPinnableGpuContext(
     cachedSystem ? (devices ?? toGpuDevices(cachedSystem)) : null,
     forDiffusion,
     unavailableVulkan ? "vulkan" : undefined,
+    forGguf,
   );
 }
 
@@ -521,8 +576,10 @@ export function reconcileCachedGpuSelection(
   ids: number[] | null,
   savedIndexKind?: GpuIndexKind | null,
   forDiffusion = false,
+  forGguf = false,
 ): ReconciledGpuSelection {
-  const context = cachedPinnableGpuContext(forDiffusion);
+  // GGUF drops cards llama.cpp cannot run: an explicit pick skips the loader's arch gate.
+  const context = cachedPinnableGpuContext(forDiffusion, undefined, forGguf);
   return reconcileGpuSelection(
     ids,
     savedIndexKind,

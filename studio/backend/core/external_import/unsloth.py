@@ -10,6 +10,8 @@ import sqlite3
 from pathlib import Path
 from typing import Optional
 
+from pydantic import ValidationError
+
 from core import chat_originals
 from core.external_import import (
     Source,
@@ -18,12 +20,29 @@ from core.external_import import (
     read_only_db,
     stable_id,
     table_names,
+    thread_id_for,
     title_from,
 )
 from storage import studio_db
 from utils.paths.storage_roots import studio_db_path
 
 _TABLES = {"chat_threads", "chat_messages", "chat_projects"}
+
+# Mirrors RESTORABLE_SETTING_KEYS in studio-backup-import.ts.
+_RESTORABLE_SETTING_KEYS = frozenset(
+    {
+        "temperature",
+        "topP",
+        "topK",
+        "minP",
+        "minPMode",
+        "repetitionPenalty",
+        "presencePenalty",
+        "seed",
+        "reasoningEnabled",
+        "reasoningEffort",
+    }
+)
 
 
 def resolve_db(home: Path) -> Optional[Path]:
@@ -65,11 +84,25 @@ def list_projects(home: Path) -> list[SourceProject]:
     with read_only_db(db) as conn:
         if not _TABLES <= table_names(conn):
             return []
+        # Older installs have no memory_mode column; their projects use the default.
+        has_mode = any(
+            row[1] == "memory_mode" for row in conn.execute("PRAGMA table_info(chat_projects)")
+        )
+        mode_column = "memory_mode" if has_mode else "'default' AS memory_mode"
         projects = {
             row["id"]: SourceProject(
-                row["id"], str(row["name"] or "Project"), [], instructions = row["instructions"] or ""
+                row["id"],
+                str(row["name"] or "Project"),
+                [],
+                instructions = row["instructions"] or "",
+                archived = bool(row["archived"]),
+                memory_mode = row["memory_mode"]
+                if row["memory_mode"] in ("project_only", "off")
+                else "default",
             )
-            for row in conn.execute("SELECT id, name, instructions FROM chat_projects")
+            for row in conn.execute(
+                f"SELECT id, name, instructions, archived, {mode_column} FROM chat_projects"
+            )
         }
         recents = SourceProject(None, "", [])
         for row in conn.execute("SELECT id, project_id FROM chat_threads ORDER BY created_at, id"):
@@ -89,6 +122,36 @@ def count_sessions(home: Path) -> int:
 
 def _mapped(message_id: Optional[str]) -> Optional[str]:
     return stable_id("unsloth", message_id, length = 16) if message_id else None
+
+
+def _restorable_settings(settings: object) -> Optional[dict]:
+    if not isinstance(settings, dict):
+        return None
+    from routes.chat_history import ChatThreadSettings
+
+    restored = {}
+    for key, value in settings.items():
+        if key not in _RESTORABLE_SETTING_KEYS:
+            continue
+        try:
+            validated = ChatThreadSettings.model_validate({key: value})
+        except ValidationError:
+            continue
+        restored[key] = validated.model_dump(exclude_unset = True)[key]
+    return restored or None
+
+
+def _thread_fields(thread: dict) -> dict:
+    fork = thread["forkedFromThreadId"]
+    return {
+        **{k: thread[k] for k in ("modelType", "modelId", "modelGgufVariant", "archived")},
+        "pairId": stable_id("unsloth-pair", thread["pairId"]) if thread["pairId"] else None,
+        "forkedFromThreadId": thread_id_for(SOURCE, fork) if fork else None,
+        "forkedFromMessageId": _mapped(thread["forkedFromMessageId"]) if fork else None,
+        "forkBoundaryMessageId": _mapped(thread["forkBoundaryMessageId"]),
+        "forkTitleBase": thread["forkTitleBase"],
+        "settings": _restorable_settings(thread["settings"]),
+    }
 
 
 def _copy_originals(db: Path, messages: list[dict]) -> None:
@@ -114,7 +177,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         row = conn.execute("SELECT * FROM chat_threads WHERE id = ?", (session_id,)).fetchone()
         if row is None:
             raise OSError(f"chat {session_id} is gone")
-        thread = studio_db._chat_thread_from_row(row, include_settings = False)
+        thread = studio_db._chat_thread_from_row(row)
         rows = conn.execute(
             "SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY created_at, id", (session_id,)
         ).fetchall()
@@ -144,7 +207,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             int(thread["updatedAt"] or 0), messages[-1]["createdAt"] if messages else 0
         ),
         messages = messages,
-        thread = {k: thread[k] for k in ("modelType", "modelId", "modelGgufVariant", "archived")},
+        thread = _thread_fields(thread),
         by_time = True,
     )
 

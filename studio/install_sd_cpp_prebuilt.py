@@ -47,36 +47,36 @@ UPSTREAM_FALLBACK_REPO = "leejet/stable-diffusion.cpp"
 # ignores the MOSS-Image moss_uncond_skip* sample args; master-968 predates MOSS-Image (master-975, split-QKV GGUF loading in the same
 # release); master-951 before it predated FLUX.3 Image Klein (master-968), and master-813 Qwen-Image-2.1 (master-883)
 # and its reference-alpha fix (master-896). CUDA bundles carry no CUDA runtime.
-DEFAULT_TAG = "master-982-0518b34-udcf9aa9"
+DEFAULT_TAG = "master-982-0518b34-ub8ee94c"
 
 # Pins each DEFAULT_TAG asset on DEFAULT_REPO with its sha256, so installs survive when the releases
 # API refuses anonymous lookups (60/h per IP) or is unreachable; fixed URLs are still verified
 # against these digests; refresh with DEFAULT_TAG (test_sd_cpp_install_ratelimit checks it).
 PINNED_RELEASE_ASSETS: dict[str, dict[str, str]] = {
     DEFAULT_TAG: {
-        "sd-master-982-0518b34-udcf9aa9-bin-Darwin-macOS-arm64.zip": "a645442cbfd7f3c739ff514b3105dc10fa976a1275a49a0c508a1ad48871932b",
-        "sd-master-982-0518b34-udcf9aa9-bin-Darwin-macOS-x86_64.zip": "d58ee1dc0412c725b0dd06d941b697c0f0c17667d08d85d94ca8c69af3e77503",
-        "sd-master-982-0518b34-udcf9aa9-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip": "e0387ff44cd0ac9cc5f22d20e38d1bbc22fc616c55141660954426f1e072f854",
-        "sd-master-982-0518b34-udcf9aa9-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip": "466eb5689694906639dc3ef5fe9a7e5f87f75f25633b852d0cedd110816af98f",
-        "sd-master-982-0518b34-udcf9aa9-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip": "503cb6592d2b22ee83805442af0eb189ce80c80147ce56be243ae2e30407e952",
-        "sd-master-982-0518b34-udcf9aa9-bin-Linux-Ubuntu-22.04-x86_64.zip": "ae942a41b74b212a40148fe345e7e44fb6649b1673bbb5a23e382a1f601fb675",
-        "sd-master-982-0518b34-udcf9aa9-bin-Linux-Ubuntu-24.04-aarch64.zip": "85eabb1daa15fc01548b078c7858218017eceacea131696f417126156b49c5a4",
-        "sd-master-982-0518b34-udcf9aa9-bin-win-cpu-arm64.zip": "cdec03148cab8fad3619fb38b1de185ca5493879958f5890093b19661f608506",
-        "sd-master-982-0518b34-udcf9aa9-bin-win-cpu-x64.zip": "1f283d93243ab84349c4e3537d88a90d08aadd763f3586663133605e09c14791",
-        "sd-master-982-0518b34-udcf9aa9-bin-win-cuda12-x64.zip": "2bba83396c9989163fe3f0979133ae90abbd7258d8837b8eeaa5a8f2076945f3",
-        "sd-master-982-0518b34-udcf9aa9-bin-win-cuda13-x64.zip": "df16aee058b28629fbaf30fb81e1b6ce7d867a0a602437f9e2f35182596dccc3",
-        "sd-master-982-0518b34-udcf9aa9-bin-win-vulkan-arm64.zip": "a5b723042943c238c968024c765edf1c1b791c7e847b4b9bdba500e5c11e4c53",
-        "sd-master-982-0518b34-udcf9aa9-bin-win-vulkan-x64.zip": "2e86561c8ffda6297cda0aece80bc888c8fe0479bbb607ee5660ff92409447da",
-        "sd-master-982-0518b34-udcf9aa9-linux-x64-cuda12-newer.tar.gz": "6883f3afaf0eaf9f432bafdd60fa1d57ca5e9c12ab0ec7d04d510d2c2f220300",
-        "sd-master-982-0518b34-udcf9aa9-linux-x64-cuda12-older.tar.gz": "8d98eba0211f9d79a0c5643d5943dc688d8620e9265ab12b6208c6f3604e84d4",
-        "sd-master-982-0518b34-udcf9aa9-linux-x64-cuda13-newer.tar.gz": "d55645dffa9e580656c5db1eeb12e9cf49d143c092178bd1dd399a94a5967f37",
-        "sd-master-982-0518b34-udcf9aa9-linux-x64-cuda13-older.tar.gz": "5b00ab68d3d95670d9ba99aeab156503337e612bec16cbbed1a97704e611aa05",
-        "sd-master-982-0518b34-udcf9aa9-windows-x64-cuda12-newer.zip": "8bbd237405646807c5c4f28c2eceeacf359f1ead4a7eae4ab5cf2c6042c6b01e",
-        "sd-master-982-0518b34-udcf9aa9-windows-x64-cuda12-older.zip": "98f78ec2cfa5fee2d5f81d93796662630c1b909be7ddfd26161c19bb043ec64f",
-        "sd-master-982-0518b34-udcf9aa9-windows-x64-cuda13-newer.zip": "5867724a8203a66878cb009f6b804654a2309231bf9888fccefa933d408fe6a3",
-        "sd-master-982-0518b34-udcf9aa9-windows-x64-cuda13-older.zip": "6e8c67c10c128eb8cd0041b929134c3a2cc72ec9d3bb099ef6cc6f1a6f37c8ea",
-        "sd-prebuilt-manifest.json": "3d04ef9ab60056366dd9379b8a893abef278675ba6337f7feb61bbaaca55de6d",
-        "sd-prebuilt-sha256.json": "89785d0108df83aedf89d85e5aca9bd5bdf483860636ece43d1115e4c3420d49",
+        "sd-master-982-0518b34-ub8ee94c-bin-Darwin-macOS-arm64.zip": "51457b0aa68cd8f0ce93aa89f18718c0b14420447d525af85698885dca040032",
+        "sd-master-982-0518b34-ub8ee94c-bin-Darwin-macOS-x86_64.zip": "8296eeb2fb3157efeb81216297816436dbd44dd00693b7cbce37e647c43134cd",
+        "sd-master-982-0518b34-ub8ee94c-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip": "1149c4c3a8c7078938f132dd1e003e09469e26ed0fc13712807942796e82f0bc",
+        "sd-master-982-0518b34-ub8ee94c-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip": "7c6ecf6a3d22ef75bf7a6b3f162471c7ee275bca8c986fb79e21e0efe6f1726f",
+        "sd-master-982-0518b34-ub8ee94c-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip": "c283a31b53cbdba7197cd1b15bad6a54363ed1fad591f35a9012d872c1ebf8f0",
+        "sd-master-982-0518b34-ub8ee94c-bin-Linux-Ubuntu-22.04-x86_64.zip": "018187a189a8105ad390b8b20cda9d958a359d4c7786474008c94c5f366dbc48",
+        "sd-master-982-0518b34-ub8ee94c-bin-Linux-Ubuntu-24.04-aarch64.zip": "a9c30d39d7ebd3719911814a8238b9a84b1a8c8d5a27402a61b992a76d5a0e75",
+        "sd-master-982-0518b34-ub8ee94c-bin-win-cpu-arm64.zip": "832cfb92db0af52a4249f0ccb264165c3fce1e0af1eeb39a520b6e3289c63f07",
+        "sd-master-982-0518b34-ub8ee94c-bin-win-cpu-x64.zip": "1536cb89b89dde80802ec4c486ee7b6cd3bf66c8a9eb0e26b927a9369da19c78",
+        "sd-master-982-0518b34-ub8ee94c-bin-win-cuda12-x64.zip": "a830369edd124d95dfa92555e534495d96f4c57bcca4fac87a232dba29bfc9f3",
+        "sd-master-982-0518b34-ub8ee94c-bin-win-cuda13-x64.zip": "b864280338d67d6ad310a499cdf40a9b5929f554fa2336add324656b2381e291",
+        "sd-master-982-0518b34-ub8ee94c-bin-win-vulkan-arm64.zip": "4b11f0d820c57dd73ecdeb349e233dab27c073129bae3a379220fd68d90631ad",
+        "sd-master-982-0518b34-ub8ee94c-bin-win-vulkan-x64.zip": "9759ab999d517f8ba1d6abc6c21f0d31f0a5b4e2b6b2bcfca960342b670ca258",
+        "sd-master-982-0518b34-ub8ee94c-linux-x64-cuda12-newer.tar.gz": "ffcbc57d685e289e3cccbb3026a588c65dea1806089a990acfab36bd8e6a6a49",
+        "sd-master-982-0518b34-ub8ee94c-linux-x64-cuda12-older.tar.gz": "bace5f96de7f996cfd5d924f1b3bf9d9836b7f2b11db3db88d8fe8b0f4e1286a",
+        "sd-master-982-0518b34-ub8ee94c-linux-x64-cuda13-newer.tar.gz": "e3cfee0a24934c7adb40a098c693d8c6c753e6830e69f1884f632e4bc246c7e9",
+        "sd-master-982-0518b34-ub8ee94c-linux-x64-cuda13-older.tar.gz": "30e9a3d4a070c081481eb97c0cf83eec8a8f33d1d9f9ee5c0878d4833fa1866c",
+        "sd-master-982-0518b34-ub8ee94c-windows-x64-cuda12-newer.zip": "53339120da02d920dc17beb3e1e8cf30cac9f129c5eb15ffde4a092124726869",
+        "sd-master-982-0518b34-ub8ee94c-windows-x64-cuda12-older.zip": "18941202a9b630bac8de7fcf05c8344a44fb5170e5fea149b4f7a55f66db252f",
+        "sd-master-982-0518b34-ub8ee94c-windows-x64-cuda13-newer.zip": "c12bde809bd22b28b081a43bf360cd48e7ae975fbf4e13429f3147d0f98fe623",
+        "sd-master-982-0518b34-ub8ee94c-windows-x64-cuda13-older.zip": "1a0629bafbfa904f21e77dc8154deafac2c3737d9e89194e6a0d441289c020e8",
+        "sd-prebuilt-manifest.json": "87a0c3ad2a98e55e8564f1685fdc0429b8dfa6e38bcafd357b0cc9f5477543df",
+        "sd-prebuilt-sha256.json": "67faf2fea7f492511682e04931f6d8a6bc6a615449651e9b05a505acc58336a1",
     },
 }
 
@@ -1183,7 +1183,7 @@ def _rocm_version_key(name: str) -> tuple:
 
 
 def windows_hip_sdk_bin_dirs() -> list[str]:
-    """HIP SDK 7.x bin dirs with hipblas.dll: HIP_PATH / ROCM_PATH, then Program Files newest first (installer never adds bin to PATH)."""
+    """HIP SDK bin dirs with hipblas.dll and amdhip64_7.dll: HIP_PATH / ROCM_PATH, then Program Files newest first (installer never adds bin to PATH)."""
     roots = [os.environ.get("HIP_PATH"), os.environ.get("ROCM_PATH")]
     base = Path(os.environ.get("ProgramFiles") or r"C:\Program Files") / "AMD" / "ROCm"
     try:
@@ -1199,7 +1199,7 @@ def windows_hip_sdk_bin_dirs() -> list[str]:
         if not root:
             continue
         bindir = os.path.join(root, "bin")
-        # amdhip64_7.dll marks a 7.x SDK: a 6.x hipblas.dll binds the other HIP runtime.
+        # amdhip64_7.dll is the HIP ABI, not the ROCm release: a 6.x hipblas.dll binds amdhip64_6.dll.
         if bindir not in dirs and all(
             os.path.isfile(os.path.join(bindir, dll)) for dll in ("hipblas.dll", "amdhip64_7.dll")
         ):
@@ -1357,7 +1357,7 @@ def _verify_bundle_starts(
         hint = ""
         if sys.platform == "win32" and accelerator_class(accelerator) == "rocm":
             hint = (
-                " The ROCm build needs the AMD HIP SDK 7.x runtime (hipblas.dll, rocblas.dll), found on PATH or "
+                " The ROCm build needs the AMD HIP SDK 7.x or 10.x runtime (hipblas.dll, rocblas.dll), found on PATH or "
                 f"under HIP_PATH; install it from {HIP_SDK_URL}."
             )
         raise UnrunnableBuildError(

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import collections
 import asyncio
 import dataclasses
 import threading
@@ -49,6 +50,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(gpu_arbiter, "_owner_account", None)
     monkeypatch.setattr(inference, "_CANCEL_REGISTRY", {})
     monkeypatch.setattr(inference, "_PENDING_CANCELS", {})
+    monkeypatch.setattr(inference, "_RECENT_EXITS", collections.OrderedDict())
     active_generations.reset_for_tests()
     yield
     active_generations.reset_for_tests()
@@ -198,7 +200,12 @@ def test_active_generation_and_cancel_id_routes_are_scoped(monkeypatch):
             assert client.post("/api/inference/cancel", json = {"cancel_id": "same-id"}).json() == {
                 "cancelled": 1
             }
+            assert client.get("/api/inference/cancel/same-id").json()["state"] == "cancelling"
+        with client_for(BOB) as client:
+            assert client.get("/api/inference/cancel/same-id").json()["state"] == "running"
         assert mine.is_set() and not theirs.is_set()
+    with client_for(BOB) as client:
+        assert client.get("/api/inference/cancel/same-id").json()["state"] == "stopped"
 
 
 def test_pending_cancel_and_recreated_username_do_not_cross_accounts():
@@ -733,7 +740,7 @@ def test_every_model_load_worker_is_pinned_to_its_account():
 
     def _is_run_load(value):
         # A target may be wrapped (carry_load_budget(self._run_load)); the worker is still _run_load.
-        if isinstance(value, ast.Call) and value.args:
+        while isinstance(value, ast.Call) and value.args:
             value = value.args[0]
         return isinstance(value, ast.Attribute) and value.attr == "_run_load"
 

@@ -402,6 +402,40 @@ def test_merge_conversion_matches_the_live_adapter(alpha):
     torch.testing.assert_close(x @ merged.T, live, atol = 1e-4, rtol = 1e-4)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("init", ["pissa", "olora"])
+def test_residual_merge_delta_is_exact_untrained_and_float32_trained(init, dtype):
+    # Before training the relative delta is exactly zero; after, a low-precision adapter's A - A0 / B - B0 must not
+    # be rounded in its own dtype.
+    from peft import LoraConfig, get_peft_model
+    from unsloth.models._utils import lora_relative_to_original_base, snapshot_residual_lora_init
+
+    torch.manual_seed(0)
+    config = LoraConfig(r = 16, lora_alpha = 32, target_modules = ["0"], init_lora_weights = init)
+    model = get_peft_model(torch.nn.Sequential(torch.nn.Linear(256, 192, bias = False)), config)
+    snapshot_residual_lora_init(model, init)
+    layer = model.base_model.model[0]
+    A, B = layer.lora_A["default"].weight, layer.lora_B["default"].weight
+    with torch.no_grad():
+        A.data, B.data = A.data.to(dtype), B.data.to(dtype)
+    with lora_relative_to_original_base(model):
+        delta = layer.get_delta_weight("default")
+    assert not delta.any()
+    with torch.no_grad():
+        A.add_(0.05 * A.float().abs().mean() * torch.randn_like(A.float()).to(dtype))
+        B.add_(0.05 * B.float().abs().mean() * torch.randn_like(B.float()).to(dtype))
+    A0, B0, s0 = layer._unsloth_initial_lora["default"]
+    s = layer.scaling["default"]
+    reference = s * B.double() @ A.double() - s0 * B0.to(B).double() @ A0.to(A).double()
+    with lora_relative_to_original_base(model):
+        delta = (
+            layer.lora_B["default"].weight.float() @ layer.lora_A["default"].weight.float()
+        ) * s0
+    assert reference.abs().max() > 1e-3
+    assert (delta.double() - reference).abs().max() < 1e-5 * reference.abs().max()
+    assert layer.lora_A["default"].weight is A and layer.lora_B["default"].weight is B
+
+
 @pytest.mark.parametrize("layer", ["linear", "embedding"])
 def test_untrained_residual_init_merges_back_to_the_original_weight(layer):
     # Factors set by hand: PEFT >= 0.20's Embedding.loftq_init is broken (0.18 / 0.19 reach this).
@@ -463,3 +497,52 @@ def test_tf32_scope_works_after_either_tf32_api(api):
         [sys.executable, "-c", _TF32_PROBE, str(path), api], capture_output = True, text = True
     )
     assert out.returncode == 0 and "OK" in out.stdout, out.stderr[-2000:]
+
+
+@pytest.mark.parametrize(
+    "init, rewrites",
+    [
+        ("pissa", True),
+        ("pissa_niter_4", True),
+        ("olora", True),
+        ("OLoRA", True),
+        ("corda", True),
+        ("astra", True),
+        ("loftq", True),
+        ("lora_ga", True),
+        (True, False),
+        (False, False),
+        ("gaussian", False),
+        ("eva", False),
+        ("orthogonal", False),
+        ("mica", False),
+        ("nora", False),
+    ],
+)
+def test_rewrites_base_matches_peft_dispatch(init, rewrites):
+    assert lora_init._rewrites_base(init) is rewrites
+
+
+@pytest.mark.parametrize("init", ["pissa_niter_4", "olora", "OLoRA"])
+def test_copied_adapter_config_keeps_residual_base(init):
+    lora_init.guard_copied_adapter_init()
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(torch.nn.Linear(32, 48), torch.nn.ReLU(), torch.nn.Linear(48, 16))
+    model = get_peft_model(
+        model, LoraConfig(r = 4, target_modules = ["0", "2"], init_lora_weights = init)
+    )
+    bases = {
+        n: p.detach().clone()
+        for n, p in model.named_parameters()
+        if n.endswith("base_layer.weight")
+    }
+    model.add_adapter("ref", model.peft_config["default"])
+    now = dict(model.named_parameters())
+    assert all(torch.equal(now[n], b) for n, b in bases.items())
+    assert model.peft_config["default"].init_lora_weights == init
+    assert model.peft_config["ref"].init_lora_weights is True
+
+    # Control: an adapter with its own config still runs its init on the (already residual) base.
+    model.add_adapter("other", LoraConfig(r = 4, target_modules = ["0", "2"], init_lora_weights = init))
+    now = dict(model.named_parameters())
+    assert any(not torch.equal(now[n], b) for n, b in bases.items())

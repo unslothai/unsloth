@@ -33,11 +33,16 @@ class EngramTableDetail(BaseModel):
     filename: str = Field(..., description = "Repo path of the table file")
     size_bytes: int = Field(0, description = "File size in bytes")
     downloaded: bool = Field(False, description = "Whether the table is in the local HF cache")
+    deletable: bool = Field(
+        False,
+        description = "Whether a standalone copy is cached; a quant's built-in table never is",
+    )
 
 
 class GgufVariantDetail(BaseModel):
     """A single GGUF quantization variant in a HuggingFace repo."""
 
+    is_strata_ple: bool = False
     filename: str = Field(..., description = "GGUF filename (e.g., 'gemma-3-4b-it-Q4_K_M.gguf')")
     quant: str = Field(..., description = "Quantization label or internal GGUF variant key")
     cache_path: Optional[str] = Field(
@@ -146,6 +151,16 @@ class GgufVariantDetail(BaseModel):
     )
 
 
+class CheckpointUpdateResponse(BaseModel):
+    """Whether a downloaded root checkpoint (no variants) has newer weights on the Hub."""
+
+    repo_id: str
+    update_available: bool = Field(
+        False,
+        description = "A weight file on the Hub's main differs from, or is missing in, the cached copy",
+    )
+
+
 class GgufVariantsResponse(BaseModel):
     """Response for listing GGUF quantization variants in a HuggingFace repo."""
 
@@ -215,8 +230,10 @@ class LocalModelCapabilities(BaseModel):
 class LocalModelInfo(BaseModel):
     """Discovered local model candidate."""
 
+    is_strata_ple: bool = False
     _scan_root: Optional[str] = PrivateAttr(None)
     _scan_model_id: Optional[str] = PrivateAttr(None)
+    _scan_native_context_length: Optional[int] = PrivateAttr(None)
 
     id: str = Field(..., description = "Identifier to use for loading/training")
     inventory_id: Optional[str] = Field(
@@ -396,6 +413,18 @@ class CachedGgufResponse(BaseModel):
     scan_confirmed: bool = True
 
 
+class CachedLoraAdapter(BaseModel):
+    """A downloaded adapter GGUF, for llama-server's ``--lora``."""
+
+    repo_id: str
+    filename: str
+    path: str
+
+
+class CachedLoraAdaptersResponse(BaseModel):
+    adapters: List[CachedLoraAdapter] = Field(default_factory = list)
+
+
 class CachedModelRepo(CachedRepoBase):
     audio_type: Optional[str] = None
     quant_method: Optional[str] = None
@@ -460,6 +489,13 @@ class DeleteCachedModelResponse(BaseModel):
     status: str
     repo_id: str
     variant: Optional[str] = None
+
+
+class DeleteEngramTableResponse(BaseModel):
+    status: str
+    repo_id: str
+    precision: str
+    deleted_bytes: int = 0
 
 
 class CompanionAssetInfo(BaseModel):

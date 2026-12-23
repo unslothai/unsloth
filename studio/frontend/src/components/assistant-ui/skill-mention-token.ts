@@ -24,6 +24,15 @@ export function replaceMentionToken(
   };
 }
 
+export function skillMentionText(current: string, name: string): string {
+  return withWord(current, `@${name}`);
+}
+
+export function withWord(current: string, word: string): string {
+  const gap = current && !/\s$/.test(current) ? " " : "";
+  return `${current}${gap}${word} `;
+}
+
 type MentionSkill = {
   name: string;
   description: string;
@@ -46,11 +55,12 @@ export function rankMentionSkills<T extends MentionSkill>(
   limit: number,
 ): T[] {
   const needle = query.toLowerCase();
+  const compact = needle.replace(/[^\p{L}\p{N}]+/gu, "");
   const tiers: T[][] = [[], [], []];
   for (const skill of skills) {
     const name = skill.name.toLowerCase();
     if (name.startsWith(needle)) tiers[0].push(skill);
-    else if (name.includes(needle)) tiers[1].push(skill);
+    else if (name.includes(needle) || (compact && name.replace(/-/g, "").includes(compact))) tiers[1].push(skill);
     else if (skill.description.toLowerCase().includes(needle)) tiers[2].push(skill);
   }
   return tiers.flat().slice(0, limit);
