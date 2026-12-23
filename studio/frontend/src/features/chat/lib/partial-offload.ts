@@ -16,6 +16,7 @@ export interface OffloadCounts {
   offloadOverridden?: boolean | null;
   cpuFallbackReason?: string | null;
   gpuBackendUnavailable?: boolean | null;
+  gpuBackendError?: string | null;
   overflowLayers?: number | null;
   expertCacheMib?: number | null;
   gpuWeightsMib?: number | null;
@@ -30,6 +31,7 @@ export interface OffloadCountsSource {
   offload_overridden?: boolean | null;
   cpu_fallback_reason?: string | null;
   gpu_backend_unavailable?: boolean | null;
+  gpu_backend_error?: string | null;
   overflow_layers?: number | null;
   expert_cache_mib?: number | null;
   gpu_weights_mib?: number | null;
@@ -47,6 +49,7 @@ export function offloadCountsFrom(
     offloadOverridden: response.offload_overridden,
     cpuFallbackReason: response.cpu_fallback_reason,
     gpuBackendUnavailable: response.gpu_backend_unavailable,
+    gpuBackendError: response.gpu_backend_error,
     overflowLayers: response.overflow_layers,
     expertCacheMib: response.expert_cache_mib,
     gpuWeightsMib: response.gpu_weights_mib,
@@ -127,9 +130,12 @@ export function offloadWarning(counts: OffloadCounts): OffloadWarning | null {
           "The GPU was found but llama.cpp could not use it, so the model runs " +
           "entirely on CPU and generation will be slow. This is a backend " +
           "problem rather than a size one, so a smaller quantization will not " +
-          "help. The llama-server log in Settings > Logs has the reason. To " +
-          "reinstall the engine, use Repair installation in Settings in the " +
-          "desktop app, or re-run the Unsloth installer.",
+          "help. " +
+          (counts.gpuBackendError
+            ? `Reason: ${counts.gpuBackendError}`
+            : "The llama-server log in Settings > Logs may have the reason. To " +
+              "reinstall the engine, use Repair installation in Settings in the " +
+              "desktop app, or re-run the Unsloth installer."),
       };
     case "noneFit":
       return {

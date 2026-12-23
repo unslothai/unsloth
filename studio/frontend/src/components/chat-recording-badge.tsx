@@ -7,21 +7,14 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import {
-  recordingChats,
-  subscribeRecordingChats,
+  recordingMark,
+  subscribeRecordingMarks,
 } from "@/features/chat/utils/composer-dictation";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useSyncExternalStore } from "react";
 
-const BAR_HEIGHTS = [
-  { id: "a", px: 4 },
-  { id: "b", px: 7 },
-  { id: "c", px: 10 },
-  { id: "d", px: 6 },
-  { id: "e", px: 8 },
-  { id: "f", px: 4 },
-];
+const BAR_HEIGHTS = Object.entries({ a: 4, b: 7, c: 10, d: 6, e: 8, f: 4 });
 
 export function ChatRecordingBadge({
   chatId,
@@ -31,10 +24,9 @@ export function ChatRecordingBadge({
   className?: string;
 }) {
   const t = useT();
-  const mark = useSyncExternalStore(
-    subscribeRecordingChats,
-    recordingChats,
-  ).get(chatId);
+  const mark = useSyncExternalStore(subscribeRecordingMarks, () =>
+    recordingMark(chatId),
+  );
   if (!mark) return null;
   const label = t(
     mark === "recording"
@@ -57,7 +49,7 @@ export function ChatRecordingBadge({
             className,
           )}
         >
-          {BAR_HEIGHTS.map(({ id, px }) => (
+          {BAR_HEIGHTS.map(([id, px]) => (
             <span
               key={id}
               style={{ height: `calc(${px}px * var(--ui-space-scale, 1))` }}

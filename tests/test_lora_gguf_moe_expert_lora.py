@@ -21,6 +21,7 @@ _NAMES = {
     "_lora_gguf_per_expert_adapter",
     "_GGUF_LORA_PER_EXPERT_LEAVES",
     "_GGUF_LORA_STACKED_EXPERT_NAMES",
+    "_GGUF_LORA_ORIGINAL_EXPERT_STACKS",
     "_GGUF_LORA_FUSED_EXPERT_STACKS",
     "_LORA_FACTOR_KEY",
 }
@@ -29,6 +30,7 @@ _LAYOUT = {
     "qwen3_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
     "qwen3_5_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
     "lfm2_moe": ("feed_forward", ("w1", "w3", "w2")),
+    "glm4_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
     "glm5_next_text": ("mlp", ("gate_proj", "up_proj", "down_proj")),
     "qwen4_exp_text": ("mlp", ("gate_proj", "up_proj", "down_proj")),
 }
@@ -84,6 +86,22 @@ def _model(arch):
             num_experts_per_tok = 2,
         )
         return Lfm2MoeForCausalLM(config)
+    if arch == "glm4_moe":
+        from transformers import Glm4MoeConfig, Glm4MoeForCausalLM
+        config = Glm4MoeConfig(
+            vocab_size = 128,
+            hidden_size = H,
+            intermediate_size = 96,
+            moe_intermediate_size = I,
+            num_hidden_layers = LAYERS,
+            first_k_dense_replace = 0,
+            num_attention_heads = 2,
+            num_key_value_heads = 1,
+            head_dim = 32,
+            n_routed_experts = E,
+            num_experts_per_tok = 2,
+        )
+        return Glm4MoeForCausalLM(config)
     if arch == "glm5_next_text":
         return _glm5_next_model()
     if arch == "qwen4_exp_text":
@@ -286,7 +304,8 @@ def _rewrite(model, adapter, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "arch", ["qwen3_moe", "qwen3_5_moe", "lfm2_moe", "glm5_next_text", "qwen4_exp_text"]
+    "arch",
+    ["qwen3_moe", "qwen3_5_moe", "lfm2_moe", "glm4_moe", "glm5_next_text", "qwen4_exp_text"],
 )
 def test_llama_cpp_applies_exactly_the_peft_expert_delta(arch, tmp_path):
     model, adapter = _peft_model(arch, tmp_path)
@@ -534,6 +553,120 @@ def test_gpt_oss_expert_names_map_to_the_expert_tensors():
         assert "gate_up_proj" not in leaf and "down_proj" not in leaf
         got = tensor_map.get_name(f"model.layers.1.{leaf}.weight", try_suffixes = (".weight",))
         assert got == f"blk.1.{want}.weight", (leaf, got)
+
+
+def _expert_peft(base, tmp_path, parameters, target_modules):
+    if not any(n.endswith(parameters[0]) for n, _ in base.named_parameters()):
+        pytest.skip("this transformers keeps the experts as modules")
+    model = get_peft_model(
+        base,
+        LoraConfig(
+            r = R,
+            lora_alpha = ALPHA,
+            target_modules = target_modules,
+            target_parameters = list(parameters),
+        ),
+    )
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "lora_" in name:
+                p.normal_(0, 0.5)
+    adapter = tmp_path / "adapter"
+    model.save_pretrained(adapter)
+    return model, adapter
+
+
+# `ffn = H` makes down_proj square: its orientation cannot come from the shapes.
+@pytest.mark.parametrize("ffn", [H, I], ids = ["square", "non_square"])
+@pytest.mark.parametrize("arch", ["granitemoe", "granitemoehybrid"])
+def test_granite_expert_lora_is_written_under_the_original_stack_names(tmp_path, arch, ffn):
+    import transformers
+
+    torch.manual_seed(0)
+    common = dict(
+        vocab_size = 128,
+        hidden_size = H,
+        intermediate_size = ffn,
+        num_hidden_layers = LAYERS,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        num_local_experts = E,
+        num_experts_per_tok = 2,
+    )
+    if arch == "granitemoe":
+        base = transformers.GraniteMoeForCausalLM(transformers.GraniteMoeConfig(**common))
+    else:
+        base = transformers.GraniteMoeHybridForCausalLM(
+            transformers.GraniteMoeHybridConfig(
+                shared_intermediate_size = 32,
+                layer_types = ["attention"] * LAYERS,
+                position_embedding_type = "rope",
+                **common,
+            )
+        )
+    names = [f"block_sparse_moe.experts.{stack}" for stack in ("gate_up_proj", "down_proj")]
+    model, adapter = _expert_peft(base, tmp_path, names, ["q_proj"])
+    tensors, config = _rewrite(model, adapter, tmp_path)
+    pairs, rest = defaultdict(dict), {}
+    for key, value in tensors.items():
+        m = re.search(
+            r"\.layers\.(\d+)\.block_sparse_moe\.(input|output)_linear\.(lora_[AB])\.weight$", key
+        )
+        if m is None:
+            rest[key] = value
+        else:
+            parameter = "gate_up_proj" if m.group(2) == "input" else "down_proj"
+            pairs[(int(m.group(1)), parameter)][m.group(3)] = value.double()
+    deltas = _peft_deltas(model)
+    assert len(deltas) == 2 * LAYERS and deltas.keys() == pairs.keys()
+    for at, want in deltas.items():
+        got = _llama_cpp_delta(
+            pairs[at]["lora_A"], pairs[at]["lora_B"], float(config["lora_alpha"])
+        )
+        assert want.abs().max() > 1e-2
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6, msg = str(at))
+    assert rest and all(".experts." not in key for key in rest)
+
+
+@pytest.mark.parametrize("latent", [None, 32])
+def test_nemotron_h_expert_lora_is_split_per_expert_without_a_gate(tmp_path, latent):
+    transformers = pytest.importorskip("transformers")
+    if not hasattr(transformers, "NemotronHConfig"):
+        pytest.skip("this transformers has no Nemotron-H")
+    torch.manual_seed(0)
+    base = transformers.NemotronHForCausalLM(
+        transformers.NemotronHConfig(
+            vocab_size = 128,
+            hidden_size = H,
+            layers_block_type = ["attention", "moe"],
+            num_attention_heads = 2,
+            num_key_value_heads = 1,
+            head_dim = 32,
+            intermediate_size = 96,
+            n_routed_experts = E,
+            n_shared_experts = 1,
+            num_experts_per_tok = 2,
+            moe_intermediate_size = I,
+            moe_shared_expert_intermediate_size = 32,
+            moe_latent_size = latent,
+        )
+    )
+    names = [f"mixer.experts.{stack}" for stack in ("up_proj", "down_proj")]
+    model, adapter = _expert_peft(base, tmp_path, names, ["q_proj"])
+    tensors, config = _rewrite(model, adapter, tmp_path)
+    parts = {}
+    for key, value in tensors.items():
+        m = re.search(r"\.layers\.1\.mixer\.experts\.(\d+)\.(\w+)\.(lora_[AB])\.weight$", key)
+        if m is not None:
+            parts[(m.group(2), int(m.group(1)), m.group(3))] = value.double()
+    assert len(parts) == 2 * E * 2
+    deltas = _peft_deltas(model)
+    assert sorted(deltas) == [(1, "down_proj"), (1, "up_proj")]
+    for (_, leaf), want in deltas.items():
+        a, b = (torch.stack([parts[(leaf, e, k)] for e in range(E)]) for k in ("lora_A", "lora_B"))
+        got = _llama_cpp_delta(a, b, float(config["lora_alpha"]))
+        assert want.abs().max() > 1e-2
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6, msg = leaf)
 
 
 def _gemma4_peft(tmp_path, stacks):

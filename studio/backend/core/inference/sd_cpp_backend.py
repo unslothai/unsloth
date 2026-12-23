@@ -733,6 +733,22 @@ def sd_cpp_lists_accelerator_device(binary: Optional[str]) -> bool:
     return accelerator_verdict_keeps_gpu(sd_cpp_accelerator_device_verdict(binary))
 
 
+def h3_gpu_build_expected(binary: Optional[str], accelerator: str) -> bool:
+    """Whether a MiniMax-H3 load can be expected to render on the GPU, before anything is installed: the installed
+    build lists one, or the pinned release ships ``accelerator`` for this host. Unknown is False."""
+    if binary is None:
+        import platform
+        return bool(
+            _installer_module().pinned_release_ships(
+                system = platform.system(), machine = platform.machine(), accelerator = accelerator
+            )
+        )
+    if _tree_installing:
+        return False
+    with _tree_reader(binary):
+        return sd_cpp_accelerator_device_verdict(binary) is True
+
+
 def accelerator_verdict_keeps_gpu(verdict: Optional[bool]) -> bool:
     """ "Could not tell" keeps the GPU: an unreadable probe is not evidence of no accelerator."""
     return True if verdict is None else verdict
@@ -5689,7 +5705,7 @@ class SdCppDiffusionBackend:
     @holds_inference
     def _generate_on_replicas(self, pool: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
         # Held while queued too, as a render waiting on _generate_lock is on the one-server path.
-        return pool.run(kwargs)
+        return pool.run_batch(kwargs)
 
     def _start_replica(self, pool: Any, lane: Any, mmap: bool) -> "_SdCppReplicaLane":
         """Start one more sd-server for ``pool``'s load, masked to ``lane``'s card, and the lane backend driving it."""
@@ -6430,6 +6446,17 @@ class SdCppDiffusionBackend:
             gen.eta_seconds = _estimate_eta(gen.total_steps, gen.step, gen.first_step_at, now)
 
     def generate_progress(self) -> dict[str, Any]:
+        pool = getattr(self, "_replicas", None)
+        split = pool.split_progress() if pool is not None else None
+        if split is not None and split[1] > 0:
+            step, steps, since = split
+            return {
+                "active": True,
+                "step": step,
+                "total_steps": steps,
+                "fraction": min(step / steps, 1.0),
+                "eta_seconds": _estimate_eta(steps, step, since, time.time()),
+            }
         gen = self._gen
         if gen is None or gen.total_steps <= 0:
             # A render on a card replica when the primary is idle.

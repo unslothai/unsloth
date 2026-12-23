@@ -101,8 +101,9 @@ def test_kill_switch_keeps_dflash_alone(monkeypatch, tmp_path, moe):
     assert "--spec-draft-adaptive" not in flags
 
 
-def test_muse_cuda_auto_chains_by_default(monkeypatch, tmp_path):
-    backend, flags = _flags(monkeypatch, tmp_path)
+@pytest.mark.parametrize("backend_kind", ["cuda", "rocm"])
+def test_muse_auto_chains_by_default(monkeypatch, tmp_path, backend_kind):
+    backend, flags = _flags(monkeypatch, tmp_path, backend_kind = backend_kind)
     assert _spec_type(flags) == "ngram-mod,draft-dflash"
     assert _depth(flags) == 7
     assert flags[flags.index("--spec-ngram-mod-n-max") + 1] == "64"
@@ -113,7 +114,7 @@ def test_switch_name():
     assert lc._DFLASH_NGRAM_CHAIN_ENV == CHAIN_ENV
 
 
-@pytest.mark.parametrize("backend_kind", ["rocm", "vulkan", "metal", "unified", "sycl"])
+@pytest.mark.parametrize("backend_kind", ["vulkan", "metal", "unified", "sycl"])
 def test_default_stays_off_on_unmeasured_backends(monkeypatch, tmp_path, backend_kind):
     _backend, flags = _flags(monkeypatch, tmp_path, backend_kind = backend_kind)
     _assert_no_chain(flags)
@@ -213,7 +214,7 @@ def test_chain_predicate(raw, default, dense, spilled, split, expected):
         (True, "muse-glimmer", "cuda", True, True),
         (False, "muse-glimmer", "cuda", True, False),
         (True, "qwen3", "cuda", True, False),
-        (True, "muse-glimmer", "rocm", True, False),
+        (True, "muse-glimmer", "rocm", True, True),
         (True, "muse-glimmer", "vulkan", True, False),
         (True, "muse-glimmer", "metal", True, False),
         (True, "muse-glimmer", "unified", True, False),

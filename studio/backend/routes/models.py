@@ -1834,14 +1834,17 @@ async def get_model_config(
             selected_snapshot = prefer_local_cache and inspection_target != model_name
             bnb_4bit = False
             config_read = False
+            num_params = None
             # Raw config.json of the target the worker loads: declarative fields only, never a repo's auto_map.
             try:
+                from utils.models.training_defaults import language_model_params
                 from utils.transformers_version import _load_config_json
                 from types import SimpleNamespace
 
                 _cfg = _load_config_json(inspection_target, hf_token = hf_token)
                 if isinstance(_cfg, dict):
                     config_read = True
+                    num_params = language_model_params(_cfg)
                     quant = _cfg.get("quantization_config")
                     bnb_4bit = (
                         isinstance(quant, dict)
@@ -1887,6 +1890,7 @@ async def get_model_config(
                 is_audio = audio_type is not None,
                 is_embedding = is_embedding,
                 is_decision = is_decision,
+                num_params = num_params,
             )
             logger.info(
                 f"Model config result for {model_name}: is_vision={is_vision}, is_embedding={is_embedding}, audio_type={audio_type}, audio_type_known={audio_type_definitive}, is_lora={is_lora}, max_position_embeddings={max_position_embeddings}"

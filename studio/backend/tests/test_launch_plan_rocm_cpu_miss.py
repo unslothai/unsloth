@@ -46,16 +46,23 @@ def _env(plans, cid):
     return row.get("env_added") or {}
 
 
-@pytest.mark.parametrize("model", ["qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs"])
-def test_cpu_miss_and_kv_lend_coexist(plans, model):
-    env = _env(plans, CELL % model)
+def test_switch_turns_it_on_beside_kv_lend(plans):
+    env = _env(plans, CELL % "qwen4_35b_a3b_q4kxl" + "_on")
     assert env.get("LLAMA_KV_LEND") == "20480", env
     assert env.get("LLAMA_MOE_CPU_MISS") == "1", env
     assert env.get("GGML_HIP_CPU_EXPERTS") == "1", env
 
 
-@pytest.mark.parametrize("suffix", ["_nofix", "_off"])
-def test_cpu_miss_stays_off_but_kv_lend_stays(plans, suffix):
-    env = _env(plans, CELL % "qwen4_35b_a3b_q4kxl" + suffix)
-    assert env.get("LLAMA_KV_LEND") == "20480", env
+@pytest.mark.parametrize(
+    "cell",
+    [
+        CELL % "qwen4_35b_a3b_q4kxl",
+        CELL % "qwen4_35b_a3b_iq3xxs",
+        CELL % "qwen4_35b_a3b_q4kxl" + "_on_nofix",
+    ],
+)
+def test_off_by_default_and_without_the_fix(plans, cell):
+    env = _env(plans, cell)
+    # UD-Q4_K_XL lends on this card, UD-IQ3_XXS does not.
+    assert env.get("LLAMA_KV_LEND") == ("20480" if "q4kxl" in cell else None), env
     assert "LLAMA_MOE_CPU_MISS" not in env and "GGML_HIP_CPU_EXPERTS" not in env, env
