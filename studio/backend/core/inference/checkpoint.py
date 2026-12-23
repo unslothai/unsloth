@@ -805,30 +805,27 @@ def fit_keeping_requests(
         return fitted, truncation
 
     def kept_with(kept: list[dict]) -> list[dict]:
-        try:
-            projected, block = _with_block(
-                messages, kept, budget, estimate_message = estimate_message
-            )
-        except Exception:  # noqa: BLE001 -- the turns are dropped either way
-            logger.warning("Keeping the dropped requests failed", exc_info = True)
-            return kept
+        projected, block = _with_block(messages, kept, budget, estimate_message = estimate_message)
         return projected if block else kept
 
-    projected = kept_with(fitted)
-    tokens = count_tokens(projected)
-    if tokens <= prompt_target:
-        return projected, {**truncation, "prompt_tokens_after": tokens}
-    # The oldest of the turns left make room for it.
-    shorter, truncated = fit(
-        messages,
-        **{
-            **kwargs,
-            "count_tokens": lambda kept: count_tokens(kept_with(kept)),
-            "sticky_dropped": truncation["dropped_messages"],
-        },
-    )
-    if truncated and truncated["fits"] and truncated["prompt_tokens_after"] <= prompt_target:
-        return kept_with(shorter), truncated
+    try:
+        projected = kept_with(fitted)
+        tokens = count_tokens(projected)
+        if tokens <= prompt_target:
+            return projected, {**truncation, "prompt_tokens_after": tokens}
+        # The oldest of the turns left make room for it.
+        shorter, truncated = fit(
+            messages,
+            **{
+                **kwargs,
+                "count_tokens": lambda kept: count_tokens(kept_with(kept)),
+                "sticky_dropped": truncation["dropped_messages"],
+            },
+        )
+        if truncated and truncated["fits"]:
+            return kept_with(shorter), truncated
+    except Exception:  # noqa: BLE001 -- e.g. a template without a system role; the cut itself is good
+        logger.warning("Keeping the dropped requests failed", exc_info = True)
     return fitted, truncation
 
 

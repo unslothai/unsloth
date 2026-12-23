@@ -3715,6 +3715,47 @@ def test_kept_requests_never_push_a_prompt_over_its_budget(newest, kept):
     assert ("<carried_forward>" in fitted[0]["content"]) is kept
 
 
+def test_a_saved_chat_with_an_archive_is_never_told_that_nothing_is_kept(monkeypatch):
+    from core.rag import conversation_archive
+
+    monkeypatch.setattr(conversation_archive, "can_archive", lambda thread_id: thread_id == "saved")
+    messages = _temporary_chat(*_LONG_CHAT) + [{"role": "user", "content": "And now?"}]
+
+    saved, truncation = _fit_temporary(messages, thread_id = "saved")
+    temporary, _ = _fit_temporary(messages, thread_id = "temporary")
+
+    assert truncation["dropped_messages"] > 0 and saved[0] is messages[0]
+    assert checkpoint._NOT_KEPT in temporary[0]["content"]
+
+
+def test_a_template_without_a_system_role_still_gets_the_plain_cut():
+    messages = _temporary_chat(*_LONG_CHAT)[1:] + [{"role": "user", "content": "And now?"}]
+
+    def strict_count(fitted):
+        if fitted and fitted[0]["role"] == "system":
+            raise RuntimeError("System role not supported")
+        return count(fitted)
+
+    fitted, truncation = _fit_temporary(messages, count_tokens = strict_count)
+
+    assert truncation["fits"] and truncation["dropped_messages"] > 0
+    assert fitted == messages[-len(fitted) :]
+
+
+def test_a_replayed_cut_is_counted_with_the_kept_requests():
+    messages = _temporary_chat(*_LONG_CHAT) + [{"role": "user", "content": "And now?"}]
+    fitted, truncation = _fit_temporary(messages)
+
+    _, replayed = _fit_temporary(
+        messages,
+        sticky_dropped = truncation["dropped_messages"],
+        sticky_is_checkpoint = False,
+        replay_only = True,
+    )
+
+    assert replayed["prompt_tokens_after"] == count(fitted)
+
+
 def test_an_unrelated_mention_of_instead_gets_no_special_priority():
     example = "Explain the word 'instead' in the introduction."
     fresh = ["Audit all incoming orders.", "Find missing receipts.", "Export totals."]
