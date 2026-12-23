@@ -253,6 +253,17 @@ def test_two_sources_that_disagree_are_both_quoted():
     assert "[2, character 0] Ferry fare: 94 euros" in text
 
 
+@pytest.mark.parametrize("gap", ["\n\n", "\n"], ids = ["short blocks", "one long block"])
+def test_a_heading_goes_with_the_passage_below_it_and_a_hashtag_does_not(gap):
+    lines = ["## Prices", "#Barbie was the word of the day.", "Ferry fare: 88 euros", FILLER * 20]
+    body = gap.join(lines)
+
+    record, prompts, _ = loop("What is the ferry fare?", [page(100, 0, body), *reads(8)])
+
+    text = shown(record, prompts[-1])[0]
+    assert "] ## Prices\nFerry fare: 88 euros" in text and "#Barbie" not in text
+
+
 def test_a_table_row_keeps_its_header():
     table = "| Route | Fare |\n| --- | --- |\n" + "\n".join(
         f"| Route{i} | {i * 7} |" for i in range(60)

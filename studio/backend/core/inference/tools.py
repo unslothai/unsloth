@@ -24510,7 +24510,8 @@ def _posix_tools_available() -> bool:
 
 # Dot-directory so `_snapshot_workdir_files` skips it and no phantom download card appears.
 _SPILL_DIR = ".unsloth_tool_output"
-_SPILL_KEEP = 20
+# Per chat. A long request's record still names its first files; the size of all is the real limit.
+_SPILL_KEEP = 200
 # Bounds disk use; the subprocess file-size limit does not apply to piped output.
 _SPILL_MAX_BYTES = 8 * 1024 * 1024
 
