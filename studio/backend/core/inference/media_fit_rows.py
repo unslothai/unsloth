@@ -31,17 +31,19 @@ _RADEON = {
     # R9700 32 GB: H3-Image in a PC with 30 GB (#25309), LTX-2.5 only in one with 121 GB (#25273).
     "gfx1201": {_H3_IMAGE: ((31.0, 29.0),), _LTX25: ((31.0, 110.0),)},
 }
+# Integrated GPUs that sit beside a card; the picker never offers these rows on shared memory.
+_INTEGRATED = frozenset("gfx90c gfx1035 gfx1036 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153".split())
 
 
 def _radeon_rows() -> dict:
+    """None on a PC with different cards: the one a load lands on may not be the one that was run."""
     from utils.hardware import hardware
     from utils.hardware.amd import amd_kfd_gpu_gfx_targets
 
-    rows: dict = {}
-    if hardware.IS_ROCM:
-        for chip in amd_kfd_gpu_gfx_targets() or ():
-            rows.update(_RADEON.get(chip, {}))
-    return rows
+    if not hardware.IS_ROCM:
+        return {}
+    chips = set(amd_kfd_gpu_gfx_targets() or ()) - _INTEGRATED
+    return _RADEON.get(chips.pop(), {}) if len(chips) == 1 else {}
 
 
 def measured_fit_tiers(nvidia: bool = False) -> dict[str, list[dict]]:

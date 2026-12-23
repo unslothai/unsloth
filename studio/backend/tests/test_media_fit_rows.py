@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 _BACKEND = Path(__file__).resolve().parents[1]
-_MAIN = (_BACKEND / "main.py").read_text(encoding="utf-8")
+_MAIN = (_BACKEND / "main.py").read_text(encoding = "utf-8")
 _GIB = 2**30 / 1e9
 _IMAGE = "minimaxai/minimax-h3-image"
 _LTX = "lightricks/ltx-2.5-diffusers"
@@ -31,13 +31,13 @@ def _route(nvidia: bool = True) -> dict:
     return namespace["_diffusers_offload_tiers"]()
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture(autouse = True)
 def _linux(monkeypatch):
     import utils.paths.path_utils as paths
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(paths, "_is_wsl", lambda: False)
-    monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", raising=False)
+    monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", raising = False)
 
 
 def test_the_system_route_publishes_the_measured_rows():
@@ -54,7 +54,6 @@ def test_the_system_route_publishes_the_measured_rows():
 @pytest.mark.parametrize("used_gib", [0.3, 1.0, 1.5])
 def test_the_load_admits_every_card_the_image_rows_offer(used_gib):
     import core.inference.diffusion_minimax_h3_image as h3i
-
     for tier in _route()[_IMAGE]:
         cards = [
             c
@@ -64,12 +63,12 @@ def test_the_load_admits_every_card_the_image_rows_offer(used_gib):
         for card in cards:
             host = tier["system_ram_gb"] * _GIB
             plan = h3i.plan_placement(
-                vram_gb=(card - used_gib) * _GIB,
-                host_gb=host,
-                dit_gb=h3i.dit_gb_for("int8"),
-                te_gb=h3i.te_gb_for("int8"),
-                inflight=h3i.stream_inflight(),
-                te_mapped=True,
+                vram_gb = (card - used_gib) * _GIB,
+                host_gb = host,
+                dit_gb = h3i.dit_gb_for("int8"),
+                te_gb = h3i.te_gb_for("int8"),
+                inflight = h3i.stream_inflight(),
+                te_mapped = True,
             )
             assert plan.te_mapped or plan.te_kept_on_host, card
             assert plan.host_need_gb <= host, card
@@ -78,7 +77,7 @@ def test_the_load_admits_every_card_the_image_rows_offer(used_gib):
 def test_unmeasured_hosts_keep_the_catalog_rows(monkeypatch):
     import utils.paths.path_utils as paths
 
-    assert _IMAGE not in _route(nvidia=False)
+    assert _IMAGE not in _route(nvidia = False)
     with monkeypatch.context() as m:
         m.setattr(sys, "platform", "win32")
         assert _IMAGE not in _route() and _LTX not in _route()
@@ -97,11 +96,16 @@ def test_radeon_cards_get_the_rows_of_their_own_chip(monkeypatch):
     for chips, expected in (
         (["gfx1200", "gfx1036"], {_IMAGE: (15.5, 27.0), _TURBO: (15.5, 27.0)}),
         (["gfx1201"], {_IMAGE: (31.0, 29.0), _LTX: (31.0, 110.0)}),
+        (["gfx1036", "gfx1201", "gfx1201"], {_IMAGE: (31.0, 29.0), _LTX: (31.0, 110.0)}),
         (["gfx1100"], {}),
+        (["gfx1100", "gfx1200"], {}),
+        (["gfx1200", "gfx1201"], {}),
+        (["gfx1200", ""], {}),
+        ([], {}),
         (None, {}),
     ):
-        monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda chips=chips: chips)
-        tiers = {k: v for k, v in _route(nvidia=False).items() if k in (_IMAGE, _TURBO, _LTX)}
+        monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda chips = chips: chips)
+        tiers = {k: v for k, v in _route(nvidia = False).items() if k in (_IMAGE, _TURBO, _LTX)}
         assert {k: (t["gpu_gb"], t["system_ram_gb"]) for k, (t,) in tiers.items()} == expected
         for (tier,) in tiers.values():
             assert tier["requires_dense_quant"] is False
@@ -111,7 +115,7 @@ def test_radeon_cards_get_the_rows_of_their_own_chip(monkeypatch):
 def test_a_failing_row_reader_keeps_the_video_rows(monkeypatch):
     import core.inference.media_fit_rows as rows
 
-    def broken(nvidia=False):
+    def broken(nvidia = False):
         raise OSError
 
     monkeypatch.setattr(rows, "measured_fit_tiers", broken)
@@ -123,4 +127,4 @@ def test_the_polled_route_never_imports_torch():
         "import sys; from core.inference.media_fit_rows import measured_fit_tiers as f;"
         "f(nvidia = True); assert 'torch' not in sys.modules"
     )
-    subprocess.run([sys.executable, "-c", code], cwd=_BACKEND, check=True, timeout=120)
+    subprocess.run([sys.executable, "-c", code], cwd = _BACKEND, check = True, timeout = 120)
