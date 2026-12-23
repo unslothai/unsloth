@@ -13,7 +13,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
   const latestScope = useRef(scope);
   latestScope.current = scope;
   const restored = useRef<string | null>(null);
-  const restoring = useRef<{ scope: string } | null>(null);
+  const restoring = useRef<{ scope: string; adding: File[] } | null>(null);
   const refused = useRef<File[]>([]);
   const shown = useCallback(
     () =>
@@ -50,8 +50,17 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
       save(key);
       return;
     }
-    if (restoring.current?.scope === scope) return;
-    const run = { scope };
+    const waitFor = (run: { adding: File[] }, adding: File[]) => {
+      run.adding = adding;
+      onRestoring(adding.length > 0);
+    };
+    if (restoring.current?.scope === scope) {
+      const { adding } = restoring.current;
+      const here = shown();
+      if (adding.length > 0) waitFor(restoring.current, adding.filter((file) => !here.some((other) => sameFile(other, file))));
+      return;
+    }
+    const run = { scope, adding: [] as File[] };
     restoring.current = run;
     const current = () => restoring.current === run && latestScope.current === scope;
     onRestoring(!draftFilesRead(key));
@@ -59,10 +68,19 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     refused.current = [];
     void draftFiles(key)
       .then((files) => {
+        window.clearTimeout(timer);
         if (!current()) return;
         const here = shown();
         const missing = files.filter((file) => !here.some((other) => sameFile(other, file)));
-        return Promise.all(missing.map((file) => composer.addAttachment(file).catch(() => void (current() && refused.current.push(file)))));
+        waitFor(run, missing);
+        return Promise.all(
+          missing.map((file) =>
+            composer
+              .addAttachment(file)
+              .catch(() => void (current() && refused.current.push(file)))
+              .then(() => current() && waitFor(run, run.adding.filter((other) => other !== file))),
+          ),
+        );
       })
       .finally(() => {
         window.clearTimeout(timer);
