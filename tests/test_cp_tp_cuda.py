@@ -14,6 +14,7 @@ import torch
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 STEPS, N_LAYERS = 4, 3
+_TORCH = tuple(int(part) for part in torch.__version__.split("+")[0].split(".")[:2])
 pytestmark = [
     pytest.mark.gpu,
     pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a CUDA GPU"),
@@ -23,12 +24,10 @@ _LAUNCH_ENV = re.compile(
 )
 
 
-def _share_cards(rank):
+def _share_cards():
     """Two or more ranks per card: NCCL refuses that, gloo has no all_to_all for CUDA tensors, so stage it on the host."""
     import torch.distributed as dist
 
-    os.environ["CUDA_VISIBLE_DEVICES"] = str(rank % int(os.environ["CP_TP_CARDS"]))
-    os.environ["LOCAL_RANK"] = "0"
     dist.init_process_group("gloo")
     exchange = dist.all_to_all_single
 
@@ -48,9 +47,9 @@ def _share_cards(rank):
 
 
 def _worker(ckpt, out, dtype, batch):
-    rank, world = int(os.environ.get("RANK", 0)), int(os.environ.get("WORLD_SIZE", 1))
-    if world > 1 and int(os.environ["CP_TP_CARDS"]) < world:
-        _share_cards(rank)
+    rank = int(os.environ.get("RANK", 0))
+    if os.environ.get("CP_TP_SHARED") == "1":
+        _share_cards()
     sys.path.insert(0, REPO)
     import unsloth
     from datasets import Dataset
@@ -135,7 +134,8 @@ def _run(
     **env,
 ):
     base = {k: v for k, v in os.environ.items() if not _LAUNCH_ENV.match(k)}
-    base["CP_TP_CARDS"] = str(torch.cuda.device_count())
+    count, mask = torch.cuda.device_count(), os.environ.get("CUDA_VISIBLE_DEVICES")
+    cards = mask.split(",")[:count] if mask else [str(i) for i in range(count)]
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -143,16 +143,17 @@ def _run(
     procs = []
     for rank in range(world):
         launch = {}
+        if world > count or world == 1:
+            launch["CUDA_VISIBLE_DEVICES"] = cards[rank % count]
         if world > 1:
-            launch = {
+            launch |= {
                 "RANK": str(rank),
-                "LOCAL_RANK": str(rank),
+                "LOCAL_RANK": "0" if world > count else str(rank),
                 "WORLD_SIZE": str(world),
                 "MASTER_ADDR": "127.0.0.1",
                 "MASTER_PORT": str(port),
+                "CP_TP_SHARED": str(int(world > count)),
             }
-        else:
-            launch["CUDA_VISIBLE_DEVICES"] = "0"
         with open(out / f"rank{rank}.log", "w") as log:
             command = [
                 sys.executable,
@@ -332,6 +333,8 @@ def test_cp_x_tp_fast_model_matches_one_gpu(
 ):
     if dtype == "bfloat16" and not torch.cuda.is_bf16_supported(including_emulation = False):
         pytest.skip(reason = "this GPU computes no bf16 (before Ampere)")
+    if "UNSLOTH_COMPILE_DISABLE" not in env and _TORCH < (2, 13):
+        pytest.skip(reason = "block compile under cp x tp needs torch 2.13 (BLOCK_COMPILE_TORCH)")
     out = tmp_path / "out"
     # torch crashes (SIGSEGV) gathering a CUDA DTensor over gloo: training is compared then, saving is not.
     saves = "fsdp" not in flag or torch.cuda.device_count() >= world
