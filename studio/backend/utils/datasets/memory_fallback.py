@@ -22,6 +22,10 @@ def is_disk_full(error) -> bool:
     )
 
 
+def is_read_only(error) -> bool:
+    return isinstance(error, OSError) and error.errno in _READ_ONLY
+
+
 def _in_memory(dataset):
     """The same rows without cache files, which is what makes datasets write its results to memory."""
     from datasets.table import InMemoryTable
@@ -40,7 +44,7 @@ def _cache_refused(dataset, error: OSError) -> bool:
         return True
     # A map function can hit an unreadable file of its own, which memory does not help.
     folder = os.path.dirname(dataset.cache_files[0]["filename"])
-    return error.errno in _READ_ONLY and os.path.dirname(str(error.filename)) == folder
+    return is_read_only(error) and os.path.dirname(str(error.filename)) == folder
 
 
 def fits_in_memory(size: int) -> bool:

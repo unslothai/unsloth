@@ -171,12 +171,7 @@ def test_json_rows_kept_in_memory_match_the_saved_ones(monkeypatch, tmp_path):
     row_chunks = json_rows._row_chunks
     monkeypatch.setattr(json_rows, "_row_chunks", lambda path: row_chunks(path, 2))
     kept = json_rows.json_rows_dataset(files, cache_dir = str(tmp_path / "cache"))
-
-    def full(*args, **kwargs):
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr(datasets.Dataset, "from_generator", full)
-    in_memory = json_rows.json_rows_dataset(files)
+    in_memory = json_rows.json_rows_in_memory(files)
     assert in_memory.features == kept.features and in_memory.to_list() == kept.to_list()
 
 
@@ -255,6 +250,31 @@ def test_a_cache_that_became_read_only_still_prepares_the_rows(monkeypatch, load
         assert _train_rows(load("file")) == (["2+2?"], [])
     finally:
         folder.chmod(0o755)
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EROFS])
+def test_json_rows_load_without_any_writable_cache(monkeypatch, load, code):
+    def refuse(*args, **kwargs):
+        raise OSError(code, "refused")
+
+    monkeypatch.setattr(datasets.Dataset, "from_generator", refuse)
+    assert load("dates")["when"][:] == ["2024-01-01T00:00:00"]
+    monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: 0)
+    with pytest.raises(OSError, match = "refused"):
+        load("dates")
+
+
+def test_a_data_file_in_a_subfolder_is_loaded_in_place(monkeypatch, load, tmp_path):
+    folder = tmp_path / "saved"
+    state = folder / "state.json"
+    [shard] = folder.glob("data-*.arrow")
+    (folder / "shards").mkdir()
+    shard.rename(folder / "shards" / shard.name)
+    state.write_text(
+        state.read_text(encoding = "utf-8").replace('"data-', '"shards/data-'), encoding = "utf-8"
+    )
+    monkeypatch.setattr(saved, "_can_write", lambda folder: False)
+    assert load("saved")["text"][:] == ["2+2?"]
 
 
 def test_an_error_of_the_map_function_is_not_retried(load):

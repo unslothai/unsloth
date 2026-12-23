@@ -37,8 +37,11 @@ def _writable_view(path: Path) -> Path:
         splits = json.loads((path / "dataset_dict.json").read_text(encoding = "utf-8"))["splits"]
     if all(_can_write(path / split) for split in splits):
         return path
-    # "../name/train" can stay inside this folder yet leave the view for another dataset's.
-    if not all(_stays_below(entry) for entry in [*splits, *_data_files(path, splits)]):
+    # save_to_disk never writes these. "../name/train" can stay inside this folder yet leave the view for another
+    # dataset's, and the view holds no subfolders beside the splits.
+    if any(Path(split).anchor or ".." in Path(split).parts for split in splits) or any(
+        name in ("", "..") or Path(name).name != name for name in _data_files(path, splits)
+    ):
         return path
     from utils.datasets.cache_safe import studio_datasets_cache
 
@@ -65,10 +68,6 @@ def _data_files(path: Path, splits) -> list[str]:
         json.loads((path / split / "state.json").read_text(encoding = "utf-8")) for split in splits
     ]
     return [str(file["filename"]) for state in states for file in state["_data_files"]]
-
-
-def _stays_below(entry: str) -> bool:
-    return not Path(entry).anchor and ".." not in Path(entry).parts
 
 
 def _can_write(folder: Path) -> bool:

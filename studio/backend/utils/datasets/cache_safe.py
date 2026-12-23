@@ -145,10 +145,19 @@ def _json_rows_rebuild(files, kwargs):
     """Rows as ``json`` parses them: one schema across rows, and date strings kept as written."""
     from functools import partial
 
-    from utils.datasets.json_rows import json_rows_dataset
+    from datasets.exceptions import DatasetGenerationError
+    from utils.datasets.json_rows import json_rows_dataset, json_rows_in_memory
+    from utils.datasets.memory_fallback import fits_in_memory, is_disk_full, is_read_only
 
     rebuild = partial(json_rows_dataset, files)
-    return _load_with_cache_retries(rebuild, (), {"cache_dir": kwargs.get("cache_dir")})
+    try:
+        return _load_with_cache_retries(rebuild, (), {"cache_dir": kwargs.get("cache_dir")})
+    except (OSError, DatasetGenerationError) as error:
+        refused = any(is_disk_full(e) or is_read_only(e) for e in (error, error.__cause__))
+        if not refused or not fits_in_memory(sum(os.path.getsize(path) for path in files)):
+            raise
+        logger.warning("Could not save prepared rows (%s); keeping them in memory", error)
+        return json_rows_in_memory(files)
 
 
 def _load_with_cache_retries(load_dataset, args, kwargs):
