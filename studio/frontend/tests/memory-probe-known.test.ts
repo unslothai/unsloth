@@ -174,4 +174,14 @@ test("a fast monitor poll does not join a pending fetch on the 10 s GPU cache", 
   requests[1].resolve(Response.json({ memory: { available_gb: 18 } }));
   assert.equal((await monitor)?.memory.available_gb, 18);
   assert.equal(await sharer, await monitor);
+  // A fresh scalar snapshot still cannot substitute for a driver timeline.
+  const plain = system.fetchSystemInfo({force:true, gpuMaxAgeMs:1000});
+  const meter = system.fetchSystemInfo({powerHistory:true, gpuMaxAgeMs:1000});
+  assert.equal(requests.length, 3);
+  requests[2].resolve(Response.json({memory:{available_gb:18}}));
+  await plain;
+  await Promise.resolve();
+  assert.equal(requests[3].url, "/api/system?gpu_power_history=true&gpu_max_age=1");
+  requests[3].resolve(Response.json({gpu_power_history:[[1200, 340]]}));
+  assert.deepEqual((await meter)?.gpu_power_history, [[1200, 340]]);
 });

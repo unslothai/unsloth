@@ -169,7 +169,7 @@ export function price(p: Plan, t: number) {
   const r = p.rates[z];
   return r === "" ? null : Number(r.replace(",", "."));
 }
-export type Sample = { t: number; cpuStamp?: number; cpuAge?: number; mono?: number; zone?: number; cpu: number | null; gpu: number | null };
+export type Sample = { gpuTrace?: [number, number][]; t: number; cpuStamp?: number; cpuAge?: number; mono?: number; zone?: number; cpu: number | null; gpu: number | null };
 export type RequestWindow = {
   start: number;
   end: number;
@@ -227,9 +227,40 @@ type Deferred = {
   edits: PlanChange[];
 };
 
-function integral(points: Point[], left: number, right: number) {
+// Driver timestamps are translated once in the collector. Only replace a
+// complete interval, including any tail left by the slower CPU clock.
+function gpuHistory(sequence: Sample[], from: number) {
+  const end = sequence[sequence.length - 1];
+  const trace = end.gpuTrace;
+  if (!Array.isArray(trace) || trace.length < 2 || trace.length > 512 ||
+      sequence.some(v => v.gpu == null)) return null;
+  let previous = -Infinity;
+  const points: Point[] = [];
+  for (const pair of trace) {
+    if (!Array.isArray(pair) || pair.length !== 2) return null;
+    const [at, watts] = pair;
+    if (!Number.isFinite(at) || !Number.isFinite(watts) || watts < 0 ||
+        at <= previous || at > end.t + 500) return null;
+    if (at <= from) points.length = 0;
+    else if (!points.length || at - previous > 500) return null;
+    previous = at;
+    points.push({at, watts});
+    if (at >= end.t) break;
+  }
+  if (previous <= from || end.t - previous > 500) return null;
+  // Retain a fallback for the unsettled tail if the driver disappears.
+  // Durable request boundaries use integer milliseconds. A fractional cut
+  // would disagree with the rounded group end and reopen a running request.
+  const through = Math.floor(Math.min(previous, end.t));
+  if (through <= from) return null;
+  if (previous < end.t) points.push({at:end.t, watts:end.gpu});
+  return {points, through};
+}
+
+function integral(points: Point[], left: number, right: number, scan?: { index: number }) {
   let wh = 0, cursor = left;
-  for (let i = 1; i < points.length && cursor < right; i++) {
+  for (let i = scan?.index ?? 1; i < points.length && cursor < right; i++) {
+    if (scan) scan.index = i;
     const a = points[i-1], b = points[i];
     if (b.at <= cursor) continue;
     if (a.at > cursor) return null;
@@ -439,7 +470,9 @@ export function record(
   });
   const sequence = held && held.t > a.t && held.t < z.t ? [a, held, z] : [a, z];
   const cpu = joinPoints(carry?.cpu, sequence.map(observeCpu));
-  const gpu = joinPoints(carry?.gpu, sequence.map(v => ({at: v.t, watts:v.gpu})));
+  const history = gpuHistory(sequence, from);
+  const gpuScan = {index: 1};
+  const gpu = history?.points ?? joinPoints(carry?.gpu, sequence.map(v => ({at: v.t, watts:v.gpu})));
   if (carry) {
     edits = [...carry.edits, ...edits];
     const seen = new Set(requests.map(q => q.id));
@@ -450,8 +483,9 @@ export function record(
     cpuTo - cpuFrom <= 15000 && cpuTo > from && cpuTo >= z.t - 8000;
   // Wait for a real endpoint instead of stretching two seconds of package
   // power across a three-second poll. Keep GPU bends and request boundaries.
-  const cut = validCpu && usesCpu && sameEpoch && dt <= 15000 && elapsed <= 15000
-    ? Math.min(cpuTo, z.t) : z.t;
+  const cut = sameEpoch && dt <= 15000 && elapsed <= 15000
+    ? Math.min(validCpu && usesCpu ? cpuTo : z.t, history?.through ?? z.t)
+    : z.t;
   delete b[deferred];
   if (sameEpoch && dt <= 15000 && elapsed <= 15000) {
     b.cpuOffset = stamped ? anchor.offset : undefined;
@@ -589,7 +623,7 @@ export function record(
     const plan = edits.find(edit => l < edit.at)?.before ?? p;
     const signature = meterKey(plan);
     const rate = price(plan, l);
-    const gpuWh = integral(gpu,l,r);
+    const gpuWh = integral(gpu,l,r,gpuScan);
     const cpuWh = freshCpu ? integral(cpu,l,r) : null;
     const gpuKwh = gpuWh == null ? null : gpuWh * (elapsed / dt) / 1000;
     const cpuKwh = cpuWh == null ? null : cpuWh * (stamped ? 1 : elapsed / dt) / 1000;

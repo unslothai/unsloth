@@ -46,7 +46,8 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   }});
   t.mock.method(Date,"now",()=>now);
   t.mock.method(performance,"now",()=>now);
-  const stubs = `export const {useEffect,fetchSystemInfo,getApiMonitor}=globalThis.fixtures;
+  const stubs = `export const {useEffect,getApiMonitor}=globalThis.fixtures;
+    export const fetchSystemInfo=opts=>globalThis.fixtures.fetchSystemInfo(opts);
     export const getEnergyMonitor=cursor=>globalThis.fixtures.getEnergyMonitor(cursor);`;
   const store = `import {createStore} from "${import.meta.resolve("zustand/vanilla")}";
     export function create(init){const d=createStore(init);return Object.assign(f=>f(d.getState()),d)}`;
@@ -400,5 +401,24 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
       assert.equal(s.seconds,15);
       assert.ok(Math.abs(s.kwh-1500/3600000)<1e-12);
     } finally {fixtures.getEnergyMonitor=old;}
+  });
+  await t.test("the collector translates driver time and catches a burst between polls", async () => {
+    const old = fixtures.fetchSystemInfo;
+    const api = fixtures.getEnergyMonitor;
+    const skew = 3600000;
+    try {
+      fixtures.fetchSystemInfo = async opts => {
+        const base = await old(opts);
+        return {...base, gpu_power_history: Array.from({length:13}, (_,i) =>
+          [now+skew-3000+i*250,i>=4 && i<=8 ? 340 : 100])};
+      };
+      fixtures.getEnergyMonitor = async () => ({...await api(),server_time:(now+skew)/1000});
+      await reset(now, "gpu");
+      entries = [{...reply, id:"burst", completion_tokens:100,
+        started_at:(now+skew+1000)/1000, finished_at:(now+skew+2000)/1000}];
+      await advance();
+      assert.equal(state().history.generation.tokens,100);
+      assert.ok(Math.abs(state().history.generation.gpu - 340/3600000)<1e-12);
+    } finally {fixtures.fetchSystemInfo=old;fixtures.getEnergyMonitor=api;}
   });
 });

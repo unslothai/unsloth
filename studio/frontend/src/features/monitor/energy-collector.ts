@@ -169,7 +169,9 @@ function collect() {
         try {
           const d = usePower.getState();
           if (!d.plan.enabled) return;
-          const system = await fetchSystemInfo({ force: true, gpuMaxAgeMs: 1000 });
+          const system = await fetchSystemInfo({
+            force: true, gpuMaxAgeMs: 1000, powerHistory: d.plan.mode !== "cpu",
+          });
           const measured = Date.now(), mono = performance.now();
           if (cancelled) return;
           // Read the cursor after the sensor boundary so a slow sensor cannot
@@ -220,6 +222,13 @@ function collect() {
           const offset = measured + (performance.now() - mono) / 2 - serverNow;
           const jump = serverOffset != null && Math.abs(offset - serverOffset) > 2000;
           if (api && (serverOffset == null || jump)) serverOffset = offset;
+          const history = system?.gpu_power_history;
+          if (!jump && serverOffset != null && devices.length === 1 && d.plan.mode !== "cpu" &&
+              Array.isArray(history) && history.length <= 512 &&
+              history.every(pair => Array.isArray(pair) && pair.length === 2)) {
+            const shift = serverOffset;
+            sample.gpuTrace = history.map(([at, watts]) => [at + shift, watts]);
+          }
           const serverBefore = lastServer || serverNow - (measured - (previous?.t ?? measured));
           const uncertain = !api || api.logging_enabled === false || jump ||
             api.partial === true || legacy !== !!api.legacy ||

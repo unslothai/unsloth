@@ -784,3 +784,86 @@ test("a token cannot be replayed into the ledger after deletion or a stale legac
   ]);
   assert.equal(total(h,"Today","s",t).tokens,0);
 });
+// The two /system snapshots both see idle, but the driver observed a short burst.
+test("price the GPU burst inside a single poll and split tariff at the real boundary", () => {
+  const b = book();
+  const plan = { ...p, mode: "gpu" as const };
+  const at = t - 1500;
+  const gpuTrace: [number, number][] = Array.from({length: 13}, (_, i) =>
+    [at + i * 250, i >= 4 && i <= 8 ? 340 : 40]);
+  const start = {...sample(at), gpu:40};
+  const end = {...sample(at + 3000), gpu:40, gpuTrace};
+  record(b, plan, start, end, "s", [
+    {start:t-500,end:t+500,done:true,tokens:100, id:"r"},
+  ]);
+  assert.ok(Math.abs(b.generation.gpu - 340 / 3600000) < 1e-12);
+  const cost = 340 * (2 + 9.5) / 2 / 3600000;
+  assert.ok(Math.abs(b.generation.cost - cost) < 1e-12);
+  assert.ok(Math.abs(perThousand(b.generation)! - cost * 10) < 1e-12);
+  assert.ok(Math.abs(b.days[day(t)].sum.gpu - (40*3+300*1.25)/3600000) < 1e-12);
+  assert.equal(JSON.stringify(b).includes("gpuTrace"), false);
+});
+
+test("a stale, corrupt or incomplete GPU trace falls back to the existing endpoints", () => {
+  for (const trace of [
+    [], [[-1000, 40],[-750, 400]], [[0, 40],[1500, 400],[3000, 40]],
+    [[0, 40],[250, 400],[240, 40]], [[0, -4],[250, 400],[500, 40]],
+    [[0, 40],[250, NaN],[500, 40]], [[0, 40],[250, Infinity],[500, 40]],
+  ]) {
+    const b = book();
+    const gpuTrace = trace.map(([dt,w]):[number,number] => [t+dt,w]);
+    const end = {...sample(t+500), gpu:60, gpuTrace};
+    record(b, p, {...sample(t),gpu:40}, end, "s", []);
+    assert.ok(Math.abs(b.days[day(t)].sum.gpu - 25/3600000) < 1e-12);
+  }
+});
+
+test("overlapping history through a deferred CPU boundary does not count a peak twice", () => {
+  const b = book();
+  const one = {...sample(t),gpu:40,cpuStamp:t, cpuAge:0};
+  const gpuTrace: [number, number][] = Array.from({length:25}, (_,i) =>
+    [t+i*250,i===10 ? 340 : 40]);
+  const two = {...sample(t+3000),gpu:40,cpuStamp:t+2000,cpuAge:1000,gpuTrace:gpuTrace.slice(0,13)};
+  const three = {...sample(t+6000),gpu:40,cpuStamp:t+6000,cpuAge:0,gpuTrace};
+  const reply = {id:"one",start:t+2250,end:t+2750,done:true,tokens:60};
+  record(b,p,one,two,"s",[reply]);
+  record(b,p,two,three,"s",[]);
+  const s=b.days[day(t)].sum;
+  assert.ok(Math.abs(s.gpu - (40*6+300*0.25)/3600000) < 1e-12);
+  assert.ok(Math.abs(b.generation.gpu - (40*0.5+300*0.25)/3600000) < 1e-12);
+  assert.equal(s.tokens,60);
+});
+
+test("an unsettled GPU tail waits for real readings without losing the completion", () => {
+  const b = book();
+  const plan = {...p, mode:"gpu" as const};
+  const trace = (n: number): [number, number][] => Array.from({length:n}, (_,i) =>
+    [t+i*250,i===12 ? 340 : 40]);
+  const first = {...sample(t),gpu:40};
+  const second = {...sample(t+3000),gpu:40,gpuTrace:trace(12)};
+  const third = {...sample(t+6000),gpu:40,gpuTrace:trace(25)};
+  record(b,plan,first,second,"s",[
+    {id:"r", start:t+2500,end:t+3000,tokens:40,done:true},
+  ]);
+  assert.equal(b.last,t+2750);
+  assert.equal(b.generation.tokens,0);
+  record(b,plan,second,third,"s",[]);
+  assert.equal(b.generation.tokens,40);
+  assert.ok(Math.abs(b.generation.gpu - (40*.5+300*.125)/3600000)<1e-12);
+  assert.equal(b.days[day(t)].sum.seconds,6);
+});
+
+test("fractional driver stamps do not reopen a running group on every poll", () => {
+  const b = book();
+  const plan = {...p, mode: "gpu" as const};
+  const point = (ms: number) => ({
+    ...sample(t+ms), gpu:300,
+    gpuTrace:Array.from({length: 32}, (_,i):[number,number] => [t+ms-7999.75+i*250,300]),
+  });
+  const reply={id:"r", start:t+500, end:t+3000, done:false, tokens:0};
+  record(b,plan,point(0),point(3000),"s",[reply]);
+  record(b,plan,point(3000),point(6000),"s",[{...reply,end:t+5500,done:true,tokens:50}]);
+  assert.equal(b.generation.seconds,5);
+  assert.equal(b.generation.incomplete,false);
+  assert.equal(b.days[day(t)].sum.pricedTokens,50);
+});
