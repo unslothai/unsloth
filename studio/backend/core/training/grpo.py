@@ -39,6 +39,10 @@ class GRPOConfigError(ValueError):
     """A GRPO request the worker cannot run; the route turns it into a 400."""
 
 
+class EmptyPromptError(GRPOConfigError):
+    """One row without a prompt: it is left out, not a reason to refuse the dataset."""
+
+
 # ---------------------------------------------------------------- answer extraction
 
 
@@ -616,6 +620,57 @@ def _turn_keys(dataset, columns, wanted) -> set:
     return found
 
 
+class _Row:
+    """One example of a batch. A column is decoded only when read, so an unused image column costs nothing."""
+
+    __slots__ = ("batch", "index")
+
+    def __init__(self, batch, index: int):
+        self.batch, self.index = batch, index
+
+    def __getitem__(self, name):
+        return self.batch[name][self.index]
+
+    def get(
+        self,
+        name,
+        default = None,
+    ):
+        return self[name] if name in self.batch else default
+
+
+def map_rows(dataset, rows_of, features: dict, empty: type, desc: str):
+    """dataset.map over single examples, each giving a list of rows. Examples that raise `empty` are left out; the
+    schema is fixed because a batch can come out with no rows at all."""
+    from datasets import Features
+
+    columns = list(dataset.column_names)
+
+    def _batch(batch, indices):
+        out = {name: [] for name in features}
+        for index in range(len(indices)):
+            try:
+                rows = rows_of(_Row(batch, index))
+            except empty:
+                continue
+            for row in rows:
+                for name, column in out.items():
+                    column.append(row[name])
+        return out
+
+    mapped = dataset.map(
+        _batch,
+        batched = True,
+        with_indices = True,
+        remove_columns = columns,
+        desc = desc,
+        features = Features(features),
+    )
+    if len(dataset) and not len(mapped):
+        raise empty("No row is left to train on: the prompt or a response is empty in every row.")
+    return mapped
+
+
 def _reasoning_message_features(dataset, columns):
     if not _turn_keys(dataset, columns, _REASONING_KEYS):
         return None
@@ -651,10 +706,12 @@ def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
             messages.pop()
         if not messages:
             raise GRPOConfigError("A prompt row holds only assistant messages.")
+        if not any(m["content"].strip() for m in messages):
+            raise EmptyPromptError("A prompt row is empty.")
     else:
         text = _content_text(value).strip()
         if not text:
-            raise GRPOConfigError("A prompt row is empty.")
+            raise EmptyPromptError("A prompt row is empty.")
         messages = [{"role": "user", "content": text}]
     if system_prompt and messages[0]["role"] != "system":
         messages = [{"role": "system", "content": system_prompt}] + messages
@@ -827,17 +884,17 @@ def build_prompt_dataset(
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         return out
 
-    mapping_kwargs = {}
-    message_features = _reasoning_message_features(dataset, [prompt_col])
-    if message_features is not None:
-        from datasets import Features, Value
+    from datasets import Value
 
-        output_features = {"prompt": message_features}
-        if answer_col is not None or answer_from_messages:
-            output_features["answer"] = Value("string")
-        mapping_kwargs["features"] = Features(output_features)
-    mapped = dataset.map(
-        _row, remove_columns = columns, desc = "Building GRPO prompts", **mapping_kwargs
+    text = Value("string")
+    features = {
+        "prompt": _reasoning_message_features(dataset, [prompt_col])
+        or [{"role": text, "content": text}]
+    }
+    if answer_col is not None or answer_from_messages:
+        features["answer"] = text
+    mapped = map_rows(
+        dataset, lambda row: [_row(row)], features, EmptyPromptError, "Building GRPO prompts"
     )
     selector = choice or pair or prompt_col
     return mapped, selector, answer_col or (prompt_col if answer_from_messages else None)

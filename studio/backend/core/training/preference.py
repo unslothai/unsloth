@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from contextlib import contextmanager
 from typing import Any, Iterable, Optional
 
@@ -21,6 +22,7 @@ from .grpo import (
     _reasoning_message_features,
     _row_system_prompt,
     _turn_keys,
+    map_rows,
 )
 
 METHODS = ("dpo", "orpo", "kto")
@@ -40,6 +42,10 @@ _FALSE = frozenset({"false", "0", "no", "n", "bad", "undesirable", "rejected", "
 
 class PreferenceConfigError(ValueError):
     """A preference request the worker cannot run; shown to the user as the run's error."""
+
+
+class EmptyRowError(PreferenceConfigError):
+    """One row with an empty prompt or response: it is left out, not a reason to refuse the dataset."""
 
 
 def method_label(method: Optional[str]) -> str:
@@ -338,6 +344,7 @@ def _messages(value: Any) -> Optional[list[dict]]:
 
 
 def _is_empty(message: dict) -> bool:
+    """No text (missing or only whitespace) and no tool call."""
     return not message["content"].strip() and not message.get("tool_calls")
 
 
@@ -346,16 +353,36 @@ def _prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
     if messages is None:
         text = _content_text(value).strip()
         if not text:
-            raise PreferenceConfigError("A prompt row is empty.")
+            raise EmptyRowError("A prompt row is empty.")
         messages = [{"role": "user", "content": text}]
+    elif all(map(_is_empty, messages)):
+        raise EmptyRowError("A prompt row is empty.")
     if system_prompt and messages[0]["role"] != "system":
         messages = [{"role": "system", "content": system_prompt}] + messages
     return messages
 
 
+_TRANSCRIPT_TURN = re.compile(r"(?:^|\n\n)(Human|Assistant):[ \t]*")
+
+
+def _conversation(value: Any) -> Optional[list[dict]]:
+    """Chat turns, also from the plain "Human: ... Assistant: ..." text of HH-RLHF."""
+    if not isinstance(value, str):
+        return _messages(value)
+    parts = _TRANSCRIPT_TURN.split(value.strip())
+    if len(parts) < 5 or parts[0] or parts[1] != "Human":
+        return None
+    if parts[-2] == "Human":
+        raise EmptyRowError("A transcript ends without a reply.")
+    return [
+        {"role": "user" if who == "Human" else "assistant", "content": text.strip()}
+        for who, text in zip(parts[1::2], parts[2::2])
+    ]
+
+
 def _split_conversation(value: Any) -> tuple[Optional[list[dict]], list[dict]]:
     """A response column that holds the whole conversation: (prompt turns, final assistant reply)."""
-    messages = _messages(value)
+    messages = _conversation(value)
     if messages is None:
         return None, _assistant(_content_text(value))
     if messages[-1]["role"] != "assistant":
@@ -413,7 +440,7 @@ def _shared_prefix_row(
         )
     chosen, rejected = chosen_messages[shared:], rejected_messages[shared:]
     if _is_empty(chosen[-1]) or _is_empty(rejected[-1]):
-        raise PreferenceConfigError("A chosen or rejected response is empty.")
+        raise EmptyRowError("A chosen or rejected response is empty.")
     return {
         "prompt": _prompt_messages(history, system_prompt),
         "chosen": chosen,
@@ -456,12 +483,12 @@ def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict
     if messages is None:
         text = _content_text(value)
         if not text.strip():
-            raise PreferenceConfigError("A chosen, rejected or completion response is empty.")
+            raise EmptyRowError("A chosen, rejected or completion response is empty.")
         return _assistant(text)
     if messages[-1]["role"] != "assistant":
         raise PreferenceConfigError("A response conversation does not end on an assistant turn.")
     if _is_empty(messages[-1]):
-        raise PreferenceConfigError("A chosen, rejected or completion response is empty.")
+        raise EmptyRowError("A chosen, rejected or completion response is empty.")
     turns = _after_system(messages)
     if reply := _after_whole_prompt(turns, prompts, 0):
         return reply
@@ -512,12 +539,14 @@ def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict
             "chosen": _completion_after_prompt(example[cols["chosen"]], prompts),
             "rejected": _completion_after_prompt(example[cols["rejected"]], prompts),
         }
-    chosen_messages = _messages(example[cols["chosen"]])
-    rejected_messages = _messages(example[cols["rejected"]])
+    chosen_messages = _conversation(example[cols["chosen"]])
+    rejected_messages = _conversation(example[cols["rejected"]])
     if chosen_messages is not None and rejected_messages is not None:
         return _shared_prefix_row(chosen_messages, rejected_messages, system_prompt)
     chosen_prompt, chosen = _split_conversation(example[cols["chosen"]])
     rejected_prompt, rejected = _split_conversation(example[cols["rejected"]])
+    if _is_empty(chosen[0]) or _is_empty(rejected[0]):
+        raise EmptyRowError("A chosen or rejected response is empty.")
     # Implicit prompt from the one side that is a conversation; the other is a plain reply.
     shared = chosen_prompt or rejected_prompt
     if shared is None:
@@ -526,28 +555,45 @@ def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict
             "preference.prompt_column."
         )
     prompt = _prompt_messages(shared, system_prompt)
-    if _is_empty(chosen[0]) or _is_empty(rejected[0]):
-        raise PreferenceConfigError("A chosen or rejected response is empty.")
     return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
 
 
-def _turn_schema(dataset, cols: dict, method: str) -> dict:
-    """Keep the Arrow schema stable when an optional field first appears after the first map batch."""
-    messages = _reasoning_message_features(dataset, cols.values())
-    tool_keys = _turn_keys(dataset, cols.values(), _TOOL_FIELDS)
-    if messages is None and not tool_keys:
-        return {}
-    from datasets import Features, Value
+def _kto_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict:
+    if cols.get("prompt") is not None:
+        raw = _prompt_cell(example, cols)
+        prompt = _prompt_messages(raw, system_prompt)
+        completion = _completion_after_prompt(
+            example[cols["completion"]], _prompt_prefixes(example, cols, raw)
+        )
+    else:
+        turns, completion = _split_conversation(example[cols["completion"]])
+        if _is_empty(completion[0]):
+            raise EmptyRowError("A KTO completion is empty.")
+        if turns is None:
+            raise PreferenceConfigError(
+                "No prompt column was found and the completions are plain text; set preference.prompt_column."
+            )
+        prompt = _prompt_messages(turns, system_prompt)
+    return {
+        "prompt": prompt,
+        "completion": completion,
+        "label": label_value(example[cols["label"]]),
+    }
+
+
+def _row_features(dataset, cols: dict, method: str) -> dict:
+    """The mapped columns; fixed, so an optional field may first appear after the first map batch."""
+    from datasets import Value
 
     text = Value("string")
+    turns = _reasoning_message_features(dataset, cols.values())
+    turn = turns[0] if turns else {"role": text, "content": text}
     call = {"id": text, "type": text, "function": {"name": text, "arguments": text}}
-    tools = {key: [call] if key == "tool_calls" else text for key in sorted(tool_keys)}
-    messages = [{**(messages[0] if messages else {"role": text, "content": text}), **tools}]
+    for key in sorted(_turn_keys(dataset, cols.values(), _TOOL_FIELDS)):
+        turn = {**turn, key: [call] if key == "tool_calls" else text}
     if method == "kto":
-        output = {"prompt": messages, "completion": messages, "label": Value("bool")}
-    else:
-        output = {"prompt": messages, "chosen": messages, "rejected": messages}
-    return {"features": Features(output)}
+        return {"prompt": [turn], "completion": [turn], "label": Value("bool")}
+    return {"prompt": [turn], "chosen": [turn], "rejected": [turn]}
 
 
 def build_preference_dataset(
@@ -577,67 +623,26 @@ def build_preference_dataset(
     def _system(example):
         return _row_system_prompt(example, system_prompt, cols.values())
 
-    if method != "kto":
-        mapped = dataset.map(
-            lambda example: _paired_row(example, cols, _system(example)),
-            remove_columns = columns,
-            desc = desc,
-            **_turn_schema(dataset, cols, method),
-        )
-        return mapped, cols
+    def _rows(example):
+        if method == "kto" and "completion" in cols:
+            return [_kto_row(example, cols, _system(example))]
+        row = _paired_row(example, cols, _system(example))
+        if method != "kto":
+            return [row]
+        # Paired data for KTO: every pair becomes a desirable and an undesirable row.
+        return [
+            {"prompt": row["prompt"], "completion": row[key], "label": label}
+            for key, label in (("chosen", True), ("rejected", False))
+        ]
 
-    if "completion" in cols:
+    features = _row_features(dataset, cols, method)
+    return map_rows(dataset, _rows, features, EmptyRowError, desc), cols
 
-        def _kto_row(example):
-            if cols.get("prompt") is not None:
-                raw = _prompt_cell(example, cols)
-                return {
-                    "prompt": _prompt_messages(raw, _system(example)),
-                    "completion": _completion_after_prompt(
-                        example[cols["completion"]], _prompt_prefixes(example, cols, raw)
-                    ),
-                    "label": label_value(example[cols["label"]]),
-                }
-            completion_prompt, completion = _split_conversation(example[cols["completion"]])
-            if completion_prompt is not None:
-                prompt = _prompt_messages(completion_prompt, _system(example))
-            else:
-                raise PreferenceConfigError(
-                    "No prompt column was found and the completions are plain text; set preference.prompt_column."
-                )
-            if _is_empty(completion[0]):
-                raise PreferenceConfigError("A KTO completion is empty.")
-            return {
-                "prompt": prompt,
-                "completion": completion,
-                "label": label_value(example[cols["label"]]),
-            }
 
-        return dataset.map(
-            _kto_row, remove_columns = columns, desc = desc, **_turn_schema(dataset, cols, method)
-        ), cols
-
-    # Paired data for KTO: every pair becomes a desirable and an undesirable row.
-    def _unpair(batch):
-        out = {"prompt": [], "completion": [], "label": []}
-        n = len(batch[columns[0]]) if columns else 0
-        for i in range(n):
-            example = {c: batch[c][i] for c in columns}
-            row = _paired_row(example, cols, _system(example))
-            for key, label in (("chosen", True), ("rejected", False)):
-                out["prompt"].append(row["prompt"])
-                out["completion"].append(row[key])
-                out["label"].append(label)
-        return out
-
-    mapped = dataset.map(
-        _unpair,
-        batched = True,
-        remove_columns = columns,
-        desc = desc,
-        **_turn_schema(dataset, cols, method),
-    )
-    return mapped, cols
+def skipped_rows(dataset, mapped, method: str, columns: dict) -> int:
+    """Rows of `dataset` that build_preference_dataset left out."""
+    per_row = 2 if method == "kto" and "completion" not in columns else 1
+    return len(dataset) - len(mapped) // per_row
 
 
 # ---------------------------------------------------------------- trainer arguments and metrics
