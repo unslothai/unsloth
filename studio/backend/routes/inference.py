@@ -11451,6 +11451,16 @@ async def _preflight_audio_for_switch(audio_preflight: dict, target_is_gguf: boo
             status_code = 413,
             detail = _audio_too_long_detail(),
         ) from None
+    except _AudioTooShortError:
+        raise HTTPException(
+            status_code = 400,
+            detail = openai_error_body(
+                _AUDIO_TOO_SHORT_DETAIL,
+                status = 400,
+                code = "invalid_value",
+                param = "audio_base64",
+            ),
+        ) from None
     except Exception:
         raise HTTPException(
             status_code = 400,
@@ -31572,6 +31582,8 @@ def _decode_audio_base64(b64: str) -> "np.ndarray":
         raise _DecodedAudioTooLongError(
             f"decoded audio exceeds the {_MAX_AUDIO_SECONDS // 60}-minute limit"
         )
+    if waveform.shape[-1] < sr * _MIN_AUDIO_SECONDS:
+        raise _AudioTooShortError(_AUDIO_TOO_SHORT_DETAIL)
 
     if waveform.shape[0] > 1:
         waveform = waveform.mean(dim = 0, keepdim = True)
@@ -31626,7 +31638,7 @@ class _DecodedAudioTooLongError(ValueError):
 
 
 class _AudioTooShortError(ValueError):
-    """A clip too short for llama-server to decode without aborting."""
+    """A clip too short for a model to hear."""
 
 
 _AUDIO_TOO_SHORT_DETAIL = "Audio is too short (min 1 ms)."
@@ -32529,14 +32541,27 @@ def _loaded_mlx_audio_entry() -> Optional[dict]:
     return entry if entry.get("audio_type") == "audio_vlm" else None
 
 
-def _drop_studio_audio_replay(payload) -> None:
+def _drop_studio_audio_replay(payload, which = lambda clip: True) -> None:
     for message in payload.messages:
         if isinstance(message.content, list):
             message.content = [
                 part
                 for part in message.content
-                if not (isinstance(part, InputAudioContentPart) and part.studio_replay)
+                if not (
+                    isinstance(part, InputAudioContentPart)
+                    and part.studio_replay
+                    and which(part.input_audio.data)
+                )
             ]
+
+
+def _audio_is_too_short(clip: str) -> bool:
+    try:
+        # One second left to decode is enough to tell.
+        _decode_within(_MAX_AUDIO_SECONDS - 1, _prepare_audio_clips_for_llama_uncached, [clip])
+    except Exception as exc:
+        return isinstance(exc, _AudioTooShortError)
+    return False
 
 
 def _studio_audio_replay_parts(payload) -> list[InputAudioContentPart]:
@@ -38594,6 +38619,10 @@ async def produce_openai_chat_completions(
     # Local path only: the lift targets audio_base64, which the proxy never reads.
     _normalise_chat_content_parts(payload)
     _replayed_audio = bool(_studio_audio_replay_parts(payload))
+    if _replayed_audio:
+        # A clip refused as too short stays in the chat, and later turns replay it.
+        await asyncio.to_thread(_drop_studio_audio_replay, payload, _audio_is_too_short)
+        _replayed_audio = bool(_studio_audio_replay_parts(payload))
 
     # Reject malformed function tools here, or llama-server fails opaquely with "Failed to parse tools".
     if payload.tools:
@@ -39181,6 +39210,9 @@ async def produce_openai_chat_completions(
                     status_code = 413,
                     detail = _audio_too_long_detail(),
                 )
+            except _AudioTooShortError as e:
+                api_monitor.fail(monitor_id, str(e))
+                raise HTTPException(status_code = 400, detail = str(e))
             except Exception as e:
                 api_monitor.fail(monitor_id, _friendly_error(e))
                 raise
@@ -42034,6 +42066,8 @@ async def produce_openai_chat_completions(
                 _sf_audios = await asyncio.to_thread(_decode_audio_clips, _sf_clips)
             except _DecodedAudioTooLongError:
                 raise _reject(413, _audio_too_long_detail())
+            except _AudioTooShortError as e:
+                raise _reject(400, str(e))
             except Exception as e:
                 logger.warning("Audio decode failed: %s", e, exc_info = True)
                 raise _reject(400, "Could not decode the provided audio file.")
