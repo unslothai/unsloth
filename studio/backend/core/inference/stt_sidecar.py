@@ -1268,8 +1268,7 @@ def _close_engine(engine) -> bool:
         return not _engine_is_alive(engine)
 
 
-# An upload probed as a concat playlist would otherwise decode the files it names. FFmpeg's DASH reader ignores this
-# before PyAV 15, so refuse_playlist turns those uploads away first.
+# protocol_whitelist alone is not enough before PyAV 15 (FFmpeg's DASH reader ignores it): refuse_playlist runs first.
 NO_PROTOCOLS = {"protocol_whitelist": "none"}
 
 

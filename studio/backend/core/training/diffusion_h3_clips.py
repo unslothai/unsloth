@@ -198,9 +198,7 @@ def discover_clip_caption_pairs(
 
 
 def open_clip(av: Any, path: str | os.PathLike[str]) -> Any:
-    """Open a training clip, refusing one that is really a playlist: FFmpeg would read the files it names."""
     from utils.media_playlist import refuse_playlist
-
     refuse_playlist(path)
     return av.open(str(path), container_options = {"protocol_whitelist": "file"})
 

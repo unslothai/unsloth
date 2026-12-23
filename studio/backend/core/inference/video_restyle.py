@@ -135,7 +135,7 @@ def _open_upload(data: bytes) -> Any:
 
     from utils.media_playlist import refuse_playlist
 
-    refuse_playlist(data)  # FFmpeg's DASH reader ignores the protocol list before PyAV 15
+    refuse_playlist(data)
     return av.open(io.BytesIO(data), container_options = _NO_PROTOCOLS)
 
 

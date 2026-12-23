@@ -227,7 +227,6 @@ def _training_clip(raw):
 @PLAYLISTS
 @pytest.mark.parametrize("decode", [_transcribe, _restyle, _reference, _training_clip])
 def test_uploads_read_by_pyav_refuse_a_playlist_first(decode, payload, monkeypatch):
-    """FFmpeg's DASH reader ignores ``protocol_whitelist`` before PyAV 15, so PyAV must never see one."""
     av = pytest.importorskip("av")
     seen = []
 

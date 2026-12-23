@@ -1043,8 +1043,6 @@ def h3_output_audio(audio: Any, sample_rate: int, fps: int, frames: int) -> Any:
 
 
 def _open_reference_media(av: Any, blob: bytes) -> Any:
-    # No protocols: a probed concat or HLS playlist would otherwise open the files it names. FFmpeg's DASH reader
-    # ignores that before PyAV 15, so a playlist is refused first.
     import io
 
     from utils.media_playlist import refuse_playlist
