@@ -744,6 +744,10 @@ export {
 export { ChatSkillsDialog } from "./components/chat-skills-dialog";
 export { ChatAudioUploadMount } from "./components/chat-audio-upload-mount";
 export { useChatAudioUpload } from "./hooks/use-chat-audio-upload";
+export {
+  type RecordingProgress,
+  setRecordingTranscriptTarget,
+} from "./utils/recording-transcript";
 export { currentDictationEntryMode } from "./utils/dictation-entry";
 export {
   SKILL_MENTION_PATTERN,
