@@ -725,21 +725,23 @@ _SAGE_HELP_ENTRY = re.compile(r"^\s*--sage-attn\b(.*(?:\n\s{8,}(?!-).*)*)", re.M
 SAGE_CUDA_MIN_CC = (8, 0)
 
 
-def sd_cpp_supports_sage_attn(
-    binary: Optional[str],
-    accelerator: Optional[str],
-    cuda_cc: "Optional[tuple[int, int]]" = None,
-) -> bool:
-    """Whether ``binary`` can run ``--sage-attn`` on this device class: its own help names the class, and a CUDA card is
-    RTX 30 (sm80) or newer. An unreadable ``cuda_cc`` passes. Without the option sd-cli rejects the whole command."""
+def sage_cuda_card_ok(accelerator: Optional[str], cuda_cc: "Optional[tuple[int, int]]") -> bool:
+    """False only for a CUDA card known to be older than RTX 30 (sm80)."""
+    return (
+        _accelerator_class_of(accelerator) != "cuda"
+        or cuda_cc is None
+        or tuple(cuda_cc) >= SAGE_CUDA_MIN_CC
+    )
+
+
+def sd_cpp_supports_sage_attn(binary: Optional[str], accelerator: Optional[str]) -> bool:
+    """Whether ``binary`` has ``--sage-attn`` kernels for this device class, which its own help names. Without the
+    option sd-cli rejects the whole command."""
     if not binary:
         return False
     entry = _SAGE_HELP_ENTRY.search(_sd_cpp_probe_output(binary, "--help") or "")
-    klass = _accelerator_class_of(accelerator)
-    name = _SAGE_HELP_NAMES.get(klass)
-    if entry is None or name is None or not re.search(rf"\b{name}\b", entry.group(1)):
-        return False
-    return klass != "cuda" or cuda_cc is None or tuple(cuda_cc) >= SAGE_CUDA_MIN_CC
+    name = _SAGE_HELP_NAMES.get(_accelerator_class_of(accelerator))
+    return bool(entry and name and re.search(rf"\b{name}\b", entry.group(1)))
 
 
 def sd_cpp_lists_accelerator_device(binary: Optional[str]) -> bool:

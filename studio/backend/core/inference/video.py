@@ -3798,6 +3798,8 @@ def _h3_settle_refused_sage(state: Any) -> None:
     for key, value in (("attention_backend", "flash"), ("speed_mode", SPEED_OFF)):
         if isinstance(resolved.get(key), dict):
             resolved[key] = {**resolved[key], "value": value, "reason": H3_SAGE_UNAVAILABLE}
+            if resolved[key].get("source") == "explicit":
+                resolved[key]["status"] = RESOLVED_FELL_BACK
     object.__setattr__(state, "resolved", resolved)
 
 
@@ -10379,6 +10381,7 @@ class VideoBackend:
             sd_cpp_device_name_for_ordinal,
             sd_cpp_graph_cut_options,
             sd_cpp_listed_device,
+            sage_cuda_card_ok,
             sd_cpp_supports_sage_attn,
             sd_cpp_vulkan_device_is_uma,
         )
@@ -10700,7 +10703,7 @@ class VideoBackend:
                 not in ("0", "false", "no", "off")
             )
             h3_sage = h3_sage_asked and sd_cpp_supports_sage_attn(
-                binary, "metal" if native_device == "mps" else native_class, native_cuda_cc
+                binary, "metal" if native_device == "mps" else native_class
             )
         requested_mode = normalize_memory_mode(memory_mode) or "auto"
         policy = {
@@ -10720,8 +10723,6 @@ class VideoBackend:
             if "--offload-to-cpu" in native_offload and "--stream-layers" in graph_cut_options:
                 native_offload += GRAPH_CUT_STREAM_FLAGS
         native_env: tuple[tuple[str, str], ...] = ()
-        if h3_sage:
-            native_offload += ("--sage-attn",)
         if native_device != "cpu":
             from .video_minimax_h3 import h3_quant_cublas_env
             native_env += h3_quant_cublas_env(native_cuda_cc, sage = h3_sage)
@@ -10782,6 +10783,15 @@ class VideoBackend:
         if h3_split is not None:
             native_ordinal = h3_split.primary
             native_device_name = h3_split.primary_device
+        if h3_sage:
+            # Only the denoiser's card counts: a split puts the encoder alone on the other one, and unpinned is CUDA0.
+            # native_cuda_cc is the lowest card's when unpinned.
+            sage_cc = sd_cpp_cuda_compute_capability(
+                binary, native_device_name or "CUDA0", probe = False
+            )
+            h3_sage = sage_cuda_card_ok(native_class, sage_cc or native_cuda_cc)
+        if h3_sage:
+            native_offload += ("--sage-attn",)
         # Before the pin, so a CPU-moved text encoder is pinned there; Auto commits nothing (a render may go resident).
         native_fit_note: Optional[str] = None
         native_fit_flags: Optional[tuple[str, ...]] = None
@@ -22171,7 +22181,6 @@ class VideoBackend:
                                 render_flags,
                                 cancel,
                             )
-                        _h3_settle_refused_sage(state)
                 except SdCppCancelled:
                     raise RuntimeError(VIDEO_CANCELLED_MSG) from None
                 except RuntimeError as exc:
@@ -22226,6 +22235,7 @@ class VideoBackend:
                     "baked_loras": video_lora.baked_lora_names(state.pipe),
                 }
             finally:
+                _h3_settle_refused_sage(state)
                 output_path.unlink(missing_ok = True)
 
     @staticmethod

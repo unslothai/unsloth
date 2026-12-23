@@ -5332,7 +5332,38 @@ def test_sage_attention_help_entry_reads_only_its_own_lines(monkeypatch):
     assert sd.sd_cpp_supports_sage_attn("/x/sd-cli", "vulkan")
     assert not sd.sd_cpp_supports_sage_attn("/x/sd-cli", "metal")
     monkeypatch.setattr(sd, "_sd_cpp_probe_output", lambda *_a, **_k: None)
-    assert not sd.sd_cpp_supports_sage_attn("/x/sd-cli", "cuda", (8, 9))
+    assert not sd.sd_cpp_supports_sage_attn("/x/sd-cli", "cuda")
+
+
+@pytest.mark.parametrize(
+    ("caps", "split", "wanted"),
+    [
+        (("8.9", "7.5"), None, True),
+        (("7.5", "8.9"), None, False),
+        (("8.9", "7.5"), (0, 1), True),
+        (("7.5", "8.9"), (1, 0), True),
+        (("8.9", "7.5"), (1, 0), False),
+    ],
+)
+def test_h3_native_sage_attention_follows_the_denoiser_card(
+    monkeypatch, tmp_path, caps, split, wanted
+):
+    """Unpinned renders on CUDA0 and a split keeps only the text encoder on the second card, so the other card's age
+    must not take SageAttention away."""
+    from core.inference import sd_cpp_multigpu as smg
+
+    monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
+    card = split and smg.H3EncoderCard(*split, *(f"CUDA{i}" for i in split), "r")
+    monkeypatch.setattr(smg, "h3_split_for_load", lambda *_a, **_k: (card, None))
+    state, offload = _load_h3_native_offload(
+        monkeypatch,
+        tmp_path,
+        help_text = _SAGE_HELP,
+        speed_mode = "max",
+        devices = _cuda_devices(*caps),
+    )
+    assert ("--sage-attn" in offload) is wanted
+    assert state.attention_backend == ("sage" if wanted else "flash")
 
 
 _SAGE_REFUSAL = (
@@ -5365,7 +5396,11 @@ def test_h3_native_sage_refusal_reruns_without_it_and_corrects_the_status(monkey
     video_mod._h3_settle_refused_sage(state)
     assert (state.attention_backend, state.speed_mode) == ("flash", "off")
     assert state.resolved["attention_backend"]["value"] == "flash"
-    assert "not available" in state.resolved["speed_mode"]["reason"]
+    speed = state.resolved["speed_mode"]
+    assert "not available" in speed["reason"]
+    # An honoured status would keep showing Max in the Speed control without a badge.
+    assert (speed["requested"], speed["value"], speed["status"]) == ("max", "off", "fell_back")
+    assert state.resolved["attention_backend"]["status"] == "applied"
 
 
 def _cuda_devices(*caps):
