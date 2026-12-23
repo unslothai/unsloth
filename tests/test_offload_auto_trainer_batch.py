@@ -130,6 +130,14 @@ def test_a_batch_that_never_fits_is_refused_before_anything_moves():
     assert not state.extended and not state.removed
 
 
+def test_auto_find_batch_size_is_left_to_lower_the_batch():
+    ns, state, model = _loaded(free = 5 * GIB, swapped = 3)
+    trainer = _trainer(model, batch_size = 16, train_dataset = _rows(*[2048] * 20))
+    trainer.args.auto_find_batch_size = True
+    ns["_replan_auto_offload_safely"](trainer)
+    assert len(model._unsloth_block_swap.indices) == 11
+
+
 def _streamed(data):
     return data.to_iterable_dataset()
 
@@ -265,6 +273,15 @@ def test_short_rows_are_planned_at_their_own_length():
         "rejected_ids": [[1] * 40, [1]],
     }
     assert lengths(datasets.Dataset.from_dict(dpo)).tolist() == [90, 39]
+    # ORPO / CPO / KTO: chosen and completion rows hold the prompt already, their labels too.
+    whole = {
+        "prompt_input_ids": [[1] * 50, [1] * 9],
+        "chosen_input_ids": [[1] * 70, [1] * 39],
+        "chosen_labels": [[1] * 70, [1] * 39],
+        "rejected_input_ids": [[1] * 90, [1] * 10],
+        "rejected_labels": [[1] * 90, [1] * 10],
+    }
+    assert lengths(datasets.Dataset.from_dict(whole)).tolist() == [90, 39]
     for unknown in (
         datasets.Dataset.from_dict({"text": ["a"]}),
         data.with_transform(lambda rows: rows),
@@ -368,6 +385,18 @@ def test_each_ddp_rank_grows_its_own_swap_and_none_refuses(capsys):
             is None
         )
         assert not state.extended
+
+
+def test_a_context_parallel_rank_is_priced_for_its_share_of_a_row():
+    ns, state, model = _loaded(free = 0, swapped = 3)
+    model._unsloth_offload_layers_auto_ddp = True
+    trainer = _trainer(model, batch_size = 4, world_size = 2)
+    trainer.args.context_parallel_size = 2
+    ns["replan_auto_offload_for_trainer"](trainer)
+    assert not state.extended and not state.known  # 4 half rows: the 2 the load left room for
+    trainer.args.per_device_train_batch_size = 8
+    ns["replan_auto_offload_for_trainer"](trainer)
+    assert state.known[0] == (True, 8, 1024)
 
 
 def test_a_ddp_plan_counts_the_gradient_buckets():

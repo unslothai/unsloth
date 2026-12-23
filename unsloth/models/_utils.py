@@ -16107,9 +16107,11 @@ def _tokenized_row_lengths(dataset):
         or any(_MEDIA_COLUMN.search(n) for n in names)
     ):
         return None
+    # ORPO / CPO / KTO tables: an answer with labels already starts with its prompt.
+    whole = any(name.endswith("_labels") for name in names)
     prompt = answer = 0
     for name in names:
-        if re.search(r"(^|_)ids(_|$)", name) is None:
+        if re.search(r"(^|_)ids(_|$)", name) is None or (whole and name.startswith("prompt")):
             continue
         lengths = pc.fill_null(pc.list_value_length(table.column(name)), 0).to_numpy()
         if name.startswith("prompt"):
@@ -16841,6 +16843,10 @@ def replan_auto_offload_for_trainer(trainer):
     swapper = getattr(model, "_unsloth_block_swap", None)
     grows = hasattr(swapper, "can_extend") and swapper.can_extend()
     args = getattr(trainer, "args", None)
+    parts = getattr(args, "context_parallel_size", 1) or 1
+    if ddp and parts > 1:
+        # Context parallel: a rank forwards its share of every row.
+        seq_len = -(-(seq_len or getattr(model, "max_seq_length", None) or 2048) // parts)
     options = _trainer_optim_options(trainer)
     # A packed GGUF head priced at load that is no longer packed has since been densified.
     head_decoded = any(
@@ -16876,9 +16882,12 @@ def replan_auto_offload_for_trainer(trainer):
             seq_len = longest
             shorter, _ = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
             reserve = min(reserve, shorter + buckets)
-        # The load-time plan never refused: only a batch it did not know can be.
-        if (training_step_bytes is not None and not ddp) and (
-            not optim_only or _outgrows_load_plan(model, train_rows, usual)
+        # The load-time plan never refused: only a batch it did not know can be. auto_find_batch_size lowers its own.
+        if (
+            training_step_bytes is not None
+            and not ddp
+            and not getattr(args, "auto_find_batch_size", False)
+            and (not optim_only or _outgrows_load_plan(model, train_rows, usual))
         ):
             step, _ = _training_reserve_bytes(
                 model, usual, batch_size = train_rows, step_only = True, **priced
