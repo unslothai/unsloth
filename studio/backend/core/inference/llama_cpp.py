@@ -14459,7 +14459,7 @@ _QWEN4_LONG_CTX_CARDS = ((11 * 1024, 12 * 1024 + 512, 131072, 20480),)
 _QWEN4_LONG_CTX_PICKED = 131072
 # Only the benchmarked files.
 _QWEN4_LONG_CTX_QUANTS = ("qwen4-35b-a3b-ud-q4_k_xl", "qwen4-35b-a3b-ud-iq3_xxs")
-# UD-IQ3_XXS fell to 219 MiB free while the KV cache grew: taken from the expert cache, the context stays.
+# Measured: UD-IQ3_XXS fell to 219 MiB free as its KV cache grew.
 _QWEN4_LONG_CTX_IQ3_RESERVE_MIB = 48
 # Saved prompts grow with the context: a 120K chat held 31.5 GB, not 27.0 GB (64 GB PC); 32 GB PCs have no room.
 _QWEN4_LONG_CTX_MIN_RAM_MIB = 48 * 1024
