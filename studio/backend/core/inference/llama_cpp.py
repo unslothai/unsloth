@@ -15663,15 +15663,18 @@ def _hip_bit_mask_env_free(env: Mapping[str, str]) -> bool:
     return _QSA_BIT_MASK_ENV not in env and _moe_switch(_QWEN4_QSA_COMPACT_ENV) != "off"
 
 
-def _hip_qsa_bit_mask_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Measured with one slot, flash attention and F16 K/V."""
+def _hip_bit_mask_argv_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured with one slot, flash attention and F16 K/V. The plan and the spawn both ask here."""
     return (
         _hip_prompt_kernels_resident(cmd, env)
         and _extra_args_n_parallel(cmd, env) == 1
         and _cpu_fa_f16_kv_on(cmd, env)
         and _hip_bit_mask_env_free(env)
-        and _hip_libs_have_bit_mask(_llama_lib_dir(cmd[0]))
     )
+
+
+def _hip_qsa_bit_mask_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _hip_bit_mask_argv_ok(cmd, env) and _hip_libs_have_bit_mask(_llama_lib_dir(cmd[0]))
 
 
 # llama.cpp's verdict on LLAMA_KV_LEND at context creation ("<func>: KV lend: on, ..." / "<func>: KV lend off: <reason>").
@@ -33591,19 +33594,24 @@ class LlamaCppBackend:
     ) -> bool:
         """Whether a Qwen4 launch planned at --ubatch-size 512 may read prompts at 2048 without taking more VRAM than
         planned: the spawn then sets the one-bit selection mask (_hip_qsa_bit_mask_ok), which frees more than that costs."""
+        argv = [
+            "--fit",
+            "off",
+            "--parallel",
+            str(int(n_parallel)),
+            "--flash-attn",
+            "on" if flash_attn else "off",
+            *(extra_args or ()),
+        ]
         if (
             len(gpu_ids) != 1
             or gpu_count != 1
-            or int(n_parallel) != 1
-            or not flash_attn
             or int(n_ctx) < _HIP_BIT_MASK_UBATCH_MIN_CTX
             or (cache_type_kv or "f16").strip().lower() != "f16"
-            or _effective_main_cache_types(extra_args, env) != ("f16", "f16")
             or _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
             or any(str(env.get(name) or "").strip() for name in _CTX_OVERRIDE_ENVS)
-            or not _hip_prompt_kernels_resident(["--fit", "off", *(extra_args or ())], env)
             or _moe_switch(_QSA_BIT_MASK_SWITCH) == "off"
-            or not _hip_bit_mask_env_free(env)
+            or not _hip_bit_mask_argv_ok(argv, env)
         ):
             return False
         try:
