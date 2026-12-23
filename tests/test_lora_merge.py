@@ -251,3 +251,124 @@ def test_final_merge_frees_fp8_codes_per_layer(monkeypatch):
     merged = model.merge_and_unload()
     assert seen == [0, 0]
     assert not any(LM._FP8_MERGED in m.__dict__ for m in merged.modules())
+
+
+def _4bit_model(
+    change,
+    quant_type = "nf4",
+    double_quant = True,
+    base = 0.05,
+    **lora,
+):
+    bnb = pytest.importorskip("bitsandbytes")
+    from peft import LoraConfig, get_peft_model
+
+    torch.manual_seed(0)
+    layer = bnb.nn.Linear4bit(
+        256, 128, bias = False, compress_statistics = double_quant, quant_type = quant_type
+    )
+    layer.weight = bnb.nn.Params4bit(
+        torch.randn(128, 256) * base,
+        requires_grad = False,
+        compress_statistics = double_quant,
+        quant_type = quant_type,
+        module = layer,
+    )
+    model = nn.Sequential(layer).to("cpu")
+    model.is_loaded_in_4bit = True  # PEFT picks its bitsandbytes layer by this
+    model = get_peft_model(model, LoraConfig(r = 8, lora_alpha = 8, target_modules = ["0"], **lora))
+    lora_layer = model.base_model.model[0]
+    lora_layer.lora_A["default"].weight.data = torch.randn(8, 256)
+    lora_layer.lora_B["default"].weight.data = torch.randn(128, 8) * change * 0.05 / 8**0.5
+    return model
+
+
+def _dense_4bit(module):
+    import bitsandbytes.functional as F
+    return F.dequantize_4bit(module.weight.data, module.weight.quant_state).float()
+
+
+def _merged_share(model, **kwargs):
+    """The part of the LoRA update that is still there after merge_and_unload."""
+    layer = model.base_model.model[0]
+    base = _dense_4bit(layer.base_layer)
+    variant = layer.lora_variant.get("default")
+    if variant is None:
+        want = base + layer.get_delta_weight("default")
+    else:
+        want = variant.merge_safe(layer, "default", base)
+    update = (want - base).detach()
+    merged = _dense_4bit(model.merge_and_unload(**kwargs)[0])
+    return (((merged - base) * update).sum() / update.square().sum()).item()
+
+
+@pytest.mark.parametrize("quant_type", ["nf4", "fp4"])
+@pytest.mark.parametrize("double_quant", [True, False])
+def test_4bit_merge_keeps_updates_below_half_a_gap(monkeypatch, quant_type, double_quant):
+    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    share = _merged_share(_4bit_model(0.03, quant_type, double_quant))
+    assert share == pytest.approx(1.0, abs = 0.2)
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "nearest")
+    assert _merged_share(_4bit_model(0.03, quant_type, double_quant)) < 0.2
+
+
+@pytest.mark.parametrize("double_quant", [True, False])
+def test_4bit_merge_gives_an_all_zero_layer_its_update(monkeypatch, double_quant):
+    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    share = _merged_share(_4bit_model(0.03, double_quant = double_quant, base = 0.0))
+    assert share == pytest.approx(1.0, abs = 0.2)
+    model = _4bit_model(float("nan"), double_quant = double_quant, base = 0.0)
+    with pytest.raises(ValueError, match = "NaN"):
+        model.merge_and_unload(safe_merge = True)
+
+
+def test_4bit_merge_drops_the_plans_that_hold_the_old_weight(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    model = _4bit_model(0.03)
+    model.base_model.model[0].base_layer.weight.quant_state._unsloth_nf4_plan = object()
+    merged = model.merge_and_unload()[0]
+    assert merged.quant_state is merged.weight.quant_state
+    assert not any(name.startswith("_unsloth") for name in vars(merged.quant_state))
+
+
+def test_4bit_merge_keeps_a_dora_update(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    model = _4bit_model(0.03, use_dora = True)
+    assert _merged_share(model) == pytest.approx(1.0, abs = 0.2)
+
+
+def test_4bit_merge_without_an_update_returns_the_same_bytes(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    model = _4bit_model(0.0)
+    before = {k: v.clone() for k, v in model.base_model.model[0].base_layer.state_dict().items()}
+    after = model.merge_and_unload()[0].state_dict()
+    assert before.keys() == after.keys() and "weight.absmax" in after
+    assert all(torch.equal(before[k], after[k]) for k in before)
+
+
+def test_4bit_merge_requantizes_updates_past_half_a_gap(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    merged = _4bit_model(1.0).merge_and_unload()[0]
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", "nearest")
+    peft_merged = _4bit_model(1.0).merge_and_unload()[0]
+    assert torch.equal(_dense_4bit(merged), _dense_4bit(peft_merged))
+
+
+def test_4bit_merge_adapter_keeps_peft_rounding(monkeypatch):
+    merged = []
+    for mode in ("stochastic", "nearest"):
+        monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", mode)
+        model = _4bit_model(0.03)
+        model.merge_adapter()
+        merged.append(_dense_4bit(model.base_model.model[0].base_layer))
+    assert torch.equal(*merged)
+
+
+def test_4bit_layers_merged_one_at_a_time_match_merge_and_unload(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_MERGE_ROUNDING", raising = False)
+    want = _4bit_model(0.03).merge_and_unload()[0].weight.data
+    model = _4bit_model(0.03)
+    # An FSDP2 save merges its 4-bit layers itself, before merge_and_unload.
+    with LM.final_merge(model):
+        model.base_model.model[0].merge()
+    assert torch.equal(model.merge_and_unload()[0].weight.data, want)

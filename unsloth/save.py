@@ -9263,7 +9263,9 @@ def unsloth_generic_save(
             streamed = []
             if in_place and getattr(model.config, "quantization_config", None):
                 from .models.fsdp2_save import merge_4bit_lora_layer_by_layer
-                streamed = merge_4bit_lora_layer_by_layer(model)
+                from .models.lora_merge import final_merge
+                with final_merge(model):
+                    streamed = merge_4bit_lora_layer_by_layer(model)
             # A GGUF merge base is the live (residual-init rewritten) base, not the original checkpoint.
             relative = (
                 nullcontext()

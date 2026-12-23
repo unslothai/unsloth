@@ -2,9 +2,12 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """Densify FP8 bases for merge (PEFT's add raises on float8). UNSLOTH_MERGE_ROUNDING=stochastic is opt-in:
-it cut merged-vs-unmerged KL on only 3 of 12 adapters."""
+it cut merged-vs-unmerged KL on only 3 of 12 adapters. A bitsandbytes 4-bit base merges on its own levels unless
+UNSLOTH_MERGE_ROUNDING=nearest."""
 
+import contextlib
 import contextvars
+import copy
 import functools
 import os
 import types
@@ -12,13 +15,14 @@ import types
 import torch
 import torch.nn as nn
 
-__all__ = ["patch_peft_lora_merge"]
+__all__ = ["final_merge", "patch_peft_lora_merge"]
 
 _FP8_MERGE_STATE = "_unsloth_fp8_merge_state"
 _FP8_MERGED = "_unsloth_fp8_merged"
 _FINAL_MERGE = contextvars.ContextVar("_unsloth_final_lora_merge", default = None)
 _MODEL_DTYPE = contextvars.ContextVar("_unsloth_lora_merge_dtype", default = None)
 _HALF = (torch.float16, torch.bfloat16)
+_CHUNK = 1 << 22
 
 
 def _fp8():
@@ -142,6 +146,125 @@ def _mark_dense_in_quant_config(model, names):
         config.modules_to_not_convert = skip + [n for n in names if n not in skip]
 
 
+def _lora_update(layer, adapters):
+    """What merging `adapters` adds to a bitsandbytes 4-bit weight, in float32."""
+    if not any(name in layer.lora_variant for name in adapters):
+        return sum(layer.get_delta_weight(name).float() for name in adapters)
+    import bitsandbytes.functional as F
+
+    weight = layer.get_base_layer().weight
+    state = copy.copy(weight.quant_state)
+    state.dtype = torch.float32
+    base = merged = F.dequantize_4bit(weight.data, state)
+    for name in adapters:
+        if name in layer.lora_variant:
+            merged = layer.lora_variant[name].merge_safe(layer, name, merged)
+        else:
+            merged = merged + layer.get_delta_weight(name)
+    return merged.sub_(base)
+
+
+@torch.no_grad()
+def _merge_on_4bit_levels(layer, adapters, key):
+    """Merge `adapters` into the codes of a bitsandbytes 4-bit weight, or return False to quantize the sum again.
+    The base sits exactly on its 16 levels, so quantizing again takes an update below half a gap back out: NF4 kept 2%
+    of a LoRA that changed the weights by 1%. Move each weight to the level just above or below the sum instead, at
+    random with the odds that make it right on average. Updates past half a gap (rms) are better off with new scales."""
+    import zlib
+
+    weight = layer.get_base_layer().weight
+    state, packed = weight.quant_state, weight.data
+    if (
+        getattr(state, "quant_type", None) not in ("nf4", "fp4")
+        or getattr(state, "packing_format_for_cpu", False)
+        or layer.in_features * layer.out_features % 2
+        or any(layer.lora_bias[name] for name in adapters)
+    ):
+        return False
+    absmax, size = state.absmax, state.blocksize
+    if state.nested:
+        import bitsandbytes.functional as F
+        absmax = F.dequantize_blockwise(absmax, state.state2) + state.offset
+    levels, code_of = state.code.float().sort()
+    level_of = code_of.argsort()
+    update = _lora_update(layer, adapters).reshape(-1)
+    codes = packed.contiguous().view(torch.uint8).reshape(-1)
+    noise = torch.Generator(packed.device).manual_seed(zlib.crc32(key.encode()))
+    out, moved = torch.empty_like(codes), 0.0
+    for start in range(0, update.numel(), _CHUNK):
+        move = update[start : start + _CHUNK]
+        stop = start + move.numel()
+        scale = absmax[start // size : -(-stop // size)].float().repeat_interleave(size)
+        scale = scale[: move.numel()]
+        pairs = codes[start // 2 : stop // 2]
+        level = level_of[torch.stack([pairs >> 4, pairs & 15], dim = 1).reshape(-1).long()]
+        # inf, from an update to a block whose scale is 0, and nan count as large moves.
+        target = levels[level] + torch.where(move == 0, 0.0, move / scale)
+        above = torch.searchsorted(levels, target, right = True).clamp_(1, 15)
+        below = levels[above - 1]
+        gap = levels[above] - below
+        moved += float(((target - levels[level]) / gap).square().sum())
+        up = torch.rand(gap.shape, device = gap.device, generator = noise) * gap < target - below
+        pairs = code_of[above - 1 + up].to(torch.uint8).view(-1, 2)
+        out[start // 2 : stop // 2] = pairs[:, 0] << 4 | pairs[:, 1]
+    if not moved <= update.numel() / 4:
+        return False
+    # A state of its own: the kernel plans cached on the old one hold the old packed weight.
+    state = copy.copy(state)
+    for name in [name for name in vars(state) if name.startswith("_unsloth")]:
+        delattr(state, name)
+    merged = copy.copy(weight)
+    merged.data = out.view(packed.dtype).view(packed.shape)
+    base = layer.get_base_layer()
+    base.weight, merged.quant_state, base.quant_state = merged, state, state
+    return True
+
+
+@contextlib.contextmanager
+def final_merge(model):
+    """LoRA layers of `model` that merge in here are unloaded next: no unmerge needs their old base back."""
+    names = {
+        id(m): n.removeprefix("base_model.model.")
+        for n, m in model.named_modules()
+        if hasattr(m, "merged_adapters")
+    }
+    token = _FINAL_MERGE.set(names)
+    try:
+        yield
+    finally:
+        _FINAL_MERGE.reset(token)
+
+
+def _patch_4bit_merge():
+    try:
+        from peft.tuners.lora.bnb import Linear4bit
+        from peft.tuners.tuners_utils import check_adapters_to_merge
+        from unsloth_zoo.saving_utils import _merge_rounding_mode
+    except Exception:
+        return
+    original_merge = Linear4bit.merge
+
+    @functools.wraps(original_merge)
+    def merge(
+        self,
+        safe_merge = False,
+        adapter_names = None,
+    ):
+        key = (_FINAL_MERGE.get() or {}).get(id(self))
+        if key is not None and _merge_rounding_mode() == "stochastic":
+            adapters = [
+                name
+                for name in check_adapters_to_merge(self, adapter_names)
+                if name in self.lora_A.keys()
+            ]
+            if adapters and _merge_on_4bit_levels(self, adapters, key):
+                self.merged_adapters.extend(adapters)
+                return
+        original_merge(self, safe_merge = safe_merge, adapter_names = adapter_names)
+
+    Linear4bit.merge = merge
+
+
 def patch_peft_lora_merge() -> bool:
     try:
         from peft.tuners.lora.layer import Linear as LoraLinear
@@ -216,17 +339,12 @@ def patch_peft_lora_merge() -> bool:
     @functools.wraps(original_unload)
     def _unload_and_optionally_merge(self, *args, **kwargs):
         merging = kwargs.get("merge", args[0] if args else True)
-        token = None
-        if merging:
-            names = {id(m): n for n, m in self.model.named_modules() if isinstance(m, LoraLinear)}
-            token = _FINAL_MERGE.set(names)
         dtype_token = _MODEL_DTYPE.set(_model_dtype(self.model))
         try:
-            model = original_unload(self, *args, **kwargs)
+            with final_merge(self.model) if merging else contextlib.nullcontext():
+                model = original_unload(self, *args, **kwargs)
         finally:
             _MODEL_DTYPE.reset(dtype_token)
-            if token is not None:
-                _FINAL_MERGE.reset(token)
         dense = []
         for name, module in model.named_modules():
             stashed = module.__dict__.pop(_FP8_MERGE_STATE, None)
@@ -249,4 +367,5 @@ def patch_peft_lora_merge() -> bool:
     LoraLinear.unmerge = unmerge
     BaseTuner._unload_and_optionally_merge = _unload_and_optionally_merge
     BaseTuner.merge_adapter = merge_adapter
+    _patch_4bit_merge()
     return True
