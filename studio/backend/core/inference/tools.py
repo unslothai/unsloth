@@ -16453,6 +16453,10 @@ def execute_tool(
     _REQUEST_CONTEXT_TOKENS.set(context_tokens)
     # A stale budget predates this turn's tool results, undercounting so the last result overflows.
     _REQUEST_RESULT_BUDGET.set(result_budget_tokens)
+    from .skills import session_project_skills, set_project_skills
+
+    # Read again for each call, so a change to the project's skills applies to the next one.
+    set_project_skills(session_project_skills(session_id))
     # Answered here: the tool would blame the model for unsent keys; local import avoids cycle.
     from .tool_loop_controller import UNPARSED_ARGUMENTS_KEY  # noqa: PLC0415
 

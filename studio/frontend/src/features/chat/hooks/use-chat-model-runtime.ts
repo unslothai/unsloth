@@ -163,20 +163,21 @@ import {
   readPersistedGpuMemoryMode,
   readPersistedSpeculativeType,
   reconcilePersistedGpuIds,
-  resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
   saveSpeculativeType,
   syncKeepModelsLoaded,
   takeEffortDisplacedByPin,
   useChatRuntimeStore,
   type LoadingModelPick,
-  type ReasoningEffort,
 } from "../stores/chat-runtime-store";
 import { reasoningEffortOnLoad } from "../provider-capabilities";
 import {
   applyActiveModelStatusToStore,
   clampLocalReasoningEffort,
+  committedReasoningBudget,
+  loadedModelState,
   normalizeSpeculativeType,
+  reasoningCapsFromLoad,
   resolveInferenceCheckpointId,
   tryAdoptServerActiveModel,
 } from "../lib/apply-inference-status-to-store";
@@ -212,7 +213,6 @@ import {
   type MmprojFallbackReason,
   type InferenceStatusResponse,
   type LoadModelRequest,
-  isMultimodalResponse,
 } from "../types/api";
 import { isExternalModelId } from "../external-providers";
 import {
@@ -241,7 +241,6 @@ import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/ll
 import { usePlatformStore } from "@/config/env";
 import {
   DEFAULT_ENGINE_LAUNCH_FIELDS,
-  engineLaunchFieldsFrom,
   engineLaunchFieldsFromParams,
   nonStackEngineFields,
 } from "../lib/engine-launch-fields";
@@ -2841,11 +2840,6 @@ export function useChatModelRuntime() {
                 maxTokensCap: loadedContextCap,
               },
             );
-            const loadedKv = loadResponse.cache_type_kv ?? null;
-            const loadedTp = loadResponse.tensor_parallel ?? false;
-            const loadedSpec = normalizeSpeculativeType(
-              loadResponse.speculative_type,
-            );
             const committedSlots =
               ((loadResponse.is_gguf ?? false) && !(loadResponse.is_diffusion ?? false)) ||
               (loadResponse.is_mlx ?? false)
@@ -2877,16 +2871,12 @@ export function useChatModelRuntime() {
                 : null,
             );
             const reasoningAlwaysOn = loadResponse.reasoning_always_on ?? false;
-            const reasoningStyle = loadResponse.reasoning_style ?? "enable_thinking";
             const supportsReasoning = loadResponse.supports_reasoning ?? false;
             const supportsPreserveThinking =
               loadResponse.supports_preserve_thinking ?? false;
             const supportsTools = loadResponse.supports_tools ?? false;
-            const reasoningEffortLevels =
-              loadResponse.reasoning_effort_levels &&
-              loadResponse.reasoning_effort_levels.length > 0
-                ? (loadResponse.reasoning_effort_levels as ReasoningEffort[])
-                : (["low", "medium", "high"] as const);
+            const { reasoningStyle, reasoningEffortLevels, supportsReasoningOff } =
+              reasoningCapsFromLoad(loadResponse);
             // A pin's effort level is one model's; use the chat's own level after a switch.
             const existingReasoningEffort =
               (pinHoldsLiveEffort() ? takeEffortDisplacedByPin() : null) ??
@@ -2904,7 +2894,7 @@ export function useChatModelRuntime() {
             const nextReasoningEnabled = resolveReasoningEnabledOnLoad({
               reasoningAlwaysOn,
               supportsReasoning,
-              supportsReasoningOff: reasoningStyle !== "reasoning_effort",
+              supportsReasoningOff,
               pinned:
                 pinnedReasoningEnabled(loadPath) ??
                 pinnedReasoningEnabled(modelId),
@@ -2920,82 +2910,33 @@ export function useChatModelRuntime() {
             // A later rollback reads the snapshot path, not the id this was stored under.
             rememberApprovedRemoteCode(loadPath, approvedRemoteCodeFingerprint);
             useChatRuntimeStore.setState({
-              ...loadedContextFields(loadResponse),
+              ...loadedModelState(loadResponse),
               modelRequiresTrustRemoteCode:
                 loadResponse.requires_trust_remote_code ?? false,
-              supportsReasoning,
-              reasoningAlwaysOn,
               reasoningEnabled: nextReasoningEnabled,
-              reasoningStyle,
-              supportsReasoningOff: reasoningStyle !== "reasoning_effort",
-              reasoningEffortLevels,
-              reasoningEffortDefault: (loadResponse.reasoning_effort_default ??
-                null) as ReasoningEffort | null,
               reasoningEffort: clampedReasoningEffort,
-              supportsPreserveThinking,
-              preserveThinking:
-                reloadingSameModel && supportsPreserveThinking
-                  ? stateBeforeUnload.preserveThinking
-                  : resolvePreserveThinkingOnLoad(loadResponse),
-              supportsTools,
+              ...(reloadingSameModel && supportsPreserveThinking
+                ? { preserveThinking: stateBeforeUnload.preserveThinking }
+                : {}),
               ...(reloadingSameModel && supportsTools
                 ? {
                     toolsEnabled: stateBeforeUnload.toolsEnabled,
                     codeToolsEnabled: stateBeforeUnload.codeToolsEnabled,
                   }
                 : resolveToolsEnabledOnLoad(supportsTools)),
-              kvCacheDtype: loadedKv,
-              loadedKvCacheDtype: loadedKv,
-              loadedEffectiveKvCacheDtype: loadResponse.effective_cache_type_kv ?? loadedKv,
-              ...mlxRuntimeStateFrom(loadResponse),
-              tensorParallel: loadedTp,
-              loadedTensorParallel: loadedTp,
-              loadedDisableVision: loadResponse.disable_vision ?? false,
-              // Take the echo: loadDisableVision forces off for diffusion without writing the store.
-              disableVision: loadResponse.disable_vision ?? false,
-              loadedVisionDisabledByUser:
-                loadResponse.vision_disabled_by_user ?? false,
-              ...loadedGpuMemoryFields(loadResponse),
-              speculativeType: loadedSpec,
-              loadedSpeculativeType: loadedSpec,
-              specDraftNMax: loadResponse.spec_draft_n_max ?? null,
-              loadedSpecDraftNMax: loadResponse.spec_draft_n_max ?? null,
-              specDraftModel: loadResponse.spec_draft_model ?? null,
-              loadedSpecDraftModel: loadResponse.spec_draft_model ?? null,
               // Keep the click-time value: the echo is the resolved count, and adopting it would pin a blank
               // "server default" control.
               nParallel: committedSlots,
               loadedNParallel: committedSlots,
-              reasoningBudget:
-                ((loadResponse.is_gguf ?? false) || (loadResponse.is_mlx ?? false)) &&
-                !(loadResponse.is_diffusion ?? false)
-                  ? (loadResponse.reasoning_budget ?? loadReasoningBudget)
-                  : -1,
-              loadedReasoningBudget:
-                ((loadResponse.is_gguf ?? false) || (loadResponse.is_mlx ?? false)) &&
-                !(loadResponse.is_diffusion ?? false)
-                  ? (loadResponse.reasoning_budget ?? loadReasoningBudget)
-                  : -1,
-              reasoningBudgetMessage:
-                ((loadResponse.is_gguf ?? false) || (loadResponse.is_mlx ?? false)) &&
-                !(loadResponse.is_diffusion ?? false)
-                  ? (loadResponse.reasoning_budget_message ??
-                    loadReasoningBudgetMessage)
-                  : "",
-              loadedReasoningBudgetMessage:
-                ((loadResponse.is_gguf ?? false) || (loadResponse.is_mlx ?? false)) &&
-                !(loadResponse.is_diffusion ?? false)
-                  ? (loadResponse.reasoning_budget_message ??
-                    loadReasoningBudgetMessage)
-                  : "",
-              loadedReasoningBudgetRequested:
-                (loadResponse.is_gguf || loadResponse.is_mlx) && !loadResponse.is_diffusion
-                  ? (loadResponse.requested_reasoning_budget ?? loadReasoningBudget)
-                  : -1,
-              loadedReasoningBudgetMessageRequested:
-                (loadResponse.is_gguf || loadResponse.is_mlx) && !loadResponse.is_diffusion
-                  ? (loadResponse.requested_reasoning_budget_message ?? loadReasoningBudgetMessage)
-                  : "",
+              ...committedReasoningBudget(
+                loadResponse,
+                loadResponse.is_gguf || loadResponse.is_mlx
+                  ? {
+                      reasoningBudget: loadReasoningBudget,
+                      reasoningBudgetMessage: loadReasoningBudgetMessage,
+                    }
+                  : null,
+              ),
               nBatch: committedNBatch,
               loadedNBatch: committedNBatch,
               ...committedServerTuning,
@@ -3012,13 +2953,8 @@ export function useChatModelRuntime() {
               loadedNUbatch: committedNUbatch,
               customContextLength: keepCustomCtx,
               loadedCustomContextLength: keepCustomCtx,
-              defaultChatTemplate: loadResponse.chat_template ?? null,
               chatTemplateOverride: effectiveChatTemplateOverride,
               loadedChatTemplateOverride: effectiveChatTemplateOverride,
-              loadedIsMultimodal: isMultimodalResponse(loadResponse),
-              mmprojFallbackReason: loadResponse.mmproj_fallback_reason ?? null,
-              loadedIsDiffusion: loadResponse.is_diffusion ?? false,
-              activeModelIsLocal: loadResponse.is_local_model ?? false,
               activeLoadId: loadedPath === modelId ? null : loadedPath,
               activeNativePathToken: nativePathToken ?? null,
               activeNativePathExpiresAtMs: nativePathToken
@@ -3056,12 +2992,6 @@ export function useChatModelRuntime() {
               (loadResponse.is_gguf || isGguf || ggufVariant) &&
                 !isExternalModelId(modelId),
             );
-            useChatRuntimeStore.setState({
-              loadedEngine: loadResponse.engine ?? "auto",
-              loadedEnginePrecision: loadResponse.engine_precision ?? "auto",
-              loadedEngineParallelism: loadResponse.engine_parallelism ?? "tensor",
-              loadedEngineLaunch: engineLaunchFieldsFrom(loadResponse),
-            });
             // Native file-picker paths need an expiring lease, so they are not remembered.
             const indexedLocalPick =
               typeof selection !== "string" && selection.source === "local";
@@ -3113,15 +3043,15 @@ export function useChatModelRuntime() {
               try {
                 const rollbackResponse = await loadModel({
                   model_path: previousActiveLoadId || previousCheckpoint,
-                  engine: stateBeforeUnload.loadedEngine,
-                  engine_precision: stateBeforeUnload.loadedEnginePrecision,
-                  engine_parallelism: stateBeforeUnload.loadedEngineParallelism,
-                  ...stateBeforeUnload.loadedEngineLaunch,
+                  engine: rollbackState.loadedEngine,
+                  engine_precision: rollbackState.loadedEnginePrecision,
+                  engine_parallelism: rollbackState.loadedEngineParallelism,
+                  ...rollbackState.loadedEngineLaunch,
                   nativePathLease: rollbackNativePathLease,
                   hf_token: hfToken,
                   max_seq_length: rollbackMaxSeqLength,
                   load_in_4bit:
-                    stateBeforeUnload.loadedEngine === "auto" &&
+                    rollbackState.loadedEngine === "auto" &&
                     rollbackConfig?.loadIn4bit !== false,
                   is_lora: previousIsLora,
                   gguf_variant: previousVariant,

@@ -4483,6 +4483,8 @@ def _rdna_shared(x: Any, linears: tuple) -> Optional[list]:
         d = m.__dict__
         if "_diffusers_hook" in d or "_hf_hook" in d:
             return None
+        if m.weight_q.device != x.device:
+            return None
     from . import diffusion_native_w8a8_rdna as rdna
 
     # [..., K] in, [..., N] out: no reshape around the ops (a compiled reshape fed them an unbound size symbol)

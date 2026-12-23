@@ -556,12 +556,25 @@ _GFX1151_VIDEO_ROWS = 15431
 GFX1151_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_RACE"
 GFX1151_WIN_RACE_ENV = "UNSLOTH_H3_VIDEO_GFX1151_WIN_RACE"
 GFX1151_WIN_PROBE_ATTR = "_unsloth_gfx1151_win_probe"
+# RDNA4 cards with a whole-clip measurement (gfx1201: Radeon AI PRO R9700) race the same way, streamed denoisers
+# included; Linux only.
+RDNA4_VIDEO_ARCHS = frozenset({"gfx1201"})
+RDNA4_VIDEO_RACE_ENV = "UNSLOTH_H3_VIDEO_RDNA4_RACE"
 _GFX1151_VIDEO_RACES: dict = {}
 
 
 def _video_race_layout(index: int) -> tuple:
     """Read per call: flipping any of these re-races this card."""
     return (_i8.vblk_enabled(), _i8.native_p_enabled(), (index, 128, "triton") in _i8._VBLK_BROKEN)
+
+
+def _video_check_passed(check: dict, index: int) -> bool:
+    """The kernel a video call runs passed: the long variant where this card has one (gfx1151), else its only one."""
+    if not check.get("ok"):
+        return False
+    if not (_i8.rocm_kernel_config(_i8._gfx_arch(index), 128) or {}).get("long_keys"):
+        return True
+    return bool((check.get("long") or {}).get("ok"))
 
 
 def _video_race_won(ms: dict, flash: bool) -> bool:
@@ -574,15 +587,22 @@ _GFX1151_STOCK_ATTR = "_unsloth_gfx1151_stock_processors"
 
 
 def install_gfx1151_video_auto(
-    transformer: Any, device: Any, dtype: Any, policy: Any, logger: Any
+    transformer: Any,
+    device: Any,
+    dtype: Any,
+    policy: Any,
+    logger: Any,
+    resident: bool = True,
 ) -> int:
+    """INT8 attention for H3 video on the ROCm cards with a measured gain, raced on the video's own row count.
+    gfx1151 takes it over a ``resident`` RDNA W8A8 denoiser; RDNA4 also over one that streams block by block (the
+    processors sit below the offload hooks and hold no weights)."""
     import sys
     import torch
 
     windows = sys.platform == "win32" and os.environ.get(GFX1151_WIN_RACE_ENV) == "1"
     if (
         (sys.platform != "linux" and not windows)
-        or not _enabled(GFX1151_VIDEO_RACE_ENV)
         or dtype != torch.bfloat16
         or not is_rocm_torch(torch)
         or _i8.mode(policy) != "auto"
@@ -593,13 +613,17 @@ def install_gfx1151_video_auto(
     from .diffusion_int8_gemm import rdna_native_rotated
 
     saved = {}
-    installed = False
+    installed = rdna4 = False
+    q = k = v = arms = None
     try:
         dev = torch.device(device)
         if dev.type != "cuda":
             return 0
         index = _i8._device_index(dev)
-        if _i8._gfx_arch(index) != "gfx1151" or _i8._secondary_cards(index, transformer):
+        arch = _i8._gfx_arch(index)
+        rdna4 = arch in RDNA4_VIDEO_ARCHS and not windows and _enabled(RDNA4_VIDEO_RACE_ENV)
+        apu = arch == "gfx1151" and resident and _enabled(GFX1151_VIDEO_RACE_ENV)
+        if not (rdna4 or apu) or _i8._secondary_cards(index, transformer):
             return 0
         modules = [block.attn for block in transformer.transformer_blocks]
         if len(modules) != 50 or not all(
@@ -607,9 +631,12 @@ def install_gfx1151_video_auto(
             and m.head_dim == 128
             and type(m.processor) is _diffusers_h3_processor()
             and m.processor._parallel_config is None
-            and all(
-                rdna_native_rotated(p) and p.weight_q.device.index == index
-                for p in (m.to_q, m.to_k, m.to_v)
+            and (
+                rdna4
+                or all(
+                    rdna_native_rotated(p) and p.weight_q.device.index == index
+                    for p in (m.to_q, m.to_k, m.to_v)
+                )
             )
             for m in modules
         ):
@@ -626,7 +653,8 @@ def install_gfx1151_video_auto(
         else:
             with torch.no_grad(), torch.cuda.device(dev):
                 check = _i8.verdict(dev, dtype, 56, 128, timed = False, impl_only = "triton")
-                if not check.get("ok") or not (check.get("long") or {}).get("ok"):
+                if not _video_check_passed(check, index):
+                    logger.info("video.h3_attn: INT8 attention failed its check on this %s", arch)
                     return 0
                 if key not in _GFX1151_VIDEO_RACES:
                     q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
@@ -637,10 +665,10 @@ def install_gfx1151_video_auto(
                     if flash:
                         arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
                     ms = _i8._median_ms(arms)
-                    del q, k, v, arms
+                    q = k = v = arms = None
                     _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
                     logger.info(
-                        "video.h3_attn: gfx1151 video %d rows, ms=%s", _GFX1151_VIDEO_ROWS, ms
+                        "video.h3_attn: %s video %d rows, ms=%s", arch, _GFX1151_VIDEO_ROWS, ms
                     )
             if not _GFX1151_VIDEO_RACES[key]:
                 return 0
@@ -671,12 +699,16 @@ def install_gfx1151_video_auto(
         installed = True
         return count
     except Exception as exc:  # noqa: BLE001 - an unavailable probe keeps the entire stock path
-        logger.info("video.h3_attn: gfx1151 video race skipped: %s", exc)
+        logger.info("video.h3_attn: ROCm video race skipped: %s", exc)
         return 0
     finally:
         if not installed:
             for m, proc in saved.items():
                 m.set_processor(proc)
+        if rdna4:
+            # the resident block count is read from free VRAM after this, also when the probe ran out of memory
+            q = k = v = arms = None
+            torch.cuda.empty_cache()
 
 
 def run_gfx1151_video_probe(transformer: Any, logger: Any = None) -> Optional[bool]:

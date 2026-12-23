@@ -2040,11 +2040,72 @@ def rdna_eager_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
 
 # "0" keeps an explicit int8 video DiT on ROCm weight-only and quantised from the dense shards at load.
 ROCM_VIDEO_HOSTED_INT8_ENV = "UNSLOTH_ROCM_VIDEO_HOSTED_INT8"
+# "0" restricts ROCm video hosted W8A8 back to RDNA_EXPLICIT_W8A8_ARCHS (gfx1151 only).
+ROCM_VIDEO_DISCRETE_W8A8_ENV = "UNSLOTH_ROCM_VIDEO_DISCRETE_W8A8"
+# "0" keeps an offloaded AUTO video load on ROCm on the dense shards / weight-only runtime build.
+ROCM_VIDEO_OFFLOAD_HOSTED_AUTO_ENV = "UNSLOTH_ROCM_VIDEO_OFFLOAD_HOSTED_AUTO"
+# Discrete RDNA4 with 32 GB (R9700). A 16 GB RX 9060 XT made every later LTX-2.5 clip slower with the hosted file.
+ROCM_VIDEO_DISCRETE_W8A8_ARCHS = frozenset({"gfx1201"})
+ROCM_VIDEO_DISCRETE_W8A8_MIN_VRAM_GIB = 28
 
 
 def rocm_video_hosted_int8_enabled() -> bool:
     raw = (_os.environ.get(ROCM_VIDEO_HOSTED_INT8_ENV) or "").strip().lower()
     return raw not in ("0", "off", "false", "no")
+
+
+def rocm_video_discrete_w8a8_enabled() -> bool:
+    raw = (_os.environ.get(ROCM_VIDEO_DISCRETE_W8A8_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def rocm_video_offload_hosted_auto_enabled() -> bool:
+    raw = (_os.environ.get(ROCM_VIDEO_OFFLOAD_HOSTED_AUTO_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def _rdna_video_w8a8_arch_measured(target: Any) -> bool:
+    """Whether ``target``'s own card (by its ordinal) is a measured ROCm RDNA video W8A8 card. Never raises."""
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+
+        ordinal = getattr(target, "ordinal", None)
+        arch = _device_gfx_arch(torch, ordinal)
+        if arch in RDNA_EXPLICIT_W8A8_ARCHS:
+            return True
+        if arch not in ROCM_VIDEO_DISCRETE_W8A8_ARCHS or not rocm_video_discrete_w8a8_enabled():
+            return False
+        total = torch.cuda.get_device_properties(ordinal).total_memory
+        return total >= ROCM_VIDEO_DISCRETE_W8A8_MIN_VRAM_GIB * 2**30
+    except Exception:  # noqa: BLE001 - an unreadable card keeps the weight-only build
+        return False
+
+
+def rdna_video_w8a8_reason(
+    target: Any,
+    family: Optional[str],
+    requested: Optional[str],
+    *,
+    offload_auto: bool = False,
+) -> Optional[str]:
+    """Why a video request reads the hosted int8 file as W8A8 on this ROCm RDNA card (explicit int8, or AUTO when the
+    bf16 DiT offloads), else None. Kill switches UNSLOTH_ROCM_VIDEO_HOSTED_INT8=0, UNSLOTH_ROCM_VIDEO_DISCRETE_W8A8=0,
+    UNSLOTH_ROCM_VIDEO_OFFLOAD_HOSTED_AUTO=0, UNSLOTH_NATIVE_INT8_ACT=0."""
+    norm = normalize_transformer_quant(requested)
+    if norm != TQ_INT8 and not (
+        offload_auto and norm == TQ_AUTO and rocm_video_offload_hosted_auto_enabled()
+    ):
+        return None
+    if not rocm_video_hosted_int8_enabled() or not _rocm_cuda(target):
+        return None
+    reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(str(family or "").strip().lower())
+    if reason is None or rdna_explicit_int8_reason(target, family) is None:
+        return None
+    if not _rdna_video_w8a8_arch_measured(target):
+        return None
+    return reason
 
 
 def rdna_video_explicit_w8a8_reason(
