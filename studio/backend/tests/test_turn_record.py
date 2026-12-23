@@ -576,70 +576,6 @@ def log(index, shown = 88):
     return call(index, "terminal", "\n".join(lines[:shown]) + notice, command = f"cat log {index}")
 
 
-@pytest.mark.parametrize("logs, context_length", [(12, 8192), (20, 8192), (40, 16384)])
-def test_the_one_line_that_matters_in_each_of_many_logs_is_quoted(logs, context_length):
-    """Lines worded like hundreds of others must not take the room of the few that are not."""
-    record, prompts, resets = loop(
-        f"Read logs 0 to {logs - 1} one by one and report the id of every disk an ALERT line names.",
-        [log(index) for index in range(logs)],
-        context_length = context_length,
-    )
-
-    assert resets
-    everything = "\n".join(str(message["content"]) for message in prompts[-1])
-    assert [n for n in range(logs) if f"Q{n * 791 + 2234} is failing" not in everything] == []
-
-
-def test_a_list_of_calls_too_long_for_the_room_is_shortened_not_the_whole_record_dropped():
-    record, prompts, _ = loop(
-        "Say when the build is ready.",
-        [
-            call(i, "terminal", f"build {i} pending\n" * 90, command = f"make status-{i} " + "x" * 90)
-            for i in range(30)
-        ],
-    )
-
-    text = shown(record, prompts[-1])[0]
-    assert "make status-25" in text and "older calls are not listed" in text
-
-
-def test_a_cut_output_says_which_lines_were_shown_and_where_the_rest_is():
-    (exchange,) = turn_record._exchanges(log(3))
-
-    assert turn_record._status(exchange) == (
-        "finished, lines 1-88 of 111 were shown, all of it is in .unsloth_tool_output/3.txt"
-    )
-    (part,) = turn_record._recent([exchange], [0], 9000, frozenset(), frozenset())
-    assert "sed -n" not in part.text and "truncated" not in part.text
-
-
-def test_a_run_of_lines_alike_is_folded_only_in_a_result_that_must_be_cut():
-    (exchange,) = turn_record._exchanges(log(3))
-    focus = turn_record._features("report the disk an ALERT names")
-
-    (whole,) = turn_record._recent([exchange], [0], 9000, focus, frozenset())
-    (cut,) = turn_record._recent([exchange], [0], 900, focus, frozenset())
-
-    assert not whole.cut and whole.text.count("worker finished") == 87
-    assert cut.cut and "ALERT disk Q4607 is failing" in cut.text
-    assert "[39 similar lines]" in cut.text and cut.text.count("worker finished") == 4
-
-
-def test_a_row_of_a_long_table_of_numbers_is_still_found():
-    rows = "\n".join(
-        f"Year {year}: revenue {year * 37 % 1000} million" for year in range(1900, 2020)
-    )
-    record, prompts, _ = loop(
-        "What was the revenue in 1951 and in 1987?",
-        [call(0, "terminal", rows, command = "cat revenue.txt"), *(log(n) for n in range(1, 9))],
-        context_length = 8192,
-    )
-
-    text = shown(record, prompts[-1])[0]
-    assert f"Year 1951: revenue {1951 * 37 % 1000} million" in text
-    assert f"Year 1987: revenue {1987 * 37 % 1000} million" in text
-
-
 _MET = dict(
     zip(
         [3, 9, 15, 21, 28, 34],
@@ -746,3 +682,67 @@ def test_pages_read_to_the_end_share_a_line():
     (line,) = [line for line in text.splitlines() if "all read to the end" in line]
     first, last = map(int, line.split(".")[0].split("-"))
     assert line.count("https://") == last - first + 1 > 4
+
+
+@pytest.mark.parametrize("logs, context_length", [(12, 8192), (20, 8192), (40, 16384)])
+def test_the_one_line_that_matters_in_each_of_many_logs_is_quoted(logs, context_length):
+    """Lines worded like hundreds of others must not take the room of the few that are not."""
+    record, prompts, resets = loop(
+        f"Read logs 0 to {logs - 1} one by one and report the id of every disk an ALERT line names.",
+        [log(index) for index in range(logs)],
+        context_length = context_length,
+    )
+
+    assert resets
+    everything = "\n".join(str(message["content"]) for message in prompts[-1])
+    assert [n for n in range(logs) if f"Q{n * 791 + 2234} is failing" not in everything] == []
+
+
+def test_a_list_of_calls_too_long_for_the_room_is_shortened_not_the_whole_record_dropped():
+    record, prompts, _ = loop(
+        "Say when the build is ready.",
+        [
+            call(i, "terminal", f"build {i} pending\n" * 90, command = f"make status-{i} " + "x" * 90)
+            for i in range(30)
+        ],
+    )
+
+    text = shown(record, prompts[-1])[0]
+    assert "make status-25" in text and "older calls are not listed" in text
+
+
+def test_a_cut_output_says_which_lines_were_shown_and_where_the_rest_is():
+    (exchange,) = turn_record._exchanges(log(3))
+
+    assert turn_record._status(exchange) == (
+        "finished, lines 1-88 of 111 were shown, all of it is in .unsloth_tool_output/3.txt"
+    )
+    (part,) = turn_record._recent([exchange], [0], 9000, frozenset(), frozenset())
+    assert "sed -n" not in part.text and "truncated" not in part.text
+
+
+def test_a_run_of_lines_alike_is_folded_only_in_a_result_that_must_be_cut():
+    (exchange,) = turn_record._exchanges(log(3))
+    focus = turn_record._features("report the disk an ALERT names")
+
+    (whole,) = turn_record._recent([exchange], [0], 9000, focus, frozenset())
+    (cut,) = turn_record._recent([exchange], [0], 900, focus, frozenset())
+
+    assert not whole.cut and whole.text.count("worker finished") == 87
+    assert cut.cut and "ALERT disk Q4607 is failing" in cut.text
+    assert "[39 similar lines]" in cut.text and cut.text.count("worker finished") == 4
+
+
+def test_a_row_of_a_long_table_of_numbers_is_still_found():
+    rows = "\n".join(
+        f"Year {year}: revenue {year * 37 % 1000} million" for year in range(1900, 2020)
+    )
+    record, prompts, _ = loop(
+        "What was the revenue in 1951 and in 1987?",
+        [call(0, "terminal", rows, command = "cat revenue.txt"), *(log(n) for n in range(1, 9))],
+        context_length = 8192,
+    )
+
+    text = shown(record, prompts[-1])[0]
+    assert f"Year 1951: revenue {1951 * 37 % 1000} million" in text
+    assert f"Year 1987: revenue {1987 * 37 % 1000} million" in text
