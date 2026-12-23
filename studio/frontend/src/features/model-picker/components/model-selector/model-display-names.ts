@@ -45,31 +45,52 @@ function withEdits(names: ModelDisplayNames, edits: Edits): ModelDisplayNames {
   return strings({ ...names, ...edits }) as Record<string, string>;
 }
 
-/** `unsaved` holds edits the server has not confirmed, so a reload while offline does not lose them. */
-function readLocal(): { names: ModelDisplayNames; unsaved: Edits } {
+interface Mirror {
+  names: ModelDisplayNames;
+  /** Edits the server has not confirmed, so a reload while offline does not lose them. */
+  unsaved: Edits;
+}
+
+function readRaw(): string | null {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    return { names: withEdits(strings(raw?.names) as Record<string, string>, {}), unsaved: strings(raw?.unsaved, true) };
+    return localStorage.getItem(KEY);
+  } catch {
+    return null;
+  }
+}
+
+function readLocal(): Mirror {
+  try {
+    const raw = JSON.parse(readRaw() ?? "{}");
+    return { names: strings(raw?.names) as Record<string, string>, unsaved: strings(raw?.unsaved, true) };
   } catch {
     return { names: {}, unsaved: {} };
   }
 }
 
-interface ModelDisplayNamesState {
-  names: ModelDisplayNames;
-  unsaved: Edits;
+/** Every write starts here: another tab may have written since its storage event last reached this one. */
+function current(): Mirror {
+  return readRaw() === null ? useModelDisplayNamesStore.getState() : readLocal();
+}
+
+interface ModelDisplayNamesState extends Mirror {
   /** An empty name brings back the original. */
   setName: (modelId: string, name: string) => void;
 }
 
-export const useModelDisplayNamesStore = create<ModelDisplayNamesState>((_, get) => ({
+export const useModelDisplayNamesStore = create<ModelDisplayNamesState>(() => ({
   ...readLocal(),
   setName: (modelId, name) => {
     const edit = { [nameKey(modelId)]: normalizeModelDisplayName(name) || null };
-    commit(withEdits(get().names, edit), { ...get().unsaved, ...edit });
+    const { names, unsaved } = current();
+    commit(withEdits(names, edit), { ...unsaved, ...edit });
+    toSend = { ...toSend, ...edit };
     void save();
   },
 }));
+
+// This tab's own share of `unsaved`: resending another tab's edit could undo its next one.
+let toSend: Edits = {};
 
 function commit(names: ModelDisplayNames, unsaved: Edits): void {
   useModelDisplayNamesStore.setState({ names, unsaved });
@@ -93,36 +114,49 @@ async function request(init?: RequestInit): Promise<ModelDisplayNames | null> {
   return null;
 }
 
-function adopt(server: ModelDisplayNames, sent: Edits): void {
-  const { unsaved } = useModelDisplayNamesStore.getState();
-  const left = Object.fromEntries(
-    Object.entries(unsaved).filter(([key, name]) => !(Object.hasOwn(sent, key) && sent[key] === name)),
+function without(edits: Edits, sent: Edits): Edits {
+  return Object.fromEntries(
+    Object.entries(edits).filter(([key, name]) => !(Object.hasOwn(sent, key) && sent[key] === name)),
   );
-  commit(withEdits(server, left), left);
 }
 
-// One request at a time, so an older answer never lands over a newer one.
+// One request at a time, so this tab's edits reach the server in order.
 let queue: Promise<void> = Promise.resolve();
 
 function save(): Promise<void> {
   queue = queue.then(async () => {
-    const sent = { ...useModelDisplayNamesStore.getState().unsaved };
+    const sent = toSend;
     if (Object.keys(sent).length === 0) return;
-    const server = await request({
+    const saved = await request({
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ names: sent }),
     });
-    if (server) adopt(server, sent);
+    if (!saved) return;
+    // The answer's list is not adopted: another tab can have saved a name since it was written.
+    toSend = without(toSend, sent);
+    const { names, unsaved } = current();
+    commit(names, without(unsaved, sent));
   });
   return queue;
 }
 
+const HYDRATE_ATTEMPTS = 3;
+
 /** Once per load after auth: take the account's names, then send edits an earlier session could not. */
 export function hydrateModelDisplayNames(): Promise<void> {
   queue = queue.then(async () => {
-    const server = await request();
-    if (server) adopt(server, {});
+    toSend = { ...current().unsaved, ...toSend };
+    for (let attempt = 0; attempt < HYDRATE_ATTEMPTS; attempt += 1) {
+      const before = readRaw();
+      const server = await request();
+      if (!server) return;
+      // Renamed here or in another tab meanwhile: this list may predate it, so ask again.
+      if (readRaw() !== before) continue;
+      const { unsaved } = current();
+      commit(withEdits(server, unsaved), unsaved);
+      return;
+    }
   });
   return save();
 }
