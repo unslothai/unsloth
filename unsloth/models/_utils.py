@@ -16065,7 +16065,7 @@ def _trainer_batch(trainer):
     pairs = any(c.__name__.endswith(_PAIRED_FORWARD_TRAINERS) for c in type(trainer).__mro__)
     rows = batch_size * (2 if pairs else 1)
     if any(c.__name__.endswith("GRPOTrainer") for c in type(trainer).__mro__):
-        # The loss forwards the batch in this many splits (None: sized from the memory that is free then).
+        # The loss forwards the batch in this many splits.
         rows = -(-rows // max(1, getattr(args, "unsloth_grpo_mini_batch", None) or 1))
         prompt = getattr(args, "max_prompt_length", None)
         completion = getattr(args, "max_completion_length", None)
@@ -16855,8 +16855,12 @@ def replan_auto_offload_for_trainer(trainer):
     ) and not any(getattr(m, "_unsloth_packed_lm_head", False) for m in model.modules())
     if ddp and not grows:
         return swapper
+    # GRPO's loss, without a split count, sizes each forward from the memory that is free: the load's plan stays.
+    fits_itself = getattr(args, "unsloth_grpo_mini_batch", 0) is None and any(
+        c.__name__.endswith("GRPOTrainer") for c in type(trainer).__mro__
+    )
     if optim_only and not (
-        (grows and _outgrows_load_plan(model, rows, seq_len))
+        (grows and not fits_itself and _outgrows_load_plan(model, rows, seq_len))
         or head_decoded
         or _optimizer_outgrows_load_plan(model, optim, args, options)
         or _load_plan_left_out_expert_lora(model)
@@ -16871,8 +16875,11 @@ def replan_auto_offload_for_trainer(trainer):
     layers = find_decoder_layers(model)
     picks = home = step = None
     free = _offload_free_bytes(model, _layer_devices(layers))
-    # A trainer that generates makes its rows longer and sizes its own forwards: its dataset tells nothing.
-    generates = any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__)
+    # A trainer that generates makes its rows longer and sizes its own forwards: its dataset tells nothing. GKD and other
+    # distillation trainers show it only in their arguments here: the teacher is set after Trainer.__init__.
+    generates = any(
+        c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__
+    ) or any(getattr(args, name, None) for name in ("max_new_tokens", "max_completion_length"))
     tokens = None
     if free and min(free.values()) < reserve and not generates:
         tokens = _known_row_tokens(trainer, train_rows, seq_len)

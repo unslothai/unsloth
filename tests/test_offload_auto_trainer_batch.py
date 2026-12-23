@@ -258,6 +258,16 @@ def test_grpo_counts_its_mini_batch_and_is_never_refused(capsys):
     assert "can take 16.25 GiB" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("name, grown", [("UnslothGRPOTrainer", 3), ("UnslothSFTTrainer", 11)])
+def test_grpo_that_sizes_its_own_forwards_keeps_the_load_plan(name, grown, capsys):
+    # Every Unsloth config has the field; only GRPO's loss reads it.
+    ns, state, model = _loaded(free = 0, swapped = 3)
+    trainer = _named(name, model, batch_size = 16)
+    trainer.args.unsloth_grpo_mini_batch = None
+    ns["_replan_auto_offload_safely"](trainer)
+    assert len(model._unsloth_block_swap.indices) == grown
+
+
 def test_a_larger_evaluation_batch_gets_room_but_is_not_refused():
     ns, state, model = _loaded(free = 5 * GIB, swapped = 3)
     trainer = _trainer(model, batch_size = 2, eval_dataset = object())
@@ -303,6 +313,23 @@ def test_short_rows_are_planned_at_their_own_length():
         None,
     ):
         assert lengths(unknown) is None
+
+
+@pytest.mark.parametrize(
+    "name, setting, grown",
+    [
+        ("GKDTrainer", {"max_new_tokens": 128}, 11),
+        ("DistillationTrainer", {"max_completion_length": 512}, 11),
+        ("DPOTrainer", {"max_completion_length": None}, 5),
+    ],
+)
+def test_rows_a_trainer_generates_are_not_bounded_by_its_dataset(name, setting, grown):
+    # TRL sets the teacher and generation config only after Trainer.__init__, where the plan is made.
+    ns, state, model = _loaded(free = 3 * GIB, swapped = 3)
+    trainer = _named(name, model, batch_size = 16, train_dataset = _rows(*[300] * 40))
+    vars(trainer.args).update(setting)
+    ns["_replan_auto_offload_safely"](trainer)
+    assert len(model._unsloth_block_swap.indices) == grown
 
 
 def test_host_ram_that_cannot_hold_the_layers_is_not_filled(capsys):
