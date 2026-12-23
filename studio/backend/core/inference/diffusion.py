@@ -65,7 +65,7 @@ from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
-from . import diffusion_memory, hub_reachability, hub_replay, numpy_huge_pages
+from . import diffusion_memory, finished_images, hub_reachability, hub_replay, numpy_huge_pages
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
     small_dit_rule_excludes,
@@ -253,6 +253,10 @@ from .model_ids import hf_cache_repo_id
 from .host_pinning import rocm_is_integrated
 from .safetensors_pread import pread_available
 from .diffusion_memory import (
+    CARD_OOM_REASON,
+    MEMORY_MODE_FAST,
+    card_oom_offload_plan,
+    card_oom_retry_enabled,
     plan_memory_mode,
     pipe_small_host_int8,
     commit_load_budget_fraction,
@@ -461,6 +465,7 @@ from .diffusion_postprocess import install as install_device_postprocess
 from .diffusion_reference_cache import install as install_reference_vae_cache
 from .diffusion_batched import (
     HostMemoryLoadError,
+    card_memory_load_error,
     chunk_jobs,
     host_memory_load_error,
     is_oom_error,
@@ -517,6 +522,7 @@ from .diffusion_precision import (
     torchao_quantize_importable,
 )
 from .diffusion_te_prequant import (
+    _dense_component_cached,
     _is_fp8_te_name,
     cached_te_pick_scope,
     fp16_te_pick_scope,
@@ -533,6 +539,7 @@ from . import diffusion_lora_files as lora_files
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
+from . import page_read_ahead
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
 from .diffusion_fast_load import (
     start_load_prefetch,
@@ -653,6 +660,7 @@ from .diffusion_prequant import (
     prequant_unreadable_reason,
     resolve_prequant_source,
     scoped_local_files_only,
+    take_card_oom,
     take_damaged_file_notice,
     usable_prequant_source,
 )
@@ -5589,6 +5597,13 @@ def _uninstall_eager_patches() -> None:
 _clear_exception_frames = failed_load_cleanup.clear_exception_frames
 
 
+def _release_failed_load_memory() -> None:
+    """The card's memory, then torch's cache of page-locked host blocks: a load that died after pinning its weights in
+    slabs (Windows) would otherwise keep their RAM locked until the next Unload. Never beside a graph recording."""
+    clear_gpu_cache()
+    cuda_graph.release_when_capture_idle(release_pinned_host_memory)
+
+
 def _dense_fast_path_reason(
     fam: Any,
     scheme: Optional[str],
@@ -9471,7 +9486,7 @@ class DiffusionBackend:
                 if not release_after:
                     failed_load_cleanup.forget_exception_frames(exc)
                     try:
-                        clear_gpu_cache()
+                        _release_failed_load_memory()
                     except Exception:  # noqa: BLE001
                         pass
                 # Surfaced verbatim: rewrite gated 403s and redact native paths. Guarded so _loading.error is always set.
@@ -12669,6 +12684,7 @@ class DiffusionBackend:
                     if kind in ("gguf", "single_file")
                     else None
                 )
+                page_read_ahead.note((single_file_path,))
                 # A renamed or hand-picked FLUX.2 GGUF can still land on a different-size base, and no name-based rule
                 # catches that. Say so here, naming the file and the repo, rather than letting the GGUF quantizer
                 # raise a bare shape mismatch.
@@ -12751,22 +12767,8 @@ class DiffusionBackend:
                         fetch_base = fetch_base,
                         text_encoder_quant = text_encoder_quant,
                     )
-                    seeded_placement = (
-                        None
-                        if seeded_plan is None
-                        else torchao_offload_plan(
-                            seeded_plan,
-                            pipeline_seed_scheme,
-                            # The int8 file is staged and the released shards are not: what the host cannot pin
-                            # stages through each onload, still less to move than the released bf16 blocks.
-                            streamed_mib = None
-                            if streamed_denoiser_mib(
-                                seeded_plan, getattr(fam, "name", None), speed_mode
-                            )
-                            is None
-                            else 0,
-                            staged = True,
-                        )
+                    seeded_placement = self._seeded_offload_placement(
+                        seeded_plan, pipeline_seed_scheme, fam, speed_mode
                     )
                     if (
                         seeded_placement is not None
@@ -13692,6 +13694,7 @@ class DiffusionBackend:
                 # Set when an fp16-only card read its int8 DiT from the hosted ConvRot file (no at-load quantise).
                 hosted_native_scheme = None
                 native_resident_hit = False
+                card_oom_retried = False
 
                 def supply_vae(pipe_kwargs: dict[str, Any]) -> None:
                     if "vae" not in pipe_kwargs:
@@ -14007,7 +14010,7 @@ class DiffusionBackend:
                                     logger = logger,
                                     variant = _fp16_variant,
                                 )
-                                self._load_te_prefetch = start_te_prefetch(
+                                _te_files = (
                                     te_precast_files(
                                         fam,
                                         fetch_base,
@@ -14016,8 +14019,12 @@ class DiffusionBackend:
                                         cache_dir = hub_cache_dir(),
                                     )
                                     if _te_replaced
-                                    and self._load_prefetch is not None
-                                    and te_prefetch_enabled()
+                                    else ()
+                                )
+                                page_read_ahead.note(_te_files)
+                                self._load_te_prefetch = start_te_prefetch(
+                                    _te_files
+                                    if self._load_prefetch is not None and te_prefetch_enabled()
                                     else (),
                                     after = self._load_prefetch,
                                     logger = logger,
@@ -14075,38 +14082,70 @@ class DiffusionBackend:
                                         denoiser_prequant_pipe_kwargs,
                                     )
 
-                                    # streamed plans int8 the seed's bf16 text stream / modulations, like an in-place build
-                                    _seed_scope = int8_text_stream_scope(
-                                        not plan_keeps_transformer_resident(plan)
-                                    )
-                                    with _seed_scope:
-                                        seeded = denoiser_prequant_pipe_kwargs(
-                                            fam,
-                                            fetch_base,
-                                            scheme = pipeline_seed_scheme,
-                                            dtype = dtype,
-                                            device = device,
-                                            # offloading plans seed it on the host: a GPU seed OOMed 8 GB cards
-                                            placement_device = prequant_seed_device(
-                                                plan, device, pipeline_seed_scheme
-                                            ),
-                                            # a RAM-short host keeps the file mapping instead of a read copy
-                                            host_copy_follows = plan_pins_streamed_part(plan),
-                                            hf_token = hf_token,
-                                            target = target,
-                                            path_override = transformer_prequant_path,
-                                            fast_accum = transformer_quant_fast_accum,
-                                            local_files_only = local_files_only,
-                                            cache_dir = hub_cache_dir(),
-                                            logger = logger,
-                                            on_host_memory_error = functools.partial(
-                                                unless_full_size_cached,
-                                                fam,
-                                                "denoiser",
-                                                _base_local_dir or fetch_base,
-                                                "transformer",
-                                            ),
+                                    def _seed_denoiser(plan: Any) -> dict[str, Any]:
+                                        # streamed plans int8 the seed's bf16 text stream / modulations, like an in-place build
+                                        _seed_scope = int8_text_stream_scope(
+                                            not plan_keeps_transformer_resident(plan)
                                         )
+                                        with _seed_scope:
+                                            seeded = denoiser_prequant_pipe_kwargs(
+                                                fam,
+                                                fetch_base,
+                                                scheme = pipeline_seed_scheme,
+                                                dtype = dtype,
+                                                device = device,
+                                                # offloading plans seed it on the host: a GPU seed OOMed 8 GB cards
+                                                placement_device = prequant_seed_device(
+                                                    plan, device, pipeline_seed_scheme
+                                                ),
+                                                # a RAM-short host keeps the file mapping instead of a read copy
+                                                host_copy_follows = plan_pins_streamed_part(plan),
+                                                hf_token = hf_token,
+                                                target = target,
+                                                path_override = transformer_prequant_path,
+                                                fast_accum = transformer_quant_fast_accum,
+                                                local_files_only = local_files_only,
+                                                cache_dir = hub_cache_dir(),
+                                                logger = logger,
+                                                on_host_memory_error = functools.partial(
+                                                    unless_full_size_cached,
+                                                    fam,
+                                                    "denoiser",
+                                                    _base_local_dir or fetch_base,
+                                                    "transformer",
+                                                ),
+                                            )
+                                        return seeded
+
+                                    take_card_oom()
+                                    seeded = _seed_denoiser(plan)
+                                    if not seeded and take_card_oom():
+                                        # The card was fuller than planned: once more from the same file, offloaded.
+                                        self._raise_if_load_cancelled(_load_token)
+                                        clear_gpu_cache()
+                                        offloaded = self._seed_plan_after_card_oom(
+                                            pipeline_seed_scheme,
+                                            target,
+                                            base,
+                                            fam,
+                                            memory_mode,
+                                            cpu_offload,
+                                            speed_mode = speed_mode,
+                                            repo_id = repo_id,
+                                            base_local_dir = _base_local_dir,
+                                            fetch_base = fetch_base,
+                                            text_encoder_quant = text_encoder_quant,
+                                        )
+                                        if offloaded is not None:
+                                            logger.warning(
+                                                "diffusion.denoiser_prequant: %s (%s)",
+                                                CARD_OOM_REASON,
+                                                offloaded.offload_policy,
+                                            )
+                                            seeded = _seed_denoiser(offloaded)
+                                            if seeded:
+                                                plan = offloaded
+                                                card_oom_retried = True
                                     pipe_kwargs.update(seeded)
                                     if seeded:
                                         transformer_quant_engaged = pipeline_seed_scheme
@@ -16326,6 +16365,9 @@ class DiffusionBackend:
                     # streams the whole-resident denoiser back to the flat room while the encoders run
                     install_encode_release(pipe, plan, logger)
                     _engage_streamed_expandable(pipe)
+                    from .diffusion_fp8_unit_scale import shift_weights_for_short_sums
+
+                    shift_weights_for_short_sums(pipe, logger)
                     # Placed, not yet compiled or captured: a later LoRA weight / subset change then writes in place.
                     pinned_scales = _pin_baked_lora_scales(pipe, target.device)
                     if pinned_scales:
@@ -16478,7 +16520,9 @@ class DiffusionBackend:
                             "memory_mode": (
                                 memory_mode,
                                 effective_policy,
-                                "everything fits on the GPU, no offload needed"
+                                CARD_OOM_REASON
+                                if card_oom_retried and effective_policy != OFFLOAD_NONE
+                                else "everything fits on the GPU, no offload needed"
                                 if effective_policy == OFFLOAD_NONE
                                 else "a loaded component exceeds the device budget; "
                                 "streaming transformer blocks and text-encoder layers"
@@ -16725,7 +16769,7 @@ class DiffusionBackend:
                         pipe_kwargs.clear()
                         # ROCm: _run_load releases the memory after it reports the error (diffusion_failed_load_cleanup)
                         if not (load_raised and failed_load_cleanup.deferred()):
-                            clear_gpu_cache()
+                            _release_failed_load_memory()
 
         logger.info(
             # Estimates too: a verdict alone can't be checked from logs; a None term explains a skipped tier.
@@ -16740,6 +16784,7 @@ class DiffusionBackend:
             "; ".join(plan.reasons),
             plan.estimates,
         )
+        page_read_ahead.loaded("images")
         finish_encoder_pins_at_load(getattr(state, "pipe", None), logger)
         diffusion_gc_settle.arm_after_load(logger)
         if self._state is not None:
@@ -18255,6 +18300,56 @@ class DiffusionBackend:
             device_memory_override = device_memory_override,
             text_encoder_quant = text_encoder_quant,
         )
+
+    @staticmethod
+    def _seeded_offload_placement(
+        plan: Any, scheme: str, fam: Any, speed_mode: Optional[str]
+    ) -> Optional[Any]:
+        if plan is None:
+            return None
+        return torchao_offload_plan(
+            plan,
+            scheme,
+            # The int8 file is staged and the released shards are not: what the host cannot pin
+            # stages through each onload, still less to move than the released bf16 blocks.
+            streamed_mib = None
+            if streamed_denoiser_mib(plan, getattr(fam, "name", None), speed_mode) is None
+            else 0,
+            staged = True,
+        )
+
+    def _seed_plan_after_card_oom(
+        self,
+        scheme: str,
+        target: Any,
+        base: str,
+        fam: Any,
+        memory_mode: Optional[str],
+        *args: Any,
+        speed_mode: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Optional[Any]:
+        """The offloaded plan for the one retry of a hosted denoiser that did not fit on the card, or None (nothing here
+        can offload it). ``fast`` asked for no offloading: an error, unless the full-size denoiser is on disk."""
+        if not card_oom_retry_enabled() or not dense_transformer_supported(target):
+            return None  # the ROCm native read runs resident only
+        if normalize_memory_mode(memory_mode) == MEMORY_MODE_FAST:
+            source = kwargs.get("base_local_dir") or kwargs.get("fetch_base") or base
+            if _dense_component_cached(source, "transformer"):
+                return None
+            raise card_memory_load_error(fam, "denoiser")
+        try:
+            plan = card_oom_offload_plan(
+                self._seeded_pipeline_plan(scheme, target, base, fam, memory_mode, *args, **kwargs),
+                target,
+            )
+            placed = self._seeded_offload_placement(plan, scheme, fam, speed_mode)
+            if placed is None or prequant_seed_device(placed, "cuda", scheme) != "cpu":
+                return None
+            return placed
+        except Exception as exc:  # noqa: BLE001 - no offloaded plan: the full-size fallback, as before
+            logger.debug("diffusion.denoiser_prequant: no offloaded retry: %r", exc)
+            return None
 
     def _h3_image_te_bf16_auto(
         self,
@@ -21694,6 +21789,79 @@ class DiffusionBackend:
                 peak_probe = None if whole_tier is not None else _start_peak_probe(state)
                 if peak_probe is None and state.speed_deferred:
                     _open_deferred_peak_window(state)
+
+                def _result_so_far() -> dict[str, Any]:
+                    result = {
+                        "images": list(images),
+                        "seed": int(seed),
+                        "seeds": [int(s) for s in per_image_seeds],
+                        "negative_prompt": kwargs.get("negative_prompt") or None,
+                        "repo_id": state.display_repo_id or state.repo_id,
+                        # The build this ran on, not just the repo id: a GGUF quant or torchao scheme each change the pixels.
+                        "model_kind": state.kind,
+                        "gguf_filename": state.gguf_filename,
+                        "transformer_quant": _reported_transformer_quant(state),
+                        # Read off the engaged state, never the request.
+                        "text_encoder_quant": state.text_encoder_quant,
+                        "memory_mode": state.memory_mode,
+                        "offload_policy": state.offload_policy,
+                        "denoiser_offload": agreed_placement(chunk_placements),
+                        # Read after the deferred speed / step-cache toggles, so this is what ran.
+                        "speed_mode": state.speed_mode,
+                        "attention_backend": state.attention_backend,
+                        "transformer_cache": state.transformer_cache,
+                        "cpu_offload": state.cpu_offload,
+                        # Adapters baked at LOAD time: disabling them at generate time is a different build, so record them.
+                        "baked_loras": _baked_lora_names(state.pipe),
+                        # The adapters ACTUALLY attached, at non-zero weight, for this generation.
+                        "active_loras": _active_lora_pairs(state.pipe),
+                        # Workflow actually run, so a conditioned image is not replayed as a plain Create recipe.
+                        "workflow": workflow,
+                        "reference_resolution": ref_resolution,
+                        "localized_edit": localized_edit.mode
+                        if localized_edit is not None
+                        else None,
+                        "sampler": sampler
+                        if swapped is not None and sampler != DEFAULT_SAMPLER
+                        else None,
+                        "schedule_type": resolved_schedule,
+                        **sd_controls_mod.record_fields(
+                            sd_controls,
+                            weighting_used = weighting_used[0],
+                            variation_seed_list = variation_seed_list,
+                        ),
+                        "mask_blur": mask_blur_applied,
+                        "inpaint_only_masked": True
+                        if inpaint_padding_applied is not None
+                        else None,
+                        "inpaint_padding": inpaint_padding_applied,
+                        "cfg_interval_end": cfg_interval_applied,
+                        "warmup_render": _is_warmup_render(
+                            warmup_count_before,
+                            deferred_engaged,
+                            "compiled" in tuple(getattr(state, "speed_optims", None) or ())
+                            and not bg_eager,
+                            waited_for_bg,
+                        ),
+                    }
+                    if upscale_model and workflow == "upscale":
+                        result["upscale_model"] = upscale_model
+                    if applied_shift is not None:
+                        result["shift"] = shift
+                        result["base_shift"] = base_shift
+                        result["max_shift"] = max_shift
+                        result["applied_flow_shift"] = applied_shift
+                    if applied_embeddings is not None:
+                        result["embeddings"] = list(applied_embeddings.used)
+                        result["embeddings_skipped"] = list(applied_embeddings.skipped)
+                    return result
+
+                # Images of a batch that render one after the other are saved as they finish.
+                finished = (
+                    finished_images.current()
+                    if _hires_pass is None and not aux_pass and not layer_count
+                    else None
+                )
                 decode_restores: list = []
                 flux3_reference_scope = open_flux3_reference_scope()
                 try:
@@ -22010,6 +22178,11 @@ class DiffusionBackend:
                             or [denoiser_offload(state.pipe, state.offload_policy)]
                         )
                         steps_done[0] += progress_steps
+                        if finished is not None and pending:
+                            # Named here: on a Mac this may run as the fallback of the MLX engine.
+                            finished.offer(
+                                images, lambda: {**_result_so_far(), "engine": "diffusers"}
+                            )
                 except BaseException:
                     if previewer is not None:
                         previewer.finish()
@@ -22116,65 +22289,7 @@ class DiffusionBackend:
                 if state.speed_deferred:
                     # every eager pass, hires refinements included: the next pass resets the counters
                     _note_deferred_eager_peak(state)
-                result = {
-                    "images": list(images),
-                    "seed": int(seed),
-                    "seeds": [int(s) for s in per_image_seeds],
-                    "negative_prompt": kwargs.get("negative_prompt") or None,
-                    "repo_id": state.display_repo_id or state.repo_id,
-                    # The build this ran on, not just the repo id: a GGUF quant or torchao scheme each change the pixels.
-                    "model_kind": state.kind,
-                    "gguf_filename": state.gguf_filename,
-                    "transformer_quant": _reported_transformer_quant(state),
-                    # Read off the engaged state, never the request.
-                    "text_encoder_quant": state.text_encoder_quant,
-                    "memory_mode": state.memory_mode,
-                    "offload_policy": state.offload_policy,
-                    "denoiser_offload": agreed_placement(chunk_placements),
-                    # Read after the deferred speed / step-cache toggles, so this is what ran.
-                    "speed_mode": state.speed_mode,
-                    "attention_backend": state.attention_backend,
-                    "transformer_cache": state.transformer_cache,
-                    "cpu_offload": state.cpu_offload,
-                    # Adapters baked at LOAD time: disabling them at generate time is a different build, so record them.
-                    "baked_loras": _baked_lora_names(state.pipe),
-                    # The adapters ACTUALLY attached, at non-zero weight, for this generation.
-                    "active_loras": _active_lora_pairs(state.pipe),
-                    # Workflow actually run, so a conditioned image is not replayed as a plain Create recipe.
-                    "workflow": workflow,
-                    "reference_resolution": ref_resolution,
-                    "localized_edit": localized_edit.mode if localized_edit is not None else None,
-                    "sampler": sampler
-                    if swapped is not None and sampler != DEFAULT_SAMPLER
-                    else None,
-                    "schedule_type": resolved_schedule,
-                    **sd_controls_mod.record_fields(
-                        sd_controls,
-                        weighting_used = weighting_used[0],
-                        variation_seed_list = variation_seed_list,
-                    ),
-                    "mask_blur": mask_blur_applied,
-                    "inpaint_only_masked": True if inpaint_padding_applied is not None else None,
-                    "inpaint_padding": inpaint_padding_applied,
-                    "cfg_interval_end": cfg_interval_applied,
-                    "warmup_render": _is_warmup_render(
-                        warmup_count_before,
-                        deferred_engaged,
-                        "compiled" in tuple(getattr(state, "speed_optims", None) or ())
-                        and not bg_eager,
-                        waited_for_bg,
-                    ),
-                }
-                if upscale_model and workflow == "upscale":
-                    result["upscale_model"] = upscale_model
-                if applied_shift is not None:
-                    result["shift"] = shift
-                    result["base_shift"] = base_shift
-                    result["max_shift"] = max_shift
-                    result["applied_flow_shift"] = applied_shift
-                if applied_embeddings is not None:
-                    result["embeddings"] = list(applied_embeddings.used)
-                    result["embeddings_skipped"] = list(applied_embeddings.skipped)
+                result = _result_so_far()
                 if not aux_pass and _hires_pass is None:
                     _note_eager_render(state, bg_eager, time.perf_counter() - render_t0)
                 logger.info(

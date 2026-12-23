@@ -9466,6 +9466,7 @@ export const id = {
       codexFastHint: "Mode cepat menggunakan lebih banyak kuota langganan Anda",
       fastMode: "Mode cepat",
       effort: "Upaya",
+      inklingTools: "Inkling 2 mungkin masih berpikir sebentar saat alat diaktifkan.",
     },
     toasts: {
       notAudioModel: "{model} belum menjadi model audio yang dapat dijalankan Unsloth. Halaman Audio mencantumkan keluarga model yang didukung.",

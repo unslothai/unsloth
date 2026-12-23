@@ -9462,6 +9462,7 @@ export const vi = {
       codexFastHint: "Chế độ nhanh tiêu tốn nhiều hạn mức của gói đăng ký hơn",
       fastMode: "Chế độ nhanh",
       effort: "Mức nỗ lực",
+      inklingTools: "Khi bật công cụ, Inkling 2 vẫn có thể suy nghĩ trong thời gian ngắn.",
     },
     toasts: {
       notAudioModel: "{model} chưa phải là mô hình âm thanh mà Unsloth có thể chạy. Trang Âm thanh liệt kê các dòng mô hình được hỗ trợ.",

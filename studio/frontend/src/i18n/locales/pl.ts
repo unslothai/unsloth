@@ -9520,6 +9520,7 @@ export const pl = {
       codexFastHint: "Tryb szybki zużywa więcej z limitu subskrypcji",
       fastMode: "Tryb szybki",
       effort: "Wysiłek",
+      inklingTools: "Przy włączonych narzędziach Inkling 2 może nadal krótko myśleć.",
     },
     toasts: {
       notAudioModel: "{model} nie jest jeszcze modelem audio, który Unsloth potrafi uruchomić. Strona Audio zawiera listę obsługiwanych rodzin.",
