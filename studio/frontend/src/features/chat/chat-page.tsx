@@ -3368,7 +3368,7 @@ export function ChatPage({
     loadingModel,
     loadProgress,
     loadToastDismissed,
-  } = useChatModelRuntime();
+  } = useChatModelRuntime({ inlineLoadStatus: true });
   const prevConnectionsEnabledRef = useRef(connectionsEnabled);
   useEffect(() => {
     const turnedOff = prevConnectionsEnabledRef.current && !connectionsEnabled;
