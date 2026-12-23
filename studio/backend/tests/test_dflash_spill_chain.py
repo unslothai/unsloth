@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -127,6 +128,53 @@ def test_who_takes_the_sidecar(monkeypatch, tmp_path, kwargs, ram_mib, caps, env
     assert took is expected
 
 
+@pytest.mark.parametrize(
+    "launch_free, total, left, launch_ram, ram, expected",
+    [
+        (11_865, 12_227, 509, 57_000, 46_000, True),
+        (14_900, 15_360, 509, 57_000, 50_000, True),  # 509 + 14,900 would read as "the target fits"
+        (
+            7_000,
+            8_188,
+            1_024,
+            57_000,
+            44_000,
+            False,
+        ),  # 1,024 + 7,000 would read as inside the range
+        (7_850, 8_188, 509, 24_000, 11_000, True),  # the server itself holds the missing RAM
+        (7_850, 8_188, 509, 13_000, 1_000, False),
+    ],
+)
+def test_a_reload_keeps_the_first_verdict(
+    monkeypatch, tmp_path, launch_free, total, left, launch_ram, ram, expected
+):
+    for name in (SWITCH, CHAIN_SWITCH, "UNSLOTH_AUTO_DFLASH", "UNSLOTH_AUTO_DFLASH_ONLY_DRAFTER"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(lc, "_host_pinned_input_bytes", lambda *_a, **_k: 0)
+    model = _gguf_header(tmp_path / "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", "muse-glimmer", {})
+    backend = lc.LlamaCppBackend()
+
+    def verdict(free, ram_mib):
+        for name, value in (
+            ("_get_gguf_size_bytes", 14_225 * MIB),
+            ("_get_gpu_memory", [(0, free, total)]),
+            ("_get_gpu_free_memory", [(0, free)]),
+            ("_mtp_draft_gpu_backend", "cuda"),
+            ("_available_system_memory_mib", ram_mib),
+            ("probe_server_capabilities", {"fit_measures_borrowed_drafts": True}),
+        ):
+            monkeypatch.setattr(backend, name, lambda *_a, _v = value, **_k: _v)
+        return backend._auto_dflash_only_drafter_resident(model, binary = "llama-server")
+
+    assert verdict(launch_free, launch_ram) is expected
+    monkeypatch.setattr(backend, "_process", SimpleNamespace(poll = lambda: None))
+    backend._planned_vram_mib = lc._gpu_plan_mib(17_000 * MIB, [0], [(0, launch_free)])
+    backend._detected_gpu_free_mib = (launch_free,)
+    backend._detected_host_avail_mib = launch_ram
+    assert verdict(left, ram) is expected
+    monkeypatch.setattr(backend, "_process", None)
+
+
 CELLS = {
     # name: (group, vram, ram, profile)
     **{
@@ -208,7 +256,7 @@ def _plan(tmp_path_factory, cells, env_extra):
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     if sys.platform != "linux":
-        pytest.skip("Linux launch harness (it plans Windows cells too)")
+        pytest.skip(reason = "Linux launch harness (it plans Windows cells too)")
     return _plan(tmp_path_factory, CELLS, {})
 
 

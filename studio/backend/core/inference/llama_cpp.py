@@ -21821,6 +21821,14 @@ class LlamaCppBackend:
                 device * _AUTO_DFLASH_SPILL_MARGIN + _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES
                 <= free_bytes
             )
+            spill_free, host_mib = free_bytes, self._available_system_memory_mib() or 0
+            if loaded:
+                # A spilled server's plan fills the card, so free + plan counts the margin twice: a reload
+                # judges the card and the RAM as they were before that server started.
+                before = getattr(self, "_detected_gpu_free_mib", None) or ()
+                if len(before) == 1:
+                    spill_free = min(spill_free, before[0] * 1024 * 1024)
+                host_mib = max(host_mib, getattr(self, "_detected_host_avail_mib", None) or 0)
             spill_chain = (
                 not resident
                 and kind == "cuda"
@@ -21832,7 +21840,7 @@ class LlamaCppBackend:
                 )
                 and _dflash_spill_chain_fits(
                     target,
-                    free_bytes,
+                    spill_free,
                     totals_mib = [
                         total
                         for i, _free, total in self._get_gpu_memory(binary, for_llama_server = True)
@@ -21841,9 +21849,9 @@ class LlamaCppBackend:
                     backend = kind,
                 )
                 # A spill RAM cannot hold costs the 32K context floor (priced later): never for the drafter.
-                and (target + _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES - free_bytes) / (1024 * 1024)
+                and (target + _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES - spill_free) / (1024 * 1024)
                 + _HOST_RAM_HEADROOM_MIB
-                <= (self._available_system_memory_mib() or 0) * _REASONING_SPILL_HOST_SHARE
+                <= host_mib * _REASONING_SPILL_HOST_SHARE
             )
             logger.info(
                 "Auto DFlash: %.1f GB on the GPU vs %.1f GB free and no MTP drafter: %s.",
@@ -41645,6 +41653,7 @@ class LlamaCppBackend:
 
                 self._detected_gpu_count = 0
                 self._detected_gpu_free_mib = None
+                self._detected_host_avail_mib = None
                 _shared_gpu_ids: set[int] = set()
                 _vulkan_igpu_ids: frozenset[int] = frozenset()
                 _placement_ctx_checkpoints = 0
@@ -41908,6 +41917,7 @@ class LlamaCppBackend:
                     _detected_gpus = list(gpus)
                     self._detected_gpu_count = len(_detected_gpus)
                     self._detected_gpu_free_mib = tuple(int(free) for _idx, free in _detected_gpus)
+                    self._detected_host_avail_mib = self._available_system_memory_mib()
                     _auto_tp_reason = auto_tensor_split_reason(
                         platform = sys.platform,
                         backends = self._installed_ggml_backends(binary),
