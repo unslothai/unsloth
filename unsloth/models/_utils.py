@@ -1632,13 +1632,22 @@ def _earns_own_kernel(lengths_seen, key):
 
 def _whole_block_mask(block_mask, batch_size, tokens, padded, device, lengths_seen):
     """The same BlockMask over `padded` tokens with the added rows and columns masked, or None for a length with its
-    own kernel. Decided once per BlockMask: every layer and every checkpoint recompute of a step must agree."""
-    built = getattr(block_mask, "_unsloth_whole_blocks", None)
-    if built is not None and built[0] == batch_size:
-        return built[1]
-    if _earns_own_kernel(lengths_seen, (batch_size, tokens)):
-        block_mask._unsloth_whole_blocks = (batch_size, None)
+    own kernel. Decided once per mask: every layer and every checkpoint recompute of a step must agree."""
+    # With the model split over several GPUs each layer gets a new copy of the BlockMask; the copies share mask_mod.
+    owner = block_mask.mask_mod
+    if getattr(owner, "__closure__", None) is None:
+        owner = block_mask
+    decided = getattr(owner, "_unsloth_whole_blocks", None)
+    if decided is None:
+        decided = owner._unsloth_whole_blocks = {}
+    key = (batch_size, tokens)
+    if key not in decided:
+        decided[key] = None if _earns_own_kernel(lengths_seen, key) else {}
+    per_device = decided[key]
+    if per_device is None:
         return None
+    if device in per_device:
+        return per_device[device]
     # Inference tensors break a later backward.
     with torch.inference_mode(False), torch.no_grad():
         dense = _dense_block_mask(block_mask, batch_size, tokens, tokens, device)[:, 0]
@@ -1651,9 +1660,10 @@ def _whole_block_mask(block_mask, batch_size, tokens, padded, device, lengths_se
 
     # The block lists stay valid: they count started blocks, and a started block is never listed as fully visible.
     whole = copy.copy(block_mask)
+    whole.__dict__.pop("_unsloth_whole_blocks", None)  # no reference cycle through the copy
     whole.seq_lengths = (padded, padded)
     whole.mask_mod = mask_mod
-    block_mask._unsloth_whole_blocks = (batch_size, whole)
+    per_device[device] = whole
     return whole
 
 

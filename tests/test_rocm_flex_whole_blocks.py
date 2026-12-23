@@ -185,13 +185,17 @@ def _train(
     calls,
     lengths,
     layers = 2,
+    copied = False,
 ):
     """The length flex got in each step, with a fresh mask per step as the model builds it."""
     reached = []
     for length in lengths:
         mask, start = _mask("sliding", length), len(calls)
         for _ in range(layers):
-            wrapped(_Module(), *_inputs(length, 129), mask, scaling = 0.05)
+            layer_mask = (
+                mask.to("cpu") if copied else mask
+            )  # accelerate copies it before each layer
+            wrapped(_Module(), *_inputs(length, 129), layer_mask, scaling = 0.05)
         assert len({got for got, _ in calls[start:]}) == 1, "the layers of one step disagree"
         reached.append(calls[-1][0])
     return reached
@@ -209,8 +213,29 @@ def test_one_repeated_length_is_never_padded(counting):
     assert _train(*_recorder(), [300] * 8) == [300] * 8
 
 
-def test_a_frequent_length_gets_its_own_kernel_soon(counting):
-    assert _train(*_recorder(), [300, 310, 310, 310, 310]) == [300, 384, 384, 310, 310]
+@pytest.mark.parametrize("copied", [False, True], ids = ["one GPU", "split over GPUs"])
+def test_a_frequent_length_gets_its_own_kernel_soon(counting, copied):
+    wrapped, calls = _recorder()
+    reached = _train(wrapped, calls, [300, 310, 310, 310, 310], layers = 3, copied = copied)
+    assert reached == [300, 384, 384, 310, 310]
+    assert len({id(mask) for length, mask in calls if length == 384}) == 2, "one mask per step"
+
+
+def test_the_padded_mask_is_freed_with_its_step(rocm):
+    import gc
+    import weakref
+
+    wrapped, calls = _recorder()
+    mask = _mask("causal", 300)
+    gc.disable()
+    try:
+        wrapped(_Module(), *_inputs(300), mask, scaling = 0.05)
+        padded = weakref.ref(calls.pop()[1])
+        assert padded() is not None
+        del mask
+        assert padded() is None
+    finally:
+        gc.enable()
 
 
 def test_a_rare_length_stays_padded_until_it_returned_often(counting):
