@@ -944,8 +944,6 @@ def update(repo: Repo, branch: str, head: str) -> dict:
     if status.branch != branch:
         raise GitRefused("changed")
     _expect(repo, status, head)
-    if _version(repo.git) < MERGE_VERSION:
-        raise GitRefused("diverged")
     _checkout_ready(repo)
     remote = _push_remote(repo, branch)
     ref = f"refs/remotes/{remote}/{branch}"
@@ -956,6 +954,8 @@ def update(repo: Repo, branch: str, head: str) -> dict:
     theirs = _run(repo, "rev-parse", ref).text
     brought = _count(repo, theirs, "--not", head)
     if brought and _count(repo, head, "--not", theirs):
+        if _version(repo.git) < MERGE_VERSION:
+            raise GitRefused("diverged")
         if _rewritten(repo, ref):
             raise GitRefused("rewritten")
         note = f"Merge remote-tracking branch '{remote}/{branch}' into {branch}"

@@ -19,9 +19,9 @@ export function syncStep(state: GitState): SyncStep | null {
   const { branch, head, remote, operation, published, ahead, behind } = state;
   if (!branch || !head || !remote || operation) return null;
   const follows = state.upstream === `${remote}/${branch}`;
-  if (ahead && state.incoming) {
+  if (state.incoming && (ahead || (state.upstream && !follows))) {
     if (state.rewritten) return "rewritten";
-    return state.canUpdate ? "update" : "diverged";
+    return state.canUpdate || !ahead ? "update" : "diverged";
   }
   if (behind && (follows || !ahead)) return "pull";
   if (!published) return "publish";

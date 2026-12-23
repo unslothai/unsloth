@@ -24,6 +24,8 @@ test("the branch offers the one step its remote needs", () =>
     [both, "update"],
     [{ ...both, canUpdate: false }, "diverged"],
     [{ ...both, rewritten: true }, "rewritten"],
+    [{ upstream: "origin/main", behind: 2, incoming: 1, canUpdate: false }, "update"],
+    [{ upstream: null, behind: 1, incoming: 1 }, "pull"],
     [{ published: false, upstream: "origin/main", ahead: 1, behind: 3 }, "publish"],
     [{ remote: null, ahead: 1 }, null],
     [{ operation: "merge", ahead: 1 }, null],

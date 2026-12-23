@@ -381,6 +381,8 @@ def test_an_update_that_cannot_finish_changes_nothing(repo, clone, monkeypatch):
     monkeypatch.setattr(project_git, "_version", lambda git: project_git.MIN_VERSION)
     assert repo.sees("canUpdate") == [False]
     unchanged("diverged")
+    repo.git("reset -q --hard origin/main~1")
+    assert repo.update("main", repo.head) == {"commits": 1}
 
 
 def test_update_does_not_bring_back_what_the_remote_dropped(repo, clone):

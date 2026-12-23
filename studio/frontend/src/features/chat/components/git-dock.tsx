@@ -391,7 +391,7 @@ function SyncButton({
       );
     });
   const run = () => {
-    if (step === "pull") return void bringIn();
+    if (step === "pull" || (step === "update" && !ahead)) return void bringIn();
     if (step === "update")
       return onAsk({
         title: t("chatExtras.git.updateTitle", { branch }),
