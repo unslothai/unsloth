@@ -631,10 +631,12 @@ def _open_h3_cache(cfg, on_event):
 
 def _pixel_aspect_key(path) -> tuple[str, ...]:
     """Empty for square pixels, so those entries stay valid; others were cached squeezed before the correction."""
+    import av
+
     from core.inference.video_frames import pixel_aspect
 
     try:
-        with open_clip(path) as container:
+        with open_clip(av, path) as container:
             aspect = pixel_aspect(container.streams.video[0])
     except Exception:  # noqa: BLE001 -- decode_clip raises the real error
         return ()
@@ -643,10 +645,12 @@ def _pixel_aspect_key(path) -> tuple[str, ...]:
 
 def _hdr_key(path) -> tuple[str, ...]:
     """Empty for SDR clips, so their cache entries stay valid; HDR clips were cached before the conversion."""
+    import av
+
     from core.inference.video_color import hdr_transfer
 
     try:
-        with open_clip(path) as container:
+        with open_clip(av, path) as container:
             next(
                 container.decode(video = 0), None
             )  # some HEVC clips carry the HLG tag only in the frame data
@@ -1223,9 +1227,11 @@ def _train_h3(cfg, pairs, rng, device, weight_dtype, on_event, _check_stop, _sav
 
 def _dataset_canvas(clip_path: str, short_edge: int) -> tuple[int, int]:
     """The one canvas the run trains on, from the first clip's DISPLAYED aspect ratio."""
+    import av
+
     from core.inference.video_frames import pixel_aspect
 
-    with open_clip(clip_path) as container:
+    with open_clip(av, clip_path) as container:
         stream = container.streams.video[0]
         source_w = stream.codec_context.width * pixel_aspect(stream)
         source_h = int(stream.codec_context.height)
