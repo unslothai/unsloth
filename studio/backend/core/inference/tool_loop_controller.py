@@ -18,7 +18,12 @@ from urllib.parse import urlparse
 from core.inference.browser_agent import BROWSER_TOOL_NAMES, workspace_path_of
 from core.inference.computer_use import COMPUTER_TOOL_NAME
 from core.inference.llama_tool_schema import unrelaxed
-from core.inference.mcp_images import is_image_tool, mark_as_taken, split_images as split_mcp_images
+from core.inference.mcp_images import (
+    is_image_tool,
+    loop_notes_start,
+    mark_as_taken,
+    split_images as split_mcp_images,
+)
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 from core.inference.tool_facts import (
     ASK_USER_TOOL_NAME,
@@ -205,15 +210,19 @@ class ToolCallDecision:
     status_text: str = ""
     noop_result: str = ""
     session_id: str = ""
-    made_at: float = field(default_factory = time.monotonic, compare = False, repr = False)
+    started_at: float = field(default = math.inf, compare = False, repr = False)
 
     @property
     def should_execute(self) -> bool:
         return self.action == "execute"
 
-    def waited(self) -> bool:
-        """Whether the call, once over, took long enough to have been waiting, as a poll does."""
-        return time.monotonic() - self.made_at >= _WAITED_S
+    def mark_started(self) -> None:
+        """Called as the tool starts: the user's time to approve it is not the call's."""
+        object.__setattr__(self, "started_at", time.monotonic())
+
+    def waited(self, result: str = "") -> bool:
+        """Whether a finished call took long enough to be a poll, and not by hitting its time limit."""
+        return time.monotonic() - self.started_at >= _WAITED_S and not _TIMED_OUT.search(result)
 
     @property
     def card_id(self) -> str:
@@ -1185,10 +1194,12 @@ _SOURCE_MAP_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
 # background_task: the job may have written files since, so each check is new work.
 _WORKSPACE_TOOLS = _SANDBOX_TOOLS | {"edit_file", "view_image", "background_task"}
 
-# A repeated command is a real second look (a growing log, a job's state) until its output has
-# come back the same this many times in a row. A call that waited is a poll and does not count.
+# A repeated command is a real second look until its output came back the same this many times in
+# a row. A call that waited is a poll and does not count.
 _SETTLED_RESULTS = 3
 _WAITED_S = 5.0
+POLL_TOOLS = _SANDBOX_TOOLS | {"background_task"}
+_TIMED_OUT = re.compile(r"^Execution timed out after \d+ seconds\.$", re.M)
 
 
 def _reruns_after_new_work(tool_name: Any) -> bool:
@@ -1428,10 +1439,10 @@ class ToolLoopController:
         self._completed_one_shot_tools: set[str] = set()
         self._successful_keys: set[str] = set()
         self._results: dict[str, dict[str, Any]] = {}
-        # Keys whose result the last sent prompt lacked; a safe repeat of one runs again, once until
-        # another call has brought something new.
+        # Keys whose result the last sent prompt lacked; a safe repeat of one runs again, once per
+        # step of `_progress`.
         self._unsent: set[str] = set()
-        # This batch's rerun grant (key -> call id), and how many results there were at each rerun.
+        # This batch's rerun grant (key -> call id), and the `_progress` at each rerun.
         self._rerun_grant: dict[str, str] = {}
         self._reran: dict[str, int] = {}
         # Duplicate note text -> (keys it was sent for, its wording once a result is dropped).
@@ -1443,6 +1454,7 @@ class ToolLoopController:
         # Commands run since the batch began, and the last output of each with its run of repeats.
         self._batch_commands: set[str] = set()
         self._same_output: dict[str, tuple[str, int]] = {}
+        self._new_outputs = 0
         self._duplicate_noop_counts: dict[str, int] = {}
         self._duplicate_noop_limit = max(1, duplicate_noop_limit)
         self._history: list[_ToolCallRecord] = []
@@ -1475,12 +1487,23 @@ class ToolLoopController:
 
     def _note_output(self, decision: ToolCallDecision, text: str) -> None:
         self._batch_commands.add(decision.key)
+        self._duplicate_noop_counts.pop(decision.key, None)
+        waited = decision.waited(text)
+        # What the tool said to the model, without the card's data and the loop's own notes.
+        text = strip_result_for_model(text, decision.tool_name, redact = False)
+        text = text[: loop_notes_start(text)]
         last, times = self._same_output.get(decision.key, (None, 0))
-        # The loop may have put a note after an output it saw before.
-        if last is not None and (text == last or text.startswith(f"{last}\n\n[")):
-            self._same_output[decision.key] = (last, times + (not decision.waited()))
+        if waited:
+            # Time went by, so every other command may have something new to say.
+            self._same_output.clear()
+        if text == last:
+            self._same_output[decision.key] = (last, times + (not waited))
         else:
             self._same_output[decision.key] = (text, 1)
+            self._new_outputs += 1
+
+    def _progress(self) -> int:
+        return len(self._results) + self._new_outputs
 
     def _drive_continuation(self, name: str, arguments: dict) -> str | None:
         # Only a placeholder for the preceding successful first page in this batch.
@@ -1525,7 +1548,7 @@ class ToolLoopController:
     def messages_to_send(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Call on each fitted prompt before it is sent."""
         missing = {key for key in self._results if not self._result_in(key, messages)}
-        self._unsent = {key for key in missing if self._reran.get(key, 0) < len(self._results)}
+        self._unsent = {key for key in missing if self._reran.get(key, 0) < self._progress()}
         self._rerun_grant.clear()
         stale = {
             note: removed
@@ -1810,7 +1833,7 @@ class ToolLoopController:
         )
         self._unsent.discard(decision.key)
         if self._rerun_grant.get(decision.key) == decision.tool_call_id:
-            self._reran[decision.key] = len(self._results)
+            self._reran[decision.key] = self._progress()
         if not failed:
             self._successful_keys.add(decision.key)
             self._results[decision.key] = completion.model_message()

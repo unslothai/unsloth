@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -17,6 +18,7 @@ from core.inference import passthrough_healing
 from core.inference.external_provider import ExternalProviderClient
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference import studio_tool_loop as loop_mod
+from core.inference import tool_loop_controller
 from core.inference.studio_tool_loop import (
     ToolLoopPolicy,
     ToolLoopRun,
@@ -815,7 +817,6 @@ def test_sharing_the_attached_image_asks_even_with_bypass(executed, monkeypatch)
 
 
 def test_settled_image_call_is_replayed_and_deduped_with_sent_arguments(executed, monkeypatch):
-    from core.inference import tool_loop_controller
     from core.inference.mcp_image import ATTACHED_IMAGE, McpImage
 
     monkeypatch.setattr(tool_loop_controller, "_SETTLED_RESULTS", 1)
@@ -854,6 +855,29 @@ def test_settled_image_call_is_replayed_and_deduped_with_sent_arguments(executed
     assert json.loads(replayed["tool_calls"][0]["function"]["arguments"]) == {
         "image": ATTACHED_IMAGE
     }
+
+
+@pytest.mark.parametrize(("seconds", "runs"), [(0, 3), (60, 4)])
+def test_a_repeated_command_runs_until_it_settles_unless_it_waited(
+    executed, monkeypatch, seconds, runs
+):
+    clock = [0.0]
+
+    def execute(name, _arguments, **_kwargs):
+        clock[0] += seconds
+        executed.append(name)
+        return "same"
+
+    monkeypatch.setattr(tool_loop_controller, "time", SimpleNamespace(monotonic = lambda: clock[0]))
+    monkeypatch.setattr(loop_mod, "execute_tool", execute)
+    call = {"index": 0, "function": {"name": "python", "arguments": '{"code": "poll()"}'}}
+    turns = [
+        [_sse({"tool_calls": [{**call, "id": f"c{i}"}]}), _sse(finish = "tool_calls"), _DONE]
+        for i in range(4)
+    ]
+    done = [_sse({"content": "done"}), _sse(finish = "stop"), _DONE]
+    _run(FakeTransport([*turns, done], heals = False), tools = [PY], bypass_permissions = True)
+    assert executed == ["python"] * runs
 
 
 def test_settled_image_call_keeps_signed_provider_replay_exact(executed, monkeypatch):

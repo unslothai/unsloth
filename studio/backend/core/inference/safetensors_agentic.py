@@ -1954,6 +1954,7 @@ def run_safetensors_tool_loop(
                         kwargs["background_tasks"] = True
                     if _read is not None:
                         kwargs["started_read"] = _read
+                    _decision.mark_started()
                     return execute_tool(_decision.tool_name, _decision.arguments, **kwargs)
 
                 try:

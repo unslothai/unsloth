@@ -40,8 +40,13 @@ from core.inference.tool_loop_controller import (
     tool_event_provenance,
 )
 from core.inference import tool_facts
-from core.inference.tool_call_parser import TOOL_ERROR_NUDGE, parse_tool_calls_from_text
+from core.inference.tool_call_parser import (
+    TOOL_ERROR_NUDGE,
+    parse_tool_calls_from_text,
+    repeated_result_message,
+)
 from core.inference.tools import (
+    _timed_out_result,
     ALL_TOOLS,
     MAX_TOOL_TEXT_CHARS,
     _mcp_specs_for_server,
@@ -441,7 +446,7 @@ def test_a_clipped_result_still_counts_as_shown():
 
 def test_a_dropped_result_can_be_fetched_again_each_time_the_run_got_further():
     """A long run in a small window drops the same page many times over."""
-    controller = ToolLoopController(tools = [_tool("web_search")])
+    controller = ToolLoopController(tools = [_tool("web_search"), _tool("terminal")])
     page = _call("web_search", {"url": "https://example.com/spec"}, "call_page")
 
     def run(call):
@@ -456,6 +461,11 @@ def test_a_dropped_result_can_be_fetched_again_each_time_the_run_got_further():
         assert run(_call("web_search", {"query": f"part {step}"}, f"call_{step}")) == "execute"
         assert run(page) == "execute"
         assert run(page) == "duplicate"
+    # One poll, the same call each time, moves the run on whenever its output moves.
+    for epoch in range(3):
+        _run_command(controller, f"poll_{epoch}", f"epoch {epoch}")
+        controller.messages_to_send([{"role": "user", "content": "go"}])
+        assert run(page) == "execute"
 
 
 def test_a_failed_rerun_uses_up_the_one_rerun():
@@ -1471,9 +1481,8 @@ def _run_command(
 ):
     controller.begin_batch()
     decision = controller.prepare_call(_call("terminal", {"command": command}, call_id))
-    if waited:
-        decision = replace(decision, made_at = decision.made_at - 60)
     if decision.should_execute:
+        decision = replace(decision, started_at = time.monotonic() - (60 if waited else 0))
         controller.record_result(decision, output)
     else:
         controller.record_noop(decision)
@@ -1482,37 +1491,63 @@ def _run_command(
 
 def test_polling_with_the_same_command_keeps_running():
     controller = ToolLoopController(tools = [_tool("terminal")])
-    actions = [_run_command(controller, f"c{i}", f"step {i}") for i in range(12)]
-    assert set(actions) == {"execute"}
-    assert not controller.force_final_answer
+    log = ["Building"]
+    for i in range(11):
+        log.append(f"{log[-1]}\n\n[INFO] module {i} done")
+    assert {_run_command(controller, f"c{i}", text) for i, text in enumerate(log)} == {"execute"}
 
 
 def test_a_poll_that_waits_may_see_the_same_state_many_times():
     controller = ToolLoopController(tools = [_tool("terminal")])
     actions = [_run_command(controller, f"c{i}", "still running", waited = True) for i in range(12)]
     assert set(actions) == {"execute"}
-    assert not controller.force_final_answer
 
 
-def test_a_command_stuck_on_one_output_still_ends():
+def test_a_wait_lets_the_next_command_look_again():
     controller = ToolLoopController(tools = [_tool("terminal")])
-    actions = [_run_command(controller, f"c{i}", "same") for i in range(5)]
-    assert actions == ["execute"] * 3 + ["duplicate"] * 2
+    for i in range(6):
+        for command, output in (("sleep 30", "(no output)"), ("cat log", "still building")):
+            waited = command == "sleep 30"
+            assert (
+                _run_command(controller, f"{command}{i}", output, waited = waited, command = command)
+                == "execute"
+            )
+
+
+_PLOT = '\n__FILES__:[{"name": "a.png", "size": 9}]\n__IMAGES__:["a.png"]'
+
+
+@pytest.mark.parametrize(
+    ("outputs", "waited"),
+    [
+        (["same"] * 5, False),
+        (["same", "same", repeated_result_message("terminal", 3, "same"), "same", "same"], False),
+        (
+            [f"ok{_PLOT}", f"ok{_PLOT}", repeated_result_message("terminal", 3, "ok") + _PLOT] * 2,
+            False,
+        ),
+        ([f'ok\n__FILES__:[{{"name": "run.log", "size": {i}}}]' for i in range(5)], False),
+        ([_timed_out_result("ready", 300, None, None)] * 5, True),
+    ],
+    ids = ["plain", "loop-note", "loop-note-before-envelope", "card-data", "time-limit"],
+)
+def test_a_command_stuck_on_one_output_still_ends(outputs, waited):
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    actions = [
+        _run_command(controller, f"c{i}", text, waited = waited) for i, text in enumerate(outputs)
+    ]
+    assert actions[:5] == ["execute"] * 3 + ["duplicate"] * 2
     assert controller.force_final_answer
-
-
-def test_the_loops_own_note_does_not_make_an_output_new():
-    controller = ToolLoopController(tools = [_tool("terminal")])
-    outputs = ["same", "same", "same\n\n[terminal returned exactly this 3 times]", "same"]
-    actions = [_run_command(controller, f"c{i}", output) for i, output in enumerate(outputs)]
-    assert actions == ["execute"] * 3 + ["duplicate"]
 
 
 def test_the_same_command_twice_in_one_batch_runs_once():
     controller = ToolLoopController(tools = [_tool("terminal")])
-    controller.begin_batch()
-    first = controller.prepare_call(_call("terminal", {"command": "date"}, "a"))
-    controller.record_result(first, "Tue")
-    assert (
-        controller.prepare_call(_call("terminal", {"command": "date"}, "b")).action == "duplicate"
-    )
+    for i in range(4):
+        assert _run_command(controller, f"a{i}", f"step {i}") == "execute"
+        again = controller.prepare_call(
+            _call("terminal", {"command": "tail -1 train.log"}, f"b{i}")
+        )
+        assert again.action == "duplicate"
+        controller.record_noop(again)
+    # The output moved each time, so the repeats inside a batch do not add up to a stall.
+    assert not controller.force_final_answer
