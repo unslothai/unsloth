@@ -1142,7 +1142,8 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
         scratch = (
             out is None
             and use_global_buffer
-            and device.index == _current_device()  # first: False on the CPU, which has no stream
+            and not _is_compiling()  # first: tracing _current_device() adds a guard
+            and device.index == _current_device()  # False on the CPU, which has no stream
             and _can_use_scratch(device)
         )
         if scratch and type(quant_state) is not list:

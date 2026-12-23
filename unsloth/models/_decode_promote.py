@@ -243,12 +243,16 @@ def _training_state(model):
 
 def _runs_on_host(model):
     """Every weight is on the CPU and stays there: device_map = "cpu", or a load too large for the GPU.
-    Offloaded layers wait there too, but run on the GPU."""
+    Offloaded layers and FSDP shards wait there too, but run on the GPU."""
     if getattr(model, "_unsloth_block_swap", None) is not None:
         return False
     param = None
     for param in model.parameters():
-        if param.device.type != "cpu":
+        if (
+            param.device.type != "cpu"
+            or hasattr(param, "to_local")
+            or type(param).__name__ == "FlatParameter"
+        ):
             return False
     return param is not None
 

@@ -142,3 +142,34 @@ def test_generate_runs_on_the_cpu(result, arch, kind):
     assert got["quantized"] == ("4bit" in kind)
     assert got["logit_error"] < 0.1 * got["spread"], got  # bfloat16 rounding
     assert got["same"] and got["device"] == "cpu"
+
+
+FSDP_SCRIPT = r"""
+import os, sys
+sys.path[:0] = [sys.argv[2], os.path.dirname(sys.argv[2])]
+import _zoo_aggressive_cuda_spoof as spoof
+spoof.apply()
+import torch
+import torch.distributed as dist
+from torch.distributed.device_mesh import init_device_mesh
+from torch.distributed.fsdp import CPUOffloadPolicy, fully_shard
+from unsloth.models._decode_promote import _runs_on_host
+
+dist.init_process_group("gloo", init_method = "file://" + sys.argv[1], rank = 0, world_size = 1)
+model = torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.Linear(8, 8))
+assert _runs_on_host(model)
+fully_shard(model, mesh = init_device_mesh("cpu", (1,)), offload_policy = CPUOffloadPolicy(pin_memory = False))
+assert next(model.parameters()).device.type == "cpu"
+assert not _runs_on_host(model)
+"""
+
+
+def test_fsdp_shards_kept_on_the_cpu_still_generate_on_the_gpu(tmp_path):
+    done = subprocess.run(
+        [sys.executable, "-c", FSDP_SCRIPT, str(tmp_path / "store"), str(TESTS)],
+        env = dict(os.environ, CUDA_VISIBLE_DEVICES = ""),
+        capture_output = True,
+        text = True,
+        timeout = 300,
+    )
+    assert done.returncode == 0, done.stderr[-3000:]
