@@ -27,7 +27,7 @@ logger = get_logger(__name__)
 ENV = "UNSLOTH_STUDIO_HUB_REPLAY"
 CHECK_DELAY_SECONDS = 20.0
 _CHECK_TIMEOUT_SECONDS = 10.0
-_FORMAT = 2
+_FORMAT = 3
 _MAX_RECORDS = 200
 _MAX_BODY_BYTES = 16 << 20
 _AGENT_PATH = "/api/agent-harnesses"
@@ -199,9 +199,12 @@ def _records_dir() -> Path:
     return cache_root() / "hub_answers"
 
 
-def _hub_cache() -> Path:
+def _hub_caches() -> list[Path]:
+    """The active cache, then huggingface_hub's own, which the loaders read when only it holds the file."""
+    from huggingface_hub import constants
     from utils.hf_cache_settings import active_hf_hub_cache
-    return Path(active_hf_hub_cache())
+
+    return list(dict.fromkeys((Path(active_hf_hub_cache()), Path(constants.HF_HUB_CACHE))))
 
 
 @functools.lru_cache(maxsize = 1)
@@ -222,34 +225,37 @@ def _key(kind: str, settings: dict, token: Optional[str]) -> str:
         "settings": settings,
         "token": hashlib.sha256(token.encode()).hexdigest() if token else "",
         "endpoint": _endpoint_host(),
-        "cache": str(_hub_cache()),
+        "caches": [str(root) for root in _hub_caches()],
         "hub": huggingface_hub.__version__,
         "studio": _build_stamp(),
     }
     return hashlib.sha256(json.dumps(parts, sort_keys = True, default = str).encode()).hexdigest()
 
 
-def _repo_state(repo: str) -> dict:
-    root = _hub_cache() / ("models--" + repo.replace("/", "--"))
-    try:
-        ref = (root / "refs" / "main").read_text(encoding = "utf-8").strip()
-    except OSError:
-        ref = None
-    files = []
-    snapshots = root / "snapshots"
-    for folder, _dirs, names in os.walk(snapshots):
-        for name in names:
-            path = os.path.join(folder, name)
-            if os.path.exists(path):  # a pointer whose blob is gone is not present
-                files.append(os.path.relpath(path, snapshots))
-    return {"ref": ref, "files": sorted(files)}
+def _repo_state(repo: str) -> list[dict]:
+    states = []
+    for cache in _hub_caches():
+        root = cache / ("models--" + repo.replace("/", "--"))
+        try:
+            ref = (root / "refs" / "main").read_text(encoding = "utf-8").strip()
+        except OSError:
+            ref = None
+        files = []
+        snapshots = root / "snapshots"
+        for folder, _dirs, names in os.walk(snapshots):
+            for name in names:
+                path = os.path.join(folder, name)
+                if os.path.exists(path):  # a pointer whose blob is gone is not present
+                    files.append(os.path.relpath(path, snapshots))
+        states.append({"ref": ref, "files": sorted(files)})
+    return states
 
 
 def _still_there(record: dict) -> bool:
     for repo, then in record["repos"].items():
-        now = _repo_state(repo)
-        if now["ref"] != then["ref"] or not set(then["files"]) <= set(now["files"]):
-            return False
+        for old, now in zip(then, _repo_state(repo)):
+            if now["ref"] != old["ref"] or not set(old["files"]) <= set(now["files"]):
+                return False
     return True
 
 

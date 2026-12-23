@@ -78,11 +78,12 @@ def hub(monkeypatch, tmp_path):
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_DISABLE_TELEMETRY", True)
     monkeypatch.setattr(hub_replay, "_records_dir", lambda: tmp_path / "records")
-    monkeypatch.setattr(hub_replay, "_hub_cache", lambda: state.cache)
+    monkeypatch.setattr(hub_replay, "_hub_caches", lambda: state.roots)
     monkeypatch.setattr(hub_replay, "_active", None)
     # The check has its own tests; here it would race the counts.
     monkeypatch.setattr(hub_replay, "_check_later", lambda session: state.checks.append(session))
     state.checks = []
+    state.roots = [state.cache]
     hub_reachability._UNREACHABLE.clear()
     huggingface_hub.set_client_factory(lambda: httpx.Client(transport = httpx.MockTransport(handler)))
     try:
@@ -165,6 +166,25 @@ def test_an_update_from_the_hub_page_goes_online(hub):
     assert _load(hub)[1] == 2
 
 
+@pytest.mark.parametrize("change", ["update", "delete"])
+def test_a_change_in_huggingface_hubs_own_cache_goes_online(hub, change):
+    hub.roots = [hub.cache.parent / "active", hub.cache]  # the files are only in the second
+    _load(hub)
+    assert _load(hub)[1] == 0
+    hub.ref.write_text(NEW) if change == "update" else hub.file.unlink()
+    assert _load(hub)[1] >= 2
+
+
+def test_the_roots_are_the_active_and_the_library_cache(monkeypatch, tmp_path):
+    from utils import hf_cache_settings
+
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(tmp_path / "a"))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path / "b"))
+    assert hub_replay._hub_caches() == [tmp_path / "a", tmp_path / "b"]
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path / "a"))
+    assert hub_replay._hub_caches() == [tmp_path / "a"]
+
+
 def test_a_new_studio_version_goes_online(hub, monkeypatch):
     _load(hub)
     monkeypatch.setattr(hub_replay, "_build_stamp", lambda: "another build")
@@ -234,7 +254,7 @@ def test_a_record_holds_no_token_and_is_private(hub):
     (record,) = (hub.cache.parent / "records").glob("*.json")
     text = record.read_text()
     assert "hf_secretsecret" not in text and "session=1" not in text
-    assert json.loads(text)["repos"][REPO]["ref"] == OLD
+    assert json.loads(text)["repos"][REPO][0]["ref"] == OLD
     import os
 
     if os.name == "posix":
