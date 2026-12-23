@@ -213,8 +213,19 @@ def _reference(raw):
     return video_minimax_h3._open_reference_media(av, raw)
 
 
+def _training_clip(raw):
+    import tempfile
+
+    from core.training import diffusion_h3_clips
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "clip.mp4")
+        with open(path, "wb") as handle:
+            handle.write(raw)
+        return diffusion_h3_clips.decode_clip(path, num_frames = 25, width = 64, height = 64)
+
+
 @PLAYLISTS
-@pytest.mark.parametrize("decode", [_transcribe, _restyle, _reference])
+@pytest.mark.parametrize("decode", [_transcribe, _restyle, _reference, _training_clip])
 def test_uploads_read_by_pyav_refuse_a_playlist_first(decode, payload, monkeypatch):
     """FFmpeg's DASH reader ignores ``protocol_whitelist`` before PyAV 15, so PyAV must never see one."""
     av = pytest.importorskip("av")
