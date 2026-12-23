@@ -34,6 +34,7 @@ class ClawContext:
     refused_images: set = field(default_factory = set)
     default_timeout_s: int = 0
     wake: Optional[Callable[[], None]] = None
+    stop_job: Optional[Callable[[str], str]] = None
     status: Optional[Callable[[], str]] = None
     heartbeat_on: Optional[Callable[[], str]] = None
     mcp: tuple[str, ...] = ()
@@ -98,7 +99,8 @@ JOB = _fn(
     {
         "action": {
             "type": "string",
-            "enum": ["list", "add", "update", "pause", "resume", "delete", "run"],
+            "enum": ["list", "add", "update", "pause", "resume", "delete", "run", "stop"],
+            "description": "stop ends only the run going now; pause ends future runs.",
         },
         "name": {
             "type": "string",
@@ -274,6 +276,7 @@ def execute(name: str, arguments: dict) -> Optional[str]:
                 context.timezone,
                 default_timeout_s = context.default_timeout_s,
                 wake = context.wake,
+                stop = context.stop_job,
             )
         if name == "job_done":
             return _job_done(context, args)

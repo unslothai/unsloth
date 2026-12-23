@@ -32,7 +32,7 @@ _ACTION_ALIASES = {
     "focus": "update",
     "pause": "pause",
     "disable": "pause",
-    "stop": "pause",
+    "stop": "stop",
     "suspend": "pause",
     "resume": "resume",
     "enable": "resume",
@@ -331,6 +331,7 @@ def manage(
     *,
     default_timeout_s: int = 0,
     wake: Optional[Callable[[], None]] = None,
+    stop: Optional[Callable[[str], str]] = None,
 ) -> str:
     if not isinstance(args, dict):
         args = {}
@@ -355,6 +356,8 @@ def manage(
             if wake:
                 wake()
             return confirmation(job, "created")
+        if action == "stop" and stop:
+            return stop(str(_pick(args, "name") or ""))
         job = _find(_pick(args, "name"), heartbeat = action == "run")
         if action == "update":
             fields: dict[str, Any] = {}
@@ -397,7 +400,7 @@ def manage(
             last = next(iter(store.recent_runs(job["id"], 1)), None)
             running = last is not None and last["status"] == "running"
             return confirmation(job, "paused") + (
-                " Its current run keeps going until it finishes." if running else ""
+                f" Its current run keeps going. /stop {job['slug']} stops it." if running else ""
             )
         if action == "resume":
             if is_finished(job):
@@ -415,6 +418,8 @@ def manage(
         if action == "delete":
             store.delete_job(job["id"])
             workspace.remove_job_files(job["slug"])
+            if wake:
+                wake()
             return f"Job '{job['slug']}' deleted."
         if action == "run":
             if job["kind"] == "heartbeat":
@@ -430,10 +435,27 @@ def manage(
             )
         return (
             f"Error: unknown action '{args.get('action')}'. Use one of list, add, update, pause, "
-            "resume, delete, run."
+            "resume, delete, run, stop."
         )
     except JobError as exc:
         return f"Error: {exc}"
+
+
+def stopped_text(job: dict) -> str:
+    if job["kind"] == "heartbeat":
+        what, following = "heartbeat check", "check"
+    else:
+        what, following = f"current run of '{job['slug']}'", "run"
+    fresh = store.get_job_by_id(job["id"])
+    if not fresh or not fresh["enabled"] or not fresh["nextRunAt"]:
+        return f"Stopped the {what}."
+    return f"Stopped the {what}. Next {following} {_when(fresh['nextRunAt'], fresh['timezone'])}."
+
+
+def not_running_text(job: dict) -> str:
+    if job["kind"] == "heartbeat":
+        return "The heartbeat is not checking anything now."
+    return f"Job '{job['slug']}' is not running now. Pause it to stop its future runs."
 
 
 def _run_heartbeat(job: dict, wake: Optional[Callable[[], None]]) -> str:

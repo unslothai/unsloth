@@ -11,7 +11,7 @@ import time
 import anyio
 import pytest
 
-from core.claw import approvals, engine, tools, workspace
+from core.claw import approvals, engine, store, tools, workspace
 from core.claw.engine import TurnFailed
 from core.inference import os_sandbox
 from core.inference import tools as studio_tools
@@ -20,8 +20,10 @@ from state import tool_approvals, tool_policy
 
 from ._fake_telegram_api import OWNER_ID, STRANGER_ID
 from .test_claw_service import (  # noqa: F401
+    _add_job,
     _buttons,
     _inbound_statuses,
+    _run_job,
     _sent,
     _texts,
     _until,
@@ -301,6 +303,19 @@ async def test_a_host_access_call_cannot_be_allowed_from_telegram(gated):
     assert (await _edited(fake, prompt)).startswith("Allowed in Unsloth")
     assert await _until(lambda: _inbound_statuses() == ["done"])
     assert gate.result == "removed 3 folders"
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_job_withdraws_its_approval(gated):
+    service, gate, fake = gated
+    job = _add_job("digest")
+    _run_job(service, "digest")
+    (prompt,) = await _sent(fake, 0)
+    fake.inject_text("/stop digest")
+    assert (await _edited(fake, prompt)).startswith("Cancelled")
+    assert await _until(lambda: not service.runner.tasks)
+    assert gate.result == tool_approvals.TOOL_REJECTED_MESSAGE
+    assert store.recent_runs(job["id"])[0]["status"] == "stopped"
 
 
 @pytest.mark.asyncio

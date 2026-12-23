@@ -37,6 +37,8 @@ class JobRunner:
         self.tasks: dict[str, asyncio.Task] = {}
         self.slugs: dict[str, str] = {}
         self.live: dict[str, tuple[str, Optional[str]]] = {}
+        self.cancels: dict[str, threading.Event] = {}
+        self.stopping: set[str] = set()
 
     def reset(self) -> None:
         self.wake = asyncio.Event()
@@ -48,6 +50,10 @@ class JobRunner:
         while claw.running:
             self.wake.clear()
             limit = max(1, int((claw.config.get("jobs") or {}).get("max_parallel") or 2))
+            for job_id in list(self.cancels):
+                if await asyncio.to_thread(store.get_job_by_id, job_id) is None:
+                    # Deleted, so nothing lists this run any more and nobody could stop it.
+                    self.cancel_run(job_id)
             await asyncio.to_thread(store.claim_due_runs, store.now_ms(), self.following_run)
             for run in await asyncio.to_thread(store.queued_runs):
                 if run["jobId"] in self.tasks or len(self.tasks) >= limit:
@@ -61,6 +67,7 @@ class JobRunner:
                 task = asyncio.create_task(self.run_job(job, run), name = f"claw-job-{job['slug']}")
                 self.tasks[job["id"]] = task
                 self.slugs[job["id"]] = job["slug"]
+                self.cancels[job["id"]] = threading.Event()
                 task.add_done_callback(lambda _t, job_id = job["id"]: self.job_done(job_id))
             next_due = await asyncio.to_thread(store.next_due_at)
             delay = JOB_POLL_S
@@ -103,15 +110,54 @@ class JobRunner:
         self.tasks.pop(job_id, None)
         self.slugs.pop(job_id, None)
         self.live.pop(job_id, None)
+        self.cancels.pop(job_id, None)
+        self.stopping.discard(job_id)
         if self.wake is not None:
             self.wake.set()
+
+    def cancel_run(self, job_id: str) -> bool:
+        cancel = self.cancels.get(job_id)
+        if cancel is None:
+            return False
+        self.stopping.add(job_id)
+        cancel.set()
+        thread_id, _ = self.live.get(job_id) or (None, None)
+        self.claw.broker.expire_turn(thread_id, chat_only = False)
+        return True
+
+    async def stop(self, name: str) -> str:
+        """Ends the job's current run, or the one that waits its turn or a retry."""
+        try:
+            job = await asyncio.to_thread(jobs._find, name, heartbeat = True)
+        except jobs.JobError as exc:
+            return f"Error: {exc}"
+        job_id = job["id"]
+        while True:
+            going = self.cancel_run(job_id)
+            # Saved right away: a restart must not bring the run back.
+            run = await asyncio.to_thread(store.stop_run, job_id, going, self.following_run)
+            if run is not None and run["status"] == "queued":
+                await self.settle_job(job, run, "stopped", None, "", None, None, [])
+            if going or run is not None:
+                return await asyncio.to_thread(jobs.stopped_text, job)
+            task = self.tasks.get(job_id)
+            if task is None:
+                return jobs.not_running_text(job)
+            if job_id not in self.cancels:
+                # It is ending by itself, which may still queue a retry.
+                await asyncio.wait({task})
+
+    def closing(self, job_id: str) -> bool:
+        """From here a Stop comes too late. True if one came before."""
+        self.cancels.pop(job_id, None)
+        return job_id in self.stopping
 
     async def run_job(self, job: dict, run: dict) -> None:
         from storage import studio_db
 
         claw = self.claw
         kind = job["kind"]
-        context, cancel, mirror, thread_id = None, threading.Event(), None, None
+        context, cancel, mirror, thread_id = None, self.cancels[job["id"]], None, None
         outcome, message, status, error_code, error = None, "", "succeeded", None, None
         parts: list[dict] = []
         worked = False
@@ -128,7 +174,10 @@ class JobRunner:
             recent = await asyncio.to_thread(store.recent_runs, job["id"], 2)
             previous = next((item for item in recent if item["id"] != run["id"]), None)
             started = store.now_ms()
-            thread_id = str(uuid.uuid4())
+            new_thread = str(uuid.uuid4())
+            if not await asyncio.to_thread(store.start_run, run["id"], new_thread):
+                return
+            thread_id = new_thread
             await asyncio.to_thread(
                 studio_db.upsert_chat_thread,
                 {
@@ -144,7 +193,6 @@ class JobRunner:
                     "archived": True,
                 },
             )
-            await asyncio.to_thread(store.start_run, run["id"], thread_id)
             self.live[job["id"]] = (thread_id, None)
             claw.emit(
                 "job_run",
@@ -186,7 +234,7 @@ class JobRunner:
                 origins = [],
                 model = job.get("model") or claw.models.turn_model() or state.get("model"),
                 session_id = workspace.session_id(),
-                on_cancel = cancel.set,
+                on_cancel = lambda: claw.spawn(self.stop(job["slug"]), "claw-job-stop"),
             )
             self.live[job["id"]] = (thread_id, mirror.run_id)
             claw.emit("job_live", job = job["slug"], thread_id = thread_id, run_id = mirror.run_id)
@@ -194,6 +242,7 @@ class JobRunner:
                 job, run["id"], messages, context, cancel, state, thread_id, clock, mirror
             )
             worked = True
+            parts, metadata = answer_parts(result, {"jobRunId": run["id"]})
             if context.job_done is None and claw.running:
                 done = prompt._assistant_messages(
                     [*result.steps, {"type": "text", "text": final_text(result.content)}],
@@ -231,7 +280,9 @@ class JobRunner:
                     result.steps.extend(nudged.steps)
                     if nudged.content.strip():
                         result.content = nudged.content
-            parts, metadata = answer_parts(result, {"jobRunId": run["id"]})
+                    parts, metadata = answer_parts(result, {"jobRunId": run["id"]})
+            if self.closing(job["id"]):
+                raise TurnFailed("cancelled")
             await mirror.settle("completed", parts, metadata, result.finish_reason)
             mirror = None
             done = context.job_done
@@ -255,7 +306,7 @@ class JobRunner:
             status, error_code, error = "failed", failure.code, failure.message
             if error_code == "timeout" and time.monotonic() >= clock.get("deadline", float("inf")):
                 error = jobs.limit_reached(job)
-            parts = failure.partial
+            parts = [*parts, *failure.partial]
         except asyncio.CancelledError:
             if mirror is not None:
                 mirror.discard_now("The claw stopped.")
@@ -263,11 +314,17 @@ class JobRunner:
         except Exception as exc:
             logger.exception("claw: job %s crashed", job["slug"])
             status, error_code, error = "failed", "internal", str(exc)[:400]
+        ended, reason = "failed", "error"
+        if self.closing(job["id"]):
+            status, error_code, error = "stopped", None, None
+            ended = reason = "cancelled"
+            if thread_id is not None:
+                from core.inference import tool_tasks
+                for task in tool_tasks.thread_tasks(thread_id):
+                    task.stop("user")
         if mirror is not None:
             try:
-                await mirror.settle(
-                    "failed", parts, {"claw": {"jobRunId": run["id"]}}, "error", error
-                )
+                await mirror.settle(ended, parts, {"claw": {"jobRunId": run["id"]}}, reason, error)
             except Exception:
                 logger.exception("claw: could not settle the live run of %s", job["slug"])
         if thread_id is not None and context is not None and context.mcp:
@@ -333,9 +390,11 @@ class JobRunner:
     ):
         claw = self.claw
         waited = 0.0
-        while claw.lane.turn_active and waited < 300 and claw.running:
-            await asyncio.sleep(2)
-            waited += 2
+        while claw.lane.turn_active and waited < 300 and claw.running and not cancel.is_set():
+            await asyncio.sleep(0.5)
+            waited += 0.5
+        if cancel.is_set():
+            raise TurnFailed("cancelled")
         deadline = clock.setdefault(
             "deadline", time.monotonic() + (float(job.get("timeoutS") or 0) or float("inf"))
         )
@@ -421,7 +480,7 @@ class JobRunner:
                     f"[claw] Job {job['slug']} failed 5 times in a row and was paused. "
                     f"{resume} to try again."
                 )
-        else:
+        elif status != "stopped":
             if int(fresh.get("consecutiveFailures") or 0) > 0:
                 await asyncio.to_thread(store.update_job, job["id"], consecutiveFailures = 0)
                 paused_meanwhile = job["enabled"] and not fresh.get("enabled")
@@ -475,14 +534,15 @@ class JobRunner:
         where = "queued for Telegram" if entries else "in the Agent window" if delivered else ""
         delivery = where or "not delivered"
         said = (message or error or "").replace(chr(10), " ")[:200]
+        result = outcome or error_code or "by the owner"
         line = (
-            f"{time.strftime('%Y-%m-%d %H:%M')} {status} {outcome or error_code} "
+            f"{time.strftime('%Y-%m-%d %H:%M')} {status} {result} "
             f"delivered={int(delivered)} {said}"
         )
         await asyncio.to_thread(workspace.log_job_run, job["slug"], line)
         claw.emit(
             "job_run",
-            f"{job['slug']}: {status}, {outcome or error_code}, {delivery}",
+            f"{job['slug']}: {status}, {result}, {delivery}",
             job = job["slug"],
             phase = "finished",
             thread_id = (self.live.get(job["id"]) or (None,))[0],

@@ -17,6 +17,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useT } from "@/i18n";
+import { StopIcon } from "@/lib/media-control-icons";
 import { cn } from "@/lib/utils";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -156,6 +157,17 @@ export function MenuRow({
       <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
       {label}
     </DropdownMenuItem>
+  );
+}
+
+export function StopRunRow({
+  run,
+  onSelect,
+}: { run: ClawRun | null; onSelect: () => void }): ReactElement | null {
+  const t = useT();
+  if (run?.status !== "running" && run?.status !== "queued") return null;
+  return (
+    <MenuRow icon={StopIcon} label={t("claw.jobs.stop")} onSelect={onSelect} />
   );
 }
 

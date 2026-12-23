@@ -149,7 +149,7 @@ export type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartia
 
 export interface ClawRun {
   id: string;
-  status: "queued" | "running" | "succeeded" | "failed";
+  status: "queued" | "running" | "succeeded" | "failed" | "stopped";
   outcome: string | null;
   source: "schedule" | "manual";
   started_at: number | null;

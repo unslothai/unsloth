@@ -10,7 +10,7 @@ import { type ReactElement, useState } from "react";
 import { clawJobAction, patchClawSettings } from "../api";
 import type { ClawJobs, ClawSettings } from "../types";
 import { HeartbeatDialog } from "./heartbeat-dialog";
-import { JobItem, MenuRow, runFailed, useJobActions } from "./job-item";
+import { JobItem, MenuRow, StopRunRow, runFailed, useJobActions } from "./job-item";
 import { RunningLabel, outcomeLabel, useWhen } from "./run-labels";
 import { RunHistory, RunHistoryDialog } from "./run-list";
 
@@ -77,6 +77,7 @@ export function HeartbeatItem({
                 onSelect={run}
               />
             )}
+            <StopRunRow run={last} onSelect={() => act(() => clawJobAction("heartbeat", "stop"))} />
             <MenuRow
               icon={Settings01Icon}
               label={t("claw.tabs.settings")}

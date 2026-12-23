@@ -360,6 +360,8 @@ def test_jobs_are_managed_from_the_window(api):
     api("POST", f"{path}/run")
     run = api("GET", f"{path}/runs")["runs"][0]
     assert run["status"] == "queued" and run["source"] == "manual"
+    assert "Stopped" in api("POST", f"{path}/stop")["message"]
+    assert api("GET", f"{path}/runs")["runs"][0]["status"] == "stopped"
     api("GET", "jobs/nope/runs", status = 404)
     api("GET", "jobs/heartbeat", status = 404)
     api("DELETE", path)

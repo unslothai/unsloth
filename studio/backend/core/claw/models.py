@@ -169,7 +169,9 @@ class ModelKeeper:
                 raise TurnFailed(
                     "no_model", f"No model became available within {int(wait_s // 60)} minutes."
                 )
-            await asyncio.sleep(5)
+            check_at = time.monotonic() + 5
+            while time.monotonic() < check_at and not cancel.is_set():
+                await asyncio.sleep(0.25)
 
     async def pick(self) -> None:
         configured = self.claw.config.get("model")

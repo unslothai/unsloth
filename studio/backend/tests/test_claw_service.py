@@ -701,3 +701,124 @@ async def test_what_keeps_killing_studio_is_given_up(claw):
     assert script.calls == [] and store.recent_runs(job["id"], 1)[0]["errorCode"] == "interrupted"
     assert "Retrying 1" in await service.retry()
     await _settled("done")
+
+
+@pytest.mark.parametrize("phase", ["model", "chat_turn", "generating", "nudge", "retry", "slot"])
+async def test_stop_ends_a_run_in_every_phase_for_good(claw, monkeypatch, phase):
+    service, script, fake = claw
+    job = _add_job("digest", "every 1h")
+    script.delay = 30
+    if phase == "model":
+
+        async def no_model(keeper):
+            return {"ready": False, "loading": True, "model": None, "context": None}
+
+        monkeypatch.setattr(ModelKeeper, "model_state", no_model)
+    elif phase == "chat_turn":
+        service.lane.turn_active = True
+    elif phase == "nudge":
+        script.delay = 0
+
+        def first(messages, context, thread):
+            script.delay = 30
+            return "half the news"
+
+        script.reply = first
+    elif phase == "retry":
+        script.delay, script.reply = 0, _answers(TurnFailed("busy", "Lost."))
+    elif phase == "slot":
+        service.config["jobs"]["max_parallel"] = 1
+        _add_job("other")
+        _run_job(service, "other")
+        assert await _until(lambda: script.calls)
+    _run_job(service, "digest")
+
+    def last():
+        return next(iter(store.recent_runs(job["id"], 1)), None) or {}
+
+    calls = {"model": 0, "chat_turn": 0, "nudge": 2}.get(phase, 1)
+    waits = phase in ("retry", "slot")
+    ready = lambda: last().get("status") == ("queued" if waits else "running")  # noqa: E731
+    assert await _until(lambda: ready() and len(script.calls) == calls)
+    # Longer than the schedule's interval: the run that came due must not follow the Stop.
+    store.update_job(job["id"], nextRunAt = store.now_ms() - 1)
+    (text,) = await _say(fake, "/stop digest")
+    assert text.startswith("Stopped the current run of 'digest'. Next run ")
+    assert await _until(lambda: job["id"] not in service.runner.tasks, 2)
+    service.lane.turn_active = False
+    assert last()["status"] == "stopped" and last()["errorCode"] is None
+    fresh = store.get_job("digest")
+    assert fresh["enabled"] and fresh["consecutiveFailures"] == 0
+    assert fresh["nextRunAt"] > store.now_ms()
+    if phase == "nudge":
+        saved = studio_db.list_chat_messages(last()["threadId"])[-1]
+        assert "half the news" in str(saved["content"])
+    if phase == "slot":
+        assert list(service.runner.slugs.values()) == ["other"]
+    await service.stop()
+    count = len(script.calls)
+    await _start(service)
+    await asyncio.sleep(0.3)
+    assert len(script.calls) - count == (phase == "slot")
+    assert len(store.recent_runs(job["id"])) == 1 and _texts(_messages(fake)) == [text]
+
+
+async def test_stop_leaves_the_reply_and_other_jobs_and_says_what_runs(claw):
+    service, script, fake = claw
+    script.delay = 30
+    assert await _say(fake, "/stop digest") == ["Error: No job named 'digest'. Jobs: none."]
+    for name in ("digest", "watch"):
+        _add_job(name)
+        _run_job(service, name)
+    assert await _until(lambda: len(script.calls) == 2)
+    (text,) = await _say(fake, "/stop")
+    assert text == "No reply to stop. Running now: digest, watch. Send /stop digest to stop it."
+    fake.inject_text("write an essay")
+    assert await _until(lambda: len(script.calls) == 3)
+    await _say(fake, "/stop digest")
+    assert await _until(lambda: list(service.runner.slugs.values()) == ["watch"])
+    stopped = [_last_text(call["messages"]) for call in script.calls if call["cancel"].is_set()]
+    assert len(stopped) == 1 and stopped[0].startswith('[Scheduled job "digest"')
+    assert (await _say(fake, "/stop digest"))[0].startswith("Job 'digest' is not running now.")
+    assert await _say(fake, "/stop") == ["[claw] Stopped."]
+    (paused,) = await _say(fake, "/pause watch")
+    assert paused.endswith("Its current run keeps going. /stop watch stops it.")
+
+    def ask_the_agent():
+        tools.activate(service.context("chat"))
+        return tools.execute("job", {"action": "stop", "name": "watch"})
+
+    assert await asyncio.to_thread(ask_the_agent) == "Stopped the current run of 'watch'."
+    assert await _until(lambda: not service.runner.tasks)
+    _run_job(service, "digest")
+    assert await _until(lambda: len(script.calls) == 4)
+    await _say(fake, "/delete digest")
+    assert await _until(lambda: not service.runner.tasks)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_stop_that_comes_as_the_run_ends(claw, monkeypatch, fails):
+    service, script, fake = claw
+    job = _add_job("digest")
+    script.reply = _answers(TurnFailed("busy", "Lost.")) if fails else _reports("The news.")
+    ending, go_on = asyncio.Event(), asyncio.Event()
+    settle = runner.RunMirror.settle
+
+    async def slow(self, *args, **kwargs):
+        ending.set()
+        await go_on.wait()
+        await settle(self, *args, **kwargs)
+
+    monkeypatch.setattr(runner.RunMirror, "settle", slow)
+    _run_job(service, "digest")
+    await asyncio.wait_for(ending.wait(), 10)
+    stop = asyncio.create_task(service.runner.stop("digest"))
+    await asyncio.sleep(0.2)
+    go_on.set()
+    said = await stop
+    (run,) = store.recent_runs(job["id"])
+    if fails:
+        assert said.startswith("Stopped") and run["status"] == "stopped"
+    else:
+        assert "is not running" in said and run["status"] == "succeeded"
+        assert "The news." in _texts(await _sent(fake, 0))[0]

@@ -636,19 +636,50 @@ def interrupted_runs() -> list[dict]:
     return [_run_from_row(row) for row in rows]
 
 
-def start_run(run_id: str, thread_id: str) -> None:
+def stop_run(
+    job_id: str, running: bool, following: Callable[[dict], Optional[int]]
+) -> Optional[dict]:
+    """The run it stopped, as it was before. ``running``: also one that has started."""
+    with connect("BEGIN IMMEDIATE") as conn:
+        row = conn.execute(
+            "SELECT * FROM claw_job_runs WHERE job_id = ? AND status IN ('queued', ?)",
+            (job_id, "running" if running else "queued"),
+        ).fetchone()
+        if row is None:
+            return None
+        conn.execute(
+            "UPDATE claw_job_runs SET status = 'stopped', finished_at = ?, not_before = NULL"
+            " WHERE id = ?",
+            (now_ms(), row["id"]),
+        )
+        job = conn.execute(
+            "SELECT * FROM claw_jobs WHERE id = ? AND next_run_at <= ?", (job_id, now_ms())
+        ).fetchone()
+        if job is not None:
+            # A run that came due meanwhile would start the job again right after the Stop.
+            conn.execute(
+                "UPDATE claw_jobs SET next_run_at = ? WHERE id = ?",
+                (following(_job_from_row(job)), job_id),
+            )
+    return _run_from_row(row)
+
+
+def start_run(run_id: str, thread_id: str) -> bool:
+    """False when the run was stopped while it waited."""
     from storage.studio_db import delete_chat_threads_in
+
     with connect() as conn:
         before = conn.execute(
             "SELECT thread_id FROM claw_job_runs WHERE id = ?", (run_id,)
         ).fetchone()
-        conn.execute(
+        started = conn.execute(
             "UPDATE claw_job_runs SET status = 'running', started_at = ?, thread_id = ?,"
-            " not_before = NULL WHERE id = ?",
+            " not_before = NULL WHERE id = ? AND status = 'queued'",
             (now_ms(), thread_id, run_id),
-        )
-        if before is not None and before["thread_id"]:
+        ).rowcount
+        if started and before["thread_id"]:
             delete_chat_threads_in(conn, [before["thread_id"]])
+    return bool(started)
 
 
 def retry_run(run_id: str, at: int, error_code: str, error: Optional[str]) -> None:

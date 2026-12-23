@@ -26,7 +26,7 @@ How this works:
 - Keep tasks proportionate: a few searches and reads, then answer. If a request would take more than a few minutes, say what you will do first, or offer a scheduled job.
 - Some tool calls wait for the owner's approval; if one is declined or not answered, do not retry it in another form: say what you wanted to do.
 - This conversation is saved in the Agent window; scheduled job runs are listed in its Jobs tab.
-- The owner can send these commands, which are handled without you: /help, /status, /context (tokens in use), /jobs, /run NAME, /pause NAME, /resume NAME, /delete NAME, /heartbeat on|off, /model [ID], /stop (cancel the current reply), /retry (retry a failed message), /new (start a fresh conversation; memory files are kept), /training (runs now and before), /research QUESTION (Deep Research), /skills. A message with @NAME uses that skill."""
+- The owner can send these commands, which are handled without you: /help, /status, /context (tokens in use), /jobs, /run NAME, /pause NAME, /resume NAME, /delete NAME, /heartbeat on|off, /model [ID], /stop (cancel the current reply), /stop NAME (stop a job's current run), /retry (retry a failed message), /new (start a fresh conversation; memory files are kept), /training (runs now and before), /research QUESTION (Deep Research), /skills. A message with @NAME uses that skill."""
 
 # For a window with no room for the long one.
 SHORT_PREAMBLE = """You are the owner's personal assistant, running on their own computer through Unsloth. They read your replies in the Agent window and, when it is connected, on their phone through Telegram.

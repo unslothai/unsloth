@@ -446,6 +446,8 @@ class ClawService:
             self.runner.tasks.clear()
             self.runner.slugs.clear()
             self.runner.live.clear()
+            self.runner.cancels.clear()
+            self.runner.stopping.clear()
             if self.telegram is not None:
                 await self.telegram.stop()
             self.telegram = None
@@ -575,6 +577,9 @@ class ClawService:
         def loaded_model() -> Optional[str]:
             return run_async(self.models.model_state(), 30).get("model")
 
+        def stop_job(name: str) -> str:
+            return run_async(self.runner.stop(name), 30)
+
         def start_research(question: str) -> str:
             return research.start(self, question, loaded_model())
 
@@ -587,6 +592,7 @@ class ClawService:
             job_slug = slug,
             default_timeout_s = int((self.config.get("jobs") or {}).get("default_timeout_s") or 0),
             wake = wake_jobs,
+            stop_job = stop_job if loop is not None else None,
             status = self.commands.status_text,
             heartbeat_on = heartbeat_on,
             mcp = tuple(self.usable_mcp((self.config.get("mcp") or {}).get(mcp_key) or [])),
