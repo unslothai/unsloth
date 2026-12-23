@@ -194,7 +194,7 @@ def check_stuck_composition_recovers(page, base):
 # off in both axes, a different amount on each attempt, while the same build
 # measures centred locally and on every other engine.
 GLYPH_GEOMETRY = """() => {
-    const item = [...document.querySelectorAll('[role="menuitem"]')]
+    const item = [...document.querySelectorAll('[data-queue-header] button')]
         .find((element) => element.textContent.trim() === 'Resume queue');
     const svg = item.querySelector('svg'), path = svg.querySelector('path');
     const view = svg.viewBox.baseVal, bbox = path.getBBox();
@@ -213,8 +213,7 @@ def check_resume_icon_centred(page, base):
     # Optically centred: 1/12 of the glyph's width right of centre (queue-resume-icon.tsx).
     seed(page, base)
     page.get_by_role("button", name = "Simulate paused queue", exact = True).click()
-    page.get_by_role("button", name = "More options for queued prompt 1", exact = True).click()
-    page.get_by_role("menuitem", name = "Resume queue", exact = True).wait_for()
+    page.get_by_role("button", name = "Resume queue", exact = True).wait_for()
     offset = page.evaluate(GLYPH_GEOMETRY)
     assert abs(offset["dx"] - offset["width"] / 12) < 0.1, offset
     assert abs(offset["dy"]) < 0.05, offset

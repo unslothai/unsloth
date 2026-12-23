@@ -551,7 +551,8 @@ def _embed_pending_chunks(
     return prefix, identity or embeddings.embedding_identity(model_name), cancelled, error
 
 
-_gap = threading.Lock()
+# Reentrant: an unclosed gated_async_client's finalizer can take it on a thread already holding it.
+_gap = threading.RLock()
 _inference_depth = 0
 _noted_branches: dict = {}
 _prewarm_worker: Optional[threading.Thread] = None
@@ -574,11 +575,11 @@ def note_branch(
         # A stopped request whose stream never opened would otherwise keep its transcript here indefinitely.
         for key, job in list(_noted_branches.items()):
             if job[3] is not None and job[3]():
-                del _noted_branches[key]
+                _noted_branches.pop(key, None)
         key = (account.account_id, thread_id)
         _noted_branches.pop(key, None)
         while len(_noted_branches) >= _NOTED_MAX:
-            del _noted_branches[next(iter(_noted_branches))]
+            _noted_branches.pop(next(iter(_noted_branches), None), None)
         _noted_branches[key] = (
             account,
             thread_id,
@@ -605,6 +606,11 @@ def _busy(restart: bool):
 def inference_running():
     """Hold while llama.cpp generates. Stops background embedding and waits out its batch in flight."""
     return _busy(restart = True)
+
+
+def inference_holders() -> int:
+    """Generations under way in this process, a chat run that outlived its request included."""
+    return _inference_depth
 
 
 def prewarm_running() -> bool:

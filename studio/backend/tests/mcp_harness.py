@@ -10,6 +10,7 @@ import base64
 import builtins
 import inspect
 import json
+import re
 import secrets
 import time
 from contextlib import contextmanager
@@ -246,7 +247,12 @@ def call_to(studio: FastAPI, path: str) -> tuple:
 
 
 def bodies(studio: FastAPI, path: str) -> list[Any]:
-    return [json.loads(c[3]) for c in studio.state.calls if c[1] == path]
+    """The JSON bodies sent to ``path``; a chat load is checked to name itself and shown without that id."""
+    sent = [json.loads(c[3]) for c in studio.state.calls if c[1] == path]
+    if path == "/api/inference/load":
+        for body in sent:
+            assert re.fullmatch(r"[0-9a-f]{32}", body.pop("load_request_id"))
+    return sent
 
 
 def media_load_bodies(studio: FastAPI, path: str) -> list[Any]:

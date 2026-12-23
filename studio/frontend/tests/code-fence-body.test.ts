@@ -6,7 +6,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import {
   FENCE_CHUNK_LINES,
   sameFenceBodyProps,
@@ -309,7 +309,8 @@ test("a table's toolbar buttons are drawn like the code block's", () => {
 
 test("no positional pseudo-class sits above .relative or button in a selector", () => {
   const css = readSrc("index.css");
-  const rules = css.match(/[^{}]+\{/g) ?? [];
+  // Without the lookbehind the scan is quadratic in the stylesheet (inline images make that seconds).
+  const rules = css.match(/(?<![^{}])[^{}]+\{/g) ?? [];
   const offenders = rules.filter((rule) => POSITIONAL_ANCESTOR.test(rule));
   assert.deepEqual(
     offenders,
@@ -352,6 +353,7 @@ test("paint containment is limited to large completed full-token bodies", () => 
     updateFenceChunks,
     useLineWindow: () => ({ window: null, pins: null, measured: false }),
     usePinnedWhileStreaming: () => {},
+    useOffscreenCodeScroller: () => {},
     CodeBlockLanguage: () => null,
     lineRendered,
     WINDOW_CAP_LINES,
@@ -442,7 +444,7 @@ test("only a finished body mounting right after a stream takes its scroll place,
 test("a block's own word wrap turns off line windowing for that block only", async () => {
   const { readFileSync } = await import("node:fs");
   const { runInNewContext } = await import("node:vm");
-  const ts = (await import("@typescript/typescript6")).default;
+  const ts = (await import("./helpers/typescript.mjs")).default;
   const src = readFileSync(new URL("../src/components/assistant-ui/code-fence-defer.tsx", import.meta.url), "utf8");
   const start = src.indexOf("const codeWrapOn = ");
   const end = src.indexOf("const useCodeWrap = ", start);

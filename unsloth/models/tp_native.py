@@ -3166,6 +3166,8 @@ def _slot_weights(shard, index, weights):
     return weights.gather(1, index.clamp(max = shard.experts - 1))
 
 
+# Per-layer row counts recompile it; a checkpoint recompute then runs a later layer's graph (CheckpointError).
+@torch.compiler.disable
 def _sharded_experts(shard, prior, hidden, index, weights):
     dense = weights.dim() == 2
     if dense:

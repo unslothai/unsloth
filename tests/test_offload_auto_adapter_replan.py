@@ -6,8 +6,9 @@ expert stack. get_peft_model re-plans once the real targets are known: attention
 layers back to the GPU, adapters on the experts keep the load-time plan. A tiny Qwen3-MoE with real PEFT
 adapters on CPU; the planner's GPU side (free memory, BlockSwap) is faked, helpers extracted from _utils.py."""
 
-import ast, collections, contextlib, os, types
+import ast, collections, contextlib, os, re, types
 
+import numpy as np
 import pytest
 import torch
 
@@ -19,11 +20,19 @@ UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 SRC = open(UTILS, encoding = "utf-8").read()
 NAMES = (
     "_training_reserve_bytes",
+    "_outgrows_load_plan",
+    "_drop_layer_int8",
+    "_trainer_evaluates",
+    "_rows_with_eval",
+    "_tokenized_row_lengths",
+    "_known_row_tokens",
+    "_grow_auto_swap",
+    "_note_auto_replan",
     "_optimizer_state_bytes_per_param",
     "_auto_block_swap_indices",
     "_auto_offload_host_bytes",
     "_auto_offload_too_big_message",
-    "_reserve_is_measured",
+    "_step_cannot_fit",
     "AutoOffloadDoesNotFit",
     "auto_plan_depth",
     "_offload_restore_bytes",
@@ -229,6 +238,10 @@ def _harness(layer_bytes, free_after_load):
         "is_integrated_unified_memory_gpu": lambda: False,
         "find_decoder_layers": _layers,
         "auto_swap_indices": auto,
+        "training_step_bytes": None,
+        "_STEP_SURELY_TAKES": 0.85,
+        "_MEDIA_COLUMN": re.compile("image|pixel|video|audio|input_features"),
+        "np": np,
         "estimate_training_reserve_bytes": estimate,
         "_gguf_planner_view": lambda model: contextlib.nullcontext(),
         "_offload_embedding_for_room": lambda model: False,

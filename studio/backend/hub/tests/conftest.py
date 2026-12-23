@@ -4,6 +4,16 @@
 import itertools
 import sys
 import types
+from pathlib import Path
+
+# A run that hides every GPU never opens one; before anything can import torch or load the driver.
+for _up in Path(__file__).resolve().parents:
+    if (_up / "tests" / "_shared" / "hidden_gpu_guard.py").is_file():
+        sys.path.insert(0, str(_up / "tests" / "_shared"))
+        import hidden_gpu_guard
+
+        hidden_gpu_guard.install()
+        break
 
 
 class _BaseModel:

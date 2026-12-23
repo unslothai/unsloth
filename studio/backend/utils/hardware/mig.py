@@ -31,6 +31,26 @@ def possible() -> bool:
     return sys.platform == "linux" and os.path.isfile("/proc/driver/nvidia/version")
 
 
+# (static generation, whether the last answered listing showed no MIG).
+_smi_ids_answer = None
+
+
+def smi_ids_name_cuda_cards() -> bool:
+    """Whether every nvidia-smi id is one whole CUDA device. Not under MIG: R570+ numbers the slices,
+    and an older CUDA opens one slice however many are pinned. A failed listing keeps a no-MIG answer."""
+    global _smi_ids_answer
+    if sys.platform != "linux":
+        return True  # no MIG
+    gen = gpu_query._static_gen
+    instances = nvidia.get_mig_gpu_indices_or_none()
+    mode = nvidia.get_mig_mode_gpu_indices_or_none()
+    answer = not (instances or mode or visible_devices() is not None)
+    if answer and (instances is None or mode is None):
+        return _smi_ids_answer == (gen, True)
+    _smi_ids_answer = (gen, answer)
+    return answer
+
+
 def rows_from_payload(payload):
     """None = legacy/unknown; [] = CUDA confirmed an empty set. Uses CUDA's UUIDs, not MIG row
     counts: several CIs share a GI, and containers may expose only some."""

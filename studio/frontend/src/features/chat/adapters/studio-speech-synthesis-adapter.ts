@@ -6,6 +6,7 @@ import { TTS_MAX_TOKENS } from "@/features/audio/audio-workspace-constants";
 import { authFetch } from "@/features/auth";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
+import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
 import { toast } from "@/lib/toast";
 import type { SpeechSynthesisAdapter } from "@assistant-ui/react";
 import {
@@ -346,6 +347,54 @@ function readAloudError(
   return new Error(detail);
 }
 
+async function postSpeech(
+  text: string,
+  target: { model?: string; voice_id?: string; voice?: string },
+  signal?: AbortSignal,
+): Promise<Response> {
+  const reply = await authFetch("/api/inference/audio/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
+    body: JSON.stringify({
+      messages: [{ role: "user", content: text }],
+      stream: false,
+      // Read-aloud is not a Speak run; keep it out of Speak's history.
+      persist: false,
+      max_tokens: TTS_MAX_TOKENS,
+      ...target,
+    }),
+    signal,
+  });
+  return readPaddedReply(reply);
+}
+
+async function speechClip(response: Response): Promise<string> {
+  const data = (await response.json()) as {
+    audio?: { data?: string };
+    choices?: { finish_reason?: string }[];
+  };
+  if (!data.audio?.data) {
+    throw new Error("The TTS model returned no audio.");
+  }
+  if (data.choices?.[0]?.finish_reason === "length") {
+    toast.warning(
+      "Read aloud stopped at the speech model's length limit before the end of the reply.",
+    );
+  }
+  return data.audio.data;
+}
+
+export async function requestReplySpeech(
+  text: string,
+  model: string,
+  signal: AbortSignal,
+): Promise<string> {
+  const voice = builtinVoiceFor(useVoiceSettingsStore.getState().ttsStudioBuiltinVoices, model);
+  const response = await postSpeech(text, { model, ...(voice ? { voice } : {}) }, signal);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return speechClip(response);
+}
+
 export async function generateStudioTtsAudio(
   text: string,
   signal?: AbortSignal,
@@ -379,21 +428,15 @@ export async function generateStudioTtsAudio(
       builtinVoice = builtinVoiceFor(voices, await soleLoadedSpeechModelId(signal));
     }
   }
-  const response = await authFetch("/api/inference/audio/generate", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      messages: [{ role: "user", content: text }],
-      stream: false,
-      // Read aloud is not a Speak run, so it stays out of Speak's history.
-      persist: false,
-      max_tokens: TTS_MAX_TOKENS,
+  const response = await postSpeech(
+    text,
+    {
       ...(model ? { model } : {}),
       ...(ttsStudioVoiceId ? { voice_id: ttsStudioVoiceId } : {}),
       ...(builtinVoice ? { voice: builtinVoice } : {}),
-    }),
+    },
     signal,
-  });
+  );
   if (!response.ok) {
     // Some refusals nest the message ({detail: {error: {message}}}), so read it like other routes.
     const body: unknown = await response.json().catch(() => null);
@@ -404,19 +447,7 @@ export async function generateStudioTtsAudio(
       Boolean(voiceId),
     );
   }
-  const data = (await response.json()) as {
-    audio?: { data?: string };
-    choices?: { finish_reason?: string }[];
-  };
-  if (!data.audio?.data) {
-    throw new Error("The TTS model returned no audio.");
-  }
-  if (data.choices?.[0]?.finish_reason === "length") {
-    toast.warning(
-      "Read aloud stopped at the speech model's length limit before the end of the reply.",
-    );
-  }
-  return `data:audio/wav;base64,${data.audio.data}`;
+  return `data:audio/wav;base64,${await speechClip(response)}`;
 }
 
 type CustomTtsOverride = Pick<SpeechVoiceOverride, "providerId" | "providerModel" | "providerInstructions">;
@@ -443,7 +474,7 @@ export async function generateCustomTtsAudio(
   const providersState = useExternalProvidersStore.getState();
   if (!providersState.connectionsEnabled) {
     throw new Error(
-      "Connections are disabled. Turn on Enable connections in Settings → Connections to use a custom TTS endpoint.",
+      "Model providers are turned off. Turn on Enable model providers in Settings → Model providers to use a custom TTS endpoint.",
     );
   }
   const settings = useVoiceSettingsStore.getState();
@@ -459,8 +490,8 @@ export async function generateCustomTtsAudio(
   if (!ttsProviderId || !model) {
     throw new Error(
       override?.providerId
-        ? "This character's connection has no speech model. Pick one in the character's Voice section."
-        : "Custom TTS is not configured. Pick a connection and model in Settings → Voice.",
+        ? "This character's provider has no speech model. Pick one in the character's Voice section."
+        : "Custom TTS is not configured. Pick a provider and model in Settings → Voice.",
     );
   }
   // A failed key migration leaves a legacy key; send it like chat and STT, or this is unauthenticated.
@@ -471,8 +502,8 @@ export async function generateCustomTtsAudio(
     if (!ownConnection) useVoiceSettingsStore.getState().setTtsProviderId("");
     throw new Error(
       ownConnection
-        ? "This character's connection no longer exists. Pick another in the character's Voice section."
-        : "The custom TTS connection no longer exists. Pick another connection in Settings → Voice.",
+        ? "This character's provider no longer exists. Pick another in the character's Voice section."
+        : "The custom TTS provider no longer exists. Pick another provider in Settings → Voice.",
     );
   }
   const legacyApiKey = provider.hasApiKey
@@ -488,7 +519,7 @@ export async function generateCustomTtsAudio(
     const currentProvidersState = useExternalProvidersStore.getState();
     if (!currentProvidersState.connectionsEnabled) {
       throw new Error(
-        "Connections are disabled. Turn on Enable connections in Settings → Connections to use a custom TTS endpoint.",
+        "Model providers are turned off. Turn on Enable model providers in Settings → Model providers to use a custom TTS endpoint.",
       );
     }
     const currentProvider = currentProvidersState.providers.find(
@@ -497,7 +528,7 @@ export async function generateCustomTtsAudio(
     if (!currentProvider) {
       if (!ownConnection) useVoiceSettingsStore.getState().setTtsProviderId("");
       throw new Error(
-        "The custom TTS connection no longer exists. Pick another connection in Settings → Voice.",
+        "The custom TTS provider no longer exists. Pick another provider in Settings → Voice.",
       );
     }
     if (
@@ -508,7 +539,7 @@ export async function generateCustomTtsAudio(
       currentProvider.updatedAt !== provider.updatedAt
     ) {
       throw new Error(
-        "The custom TTS connection changed while the request was starting. Try again.",
+        "The custom TTS provider changed while the request was starting. Try again.",
       );
     }
   };

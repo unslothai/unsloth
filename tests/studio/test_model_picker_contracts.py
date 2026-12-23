@@ -614,7 +614,8 @@ def test_variant_expander_refreshes_after_delete():
     """Deleting a cached quant must bump the refresh key, else a removed file stays clickable."""
     src = _read("features/model-picker/components/model-selector/pickers.tsx")
     del_confirm = re.search(
-        r"await onDeleteVariant\(v\.quant, v\.cache_ref \?\? v\.cache_path\);.*?setRefreshKey\(\(key\) => key \+ 1\)",
+        r"onConfirm: async \(\w*\) => \{\s*await onDeleteVariant\(v\.quant, v\.cache_ref \?\? v\.cache_path\b[^;]*\);"
+        r"(?:(?!onConfirm:).)*?setRefreshKey\(\(key\) => key \+ 1\);\s*\},",
         src,
         re.S,
     )
@@ -970,13 +971,15 @@ def test_local_mtp_warning_uses_backend_source_metadata():
 
     status = _read("features/chat/lib/apply-inference-status-to-store.ts")
     assert "activeModelIsLocal: status.is_local_model ?? false" in status
+    assert "activeModelIsLocal: resp.is_local_model ?? false" in status
 
     runtime = _read("features/chat/stores/chat-runtime-store.ts")
     assert "activeModelIsLocal: boolean" in runtime
-    assert runtime.count("activeModelIsLocal: false") >= 2
+    assert "activeModelIsLocal: false" in runtime
+    assert runtime.count("...unloadedModelState()") == 2
 
     load = _read("features/chat/hooks/use-chat-model-runtime.ts")
-    assert "activeModelIsLocal: loadResponse.is_local_model ?? false" in load
+    assert "...loadedModelState(loadResponse)" in load
 
     models = _read_backend("models/inference.py")
     assert models.count("is_local_model: bool = Field(") >= 2
@@ -1085,7 +1088,7 @@ def test_initial_load_uses_staged_config_payload():
     assert "dirtyRef.current = false;" in numeric
     assert "draftRef.current = String(final);" in numeric
     assert "lastBlurCommittedRef" in numeric
-    assert "const commitDraft = (raw: string): number | null" in numeric
+    assert re.search(r"const commitDraft = \(\w+: string\): number \| null =>", numeric)
     assert re.search(r"if \(!Number\.isFinite\(parsed\)\) \{\s*return null;", numeric)
     assert re.search(
         r"if \(final == null\) \{\s*"
@@ -2586,7 +2589,7 @@ def test_adoption_takes_its_own_pin_before_moving_the_checkpoint():
     assert "activeLoadId: adoptPath === modelId ? null : adoptPath," in branch
     # Before the checkpoint moves, so nothing reads the pair half updated.
     assert branch.index("activeLoadId: adoptPath === modelId ? null : adoptPath,") < branch.index(
-        ".setCheckpoint(modelId, confirmedStatus.gguf_variant)"
+        ".setCheckpoint(modelId, confirmedStatus.gguf_variant, { pickedInChat })"
     ), "the pin must be written before the checkpoint is adopted"
 
 
