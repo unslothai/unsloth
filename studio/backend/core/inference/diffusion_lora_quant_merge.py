@@ -372,8 +372,7 @@ def merge(
 
 
 def merge_deltas_(root: Any, deltas: dict, device: Any) -> int:
-    """``{module path: [(A, B, scale), ...]}`` into the quantized weights of ``root`` before it is placed, for a load
-    whose LoRA weights stay fixed: nothing is backed up. Returns the number of layers."""
+    """Merge ``{module: [(A, B, scale), ...]}`` into the quantized ``root`` before placement; nothing is backed up."""
     layers = []
     for name, terms in deltas.items():
         try:

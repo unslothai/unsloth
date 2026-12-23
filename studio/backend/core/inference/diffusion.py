@@ -9910,8 +9910,7 @@ class DiffusionBackend:
         loras: Any,
         hf_token: Optional[str] = None,
     ) -> Optional[str]:
-        """``scheme`` when the hosted DiT takes ``loras``, else None (the released shards). Reads the file the load will
-        fetch: a Hub LoRA by its current name and header, a cached copy only when the Hub does not answer."""
+        """``scheme`` when the hosted DiT takes ``loras``, else None (the released shards)."""
         if scheme is None or not _has_active_lora(loras):
             return scheme
         if scheme != "int8":

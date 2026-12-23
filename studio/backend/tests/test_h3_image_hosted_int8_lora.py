@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image LoRAs merged into the hosted int8 DiT, without the released 66 GB shards."""
-
 from __future__ import annotations
 
 import json
@@ -64,7 +62,6 @@ def _file(path, *parts, **meta):
 
 
 def _studio(path):
-    """Written by the save function of Studio's own trainer (random factors)."""
     from core.training.diffusion_h3_image_trainer import DEFAULT_LORA_FILENAME, _save_lora
 
     block = "transformer_blocks.0."
@@ -79,7 +76,6 @@ def _studio(path):
 
 
 def _ai_toolkit(path):
-    """ai-toolkit: native names, one fused qkv, the text refiner too."""
     return _file(
         path,
         _factors("diffusion_model.blocks.0.attn.qkv_proj", 3 * ATTN, HIDDEN, 5),
@@ -144,7 +140,6 @@ def test_which_files_the_hosted_dit_takes(tmp_path, monkeypatch, make, hosted):
 
 
 def _hosted_dit():
-    """The hosted file's layout: curve modulation, ConvRot int8 Linears in the blocks and the text path."""
     from test_diffusion_lora_quant_merge import _install_rotation
 
     torch.manual_seed(11)
@@ -355,14 +350,14 @@ def test_the_merge_leaves_the_tensors_it_was_given(tmp_path):
 def test_a_lora_renders_the_same_with_the_text_encoder_on_a_second_card(
     tmp_path, tmp_path_factory, monkeypatch
 ):
-    """The LoRA is in the DiT's weights before anything is placed, so the encoder's card does not matter to it."""
+    """The LoRA is merged before placement, so the encoder's card does not matter to it."""
     import test_h3_image_encoder_card as cards
 
     rel, te = cards.release.__wrapped__(tmp_path_factory)
     path = _studio(tmp_path / "x.safetensors")
 
     def hosted(*_a, **_k):
-        dit, _dense = _hosted_dit()  # seeded: the same weights for every load
+        dit, _dense = _hosted_dit()
         with torch.no_grad():
             for (
                 param

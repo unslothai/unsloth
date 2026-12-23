@@ -26,7 +26,7 @@ def pipeline_seed_supported(fam: Any) -> bool:
 
 
 HOSTED_INT8_LORA_ENV = "UNSLOTH_DIFFUSION_HOSTED_INT8_LORA"
-# Not every hosted family: MiniMax-H3-Image has its own loader (hosted_dit_takes_loras), FLUX.2 Klein LoKr files fail on int8
+# Not every hosted family: H3-Image checks its own (hosted_dit_takes_loras); FLUX.2 Klein LoKr files fail on int8
 # weights (diffusers fuses q/k/v for them), the rest are not checked.
 _HOSTED_INT8_LORA_FAMILIES = frozenset(
     {

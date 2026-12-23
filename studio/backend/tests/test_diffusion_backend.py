@@ -4359,7 +4359,6 @@ def test_replacement_load_waits_for_inflight_generation(fake_runtime, tmp_path):
     lt = threading.Thread(target = _load)
     lt.start()
 
-    # the first load imports diffusers' file loaders, which takes seconds on a busy machine
     assert backend._active_generate_cancel.wait(60)
     assert not load_done.wait(0.5)
 

@@ -6027,7 +6027,6 @@ def _pattern_value(patterns: Any, module: str, default: Any) -> Any:
 
 
 def _lora_module(key: str) -> str:
-    """The module path of one LoRA tensor's key, without the file's prefix and the factor's suffix."""
     name = next((key[len(p) :] for p in _LORA_PREFIXES if key.startswith(p)), key)
     return next((name[: -len(s)] for s in _LORA_SUFFIXES if name.endswith(s)), name)
 
@@ -6143,8 +6142,7 @@ def native_lora_deltas(deltas: dict, heads: int, head_dim: int) -> dict:
     return out
 
 
-# The Linears a hosted int8 DiT keeps as int8, in the diffusers and the native spelling. It replaces the modulation
-# (adaln_proj) with a curve and the output layer with the per-step heads.
+# Linears the hosted int8 DiT keeps as int8: not the modulation (a curve there) or the output layer (per-step heads).
 _HOSTED_LORA_MODULES = (
     "transformer_blocks.",
     "blocks.",
@@ -6155,8 +6153,6 @@ _HOSTED_LORA_LEAVES = (".attn.", ".ff.", ".mlp.")
 
 
 def _lora_file_keys(source: Any, hf_token: Optional[str] = None) -> list[str]:
-    """Tensor names of a LoRA file: a path, or ``(repo, filename)`` read from the Hub's header without a download (the
-    cached copy when the Hub does not answer, as the load does)."""
     if isinstance(source, tuple):
         from huggingface_hub import HfApi
         try:
@@ -6168,14 +6164,12 @@ def _lora_file_keys(source: Any, hf_token: Optional[str] = None) -> list[str]:
                 *source, hf_token, local_files_only = True, reuse_other_cache_root = True
             )
     from safetensors import safe_open
-
     with safe_open(str(source), framework = "pt", device = "cpu") as f:
         return list(f.keys())
 
 
 def hosted_dit_lora_refusal(keys: Sequence[str]) -> Optional[str]:
-    """Why a LoRA with these tensor names needs the released DiT, or None when it is plain A / B factors on Linears the
-    hosted int8 file has (DoRA magnitudes, biases and LoKr / LoHa factors are not)."""
+    """None for plain A/B factors on the int8 file's Linears; DoRA, biases, LoKr, LoHa need the released DiT."""
     from .video_lora import h3_kohya_module
 
     for key in keys:
@@ -6191,7 +6185,6 @@ def hosted_dit_lora_refusal(keys: Sequence[str]) -> Optional[str]:
 
 
 def hosted_dit_takes_loras(sources: Sequence[Any], hf_token: Optional[str] = None) -> bool:
-    """Whether the hosted int8 DiT can carry every LoRA in ``sources`` (see ``_lora_file_keys``)."""
     from core._torchao_stub import torch_is_rocm
 
     from .diffusion_denoiser_prequant import hosted_int8_loras_enabled
@@ -8285,9 +8278,8 @@ def load_minimax_h3_image_pipeline(
     INT8 attention kernel; None reads the env switch. ``attention_backend``: the load's attention pick (see
     ``install_checkpoint_attention``).
 
-    ``loras``: ``[(path, weight), ...]`` merged into the DiT weights at load, so every placement and speed lever runs
-    them unchanged and a different selection is a reload: into the hosted int8 file where it has every layer they
-    train (``hosted_dit_takes_loras``), else into the released weights before quantization.
+    ``loras``: ``[(path, weight), ...]`` merged at load, so a different selection is a reload: into the hosted int8 file
+    when it has every layer they train, else the released weights before quantization.
 
     ``transformer_quant``: None/"auto" (int8, then fp8, then bf16), "int8", "fp8", "bf16". ``text_encoder_quant``:
     "int8" (Studio's hosted ConvRot conditioner) or None (bf16). ``text_encoder`` / ``transformer`` hand in prebuilt
