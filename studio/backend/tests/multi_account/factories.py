@@ -266,6 +266,10 @@ CORE_FACTORIES = {
     ),
     "routes.skills:POST:/{name}/open": _SKILL_ON_DESKTOP,
     "routes.skills:POST:/{name}/reveal": _SKILL_ON_DESKTOP,
+    # No folder here: a managed account cannot have one, and test_project_skills covers the owner's.
+    "routes.skills:GET:/projects/{project_id}/folder": Factory(
+        "project", fragment = '"skills":[]', absent = SENTINEL
+    ),
     "routes.skills:GET:/{name}/export": Factory("skill", fragment = SKILL_NAME),
     "routes.skills:PUT:/{name}": Factory(
         "skill",
