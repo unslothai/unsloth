@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { useTauriUpdateController } from "@/hooks/tauri-update-context";
 import { useT } from "@/i18n";
 import type { ReactElement } from "react";
+import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { SettingsRow } from "./settings-row";
 
 function formatDesktopVersion(version: string): string {
@@ -14,6 +15,7 @@ function formatDesktopVersion(version: string): string {
 export function DesktopUpdateControl(): ReactElement | null {
   const t = useT();
   const update = useTauriUpdateController();
+  const closeSettings = useSettingsDialogStore((s) => s.closeDialog);
   if (!update) return null;
 
   const checking = update.status === "checking";
@@ -78,6 +80,9 @@ export function DesktopUpdateControl(): ReactElement | null {
         aria-busy={busy}
         onClick={() => {
           if (available) {
+            if (update.updatePolicyMode !== "manual_linux_package") {
+              closeSettings();
+            }
             void update.installUpdate();
           } else {
             void update.checkForUpdate();
