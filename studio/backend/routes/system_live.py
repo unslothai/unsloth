@@ -306,7 +306,11 @@ class _PackageHistory:
         with self.lock:
             self.expires = time.monotonic() + 10
             # The cached UI snapshot can lag a background read by one publication.
-            if not self.samples or stamp >= self.samples[-1][0] or time.time() * 1000 < self.samples[-1][0]:
+            if (
+                not self.samples
+                or stamp >= self.samples[-1][0]
+                or time.time() * 1000 < self.samples[-1][0]
+            ):
                 self.add(stamp, watts)
             if not self.running:
                 self.running = True

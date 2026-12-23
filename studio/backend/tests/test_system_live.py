@@ -395,6 +395,7 @@ def test_windows_reader_startup_is_not_cached_for_a_full_period(monkeypatch):
     monkeypatch.setattr(system_live, "_lhm_sample", lambda with_age: (42, 75, 100, 100500))
     assert system_live.cpu_telemetry()["power_draw_w"] == 75
 
+
 def test_package_history_keeps_unseen_publications_once_and_expires(monkeypatch):
     history = system_live._PackageHistory()
     clock = [100.0]
