@@ -318,10 +318,34 @@ def test_cleanup_keeps_a_new_cli_session(client, monkeypatch, action):
 def test_reconnect_revokes_the_key_it_replaces(client):
     http, calls = client
     assert http.post("/claude-desktop/connect").status_code == 200
-    calls["model"].update(context_length = 4096, max_context_length = 262144)
+    calls["model"].update(context_length = 65536, max_context_length = 262144)
     assert http.post("/claude-desktop/connect").status_code == 200
-    assert calls["opened"] == [131072, 4096]
+    assert calls["opened"] == [131072, 65536]
     assert calls["revoked"] == [9]
+
+
+@pytest.mark.parametrize("window,refused", [(16384, True), (32768, True), (40960, False)])
+def test_connect_refuses_a_context_claude_would_fill(client, monkeypatch, window, refused):
+    http, calls = client
+    calls["model"].update(context_length = window)
+    if refused:
+        monkeypatch.setattr(desktop, "quit_app", lambda: pytest.fail("quit for nothing"))
+
+    response = http.post("/claude-desktop/connect", json = {"quit": True})
+
+    assert response.status_code == (409 if refused else 200)
+    assert (f"{window:,} tokens of context" in response.text) is refused
+    assert calls["opened"] == ([] if refused else [window])
+    assert desktop.connected() is not refused
+
+
+@pytest.mark.parametrize("native,raisable", [(32768, False), (40960, True), (None, True)])
+def test_a_small_context_is_only_told_to_grow_when_the_model_can(client, native, raisable):
+    http, calls = client
+    calls["model"].update(context_length = 16384, native_context_length = native)
+    detail = http.post("/claude-desktop/connect").json()["detail"]
+    assert ("Raise the context length" in detail) is raisable
+    assert "oad a model with a longer context" in detail
 
 
 def test_a_profile_for_another_studio_address_reads_as_not_connected(client):
@@ -813,13 +837,13 @@ def test_open_relaunches_with_the_current_window_and_keeps_the_key(client, monke
     assert http.post("/claude-desktop/connect").status_code == 200
     before = desktop.state()
     del calls["minted"]
-    calls["model"].update(context_length = 4096)
+    calls["model"].update(context_length = 65536)
 
     response = http.post("/claude-desktop/open")
 
     assert response.status_code == 200, response.text
     assert response.json()["connected"] is True
-    assert calls["opened"] == [131072, 4096]
+    assert calls["opened"] == [131072, 65536]
     assert checked == [(9, None)]
     assert "minted" not in calls and calls["revoked"] == []
     assert desktop.state() == before
@@ -832,6 +856,7 @@ def test_open_relaunches_with_the_current_window_and_keeps_the_key(client, monke
         ("other_studio", "isn't connected"),
         ("revoked", "key was revoked"),
         ("no_model", "Load a model"),
+        ("small_context", "16,384 tokens of context, too few"),
     ],
 )
 def test_open_is_refused_when_claude_could_not_answer(client, monkeypatch, case, detail):
@@ -842,6 +867,8 @@ def test_open_is_refused_when_claude_could_not_answer(client, monkeypatch, case,
         desktop.connect(base, "key", "model", key_id = 9)
     if case == "no_model":
         calls["model"] = None
+    if case == "small_context":
+        calls["model"].update(context_length = 16384)
 
     response = http.post("/claude-desktop/open")
 

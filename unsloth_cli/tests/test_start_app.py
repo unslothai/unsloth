@@ -1485,7 +1485,7 @@ def _record_loads(monkeypatch) -> list:
     return loads
 
 
-@pytest.mark.parametrize("resident", [2048, 4096, 8192, 27008, 65536, 131072, 262144])
+@pytest.mark.parametrize("resident", [40960, 65536, 131072, 262144])
 def test_claude_app_uses_the_served_context(studio, claude_desktop, monkeypatch, resident):
     monkeypatch.setitem(MODEL, "context_length", resident)
     monkeypatch.setitem(MODEL, "max_context_length", 524288)
@@ -1500,12 +1500,38 @@ def test_claude_app_uses_the_served_context(studio, claude_desktop, monkeypatch,
 
 @pytest.mark.parametrize(
     ("flags", "expected"),
-    [(["--context-length", "32768"], 32768), (["--gpu-memory-mode", "auto"], 0)],
+    [(["--context-length", "65536"], 65536), (["--gpu-memory-mode", "auto"], 0)],
 )
 def test_claude_app_reload_context(studio, claude_desktop, monkeypatch, flags, expected):
     loads = _record_loads(monkeypatch)
     _claude_app("--model", MODEL["id"], *flags)
     assert [load.get("max_seq_length") or 0 for load in loads] == [expected]
+
+
+@pytest.mark.parametrize("resident", [16384, 32768])
+def test_claude_app_refuses_a_context_its_prompt_would_fill(
+    studio, claude_desktop, monkeypatch, resident
+):
+    monkeypatch.setitem(MODEL, "context_length", resident)
+    monkeypatch.setitem(MODEL, "native_context_length", 40960)
+
+    result = _claude_app("--model", MODEL["id"])
+
+    assert result.exit_code == 1
+    assert f"{resident:,} tokens of context, too few for Claude Desktop" in result.output
+    assert "--app --max-seq-length 40960" in result.output
+    assert studio["minted"] == 0 and studio["opened"] == 0
+    assert not claude_desktop.exists()
+
+
+def test_claude_app_refuses_a_small_requested_context_before_loading(
+    studio, claude_desktop, monkeypatch
+):
+    loads = _record_loads(monkeypatch)
+    result = _claude_app("--model", MODEL["id"], "--context-length", "16384")
+    assert "too few for Claude Desktop" in result.output
+    assert "Connection" not in result.output
+    assert loads == []
 
 
 def test_claude_app_loads_a_picked_model_with_auto_context(studio, claude_desktop, monkeypatch):
