@@ -607,7 +607,7 @@ def _checkout_ready(repo: Repo) -> None:
 def _shown_url(url: str) -> str:
     if "://" in url:
         scheme, url = url.split("://", 1)
-        # Git decodes an ssh URL and ends its host at "/"; curl also ends one at "?" or "#".
+        # Git decodes an ssh URL; curl also ends a host at "?" or "#".
         web = scheme.lower() in ("http", "https")
         url = url if web else unquote(url)
         host = re.match(r"[^/?#]*" if web else r"[^/]*", url)[0]
