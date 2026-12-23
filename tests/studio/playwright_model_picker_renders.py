@@ -177,6 +177,7 @@ class MockApi:
             "/api/chat/projects": {"projects": []},
             "/api/settings/pinned-models": {"pinned": []},
         }
+        # None answers each quant read at once; a list holds them until release_quants().
         self.held: list | None = None
         self.batched = 0
         self.single = 0
@@ -193,6 +194,7 @@ class MockApi:
     def _quants(self, route) -> None:
         if route.request.method == "POST":
             targets = route.request.post_data_json["targets"]
+            # Models left without an answer make the picker read each on its own.
             results = [
                 None if i % 2 else _variants(target["repo_id"]) for i, target in enumerate(targets)
             ]
