@@ -26,8 +26,8 @@ OWNERS = {
         "studio-composer-compatibility.yml",
         "composer",
     ),
-    ("_webkit_leg.py", "Linux"): ("studio-frontend-ci.yml", "webkit"),
-    ("_firefox_leg.py", "Linux"): ("studio-frontend-ci.yml", "firefox"),
+    ("_webkit_leg.py", "Linux"): ("studio-frontend-ci.yml", "webkit-firefox"),
+    ("_firefox_leg.py", "Linux"): ("studio-frontend-ci.yml", "webkit-firefox"),
 }
 GATES = sorted({script for script, _ in OWNERS})
 # What decides the result besides the checks' own modules.
