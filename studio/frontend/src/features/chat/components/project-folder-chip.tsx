@@ -15,10 +15,10 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
   Alert02Icon,
-  GitBranchIcon,
   PencilEdit02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { GitBranchIcon } from "lucide-react";
 import type { ProjectRecord } from "../types";
 import {
   projectFolderState,
@@ -79,11 +79,7 @@ export function ProjectFolderChip({
           {folder.unavailable && <span className="shrink-0">not found</span>}
           {folder.branch && (
             <span className="flex min-w-0 shrink items-center gap-1 border-l border-border pl-1.5">
-              <HugeiconsIcon
-                icon={GitBranchIcon}
-                strokeWidth={1.75}
-                className="size-3 shrink-0"
-              />
+              <GitBranchIcon strokeWidth={1.75} className="size-3 shrink-0" aria-hidden={true} />
               <span className="min-w-0 truncate font-mono text-ui-12">
                 {folder.branch}
               </span>

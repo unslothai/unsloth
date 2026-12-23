@@ -45,8 +45,10 @@ FP16_CARD_HOSTED_INT8_VARIANT_BASES: dict[str, dict[str, str]] = {
 # AUTO takes the hosted build on any host: MOSS-Image SFT on a T4, hosted 14.51 s/step LPIPS 0.023 vs per-row int8
 # 37.35 s/step LPIPS 0.029 and dense float32 36.01 s/step.
 FP16_CARD_HOSTED_INT8_AUTO_FAMILIES = frozenset({"moss-image"})
-# Measured host RAM peak (VmHWM, MiB, T4 51 GB host); a host below it plus the small-host reserve keeps the per-row build.
-FP16_CARD_HOSTED_INT8_AUTO_HOST_PEAK_MIB: dict[str, int] = {"moss-image": 30000}
+# Host RAM (MiB) the build needs; a host with less free, small-host reserve included, keeps the per-row build. Measured
+# as anonymous memory (16685 on a 31 GB T4 host, load and first image): VmHWM (29707) also counts pages of the mapped
+# checkpoint files, which the system drops when it needs the memory.
+FP16_CARD_HOSTED_INT8_AUTO_HOST_PEAK_MIB: dict[str, int] = {"moss-image": 17000}
 _TAG = "diffusion.fp16_hosted_int8"
 
 
@@ -258,7 +260,7 @@ def hosted_auto_host_ram_shortfall(fam: Any) -> Optional[str]:
         if available >= need:
             return None
         return (
-            f"the hosted int8 ConvRot build peaks at ~{peak} MiB of host RAM (+{need - int(peak)} MiB reserve), "
+            f"the hosted int8 ConvRot build needs ~{peak} MiB of host RAM (+{need - int(peak)} MiB reserve), "
             f"{available} MiB available: AUTO keeps the at-load per-row int8 build"
         )
     except Exception:  # noqa: BLE001 - unanswerable keeps the at-load route

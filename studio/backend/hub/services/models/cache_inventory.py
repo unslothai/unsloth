@@ -52,7 +52,7 @@ from hub.services.models.common import (
 )
 
 # Imported at module scope so a broken import surfaces at startup instead of silently emptying the inventory: the scan loop swallows per-repo exceptions. Lives under utils, not utils.models, to avoid the eager model-config imports in utils/models/__init__.py.
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import file_contents_available_locally, is_appledouble_metadata
 from utils.audio_tokens import detect_local_tts_audio_type
 from utils.hidden_models import (
     is_audio_cpp_repo_id,
@@ -934,6 +934,47 @@ async def list_cached_gguf_response(hf_token: Optional[str] = None):
             status_code = 500,
             detail = "Failed to read the local model cache.",
         ) from e
+
+
+def _scan_cached_lora_adapters(
+    *, cache_scans: Optional[list] = None, active_hub_cache: Optional[Path] = None
+) -> list[dict]:
+    """Adapter GGUFs in the HF caches, the newest copy of each. A download reaches its snapshot only once finished."""
+    from utils.models.gguf_lora import is_adapter_gguf
+
+    revisions = [
+        (repo_info.repo_id, revision)
+        for hf_cache in (all_hf_cache_scans() if cache_scans is None else cache_scans)
+        for repo_info in hf_cache.repos
+        if str(repo_info.repo_type) == "model"
+        for revision in repo_info.revisions
+    ]
+    revisions.sort(
+        key = lambda item: snapshot_selection_key(Path(item[1].snapshot_path)), reverse = True
+    )
+    adapters: dict[tuple[str, str], dict] = {}
+    for repo_id, revision in revisions:
+        for f in cached_repo_files(revision):
+            filename = Path(f.file_path).relative_to(revision.snapshot_path).as_posix()
+            key = (repo_id.lower(), filename)
+            if (
+                key not in adapters
+                and _is_gguf_filename(filename)
+                # Opening a cloud-only file would download it, model weights included.
+                and file_contents_available_locally(f.file_path)
+                and is_adapter_gguf(f.file_path)
+            ):
+                adapters[key] = {
+                    "repo_id": repo_id,
+                    "filename": filename,
+                    "path": str(f.file_path),
+                }
+    return [adapters[key] for key in sorted(adapters)]
+
+
+async def list_cached_lora_adapters_response():
+    scan = await _shared_cached_inventory_scan("lora-adapters", _scan_cached_lora_adapters)
+    return {"adapters": scan.rows}
 
 
 class _CachedNonGgufPayload(NamedTuple):
