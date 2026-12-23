@@ -8279,7 +8279,6 @@ export const tr = {
       queueStoppedDescription:
         "Bir karşılaştırma adımı başarısız oldu; kalan istemler gönderilmedi.",
       queueProgress: "İstem {current} / {total}",
-      queuePaused: "Sıra duraklatıldı",
       queuePausedDescription: "Sonraki istem gönderilemedi. Yeniden denemek için sırayı sürdürün.",
       messageNotQueued: "Mesaj sıraya alınmadı",
       messageNotQueuedDescription: "Sohbet veya ayarlar değişti. Yeniden gönderin.",

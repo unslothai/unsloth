@@ -86,6 +86,8 @@ impl LocalProxy {
                     _ = connections.join_next(), if !connections.is_empty() => {}
                 }
             }
+            // Refuse new connections before the tunnels go: locals drop in reverse order.
+            drop(listener);
             // JoinSet aborts the open tunnels on drop.
         });
         Ok(Self {
@@ -2071,32 +2073,35 @@ mod tests {
         assert!(response.starts_with("HTTP/1.1 403"));
 
         let address = owner.address;
-        let mut client = TcpStream::connect(address).await.unwrap();
-        client.write_all(tunnel(&target).as_bytes()).await.unwrap();
-        let (mut server, _) = listener.accept().await.unwrap();
-        let mut established = vec![0; ESTABLISHED.len()];
-        client.read_exact(&mut established).await.unwrap();
-        assert_eq!(established, ESTABLISHED);
-        client.write_all(b"before close").await.unwrap();
-        let mut data = [0; 12];
-        server.read_exact(&mut data).await.unwrap();
-        assert_eq!(&data, b"before close");
+        let mut tunnels = Vec::new();
+        for _ in 0..8 {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            client.write_all(tunnel(&target).as_bytes()).await.unwrap();
+            let (mut server, _) = listener.accept().await.unwrap();
+            let mut established = vec![0; ESTABLISHED.len()];
+            client.read_exact(&mut established).await.unwrap();
+            assert_eq!(established, ESTABLISHED);
+            client.write_all(b"before close").await.unwrap();
+            let mut data = [0; 12];
+            server.read_exact(&mut data).await.unwrap();
+            assert_eq!(&data, b"before close");
+            tunnels.extend([client, server]);
+        }
         drop(owner);
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), server.read(&mut data))
-                .await
-                .unwrap()
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), client.read(&mut data))
-                .await
-                .unwrap()
-                .unwrap(),
-            0
-        );
-        assert!(TcpStream::connect(address).await.is_err());
+        // Once any tunnel is gone the port must already refuse new connections. Checked side by
+        // side, because Windows retries a refused connection before it gives up.
+        let mut checks = tokio::task::JoinSet::new();
+        for mut side in tunnels {
+            checks.spawn(async move {
+                let mut data = [0; 1];
+                let read = tokio::time::timeout(Duration::from_secs(2), side.read(&mut data));
+                assert_eq!(read.await.unwrap().unwrap(), 0);
+                assert!(TcpStream::connect(address).await.is_err());
+            });
+        }
+        while let Some(check) = checks.join_next().await {
+            check.unwrap();
+        }
     }
 
     /// A SOCKS5 proxy that wants `u`/`p`, records the CONNECT it gets, answers with a domain-typed

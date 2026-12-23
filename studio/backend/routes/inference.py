@@ -142,7 +142,7 @@ from core.inference.audio_errors import (
     sanitize_runtime_detail,
 )
 from core.inference.audio_cpp_outputs import NO_STEMS
-from core.inference import context_refusal
+from core.inference import context_refusal, hub_replay
 from core.inference.gen_stepper import ThreadStepper
 from core.inference.context_window import (
     _counted_overflow,
@@ -55366,7 +55366,8 @@ def _nudge_retry_messages(
 def _take_answer_stops(body: dict, llama_backend, enable_thinking) -> Optional[list[str]]:
     stops = body.get("stop")
     applies = getattr(llama_backend, "_answer_stops", lambda *_: None)
-    if not stops or applies(stops, enable_thinking) is None:
+    # The settings this body sends decide whether the model still thinks, as on Studio's own path.
+    if not stops or applies(stops, enable_thinking, body.get("chat_template_kwargs")) is None:
         return None
     del body["stop"]
     if body["stream"]:
@@ -58291,6 +58292,7 @@ def _refuse_sd_cpp_loras(request: DiffusionLoadRequest, fam: Any) -> None:
 
 
 @studio_router.post("/images/download-plan", response_model = DiffusionDownloadPlanResponse)
+@hub_replay.replays_plan("image")
 async def diffusion_download_plan(
     request: DiffusionLoadRequest, current_subject: str = Depends(get_current_subject)
 ):
@@ -58533,7 +58535,7 @@ async def load_diffusion_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with preparing_load("image", request.load_token):
+        with preparing_load("image", request.load_token), hub_replay.load_request("image", request):
             loaded = await load_diffusion_model_gated(request, current_subject, user_initiated = True)
     except HTTPException as exc:
         # A raising load skips both wrappers, and the inner loader doesn't know inventory handles.
@@ -62734,6 +62736,7 @@ async def _coalesced_image_generate(
     from core.inference.diffusion_cuda_graph import batch_rows
     from core.inference.diffusion_families import detect_family
     from core.inference.diffusion_flux3 import is_window_key as flux3_window_key
+    from core.inference.diffusion_zimage_cfg_split import is_pair_key as zimage_pair_key
     from core.inference.generation_ticket import (
         GenerationTicket,
         TicketStopEvent,
@@ -62788,6 +62791,7 @@ async def _coalesced_image_generate(
         prompt_key, private = decided
     else:
         prompt_key, private = (), bool(loras)
+    rows_one_per_card = flux3_window_key(prompt_key) or zimage_pair_key(prompt_key)
 
     ticket = GenerationTicket()
     stopped = TicketStopEvent(ticket)
@@ -62827,7 +62831,7 @@ async def _coalesced_image_generate(
             # A FLUX.3 pair member left out of the call that just fired rejoins before that call takes the slot:
             # its reserved turn still holds the slot, so wait to pair behind it rather than render alone.
             queued = getattr(backend, "slot_turns_queued", None)
-            return bool(rejoined and flux3_window_key(prompt_key) and callable(queued) and queued())
+            return bool(rejoined and rows_one_per_card and callable(queued) and queued())
         if not arrived_behind:
             arrived_behind.append(current)
         return current is arrived_behind[0]
@@ -62847,8 +62851,8 @@ async def _coalesced_image_generate(
             call.update(_live_preview_kwarg(backend.generate, False))
         runner = _image_generate_on_reserved_turn if "turn" in lead else _image_generate_in_thread
         # A user's call never records a batch-size graph (only an idle race does): an unrecorded size runs eager.
-        # FLUX.3 window keys run as one user's prompts list (rows one per card), which batch_rows would batch instead.
-        rows = nullcontext() if flux3_window_key(prompt_key) else batch_rows(len(seeds))
+        # Pair keys skip batch_rows, which would batch both rows on the first card.
+        rows = nullcontext() if rows_one_per_card else batch_rows(len(seeds))
         with generation_ticket(ticket), _reserved_turn(lead.get("turn")), rows:
             try:
                 return await runner(

@@ -7887,7 +7887,6 @@ export const hi = {
       queueStopped: "संदेश कतार रुक गई",
       queueStoppedDescription: "तुलना का एक चरण विफल रहा; बाकी संदेश नहीं भेजे गए।",
       queueProgress: "संदेश {current} / {total}",
-      queuePaused: "कतार रुकी हुई है",
       queuePausedDescription: "अगला संदेश नहीं भेजा जा सका। फिर से कोशिश करने के लिए कतार फिर से शुरू करें।",
       messageNotQueued: "संदेश कतार में नहीं जोड़ा गया",
       messageNotQueuedDescription: "चैट या सेटिंग्स बदल गई हैं। इसे फिर से भेजें।",

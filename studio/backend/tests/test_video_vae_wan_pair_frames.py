@@ -93,7 +93,9 @@ def test_gate_takes_pairs_when_they_fit(monkeypatch):
     assert (out - ref).abs().max().item() <= 1e-5
 
 
-def test_gate_keeps_one_frame_when_only_untiled_fits(monkeypatch):
+def test_gate_keeps_one_frame_when_only_untiled_fits(monkeypatch, tmp_path):
+    # The preceding test saves a pair plan for the same shape. Exercise a fresh fit decision.
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
     vae, family = _gated(monkeypatch, 1000)
     big = (1, 4, 5, 60, 104)
     need = U.untiled_decode_bytes(family, big, 4)
