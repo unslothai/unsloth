@@ -59,7 +59,19 @@ export function AgentMenuSection(): ReactElement {
       anchor="menu"
       card={false}
       aside={
-        <SettingsResetButton size="sm" pristine={pristine} label={t("settings.chat.menu.reset")} onReset={reset} />
+        <SettingsResetButton
+          size="sm"
+          variant={plain ? "outline" : "ghost"}
+          pristine={pristine}
+          label={t("settings.chat.menu.reset")}
+          onReset={reset}
+          // As tall as the title line, so showing it doesn't move the settings below.
+          className={
+            plain
+              ? undefined
+              : "-my-1 -me-2.5 h-7 rounded-full px-2.5 text-ui-13 text-muted-foreground hover:text-foreground"
+          }
+        />
       }
     >
       <MenuPrefsContext.Provider value={source}>

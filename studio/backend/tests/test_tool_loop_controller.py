@@ -677,7 +677,7 @@ def test_strip_result_for_model_removes_frontend_image_sentinel():
 
 def test_a_result_that_only_quotes_the_image_or_source_marker_is_kept_whole():
     """Only a structurally valid trailing envelope is stripped, the way
-    `_strip_files_sentinel` and `_strip_mcp_image_suffix` beside it already are."""
+    `split_created_files` and `_strip_mcp_image_suffix` beside it already are."""
     quoted = 'tools.py:16134:        out += f"\\n__IMAGES__:{_json.dumps(images)}"\nsecond hit\nthird hit'
     for name in (None, "terminal", "mcp__fs__read"):
         assert strip_result_for_model(quoted, name) == quoted

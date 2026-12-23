@@ -12,7 +12,7 @@ test("the agent's files open in the side panel, never from the HTTP cache", () =
   assert.match(files, /authFetch\(url, \{ cache: "no-store" \}\)/);
   assert.match(files, /if \(!filesOpenInPanel\(\)\) \{\s*if \(!\(await downloadClawFile/);
   assert.match(files, /openFileInBrowser\(\{ blob, name, contentType: type, key: `claw:\$\{url\}` \}\)/);
-  assert.equal(read("chat/message-parts.tsx").match(/void openClawFile\(url, name, mime\)/g)?.length, 2);
+  assert.equal(read("chat/message-parts.tsx").match(/void openClawFile\(url, name, mime\)/g)?.length, 1);
   assert.match(read("memory/made-files.tsx"), /void openClawFile\([^)]*\), file\.name, file\.mime\)/);
 });
 

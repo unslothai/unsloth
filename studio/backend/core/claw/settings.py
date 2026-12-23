@@ -28,7 +28,7 @@ class ChatSettings(_Strict):
 
 class JobsSettings(_Strict):
     max_parallel: int = Field(default = 2, ge = 1, le = 8)
-    default_timeout_s: int = Field(default = 0, ge = 0, le = 7200)
+    default_timeout_s: int = Field(default = 3600, ge = 0, le = 7200)
 
 
 class HeartbeatSettings(_Strict):

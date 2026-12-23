@@ -117,6 +117,59 @@ def test_the_display_view_and_the_tool_result_route_give_the_whole_result(client
         assert client.get(f"{CHAT}/{path}").status_code == 404
 
 
+PNG = {"data": "iVBORw0KGgo" + "A" * 9_000, "mimeType": "image/png"}
+MARKED = "\n__MCP_IMAGES__:" + json.dumps([PNG])
+PLOT = '\n__FILES__:[{"name": "p.png", "size": 7}]\n__IMAGES__:["p.png"]'
+
+
+def _ran(
+    text: str,
+    images = (),
+    files = (),
+) -> dict:
+    return {"text": text, "images": [*images], "sessionId": "project-p", "files": [*files]}
+
+
+@pytest.mark.parametrize(
+    ("tool", "saved", "shown"),
+    [
+        ("view_image", "p.png" + MARKED, {"text": "p.png", "images": [PNG]}),
+        ("python", "ok" + PLOT, _ran("ok", ["p.png"], [{"name": "p.png", "size": 7}])),
+        ("terminal", BIG + PLOT, _ran(BIG, ["p.png"], [{"name": "p.png", "size": 7}])),
+        ("terminal", "plain", _ran("plain")),
+        ("view_image", "text\n__MCP_IMAGES__: and more", None),
+        ("view_image", "text\n__MCP_IMAGES__:[{broken", None),
+        ("web_fetch", "a page" + PLOT, None),
+    ],
+    ids = ["image", "plot", "long", "plain", "mention", "malformed", "page"],
+)
+def test_the_agents_saved_results_reach_the_cards_as_they_did_live(
+    client, monkeypatch, tool, saved, shown
+):
+    monkeypatch.setattr(chat_display, "DISPLAY_ROWS", chat_display.DisplayRows(1 << 20))
+    fields = {"instructions": "", "mcpServerIds": None, "archived": False}
+    project = {"id": "p", "name": "Agent", "system": "claw", "createdAt": 1, "updatedAt": 1}
+    studio_db.upsert_chat_project({**project, **fields})
+    _write_sql("UPDATE chat_threads SET project_id = 'p' WHERE id = 'chat'")
+    call = {"type": "tool-call", "toolCallId": "c", "toolName": tool, "args": {}, "result": saved}
+    studio_db.sync_chat_messages("chat", [_row("a1", "assistant", [call], 2)])
+    shown = saved if shown is None else shown
+
+    assert client.get(f"{CHAT}/a1/tool-results/c").json() == {"result": shown}
+    assert client.get(f"{CHAT}/a1").json()["content"][0]["result"] == shown
+    (full,) = [row for row in _full(client) if row["id"] == "a1"]
+    assert full["content"][0]["result"] == shown
+    answer = _delta(client, {}, view = "display")
+    (row,) = [row for row in answer["messages"] if row["id"] == "a1"]
+    card = row["content"][0]
+    if "resultTrimmed" in card:
+        assert PNG["data"] not in json.dumps(card) and "__" not in json.dumps(card["result"])
+        assert card["resultTrimmed"].get("media", False) is (tool == "view_image")
+    else:
+        assert card["result"] == shown
+    assert studio_db.get_chat_message("chat", "a1")["content"][0]["result"] == saved
+
+
 def test_a_structured_result_keeps_small_fields_and_leaves_images_for_later():
     small = {"sessionId": "s1", "files": [{"name": "a.txt"}]}
     image = {"data": "A" * 50_000, "mimeType": "image/png"}

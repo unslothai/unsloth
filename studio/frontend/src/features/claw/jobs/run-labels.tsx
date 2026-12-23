@@ -68,6 +68,7 @@ export function outcomeLabel(
   when: (ms: number | null) => string,
 ): string {
   if (run.status === "running") return t("claw.jobs.outcome.running");
+  if (run.status === "stopped") return t("claw.jobs.outcome.stopped");
   if (run.status === "queued") {
     return run.retry_at
       ? t("claw.jobs.outcome.retrying", { when: when(run.retry_at) })

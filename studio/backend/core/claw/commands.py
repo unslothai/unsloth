@@ -26,7 +26,7 @@ HELP = (
     ("/training", "the training run going now and how earlier ones ended"),
     ("/research QUESTION", "start Deep Research and get its report here"),
     ("/skills", "list the skills to use with @NAME in a message"),
-    ("/stop", "cancel the current reply"),
+    ("/stop [NAME]", "cancel the current reply, or a job's current run"),
     ("/retry", "retry the last message that failed"),
     ("/new", "start a fresh conversation (the old one stays in the Agent window)"),
 )
@@ -97,13 +97,21 @@ class CommandRouter:
                 await reply(f"Usage: {command} NAME")
                 return
             result = await asyncio.to_thread(jobs.manage, {"action": command[1:], "name": arg}, tz)
-            if command in ("/run", "/resume"):
+            if command != "/pause":
                 claw.runner.wake.set()
             claw.emit("jobs_changed")
             await reply(result)
         elif command == "/stop":
-            if not claw.lane.request_stop():
-                await reply("Nothing is running.")
+            if arg:
+                await reply(await claw.runner.stop(arg))
+            elif not claw.lane.request_stop():
+                names = list(claw.runner.slugs.values())
+                await reply(
+                    f"No reply to stop. Running now: {', '.join(names)}. "
+                    f"Send /stop {names[0]} to stop it."
+                    if names
+                    else "Nothing is running."
+                )
         elif command == "/retry":
             await reply(await claw.retry())
         elif command == "/new":

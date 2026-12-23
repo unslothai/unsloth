@@ -475,6 +475,8 @@
 	--studio-chat-control-height: calc(33px * var(--ui-space-scale, 1));
 	--studio-chat-header-padding-top: calc(8px * var(--ui-space-scale, 1));
 	--studio-media-header-left-inset: calc(0.5rem * var(--ui-space-scale, 1));
+	/* How far the agent's mascot and name (claw-header.tsx) hang below the chat header. */
+	--claw-identity-overhang: calc(24px * var(--ui-space-scale, 1));
 
 	/* Scales at the same rate as text and padding (12 -> 12px, 20 -> 20px). */
 	--ui-icon-size: calc(1rem * var(--ui-font-scale, 1));

@@ -6,10 +6,10 @@ from __future__ import annotations
 import json
 import threading
 from collections import OrderedDict
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # Part of every display digest: change it when the preview rules below change.
-DIGEST_TAG = "display-1"
+DIGEST_TAG = "display-2"
 RESULT_LIMIT_CHARS = 2_000
 PREVIEW_CHARS = 500
 KEEP_NESTED_CHARS = 2_000
@@ -75,14 +75,32 @@ def trimmed_part(part: Any) -> Any:
     return {**part, "result": preview, "resultTrimmed": marker}
 
 
-def trimmed_message(message: dict) -> dict:
+def _with_parts(message: dict, change: Callable[[Any], Any]) -> dict:
     content = message.get("content")
     if not isinstance(content, list):
         return message
-    parts = [trimmed_part(part) for part in content]
+    parts = [change(part) for part in content]
     if all(new is old for new, old in zip(parts, content)):
         return message
     return {**message, "content": parts}
+
+
+def trimmed_message(message: dict) -> dict:
+    return _with_parts(message, trimmed_part)
+
+
+def card_message(message: dict, session_id: str) -> dict:
+    """The agent's replies are saved with each result as the tool returned it, which is what its
+    history replays to the model; the cards need the images and files split out."""
+    from core.inference.tool_loop_controller import card_result
+
+    def card(part: Any) -> Any:
+        if not isinstance(part, dict) or part.get("type") != "tool-call" or "result" not in part:
+            return part
+        result = card_result(str(part.get("toolName") or ""), part["result"], session_id)
+        return part if result is part["result"] else {**part, "result": result}
+
+    return _with_parts(message, card)
 
 
 def tool_result(message: dict, tool_call_id: str) -> Optional[tuple[Any]]:

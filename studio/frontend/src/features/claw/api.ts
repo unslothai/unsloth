@@ -125,7 +125,7 @@ export const previewClawSchedule = (schedule: string) =>
   call<ClawSchedulePreview>("/schedule/preview", json("POST", { schedule }));
 export const getClawJobRuns = (slug: string) =>
   call<{ runs: ClawRun[] }>(`/jobs/${encodeURIComponent(slug)}/runs?limit=50`);
-export const clawJobAction = (slug: string, action: "run" | "pause" | "resume" | "complete") =>
+export const clawJobAction = (slug: string, action: "run" | "pause" | "resume" | "stop" | "complete") =>
   call<{ message: string }>(`/jobs/${encodeURIComponent(slug)}/${action}`, json("POST"));
 export const patchClawJob = (
   slug: string,

@@ -16,7 +16,7 @@ import { TopicIcon } from "../chat/topic-icon";
 import type { ClawJob } from "../types";
 import { useNow } from "../use-now";
 import { ClawJobDialog } from "./claw-job-dialog";
-import { JobItem, MenuRow, runFailed, useJobActions } from "./job-item";
+import { JobItem, MenuRow, StopRunRow, runFailed, useJobActions } from "./job-item";
 import { jobTitle } from "./job-name";
 import {
   RunningLabel,
@@ -61,7 +61,7 @@ export function JobRow({
               t("claw.jobs.lastFailed")
             )
           ) : job.finished ? (
-            t("scheduledTasks.completed")
+            last?.status === "stopped" ? outcomeLabel(last, t, when) : t("scheduledTasks.completed")
           ) : (
             schedule
           )
@@ -87,6 +87,7 @@ export function JobRow({
                 onSelect={run}
               />
             )}
+            <StopRunRow run={last} onSelect={() => act(() => clawJobAction(job.slug, "stop"))} />
             <MenuRow
               icon={Edit03Icon}
               label={t("scheduledTasks.edit")}

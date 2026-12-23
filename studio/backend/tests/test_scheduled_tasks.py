@@ -1580,6 +1580,32 @@ def test_an_mcp_app_result_keeps_its_widget_out_of_the_replayed_text():
     assert scheduler_module._tool_result("mcp__docs__find", "plain") == "plain"
 
 
+def test_a_task_saves_images_and_files_as_chat_does_and_the_agent_as_returned():
+    image = {"data": "aGk=", "mimeType": "image/png"}
+    viewed = "cat.png\n__MCP_IMAGES__:" + json.dumps([image])
+    plotted = 'ok\n__FILES__:[{"name": "p.png", "size": 7}]\n__IMAGES__:["p.png"]'
+    events = []
+    for call_id, name, result in (("a", "view_image", viewed), ("b", "python", plotted)):
+        call = {"tool_call_id": call_id, "tool_name": name}
+        events += [{"type": "tool_start", **call}, {"type": "tool_end", **call, "result": result}]
+
+    def saved(steps):
+        for event in events:
+            steps._tool_event(event)
+        return [part["result"] for part in steps.parts]
+
+    assert saved(scheduler_module._ToolSteps(card_session = "chat-1")) == [
+        {"text": "cat.png", "images": [image]},
+        {
+            "text": "ok",
+            "images": ["p.png"],
+            "sessionId": "chat-1",
+            "files": [{"name": "p.png", "size": 7}],
+        },
+    ]
+    assert saved(scheduler_module._ToolSteps()) == [viewed, plotted]
+
+
 @pytest.mark.parametrize("source", ["schedule", "manual"])
 def test_a_run_can_call_only_its_selected_stdio_mcp_server(monkeypatch, source):
     from core.inference import mcp_client, tools

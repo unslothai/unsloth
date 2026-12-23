@@ -22,3 +22,12 @@ export function modelLabel(model: string | null | undefined): string {
   const name = model.split("/").pop() ?? model;
   return name.replace(/:.*$/, "").replace(/-GGUF$/i, "");
 }
+
+/** The model that answers when it isn't the one the picker names. */
+export function answeringInstead(status: ClawStatus | null): string {
+  if (!(status?.running && status.model.loaded_instead)) return "";
+  const { id, name, variant } = status.model;
+  const label = modelLabel(name);
+  // Only the quant tells two copies of the same model apart.
+  return variant && label === modelLabel(id) ? `${label} ${variant}` : label;
+}

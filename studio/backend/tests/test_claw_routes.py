@@ -324,6 +324,11 @@ def test_jobs_are_managed_from_the_window(api):
     body = {"name": "Morning news", "schedule": "every day at 9am", "goal": "List the news."}
     made = api("POST", "jobs", body, status = 201)
     assert made["slug"] == "morning-news" and made["schedule"] == "daily 09:00"
+    assert made["timeout_minutes"] == 60
+    api("PATCH", "settings", {"jobs": {"default_timeout_s": 0}})
+    assert api("POST", "jobs", {**body, "name": "c"}, status = 201)["timeout_minutes"] == 0
+    assert api("GET", "jobs/morning-news")["timeout_minutes"] == 60
+    api("DELETE", "jobs/c")
     assert store.get_job("morning-news")["timezone"] == "Europe/Berlin"
     api("POST", "jobs", body, status = 409)
     bad = api("POST", "jobs", {**body, "name": "b", "schedule": "whenever"}, status = 409)
@@ -355,6 +360,8 @@ def test_jobs_are_managed_from_the_window(api):
     api("POST", f"{path}/run")
     run = api("GET", f"{path}/runs")["runs"][0]
     assert run["status"] == "queued" and run["source"] == "manual"
+    assert "Stopped" in api("POST", f"{path}/stop")["message"]
+    assert api("GET", f"{path}/runs")["runs"][0]["status"] == "stopped"
     api("GET", "jobs/nope/runs", status = 404)
     api("GET", "jobs/heartbeat", status = 404)
     api("DELETE", path)

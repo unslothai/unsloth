@@ -7,19 +7,26 @@ import asyncio
 import contextlib
 import threading
 import time
+from types import SimpleNamespace
 
 import anyio
 import pytest
+from fastapi.responses import StreamingResponse
 
-from core.claw import approvals, engine, workspace
+from core.claw import approvals, engine, store, tools, workspace
 from core.claw.engine import TurnFailed
+from core.inference import os_sandbox
+from core.inference import tools as studio_tools
 from core.inference.llama_keepwarm import unattended_activity
+from routes import inference as inference_routes
 from state import tool_approvals, tool_policy
 
 from ._fake_telegram_api import OWNER_ID, STRANGER_ID
 from .test_claw_service import (  # noqa: F401
+    _add_job,
     _buttons,
     _inbound_statuses,
+    _run_job,
     _sent,
     _texts,
     _until,
@@ -125,6 +132,25 @@ def test_the_claw_rule_table(tmp_path, name, arguments, full_access, risky, ever
             mode, full_access, str(tmp_path), trusted_prefixes = ("mcp__trusted__",)
         )
         assert rule(name, dict(arguments)) is want, mode
+
+
+@pytest.mark.parametrize("mode", ["never", "risky"])
+def test_a_too_large_workspace_is_explained_when_nothing_will_ask(monkeypatch, tmp_path, mode):
+    def refuse(plan):
+        raise os_sandbox.WorkdirUnsafeError(os_sandbox.WORKDIR_TOO_LARGE_REFUSAL)
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", refuse)
+    context = tools.ClawContext("chat", str(tmp_path), full_access = False, timezone = "UTC")
+    token = tools.activate(context)
+    try:
+        with _override(approvals.claw_confirmation_rule(mode, False, str(tmp_path))):
+            python = studio_tools.execute_tool("python", {"code": "print(1)"})
+            terminal = studio_tools.execute_tool("terminal", {"command": "ls"})
+    finally:
+        tools.deactivate(token)
+    studio = f"Execution error: {os_sandbox.WORKDIR_TOO_LARGE_REFUSAL}"
+    want = approvals.WORKSPACE_TOO_LARGE_MESSAGE if mode == "never" else studio
+    assert [python, terminal] == [want, want]
 
 
 def _start_frame(approval_id):
@@ -283,6 +309,19 @@ async def test_a_host_access_call_cannot_be_allowed_from_telegram(gated):
 
 
 @pytest.mark.asyncio
+async def test_stopping_a_job_withdraws_its_approval(gated):
+    service, gate, fake = gated
+    job = _add_job("digest")
+    _run_job(service, "digest")
+    (prompt,) = await _sent(fake, 0)
+    fake.inject_text("/stop digest")
+    assert (await _edited(fake, prompt)).startswith("Cancelled")
+    assert await _until(lambda: not service.runner.tasks)
+    assert gate.result == tool_approvals.TOOL_REJECTED_MESSAGE
+    assert store.recent_runs(job["id"])[0]["status"] == "stopped"
+
+
+@pytest.mark.asyncio
 async def test_stop_cancels_a_pending_approval(gated):
     service, gate, fake = gated
     prompt, key = await _asked(service, fake)
@@ -294,3 +333,59 @@ async def test_stop_cancels_a_pending_approval(gated):
     assert gate.result == tool_approvals.TOOL_REJECTED_MESSAGE
     assert await _until(lambda: _inbound_statuses() == ["done"])
     assert await service.broker.decide(key, "allow", "telegram") == "stale"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_fails_withdraws_its_question(claw, monkeypatch):
+    service, _script, fake = claw
+
+    async def dies(app, **kwargs):
+        kwargs["on_event"](_start_frame("ap-dead"))
+        raise TurnFailed("timeout", "stalled")
+
+    monkeypatch.setattr(engine, "run_turn", dies)
+    fake.inject_text("clean up the old builds")
+    out = await _sent(fake, 0, predicate = lambda o: any(_buttons(m) for m in o))
+    prompt = next(m for m in out if _buttons(m))
+    assert (await _edited(fake, prompt)).startswith("Cancelled")
+    assert service.broker.pending() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer, hangs", [("allow", False), (None, False), ("allow", True)])
+async def test_waiting_for_the_owner_is_not_a_stalled_model(monkeypatch, answer, hangs):
+    monkeypatch.setattr(engine, "_PROGRESS_TIMEOUT_S", 1.0)
+    cancel = threading.Event()
+    cancel.approval_timeout_s = 30 if answer else 1.5
+    slot = tool_approvals.begin_tool_decision("s1", "ap-1")
+    if answer:
+        args = ("ap-1", answer, "s1")
+        threading.Timer(1.4, tool_approvals.resolve_tool_decision, args).start()
+
+    async def frames():
+        waiter = asyncio.ensure_future(
+            asyncio.to_thread(tool_approvals.wait_tool_decision, slot, "ap-1", cancel)
+        )
+        while hangs or not waiter.done():
+            yield ": keep-alive\n\n"
+            await asyncio.sleep(0.1)
+        choice = '{"index": 0, "delta": {"content": "%s"}, "finish_reason": "stop"}'
+        yield f'data: {{"model": "m", "choices": [{choice % waiter.result()}]}}\n\ndata: [DONE]\n\n'
+
+    async def producer(*_args, **_kwargs):
+        return StreamingResponse(frames())
+
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", producer)
+    turn = engine.run_turn(
+        SimpleNamespace(state = SimpleNamespace()), run_id = "run-1", owner_subject = "unsloth",
+        messages = [{"role": "user", "content": "hi"}], tool_fields = {}, model = None,
+        timezone = "UTC", cancel_event = cancel, timeout_s = None,
+    )  # fmt: skip
+    if hangs:
+        with pytest.raises(TurnFailed, match = "stopped making progress"):
+            await turn
+        assert slot["decision"] == "allow"
+    else:
+        assert (await turn).content == (answer or "deny")
+    want = tool_approvals.DECISION_ANSWERED if answer else tool_approvals.DECISION_EXPIRED
+    assert tool_approvals.decision_reason(slot) == want

@@ -40,7 +40,10 @@ export const CLAW_BUBBLE =
   "claw-bubble wrap-break-word w-fit min-w-0 max-w-full rounded-[calc(23px*var(--ui-space-scale,1))] px-4 py-3 leading-normal";
 export const CLAW_BUBBLE_MAX = "max-w-[min(100%,max(85%,20rem))]!";
 export const CLAW_GAP = "h-4 shrink-0";
-export const CLAW_FIRST_GAP = "h-9 shrink-0";
+export const CLAW_FIRST_GAP = "h-6 shrink-0";
+/** The thread scrolls under the header, so its content must start below the mascot hanging from it. */
+export const CLAW_THREAD_TOP =
+  "[--thread-top-inset:calc(var(--thread-header-offset)+var(--claw-identity-overhang))] pt-[var(--thread-top-inset)]";
 export const CLAW_USER_FILL = "bg-(--claw-user) text-[#0f1114] dark:text-foreground";
 export const CLAW_AGENT_FILL = "bg-[var(--claw-bubble,var(--muted))]";
 
@@ -54,7 +57,7 @@ export function ClawBubbleActions({ side, children }: { side: "start" | "end"; c
         side === "start" ? "@max-md/bubbles:right-2 @max-md/bubbles:left-auto" : "@max-md/bubbles:right-auto @max-md/bubbles:left-2",
       )}
     >
-      <div className="claw-bubble-actions pointer-events-auto sticky top-24 bottom-44 rounded-full @max-md/bubbles:static @max-md/bubbles:bg-popover @max-md/bubbles:shadow-border">
+      <div className="claw-bubble-actions pointer-events-auto sticky top-18 bottom-44 rounded-full @max-md/bubbles:static @max-md/bubbles:bg-popover @max-md/bubbles:shadow-border">
         {children}
       </div>
     </div>
@@ -90,7 +93,7 @@ export const ClawMessageGap: FC = () => {
   return (
     <time
       dateTime={new Date(at).toISOString()}
-      className={cn("block w-full pb-4 text-center text-ui-12 text-muted-foreground tabular-nums select-none", first ? "pt-10" : "pt-6")}
+      className="block w-full pt-6 pb-4 text-center text-ui-12 text-muted-foreground tabular-nums select-none"
       data-claw-time=""
     >
       {formatMessageDate(at, Date.now(), locale, {
@@ -111,11 +114,15 @@ export const ClawJobNotice: FC = () => {
     return notice ? JSON.stringify(notice) : null;
   });
   const at = useAuiState(({ message }) => messageTimestamp(message));
+  const first = useAuiState(
+    ({ thread, message }) =>
+      thread.messages.findIndex((entry, index) => !isJobNotice(entry) || jobNotice(thread.messages, index) !== null) === message.index,
+  );
   if (!said) return null;
   const { state, job, heartbeat } = JSON.parse(said) as JobNotice;
   const name = heartbeat ? t("claw.jobs.heartbeat") : jobTitle(job);
   return (
-    <div className="mx-auto flex w-full max-w-(--thread-content-max-width) justify-center py-3" data-claw-job-notice={state}>
+    <div className={cn("mx-auto flex w-full max-w-(--thread-content-max-width) justify-center py-3", first && "pt-6")} data-claw-job-notice={state}>
       <button
         type="button"
         onClick={() => setPane("jobs")}

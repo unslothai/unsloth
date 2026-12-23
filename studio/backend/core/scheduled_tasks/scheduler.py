@@ -1032,7 +1032,10 @@ class _ToolSteps:
         self,
         on_text: Optional[Callable[[str], None]] = None,
         on_event: Optional[Callable[[dict], None]] = None,
+        card_session: Optional[str] = None,
     ) -> None:
+        # Set, results are saved as Chat's cards read them; else as returned, for the agent to replay.
+        self._card_session = card_session
         self._on_text = on_text
         self._on_event = on_event
         self.parts: list[dict] = []
@@ -1090,7 +1093,9 @@ class _ToolSteps:
             call = self._active.pop(event.get("tool_call_id"), None)
             if call is not None:
                 _merge_provenance(call, event.get("provenance"))
-                call["result"] = _tool_result(call["toolName"], event.get("result") or "")
+                call["result"] = _tool_result(
+                    call["toolName"], event.get("result") or "", self._card_session
+                )
         elif kind == "tool_model_note":
             call = self._calls.get(event.get("tool_call_id"))
             suffix = event.get("suffix")
@@ -1244,7 +1249,11 @@ def _merge_provenance(call: dict, incoming: Any) -> None:
     call["provenance"] = merged
 
 
-def _tool_result(name: str, result: str) -> Any:
+def _tool_result(
+    name: str,
+    result: str,
+    card_session: Optional[str] = None,
+) -> Any:
     from core.inference import mcp_images, search_images
 
     if name == "web_search":
@@ -1257,6 +1266,9 @@ def _tool_result(name: str, result: str) -> Any:
         if ui is not None:
             shaped["ui"] = ui
         return shaped if len(shaped) > 1 else result
+    if card_session:
+        from core.inference.tool_loop_controller import card_result
+        return card_result(name, result, card_session)
     return result
 
 
@@ -1504,7 +1516,7 @@ async def generate_answer(
                 payload.thread_id = mcp_thread = run["id"]
 
             serving: dict = {}
-            steps = _ToolSteps()
+            steps = _ToolSteps(card_session = tool_fields.get("session_id"))
 
             def loaded() -> None:
                 serving["loaded"] = _model_is_loaded(payload.model)

@@ -9,18 +9,19 @@ import {
   InformationCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, type ReactNode, useMemo } from "react";
+import { type ReactElement, type ReactNode, useMemo, useState } from "react";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { dismissClawNotice, retryClaw } from "../api";
+import { clawJobAction, dismissClawNotice, retryClaw } from "../api";
 import { useClawThread } from "../claw-thread-context";
 import { CLAW_COMMANDS } from "../commands";
+import { useJobActions } from "../jobs/job-item";
 import { ClawAvatarImage } from "./claw-avatar";
 import { ClawCommandList } from "./claw-command-list";
-import { elapsedLabel } from "./claw-state";
+import { answeringInstead, elapsedLabel } from "./claw-state";
 import { useNow } from "../use-now";
 import { openApprovals } from "../events";
 import { useClawStore } from "../store";
@@ -90,7 +91,8 @@ export function ClawComposerTop(): ReactElement | null {
   );
   const waiting = waitingFor.length > 0;
   const inPanel = waiting && waitingFor.every((approval) => approval.kind === "browser");
-  if (cards.length === 0 && notices.length === 0 && !waiting) return null;
+  const answering = answeringInstead(status);
+  if (cards.length === 0 && notices.length === 0 && !waiting && !answering) return null;
   const dismissNotice = (id: string) => {
     useClawStore.setState((store) =>
       store.status
@@ -159,6 +161,14 @@ export function ClawComposerTop(): ReactElement | null {
           </span>
         </p>
       ) : null}
+      {answering ? (
+        <p
+          className="mx-auto max-w-full rounded-2xl bg-muted px-3 py-1 text-center text-ui-12 text-pretty wrap-anywhere text-foreground/80"
+          data-claw-model-instead=""
+        >
+          {t("claw.status.modelInstead", { model: answering })}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -169,21 +179,47 @@ export function ClawComposerSlot({ children }: { children: ReactNode }): ReactEl
   const runThreads = useClawStore((state) => state.runThreads);
   const status = useClawStore((state) => state.status);
   const { openConversation } = useClawView();
+  const [stopping, setStopping] = useState<string>();
+  const { act } = useJobActions(() => setStopping(thread?.threadId));
   if (!thread) return <>{children}</>;
   if (thread.readOnly) {
-    const job = runThreads[thread.threadId];
+    const live = status?.jobs_running.find((run) => run.thread_id === thread.threadId);
+    const job = live?.slug ?? runThreads[thread.threadId];
+    const label = job ? t("claw.composer.jobRun", { name: job }) : t("claw.composer.pastConversation");
+    const back = job ? t("claw.composer.backToConversation") : t("claw.composer.goToCurrent");
     return (
-      <div
-        className="mx-auto flex h-12 w-fit max-w-full items-center gap-3 rounded-full border border-border/60 bg-popover pr-1.5 pl-5 text-sm shadow-[0_1px_4px_rgb(0_0_0/0.04)]"
-        data-claw-composer-stand=""
-      >
-        <span className="min-w-0 truncate text-muted-foreground">
-          {job ? t("claw.composer.jobRun", { name: job }) : t("claw.composer.pastConversation")}
-        </span>
-        <Button size="sm" variant="dark" className="shrink-0 rounded-full" onClick={() => openConversation(null)}>
-          {job ? t("claw.composer.backToConversation") : t("claw.composer.goToCurrent")}
-          <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-4" data-icon="inline-end" />
-        </Button>
+      <div className="@container">
+        <div
+          className="mx-auto flex h-12 w-fit max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-popover pr-1.5 pl-5 text-sm shadow-[0_1px_4px_rgb(0_0_0/0.04)]"
+          data-claw-composer-stand=""
+        >
+          <span className="mr-1.5 min-w-0 truncate text-muted-foreground" title={label}>
+            {label}
+          </span>
+          {live ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="shrink-0 rounded-full"
+              disabled={stopping === thread.threadId}
+              onClick={() => act(() => clawJobAction(live.slug, "stop"))}
+              data-claw-stop-run=""
+            >
+              {t("claw.jobs.stop")}
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="dark"
+            className="min-h-[calc(34px*var(--ui-space-scale,1))] shrink-0 rounded-full"
+            onClick={() => openConversation(null)}
+            aria-label={back}
+            title={back}
+          >
+            <span className={cn(live && "hidden @sm:inline")}>{back}</span>
+            <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-4" data-icon="inline-end" />
+          </Button>
+        </div>
       </div>
     );
   }

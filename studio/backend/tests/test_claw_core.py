@@ -3,11 +3,15 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import io
 import json
 import os
 import stat
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -18,6 +22,7 @@ from PIL import Image
 
 from core.claw import config as claw_config
 from core.claw import (
+    conversation,
     delivery,
     history,
     jobs,
@@ -266,7 +271,7 @@ def test_a_link_in_place_of_a_persona_file_is_never_followed(ws):
     for path, target in {ws / "SOUL.md": secret, heartbeat: elsewhere}.items():
         path.unlink()
         path.symlink_to(target)
-    assert "TOKEN-123" not in prompt.system_prompt("chat", "sandbox", "UTC", str(ws))
+    assert "TOKEN-123" not in prompt.system_prompt("chat", "sandbox", "UTC", str(ws))[0]
     workspace.heartbeat_add("Check the cluster")
     assert not elsewhere.exists() and "cluster" in heartbeat.read_text()
 
@@ -346,6 +351,35 @@ def test_history_messages_merge_owner_turns_and_replay_tools():
     ]
     assert prompt.has_tool_history(messages)
     assert prompt.history_messages(thread, with_tools = False) == [messages[0], messages[-1]]
+
+
+def test_a_viewed_image_is_replayed_as_an_image_and_never_as_text():
+    from core.inference import mcp_images
+
+    buffer = io.BytesIO()
+    Image.effect_noise((64, 64), 90).save(buffer, "PNG")
+    data = base64.b64encode(buffer.getvalue()).decode()
+    marked = "\n__MCP_IMAGES__:" + json.dumps([{"data": data, "mimeType": "image/png"}])
+    call = {"type": "tool-call", "toolCallId": "c", "toolName": "view_image", "argsText": "{}"}
+    thread = _thread(
+        [
+            ("user", "look", None),
+            ("assistant", [{**call, "result": "cat.png" + marked}, *_say("A cat.")], None),
+            ("user", "again", None),
+        ]
+    )
+    history_sent = prompt.history_messages(thread)
+    assert history_sent[2]["content"] == "cat.png" + marked
+    assert prompt.history_messages(thread) == history_sent
+    promoted: list = []
+    seeing = mcp_images.promote_history(history_sent, vision = True, promoted_out = promoted)
+    blind = mcp_images.promote_history(history_sent, vision = False)
+    assert len(promoted) == 1 and seeing[2]["content"] == blind[2]["content"] == "cat.png"
+    assert data[:40] not in json.dumps(blind)
+    texts = [
+        p.get("text", "") for m in seeing if isinstance(m["content"], list) for p in m["content"]
+    ]
+    assert texts and not any(data[:40] in text for text in texts)
 
 
 def test_replayed_tool_calls_are_verbatim_and_valid_json():
@@ -467,3 +501,23 @@ def test_past_conversations_find_an_old_decision_in_chat_only(ws):
     assert old_id not in past(old, query = "pace")
     assert past(current, query = "Iceland trip").startswith("No earlier conversation")
     assert is_always_safe_tool("search_past_conversations")
+
+
+def test_reports_queued_at_once_are_all_kept(monkeypatch):
+    read, all_read = store.get_state, threading.Barrier(3)
+
+    def read_together(*args):
+        items = read(*args)
+        # Unlocked callers all meet here holding the same list; locked ones time out alone.
+        with contextlib.suppress(threading.BrokenBarrierError):
+            all_read.wait(0.3)
+        return items
+
+    store.set_state(conversation.DELIVERIES_KEY, [{"id": "written"}])
+    monkeypatch.setattr(store, "get_state", read_together)
+    with ThreadPoolExecutor(3) as pool:
+        for report in ("a", "b"):
+            pool.submit(conversation.Conversation.queue_deliveries, [{"id": report}])
+        pool.submit(conversation._drop_written, ["written"])
+    kept = read(conversation.DELIVERIES_KEY)
+    assert sorted(item["id"] for item in kept) == ["a", "b"]

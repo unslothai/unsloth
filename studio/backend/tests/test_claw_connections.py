@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Turns on an API connection: approvals and Stop work as they do on a local model."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import select
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+
+import pytest
+
+from core.claw import engine
+from core.claw.engine import TurnFailed
+from core.inference import openai_codex_client, studio_tool_loop
+from state import tool_approvals
+from storage import providers_db
+
+from .test_claw_service import _until
+from .test_external_disconnect_watcher_teardown import _codex_provider
+
+pytestmark = pytest.mark.asyncio
+
+MODEL = "gpt-test"
+_CALL = {
+    "index": 0,
+    "id": "c1",
+    "type": "function",
+    "function": {"name": "terminal", "arguments": '{"command": "ls"}'},
+}
+
+
+def _frames(messages) -> list[str]:
+    """A terminal call, then its result as the reply."""
+    results = [m["content"] for m in messages if m["role"] == "tool"]
+    delta = {"content": results[-1]} if results else {"tool_calls": [_CALL]}
+    choices = [
+        {"index": 0, "delta": delta},
+        {"index": 0, "delta": {}, "finish_reason": "stop" if results else "tool_calls"},
+    ]
+    return [f"data: {json.dumps({'choices': [choice]})}" for choice in choices] + ["data: [DONE]"]
+
+
+class _Provider(BaseHTTPRequestHandler):
+    def log_message(self, *args) -> None:
+        return
+
+    def do_GET(self) -> None:  # noqa: N802
+        self.server.lookups += 1
+        if self.server.mode == "lookup":
+            self.server.hung_up = bool(select.select([self.connection], [], [], 15)[0])
+        else:
+            self.send_error(404)
+
+    def do_POST(self) -> None:  # noqa: N802
+        server = self.server
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        server.requests.append(body)
+        if server.mode == "retry":
+            self.send_error(503)
+            return
+        if server.mode != "first_byte":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+        if server.mode == "tool":
+            self.wfile.write("".join(f"{line}\n\n" for line in _frames(body["messages"])).encode())
+            return
+        if server.mode == "streaming":
+            chunk = {"choices": [{"index": 0, "delta": {"content": "half"}}]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+        # Hangs until the client closes the connection.
+        server.hung_up = bool(select.select([self.connection], [], [], 15)[0])
+
+
+@pytest.fixture()
+def provider():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Provider)
+    server.daemon_threads = True
+    server.requests, server.lookups, server.mode, server.hung_up = [], 0, "tool", False
+    threading.Thread(target = server.serve_forever, daemon = True).start()
+    providers_db.create_provider(
+        id = "conn-1", provider_type = "custom", display_name = "Connection",
+        base_url = f"http://127.0.0.1:{server.server_address[1]}/v1", models = [MODEL],
+    )  # fmt: skip
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def _codex(monkeypatch) -> str:
+    model = _codex_provider(monkeypatch)
+
+    async def stream(self, *, messages, **_kwargs):
+        for line in _frames(messages):
+            yield line
+
+    monkeypatch.setattr(openai_codex_client.OpenAICodexClient, "stream", stream)
+    return model
+
+
+def _turn(
+    cancel,
+    events,
+    model = f"external::conn-1::{MODEL}",
+    tools = True,
+):
+    return engine.run_turn(
+        SimpleNamespace(state = SimpleNamespace()), run_id = "run-1", owner_subject = "unsloth",
+        messages = [{"role": "user", "content": "hi"}], model = model, timezone = "UTC",
+        tool_fields = {
+            "enable_tools": tools, "enabled_tools": ["terminal"], "permission_mode": "off",
+            "confirm_tool_calls": True, "run_tools_locally": True,
+        },
+        cancel_event = cancel, timeout_s = None, extra_fields = {"session_id": "s1"},
+        on_event = events.append, confirmation_rule = lambda name, arguments: cancel.asks,
+    )  # fmt: skip
+
+
+def _event(asks = True, **settings) -> threading.Event:
+    cancel = threading.Event()
+    vars(cancel).update({"approval_timeout_s": 30, "asks": asks, **settings})
+    return cancel
+
+
+def _asked(events) -> str:
+    return next((e["approval_id"] for e in events if e.get("awaiting_confirmation")), "")
+
+
+@pytest.mark.parametrize("connection", ["custom", "codex"])
+@pytest.mark.parametrize(
+    "answer, settings, reply",
+    [
+        ("allow", {}, "3 files"),
+        ("deny", {}, tool_approvals.TOOL_REJECTED_MESSAGE),
+        (None, {"approval_timeout_s": 1}, tool_approvals.TOOL_APPROVAL_EXPIRED_MESSAGE),
+        (None, {"approval_refuse": True}, tool_approvals.TOOL_REFUSED_MESSAGE),
+    ],
+)
+async def test_a_connection_asks_as_the_settings_say(
+    provider, monkeypatch, connection, answer, settings, reply
+):
+    # The answer comes after the stall limit.
+    monkeypatch.setattr(engine, "_PROGRESS_TIMEOUT_S", 1.2)
+    monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *_a, **_kw: "3 files")
+    model = _codex(monkeypatch) if connection == "codex" else MODEL
+    cancel, events = _event(**settings), []
+    turn = asyncio.ensure_future(_turn(cancel, events, f"external::conn-1::{model}"))
+    if answer:
+        assert await _until(lambda: _asked(events) or turn.done())
+        await asyncio.sleep(1.5)
+        assert tool_approvals.resolve_tool_decision(_asked(events), answer, "s1")
+    assert (await turn).content == reply
+    assert not cancel.is_set()
+
+
+@pytest.mark.parametrize(
+    "phase", ["lookup", "first_byte", "no_tools", "streaming", "retry", "tool", "approval"]
+)
+async def test_stop_ends_a_connection_turn_and_its_request(provider, monkeypatch, phase):
+    provider.mode = {"approval": "tool", "no_tools": "first_byte"}.get(phase, phase)
+    running, ended = threading.Event(), threading.Event()
+
+    def execute(
+        *_args,
+        cancel_event = None,
+        **_kwargs,
+    ):
+        running.set()
+        while not cancel_event.is_set():
+            time.sleep(0.02)
+        ended.set()
+        return "stopped"
+
+    monkeypatch.setattr(studio_tool_loop, "execute_tool", execute)
+    cancel, events = _event(asks = phase == "approval"), []
+    turn = asyncio.ensure_future(_turn(cancel, events, tools = phase != "no_tools"))
+    ready = {
+        "lookup": lambda: provider.lookups,
+        "tool": running.is_set,
+        "approval": lambda: _asked(events),
+    }
+    assert await _until(ready.get(phase, lambda: provider.requests))
+    await asyncio.sleep(0.3)
+    stopped_at = time.monotonic()
+    cancel.set()
+    with pytest.raises(TurnFailed) as failure:
+        await asyncio.wait_for(turn, 5)
+    assert failure.value.code == "cancelled" and time.monotonic() - stopped_at < 2
+    if phase in ("lookup", "first_byte", "no_tools", "streaming"):
+        assert await _until(lambda: provider.hung_up, 2)
+    if phase == "streaming":
+        assert failure.value.partial == [{"type": "text", "text": "half"}]
+    assert ended.is_set() == (phase == "tool")
+    assert not tool_approvals.tool_decision_is_pending(_asked(events))
+    assert len(provider.requests) == (phase != "lookup")
+
+
+async def test_a_silent_provider_still_counts_as_stalled(provider, monkeypatch):
+    monkeypatch.setattr(engine, "_PROGRESS_TIMEOUT_S", 1.0)
+    provider.mode = "first_byte"
+    with pytest.raises(TurnFailed, match = "stopped making progress"):
+        await _turn(_event(), [])
+    assert await _until(lambda: provider.hung_up, 2)

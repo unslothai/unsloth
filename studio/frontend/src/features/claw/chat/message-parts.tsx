@@ -16,6 +16,7 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { type FC, type ReactNode, useEffect, useState } from "react";
 import { AudioPlayer } from "@/components/assistant-ui/audio-player";
+import { openImageViewer, useImageViewerStore } from "@/components/image-viewer";
 import { authFetch } from "@/features/auth";
 import { useLocale, useT } from "@/i18n";
 import { useTimeFormat } from "@/lib/time-format";
@@ -47,26 +48,30 @@ function useClawMeta(): ClawMeta | null {
   return inClaw ? meta : null;
 }
 
-/** An <img> cannot send the session's credentials. */
-function useClawFileUrl(url: string | null): string | null {
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+async function fetchClawFile(url: string): Promise<Blob> {
+  const response = await authFetch(url);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.blob();
+}
+
+/** An <img> cannot send the session's credentials. Undefined while it loads, null if it can't be read. */
+function useClawFileUrl(url: string, read?: ClawGallery["read"]): string | null | undefined {
+  const [objectUrl, setObjectUrl] = useState<string | null>();
   useEffect(() => {
-    if (!url) return;
     let revoked = false;
     let made: string | null = null;
-    void authFetch(url)
-      .then((response) => (response.ok ? response.blob() : null))
-      .then((blob) => {
-        if (!blob || revoked) return;
-        made = URL.createObjectURL(blob);
-        setObjectUrl(made);
-      })
-      .catch(() => {});
+    const settle = (blob: Blob | null) => {
+      if (revoked) return;
+      made = blob && URL.createObjectURL(blob);
+      read?.set(url, blob);
+      setObjectUrl(made);
+    };
+    fetchClawFile(url).then(settle, () => settle(null));
     return () => {
       revoked = true;
       if (made) URL.revokeObjectURL(made);
     };
-  }, [url]);
+  }, [url, read]);
   return objectUrl;
 }
 
@@ -116,28 +121,74 @@ const FileChip: FC<{ name: string; detail: string; url: string; mime?: string }>
   );
 };
 
-const ImageTile: FC<{ url: string; name: string; mime?: string; caption?: string; align: "start" | "end" }> = ({
-  url,
-  name,
-  mime,
-  caption,
+interface ClawImage {
+  url: string;
+  name: string;
+  caption?: string;
+}
+
+/** One message's images in order, with the bytes its tiles have read so far (null: unreadable). */
+interface ClawGallery {
+  images: ClawImage[];
+  read: Map<string, Blob | null>;
+}
+
+function useClawGallery(images: ClawImage[]): ClawGallery {
+  const [read] = useState(() => new Map<string, Blob | null>());
+  return { images, read };
+}
+
+function viewClawImage({ images, read }: ClawGallery, url: string, opener: HTMLElement): void {
+  const shown = images.filter((image) => read.get(image.url) !== null);
+  openImageViewer(
+    shown.map((image) => ({
+      key: image.url,
+      title: image.caption || image.name,
+      fileName: image.name,
+      // The bytes, not the tile's URL: that is revoked when the message unmounts.
+      load: async () => read.get(image.url) ?? fetchClawFile(image.url),
+    })),
+    shown.findIndex((image) => image.url === url),
+  );
+  // The viewer has no trigger to give the focus back to. The page stays hidden from screen readers until it is gone.
+  const giveBack = () => {
+    if (!opener.isConnected) return;
+    if (opener.closest("[aria-hidden=true]")) requestAnimationFrame(giveBack);
+    else opener.focus({ preventScroll: true });
+  };
+  const stop = useImageViewerStore.subscribe(({ open }) => {
+    if (open) return;
+    stop();
+    requestAnimationFrame(giveBack);
+  });
+}
+
+const ImageTile: FC<{ image: ClawImage; gallery: ClawGallery; align: "start" | "end" }> = ({
+  image,
+  gallery,
   align,
 }) => {
   const t = useT();
-  const src = useClawFileUrl(url);
+  const { url, name, caption } = image;
+  const src = useClawFileUrl(url, gallery.read);
+  const [broken, setBroken] = useState(false);
+  if (src === null || broken) return <FileChip name={name} detail={t("imageViewer.failed")} url={url} />;
   return (
     <figure className={cn("flex max-w-72 flex-col gap-1", align === "end" ? "items-end" : "items-start")}>
       {src ? (
         <button
           type="button"
-          onClick={() => void openClawFile(url, name, mime)}
-          title={t("claw.message.open", { name })}
-          className="block cursor-pointer"
-          data-claw-open-file=""
+          onClick={(event) => viewClawImage(gallery, url, event.currentTarget)}
+          aria-label={t("library.viewer.openImageNamed", { prompt: caption || name })}
+          className="block cursor-zoom-in rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <img
             src={src}
             alt={caption || name}
+            onError={() => {
+              gallery.read.set(url, null);
+              setBroken(true);
+            }}
             className="max-h-64 max-w-72 rounded-xl border border-border/60 object-cover"
           />
         </button>
@@ -173,9 +224,23 @@ const AudioTile: FC<{ url: string; name: string; detail: string; align: "start" 
 
 const isAudio = (file: ClawFileView): boolean => (file.mime ?? "").startsWith("audio/");
 
+const ownerImage = (file: ClawFileView): ClawImage | null =>
+  file.path && file.kind === "image"
+    ? { url: clawWorkspaceFileUrl(file.path), name: file.name }
+    : null;
+
+const sentImage = (file: ClawFileView): ClawImage | null =>
+  file.id && (file.mime ?? "").startsWith("image/")
+    ? { url: clawSentFileUrl(file.id, file.name), name: file.name, caption: file.caption }
+    : null;
+
+const imagesOf = (files: ClawFileView[], imageOf: (file: ClawFileView) => ClawImage | null): ClawImage[] =>
+  files.map(imageOf).filter((image) => image !== null);
+
 export const ClawMessageFiles: FC = () => {
   const meta = useClawMeta();
   const files = meta?.files ?? [];
+  const gallery = useClawGallery(imagesOf(files, ownerImage));
   if (files.length === 0) return null;
   return (
     <div className="flex flex-wrap justify-end gap-2" data-claw-files="sent-by-owner">
@@ -185,8 +250,9 @@ export const ClawMessageFiles: FC = () => {
         if (isAudio(file)) {
           return <AudioTile key={file.path} url={url} name={file.name} detail={sizeLabel(file.bytes)} align="end" />;
         }
-        return file.kind === "image" ? (
-          <ImageTile key={file.path} url={url} name={file.name} mime={file.mime} align="end" />
+        const image = ownerImage(file);
+        return image ? (
+          <ImageTile key={file.path} image={image} gallery={gallery} align="end" />
         ) : (
           <FileChip key={file.path} name={file.name} detail={sizeLabel(file.bytes)} url={url} mime={file.mime} />
         );
@@ -198,6 +264,7 @@ export const ClawMessageFiles: FC = () => {
 export const ClawSentFiles: FC = () => {
   const meta = useClawMeta();
   const files = (meta?.files ?? []).filter((file) => file.id);
+  const gallery = useClawGallery(imagesOf(files, sentImage));
   if (files.length === 0) return null;
   return (
     <div className="mt-2 flex flex-wrap gap-2" data-claw-files="sent-by-claw">
@@ -207,8 +274,9 @@ export const ClawSentFiles: FC = () => {
         if (isAudio(file)) {
           return <AudioTile key={file.id} url={url} name={file.name} detail={detail} align="start" />;
         }
-        return (file.mime ?? "").startsWith("image/") ? (
-          <ImageTile key={file.id} url={url} name={file.name} mime={file.mime} caption={file.caption} align="start" />
+        const image = sentImage(file);
+        return image ? (
+          <ImageTile key={file.id} image={image} gallery={gallery} align="start" />
         ) : (
           <FileChip key={file.id} name={file.name} detail={detail} url={url} mime={file.mime} />
         );

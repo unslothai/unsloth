@@ -121,7 +121,7 @@ def test_strip_images_suffix_only_removes_a_valid_envelope():
 
     assert search_images.strip_images_suffix(wrapped) == body
     assert strip_result_for_model(wrapped, "web_search") == body
-    # A sibling sentinel after ours bounds the payload, as in the frontend parser and _strip_files_sentinel.
+    # A sibling sentinel after ours bounds the payload, as in the frontend parser and split_created_files.
     trailing = wrapped + "\n__FILES__:[]"
     text, entries = search_images.split_images_envelope(trailing)
     assert text == body + "\n__FILES__:[]"

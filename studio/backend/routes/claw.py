@@ -761,7 +761,9 @@ def _jobs_view(service) -> dict:
     items = []
     heartbeat = None
     for job in store.list_jobs():
-        live = service.runner.live.get(job["id"]) if service.running else None
+        runner = service.runner
+        going = service.running and job["id"] not in runner.stopping
+        live = runner.live.get(job["id"]) if going else None
         recent = store.recent_runs(job["id"], 1)
         view = {
             "slug": job["slug"],
@@ -948,7 +950,7 @@ async def claw_job_runs(
 @router.post("/jobs/{slug}/{action}")
 async def claw_job_action(
     slug: str,
-    action: Literal["run", "pause", "resume", "complete"],
+    action: Literal["run", "pause", "resume", "stop", "complete"],
     request: Request,
     subject: str = Depends(owner),
 ):
@@ -956,6 +958,8 @@ async def claw_job_action(
 
     job = await asyncio.to_thread(_job_or_404, slug)
     service = _service(request)
+    if action == "stop":
+        return {"message": await service.runner.stop(slug)}
     verb = "pause" if action == "complete" else action
     message = await asyncio.to_thread(_manage_job, verb, slug, _time_zone(service))
     if action == "complete":
@@ -1008,7 +1012,7 @@ async def claw_job_delete(
     await asyncio.to_thread(_job_or_404, slug)
     service = _service(request)
     message = await asyncio.to_thread(_manage_job, "delete", slug, service.timezone)
-    service.emit("jobs_changed")
+    _jobs_moved(service)
     return {"message": message}
 
 

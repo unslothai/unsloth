@@ -34,6 +34,7 @@ class ClawContext:
     refused_images: set = field(default_factory = set)
     default_timeout_s: int = 0
     wake: Optional[Callable[[], None]] = None
+    stop_job: Optional[Callable[[str], str]] = None
     status: Optional[Callable[[], str]] = None
     heartbeat_on: Optional[Callable[[], str]] = None
     mcp: tuple[str, ...] = ()
@@ -43,6 +44,9 @@ class ClawContext:
     web: bool = True
     research: Optional[Callable[[str], str]] = None
     loaded_model: Optional[Callable[[], Optional[str]]] = None
+    # Tools a small context window has no room for, and the memory files as the prompt shows them.
+    left_out: frozenset = frozenset()
+    memory_shown: str = ""
 
 
 # Set around the claw's own completion only; tasks and tool threads inherit it, no request field can.
@@ -95,7 +99,8 @@ JOB = _fn(
     {
         "action": {
             "type": "string",
-            "enum": ["list", "add", "update", "pause", "resume", "delete", "run"],
+            "enum": ["list", "add", "update", "pause", "resume", "delete", "run", "stop"],
+            "description": "stop ends only the run going now; pause ends future runs.",
         },
         "name": {
             "type": "string",
@@ -121,7 +126,8 @@ JOB = _fn(
         "max_minutes": {
             "type": "integer",
             "description": "For add/update: how long one run may take before it is stopped, "
-            "1 to 120 minutes, or 0 for no limit. Leave it out unless the owner asks for a limit.",
+            "1 to 120 minutes, or 0 for no limit. Leave it out to use the owner's default; "
+            "set it only when the owner asks.",
         },
     },
     ["action"],
@@ -230,6 +236,10 @@ def offered() -> Optional[list[dict]]:
     context = current()
     if context is None:
         return None
+    return [tool for tool in own_tools(context) if tool["function"]["name"] not in context.left_out]
+
+
+def own_tools(context: ClawContext) -> list[dict]:
     if context.kind == "chat":
         return [
             SEND_FILE,
@@ -266,6 +276,7 @@ def execute(name: str, arguments: dict) -> Optional[str]:
                 context.timezone,
                 default_timeout_s = context.default_timeout_s,
                 wake = context.wake,
+                stop = context.stop_job,
             )
         if name == "job_done":
             return _job_done(context, args)
@@ -547,8 +558,17 @@ def _search_past_conversations(context: ClawContext, args: dict) -> str:
     if conversation:
         return history.read(str(conversation), context.thread_id, context.timezone, query)
     if query:
-        return history.search(query, context.thread_id, context.timezone)
+        found = history.search(query, context.thread_id, context.timezone)
+        return "\n\n".join(part for part in (_hidden_memory(context, query), found) if part)
     return history.listing(context.thread_id, context.timezone)
+
+
+def _hidden_memory(context: ClawContext, query: str) -> str:
+    """Lines about the query that the system prompt had no room for."""
+    from core.claw import history, workspace
+
+    lines = workspace.hidden_lines(context.memory_shown, history._words(query))
+    return "In your memory files, not shown above:\n" + "\n".join(lines) if lines else ""
 
 
 def _bool(value: Any) -> bool:

@@ -208,21 +208,63 @@ def _shares(sizes: dict[str, int], budget: int) -> dict[str, int]:
     return shares
 
 
-def persona_sections(include_memory: bool, window: Optional[int] = None) -> list[tuple[str, str]]:
+def persona_sections(include_memory: bool, budget: Optional[int] = None) -> list[tuple[str, str]]:
+    """The files as the system prompt shows them, in at most about ``budget`` tokens."""
+    from core.claw.fit import tokens
+
     names = [name for name, _ in PERSONA_FILES] + ([MEMORY_FILE] if include_memory else [])
     raw = {name: _read(name).encode("utf-8") for name in names}
-    shares = (
-        _shares({name: len(data) for name, data in raw.items()}, window)
-        if window
-        else {name: file_cap(name) or 0 for name in names}
-    )
-    advice = " Read the whole file with terminal, then merge and shorten it with edit_file."
-    sections = []
-    for name in names:
-        text = _capped(name, raw[name], shares[name], advice if include_memory else "")
-        if text:
-            sections.append((f"{name}{_usage(name, len(raw[name]))}", text))
+    shares = {name: file_cap(name) or 0 for name in names}
+    sections = _sections(raw, shares, include_memory)
+    room = sum(min(len(data), shares[name]) for name, data in raw.items())
+    for _ in range(4 if budget is not None else 0):
+        cost = sum(tokens(heading) + tokens(text) for heading, text in sections)
+        if cost <= budget:
+            break
+        # Headings and notes cost tokens too, so what was measured says how much must go.
+        room = int(room * min(0.95, budget / cost))
+        shares = _shares({name: len(data) for name, data in raw.items()}, room)
+        sections = _sections(raw, shares, include_memory)
     return sections
+
+
+def _sections(raw: dict[str, bytes], shares: dict[str, int], advise: bool) -> list[tuple[str, str]]:
+    # Said once: six files cut short would repeat it six times.
+    advice = (
+        " search_past_conversations with a few words finds a hidden line. To shorten a file, read "
+        "all of it with terminal, then merge lines with edit_file."
+    )
+    sections = []
+    for name, data in raw.items():
+        cut = advise and len(data) > shares[name]
+        text = _capped(name, data, shares[name], advice if cut else "")
+        if cut:
+            advice = ""
+        if text:
+            sections.append((f"{name}{_usage(name, len(data))}", text))
+    return sections
+
+
+def hidden_lines(
+    shown: str,
+    words: list[str],
+    limit: int = 1200,
+) -> list[str]:
+    """Lines of the memory files that name one of ``words`` and are not in ``shown``, best first."""
+    found = []
+    for name in (MEMORY_FILE, *(name for name, _ in PERSONA_FILES)):
+        for line in _read(name).splitlines():
+            line = line.strip()
+            matched = sum(word in line.lower() for word in words)
+            if matched and line not in shown:
+                found.append((matched, f"{name}: {line[:400]}"))
+    kept = []
+    for _, line in sorted(found, key = lambda item: -item[0]):
+        limit -= len(line) + 1
+        if limit < 0:
+            break
+        kept.append(line)
+    return kept
 
 
 def _usage(name: str, size: int) -> str:

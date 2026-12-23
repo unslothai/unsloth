@@ -252,7 +252,7 @@ def is_image_entry(entry: object) -> bool:
 
 
 def split_images_envelope(result: str) -> tuple[str, list[dict[str, str]]]:
-    # Payload ends at the next \n__ like _strip_files_sentinel and the frontend, so a sibling sentinel after ours does not make it unreadable.
+    # Payload ends at the next \n__ like split_created_files and the frontend, so a sibling sentinel after ours does not make it unreadable.
     start = result.rfind(SEARCH_IMAGES_SENTINEL)
     if start == -1:
         return result, []
