@@ -297,3 +297,39 @@ test("the Full access banner's Learn more opens the sandboxing docs", async () =
     "https://unsloth.ai/docs/new/studio/sandboxing-in-unsloth",
   );
 });
+
+test("asking again takes back Always allow", async () => {
+  const state = await load("ask-forgets-always-allow");
+  const remembered = () => [...state().alwaysAllowToolsBySession.keys()].sort();
+  const allow = () => {
+    state().setPermissionMode("auto");
+    for (const scope of ["_default:chat-a", "project:chat-a", "_default:chat-b"]) {
+      state().allowToolAlways(scope, "terminal");
+    }
+  };
+  open(state, "chat-a");
+  for (const ask of [() => state().setPermissionMode("ask"), () => state().setConfirmToolCalls(true)]) {
+    allow();
+    ask();
+    assert.equal(state().permissionMode, "ask");
+    assert.deepEqual(remembered(), ["_default:chat-b"], "only the open chat asks again");
+  }
+  allow();
+  state().setDefaultPermissionMode("ask");
+  assert.deepEqual(remembered(), [], "a new default covers every chat");
+
+  allow();
+  open(state, null);
+  state().setPermissionMode("ask");
+  assert.deepEqual(remembered(), [], "Compare has no open chat, so its panes ask again too");
+});
+
+test("Always allow holds when pressed while asking, and through every looser level", async () => {
+  const state = await load("always-allow-holds");
+  open(state, "chat-a");
+  state().setPermissionMode("ask");
+  state().allowToolAlways("_default:chat-a", "terminal");
+  for (const level of ["auto", "off"] as const) state().setPermissionMode(level);
+  state().setConfirmToolCalls(false);
+  assert.deepEqual([...state().alwaysAllowToolsBySession.keys()], ["_default:chat-a"]);
+});
