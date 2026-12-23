@@ -220,7 +220,7 @@ import {
   newChatsStartTemporary,
 } from "./utils/temporary-chat-default";
 import { isKnownTextOnlySelection } from "./utils/model-vision-capability";
-import { McpServersDialogMount } from "./mcp-composer-button";
+import { AppsPageShortcut } from "./mcp-composer-button";
 import { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
 import { ChatSettingsPanel } from "./chat-settings-sheet";
 import {
@@ -5675,8 +5675,7 @@ export function ChatPage({
       {/* One app-level mount driven by global state, or Compare's composers each render a copy. */}
       {active && <BypassPermissionsConfirmDialog />}
       {active && <RootSandboxSetupDialog />}
-      {/* Mounted always: its chord must work before MCP is on, and it closes itself on route change. */}
-      <McpServersDialogMount />
+      <AppsPageShortcut />
       <div
         ref={trackThreadScroll}
         data-thread-scroll-host=""

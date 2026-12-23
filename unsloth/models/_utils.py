@@ -1225,9 +1225,8 @@ _FLEX_TUNED_BWD_KERNEL_OPTIONS = {
     "bwd_num_stages": 1,
     "bwd_num_warps": 4,
 }
-# ROCm: Inductor's 64 x 64 backward tile spills up to 14 KB of registers per work item at head_dim 256. On
-# gfx1151 (torch 2.11, ROCm 7.13) Gemma 3 4B then got NaN gradients and an illegal memory access within
-# 5 steps. 16 x 16 spills 2 KB, gives the SDPA gradients, and each new row length compiles 3x sooner.
+# ROCm: Inductor's 64 x 64 backward tile spills registers at head_dim 256. On gfx1151 (torch 2.11, ROCm 7.13)
+# Gemma 3 4B then got NaN gradients and an illegal memory access. 16 x 16 gives the SDPA gradients.
 _FLEX_ROCM_BWD_KERNEL_OPTIONS = {
     "bwd_BLOCK_M1": 16,
     "bwd_BLOCK_N1": 16,
@@ -1532,8 +1531,8 @@ def _maskless_causal_sdpa_forward(module, query, key, value, args, kwargs):
     )
 
 
-# ROCm: Triton builds a new flex kernel for every row length (4 s and more each). Up to this many tokens SDPA
-# trains head_dim 256 at least as fast as a flex kernel that is already built (gfx1151, Linux and Windows).
+# ROCm: Triton builds a new flex kernel for every row length, which takes seconds. Up to this many tokens SDPA
+# trains head_dim 256 faster than a flex kernel that is already built (gfx1151, Linux and Windows).
 _ROCM_SHORT_ROW_TOKENS = 1024
 _ROCM_SHORT_ROW_ENV_VAR = "UNSLOTH_ROCM_SHORT_ROW_SDPA"
 
@@ -5216,6 +5215,8 @@ def _trainer_marking_wrapper(original, when):
             _mark_trainer_models(self)
         elif when == "result" and isinstance(output, torch.nn.Module):
             _mark_unsloth_model(output)
+            from .loader_utils import refuse_training_all_cpu_load
+            refuse_training_all_cpu_load(output, getattr(self, "args", None))
         return output
 
     wrapper._unsloth_marks_models = True
@@ -12893,8 +12894,9 @@ def _prepare_model_for_qat(
     _reregister_unowned_require_grads_hooks(model, all_embeddings, unowned_require_grads)
     _patch_microscaling_qat_forwards(model)
     # fp8 fake quant backward: torchao rounds the gradient to float8 (zero / NaN); see _qat_fp8_ste.py.
-    from ._qat_fp8_ste import install_float8_fake_quant_ste
+    from ._qat_fp8_ste import install_float8_fake_quant_ste, keep_qat_dtype_tables_traceable
 
+    keep_qat_dtype_tables_traceable()
     install_float8_fake_quant_ste(model)
     # torchao swaps only Linear / Embedding: packed 3-D MoE expert stacks get their own weight fake quant.
     from .qat_expert_stacks import prepare_expert_stacks_for_qat
