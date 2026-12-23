@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A first image or video load does not import scikit-learn, pandas or SciPy, and the functions still work when called."""
-
 import json
 import os
 import subprocess
@@ -147,7 +145,6 @@ def test_repeated_installs_add_one_finder(run):
     ],
 )
 def test_only_a_media_load_installs_it(run, call, expected):
-    """Training and chat workers pass the dynamo gate too, and keep the stock imports."""
     body = (
         f"from utils import torch_warmup\ntorch_warmup.{call}\n"
         "print(json.dumps(sum(type(f).__name__ == '_LeanFinder' for f in sys.meta_path)))"
