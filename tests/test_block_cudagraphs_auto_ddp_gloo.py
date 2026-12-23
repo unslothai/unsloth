@@ -280,6 +280,14 @@ def _run_join_active(rank, res, bc):
     bc._AUTO_DDP_RECHECK = 1
 
 
+class _UserLinear(torch.nn.Linear):
+    """torch 2.13.0 compiles no frame for .compile(fullgraph = True) on a torch.nn module itself and raises;
+    a module with its own forward compiles on every version."""
+
+    def forward(self, x):
+        return torch.nn.functional.linear(x, self.weight, self.bias)
+
+
 def _run_compiled(rank, res, bc):
     # A user torch.compile of the wrapped module (no Unsloth blocks inside, so its session refuses
     # graphs): compiled after an eager step, before any step, fullgraph off, and a compiled function
@@ -309,7 +317,7 @@ def _run_compiled(rank, res, bc):
         torch._dynamo.reset()
         counters.clear()
         torch.manual_seed(0)
-        model = torch.nn.parallel.DistributedDataParallel(torch.nn.Linear(8, 8))
+        model = torch.nn.parallel.DistributedDataParallel(_UserLinear(8, 8))
         session = bc._AUTO_DDP_SESSIONS.get(model)
         if eager_first:
             train(model)
@@ -357,7 +365,7 @@ def _run_rank_local(rank, res, bc):
         for name in ("one_rank_compiled", "one_rank_vote_alloc_fails"):
             torch._dynamo.reset()
             votes[0] = 0
-            model = torch.nn.parallel.DistributedDataParallel(torch.nn.Linear(8, 8, bias = False))
+            model = torch.nn.parallel.DistributedDataParallel(_UserLinear(8, 8, bias = False))
             session = bc._AUTO_DDP_SESSIONS.get(model)
             if name == "one_rank_compiled" and rank == 1:
                 model.module.compile(backend = "eager", fullgraph = True)

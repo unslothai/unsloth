@@ -149,6 +149,7 @@ from .diffusion_zimage_cfg_split import render as zimage_cfg_split_render
 from .diffusion_prefix_kv import release_prefix_kv, track_prefix_kv
 from .diffusion_multigpu import (
     AUTOMATIC_ORDINALS,
+    FLUX2_PAIRS_ENV,
     current_selection,
     end_cfg_render,
     flux3_rows_pair_render,
@@ -415,6 +416,7 @@ from .diffusion_vae_fp16 import enable_fp16_vae_decode
 from .diffusion_vae_finite import install_finite_decode, prefers_fp32_decode
 from .diffusion_vae_upcast import pipeline_upcasts_keep_storage
 from .diffusion_vae_tiling import install as install_wide_vae_tiles
+from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
 from .diffusion_gguf_exact import install_exact_dequant
 from .diffusion_gguf_lowbit import install_lowbit_iq
 from .diffusion_gguf_mmap import install_gguf_mmap
@@ -6135,6 +6137,37 @@ def _flux3_pair_coalesce(
 
     try:
         return flux3_rows_pair_refusal(pipe) is None
+    except Exception:  # noqa: BLE001 - unknown: render alone
+        return False
+
+
+def _flux2_rows_pairable(
+    state: Any,
+    guidance: Any = None,
+    steps: Any = None,
+    width: Any = None,
+    height: Any = None,
+) -> bool:
+    """Two FLUX.2 Klein images can render at once, one per card at batch 1. None: the load's default."""
+    if getattr(getattr(state, "family", None), "name", None) != "flux.2-klein":
+        return False
+    pipe = getattr(state, "pipe", None)
+    if type(pipe).__name__ == "Flux2KleinKVPipeline":
+        return False  # its steps carry the reference cache, which the split cannot copy
+    if not _flux2_klein_distilled(pipe):
+        return False  # guided: the two branches already take the two cards
+    if not _zimage_rows_nvidia(pipe):
+        return False  # two ROCm cards: not measured
+    try:
+        if guidance is not None and _negative_prompt_engaged(state.family, guidance):
+            return False
+        from .diffusion_multigpu import default_request, flux2_rows_pair_refusal
+
+        if steps is None:
+            steps = getattr(default_request(pipe), "steps", None)
+        if _step_cache_couples_rows(state, steps):
+            return False
+        return flux2_rows_pair_refusal(pipe, width, height) is None
     except Exception:  # noqa: BLE001 - unknown: render alone
         return False
 
@@ -18613,6 +18646,9 @@ class DiffusionBackend:
                         f"could not be created ({exc}). Point UNSLOTH_DIFFUSION_SMALL_HOST_SPILL_DIR at a disk "
                         f"with {decision.route_host_mib / 1024 + 2:.0f} GB free."
                     ) from exc
+                if stats.get("rotated"):
+                    from .diffusion_krea2_prefix_kv import share_small_host_int8
+                    share_small_host_int8(module, logger)
                 info["components"][name] = (
                     f"int8 weights ({stats['int8_bytes'] >> 20} MiB, {stats['linears']} linears"
                     + (", int8 activations" if act_int8 else "")
@@ -20797,17 +20833,24 @@ class DiffusionBackend:
                 # failed chunk; layered: one input per forward, as its layer stride fits one.
                 rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state, guidance)
                 rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)
+                if rows_alone and state.family.name == "flux.2-klein":
+                    # The step cache reads this request's steps, the second card's room its canvas.
+                    rows_alone = rows_pairs = _flux2_rows_pairable(
+                        state, guidance, steps, width, height
+                    )
                 zimage_pairs = (
                     rows_alone
                     and workflow == "txt2img"
                     and _hires_pass is None
                     and self._zimage_rows_pairs(state, guidance, width, height, steps)
                 )
+                # FLUX.2 pads every prompt to one length, so any two rows pair there too.
+                any_pairs = zimage_pairs or (rows_pairs and state.family.name == "flux.2-klein")
                 if rows_alone:
                     logger.info(
                         "diffusion.rows_alone: %d images render one per call%s (%s)",
                         len(jobs),
-                        ", two calls at a time, one per card" if zimage_pairs else "",
+                        ", two calls at a time, one per card" if any_pairs else "",
                         getattr(state.family, "name", "?"),
                     )
                 row_order: list[int] = []
@@ -20819,7 +20862,7 @@ class DiffusionBackend:
                     pipe = pipe,
                     rows_alone = rows_alone,
                     rows_pairs = rows_pairs,
-                    any_pairs = zimage_pairs,
+                    any_pairs = any_pairs,
                     row_order = (
                         row_order
                         if rows_pairs
@@ -20885,7 +20928,7 @@ class DiffusionBackend:
                     guard_width, guard_height = _compile_shape_dims(
                         workflow, init_pil, width, height, fam
                     )
-                    guard_batch = 1 if zimage_pairs else _activation_guard_batch(chunks)
+                    guard_batch = 1 if any_pairs else _activation_guard_batch(chunks)
                     guard_target = self._state_device_target(state)
                     # Prefix-KV pipes hold reference K/V all denoise, on top of the estimate.
                     if init_pil is not None:
@@ -21807,7 +21850,7 @@ class DiffusionBackend:
                             else:
                                 images.extend(out)
                                 per_image_seeds.extend(s for _, s in chunk)
-                        chunk_shapes.append(1 if zimage_pairs else len(chunk))
+                        chunk_shapes.append(1 if any_pairs else len(chunk))
                         # a pipeline that never enters the decoder is read once it returns
                         chunk_placements.extend(
                             chunk_placement[:1]
@@ -21991,6 +22034,7 @@ class DiffusionBackend:
                         upscale = upscale if workflow == "upscale" else None,
                     ),
                 )
+                log_h3_qknorm_choice(logger)
                 return result
             finally:
                 if restore_scheduler is not None:
@@ -22095,7 +22139,8 @@ class DiffusionBackend:
         policy = self.request_batching()
         if policy is None:
             return None
-        if policy["mode"] == "serial":
+        flux2_pairs = policy["mode"] == "serial" and _flux2_rows_pairable(state)
+        if policy["mode"] == "serial" and not flux2_pairs:
             if _zimage_pair_coalesce(self, state):
                 from .diffusion_zimage_cfg_split import PAIR_KEY
                 return PAIR_KEY, bool(has_loras)
@@ -22113,6 +22158,9 @@ class DiffusionBackend:
                 private = bool(diffusion_embeddings.list_embeddings())
             except Exception:  # noqa: BLE001 - an unreadable folder may still hold one
                 private = True
+        if flux2_pairs:
+            from .diffusion_multigpu import flux2_pair_key
+            prompt_key = flux2_pair_key(prompt_key)
         return prompt_key, private
 
     def _flux3_rows_alone(
@@ -22125,12 +22173,14 @@ class DiffusionBackend:
         A batch race (idle or explicit: batch_rows > 1) keeps its rows, as it measures them.
         Z-Image too, on one NVIDIA card: its CUDA graphs are captured at batch 1 only; and on one card plus a CFG
         replica for unguided calls (:func:`_zimage_rows_spread`). Qwen-Image-2.1 under tensor parallel, unguided
-        (:func:`_qwen21_rows_tp`)."""
+        (:func:`_qwen21_rows_tp`). Distilled FLUX.2 Klein on two cards, where the rows pair up
+        (:func:`_flux2_rows_pairable`)."""
         family = getattr(state, "family", None)
         name = getattr(family, "name", None)
         zimage = name == "z-image"
         qwen21 = name == "qwen-image-2.1"
-        if not (zimage or qwen21 or is_flux3_family(family)) or batch_idle_race.racing():
+        flux2 = name == "flux.2-klein"
+        if not (zimage or qwen21 or flux2 or is_flux3_family(family)) or batch_idle_race.racing():
             return False
         if (cuda_graph.current_batch_rows() or (1,))[0] > 1:
             return False
@@ -22139,6 +22189,8 @@ class DiffusionBackend:
             if zimage
             else QWEN21_ROWS_SERIAL_ENV
             if qwen21
+            else FLUX2_PAIRS_ENV
+            if flux2
             else FLUX3_ROWS_SERIAL_ENV
         )
         if (os.environ.get(env) or "").strip().lower() in (
@@ -22160,6 +22212,8 @@ class DiffusionBackend:
             or _rows_guided(family, guidance)
         ):
             return False
+        if flux2 and not _flux2_rows_pairable(state, guidance):
+            return False
         try:
             policy = self.request_batching() or {}
         except Exception:  # noqa: BLE001 - unreadable: today's batched call
@@ -22170,7 +22224,10 @@ class DiffusionBackend:
         """With :meth:`_flux3_rows_alone`: on a two-card load whose batch split can run, rows go to the denoiser two
         at a time and each card renders one at batch 1 with a single render's shapes (the same image as one card),
         instead of each image taking the token split alone. Not with guidance: its branches take the replica.
-        FLUX.3 only: Z-Image and Qwen-Image-2.1 have no batch split, so a pair would run both rows on one card."""
+        FLUX.3 and FLUX.2 Klein only: Z-Image and Qwen-Image-2.1 have no batch split, so a pair would run both rows
+        on one card."""
+        if getattr(getattr(state, "family", None), "name", None) == "flux.2-klein":
+            return _flux2_rows_pairable(state, guidance)
         if not is_flux3_family(getattr(state, "family", None)):
             return False
         try:
@@ -22276,6 +22333,7 @@ class DiffusionBackend:
         if policy["mode"] == "serial":
             if state is not None and (
                 _flux3_pair_coalesce(self, state, guidance)
+                or _flux2_rows_pairable(state, guidance, steps, width, height)
                 or _zimage_pair_coalesce(self, state, guidance, width, height, steps)
             ):
                 from .image_request_batching import batch_max
