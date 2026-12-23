@@ -44638,6 +44638,52 @@ class LlamaCppBackend:
                         + _soft_overhead
                         + _shared_pool_mmproj
                     )
+
+                    def _subset_model_size(n_gpus: int) -> int:
+                        return model_size_fit + max(0, n_gpus - 1) * _pipeline_overhead_bytes
+
+                    def _discrete_host_only(subset = None) -> int:
+                        # A discrete tier drops the shared-pool projector charge only when all
+                        # totals are known and no iGPU is held; read by name so rebinds carry.
+                        if subset is not None and not _integrated_gpus.isdisjoint(
+                            i for i, _f in subset
+                        ):
+                            return 0
+                        if _integrated_gpus and all(
+                            (total_by_idx or {}).get(i, 0) > 0
+                            for i, _f in gpus
+                            if i not in _integrated_gpus
+                        ):
+                            return _shared_pool_mmproj + _discrete_host_input
+                        return _discrete_host_input
+
+                    def _auto_ranked() -> tuple[list, int]:
+                        """The cards in the Auto walk's order and the fewest it places on."""
+                        # Rank by the active pin fraction so the order matches the fit budget.
+                        # Max _reserve_at ask: a short card must not hide an iGPU that fits.
+                        _rank_floor_mib = (
+                            _pipeline_overhead_bytes + _cc_bytes(effective_ctx, 2) // 2
+                        ) / (1024 * 1024)
+                        ranked = sorted(
+                            gpus,
+                            key = lambda g: _gpu_rank(g, _pin_fraction, _rank_floor_mib),
+                            reverse = True,
+                        )
+                        # Skips _select_gpus, so apply its per-device overhead cap.
+                        _pipeline_overhead_mib = _pipeline_overhead_bytes / (1024 * 1024)
+                        return ranked, max(
+                            1,
+                            min(
+                                _layer_min_gpus,
+                                sum(
+                                    1
+                                    for g in ranked
+                                    if _gpu_usable(g, _pin_fraction) > _pipeline_overhead_mib
+                                )
+                                or 1,
+                            ),
+                        )
+
                     _spill_budget_mib = sum(
                         max(0.0, _gpu_usable(g, _pin_fraction))
                         for g in gpus
@@ -44648,11 +44694,14 @@ class LlamaCppBackend:
                         and gpus
                         and effective_ctx > 0
                         and self._can_estimate_kv()
-                        and _auto_spills_experts(
-                            list(gpus),
-                            model_size_fit + (len(gpus) - 1) * _pipeline_overhead_bytes,
-                            _pin_fraction,
-                            _mtp_bytes,
+                        and all(
+                            _auto_spills_experts(
+                                subset,
+                                _subset_model_size(n) - _discrete_host_only(subset),
+                                _pin_fraction,
+                                _mtp_bytes,
+                            )
+                            for n, subset in _tiered_subsets(*_auto_ranked())
                         )
                     )
                     # Spilled experts keep today's plan: the indexer context would take VRAM from the expert cache.
@@ -44723,24 +44772,6 @@ class LlamaCppBackend:
                             + _soft_overhead
                             + _shared_pool_mmproj
                         )
-
-                    def _subset_model_size(n_gpus: int) -> int:
-                        return model_size_fit + max(0, n_gpus - 1) * _pipeline_overhead_bytes
-
-                    def _discrete_host_only(subset = None) -> int:
-                        # A discrete tier drops the shared-pool projector charge only when all
-                        # totals are known and no iGPU is held; read by name so rebinds carry.
-                        if subset is not None and not _integrated_gpus.isdisjoint(
-                            i for i, _f in subset
-                        ):
-                            return 0
-                        if _integrated_gpus and all(
-                            (total_by_idx or {}).get(i, 0) > 0
-                            for i, _f in gpus
-                            if i not in _integrated_gpus
-                        ):
-                            return _shared_pool_mmproj + _discrete_host_input
-                        return _discrete_host_input
 
                     # Unified-memory budget (0 off Apple Silicon) for the no-GPU Metal cap below.
                     _apple_budget_mib = self._apple_metal_memory_budget_bytes() // (1024 * 1024)
@@ -44944,31 +44975,8 @@ class LlamaCppBackend:
                             nonlocal _ctx_before_fit, _spilled_moe_ctx_at, _walk_floor_spill_mib
                             _spilled_moe_ctx_at = None
                             _walk_floor_spill_mib = None
-                            # Rank by the active pin fraction so the order matches the fit budget.
                             pin_fraction = _pin_fraction
-                            # Max _reserve_at ask: a short card must not hide an iGPU that fits.
-                            _rank_floor_mib = (
-                                _pipeline_overhead_bytes + _cc_bytes(effective_ctx, 2) // 2
-                            ) / (1024 * 1024)
-                            ranked = sorted(
-                                gpus,
-                                key = lambda g: _gpu_rank(g, pin_fraction, _rank_floor_mib),
-                                reverse = True,
-                            )
-                            # Skips _select_gpus, so apply its per-device overhead cap.
-                            _pipeline_overhead_mib = _pipeline_overhead_bytes / (1024 * 1024)
-                            _auto_min_gpus = max(
-                                1,
-                                min(
-                                    _layer_min_gpus,
-                                    sum(
-                                        1
-                                        for g in ranked
-                                        if _gpu_usable(g, pin_fraction) > _pipeline_overhead_mib
-                                    )
-                                    or 1,
-                                ),
-                            )
+                            ranked, _auto_min_gpus = _auto_ranked()
                             _ctx_before_fit = effective_ctx
                             if _shared_gpus and _auto_min_gpus == 1 and effective_ctx > 0:
                                 # Sharing a card splits its compute between the models.

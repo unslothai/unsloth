@@ -202,3 +202,26 @@ def test_more_free_vram_never_gives_a_spilled_moe_a_worse_plan(tmp_path):
         p = _plan(plans[cid][2])
         assert (p["fit"], p["np"]) == ("off", 4), (cid, p)
         assert p["ctx"] >= lc._REASONING_SLOT_CTX_FLOOR, (cid, p)
+
+
+def test_a_full_second_card_keeps_the_slots_of_a_moe_the_first_card_holds(tmp_path):
+    free = {"qwen36_35b_a3b_q4kxl": (22900, 23700), "gemma4_26b_a4b_q4kxl": (19400, 20000)}
+    second = {
+        "cuda-linux": "NVIDIA GeForce RTX 3060|12288|300|8.6",
+        "rocm-linux": "AMD Radeon RX 7600|8176|300",
+    }
+    profiles = {
+        f"{group}_{f}": {"free_mib": f, "total_mib": 24560, "second_gpu": gpu}
+        for group, gpu in second.items()
+        for by in free.values()
+        for f in by
+    }
+    ids = [
+        f"{group}|{model}|v24|g4|r64|{group}_{f}"
+        for group in second
+        for model, by in free.items()
+        for f in by
+    ]
+    (plans,) = H.plan_variants(tmp_path, [(ids, {})], profiles = profiles)
+    got = {cid: _plan(plans[cid][2]) for cid in ids}
+    assert {cid: (p["fit"], p["np"]) for cid, p in got.items()} == dict.fromkeys(ids, ("off", 4))
