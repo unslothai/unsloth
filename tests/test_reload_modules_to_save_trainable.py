@@ -146,7 +146,6 @@ def _scoring_model(task_type):
 
 @pytest.mark.parametrize("task_type", ["SEQ_CLS", "TOKEN_CLS"])
 def test_float16_scoring_model_runs_without_autocast(tmp_path, task_type):
-    """Reward / classifier and process reward / token models: float16 hidden states, float32 trained head."""
     ids = torch.arange(1, 9).view(2, 4)
     _, model = _scoring_model(task_type)
     with torch.no_grad():
@@ -170,20 +169,18 @@ def test_float16_scoring_model_runs_without_autocast(tmp_path, task_type):
 
 @pytest.mark.parametrize("task_type", ["SEQ_CLS", "TOKEN_CLS"])
 def test_float16_scoring_model_runs_without_autocast_through_fastmodel(monkeypatch, task_type):
-    """FastModel promotes the head in post_patch_model, not in _unfreeze_modules_to_save."""
     from transformers import Trainer
     from unsloth.models.vision import FastBaseModel
 
     def _fast_inner_training_loop(*args, **kwargs):
         raise AssertionError("no training here")
 
-    # Only patched in on a GPU; post_patch_model checks the name.
     monkeypatch.setattr(Trainer, "_inner_training_loop", _fast_inner_training_loop)
     ids = torch.arange(1, 9).view(2, 4)
     _, model = _scoring_model(task_type)
     with torch.no_grad():
         expected = model(input_ids = ids).logits
-    for _ in range(2):  # get_peft_model, then for a reloaded adapter once more
+    for _ in range(2):
         model = FastBaseModel.post_patch_model(model, use_gradient_checkpointing = False)
     head = model.base_model.model.score.modules_to_save["default"]
     assert head.weight.dtype == torch.float32 and head.weight.requires_grad
@@ -194,7 +191,6 @@ def test_float16_scoring_model_runs_without_autocast_through_fastmodel(monkeypat
 
 
 def test_language_model_heads_get_no_hook():
-    """The fused losses decline an lm_head that has hooks."""
     from transformers import LlamaConfig, LlamaForCausalLM
 
     config = LlamaConfig(

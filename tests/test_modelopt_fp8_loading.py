@@ -594,7 +594,6 @@ def test_task_heads_stay_out_of_the_rewritten_plan_only_for_task_loads():
 
 @pytest.mark.parametrize("as_dict", [True, False])
 def test_fresh_task_heads_stay_out_of_a_4bit_checkpoint(as_dict):
-    """The checkpoint's bitsandbytes config wins over ours, so it has to name the head a reward load adds."""
     from transformers import (
         AutoModelForCausalLM,
         AutoModelForSequenceClassification,

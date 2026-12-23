@@ -440,9 +440,7 @@ def _cast_inputs_to_weight_dtype(module, args):
 
 
 def _match_promoted_copies(model) -> None:
-    """A saved copy (reward / classifier head) promoted to float32 still gets float16 hidden states. Training
-    autocast hides that; a plain call (scoring with a trained or reloaded reward model) raised "mat1 and mat2 to
-    have the same dtype". The fused losses skip an lm_head with hooks, and its callers cast for it."""
+    """Promoted float32 copies need an input cast that autocast hides; the fused losses decline a hooked lm_head."""
     get_output_head = getattr(model, "get_output_embeddings", None)
     output_head = get_output_head() if callable(get_output_head) else None
     for module in model.modules():

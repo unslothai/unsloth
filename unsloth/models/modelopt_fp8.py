@@ -533,8 +533,7 @@ def _adds_task_head(config, model_classes) -> bool:
 
 
 def keep_task_heads_out_of_bnb(config, *model_classes) -> bool:
-    """A 4-bit checkpoint's own config wins over ours and does not know the head this load adds: transformers made
-    the fresh head 4-bit and failed to initialize it ("normal_kernel_cuda" not implemented for 'Byte')."""
+    """A 4-bit checkpoint's config wins over ours, so name the head in its skip list (or transformers finds it)."""
     quant = getattr(config, "quantization_config", None)
     if quant is None or not _adds_task_head(config, model_classes):
         return False
@@ -544,7 +543,7 @@ def keep_task_heads_out_of_bnb(config, *model_classes) -> bool:
     if str(getattr(method, "value", method)) != "bitsandbytes":
         return False
     skip = get("llm_int8_skip_modules")
-    if skip is None:  # transformers then finds the head itself
+    if skip is None:
         return False
     skip = [*skip, *(name for name in _TASK_HEAD_MODULES if name not in skip)]
     if is_dict:
