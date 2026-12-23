@@ -254,8 +254,8 @@ export type Scenario = {
 // The stored-arguments hydration the auto-load runs before it calls /load. Neutral
 // here on purpose: these scenarios are about the failure gate, not about which flags
 // a model launches with, and a stub that invented some would change the /load payload
-// every scenario asserts on. fetchLoadExtraArgs answers "nothing stored", which is
-// what a fresh install has, and the sanitizer is identity so a scenario that does set
+// every scenario asserts on. Without a serverRow, fetchLoadExtraArgs answers "nothing stored",
+// as on a fresh install, and the sanitizer is identity so a scenario that does set
 // llamaExtraArgs still sends exactly what it set.
 export async function loadManagedLlamaFlags(): Promise<any> {
   return null;
@@ -265,7 +265,9 @@ export async function fetchLoadExtraArgs(
   _aliasId?: string | null,
   _variant?: string | null,
 ): Promise<{ tokens: string[]; explicit: boolean }> {
-  return { tokens: [], explicit: false };
+  const row = SCENARIO.serverRow;
+  const tokens = typeof row === "object" ? row.llama_extra_args : undefined;
+  return { tokens: (tokens as string[]) ?? [], explicit: tokens !== undefined };
 }
 async function fetchLoadModelOverride(): Promise<any> {
   const row = SCENARIO.serverRow;
@@ -282,8 +284,10 @@ function fromApiOverride(row: any, base: any): any {
     disableVision: row.disable_vision ?? false,
   };
 }
-export function dropShadowedExtraArgs(tokens: readonly string[]): string[] {
-  return [...tokens];
+// Only the cache type shadows here; tests/shadowed-launch-flags.test.ts covers the real table.
+export function dropShadowedExtraArgs(tokens: readonly string[], config: any): string[] {
+  const at = config.kvCacheDtype ? tokens.indexOf("--cache-type-k") : -1;
+  return tokens.filter((_, index) => at < 0 || (index !== at && index !== at + 1));
 }
 export function sanitizeStoredExtraArgs(
   tokens: readonly string[],
@@ -944,6 +948,7 @@ async function loadModel(payload: any) {
     max_seq_length: payload.max_seq_length ?? null,
     cache_type_kv: payload.cache_type_kv ?? null,
     disable_vision: payload.disable_vision ?? false,
+    llama_extra_args: payload.llama_extra_args ?? null,
     rejected: result instanceof Error,
   });
   if (result instanceof Error) throw result;
@@ -1553,6 +1558,28 @@ def test_the_last_used_model_loads_with_its_server_saved_settings(local, server,
     [load] = [event for event in out["events"] if event["kind"] == "loadModel"]
     assert load["model_path"] == LOCAL_GGUF_PATH
     assert (load["max_seq_length"], load["cache_type_kv"], load["disable_vision"]) == sent
+
+
+@pytest.mark.parametrize(
+    "saved, sent",
+    [
+        ("['--cache-type-k', 'f16', '--top-k', '5']", ["--top-k", "5"]),
+        ("['--cache-type-k', 'f16']", []),
+        ("[]", []),
+        ("undefined", None),
+    ],
+    ids = ["one flag left", "every flag shadowed", "cleared", "never saved"],
+)
+def test_saved_launch_flags_a_setting_replaces_are_cleared_not_omitted(saved, sent):
+    """An omitted list makes /load bring back the flags of the model's previous launch."""
+    out = _run(
+        "scenario({ localModels: [LOCAL_GGUF],"
+        " lastLoaded: { id: LOCAL_GGUF.load_id, kind: 'gguf', ggufVariant: null },"
+        f" serverRow: {{ kv_cache_dtype: 'q8_0', llama_extra_args: {saved} }} }})"
+    )
+
+    [load] = [event for event in out["events"] if event["kind"] == "loadModel"]
+    assert load["llama_extra_args"] == sent
 
 
 # #18002: a stand-in for a last used model that failed must say so and must not replace it.

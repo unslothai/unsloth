@@ -4254,14 +4254,9 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             candidate.id,
             candidate.ggufVariant ?? null,
           );
-          if (stored.tokens.length > 0) {
-            const cleaned = dropShadowedExtraArgs(clean(stored.tokens), config);
-            if (cleaned.length > 0) {
-              resolvedExtraArgs = cleaned;
-            }
-          } else if (stored.explicit) {
+          if (stored.explicit) {
             // An empty list clears; omitting the field would let /load carry old arguments over.
-            resolvedExtraArgs = [];
+            resolvedExtraArgs = dropShadowedExtraArgs(clean(stored.tokens), config);
           }
         } else if (resolvedExtraArgs !== null && resolvedExtraArgs.length > 0) {
           // Clean the local copy too: newly managed flags would be sent explicitly and get a 400.
