@@ -1244,6 +1244,9 @@ export const vi = {
     unifiedTightFit: "Sát giới hạn",
     unifiedTightFitHint:
       "Có thể được nạp với ngữ cảnh ngắn hơn hoặc chạy chậm hơn trên máy tính này.",
+    unifiedTooLarge: "Quá lớn đối với máy tính này",
+    unifiedTooLargeHint:
+      "Cần nhiều bộ nhớ hơn mức máy tính này có. Một phần sẽ được đọc từ SSD nên câu trả lời sẽ chậm. Hãy chọn phiên bản nhỏ hơn.",
     residentToRun: "để chạy",
     residentToRunHint: "Bộ nhớ GPU mà bước kiểm tra tải yêu cầu khi chạy",
     onDevice: "Trên thiết bị",
