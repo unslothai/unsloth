@@ -151,3 +151,47 @@ def test_storage_skips_the_reread_only_when_asked(client, monkeypatch):
     assert reads == []
     assert len(studio_db.sync_chat_messages("t1", _messages("t1", 2))) == 4
     assert len(reads) == 1
+
+
+def _put_left_out(client, messages, stored, **extra):
+    return client.put(
+        "/api/chat/threads/t1/messages?echoMessages=false",
+        json = {"messages": messages, "storedMessageIds": [m["id"] for m in stored], **extra},
+    )
+
+
+def test_a_save_that_leaves_out_stored_messages_ends_like_the_whole_one(client):
+    _create(client, "t1")
+    messages = _messages("t1", 3)
+    assert _put_left_out(client, messages[:4], []).status_code == 200
+    assert _put_left_out(client, messages[4:], messages[:4]).status_code == 200
+    assert _put_left_out(client, [], messages).status_code == 200
+    left_out = _stored("t1")
+    client.put("/api/chat/threads/t1/messages", json = {"messages": messages})
+    assert left_out == _stored("t1") and len(left_out) == 6
+
+
+def test_a_save_that_leaves_out_a_message_the_thread_lacks_writes_nothing(client):
+    _create(client, "t1")
+    messages = _messages("t1", 2)
+    client.put("/api/chat/threads/t1/messages", json = {"messages": messages[:2]})
+    refused = _put_left_out(client, messages[3:], messages[:3])
+    assert refused.status_code == 409
+    assert refused.headers["X-Unsloth-Conflict-Kind"] == "missing"
+    assert len(_stored("t1")) == 2
+
+
+def test_a_message_deleted_in_another_window_is_not_reported_missing(client):
+    _create(client, "t1")
+    messages = _messages("t1", 2)
+    client.put("/api/chat/threads/t1/messages", json = {"messages": messages})
+    client.put(
+        "/api/chat/threads/t1/messages",
+        json = {
+            "messages": messages[:3],
+            "pruneMissing": True,
+            "deletedMessageIds": [messages[3]["id"]],
+        },
+    )
+    assert _put_left_out(client, [], messages).status_code == 200
+    assert len(_stored("t1")) == 3
