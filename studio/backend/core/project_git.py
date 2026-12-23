@@ -1040,6 +1040,22 @@ def _recased(repo: Repo, path: str, others: dict) -> bool:
         return False
 
 
+def _holds_only(repo: Repo, path: str, gone: dict) -> bool:
+    """A folder the undo empties before the file it replaced comes back."""
+    top = os.path.join(repo.root, path)
+    if os.path.islink(top) or not os.path.isdir(top):
+        return False
+    for folder, folders, files in os.walk(top):
+        if not folders and not files:
+            return False
+        links = [name for name in folders if os.path.islink(os.path.join(folder, name))]
+        for name in [*files, *links]:
+            rel = os.path.relpath(os.path.join(folder, name), repo.root).replace(os.sep, "/")
+            if gone.get(rel.casefold()) != rel:
+                return False
+    return True
+
+
 def _raw_changes(repo: Repo, *args: str) -> dict:
     fields = (
         _run(repo, *args, "-z", "--raw", "--no-renames", "--no-abbrev")
@@ -1165,7 +1181,7 @@ def restore(repo: Repo, saved: str) -> dict:
             there = os.path.lexists(os.path.join(repo.root, path)) and (
                 meta[4] == "A" or (moved and not _run(repo, "ls-files", "-z", "--", path).out)
             )
-            if not there or _recased(repo, path, gone):
+            if not there or _recased(repo, path, gone) or _holds_only(repo, path, gone):
                 continue
         if _as_saved(repo, path, meta):
             del changed[path]
