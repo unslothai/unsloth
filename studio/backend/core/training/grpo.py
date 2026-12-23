@@ -78,7 +78,7 @@ def _single_answer(value: Any) -> Any:
 
 
 def _nested_answer(value: Any) -> Any:
-    """The answer inside a dict cell such as verl's {"style": "rule", "ground_truth": "4"}, or None."""
+    """The answer inside a dict cell such as {"style": "rule", "ground_truth": "4"}, or None."""
     for key in ("ground_truth", "answer", "target") if isinstance(value, dict) else ():
         answer = value.get(key)
         if answer is not None and str(answer).strip():

@@ -1683,7 +1683,7 @@ def test_prepare_grpo_dataset_keeps_the_passage_of_nested_answers():
 ANSWER_ONLY_REWARDS = [{"type": "numeric_match"}, {"type": "exact_match"}]
 
 
-def _verl_rows(references, **columns):
+def _reward_model_rows(references, **columns):
     return _dataset(
         [
             {
@@ -1698,11 +1698,11 @@ def _verl_rows(references, **columns):
 
 
 @pytest.mark.parametrize("column", [None, "reward_model"])
-def test_verl_rows_are_scored_against_their_ground_truth(column):
+def test_reward_model_rows_are_scored_against_their_ground_truth(column):
     request = _request(grpo = _grpo(answer_column = column, rewards = ANSWER_ONLY_REWARDS))
     settings = _start(request)["grpo"]
     for references in (["4", "0"], [4, 0], [0.5, 1.5]):
-        rows = _verl_rows(references)
+        rows = _reward_model_rows(references)
         host = _prepare_harness()
         info, held = host._prepare_grpo_dataset(rows, settings, eval_dataset = rows)
         assert "answer column 'reward_model'" in host.progress[-1]["status_message"]
@@ -1714,9 +1714,9 @@ def test_verl_rows_are_scored_against_their_ground_truth(column):
         assert not [p for p in host.progress if "warning" in p]
 
 
-def test_verl_ground_truth_is_the_last_choice():
+def test_nested_ground_truth_is_the_last_choice():
     build = _grpo_module().build_prompt_dataset
-    rows = _verl_rows(["4", "0"])
+    rows = _reward_model_rows(["4", "0"])
     for name in ("ground_truth", "answer", "solution", "label", "expected_answer"):
         rows = rows.add_column(name, ["1", "2"] if name != "ground_truth" else ["3", "4"])
         mapped, _, column = build(rows, rewards = GSM8K_REWARDS)
