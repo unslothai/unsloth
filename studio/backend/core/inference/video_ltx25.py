@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import os
 import queue as _queue
+import sys
 import threading
 import time
 import uuid
@@ -2173,8 +2174,21 @@ def close_encoder(pipe: Any) -> None:
 
 # "0": the streamed host weights start pinning only after the load has committed, as before.
 PIN_BESIDE_WORKER_ENV = "UNSLOTH_LTX25_PIN_BESIDE_WORKER"
-# RAM the starting worker may still take (1.5 GiB when ready): without room for it the pins wait, as before.
+# RAM the starting worker takes beside its weights (1.5 GiB when ready).
 _WORKER_START_MIB = 2048
+
+
+def _worker_start_mib(config: dict) -> int:
+    """RAM the starting worker may still take. A bf16 or hosted int8 encoder stays mapped from its file; another dtype
+    or quantizing at load copies it, and Windows charges the whole private mapping to the commit limit."""
+    dtype, hosted = str(config.get("dtype") or "bfloat16"), bool(config.get("te_prequant"))
+    quantizes = bool(config.get("te_quant")) and not hosted
+    if sys.platform != "win32" and dtype == "bfloat16" and not quantizes:
+        return _WORKER_START_MIB
+    scale = 1.0 if dtype in ("bfloat16", "float16") else 2.0
+    dense_part = max(0.0, 2.0 * LTX25_TE_INT8_GB - LTX25_TE_BF16_GB)
+    gb = LTX25_TE_INT8_GB + dense_part * (scale - 1.0) if hosted else LTX25_TE_BF16_GB * scale
+    return _WORKER_START_MIB + int(gb * 1e9 / (1 << 20))
 
 
 def wait_encoder_while_pinning(
@@ -2183,18 +2197,18 @@ def wait_encoder_while_pinning(
     cancel: Optional[threading.Event] = None,
 ) -> dict:
     """``client.wait_ready``, with the pins the load deferred running meanwhile instead of after it: the first render
-    waits for both. A streamed encoder's worker only imports and maps its file here; one that moves its weights to the
-    card reads and copies them too, so its load pins afterwards. A load that ends before its commit stops the pins:
-    a failed wait here, anything later through ``stop_early_pins``."""
+    waits for both. A resident encoder's worker is busy reading its weights onto the card, so its load pins afterwards.
+    A load that ends before its commit stops the pins: a failed wait here, anything later through ``stop_early_pins``."""
     from .diffusion_memory import background_pins_fit, start_background_pins
 
     off = str(os.environ.get(PIN_BESIDE_WORKER_ENV) or "").strip().lower()
-    streamed = not (getattr(client, "config", None) or {}).get("resident", True)
+    config = getattr(client, "config", None) or {}
+    streamed = not config.get("resident", True)
     if (
         off in ("0", "off", "false", "no")
         or not streamed
         or (cancel is not None and cancel.is_set())
-        or not background_pins_fit(pipe, _WORKER_START_MIB)
+        or not background_pins_fit(pipe, _worker_start_mib(config))
     ):
         return client.wait_ready(cancel)
     client.early_pins = weakref.ref(pipe)
