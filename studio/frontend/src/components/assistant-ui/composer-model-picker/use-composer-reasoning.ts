@@ -155,6 +155,7 @@ export function useComposerReasoning(
           provider?.providerType,
           externalSelection.modelId,
           {
+            id: provider?.id,
             isReasoningProvider: provider?.isReasoningModel === true,
             baseUrl: provider?.baseUrl ?? null,
             apiType: provider?.apiType,
@@ -184,7 +185,7 @@ export function useComposerReasoning(
       ? clampReasoningEffortToLevels(
           chosenEffort,
           ladder,
-          caps ? null : localCaps ? (localCaps.reasoningEffortDefault ?? null) : reasoningEffortDefault,
+          caps ? caps.fallbackEffort : localCaps ? (localCaps.reasoningEffortDefault ?? null) : reasoningEffortDefault,
         )
       : chosenEffort;
   const isEffort =

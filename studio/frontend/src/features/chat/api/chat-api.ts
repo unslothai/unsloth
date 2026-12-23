@@ -1471,7 +1471,14 @@ export type ProjectChangeStatus =
 export type ProjectChanges = {
   repo: boolean;
   branch: string | null;
-  changes: { path: string; status: ProjectChangeStatus }[];
+  base?: string | null;
+  changes: {
+    path: string;
+    status: ProjectChangeStatus;
+    oldPath?: string;
+    added?: number;
+    removed?: number;
+  }[];
   truncated: boolean;
 };
 
@@ -1506,14 +1513,56 @@ export async function searchProjectFiles(
   return parseJsonOrThrow<ProjectFileSearch>(response);
 }
 
+export async function readProjectFile(
+  projectId: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const query = new URLSearchParams({ path });
+  const response = await authFetch(
+    `${projectFilesUrl(projectId, "files/content")}?${query}`,
+    { signal },
+  );
+  if (!response.ok) {
+    throw new Error(
+      response.status === 413 ? "The file is too large to open here." : `Could not open ${path}`,
+    );
+  }
+  return response.blob();
+}
+
+export type ProjectChangeScope = "uncommitted" | "branch";
+
 export async function getProjectChanges(
   projectId: string,
   signal?: AbortSignal,
+  counted?: ProjectChangeScope,
 ): Promise<ProjectChanges> {
-  const response = await authFetch(projectFilesUrl(projectId, "changes"), {
-    signal,
-  });
+  const query = counted ? `?scope=${counted}&counts=true` : "";
+  const response = await authFetch(
+    projectFilesUrl(projectId, `changes${query}`),
+    { signal },
+  );
   return parseJsonOrThrow<ProjectChanges>(response);
+}
+
+export type ProjectFileDiff = {
+  diff: string;
+  binary: boolean;
+  truncated: boolean;
+};
+
+export async function getProjectFileDiff(
+  projectId: string,
+  path: string,
+  scope: ProjectChangeScope = "uncommitted",
+  signal?: AbortSignal,
+): Promise<ProjectFileDiff> {
+  const response = await authFetch(
+    `${projectFilesUrl(projectId, "changes/diff")}?${new URLSearchParams({ path, scope })}`,
+    { signal },
+  );
+  return parseJsonOrThrow<ProjectFileDiff>(response);
 }
 
 export type SaveChatProjectOptions = {
@@ -1591,6 +1640,13 @@ export async function setChatProjectWorkingFolderPath(
   const project = await parseJsonOrThrow<ProjectRecord>(response);
   notifyChatProjectsUpdated();
   return project;
+}
+
+export type StudioDevice = { name: string | null; platform: "mac" | "windows" | "linux" };
+
+export async function getStudioDevice(): Promise<StudioDevice> {
+  const response = await authFetch("/api/chat/device");
+  return parseJsonOrThrow<StudioDevice>(response);
 }
 
 export async function getProjectFolderAccess(): Promise<{
@@ -1718,6 +1774,7 @@ export async function getChatMessage(
 /** Set by routes/chat_history.py; exposed through the CORS middleware in main.py. */
 const CONFLICT_KIND_HEADER = "X-Unsloth-Conflict-Kind";
 const CONFLICT_KIND_PROTECTED = "protected";
+const CONFLICT_KIND_MISSING = "missing";
 
 /** The server owns this message and rejects every save; callers must stop, not back off. */
 export class ChatMessageProtectedError extends Error {
@@ -1730,6 +1787,13 @@ export class ChatMessageProtectedError extends Error {
     this.name = "ChatMessageProtectedError";
     this.threadId = threadId;
     this.messageId = messageId;
+  }
+}
+
+export class ChatMessagesMissingError extends Error {
+  constructor(threadId: string) {
+    super(`Thread ${threadId} lacks messages saved before`);
+    this.name = "ChatMessagesMissingError";
   }
 }
 
@@ -1780,6 +1844,8 @@ export async function syncChatMessages(
     pruneMissing?: boolean;
     deletedMessageIds?: string[];
     echo?: boolean;
+    /** Ids of messages left out because already stored; the backend refuses the save if it lacks one. */
+    storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {
   // Deletes always echo: publishForkBoundary reads the stored rows back.
@@ -1796,10 +1862,17 @@ export async function syncChatMessages(
         messages,
         pruneMissing: options.pruneMissing ?? false,
         deletedMessageIds: options.deletedMessageIds ?? [],
+        storedMessageIds: options.storedMessageIds ?? [],
       }),
     },
     [threadId],
   );
+  if (
+    response.status === 409 &&
+    response.headers?.get(CONFLICT_KIND_HEADER) === CONFLICT_KIND_MISSING
+  ) {
+    throw new ChatMessagesMissingError(threadId);
+  }
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
   confirmChatMessages(threadId, skipEcho ? messages : data.messages);
   // Pruning deletes messages, which other tabs must see immediately, so it does not coalesce.

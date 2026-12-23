@@ -55,7 +55,10 @@ export interface FlaggableItem {
 
 /** Images store seconds, videos an ISO string. */
 function orderKey(item: FlaggableItem): number {
-  if (typeof item.order_at === "number") return item.order_at;
+  return item.order_at ?? creationTime(item);
+}
+
+function creationTime(item: FlaggableItem): number {
   return typeof item.created_at === "number"
     ? item.created_at
     : Date.parse(item.created_at) / 1000;
@@ -164,6 +167,7 @@ export interface NewRecordProbeBaseline {
   knownIds: ReadonlySet<string>;
   /** An all-pinned window with pages behind cannot judge: every unpinned row is unfamiliar. */
   canJudgeUnpinned: boolean;
+  newestCreatedAt?: number;
 }
 
 export function newRecordProbeBaseline<T extends FlaggableItem>(
@@ -171,7 +175,33 @@ export function newRecordProbeBaseline<T extends FlaggableItem>(
   hasMore: boolean,
   knownIds: ReadonlySet<string>,
 ): NewRecordProbeBaseline {
-  return { knownIds, canJudgeUnpinned: loaded.some((i) => !i.pinned) || !hasMore };
+  let newestCreatedAt: number | undefined;
+  if (hasMore) {
+    for (const item of loaded) {
+      const timestamp = creationTime(item);
+      if (newestCreatedAt === undefined || timestamp > newestCreatedAt) newestCreatedAt = timestamp;
+    }
+  }
+  return {
+    knownIds,
+    canJudgeUnpinned: loaded.some((item) => !item.pinned) || !hasMore,
+    newestCreatedAt,
+  };
+}
+
+// Paging during a pending POST can reveal older records with the same seed as
+// the current compare cell. Dragging changes order_at, but never created_at.
+export function recoveredGalleryItems<T extends FlaggableItem>(
+  baseline: NewRecordProbeBaseline,
+  items: T[],
+): T[] {
+  const seen = new Set(baseline.knownIds);
+  return items.filter((item) => {
+    if (seen.has(item.id)) return false;
+    if (baseline.newestCreatedAt !== undefined && creationTime(item) <= baseline.newestCreatedAt) return false;
+    seen.add(item.id);
+    return true;
+  });
 }
 
 export async function hasUnknownRecord<T extends FlaggableItem>(
