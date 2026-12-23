@@ -80,7 +80,7 @@ from .diffusion_flow_shift import (
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard
 from .diffusion_component_sizes import video_family_has_no_text_encoder
-from . import hub_reachability, numpy_huge_pages
+from . import diffusion_memory, hub_reachability, numpy_huge_pages
 from .diffusion_comfy_quant import (
     comfy_fp8_backend,
     comfy_int8_backend,
@@ -8975,6 +8975,7 @@ class VideoBackend:
     @vram_budget_scope("video", load = True)
     @preraced_video_load_scope
     def _run_load(self, **kwargs: Any) -> None:
+        diffusion_memory.wsl2_pins_for(video = True)
         token = kwargs.get("_load_token")
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
         cancel_event = kwargs.pop("_cancel_event", None) or self._cancel_event
@@ -12802,6 +12803,7 @@ class VideoBackend:
         install_diffusers_pickle_guard(logger)
         kind = resolve_video_model_kind(gguf_filename, model_kind)
         refuse_without_guardrail_access(fam, kind, repo_id, hf_token, local_files_only)
+        diffusion_memory.wsl2_pins_for(video = True)
         lora_specs = video_lora.active_specs(loras)
         baked_loras: tuple = ()
         if lora_specs:

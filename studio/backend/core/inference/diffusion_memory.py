@@ -2713,7 +2713,11 @@ def _torchao_group_offload_kwargs(
                 pinned_mib[0] = already + need
             return {**kwargs, "low_cpu_mem_usage": False}
         # Denoiser blocks only: the prefetcher that bounds the staging never drives a leaf-level encoder.
-        if kwargs.get("offload_type") == "block_level" and torchao_stream_staged():
+        if (
+            kwargs.get("offload_type") == "block_level"
+            and not _WSL2_VIDEO_LOAD.is_set()
+            and torchao_stream_staged()
+        ):
             return kwargs
     safe = {
         k: v
@@ -9570,7 +9574,7 @@ def _pin_budget_mib(pageable: bool = False) -> Optional[int]:
         if headroom is None:
             return None
         available = min(available, int(headroom))
-    elif not pageable and _is_wsl2():
+    elif not pageable and _is_wsl2() and not _WSL2_VIDEO_LOAD.is_set():
         reserve = max(reserve, int(int(total) * _WSL2_PIN_FREE_SHARE))
         available = min(available, reserve + int(int(total) * _WSL2_PIN_SHARE))
     return max(0, available - reserve)
@@ -9637,6 +9641,13 @@ _WSL2_PIN_SHARE = 0.40
 # Below about 35% available RAM, NumPy's large arrays get several times slower next to pinned pages (#25106).
 _WSL2_PIN_FREE_SHARE = 0.35
 _WSL2_PIN_REFUSED = threading.Event()
+_WSL2_VIDEO_LOAD = threading.Event()
+
+
+def wsl2_pins_for(video: bool) -> None:
+    """Called when an image or video load starts. Video models keep WSL2's pageable streaming: their encoders fill the
+    RAM after the denoiser pinned, which left 22% to 25% of a 62.6 GiB VM free (``_WSL2_PIN_FREE_SHARE``)."""
+    (_WSL2_VIDEO_LOAD.set if video else _WSL2_VIDEO_LOAD.clear)()
 
 
 def _is_wsl2() -> bool:
@@ -9700,7 +9711,7 @@ def _pinned_memory_capped() -> bool:
     torch = sys.modules.get("torch")
     return (
         _env_off(WINDOWS_PIN_STREAMED_ENV if windows else WSL2_PIN_STREAMED_ENV)
-        or (not windows and _WSL2_PIN_REFUSED.is_set())
+        or (not windows and (_WSL2_PIN_REFUSED.is_set() or _WSL2_VIDEO_LOAD.is_set()))
         or (torch is not None and is_rocm_torch(torch))
     )
 
@@ -10552,7 +10563,12 @@ def _pins_int8_later(module: Any) -> bool:
     """WSL2: a torchao denoiser whose blocks can stream pageable (``torchao_stream_staged``), so nothing has to pin
     before the placement says which of them leave the card. Pinning the rest costs RAM and load time for no speed."""
     classes = _torchao_weight_classes(module)
-    return bool(classes) and classes <= _TORCHAO_STREAM_SAFE_CLASSES and torchao_stream_staged()
+    return (
+        bool(classes)
+        and classes <= _TORCHAO_STREAM_SAFE_CLASSES
+        and not _WSL2_VIDEO_LOAD.is_set()
+        and torchao_stream_staged()
+    )
 
 
 def _defer_late_denoiser_pin(pipe: Any, module: Any, device: Any, logger: Any) -> bool:

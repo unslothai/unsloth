@@ -58,6 +58,7 @@ def _env(monkeypatch):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.delenv(dm.WSL2_PIN_STREAMED_ENV, raising = False)
     monkeypatch.setattr(dm, "_WSL2_PIN_REFUSED", threading.Event())
+    monkeypatch.setattr(dm, "_WSL2_VIDEO_LOAD", threading.Event())
     monkeypatch.setattr(dm.sys, "platform", "linux")
     monkeypatch.setattr(dm, "is_rocm_torch", lambda torch: False)
 
@@ -562,3 +563,46 @@ def test_a_refused_pin_keeps_the_weight_pageable_on_wsl2_only(monkeypatch):
         assert torch.equal(group._to_cpu(x, False), x)
     assert dm._pinned_memory_capped() is True
     assert op._pin_or_pageable(x) is x
+
+
+@pytest.mark.parametrize("video", [False, True])
+def test_video_loads_keep_the_pageable_streaming_on_wsl2(monkeypatch, video):
+    _kernel(monkeypatch, WSL2)
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 64_000)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 60_000)
+    monkeypatch.setattr(dm, "_pin_available_mib", lambda available: available)
+    dm.wsl2_pins_for(video = video)
+    assert dm._pinned_memory_capped() is video
+    # a video keeps the budget main reads (15% reserve); an image load gets WSL2's own share
+    assert dm._pin_budget_mib() == (60_000 - 9_600 if video else 25_600)
+    assert dm._pins_int8_later(_int8_net()) is not video
+    # what an image load would pick is planned before it starts, maybe with a video still loaded
+    assert dm.torchao_stream_staged()
+
+
+def test_native_linux_ignores_the_video_switch(monkeypatch):
+    _kernel(monkeypatch, NATIVE)
+    dm.wsl2_pins_for(video = True)
+    assert not dm._pinned_memory_capped()
+
+
+def test_the_load_entries_set_the_switch(monkeypatch):
+    from core.inference import video as vmod
+
+    class Stop(Exception):
+        pass
+
+    calls = []
+
+    def record(video):
+        calls.append(video)
+        raise Stop
+
+    monkeypatch.setattr(dm, "wsl2_pins_for", record)
+    with pytest.raises(Stop):
+        vmod.VideoBackend()._run_load(_load_token = 1)
+    with pytest.raises(Stop):
+        vmod.VideoBackend().load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", local_files_only = True)
+    with pytest.raises(Stop):
+        dmod.DiffusionBackend().load_pipeline("Qwen/Qwen-Image", local_files_only = True)
+    assert calls == [True, True, False]
