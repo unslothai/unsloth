@@ -29,7 +29,7 @@ def describe_capabilities(flags: dict, *, vision: bool) -> dict[str, Any]:
         details = {field: flags.get(field) for field in _REASONING_FIELDS}
         if (
             details["reasoning_style"] == "reasoning_effort"
-            and not (details["reasoning_effort_levels"])
+            and not details["reasoning_effort_levels"]
         ):
             # A template that names no levels takes the standard ones, as the chat page offers.
             details["reasoning_effort_levels"] = ["low", "medium", "high"]
