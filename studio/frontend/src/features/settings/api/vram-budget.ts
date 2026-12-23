@@ -17,7 +17,6 @@ export type VramBudgetSettings = {
   minFraction: number;
   maxFraction: number;
   reloadRequired: boolean;
-  /** MiB an offloaded MoE load keeps free on a 16 GB or larger card at any budget (Windows CUDA), else null. */
   moeReserveMib: number | null;
 };
 
