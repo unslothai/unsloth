@@ -11,6 +11,7 @@ installLocalStorageFake();
 
 const {
   clearProviderModelCatalog,
+  providerLiveCatalogKey,
   providerModelCatalogFetchedAt,
   resolveModelCatalogEntry,
   setProviderModelCatalog,
@@ -25,6 +26,7 @@ const {
   isGeminiApiProviderType,
   providerModelSupportsStudioTools,
   providerModelSupportsVision,
+  providerModelTakesMcpImages,
   setProviderModelCapabilities,
 } = await import("../src/features/chat/external-providers.ts");
 
@@ -476,6 +478,49 @@ test("a model is older only when the served catalog dates it over a year back", 
   assert.equal(isOlderModel("gemini", "gemini-new", now), false);
   assert.equal(isOlderModel("gemini", "gemini-undated", now), false);
   assert.equal(isOlderModel("llama_cpp", "gemini-old", now), false);
+});
+
+test("a custom gateway's live catalog marks only its own text-only model", async () => {
+  const connection = { id: "numes", baseUrl: "https://api.numes.ai/api/v1" };
+  const other = { id: "other", baseUrl: "https://other.example/v1" };
+  const key = providerLiveCatalogKey("custom", connection);
+  const otherKey = providerLiveCatalogKey("custom", other);
+  setProviderModelCatalog(
+    key,
+    [
+      { id: "deepseek/deepseek-v4.1-flash:free", input_modalities: ["text"] },
+      { id: "vision/model", input_modalities: ["text", "image"] },
+    ],
+    1,
+  );
+  try {
+    assert.equal(
+      providerModelSupportsVision("custom", "deepseek/deepseek-v4.1-flash:free", connection),
+      false,
+    );
+    assert.equal(providerModelSupportsVision("custom", "vision/model", connection), true);
+    assert.equal(
+      providerModelTakesMcpImages("custom", "deepseek/deepseek-v4.1-flash:free", connection),
+      false,
+    );
+    assert.equal(providerModelTakesMcpImages("custom", "vision/model", connection), true);
+    // Another custom connection keeps the registry default until its own catalog lands.
+    assert.equal(
+      providerModelSupportsVision("custom", "deepseek/deepseek-v4.1-flash:free", other),
+      null,
+    );
+    assert.equal(
+      providerModelTakesMcpImages("custom", "deepseek/deepseek-v4.1-flash:free", other),
+      true,
+    );
+  } finally {
+    clearProviderModelCatalog(key);
+    clearProviderModelCatalog(otherKey);
+  }
+  assert.equal(
+    providerModelSupportsVision("custom", "deepseek/deepseek-v4.1-flash:free", connection),
+    null,
+  );
 });
 
 test("NVIDIA NIM offers no reasoning control, since no request field reaches its models", () => {

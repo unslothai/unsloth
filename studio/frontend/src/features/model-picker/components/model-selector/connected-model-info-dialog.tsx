@@ -57,6 +57,7 @@ export function ConnectedModelInfoDialog({
   modelId,
   displayName,
   providerName,
+  providerId,
   providerType,
   apiType,
   baseUrl,
@@ -68,6 +69,7 @@ export function ConnectedModelInfoDialog({
   modelId: string;
   displayName: string;
   providerName: string;
+  providerId?: string | null;
   providerType: string;
   apiType?: ProviderApiType;
   baseUrl?: string | null;
@@ -77,9 +79,12 @@ export function ConnectedModelInfoDialog({
 }) {
   // The catalogue can land after this renders.
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
-  const entry = resolveModelCatalogEntry(providerType, modelId);
+  const connection =
+    providerId || baseUrl ? { id: providerId ?? "", baseUrl: baseUrl ?? "" } : undefined;
+  const entry = resolveModelCatalogEntry(providerType, modelId, connection);
   const marks = connectedModelMarks({
     providerType,
+    providerId,
     modelId,
     baseUrl,
     apiType,

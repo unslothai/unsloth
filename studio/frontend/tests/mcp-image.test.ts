@@ -9,6 +9,7 @@ import {
   imageFieldCandidates,
   mcpImageMappingsEnabled,
   modelVisibleMessage,
+  preferredImageEncoding,
   projectMcpServers,
   toolOnlyImages,
   unmappedImageFields,
@@ -100,6 +101,32 @@ test("mapping candidates are the top-level string fields", () => {
     ["image", "url"],
   );
   assert.deepEqual(imageFieldCandidates(undefined), []);
+});
+
+test("new mappings default to data URLs only for servers that document them", () => {
+  assert.equal(
+    preferredImageEncoding(
+      {
+        description: "Analyse an image.\nArgs:\n  image: Local file path, file:// URL, http(s) URL or data: URL.",
+        inputSchema: { type: "object", properties: { image: { type: "string" } } },
+      },
+      "image",
+    ),
+    "data_url",
+  );
+  assert.equal(
+    preferredImageEncoding(
+      {
+        description: "Look up an image in the index.",
+        inputSchema: {
+          type: "object",
+          properties: { imageBase64: { type: "string", description: "Raw base64 pixels" } },
+        },
+      },
+      "imageBase64",
+    ),
+    "base64",
+  );
 });
 
 test("the add list leaves out pairs that are already mapped", () => {

@@ -17,6 +17,7 @@ import { Switch } from "@/components/ui/switch";
 
 import {
   imageFieldCandidates,
+  preferredImageEncoding,
   unmappedImageFields,
   withImageField,
 } from "./api/mcp-image";
@@ -26,7 +27,11 @@ import {
   refreshMcpServerTools,
 } from "./api/mcp-servers-api";
 
-type Option = { tool: string; field: string };
+type Option = {
+  tool: string;
+  field: string;
+  encoding: McpImageInputMapping["encoding"];
+};
 
 export function McpImageMappings({
   serverId,
@@ -59,6 +64,7 @@ export function McpImageMappings({
           imageFieldCandidates(tool.inputSchema).map((field) => ({
             tool: tool.name,
             field,
+            encoding: preferredImageEncoding(tool, field),
           })),
         ),
       );
@@ -176,7 +182,7 @@ export function McpImageMappings({
                 disabled={disabled}
                 onValueChange={(index) => {
                   const option = addable[Number(index)];
-                  if (option) onChange(withImageField(value, option));
+                  if (option) onChange(withImageField(value, option, option.encoding));
                 }}
               >
                 <SelectTrigger

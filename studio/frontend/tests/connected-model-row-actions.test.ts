@@ -53,7 +53,7 @@ test("capabilities are keyed by the provider's own model id", () => {
   );
   assert.match(
     pickers,
-    /connectedModelMarks\(\{\s*providerType: model\.providerType,\s*modelId: providerModelId,\s*baseUrl,\s*apiType: externalApiTypeById\.get\(model\.providerId\),/,
+    /connectedModelMarks\(\{\s*providerType: model\.providerType,\s*providerId: model\.providerId,\s*modelId: providerModelId,\s*baseUrl,\s*apiType: externalApiTypeById\.get\(model\.providerId\),/,
   );
   assert.match(
     pickers,
@@ -64,7 +64,7 @@ test("capabilities are keyed by the provider's own model id", () => {
 test("modality comes from the resolvers the app already has", () => {
   assert.match(
     marks,
-    /providerModelSupportsVision\(providerType, modelId\) === true/,
+    /providerModelSupportsVision\(providerType, modelId, connection\) === true/,
   );
   assert.match(marks, /providerSupportsBuiltinImageGeneration\(/);
   assert.match(marks, /videoGen: false,/);

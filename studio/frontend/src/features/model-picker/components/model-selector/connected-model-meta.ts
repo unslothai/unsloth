@@ -18,13 +18,16 @@ export interface ConnectedModelMarks {
 /** `modelId` is the provider's own id, not the `external::` id. */
 export function connectedModelMarks(opts: {
   providerType: string | null | undefined;
+  providerId?: string | null;
   modelId: string | null | undefined;
   baseUrl?: string | null;
   apiType?: ProviderApiType;
 }): ConnectedModelMarks {
-  const { providerType, modelId, baseUrl, apiType } = opts;
+  const { providerType, providerId, modelId, baseUrl, apiType } = opts;
+  const connection =
+    providerId || baseUrl ? { id: providerId ?? "", baseUrl: baseUrl ?? "" } : undefined;
   // null is unknown, drawn as no badge.
-  const vision = providerModelSupportsVision(providerType, modelId) === true;
+  const vision = providerModelSupportsVision(providerType, modelId, connection) === true;
   return {
     capabilities: {
       vision,

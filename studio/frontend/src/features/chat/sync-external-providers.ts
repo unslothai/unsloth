@@ -719,16 +719,25 @@ export async function refreshProviderModelCatalogs(
   if (providers.length > 0) await refreshModelsDevCatalog(isCurrent);
   if (isCurrent && !isCurrent()) return;
   for (const provider of providers) {
-    const providerType = provider.providerType;
-    if (providerType !== "openrouter") continue;
-    const catalogKey = providerLiveCatalogKey(providerType, provider);
+    if (provider.decisionsOnly) continue;
+    const backendType =
+      provider.backendProviderType ??
+      toExternalBackendProviderType(provider.providerType) ??
+      provider.providerType;
+    if (backendType !== "openrouter" && backendType !== "custom") continue;
+    const catalogKey = providerLiveCatalogKey(provider.providerType, provider);
     const fetchedAt = providerModelCatalogFetchedAt(catalogKey);
     if (fetchedAt != null && Date.now() - fetchedAt < MODEL_CATALOG_TTL_MS) continue;
     try {
       const models = await listProviderModelCapabilities({
-        providerType,
+        providerType: backendType,
         providerId: provider.id,
         apiKey: "",
+        baseUrl: provider.baseUrl || null,
+        apiType:
+          provider.apiType === "responses" || provider.apiType === "chat_completions"
+            ? provider.apiType
+            : undefined,
       });
       if (isCurrent && !isCurrent()) return;
       if (models.length > 0) setProviderModelCatalog(catalogKey, models);

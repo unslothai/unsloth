@@ -282,6 +282,42 @@ def test_live_listing_answers_for_models_models_dev_does_not_list(monkeypatch):
     assert asyncio.run(_client("other-key").openrouter_model_inputs("fresh/vision")) is None
 
 
+def test_custom_gateway_model_inputs_use_exact_ids_and_one_listing(monkeypatch):
+    listing = {
+        "data": [
+            {
+                "id": "deepseek/deepseek-v4.1-flash:free",
+                "architecture": {"input_modalities": ["text"]},
+            },
+            {"id": "vision/model", "architecture": {"input_modalities": ["text", "image"]}},
+        ]
+    }
+    paths: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(200, json = listing)
+
+    monkeypatch.setattr(
+        ep_mod, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    )
+    monkeypatch.setattr(ep_mod, "_openrouter_catalog", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_catalog_locks", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_inputs_retry_at", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_refreshes", {})
+    client = ExternalProviderClient(
+        provider_type = "custom", base_url = "https://gw.example/v1", api_key = "k"
+    )
+    assert asyncio.run(client.model_input_modalities("deepseek/deepseek-v4.1-flash:free")) == [
+        "text"
+    ]
+    # A custom gateway id is exact: `:free` never falls back to a base model.
+    assert asyncio.run(client.model_input_modalities("vision/model:free")) is None
+    assert asyncio.run(client.model_input_modalities("vision/model")) == ["text", "image"]
+    assert paths == ["/v1/models"]
+    assert asyncio.run(client.openrouter_model_inputs("vision/model")) is None
+
+
 def test_a_stalled_listing_costs_one_timeout_not_one_per_turn(monkeypatch):
     """A refresh that times out serves the stale listing and backs off; with nothing cached the
     lookup backs off too, so the next tool turn does not wait again."""

@@ -105,13 +105,25 @@ def test_mandatory_only_reasoning_and_missing_fields():
     assert openrouter_model_capabilities({"name": "no id"}) is None
 
 
-def test_only_openrouter_is_mapped():
+def test_only_catalog_providers_are_mapped():
     assert provider_model_capabilities("openai", [_RAW_GPT]) == []
     assert [
         m["id"] for m in provider_model_capabilities("openrouter", [_RAW_GPT, "junk", _RAW_R1])
     ] == [
         "openai/gpt-5.5",
         "deepseek/deepseek-r1",
+    ]
+    assert [
+        m["id"] for m in provider_model_capabilities("custom", [_RAW_GPT, "junk", _RAW_R1])
+    ] == [
+        "openai/gpt-5.5",
+        "deepseek/deepseek-r1",
+    ]
+    from core.inference.provider_model_capabilities import catalog_lookup_ids
+
+    # Custom gateway ids keep their `:free` suffix; only OpenRouter strips variants.
+    assert catalog_lookup_ids("custom", "deepseek/deepseek-v4.1-flash:free") == [
+        "deepseek/deepseek-v4.1-flash:free"
     ]
 
 
@@ -144,10 +156,10 @@ def capability_route(monkeypatch):
         providers_route, "resolve_provider_api_key_or_400", lambda *a, **k: "sk-test"
     )
 
-    def call(provider_type: str):
+    def call(provider_type: str, base_url: str | None = None):
         return asyncio.run(
             providers_route.list_provider_model_capabilities(
-                ProviderModelsRequest(provider_type = provider_type),
+                ProviderModelsRequest(provider_type = provider_type, base_url = base_url),
                 _current_subject = "tester",
                 via_api_key = False,
             )
@@ -169,6 +181,35 @@ def test_route_maps_and_caches_the_openrouter_catalog(capability_route):
 def test_route_answers_empty_for_providers_without_a_capability_catalog(capability_route):
     assert capability_route("openai") == []
     assert _FakeClient.calls == 0
+
+
+def test_route_maps_custom_gateway_modalities(capability_route):
+    _FakeClient.raw = [
+        {"id": "deepseek/deepseek-v4.1-flash:free", "architecture": {"input_modalities": ["text"]}},
+        {
+            "id": "vision/model",
+            "architecture": {"input_modalities": ["text", "image"]},
+            "top_provider": {"context_length": 128000},
+        },
+    ]
+    mapped = capability_route("custom", "https://gw.example/v1")
+    assert mapped == [
+        {
+            "id": "deepseek/deepseek-v4.1-flash:free",
+            "input_modalities": ["text"],
+            "reasoning": None,
+            "max_output_tokens": None,
+            "supported_parameters": None,
+        },
+        {
+            "id": "vision/model",
+            "input_modalities": ["text", "image"],
+            "reasoning": None,
+            "max_output_tokens": None,
+            "supported_parameters": None,
+        },
+    ]
+    assert _FakeClient.calls == 1
 
 
 def test_route_surfaces_upstream_failure_when_nothing_is_cached(capability_route):

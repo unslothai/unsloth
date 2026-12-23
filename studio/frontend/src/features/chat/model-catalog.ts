@@ -239,12 +239,16 @@ function fromSnapshotEntry(entry: ModelCatalogSnapshotEntry): ModelCatalogEntry 
 type CatalogConnection = Pick<ExternalProviderConfig, "id" | "baseUrl">;
 
 export function providerLiveCatalogKey(providerType: string, connection?: CatalogConnection): string {
-  const baseUrl = connection?.baseUrl?.trim().replace(/\/+$/, "");
-  if (providerType !== "openrouter" || !connection || !baseUrl || baseUrl === "https://openrouter.ai/api/v1") {
-    return providerType;
+  const normalized = providerType.trim().toLowerCase();
+  if (!connection) return normalized;
+  const baseUrl = connection.baseUrl?.trim().replace(/\/+$/, "") ?? "";
+  // The official OpenRouter endpoint shares one public catalog; every gateway or custom
+  // connection can see a different model set, so key its catalog by the connection.
+  if (normalized === "openrouter" && (!baseUrl || baseUrl === "https://openrouter.ai/api/v1")) {
+    return normalized;
   }
-  // Two credentials on one gateway can see different models. An edited URL is a new target, too.
-  return JSON.stringify([providerType, connection.id, baseUrl]);
+  if (!baseUrl && normalized === "openrouter") return normalized;
+  return JSON.stringify([normalized, connection.id?.trim() ?? "", baseUrl]);
 }
 
 export function setProviderModelCatalog(
@@ -339,7 +343,20 @@ export function resolveModelCatalogEntry(
   if (candidates.length === 0) return null;
   hydrateLiveCatalog();
   const snapshot = snapshotNamespace(normalizedProvider);
-  const live = LIVE_CATALOG.get(providerLiveCatalogKey(normalizedProvider, connection))?.models;
+  const connectionKey = providerLiveCatalogKey(normalizedProvider, connection);
+  // An OpenRouter gateway or edited URL is its own target: never fall back to the public catalog.
+  const liveKeys =
+    connectionKey !== normalizedProvider && normalizedProvider !== "openrouter"
+      ? [connectionKey, normalizedProvider]
+      : [connectionKey];
+  let live: Readonly<Record<string, ModelCatalogEntry>> | undefined;
+  for (const key of liveKeys) {
+    const record = LIVE_CATALOG.get(key);
+    if (record) {
+      live = record.models;
+      break;
+    }
+  }
   if (live) {
     for (const candidate of candidates) {
       const entry = live[candidate];

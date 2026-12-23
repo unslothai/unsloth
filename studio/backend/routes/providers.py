@@ -71,6 +71,7 @@ from routes import github_copilot_auth
 from core.inference.model_catalog_snapshot import MODEL_CATALOG_CONTEXTS
 from core.inference.provider_model_capabilities import (
     catalog_lookup_ids,
+    listed_model_input_modalities,
     MODEL_CAPABILITY_PROVIDERS,
     MODELS_DEV_URL,
     models_dev_chat_models,
@@ -2014,6 +2015,7 @@ async def list_provider_models(
                 or m.get("context_length")
                 or m.get("context_window"),
                 owned_by = m.get("owned_by"),
+                input_modalities = listed_model_input_modalities(m),
                 capabilities = _model_capability_names(m),
             )
             for m in models

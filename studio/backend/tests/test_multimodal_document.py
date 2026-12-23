@@ -515,7 +515,7 @@ def test_build_external_messages_strips_input_document_when_provider_type_unknow
     assert "input_document" not in types, parts
 
 
-def test_build_external_messages_drops_input_document_for_non_vision_provider():
+def test_build_external_messages_replaces_input_document_with_placeholder_for_non_vision_provider():
     from models.inference import ChatMessage
     from routes.inference import _build_external_messages
 
@@ -534,4 +534,12 @@ def test_build_external_messages_drops_input_document_for_non_vision_provider():
         )
     ]
     out = _build_external_messages(msgs, supports_vision = False)
-    assert out == [{"role": "user", "content": "summarise"}]
+    assert out == [
+        {
+            "role": "user",
+            "content": (
+                "summarise\n\n"
+                "ERROR: Cannot read pdf (this model does not support pdf input). Inform the user."
+            ),
+        }
+    ]
