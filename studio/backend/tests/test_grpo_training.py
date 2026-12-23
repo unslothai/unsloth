@@ -1717,11 +1717,14 @@ def test_verl_rows_are_scored_against_their_ground_truth(column):
 def test_verl_ground_truth_is_the_last_choice():
     build = _grpo_module().build_prompt_dataset
     rows = _verl_rows(["4", "0"])
-    for name in ("answer", "solution", "label", "expected_answer"):
-        mapped, _, column = build(rows.add_column(name, ["1", "2"]), rewards = GSM8K_REWARDS)
-        assert (column, list(mapped["answer"])) == (name, ["1", "2"])
+    for name in ("ground_truth", "answer", "solution", "label", "expected_answer"):
+        rows = rows.add_column(name, ["1", "2"] if name != "ground_truth" else ["3", "4"])
+        mapped, _, column = build(rows, rewards = GSM8K_REWARDS)
+        assert (column, list(mapped["answer"])) == (name, rows[name][:])
+        rows = rows if name == "ground_truth" else rows.remove_columns(name)
     # Without a reward that needs an answer, the prompt stays as it was.
-    rows = _dataset([{"context": "c", "question": "q", "reward_model": {"ground_truth": "4"}}])
+    row = {"context": "c", "question": "q", "ground_truth": "4"}
+    rows = _dataset([{**row, "reward_model": {"ground_truth": "4"}}])
     mapped, _, column = build(rows, rewards = [{"type": "xml_format"}])
     assert column is None and mapped[0] == {"prompt": [{"role": "user", "content": "q"}]}
 
@@ -1731,6 +1734,9 @@ def test_verl_ground_truth_is_the_last_choice():
     [
         ({"answer": "4", "score": 1}, "4"),
         ({"target": 98, "numbers": [1, 2]}, "98"),
+        ({"ground_truth": ["4"], "style": "rule"}, "4"),
+        ({"ground_truth": {"target": ["Paris"]}, "style": "rule"}, "Paris"),
+        ({"ground_truth": {"target": 0, "numbers": None}}, "0"),
         ({"ground_truth": r"{1, 2}", "style": "rule"}, r"{1, 2}"),
         ({"ground_truth": "[0, 1]", "style": "rule"}, "[0, 1]"),
         ({"value": "first", "ground_truth": "4"}, "first"),
@@ -1750,6 +1756,10 @@ def test_a_dict_answer_gives_its_answer_field(cell, answer):
         {"style": "rule", "ground_truth": " "},
         {"style": "rule", "ground_truth": None},
         {"style": "rule", "ground_truth": {"inputs": ["1"], "outputs": ["2"]}},
+        {"style": "rule", "ground_truth": {"target": 98, "numbers": [1, 2]}},
+        {"style": "rule", "ground_truth": {"target": ["4", "four"]}},
+        {"style": "rule", "ground_truth": ["4", "four"]},
+        {"style": "rule", "ground_truth": []},
         {"style": "rule", "ground_truth": '{"inputs": ["1"], "outputs": ["2"]}'},
         {"style": "rule", "ground_truth": '[{"input": "1", "output": "2"}]'},
     ],
@@ -1765,6 +1775,41 @@ def test_rows_without_a_reference_stop_the_run(cell):
     assert "3 of 3 rows have no answer in column 'reward_model'" in error
     assert "always score 0 on numeric_match (" in error
     assert "row 1: {" in error and "\n" not in error
+
+
+@pytest.mark.parametrize(
+    "cells, answers",
+    [
+        (["4", "0", "5"], ["4", "0", "5"]),
+        ([4, 0, 5], ["4", "0", "5"]),
+        ([["4"], ["0"], ["5", "five"]], ["4", "0", ""]),
+        ([{"target": ["4"]}, {"target": ["0"]}, {"target": ["5", "five"]}], ["4", "0", ""]),
+        (["4", "0", '{"inputs": ["1"], "outputs": ["2"]}'], ["4", "0", ""]),
+    ],
+)
+def test_a_ground_truth_column_is_found_like_the_nested_one(cells, answers):
+    rows = _dataset([{"question": "q", "ground_truth": cell} for cell in cells])
+    nested = _dataset([{"question": "q", "reward_model": {"ground_truth": c}} for c in cells])
+    for data, column in ((rows, "ground_truth"), (nested, "reward_model")):
+        host = _prepare_harness()
+        info, held = host._prepare_grpo_dataset(data, _grpo(), eval_dataset = data)
+        assert list(info["dataset"]["answer"]) == list(held["answer"]) == answers
+        warnings = [p["warning"] for p in host.progress if "warning" in p]
+        assert len(warnings) == 2 * answers.count("")
+        assert all(f"1 of 3 rows have no answer in column '{column}'" in w for w in warnings)
+        assert all("row 3: " in w for w in warnings)
+
+
+def test_a_ground_truth_column_without_one_answer_is_not_picked():
+    grpo = _grpo_module()
+    for cell in (["4", "four"], {"inputs": ["1"]}, '{"inputs": ["1"]}', ""):
+        rows = _dataset([{"question": "q", "ground_truth": cell}])
+        with pytest.raises(grpo.GRPOConfigError, match = "none was found"):
+            grpo.build_prompt_dataset(rows, rewards = GSM8K_REWARDS)
+    # A column picked by hand keeps the first of several answers, as before.
+    rows = _dataset([{"question": "q", "ground_truth": ["4", "four"]}])
+    mapped, _, _ = grpo.build_prompt_dataset(rows, answer_column = "ground_truth")
+    assert mapped[0]["answer"] == "4"
 
 
 def test_blank_answers_are_reported_before_training():

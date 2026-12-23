@@ -60,12 +60,29 @@ def _completion_text(completion: Any) -> str:
     return "" if completion is None else str(completion)
 
 
+class _AutoReference(str):
+    """An automatic `ground_truth` column: only a cell with one answer counts, as in reward_model."""
+
+
+def _single_answer(value: Any) -> Any:
+    """A scalar answer, also as the only item of a list or of {"target": ...}; None for several or none."""
+    if isinstance(value, dict):
+        # Arrow fills the fields a row does not have with null.
+        fields = {key: field for key, field in value.items() if field is not None}
+        value = fields["target"] if list(fields) == ["target"] else None
+    if isinstance(value, (list, tuple)):
+        value = value[0] if len(value) == 1 else None
+    if not isinstance(value, (str, int, float)) or not str(value).strip():
+        return None
+    return None if _holds_json_dicts(value) else value
+
+
 def _nested_answer(value: Any) -> Any:
     """The answer inside a dict cell such as verl's {"style": "rule", "ground_truth": "4"}, or None."""
     for key in ("ground_truth", "answer", "target") if isinstance(value, dict) else ():
         answer = value.get(key)
-        if isinstance(answer, (str, int, float)) and str(answer).strip():
-            return None if _holds_json_dicts(answer) else answer
+        if answer is not None and str(answer).strip():
+            return _single_answer(answer)
     return None
 
 
@@ -80,8 +97,10 @@ def _holds_json_dicts(answer: Any) -> bool:
     return isinstance(cases, dict) or any(isinstance(case, dict) for case in cases)
 
 
-def _answer_text(value: Any) -> str:
+def _answer_text(value: Any, column: Any = None) -> str:
     """Rewards compare against the first non-blank answer, as SFT trains the first SQuAD answer."""
+    if isinstance(column, _AutoReference):
+        value = _single_answer(value)
     if isinstance(value, dict) and "content" not in value:
         answer = value.get("value", value.get("text"))
         value = _nested_answer(value) if answer is None else answer
@@ -584,6 +603,8 @@ def resolve_columns(
             names.append("answers")
         # Only for rewards that need it: an answer column also adds `context` to the prompt.
         if needs_answer_column(rewards):
+            if _single_answer((first_row or {}).get("ground_truth")) is not None:
+                names.append(_AutoReference("ground_truth"))
             if _nested_answer((first_row or {}).get("reward_model")) is not None:
                 names.append("reward_model")
         answer = next((c for c in names if c != prompt), None)
@@ -979,7 +1000,7 @@ def build_prompt_dataset(
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
-            out["answer"] = _answer_text(example[answer_col])
+            out["answer"] = _answer_text(example[answer_col], answer_col)
         elif answer_from_messages:
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         return out
@@ -1016,9 +1037,14 @@ def check_answers(
     blank = pc.sum(pc.equal(pc.utf8_trim_whitespace(mapped.data.column("answer")), "")).as_py()
     if not blank:
         return None
-    text = _final_assistant if answer_col == prompt_col else _answer_text
+
+    def text(cell):
+        if answer_col == prompt_col:
+            return _final_assistant(cell) or ""
+        return _answer_text(cell, answer_col)
+
     cells = enumerate(row[answer_col] for row in dataset.select_columns([answer_col]))
-    row, cell = next((i, c) for i, c in cells if not (text(c) or "").strip())
+    row, cell = next((i, c) for i, c in cells if not text(c).strip())
     cell = repr(cell)
     message = (
         f"{blank:,} of {len(mapped):,} rows have no answer in column {answer_col!r}, so they "
