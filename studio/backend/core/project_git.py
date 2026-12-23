@@ -533,7 +533,7 @@ def _hidden(path: str) -> bool:
     return any(_hidden_name(part) for part in path.split("/"))
 
 
-def _left_out(repo: Repo, status: _Status) -> tuple[list[str], list[str]]:
+def _left_out(repo: Repo, status: _Status) -> tuple[list[str], list[str], list[str]]:
     large, secret = [], []
     for path in status.new:
         if status.files[path] == "deleted" or _hidden(path):
@@ -544,7 +544,14 @@ def _left_out(repo: Repo, status: _Status) -> tuple[list[str], list[str]]:
         with suppress(OSError):
             if os.lstat(os.path.join(repo.root, path)).st_size > LARGE_FILE_BYTES:
                 large.append(path)
-    return sorted(large), sorted(secret)
+    sources = []
+    if status.head and (large or secret) and "deleted" in status.files.values():
+        # Or the commit would delete a renamed file and leave out its new name.
+        args = ("diff", *project_files._DIFF_FLAGS, "-M", "--diff-filter=R", "--name-status", "-z")
+        fields = _run(repo, *args, "HEAD", "--").out.decode("utf-8", "surrogateescape").split("\0")
+        left = {*large, *secret}
+        sources = [old for old, new in zip(fields[1::3], fields[2::3]) if new in left]
+    return sorted(large), sorted(secret), sources
 
 
 def _expect(repo: Repo, status: _Status, head: Optional[str]) -> None:
@@ -708,7 +715,7 @@ def state(root: str) -> dict:
     ).text.partition("/")[2]
     if known and not status.upstream:
         behind = incoming
-    large, secret = _left_out(repo, status)
+    large, secret, sources = _left_out(repo, status)
     return {
         "branch": branch,
         "head": status.head,
@@ -727,7 +734,7 @@ def state(root: str) -> dict:
         "hidden": sum(_hidden(path) for path in status.files),
         "large": large[: project_files.CHANGES_MAX],
         "secret": secret[: project_files.CHANGES_MAX],
-        "leftOut": len(large) + len(secret),
+        "leftOut": len(large) + len(secret) + len(sources),
         "hooks": _hooks(repo),
         "identity": _has_identity(repo),
         "worktree": repo.linked,

@@ -185,6 +185,9 @@ def test_secrets_and_large_files_wait_to_be_picked(repo, monkeypatch):
     repo.commit(".env", "big.bin")
     repo.write({".env": "y\n"})
     assert repo.commit()["files"] == 1
+    repo.git("mv", "b.txt", "b.pem")
+    assert repo.state["leftOut"] == 3 + 2
+    refused("nothing", repo.commit)
 
 
 def test_a_commit_does_not_read_unchanged_files_again(repo):
