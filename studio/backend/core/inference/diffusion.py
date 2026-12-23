@@ -15978,7 +15978,13 @@ class DiffusionBackend:
                     # Before placement, so offload hooks wrap the fp32 forward.
                     from .diffusion_te_fp32 import apply_te_fp32
 
-                    apply_te_fp32(pipe, family = fam, te_quant = te_quant, logger = logger)
+                    apply_te_fp32(
+                        pipe,
+                        family = fam,
+                        te_quant = te_quant,
+                        device = getattr(target, "device", None),
+                        logger = logger,
+                    )
                     # An explicit encoder mode that engaged nothing or partially must fail like the transformer.
                     if (
                         (te_quant is None or te_outcome.partial)
