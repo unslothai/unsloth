@@ -7716,9 +7716,8 @@ def stage_minimax_h3_image_downloads(
     te_primary: list[tuple[str, str]] = []
     te_aux: list[tuple[str, str]] = []
     if include_te:
-        if not plan.te_kept_on_host:
-            _announce(on_te_source, "deferred")
-        elif te_scheme == "int8":
+        # also where RAM is short and each prompt loads the encoder: its first image must not download 27 GB
+        if te_scheme == "int8":
             int8_te_repo = h3_te_quant_source("int8")
             int8_te_file = h3_te_quant_filename("int8")
             if int8_te_repo and int8_te_file:
