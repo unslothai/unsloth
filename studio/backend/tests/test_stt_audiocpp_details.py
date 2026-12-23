@@ -401,10 +401,12 @@ def test_callers_prompt_and_options_reach_nemotron_transcribe(fake, side, source
     ]
 
 
-def test_nemotron_transcribe_without_options_answers_text_alone(fake, side, source):
-    result = side.transcribe(source.read_bytes(), TRANSCRIBE, "en", prompt = "form")
-    (body,) = fake.bodies
-    assert body["text"] == "form" and "options" not in body
+def test_a_plain_prompt_is_a_hint_and_never_replaces_an_instruction(fake, side, source):
+    side.transcribe(source.read_bytes(), QWEN3, "en", prompt = "Unsloth, GGUF")
+    result = side.transcribe(source.read_bytes(), TRANSCRIBE, "en", prompt = "Unsloth, GGUF")
+    hinted, body = fake.bodies
+    assert hinted["text"] == "Unsloth, GGUF"
+    assert "text" not in body and "options" not in body
     assert not {"segments", "words", "speaker_turns"} & set(result)
 
 

@@ -96,6 +96,9 @@ _TIMESTAMP_OPTIONS = {
     "qwen3_asr.preserve_punctuation": "true",
 }
 
+# Elsewhere a prompt replaces the instruction: Nemotron given "Unsloth, GGUF" describes the audio.
+_PROMPT_HINT_FAMILIES = frozenset({"qwen3_asr", "vibevoice_asr"})
+
 # MOSS fails outright at max_tokens (default 5120, ~14 min of speech); audio.cpp refuses prompt + max_tokens
 # past the 131,072 context (prompt = 12.5 audio tokens/s + a time marker every 5 s).
 _MOSS_FAMILY = "moss_transcribe_diarize"
@@ -1076,6 +1079,8 @@ class AudioCppSttSidecar:
             self._ensure_model_downloaded(entry)
         rate, duration = _wav_rate_and_duration(Path(path))
         options = dict(options or {})
+        if entry.family not in _PROMPT_HINT_FAMILIES:
+            prompt = None
         # The server reads a prompt from "text"; a strict spec refuses it as an option.
         if "prompt" not in (entry.request_keys or ()):
             prompt = options.pop("prompt", None) or prompt
