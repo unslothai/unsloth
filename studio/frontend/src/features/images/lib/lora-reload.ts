@@ -36,8 +36,6 @@ export interface LoraBakeStatus {
   transformer_quant?: string | null;
   supports_lora?: boolean;
   baked_lora_specs?: Array<{ id: string; weight: number }> | null;
-  /** MiniMax-H3-Image merged its LoRAs into the released model: their weights are fixed too. */
-  lora_weights_fixed?: boolean;
   /** Tensor-parallel shards run adapters per request: nothing is baked at load. */
   tp_lora?: boolean;
 }
@@ -75,8 +73,7 @@ export function loraReloadReason(
   const picks = activePicks(loras);
   const baked = status.baked_lora_specs.filter((s) => s && s.id && s.weight !== 0);
   const h3 = (status.family ?? "").trim().toLowerCase() === H3_IMAGE_FAMILY;
-  // An older backend does not send the field and always merges.
-  if (h3 && status.lora_weights_fixed !== false) {
+  if (h3) {
     // Merged into the weights: the selection AND weights are fixed for the load.
     const key = (l: LoraPick) => `${l.id}\u0000${l.weight}`;
     const want = picks.map(key).sort();

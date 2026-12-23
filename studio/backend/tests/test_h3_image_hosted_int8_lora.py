@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image LoRAs beside the hosted int8 DiT, without the released 66 GB shards."""
+"""MiniMax-H3-Image LoRAs merged into the hosted int8 DiT, without the released 66 GB shards."""
 
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ from _torchao_installed import needs_torchao  # noqa: E402
 from core.inference import diffusion_comfy_quant as cq  # noqa: E402
 from core.inference import diffusion_minimax_h3_image as h3i  # noqa: E402
 from core.inference.diffusion import DiffusionBackend  # noqa: E402
-from core.inference.diffusion_minimax_h3_image_lora import attach, side_loras, split  # noqa: E402
 from core.inference.diffusion_convrot import (  # noqa: E402
     build_convrot_hadamard,
     quantize_convrot_int8_weight,
@@ -190,7 +189,7 @@ def release(tmp_path_factory):
 
 @needs_torchao
 @pytest.mark.parametrize("make", [_studio, _ai_toolkit, _modulation])
-def test_a_load_puts_the_lora_beside_the_hosted_int8_weights(release, monkeypatch, tmp_path, make):
+def test_a_load_merges_the_lora_into_the_hosted_dit(release, monkeypatch, tmp_path, make):
     root, te = release
     model, dense = _hosted_dit()
     fetched = []
@@ -230,129 +229,16 @@ def test_a_load_puts_the_lora_beside_the_hosted_int8_weights(release, monkeypatc
     assert tuple(h3i.H3_IMAGE_DENSE_DIT_PATTERNS) not in fetched
     assert pipe._unsloth_h3_report.layout == "hosted_prequant"
     deltas = h3i.native_lora_deltas(
-        h3i.read_lora_deltas([(path, 1.0)]),
+        h3i.read_lora_deltas([(path, 0.5)]),
         int(CFG["num_attention_heads"]),
         int(CFG["attention_head_dim"]),
     )
-    side = side_loras(pipe.transformer)
-    assert pipe._unsloth_h3_lora_layers == len(deltas) == len(side.seats) == 4
+    assert pipe._unsloth_h3_lora_layers == len(deltas) == 4
     for name, weight in dense.items():
-        # the int8 weights are the file's: a merge would round them again
-        layer = pipe.transformer.get_submodule(name)
-        base = getattr(split(layer)[0], "inner", split(layer)[0])
-        assert (_unrotated(base) - weight).norm() / weight.norm() < 0.01, name
-        if name not in deltas:
-            assert layer is split(layer)[0]
-            continue
-        x = torch.randn(2, 3, base.in_features, dtype = torch.bfloat16)
-        delta = sum(s * b @ a for a, b, s in deltas[name])
-        for strength in (0.5, 0.0, -1.0):
-            side.set_weights([strength])
-            y = torch.zeros(2, 3, base.out_features, dtype = torch.bfloat16)
-            want = x.float() @ (delta * strength).T
-            got = layer.add(x, y).float()
-            assert (got - want).norm() <= 0.02 * want.norm(), (name, strength)
-            assert strength or split(layer)[1] is None  # 0: the plain layer, bit for bit
-
-
-def _dit_with(loras, weights):
-    dit, _dense = _hosted_dit()
-    heads, dim = int(CFG["num_attention_heads"]), int(CFG["attention_head_dim"])
-    deltas = [h3i.native_lora_deltas(h3i.read_lora_deltas([(p, 1.0)]), heads, dim) for p in loras]
-    attach(dit, deltas, weights, "cpu")
-    return dit, side_loras(dit)
-
-
-@needs_torchao
-def test_two_loras_add_up_and_a_bad_file_leaves_the_model_alone(tmp_path):
-    one, two = _studio(tmp_path / "one.safetensors"), _ai_toolkit(tmp_path / "two.safetensors")
-    dit, side = _dit_with([one, two], [0.5, 0.25])
-    layer = dit.get_submodule("transformer_blocks.0.attn.to_q")
-    x = torch.randn(4, HIDDEN, dtype = torch.bfloat16)
-    out = lambda: layer.add(x, torch.zeros(4, ATTN, dtype = torch.bfloat16)).float()  # noqa: E731
-    both = out()
-    side.set_weights([0.5, 0.0])
-    first = out()
-    side.set_weights([0.0, 0.25])
-    assert (first + out() - both).norm() <= 0.02 * both.norm()
-    plain, _dense = _hosted_dit()
-    before = [type(m) for m in plain.modules()]
-    terms = [(torch.zeros(4, 7), torch.zeros(ATTN, 4), 1.0)]
-    good = {
-        "transformer_blocks.0.attn.to_out.0": [(torch.zeros(4, ATTN), torch.zeros(HIDDEN, 4), 1.0)]
-    }
-    for name in ("to_q", "nothing"):
-        wrong = {f"transformer_blocks.0.attn.{name}": terms}
-        with pytest.raises(ValueError):
-            attach(plain, [good, wrong], [1.0, 1.0], "cpu")
-        assert [type(m) for m in plain.modules()] == before and side_loras(plain) is None
-
-
-@needs_torchao
-def test_a_fused_qkv_layer_takes_the_three_parts(tmp_path):
-    path = _ai_toolkit(tmp_path / "x.safetensors")  # one A for q, k and v
-    parts, _side = _dit_with([path], [1.0])
-    dit, _dense = _hosted_dit()
-    attn = dit.transformer_blocks[0].attn
-    attn.to_qkv = torch.nn.Linear(HIDDEN, 3 * ATTN, bias = False)
-    attn.fused_projections = True
-    heads, dim = int(CFG["num_attention_heads"]), int(CFG["attention_head_dim"])
-    attach(
-        dit, [h3i.native_lora_deltas(h3i.read_lora_deltas([(path, 1.0)]), heads, dim)], [1.0], "cpu"
-    )
-    x = torch.randn(4, HIDDEN, dtype = torch.bfloat16)
-    zero = lambda n: torch.zeros(4, n, dtype = torch.bfloat16)  # noqa: E731
-    want = torch.cat(
-        [
-            split(parts.get_submodule(f"transformer_blocks.0.attn.{n}"))[0] is not None
-            and parts.get_submodule(f"transformer_blocks.0.attn.{n}").add(x, zero(ATTN))
-            if n in ("to_q", "to_k", "to_v")
-            and hasattr(parts.get_submodule(f"transformer_blocks.0.attn.{n}"), "add")
-            else zero(ATTN)
-            for n in ("to_q", "to_k", "to_v")
-        ],
-        dim = -1,
-    )
-    assert want.any() and torch.equal(attn.to_qkv.add(x, zero(3 * ATTN)), want)
-    assert attn.to_qkv._terms[0].shape[1] == 4  # the shared A is kept once
-
-
-@pytest.mark.parametrize("beside", [True, False])
-def test_another_strength_needs_no_reload_only_when_the_lora_is_beside_the_weights(
-    monkeypatch, beside
-):
-    from core.inference.diffusion import _lora_weights_fixed
-    from core.inference.diffusion_lora import LoraReloadRequiredError
-
-    calls = []
-    side = types.SimpleNamespace(set_weights = calls.append) if beside else None
-    dit = types.SimpleNamespace(_unsloth_h3_side_loras = side)
-    now = (("a", "/a", 0.8), ("b", "/b", 0.5))
-    pipe = types.SimpleNamespace(transformer = dit, _unsloth_loras = now, _unsloth_loras_baked = True)
-    state = types.SimpleNamespace(
-        pipe = pipe, family = types.SimpleNamespace(name = "minimax-h3-image"), hf_token = None
-    )
-    backend = DiffusionBackend.__new__(DiffusionBackend)
-    monkeypatch.setattr(
-        backend,
-        "_resolve_lora_set",
-        lambda specs, **_k: tuple((i, f"/{i}", w) for i, w in specs),
-        raising = False,
-    )
-    check = lambda specs: backend._check_h3_image_loras(state, specs, pipe._unsloth_loras, None)  # noqa: E731
-    assert _lora_weights_fixed(state) is not beside
-    check([("a", 0.8), ("b", 0.5)])
-    assert not calls
-    if not beside:
-        with pytest.raises(LoraReloadRequiredError):
-            check([("a", 0.4), ("b", 0.5)])
-        return
-    check([("b", 0.2)])
-    check([])
-    assert calls == [[0.0, 0.2], [0.0, 0.0]]
-    assert pipe._unsloth_loras == (("a", "/a", 0.0), ("b", "/b", 0.0))
-    with pytest.raises(LoraReloadRequiredError):
-        check([("c", 1.0)])
+        module = pipe.transformer.get_submodule(name)
+        module = getattr(module, "inner", module)
+        want = weight + sum(s * b @ a for a, b, s in deltas.get(name, []))
+        assert (_unrotated(module) - want).norm() / want.norm() < 0.02, name
 
 
 @pytest.mark.parametrize("downloaded", [True, False])
@@ -401,7 +287,7 @@ def test_the_download_plan_prices_what_the_load_fetches(
 def test_a_lora_renders_the_same_with_the_text_encoder_on_a_second_card(
     tmp_path, tmp_path_factory, monkeypatch
 ):
-    """The LoRA stays on the DiT's card, so the encoder's card does not matter to it."""
+    """The LoRA is in the DiT's weights before anything is placed, so the encoder's card does not matter to it."""
     import test_h3_image_encoder_card as cards
 
     rel, te = cards.release.__wrapped__(tmp_path_factory)

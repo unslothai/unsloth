@@ -53,7 +53,6 @@ def _eligible(module: Any) -> bool:
 def _ready(ff: Any) -> bool:
     """Per call: the fused path skips ``SwiGLU.forward``, the Dropouts and the down projection's own forward."""
     from . import diffusion_int8_gemm as gemm
-    from .diffusion_minimax_h3_image_lora import split
 
     net = ff.net
     act = net[0]
@@ -64,7 +63,7 @@ def _ready(ff: Any) -> bool:
             return False
         if gemm._hooked(drop):
             return False
-    rec = gemm._swapped_rec(split(net[2])[0])
+    rec = gemm._swapped_rec(net[2])
     return rec is not None and bool(rec[2]) and rec[1] == 256
 
 
@@ -73,20 +72,16 @@ def _forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
     if args or kwargs or not _ready(self):
         return stock(self, hidden_states, *args, **kwargs)
     from . import diffusion_int8_gemm as gemm
-    from .diffusion_minimax_h3_image_lora import split
 
     net = self.net
-    down, loras = split(net[2])
     act = net[0]
     y = act.proj(hidden_states)
     half = y.shape[-1] // 2
     # SwiGLU.forward: value, gate = proj(x).chunk(2) -> value * silu(gate)
-    out = gemm.producer_linear(down, None, y[..., half:], y[..., :half])
+    out = gemm.producer_linear(net[2], None, y[..., half:], y[..., :half])
     if out is None:
         out = net[2](net[1](y[..., :half] * act.activation(y[..., half:])))
     else:
-        if loras is not None:
-            out = loras.add(y[..., :half] * act.activation(y[..., half:]), out)
         if not _thread_compiling():
             _CALLS[0] += 1
     for extra in list(net)[3:]:

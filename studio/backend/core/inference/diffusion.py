@@ -762,20 +762,6 @@ def _lora_file_sigs(loras: Any) -> Optional[dict]:
     return sigs
 
 
-def _rescaled_baked_set(current: Any, desired: Any) -> tuple[tuple, bool]:
-    """(the loaded adapters at the requested weights, whether the request names one the load did not). Requests drop
-    zero-weight rows, so ``desired`` is the active subset. Match by file: names are deduplicated per resolved set, so a
-    subset can rename an adapter. Omitted adapters run at 0."""
-    wanted: dict[str, list[float]] = {}
-    for _n, path, weight in desired:
-        wanted.setdefault(path, []).append(weight)
-    updated = tuple(
-        (name, path, wanted[path].pop(0) if wanted.get(path) else 0.0)
-        for (name, path, _w) in current
-    )
-    return updated, any(wanted.values())
-
-
 def _lora_weights_only_change(state: Any, pipe: Any, current: Any, desired: Any) -> bool:
     """Same adapter names and files in the same order, each file unchanged on disk since its load, and no
     block-streamed graph: ``set_adapters`` alone then reaches the scales a full reload would set."""
@@ -1419,18 +1405,6 @@ def _baked_lora_specs(pipe: Any) -> list:
     if not getattr(pipe, "_unsloth_loras_baked", False):
         return []
     return [{"id": i, "weight": w} for (i, w) in getattr(pipe, _BAKED_LORA_SPECS_ATTR, ()) or ()]
-
-
-def _lora_weights_fixed(state: Any) -> bool:
-    """MiniMax-H3-Image with LoRAs merged into the released DiT: another weight needs a reload."""
-    if getattr(getattr(state, "family", None), "name", None) != MINIMAX_H3_IMAGE_FAMILY_NAME:
-        return False
-    from .diffusion_minimax_h3_image_lora import side_loras
-
-    pipe = state.pipe
-    return bool(getattr(pipe, "_unsloth_loras_baked", False)) and (
-        side_loras(getattr(pipe, "transformer", None)) is None
-    )
 
 
 # Every load's requested (id, weight) pairs; a dense build applies them per generation.
@@ -16900,7 +16874,8 @@ class DiffusionBackend:
                 # /v1/images/generations reads these back; an empty set is refused (merge cannot be undone).
                 _record_baked_lora_specs(pipe, loras)
                 logger.info(
-                    "diffusion.lora_bake: %d adapter(s) in the MiniMax-H3-Image DiT", len(baked)
+                    "diffusion.lora_bake: %d adapter(s) merged into the MiniMax-H3-Image DiT",
+                    len(baked),
                 )
             report = pipe._unsloth_h3_report
             plan = report.plan
@@ -19697,13 +19672,10 @@ class DiffusionBackend:
     def _check_h3_image_loras(
         self, state: Any, specs: list, current: tuple, cancel: threading.Event
     ) -> None:
-        """The hosted int8 DiT keeps its adapters beside the weights: their weights change here, 0 is the plain model.
-        The released DiT has them merged in (before quantization), so there a render runs exactly the set the load
-        named; what needs a reload is refused as a 400."""
+        """MiniMax-H3-Image merges its adapters into the DiT weights at load (before quantization), so a render
+        runs exactly the set the load named; any other selection or weight is a reload, refused here as a 400."""
         if not specs and not current:
             return
-        from .diffusion_minimax_h3_image_lora import side_loras
-
         desired = (
             self._resolve_lora_set(
                 specs,
@@ -19716,22 +19688,10 @@ class DiffusionBackend:
         )
         if tuple(desired) == tuple(current):
             return
-        side = side_loras(getattr(state.pipe, "transformer", None))
-        if side is None:
-            raise LoraReloadRequiredError(
-                "MiniMax-H3-Image merges LoRA adapters into its weights when the model loads, so the LoRA selection "
-                "and weights are fixed for this load. " + LORA_RELOAD_REMEDY
-            )
-        updated, added = _rescaled_baked_set(current, desired)
-        if added:
-            raise LoraReloadRequiredError(
-                "The LoRA selection adds adapters MiniMax-H3-Image was not loaded with. "
-                + LORA_RELOAD_REMEDY
-            )
-        if updated == tuple(current):
-            return
-        side.set_weights([weight for _name, _path, weight in updated])
-        state.pipe._unsloth_loras = updated
+        raise LoraReloadRequiredError(
+            "MiniMax-H3-Image merges LoRA adapters into its weights when the model loads, so the LoRA selection "
+            "and weights are fixed for this load. " + LORA_RELOAD_REMEDY
+        )
 
     def _fuse_constant_loras(self, state: Any, pipe: Any) -> None:
         """Fold an unchanged LoRA set into a resident dense denoiser (diffusion_lora_fuse); any failure stays unfused.
@@ -19831,8 +19791,16 @@ class DiffusionBackend:
             hf_token = state.hf_token,
             cancel = cancel,
         )
-        updated, added = _rescaled_baked_set(current, desired)
-        if added:
+        # Requests drop zero-weight rows, so ``desired`` is the active subset of the bake. Match by file: names
+        # are deduplicated per resolved set, so a subset can rename an adapter. Omitted adapters run at 0.
+        wanted: dict[str, list[float]] = {}
+        for _n, path, weight in desired:
+            wanted.setdefault(path, []).append(weight)
+        updated = tuple(
+            (name, path, wanted[path].pop(0) if wanted.get(path) else 0.0)
+            for (name, path, _w) in current
+        )
+        if any(wanted.values()):
             raise LoraReloadRequiredError(
                 f"The LoRA selection adds adapters this {_quant_build_label(state)} build was not loaded with, and "
                 "a quantized transformer takes adapters only when it loads. " + LORA_RELOAD_REMEDY
@@ -23407,7 +23375,6 @@ class DiffusionBackend:
             "digest_gates": _digest_gate_status(),
             "baked_loras": _baked_lora_names(state.pipe),
             "baked_lora_specs": _baked_lora_specs(state.pipe),
-            "lora_weights_fixed": _lora_weights_fixed(state),
             "lora_fuse": lora_fuse_status(state.pipe),
             "load_lora_specs": _load_lora_specs(state.pipe),
             "multi_gpu": self._multi_gpu_status(state.pipe),
