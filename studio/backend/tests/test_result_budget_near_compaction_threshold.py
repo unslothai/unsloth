@@ -46,7 +46,11 @@ def _tool(name):
     return {**_WEB_SEARCH_TOOL, "function": {**_WEB_SEARCH_TOOL["function"], "name": name}}
 
 
-def _call(name, arguments, call_id = "call_0"):
+def _call(
+    name,
+    arguments,
+    call_id = "call_0",
+):
     return _sse(
         {
             "tool_calls": [
@@ -60,7 +64,14 @@ def _call(name, arguments, call_id = "call_0"):
     )
 
 
-def _run(monkeypatch, *, spent, output, messages = None, max_tokens = _CTX):
+def _run(
+    monkeypatch,
+    *,
+    spent,
+    output,
+    messages = None,
+    max_tokens = _CTX,
+):
     received: list[object] = []
     payloads: list[dict] = []
 
