@@ -24,7 +24,7 @@ def _alive(pid: int) -> bool:
         return False
     try:
         with open(f"/proc/{pid}/stat") as stat:
-            return stat.read().split()[2] not in ("Z", "X", "x")  # X: being reaped
+            return stat.read().split()[2] not in ("Z", "X", "x")
     except ProcessLookupError:
         return False
     except OSError:

@@ -90,7 +90,7 @@ def _pid_alive(pid):
         stat = Path(f"/proc/{pid}/stat").read_text()
     except (FileNotFoundError, ProcessLookupError):
         return False
-    return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X", "x")  # X: being reaped
+    return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X", "x")
 
 
 @posix_only

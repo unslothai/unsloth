@@ -92,8 +92,7 @@ def _stat(pid):
 
 
 def _alive(pid, started = None):
-    """Running, not a zombie (Z) and not one being reaped, which reads X for a moment after Z. With `started`, a
-    reused pid (another start time) counts as gone."""
+    """Alive: not a zombie (Z) or being reaped (X); with `started`, a reused pid counts as gone."""
     stat = _stat(pid)
     return (
         stat is not None
