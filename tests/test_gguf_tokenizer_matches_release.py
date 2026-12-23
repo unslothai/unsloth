@@ -58,6 +58,7 @@ def _load(
     merges = (),
     special = (),
     arch = "llama",
+    hub = None,
     **extra,
 ):
     if not merges:  # a GGUF array needs an entry
@@ -82,7 +83,7 @@ def _load(
     if pre is not None:
         kv["tokenizer.ggml.pre"] = pre
     _write(folder / "tok.gguf", kv)
-    return _gguf_load.load_gguf_tokenizer_if_missing(str(folder), "tok.gguf")
+    return _gguf_load.load_gguf_tokenizer_if_missing(str(folder), "tok.gguf", **(hub or {}))
 
 
 def _cut(tokenizer, text):
@@ -194,6 +195,18 @@ def test_an_unknown_pre_tokenizer_keeps_the_nfc_flag_of_the_file(tmp_path, monke
     tokenizer = _load(tmp_path, "brand-new", tokenizer__ggml__normalizer__nfc = True, **BASE)
     ids = lambda text: tokenizer(text, add_special_tokens = False)["input_ids"]
     assert ids("cafe\u0301") == ids("caf\u00e9")
+
+
+def test_the_original_rules_are_read_from_the_given_cache_dir(tmp_path, monkeypatch):
+    snapshot = tmp_path / "hub" / "models--some--Original" / "snapshots" / ("0" * 40)
+    snapshot.mkdir(parents = True)
+    _original(snapshot / "tokenizer.json", _alphabet() + ["x-y", "~~"])
+    refs = tmp_path / "hub" / "models--some--Original" / "refs"
+    refs.mkdir()
+    (refs / "main").write_text("0" * 40)
+    hub = {"cache_dir": str(tmp_path / "hub"), "local_files_only": True}
+    tokenizer = _load(tmp_path, "brand-new", words = ["x-y"], hub = hub, **BASE)
+    assert _cut(tokenizer, "X-Y1") == ["x-y", "1"]
 
 
 def test_the_rules_are_scoped(tmp_path):

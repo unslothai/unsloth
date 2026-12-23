@@ -374,7 +374,7 @@ def load_gguf_tokenizer_if_missing(
     if local_files_only:
         hub_kwargs["local_files_only"] = True
     try:
-        with _gguf_tokenizer_scope(model_name, token, local_files_only):
+        with _gguf_tokenizer_scope(model_name, token, local_files_only, cache_dir):
             tokenizer = AutoTokenizer.from_pretrained(
                 model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
             )
@@ -387,7 +387,7 @@ def load_gguf_tokenizer_if_missing(
         if scope is None:
             raise
         try:
-            with scope, _gguf_tokenizer_scope(model_name, token, local_files_only):
+            with scope, _gguf_tokenizer_scope(model_name, token, local_files_only, cache_dir):
                 tokenizer = AutoTokenizer.from_pretrained(
                     model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
                 )
@@ -409,13 +409,20 @@ def cache_original_tokenizer(gguf_path, token = None):
         pass
 
 
-def _gguf_tokenizer_scope(repo, token, local_files_only):
+def _gguf_tokenizer_scope(
+    repo,
+    token,
+    local_files_only,
+    cache_dir = None,
+):
     import contextlib
 
     scope = contextlib.ExitStack()
     try:
         gguf_packed = _gguf_packed()
-        scope.enter_context(gguf_packed._gguf_tokenizer_hub(repo, token, local_files_only))
+        scope.enter_context(
+            gguf_packed._gguf_tokenizer_hub(repo, token, local_files_only, cache_dir)
+        )
         scope.enter_context(gguf_packed._extra_gguf_tokenizer_overrides())
     except Exception:
         pass

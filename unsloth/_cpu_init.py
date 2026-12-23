@@ -663,6 +663,7 @@ def _cpu_from_pretrained(
             kwargs.get("model_name", args[0] if args else None),
             kwargs.get("token"),
             kwargs.get("local_files_only"),
+            kwargs.get("cache_dir"),
         )
     with packed_load or contextlib.nullcontext(), tokenizer_overrides, tokenizer_hub, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)

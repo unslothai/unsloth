@@ -3389,9 +3389,15 @@ def _gguf_tokenizer_hub(
     repo,
     token = None,
     local_files_only = False,
+    cache_dir = None,
 ):
     reset = _GGUF_TOKENIZER_HUB.set(
-        {"repo": repo, "token": token, "local_files_only": bool(local_files_only)}
+        {
+            "repo": repo,
+            "token": token,
+            "local_files_only": bool(local_files_only),
+            "cache_dir": cache_dir,
+        }
     )
     try:
         yield
@@ -3743,6 +3749,7 @@ def _original_tokenizers(metadata, path):
                     repo,
                     "tokenizer.json",
                     token = hub.get("token"),
+                    cache_dir = hub.get("cache_dir"),
                     local_files_only = hub.get("local_files_only", False),
                 ),
             )
