@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A repeated load with every file on disk asks the Hub nothing; anything that changed goes online again."""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,7 +28,6 @@ OLD, NEW = "a" * 40, "b" * 40
 
 @pytest.fixture
 def hub(monkeypatch, tmp_path):
-    """A Hub with one repo, a cache that holds its one file, and a log of what was asked."""
     state = types.SimpleNamespace(
         sha = OLD,
         etag = "e" * 64,
@@ -96,8 +93,6 @@ def hub(monkeypatch, tmp_path):
 
 
 class _Backend:
-    """The state the real backends publish at the end of ``_run_load``."""
-
     def __init__(
         self,
         cache,
@@ -115,7 +110,7 @@ class _Backend:
         self.listing = hub_reachability.model_info(HfApi(), REPO, files_metadata = True, token = None)
         self.path = hf_hub_download(REPO, FILE, cache_dir = str(self.cache))
         if self.fails:
-            return  # the backends keep the error in _loading
+            return
         self._loading, self._state = None, object()
 
 
@@ -136,14 +131,14 @@ def _load(
 def test_the_second_load_asks_nothing_and_sees_the_same_answers(hub):
     first, asked = _load(hub)
     assert asked == 2
-    hub.down = True  # no connection at all
+    hub.down = True
     second, asked = _load(hub)
     assert asked == 0
     assert second.path == first.path
     for name in ("sha", "gated"):
         assert getattr(second.listing, name) == getattr(first.listing, name)
     assert [(s.rfilename, s.size) for s in second.listing.siblings] == [(FILE, 4)]
-    assert len(hub.checks) == 1  # looked for an update afterwards, once, for the replayed load
+    assert len(hub.checks) == 1
 
 
 @pytest.mark.parametrize(
@@ -178,7 +173,7 @@ def test_a_new_studio_version_goes_online(hub, monkeypatch):
 
 def test_a_failed_load_is_not_recorded_and_drops_an_old_record(hub):
     _load(hub, fails = True)
-    assert _load(hub)[1] == 2  # nothing was kept from the failed one
+    assert _load(hub)[1] == 2
     assert _load(hub)[1] == 0
     _load(hub, fails = True)
     assert _load(hub)[1] == 2
@@ -216,7 +211,7 @@ def test_requests_outside_a_load_are_never_replayed(hub):
         (NEW, 200, 200, False),
         (OLD, 404, 200, False),
         (OLD, 500, 200, True),
-        (OLD, 200, 403, False),  # a gated repo whose access was withdrawn still answers model_info
+        (OLD, 200, 403, False),
         (OLD, 200, 500, True),
     ],
 )
@@ -228,7 +223,7 @@ def test_the_check_after_a_load_forgets_a_changed_or_unreadable_repo(
     hub.sha, hub.status, hub.access = sha, status, access
     try:
         hub_replay.check_for_updates(hub.checks[-1])
-    except Exception:  # noqa: BLE001 -- a server error is no answer; the thread body logs it
+    except Exception:  # noqa: BLE001
         assert status == 500
     hub.sha, hub.status, hub.access = OLD, 200, 200
     assert (_load(hub)[1] == 0) is kept
@@ -299,7 +294,7 @@ def test_a_load_that_starts_no_thread_ends_its_session_with_the_request(hub):
     hub.seen.clear()
     left_behind.run(HfApi().model_info, REPO, files_metadata = True, token = False, timeout = 10)
     assert len(hub.seen) == 1
-    assert _load(hub)[1] == 0  # the record stays
+    assert _load(hub)[1] == 0
 
 
 def test_a_signed_download_address_is_not_kept(hub):
@@ -378,7 +373,6 @@ def test_a_plan_beside_a_load_leaves_the_load_alone(hub):
 
 
 def test_the_real_loads_and_routes_are_covered():
-    """Both load threads carry a session and all four routes open one."""
     import inspect
 
     from core.inference.diffusion import DiffusionBackend

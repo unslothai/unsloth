@@ -57,7 +57,6 @@ def current_account_id() -> str:
 
 
 def context_is_bound() -> bool:
-    """False on a plain thread, which inherits no request's account."""
     return _current.get(None) is not None
 
 

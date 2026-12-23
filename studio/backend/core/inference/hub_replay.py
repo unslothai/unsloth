@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A repeated image / video load whose files are all on disk asks the Hub nothing.
-
-The first complete load with some settings records the Hub's metadata answers it used (repo listings and file HEADs).
-The same load later gets those answers back, byte for byte, as long as every repo revision and file it left in the Hub
-cache is still there: it takes the same decisions without waiting for a name lookup or a slow connection. A check on a
-side thread afterwards compares the revisions and forgets the record of a changed or no longer readable repo, so the
-next load goes online and fetches the update. Other settings, another token, cache folder or Studio version, a deleted
-file and an update from the Hub page all go online as before. An answer is only given to a request with the credential
-it was recorded with, and never to another request of the page or to a managed account.
-``UNSLOTH_STUDIO_HUB_REPLAY=0`` turns it off.
-"""
+"""Replays a repeated load's Hub answers while its files are on disk, only to the credential they were recorded with and never to a managed account."""
 
 from __future__ import annotations
 
@@ -35,7 +25,6 @@ from loggers import get_logger
 logger = get_logger(__name__)
 
 ENV = "UNSLOTH_STUDIO_HUB_REPLAY"
-# After the load, so the check shares nothing with it.
 CHECK_DELAY_SECONDS = 20.0
 _CHECK_TIMEOUT_SECONDS = 10.0
 _FORMAT = 2
@@ -53,7 +42,7 @@ _DROPPED_HEADERS = frozenset(
 
 # The load in progress, for the loaders' own pool threads: they carry no context.
 _active: Optional["_Session"] = None
-# The session of this request or load thread; None once set means it has none.
+# Set to None, not left unset, when there is no session: that stops the _active fallback.
 _mine: contextvars.ContextVar[Optional["_Session"]] = contextvars.ContextVar("hub_replay_session")
 _bypass = threading.local()
 
@@ -79,7 +68,6 @@ def enabled() -> bool:
     return (os.environ.get(ENV) or "").strip().lower() not in ("0", "false", "no", "off")
 
 
-# ---------------------------------------------------------------------------------------------------------- requests
 def _repo_of(method: str, path: str) -> Optional[str]:
     match = _LISTING.match(path) if method == "GET" else None
     if match is None and method == "HEAD":
@@ -93,7 +81,6 @@ def _endpoint_host() -> str:
 
 
 def _request_key(request: Any) -> Optional[str]:
-    """The storage key of a metadata request to the Hub, None for anything else (downloads, searches, other hosts)."""
     url = urlsplit(str(request.url))
     if url.netloc != _endpoint_host():
         return None
@@ -158,14 +145,13 @@ def _unsigned(location: str, asked: str) -> str:
 
 
 def _install() -> bool:
-    """Put the replay in front of huggingface_hub's shared client. False with a hub that has no httpx client."""
     from huggingface_hub.utils import get_session
 
     client = get_session()
     if getattr(client, "_studio_replay", False):
         return True
     make = getattr(client, "build_request", None)
-    if make is None:  # huggingface_hub 0.x runs on requests
+    if make is None:
         return False
     response_type = _response_type(client)
     if response_type is None:
@@ -208,7 +194,6 @@ def _response_type(client: Any) -> Any:
     return None
 
 
-# ----------------------------------------------------------------------------------------------------------- records
 def _records_dir() -> Path:
     from utils.paths.storage_roots import cache_root
     return cache_root() / "hub_answers"
@@ -221,7 +206,7 @@ def _hub_cache() -> Path:
 
 @functools.lru_cache(maxsize = 1)
 def _build_stamp() -> str:
-    """Changes with any Studio update: a new version may want a file the old answers do not list."""
+    """Changes when a module beside this one does: a new version may want a file the old answers do not list."""
     digest = hashlib.sha256()
     for path in sorted(Path(__file__).parent.glob("*.py")):
         stat = path.stat()
@@ -245,7 +230,6 @@ def _key(kind: str, settings: dict, token: Optional[str]) -> str:
 
 
 def _repo_state(repo: str) -> dict:
-    """The cached revision of ``repo`` and every file present in its snapshots."""
     root = _hub_cache() / ("models--" + repo.replace("/", "--"))
     try:
         ref = (root / "refs" / "main").read_text(encoding = "utf-8").strip()
@@ -306,17 +290,15 @@ def _write(session: _Session) -> None:
         raise
     ages = []
     for path in folder.glob("*.json"):
-        with contextlib.suppress(OSError):  # another server may have removed it
+        with contextlib.suppress(OSError):
             ages.append((path.stat().st_mtime, path))
     for _age, old in sorted(ages, reverse = True)[_MAX_RECORDS:]:
         with contextlib.suppress(OSError):
             old.unlink()
 
 
-# -------------------------------------------------------------------------------------------------------------- load
 @contextlib.contextmanager
 def load_request(kind: str, request: Any) -> Iterator[None]:
-    """Around the route of a load the user started; the load thread ends the session (``carry``)."""
     global _active
     session = _active = _open(kind, request)
     token = _mine.set(session)
@@ -324,7 +306,7 @@ def load_request(kind: str, request: Any) -> Iterator[None]:
         yield
         if session is not None and session is _active and not session.handed_over:
             session.ended = True
-            _active = None  # already loaded, or another engine took the pick
+            _active = None
     except BaseException:
         if session is not None:
             session.ended = True
@@ -339,8 +321,6 @@ def load_request(kind: str, request: Any) -> Iterator[None]:
 def replays_plan(
     kind: str,
 ) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
-    """For a download-plan route, which the page asks before each load: recorded once nothing is left to download."""
-
     def decorate(route: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
         @functools.wraps(route)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -367,7 +347,6 @@ def _open(kind: str, request: Any) -> Optional[_Session]:
         from . import hub_reachability
         from hub.services.models import account_access
 
-        # A managed account's right to a repo is always asked anew.
         if not enabled() or hub_reachability.offline_mode() or account_access.managed_account():
             return None
         from huggingface_hub import get_token
@@ -379,13 +358,12 @@ def _open(kind: str, request: Any) -> Optional[_Session]:
         key = _key(kind, settings, token)
         record = _read(key)
         return _Session(key, token, record) if _install() else None
-    except Exception as exc:  # noqa: BLE001 -- the load asks the Hub itself, as before
+    except Exception as exc:  # noqa: BLE001
         logger.debug("diffusion.hub_replay: skipped (%r)", exc)
         return None
 
 
 def _settle(session: _Session, complete: bool) -> None:
-    """Keep the answers of a request that found everything it needs; check a replayed one for updates."""
     try:
         if not complete:
             # Never let a load that fails keep failing on old answers.
@@ -395,7 +373,7 @@ def _settle(session: _Session, complete: bool) -> None:
         if session.answers and (session.asked or not session.replaying):
             try:
                 _write(session)
-            except OSError as exc:  # full disk, or Windows while another server reads the file
+            except OSError as exc:
                 logger.debug("diffusion.hub_replay: not recorded (%r)", exc)
         if session.replaying:
             logger.info(
@@ -405,7 +383,7 @@ def _settle(session: _Session, complete: bool) -> None:
             threading.Thread(
                 target = _check_later, args = (session,), name = "hub-update-check", daemon = True
             ).start()
-    except Exception as exc:  # noqa: BLE001 -- the next load goes online
+    except Exception as exc:  # noqa: BLE001
         logger.debug("diffusion.hub_replay: not recorded (%r)", exc)
 
 
@@ -433,7 +411,6 @@ def carry(run: Callable[..., None]) -> Callable[..., None]:
     return wrapper
 
 
-# ------------------------------------------------------------------------------------------------------ update check
 def _recorded_commits(session: _Session) -> dict[str, Optional[str]]:
     """The main revision each repo was recorded at; None when only fixed revisions of it were read."""
     commits: dict[str, Optional[str]] = {}
@@ -456,12 +433,11 @@ def _check_later(session: _Session) -> None:
     time.sleep(CHECK_DELAY_SECONDS)
     try:
         check_for_updates(session)
-    except Exception as exc:  # noqa: BLE001 -- no answer: the record stays
+    except Exception as exc:  # noqa: BLE001
         logger.debug("diffusion.hub_replay: update check got no answer (%r)", exc)
 
 
 def check_for_updates(session: _Session) -> None:
-    """Forget the record when a repo moved on or can no longer be read, so the next load goes online."""
     from huggingface_hub import HfApi, constants
     from huggingface_hub.errors import HfHubHTTPError
     from hub.utils.hf_tokens import _probe_repo_access
