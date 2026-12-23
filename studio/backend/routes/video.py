@@ -1442,8 +1442,12 @@ async def list_gallery_videos(
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
     if not archived and offset == 0:  # the Video page opened
-        from utils.torch_warmup import warm_media_imports_on_page_open
+        from utils.torch_warmup import (
+            read_last_model_on_page_open,
+            warm_media_imports_on_page_open,
+        )
         warm_media_imports_on_page_open()
+        read_last_model_on_page_open("video")
 
     # Validate inside the pager so offset / limit / has_more count over valid records.
     def _valid_gallery_video(record: dict) -> bool:
