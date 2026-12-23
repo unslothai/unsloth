@@ -421,6 +421,7 @@ def test_install_marks_the_linears_of_the_int8_build_only(w8, monkeypatch):
         dict(dtype = torch.float16),
         dict(cap = (10, 0)),  # B200: INT8 measured slower than bf16
         dict(ready = False),
+        dict(cap = (12, 0), ready = False),  # RTX 50 whose kernel checks fail
     ],
 )
 def test_other_loads_keep_the_bf16_multiply(w8, monkeypatch, case):
