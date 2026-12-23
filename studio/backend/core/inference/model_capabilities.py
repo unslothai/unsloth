@@ -69,11 +69,15 @@ def unloaded_gguf_capabilities(
         mmproj_accepts_image,
         read_gguf_architecture,
         read_gguf_chat_template,
+        read_gguf_general_metadata,
     )
     from utils.models.model_config import local_gguf_projector
     from utils.paths.path_utils import file_contents_available_locally
 
     if not file_contents_available_locally(gguf_file) or read_gguf_architecture(gguf_file) is None:
+        return None
+    if (read_gguf_general_metadata(gguf_file) or {}).get("general.type", "").lower() == "adapter":
+        # A LoRA runs on its base's template and projector, and finding the base can hash whole files.
         return None
     maybe_cloud_only_projector = False
 
