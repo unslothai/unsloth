@@ -17,6 +17,11 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Awaitable, Callable, Hashable, NamedTuple, Optional, TypeVar
 
 from loggers import get_logger
+from utils.checkpoint_config import (
+    RELEASE_WEIGHTS,
+    has_checkpoint_config,
+    holds_mistral_release,
+)
 from utils.scan_memo import in_scan_memo, invalidate_scan_memos
 
 logger = get_logger(__name__)
@@ -530,7 +535,7 @@ def main_or_newest_checkpoint(repo_dir: Path, newest: Optional[Path]) -> Optiona
         )
         return (
             weights
-            and (snapshot / "config.json").is_file()
+            and has_checkpoint_config(snapshot)
             and snapshot_holds_a_complete_payload(snapshot, quants = False)
         )
 
@@ -1093,6 +1098,10 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
         flags["has_config" if config_name == "config.json" else "has_adapter_config"] = True
         if _required_config_is_unreadable(snapshot_dir / config_name, config_empty):
             unreadable.update(formats)
+    base_weights = _LOADER_WEIGHT_NAMES["base"]
+    if holds_mistral_release(snapshot_dir):
+        flags["has_config"] = True
+        base_weights = {".safetensors": RELEASE_WEIGHTS}
     model_format = _classify_non_gguf_model_format(**flags, trusted_hf_cache_repo = False)
     # from_pretrained never globs, so shards with no index are invisible and neither serve nor veto; an unusable index is picked and failed on instead.
     unloadable: set = set()
@@ -1107,7 +1116,7 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
             parsed[index_path] = _read_index_shards(index_path)
         return parsed[index_path]
 
-    for suffix, canonical in _LOADER_WEIGHT_NAMES["base"].items():
+    for suffix, canonical in base_weights.items():
         index_path = snapshot_dir / f"{canonical}.index.json"
         try:
             if not index_path.is_file():
@@ -1119,11 +1128,10 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
             unusable_root_indexes.add(suffix)
     for family in groups["base"]:
         # Only the canonical index is probed, so a set behind any other name is one it never opens.
-        index_path = (
-            snapshot_dir / family[0] / f"{_LOADER_WEIGHT_NAMES['base'][family[3]]}.index.json"
-        )
+        canonical = base_weights.get(family[3])
+        index_path = snapshot_dir / family[0] / f"{canonical}.index.json"
         try:
-            present = index_path.is_file()
+            present = canonical is not None and index_path.is_file()
         except OSError:
             present = False
         if not present:
