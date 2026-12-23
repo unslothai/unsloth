@@ -423,6 +423,6 @@ def test_split_copy_refuses_a_header_that_claims_a_huge_hidden_size(tmp_path):
     src.write_bytes(len(blob).to_bytes(8, "little") + blob + b"\0" * 8)
     dst = tmp_path / "staged.safetensors"
     assert dl.flux1_missing_split_pieces(header)
-    assert dl.write_flux1_split_complete_copy(str(src), dst) is False
+    assert dl.write_native_lora_copy(str(src), dst, "flux.1") is False
     assert not dst.exists()
     assert not dst.with_name(dst.name + ".partial").exists()
