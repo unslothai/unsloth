@@ -17822,7 +17822,6 @@ class LlamaCppBackend:
         self._load_rss_hwm = (None, 0)  # ((pid, stage), peak bytes) for load_progress
         # (pid, "fit" | "placed" | "weights", read baseline, RSS baseline), set by _drain_stdout.
         self._load_stage = None
-        # The _CompanionDownload under way, shown by load_progress.
         self._companion_download: Optional[_CompanionDownload] = None
         self._stats_logger = None  # vLLM-style engine-stats poller, set on load
         # Set by _classify_gpu_offload after _wait_for_health.
