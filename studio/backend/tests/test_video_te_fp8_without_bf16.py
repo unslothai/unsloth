@@ -73,6 +73,35 @@ def test_other_cards_other_families_and_the_switch_keep_the_full_encoder(monkeyp
     assert _settle(fam, T4)[2] and not _sources(fam, T4, "fp8")
 
 
+@pytest.mark.parametrize("kind", ["pipeline", "gguf"])
+@pytest.mark.parametrize(
+    "scheme, custom, runs", [("fp8", False, True), ("fp8", True, False), ("int8", False, False)]
+)
+def test_a_request_the_loader_cannot_serve_is_refused_before_the_download(
+    monkeypatch, kind, scheme, custom, runs
+):
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_ALLOW_PRECISION_FALLBACK", raising = False)
+    fam = _family("ltx-2")
+    base = "someone/ltx2-finetune" if custom else fam.base_repo
+    repos = (
+        dict(checkpoint_repo = base)
+        if kind == "pipeline"
+        else dict(checkpoint_repo = "unsloth/LTX-2.3-GGUF", base_repo = base)
+    )
+    monkeypatch.setattr(V, "resolve_diffusion_device_target", lambda **kwargs: T4)
+    check = lambda: V.assert_video_precision_available(  # noqa: E731
+        fam, model_kind = kind, text_encoder_quant = scheme, **repos
+    )
+    assert (
+        bool(tpq.te_prequant_sources_for_base(fam, base, te_quant_mode = scheme, target = T4)) == runs
+    )
+    if runs:
+        check()
+    else:
+        with pytest.raises(RuntimeError, match = "text_encoder_quant"):
+            check()
+
+
 def test_the_hosted_file_is_priced_as_stored(monkeypatch):
     monkeypatch.setattr(tpq, "te_prequant_sources_confirmed", lambda *a, **k: True)
     fam = _family("ltx-2")
