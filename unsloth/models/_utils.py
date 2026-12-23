@@ -1525,6 +1525,66 @@ def _maskless_causal_sdpa_forward(module, query, key, value, args, kwargs):
     )
 
 
+# ROCm: Triton builds a new flex kernel for every row length (4 s and more each). Up to this many tokens SDPA
+# trains head_dim 256 at least as fast as a flex kernel that is already built (gfx1151, Linux and Windows).
+_ROCM_SHORT_ROW_TOKENS = 1024
+_ROCM_SHORT_ROW_ENV_VAR = "UNSLOTH_ROCM_SHORT_ROW_SDPA"
+
+
+def _rocm_short_rows_to_sdpa():
+    """Read at wrap time. UNSLOTH_ROCM_SHORT_ROW_SDPA=0, or flex forced for large head dims, turns it off."""
+    if not _is_hip_build() or os.environ.get(_ROCM_SHORT_ROW_ENV_VAR, "").strip() == "0":
+        return False
+    if _flex_large_head_dim_override() is True:
+        return False
+    try:
+        from ..utils.rocm_sdpa_check import _REFUSED_ARCHS
+        arch = torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName
+        return str(arch).split(":", 1)[0] not in _REFUSED_ARCHS
+    except Exception:
+        return False
+
+
+def _dense_block_mask(block_mask, batch_size, q_len, kv_len, device):
+    """The boolean [B or 1, 1, Q, KV] mask a BlockMask stands for."""
+    batch = torch.arange(batch_size, device = device)[:, None, None, None]
+    head = torch.zeros((1, 1, 1, 1), dtype = batch.dtype, device = device)
+    q_idx = torch.arange(q_len, device = device)[None, None, :, None]
+    kv_idx = torch.arange(kv_len, device = device)[None, None, None, :]
+    return block_mask.mask_mod(batch, head, q_idx, kv_idx)
+
+
+def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
+    """SDPA output for a training call with a BlockMask over a short row, else None (the call stays on flex)."""
+    from torch.nn.attention.flex_attention import BlockMask
+
+    block_mask = args[0] if len(args) > 0 else kwargs.get("attention_mask", None)
+    if not isinstance(block_mask, BlockMask) or not (_is_4d(query) and _is_4d(key)):
+        return None
+    low, high = _FLEX_TUNED_BWD_HEAD_DIM_RANGE
+    if not low < query.shape[-1] <= high or not _flex_call_needs_backward(query, key, value):
+        return None
+    # flex positional order: attention_mask, scaling, softcap, s_aux.
+    if any(arg is not None for arg in args[2:]) or kwargs.get("kernel_options"):
+        return None
+    if any(kwargs.get(name) is not None for name in ("softcap", "s_aux", "position_bias")):
+        return None
+    if query.shape[2] != key.shape[2] or query.shape[2] > _ROCM_SHORT_ROW_TOKENS:
+        return None
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    mask = _dense_block_mask(block_mask, query.shape[0], query.shape[2], key.shape[2], query.device)
+    return ALL_ATTENTION_FUNCTIONS["sdpa"](
+        module,
+        query,
+        key,
+        value,
+        mask,
+        dropout = kwargs.get("dropout", 0.0),
+        scaling = args[1] if len(args) > 1 else kwargs.get("scaling", None),
+    )
+
+
 _CAUSAL_BLOCK_MASKS = {}
 _CAUSAL_BLOCK_SIZE = 128  # create_block_mask's default tile
 
@@ -1622,6 +1682,7 @@ def _wrap_flex_attention_forward(flex_attention_forward):
     if getattr(flex_attention_forward, "_unsloth_flex_kernel_options", False):
         return flex_attention_forward
 
+    short_rows_to_sdpa = _rocm_short_rows_to_sdpa()
     tuned_bwd_device_ok = _flex_tuned_bwd_device_ok()
     small_smem_device_ok = _flex_small_smem_device_ok()
     small_smem_autocasts = small_smem_device_ok and _flex_autocasts_cuda_inputs()
@@ -1644,6 +1705,10 @@ def _wrap_flex_attention_forward(flex_attention_forward):
                 kwargs["attention_mask"] = _causal_block_mask(query, key)
         elif _FLEX_MASKLESS_SDPA_ENABLED:
             _count_flex_reroute("flex")
+        if short_rows_to_sdpa:
+            output = _short_row_sdpa_forward(module, query, key, value, args, kwargs)
+            if output is not None:
+                return output
         requested = kwargs.get("kernel_options") or {}
         if not isinstance(requested, dict):
             requested = dict(requested)
