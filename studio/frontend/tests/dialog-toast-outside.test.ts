@@ -58,6 +58,7 @@ test("an interaction on a toast, a corner card or the titlebar does not dismiss 
       Dialog: new Proxy({}, { get: (_, part) => `Dialog.${String(part)}` }),
     },
     "@/components/app-readiness": { AppPortalGate: "AppPortalGate" },
+    "@/components/tauri/modal-drag-strip": { ModalDragStrip: "ModalDragStrip" },
     "@/components/ui/button": { Button: "Button" },
     "@/i18n": { useT: () => enText },
     "@/components/ui/dropdown-glow": {
@@ -114,6 +115,7 @@ test("an interaction on a toast, a corner card or the titlebar does not dismiss 
       Dialog: new Proxy({}, { get: (_, part) => `Dialog.${String(part)}` }),
     },
     "@/components/app-readiness": { AppPortalGate: "AppPortalGate" },
+    "@/components/tauri/modal-drag-strip": { ModalDragStrip: "ModalDragStrip" },
     "@/components/ui/button": { Button: "Button" },
     "@/i18n": { useT: () => enText },
     "@/components/ui/dropdown-glow": {

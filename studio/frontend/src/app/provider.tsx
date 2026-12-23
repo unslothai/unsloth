@@ -10,7 +10,6 @@ import {
 import { UpdateBanner } from "@/components/tauri/update-banner";
 import { UpdateScreen } from "@/components/tauri/update-screen";
 import {
-  NativeMacModalDragRegion,
   WindowTitlebar,
   shouldUseCustomWindowTitlebar,
   shouldUseNativeMacWindowTitlebar,
@@ -1198,7 +1197,6 @@ function TauriWrapper({ children }: { children: ReactNode }) {
               className="pointer-events-auto modal-pe-live fixed inset-x-0 top-0 z-50 h-[var(--studio-mac-titlebar-height,34px)] select-none"
             />
           ) : null}
-          <NativeMacModalDragRegion />
           {chromeVars}
           {content}
         </div>

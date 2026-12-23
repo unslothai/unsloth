@@ -4,6 +4,7 @@
 "use client";
 
 import { AppPortalGate } from "@/components/app-readiness";
+import { ModalDragStrip } from "@/components/tauri/modal-drag-strip";
 
 import { Dialog as DialogPrimitive } from "radix-ui";
 import type * as React from "react";
@@ -74,7 +75,9 @@ function DialogOverlay({
         className,
       )}
       {...props}
-    />
+    >
+      {position === "fixed" ? <ModalDragStrip /> : null}
+    </DialogPrimitive.Overlay>
   );
 }
 

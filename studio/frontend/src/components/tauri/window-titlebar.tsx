@@ -91,24 +91,6 @@ export function shouldUseNativeMacWindowTitlebar(): boolean {
   return getClientPlatform().includes("mac");
 }
 
-/** A dialog's overlay covers the page's own drag regions, so this one sits above it. */
-export function NativeMacModalDragRegion() {
-  const open = useSyncExternalStore(
-    subscribeViewportBackdrop,
-    getViewportBackdropOpen,
-    backdropClosed,
-  );
-  if (!open) return null;
-  return (
-    <div
-      data-tauri-drag-region={true}
-      data-window-chrome=""
-      aria-hidden="true"
-      className="pointer-events-auto modal-pe-live fixed inset-x-0 top-0 z-[60] h-[var(--studio-mac-titlebar-height,34px)] select-none"
-    />
-  );
-}
-
 async function getAppWindow(): Promise<TauriWindow> {
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   return getCurrentWindow();
