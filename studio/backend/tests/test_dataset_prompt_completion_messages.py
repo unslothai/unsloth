@@ -273,6 +273,11 @@ def _untyped_stream(*rows):
         (["system", "human", "gpt", "human", "gpt"], ["system", *["user", "assistant"] * 2]),
         (["System", "User", " GPT "], ["system", "user", "assistant"]),
         (["Narrator", "user", "tool", "assistant"], ["Narrator", "user", "tool", "assistant"]),
+        (["system", "input", "output"], ["system", "user", "assistant"]),
+        # A tool's: the answer is in the other column.
+        (["user", "output", "assistant"], ["user", "output", "assistant"]),
+        (["human", "output", "gpt"], ["user", "output", "assistant"]),
+        (["user", "assistant", "output"], ["user", "assistant", "output"]),
     ],
 )
 def test_pair_columns_use_the_role_names_of_the_conversation(roles, expected, source, options):

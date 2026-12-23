@@ -6,6 +6,7 @@
 import contextvars
 import functools
 import os
+from itertools import islice
 from numbers import Number
 
 from .cells import _SHAREGPT_ROLES, cell_text, content_text, system_cells
@@ -289,6 +290,36 @@ def normalize_chatml_roles(
         batched = True,
         batch_size = batch_size,
         features = getattr(dataset, "features", None),
+    )
+
+
+_PAIR = ("prompt", "completion")
+
+
+def _rename_pair(*sides):
+    turns = iter(_rename_turns([t for side in sides if isinstance(side, list) for t in side]))
+    return [list(islice(turns, len(s))) if isinstance(s, list) else s for s in sides]
+
+
+def _rename_pair_batch(batch):
+    pairs = map(_rename_pair, *(batch[column] for column in _PAIR))
+    return dict(zip(_PAIR, map(list, zip(*pairs))))
+
+
+def _rename_pair_row(row):
+    # Without a schema, rows from another streamed file can lack either column.
+    columns = [column for column in _PAIR if column in row]
+    return dict(zip(columns, _rename_pair(*(row[column] for column in columns))))
+
+
+def normalize_pair_roles(dataset, batch_size = 1000):
+    """``normalize_chatml_roles`` for ``prompt`` and ``completion``, read together as one conversation."""
+    if not any(_may_rename_turns(dataset, column) for column in _PAIR):
+        return dataset
+    if dataset.features is None:
+        return dataset.map(_rename_pair_row)
+    return dataset.map(
+        _rename_pair_batch, batched = True, batch_size = batch_size, features = dataset.features
     )
 
 
