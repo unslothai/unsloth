@@ -1839,7 +1839,7 @@ def rdna_auto_w8a8_row(target: Any, family: Optional[str]) -> Optional[str]:
         return None
     if (
         name in RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY or name in RDNA_AUTO_W8A8_CACHED_BUILD
-    ) and not _rdna_explicit_w8a8_arch_measured(target, name):
+    ) and not _rdna_explicit_w8a8_arch_measured(target, name, picked = False):
         return None
     if int8_act_disabled() or not rocm_rdna_w8a8_ready(getattr(target, "ordinal", None)):
         return None
@@ -1858,6 +1858,9 @@ _FAMILY_RDNA_EXPLICIT_W8A8: dict[str, str] = _profile_table("rdna_explicit_w8a8"
 
 # Only archs with measured W8A8 rows (kernels accept all gfx11/12); others stay weight-only. Widen per measurement.
 RDNA_EXPLICIT_W8A8_ARCHS = frozenset({"gfx1151"})
+# Built at load, no hosted file: families measured on more archs. Krea-2-Turbo on an R9700 (1024^2, 8 steps): 6.2 to
+# 6.5 s per image, 11.3 s with streamed bf16. AUTO takes it through ``ROCM_DISCRETE_ARCH_FAMILIES``.
+RDNA_EXPLICIT_W8A8_FAMILY_ARCHS = {"krea-2": frozenset({"gfx1201"})}
 # Explicit W8A8 rows measured on the compiled tier only; the eager tier (no compile) keeps them weight-only.
 RDNA_EXPLICIT_W8A8_COMPILED_ONLY = frozenset({"krea-2", "z-image"})
 # W8A8 built from host-resident dense shards (Krea-2 always, Z-Image without its hosted ConvRot file): the fp32
@@ -1871,7 +1874,7 @@ def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: An
     Kill switch UNSLOTH_NATIVE_QUANT_ON_DEVICE=0."""
     if not act_int8 or str(family or "").strip().lower() not in RDNA_W8A8_QUANT_ON_CARD:
         return None
-    if not _rocm_cuda(target) or not _rdna_explicit_w8a8_arch_measured(target):
+    if not _rocm_cuda(target) or not _rdna_explicit_w8a8_arch_measured(target, family):
         return None
     try:
         import torch
@@ -1949,9 +1952,15 @@ def fp16_card_w8a8_host_quant_device(
         return None
 
 
-def _rdna_explicit_w8a8_arch_measured(target: Any, family: Optional[str] = None) -> bool:
+def _rdna_explicit_w8a8_arch_measured(
+    target: Any,
+    family: Optional[str] = None,
+    *,
+    picked: bool = True,
+) -> bool:
     """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. ``family`` adds the
-    archs measured with its hosted file, while that route is on. Never raises."""
+    archs measured with its hosted file, while that route is on. ``picked`` False: for an AUTO row, without the cards
+    measured only for an int8 the user or the discrete-card rule picked. Never raises."""
     try:
         import torch
 
@@ -1965,10 +1974,13 @@ def _rdna_explicit_w8a8_arch_measured(target: Any, family: Optional[str] = None)
         arch = _device_gfx_arch(torch, ordinal)
         if arch in RDNA_EXPLICIT_W8A8_ARCHS:
             return True
+        name = str(family or "").strip().lower()
+        if picked and arch in RDNA_EXPLICIT_W8A8_FAMILY_ARCHS.get(name, frozenset()):
+            return True
         return bool(
-            family
+            name
             and rocm_image_hosted_int8_enabled()
-            and rocm_hosted_int8_card_measured(torch, arch, ordinal, family)
+            and rocm_hosted_int8_card_measured(torch, arch, ordinal, name, picked = picked)
         )
     except Exception:  # noqa: BLE001 - an unreadable arch keeps the weight-only build
         return False

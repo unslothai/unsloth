@@ -18185,9 +18185,9 @@ class DiffusionBackend:
         """Reason AUTO picks native int8 for this load (int8 plan priced as an int8 request's replan), else None."""
         try:
             from .diffusion_rocm_discrete import (
-                ROCM_DISCRETE_MEASURED_FAMILIES,
                 rocm_discrete_auto_int8_reason,
                 rocm_discrete_enabled,
+                rocm_discrete_int8_family,
             )
 
             if (
@@ -18195,7 +18195,7 @@ class DiffusionBackend:
                 or plan is None
                 or not rocm_discrete_enabled()
                 or getattr(target, "backend", None) != "rocm"
-                or getattr(fam, "name", None) not in ROCM_DISCRETE_MEASURED_FAMILIES
+                or not rocm_discrete_int8_family(fam, target)
                 or plan_keeps_transformer_resident(plan)
             ):
                 return None
