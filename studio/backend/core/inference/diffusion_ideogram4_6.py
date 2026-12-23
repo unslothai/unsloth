@@ -17,6 +17,7 @@ import importlib
 import importlib.util
 import inspect
 import json
+import os
 import sys
 import types
 from collections.abc import Mapping
@@ -573,7 +574,51 @@ def load_ideogram46_pipeline(
         transformer = transformer,
     )
     track_packed_scopes(pipe)
+    install_full_segment_mask_drop(pipe)
     return pipe
+
+
+# "0": every call builds the block-diagonal attention mask, all True or not.
+FULL_SEGMENT_MASK_ENV = "UNSLOTH_IDEOGRAM46_DROP_FULL_MASK"
+_FULL_SEGMENT_HOOK = "_unsloth_full_segment_hook"
+_FULL_SEGMENT_MEMO = "_unsloth_full_segment_memo"
+
+
+def _single_segment(module: Any, segment_ids: Any) -> bool:
+    """Whether every row is one segment (no padding); memoised, as a render passes the same tensor every step."""
+    version = "inference" if segment_ids.is_inference() else segment_ids._version
+    memo = module.__dict__.setdefault(_FULL_SEGMENT_MEMO, [])
+    for held, held_version, verdict in memo:
+        if held is segment_ids and held_version == version:
+            return verdict
+    verdict = bool((segment_ids == segment_ids[:, :1]).all().item())
+    memo.insert(0, (segment_ids, version, verdict))
+    del memo[2:]  # the prompt and its negative pass
+    return verdict
+
+
+def _full_segment_pre_hook(module: Any, args: Any, kwargs: dict) -> Any:
+    segment_ids = kwargs.get("segment_ids")
+    if segment_ids is None or segment_ids.dim() != 2 or not _single_segment(module, segment_ids):
+        return None
+    return args, {**kwargs, "segment_ids": None}
+
+
+def install_full_segment_mask_drop(pipe: Any) -> bool:
+    """Pass no ``segment_ids`` when nothing is padded, so attention runs unmasked on the flash kernel.
+
+    The mask would be all True: the same result, but a mask keeps SDPA off flash and costs a packed_length^2 tensor.
+    A batch of different prompt lengths is padded and keeps it. Outside ``forward``, so the CUDA graph key (which holds
+    the kwargs) separates the two. Vendored class only: diffusers' own reads ``segment_ids`` unconditionally."""
+    transformer = getattr(pipe, "transformer", None)
+    if (os.environ.get(FULL_SEGMENT_MASK_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    if not getattr(transformer, "_unsloth_optional_segment_ids", False):
+        return False
+    if getattr(transformer, _FULL_SEGMENT_HOOK, None) is None:
+        handle = transformer.register_forward_pre_hook(_full_segment_pre_hook, with_kwargs = True)
+        object.__setattr__(transformer, _FULL_SEGMENT_HOOK, handle)
+    return True
 
 
 def track_packed_scopes(pipe: Any) -> None:

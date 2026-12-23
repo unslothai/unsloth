@@ -990,3 +990,78 @@ def test_vendored_pipeline_labels_each_packed_length_with_its_canvas():
         )
     assert len(set(lengths)) > 1
     assert len({s for s in scopes}) == 1 and scopes[0][0] == "packed"
+
+
+# ---------------------------------------------------------------- unpadded calls run attention without a mask
+
+
+def _masks_seen(monkeypatch, tmod):
+    """Every ``attn_mask`` the blocks hand to attention."""
+    seen: list = []
+    stock = tmod.dispatch_attention_fn
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("attn_mask"))
+        return stock(*args, **kwargs)
+
+    monkeypatch.setattr(tmod, "dispatch_attention_fn", spy)
+    return seen
+
+
+def _render(pipe, prompt, **kwargs):
+    return pipe(
+        prompt,
+        height = 256,
+        width = 320,
+        num_inference_steps = 2,
+        generator = torch.Generator().manual_seed(0),
+        output_type = "latent",
+        **kwargs,
+    ).images
+
+
+def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
+    _require_diffusers()
+    _require_qwen3_vl()
+    from core.inference import diffusion_ideogram4_6 as m
+
+    tmod, pmod = _vendored()
+    pipe = _tiny_pipeline(pmod, tmod)
+    pipe.set_progress_bar_config(disable = True)
+    seen = _masks_seen(monkeypatch, tmod)
+    stock = _render(pipe, "a red cube")
+    assert seen and all(x is not None and bool(x.all()) for x in seen)
+
+    seen.clear()
+    assert m.install_full_segment_mask_drop(pipe)
+    assert m.install_full_segment_mask_drop(pipe)  # idempotent: one hook
+    assert len(pipe.transformer._forward_pre_hooks) == 1
+    dropped = _render(pipe, "a red cube")
+    assert seen and all(x is None for x in seen)
+    assert torch.allclose(dropped, stock, atol = 1e-5)
+
+    # Prompts of different lengths are left-padded: that mask matters and stays.
+    seen.clear()
+    _render(pipe, ["a red cube", "a red cube on the sky blue"])
+    assert seen and all(x is not None and not bool(x.all()) for x in seen)
+
+
+def test_full_segment_mask_drop_switch_and_unpatched_class(monkeypatch):
+    from core.inference import diffusion_ideogram4_6 as m
+
+    # diffusers' own class (no marker) builds its mask from segment_ids unconditionally: never hooked.
+    pipe = types.SimpleNamespace(transformer = torch.nn.Linear(2, 2))
+    assert not m.install_full_segment_mask_drop(pipe)
+    assert not pipe.transformer._forward_pre_hooks
+    pipe.transformer._unsloth_optional_segment_ids = True
+    monkeypatch.setenv(m.FULL_SEGMENT_MASK_ENV, "0")
+    assert not m.install_full_segment_mask_drop(pipe)
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV)
+    assert m.install_full_segment_mask_drop(pipe)
+
+
+def test_46_loader_installs_the_mask_drop():
+    import inspect
+
+    from core.inference import diffusion_ideogram4_6 as m
+    assert "install_full_segment_mask_drop(pipe)" in inspect.getsource(m.load_ideogram46_pipeline)
