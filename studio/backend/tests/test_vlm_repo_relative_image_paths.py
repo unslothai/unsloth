@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import pytest
 from datasets import Dataset
 from PIL import Image
 
@@ -66,3 +67,53 @@ def test_bare_filenames_resolve_when_the_first_row_has_no_image(monkeypatch, tmp
 
     assert fetched == ["images/a.png"]
     assert [sample["messages"][1]["content"][0]["text"] for sample in out] == ["a cat"]
+
+
+def _convert_simple(names):
+    ds = Dataset.from_dict({"image": names, "text": [f"caption of {name}" for name in names]})
+    return format_conversion.convert_to_vlm_format(
+        ds, instruction = "Describe.", dataset_name = "org/ds"
+    )
+
+
+def _convert_sharegpt(names):
+    conversations = [
+        [
+            {"from": "human", "value": "<image> What?"},
+            {"from": "gpt", "value": f"caption of {name}"},
+        ]
+        for name in names
+    ]
+    ds = Dataset.from_dict({"image": names, "conversations": conversations})
+    return format_conversion.convert_sharegpt_with_images_to_vlm_format(ds, dataset_name = "org/ds")
+
+
+_TWO_FOLDERS = ["train/a.png", "train/b.png", "val/a.png"]
+
+
+@pytest.mark.parametrize("convert", [_convert_simple, _convert_sharegpt])
+def test_a_file_name_in_two_repo_folders_is_not_guessed(monkeypatch, tmp_path, convert):
+    fetched = _fake_hub(monkeypatch, tmp_path, _TWO_FOLDERS)
+
+    out = convert(["a.png", "b.png"])
+
+    assert fetched == ["train/b.png"]
+    assert [row["messages"][-1]["content"][0]["text"] for row in out] == ["caption of b.png"]
+
+
+@pytest.mark.parametrize("convert", [_convert_simple, _convert_sharegpt])
+def test_only_ambiguous_file_names_say_which_files_match(monkeypatch, tmp_path, convert):
+    _fake_hub(monkeypatch, tmp_path, _TWO_FOLDERS)
+
+    with pytest.raises(
+        ValueError, match = r"'a\.png' matches several files.*train/a\.png, val/a\.png"
+    ):
+        convert(["a.png"])
+
+
+@pytest.mark.parametrize("convert", [_convert_simple, _convert_sharegpt])
+def test_an_exact_repo_path_wins_over_the_same_name_in_a_folder(monkeypatch, tmp_path, convert):
+    fetched = _fake_hub(monkeypatch, tmp_path, ["a.png", *_TWO_FOLDERS])
+
+    assert len(convert(["val/a.png", "a.png"])) == 2
+    assert sorted(fetched) == ["a.png", "val/a.png"]

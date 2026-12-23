@@ -626,6 +626,31 @@ def _non_null_rows(dataset, column):
         return [i for i, value in enumerate(dataset[column]) if value is not None]
 
 
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff")
+
+
+def _repo_image_lookup(repo_files):
+    """{repo path or bare file name: every repo image it can mean}; an exact path means only itself."""
+    images = [f for f in repo_files if f.lower().endswith(_IMAGE_EXTS)]
+    lookup = {}
+    for f in images:
+        lookup.setdefault(os.path.basename(f), []).append(f)
+    lookup.update((f, [f]) for f in images)
+    return lookup
+
+
+def _repo_image_path(lookup, name, dataset_name):
+    matches = lookup[name]
+    if len(matches) > 1:
+        # As for videos: one copy is a guess, and a wrong guess trains the caption on another picture.
+        shown = ", ".join(matches[:5]) + (", ..." if len(matches) > 5 else "")
+        raise ValueError(
+            f"Image '{name}' matches several files in {dataset_name} ({shown}); "
+            "use the repo-relative path."
+        )
+    return matches[0]
+
+
 def convert_to_vlm_format(
     dataset,
     instruction = None,
@@ -676,7 +701,7 @@ def convert_to_vlm_format(
 
         local_path = hf_hub_download(
             dataset_name,
-            _image_lookup[name],
+            _repo_image_path(_image_lookup, name, dataset_name),
             repo_type = "dataset",
             revision = dataset_revision,
             cache_dir = active_hf_hub_cache(),
@@ -753,7 +778,6 @@ def convert_to_vlm_format(
         total = len(with_text)
 
     _image_lookup = None
-    _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff")
     if (
         not has_urls
         and isinstance(first_image, str)
@@ -771,18 +795,10 @@ def convert_to_vlm_format(
             repo_files = HfApi().list_repo_files(
                 dataset_name, repo_type = "dataset", revision = dataset_revision
             )
-            _image_lookup = {
-                os.path.basename(f): f
-                for f in repo_files
-                if any(f.lower().endswith(ext) for ext in _IMAGE_EXTS)
-            }
-            # Also key by the full relative path, e.g. "images/0001.jpg", as the ShareGPT converter does.
-            for f in repo_files:
-                if any(f.lower().endswith(ext) for ext in _IMAGE_EXTS):
-                    _image_lookup[f] = f
+            _image_lookup = _repo_image_lookup(repo_files)
             if first_image in _image_lookup:
                 logger.info(
-                    f"✅ Matched {len(_image_lookup)} image files in repo (e.g. '{first_image}' → '{_image_lookup[first_image]}')"
+                    f"✅ Matched {len(_image_lookup)} image files in repo (e.g. '{first_image}')"
                 )
             else:
                 logger.info(
@@ -883,6 +899,7 @@ def convert_to_vlm_format(
     logger.info(f"🔄 Converting {total} samples to VLM format...")
     converted_list = []
     failed_count = 0
+    first_failure = ""
 
     if has_urls:
         import time
@@ -939,7 +956,7 @@ def convert_to_vlm_format(
         )
 
         def _record(row, future = None):
-            nonlocal failed_count
+            nonlocal failed_count, first_failure
             index, sample = row
             try:
                 fetched = future.result() if future is not None else None
@@ -947,6 +964,7 @@ def convert_to_vlm_format(
             except Exception as e:
                 failed_count += 1
                 if failed_count == 1:
+                    first_failure = f" First failure: {e}"
                     logger.info(f"First VLM conversion failure: {type(e).__name__}: {e}")
             pbar.set_postfix(ok = len(converted_list), failed = failed_count, refresh = False)
 
@@ -1020,6 +1038,7 @@ def convert_to_vlm_format(
                 f"All {total} samples failed during VLM conversion — no usable images found. "
                 "This dataset may contain only image URLs that are no longer accessible."
             )
+            + first_failure
         )
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
@@ -1340,7 +1359,6 @@ def convert_sharegpt_with_images_to_vlm_format(
     from utils.account_context import current_account
 
     account = current_account()
-    _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff")
     _ROLE_MAP = {
         "human": "user",
         "user": "user",
@@ -1382,18 +1400,10 @@ def convert_sharegpt_with_images_to_vlm_format(
             repo_files = HfApi().list_repo_files(
                 dataset_name, repo_type = "dataset", revision = dataset_revision
             )
-            _image_lookup = {
-                os.path.basename(f): f
-                for f in repo_files
-                if any(f.lower().endswith(ext) for ext in _IMAGE_EXTS)
-            }
-            # Also key by the full relative path, e.g. "sam/images/sa_545504.jpg".
-            for f in repo_files:
-                if any(f.lower().endswith(ext) for ext in _IMAGE_EXTS):
-                    _image_lookup[f] = f
+            _image_lookup = _repo_image_lookup(repo_files)
             if first_image in _image_lookup:
                 logger.info(
-                    f"✅ Matched {len(_image_lookup)} image files in repo (e.g. '{first_image}' → '{_image_lookup[first_image]}')"
+                    f"✅ Matched {len(_image_lookup)} image files in repo (e.g. '{first_image}')"
                 )
             else:
                 logger.info(
@@ -1416,7 +1426,7 @@ def convert_sharegpt_with_images_to_vlm_format(
 
                 local_path = hf_hub_download(
                     dataset_name,
-                    _image_lookup[image_data],
+                    _repo_image_path(_image_lookup, image_data, dataset_name),
                     repo_type = "dataset",
                     revision = dataset_revision,
                     cache_dir = active_hf_hub_cache(),
@@ -1482,9 +1492,10 @@ def convert_sharegpt_with_images_to_vlm_format(
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
     converted_list = []
     failed_count = 0
+    first_failure = ""
 
     def _record(sample, future):
-        nonlocal failed_count
+        nonlocal failed_count, first_failure
         try:
             converted_list.append(
                 future.result() if future is not None else _convert_single_sample(sample)
@@ -1492,6 +1503,7 @@ def convert_sharegpt_with_images_to_vlm_format(
         except Exception as e:
             failed_count += 1
             if failed_count == 1:
+                first_failure = f" First failure: {e}"
                 logger.info(f"⚠️ First conversion failure: {type(e).__name__}: {e}")
         pbar.set_postfix(ok = len(converted_list), failed = failed_count, refresh = False)
 
@@ -1525,7 +1537,7 @@ def convert_sharegpt_with_images_to_vlm_format(
     if len(converted_list) == 0:
         raise ValueError(
             f"All {total} samples failed during ShareGPT+image conversion — "
-            "no usable samples found."
+            f"no usable samples found.{first_failure}"
         )
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
