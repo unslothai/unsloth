@@ -16,6 +16,8 @@ import sys
 
 import pytest
 
+pytest.importorskip("triton")
+
 TESTS = pathlib.Path(__file__).resolve().parent
 ARCHS = ("llama", "qwen2", "qwen3", "gemma", "gemma2", "cohere")
 KINDS = ("16bit", "lora") + (

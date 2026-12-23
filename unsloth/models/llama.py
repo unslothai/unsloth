@@ -841,10 +841,8 @@ class _LazyDeviceScratch(list):
     def __getitem__(self, index):
         buffer = list.__getitem__(self, index)
         if buffer is None:
-            device = per_layer_device(self._layers[0])[0]
-            if device.type != "cpu":
-                device = torch.device(DEVICE_TYPE_TORCH, index)
-            buffer = self._make(device)
+            on_host = per_layer_device(self._layers[0])[0].type == "cpu"
+            buffer = self._make(torch.device("cpu" if on_host else DEVICE_TYPE_TORCH, index))
             list.__setitem__(self, index, buffer)
         return buffer
 
