@@ -34,6 +34,9 @@ RESIDENT = types.SimpleNamespace(offload_policy = OFFLOAD_NONE)
 STREAMED = types.SimpleNamespace(offload_policy = OFFLOAD_GROUP, stream_transformer = True)
 ENVS = (
     tq.ROCM_VIDEO_HOSTED_INT8_ENV,
+    tq.ROCM_VIDEO_DISCRETE_W8A8_ENV,
+    tq.ROCM_VIDEO_OFFLOAD_HOSTED_AUTO_ENV,
+    V.OFFLOAD_HOSTED_READ_ENV,
     NH.NATIVE_HOSTED_ENV,
     "UNSLOTH_NATIVE_INT8_ACT",
     "UNSLOTH_NATIVE_INT8_ROT",
@@ -124,10 +127,19 @@ def test_rocm_without_the_measured_w8a8_tier_keeps_weight_only(monkeypatch, read
 
 @pytest.mark.parametrize(
     "arch, engaged",
-    [("gfx1151", True), ("gfx1100", False), ("gfx1101", False), ("gfx1201", False), ("", False)],
+    [
+        ("gfx1151", True),
+        ("gfx1100", True),
+        ("gfx1200", True),
+        ("gfx1201", True),
+        ("gfx1101", False),
+        ("gfx1030", False),
+        ("gfx942", False),
+        ("", False),
+    ],
 )
 def test_rocm_only_measured_archs_run_explicit_w8a8(monkeypatch, arch, engaged):
-    # W8A8 measured on gfx1151 only: other RDNA archs keep the weight-only build, resident and offloaded.
+    # Measured RDNA video archs (gfx1151 + discrete RDNA3/4 gfx1100/gfx1200/gfx1201); others keep weight-only.
     asked = _host(monkeypatch, rocm = True, arch = arch)
     card = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16, ordinal = 1)
     assert (tq.rdna_video_explicit_w8a8_reason(card, "ltx-2.5", "int8") is not None) is engaged
