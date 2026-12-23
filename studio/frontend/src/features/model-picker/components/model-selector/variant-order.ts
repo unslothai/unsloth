@@ -42,7 +42,6 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
     /** Image GGUFs on a CPU-only host or a Mac: start from the accuracy-first ladder (`hostImageQuantPick`). */
     hostQuantLadder?: boolean;
     repoId?: string | null;
-    /** Shared-memory computer: see `recommendedQuantForDevice`. */
     tablesStream?: boolean;
   },
 ): Map<string, string> {

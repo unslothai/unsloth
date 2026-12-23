@@ -14928,9 +14928,7 @@ def _gguf_file_weight_types(
     return frozenset(experts), frozenset(other), frozenset(layers)
 
 
-# ggml types llama.cpp repacks for the CPU into private buffers (ggml-cpu/repack.cpp, amx/common.h):
-# Q4_0, Q2_K, Q4_K, IQ4_NL, MXFP4 on x86; with AMX also Q4_1, Q8_0, Q5_K, Q6_K, IQ4_XS; on ARM Q4_0, Q8_0,
-# Q4_K, Q5_K, Q6_K, IQ4_NL, MXFP4, Q1_0. IQ1 to IQ3 and BF16 stay mapped everywhere.
+# ggml type ids llama.cpp repacks into private CPU buffers (ggml-cpu/repack.cpp, amx/common.h).
 _REPACK_TYPES_X86 = frozenset({2, 10, 12, 20, 39})
 _REPACK_TYPES_AMX = frozenset({3, 8, 13, 14, 23})
 _REPACK_TYPES_ARM = frozenset({2, 8, 12, 13, 14, 20, 39, 41})
@@ -14957,8 +14955,7 @@ def _cpu_repack_types(env: Optional[Mapping[str, str]] = None) -> frozenset:
 
 @functools.lru_cache(maxsize = 64)
 def _gguf_file_bytes_by_type(path: str, size: int, _mtime_ns: int) -> tuple:
-    """((ggml type, bytes), ...) of the weights; -1 for the input embeddings, which are never repacked.
-    Per-layer lookup tables are left out: they are read row by row from the file."""
+    """((ggml type, bytes), ...) of the weights; -1 for the input embeddings, which are never repacked."""
     rows: list = []
     alignment = 32
     with open(path, "rb") as f:
@@ -14991,7 +14988,6 @@ def _gguf_file_bytes_by_type(path: str, size: int, _mtime_ns: int) -> tuple:
 def _repacked_weight_bytes(
     model_path: str, env: Optional[Mapping[str, str]] = None
 ) -> tuple[int, int]:
-    """(private copies, all weights) in bytes when llama.cpp keeps every layer on the CPU."""
     types = _cpu_repack_types(env)
     rows = [
         row for shard in _gguf_shard_stats(model_path) for row in _gguf_file_bytes_by_type(*shard)
@@ -15000,8 +14996,7 @@ def _repacked_weight_bytes(
 
 
 def _igpu_own_memory_mib(gpu_free_mib: int, total_ram_mib: Optional[int]) -> int:
-    """What an integrated GPU has beyond the RAM the system sees, by llama.cpp's own rule
-    (common_fit_uma_dedicated): only a clear excess counts, rounding does not."""
+    """Memory an integrated GPU has beyond system RAM, by llama.cpp's common_fit_uma_dedicated rule."""
     if not total_ram_mib or total_ram_mib <= 0:
         return 0
     excess = int(gpu_free_mib) - int(total_ram_mib)
@@ -15015,14 +15010,8 @@ def _repack_copies_exceed_ram(
     avail_mib: Optional[int],
     other_bytes: int = 0,
 ) -> bool:
-    """Whether a memory-mapped launch without a GPU host buffer must not repack its CPU weights.
-
-    llama.cpp copies them into private buffers (CPU_REPACK) even when the file is mapped, so a model
-    larger than RAM is OOM-killed or swaps instead of being paged in. A separate NVIDIA, AMD or
-    Vulkan card is not concerned: llama.cpp then picks the card's host buffer first, which a mapped
-    load replaces by the file mapping. ``other_bytes``: KV cache, compute buffers and other private
-    memory. An integrated GPU's layers take the same RAM, so the whole model counts either way.
-    UNSLOTH_REPACK_RAM_GUARD=0 turns it off."""
+    """Whether a mapped launch without a GPU host buffer must not repack its CPU weights: the private
+    copies (CPU_REPACK) would not fit RAM. The whole model counts: an integrated GPU's layers use RAM too."""
     if str(os.environ.get("UNSLOTH_REPACK_RAM_GUARD", "1")).strip().lower() in (
         "0",
         "false",
@@ -15035,7 +15024,6 @@ def _repack_copies_exceed_ram(
         avail_mib is None
         or str(env.get("LLAMA_ARG_REPACK") or "").strip()
         or any(_flag_name(a) in _REPACK_FLAGS for a in args)
-        # Allocated or locked weights are in RAM whole anyway, and priced as such.
         or any(resolve_effective_memory_state(args, env))
     ):
         return False
@@ -25905,16 +25893,8 @@ class LlamaCppBackend:
         return max(0.0, (seen - headroom) / (1024 * 1024))
 
     def _metal_ram_guard(self, need_mib: float) -> Optional[tuple[float, bool, bool]]:
-        """Apple Silicon: ``(fit_target_floor_mib, no_repack, over_total)`` for a load that leaves
-        layers on the CPU; None when it needs no guard.
-
-        A Mac runs a model larger than its RAM when the CPU's share stays mapped from the file and
-        macOS keeps room for those pages. So the GPU leaves an eighth of the RAM free, also under a
-        raised iogpu.wired_limit_mb. ``no_repack``: the load needs more than the RAM left beside
-        macOS. llama.cpp copies the CPU's share of the experts into private repacked buffers even
-        when the file is mapped (CPU_REPACK), so wired memory plus those copies would be the whole
-        model. ``over_total``: it would not fit an idle Mac either. UNSLOTH_METAL_RAM_GUARD=0 turns
-        it off."""
+        """Apple Silicon: ``(fit_target_floor_mib, no_repack, over_total)`` for a load that leaves layers
+        on the CPU, else None. ``no_repack``: too little RAM beside macOS for CPU_REPACK's copies."""
         if str(os.environ.get("UNSLOTH_METAL_RAM_GUARD", "1")).strip().lower() in (
             "0",
             "false",
@@ -25936,7 +25916,7 @@ class LlamaCppBackend:
         gpu_cap = total - max(4096, total // 8)
         wired = self._apple_metal_wired_headroom_bytes()
         gpu_left = working_set if wired is None else wired / (1024 * 1024)
-        # A model that fits the GPU limit whole keeps it, unless that leaves macOS too little.
+        # Fits the GPU whole and leaves macOS room: no guard.
         if need_mib <= (min(gpu_left, gpu_cap) if tight else gpu_left):
             return None
         return max(0.0, working_set - gpu_cap), tight, need_mib > total - macos_mib
@@ -41985,9 +41965,7 @@ class LlamaCppBackend:
                 _metal_full_offload_pinned = False
                 # --fit-target floor from the Metal wired headroom; 0 off Apple Silicon.
                 _metal_fit_target_floor_mib = 0.0
-                # Set by _metal_ram_guard: launch with --no-repack, and the notice if too large.
                 _metal_no_repack = False
-                # KV cache, drafter and compute bytes of the plan, for the repack guard.
                 _private_host_bytes = 0
                 _metal_too_large_notice: Optional[str] = None
                 # --fit-target headroom for a DSpark/DFlash sidecar the child's fitter cannot size.
@@ -54938,7 +54916,6 @@ class LlamaCppBackend:
                 ):
                     _repack_room = self._available_system_memory_mib()
                     if _repack_room is not None and not _child_has_no_gpu:
-                        # Memory an integrated GPU owns (a BIOS carve-out) is not part of this RAM.
                         _repack_room += _igpu_own_memory_mib(
                             sum(int(row[1]) for row in _reachable_gpus),
                             self._total_system_memory_mib(),

@@ -49,7 +49,7 @@ export function ggufVariantFitRank(
 ): number {
   let fit = classifyGgufVariantFit(variant, resources);
   if (fit === "streamed" && resources.unifiedLoadBudgetGb != null) {
-    // A shared-memory computer leaves every quant's large table on disk, so rank by the rest.
+    // Shared memory keeps each quant's large table on disk, so rank by the rest.
     fit = classifyGgufFit(
       ggufVariantFitSizeBytes(variant) - ggufVariantLookupTableBytes(variant),
       resources,

@@ -1508,8 +1508,7 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
 
 /** With a repo default, keep it wherever it loads, else the largest smaller quant that runs.
  *  Without one, the largest comfortable quant, else the largest that runs, else the smallest.
- *  Null when nothing is sized. ``tablesStream``: a shared-memory computer, where llama.cpp leaves a large
- *  lookup table on disk for every quant that has one, so a `streamed` quant competes like the others. */
+ *  Null when nothing is sized. ``tablesStream``: on shared memory, lookup tables stay on disk, so `streamed` quants rank like the rest. */
 export function recommendedQuantForDevice<T extends GgufVariantSizes>(
   variants: readonly T[],
   fitOf: (sizeBytes: number) => GgufFitClass,

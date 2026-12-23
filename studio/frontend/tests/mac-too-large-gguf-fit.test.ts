@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// DeepSeek-V4.1-Flash on a 256 GB Mac: UD-Q8_K_XL does not fit and UD-IQ3_XXS is the largest that does.
-// Sizes are the Hub's file sizes; the lookup table stays on disk.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import { recommendedQuantForDevice } from "../src/features/model-picker/components/model-selector/model-catalog.ts";

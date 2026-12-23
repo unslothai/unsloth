@@ -1179,7 +1179,6 @@ function FitBadge({
   unifiedPool = false,
 }: {
   status: PickerFitStatus | null | undefined;
-  /** The GPU and the CPU share one memory, so nothing can be offloaded. */
   unifiedPool?: boolean;
   revealOnHover?: boolean;
   compact?: boolean;

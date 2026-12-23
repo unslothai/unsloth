@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama.cpp repacks CPU weights of some types into private buffers (CPU_REPACK) even when the file is
-memory-mapped: 275,400 MiB of them for DeepSeek-V4.1-Flash UD-Q8_K_XL on a CPU-only build. A computer
-without a graphics card, or with an integrated Vulkan one, then runs out of memory on a model larger than
-its RAM instead of reading it from the file. The launch plan table covers the whole launch per computer."""
-
 from __future__ import annotations
 
 import struct
@@ -37,7 +32,6 @@ def _machine(
 
 
 def _gguf(path, tensors):
-    """A header with ``(name, ggml type, MiB)`` tensors over a sparse body."""
     head = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), 1)
     key = b"general.architecture"
     head += struct.pack("<Q", len(key)) + key + struct.pack("<IQ", 8, 5) + b"llama"
@@ -55,7 +49,6 @@ def _gguf(path, tensors):
 
 @pytest.fixture
 def moe(tmp_path):
-    # 100 MiB in all, 60 of them experts that are repacked everywhere.
     return _gguf(
         tmp_path / "moe.gguf",
         [
@@ -155,7 +148,6 @@ def test_the_repacked_types_per_cpu(tmp_path, monkeypatch, machine, amx, ggml_ty
 
 
 def test_an_integrated_gpu_with_its_own_memory():
-    # Ryzen AI MAX+ 395 with 96 of 128 GB set aside in the BIOS, then the same chip sharing all of it.
     assert L._igpu_own_memory_mib(108777, 32406) == 108777 - 32406
     assert L._igpu_own_memory_mib(120000, 128000) == 0
     assert L._igpu_own_memory_mib(33000, 32406) == 0

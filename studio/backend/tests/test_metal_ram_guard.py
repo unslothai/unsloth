@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Mac runs a model larger than its RAM when the CPU's share stays mapped from the file: UD-IQ2_XXS of
-DeepSeek-V4.1-Flash (153 GiB without its lookup table) ran on a 128 GB M5 Max. UD-Q8_K_XL (283 GiB) ran a
-256 GB Mac Studio out of memory: its MXFP4 experts are repacked for the CPU, so what the GPU did not take
-became private copies, and iogpu.wired_limit_mb was raised to 245 GB. The CPU's experts must stay mapped,
-the GPU must leave RAM to macOS, and the user must hear that the model is larger than the Mac."""
-
 from __future__ import annotations
 
 import sys
@@ -25,7 +19,6 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 GIB = 1024**3
 MIB = 1024**2
 TABLE = 188.8
-# GiB without the lookup table, from the GGUF headers.
 Q8_K_XL, IQ3_XXS, GLM_Q4_K_XL = 283.4, 216.8, 185.4
 
 
@@ -71,7 +64,7 @@ def _mac(
     backend.probe_server_capabilities = caps
     real_popen = g.patch.object
 
-    # The harness reports host RAM as unknown; set it once the harness has done so.
+    # The harness reports host RAM as unknown; set it after that.
     def with_ram(*a, **k):
         backend._available_system_memory_mib = lambda *x, **y: avail
         return real_popen(*a, **k)
@@ -166,14 +159,14 @@ def test_kill_switch(tmp_path, monkeypatch):
         (299, 256, 192, 8, (0, True, True)),
         (258, 256, 245, 8, (21, True, True)),
         (230, 256, 245, 8, None),
-        (236, 256, 245, 8, (21, False, False)),  # past the raised limit, still inside the RAM
+        (236, 256, 245, 8, (21, False, False)),
         (230, 256, 192, 8, (0, False, False)),
         (188, 192, 144, 6, (0, True, True)),
         (168, 128, 107.5, 5, (0, True, True)),
         (168, 128, 122.5, 5, (10.5, True, True)),
         (128, 64, 60, 5, (4, True, True)),
         (299, 512, 384, 10, None),
-        (10, 16, 12, 8, None),  # wholly on the GPU: nothing is copied
+        (10, 16, 12, 8, None),
         (13, 16, 12, 8, (0, True, False)),
     ],
 )
