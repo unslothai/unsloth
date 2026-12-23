@@ -503,6 +503,12 @@ def test_flash_is_timed_unless_int8_settles_an_auto_load(monkeypatch, settles, r
     )
     skipped = settles and requested is None
     assert (engaged, len(timed)) == ((None, 0) if skipped else ("flash", 1))
+    # a verdict an earlier start stored is used as before: reading it times nothing
+    monkeypatch.setattr(att, "_rocm_flash_geometry_admitted", lambda *a, **k: True)
+    engaged = att.apply_attention_backend(
+        pipe, att.ROCM_FLASH_CANDIDATE, target = _target(), requested = requested
+    )
+    assert engaged == "flash"
 
 
 @pytest.mark.parametrize(

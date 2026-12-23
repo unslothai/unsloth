@@ -1729,6 +1729,22 @@ def _time_rocm_flash_block(
     }
 
 
+def _rocm_flash_verdicts_known(pipe: Any, target: Any) -> bool:
+    """Whether every geometry's flash verdict is already stored, so asking for it times nothing. Never raises."""
+    try:
+        device = _indexed_cuda_device(
+            str(getattr(target, "torch_device", None) or getattr(target, "device", None) or "")
+        )
+        dtype = getattr(target, "dtype", None)
+        geometries = _dit_attention_geometries(pipe)
+        return bool(geometries) and all(
+            _rocm_flash_geometry_admitted(device, dtype, geometry, stored_only = True) is not None
+            for geometry in geometries
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _rocm_flash_block_admitted(
     pipe: Any,
     target: Any,
@@ -4758,7 +4774,12 @@ def _apply_attention_backend_impl(
             pass
     auto_pick = False
     if backend == ROCM_FLASH_CANDIDATE:
-        if int8_settles is not None and _rocm_flash_mode() == "auto" and int8_settles():
+        if (
+            int8_settles is not None
+            and _rocm_flash_mode() == "auto"
+            and not _rocm_flash_verdicts_known(pipe, target)
+            and int8_settles()
+        ):
             backend = None
             if logger is not None:
                 logger.info(
