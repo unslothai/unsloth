@@ -27247,7 +27247,13 @@ class LlamaCppBackend:
         cpu_layout = LlamaCppBackend._binary_ships_no_gpu_backend(binary)
         key = LlamaCppBackend._gpu_listing_key(binary)
         if not cpu_layout and key not in LlamaCppBackend._gpuless_loads:
-            if LlamaCppBackend._installed_ggml_backends(binary) - {"base", "cpu"}:
+            from utils.llama_cpp_freshness import read_install_marker
+
+            if (
+                LlamaCppBackend._installed_ggml_backends(binary) - {"base", "cpu"}
+                # A prebuilt is never static, and its marker already says what it was built for.
+                or read_install_marker(binary)
+            ):
                 return False
             try:
                 names = [path.name for path in _llama_lib_dir(binary).iterdir()]
@@ -54035,11 +54041,12 @@ class LlamaCppBackend:
 
                 # Windows: the host-RAM advisory above loads anyway, but private host memory past
                 # the commit limit fails mid-load with no clean error, so refuse before the spawn.
+                # A computer without a card is warned, never refused: Windows may still page the load.
                 _win_commit_msg = self._windows_host_commit_refusal(
                     cmd,
                     _reachable_gpus,
                     env,
-                    child_has_no_gpu = _child_has_no_gpu,
+                    child_has_no_gpu = _child_has_no_gpu and (not _cpu_build or bool(_unusable_gpus)),
                     avail_mib = _preflight_avail_mib,
                     auto_unmapped = _launch_auto_unmapped,
                     shared_gpu_ids = _shared_gpu_ids,
@@ -57908,7 +57915,7 @@ class LlamaCppBackend:
                     self._gpu_backend_unavailable
                     and _detected_gpus
                     and binary
-                    and (not gpu_ids or _auto_pool)  # Auto may have named one of two cards itself
+                    and not gpu_ids
                     and gpu_memory_mode != "manual"
                     and not _deliberate_cpu_only
                     and not _device_selection_is_cpu(extra_args, env)
@@ -58023,7 +58030,8 @@ class LlamaCppBackend:
                     "llama.cpp found no usable GPU, so the GPU plan of this load does not hold. "
                     "Loading once more, planned for the CPU and system RAM."
                 )
-                return self.load_model(intent, load_cancel_event)
+                # Forced: the running server already matches this request, so a plain load would keep it.
+                return self.load_model(replace(intent, force_reload = True), load_cancel_event)
             # Snapshot loaded files so save_slots_for_resume() can refuse after on-disk swaps.
             if self._slot_save_dir:
                 self._slot_loaded_identity = (

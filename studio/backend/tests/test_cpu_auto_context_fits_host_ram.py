@@ -67,6 +67,8 @@ def _cpu_load(
         "_vulkan_only_build_lists_no_gpu",
         staticmethod(lambda *_a, **_kw: vulkan_lists_no_gpu),
     )
+    # The host of these tests has no usable GPU, whatever machine runs them.
+    monkeypatch.setattr("core.inference.llama_cpp._metal_capable_host", lambda: False)
     monkeypatch.setattr(
         LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0)
     )
@@ -129,6 +131,8 @@ def test_auto_on_a_small_cpu_host_fits_the_kv_cache_in_free_ram(tmp_path, monkey
 
 
 GTX_970 = (0, 2886, 4096)
+# Large enough for a GPU plan well past the CPU one.
+GPU_16 = (0, 15000, 16384)
 
 
 def _planned_flags(cmd):
@@ -186,6 +190,7 @@ def test_the_llama_server_probe_lists_no_card_for_a_cpu_only_build(tmp_path, mon
     # The probe records these on the class; monkeypatch puts them back, or removes them if unset.
     for state in ("_MIG_DEVICE_SNAPSHOT", "_GPU_IDS_ARE_PCI_INDICES"):
         monkeypatch.setattr(LlamaCppBackend, state, None, raising = False)
+    monkeypatch.setattr("core.inference.llama_cpp._metal_capable_host", lambda: False)
     probe = LlamaCppBackend._get_gpu_memory
     assert probe(str(binary), for_llama_server = True) == []
     # Other callers ask which cards exist.
@@ -224,6 +229,22 @@ def test_a_cpu_plan_over_free_ram_drops_the_prompt_cache_and_extra_slots(
     backend, _ctx = _cpu_load(roomy, monkeypatch, available_mib = 64 * 1024, **load)
     cmd = backend._blind_test_last_cmd
     assert _flag(cmd, "--parallel") == "4" and _flag(cmd, "--cache-ram") != "0"
+
+
+def test_windows_refuses_no_load_on_a_computer_without_a_card(
+    tmp_path, monkeypatch, fresh_verdicts
+):
+    """The Windows check for private host memory stays with the builds that have a card beside them."""
+    asked = []
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_windows_host_commit_refusal",
+        lambda self, *_a, child_has_no_gpu = False, **_k: asked.append(child_has_no_gpu),
+    )
+    for name, cards in (("bare", ()), ("card", (GTX_970,))):
+        (tmp_path / name).mkdir()
+        _cpu_load(tmp_path / name, monkeypatch, available_mib = 3 * 1024, n_ctx = 0, cards = cards)
+    assert asked == [False, True]
 
 
 def test_a_slot_count_the_user_set_is_kept_on_a_cpu_build(tmp_path, monkeypatch, fresh_verdicts):
@@ -284,7 +305,7 @@ def test_only_a_build_that_lists_no_gpu_is_planned_for_the_cpu(
         assert len(asked) == probes  # remembered
 
 
-@pytest.mark.parametrize("cards", [(GTX_970,), ((0, 15000, 16384), (1, 11000, 12288))])
+@pytest.mark.parametrize("cards", [(GPU_16,), (GPU_16, (1, 11000, 12288))])
 def test_a_gpu_backend_that_finds_no_device_is_planned_again_for_the_cpu(
     tmp_path, monkeypatch, fresh_verdicts, cards
 ):
