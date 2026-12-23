@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A PC with 16 GB of RAM keeps the hosted int8 denoiser: host RAM has to pin only the blocks that stream every step,
+not the ones the card holds. Pricing the whole denoiser sent these PCs to the released bf16 shards (twice the download,
+twice the bytes per step)."""
+
+import inspect
+import types
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+try:
+    from ._torchao_installed import needs_torchao
+except ImportError:
+    from _torchao_installed import needs_torchao
+
+from core.inference import diffusion as dmod
+from core.inference import diffusion_memory as dm
+from core.inference.diffusion import DiffusionBackend
+from core.inference.diffusion_auto_policy import estimate_dense_quant
+from core.inference.diffusion_denoiser_prequant import PIPELINE_SEED_DECLINED
+from core.inference.diffusion_device import DiffusionDeviceTarget
+from core.inference.diffusion_families import detect_family_for_pick
+
+RAM_16GB = 15_700
+QWEN = "Qwen/Qwen-Image-2.1-Turbo"
+
+
+@pytest.fixture
+def host(monkeypatch):
+    """A Linux PC with an NVIDIA card; ``available`` is its free RAM in MiB."""
+    state = {"available": 10_500, "total": RAM_16GB}
+    for name in (
+        "UNSLOTH_DIFFUSION_PARTIAL_DENOISER_PIN",
+        dm.GROUP_OFFLOAD_PIN_ENV,
+        dm.LATE_DENOISER_PIN_ENV,
+        dm.PARTIAL_ENCODER_PIN_ENV,
+        dm.PARTIAL_RESIDENT_ENV,
+    ):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(dm, "_fast_pin_supported", lambda device = None: True)
+    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
+    monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: True)
+    monkeypatch.setattr(dm, "_installed_torchao_version", lambda: (0, 18))
+    monkeypatch.setattr(dm, "_installed_diffusers_version", lambda: (0, 43))
+    monkeypatch.setattr(dm, "_int8_tensor_pinnable", lambda: True)
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: state["total"])
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: state["available"])
+    return state
+
+
+def _planned(
+    monkeypatch,
+    repo,
+    card_mib,
+    speed_mode = None,
+):
+    """What Auto plans for ``repo`` on a ``card_mib`` card: the real planner, only the card and the Hub are faked."""
+    fam = detect_family_for_pick(repo, None, None)
+    backend = DiffusionBackend()
+    target = DiffusionDeviceTarget(
+        device = "cuda",
+        dtype = torch.bfloat16,
+        backend = "cuda",
+        vendor = "nvidia",
+        supports_model_cpu_offload = True,
+        supports_default_torch_compile = True,
+        supports_pinned_transfer = True,
+    )
+    none = lambda *_a, **_k: None  # noqa: E731
+    for name, value in {
+        "dense_transformer_supported": lambda _t: True,
+        "_pipeline_quant_uncompilable_reason": none,
+        "_auto_keeps_bf16_reason": none,
+        "start_probe_table_prewarm": none,
+        "join_probe_table_prewarm": none,
+        "_planned_quant_scheme": lambda *_a, **_k: "int8",
+        "_is_local_cache_entry": lambda _s: False,
+        "_prequant_bakes_auto_accumulate": lambda _s: False,
+        "denoiser_prequant_source": lambda *_a, **_k: types.SimpleNamespace(kind = "repo"),
+        "snapshot_device_memory": lambda _t: dm.DeviceMemory(
+            "cuda", "cuda", "discrete_vram", card_mib - 500, card_mib
+        ),
+        "resolve_dense_quant_candidate": lambda **_k: estimate_dense_quant(
+            fam, "int8", base_repo = repo, prequant_available = True
+        ),
+    }.items():
+        monkeypatch.setattr(dmod, name, value)
+    monkeypatch.setattr(backend, "_target_for_ordinal", lambda *_a, **_k: target)
+    return backend._pipeline_planned_denoiser_scheme(
+        fam,
+        base = repo,
+        kind = "pipeline",
+        transformer_quant = "int8",
+        speed_mode = speed_mode,
+        repo_id = repo,
+    )
+
+
+@pytest.mark.parametrize("card_mib", [8_188, 12_282, 16_376])
+def test_a_16gb_pc_keeps_the_hosted_int8_denoiser(host, monkeypatch, card_mib):
+    assert _planned(monkeypatch, QWEN, card_mib) == "int8"
+
+
+def test_the_kill_switch_restores_the_whole_pin_rule(host, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PARTIAL_DENOISER_PIN", "0")
+    assert _planned(monkeypatch, QWEN, 12_282) == PIPELINE_SEED_DECLINED
+
+
+def test_blocks_the_host_cannot_pin_still_decline(host, monkeypatch):
+    host["available"] = 5_000
+    assert _planned(monkeypatch, QWEN, 8_188) == PIPELINE_SEED_DECLINED
+
+
+def test_a_family_with_no_measured_peak_keeps_the_whole_pin_rule(host, monkeypatch):
+    assert _planned(monkeypatch, "krea/Krea-2-Turbo", 12_282) == PIPELINE_SEED_DECLINED
+
+
+def test_a_host_with_room_plans_as_before(host, monkeypatch):
+    host.update(available = 40_000, total = 64_000)
+    plan = types.SimpleNamespace(
+        offload_policy = "streaming",
+        estimates = {"model_dense_mib": 25_472, "companion_dense_mib": 18_024},
+    )
+    assert dm.torchao_offload_plan(plan, "int8", streamed_mib = 0) is plan
+
+
+def _int8_blocks(n = 4):
+    from torchao.quantization import Int8DynamicActivationInt8WeightConfig, quantize_
+
+    if "version" not in inspect.signature(Int8DynamicActivationInt8WeightConfig).parameters:
+        pytest.skip("this torchao has no Int8Tensor weights")
+    model = torch.nn.Sequential(*[torch.nn.Linear(64, 64, bias = False) for _ in range(n)])
+    quantize_(model, Int8DynamicActivationInt8WeightConfig(version = 2))
+    for p in model.parameters():
+        p.requires_grad_(False)
+    return model
+
+
+def _leaf_ptrs(tensor):
+    from core.inference.diffusion_pinned_arena import _plain_leaves
+    return [t.data_ptr() for t in _plain_leaves(tensor)]
+
+
+@needs_torchao
+def test_only_the_streamed_int8_blocks_get_a_pinned_copy(host, monkeypatch):
+    model = _int8_blocks()
+    x = torch.randn(3, 64)
+    want = model(x)
+    pipe = types.SimpleNamespace()
+    setattr(pipe, dm._PARTIAL_PIN_ATTR, True)
+    assert dm._mark_partial_denoiser_pins(pipe, [model], None) is False  # the whole pin fits
+    monkeypatch.setattr(dm, "_module_pin_mib", lambda _m: 7_000)
+    assert dm._mark_partial_denoiser_pins(types.SimpleNamespace(), [model], None) is False
+    assert dm._mark_partial_denoiser_pins(pipe, [model], None) is True
+    # keeps the copy stream instead of the unstreamed fallback
+    kwargs = {"use_stream": True, "record_stream": True, "low_cpu_mem_usage": True}
+    assert dm._torchao_group_offload_kwargs(model, kwargs, [0]) == kwargs
+    assert dm._late_denoiser_pin_enabled(model, True)
+
+    copies = []
+    monkeypatch.setattr(
+        dm, "registered_host_copy", lambda src: copies.append(src.nbytes) or src.clone()
+    )
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "set_device", lambda *_a: None)
+    groups = [types.SimpleNamespace(cpu_param_dict = {b.weight: b.weight.cpu()}) for b in model]
+    groups[0]._unsloth_resident = groups[1]._unsloth_resident = True
+    before = [_leaf_ptrs(b.weight) for b in model]
+    one = sum(dm._page_bytes(n) for n in dm._storage_nbytes(model[0].weight))
+    pinner = dm._GroupPinner(model, groups, torch.device("cpu"), fast = True, byte_cap = one)
+    pinner.skip_resident = True
+    pinner._run()
+
+    after = [_leaf_ptrs(b.weight) for b in model]
+    # blocks 0 and 1 stay on the card, block 2 fits the cap, block 3 does not
+    assert [a == b for a, b in zip(after, before)] == [True, True, False, True]
+    assert _leaf_ptrs(groups[2].cpu_param_dict[model[2].weight]) == after[2]
+    assert sum(copies) == sum(dm._storage_nbytes(model[0].weight)) == pinner.pinned
+    assert torch.equal(model(x), want)
+
+
+class _NoMove(torch.nn.Linear):
+    def to(self, *args, **kwargs):  # the CPU test host has no card to place the VAE on
+        return self
+
+
+@needs_torchao
+@pytest.mark.parametrize("flagged", [True, False])
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+def test_the_flagged_load_streams_and_pins_late(host, monkeypatch, tier, flagged):
+    pytest.importorskip("diffusers")
+    applied, deferred = [], []
+    for name, value in {
+        "_apply_group_offloading_packed": lambda _apply, m, kw, _log: applied.append((m, kw)),
+        "_defer_pinning": lambda _p, m, *_a, **kw: deferred.append((m, kw)) or True,
+        "_module_pin_mib": lambda m: 7_000 if m is dit else 100,
+        "_encoder_background_pin_wanted": lambda *_a, **_k: False,
+        "install_group_pin_wait": lambda: True,
+        "_pin_vision_embedding_device": lambda _m: None,
+        "_pin_top_level_group": lambda *_a, **_k: True,
+        "install_group_prefetch": lambda *_a, **_k: 0,
+        "_keep_groups_resident": lambda *_a, **_k: 0,
+        "_streaming_prefetch_enabled": lambda: True,
+        "_streamable_components": lambda _p, _t: {
+            "transformer": (dit, "block_level"),
+            "text_encoder": (te, "leaf_level"),
+        },
+    }.items():
+        monkeypatch.setattr(dm, name, value)
+    dit, te = _int8_blocks(), torch.nn.Sequential(torch.nn.Linear(4, 4))
+    pipe = types.SimpleNamespace(transformer = dit, text_encoder = te, vae = _NoMove(4, 4))
+    pipe.components = {"transformer": dit, "text_encoder": te, "vae": pipe.vae}
+    setattr(pipe, dm._PARTIAL_PIN_ATTR, flagged)
+    if tier == "group":
+        assert dm._apply_group_offload(
+            pipe, "cuda", None, stream_text_encoders = True, resident_transformer_mib = 5_000
+        )
+    else:
+        dm._apply_streaming_offload(pipe, "cuda", None, resident_transformer_mib = 5_000)
+    kw = next(k for m, k in applied if m is dit)
+    # unflagged: today's fallback, no copy stream
+    assert kw["use_stream"] is flagged
+    assert [m for m, _k in deferred] == ([dit] if flagged else [])
+    if flagged:
+        assert kw["low_cpu_mem_usage"] and deferred[0][1]["skip_resident"]

@@ -124,7 +124,7 @@ test("the mark promises a resume only when the transport can give one", () => {
     PICKERS.split("partialResumable={c.partial_resumable}").length - 1,
     2,
   );
-  // /api/models/gguf-variants has no partial_resumable, so none is claimed there.
+  // Variant rows never offer a resume, so none is claimed there.
   assert.ok(!PICKERS.includes("partialResumable={variant."));
   const chatVariant = read("../src/features/chat/types/api.ts");
   const detail = chatVariant.slice(

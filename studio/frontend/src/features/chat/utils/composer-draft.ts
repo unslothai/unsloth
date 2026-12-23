@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { keepDraftFiles } from "./draft-files.ts";
+
 // The chat-draft prefix is what account-transition.ts clears on account switches.
 const DRAFT_KEY = "chat-draft:latest";
 const PASTE_DRAFT_KEY = "chat-draft-pastes:latest";
@@ -219,6 +221,10 @@ export function closeComposerDraft(threadId: string): void {
   deletedDraftIds.add(threadId);
 }
 
+export function composerDraftClosed(threadId: string): boolean {
+  return deletedDraftIds.has(threadId);
+}
+
 export function reopenComposerDraft(threadId: string): void {
   deletedDraftIds.delete(threadId);
 }
@@ -227,6 +233,7 @@ function dropPerChatDraft(threadId: string): void {
   if (lastTypedDraftId === threadId) lastTypedDraftId = null;
   perChatDrafts.delete(composerDraftKey(threadId));
   perChatPastes.delete(composerPasteDraftKey(threadId));
+  void keepDraftFiles(composerDraftKey(threadId), []);
   try {
     const textKey = `${LEGACY_DRAFT_PREFIX}${threadId}`;
     storageFor(textKey).removeItem(textKey);
