@@ -473,6 +473,58 @@ def ideogram4_repo_is_fp8(
     return False
 
 
+_VENDOR_NF4_KEY = ".attention.qkv.weight.quant_map"
+
+
+def vendor_nf4_host_refusal(
+    repo_id: str,
+    plan: Any,
+    *,
+    text_encoder_ready: bool,
+    host_total_mib: Optional[int],
+    host_available_mib: Optional[int],
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+) -> Optional[str]:
+    """Why this host cannot hold Ideogram's -nf4 export while the plan offloads it, else None.
+
+    An offloaded load keeps both towers and the text encoder in host RAM (15 GiB): on a 12.7 GB host the server was
+    killed seconds after the load."""
+    from .diffusion_small_host import _refusal, host_ram_check_disabled, host_reserve_mib
+
+    if host_available_mib is None or host_ram_check_disabled():
+        return None
+    if getattr(plan, "offload_policy", "none") == "none":
+        return None
+    try:
+        import safetensors
+
+        def shards(subfolder: str) -> list:
+            return _transformer_shard_paths(
+                repo_id, subfolder, hf_token or None, local_files_only = local_files_only
+            )
+
+        paths = shards("transformer")
+        with safetensors.safe_open(paths[0], "pt") as handle:
+            if not any(key.endswith(_VENDOR_NF4_KEY) for key in handle.keys()):
+                return None
+        paths += shards("unconditional_transformer")
+        stored = sum(os.path.getsize(p) for p in paths)
+        if not text_encoder_ready:
+            stored += sum(
+                os.path.getsize(p)
+                for p in _text_encoder_shard_paths(
+                    repo_id, hf_token or None, local_files_only = local_files_only
+                )
+            )
+    except Exception:  # noqa: BLE001 - unreadable sizes: let the load decide
+        return None
+    need, reserve = stored >> 20, host_reserve_mib(host_total_mib)
+    if need + reserve <= host_available_mib:
+        return None
+    return _refusal(need, reserve, host_available_mib, "offloading its 4-bit parts to system RAM")
+
+
 def _fp8_storage_env() -> Optional[bool]:
     value = (os.environ.get(FP8_STORAGE_ENV) or "").strip().lower()
     if value in ("1", "on", "true", "yes", "force"):
@@ -598,7 +650,7 @@ def load_ideogram4_transformer(
         if any(key.endswith("_scale") for key in keys):
             is_fp8 = True
             break
-        vendor_nf4 = vendor_nf4 or any(k.endswith(".attention.qkv.weight.quant_map") for k in keys)
+        vendor_nf4 = vendor_nf4 or any(k.endswith(_VENDOR_NF4_KEY) for k in keys)
     check_cancelled()
     if not is_fp8 and vendor_nf4:
         # Ideogram's own -nf4 export: from_pretrained reads its quantization_config but finds no split to_q/to_k/to_v.

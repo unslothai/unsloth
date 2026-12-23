@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -106,3 +107,36 @@ def test_the_published_nf4_towers_load_with_every_weight(tmp_path, subfolder):
     # Ideogram's loader casts the position table with the rest of the model (quantized_loading.py), as our fp8 path does.
     table = reference.rotary_emb.inv_freq
     assert torch.equal(model.rotary_emb.inv_freq, table.to(torch.bfloat16))
+
+
+def test_an_offloaded_load_that_host_ram_cannot_hold_is_refused(tmp_path, monkeypatch):
+    for name in ("transformer", "unconditional_transformer"):
+        _write(tmp_path / name, _reference(1))
+    (tmp_path / "text_encoder").mkdir()
+    (tmp_path / "text_encoder" / "model.safetensors").write_bytes(b"")
+    stored = {"transformer": 5000, "unconditional_transformer": 5000, "text_encoder": 5200}
+    monkeypatch.setattr(ide4.os.path, "getsize", lambda p: stored[str(p).split("/")[-2]] << 20)
+
+    def refusal(
+        available,
+        policy = "group",
+        source = tmp_path,
+        ready = False,
+    ):
+        return ide4.vendor_nf4_host_refusal(
+            str(source),
+            SimpleNamespace(offload_policy = policy),
+            text_encoder_ready = ready,
+            host_total_mib = 12978,
+            host_available_mib = available,
+        )
+
+    # a Colab T4: 10 GB free, 15.2 GB of weights and a 3 GB reserve
+    assert "needs about 17.8 GB" in refusal(10240) and "10.0 GB is available" in refusal(10240)
+    assert refusal(15200 + 3072) is None
+    assert refusal(10000 + 3072, ready = True) is None
+    assert refusal(10240, policy = "none") is None  # stays on the card
+    assert refusal(None) is None
+    assert refusal(10240, source = tmp_path / "missing") is None
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_HOST_RAM_CHECK", "0")
+    assert refusal(10240) is None
