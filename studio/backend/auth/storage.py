@@ -1989,6 +1989,13 @@ def clear_desktop_secret() -> None:
 API_KEY_PREFIX = "sk-unsloth-"
 API_KEY_ACCESS_FULL = "full"
 API_KEY_ACCESS_INFERENCE = "inference"
+# Inference only, plus "Switch model by request" between downloaded models. Older builds read it as inference only.
+API_KEY_ACCESS_INFERENCE_SWITCH = "inference_switch"
+API_KEY_ACCESS_LEVELS = (
+    API_KEY_ACCESS_FULL,
+    API_KEY_ACCESS_INFERENCE,
+    API_KEY_ACCESS_INFERENCE_SWITCH,
+)
 
 # Name sets authority: Deep Research keys reach the saved connection, data-recipe keys only local /v1.
 DEEP_RESEARCH_WORKFLOW_KEY_NAME = "deep-research workflow"
@@ -2013,7 +2020,7 @@ def create_api_key(
     access: Optional[str] = None,
 ) -> Tuple[str, dict]:
     """``expect_gen`` fences the insert so a password reset cannot mint a key that outlives it."""
-    if access not in (None, API_KEY_ACCESS_FULL, API_KEY_ACCESS_INFERENCE):
+    if access is not None and access not in API_KEY_ACCESS_LEVELS:
         raise ValueError(f"unknown API key access {access!r}")
     access = None if access == API_KEY_ACCESS_FULL else access
     raw_key = API_KEY_PREFIX + secrets.token_hex(16)
@@ -2239,7 +2246,7 @@ def update_api_key(
     """Update an active user key and its account copy without rotating its credential."""
     updates = {}
     if access is not None:
-        if access not in (API_KEY_ACCESS_FULL, API_KEY_ACCESS_INFERENCE):
+        if access not in API_KEY_ACCESS_LEVELS:
             raise ValueError(f"unknown API key access {access!r}")
         updates["access"] = None if access == API_KEY_ACCESS_FULL else access
     if name is not None:
@@ -2435,6 +2442,7 @@ def validate_api_key_account(raw_key: str, *, touch: bool = True) -> Optional[Tu
             "key_access": API_KEY_ACCESS_FULL
             if row["access"] in (None, API_KEY_ACCESS_FULL)
             else API_KEY_ACCESS_INFERENCE,
+            "key_model_switch": row["access"] == API_KEY_ACCESS_INFERENCE_SWITCH,
             "key_id": row["id"],
         }
         return record, secret

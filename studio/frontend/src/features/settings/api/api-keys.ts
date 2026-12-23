@@ -16,7 +16,8 @@ export interface ApiKey {
   access?: ApiKeyAccess;
 }
 
-export type ApiKeyAccess = "full" | "inference";
+/** inference_switch: inference only, but a request may load another downloaded model by name. */
+export type ApiKeyAccess = "full" | "inference" | "inference_switch";
 
 /** A refused key action, carrying the server's own reason when it gave one. */
 export class ApiKeyActionError extends Error {}
@@ -47,7 +48,7 @@ export async function createApiKey(
     body: JSON.stringify({
       name,
       expires_in_days: expiresInDays,
-      ...(access === "inference" ? { access } : {}),
+      ...(access === "full" ? {} : { access }),
     }),
   });
   if (!res.ok) throw await actionError(res);
