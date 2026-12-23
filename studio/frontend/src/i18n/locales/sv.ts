@@ -9307,6 +9307,7 @@ export const sv = {
       codexFastHint: "Snabbläget förbrukar mer av din abonnemangskvot",
       fastMode: "Snabbläge",
       effort: "Ansträngning",
+      inklingTools: "När verktyg är på kan Inkling 2 fortfarande tänka en kort stund.",
     },
     toasts: {
       notAudioModel: "{model} är ännu inte en ljudmodell som Unsloth kan köra. Sidan Ljud listar de familjer som stöds.",
