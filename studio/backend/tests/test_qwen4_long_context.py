@@ -157,6 +157,29 @@ def test_a_failed_launch_starts_again_without_lending(tmp_path):
         assert H.normalize(row["retry_argv"], str(tmp_path / "models")) == off[cell + name][2]
 
 
+def test_iq3_keeps_more_vram_free_while_it_lends():
+    def target(
+        quant,
+        env,
+        have = "512",
+    ):
+        cmd = _cmd(
+            131072,
+            *MTP,
+            "--fit-target",
+            have,
+            "-m",
+            f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf",
+        )
+        out = lc._cache_fit_target_argv(cmd, env, "qwen4exp")
+        return out and out[out.index("--fit-target") + 1]
+
+    lend = {"LLAMA_KV_LEND": "20480"}
+    assert target("UD-IQ3_XXS", lend) == "1072"
+    assert target("UD-IQ3_XXS", {}) == target("UD-Q4_K_XL", lend) == "1024"
+    assert target("UD-IQ3_XXS", lend, "2048") is None
+
+
 def _build(tmp_path, body):
     (tmp_path / "libllama.so.1.2.0").write_bytes(b"\x7fELF\0" + body)
     binary = tmp_path / "llama-server"
@@ -192,7 +215,8 @@ def test_only_builds_with_the_growth_fix_lend(tmp_path, monkeypatch):
     monkeypatch.setenv("LLAMA_SHARE_COMPUTE_BUFFERS", "1")
     assert not lc._qwen4_lends(binary, 12288, Q4)
     monkeypatch.delenv("LLAMA_SHARE_COMPUTE_BUFFERS")
-    assert not lc._qwen4_lends(binary, 12288, Q4.replace("Q4_K_XL", "IQ3_XXS"))
+    assert lc._qwen4_lends(binary, 12288, Q4.replace("Q4_K_XL", "IQ3_XXS"))
+    assert not lc._qwen4_lends(binary, 12288, Q4.replace("Q4_K_XL", "Q5_K_XL"))
     assert not lc._qwen4_lends(binary, 12288, None)
     assert not any(
         lc._qwen4_lends(binary, total, Q4) for total in (None, 8188, 10240, 16311, 24564)
