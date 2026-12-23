@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import contextlib
 import hashlib
 import json
 import os
+import shutil
+import uuid
 from pathlib import Path
 
 
@@ -25,26 +26,60 @@ def load_saved_dataset(path):
 
 def _writable_view(path: Path) -> Path:
     """datasets saves prepared rows beside the data, so a read-only folder is loaded through links in Studio's cache."""
-    splits = []
+    splits = [""]
     # load_from_disk reads a folder saved both ways as the plain dataset.
     if not _is_saved_dataset(path):
         splits = json.loads((path / "dataset_dict.json").read_text(encoding = "utf-8"))["splits"]
-    if all(os.access(path / split, os.W_OK) for split in splits or [""]):
+    if all(_can_write(path / split) for split in splits):
         return path
     from utils.datasets.cache_safe import studio_datasets_cache
 
     source = path.resolve()
-    name = hashlib.sha256(os.fsencode(source)).hexdigest()[:16]
+    # Saving the dataset again changes the times, so a copy made below is never used for newer data.
+    saved_at = [(source / split / "state.json").stat().st_mtime_ns for split in splits]
+    name = hashlib.sha256(
+        repr((str(source), saved_at)).encode("utf-8", "surrogatepass")
+    ).hexdigest()[:16]
     view = Path(studio_datasets_cache()) / "saved" / name
-    for folder in ("", *splits):
+    for folder in {"", *splits}:
         (view / folder).mkdir(parents = True, exist_ok = True)
         for file in (source / folder).iterdir():
             link = view / folder / file.name
             if file.is_file() and not link.exists():
-                # Another run may have just made the same link.
-                with contextlib.suppress(FileExistsError):
-                    link.symlink_to(file)
+                _link_or_copy(file, link)
     return view
+
+
+def _can_write(folder: Path) -> bool:
+    if os.name != "nt":
+        return os.access(folder, os.W_OK)
+    # os.access calls every Windows folder writable, so make a file that is gone once closed.
+    flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_TEMPORARY
+    try:
+        os.close(os.open(folder / f".unsloth-{uuid.uuid4().hex}", flags))
+    except OSError:
+        return False
+    return True
+
+
+def _link_or_copy(file: Path, link: Path) -> None:
+    try:
+        link.symlink_to(file)
+        return
+    except OSError:
+        # Another run just made it, or Windows, which allows links only with Developer Mode or an extra right.
+        if link.exists():
+            return
+    part = link.with_name(f"{link.name}.{uuid.uuid4().hex}")
+    try:
+        shutil.copyfile(file, part)
+        os.replace(part, link)
+    except PermissionError:
+        # Fine when another run has already made its copy and is reading it.
+        if not link.exists():
+            raise
+    finally:
+        part.unlink(missing_ok = True)
 
 
 def _is_saved_dataset(path: Path) -> bool:

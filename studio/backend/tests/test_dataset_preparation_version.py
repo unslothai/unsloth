@@ -3,6 +3,7 @@
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -16,7 +17,7 @@ datasets = pytest.importorskip("datasets")
 
 from hub.utils import hf_cache_state
 from hub.utils.dataset_cache import load_cached_hf_dataset
-from utils.datasets import cache_safe, json_rows
+from utils.datasets import cache_safe, json_rows, saved
 from utils.datasets.saved import load_saved_dataset
 
 _ROW = {"text": "2+2?"}
@@ -42,10 +43,10 @@ def load(monkeypatch, tmp_path):
         (snapshot / "t", _ROW),
     ):
         path.with_suffix(".jsonl").write_text(json.dumps(row) + "\n", encoding = "utf-8")
-    saved = datasets.Dataset.from_list([_ROW])
-    saved.save_to_disk(str(tmp_path / "saved"))
-    datasets.DatasetDict(train = saved).save_to_disk(str(tmp_path / "saved_dict"))
-    datasets.DatasetDict({"en/train": saved}).save_to_disk(str(tmp_path / "saved_nested"))
+    rows = datasets.Dataset.from_list([_ROW])
+    rows.save_to_disk(str(tmp_path / "saved"))
+    datasets.DatasetDict(train = rows).save_to_disk(str(tmp_path / "saved_dict"))
+    datasets.DatasetDict({"en/train": rows}).save_to_disk(str(tmp_path / "saved_nested"))
 
     def load(route):
         if route.startswith("saved"):
@@ -86,10 +87,14 @@ def test_only_a_raised_version_prepares_a_dataset_again(monkeypatch, load, route
     assert all(Path(name).is_file() for name in before[1] + after[1])
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason = "os.access does not see a read-only folder")
+def _refuse_link(self, target, *args):
+    raise OSError("A required privilege is not held by the client")
+
+
+@pytest.mark.parametrize("links", [True, False])
 @pytest.mark.parametrize("route", ["saved", "saved_dict", "saved_nested"])
 def test_a_read_only_saved_folder_is_prepared_in_the_studio_cache(
-    monkeypatch, load, tmp_path, route
+    monkeypatch, load, tmp_path, route, links
 ):
     def prepared():
         mapped = load(route).map(lambda row: {"text": _clean(row["text"])})
@@ -99,9 +104,11 @@ def test_a_read_only_saved_folder_is_prepared_in_the_studio_cache(
         return sorted((tmp_path / route).rglob("*"))
 
     earlier, before = prepared()[1], files()
-    monkeypatch.setattr(os, "access", lambda path, mode, **kwargs: False)
+    monkeypatch.setattr(saved, "_can_write", lambda folder: False)
+    if not links:
+        monkeypatch.setattr(Path, "symlink_to", _refuse_link)
     # Rows prepared while the folder was writable are still used.
-    assert [path.resolve() for path in prepared()[1]] == earlier
+    assert [path.name for path in prepared()[1]] == [path.name for path in earlier]
 
     monkeypatch.setattr(cache_safe, "PREPARATION_VERSION", 1_000, raising = False)
     text, written = prepared()
@@ -110,11 +117,39 @@ def test_a_read_only_saved_folder_is_prepared_in_the_studio_cache(
     assert prepared() == (text, written)
 
 
+def test_a_copied_saved_folder_follows_a_new_save(monkeypatch, load, tmp_path):
+    monkeypatch.setattr(saved, "_can_write", lambda folder: False)
+    monkeypatch.setattr(Path, "symlink_to", _refuse_link)
+    assert load("saved")["text"][0] == "2+2?"
+    datasets.Dataset.from_list([{"text": "3+3?"}]).save_to_disk(str(tmp_path / "saved"))
+    assert load("saved")["text"][0] == "3+3?"
+
+
 def test_only_the_folders_of_a_saved_dataset_are_checked(monkeypatch, load, tmp_path):
     other = tmp_path / "saved" / "lost+found"
     other.mkdir()
-    monkeypatch.setattr(os, "access", lambda path, mode, **kwargs: Path(path) != other)
+    monkeypatch.setattr(saved, "_can_write", lambda folder: folder != other)
     assert Path(load("saved").cache_files[0]["filename"]).parent == tmp_path / "saved"
+
+
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason = "root can write anywhere")
+def test_a_locked_folder_is_seen_as_read_only(tmp_path):
+    def icacls(*change):
+        subprocess.run(["icacls", str(tmp_path), *change], check = True, capture_output = True)
+
+    assert saved._can_write(tmp_path)
+    if sys.platform == "win32":
+        icacls("/deny", "*S-1-1-0:(W)")
+    else:
+        tmp_path.chmod(0o555)
+    try:
+        assert not saved._can_write(tmp_path)
+    finally:
+        if sys.platform == "win32":
+            icacls("/remove:d", "*S-1-1-0")
+        else:
+            tmp_path.chmod(0o755)
+    assert not list(tmp_path.iterdir())
 
 
 def test_a_raised_version_reads_the_json_rows_again(monkeypatch, load):
