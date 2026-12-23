@@ -71,6 +71,7 @@ def test_offline_mode_never_fetches(monkeypatch, fresh_cache):
         "Zephyr_(7B)-DPO.ipynb",
         "Llama3_(8B)-ORPO.ipynb",
         "Llama3.2_(1B)-PPO.ipynb",
+        "Qwen3_(4B)-KTO.ipynb",
     ],
 )
 def test_rl_and_preference_recipes_are_not_sft(name):

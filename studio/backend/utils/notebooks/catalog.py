@@ -40,7 +40,7 @@ _CATEGORY_RULES = (
     # Studio trains SFT / CPT only, so these recipes stay Colab-only.
     (
         "grpo",
-        ("grpo", "gspo", "reinforcement_learning", "nemo_gym", "_ppo", "_dpo", "_orpo"),
+        ("grpo", "gspo", "reinforcement_learning", "nemo_gym", "_ppo", "_dpo", "_orpo", "_kto"),
     ),
     ("vision", ("vision", "_vl_", "ocr", "pixtral", "deepseek")),
     ("audio", ("audio", "tts", "whisper", "orpheus", "llasa", "csm", "spark_tts", "oute")),
