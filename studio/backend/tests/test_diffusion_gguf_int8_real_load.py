@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tiny real Z-Image GGUF through the real load and render on the CPU: as INT8, then as stored once a LoRA comes."""
+"""A tiny real Z-Image GGUF through the real load and render on the CPU: as INT8, then as stored once a LoRA comes; and
+with its packed weights turned into INT8 at every multiply, where a LoRA needs no reload."""
 
+import dataclasses
 import json
 
 import pytest
@@ -18,6 +20,10 @@ if not hasattr(diffusers, "ZImagePipeline"):
     pytest.skip("this diffusers has no Z-Image", allow_module_level = True)
 
 import core.inference.diffusion as d
+from core.inference import diffusion_autoopt as autoopt
+from core.inference import diffusion_gguf_compile as gc
+from core.inference import diffusion_gguf_rotq_triton as rotq
+from core.inference import diffusion_gguf_w8a8 as w8
 import core.inference.diffusion_gguf_int8 as gi8
 import core.inference.diffusion_transformer_quant as tq
 from core.inference.diffusion_convrot import is_rotated_linear
@@ -141,14 +147,7 @@ def _packed(backend):
     )
 
 
-def test_a_tiny_gguf_renders_as_int8_and_takes_a_lora_from_the_same_file(tmp_path, monkeypatch):
-    base, picks = tmp_path / "base", tmp_path / "picks"
-    picks.mkdir()
-    model = _transformer()
-    _write_base(base, model)
-    _write_gguf(picks / "tiny-Q4_0.gguf", model)
-    _write_lora(tmp_path / "style.safetensors")
-
+def _stand_in_for_the_card(monkeypatch, tmp_path):
     # The CPU stands in for the card: only the "is this an NVIDIA bf16 card" answers are replaced.
     real_takes = gi8.takes
     monkeypatch.delenv(gi8.GGUF_INT8_ENV, raising = False)
@@ -171,6 +170,17 @@ def test_a_tiny_gguf_renders_as_int8_and_takes_a_lora_from_the_same_file(tmp_pat
             ("style", str(tmp_path / "style.safetensors"), w) for _i, w in specs
         ),
     )
+
+
+def test_a_tiny_gguf_renders_as_int8_and_takes_a_lora_from_the_same_file(tmp_path, monkeypatch):
+    base, picks = tmp_path / "base", tmp_path / "picks"
+    picks.mkdir()
+    model = _transformer()
+    _write_base(base, model)
+    _write_gguf(picks / "tiny-Q4_0.gguf", model)
+    _write_lora(tmp_path / "style.safetensors")
+
+    _stand_in_for_the_card(monkeypatch, tmp_path)
     backend = d.DiffusionBackend()
     load = dict(gguf_filename = "tiny-Q4_0.gguf", base_repo = str(base), family_override = "z-image")
     render = dict(prompt = "a cat", width = 256, height = 256, steps = 2, seed = 0)
@@ -198,3 +208,80 @@ def test_a_tiny_gguf_renders_as_int8_and_takes_a_lora_from_the_same_file(tmp_pat
     assert status["resolved"]["transformer_quant"]["reason"] == gi8.STORED_FOR_LORA_REASON
     assert np.array_equal(with_lora, stored_lora)
     assert np.array_equal(picture(), stored)
+
+
+def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_path, monkeypatch):
+    base, picks = tmp_path / "base", tmp_path / "picks"
+    picks.mkdir()
+    model = _transformer()
+    _write_base(base, model)
+    _write_gguf(picks / "tiny-Q4_0.gguf", model)
+    _write_lora(tmp_path / "style.safetensors")
+
+    # The maths is the kernels' reference; only the card questions are answered for the CPU.
+    _stand_in_for_the_card(monkeypatch, tmp_path)
+    monkeypatch.setattr(gc, "_guard", lambda compiled, eager, logger: eager)
+    gc.uninstall_all()
+    speed = lambda *a, **k: {"compiled_dequant": k["is_gguf"] and gc.install_compiled_dequant()}  # noqa: E731
+    monkeypatch.setattr(autoopt, "run_speed_layer", speed)
+    monkeypatch.setattr(w8, "_refusal", lambda *a: None)
+    monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
+    monkeypatch.setattr(w8, "_card_ready", lambda *a: True)
+    monkeypatch.setattr(w8, "_multiply_refusal", lambda *a: None)
+    monkeypatch.setattr(rotq, "start_builds", lambda *a, **k: None)
+    monkeypatch.setattr(rotq, "prepare", lambda *a, **k: ())
+    real_target = d.resolve_diffusion_device_target
+    monkeypatch.setattr(
+        d,
+        "resolve_diffusion_device_target",
+        lambda *a, **k: dataclasses.replace(real_target(*a, **k), dtype = torch.bfloat16),
+    )
+    backend = d.DiffusionBackend()
+    load = dict(gguf_filename = "tiny-Q4_0.gguf", base_repo = str(base), family_override = "z-image")
+    render = dict(prompt = "a cat", width = 256, height = 256, steps = 2, seed = 0)
+
+    def picture(**k):
+        before = w8.call_count()
+        out = np.asarray(backend.generate(**render, **k)["images"][0])
+        return out, w8.call_count() - before
+
+    try:
+        backend.load_pipeline(str(picks), transformer_quant = "off", **load)
+        stored, calls = picture()
+        assert calls == 0
+        stored_lora, _ = picture(loras = [("style", 1.0)])
+        # a card where the larger INT8 weights do not stay beside the text encoder
+        with monkeypatch.context() as small:
+            small.setattr(d.DiffusionBackend, "_gguf_int8_plan", staticmethod(lambda *a, **k: None))
+            backend.load_pipeline(str(picks), **load)
+        status = backend.status()
+        assert status["transformer_quant"] is None and status["gguf_int8"] is False
+        assert "turned into INT8 as it is used" in status["resolved"]["transformer_quant"]["reason"]
+        assert w8.SPEED_OPTIM in status["speed_optims"]
+        pipe = backend._state.pipe
+        plain, calls = picture()
+        assert calls > 0
+        assert 0 < np.abs(plain.astype(int) - stored.astype(int)).mean() < 8
+        with_lora, lora_calls = picture(loras = [("style", 1.0)])
+        assert backend._state.pipe is pipe and lora_calls == calls
+        assert not np.array_equal(with_lora, plain)
+        assert np.abs(with_lora.astype(int) - stored_lora.astype(int)).mean() < 8
+        assert np.array_equal(picture()[0], plain)
+
+        # a card where they do: converted once, nothing per multiply, until a LoRA brings the stored file back
+        backend.load_pipeline(str(picks), **load)
+        assert _packed(backend)[0] == 0 and picture()[1] == 0
+        assert w8.SPEED_OPTIM not in backend.status()["speed_optims"]
+        reloaded, lora_calls = picture(loras = [("style", 1.0)])
+        assert _packed(backend)[1] == 0 and lora_calls == calls
+        assert np.array_equal(reloaded, with_lora)
+
+        monkeypatch.setenv(gi8.GGUF_INT8_ENV, "step")
+        backend.load_pipeline(str(picks), **load)
+        assert np.array_equal(picture()[0], plain)
+        monkeypatch.setenv(gi8.GGUF_INT8_ENV, "0")
+        backend.load_pipeline(str(picks), **load)
+        off, calls = picture()
+        assert calls == 0 and np.array_equal(off, stored)
+    finally:
+        gc.uninstall_all()

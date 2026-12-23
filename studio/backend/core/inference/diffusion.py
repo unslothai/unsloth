@@ -15852,6 +15852,15 @@ class DiffusionBackend:
                             logger = log,
                         ),
                     )
+                    if (
+                        kind == "gguf"
+                        and gguf_int8_plan is None
+                        and transformer_quant_auto
+                        and gguf_int8.takes(fam, TQ_INT8, target, gguf_filename)
+                    ):
+                        gguf_int8.allow_steps(pipe)
+                    if gguf_int8.multiply_in_int8(pipe, fam, target, speed_applied, logger):
+                        transformer_quant_decline = gguf_int8.steps_reason(gguf_filename)
                     if vae_fp16:
                         speed_applied["vae_fp16_decode"] = True
                     # After the speed layer, so it wraps the fused / single-frame _decode the layer installed.
@@ -17057,7 +17066,7 @@ class DiffusionBackend:
             scheme = _planned_quant_scheme(
                 fam, target, requested, base_repo = base, prequant_path = prequant_path
             )
-            if not gguf_int8.takes(fam, scheme, target, gguf_filename):
+            if gguf_int8.steps_only() or not gguf_int8.takes(fam, scheme, target, gguf_filename):
                 return None
             # a card whose INT8 was measured slower than bf16 (B200)
             if auto_bf16_when_resident_cap_reason(fam.name, _auto_bf16_capability(target)):
@@ -19997,6 +20006,10 @@ class DiffusionBackend:
                 logger = log,
             ),
         )
+        if gguf_int8.multiply_in_int8(state.pipe, state.family, target, speed_applied, logger):
+            quant_entry = (state.resolved or {}).get("transformer_quant")
+            if isinstance(quant_entry, dict):
+                quant_entry["reason"] = gguf_int8.steps_reason(state.gguf_filename)
         if denoisers_pinned_resident(state.pipe):
             engage_pinned_denoisers(state.pipe, speed_applied, logger)
         if _denoiser_hooked(state.pipe):

@@ -2,8 +2,13 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Auto runs a 4-bit (or narrower) GGUF denoiser through the INT8 ConvRot kernels on an NVIDIA bf16 card when the
-hosted INT8 file is not on disk. Each Linear is dequantised on the card and requantised from the user's own file, one at
-a time: no download, no dense copy of the model. UNSLOTH_DIFFUSION_GGUF_INT8=0 keeps the per-step dequant."""
+hosted INT8 file is not on disk. One of two ways per load, never both:
+
+- once at load, where the larger INT8 weights and the text encoder stay on the card together: each Linear is dequantised
+  on the card and requantised from the user's own file, one at a time (no download, no dense copy of the model);
+- at every multiply (``diffusion_gguf_w8a8``) otherwise, and with a LoRA: the packed weights stay the only stored copy.
+
+UNSLOTH_DIFFUSION_GGUF_INT8=0 turns both off, =step always takes the second."""
 
 from __future__ import annotations
 
@@ -21,6 +26,10 @@ MAX_GGUF_BITS = 4
 def enabled() -> bool:
     raw = (os.environ.get(GGUF_INT8_ENV) or "").strip().lower()
     return raw not in ("0", "off", "false", "no")
+
+
+def steps_only() -> bool:
+    return (os.environ.get(GGUF_INT8_ENV) or "").strip().lower() == "step"
 
 
 def narrow_enough(gguf_filename: Optional[str]) -> bool:
@@ -55,12 +64,55 @@ def reason(gguf_filename: Optional[str]) -> str:
     from .diffusion_gguf_route import gguf_quant_token
     token = gguf_quant_token(gguf_filename)
     return (
-        f"the GGUF file{f' ({token})' if token else ''} runs as INT8, which is faster. With a LoRA it runs as stored. "
-        "Set Precision to Off to always run it as stored"
+        f"the GGUF file{f' ({token})' if token else ''} runs as INT8, which is faster. A LoRA loads the same file "
+        "again and runs a little slower. Set Precision to Off to run it as stored"
     )
 
 
 STORED_FOR_LORA_REASON = "a LoRA is on, so the GGUF file runs as stored"
+STEPS_ATTR = "_unsloth_gguf_int8_steps"
+
+
+def steps_reason(gguf_filename: Optional[str]) -> str:
+    from .diffusion_gguf_route import gguf_quant_token
+    token = gguf_quant_token(gguf_filename)
+    return (
+        f"the GGUF file{f' ({token})' if token else ''} stays as stored and each layer is turned into INT8 as it is "
+        "used, which is faster. Set Precision to Off to run it as stored"
+    )
+
+
+def allow_steps(pipe: Any) -> None:
+    """This load may turn its packed weights into INT8 at every multiply (``multiply_in_int8``)."""
+    pipe.__dict__[STEPS_ATTR] = True
+
+
+def multiply_in_int8(
+    pipe: Any,
+    family: Any,
+    target: Any,
+    speed_applied: dict,
+    logger: Any = None,
+) -> bool:
+    """After a speed layer: marks the packed Linears of an ``allow_steps`` pipe once the compiled dequant is in."""
+    if not getattr(pipe, "__dict__", {}).get(STEPS_ATTR) or not speed_applied.get(
+        "compiled_dequant"
+    ):
+        return False
+    from . import diffusion_gguf_w8a8 as w8a8
+
+    marked = w8a8.install(
+        getattr(pipe, "transformer", None),
+        family,
+        target,
+        families = (getattr(family, "name", None),),
+        logger = logger,
+    )
+    if marked:
+        speed_applied[w8a8.SPEED_OPTIM] = True
+    return bool(marked)
+
+
 LOAD_CALL_ATTR = "_unsloth_gguf_int8_load_call"
 _LOAD_CALL: contextvars.ContextVar = contextvars.ContextVar("_gguf_int8_load_call", default = None)
 # this request only: the cancel token of a finished load, and the adapters a later request brings itself
