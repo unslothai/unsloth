@@ -7388,14 +7388,15 @@ def _infer_required_torchvision(torch_major, torch_minor):
 
     The torch -> torchvision minor version mapping follows a consistent formula:
       torch 1.x  ->  torchvision 0.(x + 1)   (verified: torch 1.7 through 1.13)
-      torch 2.x  ->  torchvision 0.(x + 15)  (verified: torch 2.0 through 2.9)
+      torch 2.x  ->  torchvision 0.(x + 15)  (verified: torch 2.0 through 2.14)
+      torch 2.15+ -> torchvision 0.29 (0.29.2 is one build for torch >= 2.14)
 
     Returns (tv_major, tv_minor) or None if the major version is unrecognized.
     """
     if torch_major == 1 and torch_minor >= 7:
         return (0, torch_minor + 1)
     if torch_major == 2:
-        return (0, torch_minor + 15)
+        return (0, min(torch_minor + 15, 29))
     return None
 
 
@@ -7750,10 +7751,12 @@ def torchvision_compatibility_check():
         return
 
     # Pin torchvision to torch's patch number too, since they move together (2.7.1/0.22.1); a minor-wide range fails under --no-deps.
-    if len(torch_release) >= 3:
+    if (torch_major, torch_minor) >= (2, 15):
+        required = (*required, 2)
+    elif len(torch_release) >= 3:
         required = (required[0], required[1], torch_release[2])
 
-    required_tv_str = f"{required[0]}.{required[1]}.0"
+    required_tv_str = f"{required[0]}.{required[1]}.{required[2] if torch_minor >= 15 else 0}"
 
     if tv_v >= Version(required_tv_str):
         logger.info(
@@ -10149,24 +10152,25 @@ def fix_rocm_windows_fused_sdpa():
     )
 
 
-# Shared with Studio's studio/backend/core/_rocm_windows_sdpa.py: whichever installs first wins.
-_ROCM_WINDOWS_WIDE_HEAD_FLAG = "_unsloth_windows_rocm_wide_head_guard"
-ROCM_WINDOWS_WIDEST_FUSED_HEAD_DIM = 256
+# Shared with Studio's studio/backend/core/_rocm_wide_head_sdpa.py: whichever installs first wins. The value keeps the
+# name from when only Windows was guarded, so a Core and a Studio of different age still see each other's guard.
+_ROCM_WIDE_HEAD_FLAG = "_unsloth_windows_rocm_wide_head_guard"
+ROCM_WIDEST_FUSED_HEAD_DIM = 256
 # Device types the guard pins; ROCm GPUs are "cuda" in torch. Tests add "cpu" to compile on CPU.
-_ROCM_WINDOWS_WIDE_HEAD_DEVICE_TYPES = ("cuda",)
+_ROCM_WIDE_HEAD_DEVICE_TYPES = ("cuda",)
 
 
 def _is_windows_rocm_torch():
     """Windows host whose torch is a ROCm build (torch.version.hip, or only a +rocm version tag)."""
-    if sys.platform != "win32":
-        return False
+    return sys.platform == "win32" and _torch_is_rocm()
+
+
+def _torch_is_rocm():
     try:
         import torch
     except Exception:
         return False
-    if getattr(getattr(torch, "version", None), "hip", None):
-        return True
-    return "rocm" in str(getattr(torch, "__version__", "")).lower()
+    return _is_rocm_torch(torch)
 
 
 def _sdpa_has_flag(fn, flag):
@@ -10185,63 +10189,138 @@ def _sdpa_head_too_wide(query, value):
     import torch
     return (
         isinstance(query, torch.Tensor)
-        and query.device.type in _ROCM_WINDOWS_WIDE_HEAD_DEVICE_TYPES
+        and query.device.type in _ROCM_WIDE_HEAD_DEVICE_TYPES
         and max(
             query.shape[-1], value.shape[-1] if isinstance(value, torch.Tensor) else 0
-        ) > ROCM_WINDOWS_WIDEST_FUSED_HEAD_DIM
+        ) > ROCM_WIDEST_FUSED_HEAD_DIM
     )  # fmt: skip
 
 
-_ROCM_WINDOWS_WIDE_HEAD_ORIGINALS = {}  # str token -> wrapped SDPA (a graph constant, unlike a function)
+_ROCM_WIDE_HEAD_ORIGINALS = {}  # str token -> wrapped SDPA (a graph constant, unlike a function)
 
 
 # Backend flags are process-wide: the first wide-head call in flight saves them and pins math, the last restores them,
 # so an overlapping call (another thread) never sees the fused kernels back early nor saves the math-only state.
-_ROCM_WINDOWS_WIDE_HEAD_HELD = [0, None]  # calls in flight, the backends saved by the first
-_ROCM_WINDOWS_WIDE_HEAD_LOCK = threading.Lock()
+_ROCM_WIDE_HEAD_HELD = [0, None]  # calls in flight, the backends saved by the first
+_ROCM_WIDE_HEAD_LOCK = threading.Lock()
 
 
-def _rocm_windows_math_on():
+def _rocm_math_on():
     from torch.nn.attention import SDPBackend, _cur_sdpa_kernel_backends, _sdpa_kernel
-    with _ROCM_WINDOWS_WIDE_HEAD_LOCK:
-        if _ROCM_WINDOWS_WIDE_HEAD_HELD[0] == 0:
-            _ROCM_WINDOWS_WIDE_HEAD_HELD[1] = _cur_sdpa_kernel_backends()
+    with _ROCM_WIDE_HEAD_LOCK:
+        if _ROCM_WIDE_HEAD_HELD[0] == 0:
+            _ROCM_WIDE_HEAD_HELD[1] = _cur_sdpa_kernel_backends()
         # Re-pinned on every entry: another thread's sdpa_kernel may have changed the flags since the first.
         _sdpa_kernel([SDPBackend.MATH])
-        _ROCM_WINDOWS_WIDE_HEAD_HELD[0] += 1
+        _ROCM_WIDE_HEAD_HELD[0] += 1
 
 
-def _rocm_windows_math_off():
+def _rocm_math_off():
     from torch.nn.attention import _sdpa_kernel
-    with _ROCM_WINDOWS_WIDE_HEAD_LOCK:
-        _ROCM_WINDOWS_WIDE_HEAD_HELD[0] -= 1
-        if _ROCM_WINDOWS_WIDE_HEAD_HELD[0] == 0:
-            _sdpa_kernel(_ROCM_WINDOWS_WIDE_HEAD_HELD[1])
-            _ROCM_WINDOWS_WIDE_HEAD_HELD[1] = None
+    with _ROCM_WIDE_HEAD_LOCK:
+        _ROCM_WIDE_HEAD_HELD[0] -= 1
+        if _ROCM_WIDE_HEAD_HELD[0] == 0:
+            _sdpa_kernel(_ROCM_WIDE_HEAD_HELD[1])
+            _ROCM_WIDE_HEAD_HELD[1] = None
+
+
+def _linux_may_have_gfx11(nodes = "/sys/class/kfd/kfd/topology/nodes"):
+    """From sysfs and the environment, so importing opens no GPU context. False only if no card here can be gfx11."""
+    for name, value in os.environ.items():
+        if name.startswith("HSA_OVERRIDE_GFX_VERSION") and value.strip().startswith("11."):
+            return True
+    if os.path.exists("/dev/dxg"):
+        return True  # WSL has no KFD topology
+    try:
+        for node in os.listdir(nodes):
+            with open(os.path.join(nodes, node, "properties"), encoding = "utf-8") as f:
+                version = re.search(r"\bgfx_target_version\s+(\d+)\b", f.read())
+            if version and int(version.group(1)) // 10000 == 11:
+                return True
+        return False
+    except (OSError, UnicodeDecodeError):  # no topology, or a node the container hides
+        return os.path.exists("/dev/kfd")
+
+
+_ROCM_WIDE_HEAD_VERDICT = {}  # cuda index -> its fused kernels take a wide head and get it wrong
+
+
+def _torch_refuses_wide_heads(device):
+    """Whether this torch turns head dim 512 down by itself: a dispatch query, no kernel runs. None: cannot tell now."""
+    import torch
+
+    cuda = torch.backends.cuda
+
+    def both_on():
+        return cuda.flash_sdp_enabled() and cuda.mem_efficient_sdp_enabled()
+
+    with _ROCM_WIDE_HEAD_LOCK:
+        if _ROCM_WIDE_HEAD_HELD[0] or not both_on():
+            return None
+        q = torch.empty(1, 1, 16, 512, device = device, dtype = torch.float16)
+        params = cuda.SDPAParams(q, q, q, None, 0.0, False, False)
+        if cuda.can_use_flash_attention(params, False) or cuda.can_use_efficient_attention(
+            params, False
+        ):
+            return False
+        return True if both_on() else None
+
+
+def _rocm_wide_heads_untrusted(device):
+    """Windows ROCm: always. Linux: on a gfx11 card, unless this torch refuses such heads itself (the call then stays
+    exactly as it was). By architecture, not by a probe, which can pass by luck. Unknown: True."""
+    if sys.platform == "win32" or device.type != "cuda":
+        return True
+    verdict = _ROCM_WIDE_HEAD_VERDICT.get(device.index)
+    if verdict is not None:
+        return verdict
+    try:
+        import torch
+
+        props = torch.cuda.get_device_properties(device)
+        arch = ""
+        for attr in ("gcnArchName", "gcn_arch_name", "arch_name", "gfx_arch_name"):
+            arch = arch or str(getattr(props, attr, "") or "").strip().lower()
+        refuses = _torch_refuses_wide_heads(device) if arch.startswith("gfx11") else None
+        if not arch or (arch.startswith("gfx11") and refuses is None):
+            return True
+    except Exception:
+        return True
+    verdict = arch.startswith("gfx11") and not refuses
+    _ROCM_WIDE_HEAD_VERDICT[device.index] = verdict
+    if verdict:
+        logger.warning(
+            f"Unsloth: PyTorch {torch.__version__} computes attention heads wider than "
+            f"{ROCM_WIDEST_FUSED_HEAD_DIM} wrongly on {arch.split(':')[0]}, so they run on the exact math kernel, "
+            "which is slower and needs more memory on long inputs."
+        )
+    return verdict
 
 
 def _sdpa_math_only(token, query, key, value, *args, **kwargs):
-    """allow_in_graph so the restore uses run-time backends; inlined it would restore trace-time ones."""
-    _rocm_windows_math_on()
+    """allow_in_graph so the restore uses run-time backends; inlined it would restore trace-time ones.
+    The card is judged in here too, so a compiled graph neither breaks nor guards on it."""
+    if not _rocm_wide_heads_untrusted(query.device):
+        return _ROCM_WIDE_HEAD_ORIGINALS[token](query, key, value, *args, **kwargs)
+    _rocm_math_on()
     try:
-        return _ROCM_WINDOWS_WIDE_HEAD_ORIGINALS[token](query, key, value, *args, **kwargs)
+        return _ROCM_WIDE_HEAD_ORIGINALS[token](query, key, value, *args, **kwargs)
     finally:
-        _rocm_windows_math_off()
+        _rocm_math_off()
 
 
-def rocm_windows_wide_head_sdpa(sdpa):
-    """``sdpa`` with heads wider than 256 pinned to math; already guarded -> ``sdpa`` itself."""
-    if _sdpa_has_flag(sdpa, _ROCM_WINDOWS_WIDE_HEAD_FLAG):
+def rocm_wide_head_sdpa(sdpa):
+    """``sdpa`` with heads wider than 256 pinned to math where the fused kernels get them wrong
+    (_rocm_wide_heads_untrusted); already guarded -> ``sdpa`` itself."""
+    if _sdpa_has_flag(sdpa, _ROCM_WIDE_HEAD_FLAG):
         return sdpa
     import torch
     import torch._dynamo
     from torch.overrides import handle_torch_function, has_torch_function
 
     torch._dynamo.allow_in_graph(_sdpa_math_only)
-    token = (
-        f"sdpa_{len(_ROCM_WINDOWS_WIDE_HEAD_ORIGINALS)}"  # a str: Dynamo may make an int symbolic
-    )
-    _ROCM_WINDOWS_WIDE_HEAD_ORIGINALS[token] = sdpa
+    token = f"sdpa_{len(_ROCM_WIDE_HEAD_ORIGINALS)}"  # a str: Dynamo may make an int symbolic
+    _ROCM_WIDE_HEAD_ORIGINALS[token] = sdpa
 
     @functools.wraps(sdpa)
     def scaled_dot_product_attention(query, key, value, *args, **kwargs):
@@ -10265,35 +10344,41 @@ def rocm_windows_wide_head_sdpa(sdpa):
         return sdpa(query, key, value, *args, **kwargs)
 
     scaled_dot_product_attention.__wrapped__ = sdpa
-    setattr(scaled_dot_product_attention, _ROCM_WINDOWS_WIDE_HEAD_FLAG, True)
+    setattr(scaled_dot_product_attention, _ROCM_WIDE_HEAD_FLAG, True)
     return scaled_dot_product_attention
 
 
-def fix_rocm_windows_wide_head_sdpa():
-    """Windows ROCm: run SDPA with a head wider than 256 on the math backend.
+def fix_rocm_wide_head_sdpa():
+    """ROCm on Windows, or on Linux with a gfx11 card: run SDPA with a head wider than 256 on the math backend.
 
-    torch 2.11.0+rocm7.14.0 on gfx1151 runs head dim 512 through flash/efficient kernels and gets it
-    wrong; Linux ROCm refuses them. Not probe-gated: corruption depends on seq len, mask and GQA, so
-    one probe shape can pass. UNSLOTH_ALLOW_ROCM_WIDE_HEAD_FUSED_SDPA=1 opts out. True if installed.
+    AMD's kernels for head dim 512 are wrong on gfx11 (pytorch#189849). On Linux they write nothing, so the
+    result is whatever memory held (or a HIP error on some wheels): 2.11+rocm7.14 / 10.0, 2.13+rocm7.2 / 10.0
+    and 2.14.1+rocm7.2 take such heads; 2.11+rocm7.13, 2.12+rocm7.2 and wheels with pytorch#194280 refuse
+    them. Not probe-gated: stale memory can hold the right answer, and on Windows it depends on the shape.
+    UNSLOTH_ALLOW_ROCM_WIDE_HEAD_FUSED_SDPA=1 opts out. True if installed.
     """
     if os.environ.get("UNSLOTH_ALLOW_ROCM_WIDE_HEAD_FUSED_SDPA", "0") == "1":
         return False
-    if not _is_windows_rocm_torch():
+    windows = _is_windows_rocm_torch()
+    if not windows and not (
+        sys.platform.startswith("linux") and _torch_is_rocm() and _linux_may_have_gfx11()
+    ):
         return False
     try:
         import torch.nn.functional as F
         current = F.scaled_dot_product_attention
-        guarded = rocm_windows_wide_head_sdpa(current)
+        guarded = rocm_wide_head_sdpa(current)
     except Exception as e:
-        logger.info(f"Unsloth: Skipping the Windows ROCm wide-head SDPA fix ({e})")
+        logger.info(f"Unsloth: Skipping the ROCm wide-head SDPA fix ({e})")
         return False
     if guarded is current:
         return True
     F.scaled_dot_product_attention = guarded
-    logger.info(
-        "Unsloth: Windows ROCm: attention heads wider than "
-        f"{ROCM_WINDOWS_WIDEST_FUSED_HEAD_DIM} run on the SDPA math backend"
-    )
+    if windows:  # Linux says so once a gfx11 card and this torch turn out to need it
+        logger.info(
+            "Unsloth: Windows ROCm: attention heads wider than "
+            f"{ROCM_WIDEST_FUSED_HEAD_DIM} run on the SDPA math backend"
+        )
     return True
 
 
@@ -10377,6 +10462,10 @@ def _shell_env_ref(name: str) -> str:
     return f'"${name}"'
 
 
+# PyTorch publishes no torchcodec for cu135; the cu134 build has the same CUDA major.
+_TORCHCODEC_INDEX_TAGS = {"cu135": "cu134"}
+
+
 def _torch_index_url_for_remedy(local_tag: str) -> str:
     """The index a torchcodec remedy should name for a `+local_tag` torch.
 
@@ -10390,6 +10479,7 @@ def _torch_index_url_for_remedy(local_tag: str) -> str:
         # The variable, not its value: mirror URLs may carry credentials and this lands in logs.
         return _shell_env_ref("UNSLOTH_TORCH_INDEX_URL")
     leaf = os.environ.get("UNSLOTH_TORCH_INDEX_FAMILY", "").strip().strip("/") or local_tag
+    leaf = _TORCHCODEC_INDEX_TAGS.get(leaf, leaf)
     if os.environ.get("UNSLOTH_PYTORCH_MIRROR", "").strip():
         # UNSLOTH_PYTORCH_MIRROR replaces the base of every install_python_stack index, so naming the public site fails on an air-gapped host.
         return f"{_shell_env_ref('UNSLOTH_PYTORCH_MIRROR')}/{leaf}"
@@ -10509,7 +10599,7 @@ def _torchcodec_provenance_hint() -> "str | None":
         return None
     torch_local = str(getattr(torch, "__version__", "")).partition("+")[2].strip().lower()
     codec_local = codec_version.partition("+")[2].strip().lower()
-    if torch_local == codec_local:
+    if codec_local in (torch_local, _TORCHCODEC_INDEX_TAGS.get(torch_local, torch_local)):
         return None  # same provenance, so the failure is something this cannot name
     if not (torch_local == "cpu" or re.fullmatch(r"cu\d+", torch_local or "")):
         return None  # rocm and xpu publish no torchcodec under this name

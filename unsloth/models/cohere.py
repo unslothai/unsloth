@@ -26,6 +26,7 @@ from unsloth_zoo.utils import _get_dtype, Version
 from ..utils.packing import get_packed_info_from_kwargs
 from ..context_parallel import get_cp_manager
 from ..utils.attention_dispatch import (
+    SDPA,
     AttentionConfig,
     AttentionContext,
     context_parallel_attention,
@@ -162,7 +163,7 @@ def CohereAttention_fast_forward(
     past_key_value = (K, V) if use_cache else None
 
     use_varlen = seq_info is not None and not had_cache
-    backend = select_attention_backend(use_varlen)
+    backend = SDPA if Q.is_cpu else select_attention_backend(use_varlen)
     attention_config = AttentionConfig(
         backend = backend,
         n_kv_heads = n_kv_heads,
@@ -448,6 +449,7 @@ def CohereModel_fast_forward_inference(
         DEVICE_COUNT,
         # Shape only: under FSDP2 block streaming this is still a DTensor; empty_like would copy that.
         lambda device: torch.empty(norm_weight.shape, dtype = torch.float32, device = device),
+        self.model.layers,
     )
     input_ids = input_ids[:, : self.max_seq_length]
     hidden_states = self.model.embed_tokens(input_ids)

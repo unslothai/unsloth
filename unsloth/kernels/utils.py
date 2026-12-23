@@ -9,6 +9,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 import importlib
 import contextlib
 import os
@@ -746,6 +747,33 @@ _SCRATCH = {}
 _DEFAULT_STREAMS = {}
 
 
+def _host_matmul_4bit(
+    X,
+    W,
+    quant_state,
+    out = None,
+):
+    """X @ W.T for a 4-bit weight on the CPU, via bitsandbytes."""
+    packed = getattr(quant_state, "packing_format_for_cpu", False)
+    result = bnb.matmul_4bit(X, W if packed else W.t(), quant_state = quant_state)
+    return result if out is None else out.copy_(result.view(out.shape))
+
+
+def _host_dequantize_4bit(
+    W,
+    quant_state,
+    out = None,
+):
+    if getattr(quant_state, "packing_format_for_cpu", False):
+        # CPU forwards repack the weight (AVX512-BF16): unpack on a copy of quant_state.
+        if W.shape[0] != quant_state.shape[0]:
+            W = W.t()
+        W, quant_state = bnb_functional._convert_weight_packed_for_cpu_inverse(
+            W, copy.copy(quant_state)
+        )
+    return bnb_functional.dequantize_4bit(W, quant_state, out = out)
+
+
 def _can_use_scratch(device):
     if torch.compiler.is_compiling() or torch.cuda.is_current_stream_capturing():
         return False
@@ -1029,6 +1057,8 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
         use_global_buffer = False,
     ):
         # bitsandbytes ctypes kernels, used when the NF4 kernels are unavailable or disabled.
+        if W.is_cpu:
+            return _host_dequantize_4bit(W, quant_state, out)
         absmax, shape, dtype, blocksize, _, code2, absmax2, offset, blocksize2 = (
             _unpack_quant_state(quant_state)
         )
@@ -1114,8 +1144,9 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
         scratch = (
             out is None
             and use_global_buffer
-            and _can_use_scratch(device)
+            and not _is_compiling()  # first: tracing _current_device() adds a guard
             and device.index == _current_device()
+            and _can_use_scratch(device)
         )
         if scratch and type(quant_state) is not list:
             plan = getattr(quant_state, "_unsloth_nf4_plan", None)
@@ -1139,6 +1170,8 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
                     return out.t() if W.shape[0] == 1 else out
                 quant_state._unsloth_nf4_plan = None
                 out = None
+        if W.is_cpu:
+            return _host_dequantize_4bit(W, quant_state, out)
         absmax, shape, dtype, blocksize, code, code2, absmax2, offset, blocksize2 = (
             _unpack_quant_state(quant_state)
         )
@@ -1372,6 +1405,8 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
         out = None,
     ):
         # Fast X @ W where seq_len == 1, from bitsandbytes functional.py#L1469 and TimDettmers/bitsandbytes#763.
+        if W.is_cpu:
+            return _host_matmul_4bit(X, W, quant_state, out)
         _, q_len, hd = X.shape
         absmax, shape, dtype, blocksize, stats, code2, absmax2, offset, blocksize2 = (
             _unpack_quant_state(quant_state)
@@ -1501,6 +1536,8 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
                 if done:
                     return out
                 quant_state._unsloth_gemv_plan = None
+        if W.is_cpu:
+            return _host_matmul_4bit(X, W, quant_state, out)
         absmax, shape, dtype, blocksize, code, code2, absmax2, offset, blocksize2 = (
             _unpack_quant_state(quant_state)
         )
@@ -2031,6 +2068,8 @@ def _gemv_rows(
             and M >= _GEMV_ROWS_BNB_FROM.get(X.device.index, M + 1)
             and _bnb_gemm_4bit_ok(X, W, quant_state)
         ):
+            return None
+        if W.is_cpu:
             return None
         program_rows = None
     else:
@@ -2566,6 +2605,8 @@ def fast_linear_forward(
         and _bnb_gemm_4bit_ok(X, W, W_quant)
     ):
         out = bnb.matmul_4bit(X, W.t(), quant_state = W_quant, out = out)
+    elif W.is_cpu:
+        out = _host_matmul_4bit(X, W, W_quant, out)
     else:
         W = fast_dequantize(W.t(), W_quant, use_global_buffer = True, dtype = X.dtype)
         out = torch_matmul(X, W, out = out)

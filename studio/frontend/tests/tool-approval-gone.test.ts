@@ -119,8 +119,6 @@ test("a matched decision still resolves true", async () => {
   assert.match(requests[0]!.url, /tool-confirm/);
 });
 
-// No DOM in this suite, so these read the source.
-
 const CONTROLS = await import("node:fs").then((fs) =>
   fs.readFileSync(
     new URL(
@@ -153,7 +151,6 @@ test("a decision that is gone disables the buttons instead of inviting another 4
 });
 
 test("Always allow records its session grant only after the backend takes the decision", () => {
-  // allowToolAlways must run after a successful post, not in the onClick.
   assert.doesNotMatch(
     CONTROLS,
     /onClick=\{\(\) => \{\s*if \(autoAllowKey\) allowToolAlways/,

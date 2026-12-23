@@ -163,12 +163,10 @@ def _linear_refusal(
     a plain sliced Linear."""
     import torch
 
-    if _is_native(lin):
+    if _is_native(lin) or (int8w_ok and _is_int8w(lin)):
         g = int(getattr(lin, "rot_group", 0) or 0)
         if path in row and g and (lin.in_features // 2) % g:
             return f"{path}: half of {lin.in_features} input channels is not whole {g}-channel ConvRot groups"
-        return None
-    if int8w_ok and _is_int8w(lin):
         return None
     if type(lin) is not torch.nn.Linear:
         return f"{path} is a {type(lin).__name__} (only nn.Linear and native int8 / fp8 Linears are sharded)"
@@ -442,6 +440,7 @@ def shard_linear(lin: Any, dim: int, index: int, parts: int, device: Any) -> Any
     if _is_int8w(lin):
         # per-output-row scales: a row split keeps the rows' scales whole, a column split slices them with the rows
         q, s = lin.qweight.detach(), lin.scale.detach()
+        g = int(getattr(lin, "rot_group", 0) or 0)
         if dim == 0:
             k = lin.out_features // parts
             sl = slice(index * k, (index + 1) * k)
@@ -449,6 +448,10 @@ def shard_linear(lin: Any, dim: int, index: int, parts: int, device: Any) -> Any
             bias = lin.bias[sl] if lin.bias is not None else None
         else:
             k = lin.in_features // parts
+            if g and k % g:
+                raise ValueError(
+                    f"row split of {lin.in_features} channels cuts a {g}-channel ConvRot group"
+                )
             qk, sk, ins, outs = q[:, index * k : (index + 1) * k], s, k, lin.out_features
             bias = lin.bias if (lin.bias is not None and index == 0) else None
         new = type(lin)(
@@ -457,6 +460,7 @@ def shard_linear(lin: Any, dim: int, index: int, parts: int, device: Any) -> Any
             None if bias is None else _own(bias.detach(), device),
             ins,
             outs,
+            g,
         )
         new.act_int8 = bool(getattr(lin, "act_int8", False))
         return new

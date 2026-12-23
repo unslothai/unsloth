@@ -40,7 +40,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useChatActive, useChatNavigationStore } from "@/features/chat";
 import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
 
-/** Shown only when the adapter registered a backend-gated pending call for this card. */
 export function ToolConfirmationControls({
   toolCallId,
   toolName,
@@ -72,7 +71,6 @@ export function ToolConfirmationControls({
     (s) => s.clearToolConfirmation,
   );
   const autoAllowKey = confirmation?.autoAllowKey ?? "";
-  // Sharing the user's image is asked every time: no Always allow, no keyboard chord.
   const disclosure = confirmation?.imageDisclosure;
   // The server decides when a computer call asks, so only an app can be always allowed.
   const computer = toolName === COMPUTER_USE_TOOL;
@@ -97,8 +95,7 @@ export function ToolConfirmationControls({
   );
   const failed = failure !== null;
 
-  // tool_start stores the approval before a reused card redraws: until the card names the approval's
-  // tool it neither asks nor answers, so another tool's "Always allow" cannot approve this call.
+  // A reused card can hold another tool's approval until it redraws; that tool's Always allow must not answer it.
   const awaiting =
     confirmation !== undefined &&
     confirmation.toolName === toolName &&
@@ -132,11 +129,9 @@ export function ToolConfirmationControls({
               threadId: target.threadId,
             });
           }
-          // Record the session grant only after the backend accepted, or a failed press auto-approves.
+          // Only after the backend accepted, or a failed press auto-approves.
           if (alsoAlways && autoAllowKey) allowToolAlways(autoAllowKey, toolName, confirmation.mcpConnection);
-          // The call is allowed for this chat either way; a failed save only means it asks again.
           if (alwaysApp) void alwaysAllowComputerUseApp(alwaysApp).catch(() => undefined);
-          // Hide only once the backend confirms, or the generation stays blocked with no retry.
           setDecided(true);
           clearToolConfirmation(toolCallId);
         } else {
@@ -161,20 +156,17 @@ export function ToolConfirmationControls({
 
   useEffect(() => {
     if (showControls && (autoAllowed || chatFullAccess) && pending === null && !failed) {
-      // A sibling loop in this chat needs its own backend policy upgrade.
       void resolve("allow", false, !!chatFullAccess);
     }
   }, [showControls, autoAllowed, chatFullAccess, pending, failed, resolve]);
 
-  // Chords only while this card asks and the chat is visible; with a second request parked, both
-  // cards fall back to buttons.
   const chatActive = useChatActive();
   const cardRef = useRef<HTMLDivElement>(null);
   const claimsShortcut = useChatShortcutClaims(cardRef);
   const soleRequest = useChatRuntimeStore(
     (s) => Object.keys(s.toolConfirmations).length === 1,
   );
-  // A sidebar selection also handles Escape without consuming it; defer so dismissing it cannot deny.
+  // A sidebar selection handles Escape without consuming it; dismissing it must not deny.
   const selectionActive = useChatNavigationStore((s) => s.selectionActive);
   const keyboardReady =
     !disclosure &&
@@ -185,8 +177,7 @@ export function ToolConfirmationControls({
     showControls &&
     pending === null &&
     !((autoAllowed || chatFullAccess) && !failed);
-  // keyboardReady stays true under a dialog, so the chords claim only while chat is uncovered;
-  // answering a tool call the user cannot see must never happen by accident.
+  // Under a dialog the chords must not answer a call the user cannot see.
   const chatUncovered = () =>
     claimsShortcut() && !isSurfaceBackgrounded(COMPOSER_INPUT_SELECTOR);
   useShortcut("approveToolRequest", () => void resolve("allow"), {
@@ -198,7 +189,7 @@ export function ToolConfirmationControls({
     enabled: keyboardReady,
     claims: chatUncovered,
     skipInTextFields: true,
-    // Escape passes the gate from the composer (it types nothing there); Enter does not: it sends.
+    // Escape types nothing in the composer; Enter would send.
     textFieldException: COMPOSER_INPUT_SELECTOR,
   });
 
@@ -206,7 +197,6 @@ export function ToolConfirmationControls({
     ...(computerAsk?.risks ?? []),
     ...(computerAsk?.apps ?? []).map((app) => t("computerUse.approval.newApp", { app })),
   ];
-  // Sent only on High; hidden for disclosure and computer-use cards.
   const sandboxPaths = disclosure || computer ? undefined : confirmation?.sandboxPaths;
   const sandboxGrants = sandboxPaths
     ? [
@@ -222,7 +212,6 @@ export function ToolConfirmationControls({
   if (!showControls) return null;
   if (rememberedApproval === "pending" || ((autoAllowed || chatFullAccess) && !failed)) return null;
 
-  // Sits on Always allow, or on Allow when the call can't be always allowed.
   const fullAccessMenu = offerFullAccess ? (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>

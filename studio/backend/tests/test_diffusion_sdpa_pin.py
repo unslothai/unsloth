@@ -331,7 +331,7 @@ _MAY_SWITCH = {
     "core/inference/diffusion_sdpa_pin.py": "the calls no operator serves, one thread at a time",
     "core/inference/diffusion_attention.py": "ROCm guard: turns a broken kernel off for good at load",
     "core/inference/rocm_sdpa_probe.py": "ROCm probe, runs in a child process",
-    "core/_rocm_windows_sdpa.py": "Windows ROCm guard with its own lock and count",
+    "core/_rocm_wide_head_sdpa.py": "ROCm wide-head guard with its own lock and count",
     "core/inference/native_audio.py": "audio models, in the chat worker's process",
     "core/training/diffusion_train_common.py": "training, in its own process",
 }

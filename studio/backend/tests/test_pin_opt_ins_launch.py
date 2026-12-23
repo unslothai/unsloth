@@ -33,6 +33,7 @@ CELLS = {
     "q4_rdna4": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|hip_cpu_miss_lib",
     "iq3_rdna4": "rocm-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r64|hip_cpu_miss_lib",
     "g16": "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "g16_no_keep": "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib_no_keep",
     "q4_16": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q4_16_nomark": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
     "ink": "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r32|pin_oi_lib",
@@ -315,9 +316,10 @@ def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
     lending = ("g12", "g16", "ink16", "nc24", "q4_rocm16", "q4_rdna4")
     for key in lending:
         assert "--moe-cache-mib" in plans[key]["argv"], key
-        assert _env(plans[key], KV_LEND) == "20480", key
+        assert _env(plans[key], KV_LEND) == ("8192" if key == "g16" else "20480"), key
         assert _env(plans[key], SHARE) == "0", key
-    # Every other cell stays off: kill switch, a build without the growth fix, no expert cache, other cards, Qwen4 on
+        kept = [_env(plans[key], f"{KV_LEND}_{n}") for n in ("KEEP", "SHRINK", "STEP")]
+        assert kept == (["2", "1", "8192"] if key == "g16" else [None] * 3), key
     # CUDA, Inkling 2 on 12 GB, Gemma 4 on ROCm, CPU and stock builds.
     for key in CELLS:
         if key not in lending:
@@ -326,6 +328,7 @@ def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
     # Lending changes the environment alone.
     for lend, plain in (
         ("g12", "g12_nomark"),
+        ("g16", "g16_no_keep"),
         ("nc24", "nc24_nomark"),
         ("q4_rocm16", "q4_rocm16_nomark"),
     ):

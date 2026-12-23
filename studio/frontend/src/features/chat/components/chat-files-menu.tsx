@@ -116,6 +116,7 @@ import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
 import { isAttachmentCopy, summaryOutputs } from "../lib/chat-summary";
 import { matchRanges } from "../lib/match-ranges";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { useSideChatFileSessions } from "../stores/side-chat-files";
 import { userPromptPreview } from "../utils/rewind";
 import {
   CHAT_FILE_ICON_BUTTON,
@@ -138,11 +139,10 @@ const NO_FOLDERS: ChatFolder[] = [];
 
 
 export function ChatFilesBridge() {
-  // Settled messages only: a streamed token must not re-render this.
   const settled = useAuiState(({ thread }) =>
     thread.isRunning ? null : thread.messages,
   );
-  // Changes when a turn is added, not per token: a chat opened mid-stream still lists its earlier files.
+  // Changes per turn, not per token: a chat opened mid-stream still lists its earlier files.
   const settledCount = useAuiState(({ thread }) => settledMessageCount(thread));
   const aui = useAui();
   const running = useAuiState(({ thread }) => thread.isRunning);
@@ -150,9 +150,9 @@ export function ChatFilesBridge() {
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
   const projectId = useChatProjectScope();
   const threadId = remoteId ?? activeThreadId ?? undefined;
-  // A chat moved into a project keeps its earlier files in its own thread folder.
+  const sideSessions = useSideChatFileSessions();
   const sessionKey = [
-    ...new Set([sandboxSessionIdFor(threadId, projectId), threadId]),
+    ...new Set([sandboxSessionIdFor(threadId, projectId), threadId, ...sideSessions]),
   ]
     .filter((id): id is string => Boolean(id))
     .join("\u0000");
@@ -176,8 +176,8 @@ export function ChatFilesBridge() {
     };
   }, [sessionKey]);
 
-  // Re-read after each run and upload: tools write to the folder without always naming the file.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: uploads only triggers a re-list.
+  // Tools write to the folder without always naming the file.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: uploads and side chat saves only trigger a re-list.
   useEffect(() => {
     if (!sessionKey || (running && listedKey.current === sessionKey)) {
       return;
@@ -199,7 +199,7 @@ export function ChatFilesBridge() {
     return () => {
       live = false;
     };
-  }, [sessionKey, running, uploads]);
+  }, [sessionKey, running, uploads, sideSessions]);
 
   const folders = listed?.key === sessionKey ? listed.folders : NO_FOLDERS;
 
@@ -267,7 +267,6 @@ export function dataUrlBlob(url: string): Blob {
   return new Blob([bytes], { type: head.split(";")[0] });
 }
 
-/** False when files open outside the browser panel. */
 export async function openChatFile(
   file: ChatFile,
   options: {
@@ -277,7 +276,6 @@ export async function openChatFile(
   } = {},
 ): Promise<boolean> {
   if (!filesOpenInPanel()) return false;
-  // Same key as the chat's file cards, so both reuse one tab.
   const key = file.sandbox
     ? `sandbox:${file.sandbox.sessionId}:${file.sandbox.name}`
     : `chat-file:${file.id}`;
@@ -699,7 +697,6 @@ function ChatFileRow({
         className="flex min-h-menu-row min-w-0 flex-1 items-center gap-2.5 rounded-full px-3 py-2 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
       >
         {file.kind === "image" && chatFilePreviewSource(file) !== null ? (
-          // A rewrite keeps the id; a new messageId refetches.
           <RowThumb key={file.messageId} file={file} />
         ) : (
           <ChatFileIcon file={file} />
@@ -800,7 +797,6 @@ function ChatFilesContents({
     }
     const items = listItems(list.current);
     const target = event.target as HTMLElement;
-    // A row's download button moves as the row.
     const current = items.indexOf(
       target.closest("li")?.querySelector<HTMLElement>("[data-chat-file]") ??
         target,
@@ -909,7 +905,6 @@ function ChatFilesContents({
         className={cn(
           "chat-files-list panel-scroll-fade-action mt-2 min-h-0 overflow-y-auto overscroll-contain",
           panel ? "flex-1" : "max-h-80",
-          // Pinned headings would fade at the top, so only a flat list fades there.
           flat ? fades.className : fades.className.replace("is-scrolled", ""),
         )}
       >
@@ -1078,7 +1073,7 @@ export function ChatFilesPanel() {
             <div className="p-3">
               <ProjectFilesPanel
                 projectId={projectId}
-                className="mt-0 rounded-none bg-transparent p-0"
+                className="mt-0 rounded-none bg-transparent p-0 dark:bg-transparent"
                 changedByChat={changedByChat(edits)}
                 refreshKey={`${turns}:${edits.reduce((sum, file) => sum + file.edits.length, 0)}`}
                 onOpenChange={(path, status) => {
@@ -1174,9 +1169,9 @@ export async function openProjectChange(
   );
 }
 
-export function openProjectFile(projectId: string, path: string): Promise<boolean> {
+export async function openProjectFile(projectId: string, path: string): Promise<boolean> {
   const sessionId = sandboxSessionIdFor(undefined, projectId) ?? "";
-  return openChatFile({
+  const opened = await openChatFile({
     id: `project:${path}`,
     name: path.split("/").pop() || path,
     kind: "file",
@@ -1184,6 +1179,10 @@ export function openProjectFile(projectId: string, path: string): Promise<boolea
     prompt: null,
     sandbox: { sessionId, name: path },
   }, { load: () => readProjectFile(projectId, path) });
+  const { activeTabId, fileViews, setFileView } = useBrowserStore.getState();
+  if (opened && activeTabId && fileViews[activeTabId]?.mode === "changes")
+    setFileView(activeTabId, { mode: "preview" });
+  return opened;
 }
 
 function rereadProject(): void {
@@ -1268,7 +1267,6 @@ function SummaryOutputs({
   );
 }
 
-/** The menu clips its rounded corners, so the list scrolls inside it under its own thumb. */
 function SummaryScroll({ children }: { children: ReactNode }) {
   const list = useRef<HTMLDivElement>(null);
   return (
@@ -1362,13 +1360,11 @@ export function ChatFilesMenu() {
         aria-label={filesPage ? t("chatFiles.title") : title}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
-          // On a phone the search field would raise the keyboard over the list.
           if (filesPage && !openedByTouch.current) {
             search.current?.focus();
           }
         }}
         onEscapeKeyDown={(event) => {
-          // Escape ends an IME composition, not the menu.
           if (isImeComposing(event)) event.preventDefault();
         }}
         className={cn(
