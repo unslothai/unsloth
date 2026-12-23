@@ -361,6 +361,8 @@ def test_rdna4_prompt_kernels_keep_the_context(plan):
         assert ctx(off) == ctx(cell + "r9700_hip")
         assert _flag(res[off]["argv"], "--ubatch-size") is None
         assert not kernels & added(f"{group}|qwen4_35b_a3b_q4kxl|v16|g4|r64|r9700_hip_torch_pk")
+        gemma = added(f"{group}|gemma4_26b_a4b_q4kxl|v32|g4|r64|r9700_hip_pk")
+        assert ("GGML_HIP_FA_512_GROUP" in gemma) == linux and not kernels & gemma
 
 
 def test_golden_launch_table(plan):

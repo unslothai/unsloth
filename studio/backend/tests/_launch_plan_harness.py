@@ -2199,6 +2199,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 *L._HIP_QWEN4_PROMPT_KERNELS,
                 "GGML_HIP_HC_UPMIX",
                 L._HIP_FA_256_GROUP_ENV,
+                "GGML_HIP_FA_512_GROUP",
                 L._QSA_BIT_MASK_ENV,
                 L._QSA_COMPACT_ALLFIT_ENV,
             }
