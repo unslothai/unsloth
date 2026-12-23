@@ -2030,6 +2030,7 @@ class ExternalProviderClient:
 
     # The Studio tool loop retries 5xx and connection failures itself, with a visible status.
     throttle_retries_only = False
+    _unanswered_budget: Optional[RetryBudget] = None
 
     def __init__(
         self,
@@ -2109,7 +2110,9 @@ class ExternalProviderClient:
 
     @contextlib.asynccontextmanager
     async def _open_with_retries(self, bounds: _StreamBounds, model: str, send: Callable[[], Any]):
-        budget = RetryBudget(self.base_url)
+        # The tool loop's resend of an unanswered call continues its budget instead of restarting it.
+        budget = self._unanswered_budget or RetryBudget(self.base_url)
+        self._unanswered_budget = None
         while True:
             yielded = False
             try:
@@ -2122,6 +2125,8 @@ class ExternalProviderClient:
                             response.status_code, response.headers, await response.aread()
                         )
                     if delay is None:
+                        if self.throttle_retries_only and response.status_code != 200:
+                            self._unanswered_budget = budget
                         yielded = True
                         yield response
                         return
@@ -2142,6 +2147,8 @@ class ExternalProviderClient:
                 budget.attempt,
                 delay,
             )
+            # Counts as a permitted wait, so a durable run's lease is renewed through it.
+            start_first_token_wait(delay)
             await asyncio.sleep(delay)
 
     def set_header_context(self, thread_id: Optional[str], model: Optional[str]) -> None:

@@ -33,10 +33,12 @@ _SCANNED_CHARS = 8192
 
 _ACCOUNT_CAP_RE = re.compile(
     r'"(?:code|type)"\s*:\s*"(?:'
-    r"insufficient_quota|usage_not_included|billing_error|gousagelimiterror|"
+    r"insufficient_quota|usage_not_included|gousagelimiterror|"
     r"budgetlimiterror|freeusagelimiterror|freelimitgoactiveerror|creditlimitexceeded"
     r')"|'
-    r"insufficient[-_\s]?(?:quota|balance)|budget exceeded|usage limit|"
+    r"insufficient[-_\s]?(?:quota|balance|credits?)|budget exceeded|usage limit|"
+    r"billing[-_ ](?:hard[-_ ])?(?:error|limit)|credit[-_ ]?balance|out of credits|"
+    r"credits?[-_ ](?:exhausted|depleted)|"
     r"(?<!rate)(?<!rate[-_ ])limit exhausted|"
     r"per[-_ ]?(?:day|week|month)|\b(?:daily|weekly|monthly)[-_ ](?:\w+[-_ ])?(?:limit|quota)|"
     r"package has expired|plan does not yet include",

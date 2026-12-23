@@ -19,6 +19,7 @@ from core.inference import provider_retry as retry_mod
 from core.inference import studio_tool_loop as loop_mod
 from core.inference.external_provider import ExternalProviderClient
 from core.inference.external_tool_transport import OAICompatTransport
+from utils.first_token_timeout import track_first_token_wait
 
 _active_mock_clients: list[httpx.AsyncClient] = []
 
@@ -189,6 +190,8 @@ def test_long_retry_after_surfaces_instead_of_waiting(monkeypatch):
     "error",
     [
         {"code": "insufficient_quota", "message": "Add credits."},
+        {"code": "billing_hard_limit_reached", "message": "Billing hard limit has been reached"},
+        {"code": "credit_balance_exhausted", "message": "Your credits are used up."},
         {"message": "You exceeded your current quota, please check your plan."},
         {"code": 429, "message": "Rate limit exceeded: free-models-per-day. Add 10 credits."},
         {"message": "Rate limit reached on tokens per day (TPD): Limit 100000, Used 99990"},
@@ -210,6 +213,7 @@ def test_account_cap_429_is_not_retried(monkeypatch, error):
     [
         "Rate limit exceeded: 20 requests per minute",
         "Request rate limit exhausted, slow down",
+        "Rate limit exceeded: free-models-per-min. Add 10 credits to raise it.",
         "Quota exceeded for quota metric 'Requests per minute'",
         "You exceeded your current quota. quotaId: GenerateRequestsPerMinutePerProject-FreeTier",
     ],
@@ -429,7 +433,11 @@ def test_error_after_output_started_is_not_retried(monkeypatch):
     assert '"code": "502"' in out
 
 
-@pytest.mark.parametrize("status, expected, shown", [(503, 4, 3), (None, 4, 3), (429, 11, 0)])
+@pytest.mark.parametrize(
+    "status, expected, shown",
+    # "mixed" answers ten 429s, then a 503: the resend after it has no retries left.
+    [(503, 4, 3), (None, 4, 3), (429, 11, 0), ("mixed", 12, 1)],
+)
 def test_the_tool_loop_and_the_client_never_multiply_retries(monkeypatch, status, expected, shown):
     requests = []
 
@@ -437,6 +445,8 @@ def test_the_tool_loop_and_the_client_never_multiply_retries(monkeypatch, status
         requests.append(request)
         if status is None:
             raise httpx.ConnectError("no answer", request = request)
+        if status == "mixed":
+            return httpx.Response(429 if len(requests) % 11 else 503, json = _capacity_error())
         return httpx.Response(status, json = _capacity_error())
 
     real_sleep = asyncio.sleep
@@ -486,3 +496,28 @@ def test_retries_can_be_turned_off(monkeypatch):
     requests, sleeps, _ = _stream(monkeypatch, lambda request, attempt: httpx.Response(503))
 
     assert len(requests) == 1 and sleeps == []
+
+
+def test_a_retry_wait_keeps_the_durable_run_lease_alive(monkeypatch):
+    active = []
+
+    async def run():
+        with track_first_token_wait() as wait:
+
+            async def fake_sleep(delay):
+                active.append(wait.active())
+
+            monkeypatch.setattr(ep_mod.asyncio, "sleep", fake_sleep)
+            client = ExternalProviderClient(
+                provider_type = "custom", base_url = "https://gateway.example/v1", api_key = "k"
+            )
+            async for _ in client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}], model = "m"
+            ):
+                pass
+
+    replies = iter([httpx.Response(429, json = _capacity_error()), httpx.Response(401)])
+    _mock_http(monkeypatch, lambda request: next(replies))
+    _drive(run())
+
+    assert active == [True]
