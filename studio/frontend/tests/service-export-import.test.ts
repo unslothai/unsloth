@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 import { strToU8, zipSync } from "fflate";
 import type { ViteDevServer } from "vite";
 import type { ParsedConversation } from "../src/features/chat/types.ts";
+import { parseSourcesFromResult } from "../src/features/chat/utils/document-citation-source.ts";
 import { serviceExportToRecord } from "../src/features/chat/utils/service-export-import.ts";
 import { zipEntries } from "../src/features/chat/utils/zip-entries.ts";
 import { createSsrServer } from "./helpers/vite-ssr.ts";
@@ -371,6 +372,77 @@ test("an imported photo-only turn keeps its time", () => {
     [(march + 30) * 1000, "real"],
     [(march + 40) * 1000, "real"],
   ]);
+});
+
+const claudeAnswer = (text: string, cited: [string, string][]) => {
+  const citations = cited.map(([claim, url], index) => ({
+    uuid: `c${index}`,
+    start_index: 0,
+    end_index: [...text.slice(0, text.indexOf(claim) + claim.length)].length,
+    details: { type: "web_search_citation", url },
+  }));
+  const record = serviceExportToRecord({
+    uuid: "c3",
+    name: "Shops",
+    chat_messages: [{ sender: "assistant", content: [{ type: "text", text, citations }] }],
+  });
+  const [{ content }] = record?.messages as [{ content: { text: string }[] }];
+  return content[0].text;
+};
+
+test("a Claude web answer keeps its links next to the words they back", () => {
+  const shop = "https://www.corner.example/prices";
+  const link = "([corner.example](<https://www.corner.example/prices>))";
+  assert.equal(
+    claudeAnswer("\u{1F600} It costs 12 euros. Delivery is free.", [["12 euros.", shop]]),
+    `\u{1F600} It costs 12 euros. ${link} Delivery is free.`,
+  );
+  assert.equal(claudeAnswer("It costs 12 euros, today.", [["12 euros", shop]]), `It costs 12 euros ${link}, today.`);
+  assert.equal(
+    claudeAnswer("Both agree.", [["agree.", shop], ["agree.", "https://b.example/a_(b)|c"], ["agree.", shop]]),
+    "Both agree. ([corner.example](<https://www.corner.example/prices>), [b.example](<https://b.example/a_(b)%7Cc>))",
+  );
+  assert.equal(claudeAnswer("Nothing to open.", [["open.", "javascript:alert(1)"]]), "Nothing to open.");
+});
+
+test("a Claude link never lands inside a table bar, code or another link", () => {
+  const link = "([a.example](<https://a.example/>))";
+  const cite = (text: string, claim: string) => claudeAnswer(text, [[claim, "https://a.example"]]);
+  assert.equal(cite("| Shop | Price |\n|---|---|\n| Corner | 12 |\n\nCheap.", "| Corner | 12 |"), `| Shop | Price |\n|---|---|\n| Corner | 12 ${link} |\n\nCheap.`);
+  assert.equal(cite("```bash\nnpm i\n```\n\nDone.", "npm i\n```"), `\`\`\`bash\nnpm i\n\`\`\`\n\n${link}\n\nDone.`);
+  assert.equal(cite("Run `npm i` now.", "Run `npm"), `Run \`npm i\` ${link} now.`);
+  assert.equal(cite("See [the docs](https://b.example) first.", "the docs"), `See [the docs](https://b.example) ${link} first.`);
+});
+
+test("Claude web results keep their title and address in the form the search card reads", () => {
+  const result = (content: unknown) =>
+    serviceExportToRecord({
+      uuid: "c4",
+      name: "Search",
+      chat_messages: [
+        {
+          sender: "assistant",
+          content: [
+            { type: "tool_use", id: "t1", name: "web_search", input: {} },
+            { type: "tool_result", tool_use_id: "t1", content },
+          ],
+        },
+      ],
+    })?.messages.at(-1)?.content as string;
+  const text = result([
+    { type: "knowledge", title: "Corner\nprice list", url: "https://corner.example/prices", text: "12 euros" },
+    { type: "knowledge", title: "", url: "https://b.example/", is_missing: false },
+  ]);
+  assert.equal(
+    text,
+    "Title: Corner price list\nURL: https://corner.example/prices\nSnippet: 12 euros\n---\nTitle: https://b.example/\nURL: https://b.example/",
+  );
+  assert.deepEqual(
+    parseSourcesFromResult(text).map(({ title, url }) => [title, url]),
+    [["Corner price list", "https://corner.example/prices"], ["https://b.example/", "https://b.example/"]],
+  );
+  assert.equal(result([{ type: "text", text: "3 hits" }, { type: "text", text: "2 pages" }]), "3 hits\n\n2 pages");
+  assert.equal(result([{ type: "knowledge", title: "Notes", text: "No address" }]), "No address");
 });
 
 test("other records are left to the existing readers", () => {

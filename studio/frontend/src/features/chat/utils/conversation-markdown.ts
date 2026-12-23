@@ -316,7 +316,7 @@ function escapeMarkdownLabel(value: string): string {
 const ENTITY_REFERENCE_PATTERN =
   /&(?=(?:[A-Za-z][A-Za-z0-9]{1,31}|#\d{1,7}|#[Xx][0-9A-Fa-f]{1,6});)/g;
 
-function escapeMarkdownDestination(url: string): string {
+export function escapeMarkdownDestination(url: string): string {
   return url
     .replaceAll("<", "%3C")
     .replaceAll(">", "%3E")

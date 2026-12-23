@@ -3,6 +3,11 @@
 
 /** Data exports' `conversations.json` records, in the `{title, created_at, messages}` shape the JSON importer reads. */
 
+import {
+  isSafeNavigableSourceUrl,
+  webLinkMarkdown,
+} from "./document-citation-source.ts";
+
 type Json = Record<string, unknown>;
 
 export interface OpenAIStyleRecord {
@@ -229,10 +234,62 @@ function claudeBranch(chat: Json[]): Json[] {
   return branch.reverse();
 }
 
+const webResultUrl = (part: Json): string =>
+  part.type === "knowledge" ? isSafeNavigableSourceUrl(part.url) : "";
+
+// The form Studio's own search returns, which its card reads.
+function webResultsText(parts: Json[]): string {
+  return parts
+    .flatMap((part) => {
+      const text = typeof part.text === "string" ? part.text.trim() : "";
+      const url = webResultUrl(part);
+      if (!url) return text ? [text] : [];
+      const title =
+        typeof part.title === "string"
+          ? part.title.replace(/\s+/g, " ").trim()
+          : "";
+      return [
+        `Title: ${title || url}\nURL: ${url}${text && `\nSnippet: ${text}`}`,
+      ];
+    })
+    .join("\n---\n");
+}
+
 function toolResultText(content: unknown): string {
   if (typeof content === "string") return content;
+  const parts = objects(content);
+  if (parts.some(webResultUrl)) return webResultsText(parts);
   const text = joinedText(content);
   return text || (content === undefined ? "" : JSON.stringify(content));
+}
+
+// Code, formulas and links, which a link inside would break.
+const UNLINKABLE =
+  /```[\s\S]*?(?:```|$)|\$\$[\s\S]*?(?:\$\$|$)|`[^`\n]+`|\[[^\]\n]*\]\([^)\n]*\)/g;
+
+function withCitedLinks(text: string, citations: unknown): string {
+  // Claude counts an emoji as one character.
+  const characters = [...text];
+  const links = new Map<number, Set<string>>();
+  for (const { details, end_index: end } of objects(citations)) {
+    const link = isObject(details) ? webLinkMarkdown(details.url) : "";
+    if (!link) continue;
+    const claim = characters.slice(0, end as number).join("");
+    // Before a closing space or table bar.
+    let at = claim.replace(/[\s|]+$/, "").length;
+    for (const { index, 0: range } of text.matchAll(UNLINKABLE)) {
+      if (index < at && at < index + range.length) at = index + range.length;
+    }
+    links.set(at, (links.get(at) ?? new Set()).add(link));
+  }
+  let linked = text;
+  for (const [at, cited] of [...links].sort(([a], [b]) => b - a)) {
+    const before = linked.slice(0, at);
+    // Text on a closing fence's line would keep the block open.
+    const gap = /(?:```|\$\$)$/.test(before) ? "\n\n" : " ";
+    linked = `${before}${gap}(${[...cited].join(", ")})${linked.slice(at)}`;
+  }
+  return linked;
 }
 
 function claudeToRecord(record: Json): OpenAIStyleRecord {
@@ -302,7 +359,10 @@ function claudeToRecord(record: Json): OpenAIStyleRecord {
         typeof block.text === "string" &&
         block.text.trim()
       ) {
-        parts.push({ type: "text", text: block.text });
+        parts.push({
+          type: "text",
+          text: withCitedLinks(block.text, block.citations),
+        });
       } else if (
         block.type === "thinking" &&
         typeof block.thinking === "string" &&

@@ -1168,3 +1168,64 @@ test("hosted calls replay cannot strip get no made-up result", () => {
     ],
   );
 });
+
+const answerWith = (fields: Record<string, unknown>) => {
+  const conversation = openWebUIRecordToConversation(
+    recordOf(
+      [
+        { id: "u", parentId: null, childrenIds: ["a"], role: "user", content: "Which shop?", timestamp: 1 },
+        { id: "a", parentId: "u", childrenIds: [], role: "assistant", timestamp: 2, ...fields },
+      ],
+      "a",
+    ),
+    "fallback",
+  );
+  assert.ok(conversation);
+  return parts(conversation, 1);
+};
+
+const webSource = (...urls: string[]) => ({
+  source: { name: "search", type: "web_search" },
+  document: urls.map(() => "text"),
+  metadata: urls.map((source) => ({ source })),
+});
+
+test("the numbers in a web answer link to the sources Open WebUI shows for them", () => {
+  const sources = [
+    webSource("https://a.example/1", "https://b.example/2", "https://a.example/1"),
+    { source: { id: "file-1", name: "notes.pdf" }, document: ["x"], metadata: [{ source: "notes.pdf" }] },
+    { source: { name: "Tool page", url: "https://c.example/4" }, document: ["x"], metadata: [{ source: "Tool page" }] },
+  ];
+  const content = "Corner [1][2], see [1, 3] and [4#2]. `row[1]` stays, so do [7] and [1](https://own.example).\n\n```\nrow[2]\n```";
+  const linked =
+    "Corner [[1]](<https://a.example/1>)[[2]](<https://b.example/2>), see [[1]](<https://a.example/1>)[3] and [[4]](<https://c.example/4>). `row[1]` stays, so do [7] and [1](https://own.example).\n\n```\nrow[2]\n```";
+  assert.deepEqual(answerWith({ content, sources }), [{ type: "text", text: linked }]);
+  assert.deepEqual(answerWith({ content, citations: sources }), [{ type: "text", text: linked }]);
+  assert.deepEqual(
+    answerWith({ content: "", sources, output: [{ type: "message", content: [{ type: "output_text", text: content }] }] }),
+    [{ type: "text", text: linked }],
+  );
+});
+
+test("a source keeps the number Open WebUI saved with it", () => {
+  assert.deepEqual(
+    answerWith({ content: "Corner [5].", sources: [{ ...webSource("https://a.example/1"), citation_ids: [5] }] }),
+    [{ type: "text", text: "Corner [[5]](<https://a.example/1>)." }],
+  );
+});
+
+test("web sources an answer does not number follow it, once", () => {
+  const sources = [webSource("https://www.a.example/1", "https://b.example/2")];
+  assert.deepEqual(answerWith({ content: "Corner, says https://b.example/2 today.", sources }), [
+    { type: "text", text: "Corner, says https://b.example/2 today.\n\n([a.example](<https://www.a.example/1>))" },
+  ]);
+});
+
+test("sources without a web address leave the answer as it was", () => {
+  const content = "See [1] and [2].";
+  const sources = [
+    { source: { id: "file-1", name: "notes.pdf" }, document: ["x", "y"], metadata: [{ source: "notes.pdf" }, { source: "javascript:alert(1)" }] },
+  ];
+  assert.deepEqual(answerWith({ content, sources }), [{ type: "text", text: content }]);
+  assert.deepEqual(answerWith({ content }), [{ type: "text", text: content }]);
+});

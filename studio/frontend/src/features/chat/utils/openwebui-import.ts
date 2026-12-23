@@ -4,6 +4,10 @@
 /** `history.messages` is the authoritative DAG and `currentId` its active branch. */
 
 import type { MessageRecord, ParsedConversation } from "../types";
+import {
+  isSafeNavigableSourceUrl,
+  webLinkMarkdown,
+} from "./document-citation-source.ts";
 
 type Dict = Record<string, unknown>;
 
@@ -424,6 +428,63 @@ function arrayContentToParts(raw: unknown[]): unknown[] {
   });
 }
 
+// Code comes back whole: [1] in it is an index, not a source.
+const SOURCE_MARKS = new RegExp(
+  `(${FENCED_CODE.source}|\`[^\`\\n]*\`)|\\[(\\d+(?:#[^,\\]\\s]+)?(?:,\\s*\\d+(?:#[^,\\]\\s]+)?)*)\\](?![(\\]])`,
+  "g",
+);
+
+// Numbered as Open WebUI's getCitations does: by document, unless a number was saved.
+function sourceUrls(sources: unknown): Map<number, string> {
+  const urls = new Map<number, string>();
+  const seen = new Set<string>();
+  for (const entry of Array.isArray(sources) ? sources : []) {
+    if (!isDict(entry) || !Array.isArray(entry.document)) continue;
+    const origin = isDict(entry.source) ? entry.source : {};
+    const metadata = Array.isArray(entry.metadata) ? entry.metadata : [];
+    const saved = Array.isArray(entry.citation_ids) ? entry.citation_ids : [];
+    for (const index of entry.document.keys()) {
+      const id = str(metadata[index]?.source) ?? str(origin.id) ?? "N/A";
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const url =
+        isSafeNavigableSourceUrl(id) || isSafeNavigableSourceUrl(origin.url);
+      if (url) urls.set(saved[index] || seen.size, url);
+    }
+  }
+  return urls;
+}
+
+function linkSources(parts: unknown[], sources: unknown): void {
+  const urls = sourceUrls(sources);
+  const texts = (parts as Dict[]).filter((part) => part.type === "text");
+  if (urls.size === 0 || texts.length === 0) return;
+  const written = new Set(
+    JSON.stringify(parts).match(/https?:\/\/[^\s"'<>()[\]\\]+/g),
+  );
+  for (const part of texts) {
+    part.text = (part.text as string).replace(
+      SOURCE_MARKS,
+      (whole, code: string | undefined, marks: string) => {
+        const cited = code ? [] : marks.split(/,\s*/).map((mark) => Number.parseInt(mark, 10));
+        if (!cited.some((number) => urls.has(number))) return whole;
+        return cited
+          .map((number) => {
+            const url = urls.get(number);
+            if (url) written.add(url);
+            return webLinkMarkdown(url, `[${number}]`) || `[${number}]`;
+          })
+          .join("");
+      },
+    );
+  }
+  // Open WebUI lists every source under the answer.
+  const unmentioned = [...urls.values()].filter((url) => !written.has(url));
+  if (unmentioned.length > 0) {
+    pushText(parts, `(${unmentioned.map((url) => webLinkMarkdown(url)).join(", ")})`);
+  }
+}
+
 function messageParts(
   message: Dict,
   role: MessageRecord["role"],
@@ -447,6 +508,8 @@ function messageParts(
     if (role === "assistant") parts.push(...contentWithDetailsToParts(content));
     else if (content.trim()) parts.push({ type: "text", text: content });
   }
+
+  if (role === "assistant") linkSources(parts, message.sources ?? message.citations);
 
   const { parts: fileParts, attachments } = filesToParts(message.files);
   parts.push(...fileParts);
