@@ -44028,14 +44028,12 @@ class LlamaCppBackend:
                                             )
                                         )
                                     break
+                            # Qwen4 only: Inkling 2 would give up two or three of four slots for a slightly longer context.
                             if (
                                 not _slot_cands
                                 and _qwen4_ctx_shrink
                                 and not explicit_ctx
-                                and (
-                                    getattr(self, "_qsa_compact", False)
-                                    or getattr(self, "_inkling2_seqs", False)
-                                )
+                                and getattr(self, "_qsa_compact", False)
                                 and _target_placements
                             ):
                                 _n, _ctx_c, _budget_c, _ckpts_c = _target_placements[0]
