@@ -515,7 +515,8 @@ def _fit_with_instruction_pins(
     trims_reply = False,
     **kwargs,
 ):
-    """Never mutates the caller's anchor set; ``trims_reply`` keeps ``_reply_floor`` free for the reply."""
+    """Pins are recomputed each fit (inline recall swaps the user dict), dropped if they block a fit, and must never mutate the anchor set the caller passed.
+    ``trims_reply``: the reply to go on with is this run's own, so it may be shown in part in any chat."""
     if on_compacting is not None:
         kwargs["on_evict"] = _once(on_compacting)
     percent = kwargs.pop("compaction_percent", None)
@@ -68562,7 +68563,19 @@ class LlamaCppBackend:
         _final_call_retried = False
 
         def _remaining_output_budget() -> "Optional[int]":
-            """What is left of the caller's own cap; None when unset or the whole window, where a length stop is the context wall."""
+            """What is left of a cap the CALLER set, or None when they set none.
+
+            `finish_reason: "length"` does not say which wall was hit. A caller asking for
+            at most 100 completion tokens gets it at their own cap, and continuing twice
+            more returned roughly 300 -- over the limit the API promised, for latency and
+            tokens nobody asked for. Only the context wall deserves a continuation, and a
+            caller who set a cap gets the remainder of it rather than a fresh one.
+
+            None means no explicit cap: `max_tokens` unset, or set to the whole window,
+            which is what the backend substitutes for "Max" and is indistinguishable from
+            unset. There the length stop IS the context wall, which is the case this
+            continuation exists for.
+            """
             if max_tokens is None:
                 return None
             window = self._effective_context_length or 0

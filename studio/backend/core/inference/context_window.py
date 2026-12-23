@@ -259,7 +259,8 @@ def window_groups(messages: list[dict]) -> list[list[dict]]:
 
 
 class Shortened(dict):
-    """A message shown shorter than written; ``source`` is the written one, so identity checks must not count it dropped."""
+    """A message shown shorter than the model wrote it. ``source`` is that message: what tracks
+    messages by identity must not take it for dropped."""
 
     def __init__(self, message: dict, **shown):
         super().__init__(message, **shown)
