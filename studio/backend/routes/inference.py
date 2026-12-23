@@ -60415,7 +60415,7 @@ async def _generate_diffusion_image_run(
     await asyncio.to_thread(_release_mask_segmenter_for_render)
     created_at: list[float] = []
 
-    def _save_images(result: dict, indices: Any, seconds: float) -> list[dict]:
+    def _save_images(result: dict, indices: Any, seconds: float) -> Iterator[dict]:
         """``seconds``: what the images at ``indices`` took together."""
         # A prompts/seeds LIST drives the image count and each image's own seed, so persist those as single-image recipes keyed on that seed.
         list_driven = bool(request.prompts or request.seeds)
@@ -60543,7 +60543,7 @@ async def _generate_diffusion_image_run(
                     },
                 )
             )
-        return list(image_gallery.save_many(items))
+        return image_gallery.save_many(items)
 
     result = None
     early: Optional[finished_images.FinishedImages] = None
@@ -60806,8 +60806,10 @@ async def _generate_diffusion_image_run(
 
     def _persist() -> list[dict]:
         _yield_to_next_render(backend)
-        saved.update(zip(left, _save_images(result, left, generation_seconds)))
-        return [saved[index] for index in sorted(saved)]
+        # An image deleted while the rest rendered stays deleted.
+        kept = {i: record for i, record in saved.items() if image_gallery.image_path(record["id"])}
+        kept.update(zip(left, list(_save_images(result, left, generation_seconds))))
+        return [kept[index] for index in sorted(kept)]
 
     # Hold generate-progress "active" across the persist so a reload mount probe cannot refresh the gallery before these records exist.
     _diffusion_persist_active += 1

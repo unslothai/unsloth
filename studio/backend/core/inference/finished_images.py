@@ -12,14 +12,12 @@ import contextvars
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# One thread keeps the images in order, and the render never waits for a PNG.
-_SAVER = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "finished-image")
 _CURRENT: contextvars.ContextVar[Optional["FinishedImages"]] = contextvars.ContextVar(
     "finished_images", default = None
 )
@@ -31,7 +29,7 @@ class FinishedImages:
 
     def __init__(
         self,
-        save: Callable[[dict, range, float], list[dict]],
+        save: Callable[[dict, range, float], Iterable[dict]],
         account: Optional[str],
         since: Optional[float] = None,
     ):
@@ -41,6 +39,8 @@ class FinishedImages:
         self._offered = 0
         self._since = time.perf_counter() if since is None else since
         self._pending: list[Future] = []
+        # One thread keeps the images in order; per request, so a slow disk never holds up another account's answer.
+        self._saver = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "finished-image")
 
     def offer(self, images: list, describe: Callable[[], dict]) -> None:
         """Render thread: ``images`` is every finished image so far, ``describe`` the run's result for them."""
@@ -49,13 +49,15 @@ class FinishedImages:
             return
         try:
             result = describe()
+            seconds = self.lap()
+            context = contextvars.copy_context()
+            self._pending.append(
+                self._saver.submit(context.run, self._run, result, indices, seconds)
+            )
         except Exception as exc:  # noqa: BLE001 -- the request saves them at its end, as before
             logger.debug("finished_images: not saved early (%s)", exc)
             return
         self._offered = len(images)
-        seconds = self.lap()
-        context = contextvars.copy_context()
-        self._pending.append(_SAVER.submit(context.run, self._run, result, indices, seconds))
 
     def lap(self) -> float:
         now = time.perf_counter()
@@ -64,6 +66,7 @@ class FinishedImages:
 
     def _run(self, result: dict, indices: range, seconds: float) -> None:
         try:
+            # Read lazily: a pair whose second save fails keeps the first, so it is not saved again.
             self.records.update(zip(indices, self._save(result, indices, seconds)))
         except Exception as exc:  # noqa: BLE001 -- not in records, so the request tries again and reports it
             logger.warning("finished_images: saving a finished image failed: %s", exc)

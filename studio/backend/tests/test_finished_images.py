@@ -179,6 +179,76 @@ def test_an_early_save_that_fails_is_saved_with_the_last_image(client, monkeypat
     assert sorted(run.saves) == [0, 1, 2]
 
 
+def test_an_image_deleted_during_the_run_stays_deleted(client, monkeypatch):  # noqa: F811
+    run = _Run(client, monkeypatch, count = 3).start()
+    run.finish_image()
+    first = run.finished(1)[0]
+    assert client.delete(f"{GALLERY}/{first}").status_code == 200
+    run.finish_image()
+    run.finish_image()
+    images = run.join().json()["images"]
+    assert [image["seed"] for image in images] == [8, 9]
+    assert run.saves == [0, 1, 2]
+    assert {image["id"] for image in images} == set(run.gallery())
+
+
+def test_a_pair_whose_second_save_fails_is_not_saved_twice(client, monkeypatch):  # noqa: F811
+    run = _Run(client, monkeypatch)
+    save, failed = gallery_module.save, []
+
+    def _second_fails_once(image, meta):
+        if meta["batch_index"] == 1 and not failed:
+            failed.append(True)
+            raise OSError("no space left on device")
+        return save(image, meta)
+
+    def _in_pairs(
+        *,
+        seed = None,
+        batch_size = 1,
+        **_kwargs,
+    ):
+        def result(count):
+            return {
+                "images": [object() for _ in range(count)],
+                "seed": seed,
+                "seeds": [seed + i for i in range(count)],
+                "repo_id": "x/flux.3-klein",
+            }
+
+        fi.current().offer([None, None], lambda: result(2))
+        return result(batch_size)
+
+    monkeypatch.setattr(gallery_module, "save", _second_fails_once)
+    monkeypatch.setattr(diffusion_module.get_diffusion_backend(), "generate", _in_pairs)
+    images = client.post(GENERATE, json = {"prompt": "p", "seed": 7, "batch_size": 4}).json()[
+        "images"
+    ]
+    assert [image["seed"] for image in images] == [7, 8, 9, 10]
+    assert sorted(run.saves) == [0, 1, 2, 3]
+    assert len(run.gallery()) == 4
+
+
+def test_a_slow_save_does_not_hold_up_another_request():
+    release = threading.Event()
+
+    def slow(_result, indices, _seconds):
+        release.wait(20)
+        return [{"id": "slow"} for _ in indices]
+
+    alice = fi.FinishedImages(slow, "alice")
+    bob = fi.FinishedImages(lambda r, idx, s: [{"id": "bob"} for _ in idx], "bob")
+    alice.offer(["a"], lambda: {})
+    bob.offer(["b"], lambda: {})
+    waiter = threading.Thread(target = bob.wait, daemon = True)
+    waiter.start()
+    waiter.join(5)
+    done = not waiter.is_alive()
+    release.set()
+    alice.wait()
+    assert done and bob.records == {0: {"id": "bob"}}
+
+
 def test_one_image_and_a_real_batch_are_saved_once_at_the_end(client, monkeypatch):  # noqa: F811
     run = _Run(client, monkeypatch, count = 1).start()
     run.finish_image()
