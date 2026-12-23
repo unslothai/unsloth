@@ -273,6 +273,8 @@ def _check(
         builds = gguf_rotq.start_builds(linears, index, stopped, IDLE_BUILD_THREADS)
         if builds is not None:
             builds.shutdown(wait = True)
+        if stopped() or not cuda_rotq.ready_int_mm(index):
+            raise CheckStopped
         if not locked(lambda: cuda_rotq.eager_route_ready(index)):
             cuda_rotq.build_eager_tile(index, stopped, IDLE_BUILD_THREADS)
         why = locked(convert_and_engage)

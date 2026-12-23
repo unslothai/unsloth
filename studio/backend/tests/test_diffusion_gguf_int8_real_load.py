@@ -344,7 +344,7 @@ def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
     from core.inference import diffusion_native_w8a8_cuda as native
     from core.inference.diffusion_triton_build import stop_point
 
-    built, passed, busy, renders, engaged = [], [], [False], [0], []
+    built, passed, busy, renders, engaged, warmed = [], [], [False], [0], [], []
     slow = threading.Event()
 
     def kernels(index):
@@ -365,6 +365,7 @@ def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
     monkeypatch.setattr(w8, "_multiply_refusal", kernels)
     monkeypatch.setattr(native, "_prebuild", lambda i, *a: built.append(lock.locked()))
     monkeypatch.setattr(native, "eager_route_ready", lambda i: True)
+    monkeypatch.setattr(native, "ready_int_mm", lambda i: warmed.append(lock.locked()) or True)
     monkeypatch.setattr(rotq, "start_builds", lambda *a: None)
     monkeypatch.setattr(rotq, "prepare", lambda *a: ())
     monkeypatch.setattr(diffusion_vae_fold_race, "studio_busy", lambda: busy[0])
@@ -390,7 +391,7 @@ def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
     busy[0] = False
     waiting.join(10)
     assert passed == ["a", "b", "c"] and not lock.locked() and gi8.checked(None)
-    assert built == [False, False]  # compiled without the render lock
+    assert built == [False, False] and warmed == [False, False]  # without the render lock
 
     renders[0] = 0
     waiting = start()
@@ -459,6 +460,7 @@ def test_int8_never_switches_on_under_a_request_of_several_images(monkeypatch):
     monkeypatch.setattr(w8, "_multiply_refusal", lambda index: None)
     monkeypatch.setattr(native, "_prebuild", lambda *a: None)
     monkeypatch.setattr(native, "eager_route_ready", lambda i: True)
+    monkeypatch.setattr(native, "ready_int_mm", lambda i: True)
     monkeypatch.setattr(rotq, "start_builds", lambda *a: None)
     monkeypatch.setattr(rotq, "prepare", convert)
     monkeypatch.setattr(
@@ -533,6 +535,7 @@ def test_kernels_a_check_needs_next_compile_without_the_render_lock(monkeypatch)
     monkeypatch.setattr(w8, "_multiply_refusal", kernels)
     monkeypatch.setattr(native, "_prebuild", lambda *a: None)
     monkeypatch.setattr(native, "eager_route_ready", lambda i: True)
+    monkeypatch.setattr(native, "ready_int_mm", lambda i: True)
     monkeypatch.setattr(rotq, "start_builds", lambda *a: None)
     monkeypatch.setattr(rotq, "prepare", lambda *a: ())
     monkeypatch.setattr(
@@ -558,3 +561,24 @@ def test_a_check_makes_its_large_operands_in_short_steps(monkeypatch):
         want = torch.randint(-127, 128, (rows, cols), generator = whole, dtype = torch.int8)
         assert torch.equal(random_int8(rows, cols, g), want)
     assert len(stops) == 5
+
+
+def test_the_first_int8_product_runs_once_and_never_beside_a_capture(monkeypatch):
+    from core.inference import diffusion_cuda_graph
+    from core.inference import diffusion_native_w8a8_cuda as native
+
+    safe, products, real = [False], [], torch.ones
+    monkeypatch.setattr(native, "_INT_MM_READY", set())
+    monkeypatch.setattr(
+        diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(safe[0])
+    )
+    monkeypatch.setattr(torch.cuda, "device", lambda i: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "stream", lambda s: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "Stream", lambda i: None)
+    monkeypatch.setattr(torch, "ones", lambda shape, device, dtype: real(shape, dtype = dtype))
+    monkeypatch.setattr(torch, "_int_mm", lambda a, b: products.append(1) or a)
+    assert (
+        not native.ready_int_mm(0) and not products
+    )  # a graph is recorded: the check comes back later
+    safe[0] = True
+    assert native.ready_int_mm(0) and native.ready_int_mm(0) and products == [1]

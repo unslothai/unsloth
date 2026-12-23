@@ -264,6 +264,30 @@ def eager_check(index: int, stopped: Any, check: Any) -> Any:
         raise
 
 
+_INT_MM_READY: set = set()
+
+
+def ready_int_mm(index: int) -> bool:
+    """The first ``torch._int_mm`` of a process waits about 1 s for cuBLAS to load its INT8 kernels: run a tiny one on
+    its own stream, without the render lock. False while card ``index`` records a CUDA graph. Never raises."""
+    if index in _INT_MM_READY:
+        return True
+    try:
+        import torch
+
+        from .diffusion_cuda_graph import hold_device_off_capture
+        with hold_device_off_capture(index) as safe, torch.inference_mode(False), torch.no_grad():
+            if not safe:
+                return False
+            with torch.cuda.device(index), torch.cuda.stream(torch.cuda.Stream(index)):
+                x = torch.ones((32, 32), device = torch.device("cuda", index), dtype = torch.int8)
+                torch._int_mm(x, x).sum().item()
+    except Exception:  # noqa: BLE001 - the check loads them
+        pass
+    _INT_MM_READY.add(index)
+    return True
+
+
 def build_first(
     index: int,
     jobs: dict,
