@@ -47,7 +47,6 @@ function parseSentinelSources(result: unknown): Citation[] | null {
   });
 }
 
-/** A search result as the model read it, without the block that only feeds the source chips. */
 export function withoutRagSources(result: unknown): unknown {
   if (typeof result !== "string") return result;
   const marker = `\n${RAG_SOURCES_SENTINEL}`;
