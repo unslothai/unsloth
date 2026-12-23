@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Word, Excel, PowerPoint, OpenDocument, RTF and EPUB files found on the web, read by the parsers
-that read uploads. What a file is comes from its bytes: servers often name the wrong type or none.
-
-Runs as a program too: a crafted file can hold the interpreter or fill memory from inside a parser,
-so each file is read in a process of its own, which can be ended."""
+"""Office, OpenDocument, RTF and EPUB files from the web, parsed in a child process so they can be killed."""
 
 from __future__ import annotations
 
@@ -19,7 +15,6 @@ import zipfile
 from pathlib import Path
 from typing import Callable
 
-# What the first entry of such an archive is called, whichever program wrote it.
 _FIRST_ENTRIES = (
     b"[Content_Types].xml",
     b"_rels/",
@@ -46,7 +41,6 @@ _COMPOUND_STREAMS = {
     "Book": ".xls",
     "PowerPoint Document": ".ppt",
 }
-# Unpacked sizes: a stranger's file may be packed to exhaust memory.
 _MAX_XML_BYTES = 24 * 1024 * 1024
 _MAX_UNPACKED_BYTES = 128 * 1024 * 1024
 _MAX_READER_BYTES = 1024 * 1024 * 1024
@@ -54,7 +48,6 @@ _MAX_READER_SECONDS = 60
 
 
 def may_be_document(head: bytes) -> bool:
-    """Whether a file that starts like this is worth downloading to its end."""
     if head.startswith(b"PK\x03\x04"):
         return head[30:].startswith(_FIRST_ENTRIES)
     return head.startswith((_COMPOUND_MAGIC, b"{\\rtf"))
@@ -106,7 +99,7 @@ def _outgrown(pid: int) -> bool:
     try:
         import psutil
         return psutil.Process(pid).memory_info().rss > _MAX_READER_BYTES
-    except Exception:  # noqa: BLE001 -- it has just ended, or psutil is missing
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -115,11 +108,8 @@ def document_text(
     max_chars: int,
     stopped: Callable[[], object] = lambda: False,
 ) -> str | None:
-    """The text of a document, or None when ``data`` is some other file. Raises when it is damaged,
-    takes too much to read, or ``stopped()`` turns true first."""
     from utils.process_lifetime import child_popen_kwargs
     from utils.subprocess_compat import windows_hidden_subprocess_kwargs
-
     with tempfile.TemporaryDirectory() as folder:
         source, result = Path(folder, "document"), Path(folder, "text")
         source.write_bytes(data)
