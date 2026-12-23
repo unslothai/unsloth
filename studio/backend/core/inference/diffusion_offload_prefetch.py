@@ -693,6 +693,19 @@ def _detach_from_slot(group: Any, buffers: list) -> None:
             t.data = t.data.clone()
 
 
+def _pin_or_pageable(src: Any) -> Any:
+    """``src`` in pinned memory, or ``src`` itself where WSL2 refuses to pin more (a slower copy, never a failed one)."""
+    if src.is_pinned():
+        return src
+    try:
+        return src.pin_memory()
+    except RuntimeError as exc:
+        from .diffusion_memory import wsl2_pin_refused
+        if not wsl2_pin_refused(exc):
+            raise
+        return src
+
+
 def _group_nbytes(group: Any) -> int:
     from .diffusion_memory import _storage_nbytes
 
@@ -748,6 +761,7 @@ class GroupPrefetcher:
         self.capturing = False
         self.stats = {"forwards": 0, "copies": 0, "prefetched": 0, "missed": 0, "dropped": 0}
         self.carried: set = set()
+        self.carries = True
         self.armed = False
         self.interleaved = False
         self.graph_hold = False
@@ -833,7 +847,7 @@ class GroupPrefetcher:
                     if not pinned[i]:
                         if getattr(self, "capturing", False):
                             raise RuntimeError("a streamed group's host copy is not pinned")
-                        src = src.pin_memory()
+                        src = _pin_or_pageable(src)
                     if buffers is not None:
                         _copy_into(buffers[i], src)
                         touched = i + 1
@@ -1019,7 +1033,8 @@ class GroupPrefetcher:
 
     def carry_usable(self) -> bool:
         return bool(
-            not getattr(self, "interleaved", False)
+            getattr(self, "carries", True)
+            and not getattr(self, "interleaved", False)
             and not getattr(self, "graph_hold", False)
             and not getattr(self, "slot_of", None)
             and cross_forward_enabled()
@@ -1449,7 +1464,13 @@ def _adopt_top_group(
     host = {}
     for t in tensors:
         src = t if t.device.type == "cpu" else t.cpu()
-        copy = to_cpu(src, False)
+        try:
+            copy = to_cpu(src, False)
+        except RuntimeError as exc:
+            from .diffusion_memory import wsl2_pin_refused
+            if not wsl2_pin_refused(exc, logger):
+                raise
+            return None
         if not copy.is_pinned():
             return None
         host[t] = copy
@@ -1515,9 +1536,11 @@ def install_group_prefetch(
     logger: Any = None,
     *,
     depth: Optional[int] = None,
+    carry: bool = True,
 ) -> int:
     """Drive ``module``'s streamed diffusers offload groups with a ``GroupPrefetcher``. Returns the number of groups
-    covered (0: unchanged, e.g. kill switch, no CUDA, disk offload, or an older diffusers without stream groups)."""
+    covered (0: unchanged, e.g. kill switch, no CUDA, disk offload, or an older diffusers without stream groups).
+    ``carry = False``: nothing is copied for a next forward (an encoder's would sit on the card through the denoise)."""
     if not async_prefetch_enabled():
         return 0
     top = None
@@ -1572,6 +1595,7 @@ def install_group_prefetch(
         if top is not None:
             groups = [top] + groups
         pf = GroupPrefetcher(module, groups, device, prefetch_depth() if depth is None else depth)
+        pf.carries = carry
         pf.fence_first = top is None
         if seed_group_order_enabled():
             # block_level runs the top group, then the list in order: prefetch from the first forward

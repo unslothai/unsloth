@@ -9,7 +9,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
 const SETTINGS = path.join(SRC, "features/settings");
@@ -74,6 +74,8 @@ test("nothing else in src statically imports a tab panel", async () => {
       continue;
     }
     const text = await readFile(file, "utf8");
+    // Parsing all of src takes seconds; a file without "tabs/" cannot match isTabPanel.
+    if (!text.includes("tabs/")) continue;
     for (const specifier of staticSpecifiers(file, text)) {
       if (isTabPanel(specifier)) {
         offenders.push(`${path.relative(SRC, file)}: ${specifier}`);

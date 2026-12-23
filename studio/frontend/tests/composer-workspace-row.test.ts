@@ -8,8 +8,9 @@ import { sameFolder } from "../src/features/chat/lib/folder-path.ts";
 import { isQueryDraftId } from "../src/features/chat/utils/composer-draft.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-const UNUSED = `@/components/ui/button @/i18n @/i18n/en/surfaces @/lib/folder-icons @hugeicons/react @tanstack/react-router
-  ../stores/active-chat-menu-store ../stores/chat-runtime-store ./chat-summary ./working-folder-picker react/jsx-runtime`.split(/\s+/);
+const UNUSED = `@/components/ui/button @/i18n @/i18n/en/surfaces @/lib/folder-icons @/lib/navigation-nonce @hugeicons/react @tanstack/react-router
+  ../stores/active-chat-menu-store ../stores/chat-runtime-store ./chat-summary ./working-folder-picker
+  ../utils/draft-project-pick react/jsx-runtime`.split(/\s+/);
 
 async function pick(selection: object, workingFolder?: string, refuse = false, workingFolderStatus = "ok") {
   const calls: string[] = [];
@@ -69,7 +70,9 @@ test("picking a project keeps a link's unsent prompt, and only that", async () =
       "../api/chat-api": {},
       "../hooks/use-chat-projects": {},
       "../utils/composer-draft": { isQueryDraftId },
+      "../utils/draft-project-pick": { carryDraftToProject() {} },
       "../stores/chat-runtime-store": { useChatRuntimeStore: store },
+      "./chat-summary": { chatHasMessages: () => false },
       "@tanstack/react-router": {
         useNavigate: () => async (to: { search: (from: Search) => Search }) => {
           search = to.search(search);
@@ -79,6 +82,7 @@ test("picking a project keeps a link's unsent prompt, and only that", async () =
   );
   const start = async (from: Search, id: string | null) => {
     search = from;
+    Object.assign(globalThis, { window: { location: { search: `?${new URLSearchParams(from)}` } } });
     await useStartInProject()(id);
     return search;
   };

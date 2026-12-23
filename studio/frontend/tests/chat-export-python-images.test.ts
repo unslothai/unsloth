@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import * as sandboxFiles from "../src/components/assistant-ui/sandbox-files.ts";
 import { stripSearchImageTokens } from "../src/features/chat/search-images/search-images.ts";

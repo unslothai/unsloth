@@ -16,13 +16,17 @@ export type Surface2D = {
 
 const BLINK_UA = /Chrom(e|ium)\//;
 
+export function isBlink(userAgent: string): boolean {
+  return BLINK_UA.test(userAgent);
+}
+
 export function blinkOffscreen(
   userAgent: string,
   hasTransfer: boolean,
   hasOffscreen2D: boolean,
 ): boolean {
   // WebKit (Safari, WebKitGTK, WKWebView) composites canvases differently; only Blink has the per-commit copy.
-  return hasTransfer && hasOffscreen2D && BLINK_UA.test(userAgent);
+  return hasTransfer && hasOffscreen2D && isBlink(userAgent);
 }
 
 // A canvas transfers once; a later engine on the same element (an effect re-run, StrictMode's double mount) must
