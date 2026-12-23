@@ -81,9 +81,7 @@ export function useReplyRunning(): boolean {
   );
 }
 
-export const useSignInRefused = create<Record<string, boolean>>(() => ({}));
-
-export function useGitAction(projectId?: string): {
+export function useGitAction(): {
   busy: boolean;
   act: (run: () => Promise<unknown>) => Promise<void>;
 } {
@@ -94,10 +92,7 @@ export function useGitAction(projectId?: string): {
     setBusy(true);
     try {
       await run();
-      if (projectId) useSignInRefused.setState({ [projectId]: false });
     } catch (error) {
-      if (projectId && (error as { code?: string }).code === "sign_in")
-        useSignInRefused.setState({ [projectId]: true });
       const { title, description } = gitErrorText(error, t);
       toast.error(title, { description });
     } finally {

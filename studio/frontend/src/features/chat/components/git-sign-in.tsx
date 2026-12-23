@@ -18,8 +18,9 @@ import {
   gitSignIn,
 } from "../api/project-git-api";
 import { signInDone, signInErrorText, signInStep } from "../lib/git-actions";
+import { useSignInRefused } from "../lib/sign-in-refused";
 import { RowAction } from "./edits";
-import { useGitAction, useSignInRefused } from "./git-common";
+import { useGitAction } from "./git-common";
 
 const DEVICE_PAGE = "https://github.com/login/device";
 const TOOL_PAGE = "https://cli.github.com";
@@ -32,7 +33,7 @@ export function GitSignIn({
   const t = useT();
   const { busy, act } = useGitAction();
   const { copied, copy } = useCopyFeedback();
-  const refused = useSignInRefused((of) => of[projectId] ?? false);
+  const refused = useSignInRefused((of) => Boolean(of[projectId]));
   const [account, setAccount] = useState<GithubAccount | null>(null);
   const started = useRef(false);
   const waiting = Boolean(account?.code);
@@ -44,7 +45,7 @@ export function GitSignIn({
       if (found.code) started.current = true;
       if (!started.current || !signInDone(found)) return;
       started.current = false;
-      useSignInRefused.setState({ [projectId]: false });
+      useSignInRefused.setState({ [projectId]: undefined });
       toast.success(t("chatExtras.git.signedIn"));
     },
     [projectId, t],

@@ -44,6 +44,7 @@ import {
   commitGraph,
   shortDate,
 } from "../lib/commit-graph";
+import { onRemote } from "../lib/sign-in-refused";
 import { timeAgo } from "../lib/time-ago";
 import { useDiffPrefsStore } from "../stores/diff-prefs-store";
 import { rereadProject } from "./chat-files-menu";
@@ -343,7 +344,7 @@ export function GitHistory({
 }) {
   const t = useT();
   const locale = useLocale();
-  const { act, busy } = useGitAction(projectId);
+  const { act, busy } = useGitAction();
   const every = useDiffPrefsStore((prefs) => prefs.everyBranch);
   const [typed, setTyped] = useState("");
   const query = useDebouncedValue(typed.trim(), 200);
@@ -495,7 +496,9 @@ export function GitHistory({
           busy={busy}
           onClick={() =>
             state?.remote
-              ? void act(() => gitFetch(projectId))
+              ? void act(() =>
+                  onRemote(projectId, "read", () => gitFetch(projectId)),
+                )
               : rereadProject()
           }
         />
