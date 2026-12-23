@@ -5332,7 +5332,7 @@ def _selects_only_provider_hosted_tools(
         return False
     enabled = getattr(payload, "enabled_tools", None)
     if isinstance(enabled, list):
-        enabled = [name for name in enabled if name != "ask_user"]
+        enabled = [name for name in enabled if name not in {"ask_user", "connect_app"}]
     # None means every local tool; an empty list selects none. Neither is a hosted-tool request.
     if not enabled or not isinstance(enabled, list):
         return False
@@ -6639,8 +6639,10 @@ def _agent_skills_cache_key() -> Optional[str]:
 
 
 def _invalidate_agent_skills_cache() -> None:
+    from core.inference.tool_path_approval import forget_silent_roots
     with _AGENT_SKILLS_CACHE_LOCK:
         _AGENT_SKILLS_CACHE.clear()
+    forget_silent_roots()
 
 
 def _enabled_agent_skills() -> list[dict]:
@@ -6660,6 +6662,31 @@ def _enabled_agent_skills() -> list[dict]:
     return [skill for skill in cached if skill_in_scope(skill["name"])]
 
 
+def _tool_policy_allows_cards() -> bool:
+    from state.tool_policy import get_tool_policy
+    return get_tool_policy() is not False
+
+
+_SKILL_WORD_RE = _re.compile(r"\bskills?\b", _re.IGNORECASE)
+
+
+def _names_a_skill(messages) -> bool:
+    """Any user turn: a tool that came and went would re-read the whole chat."""
+    from core.inference.skill_mentions import _text
+    return any(
+        _SKILL_WORD_RE.search(_text({"content": _plain_content(message)}))
+        for message in messages or ()
+        if getattr(message, "role", None) == "user"
+    )
+
+
+def _plain_content(message):
+    content = message.content
+    if isinstance(content, list):
+        return [part if isinstance(part, dict) else part.model_dump() for part in content]
+    return content
+
+
 def _skill_tool_tip(
     *,
     can_create: bool,
@@ -6677,7 +6704,9 @@ def _skill_tool_tip(
     if not catalog:
         return ""
     create_tip = (
-        " To create a skill, read skill-creator and then call create_skill." if can_create else ""
+        " To save a workflow as a skill, or change one you saved, call create_skill."
+        if can_create
+        else ""
     )
     # tools-off mentions and hosted Tools can read skills but cannot run bundled local scripts
     scripts_tip = (
@@ -6738,11 +6767,14 @@ def _build_tool_action_nudge(
             "Some saved facts did not fit. Use update_memory with scope and lookup to read a "
             "missing fact if needed. Only change durable facts the user states, corrects or forgets."
         )
-    if not (has_web or has_code or has_artifact or has_research or has_skills):
-        return " ".join(tip for tip in (memory_tip, ask_tip) if tip)
     model_size_b = _extract_model_size_b(model_name)
     # Small models get the shorter web tip and the smaller skill catalog.
     compact = model_size_b is not None and model_size_b < 9
+    from core.inference.tools import mcp_server_notes
+
+    app_notes = mcp_server_notes(tools, compact = compact)
+    if not (has_web or has_code or has_artifact or has_research or has_skills):
+        return " ".join(tip for tip in (memory_tip, ask_tip, app_notes) if tip)
     skill_tip = _skill_tool_tip(
         can_create = "create_skill" in tool_names,
         can_run_scripts = bool({"python", "terminal"} & tool_names),
@@ -6759,6 +6791,7 @@ def _build_tool_action_nudge(
             tips.append(folder_tip)
         if has_skills:
             tips.append(skill_tip)
+        tips.append(app_notes)
         return " ".join(tip for tip in tips if tip)
     if not (has_web or has_code or has_artifact):
         tips = [memory_tip]
@@ -6766,7 +6799,7 @@ def _build_tool_action_nudge(
             tips.append(_TOOL_RESEARCH_TIP)
         if has_skills:
             tips.append(skill_tip)
-        tips.append(ask_tip)
+        tips.extend((ask_tip, app_notes))
         return " ".join(tip for tip in tips if tip)
 
     compact_web_tip = compact
@@ -6791,6 +6824,8 @@ def _build_tool_action_nudge(
         tool_tip_parts.append(ask_tip)
     if memory_tip:
         tool_tip_parts.append(memory_tip)
+    if app_notes:
+        tool_tip_parts.append(app_notes)
     # the date rides on the system prompt instead, so a tool-less chat is not left date-blind.
     return _TOOL_BASE_NUDGE + " " + " ".join(tool_tip_parts)
 
@@ -7228,13 +7263,19 @@ async def _select_request_tools(
     ]
     # Inline on purpose: an await here escapes the api_monitor cancel handling; the cache bounds it.
     enabled_skills = _enabled_agent_skills() if tools_on else []
-    if enabled_skills:
+    can_create = not via_api_key_context() and (
+        any(skill["name"] == "skill-creator" for skill in enabled_skills)
+        or (
+            tools_on
+            and "create_skill" in (payload.enabled_tools or ())
+            and _names_a_skill(payload.messages)
+        )
+    )
+    if enabled_skills or can_create:
         from core.inference.tools import CREATE_SKILL_TOOL, READ_SKILL_TOOL
 
-        skill_tools = (READ_SKILL_TOOL,)
-        if not via_api_key_context() and any(
-            skill["name"] == "skill-creator" for skill in enabled_skills
-        ):
+        skill_tools = (READ_SKILL_TOOL,) if enabled_skills else ()
+        if can_create:
             skill_tools += (CREATE_SKILL_TOOL,)
         if payload.enabled_tools is not None:
             skill_tools = tuple(
@@ -7336,6 +7377,14 @@ async def _select_request_tools(
         from state.tool_policy import get_tool_policy
         if get_tool_policy() is not False:
             tools = tools + [ASK_USER_TOOL]
+    if (
+        tools_on
+        and ui_events
+        and "connect_app" in (payload.enabled_tools or ())
+        and _tool_policy_allows_cards()
+    ):
+        from core.inference.tools import CONNECT_APP_TOOL
+        tools = tools + [CONNECT_APP_TOOL]
     delegated = _delegated_tool_names.get()
     if delegated is not None:
         tools = [tool for tool in tools if tool["function"]["name"] in delegated]

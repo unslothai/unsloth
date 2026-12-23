@@ -264,7 +264,7 @@ def wait_for_settled_shell(
 
 def check_skills_command_draft(page, draft_key):
     composer = page.get_by_label("Message input", exact = True)
-    dialog = page.get_by_role("dialog", name = "Skills", exact = True)
+    dialog = page.locator("[data-connectors-page]")
     user_messages = page.locator('[data-role="user"]')
     expect(composer).to_be_visible()
     expect(user_messages).to_have_count(0)

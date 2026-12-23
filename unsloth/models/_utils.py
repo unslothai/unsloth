@@ -1225,6 +1225,16 @@ _FLEX_TUNED_BWD_KERNEL_OPTIONS = {
     "bwd_num_stages": 1,
     "bwd_num_warps": 4,
 }
+# ROCm: Inductor's 64 x 64 backward tile spills registers at head_dim 256. On gfx1151 (torch 2.11, ROCm 7.13)
+# Gemma 3 4B then got NaN gradients and an illegal memory access. 16 x 16 gives the SDPA gradients.
+_FLEX_ROCM_BWD_KERNEL_OPTIONS = {
+    "bwd_BLOCK_M1": 16,
+    "bwd_BLOCK_N1": 16,
+    "bwd_BLOCK_M2": 16,
+    "bwd_BLOCK_N2": 16,
+    "bwd_num_stages": 1,
+    "bwd_num_warps": 4,
+}
 _FLEX_TUNED_BWD_ENV_VAR = "UNSLOTH_FLEX_TUNED_BACKWARD"
 # The flex templates read "bwd_"-prefixed kernel_options from torch 2.10 on; older releases have no
 # per-direction keys, so the override is never passed there.
@@ -1232,7 +1242,7 @@ _FLEX_TUNED_BWD_MIN_TORCH = "2.10"
 
 
 def _flex_tuned_bwd_device_ok():
-    """True when every visible CUDA device has a capability the tuned backward was measured on.
+    """True on ROCm, or when every visible CUDA device has a capability the tuned backward was measured on.
 
     Read once when the flex forward is wrapped, at `import unsloth` (set the env var before it), never
     inside a compiled region.
@@ -1241,11 +1251,11 @@ def _flex_tuned_bwd_device_ok():
     if override == "0":
         return False
     try:
-        if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
+        if not torch.cuda.is_available():
             return False
         if Version(torch.__version__.split("+")[0]) < Version(_FLEX_TUNED_BWD_MIN_TORCH):
             return False
-        if override == "1":
+        if override == "1" or getattr(torch.version, "hip", None):
             return True
         return all(
             tuple(torch.cuda.get_device_capability(index)) in _FLEX_TUNED_BWD_CAPABILITIES
@@ -1255,12 +1265,18 @@ def _flex_tuned_bwd_device_ok():
         return False
 
 
+def _flex_tuned_bwd_tiles():
+    if getattr(torch.version, "hip", None):
+        return _FLEX_ROCM_BWD_KERNEL_OPTIONS
+    return _FLEX_TUNED_BWD_KERNEL_OPTIONS
+
+
 def _flex_tuned_bwd_kernel_options(head_dim, device_ok):
     """bwd_* kernel_options for this head dim on a measured device, else None."""
     low, high = _FLEX_TUNED_BWD_HEAD_DIM_RANGE
     if not device_ok or not isinstance(head_dim, int) or not (low < head_dim <= high):
         return None
-    return dict(_FLEX_TUNED_BWD_KERNEL_OPTIONS)
+    return dict(_flex_tuned_bwd_tiles())
 
 
 def _flex_tuned_bwd_fits(
@@ -1273,7 +1289,7 @@ def _flex_tuned_bwd_fits(
     its own tiles (a partial set merged with ours can break bwd_BLOCK_N1 % bwd_BLOCK_M1 == 0), nor when
     the block mask's sparse blocks are not multiples of our tiles (Inductor's defaults shrink to fit)."""
     if options is None:
-        options = _FLEX_TUNED_BWD_KERNEL_OPTIONS
+        options = _flex_tuned_bwd_tiles()
     requested = kwargs.get("kernel_options") or {}
     if any(k.startswith(caller_prefixes) for k in requested):
         return False
