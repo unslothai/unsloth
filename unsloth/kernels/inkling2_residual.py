@@ -14,7 +14,7 @@ except Exception:  # pragma: no cover
     tl = None
 
 # As unsloth/fake_tensors.py, without the relative import: tests load this file on its own.
-_cpp_is_fake = getattr(torch._C, "_is_fake_tensor", None)
+_cpp_is_fake = torch._C._is_fake_tensor if hasattr(torch._C, "_CppFakeTensorMode") else None
 
 __all__ = [
     "FUSED_RESIDUAL_STATS",

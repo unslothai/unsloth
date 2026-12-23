@@ -230,7 +230,7 @@ def _declined(w):
     if stack is not None and stack() != 0:
         return True
     # torch 2.16's C++ fake mode is not on that stack.
-    if hasattr(torch._C, "_is_fake_tensor") and (
+    if hasattr(torch._C, "_CppFakeTensorMode") and (
         torch._C._get_dispatch_mode(torch._C._TorchDispatchModeKey.FAKE) is not None
     ):
         return True

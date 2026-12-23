@@ -2187,6 +2187,7 @@ _functorch_wrapped = getattr(
 )
 
 
+_jit_tracing = getattr(torch._C, "_is_tracing", None) or torch.jit.is_tracing
 _function_stack = getattr(torch._C, "_len_torch_function_stack", None)
 _function_stack_at = getattr(torch._C, "_get_function_stack_at", None)
 
@@ -2211,7 +2212,7 @@ def _shim_rows_declined(X, W = None):
         _forward_ad_active()
         or _dispatch_stack()
         or _function_modes_active()
-        or torch.jit.is_tracing()
+        or _jit_tracing()
         or type(X) is not torch_Tensor
         or (cpp_is_fake is not None and cpp_is_fake(X))
         or (_functorch_wrapped is not None and _functorch_wrapped(X))

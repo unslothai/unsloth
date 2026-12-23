@@ -28,7 +28,6 @@ DECLINES = {
     "rows": utils._shim_rows_declined,
     "weight": utils._shim_weight_declined,
     "nvfp4": nvfp4._raw_launch_declined,
-    "nvfp4_second_operand": lambda x: nvfp4._raw_launch_declined(torch.ones(1), x),
     "nvfp4_backward": nvfp4._fake_or_dispatched,
     "int8_decode": lambda x: not int8_decode._plain(x),
 }

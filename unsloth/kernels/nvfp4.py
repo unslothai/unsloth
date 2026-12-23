@@ -819,9 +819,12 @@ def _raw_launch_declined(*tensors):
         return True
     plain = True
     for t in tensors:
-        if type(t) not in _PLAIN_TYPES or (cpp_is_fake is not None and cpp_is_fake(t)):
+        if type(t) not in _PLAIN_TYPES:
             plain = False
             break
+    # The first operand answers for all (torch refuses a mix): this runs per linear per token.
+    if plain and cpp_is_fake is not None and tensors and cpp_is_fake(tensors[0]):
+        return True
     if plain and not functorch_active():
         return False
     return any(weight_declined(t) for t in tensors)
@@ -835,9 +838,9 @@ def _fake_or_dispatched(*tensors):
     if _DECLINED[0]() or _is_tracing():
         return True
     for t in tensors:
-        if type(t) not in _PLAIN_TYPES or (cpp_is_fake is not None and cpp_is_fake(t)):
+        if type(t) not in _PLAIN_TYPES:
             return True
-    return False
+    return bool(cpp_is_fake is not None and tensors and cpp_is_fake(tensors[0]))
 
 
 def _gemv_ok(X, packed, scale, global_scale):

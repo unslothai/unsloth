@@ -6,8 +6,8 @@ import torch
 
 __all__ = ["cpp_is_fake", "dispatch_modes_active", "is_cpp_fake_tensor"]
 
-# The C function itself (tensors only) for per-token checks; None on older torch.
-cpp_is_fake = getattr(torch._C, "_is_fake_tensor", None)
+# The C function itself (tensors only) for per-token checks, None on older torch: 2.14 has it but not the mode.
+cpp_is_fake = torch._C._is_fake_tensor if hasattr(torch._C, "_CppFakeTensorMode") else None
 _stack = getattr(torch._C, "_len_torch_dispatch_stack", lambda: 0)
 
 
