@@ -160,7 +160,7 @@ def test_a_heading_is_quoted_once_with_what_stands_under_it(gap):
     found = cut_matches.matches(page, 3000, "How tall is the largest volcano on Mars?", 2000)
     assert [text for _, text in found] == ["### The Largest Volcano\n" + "\n\n".join(SECTION)]
     at, text = found[0]
-    assert page[at:].startswith(SECTION[0] if gap == "\n\n" else "### The Largest Volcano")
+    assert page[at:].startswith(SECTION[0])
 
 
 def test_a_heading_with_nothing_under_it_is_still_quoted():
@@ -178,10 +178,16 @@ def test_a_passage_between_two_quotes_keeps_them_apart():
 
 
 @pytest.mark.parametrize(
-    "lead, under", [("### The Largest Volcano", SECTION), (ROWS[0], ROWS[7:10] + ROWS[20:21])]
+    "lead, gap, under",
+    [
+        ("### The Largest Volcano", "\n\n", SECTION),
+        ("### The Largest Volcano", "\n", SECTION),
+        ("| The largest volcano |", "\n", SECTION),
+        (ROWS[0], "\n", ROWS[7:10] + ROWS[20:21]),
+    ],
 )
-def test_the_notes_know_the_passages_of_a_quote_apart(monkeypatch, lead, under):
-    section = "\n\n".join([lead, *SECTION]) if under is SECTION else "\n".join(ROWS)
+def test_the_notes_know_the_passages_of_a_quote_apart(monkeypatch, lead, gap, under):
+    section = lead + gap + "\n\n".join(SECTION) if under is SECTION else "\n".join(ROWS)
     page = f"{FILLER[:12000]}\n\n{section}\n\n{FILLER[12000:20000]}"
     asked = "How tall is the largest volcano on Mars?"
     asked = asked if under is SECTION else "Heights of volcano 5, volcano 6, volcano 7, volcano 18"
