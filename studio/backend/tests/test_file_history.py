@@ -6,6 +6,7 @@
 
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -18,11 +19,32 @@ from core.inference import file_history, tools
 from core.inference.tools import execute_tool
 
 
+def _wait_for_a_later_file_time(folder):
+    """File times can step by 4 ms or more, and a same-size write within one step looks unchanged."""
+    probe = folder / "clock"
+
+    def now():
+        probe.write_bytes(b"x")
+        return probe.stat().st_mtime_ns
+
+    start = now()
+    while now() <= start:
+        time.sleep(0.001)
+
+
 @pytest.fixture
 def chat(tmp_path, monkeypatch):
     workdir = tmp_path / "sandbox"
     workdir.mkdir()
     history = file_history.FileHistory(str(tmp_path / "file_history"))
+    sync = history._sync
+
+    def sync_then_wait(*args, **kwargs):
+        changes = sync(*args, **kwargs)
+        _wait_for_a_later_file_time(tmp_path)
+        return changes
+
+    monkeypatch.setattr(history, "_sync", sync_then_wait)
     monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
     monkeypatch.setattr(file_history, "store", lambda: history)
     yield workdir, history
@@ -399,7 +421,6 @@ def test_one_call_stores_at_most_its_byte_budget(chat, monkeypatch):
 def test_an_upload_during_a_call_is_never_undone_with_it(chat):
     import contextvars
     import threading
-    import time
 
     workdir, history = chat
     file_history.set_turn("chat-1", "u1")
