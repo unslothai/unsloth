@@ -49,7 +49,7 @@ from core.inference.diffusion_multigpu import (
     with_load_selection,
 )
 from core.inference.sd_cpp_multigpu import split_for_load
-from core.inference import sd_cpp_replicas
+from core.inference import hub_replay, sd_cpp_replicas
 from core.inference.diffusion_families import (
     krea2_raw_checkpoint,
     krea2_sd_cpp_flow_shift,
@@ -4208,7 +4208,7 @@ class SdCppDiffusionBackend:
             )
 
         account_thread(
-            target = self._run_load,
+            target = hub_replay.carry(self._run_load),
             kwargs = dict(
                 repo_id = repo_id,
                 display_repo_id = display_repo_id,

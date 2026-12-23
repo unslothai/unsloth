@@ -60,7 +60,7 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { formatRelativeTime, useLocale, useT, type Locale, type TranslationKey } from "@/i18n";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { buildProjectsTourSteps } from "./tour";
-import { EditProjectDialog } from "./components/edit-project-dialog";
+import { openProjectSettings } from "./stores/project-settings-dialog-store";
 import { NewProjectDialog } from "./components/new-project-dialog";
 import { PinSolidIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import {
@@ -249,7 +249,6 @@ export function ProjectsPage({
   const pinnedChatIdSet = useMemo(() => new Set(pinnedChatIds), [pinnedChatIds]);
 
   const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<ProjectRecord | null>(null);
   const [sectionFor, setSectionFor] = useState<ProjectRecord | null>(null);
   const createCustomSection = useSidebarOrganizationStore((s) => s.createCustomSection);
   const fileProjectInSection = useFileProjectInSection();
@@ -1058,7 +1057,7 @@ export function ProjectsPage({
                     <ProjectMenuItems
                       project={project}
                       onNewChat={() => newChatInProject(project.id)}
-                      onEdit={() => setEditing(project)}
+                      onEdit={() => openProjectSettings(project.id)}
                       onDelete={() => openProjectDelete(project)}
                       onNewSection={() => setSectionFor(project)}
                     />
@@ -1326,15 +1325,6 @@ export function ProjectsPage({
           }
         }}
       />
-      {/* Edit project (name + instructions + source folders), the sidebar's dialog. */}
-      <EditProjectDialog
-        project={editing}
-        onOpenChange={(open) => {
-          if (!open) setEditing(null);
-        }}
-        onDelete={(project) => openProjectDelete(project)}
-      />
-
       <Dialog
         open={renamingChat !== null}
         onOpenChange={(open) => {

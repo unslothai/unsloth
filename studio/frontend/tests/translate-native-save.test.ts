@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import type * as NativeFilesModule from "../src/lib/native-files.ts";
 import { readSrc } from "./helpers/kit.ts";

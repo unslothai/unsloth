@@ -50,7 +50,8 @@ def _pin(
 
 def test_off_by_default(tmp_path):
     assert _pin(tmp_path, switch_env = {}) is None
-    assert _pin(tmp_path, switch_env = {"UNSLOTH_MOE_CPU_MISS": "0"}) is None
+    for value in ("", "auto", "0"):
+        assert _pin(tmp_path, switch_env = {"UNSLOTH_MOE_CPU_MISS": value}) is None
 
 
 def test_switch_turns_it_on(tmp_path):

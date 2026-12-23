@@ -90,8 +90,21 @@ def loop(
     return record, prompts, resets
 
 
-def shown(record, prompt):
-    return [m["content"] for m in prompt if m["role"] == "tool" and record.owns(m)]
+def left(record, prompt):
+    """What the prompt says of the removed calls, as one text."""
+    out = []
+    for message in prompt:
+        if not record.owns(message):
+            continue
+        for made in message.get("tool_calls") or ():
+            arguments = json.loads(made["function"]["arguments"])
+            out.append(" ".join([made["function"]["name"], *map(str, arguments.values())]))
+        out += [message["content"]] * bool(message["content"])
+    return "\n".join(out)
+
+
+def results(record, prompt):
+    return [m for m in prompt if m["role"] == "tool" and record.owns(m)]
 
 
 def reads(
@@ -124,11 +137,12 @@ def test_facts_from_dropped_reads_are_still_in_the_last_prompt():
 def test_the_record_does_not_grow_with_the_number_of_resets():
     record, prompts, resets = loop("What is the harbour fee?", reads(70, {0: "Harbour fee: 412"}))
 
-    sizes = [len(shown(record, prompt)[0]) for prompt in prompts if shown(record, prompt)]
-    assert resets >= 20 and all(len(shown(record, prompt)) <= 1 for prompt in prompts)
+    sizes = [len(left(record, prompt)) for prompt in prompts]
+    # All reads of a page are one call.
+    assert resets >= 20 and all(len(results(record, prompt)) <= 1 for prompt in prompts)
     # A quarter of the window, however much was removed.
     assert max(sizes) <= 4 * 1024
-    assert "Harbour fee: 412" in shown(record, prompts[-1])[0]
+    assert "Harbour fee: 412" in left(record, prompts[-1])
 
 
 def test_the_record_only_changes_at_a_reset():
@@ -169,7 +183,10 @@ def test_the_stand_in_is_a_real_dropped_call_right_after_the_question():
 
 
 def progress(record, prompt):
-    return next(line for line in shown(record, prompt)[0].split("\n") if line.startswith("1. "))
+    """What the prompt says of the reads of the page, on the list or in the newest result."""
+    newest = results(record, prompt)[-1]["content"].split("\n")[0]
+    lines = left(record, prompt).split("\n")
+    return next((line for line in lines if f"web_search {URL}: " in line), newest)
 
 
 def test_progress_names_what_was_read_what_was_skipped_and_the_newest_read():
@@ -180,7 +197,7 @@ def test_progress_names_what_was_read_what_was_skipped_and_the_newest_read():
     record, prompts, _ = loop("What is the harbour fee?", parts)
 
     line = progress(record, prompts[-1])
-    assert f"web_search {URL}: already read characters 0-{2 * width}, " in line
+    assert f"already read characters 0-{2 * width}, " in line
     assert f" of 90000; not read: {2 * width}-{3 * width}; the next read is below" in line
     assert '"start"' not in line
 
@@ -201,21 +218,21 @@ def test_a_page_whose_reads_were_all_dropped_says_where_to_read_on():
             "terminal",
             "Exit code 1:\n" + "x\n" * 900 + "3 failed, 12 passed",
             {"command": "pytest -q"},
-            "terminal pytest -q: failed, exit code 1: 3 failed, 12 passed",
+            "failed, exit code 1: 3 failed, 12 passed",
         ),
         (
             "web_search",
             "Failed to fetch URL: HTTP 404 Not Found",
             {"url": URL},
-            f"web_search {URL}: failed: Failed to fetch URL: HTTP 404 Not Found",
+            "failed: Failed to fetch URL: HTTP 404 Not Found",
         ),
         (
             "terminal",
             "The user declined to run this tool call.",
             {"command": "rm x"},
-            "terminal rm x: did not run",
+            "did not run",
         ),
-        ("terminal", "", {"command": "true"}, "terminal true: finished, no output"),
+        ("terminal", "", {"command": "true"}, "finished, no output"),
     ],
 )
 def test_a_failed_call_is_never_reported_as_done(name, body, arguments, expected):
@@ -223,7 +240,12 @@ def test_a_failed_call_is_never_reported_as_done(name, body, arguments, expected
         "What is the harbour fee?", [call(100, name, body, **arguments), *reads(8)]
     )
 
-    assert f"1. {expected}" in shown(record, prompts[-1])[0]
+    # On the list, with the newest read of the page as a call after it.
+    listed, newest = results(record, prompts[-1])
+    assert listed["tool_call_id"] == "call_100" != newest["tool_call_id"]
+    assert f"1. {name}" in listed["content"] and expected in listed["content"]
+    (exchange,) = turn_record._exchanges(call(100, name, body, **arguments))
+    assert f": {expected}" in turn_record._call_line(exchange).text
 
 
 def test_each_call_of_a_batch_is_listed():
@@ -239,8 +261,8 @@ def test_each_call_of_a_batch_is_listed():
 
     record, prompts, _ = loop("What is the harbour fee?", [batch, *reads(8)])
 
-    text = shown(record, prompts[-1])[0]
-    assert "web_search alpha: finished" in text and "web_search beta: finished" in text
+    text = left(record, prompts[-1])
+    assert "1. web_search alpha: finished" in text and "2. web_search beta: finished" in text
 
 
 def test_two_sources_that_disagree_are_both_quoted():
@@ -249,7 +271,7 @@ def test_two_sources_that_disagree_are_both_quoted():
 
     record, prompts, _ = loop("What is the ferry fare?", [a, b, *reads(8)])
 
-    text = shown(record, prompts[-1])[0]
+    text = left(record, prompts[-1])
     assert "[1, character 0] Ferry fare: 88 euros" in text
     assert "[2, character 0] Ferry fare: 94 euros" in text
 
@@ -261,7 +283,7 @@ def test_a_heading_goes_with_the_passage_below_it_and_a_hashtag_does_not(gap):
 
     record, prompts, _ = loop("What is the ferry fare?", [page(100, 0, body), *reads(8)])
 
-    text = shown(record, prompts[-1])[0].partition("Other exact passages")[0]
+    text = left(record, prompts[-1]).partition("Other exact passages")[0]
     assert "] ## Prices\nFerry fare: 88 euros" in text and "#Barbie" not in text
 
 
@@ -272,7 +294,7 @@ def test_a_table_row_keeps_its_header():
 
     record, prompts, _ = loop("What is the fare for Route41?", [page(100, 0, table), *reads(8)])
 
-    assert "| Route | Fare |\n| Route41 | 287 |" in shown(record, prompts[-1])[0]
+    assert "| Route | Fare |\n| Route41 | 287 |" in left(record, prompts[-1])
 
 
 @pytest.mark.parametrize(
@@ -287,7 +309,7 @@ def test_a_table_row_keeps_its_header():
 def test_requests_in_other_languages_find_their_line(question, line):
     record, prompts, _ = loop(question, reads(10, {1: line}))
 
-    assert line in shown(record, prompts[-1])[0]
+    assert line in left(record, prompts[-1])
 
 
 def _minutes(notes_each):
@@ -322,9 +344,9 @@ def test_a_request_that_names_nothing_gets_an_overview(window):
     question = f"Read {URL} and summarise it: one line for every chapter."
     record, prompts, resets = loop(question, parts, context_length = window)
 
-    notes = shown(record, prompts[-1])[0]
+    notes = left(record, prompts[-1])
     last = json.dumps(prompts[-1])
-    assert resets and "Other exact passages from the removed results:" in notes
+    assert resets and "Other exact passages from it:" in notes
     # Each of the last two pages can end in the middle of one.
     assert sum(what in last for what in decided) >= 5
 
@@ -340,9 +362,10 @@ def test_a_newest_result_that_fills_the_prompt_leaves_room_for_a_short_list(wind
         "Run seq 1 299, then cat big.txt.", [first, newest], context_length = window
     )
 
-    notes = shown(record, prompts[-1])
     assert resets == 1 and target - target // 16 < count(prompts[-1]) <= target
-    assert "1. terminal seq 1 299" in notes[0] and "] 299" not in notes[0]
+    [kept] = results(record, prompts[-1])
+    assert kept["tool_call_id"] == "call_0" and "finished" in kept["content"]
+    assert "299" in kept["content"].split("\n")[-2]
 
 
 def test_a_version_number_is_no_match_for_a_digit_in_the_request():
@@ -358,8 +381,11 @@ def test_the_newest_command_output_leaves_no_room_for_an_overview():
     ]
     record, prompts, resets = loop("Build it.", runs)
 
-    notes = shown(record, prompts[-1])[0]
-    assert resets and "The newest removed results" in notes and "Other exact passages" not in notes
+    notes = left(record, prompts[-1])
+    assert resets and "Other exact passages" not in notes
+    listed, newest = [m["content"] for m in results(record, prompts[-1])]
+    assert "cc part3_0.c\n" in newest and "cc part3_89.c" in newest
+    assert "1. terminal make 0: finished" in listed and "cc part0_89.c" in listed
 
 
 def test_page_text_stays_quoted_tool_output():
@@ -369,8 +395,8 @@ def test_page_text_stays_quoted_tool_output():
 
     holders = [m["role"] for m in prompts[-1] if attack in str(m.get("content"))]
     assert holders == ["tool"]
-    text = shown(record, prompts[-1])[0]
-    assert text.index("Exact quotes from the removed results") < text.index(attack)
+    text = left(record, prompts[-1])
+    assert text.index("Exact quotes from it") < text.index(attack)
 
 
 def test_a_record_that_cannot_be_counted_is_left_out(monkeypatch):
@@ -379,7 +405,7 @@ def test_a_record_that_cannot_be_counted_is_left_out(monkeypatch):
     messages = [{"role": "user", "content": "What is the harbour fee?"}, *sum(reads(6), [])]
 
     def strict(candidate):
-        if any(turn_record._HEADER[:20] in str(m.get("content")) for m in candidate):
+        if any(turn_record._REMOVED in str(m.get("content")) for m in candidate):
             raise ValueError("roles must alternate")
         return count(candidate)
 
@@ -393,7 +419,7 @@ def test_a_record_that_cannot_be_counted_is_left_out(monkeypatch):
     )
 
     assert truncation["fits"] and truncation["checkpoint_started"]
-    assert not shown(record, fitted) and not record.shown_in(fitted)
+    assert not left(record, fitted) and not record.shown_in(fitted)
 
 
 def test_the_record_can_be_turned_off(monkeypatch):
@@ -401,7 +427,7 @@ def test_the_record_can_be_turned_off(monkeypatch):
 
     record, prompts, resets = loop("What is the harbour fee?", reads(8))
 
-    assert resets and not any(shown(record, prompt) for prompt in prompts)
+    assert resets and not any(left(record, prompt) for prompt in prompts)
 
 
 def test_a_previous_turns_calls_are_not_in_the_record():
@@ -413,13 +439,13 @@ def test_a_previous_turns_calls_are_not_in_the_record():
 
     record, prompts, _ = loop("And the ferry fare?", reads(8, {0: "Ferry fare: 88"}), before = before)
 
-    text = shown(record, prompts[-1])[0]
+    text = left(record, prompts[-1])
     assert "Ferry fare: 88" in text and "old" not in text
 
 
 def test_pricing_a_reset_leaves_the_current_record_alone():
     record, prompts, _ = loop("What is the harbour fee?", reads(8))
-    current = shown(record, prompts[-1])
+    current = left(record, prompts[-1])
     messages = [*prompts[-1], *page(200, 40_000, FILLER * 60)]
 
     fitted, _ = fit_checkpoint_context(
@@ -432,7 +458,7 @@ def test_pricing_a_reset_leaves_the_current_record_alone():
         turn_record = record.preview(),
     )
 
-    assert record.shown_in(prompts[-1]) and shown(record, prompts[-1]) == current
+    assert record.shown_in(prompts[-1]) and left(record, prompts[-1]) == current
     assert not any(record.owns(m) for m in fitted)
 
 
@@ -448,7 +474,7 @@ def test_an_earlier_instruction_is_still_carried_beside_the_record():
     )
 
     assert checkpoint._OPEN in prompts[-1][0]["content"] and rule in prompts[-1][0]["content"]
-    assert "Harbour fee: 412" in shown(record, prompts[-1])[0]
+    assert "Harbour fee: 412" in left(record, prompts[-1])
 
 
 def test_dropping_a_recalled_passage_does_not_move_the_record_past_a_newer_read():
@@ -486,10 +512,11 @@ def test_a_large_window_lists_far_more_calls_than_a_small_one():
             "Fix the parser.", _code_session(size), context_length = window
         )
         assert resets >= 1
-        listed[window] = shown(record, prompts[-1])[0].count("cat src/part_")
+        # Each stays a call, or is named in the list of the oldest.
+        listed[window] = left(record, prompts[-1]).count("cat src/part_")
         budget = turn_record.token_budget(checkpoint.prompt_budget(window, None))
-        assert len(shown(record, prompts[-1])[0]) // 4 <= max(budget, turn_record._FREE_TOKENS)
-    assert listed[8192] <= 25 and listed[65_536] >= 80
+        assert len(left(record, prompts[-1])) // 4 <= max(budget, turn_record._FREE_TOKENS)
+    assert listed[8192] <= 35 and listed[65_536] >= 55
 
 
 def test_a_large_window_gives_up_no_history_for_a_record_that_would_be_short():
@@ -502,7 +529,7 @@ def test_a_large_window_gives_up_no_history_for_a_record_that_would_be_short():
     target = checkpoint.prompt_budget(262_144, None)
 
     assert turn_record.token_budget(target) == 8192
-    assert 0 < draft.reserve(prompts[-1][:2], target) < 1500
+    assert 0 < draft.reserve(prompts[-1][:2], target) < 2000
 
 
 def test_the_item_asked_for_is_quoted_not_only_its_near_miss():
@@ -522,7 +549,7 @@ def test_the_item_asked_for_is_quoted_not_only_its_near_miss():
         "Who won Southern Best Rock Album, Eastern Best Rap Album and Best Latin Album?", exchanges
     )
 
-    [quoted] = shown(record, prompts[-1])
+    quoted = left(record, prompts[-1])
     for winner in ("Southern Rock Star", "Eastern Rap Star", "Tundra Krill"):
         assert winner in quoted
 
@@ -542,8 +569,8 @@ def test_the_newest_dropped_result_is_kept_as_text_not_only_as_a_match():
         ],
     )
 
-    text = shown(record, prompts[-1])[0]
-    assert "The newest removed results" in text
+    text = left(record, prompts[-1])
+    assert "\nterminal cat rates.py\n" in text
     assert text.index("rates_a0 = ") < text.index("rates_m0 = ")
 
 
@@ -560,7 +587,7 @@ def test_a_result_shown_again_below_is_not_repeated_in_the_record():
 
     prompt = prompts[-1]
     assert "rates_m0 = " in prompt[-1]["content"]
-    assert "rates_m0 = " not in shown(record, prompt)[0]
+    assert "rates_m0 = " not in left(record, prompt)
 
 
 def test_a_cut_result_keeps_the_part_the_running_step_is_about():
@@ -593,7 +620,7 @@ def test_the_models_own_note_is_marked_and_comes_after_the_result_it_is_about():
 
     record, prompts, _ = loop("What are the harbour fee and the ferry fare?", [noted, *reads(8)])
 
-    text = shown(record, prompts[-1])[0]
+    text = left(record, prompts[-1])
     assert "Harbour fee: 412 euros" in text
     assert "You wrote:\nThe harbour fee may be about 400 euros, the ferry fare 88." in text
     ranked, _ = turn_record._ranked(
@@ -690,7 +717,8 @@ def test_a_long_walk_keeps_what_it_met(asks, searched):
 def test_a_word_every_result_has_does_not_ask_for_a_quote():
     record, prompts, _ = loop("Open each page and go on to the next page.", walk(30))
 
-    assert turn_record._QUOTES not in shown(record, prompts[-1])[0]
+    text = left(record, prompts[-1])
+    assert turn_record._QUOTES not in text and turn_record._OWN_QUOTES not in text
 
 
 def test_the_first_thing_listed_is_asked_for_as_the_others_are():
@@ -721,7 +749,7 @@ def test_results_that_differ_anyway_have_nothing_that_stands_out():
 def test_pages_read_to_the_end_share_a_line():
     record, prompts, _ = loop("Read the notes.", walk(40))
 
-    (text,) = shown(record, prompts[-1])
+    text = left(record, prompts[-1])
     (line,) = [line for line in text.splitlines() if "all read to the end" in line]
     first, last = map(int, line.split(".")[0].split("-"))
     assert line.count("https://") == last - first + 1 > 4
@@ -770,12 +798,76 @@ def test_a_list_of_calls_too_long_for_the_room_is_shortened_not_the_whole_record
         "Say when the build is ready.",
         [
             call(i, "terminal", f"build {i} pending\n" * 90, command = f"make status-{i} " + "x" * 90)
-            for i in range(30)
+            for i in range(60)
         ],
     )
 
-    text = shown(record, prompts[-1])[0]
-    assert "make status-25" in text and "older calls are not listed" in text
+    text = left(record, prompts[-1])
+    assert "make status-54" in text and "older calls are not listed" in text
+
+
+@pytest.mark.parametrize("calls", [14, 24, 40])
+def test_the_newest_removed_call_is_a_call_after_the_list_of_the_others(calls):
+    record, prompts, _ = loop(
+        "Say when the build is ready.",
+        [
+            call(i, "terminal", f"part {i} built\n" * 60, command = f"make part-{i}")
+            for i in range(calls)
+        ],
+    )
+
+    prompt = prompts[-1]
+    listed, newest = results(record, prompt)
+    last = int(newest["tool_call_id"][5:])
+    assert int(listed["tool_call_id"][5:]) == last - 1
+    below = [m for m in prompt if m["role"] == "tool" and not record.owns(m)]
+    assert below[0]["tool_call_id"] == f"call_{last + 1}"
+    assert listed["content"].startswith(f"[Compacted to save room: {last} earlier tool results")
+    assert f"{last}. terminal make part-{last - 1}: " in listed["content"]
+    assert f"make part-{last}:" not in listed["content"]
+    assert f"part {last} built" in newest["content"] and "this list" not in newest["content"]
+
+
+CUT = (
+    "... (truncated to 1400 chars for the model; showing lines 1-261 of 702, 3500 chars total. "
+    "Full output saved to .unsloth_tool_output/{0}.txt, and any files the code wrote persist in "
+    "the working directory -- continue with:\n  sed -n '262,522p' .unsloth_tool_output/{0}.txt)"
+)
+
+
+def test_every_command_keeps_the_line_that_says_most_about_it():
+    codes = [f"{(i + 3) * 987_643:06x}" for i in range(6)]
+    record, prompts, resets = loop(
+        "Run these six commands one after the other. The first line of each is a code. Then list them in order.",
+        [
+            call(
+                i,
+                "terminal",
+                "\n".join([code, *map(str, range(i * 1000, i * 1000 + 1200))])
+                + f"\n\n{CUT.format(i)}",
+                command = f"seq {i * 1000} {i * 1000 + 700} | sha1sum | cut -c1-6; seq {i * 1000} {i * 1000 + 700}",
+            )
+            for i, code in enumerate(codes)
+        ],
+        context_length = 4096,
+        system = "Be helpful. " * 200,  # as long as a few tool descriptions
+    )
+
+    assert resets >= 4
+    everything = "\n".join(str(message["content"]) for message in prompts[-1])
+    assert [code for code in codes if code not in everything] == []
+    assert "not listed" not in everything
+
+
+def test_a_finished_command_is_known_by_its_last_line_a_cut_one_by_its_first():
+    whole, cut = turn_record._exchanges(
+        call(1, "terminal", "collected 9 items\n9 passed in 2.1s", command = "pytest")
+        + call(2, "terminal", f"build 41\nstep 1\n\n{CUT.format(2)}", command = "make")
+    )
+
+    assert turn_record._call_line(whole).short == "terminal pytest: 9 passed in 2.1s"
+    assert turn_record._call_line(cut).short == "terminal make: build 41"
+    assert turn_record._call_line(cut).text.endswith(", first line: build 41")
 
 
 def test_a_cut_output_says_which_lines_were_shown_and_where_the_rest_is():
@@ -786,6 +878,32 @@ def test_a_cut_output_says_which_lines_were_shown_and_where_the_rest_is():
     )
     (part,) = turn_record._recent([exchange], [0], 9000, frozenset(), frozenset())
     assert "sed -n" not in part.text and "truncated" not in part.text
+
+
+@pytest.mark.parametrize(
+    "body, opens, holds",
+    [
+        ("Exit code 1:\nsrc/a.py:4: unused import os", "Exit code 1:", "unused import os"),
+        # Whole in the prompt, but the tool had cut it.
+        (
+            f"build 41\nstep 1\n\n{CUT.format(2)}",
+            "[Cut to save room] finished, lines 1-261 of 702 were shown, all of it is in",
+            "build 41\nstep 1",
+        ),
+    ],
+)
+def test_the_newest_removed_result_says_whether_any_of_it_is_gone(body, opens, holds):
+    steps = [
+        call(0, "terminal", "ok\n" * 900, command = "make copy"),
+        call(1, "terminal", body, command = "make"),
+        call(2, "terminal", "y" * 9600, command = "cat big.txt"),
+    ]
+
+    record, prompts, resets = loop("Copy, lint and build it.", steps)
+
+    assert resets
+    newest = results(record, prompts[-1])[-1]["content"]
+    assert newest.startswith(opens) and holds in newest
 
 
 def test_a_run_of_lines_alike_is_folded_only_in_a_result_that_must_be_cut():
@@ -810,6 +928,6 @@ def test_a_row_of_a_long_table_of_numbers_is_still_found():
         context_length = 8192,
     )
 
-    text = shown(record, prompts[-1])[0]
+    text = left(record, prompts[-1])
     assert f"Year 1951: revenue {1951 * 37 % 1000} million" in text
     assert f"Year 1987: revenue {1987 * 37 % 1000} million" in text

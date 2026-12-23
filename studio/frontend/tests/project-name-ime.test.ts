@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import {
   imeOwnsInputKeydown,
   inputImeHandlers,
@@ -200,10 +200,9 @@ for (const [name, file, action] of [
     "features/chat/components/new-project-dialog.tsx",
     "commitCreate",
   ],
-  ["edit project", "features/chat/components/edit-project-dialog.tsx", "save"],
 ] as const) {
   test(`${name}: composition events update the state used by its key handler`, () => {
-    assertImeHandlerSpread(file, name === "new project" ? "input" : "dialog");
+    assertImeHandlerSpread(file, "input");
   });
 
   test(`${name}: composition Enter waits for a separate Enter`, () => {
@@ -261,39 +260,3 @@ for (const [name, file, action] of [
     });
   }
 }
-
-test("edit project: composition blocks the save chord from the instructions field", () => {
-  const f = fixture(
-    "features/chat/components/edit-project-dialog.tsx",
-    "save",
-    "dialog",
-  );
-  f.compose(true);
-  f.key({ isComposing: true, metaKey: true });
-  assert.equal(f.effects.includes("submit"), false);
-  f.compose(false);
-  f.key({ metaKey: true });
-  assert.equal(f.effects.filter((effect) => effect === "submit").length, 1);
-});
-
-for (const modifier of ["metaKey", "ctrlKey"] as const) {
-  test(`edit project: idle macOS Pinyin ${modifier} save chord from instructions submits`, () => {
-    const f = fixture(
-      "features/chat/components/edit-project-dialog.tsx",
-      "save",
-      "dialog",
-      modifier === "metaKey",
-    );
-    f.key({ keyCode: 229, [modifier]: true });
-    assert.equal(f.effects.filter((effect) => effect === "submit").length, 1);
-  });
-}
-
-test("edit project: blocked name candidate cannot bubble into the save chord", () => {
-  const f = fixture("features/chat/components/edit-project-dialog.tsx", "save");
-  f.compose(true);
-  f.compose(false);
-  f.key({ keyCode: 229, metaKey: true });
-  assert.equal(f.effects.includes("submit"), false);
-  assert.equal(f.effects.includes("stop"), true);
-});
