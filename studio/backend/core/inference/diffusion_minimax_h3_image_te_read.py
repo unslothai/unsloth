@@ -30,7 +30,6 @@ class EncoderReadAhead:
         import torch
 
         self.device = torch.device(device)
-        self.mapped_bytes = 0
         self._readers = (cached, passing)
         self._index: dict = {}
         self._first: list = []
@@ -42,7 +41,6 @@ class EncoderReadAhead:
             self._index[(int(host.data_ptr()), flat.numel())] = len(self._first)
             self._first.append(len(self._chunks))
             self._chunks.extend((part, leaves) for part in flat.split(CHUNK_BYTES))
-            self.mapped_bytes += flat.numel()
         self._first.append(len(self._chunks))
         self._cond = threading.Condition()
         self._threads: list = []
