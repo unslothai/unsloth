@@ -1701,6 +1701,11 @@ def parse_pasted_text(
                 url = draft.url,
                 local = draft.is_stdio,
                 program = mcp_paste.program(draft.url, draft.is_stdio),
+                **(
+                    dict(zip(("package", "registry"), mcp_paste.package(draft.url)))
+                    if draft.is_stdio
+                    else {}
+                ),
                 headers = draft.headers or {},
                 missing = draft.missing or [],
                 use_oauth = draft.use_oauth,

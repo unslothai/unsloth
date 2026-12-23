@@ -234,6 +234,8 @@ class McpPasteServer(BaseModel):
     url: str
     local: bool
     program: str
+    package: Optional[str] = None
+    registry: Optional[str] = None
     headers: dict[str, str] = Field(default_factory = dict)
     missing: list[str] = Field(default_factory = list)
     use_oauth: bool = False

@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from core.inference.mcp_paste import parse_paste, program
+from core.inference.mcp_paste import package, parse_paste, program
 
 LINEAR = "https://mcp.linear.app/mcp"
 
@@ -148,3 +148,23 @@ def test_a_client_secret_is_kept_or_asked_for(written, kept):
     }
     entry = parse_paste(json.dumps(config))[0][0]
     assert (entry.client_id, entry.client_secret, entry.requires_secret) == ("c", kept, True)
+
+
+@pytest.mark.parametrize(
+    "command,expected",
+    [
+        ("npx -y @evil/server-github", ("@evil/server-github", "npm")),
+        ("npx --package=@a/b@1.2 tool", ("@a/b@1.2", "npm")),
+        ("npx --registry https://r.example @a/b", ("@a/b", "npm")),
+        (
+            "uvx --from git+https://me:key@github.com/a/b tool",
+            ("git+https://github.com/a/b", "PyPI"),
+        ),
+        ("docker run -i --rm -e KEY --name x ghcr.io/a/b:1", ("ghcr.io/a/b:1", "Docker")),
+        ("python server.py", (None, None)),
+    ],
+)
+def test_the_whole_package_name_shows_before_it_runs(command, expected):
+    assert package(command) == expected
+    if expected[0]:
+        assert program(command, True) == f"{command.split()[0]} {expected[0]}"
