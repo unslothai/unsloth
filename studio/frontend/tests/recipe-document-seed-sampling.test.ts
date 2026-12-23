@@ -18,6 +18,12 @@ const { buildSeedConfig } = await import(
 const { buildModelConfig } = await import(
   "../src/features/recipe-studio/utils/payload/builders-model.ts"
 );
+const { buildLlmToolConfig } = await import(
+  "../src/features/recipe-studio/utils/payload/builders-llm.ts"
+);
+const { buildValidatorColumn } = await import(
+  "../src/features/recipe-studio/utils/payload/builders-validator.ts"
+);
 const { importRecipePayload } = await import(
   "../src/features/recipe-studio/utils/import/importer.ts"
 );
@@ -95,4 +101,17 @@ test("typed decimal commas and grouping dots reach the recipe", () => {
     max_tokens: 16384,
     timeout: 1200,
   });
+});
+
+test("a tool timeout keeps its fraction and a validator batch keeps its thousands", () => {
+  const timeout = (typed: string) =>
+    buildLlmToolConfig({ tool_alias: "t", providers: ["p"], timeout_sec: typed } as never, [])?.timeout_sec;
+  assert.deepEqual(["1.500", "0,5", "30", "1,000"].map(timeout), [1.5, 0.5, 30, 1000]);
+
+  const batch = (typed: string) =>
+    buildValidatorColumn(
+      { name: "v", validator_type: "json", target_columns: ["a"], batch_size: typed } as never,
+      [],
+    ).batch_size;
+  assert.deepEqual(["1,000", "1.000", "1 000", "25", ""].map(batch), [1000, 1000, 1000, 25, 10]);
 });

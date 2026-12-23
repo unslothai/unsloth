@@ -238,7 +238,7 @@ export function getConfigErrors(config: NodeConfig | null): string[] {
     ) {
       errors.push("Max tool-use turns must be 1 or more.");
     }
-    const timeoutRaw = normalizeTypedNumber(config.timeout_sec ?? "", true);
+    const timeoutRaw = normalizeTypedNumber(config.timeout_sec ?? "");
     if (
       timeoutRaw &&
       (!Number.isFinite(Number(timeoutRaw)) || Number(timeoutRaw) <= 0)

@@ -60,6 +60,7 @@ import {
   resolveUnstructuredUploadBlockId,
 } from "../../utils/config-factories";
 import { resolveImagePreview } from "../../utils/image-preview";
+import { parseIntNumber } from "../../utils/parse";
 import type {
   GithubItemType,
   SeedConfig,
@@ -178,10 +179,8 @@ export function GithubRepoSeedForm({
     configuredItemTypes && configuredItemTypes.length > 0
       ? configuredItemTypes
       : ["issues", "pulls"];
-  const limitNum = Number.parseInt(githubLimitString(config.github_limit), 10);
-  const boundedLimit = Number.isFinite(limitNum)
-    ? Math.min(5000, Math.max(1, limitNum))
-    : 100;
+  const limitNum = parseIntNumber(githubLimitString(config.github_limit));
+  const boundedLimit = limitNum === null ? 100 : Math.min(5000, Math.max(1, limitNum));
   const estimatedItems = repos.length * itemTypes.length * boundedLimit;
   const includeComments = config.github_include_comments ?? true;
   const hasToken = Boolean(config.github_token?.trim());

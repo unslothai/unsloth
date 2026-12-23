@@ -192,7 +192,7 @@ export function buildLlmToolConfig(
     maxToolCallTurnsRaw && Number.isFinite(Number(maxToolCallTurnsRaw))
       ? Number(maxToolCallTurnsRaw)
       : 5;
-  const timeoutRaw = normalizeTypedNumber(config.timeout_sec ?? "", true);
+  const timeoutRaw = normalizeTypedNumber(config.timeout_sec ?? "");
   const timeoutSec =
     timeoutRaw && Number.isFinite(Number(timeoutRaw))
       ? Number(timeoutRaw)

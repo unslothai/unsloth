@@ -607,7 +607,7 @@ export function ToolProfileDialog({
 
     setLoadingTools(true);
     try {
-      const timeoutRaw = normalizeTypedNumber(config.timeout_sec ?? "", true);
+      const timeoutRaw = normalizeTypedNumber(config.timeout_sec ?? "");
       const timeoutSec =
         timeoutRaw && Number.isFinite(Number(timeoutRaw))
           ? Number(timeoutRaw)
