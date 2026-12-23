@@ -764,11 +764,14 @@ def test_long_addresses_on_a_shared_line_stay_whole():
     assert all(f"{long}{i}" in line for i in range(4))
 
 
-def test_values_asked_for_under_a_label_every_page_has_are_kept():
+@pytest.mark.parametrize(
+    "line", ["Revenue: {} million", "| Item | Sum |\n| Revenue | {} million |"]
+)
+def test_values_asked_for_under_a_label_every_page_has_are_kept(line):
     def report(index):
         odd = "A heron nests above the turbine hall.\n\n" if index == 3 else ""
         return (
-            f"Revenue: {index * 37 + 401} million\n\n{odd}Report status: final\n\n"
+            f"{line.format(index * 37 + 401)}\n\n{odd}Report status: final\n\n"
             f"Budget: approved\n\n" + "The board met and closed the books as usual.\n" * 40
         )
 
@@ -776,7 +779,9 @@ def test_values_asked_for_under_a_label_every_page_has_are_kept():
     record, prompts, resets = loop("List revenue for each report.", pages)
     assert resets
     everything = "\n".join(str(message["content"]) for message in prompts[-1])
-    assert [i for i in range(12) if f"Revenue: {i * 37 + 401} million" not in everything] == []
+    assert [
+        i for i in range(12) if line.format(i * 37 + 401).split("\n")[-1] not in everything
+    ] == []
     assert "heron" in everything
 
 

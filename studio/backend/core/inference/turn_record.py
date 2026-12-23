@@ -71,7 +71,7 @@ _SENTENCE = re.compile(r".+?(?:[.!?。！？](?=\s|$)|$)", re.DOTALL)
 _OWN = "You wrote:"
 _SENTENCES = re.compile(r"[;\n；]|[.?!。？！](?=\s|$)")
 _ITEMS = re.compile(r"[,、，]|\b(?:and|or|then)\b", re.IGNORECASE)
-_LABELLED = re.compile(r"^([^:：=|\n]{1,60})[:：=|][ \t]*\S", re.MULTILINE)
+_LABELLED = re.compile(r"^[ \t]*\|?([^:：=|\n]{1,60})[:：=|][ \t]*\S", re.MULTILINE)
 _EXIT = re.compile(r"\AExit code (-?\d+):")
 _CUT_NOTICE = re.compile(
     r"\n\n\.\.\. \((?:truncated to \d|tool result truncated to |\d+ chars total\. )"
@@ -568,8 +568,7 @@ def _extra_words(text: str, item: frozenset) -> int:
 def _gives_value(unit: _Unit) -> bool:
     """Whether a line is "<asked>: value", which differs from page to page though its label does not."""
     return any(
-        _features(line[1].lstrip("|"), unit.features)
-        for line in _LABELLED.finditer(_URL.sub("", unit.text))
+        _features(line[1], unit.features) for line in _LABELLED.finditer(_URL.sub("", unit.text))
     )
 
 
