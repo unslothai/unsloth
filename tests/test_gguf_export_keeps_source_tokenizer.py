@@ -322,6 +322,17 @@ def test_a_save_without_tokenizer_model_removes_only_a_rebuilt_one(tmp_path, ori
     assert saved.exists() is original
 
 
+def test_a_second_save_without_the_gguf_keeps_the_rebuilt_model(tmp_path):
+    _save_sentencepiece(tmp_path)
+    tokenizer = _gguf_load.load_gguf_tokenizer_if_missing(str(tmp_path), "tok.gguf")
+    out = tmp_path / "used"
+    tokenizer.save_pretrained(str(out))
+    want = (out / "tokenizer.model").read_bytes()
+    (tmp_path / "tok.gguf").unlink()
+    tokenizer.save_pretrained(str(out))
+    assert (out / "tokenizer.model").read_bytes() == want
+
+
 def test_a_tokenizer_saved_back_keeps_its_own_rebuilt_model(tmp_path):
     import shutil
 

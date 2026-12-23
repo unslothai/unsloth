@@ -3457,7 +3457,7 @@ def _save_gguf_sentencepiece_models():
             if path not in files and write_gguf_sentencepiece_model(self, path + ".tmp"):
                 os.replace(path + ".tmp", path)
                 files = tuple(files) + (path,)
-            if path not in files and _is_rebuilt_sentencepiece_model(path):
+            if path not in files and _is_rebuilt_for_another_tokenizer(self, path):
                 own = os.path.join(self.name_or_path or os.devnull, "tokenizer.model")
                 if not os.path.isfile(own):
                     os.remove(path)
@@ -3522,7 +3522,8 @@ def write_gguf_sentencepiece_model(tokenizer, path):
             tokens[i] = name  # replaced by the user, as in an EOS remap
     if "" in tokens or len(set(tokens)) != len(tokens) or kinds.count(2) != 1:
         return False
-    _write_sentencepiece_model(path, tokens, scores, kinds, space_prefix)
+    mark = _rebuilt_sentencepiece_mark(source)
+    _write_sentencepiece_model(path, tokens, scores, kinds, space_prefix, mark)
     return True
 
 
@@ -3535,17 +3536,24 @@ def _converter_keeps_source_tokenizer():
     return hasattr(llama_cpp, "_patch_source_tokenizer")
 
 
-_REBUILT_SENTENCEPIECE_PREFIX = b"unsloth_gguf"
+def _rebuilt_sentencepiece_mark(source = None):
+    import hashlib
+    name = b"" if source is None else hashlib.sha256(os.fsencode(source)).hexdigest().encode()
+    return b"unsloth_gguf:" + name
 
 
-def _is_rebuilt_sentencepiece_model(path):
+def _is_rebuilt_for_another_tokenizer(tokenizer, path):
     if not os.path.isfile(path):
         return False
     with open(path, "rb") as f:
-        return _REBUILT_SENTENCEPIECE_PREFIX in f.read()
+        data = f.read()
+    # Its own file stays: with the GGUF gone it is the last copy of the scores.
+    sources = getattr(tokenizer, "_unsloth_gguf_sentencepiece_source", ())
+    own = any(_rebuilt_sentencepiece_mark(source) in data for source in sources)
+    return _rebuilt_sentencepiece_mark() in data and not own
 
 
-def _write_sentencepiece_model(path, tokens, scores, kinds, add_space_prefix):
+def _write_sentencepiece_model(path, tokens, scores, kinds, add_space_prefix, mark):
     """A sentencepiece `ModelProto` (BPE). GGUF's token types are sentencepiece's own numbers."""
     import struct
 
@@ -3567,7 +3575,7 @@ def _write_sentencepiece_model(path, tokens, scores, kinds, add_space_prefix):
     # trainer_spec: model_prefix (marks the file as ours), model_type BPE, vocab_size, byte_fallback, unk_id.
     # normalizer_spec: add_dummy_prefix, remove_extra_whitespaces, escape_whitespaces.
     trainer = (
-        field(2, _REBUILT_SENTENCEPIECE_PREFIX)
+        field(2, mark)
         + number(3, 2)
         + number(4, len(tokens))
         + number(35, kinds.count(6) == 256)
