@@ -568,8 +568,6 @@ def test_lora_b_layout_is_resolved_per_wrapper(monkeypatch):
 
 
 def test_routed_rows_stay_out_of_compiled_layers(monkeypatch):
-    """Layers share one compiled forward, but each routes another number of rows to this rank. Traced, those rows
-    recompiled it, and an earlier layer's checkpoint recompute then ran a later layer's graph (CheckpointError)."""
     import types
 
     from torch.utils.checkpoint import checkpoint
