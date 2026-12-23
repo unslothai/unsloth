@@ -432,7 +432,12 @@ def test_force_mode_after_a_loss_clears_the_verdict(monkeypatch):
     assert g8.gemm_lost_latency(0) is False
 
 
-_MEASURED = ("Flux3Transformer2DModel", "Flux2Transformer2DModel", "QwenImage21Transformer2DModel")
+_MEASURED = (
+    "Flux3Transformer2DModel",
+    "Flux2Transformer2DModel",
+    "QwenImage21Transformer2DModel",
+    "Krea2Transformer2DModel",
+)
 
 
 @pytest.mark.parametrize("cls", _MEASURED)
@@ -465,7 +470,6 @@ def test_family_opt_in_keeps_eager_installs_exact(monkeypatch):
     [
         "FluxTransformer2DModel",
         "ZImageTransformer2DModel",
-        "Krea2Transformer2DModel",
         "QwenImageTransformer2DModel",
         "SomeOtherTransformer",
     ],

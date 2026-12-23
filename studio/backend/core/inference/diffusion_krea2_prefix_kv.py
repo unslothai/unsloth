@@ -65,10 +65,29 @@ def _rocm_torch() -> bool:
 
 
 def shared_rotq_enabled() -> bool:
-    """ROCm only: the shared rotation is measured on the RDNA W8A8 kernels; NVIDIA keeps one rotq per Linear."""
+    """ROCm: the shared rotation on the RDNA W8A8 kernels. NVIDIA: ``cuda_shared_rotq_enabled``."""
     if (os.environ.get(SHARED_ROTQ_ENV) or "").strip().lower() in _OFF:
         return False
     return _rocm_torch()
+
+
+def cuda_shared_rotq_enabled() -> bool:
+    """NVIDIA: q / k / v / gate, and the MLP's gate / up, share one rotation (bit for bit what each computes alone)."""
+    if (os.environ.get(SHARED_ROTQ_ENV) or "").strip().lower() in _OFF:
+        return False
+    return not _rocm_torch()
+
+
+def cuda_shared_swiglu_ok(cls: Any) -> bool:
+    """``cls`` (``Krea2SwiGLU``) computes ``down(silu(gate(x)) * up(x))``: ``diffusion_int8_gemm`` may fuse it."""
+    if not cuda_shared_rotq_enabled():
+        return False
+    forward = cls.__dict__.get("forward")
+    if getattr(forward, _SWIGLU_MARK, False):
+        return True  # ours, installed over a checked body
+    from .diffusion_autoopt.patches import body_has
+
+    return body_has(forward, "self.down(F.silu(self.gate(hidden_states)) * self.up(hidden_states))")
 
 
 def _shared_rotq_candidate(module: Any, gemm: Any) -> bool:
@@ -385,8 +404,9 @@ def processor_cls() -> Any:
                 # the op has no autograd formula
                 return super().__call__(attn, hidden_states, attention_mask, image_rotary_emb)
             qkvg = None
-            if getattr(self, "_unsloth_shared_rotq", False) and _shared_rotq_candidate(
-                _lora_base(attn.to_q), _gemm
+            if getattr(self, "_unsloth_shared_cuda", False) or (
+                getattr(self, "_unsloth_shared_rotq", False)
+                and _shared_rotq_candidate(_lora_base(attn.to_q), _gemm)
             ):
                 qkvg = _gemm.shared_rotq_linears(
                     hidden_states, (attn.to_q, attn.to_k, attn.to_v, attn.to_gate)
@@ -531,6 +551,7 @@ def install(transformer: Any, logger: Any = None) -> int:
         starts = new_starts()
         slot = _Slot(starts, None, transformer, True)
         shared_rotq = shared_rotq_enabled()
+        shared_cuda = cuda_shared_rotq_enabled()
         swiglu_ok = shared_rotq and _patch_swiglu(logger)
         n = 0
         for blk in getattr(transformer, "transformer_blocks", []):
@@ -544,6 +565,7 @@ def install(transformer: Any, logger: Any = None) -> int:
             new._unsloth_starts = starts
             new._unsloth_slot = slot
             new._unsloth_shared_rotq = shared_rotq
+            new._unsloth_shared_cuda = shared_cuda
             if not n:
                 slot.proc = weakref.ref(new)
             attn.processor = new

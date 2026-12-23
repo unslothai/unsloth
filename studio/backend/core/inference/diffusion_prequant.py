@@ -2677,7 +2677,19 @@ def load_prequantized_transformer(
 
         with fast_upload([transformer], placement_device or device, logger = logger):
             transformer = transformer.to(placement_device or device)
-        if declares_rotation(metadata) or comfy_rotated:
+        rotated_here = 0
+        if comfy_scan is None and source.kind == "repo":
+            from .diffusion_convrot_hosted import rotate_hosted_int8
+            rotated_here = rotate_hosted_int8(
+                transformer,
+                scheme,
+                family,
+                metadata,
+                device = device,
+                host_copy_follows = host_copy_follows,
+                logger = logger,
+            )
+        if declares_rotation(metadata) or comfy_rotated or rotated_here:
             try:
                 import torch
 
