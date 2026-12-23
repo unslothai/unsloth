@@ -482,6 +482,23 @@ def test_the_measured_need_is_checked_against_the_memory_free_at_decode_time(mon
     assert vae.decode._unsloth_untiled_stats["oom_fallback"] == 0
 
 
+def test_a_card_that_already_decoded_whole_keeps_its_free_memory_check(monkeypatch, tmp_path):
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    _measured_room(monkeypatch)
+    monkeypatch.setattr(U, "_decode_device", lambda vae, z: CUDA)
+    monkeypatch.setattr(U, "_plan_key", lambda *a: "card|shape")
+    monkeypatch.setenv(U.PAIR_FRAMES_ENV, "0")
+    need = U.untiled_decode_bytes(WAN, tuple(Z.shape))
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 20 * 2**30)
+    monkeypatch.setattr(U, "_free_bytes", lambda device: need + 2**20)
+    assert need + 2**20 < U._needed_bytes(WAN, need, 2, CUDA)
+    for env in ("0", "1"):
+        monkeypatch.setenv(U.MEASURED_MARGIN_ENV, env)
+        vae = FakeVAE()
+        assert U.install_untiled_decode(_pipe(vae), WAN)
+        assert vae.decode(Z, return_dict = False) == ("untiled",)
+
+
 @pytest.mark.parametrize("fail_at", [1, 2, 4])
 def test_a_whole_decode_that_runs_out_midway_gives_the_tiled_frames(monkeypatch, fail_at):
     """Another program takes the memory while the clip decodes in one piece: the clip comes out of the same tiles as

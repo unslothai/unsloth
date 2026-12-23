@@ -808,7 +808,14 @@ def install_untiled_decode(
         extra: Optional[int],
         free: Optional[int],
         device: Any,
+        card_budget: Optional[int],
     ) -> bool:
+        # A card the generic allowance already decodes untiled on keeps its earlier free-memory check.
+        strict = (
+            need is not None
+            and _uses_measured_margin(family, itemsize, device)
+            and (card_budget is None or need * _MARGIN + _MARGIN_BYTES > card_budget)
+        )
         return _plan_usable(
             plan,
             need,
@@ -827,10 +834,7 @@ def install_untiled_decode(
             )
             if plan[0] == "wide"
             else None,
-            # checked against the memory free now, not only against the card the plan was picked for
-            _needed_bytes(family, need, itemsize, device)
-            if need is not None and _uses_measured_margin(family, itemsize, device)
-            else None,
+            _needed_bytes(family, need, itemsize, device) if strict else None,
         )
 
     def gated(z: Any, *args: Any, **kwargs: Any) -> Any:
@@ -901,7 +905,9 @@ def install_untiled_decode(
                     if want > free:
                         free, repin = _make_rocm_room(pipe, device, want, free, logger)
                         usable = repin is None or want <= free
-                if usable and _usable(known, shape, itemsize, need, extra, free, device):
+                if usable and _usable(
+                    known, shape, itemsize, need, extra, free, device, card_budget
+                ):
                     kept = known
             if kept is not None:
                 natural = kept
@@ -929,7 +935,7 @@ def install_untiled_decode(
                 known
                 if known is not None
                 and _plan_rank(known) > _plan_rank(natural)
-                and _usable(known, shape, itemsize, need, extra, free, device)
+                and _usable(known, shape, itemsize, need, extra, free, device, card_budget)
                 else None
             )
             plan = kept or natural
