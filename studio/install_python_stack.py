@@ -8466,6 +8466,27 @@ def _unsloth_zoo_git_spec() -> str:
     return _UNSLOTH_ZOO_GIT_URL + ("@" + ref if ref else "")
 
 
+def _remove_leftover_studio_package() -> None:
+    """Removing the released package leaves setup's npm files, and a bare site-packages/studio hides an editable one."""
+    if sys.prefix == sys.base_prefix:
+        return  # not Studio's own environment
+    site_packages = Path(sysconfig.get_path("purelib"))
+    leftover = site_packages / "studio"
+    if not leftover.is_dir() or os.path.lexists(leftover / "__init__.py"):
+        return
+    # A link is somebody's choice, and what it points to is not ours.
+    if leftover.resolve() != site_packages.resolve() / "studio":
+        return
+    try:
+        # Another installed distribution may keep a namespace package of this name.
+        for dist in importlib.metadata.distributions(path = [str(site_packages)]):
+            if re.search(r'^"?studio[/\\]', dist.read_text("RECORD") or "", re.I | re.M):
+                return
+        shutil.rmtree(leftover)
+    except (OSError, ValueError) as error:
+        _note(f"could not remove {leftover} ({error}) -- `unsloth` will not start until it is gone")
+
+
 def _overlay_local_core_package(
     name: str,
     local_repo: str,
@@ -8486,9 +8507,12 @@ def _overlay_local_core_package(
     else:
         return False
     _step(_LABEL, step_label)
-    if not strict:
-        return pip_install_try(install_label, "--no-cache-dir", "--no-deps", *args, constrain = False)
-    pip_install(install_label, "--no-cache-dir", "--no-deps", *args, constrain = False)
+    if strict:
+        pip_install(install_label, "--no-cache-dir", "--no-deps", *args, constrain = False)
+    elif not pip_install_try(install_label, "--no-cache-dir", "--no-deps", *args, constrain = False):
+        return False
+    if canonical == "unsloth":
+        _remove_leftover_studio_package()
     return True
 
 
