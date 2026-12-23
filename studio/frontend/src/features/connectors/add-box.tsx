@@ -116,7 +116,7 @@ export function DraftCard({ draft, only, suggested, onAdded, onSignIn, onDismiss
       onSubmit={(event) => {
         event.preventDefault();
         if (busy || !complete) return;
-        if (wants === "sign-in") onSignIn({ ...draft, name: name.trim() || draft.name, client_secret: secret.trim() || null });
+        if (wants === "sign-in") onSignIn({ ...draft, name: name.trim() || draft.name, headers: filledHeaders(draft, values), client_secret: secret.trim() || null });
         else void add();
       }}
     >

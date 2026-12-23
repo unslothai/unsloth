@@ -86,7 +86,7 @@ class LoadJob(job_store.Job):
     posted: bool = False
     # A media load POST, shielded: cancelling the job leaves it running, since the route registers its load from a thread.
     post: Optional[asyncio.Future] = field(default = None, repr = False)
-    # The media load's load_token: an unload naming it ends this load only, even if its POST is still out.
+    # The id sent with the load: an unload naming it ends this load only, even if its POST is still out.
     load_token: Optional[str] = None
     # A chat tool call's key fingerprint: only that call follows the job, which stops with it.
     scoped: Optional[str] = None
@@ -447,6 +447,7 @@ async def load_llm(
                 gpu_layers = gpu_layers,
             )
         )
+        job.load_token = body["load_request_id"] = uuid.uuid4().hex
         try:
             payload = await with_progress(
                 None,
@@ -554,8 +555,6 @@ def _resident_names(status: dict) -> tuple[list[str], list[str], set[str]]:
 
 
 async def cancel_load(caller: Caller, job_id: str) -> tuple[bool, Optional[str]]:
-    from studio_mcp import trained_models
-
     job = LOADS.lookup(caller.account_id, job_id)
     if job.finished:
         return False, f"That load has already ended ({job.status})."
@@ -569,11 +568,14 @@ async def cancel_load(caller: Caller, job_id: str) -> tuple[bool, Optional[str]]
         if job.load_token:
             await asyncio.shield(_unload_media_token(caller, job.slot, job.load_token))
         return True, None
-    listed = _loading_name(await _chat_status(caller), trained_models.loaded_ref(caller, job.model))
-    if listed is not None:
-        await route_json(
-            "POST", "/api/inference/unload", caller = caller, json_body = {"model_path": listed}
-        )
+    # A load Unsloth Studio already ran (followed, not posted) has no id: stop it by its listed name.
+    target = (
+        {"model_path": job.model, "cancel_load_request_id": job.load_token}
+        if job.load_token
+        else {"model_path": _loading_name(await _chat_status(caller), job.model)}
+    )
+    if target["model_path"] is not None:
+        await route_json("POST", "/api/inference/unload", caller = caller, json_body = target)
     job_store.mark_cancelled(job)
     return True, None
 
@@ -585,6 +587,18 @@ async def unload_llm(
 ) -> UnloadResult:
     status = await _chat_status(caller)
     was_loading = _loading_name(status, model) is not None
+    # An export loads under a ref: handle, which the status lists by its file name instead.
+    own = [
+        job
+        for job in LOADS.running(caller.account_id)
+        if model
+        and not was_loading
+        and job.slot in CHAT_ROUTE_KINDS
+        and job.load_token
+        and _same_id(job.model, model)
+    ]
+    for job in own:
+        await cancel_load(caller, job.job_id)
     serving, checkpoints, before = _resident_names(status)
     if model is None:
         if not checkpoints:
@@ -614,7 +628,9 @@ async def unload_llm(
     stopped = was_loading and _loading_name(status, model) is None
     if stopped:
         _stop_loads(caller, CHAT_ROUTE_KINDS, model)
-    return UnloadResult(kind = kind, model = model, unloaded = (was_loaded and unloaded) or stopped)
+    return UnloadResult(
+        kind = kind, model = model, unloaded = (was_loaded and unloaded) or stopped or bool(own)
+    )
 
 
 MEDIA_ROUTES = {

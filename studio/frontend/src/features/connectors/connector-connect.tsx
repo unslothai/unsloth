@@ -37,6 +37,7 @@ export interface ConnectValues {
   auth: ConnectorAuth;
   tokenHeader: string;
   token: string;
+  headers?: Record<string, string>;
   clientId: string;
   clientSecret: string;
   slackPermissions?: SlackPermission[];

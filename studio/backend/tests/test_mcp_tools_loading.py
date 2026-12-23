@@ -721,7 +721,10 @@ def test_cancel_stops_a_chat_load_still_running(monkeypatch, fast_polls):
         job_id = call("load_model", {"model": LLM, "wait_s": 1})["structuredContent"]["job_id"]
         job = {"kind": "load", "id": job_id}
         assert call("cancel", job)["structuredContent"]["cancelled"] is True
-        assert bodies(studio, UNLOAD[1]) == [{"model_path": LLM}]
+        (load,) = [json.loads(c[3]) for c in studio.state.calls if c[1] == LOAD[1]]
+        assert bodies(studio, UNLOAD[1]) == [
+            {"model_path": LLM, "cancel_load_request_id": load["load_request_id"]}
+        ]
         assert call("get_job", job)["structuredContent"]["status"] == "cancelled"
         assert "already ended" in call("cancel", job)["structuredContent"]["message"]
 
