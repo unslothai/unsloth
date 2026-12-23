@@ -7548,7 +7548,12 @@ def write_opencode_config(
             err = True,
         )
         return {}
-    before = json.dumps(config, sort_keys = True)
+    # The last matching permission rule wins, so a new order alone must be saved too.
+    current = lambda: (
+        json.dumps(config, sort_keys = True),
+        json.dumps([config.get("permission"), config.get("agent")]),
+    )
+    before = current()
     config.setdefault("$schema", "https://opencode.ai/config.json")
     window = _model_window(model)
     reserved = None
@@ -7596,7 +7601,7 @@ def write_opencode_config(
         session_permission = {t: "allow" for t in tools}
         session_permission["external_directory"] = {"*": "allow"}
         config["permission"] = dict(session_permission)
-    if json.dumps(config, sort_keys = True) != before:
+    if current() != before:
         _write_private_json(path, config)
         typer.echo(f"Updated {path}")
     return session_permission

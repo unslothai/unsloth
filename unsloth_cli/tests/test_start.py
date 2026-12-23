@@ -11666,6 +11666,21 @@ def test_opencode_read_only_agents_stay_read_only(
 
 
 @pytest.mark.parametrize("v2", [False, True])
+def test_opencode_saves_a_new_order_of_the_same_rules(tmp_path, capsys, v2):
+    user, path = tmp_path / "xdg" / "opencode", tmp_path / "s.json"
+    user.mkdir(parents = True)
+    rules = {"docs/*": "deny", "docs/private/*": "allow"}
+    for wanted in (rules, dict(reversed(rules.items()))):
+        plan = {"agent": {"plan": {"permission": {"edit": wanted}}}}
+        (user / "opencode.json").write_text(json.dumps(plan))
+        written = _opencode_plain_config(path, v2)["agent"]["plan"]["permission"]
+        assert list(written["edit" if v2 else "edit*"].items())[-2:] == list(wanted.items())
+        assert "Updated" in capsys.readouterr().out
+        _opencode_plain_config(path, v2)
+        assert "Updated" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("v2", [False, True])
 @pytest.mark.parametrize("name", ["plan", "explore"])
 def test_opencode_read_only_agents_keep_a_partial_session_rule(tmp_path, name, v2):
     path, base = tmp_path / "s.json", start._OPENCODE_READ_ONLY_AGENTS[name]
