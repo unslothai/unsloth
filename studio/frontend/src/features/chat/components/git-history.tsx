@@ -343,7 +343,7 @@ export function GitHistory({
 }) {
   const t = useT();
   const locale = useLocale();
-  const { act, busy } = useGitAction();
+  const { act, busy } = useGitAction(projectId);
   const every = useDiffPrefsStore((prefs) => prefs.everyBranch);
   const [typed, setTyped] = useState("");
   const query = useDebouncedValue(typed.trim(), 200);

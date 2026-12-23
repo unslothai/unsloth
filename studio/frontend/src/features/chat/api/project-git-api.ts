@@ -63,6 +63,15 @@ export type GitBranch = {
   remote?: string;
 };
 
+export type GithubAccount = {
+  github: boolean;
+  signedIn?: boolean;
+  tool?: boolean;
+  install?: string | null;
+  code?: string | null;
+  error?: string | null;
+};
+
 export class GitError extends Error {
   readonly code: string;
   readonly paths: string[];
@@ -141,6 +150,15 @@ export const gitPush = (
   projectId: string,
   body: { branch: string; head: string; url: string },
 ) => request<{ remote: string }>(projectId, "/push", { body });
+
+export const gitAccount = (projectId: string, signal?: AbortSignal) =>
+  request<GithubAccount>(projectId, "/account", { signal });
+
+export const gitSignIn = (projectId: string) =>
+  request<GithubAccount>(projectId, "/sign-in", { method: "POST" });
+
+export const gitCancelSignIn = (projectId: string) =>
+  request<GithubAccount>(projectId, "/sign-in", { method: "DELETE" });
 
 export const gitPull = (projectId: string, branch: string) =>
   request<{ commits: number }>(projectId, "/pull", { body: { branch } });

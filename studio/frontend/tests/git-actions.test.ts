@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { GitState } from "../src/features/chat/api/project-git-api.ts";
-import { commitBlock, commitChoice, draftedMessage, gitErrorText, pullRequestUrl, syncStep } from "../src/features/chat/lib/git-actions.ts";
+import type { GithubAccount, GitState } from "../src/features/chat/api/project-git-api.ts";
+import { commitBlock, commitChoice, draftedMessage, gitErrorText, pullRequestUrl, signInStep, syncStep } from "../src/features/chat/lib/git-actions.ts";
 
 type Over = Partial<GitState>;
 const state = (over: Over = {}) =>
@@ -40,6 +40,20 @@ test("a pushed branch links to GitHub's new pull request page, and nothing else 
     [{ mainBranch: true }, null],
     [{ ahead: 1 }, null],
   ]));
+
+test("the panel asks for a GitHub sign-in only when Git needs one", () => {
+  const account = { github: true, signedIn: false, tool: true };
+  for (const [over, refused, step] of [
+    [{ github: false }, true, null],
+    [{}, false, "signIn"],
+    [{ tool: false }, false, "install"],
+    [{ signedIn: true }, false, null],
+    [{ signedIn: true }, true, "refused"],
+    [{ code: "AB12-CD34" }, true, "code"],
+  ] as [Partial<GithubAccount>, boolean, unknown][])
+    assert.equal(signInStep({ ...account, ...over }, refused), step, JSON.stringify(over));
+  assert.equal(signInStep(null, true), null);
+});
 
 test("a commit says what it waits for", () => {
   each((git) => commitBlock(git, false, t), [

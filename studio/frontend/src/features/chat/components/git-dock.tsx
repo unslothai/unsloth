@@ -52,7 +52,9 @@ import {
   undoLastCommit,
   useCommitDrafts,
   useGitAction,
+  useSignInRefused,
 } from "./git-common";
+import { GitSignIn } from "./git-sign-in";
 
 const WRITE_MESSAGE = [
   "You write Git commit messages from a diff. Reply with the commit message only, in plain text.",
@@ -76,7 +78,7 @@ const FIELD =
 
 function IdentityForm({ projectId }: { projectId: string }) {
   const t = useT();
-  const { busy, act } = useGitAction();
+  const { busy, act } = useGitAction(projectId);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   return (
@@ -143,7 +145,7 @@ function CommitBox({
   const hasModel = useChatRuntimeStore((store) =>
     Boolean(store.params.checkpoint),
   );
-  const { busy, act } = useGitAction();
+  const { busy, act } = useGitAction(projectId);
   const [writing, setWriting] = useState<AbortController | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => () => writing?.abort(), [writing]);
@@ -338,7 +340,7 @@ function SyncButton({
   onAsk: (question: GitQuestion) => void;
 }) {
   const t = useT();
-  const { busy, act } = useGitAction();
+  const { busy, act } = useGitAction(projectId);
   const step = syncStep(state);
   const { branch, head, ahead, behind, incoming } = state;
   const pullRequest = step ? null : pullRequestUrl(state);
@@ -453,6 +455,8 @@ export function GitDock({
 }) {
   const t = useT();
   const [question, setQuestion] = useState<GitQuestion | null>(null);
+  const refused = useSignInRefused((of) => of[projectId] ?? false);
+  const sending = ["push", "publish"].includes(syncStep(state) ?? "");
   const notes = choice
     ? [
         choice.privateCount
@@ -483,6 +487,11 @@ export function GitDock({
           {notes.join(" · ")}
         </p>
       ) : null}
+      <GitSignIn
+        key={projectId}
+        projectId={projectId}
+        needed={refused || sending}
+      />
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-13 text-muted-foreground">
         <div className="flex min-w-0 grow basis-[calc(120px*var(--ui-space-scale,1))] items-center gap-1.5">
           <BranchMenu
@@ -495,9 +504,7 @@ export function GitDock({
             title={state.remoteUrl ?? undefined}
             className="ms-auto max-w-[60%] shrink-0 truncate text-end text-xs"
           >
-            {["push", "publish"].includes(syncStep(state) ?? "")
-              ? state.remoteUrl
-              : null}
+            {sending ? state.remoteUrl : null}
           </span>
         </div>
         <div className="ms-auto flex min-w-0 flex-wrap justify-end gap-1.5">
