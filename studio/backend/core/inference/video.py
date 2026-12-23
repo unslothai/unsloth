@@ -7487,11 +7487,27 @@ def _video_offload_vram_floor_mib(
             )
             if bool(getattr(plan, "stream_text_encoders", False)):
                 streamed |= encoders
-            from .diffusion_memory import run_once_companions
+            from .diffusion_memory import (
+                group_run_once_companions,
+                host_pinning_allowed,
+                run_once_companions,
+            )
+            from .video_ltx25_lowram import connectors_widen_from_host
 
-            # Run-once companions count resident before placement: _apply_group_offload streams them only when the
-            # host can pin them. ``applied`` reads their hooks, so a streamed placement records the lower floor.
-            encoders |= {n for n in run_once_companions(pipe) if n in sizes}
+            # Run-once companions count resident before placement unless they widen per layer from host RAM:
+            # _apply_group_offload otherwise streams them only when the host can pin them.
+            run_once = {n for n in run_once_companions(pipe) if n in sizes}
+            encoders |= run_once
+            if (
+                getattr(getattr(plan, "device_memory", None), "backend", None) == "cuda"
+                and host_pinning_allowed()
+                and group_run_once_companions(
+                    pipe,
+                    stream_transformer = bool(getattr(plan, "stream_transformer", True)),
+                    use_stream = True,
+                )
+            ):
+                streamed |= {n for n in run_once if connectors_widen_from_host(modules[n])}
         elif policy == OFFLOAD_STREAMING:
             from .diffusion_memory import run_once_companions
             encoders |= {n for n in run_once_companions(pipe) if n in sizes}
@@ -15633,11 +15649,19 @@ class VideoBackend:
             )
 
         connectors_mib = 0
+        lowram_connectors_host = False
         if lowram_target is not None:
-            from .video_ltx25_lowram import eager_target, upcast_compute_
+            from .video_ltx25_lowram import (
+                eager_target,
+                lowram_connectors_host_enabled,
+                upcast_compute_,
+            )
 
             # Before placement, patches and compile: they read the compute dtype off the modules.
             kept = upcast_compute_(pipe, torch.float32)
+            lowram_connectors_host = (
+                bool(kept.get("connectors")) and lowram_connectors_host_enabled()
+            )
             dtype = torch.float32
             target = eager_target(lowram_target)
             logger.info(
@@ -16000,7 +16024,7 @@ class VideoBackend:
                 placement_device = target.torch_device,
                 logger = logger,
             )
-            if connectors_mib:
+            if connectors_mib or lowram_connectors_host:
                 from .video_ltx25_lowram import widen_from_host_
                 try:
                     widen_from_host_(pipe)

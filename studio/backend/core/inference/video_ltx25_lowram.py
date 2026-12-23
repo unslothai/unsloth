@@ -342,16 +342,30 @@ def upcast_compute_(pipe: Any, compute_dtype: Any) -> dict[str, int]:
         nn.ConvTranspose3d,
     )
     hook_cls = _storage_cast_hook_class()
+    compute_bytes = torch.empty((), dtype = compute_dtype).element_size()
+    host_connectors = lowram_connectors_host_enabled()
+    card_bytes_attr: Optional[str] = None
+    if host_connectors:
+        from .diffusion_memory import CARD_BYTES_ATTR
+        card_bytes_attr = CARD_BYTES_ATTR
     out: dict[str, int] = {}
     with torch.no_grad():
         for name, module in compute_components(pipe):
             kept = 0
+            price_card = (
+                card_bytes_attr is not None
+                and name == "connectors"
+                and type(module).__name__ == "LTX2TextConnectors"
+            )
             for sub in module.modules():
                 # the type first: never touch ``weight`` on anything else
                 if isinstance(sub, streamable):
                     own = [t for t in sub.parameters(recurse = False) if t.dtype == torch.bfloat16]
                     if any(t is sub._parameters.get("weight") for t in own):
                         kept += sum(t.numel() * t.element_size() for t in own)
+                        if price_card:
+                            for t in own:
+                                setattr(t, card_bytes_attr, t.numel() * compute_bytes)
                         registry = HookRegistry.check_if_exists_or_initialize(sub)
                         registry.register_hook(
                             hook_cls(torch.bfloat16, compute_dtype, False), _CAST_HOOK
@@ -369,6 +383,42 @@ def upcast_compute_(pipe: Any, compute_dtype: Any) -> dict[str, int]:
 
 # "0" keeps the text connectors at float32 in host RAM.
 CONNECTORS_BF16_ENV = "UNSLOTH_LTX2_CONNECTORS_BF16"
+# "0" restores prior low-RAM / short-pin-budget connector placement without host-side widening.
+LOWRAM_CONNECTORS_HOST_ENV = "UNSLOTH_LTX25_LOWRAM_CONNECTORS_HOST"
+
+
+def lowram_connectors_host_enabled() -> bool:
+    import os
+    return (os.environ.get(LOWRAM_CONNECTORS_HOST_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def connectors_widen_from_host(module: Any) -> bool:
+    """Whether ``module`` is an ``LTX2TextConnectors`` carrying bf16 CPU weights behind ``_CAST_HOOK``."""
+    if not lowram_connectors_host_enabled() or type(module).__name__ != "LTX2TextConnectors":
+        return False
+    try:
+        import torch
+        for sub in module.modules():
+            if not isinstance(sub, torch.nn.Linear):
+                continue
+            weight = sub._parameters.get("weight")
+            registry = getattr(sub, "_diffusers_hook", None)
+            if (
+                weight is not None
+                and weight.dtype == torch.bfloat16
+                and weight.device.type == "cpu"
+                and registry is not None
+                and registry.get_hook(_CAST_HOOK) is not None
+            ):
+                return True
+    except Exception:  # noqa: BLE001 -- unreadable module keeps default companion placement
+        return False
+    return False
 
 
 def _exact_bf16(tensor: Any) -> Optional[Any]:
