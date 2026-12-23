@@ -208,17 +208,36 @@ def fresh_verdicts(monkeypatch):
     monkeypatch.setattr(LlamaCppBackend, "_gpuless_loads", set())
 
 
-@pytest.mark.parametrize("cards", [(), (GTX_970,)])
-def test_a_cpu_plan_over_free_ram_drops_the_prompt_cache_and_extra_slots(
-    tmp_path, monkeypatch, fresh_verdicts, cards
-):
-    """The 8 GB default prompt cache alone is more than the reporter's free RAM (#25136)."""
+@pytest.fixture
+def cache_ram_build(monkeypatch, fresh_verdicts):
     real = LlamaCppBackend.probe_server_capabilities
     monkeypatch.setattr(
         LlamaCppBackend,
         "probe_server_capabilities",
         classmethod(lambda cls, binary = None: {**real(binary), "supports_cache_ram": True}),
     )
+
+
+@pytest.mark.parametrize("via_env", [False, True])
+def test_remote_rpc_servers_keep_the_slots_and_the_prompt_cache(
+    tmp_path, monkeypatch, cache_ram_build, via_env
+):
+    load = {"n_ctx": 0, "n_parallel": 4, "n_parallel_from_default": True, "kv_unified": True}
+    monkeypatch.delenv("LLAMA_ARG_RPC", raising = False)
+    if via_env:
+        monkeypatch.setenv("LLAMA_ARG_RPC", "10.0.0.2:50052")
+    else:
+        load["extra_args"] = ["--rpc", "10.0.0.2:50052"]
+    backend, _ctx = _cpu_load(tmp_path, monkeypatch, available_mib = 4 * 1024, **load)
+    cmd = backend._blind_test_last_cmd
+    assert _flag(cmd, "--parallel") == "4" and _flag(cmd, "--cache-ram") != "0"
+
+
+@pytest.mark.parametrize("cards", [(), (GTX_970,)])
+def test_a_cpu_plan_over_free_ram_drops_the_prompt_cache_and_extra_slots(
+    tmp_path, monkeypatch, cache_ram_build, cards
+):
+    """The 8 GB default prompt cache alone is more than the reporter's free RAM (#25136)."""
     load = {"n_ctx": 0, "n_parallel": 4, "n_parallel_from_default": True, "cards": cards}
     load["kv_unified"] = True  # else the double's old build cannot serve four slots
     tight, roomy = tmp_path / "tight", tmp_path / "roomy"
@@ -315,6 +334,27 @@ def test_only_a_build_that_lists_no_gpu_is_planned_for_the_cpu(
     if rows is not None:
         assert LlamaCppBackend._build_cannot_use_gpu(str(binary)) is cannot
         assert len(asked) == probes  # remembered
+
+
+@pytest.mark.parametrize("extra, asked_again", [((), False), (("libggml-webgpu.so",), True)])
+def test_only_known_cpu_libraries_keep_a_no_gpu_answer(
+    tmp_path, monkeypatch, fresh_verdicts, extra, asked_again
+):
+    """A backend Studio does not know may find its device once the driver is repaired."""
+    monkeypatch.setattr("core.inference.llama_cpp._metal_capable_host", lambda: False)
+    monkeypatch.setattr("core.inference.llama_cpp.sys.platform", "linux")
+    monkeypatch.setattr("core.inference.llama_cpp._NO_GPU_LISTED_TTL_S", 0.0)
+    monkeypatch.delenv("GGML_BACKEND_PATH", raising = False)
+    for name in ("llama-server", "libggml.so", "libggml-base.so", "libggml-cpu-zen4.so", *extra):
+        (tmp_path / name).write_bytes(b"")
+    rows = []
+    monkeypatch.setattr(
+        LlamaCppBackend, "_run_list_device_rows", staticmethod(lambda *_a, **_k: list(rows))
+    )
+    binary = str(tmp_path / "llama-server")
+    assert LlamaCppBackend._build_cannot_use_gpu(binary) is True
+    rows.append(("WebGPU0", "GTX"))
+    assert LlamaCppBackend._build_cannot_use_gpu(binary) is not asked_again
 
 
 @pytest.fixture

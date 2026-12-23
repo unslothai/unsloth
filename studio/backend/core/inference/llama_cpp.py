@@ -17553,6 +17553,9 @@ _GGML_GPU_BACKEND_RE = re.compile(
 )
 # Any ggml library beside the server; a static build has none.
 _GGML_LIBRARY_RE = re.compile(r"^(?:lib)?ggml(?:-[\w-]+)?(?:\.\d+)*\.(?:dll|so|dylib)(?:\.\d+)*$")
+_GGML_CPU_LIBRARY_RE = re.compile(
+    r"^(?:lib)?ggml(?:-(?:accelerate|amx|base|blas|cpu|kleidiai|rpc|zendnn)[\w-]*)?\."
+)
 # --list-devices rows that are the CPU under another name (ACCEL devices), not a GPU.
 _CPU_LISTED_DEVICES = ("cpu", "blas", "amx", "accelerate", "zendnn", "kleidiai")
 _NO_GPU_LISTED_TTL_S = 60.0
@@ -27590,27 +27593,26 @@ class LlamaCppBackend:
             return False
         cpu_layout = LlamaCppBackend._binary_ships_no_gpu_backend(binary)
         key = LlamaCppBackend._gpu_listing_key(binary)
+        try:
+            names = [path.name for path in _llama_lib_dir(binary).iterdir()]
+        except OSError:
+            names = None
+        ggml = [name for name in names or () if _GGML_LIBRARY_RE.match(name)]
         if not cpu_layout and key not in LlamaCppBackend._gpuless_loads:
             from utils.llama_cpp_update import _install_dir_for
-
             if (
                 LlamaCppBackend._installed_ggml_backends(binary) - {"base", "cpu"}
                 # The folder of an install marker is a prebuilt's, and a prebuilt is never static.
                 or _install_dir_for(binary) is not None
             ):
                 return False
-            try:
-                names = [path.name for path in _llama_lib_dir(binary).iterdir()]
-            except OSError:
-                return False
-            if any(_GGML_LIBRARY_RE.match(name) for name in names):
+            if names is None or ggml:
                 return False
         now = time.monotonic()
         cached = LlamaCppBackend._listed_gpu_verdicts.get(key)
-        # A CPU-only layout or a listed GPU stands until the build changes; a driver can be repaired.
-        if cached is not None and (
-            cached[1] or cpu_layout or now - cached[0] < _NO_GPU_LISTED_TTL_S
-        ):
+        # A listed GPU or only CPU libraries stand until the build changes; a driver can be repaired.
+        cpu_only = cpu_layout and all(_GGML_CPU_LIBRARY_RE.match(name) for name in ggml)
+        if cached is not None and (cached[1] or cpu_only or now - cached[0] < _NO_GPU_LISTED_TTL_S):
             if not (cached[1] and key in LlamaCppBackend._gpuless_loads):
                 return not cached[1]
         rows = LlamaCppBackend._run_list_device_rows(binary)
@@ -41656,6 +41658,8 @@ class LlamaCppBackend:
                 _unusable_gpus: list[tuple[int, int]] = []
                 # The build runs on the CPU, with or without a card in the host.
                 _cpu_build = False
+                # The same without --rpc, whose servers may hold the weights and the KV cache.
+                _cpu_ram_only = False
                 _auto_pool: list[tuple[int, int]] = []
 
                 def _use_gpus(rows: list[tuple[int, int]]) -> None:
@@ -41847,6 +41851,10 @@ class LlamaCppBackend:
                     if self._is_vulkan_backend(binary):
                         _arm_load_probe_memo()
                     _cpu_build = not gpu_ids and self._build_cannot_use_gpu(binary)
+                    _cpu_ram_only = _cpu_build and not (
+                        (_extra_args_device(extra_args, {"--rpc"}) or "").strip()
+                        or str(os.environ.get("LLAMA_ARG_RPC", "")).strip()
+                    )
                     _gpu_mem = self._get_gpu_memory(
                         binary, for_llama_server = not gpu_ids and not _cpu_build
                     )
@@ -42018,7 +42026,7 @@ class LlamaCppBackend:
                         _effective_ubatch = _ubatch_for_slots(n_parallel)
                         planned_kv_unified = _kv_unified_from_args(extra_args, default = False)
                     elif (
-                        _cpu_build
+                        _cpu_ram_only
                         and n_parallel > 1
                         and intent.n_parallel_from_default
                         and _extra_args_n_parallel(extra_args, env = {}) is None
@@ -51053,7 +51061,7 @@ class LlamaCppBackend:
                                 // effective_ctx,
                             )
                         _planned_cache_ram = self._sized_cache_ram_mib(
-                            _cache_fit, _saved_state + _title_bytes, cpu_build = _cpu_build
+                            _cache_fit, _saved_state + _title_bytes, cpu_build = _cpu_ram_only
                         )
                         if _pin_cache_ram_cap and _moe_cache_on_mmap:
                             _lo, _hi = (
