@@ -2432,9 +2432,24 @@ def _video_capability_verdict() -> dict:
     }
 
 
+_COLLECT_LOCK = threading.RLock()
+
+
+def _collect_garbage() -> None:
+    """One full collection. CPython skips the call while another thread collects, and what this thread just let go of
+    then stayed (an unload beside the picture it stopped): such a call waits and runs its own."""
+    with _COLLECT_LOCK:
+        for _ in range(400):
+            before = gc.get_stats()[2]["collections"]
+            gc.collect()
+            if gc.get_stats()[2]["collections"] != before:
+                return
+            time.sleep(0.005)
+
+
 def clear_gpu_cache():
     """Clear GPU memory cache for the current device. Safe on any platform: no-ops gracefully."""
-    gc.collect()
+    _collect_garbage()
 
     device = get_device()
 

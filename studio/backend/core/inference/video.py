@@ -9723,9 +9723,10 @@ class VideoBackend:
             self._close_pending_ltx25_encoder(token)
             # The error's frames hold the half-loaded pipeline: the collection in clear_gpu_cache() freed nothing of it,
             # and after Stop none ran, so its weights stayed in RAM and on the card until some later one.
-            from .diffusion_failed_load_cleanup import clear_exception_frames
+            from .diffusion_failed_load_cleanup import clear_exception_frames, drop_tracebacks
 
             clear_exception_frames(exc)
+            drop_tracebacks(exc)
             if self._load_token != token:
                 try:
                     clear_gpu_cache()

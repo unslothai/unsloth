@@ -375,7 +375,7 @@ from .diffusion_hires import HiresPass, with_hires
 from .image_orientation import exif_upright
 from .mcp_images import flattened_rgb
 from .media_decode_phase import decode_phase, denoise_phase
-from .stop_pacing import image_stop_scope
+from .stop_pacing import StopRequested, image_stop_scope
 from .diffusion_speed import (
     SPEED_DEFAULT,
     SPEED_EAGER,
@@ -2498,6 +2498,12 @@ def _release_render_on_unload(method):
             return method(self, *args, **kwargs)
         except BaseException as exc:
             _clear_exception_frames(exc)
+            if (
+                isinstance(exc, StopRequested)
+                or self._load_token != token
+                or self._teardown_epoch != teardowns
+            ):
+                failed_load_cleanup.drop_tracebacks(exc)
             raise
         finally:
             # Epoch too: a replacing load bumps the token before this render starts, then tears down.

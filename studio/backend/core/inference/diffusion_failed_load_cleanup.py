@@ -121,3 +121,18 @@ def clear_exception_frames(exc: BaseException) -> None:
         seen.add(id(error))
         traceback.clear_frames(error.__traceback__)
         errors.extend(cause for cause in (error.__cause__, error.__context__) if cause is not None)
+
+
+def drop_tracebacks(exc: BaseException) -> None:
+    """For a stopped call whose error nobody traces: lets go of all it held. ``clear_exception_frames`` empties the
+    frames' variables, but what their inner functions captured (the pipeline) stays reachable through the traceback
+    until the error is gone, which is after the last collection: 16.4 GB stayed on the card after Unload during a
+    Qwen-Image-2.1 int8 picture (Strix Halo)."""
+    errors, seen = [exc], set()
+    while errors:
+        error = errors.pop()
+        if id(error) in seen:
+            continue
+        seen.add(id(error))
+        error.__traceback__ = None
+        errors.extend(cause for cause in (error.__cause__, error.__context__) if cause is not None)
