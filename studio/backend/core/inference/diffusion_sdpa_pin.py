@@ -60,11 +60,12 @@ def _known(kind: str) -> bool:
     """Asked once per kind outside a trace; a trace only reads the answer (``install`` asks for all of them)."""
     import torch
 
+    # a torch without ``compiler`` (a stand-in) gets no pin, and its answer is not kept for the real one
     if (
-        getattr(torch, "compiler", None) is None
-    ):  # a stand-in torch: no pin, and no answer to remember
-        return False
-    if kind not in _KNOWN and not torch.compiler.is_dynamo_compiling():
+        kind not in _KNOWN
+        and hasattr(torch, "compiler")
+        and not torch.compiler.is_dynamo_compiling()
+    ):
         torch.compiler.assume_constant_result(_ampere_or_newer)
         name, arguments = _OPERATORS[kind]
         ok = enabled() and not _is_rocm() and hasattr(torch, name)
