@@ -356,6 +356,8 @@ class ClawService:
             self.running = True
             self.events.follower_seen = time.monotonic()
             await self.refresh_telegram()
+            # Saved by an earlier process, whose load failed or was cut off; this start loads again.
+            await self.studio.clear("model")
             self.starting = False
             self._tasks = [
                 self._supervised("chat", self.lane.loop),

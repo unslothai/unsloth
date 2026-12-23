@@ -85,6 +85,7 @@ async def test_the_configured_model_loads_only_when_studio_serves_none(claw, mon
     assert await _model(service) == ("ready", "owner/chosen-GGUF", True)
     assert studio.loads == []
 
+    await service.studio.notice("Couldn't load it before the restart.", kind = "model")
     await restart(CONFIGURED)
     assert (await _model(service))[:2] == ("loading", CONFIGURED)
     assert await _until(lambda: studio.model == CONFIGURED)
