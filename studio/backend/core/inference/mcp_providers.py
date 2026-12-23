@@ -335,7 +335,6 @@ _DISCORD_LINK_PREVIEWS = ("link", "article", "image", "video", "gifv")
 
 def _discord_embed(embed):
     shown = _pick(embed, "title description url")
-    # Alert and status bots often send only fields.
     shown["fields"] = "; ".join(f"{f['name']}: {f['value']}" for f in embed.get("fields") or [])
     return {k: v if k == "url" else str(v)[:300] for k, v in shown.items() if v}
 
@@ -346,7 +345,6 @@ def _discord_media(row):
         for e in row.get("embeds") or []
         if e.get("type") not in _DISCORD_LINK_PREVIEWS
     ]
-    # A forward is blank itself: its text and files are in the snapshot.
     forwards = [
         {**_pick(s["message"], "timestamp content"), **_discord_media(s["message"])}
         for s in row.get("message_snapshots") or []
@@ -428,7 +426,6 @@ def _discord_tools(api, read):
                 "notice": notice,
                 "message_count": len(rows),
                 "visible_attachments": attachments,
-                # A long page is cut, so the oldest message still shown is the cursor.
                 **({"messages": media} if media else {"before": rows[-1]["id"]}),
             }
         return messages
