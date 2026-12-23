@@ -423,6 +423,15 @@ class _ForkGate:
                     self._computing -= 1
                     self._changed.notify_all()
 
+    def let_waiting_in(self) -> None:
+        if not self._forks or not getattr(self._mine, "depth", 0):
+            return
+        with self._changed:
+            self._computing -= 1
+            self._changed.notify_all()
+            self._changed.wait_for(lambda: not self._forks, _FORK_WAIT_SECONDS)
+            self._computing += 1
+
     def before_fork(self) -> None:
         with self._changed:
             self._forks += 1
@@ -447,6 +456,11 @@ _fork_gate = _ForkGate()
 def forks_wait():
     """Around a matrix product on the CPU: a fork in another thread starts after it."""
     return _fork_gate.computing()
+
+
+def let_waiting_forks_in() -> None:
+    """Between two products inside forks_wait(): a fork that waits goes now."""
+    _fork_gate.let_waiting_in()
 
 
 def _fresh_fork_gate() -> None:

@@ -849,18 +849,48 @@ def test_other_threads_log_and_submit_while_a_fork_waits():
     assert "forked True" in run.stdout, run.stdout + run.stderr
 
 
-def test_long_texts_are_embedded_eight_at_a_time_on_the_cpu_only():
+@_forks
+def test_forks_wait_for_one_layer_of_the_embedder():
+    torch = pytest.importorskip("torch")
     from core.rag import embeddings
 
-    class Device:
-        def __init__(self, type):
-            self.type = type
+    class Layer(torch.nn.Module):
+        def forward(self, seen):
+            time.sleep(0.2)
+            return [*seen, pl._fork_gate._computing]
+
+    class Encoder(torch.nn.Module):
+        device = torch.device("cpu")
+
+        def __init__(self):
+            super().__init__()
+            self.heads = torch.nn.ModuleList([torch.nn.Identity()])
+            self.layers = torch.nn.ModuleList([Layer() for _ in range(20)])
+            self.started = threading.Event()
+
+        def forward(self, seen):
+            self.started.set()
+            for layer in self.layers:
+                seen = layer(seen)
+            return [*seen, pl._fork_gate._computing]
+
+    model, result = Encoder(), []
+    embeddings._let_forks_wait(model)
+    encode = threading.Thread(target = lambda: result.extend(model([])), daemon = True)
+    encode.start()
+    assert model.started.wait(10)
+    for _ in range(2):
+        _fork()
+    assert encode.is_alive(), "a fork waits for the layer in flight, not for the whole batch"
+    encode.join(30)
+    assert result == [1] * 21, "every layer and what follows them counts as computing"
+    assert (pl._fork_gate._computing, pl._fork_gate._forks) == (0, 0)
+
+
+def test_an_embedder_on_the_gpu_keeps_no_fork_waiting():
+    from core.rag import embeddings
 
     model = _SlowModel(0)
-    model.device = Device("cpu")
-    assert embeddings._batch_kwargs(model, ["short", "x" * 2000]) == {"batch_size": 8}
-    assert embeddings._batch_kwargs(model, ["short"] * 64) == {}
-    model.device = Device("cuda")
-    assert embeddings._batch_kwargs(model, ["x" * 2000]) == {}
+    model.device = type("Device", (), {"type": "cuda"})()
     embeddings._let_forks_wait(model)
     assert "forward" not in vars(model)
