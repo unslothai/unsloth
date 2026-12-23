@@ -1763,7 +1763,7 @@ def glm5_next_lora_gguf_adapter(adapter_dir, config, out_dir):
             rank = lora_a.shape[0]
             if lora_b.shape[0] != heads * (nope + v_dim):
                 raise ValueError(
-                    f"Unsloth: GLM-5.3-Flash kv_b_proj LoRA {key} has {lora_b.shape[0]} rows, expected "
+                    f"Unsloth: kv_b_proj LoRA {key} has {lora_b.shape[0]} rows, expected "
                     f"{heads} heads x ({nope} + {v_dim})."
                 )
             b_k, b_v = lora_b.view(heads, nope + v_dim, rank).split([nope, v_dim], dim = 1)

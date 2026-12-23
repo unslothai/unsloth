@@ -129,7 +129,7 @@ def _writer(
         "_with_mtp_layer_count",
         "_place_gguf_output",
         "_partial_gguf_path",
-        "_is_glm5_next_config",
+        "_is_split_kv_b_config",
         "_lora_gguf_adapter_name",
         "_lora_gguf_adapter_dir",
     }
@@ -606,3 +606,21 @@ def test_a_lora_trained_on_a_packed_gguf_names_that_gguf(tmp_path, capsys, packe
         "adapter.unsloth.base_gguf.repo": "unsloth/Qwen3-0.6B-GGUF",
     }
     assert "trained on the packed weights of Qwen3-0.6B-Q4_K_M.gguf" in out
+
+
+def test_only_models_whose_converter_splits_kv_b_proj_get_it_split():
+    nodes = _load({"_is_split_kv_b_config"})
+    namespace = {}
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    split = namespace["_is_split_kv_b_config"]
+
+    def config(model_type):
+        text = SimpleNamespace(
+            model_type = model_type, kv_lora_rank = 16, qk_nope_head_dim = 24, v_head_dim = 16
+        )
+        return SimpleNamespace(model_type = "wrapper", get_text_config = lambda: text)
+
+    for name in ("glm5_next_text", "deepseek_v2", "deepseek_v3", "glm4_moe_lite", "glm_moe_dsa"):
+        assert split(config(name)), name
+    # llama.cpp keeps MiniCPM3's kv_b_proj whole.
+    assert split(config("kimi_linear")) and not split(config("minicpm3"))
