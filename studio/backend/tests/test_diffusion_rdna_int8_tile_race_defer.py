@@ -472,15 +472,27 @@ def test_every_cancelled_key_is_queued_again_by_the_next_load(env):
     assert got == [FAST, FAST]
 
 
-def _busy_client(env, monkeypatch, step_s):
+def _busy_client(
+    env,
+    monkeypatch,
+    step_s,
+    spans = None,
+):
     """Back-to-back renders until the queued key is decided; every check and timing round sleeps ``step_s``. Returns
-    (waits of the renders, steps run)."""
+    (waits, steps, last result)."""
     steps: list = []
+    ran, waited = ([], []) if spans is None else spans
+
+    def work():
+        t0 = time.perf_counter()
+        time.sleep(step_s)
+        ran.append((t0, time.perf_counter()))
+
     monkeypatch.setenv(defer.IDLE_ENV, "600")
 
     def validate(_torch, _launch, tile, *a, **k):
         steps.append(tile)
-        time.sleep(step_s)
+        work()
         return True
 
     def rounds(
@@ -493,7 +505,7 @@ def _busy_client(env, monkeypatch, step_s):
         for r in range(len(got), race._ROUNDS):
             if stop is not None and stop():
                 raise race._Preempted()
-            time.sleep(step_s)
+            work()
             steps.append(r)
             got[r] = True
         return {nm: 1.0 if nm == FAST else 10.0 for nm in fns}
@@ -504,26 +516,30 @@ def _busy_client(env, monkeypatch, step_s):
     for _ in range(60):
         t0 = time.perf_counter()
         defer.render_begin()
-        waits.append(time.perf_counter() - t0)
+        waited.append((t0, time.perf_counter()))
+        waits.append(waited[-1][1] - t0)
         with defer.allow():
             got = _call(env)
         time.sleep(0.01)
         defer.render_end()
         if got == FAST:
             break
-        time.sleep(0.03)  # an HTTP client's gap (0.1 s and more)
+        time.sleep(0.2)  # long enough for a late-starting race thread to still work in it
     return waits, steps, got
 
 
 def test_a_back_to_back_client_waits_a_moment_and_the_race_goes_on_later(env, monkeypatch):
     step = 0.12
-    waits, steps, got = _busy_client(env, monkeypatch, step)
+    ran, waited = [], []
+    waits, steps, got = _busy_client(env, monkeypatch, step, (ran, waited))
     assert got == FAST  # it converges
     total = (len(race.RACE_TILES) + race._ROUNDS) * step
     assert (
         max(waits) < defer._QUOTA_SLICE_S + 2 * step < total
     )  # before: one render waited for all of it
-    assert sum(waits) < total  # and all waits together cost less than that one did
+    # The gaps between renders do part of the work; only step time counts, not overhead.
+    in_wait = sum(max(0.0, min(b, d) - max(a, c)) for a, b in ran for c, d in waited)
+    assert in_wait < 0.97 * sum(b - a for a, b in ran)
     assert sorted(map(str, steps)) == sorted(
         map(str, [*race.RACE_TILES, *range(race._ROUNDS)])
     )  # no step twice

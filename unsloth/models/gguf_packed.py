@@ -6518,6 +6518,41 @@ def _ngram_table_shards(name, value, parts):
         yield f"{prefix}shard_{i}.weight", chunk.to("cpu", copy = True)
 
 
+# Per-expert release names (gate, up, down) that llama.cpp and transformers 4 read.
+_PER_EXPERT_RELEASES = {
+    "qwen2_moe": ("gate_proj", "up_proj", "down_proj"),
+    "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
+    "glm5_next_text": ("gate_proj", "up_proj", "down_proj"),
+    "lfm2_moe": ("w1", "w3", "w2"),
+    "minimax_m2": ("w1", "w3", "w2"),
+}
+
+
+def _release_tensors(name, value, model_type):
+    experts = _PER_EXPERT_RELEASES.get(model_type)
+    if experts is None:
+        return [(name, value)]
+    if model_type == "glm5_next_text":
+        name = re.sub(r"\.(attn|ffn)_hc\.(fn|base|scale)$", r".hc_\1_\2", name)
+        name = name.replace(".self_attn.forget_gate.", ".self_attn.")
+        if name.endswith(".self_attn.conv1d.weight"):
+            prefix = name[: -len("conv1d.weight")]
+            return [(f"{prefix}{p}_conv1d.weight", v) for p, v in zip("qkv", value.chunk(3))]
+    elif model_type == "minimax_m2":
+        name = name.replace(".mlp.", ".block_sparse_moe.")
+    prefix, _, stack = name.rpartition(".")
+    if not prefix.endswith(".experts") or stack not in ("gate_up_proj", "down_proj"):
+        return [(name, value)]
+    gate, up, down = experts
+    if stack == "down_proj":
+        return [(f"{prefix}.{e}.{down}.weight", v) for e, v in enumerate(value)]
+    return [
+        (f"{prefix}.{e}.{leaf}.weight", half)
+        for e, v in enumerate(value)
+        for leaf, half in zip((gate, up), v.chunk(2))
+    ]
+
+
 def _set_ngram_parts(config, parts):
     holders = [config]
     if isinstance(config.get("text_config"), dict):
@@ -6583,6 +6618,7 @@ def write_gguf_dense_base(
     shards, shard, size, weight_map, total = [], {}, 0, {}, 0
     ngram_parts = getattr(base.config.get_text_config(), "split_ngram_parts", None) or 1
     ngram_written = None
+    model_type = getattr(base.config, "model_type", None)
 
     def flush():
         nonlocal shard, size
@@ -6609,7 +6645,8 @@ def write_gguf_dense_base(
             nbytes = value.numel() * value.element_size()
             if size and size + nbytes > max_shard_bytes:
                 flush()
-            shard[piece] = value
+            # Together in one shard: a shard holding part of a stack would keep all of it in host memory.
+            shard.update(_release_tensors(piece, value, model_type))
             size += nbytes
             total += nbytes
         del value

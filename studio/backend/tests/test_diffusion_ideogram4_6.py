@@ -990,3 +990,184 @@ def test_vendored_pipeline_labels_each_packed_length_with_its_canvas():
         )
     assert len(set(lengths)) > 1
     assert len({s for s in scopes}) == 1 and scopes[0][0] == "packed"
+
+
+# ---------------------------------------------------------------- unpadded calls run attention without a mask
+
+
+def _masks_seen(monkeypatch, tmod):
+    """Every ``attn_mask`` the blocks hand to attention."""
+    seen: list = []
+    stock = tmod.dispatch_attention_fn
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("attn_mask"))
+        return stock(*args, **kwargs)
+
+    monkeypatch.setattr(tmod, "dispatch_attention_fn", spy)
+    return seen
+
+
+def _render(pipe, prompt, **kwargs):
+    return pipe(
+        prompt,
+        height = 256,
+        width = 320,
+        num_inference_steps = 2,
+        generator = torch.Generator().manual_seed(0),
+        output_type = "latent",
+        **kwargs,
+    ).images
+
+
+def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
+    _require_diffusers()
+    _require_qwen3_vl()
+    from PIL import Image
+    from core.inference import diffusion_ideogram4_6 as m
+
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV, raising = False)
+    tmod, pmod = _vendored()
+    pipe = _tiny_pipeline(pmod, tmod)
+    pipe.set_progress_bar_config(disable = True)
+    seen = _masks_seen(monkeypatch, tmod)
+    stock = _render(pipe, "a red cube")
+    assert seen and all(x is not None and bool(x.all()) for x in seen)
+
+    assert m.install_full_segment_mask_drop(pipe)
+    assert m.install_full_segment_mask_drop(pipe)  # idempotent: one hook
+    assert len(pipe.transformer._forward_pre_hooks) == 1
+
+    # A device that is not on the list keeps the mask, and with it exactly the same image.
+    seen.clear()
+    kept = _render(pipe, "a red cube")
+    assert seen and all(x is not None and bool(x.all()) for x in seen)
+    assert torch.equal(kept, stock)
+
+    seen.clear()
+    monkeypatch.setattr(m, "_same_image_without_mask", lambda device: True)
+    dropped = _render(pipe, "a red cube")
+    assert seen and all(x is None for x in seen)
+    assert torch.allclose(dropped, stock, atol = 1e-5)
+
+    # Prompts of different lengths, or with different references, are left-padded: that mask matters and stays.
+    reference = Image.new("RGB", (256, 256), "red")
+    padded = (
+        (["a red cube", "a red cube on the sky blue"], {}),
+        # snapback needs OpenCV, which the tests do not require.
+        (
+            ["a red cube", "a red cube"],
+            {"reference_images": [[reference], []], "snapback": False},
+        ),
+    )
+    for prompts, extra in padded:
+        seen.clear()
+        _render(pipe, prompts, **extra)
+        assert seen and all(x is not None and not bool(x.all()) for x in seen)
+
+
+@pytest.mark.parametrize(
+    "name, drops",
+    [
+        ("Tesla T4", True),
+        ("NVIDIA L4", False),
+        ("NVIDIA A100-SXM4-40GB", False),
+        ("NVIDIA GeForce RTX 2080 Ti", False),
+        ("NVIDIA GeForce RTX 5090", False),
+        ("AMD Radeon 8060S", False),
+    ],
+)
+def test_only_cards_with_the_same_image_drop_the_mask(monkeypatch, name, drops):
+    from core.inference import diffusion_ideogram4_6 as m
+
+    asked = []
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda device: asked.append(device) or name)
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV, raising = False)
+    card = torch.device("cuda", 1)
+    assert m._same_image_without_mask(card) is drops
+    assert asked == [card]  # the card the call runs on, not the current one
+    monkeypatch.setenv(m.FULL_SEGMENT_MASK_ENV, "1")
+    assert m._same_image_without_mask(card)
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV)
+    for other in ("cpu", "mps", "xpu"):
+        assert not m._same_image_without_mask(torch.device(other))
+
+
+@pytest.mark.parametrize("second, drops", [("Tesla T4", True), ("NVIDIA L4", False), (None, True)])
+def test_a_denoiser_split_over_two_cards_drops_the_mask_only_if_both_may(
+    monkeypatch, second, drops
+):
+    from core.inference import diffusion_ideogram4_6 as m
+
+    names = {0: "Tesla T4", 1: second}
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda device: names[device.index])
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV, raising = False)
+    monkeypatch.setattr(m, "_single_segment", lambda *_: True)
+
+    def block(device):
+        weight = types.SimpleNamespace(device = torch.device(device))
+        return types.SimpleNamespace(parameters = lambda: iter([weight]))
+
+    # None: the other blocks wait in host memory (offload), which runs no attention.
+    module = types.SimpleNamespace(layers = [block("cuda:0"), block("cuda:1" if second else "cpu")])
+    ids = types.SimpleNamespace(device = torch.device("cuda:0"), dim = lambda: 2)
+    out = m._full_segment_pre_hook(module, (), {"segment_ids": ids})
+    assert (out == ((), {"segment_ids": None})) if drops else out is None
+
+
+def test_single_segment_memo_follows_the_tensor_and_keeps_none_alive():
+    import copy
+    import weakref
+
+    from core.inference import diffusion_ideogram4_6 as m
+
+    module = torch.nn.Linear(2, 2)
+    ids = torch.ones(2, 6, dtype = torch.long)
+    assert m._single_segment(module, ids) and m._single_segment(module, ids)
+    ids[1, 0] = -1
+    assert not m._single_segment(module, ids)
+    with torch.inference_mode():
+        render_ids = torch.ones(1, 6, dtype = torch.long)
+        assert m._single_segment(module, render_ids)
+    gone = weakref.ref(render_ids)
+    copy.deepcopy(module)  # a multi-GPU replica copies the module's attributes
+    del render_ids
+    assert gone() is None
+
+
+def test_masked_and_unmasked_calls_key_separate_cuda_graphs(monkeypatch):
+    from core.inference.diffusion_cuda_graph import graph_key
+    from core.inference.diffusion_ideogram4_6 import FULL_SEGMENT_MASK_ENV, _full_segment_pre_hook
+
+    monkeypatch.setenv(FULL_SEGMENT_MASK_ENV, "1")
+    module = torch.nn.Linear(2, 2)
+    keys = []
+    for first in (1, -1):
+        ids = torch.ones(2, 6, dtype = torch.long)
+        ids[0, 0] = first
+        kwargs = {"hidden_states": torch.zeros(2, 6, 4), "segment_ids": ids}
+        out = _full_segment_pre_hook(module, (), kwargs)
+        keys.append(graph_key(out[1] if out else kwargs))
+        assert kwargs["segment_ids"] is ids
+    assert keys[0] != keys[1]
+
+
+def test_full_segment_mask_drop_switch_and_unpatched_class(monkeypatch):
+    from core.inference import diffusion_ideogram4_6 as m
+
+    # diffusers' own class (no marker) builds its mask from segment_ids unconditionally: never hooked.
+    pipe = types.SimpleNamespace(transformer = torch.nn.Linear(2, 2))
+    assert not m.install_full_segment_mask_drop(pipe)
+    assert not pipe.transformer._forward_pre_hooks
+    pipe.transformer._unsloth_optional_segment_ids = True
+    monkeypatch.setenv(m.FULL_SEGMENT_MASK_ENV, "0")
+    assert not m.install_full_segment_mask_drop(pipe)
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV)
+    assert m.install_full_segment_mask_drop(pipe)
+
+
+def test_46_loader_installs_the_mask_drop():
+    import inspect
+
+    from core.inference import diffusion_ideogram4_6 as m
+    assert "install_full_segment_mask_drop(pipe)" in inspect.getsource(m.load_ideogram46_pipeline)
