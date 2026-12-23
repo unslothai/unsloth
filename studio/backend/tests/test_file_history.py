@@ -781,3 +781,28 @@ def test_files_the_chat_made_before_the_hand_edit_or_without_one_are_removed(cha
     assert report.deleted == ["copy.md"] and report.recreated == ["draft.md"]
     assert report.conflicts == ["log.md"]
     assert (workdir / "draft.md").read_text(encoding = "utf-8") == "original\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
+def test_an_upload_while_a_capped_walk_catches_up_is_never_undone(chat, monkeypatch):
+    workdir, history = chat
+    (workdir / "src").mkdir()
+    (workdir / "unsloth-tmp").mkdir(exist_ok = True)
+    (workdir / "report.txt").write_text("old\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "", "a\n")
+    monkeypatch.setattr(tools, "_MAX_HISTORY_DIRS", 1)
+    probe = file_history._probe
+
+    def probe_after_an_upload(path, rels):
+        if not (workdir / "report.txt").exists():
+            tools.save_sandbox_upload("s", "report.txt", [b"mine\n"])
+        return probe(path, rels)
+
+    monkeypatch.setattr(file_history, "_probe", probe_after_an_upload)
+    _terminal("mv report.txt unsloth-tmp/")
+    assert (workdir / "report.txt").read_text(encoding = "utf-8") == "mine\n"
+
+    report = _rewind(history, ["u1"])
+    assert "report.txt" in report.conflicts
+    assert (workdir / "report.txt").read_text(encoding = "utf-8") == "mine\n"
