@@ -698,6 +698,20 @@ _PACK_PADDED = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED", "0").strip
 _DOC_BUCKET_MIN = 4
 
 
+def packed_rows_lose_graphs():
+    """Padded rows may still get CUDA graphs on this GPU while packed ones never do (T4, RTX 20: no flash varlen)."""
+    return graph_buckets_wanted() and not _packed_rows_graphable_here()
+
+
+def packed_row_bucket(total):
+    """Length to extend one packed row of `total` tokens to (as bucket_training_inputs does), or `total`."""
+    if not (_PACKED_GRAPHS and graph_buckets_wanted() and _packed_rows_graphable_here()):
+        return total
+    if _CUDAGRAPH_MODE == "auto" and _auto_world() > 1:
+        return total
+    return graph_bucket_length(total)
+
+
 def graph_doc_bucket(count):
     count = int(count)
     if count <= _DOC_BUCKET_MIN:
