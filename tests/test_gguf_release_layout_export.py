@@ -2,6 +2,10 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 import torch
@@ -190,3 +194,59 @@ def test_dense_moe_load_without_an_adapter_saves_the_release(tmp_path, monkeypat
         assert torch.equal(saved[f"{prefix}.{expert}.up_proj.weight"], up)
     assert f"{prefix}.gate_up_proj" not in saved
     assert "quantization_config" not in json.loads((out / "config.json").read_text())
+
+
+_RELOAD = """
+import sys, torch
+from unsloth import FastLanguageModel
+model, _ = FastLanguageModel.from_pretrained(
+    sys.argv[1], load_in_4bit = False, dtype = torch.float32, max_seq_length = 64
+)
+torch.save(model.eval()(torch.arange(3, 19)[None]).logits.detach(), sys.argv[2])
+"""
+
+
+def test_merged_glm5_next_and_its_adapter_reload_in_a_new_session(tmp_path):
+    peft = pytest.importorskip("peft")
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast
+
+    torch.manual_seed(0)
+    model = _tiny("glm5_next_text").float().eval()
+    base, adapter = tmp_path / "base", tmp_path / "adapter"
+    gp.write_gguf_dense_base(model, str(base), dtype = torch.float32)
+    vocab = {f"t{i}": i for i in range(model.config.vocab_size)}
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = Tokenizer(models.WordLevel(vocab, "t0")),
+        pad_token = "t1",
+        eos_token = "t2",
+        unk_token = "t0",
+    )
+    ids = torch.arange(3, 19)[None]
+    with torch.no_grad():
+        want = {base: model(ids).logits}
+        lora = peft.get_peft_model(model, peft.LoraConfig(r = 4, target_modules = ["q_proj"]))
+        for name, param in lora.named_parameters():
+            if "lora_B" in name:
+                param.normal_(0, 0.05)
+        want[adapter] = lora(ids).logits
+    lora.peft_config["default"].base_model_name_or_path = str(base)
+    lora.save_pretrained(adapter)
+    repo = str(Path(__file__).resolve().parents[1])
+    env = {
+        **os.environ,
+        "CUDA_VISIBLE_DEVICES": "",
+        "PYTHONPATH": os.pathsep.join([repo, os.environ.get("PYTHONPATH", "")]),
+    }
+    for folder, logits in want.items():
+        tokenizer.save_pretrained(folder)
+        out = tmp_path / "logits.pt"
+        # A new process: building the model above registered its class in this one.
+        run = subprocess.run(
+            [sys.executable, "-c", _RELOAD, str(folder), str(out)],
+            env = env,
+            capture_output = True,
+            text = True,
+        )
+        assert run.returncode == 0, run.stderr[-3000:]
+        torch.testing.assert_close(torch.load(out), logits, rtol = 1e-4, atol = 1e-4)

@@ -3810,7 +3810,7 @@ class FastModel(FastBaseModel):
             trust_remote_code = trust_remote_code,
         )
         model_types_all = ",".join(model_types) + ","
-        if getattr(_model_type_config, "model_type", None) == "glm5_next_text":
+        if any(t.startswith("glm5_next") for t in model_types):  # an adapter names only glm5_next
             # A merged save of a GLM-5.3-Flash GGUF is text only, and transformers has no causal LM class for it.
             from .gguf_packed_archs import glm5_next_causal_lm
             glm5_next_causal_lm()
