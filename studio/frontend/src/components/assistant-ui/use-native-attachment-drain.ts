@@ -4,6 +4,7 @@
 "use client";
 
 import { wasAttachmentAddCancelled } from "@/features/chat/draft-attachment-adapter";
+import { ImageInputUnavailableError } from "@/features/chat/utils/image-input-support";
 import {
   type NativeIntent,
   nativeAttachmentIntentToFile,
@@ -131,9 +132,14 @@ export function useNativeAttachmentDrain(
             }
             try {
               await aui.composer().addAttachment(file);
-            } catch {
+            } catch (error) {
               // The adapter toasted. Keep going: the next file may still be accepted.
               cancelQueuedSend();
+              // Reading images the chat cannot take would only hold the send gate.
+              // The OpenDocument queue can still hold documents, so it goes on.
+              if (kind === "Image" && error instanceof ImageInputUnavailableError) {
+                return;
+              }
               continue;
             }
             if (!wasAttachmentAddCancelled(file)) continue;

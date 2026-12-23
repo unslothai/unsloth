@@ -7,6 +7,7 @@ import test from "node:test";
 import ts from "@typescript/typescript6";
 import { create } from "zustand";
 
+import { ImageInputUnavailableError } from "../src/features/chat/utils/image-input-support.ts";
 import type { NativeIntent } from "../src/features/native-intents/types.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -165,6 +166,7 @@ function harness(
   let firstRead = true;
   let firstAdd = true;
   let addAttempts = 0;
+  let reads = 0;
   let blocked!: () => void;
   const suspended = new Promise<void>((resolve) => {
     blocked = resolve;
@@ -191,6 +193,9 @@ function harness(
           return;
         }
         if (file.name.startsWith("refused")) throw new Error("refused");
+        if (file.name.startsWith("no-vision")) {
+          throw new ImageInputUnavailableError("no vision");
+        }
         const owner = ownerFor(destination);
         if (firstAdd && stage === "adapter add") {
           firstAdd = false;
@@ -228,6 +233,9 @@ function harness(
       "@/features/chat/draft-attachment-adapter": {
         wasAttachmentAddCancelled: (file: File) => cancelledAdds.has(file),
       },
+      "@/features/chat/utils/image-input-support": {
+        ImageInputUnavailableError,
+      },
       "@/features/native-intents": {
         useNativeIntentStore: Object.assign(
           <T>(select: (state: ReturnType<typeof store.getState>) => T) =>
@@ -235,6 +243,7 @@ function harness(
           store,
         ),
         nativeAttachmentIntentToFile: async (item: NativeIntent) => {
+          reads += 1;
           if (firstRead) {
             firstRead = false;
             if (stage === "native read") {
@@ -294,6 +303,9 @@ function harness(
     suspended,
     get addAttempts() {
       return addAttempts;
+    },
+    get reads() {
+      return reads;
     },
     mount,
     enable() {
@@ -493,3 +505,30 @@ for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
     }
   });
 }
+
+test("Image: a chat that takes no images refuses the drop after one read", async () => {
+  const h = harness("Image", "no delay", {
+    names: ["no-vision-a", "no-vision-b", "no-vision-c"],
+  });
+  try {
+    await settle();
+    assert.equal(h.reads, 1);
+    assert.deepEqual(h.cancelled, [original.key], "a later refusal would cancel a new send");
+    assert.deepEqual(h.pending(original.key), []);
+    assert.equal(h.render(), false, "the send gate must reopen");
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("OpenDocument: an image the chat cannot take does not lose a later document", async () => {
+  const h = harness("OpenDocument", "no delay", {
+    names: ["no-vision-a", "notes.txt"],
+  });
+  try {
+    await settle();
+    assert.deepEqual(h.attached.map(({ name }) => name), ["notes.txt"]);
+  } finally {
+    h.cleanup();
+  }
+});

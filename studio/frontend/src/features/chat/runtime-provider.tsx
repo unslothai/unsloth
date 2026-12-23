@@ -292,7 +292,10 @@ import {
   titleCheckpoint,
 } from "./utils/chat-title";
 import { syncExportedRepositoryToBackend } from "./utils/delete-thread-message";
-import { getImageInputUnavailableReason } from "./utils/image-input-support";
+import {
+  ImageInputUnavailableError,
+  getImageInputUnavailableReason,
+} from "./utils/image-input-support";
 import {
   attachmentContentText,
   attachmentsSample,
@@ -523,7 +526,7 @@ class VisionImageAdapter implements AttachmentAdapter {
     const mcpToolOnly = mcpToolOnlyState;
     if (unavailableReason && !mcpToolOnly) {
       toast.error(unavailableReason, { id: unavailableReason });
-      throw new Error(unavailableReason);
+      throw new ImageInputUnavailableError(unavailableReason);
     }
     if (
       mcpToolOnly &&
