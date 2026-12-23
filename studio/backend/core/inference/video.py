@@ -3676,6 +3676,8 @@ def _sd_cli_identity(binary: Optional[str]) -> Optional[tuple[int, int]]:
 
 # "0": video GGUF DiTs dequantise every linear on every step on Apple MPS, as before (images keep their own switch).
 VIDEO_GGUF_DENSE_CACHE_ENV = "UNSLOTH_VIDEO_GGUF_DENSE_CACHE"
+# The kept weights take about 40 GiB for LTX-2.5; only a 128 GB Mac has been measured.
+VIDEO_GGUF_DENSE_CACHE_MIN_RAM = 120 * 1024**3
 
 
 def _install_video_gguf_dense_cache(
@@ -3687,16 +3689,19 @@ def _install_video_gguf_dense_cache(
 ) -> int:
     """Apple MPS: each GGUF linear of the views' DiTs keeps the weight its first forward dequantised (bit-identical,
     ``diffusion_gguf_dense_cache``), filled layer by layer while max(8 GiB, 25% of RAM) stays free. Returns how many
-    linears were marked; 0 off MPS (auto), offloaded, or with either kill switch."""
-    if (os.environ.get(VIDEO_GGUF_DENSE_CACHE_ENV) or "").strip().lower() in (
-        "0",
-        "off",
-        "false",
-        "no",
-    ):
+    linears were marked; 0 off MPS (auto), offloaded, on a Mac under 128 GB (``1`` in the env overrides), or with
+    either kill switch."""
+    wanted = (os.environ.get(VIDEO_GGUF_DENSE_CACHE_ENV) or "").strip().lower()
+    if wanted in ("0", "off", "false", "no"):
         return 0
     from . import diffusion_gguf_dense_cache as gguf_dense_cache
 
+    if (
+        gguf_dense_cache._device_kind(device) == "mps"
+        and wanted not in ("1", "on", "true", "yes", "force")
+        and gguf_dense_cache._total_ram_bytes() < VIDEO_GGUF_DENSE_CACHE_MIN_RAM
+    ):
+        return 0
     if gguf_dense_cache.decline_reason(device, offloaded = offloaded) is not None:
         return 0
     marked, seen = 0, set()

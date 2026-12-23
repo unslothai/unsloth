@@ -743,8 +743,11 @@ class _Mac:
     ):
         self.total, self.base, self.other = total, base, 0.0
         _no_footprint_env(monkeypatch)
-        for name in (dc.ENV, dc.CAP_ENV, video_env()):
+        for name in (dc.ENV, dc.CAP_ENV):
             monkeypatch.delenv(name, raising = False)
+        monkeypatch.setenv(
+            video_env(), "1"
+        )  # the memory rules, below the default's minimum RAM too
         monkeypatch.setattr(dc, "footprint_multiplier", lambda device, torch_version = None: 1.4)
         monkeypatch.setattr(dc, "_release_pool", lambda device: None)
         monkeypatch.setattr(dc, "_total_ram_bytes", lambda: int(total * dc._GIB))
@@ -780,6 +783,20 @@ class _Mac:
 def video_env():
     from core.inference import video
     return video.VIDEO_GGUF_DENSE_CACHE_ENV
+
+
+@pytest.mark.parametrize(
+    "total, env, marked", [(128, "", 8), (96, "", 0), (64, "", 0), (64, "1", 8), (128, "0", 0)]
+)
+def test_video_keeps_weights_by_default_only_on_a_128_gb_mac(monkeypatch, total, env, marked):
+    from types import SimpleNamespace
+
+    from core.inference import video
+
+    mac = _Mac(monkeypatch, total)
+    monkeypatch.setenv(video_env(), env)
+    pipe = SimpleNamespace(transformer = mac.net)
+    assert video._install_video_gguf_dense_cache([pipe], "mps", offloaded = False) == marked
 
 
 def _due(monkeypatch):
