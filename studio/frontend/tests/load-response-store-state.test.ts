@@ -166,3 +166,12 @@ test("a Compare load replaces the previous model's load path", () => {
     assert.equal(store.getState().activeLoadId, loadId);
   }
 });
+
+test("a background auto-load puts back every field it writes for its own model", () => {
+  const restored = readSrc("features/chat/api/chat-adapter.ts")
+    .split("const VISIBLE_MODEL_RUNTIME_KEYS = [")[1]
+    .split("] as const")[0];
+  const resp = { model: "org/next", is_gguf: true } as never;
+  const written = { ...applier.loadedModelState(resp), ...applier.committedReasoningBudget(resp, null) };
+  assert.deepEqual(Object.keys(written).filter((key) => !restored.includes(`"${key}"`)), []);
+});

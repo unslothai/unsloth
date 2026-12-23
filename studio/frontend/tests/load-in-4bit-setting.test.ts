@@ -22,7 +22,6 @@ const { residentRuntimeMatchesConfig } = await import(
   "../src/features/chat/lib/resident-config-match.ts"
 );
 
-
 const standing = {
   speculativeType: "auto",
   gpuMemoryMode: "auto" as const,
