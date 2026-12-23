@@ -702,7 +702,6 @@ def test_tools_stop_when_the_chosen_folder_is_gone_instead_of_writing_elsewhere(
     managed = os.path.realpath(env.project["sandboxPath"])
     assert not list(Path(managed).rglob("new.md")) and not (env.repo / "new.md").exists()
 
-    # A caller who may not use the chosen folder keeps the managed one.
     monkeypatch.setattr(policy, "api_full_access_refused", lambda: True)
     assert env.tools._get_project_workdir("project-p1") == managed
 

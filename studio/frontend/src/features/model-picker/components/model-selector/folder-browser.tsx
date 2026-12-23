@@ -61,7 +61,6 @@ import {
 export interface FolderBrowserProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** A promise holds the dialog open; its rejection is shown. */
   onSelect: (path: string) => void | Promise<void>;
   /** Optional initial directory. Defaults to the user's home on the server. */
   initialPath?: string;
