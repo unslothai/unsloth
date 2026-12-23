@@ -65,7 +65,7 @@ from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
-from . import diffusion_memory, hub_reachability, hub_replay, numpy_huge_pages
+from . import diffusion_memory, finished_images, hub_reachability, hub_replay, numpy_huge_pages
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
     small_dit_rule_excludes,
@@ -539,6 +539,7 @@ from . import diffusion_lora_files as lora_files
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
+from . import page_read_ahead
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
 from .diffusion_fast_load import (
     start_load_prefetch,
@@ -12683,6 +12684,7 @@ class DiffusionBackend:
                     if kind in ("gguf", "single_file")
                     else None
                 )
+                page_read_ahead.note((single_file_path,))
                 # A renamed or hand-picked FLUX.2 GGUF can still land on a different-size base, and no name-based rule
                 # catches that. Say so here, naming the file and the repo, rather than letting the GGUF quantizer
                 # raise a bare shape mismatch.
@@ -14008,7 +14010,7 @@ class DiffusionBackend:
                                     logger = logger,
                                     variant = _fp16_variant,
                                 )
-                                self._load_te_prefetch = start_te_prefetch(
+                                _te_files = (
                                     te_precast_files(
                                         fam,
                                         fetch_base,
@@ -14017,8 +14019,12 @@ class DiffusionBackend:
                                         cache_dir = hub_cache_dir(),
                                     )
                                     if _te_replaced
-                                    and self._load_prefetch is not None
-                                    and te_prefetch_enabled()
+                                    else ()
+                                )
+                                page_read_ahead.note(_te_files)
+                                self._load_te_prefetch = start_te_prefetch(
+                                    _te_files
+                                    if self._load_prefetch is not None and te_prefetch_enabled()
                                     else (),
                                     after = self._load_prefetch,
                                     logger = logger,
@@ -16359,6 +16365,9 @@ class DiffusionBackend:
                     # streams the whole-resident denoiser back to the flat room while the encoders run
                     install_encode_release(pipe, plan, logger)
                     _engage_streamed_expandable(pipe)
+                    from .diffusion_fp8_unit_scale import shift_weights_for_short_sums
+
+                    shift_weights_for_short_sums(pipe, logger)
                     # Placed, not yet compiled or captured: a later LoRA weight / subset change then writes in place.
                     pinned_scales = _pin_baked_lora_scales(pipe, target.device)
                     if pinned_scales:
@@ -16775,6 +16784,7 @@ class DiffusionBackend:
             "; ".join(plan.reasons),
             plan.estimates,
         )
+        page_read_ahead.loaded("images")
         finish_encoder_pins_at_load(getattr(state, "pipe", None), logger)
         diffusion_gc_settle.arm_after_load(logger)
         if self._state is not None:
@@ -21779,6 +21789,79 @@ class DiffusionBackend:
                 peak_probe = None if whole_tier is not None else _start_peak_probe(state)
                 if peak_probe is None and state.speed_deferred:
                     _open_deferred_peak_window(state)
+
+                def _result_so_far() -> dict[str, Any]:
+                    result = {
+                        "images": list(images),
+                        "seed": int(seed),
+                        "seeds": [int(s) for s in per_image_seeds],
+                        "negative_prompt": kwargs.get("negative_prompt") or None,
+                        "repo_id": state.display_repo_id or state.repo_id,
+                        # The build this ran on, not just the repo id: a GGUF quant or torchao scheme each change the pixels.
+                        "model_kind": state.kind,
+                        "gguf_filename": state.gguf_filename,
+                        "transformer_quant": _reported_transformer_quant(state),
+                        # Read off the engaged state, never the request.
+                        "text_encoder_quant": state.text_encoder_quant,
+                        "memory_mode": state.memory_mode,
+                        "offload_policy": state.offload_policy,
+                        "denoiser_offload": agreed_placement(chunk_placements),
+                        # Read after the deferred speed / step-cache toggles, so this is what ran.
+                        "speed_mode": state.speed_mode,
+                        "attention_backend": state.attention_backend,
+                        "transformer_cache": state.transformer_cache,
+                        "cpu_offload": state.cpu_offload,
+                        # Adapters baked at LOAD time: disabling them at generate time is a different build, so record them.
+                        "baked_loras": _baked_lora_names(state.pipe),
+                        # The adapters ACTUALLY attached, at non-zero weight, for this generation.
+                        "active_loras": _active_lora_pairs(state.pipe),
+                        # Workflow actually run, so a conditioned image is not replayed as a plain Create recipe.
+                        "workflow": workflow,
+                        "reference_resolution": ref_resolution,
+                        "localized_edit": localized_edit.mode
+                        if localized_edit is not None
+                        else None,
+                        "sampler": sampler
+                        if swapped is not None and sampler != DEFAULT_SAMPLER
+                        else None,
+                        "schedule_type": resolved_schedule,
+                        **sd_controls_mod.record_fields(
+                            sd_controls,
+                            weighting_used = weighting_used[0],
+                            variation_seed_list = variation_seed_list,
+                        ),
+                        "mask_blur": mask_blur_applied,
+                        "inpaint_only_masked": True
+                        if inpaint_padding_applied is not None
+                        else None,
+                        "inpaint_padding": inpaint_padding_applied,
+                        "cfg_interval_end": cfg_interval_applied,
+                        "warmup_render": _is_warmup_render(
+                            warmup_count_before,
+                            deferred_engaged,
+                            "compiled" in tuple(getattr(state, "speed_optims", None) or ())
+                            and not bg_eager,
+                            waited_for_bg,
+                        ),
+                    }
+                    if upscale_model and workflow == "upscale":
+                        result["upscale_model"] = upscale_model
+                    if applied_shift is not None:
+                        result["shift"] = shift
+                        result["base_shift"] = base_shift
+                        result["max_shift"] = max_shift
+                        result["applied_flow_shift"] = applied_shift
+                    if applied_embeddings is not None:
+                        result["embeddings"] = list(applied_embeddings.used)
+                        result["embeddings_skipped"] = list(applied_embeddings.skipped)
+                    return result
+
+                # Images of a batch that render one after the other are saved as they finish.
+                finished = (
+                    finished_images.current()
+                    if _hires_pass is None and not aux_pass and not layer_count
+                    else None
+                )
                 decode_restores: list = []
                 flux3_reference_scope = open_flux3_reference_scope()
                 try:
@@ -22095,6 +22178,11 @@ class DiffusionBackend:
                             or [denoiser_offload(state.pipe, state.offload_policy)]
                         )
                         steps_done[0] += progress_steps
+                        if finished is not None and pending:
+                            # Named here: on a Mac this may run as the fallback of the MLX engine.
+                            finished.offer(
+                                images, lambda: {**_result_so_far(), "engine": "diffusers"}
+                            )
                 except BaseException:
                     if previewer is not None:
                         previewer.finish()
@@ -22201,65 +22289,7 @@ class DiffusionBackend:
                 if state.speed_deferred:
                     # every eager pass, hires refinements included: the next pass resets the counters
                     _note_deferred_eager_peak(state)
-                result = {
-                    "images": list(images),
-                    "seed": int(seed),
-                    "seeds": [int(s) for s in per_image_seeds],
-                    "negative_prompt": kwargs.get("negative_prompt") or None,
-                    "repo_id": state.display_repo_id or state.repo_id,
-                    # The build this ran on, not just the repo id: a GGUF quant or torchao scheme each change the pixels.
-                    "model_kind": state.kind,
-                    "gguf_filename": state.gguf_filename,
-                    "transformer_quant": _reported_transformer_quant(state),
-                    # Read off the engaged state, never the request.
-                    "text_encoder_quant": state.text_encoder_quant,
-                    "memory_mode": state.memory_mode,
-                    "offload_policy": state.offload_policy,
-                    "denoiser_offload": agreed_placement(chunk_placements),
-                    # Read after the deferred speed / step-cache toggles, so this is what ran.
-                    "speed_mode": state.speed_mode,
-                    "attention_backend": state.attention_backend,
-                    "transformer_cache": state.transformer_cache,
-                    "cpu_offload": state.cpu_offload,
-                    # Adapters baked at LOAD time: disabling them at generate time is a different build, so record them.
-                    "baked_loras": _baked_lora_names(state.pipe),
-                    # The adapters ACTUALLY attached, at non-zero weight, for this generation.
-                    "active_loras": _active_lora_pairs(state.pipe),
-                    # Workflow actually run, so a conditioned image is not replayed as a plain Create recipe.
-                    "workflow": workflow,
-                    "reference_resolution": ref_resolution,
-                    "localized_edit": localized_edit.mode if localized_edit is not None else None,
-                    "sampler": sampler
-                    if swapped is not None and sampler != DEFAULT_SAMPLER
-                    else None,
-                    "schedule_type": resolved_schedule,
-                    **sd_controls_mod.record_fields(
-                        sd_controls,
-                        weighting_used = weighting_used[0],
-                        variation_seed_list = variation_seed_list,
-                    ),
-                    "mask_blur": mask_blur_applied,
-                    "inpaint_only_masked": True if inpaint_padding_applied is not None else None,
-                    "inpaint_padding": inpaint_padding_applied,
-                    "cfg_interval_end": cfg_interval_applied,
-                    "warmup_render": _is_warmup_render(
-                        warmup_count_before,
-                        deferred_engaged,
-                        "compiled" in tuple(getattr(state, "speed_optims", None) or ())
-                        and not bg_eager,
-                        waited_for_bg,
-                    ),
-                }
-                if upscale_model and workflow == "upscale":
-                    result["upscale_model"] = upscale_model
-                if applied_shift is not None:
-                    result["shift"] = shift
-                    result["base_shift"] = base_shift
-                    result["max_shift"] = max_shift
-                    result["applied_flow_shift"] = applied_shift
-                if applied_embeddings is not None:
-                    result["embeddings"] = list(applied_embeddings.used)
-                    result["embeddings_skipped"] = list(applied_embeddings.skipped)
+                result = _result_so_far()
                 if not aux_pass and _hires_pass is None:
                     _note_eager_render(state, bg_eager, time.perf_counter() - render_t0)
                 logger.info(
