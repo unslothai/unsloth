@@ -101,6 +101,23 @@ def test_sign_in_scopes_and_resource_in_a_config_survive_adding_it(tmp_path, mon
         asyncio.run(routes_mcp.create_mcp_server(saved, current_subject = "u"))
 
 
+@pytest.mark.parametrize("off", [{"disabled": True}, {"enabled": False}])
+def test_a_server_its_config_turns_off_says_so(tmp_path, monkeypatch, off):
+    from models.mcp_servers import McpPasteRequest
+    from routes import mcp_servers as routes_mcp
+    from storage import mcp_servers_db as db
+
+    monkeypatch.setattr(db, "studio_db_path", lambda: tmp_path / "studio.db")
+    monkeypatch.setattr(db, "_schema_ready", set())
+    asks = {"headers": {"Auth": "${input:token}"}}
+    servers = {"off": off, "off-asks": {**off, **asks}, "on": {}, "on-asks": asks}
+    text = json.dumps({"mcpServers": {k: {"url": LINEAR, **v} for k, v in servers.items()}})
+    drafts = routes_mcp.parse_pasted_text(McpPasteRequest(text = text), current_subject = "u")
+    assert {draft.name: draft.turned_off for draft in drafts.servers} == {
+        name: name.startswith("off") for name in servers
+    }
+
+
 def test_a_config_the_model_wrote_is_never_filled_from_this_computer(tmp_path, monkeypatch):
     from models.mcp_servers import McpPasteRequest
     from routes import mcp_servers as routes_mcp

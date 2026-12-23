@@ -244,6 +244,7 @@ class McpPasteServer(BaseModel):
     oauth_resource: Optional[str] = None
     disabled_tools: list[str] = Field(default_factory = list)
     allowed_tools: Optional[list[str]] = None
+    turned_off: bool = False
     exists: bool = False
 
 

@@ -52,10 +52,12 @@ test("a suggested config shows what it sets, not only its command", () => {
   assert.equal(suggestedConfig({ url: "https://a.example", headers: {} }), "https://a.example");
 });
 
-test("a pasted config that signs in keeps its headers, typed ones too", () => {
+test("a pasted config that signs in keeps its headers and stays off when it says off", () => {
   const read = (name: string) => readFileSync(new URL(`../src/features/connectors/${name}`, import.meta.url), "utf8");
   assert.match(read("add-box.tsx"), /onSignIn\(\{ \.\.\.draft,.*headers: filledHeaders\(draft, values\)/);
   const page = read("connectors-page.tsx");
+  assert.match(read("add-box.tsx"), /isEnabled: !draft\.turned_off/);
+  assert.match(page, /isEnabled: values\.isEnabled,/);
   assert.match(page, /const extras = \{\n\s*headers: draft\.headers,/);
   assert.match(page, /: values\.headers;\n/);
 });

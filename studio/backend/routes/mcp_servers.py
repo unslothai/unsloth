@@ -1711,6 +1711,7 @@ def parse_pasted_text(
                 oauth_resource = draft.oauth_resource,
                 disabled_tools = draft.disabled_tools or [],
                 allowed_tools = draft.allowed_tools,
+                turned_off = draft.turned_off,
                 exists = (draft.display_name, draft.url) in taken,
             )
             for draft in drafts
