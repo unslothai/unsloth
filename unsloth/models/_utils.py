@@ -15192,6 +15192,34 @@ def _drop_partial_grads(model, marks):
     return True
 
 
+def _step_state(trainer):
+    """What a step changes besides gradients: the metrics the trainer logs next, and the random numbers (dropout)."""
+    import copy
+
+    def copied(value):
+        if isinstance(value, dict):
+            value = copy.copy(value)  # a defaultdict stays one
+            value.update({k: copied(v) for k, v in value.items()})
+            return value
+        return list(value) if isinstance(value, list) else value
+
+    held = trainer.__dict__
+    names = ("_metrics", "_stored_metrics", "_total_train_tokens")
+    return (
+        {k: copied(held[k]) for k in names if k in held},
+        torch.get_rng_state(),
+        torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else None,
+    )
+
+
+def _restore_step_state(trainer, state):
+    metrics, cpu, cuda = state
+    trainer.__dict__.update(metrics)
+    torch.set_rng_state(cpu)
+    if cuda is not None:
+        torch.cuda.set_rng_state_all(cuda)
+
+
 def _step_runs_once(trainer):
     """A failed step must not run again: the trainer generates inside it (GRPO and its family), several processes run
     it, or the optimizer already updated weights inside the failed backward (LOMO, *_layerwise, auto_fit.py)."""
@@ -15270,6 +15298,7 @@ def _retry_step_on_oom(training_step):
             marks = {}
         else:
             marks = None if planner is None else planner.grad_marks()
+        state = _step_state(self)
         try:
             return training_step(self, *args, **kwargs)
         except torch.cuda.OutOfMemoryError:
@@ -15282,6 +15311,7 @@ def _retry_step_on_oom(training_step):
 
         gc.collect()
         torch.cuda.empty_cache()
+        _restore_step_state(self, state)
         print(
             "Unsloth: Out of memory while gradient checkpointing kept some decoder layers' activations. Retrying this "
             "step with every layer recomputed, "

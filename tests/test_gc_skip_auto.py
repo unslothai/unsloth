@@ -35,6 +35,8 @@ NAMES = (
     "_drop_partial_grads",
     "_oom_retry_covers",
     "_step_runs_once",
+    "_step_state",
+    "_restore_step_state",
     "_pipeline_stand_in",
     "_stores_shared_kv",
     "_fsdp2_sharded",
@@ -940,6 +942,44 @@ def test_oom_retry_with_accumulated_gradients_never_adds_a_micro_batch_twice():
     with pytest.raises(torch.cuda.OutOfMemoryError):
         step(ids)
     assert trainer.steps == 1
+
+
+@pytest.mark.parametrize("where", ["forward", "backward"])
+def test_oom_retry_draws_the_same_dropout_and_logs_the_batch_once(where):
+    from collections import defaultdict
+
+    ns, found = _load()
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+
+    def run(fails):
+        model, planner, trainer, step = _oom_case(ns, where)
+        for layer in model.model.layers:
+            layer.self_attn.attention_dropout = 0.5
+        trainer._metrics = {"train": defaultdict(list), "eval": defaultdict(list)}
+        trainer._stored_metrics = defaultdict(lambda: defaultdict(list))
+        trainer._metrics["train"]["entropy"].append(0.5)
+        trainer._total_train_tokens = 100
+
+        def training_step(self, ids):
+            self._total_train_tokens += ids.numel()
+            self._metrics["train"]["num_tokens"] = [self._total_train_tokens]
+            self._metrics["train"]["entropy"].append(0.7)
+            self._stored_metrics["train"]["rewards/chosen"].append(0.9)
+            return type(self).training_step(self, ids)
+
+        if not fails:
+            trainer._full = lambda *_: None
+        torch.manual_seed(7)
+        loss = ns["_retry_step_on_oom"](training_step)(trainer, ids)
+        assert trainer.steps == (2 if fails else 1)
+        grads = {n: p.grad for n, p in model.named_parameters()}
+        metrics = (trainer._metrics, trainer._stored_metrics, trainer._total_train_tokens)
+        return (loss, grads), metrics, torch.get_rng_state()
+
+    (got, logged, after), (want, wanted, end) = run(True), run(False)
+    _assert_same_step(got, want)
+    assert logged == wanted and logged[2] == 100 + ids.numel()
+    assert torch.equal(after, end)  # the next step draws the same numbers too
 
 
 @pytest.mark.parametrize(
