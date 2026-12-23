@@ -129,6 +129,7 @@ import {
   UndecodableTextError,
 } from "./text-attachment-accept";
 import {
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
   loadConnectionsEnabled,
   loadExternalProviders,
   parseExternalModelId,
@@ -441,6 +442,7 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
         incognito,
         epoch,
         pythonToolRunsInStudio(),
+        pythonImagesRunLocally(),
       );
     } catch (error) {
       toast.error(translate("chatComposer.toast.prepareAttachmentsFailed"), {
@@ -1195,6 +1197,19 @@ export function selectedToolsRunInStudio(
         ),
     ),
   });
+}
+
+function pythonImagesRunLocally(
+  state: Parameters<typeof codeToolsOn>[0] = useChatRuntimeStore.getState(),
+): boolean {
+  if (!pythonToolRunsInStudio(state)) return false;
+  const external = parseExternalModelId(state.params.checkpoint);
+  if (!external) return true;
+  const provider = (
+    loadConnectionsEnabled() ? loadExternalProviders() : []
+  ).find((p) => p.id === external.providerId);
+  // A remote Unsloth peer sees inline images directly; sandbox_attachments would kick tools off the peer (or 400).
+  return provider?.providerType !== REMOTE_UNSLOTH_PROVIDER_TYPE;
 }
 
 function pythonToolOpensAttachments(): boolean {

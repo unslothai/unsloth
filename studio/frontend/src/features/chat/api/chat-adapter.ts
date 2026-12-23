@@ -6016,6 +6016,8 @@ export function createOpenAIStreamAdapter(
                 targetReadsImages &&
                 !dropEarlierImages &&
                 studioLocalCodeTools.includes("view_image"),
+              includeImages:
+                externalProvider?.providerType !== REMOTE_UNSLOTH_PROVIDER_TYPE,
             })
           : { messages: survivingMessages, sandboxAttachments: [] };
       // The backend Gemini translator rebuilds functionCall/functionResponse parts from these.

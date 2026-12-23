@@ -181,7 +181,11 @@ test("only a python turn asks for copies, and every tool-only file has a reader"
     readFileSync(new URL(`../src/features/chat/${path}`, import.meta.url), "utf8");
   assert.match(
     read("runtime-provider.tsx"),
-    /withAttachmentOriginal\(\s*attachment,\s*await this\.delegate\.send\(attachment\),\s*incognito,\s*epoch,\s*pythonToolRunsInStudio\(\),\s*\)/,
+    /withAttachmentOriginal\(\s*attachment,\s*await this\.delegate\.send\(attachment\),\s*incognito,\s*epoch,\s*pythonToolRunsInStudio\(\),\s*pythonImagesRunLocally\(\),\s*\)/,
+  );
+  assert.match(
+    read("runtime-provider.tsx"),
+    /function pythonImagesRunLocally[\s\S]*?provider\?\.providerType !== REMOTE_UNSLOTH_PROVIDER_TYPE/,
   );
   const adapter = read("api/chat-adapter.ts");
   assert.match(
@@ -241,8 +245,21 @@ test("image sandbox notes suggest viewing crops only when the turn can view imag
   );
   assert.match(
     adapter,
-    /canViewImages:\s*targetReadsImages &&\s*!dropEarlierImages &&\s*studioLocalCodeTools\.includes\("view_image"\)/,
+    /canViewImages:\s*targetReadsImages &&\s*!dropEarlierImages &&\s*studioLocalCodeTools\.includes\("view_image"\),\s*includeImages:\s*externalProvider\?\.providerType !== REMOTE_UNSLOTH_PROVIDER_TYPE/,
   );
+
+  const doc = {
+    type: "document",
+    name: "data.csv",
+    content: [{ type: "text", text: "a,b" }],
+    original: { sha256: "c".repeat(64), sizeBytes: 3 },
+  };
+  const remoteTurn = withSandboxAttachmentPaths([{ attachments: [image, doc] }], {
+    canViewImages: true,
+    includeImages: false,
+  });
+  assert.deepEqual(remoteTurn.sandboxAttachments, [{ sha256: "c".repeat(64), name: "data.csv" }]);
+  assert.equal(remoteTurn.messages[0]!.attachments[0], image);
 });
 
 test("image attachments upload originals only for non-MCP python turns and decode converted bytes", async () => {
@@ -258,6 +275,10 @@ test("image attachments upload originals only for non-MCP python turns and decod
 
   assert.equal(
     "original" in (await withAttachmentOriginal({ file: pngFile }, pngComplete, false, 0, false)),
+    false,
+  );
+  assert.equal(
+    "original" in (await withAttachmentOriginal({ file: pngFile }, pngComplete, false, 0, true, false)),
     false,
   );
   assert.equal(

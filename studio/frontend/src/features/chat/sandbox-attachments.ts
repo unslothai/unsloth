@@ -56,8 +56,12 @@ function hasInlineText(content: readonly unknown[]): boolean {
   });
 }
 
-function sandboxCopy(attachment: unknown): { sha256: string; path: string } | null {
+function sandboxCopy(
+  attachment: unknown,
+  includeImages = true,
+): { sha256: string; path: string } | null {
   if ((attachment as { mcpToolOnly?: unknown } | null)?.mcpToolOnly === true) return null;
+  if (!includeImages && (attachment as Attachment | null)?.type === "image") return null;
   const original = attachmentOriginal(attachment);
   if (!original || !/^[0-9a-f]{64}$/.test(original.sha256)) return null;
   const name = (attachment as Attachment).name ?? "";
@@ -68,12 +72,15 @@ export function withSandboxAttachmentPaths<
   M extends { attachments?: readonly unknown[] },
 >(
   messages: readonly M[],
-  { canViewImages = true }: { canViewImages?: boolean } = {},
+  {
+    canViewImages = true,
+    includeImages = true,
+  }: { canViewImages?: boolean; includeImages?: boolean } = {},
 ) {
   const latest = new Map<string, string>();
   for (const message of messages) {
     for (const attachment of message.attachments ?? []) {
-      const copy = sandboxCopy(attachment);
+      const copy = sandboxCopy(attachment, includeImages);
       if (!copy) continue;
       latest.delete(copy.path);
       latest.set(copy.path, copy.sha256);
@@ -87,7 +94,7 @@ export function withSandboxAttachmentPaths<
   const annotated = messages.map((message) => {
     let changed = false;
     const attachments = (message.attachments ?? []).map((attachment) => {
-      const copy = sandboxCopy(attachment);
+      const copy = sandboxCopy(attachment, includeImages);
       if (!copy || !carried.has(copy.path)) return attachment;
       changed = true;
       const { name = "", type, content = [] } = attachment as Attachment;

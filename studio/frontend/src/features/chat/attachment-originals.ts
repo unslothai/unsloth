@@ -73,6 +73,7 @@ export async function withAttachmentOriginal(
   temporary: boolean,
   epoch: number,
   forPythonTool: boolean,
+  forPythonImages = forPythonTool,
 ): Promise<CompleteAttachment> {
   // Other documents, and non-MCP images, are uploaded only for the python tool's sandbox.
   const upload =
@@ -82,7 +83,7 @@ export async function withAttachmentOriginal(
       ? null
       : complete.type === "document"
         ? (originalUpload(pending.file) ?? (forPythonTool ? pending.file : null))
-        : complete.type === "image" && forPythonTool
+        : complete.type === "image" && forPythonImages
           ? imageUploadFile(pending.file, complete)
           : null;
   if (!upload) return complete;

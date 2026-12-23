@@ -1457,10 +1457,28 @@ _AUDIO_FORMAT_MEDIA_TYPES = {
 }
 
 
+_SAFE_IMAGE_MEDIA_TYPES = frozenset(
+    {
+        "image/png",
+        "image/jpeg",
+        "image/jpg",
+        "image/webp",
+        "image/gif",
+        "image/bmp",
+        "image/tiff",
+        "image/avif",
+        "image/heic",
+        "image/heif",
+        "image/x-icon",
+        "image/vnd.microsoft.icon",
+    }
+)
+
+
 def _safe_image_media_type(media_type: str) -> str:
-    """Only plain raster types are echoed; imported text/html or SVG would run with the app origin."""
+    """Only plain raster types are echoed; imported text/html or SVG/XML would run with the app origin."""
     lowered = media_type.split(";", 1)[0].strip().lower()
-    if re.fullmatch(r"image/[a-z0-9.+-]+", lowered) and lowered != "image/svg+xml":
+    if lowered in _SAFE_IMAGE_MEDIA_TYPES:
         return lowered
     return "application/octet-stream"
 
@@ -1541,9 +1559,17 @@ def get_attachment_file(
             if "base64" not in header.lower():
                 # RFC 2397 non-base64 form stores percent-encoded bytes.
                 data = urllib.parse.unquote_to_bytes(payload)
-                return Response(content = data, media_type = media_type)
+                return Response(
+                    content = data,
+                    media_type = media_type,
+                    headers = {"X-Content-Type-Options": "nosniff"},
+                )
             data = _decode_attachment_base64(payload)
-            return Response(content = data, media_type = media_type)
+            return Response(
+                content = data,
+                media_type = media_type,
+                headers = {"X-Content-Type-Options": "nosniff"},
+            )
         # Adapter stores {data, format}; compare chats store a bare base64 string.
         audio = part.get("audio")
         if isinstance(audio, dict) or (isinstance(audio, str) and audio):

@@ -908,6 +908,22 @@ def test_image_original_keeps_safe_raster_media_type(tmp_path, monkeypatch):
                     "content": [{"type": "image", "image": "data:image/png;base64,iVBORw0KGgo="}],
                     "original": {"sha256": svg_sha, "sizeBytes": svg_size},
                 },
+                {
+                    "id": "att-x-svg-xml",
+                    "type": "image",
+                    "name": "bad-xml.svg",
+                    "contentType": "image/x-svg+xml",
+                    "content": [{"type": "image", "image": "data:image/x-svg+xml;base64,PHN2Zy8+"}],
+                    "original": {"sha256": svg_sha, "sizeBytes": svg_size},
+                },
+                {
+                    "id": "att-custom-xml",
+                    "type": "image",
+                    "name": "bad-custom.xml",
+                    "contentType": "image/vnd.custom+xml",
+                    "content": [{"type": "image", "image": "data:image/png;base64,iVBORw0KGgo="}],
+                    "original": {"sha256": svg_sha, "sizeBytes": svg_size},
+                },
             ],
         )
     )
@@ -922,8 +938,17 @@ def test_image_original_keeps_safe_raster_media_type(tmp_path, monkeypatch):
     svg_param_resp = chat_history.get_attachment_file(
         "msg-img", "att-svg-param", current_subject = "unsloth"
     )
+    x_svg_resp = chat_history.get_attachment_file(
+        "msg-img", "att-x-svg-xml", current_subject = "unsloth"
+    )
+    custom_xml_resp = chat_history.get_attachment_file(
+        "msg-img", "att-custom-xml", current_subject = "unsloth"
+    )
     assert png_resp.media_type == "image/png"
+    assert png_resp.headers.get("x-content-type-options") == "nosniff"
     assert png_param_resp.media_type == "image/png"
     assert untyped_resp.media_type == "image/png"
     assert svg_resp.media_type == "application/octet-stream"
     assert svg_param_resp.media_type == "application/octet-stream"
+    assert x_svg_resp.media_type == "application/octet-stream"
+    assert custom_xml_resp.media_type == "application/octet-stream"
