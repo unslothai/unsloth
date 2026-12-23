@@ -284,7 +284,6 @@ export function ConnectorsPage() {
   const adding = useConnectorsDeepLink((state) => state.add);
   useEffect(() => {
     if (!adding) return;
-    // Read once by the paste box, then cleared, or it would take the focus on every later visit.
     const timer = window.setTimeout(() => useConnectorsDeepLink.setState({ add: false }), 500);
     return () => window.clearTimeout(timer);
   }, [adding]);
@@ -1125,7 +1124,6 @@ export function ConnectorsPage() {
           onSignIn={(fresh) => beginSignIn(server.id, view, { fresh, connectorId: entry?.id ?? "custom" })}
           onSignOut={() => void signOut(server)}
           onCheck={() => server.use_oauth && !authState[server.id] ? void reload() : void check(server)}
-          // The sign-in page knows one token; anything beyond that has its own form.
           onEdit={() => navigate(
             isLocalServer(server) || (!entry && Object.keys(server.headers).length > 1)
               ? { kind: "settings", serverId: server.id }

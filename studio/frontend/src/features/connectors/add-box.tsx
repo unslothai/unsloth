@@ -96,7 +96,6 @@ function DraftCard({ draft, only, onAdded, onSignIn, onDismiss }: {
     }
   }
 
-  // A plain address needs no second click: it is checked right away and asks only for what the server wants.
   const started = useRef(false);
   useEffect(() => {
     if (started.current || !only || draft.local || draft.use_oauth || draft.missing.length || draft.exists) return;
@@ -171,7 +170,6 @@ function SkillPicker({ source, skills, onAdded, onDismiss }: {
 }) {
   const t = useT();
   const usable = skills.filter((skill) => !skill.error);
-  // A long list starts empty: nobody wants a repository's twenty skills by accident.
   const [picked, setPicked] = useState<ReadonlySet<string>>(
     () => new Set(usable.length <= 3 ? usable.map((skill) => skill.name) : []),
   );
@@ -243,7 +241,6 @@ function SkillPicker({ source, skills, onAdded, onDismiss }: {
   );
 }
 
-/** The one place to add anything: an app's link, command or config, or a skill from GitHub or a file. */
 export function AddBox({ focus, onAdded, onSignIn, onSkillsAdded }: {
   focus: boolean;
   onAdded: (server: McpServerConfig, toolCount: number | null, last: boolean) => void;

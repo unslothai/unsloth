@@ -29,7 +29,6 @@ class SkillLink(NamedTuple):
 
 
 def parse_skill_link(url: str) -> SkillLink:
-    """github.com/owner/repo, optionally with /tree/<branch>/<folder> or /blob/<branch>/<file>."""
     text = (url or "").strip()
     if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", text):
         text = f"https://github.com/{text}"

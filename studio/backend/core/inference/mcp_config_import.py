@@ -23,7 +23,6 @@ from core.inference.mcp_client import (
 _SCALAR = (str, int, float, bool)
 _UNSUPPORTED_STDIO_FIELDS = ("envFile",)
 _HTTP_REMOTE_TYPES = ("http", "streamableHttp", "streamable-http")
-# VS Code asks for these when the server starts; here the person fills them in once.
 _INPUT_REFERENCE = re.compile(r"\$\{input:[^}]*\}")
 _ENV_REFERENCE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
@@ -127,7 +126,6 @@ def _take_inputs(spec: dict) -> tuple[dict, list[str]]:
 
 
 def _common_spelling(spec: dict) -> dict:
-    """Windsurf, Gemini CLI and opencode name the same settings differently."""
     spec = dict(spec)
     if not spec.get("url"):
         for alias in ("httpUrl", "serverUrl"):
@@ -191,7 +189,6 @@ def _parse_entry(
     is_enabled, error = _enabled_from_spec(label, spec)
     if error:
         return None, error
-    # Without its key a server only fails, so it waits switched off.
     is_enabled = is_enabled and not missing
 
     filters = {"missing": missing} if missing else {}
@@ -321,8 +318,6 @@ def _looks_like_a_server(value: object) -> bool:
 
 
 def _server_map(config: dict) -> tuple[str, object]:
-    """Zed says context_servers, opencode mcp, VS Code's settings.json nests mcp.servers,
-    and a README often shows only the inner map."""
     for key in ("mcpServers", "servers", "context_servers"):
         if key in config:
             return key, config[key]

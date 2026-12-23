@@ -98,9 +98,7 @@ class McpServerResponse(BaseModel):
     oauth_flow: OAuthFlow = None
     slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: list[str] = Field(default_factory = list)
-    # The program and package a local server runs, without its arguments; None for a remote one.
     program: Optional[str] = None
-    # Tool name, or "*" for the whole app, to "allow" or "ask"; anything else asks before changes.
     tool_permissions: dict[str, Literal["allow", "ask", "changes"]] = Field(default_factory = dict)
     all_chat_tools_off: bool = False
     probe_error: Optional[str] = None
@@ -200,7 +198,6 @@ class McpServerProbeResult(BaseModel):
     access_refused: bool = False
     discord_app: Optional[DiscordApp] = None
     sign_in_required: bool = False
-    # A test without a key: what the server asks for instead.
     offers_sign_in: bool = False
     needs_token: bool = False
     ok: bool
@@ -254,7 +251,6 @@ class McpServerImportResult(BaseModel):
     created: list[McpServerResponse] = Field(default_factory = list)
     skipped: list[str] = Field(default_factory = list)
     errors: list[str] = Field(default_factory = list)
-    # Skipped ones whose key differs, and those `replace` gave the new key.
     changed: list[str] = Field(default_factory = list)
     updated: list[str] = Field(default_factory = list)
     notes: list[str] = Field(default_factory = list)

@@ -48,7 +48,6 @@ def _ref(path: Any) -> Optional[str]:
 
 
 async def _dataset_id(caller: Caller, name: str) -> str:
-    """check-format knows a dataset by its id; training takes the ref listed beside it."""
     if not name.startswith("ref:"):
         return name
     listing = as_dict(await route_json("GET", f"{HUB_DATASETS}/local", caller = caller))

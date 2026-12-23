@@ -74,7 +74,6 @@ def _catalog_line(
 
 
 def _local_line(kind: str, rows: Any) -> str:
-    # A GGUF row carries its quant or names the format; neither trains.
     trainable = [
         row for row in rows.models if not (getattr(row, "quant", None) or "gguf" in row.id.lower())
     ]

@@ -36,7 +36,6 @@ export function isLocalServer(server: McpServerConfig): boolean {
   return !server.builtin_id && !isRemoteServer(server) && !normalizeMcpUrl(server.url).startsWith("studio:");
 }
 
-/** Every app the user added; the built-in ones have rows of their own. */
 export function isAddedServer(server: McpServerConfig): boolean {
   return isRemoteServer(server) || isLocalServer(server);
 }
@@ -47,7 +46,6 @@ export function serverLabel(server: McpServerConfig): string {
 
 export type ToolChoice = "allow" | "ask" | "off";
 
-/** What a tool does in a chat set to Approve for me. */
 export function toolChoice(server: McpServerConfig, tool: Pick<McpServerToolInfo, "name" | "changes">): ToolChoice {
   if (server.disabled_tools?.includes(tool.name)) return "off";
   const saved = server.tool_permissions ?? {};

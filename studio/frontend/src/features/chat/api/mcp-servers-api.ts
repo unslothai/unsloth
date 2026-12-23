@@ -27,7 +27,6 @@ export type McpPermission = "allow" | "ask" | "changes";
 export const EVERY_MCP_TOOL = "*";
 
 export interface McpServerConfig {
-  /** What a local server runs, without its arguments; null for a remote one. */
   program?: string | null;
   tool_permissions?: Record<string, McpPermission>;
   id: string;
@@ -394,7 +393,6 @@ export interface McpServerToolInfo {
   description?: string;
   readOnly?: boolean;
   destructive?: boolean;
-  /** Asks first unless the app or tool is set to Always allow. */
   changes?: boolean;
 }
 

@@ -389,7 +389,7 @@ _SILENT_ROOT_ENV_KEYS = (
 
 
 def forget_silent_roots() -> None:
-    """A skill switched on or off changes the folders tools may read, without touching studio.db."""
+    """Skill switches do not touch studio.db."""
     global _silent_roots_cache
     _silent_roots_cache = None
 

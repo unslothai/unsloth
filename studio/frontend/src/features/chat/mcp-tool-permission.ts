@@ -7,7 +7,6 @@ import { toast } from "sonner";
 import { updateMcpServer } from "./api/mcp-servers-api";
 import { splitMcpToolName } from "./utils/mcp-tool-name";
 
-/** Keeps "Always allow" beyond this chat. `realName` is the app's own name for an aliased tool. */
 export async function alwaysAllowMcpTool(toolName: string, realName?: string): Promise<void> {
   const parts = splitMcpToolName(toolName);
   if (!parts) return;

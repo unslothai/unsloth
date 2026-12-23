@@ -35,7 +35,6 @@ TRAINING_ROUTES = {"llm": "/api/train/start", "diffusion": "/api/train/diffusion
 FORMAT_TYPES = ("auto", "alpaca", "chatml", "sharegpt", "conversational", "raw")
 
 
-# What other trainers, and a saved run's own summary, call these settings.
 OTHER_NAMES = {
     "llm": {
         "model": "model_name",
@@ -77,7 +76,6 @@ OTHER_NAMES = {
 
 
 def _unknown_settings(config: dict[str, Any], kind: str, model: Any) -> None:
-    """The routes drop a setting they do not know, so a misspelt one would train on the default."""
     known = set(model.model_fields) | {"split"}
     problems = []
     for key in config:
@@ -97,7 +95,6 @@ def _unknown_settings(config: dict[str, Any], kind: str, model: Any) -> None:
 def _checked_dataset(validated: Any) -> None:
     local = validated.local_datasets
     for value in local:
-        # A ref Unsloth Studio knows was turned into its path by the validator.
         if value.startswith("ref:"):
             raise ToolError(STALE_REF.format(ref = value))
     if local or validated.hf_dataset or validated.s3_config or validated.resume_from_checkpoint:

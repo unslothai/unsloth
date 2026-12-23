@@ -10,7 +10,6 @@ from typing import Any, Callable, Mapping, Optional
 
 ALLOW = "allow"
 ASK = "ask"
-# The default for a whole app: reads run, anything that may change something asks.
 CHANGES = "changes"
 EVERY_TOOL = "*"
 MAX_TOOL_PERMISSIONS = 1024
@@ -43,7 +42,7 @@ def _hint(tool: Optional[Mapping[str, Any]], *names: str) -> Optional[bool]:
 
 
 def may_change_something(raw_name: str, tool: Optional[Mapping[str, Any]]) -> bool:
-    """By name first. The server's own hint can add a prompt, and only stands in for a name that says nothing."""
+    """The name decides; the server's hint can add a prompt, and only stands in for a name that says nothing."""
     from core.inference import tools
 
     name = tools._CAMEL_CASE_RE.sub("_", tools._MCP_TERM_SEPARATOR_RE.sub("_", raw_name))
@@ -63,7 +62,7 @@ def says_it_only_reads(raw_name: str, tool: Optional[Mapping[str, Any]]) -> bool
 
 
 def _asks_by_itself(row: Mapping[str, Any]) -> bool:
-    """Editors were allowed at setup, Unsloth's own tools are its own, and Google's writes show their own card."""
+    """Google's writes show their own card."""
     from core.inference.mcp_client import is_studio_decisions, is_studio_tools
     from core.inference.mcp_connectors import is_google
 
@@ -75,7 +74,6 @@ def _asks_by_itself(row: Mapping[str, Any]) -> bool:
 def needs_approval(
     name: str, arguments: Any, permission_mode: Optional[str], risky: Callable[[], bool]
 ) -> bool:
-    """For an ``mcp__`` call that may prompt at all. ``risky`` is the check on the name and arguments."""
     from core.inference import tools
     from core.inference.mcp_client import MCP_RESOURCE_TOOL, get_cached_tools
     from storage import mcp_servers_db

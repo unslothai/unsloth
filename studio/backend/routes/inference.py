@@ -6613,7 +6613,6 @@ def _agent_skills_cache_key() -> Optional[str]:
 
 def _invalidate_agent_skills_cache() -> None:
     from core.inference.tool_path_approval import forget_silent_roots
-
     with _AGENT_SKILLS_CACHE_LOCK:
         _AGENT_SKILLS_CACHE.clear()
     forget_silent_roots()
@@ -6640,9 +6639,8 @@ _SKILL_WORD_RE = _re.compile(r"\bskills?\b", _re.IGNORECASE)
 
 
 def _names_a_skill(messages) -> bool:
-    """Any user turn, not only the last: a tool that came and went would re-read the whole chat."""
+    """Any user turn: a tool that came and went would re-read the whole chat."""
     from core.inference.skill_mentions import _text
-
     return any(
         _SKILL_WORD_RE.search(_text({"content": _plain_content(message)}))
         for message in messages or ()
@@ -7233,7 +7231,6 @@ async def _select_request_tools(
     ]
     # Inline on purpose: an await here escapes the api_monitor cancel handling; the cache bounds it.
     enabled_skills = _enabled_agent_skills() if tools_on else []
-    # A fresh install has no skill on, yet "save this as a skill" must still work when named.
     can_create = any(skill["name"] == "skill-creator" for skill in enabled_skills) or (
         tools_on
         and "create_skill" in (payload.enabled_tools or ())

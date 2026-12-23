@@ -25,7 +25,6 @@ export function useSkillsSwitch(): [on: boolean, setOn: (on: boolean) => void, e
   return [skillsSwitchedOn(on, enabledCount), setOn, enabledCount];
 }
 
-/** Every skill that can run, ticked in place. Ticking one also turns skills back on. */
 export function SkillsMenuRows() {
   const t = useT();
   const { skills } = useSkillsCatalog();

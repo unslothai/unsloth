@@ -9992,7 +9992,6 @@ def _python_is_high_risk(code: str) -> bool:
 
 
 def mcp_arguments_are_risky(name: str, arguments) -> bool:
-    """The part of the MCP check that reads what is sent, for a tool already known to only read."""
     raw_name = _mcp_raw_tool_name(name)
     term = _CAMEL_CASE_RE.sub("_", _MCP_TERM_SEPARATOR_RE.sub("_", raw_name))
     return (
@@ -15843,7 +15842,6 @@ async def _refresh_mcp_tools(server: dict) -> None:
     await asyncio.to_thread(commit_tool_refresh, server, payload)
 
 
-# How long a message waits for a local command to start; it keeps starting for the next one.
 MCP_LOCAL_START_WAIT_SECONDS = 20.0
 MCP_STILL_STARTING = "Still starting. Its tools will be ready for a later message."
 _mcp_local_starts: dict[tuple, tuple[asyncio.Task, float]] = {}
@@ -15865,7 +15863,6 @@ async def _wait_for_local_starts(servers: list[dict]) -> None:
         waiting.append((server, task, since))
     if not waiting:
         return
-    # Together, not in turn: one slow command costs a message this wait once.
     until = max(since for _, _, since in waiting) + MCP_LOCAL_START_WAIT_SECONDS
     await asyncio.wait([task for _, task, _ in waiting], timeout = max(0.0, until - time.monotonic()))
     for server, task, _ in waiting:
@@ -15879,7 +15876,7 @@ async def _discover_and_keep(server: dict, scheduled: bool = False) -> None:
     try:
         with capture_stdio_stderr(server["url"], stderr):
             payload = await _discover_mcp_tools(server)
-    except Exception as exc:  # noqa: BLE001 - one server's failure never costs the others
+    except Exception as exc:  # noqa: BLE001
         error = exc
     # On-loop re-read so an edit cannot invalidate between it and the cache writes.
     fresh = next((s for s in mcp_servers_db.list_servers() if s["id"] == server["id"]), None)
@@ -15895,7 +15892,6 @@ async def _discover_and_keep(server: dict, scheduled: bool = False) -> None:
         error,
     )
     # Not cached, but a failure is recorded so a down server isn't re-probed during the cool-off.
-    # A chat can still ask for the sign-in that a scheduled run refused.
     if not (scheduled and sign_in_required(error)):
         record_probe_failure(
             server["id"],
@@ -15904,7 +15900,6 @@ async def _discover_and_keep(server: dict, scheduled: bool = False) -> None:
             stdio_probe_error(server["url"], connection_error_detail(error, server["url"]), stderr),
         )
     if is_studio_tools(server["url"]):
-        # Never fall back to an older listing that may name a tool since turned off.
         invalidate_tool_cache(server["id"])
 
 
@@ -15926,7 +15921,6 @@ def _remember_mcp_notes(server: dict) -> None:
 
 
 def mcp_server_notes(tools, *, compact: bool = False) -> str:
-    """What the servers of these tools say about using them, for the system prompt."""
     names = [
         (t.get("function") or {}).get("name") or "" for t in tools or [] if isinstance(t, dict)
     ]
@@ -15937,7 +15931,6 @@ def mcp_server_notes(tools, *, compact: bool = False) -> str:
     for key in keys:
         display, text = _MCP_SERVER_NOTES.get((current_account_id(), key), ("", ""))
         note = f"- {display}: {' '.join(text.split())}"
-        # Half a rule can say the opposite of the whole one, so a long note is left out.
         if text and len(note) <= room:
             notes.append(note)
             room -= len(note)
@@ -15975,7 +15968,6 @@ async def get_enabled_mcp_tools(
         )
     ]
     if uncached:
-        # A sign-in or a remote server has its own limits; a local command can take minutes to install.
         local = [s for s in uncached if is_stdio(s["url"]) and not scheduled]
         await asyncio.gather(
             _wait_for_local_starts(local),
@@ -25465,8 +25457,7 @@ _SCRIPT_RUNNERS = {".py": "python", ".sh": "bash", ".js": "node", ".mjs": "node"
 
 
 def _with_script_runner(command: str) -> str:
-    """Small models leave out `python` before a skill script's full path. Without its executable bit
-    the script can only fail, so it runs as the executable one would. Skill and trusted folders only."""
+    """Small models leave out `python` before a script's path. Skill and trusted folders only."""
     target = command.strip().split(None, 1)[0] if command.strip() else ""
     runner = _SCRIPT_RUNNERS.get(os.path.splitext(target)[1].lower())
     if runner is None or not os.path.isabs(target) or os.access(target, os.X_OK):

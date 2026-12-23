@@ -417,7 +417,6 @@ export function useMcpMenu({
     }
   }, [signins, servers]);
 
-  // Again when Settings closes, where the apps are added and changed.
   useEffect(() => {
     if (!watch || settingsOpen) return;
     let cancelled = false;
@@ -826,7 +825,6 @@ export function useMcpMenu({
       </>
     );
   };
-  /** `compact` for the submenu: too narrow for the one-line description layout. */
   function renderAppRows(query: string, compact = false) {
     const all = menuConnectors(servers, catalog, query);
     const list = compact ? "submenu" : "menu";
@@ -1013,7 +1011,6 @@ export function useMcpMenu({
   return { usable, active, refresh, renderBody, renderConnectors, dialogs };
 }
 
-/** One pill for the apps and skills this chat can use; unticking everything or its X puts it away. */
 export function AppsSkillsComposerButton({
   side = "bottom",
 }: {
@@ -1092,7 +1089,6 @@ export function AppsSkillsComposerButton({
   );
 }
 
-/** Mounted apart from the pill, so the shortcut works while nothing is on. */
 export function AppsPageShortcut() {
   const chatActive = useChatActive();
   useShortcut("openMcpServers", () => openAppsPage(), { enabled: chatActive });

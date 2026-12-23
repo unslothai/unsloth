@@ -343,7 +343,6 @@ def _all_chat_tools_off(row: dict) -> bool:
 
 
 def _address_without_keys(url: str) -> str:
-    """An address as an API key may see it: a password or ?api_key= in it is as secret as a header."""
     if is_stdio(url) or not mcp_local_configs.url_has_credential(url):
         return url
     parts = urlparse(url)
@@ -881,7 +880,6 @@ def _validated_edits(
     old: dict, payload: McpServerUpdate, via_api_key: bool, no_credential: bool
 ) -> dict:
     if (via_api_key or no_credential) and payload.url == _address_without_keys(old["url"]):
-        # They were shown it masked, so sending it back means "unchanged".
         payload.url = old["url"]
     changes = _changes_from_payload(payload)
     if payload.tool_permissions is not None:
@@ -973,7 +971,6 @@ def _validated_edits(
         and _http_origin(changes["url"]) != _http_origin(old["url"])
     ):
         changes["headers_json"] = None
-    # "Always allow" was said about the old server.
     if (
         changes.get("url", old["url"]) != old["url"]
         and (is_stdio(changes["url"]) or _http_origin(changes["url"]) != _http_origin(old["url"]))
@@ -1306,7 +1303,6 @@ def _already_saved(seen, name, url, credential, *, local: bool, provider):
 
 
 def _same_server(name: str, url: str, credential) -> dict | None:
-    """The one saved server with this name and address whose key differs from the imported one."""
     rows = [
         r for r in mcp_servers_db.list_servers() if (r["display_name"], r["url"]) == (name, url)
     ]
@@ -1719,7 +1715,6 @@ async def _test_server(url: str, headers, use_oauth: bool, oauth: dict) -> McpSe
         if (needs_sign_in := sign_in_required(exc)) is not None:
             return McpServerProbeResult(ok = False, error = str(needs_sign_in), sign_in_required = True)
         if not use_oauth and not headers and isinstance(exc, McpAccessRefused):
-            # Asked without any key: say which one it wants rather than "check your token".
             if await offers_sign_in(url, exc, probe_timeout(url, False)):
                 return McpServerProbeResult(
                     ok = False, error = "This app needs you to sign in.", offers_sign_in = True

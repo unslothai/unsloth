@@ -31,7 +31,6 @@ def _strip(pattern: re.Pattern, text: str) -> str:
 
 def _load_json(text: str) -> Optional[dict]:
     text = _strip(_TRAILING_COMMA, _strip(_COMMENT, text)).strip().rstrip(",")
-    # A guide often shows only the inside of the file: "mcpServers": {...}
     for candidate in (text, f"{{{text}}}"):
         try:
             value = json.loads(candidate)
@@ -67,7 +66,6 @@ def _name_from_url(url: str) -> str:
 
 
 def _name_from_command(argv: list[str]) -> str:
-    """The package or script, without its scope, version and the words every server uses."""
     program = PureWindowsPath(argv[0]).name.lower()
     runs_other = re.fullmatch(
         r"(npx|bunx|uvx|uv|npm|pnpm|yarn|bun|deno|docker|node|python[\d.]*)(\.exe|\.cmd)?", program
@@ -95,7 +93,6 @@ def _split_command(text: str) -> list[str]:
 
 
 def _from_cli(argv: list[str]) -> Optional[tuple[Optional[str], list[str], dict, dict]]:
-    """`claude mcp add ...` and `codex mcp add ...` as (name, rest, env, headers)."""
     if argv[1:3] != ["mcp", "add"]:
         return None
     env: dict[str, str] = {}
@@ -123,7 +120,6 @@ def _from_cli(argv: list[str]) -> Optional[tuple[Optional[str], list[str], dict,
 
 
 def program(url: str, local: bool) -> str:
-    """What to call it on screen: the host, or the package a command runs, never its arguments."""
     if not local:
         return urlsplit(url).hostname or url
     try:
@@ -159,7 +155,6 @@ _PLACEHOLDER = re.compile(
 
 
 def _ask_for_placeholders(entry: ParsedMcpEntry) -> ParsedMcpEntry:
-    """A guide writes `<your-token>`; saving that as the key only fails later."""
     from core.inference.mcp_local_configs import is_credential_header
 
     missing = list(entry.missing or [])

@@ -114,9 +114,7 @@ LOADS = job_store.JobStore(
 
 
 def deadline_after(wait_s: Optional[float], caller: Optional[Caller] = None) -> float:
-    """When a wait of ``wait_s`` seconds that starts now ends, on the monotonic clock."""
     if wait_s is None:
-        # A chat's load ends with its call, so it gets the longest wait.
         short = caller is not None and not caller.call_scoped
         wait_s = DEFAULT_WAIT_S if short else MAX_WAIT_S
     return time.monotonic() + max(0, min(wait_s, MAX_WAIT_S))
@@ -540,7 +538,6 @@ async def _chat_status(caller: Caller) -> dict:
 
 
 def _loading_name(status: dict, model: Optional[str]) -> Optional[str]:
-    """The name ``status`` lists ``model`` under while it loads."""
     return next((n for n in strings(status.get("loading")) if model and _same(n, model)), None)
 
 
@@ -553,7 +550,6 @@ def _resident_names(status: dict) -> tuple[list[str], list[str], set[str]]:
 
 
 async def cancel_load(caller: Caller, job_id: str) -> tuple[bool, Optional[str]]:
-    """Stop the load ``job_id``, and nothing newer in its slot."""
     from studio_mcp import trained_models
 
     job = LOADS.lookup(caller.account_id, job_id)
@@ -569,7 +565,6 @@ async def cancel_load(caller: Caller, job_id: str) -> tuple[bool, Optional[str]]
         if job.load_token:
             await asyncio.shield(_unload_media_token(caller, job.slot, job.load_token))
         return True, None
-    # Named only while it loads: the same name may also be a loaded model.
     listed = _loading_name(await _chat_status(caller), trained_models.loaded_ref(caller, job.model))
     if listed is not None:
         await route_json(
@@ -1163,7 +1158,6 @@ async def _stop_stt_loads(caller: Caller, model: Optional[str]) -> Optional[str]
 
 async def _stop_stt_load(caller: Caller, job: LoadJob) -> None:
     job_store.mark_cancelled(job)
-    # Partial files stay cached, so a later load resumes the download.
     if job.download is not None:
         await route_json(
             "POST",

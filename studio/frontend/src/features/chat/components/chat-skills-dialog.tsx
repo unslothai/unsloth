@@ -97,7 +97,6 @@ function isEditable(skill: SkillRecord): boolean {
   return skill.valid && skill.source === "agents" && !skill.linked;
 }
 
-/** One skill, or the New skill form. The list is on the Apps & skills page. */
 export function ChatSkillsDialog({
   target,
   onClose,
@@ -601,7 +600,6 @@ export function ChatSkillsDialog({
 
 const BROKEN_FORM = "skill-source-form";
 
-/** The file itself, since a skill that does not load has no fields to fill in. */
 function BrokenSkill({
   skill,
   disabled,

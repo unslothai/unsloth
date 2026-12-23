@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** A GitHub page or a pasted SKILL.md is a skill; everything else is read as an app. */
 export function looksLikeSkill(text: string): "link" | "file" | null {
   if (/^(https?:\/\/)?(www\.)?github\.com\/[^\s/]+\/[^\s/]+\S*$/i.test(text)) return "link";
   if (/^---\r?\n[\s\S]*?^(name|description):[\s\S]*?^---\s*$/m.test(text)) return "file";
   return null;
 }
 
-/** The draft's own headers or variables, with what the user typed for the ones left blank. */
 export function filledHeaders(
   draft: { headers: Record<string, string>; missing: readonly string[] },
   values: Record<string, string>,

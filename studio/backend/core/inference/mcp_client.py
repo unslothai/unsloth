@@ -1614,7 +1614,6 @@ def _path_key(env: dict) -> str:
     return "PATH"
 
 
-# A local server's folder travels with its variables: every session key and import already carries them.
 STDIO_FOLDER_VARIABLE = "UNSLOTH_MCP_FOLDER"
 
 
@@ -2850,8 +2849,7 @@ def _repair_tool_list(result: Any) -> None:
 
 
 def _accept_tools_without_a_schema() -> None:
-    """The SDK checks a whole tools/list answer at once, so one tool missing its schema would cost
-    the server every tool. A changed SDK only loses the repair."""
+    """The SDK rejects the whole list over one bad tool; a changed SDK only loses the repair."""
     try:
         from mcp.client import session as sdk
         methods = sdk._methods
@@ -3027,7 +3025,6 @@ _probe_cooloff_until: dict[str | tuple[str, str], float] = {}
 
 _probe_refusals: dict[str | tuple[str, str], str] = {}
 
-# Why a server gives chat no tools right now, for people; a refusal above also stops its calls.
 _probe_problems: dict[str | tuple[str, str], str] = {}
 
 # Coordinate off-loop token-count snapshots with row and schema-cache mutations.
@@ -3783,7 +3780,6 @@ def _call_session_tool(
                     if cancel_event is not None and cancel_event.is_set():
                         raise _MCPCancelled
                 locked = True
-                # Waiting behind other calls is not this call's time; each of those has its own limit.
                 if deadline is not None:
                     deadline += time.monotonic() - queued_at
         except BaseException:

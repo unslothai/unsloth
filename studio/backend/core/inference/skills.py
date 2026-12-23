@@ -423,7 +423,6 @@ def _split_skill_markdown(raw: bytes) -> tuple[dict, str]:
 
 
 def _readable_metadata(metadata) -> Optional[dict[str, str]]:
-    """Other apps keep numbers and nested settings here; only plain values are shown."""
     if not isinstance(metadata, dict):
         return None
     plain = {}
@@ -445,14 +444,12 @@ def _parse_skill_markdown(
 ) -> dict:
     frontmatter, _ = _split_skill_markdown(raw)
 
-    # Claude Code names a skill after its folder when the field is missing.
     name = _normalize_skill_name(frontmatter.get("name") or parent_name or default_name)
     if parent_name is not None and name != parent_name:
         raise SkillError(f"Skill name '{name}' must match its parent directory '{parent_name}'.")
     description = frontmatter.get("description")
     if not isinstance(description, str) or not description.strip():
         raise SkillError("Skill description must be 1-1024 characters.")
-    # Claude Code allows longer ones, and Anthropic's own claude-api skill uses that.
     description = description.strip()[:MAX_SKILL_DESCRIPTION_CHARS].rstrip()
 
     compatibility = frontmatter.get("compatibility")
@@ -1005,7 +1002,6 @@ def update_skill(
         )
         frontmatter, _ = _split_skill_markdown(raw)
         if description == record["description"]:
-            # The dialog shows a long one shortened; saving the body must not cut it.
             description = frontmatter["description"]
         manifest = _render_manifest(
             {**frontmatter, "name": record["name"], "description": description}, instructions
@@ -1084,7 +1080,6 @@ def export_skill(name: str, *, home: Optional[Path] = None) -> tuple[str, bytes]
 
 
 def _archive_skill_folders(names: Iterable[str]) -> list[str]:
-    """Every folder holding a SKILL.md, wherever it sits: a repository keeps other files around them."""
     folders: list[str] = []
     for name in sorted(names):
         parts = name.split("/")
@@ -1111,7 +1106,6 @@ def _read_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo, label: str, li
     # LZMA/BZIP2 decoders allocate what the member header asks for, before any limit applies.
     if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
         raise SkillError("Skill archive must use stored or deflated entries.")
-    # Declared sizes are untrusted; any decoder or CRC error is the archive's.
     try:
         with archive.open(info) as handle:
             content = handle.read(limit + 1)
@@ -1125,14 +1119,12 @@ def _read_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo, label: str, li
 def _archive_members(
     archive: zipfile.ZipFile, within: str
 ) -> dict[str, list[tuple[str, zipfile.ZipInfo]]]:
-    """Files per skill folder, as (path inside the folder, member). ``within`` keeps one subfolder."""
     members = {}
     for info in archive.infolist():
         name = info.filename.replace("\\", "/")
         if not name.endswith("/"):
             members.setdefault(name, []).append(info)
     if within:
-        # GitHub wraps a repository in one folder named after the branch.
         members = {
             name: infos
             for name, infos in members.items()
@@ -1156,7 +1148,6 @@ def _archive_members(
 
 
 def _open_skill_archive(data: bytes, limit: Optional[int] = None) -> zipfile.ZipFile:
-    # A downloaded repository may be larger; what is installed from it never is.
     if len(data) > (limit or MAX_SKILL_ARCHIVE_BYTES):
         raise SkillError("Skill archive exceeds the 20 MB limit.")
     if data.removeprefix(b"\xef\xbb\xbf").startswith(b"---"):
@@ -1219,8 +1210,7 @@ def import_skill_archive(
     limit: Optional[int] = None,
     home: Optional[Path] = None,
 ) -> dict:
-    """Unsafe archives are refused whole; otherwise each skill lands in imported or failed.
-    ``names`` picks skills out of a larger archive; ``replace`` updates ones already saved here."""
+    """Unsafe archives are refused whole; otherwise a bad skill only fails itself."""
     wanted = None if names is None else set(names)
     imported: list[dict] = []
     failed: list[dict] = []
@@ -1280,7 +1270,6 @@ def _replace_skill(
     files = (),
     home: Optional[Path] = None,
 ) -> dict:
-    """Installs over a saved skill, keeping its switch; the old folder returns if the new one fails."""
     with _LOCK:
         entry = _agents_entry(name, home = home)
         if not os.path.lexists(entry):
@@ -1307,7 +1296,6 @@ def _replace_skill(
 
 
 def _agents_entry(folder: str, *, home: Optional[Path]) -> Path:
-    """The Agents-root path for one folder name, refusing separators and a linked root."""
     if (
         not isinstance(folder, str)
         or not folder
@@ -1330,13 +1318,11 @@ def _require_plain_skill_folder(entry: Path, name: str) -> None:
     if _is_linked_path(entry):
         raise SkillError(f"Skill '{name}' is a link, so it cannot be changed here.")
     manifest = entry / "SKILL.md"
-    # A folder without one is somebody's files, not a skill to overwrite or delete.
     if not entry.is_dir() or _is_linked_path(manifest) or not manifest.is_file():
         raise SkillError(f"'{name}' has no regular SKILL.md, so it cannot be changed here.")
 
 
 def read_skill_source(folder: str, *, home: Optional[Path] = None) -> dict:
-    """The raw SKILL.md of one Agents folder, readable even when the skill is not valid."""
     with _LOCK:
         entry = _agents_entry(folder, home = home)
         if not os.path.lexists(entry):
@@ -1601,8 +1587,7 @@ def skill_in_scope(name: str) -> bool:
 
 
 def enabled_skill_folders() -> tuple[str, ...]:
-    """Folders of the owner's enabled skills, which Python and Terminal may read and run.
-    An API key or a managed account gets none, as with the folders trusted in Settings."""
+    """An API key or a managed account gets none, as with trusted folders."""
     from utils.account_context import via_api_key_context
 
     if not is_owner_context() or via_api_key_context():
@@ -1618,7 +1603,6 @@ def enabled_skill_folders() -> tuple[str, ...]:
         )
 
 
-# Placeholders Claude Code and OpenClaw fill with the skill's own folder.
 _SKILL_FOLDER_PLACEHOLDER = re.compile(r"\$\{CLAUDE_SKILL_DIR\}|\{baseDir\}")
 _CODE_SPAN = re.compile(
     r"^(?P<fence>`{3,}|~{3,})[^\n]*\n.*?^(?P=fence)[ \t]*$|`[^`\n]+`", re.M | re.S
@@ -1626,8 +1610,7 @@ _CODE_SPAN = re.compile(
 
 
 def _with_skill_folder(content: str, skill_dir: Path, identity) -> str:
-    """SKILL.md as the model needs it: small models run a relative script path exactly as written,
-    from the chat's own folder, so commands name the script's real path."""
+    """Small models run a relative script path as written, from the chat's own folder."""
     files = [name for name in _list_skill_files(skill_dir, identity) if name != "SKILL.md"]
     if not files:
         return content

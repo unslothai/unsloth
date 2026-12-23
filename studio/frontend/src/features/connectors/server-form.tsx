@@ -26,7 +26,6 @@ import { SecretInput } from "./connector-connect";
 import { ConnectorError, FieldRow, SubpageHeader } from "./connector-layout";
 import { isLocalServer } from "./connector-model";
 
-// The backend keeps a local server's working folder among its variables.
 const FOLDER_VARIABLE = "UNSLOTH_MCP_FOLDER";
 
 type Row = { id: string; key: string; value: string };
@@ -110,7 +109,6 @@ export function ServerForm({ server, onBack, onSaved }: {
   }, [local, server.url]);
 
   const busy = reading || saving;
-  // Anything the connection depends on: a failed test then has to run again.
   const change = <T,>(set: (value: T) => void) => (value: T) => {
     set(value);
     setEdited(true);

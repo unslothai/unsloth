@@ -24,7 +24,6 @@ export function skillToolNames(
   );
   if (codeToolsOn) {
     if (usableSkills.length > 0) return ["read_skill", "create_skill"];
-    // "Save this as a skill" works before any skill exists.
     return userTexts.some((text) => /\bskills?\b/i.test(text)) ? ["create_skill"] : [];
   }
   if (usableSkills.length === 0) return [];

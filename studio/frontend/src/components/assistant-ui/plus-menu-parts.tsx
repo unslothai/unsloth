@@ -333,7 +333,6 @@ export function usePlusMenuSearch(
   const picked = useRef<string | null>(null);
   const atBase = useRef<string | null>(null);
   const atSeen = useRef(false);
-  /** The character that opened the panel: "@" anywhere, "/" at the start of a message. */
   const trigger = useRef("@");
   if (!open) {
     base.current = null;
@@ -398,7 +397,6 @@ export function usePlusMenuSearch(
     ],
     [],
   );
-  /** A row that spells the query beats an earlier near match. */
   const best = useCallback(
     () => {
       const list = rows();
