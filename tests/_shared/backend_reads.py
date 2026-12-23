@@ -20,7 +20,6 @@ _spec.loader.exec_module(plan)
 
 
 def area_of(path: str) -> str | None:
-    """The plan's area of a file, or None: no area, or a change to it runs every shard."""
     path = os.path.normpath(os.path.join(os.getcwd(), path))
     root = f"{REPO}{os.sep}"
     if not path.startswith(root):

@@ -188,7 +188,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-          # Depth 2 keeps HEAD^1, which the plan diffs against.
           fetch-depth: 2
 
       - name: What this pull request can change
@@ -224,7 +223,7 @@ jobs:
           RETRY_ATTEMPT_TIMEOUT: '300'
           SKIP: ${{ steps.plan.outputs.skip }}
         run: |
-          # Not an `if:`: the step that waits for this one cannot have one (GitHub rejects the workflow).
+          # No `if:`: the step that waits for this one cannot have one (GitHub rejects it).
           if [ "$SKIP" = true ]; then exit 0; fi
           bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
             'apt-get install -y --no-install-recommends bubblewrap || { apt-get update && apt-get install -y --no-install-recommends bubblewrap; }'
@@ -328,7 +327,7 @@ jobs:
             -k 'not llama_cpp_load_progress_live'
 
       - name: Backend tests that read what this pull request changes
-        # Mirrors the Backend tests step; tests/studio/test_backend_ci_plan.py checks that they match.
+        # Mirrors "Backend tests"; tests/studio/test_backend_ci_plan.py checks they match.
         if: matrix.scope == 'full' && steps.plan.outputs.narrow
         working-directory: studio/backend
         env:

@@ -12,13 +12,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 BACKEND = REPO / "studio" / "backend"
 WORKFLOW = REPO / ".github" / "workflows" / "studio-backend-ci.yml"
-SHARD = "a-f"  # also runs the serial and unsloth_zoo steps
+SHARD = "a-f"
 AREAS = {
     "frontend": ("studio/frontend/", "studio/src-tauri/"),
     "unsloth": ("unsloth/",),
     "tests": ("tests/",),
 }
-NOWHERE = ("tests/test_studio_api.py",)  # needs a live model; no shard runs it
+NOWHERE = ("tests/test_studio_api.py",)
 # studio/backend/tests/conftest.py loads tests/_shared for every file.
 EVERY_FILE = ("tests/_shared/",)
 NAMES = {
@@ -30,7 +30,6 @@ NAMES = {
         r"tests/(?:studio|sh|python|_zoo)|[\"']tests[\"']\s*/\s*[\"'](?!_shared)|_zoo_aggressive|_en_catalog"
     ),
 }
-# Read an area and do not name it. The nightly run finds new ones (tests/_shared/backend_reads.py).
 UNNAMED = {
     "frontend": ("tests/test_studio_core_option_wiring.py", "tests/test_vendored_truststore.py"),
     "unsloth": (),
@@ -66,7 +65,6 @@ LOADED_BY_THE_BACKEND = frozenset(
 
 
 def areas(changed: list[str]) -> set[str] | None:
-    """The areas a change is limited to; None when every shard has to run."""
     found = set()
     for path in changed:
         area = next((name for name, prefixes in AREAS.items() if path.startswith(prefixes)), None)
@@ -112,10 +110,8 @@ def changed_files() -> list[str]:
 
 
 def plan(shard: str, found: set[str] | None) -> dict[str, str]:
-    """Step outputs; an empty dict means the shard runs as always."""
     if found is None:
         return {}
-    # Every shard works out the list: if that fails, all of them run, not only the one that uses it.
     selected, serial = [p for p in readers(found) if p not in NOWHERE], serial_files()
     if not all(re.fullmatch(r"[\w./-]+", path) for path in selected):
         raise ValueError("a test file name the shell would split")
@@ -139,7 +135,7 @@ def main(argv: list[str]) -> int:
     try:
         found = areas(changed_files()) if event == "pull_request" else None
         out = plan(shard, found)
-    except Exception as e:  # noqa: BLE001 - no parent commit, git missing, an odd name: run everything
+    except Exception as e:  # noqa: BLE001 - any failure runs every backend test
         print(f"::warning::running every backend test: {type(e).__name__}: {e}", file = sys.stderr)
         found, out = None, {}
     print(f"limited to: {sorted(found) if found else 'nothing, every shard runs'}", file = sys.stderr)

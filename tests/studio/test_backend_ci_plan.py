@@ -92,7 +92,7 @@ def test_the_changed_files_come_from_the_merge_commit(tmp_path, monkeypatch):
     git("checkout", "-b", "pr")
     commit("unsloth/b.py")
     git("checkout", "main")
-    commit("studio/backend/on_main.py")  # merged meanwhile: not what the pull request changes
+    commit("studio/backend/on_main.py")
     git("merge", "--no-ff", "--no-edit", "pr")
     monkeypatch.setattr(plan, "REPO", tmp_path)
     assert plan.changed_files() == ["unsloth/b.py"]
@@ -115,7 +115,6 @@ def test_the_lists_name_files_that_exist():
 
 
 def test_unsloth_files_the_backend_names_by_path_run_every_shard():
-    """A backend file that loads unsloth by spec and names unsloth/ files by path needs them in LOADED_BY_THE_BACKEND."""
     found = set()
     for path in plan.BACKEND.rglob("*.py"):
         if "tests" in path.relative_to(plan.BACKEND).parts:
@@ -146,10 +145,7 @@ def test_a_test_that_names_an_area_is_picked_up_by_itself(tmp_path, monkeypatch)
 
 
 def test_the_hub_tests_read_none_of_the_areas():
-    """They are a step of the `rest` shard, which a narrow run stops."""
-    known = {
-        "test_model_services.py"
-    }  # models / "unsloth" / "gpt-oss-20b-GGUF" in a temporary folder
+    known = {"test_model_services.py"}
     found = {
         path.name
         for path in (plan.BACKEND / "hub" / "tests").rglob("test_*.py")
