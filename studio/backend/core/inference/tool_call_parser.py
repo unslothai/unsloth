@@ -137,14 +137,12 @@ BUDGET_EXHAUSTED_NUDGE = (
     "any more tools."
 )
 
-# The exact-args dup guard misses paraphrased re-searches, so also cap KB searches per turn
-RAG_MAX_SEARCHES_PER_TURN = 3
-# Retrieved passages land in the protected current exchange, so uncapped searches overflow.
 RAG_SEARCH_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
-RAG_SEARCH_CAP_NUDGE = (
-    "You have already searched the knowledge base several times this turn. "
-    "Do not search again. Answer the question using the passages already "
-    "retrieved above; if they do not contain the answer, say so plainly."
+# Exact-args dedup misses paraphrased re-searches; count consecutive searches that find nothing new.
+RAG_STALE_SEARCH_LIMIT = 3
+RAG_STALE_SEARCH_NUDGE = (
+    "\n\nYour last few searches found no new passages. Answer the question using "
+    "the passages you have; if they do not contain the answer, say so plainly."
 )
 
 

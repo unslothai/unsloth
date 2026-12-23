@@ -1153,10 +1153,8 @@ def plain_training_error(text: str) -> str:
     so it is reworded from its layout and model family."""
     if not (isinstance(text, str) and _UNVERIFIED in text):
         return text
-    family = re.search(r"family='([^']+)'", text) or re.search(
-        r"cell '(?:MoE )?([a-z0-9_.]+) x ", text
-    )
     layout = re.search(r"\(layout ([^)]*)\)", text)
+    family = re.search(r", model ([^\s;]+)", layout.group(1) if layout else "")
     sizes = dict(re.findall(r"\b(ep|tp|pp|cp) (\d+)", layout.group(1) if layout else ""))
     words = " with ".join(label for axis, label in _AXIS_WORDS if int(sizes.get(axis, 1)) > 1)
     subject = (words or "this multi-GPU layout") + (f" for {family.group(1)}" if family else "")

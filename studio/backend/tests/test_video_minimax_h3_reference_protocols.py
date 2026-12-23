@@ -68,7 +68,7 @@ def test_every_reference_open_allows_no_protocols(monkeypatch):
     real_open = av.open
 
     def recording_open(*args, **kwargs):
-        seen.append(kwargs.get("options"))
+        seen.append(kwargs.get("container_options"))
         return real_open(*args, **kwargs)
 
     clip, wav = _real_mp4_with_audio(seconds = 3), _real_wav_bytes()

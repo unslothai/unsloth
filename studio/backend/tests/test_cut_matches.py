@@ -3,6 +3,7 @@
 
 """A web page that does not fit also shows what its cut-off part says about the request."""
 
+import contextvars
 import re
 
 import pytest
@@ -35,9 +36,10 @@ def _read(
     **arguments,
 ):
     monkeypatch.setattr(tools, "_download_page", lambda url, **kwargs: ("text", url, page))
-    # As the tool loops send it on.
     arguments = {"url": "https://example.com/harbour", **arguments}
-    return tools.execute_tool(
+    # In a context of its own: the budget it sets would size the results of the tests that follow.
+    return contextvars.copy_context().run(
+        tools.execute_tool,
         "web_search",
         tools.canonicalize_web_search_arguments(arguments),
         context_tokens = ctx,
@@ -107,6 +109,14 @@ def test_each_thing_a_request_lists_gets_its_passage(monkeypatch):
     )
     result = _read(monkeypatch, page, request = asked)
     assert all(fact in result for fact in facts)
+
+
+@pytest.mark.parametrize("between", [", ", "; ", ". ", "? ", "\n", " and "])
+def test_the_things_asked_for_may_be_sentences_or_a_list(between):
+    shown = "The mooring fee, a yearly mooring fee, is 412 euros.\n\n" + FILLER[:3000]
+    page = shown + "\n\nThe ferry crew has nine sailors."
+    found = cut_matches.matches(page, len(shown), f"mooring fee{between}ferry crew", 400)
+    assert [text for _, text in found] == ["The ferry crew has nine sailors."]
 
 
 def test_what_the_model_looks_for_on_the_page_counts_too(monkeypatch):

@@ -78,7 +78,6 @@ _REQUEST_RESULT_BUDGET: ContextVar = ContextVar(
     default = None,
 )
 
-# What the user asked for, so a result that must be cut can keep what bears on it.
 _REQUEST_TEXT: ContextVar = ContextVar("unsloth_request_text", default = "")
 
 import uuid
@@ -14037,8 +14036,10 @@ def canonicalize_web_search_arguments(arguments) -> dict:
     query, url = _resolve_web_search_args(args)
     if url:
         start = _web_search_start(args)
-        canonical = {"url": url, "start": start} if start else {"url": url}
-        return {**canonical, "query": query} if query and query != url else canonical
+        if start:
+            # Only a first read quotes passages, so a query changes nothing here.
+            return {"url": url, "start": start}
+        return {"url": url, "query": query} if query and query != url else {"url": url}
     canonical: dict = {}
     if query:
         canonical["query"] = query

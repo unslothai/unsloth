@@ -176,6 +176,28 @@ def test_moss_races_the_kernel_with_the_switch_unset_on_quantized_weights(card, 
     assert D.install(pipe, _TARGET) == 0 and D.routed_count(pipe) == 0
 
 
+def test_moss_races_the_kernel_on_a_hosted_int8_file_at_the_unset_speed(card, monkeypatch):
+    """A T4 reads the hosted ConvRot file into Studio's own Linear class, which is no ``nn.Linear``. Only a card that
+    attends in float16 races it: a bfloat16 card keeps its attention, quantized or not, at the unset speed."""
+    from core.inference.diffusion_native_quant import NATIVE_INT8, native_linear_class
+
+    _fake_cuda(monkeypatch)
+    dit = _tiny(torch.float32)
+    proj = fused._blocks(dit)[0].proj
+    proj["o"] = native_linear_class()(proj["o"], NATIVE_INT8, act_int8 = True)
+    pipe, t4 = _Pipe(dit), types.SimpleNamespace(device = "cuda", dtype = torch.float32)
+    for unset in (True, False):
+        assert D.install(pipe, _TARGET, speed_unset_only = unset) == 0
+    assert D.install(_Pipe(_quantize_one(_tiny())), _TARGET, speed_unset_only = True) == 0
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (7, 5))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "Tesla T4")
+    for unset in (True, False):
+        assert D.install(pipe, t4, speed_unset_only = unset) == 5
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_FP16_ATTENTION", "0")
+    assert D.install(pipe, t4, speed_unset_only = True) == 0
+
+
 def test_a_request_by_name_routes_a_bf16_moss(card, monkeypatch):
     _fake_cuda(monkeypatch)
     pipe = _Pipe(_tiny())

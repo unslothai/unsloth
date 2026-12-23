@@ -748,3 +748,98 @@ def test_kept_only_listing_has_no_primary(monkeypatch):
     )
     assert inference._openai_model_objects(include_slot = True) == [{"id": "other", "primary": False}]
     assert inference._openai_model_objects() == [{"id": "other"}]
+
+
+def test_open_relaunches_with_the_current_window_and_keeps_the_key(client, monkeypatch):
+    http, calls = client
+    checked = []
+    monkeypatch.setattr(
+        route.storage, "desktop_key_active", lambda *args: checked.append(args) or True
+    )
+    assert http.post("/claude-desktop/connect").status_code == 200
+    before = desktop.state()
+    del calls["minted"]
+    calls["model"].update(context_length = 4096)
+
+    response = http.post("/claude-desktop/open")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["connected"] is True
+    assert calls["opened"] == [131072, 4096]
+    assert checked == [(9, None)]
+    assert "minted" not in calls and calls["revoked"] == []
+    assert desktop.state() == before
+
+
+@pytest.mark.parametrize(
+    "case,detail",
+    [
+        ("disconnected", "isn't connected"),
+        ("other_studio", "isn't connected"),
+        ("revoked", "key was revoked"),
+        ("no_model", "Load a model"),
+    ],
+)
+def test_open_is_refused_when_claude_could_not_answer(client, monkeypatch, case, detail):
+    http, calls = client
+    monkeypatch.setattr(route.storage, "desktop_key_active", lambda *args: case != "revoked")
+    if case != "disconnected":
+        base = "http://127.0.0.1:8890" if case == "other_studio" else BASE
+        desktop.connect(base, "key", "model", key_id = 9)
+    if case == "no_model":
+        calls["model"] = None
+
+    response = http.post("/claude-desktop/open")
+
+    assert response.status_code == 409
+    assert detail in response.json()["detail"]
+    assert calls["opened"] == []
+
+
+def test_open_is_only_for_this_computer(client, monkeypatch):
+    http, calls = client
+    desktop.connect(BASE, "key", "model")
+    monkeypatch.setattr(route.client_ip, "is_direct_local_request", lambda request: False)
+    assert http.post("/claude-desktop/open").status_code == 403
+    assert calls["opened"] == []
+
+
+@pytest.fixture
+def auth_db(tmp_path, monkeypatch):
+    from auth import storage
+
+    monkeypatch.setattr(storage, "DB_PATH", tmp_path / "auth.db")
+    monkeypatch.setattr(storage, "_BOOTSTRAP_PW_PATH", tmp_path / ".bootstrap_password")
+    for cache in ("_bootstrap_password", "_api_key_pbkdf2_salt_cache", "_identity_secret_cache"):
+        monkeypatch.setattr(storage, cache, None)
+    storage.create_initial_user(
+        username = storage.DEFAULT_ADMIN_USERNAME, password = "a-password-123", jwt_secret = "s" * 64
+    )
+    return storage
+
+
+def _seal(library):
+    profile = library / f"{desktop.PROFILE_ID}.json"
+    desktop._write(profile, {**_json(profile), "inferenceGatewayApiKey": "__sealed__:v1:opaque"})
+
+
+def test_a_sealed_profile_key_is_revoked_only_in_the_database_that_made_it(library, auth_db):
+    raw, row = auth_db.create_api_key(auth_db.DEFAULT_ADMIN_USERNAME, name = desktop.KEY_NAME)
+    record = {
+        "key_id": row["id"],
+        "key_created_at": row["created_at"],
+        "key_proof": auth_db.desktop_key_proof(row["id"], raw),
+    }
+    desktop.connect(BASE, raw, "model", **record)
+    _seal(library)
+    auth_db.update_api_key(auth_db.DEFAULT_ADMIN_USERNAME, row["id"], name = "renamed")
+
+    foreign = {**desktop.state(), "key_created_at": "2026-01-01T00:00:00+00:00"}
+    assert not route._revoke(foreign)
+    assert not route._revoke({**foreign, "key_created_at": None})
+    assert auth_db.desktop_key_active(row["id"], row["created_at"])
+
+    assert route._revoke(desktop.state())
+    assert not auth_db.desktop_key_active(row["id"], row["created_at"])
+    assert auth_db.validate_api_key(raw) is None
+    assert route._revoke(desktop.state()), "a retried disconnect must not get stuck"

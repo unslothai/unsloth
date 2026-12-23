@@ -823,6 +823,8 @@ def _install(
     import torch
 
     from . import diffusion_int8_attention as I8
+    from .diffusion_fp16_attention import wanted as fp16_attention_wanted
+    from .diffusion_native_quant import is_native_quantised
 
     remove(pipe)
     setting = I8.mode(policy)
@@ -852,10 +854,16 @@ def _install(
     cuda_only = set()
     family: dict = {}
     for dit in _dits(pipe):
+        # a float32 denoiser on an fp16-only card reaches the kernel through diffusion_fp16_attention alone
+        half = fp16_attention_wanted(dit, dev)
         if not forced and (
             type(dit).__name__ not in auto_dits
-            or (speed_unset_only and type(dit).__name__ not in SPEED_UNSET_DITS)
-            or (type(dit).__name__ in AUTO_QUANTIZED_ONLY and not quantized_weights(dit))
+            or (speed_unset_only and type(dit).__name__ not in SPEED_UNSET_DITS and not half)
+            or (
+                type(dit).__name__ in AUTO_QUANTIZED_ONLY
+                and not quantized_weights(dit)
+                and not (half and is_native_quantised(dit))
+            )
             or (type(dit).__name__ in AUTO_SINGLE_EXPERT_ONLY and two_expert_pipeline(pipe))
         ):
             continue

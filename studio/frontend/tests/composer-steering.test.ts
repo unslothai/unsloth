@@ -3,6 +3,7 @@ import test from "node:test";
 import { enText } from "./helpers/en-text.ts";
 import ts from "@typescript/typescript6";
 import { readSrc } from "./helpers/kit.ts";
+import { productionFunctions } from "./helpers/tsx-ast.ts";
 import { awaitsUserAnswer } from "../src/features/chat/utils/ask-user.ts";
 import {
   localPromptQueueModelBoundary,
@@ -65,7 +66,9 @@ const names = [
   "reclaimUnacceptedPrompt",
   "unpausePromptQueueRun",
   "restorePromptQueue",
-  "promptQueueFollowUpIndex",
+  "addPromptQueueRun",
+  "invalidatePromptQueueAttempt",
+  "recapturePrompts",
   "holdPausedPromptQueueItems",
   "promptQueueRunIsHeld",
   "isPromptQueueItemOnHold",
@@ -76,21 +79,7 @@ const names = [
   "setPromptQueueItemEditDraft",
   "handleQueuedPromptAppendFailure",
 ];
-const declarations = names
-  .map((name) => {
-    const node = source.statements.find(
-      (node) => ts.isFunctionDeclaration(node) && node.name?.text === name,
-    );
-    assert.ok(node, `Missing production function ${name}`);
-    return node.getText(source);
-  })
-  .join("\n");
-const js = ts.transpileModule(declarations, {
-  compilerOptions: {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.None,
-  },
-}).outputText;
+const js = productionFunctions("components/assistant-ui/thread.tsx", names);
 
 type Target = ReturnType<typeof makeTarget>;
 type Item = {

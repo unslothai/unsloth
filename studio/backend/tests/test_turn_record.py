@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A long request resets many times; the record keeps what its dropped results said and covered."""
-
 from __future__ import annotations
 
 import json
@@ -66,7 +64,6 @@ def loop(
     before = (),
     system = "Be helpful.",
 ):
-    """Append each exchange and fit after it, as the tool loop does. Returns every prompt."""
     request = [
         {"role": "system", "content": system},
         *before,
@@ -102,7 +99,6 @@ def reads(
     facts = {},
     size = 2400,
 ):
-    """``count`` reads of one page; ``facts`` puts a line into the read with that index."""
     out = []
     for index in range(count):
         body = (
@@ -168,7 +164,6 @@ def test_the_stand_in_is_a_real_dropped_call_right_after_the_question():
     assert prompt[at]["tool_calls"][0]["id"] == call_id
     others = [m["tool_call_id"] for m in prompt[at + 2 :] if m["role"] == "tool"]
     assert call_id not in others
-    # Ids keep their order: the stand-in is older than every read still shown.
     assert int(call_id[5:]) < min(int(other[5:]) for other in others)
 
 
@@ -423,7 +418,6 @@ def test_dropping_a_recalled_passage_does_not_move_the_record_past_a_newer_read(
 
 
 def _code_session(size, note = ""):
-    """A long coding request: reads and test runs, the first test naming what broke."""
     out = []
     for index in range(size):
         body = f"def part_{index}():\n" + f"    return step(value_{index}, {index})\n" * 60
@@ -447,7 +441,6 @@ def test_a_large_window_lists_far_more_calls_than_a_small_one():
 
 
 def test_a_large_window_gives_up_no_history_for_a_record_that_would_be_short():
-    """The reserve is what the record needs, not the whole share."""
     record, prompts, _ = loop(
         "Fix the parser.",
         [call(i, name = "terminal", body = FILLER * 1200, command = f"make {i}") for i in range(14)],
@@ -461,7 +454,6 @@ def test_a_large_window_gives_up_no_history_for_a_record_that_would_be_short():
 
 
 def test_the_item_asked_for_is_quoted_not_only_its_near_miss():
-    """The near miss shares every word of the item, so covering words alone never came back for it."""
     regions = ("Northern", "Southern", "Eastern", "Western")
     rows = [
         f'## {r} Best {g} Album\nWinner: "{r} {g} Star"' for g in ("Rock", "Rap") for r in regions
@@ -489,7 +481,6 @@ def listing(name, lines = 24):
 
 
 def test_the_newest_dropped_result_is_kept_as_text_not_only_as_a_match():
-    """What the next step needs is mostly in the last few results, whatever the request says."""
     record, prompts, _ = loop(
         "Fix the failing test.",
         [
@@ -562,7 +553,6 @@ def test_a_result_quotes_before_the_models_own_note_about_it():
 
 
 def log(index, shown = 88):
-    """One of several long logs, cut the way Studio cuts a long output."""
     lines = [
         f"log {index} line {n}: worker finished step {n * 7} without errors" for n in range(110)
     ]
@@ -578,7 +568,6 @@ def log(index, shown = 88):
 
 @pytest.mark.parametrize("logs, context_length", [(12, 8192), (20, 8192), (40, 16384)])
 def test_the_one_line_that_matters_in_each_of_many_logs_is_quoted(logs, context_length):
-    """Lines worded like hundreds of others must not take the room of the few that are not."""
     record, prompts, resets = loop(
         f"Read logs 0 to {logs - 1} one by one and report the id of every disk an ALERT line names.",
         [log(index) for index in range(logs)],
@@ -658,7 +647,6 @@ def without_reset(
 
 
 def test_without_a_reset_only_as_much_as_needed_is_dropped():
-    """A chat that is not saved cannot be searched later, so earlier turns stay while they fit."""
     chat = [
         {"role": role, "content": f"{role} {index} " + "y" * 800}
         for index in range(8)
@@ -674,7 +662,6 @@ def test_without_a_reset_only_as_much_as_needed_is_dropped():
     assert report["fits"] and "checkpoint" not in report
     kept = [message for message in fitted if message in chat]
     assert 0 < len(kept) < len(chat) and kept == chat[-len(kept) :]
-    # The only result is still there, so there is nothing to record.
     assert fee[1] in fitted and not record.shown_in(fitted)
 
 
@@ -711,6 +698,36 @@ def test_without_a_reset_a_newest_step_over_the_line_takes_the_older_ones_room(o
     assert fitted[-2:] == messages[-2:] and old[1] not in fitted
     assert report["fits"] and count(fitted) < count(messages)
     assert "Harbour fee: 412 euros" in json.dumps(fitted)
+
+
+def test_without_a_reset_a_long_history_is_never_counted_whole():
+    chat = [
+        {"role": role, "content": f"{role} {index} " + "y" * 2000}
+        for index in range(100)
+        for role in ("user", "assistant")
+    ]
+    question = {"role": "user", "content": "What is the harbour fee?"}
+    result = call(0, body = "Harbour fee: 412 euros", query = "fees")
+    counted: list[int] = []
+
+    def counting(messages):
+        counted.append(count(messages))
+        return counted[-1]
+
+    def fit(messages):
+        return turn_record.fit_without_reset(
+            messages,
+            TurnRecord(lambda: messages),
+            context_length = 4096,
+            max_tokens = 1024,
+            count_tokens = counting,
+            estimate_message = lambda message: count([message]),
+        )
+
+    assert fit([*chat, question]) is None and not counted
+    fitted, report = fit([*chat, question, *result])
+    assert report["fits"] and report["prompt_tokens_before"] > 3072 and result[1] in fitted
+    assert max(counted) < 4 * 3072 < count(chat)
 
 
 def test_without_a_reset_a_prompt_that_fits_is_left_alone():

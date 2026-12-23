@@ -715,7 +715,7 @@ def fit_checkpoint_context(
     max_tokens: Optional[int],
     count_tokens: Callable[[list[dict]], int],
     protected_message_ids: Optional[set[int]] = None,
-    # Passages an earlier reset recalled: protected until a new epoch, which recalls again.
+    # Recalled passages are unpinned; a new epoch may recall them again.
     recalled_message_ids: Optional[set[int]] = None,
     # Unused: the rolling fit's recall reserve. Recall here takes the room the reset leaves.
     reserve_tokens: int = 0,
@@ -736,7 +736,6 @@ def fit_checkpoint_context(
     retain_tool_receipts: bool = False,
     replay_only: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
-    # A new epoch rebuilds it for the results it drops from the turn in progress.
     turn_record: Optional["TurnRecord"] = None,
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
     """can_reset=False blocks new epochs (unsearchable reset loses data) but still replays one in force.
