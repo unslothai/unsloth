@@ -361,6 +361,7 @@ type TitleReasoningFields = Pick<
 function titleReasoningCaps(connection: ResolvedExternalConnection) {
   const { provider, modelId } = connection;
   return getExternalReasoningCapabilities(provider.providerType, modelId, {
+    id: provider.id,
     isReasoningProvider: provider.isReasoningModel === true,
     baseUrl: provider.baseUrl ?? null,
     apiType: provider.apiType,

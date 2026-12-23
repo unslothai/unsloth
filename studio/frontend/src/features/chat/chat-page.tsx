@@ -212,6 +212,10 @@ import {
   clearAutoOpenedArtifacts,
   useChatArtifactsStore,
 } from "./artifacts/store";
+import {
+  applyTemporaryChatDefault,
+  newChatsStartTemporary,
+} from "./utils/temporary-chat-default";
 import { isKnownTextOnlySelection } from "./utils/model-vision-capability";
 import { McpServersDialogMount } from "./mcp-composer-button";
 import { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
@@ -348,6 +352,7 @@ import {
   noteEffortDisplacedByPin,
   pinHoldsLiveEffort,
   readPendingAttachmentTargetClaim,
+  reasoningEffortSaved,
   reconcilePinnedReasoningEffort,
   takeEffortDisplacedByPin,
   rememberedModelPill,
@@ -493,7 +498,13 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
     setInAppLinkHandler(openUrlInBrowser);
     const focusComposer = () => document.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)?.focus();
     useBrowserStore.setState({
-      requestEdits: (prompt) => {
+      requestEdits: (prompt, file) => {
+        const composer = aui.composer();
+        const attached = composer.getState().attachments.some((held) => {
+          const own = (held as { file?: File }).file;
+          return own?.name === file?.name && own?.size === file?.size;
+        });
+        if (file && !attached) void composer.addAttachment(file).catch(() => undefined);
         useChatArtifactsStore.getState().stageFixPrompt(prompt);
         if (overlay) useBrowserStore.getState().closePanel();
       },
@@ -588,6 +599,7 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
         ref={modalRef}
         role="dialog"
         aria-modal={true}
+        data-find-host=""
         aria-label={t("browser.title")}
         tabIndex={-1}
         onKeyDown={onKeyDown}
@@ -2300,6 +2312,7 @@ function ProjectLanding({
       await deleteChatProject(projectId, { deleteFiles });
       notifyChatHistoryUpdated();
       useChatRuntimeStore.getState().setActiveProjectId(null);
+      applyTemporaryChatDefault();
       navigate({ to: "/chat", search: { new: createThreadNonce() } });
     } catch (err) {
       toast.error(translate("projectsPage.deleteProjectFailed"), {
@@ -3151,6 +3164,7 @@ export function ChatPage({
         }
         if (thread) return;
         useChatRuntimeStore.getState().setActiveThreadId(null);
+        applyTemporaryChatDefault();
         toast.info(translate("chatPage.toast.chatNotFound"), {
           description: translate("chatPage.toast.chatNotFoundDescription"),
         });
@@ -3341,7 +3355,7 @@ export function ChatPage({
     const runtime = useChatRuntimeStore.getState();
     runtime.setActiveThreadId(null);
     runtime.setActiveProjectId(currentProjectId);
-    runtime.setIncognito(false);
+    runtime.setIncognito(!currentProjectId && newChatsStartTemporary());
     navigate({
       to: "/chat",
       search: currentProjectId
@@ -3627,6 +3641,7 @@ export function ChatPage({
       provider?.providerType,
       selection.modelId,
       {
+        id: provider?.id,
         isReasoningProvider: provider?.isReasoningModel === true,
         baseUrl: provider?.baseUrl ?? null,
         apiType: provider?.apiType,
@@ -3649,6 +3664,7 @@ export function ChatPage({
           : state.reasoningEffort,
       pinned: pinnedEffort,
       restore: pinnedEffort === null,
+      chosen: reasoningEffortSaved(),
     });
     // Remember the chat's own level so clearing the pin can restore it.
     if (pinnedEffort && nextReasoningEffort !== state.reasoningEffort) {
@@ -3731,7 +3747,7 @@ export function ChatPage({
       reasoningStyle: reasoningCaps.reasoningStyle,
       supportsReasoningOff: reasoningCaps.supportsReasoningOff,
       reasoningEffortLevels: effortLevels,
-      reasoningEffortDefault: null,
+      reasoningEffortDefault: reasoningCaps.fallbackEffort ?? null,
       reasoningEffort: nextReasoningEffort,
       reasoningEnabled: reasoningCaps.supportsReasoning
         ? reasoningCaps.supportsReasoningOff
@@ -3822,6 +3838,7 @@ export function ChatPage({
       provider?.providerType,
       selection.modelId,
       {
+        id: provider?.id,
         isReasoningProvider: provider?.isReasoningModel === true,
         baseUrl: provider?.baseUrl ?? null,
         apiType: provider?.apiType,
@@ -3855,6 +3872,7 @@ export function ChatPage({
       provider?.providerType,
       selection.modelId,
       {
+        id: provider?.id,
         isReasoningProvider: provider?.isReasoningModel === true,
         baseUrl: provider?.baseUrl ?? null,
         apiType: provider?.apiType,
@@ -3862,7 +3880,11 @@ export function ChatPage({
       },
     );
     useChatRuntimeStore.setState(
-      reasoningFieldsAfterCatalogRefresh(useChatRuntimeStore.getState(), caps),
+      reasoningFieldsAfterCatalogRefresh(
+        useChatRuntimeStore.getState(),
+        caps,
+        reasoningEffortSaved(),
+      ),
     );
     // After the levels: a pin applies only while the catalog calls it legal.
     reconcilePinnedReasoningEffort({
@@ -4712,6 +4734,7 @@ export function ChatPage({
           selectedProvider?.providerType,
           selectedExternal?.modelId,
           {
+            id: selectedProvider?.id,
             isReasoningProvider: selectedProvider?.isReasoningModel === true,
             baseUrl: selectedProvider?.baseUrl ?? null,
             apiType: selectedProvider?.apiType,
@@ -4823,7 +4846,7 @@ export function ChatPage({
           reasoningStyle: reasoningCaps.reasoningStyle,
           supportsReasoningOff: reasoningCaps.supportsReasoningOff,
           reasoningEffortLevels: effortLevels,
-          reasoningEffortDefault: null,
+          reasoningEffortDefault: reasoningCaps.fallbackEffort ?? null,
           reasoningEffort: nextReasoningEffort,
           reasoningEnabled: reasoningCaps.supportsReasoning
             ? reasoningCaps.supportsReasoningOff
@@ -5189,6 +5212,7 @@ export function ChatPage({
   const exitCompare = useCallback(() => {
     // the composer and menu exit paths rely on the last non-compare view.
     const saved = viewBeforeCompareRef.current ?? lastNonCompareViewRef.current;
+    if (!saved?.thread && !saved?.project) applyTemporaryChatDefault();
     // direct compare URLs have no saved view, so return to a fresh chat.
     if (!saved) {
       navigate({ to: "/chat" });

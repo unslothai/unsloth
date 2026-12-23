@@ -1160,6 +1160,7 @@ export async function syncStoredChatMessages(
     pruneMissing?: boolean;
     deletedMessageIds?: string[];
     echo?: boolean;
+    storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {
   if (isThreadIncognito(threadId)) return messages;

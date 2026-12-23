@@ -322,3 +322,16 @@ def test_a_peft_lora_injects_and_runs_on_a_quantized_single_file_weight(kind):
         base_out = layer.get_base_layer()(x).float()
     want = base_out + (x.float() @ a.T.bfloat16().float() @ b.T.bfloat16().float())
     assert (got - want).norm() / want.norm() < 0.02
+
+
+@pytest.mark.parametrize("kind", ["int8", "fp8"])
+def test_group_offload_can_move_a_quantized_files_weight_under_an_adapter(kind):
+    """Block streaming moves a torchao weight with torch.utils.swap_tensors, which refuses a weight that has a weakref."""
+    net = _Net(kind)
+    pipe = _Pipe(net)
+    pipe._lora_loadable_modules = ("transformer",)
+    weight = net.proj["q"].weight
+    lf._remember_requires_grad(pipe)  # load_adapter's first step
+    torch.utils.swap_tensors(
+        weight, torch.nn.Parameter(weight.detach().clone(), requires_grad = False)
+    )

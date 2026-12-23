@@ -298,6 +298,20 @@ def test_decode_plan_is_rebuilt_when_the_quant_state_changes():
     assert _bytes_equal(got, bnb_functional.dequantize_4bit(q, s))
 
 
+@pytest.mark.parametrize("field", ["offset", "code", "state2.absmax", "state2.code"])
+def test_decode_plan_is_rebuilt_when_a_nested_input_is_replaced(field):
+    utils = _utils_with_kernels()
+    q, s = _quantize((512, 256), torch.bfloat16)
+    for _ in range(2):
+        before = utils.fast_dequantize(q.t(), s, use_global_buffer = True).t().clone()
+    owner, name = (s.state2, field[7:]) if field.startswith("state2.") else (s, field)
+    setattr(owner, name, getattr(owner, name) * 2)
+    got = utils.fast_dequantize(q.t(), s, use_global_buffer = True).t().clone()
+    assert not torch.equal(got, before)
+    s._unsloth_nf4_plan = None
+    assert _bytes_equal(got, utils.fast_dequantize(q.t(), s, use_global_buffer = True).t().clone())
+
+
 def test_decode_plan_is_not_copied_or_pickled_with_the_model():
     """The plan holds a closure and the scratch buffer: deepcopy (reference models) and pickling
     must drop it, and the copy rebuilds its own on first use."""

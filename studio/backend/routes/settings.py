@@ -5851,6 +5851,7 @@ class ChatPrefsPayload(BaseModel):
     newChatComposerPosition: Optional[int] = Field(None, ge = 0, le = 100)
     showTurnNavigation: Optional[bool] = None
     richTextPaste: Optional[bool] = None
+    temporaryChatByDefault: Optional[bool] = None
     generationStatsUpdates: Optional[Literal["settled", "realtime"]] = None
     followUpQuestions: Optional[bool] = None
 
