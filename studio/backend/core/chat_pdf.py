@@ -57,6 +57,8 @@ th { font-weight: bold; }
 details { color: #595c60; margin: 0 0 6pt 0; }
 summary { font-style: italic; }
 a { color: #212327; }
+.formula { font-family: FiraCode, monospace; font-size: 9pt; white-space: pre-wrap; }
+.formula-display { display: block; }
 hr { border: 0; border-top: 0.7pt solid #dbdcde; margin: 14pt 0; }
 """
 
@@ -110,6 +112,60 @@ def _without_code_ligatures(font: bytes) -> bytes:
         return output.getvalue()
 
 
+_CHECKBOX = re.compile(r"<input\b[^>]*>")
+_LINE_TAGS = {"p", "h1", "h2", "h3", "h4", "h5", "h6"}
+_BLOCK_TAGS = _LINE_TAGS | {"blockquote", "details", "hr", "ol", "pre", "table", "ul"}
+
+
+def _number_list(body, ordered) -> None:
+    """Story counts every <ol> from 1 and cuts off numbers wider than the list's padding."""
+    # Not get_attribute_value: it never returns when another attribute comes first.
+    start = ordered.get_attributes().get("start", "1")
+    first = int(start) if start.isdecimal() else 1
+    items = []
+    node = ordered.first_child
+    while node is not None:
+        if node.tagname == "li":
+            items.append(node)
+        node = node.next
+    last = first + len(items) - 1
+    if last > 99:
+        ordered.set_attribute("style", f"padding-left: {_number_width(last):.3f}em")
+    if first != 1:
+        for number, item in enumerate(items, start = first):
+            _hang_number(body, item, number)
+
+
+def _number_width(number: int) -> float:
+    # In Story's sans a digit is 0.556em wide, the dot and the space 0.278em each.
+    return 0.556 * (len(str(number)) + 1)
+
+
+def _hang_number(body, item, number: int) -> None:
+    item.set_attribute("style", "list-style-type: none")
+    marker = body.create_text_node(f"{number}. ")
+    style = f"text-indent: -{_number_width(number):.3f}em"
+    node = item.first_child
+    while node is not None and node.is_text and not node.text.strip():
+        node = node.next
+    if node is not None and node.tagname in _LINE_TAGS and node.first_child is not None:
+        node.set_attribute("style", style)
+        node.first_child.insert_before(marker)
+        return
+    line = body.create_element("div")
+    line.set_attribute("style", style)
+    line.append_child(marker)
+    if node is None:
+        item.append_child(line)
+    else:
+        node.insert_before(line)
+    while node is not None and node.tagname not in _BLOCK_TAGS:
+        following = node.next
+        node.remove()
+        line.append_child(node)
+        node = following
+
+
 class ChatPdfTooLong(Exception):
     pass
 
@@ -122,6 +178,8 @@ def render_chat_pdf(
     """The archive contains only bundled fonts; no filesystem directory is exposed."""
     import pymupdf
 
+    # Story draws no form controls.
+    body_html = _CHECKBOX.sub(lambda box: "\u2611" if " checked" in box[0] else "\u2610", body_html)
     heading = html.escape(" ".join(title.split()) or "Conversation")
     model_label = f"Model: {html.escape(model)}" if model else ""
     body_html = _WEBP_IMAGE_SRC.sub(_webp_to_supported, body_html)
@@ -144,6 +202,9 @@ def render_chat_pdf(
         while node is not None:
             yield node
             node = node.find_next(name, None, None)
+
+    for ordered in list(each("ol")):
+        _number_list(story.body, ordered)
 
     def tag(node, fill):
         identifier = f"pdf-fill-{len(fills)}"
