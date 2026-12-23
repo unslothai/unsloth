@@ -18,9 +18,23 @@ from .triton_closure_globals import publishes_closure_globals
 _GROUP = 256
 # format -> (kernel id, bytes per 256 weights)
 _BF16 = 0
-_FORMATS = {"Q2_K": (2, 84), "Q3_K": (3, 110), "Q4_K": (4, 144), "Q5_K": (5, 176), "Q6_K": (6, 210), "Q8_0": (8, 272)}
+_FORMATS = {
+    "Q2_K": (2, 84),
+    "Q3_K": (3, 110),
+    "Q4_K": (4, 144),
+    "Q5_K": (5, 176),
+    "Q6_K": (6, 210),
+    "Q8_0": (8, 272),
+}
 # byte offsets of the fp16 block scales, for the check
-_SCALE_BYTES = {"Q2_K": (80, 82), "Q3_K": (108,), "Q4_K": (0, 2), "Q5_K": (0, 2), "Q6_K": (208,), "Q8_0": (0,)}
+_SCALE_BYTES = {
+    "Q2_K": (80, 82),
+    "Q3_K": (108,),
+    "Q4_K": (0, 2),
+    "Q5_K": (0, 2),
+    "Q6_K": (208,),
+    "Q8_0": (0,),
+}
 _READY: dict = {}  # card index -> the (format name, row width) pairs whose kernel passed there
 
 
@@ -41,46 +55,74 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         l1 = live[:, None]
         l2 = live[:, None, None]
         if TY == 0:
-            x = tl.load(p16 + (g * 256)[:, None] + tl.arange(0, 256)[None, :], mask=l1, other=0.0)
+            x = tl.load(p16 + (g * 256)[:, None] + tl.arange(0, 256)[None, :], mask = l1, other = 0.0)
             return x.to(tl.float32)
         elif TY == 8:
             bk = tl.arange(0, 8)
-            d = tl.load(p16 + (b // 2)[:, None] + bk[None, :] * 17, mask=l1, other=0.0).to(tl.float32)
-            q = tl.load(p8 + b[:, None, None] + bk[None, :, None] * 34 + 2 + tl.arange(0, 32)[None, None, :], mask=l2, other=0)
+            d = tl.load(p16 + (b // 2)[:, None] + bk[None, :] * 17, mask = l1, other = 0.0).to(
+                tl.float32
+            )
+            q = tl.load(
+                p8
+                + b[:, None, None]
+                + bk[None, :, None] * 34
+                + 2
+                + tl.arange(0, 32)[None, None, :],
+                mask = l2,
+                other = 0,
+            )
             return tl.reshape(q.to(tl.int8).to(tl.float32) * d[:, :, None], (SB, 256))
         elif (TY == 4) or (TY == 5):
             w = p32 + g * (NB // 4)
-            d = tl.load(p16 + b // 2, mask=live, other=0.0).to(tl.float32)
-            dm = tl.load(p16 + b // 2 + 1, mask=live, other=0.0).to(tl.float32)
-            u0 = tl.load(w + 1, mask=live, other=0).to(tl.uint32)
-            u1 = tl.load(w + 2, mask=live, other=0).to(tl.uint32)
-            u2 = tl.load(w + 3, mask=live, other=0).to(tl.uint32)
+            d = tl.load(p16 + b // 2, mask = live, other = 0.0).to(tl.float32)
+            dm = tl.load(p16 + b // 2 + 1, mask = live, other = 0.0).to(tl.float32)
+            u0 = tl.load(w + 1, mask = live, other = 0).to(tl.uint32)
+            u1 = tl.load(w + 2, mask = live, other = 0).to(tl.uint32)
+            u2 = tl.load(w + 3, mask = live, other = 0).to(tl.uint32)
             s = tl.arange(0, 8)
             sh = ((s % 4) * 8)[None, :].to(tl.uint32)
             lo = (s < 4)[None, :]
             a0 = u0[:, None] >> sh
             a1 = u1[:, None] >> sh
             a2 = u2[:, None] >> sh
-            sc = tl.where(lo, a0 & 63, (a2 & 15) | (((a0 >> 6) & 3) << 4)).to(tl.float32) * d[:, None]
-            mn = tl.where(lo, a1 & 63, ((a2 >> 4) & 15) | (((a1 >> 6) & 3) << 4)).to(tl.float32) * dm[:, None]
+            sc = (
+                tl.where(lo, a0 & 63, (a2 & 15) | (((a0 >> 6) & 3) << 4)).to(tl.float32)
+                * d[:, None]
+            )
+            mn = (
+                tl.where(lo, a1 & 63, ((a2 >> 4) & 15) | (((a1 >> 6) & 3) << 4)).to(tl.float32)
+                * dm[:, None]
+            )
             l = tl.arange(0, 32)
             c = tl.arange(0, 4)
             at = b[:, None, None] + (NB - 128) + (c[:, None] * 32 + l[None, :])[None, :, :]
-            by = tl.load(p8 + at, mask=l2, other=0).to(tl.int32)
+            by = tl.load(p8 + at, mask = l2, other = 0).to(tl.int32)
             h = tl.arange(0, 2)[None, None, :, None]
             q = (by[:, :, None, :] >> (h * 4)) & 15
             if TY == 5:
-                hb = tl.load(p8 + (b + 16)[:, None] + l[None, :], mask=l1, other=0).to(tl.int32)
+                hb = tl.load(p8 + (b + 16)[:, None] + l[None, :], mask = l1, other = 0).to(tl.int32)
                 q = q | (((hb[:, None, None, :] >> (c[None, :, None, None] * 2 + h)) & 1) << 4)
             q = tl.reshape(q, (SB, 8, 32)).to(tl.float32)
             return tl.reshape(q * sc[:, :, None] - mn[:, :, None], (SB, 256))
         elif TY == 6:
-            d = tl.load(p16 + b // 2 + 104, mask=live, other=0.0).to(tl.float32)
-            s = tl.load(p8 + (b + 192)[:, None] + tl.arange(0, 16)[None, :], mask=l1, other=0).to(tl.int8).to(tl.float32)
+            d = tl.load(p16 + b // 2 + 104, mask = live, other = 0.0).to(tl.float32)
+            s = (
+                tl.load(p8 + (b + 192)[:, None] + tl.arange(0, 16)[None, :], mask = l1, other = 0)
+                .to(tl.int8)
+                .to(tl.float32)
+            )
             ds = s * d[:, None]
             c = tl.arange(0, 2)[:, None]
-            lw = tl.load(p8 + b[:, None, None] + (c * 64 + tl.arange(0, 64)[None, :])[None, :, :], mask=l2, other=0).to(tl.int32)
-            hi = tl.load(p8 + (b + 128)[:, None, None] + (c * 32 + tl.arange(0, 32)[None, :])[None, :, :], mask=l2, other=0).to(tl.int32)
+            lw = tl.load(
+                p8 + b[:, None, None] + (c * 64 + tl.arange(0, 64)[None, :])[None, :, :],
+                mask = l2,
+                other = 0,
+            ).to(tl.int32)
+            hi = tl.load(
+                p8 + (b + 128)[:, None, None] + (c * 32 + tl.arange(0, 32)[None, :])[None, :, :],
+                mask = l2,
+                other = 0,
+            ).to(tl.int32)
             ql = (lw[:, :, None, :] >> (tl.arange(0, 2)[None, None, :, None] * 4)) & 15
             qh = (hi[:, :, None, :] >> (tl.arange(0, 4)[None, None, :, None] * 2)) & 3
             q = tl.reshape(ql, (SB, 256)) | (tl.reshape(qh, (SB, 256)) << 4)
@@ -89,23 +131,36 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         else:  # Q2_K, Q3_K: 2 low bits in 64 bytes at 16 / 32
             c = tl.arange(0, 2)[:, None]
             at = 16 if TY == 2 else 32
-            by = tl.load(p8 + (b + at)[:, None, None] + (c * 32 + tl.arange(0, 32)[None, :])[None, :, :], mask=l2, other=0).to(tl.int32)
+            by = tl.load(
+                p8 + (b + at)[:, None, None] + (c * 32 + tl.arange(0, 32)[None, :])[None, :, :],
+                mask = l2,
+                other = 0,
+            ).to(tl.int32)
             q = (by[:, :, None, :] >> (tl.arange(0, 4)[None, None, :, None] * 2)) & 3
             s16 = tl.arange(0, 16)
             if TY == 2:
-                d = tl.load(p16 + b // 2 + 40, mask=live, other=0.0).to(tl.float32)
-                dm = tl.load(p16 + b // 2 + 41, mask=live, other=0.0).to(tl.float32)
-                sb = tl.load(p8 + b[:, None] + s16[None, :], mask=l1, other=0).to(tl.int32)
+                d = tl.load(p16 + b // 2 + 40, mask = live, other = 0.0).to(tl.float32)
+                dm = tl.load(p16 + b // 2 + 41, mask = live, other = 0.0).to(tl.float32)
+                sb = tl.load(p8 + b[:, None] + s16[None, :], mask = l1, other = 0).to(tl.int32)
                 sc = (sb & 15).to(tl.float32) * d[:, None]
                 mn = (sb >> 4).to(tl.float32) * dm[:, None]
                 v = tl.reshape(q, (SB, 16, 16)).to(tl.float32) * sc[:, :, None] - mn[:, :, None]
             else:
-                d = tl.load(p16 + b // 2 + 54, mask=live, other=0.0).to(tl.float32)
-                s0 = tl.load(p8 + (b + 96)[:, None] + (s16 % 8)[None, :], mask=l1, other=0).to(tl.int32)
-                s1 = tl.load(p8 + (b + 104)[:, None] + (s16 % 4)[None, :], mask=l1, other=0).to(tl.int32)
-                sc = (((s0 >> ((s16 // 8) * 4)[None, :]) & 15) | (((s1 >> ((s16 // 4) * 2)[None, :]) & 3) << 4)) - 32
+                d = tl.load(p16 + b // 2 + 54, mask = live, other = 0.0).to(tl.float32)
+                s0 = tl.load(p8 + (b + 96)[:, None] + (s16 % 8)[None, :], mask = l1, other = 0).to(
+                    tl.int32
+                )
+                s1 = tl.load(p8 + (b + 104)[:, None] + (s16 % 4)[None, :], mask = l1, other = 0).to(
+                    tl.int32
+                )
+                sc = (
+                    ((s0 >> ((s16 // 8) * 4)[None, :]) & 15)
+                    | (((s1 >> ((s16 // 4) * 2)[None, :]) & 3) << 4)
+                ) - 32
                 sc = sc.to(tl.float32) * d[:, None]
-                hm = tl.load(p8 + b[:, None] + tl.arange(0, 32)[None, :], mask=l1, other=0).to(tl.int32)
+                hm = tl.load(p8 + b[:, None] + tl.arange(0, 32)[None, :], mask = l1, other = 0).to(
+                    tl.int32
+                )
                 hb = (hm[:, None, :] >> tl.arange(0, 8)[None, :, None]) & 1
                 q = tl.reshape(q, (SB, 8, 32)) - ((hb ^ 1) << 2)
                 v = tl.reshape(q, (SB, 16, 16)).to(tl.float32) * sc[:, :, None]
@@ -131,7 +186,9 @@ def _kernels() -> Optional[types.SimpleNamespace]:
     def _store_codes(z, inv, q_ptr, g, live, SB: tl.constexpr, ROWS: tl.constexpr):
         q = tl.reshape(tl.reshape(z, (ROWS, SB // ROWS * 256)) * inv[:, None], (SB, 256))
         q = tl.minimum(tl.maximum(libdevice.rint(q), -127.0), 127.0).to(tl.int8)
-        tl.store(q_ptr + (g * 256 + 255)[:, None] - tl.arange(0, 256)[None, :], q, mask = live[:, None])
+        tl.store(
+            q_ptr + (g * 256 + 255)[:, None] - tl.arange(0, 256)[None, :], q, mask = live[:, None]
+        )
 
     @triton.jit(do_not_specialize = ["N"])
     def gguf_rotq_i8(
@@ -234,7 +291,6 @@ def _launch(raw: Any, fmt: int, nbytes: int, k: int) -> tuple:
 def _launch_or_drop(raw: Any, fmt: int, nbytes: int, k: int, name: str) -> Optional[tuple]:
     """``_launch``; a kernel that fails after its check (not out of memory) is not used on this card again: None."""
     import torch
-
     try:
         return _launch(raw, fmt, nbytes, k)
     except torch.cuda.OutOfMemoryError:
@@ -367,7 +423,11 @@ def start_builds(linears: list, index: int) -> Any:
     return pool
 
 
-def prepare(linears: list, index: int, builds: Any = None) -> tuple:
+def prepare(
+    linears: list,
+    index: int,
+    builds: Any = None,
+) -> tuple:
     """Check the kernels these ``GGUFLinear`` weights need on card ``index``, once ``builds`` (``start_builds``) is
     through; the format names that passed at one width or more. A pair that fails is unpacked first, as before."""
     import torch
@@ -386,5 +446,7 @@ def prepare(linears: list, index: int, builds: Any = None) -> tuple:
         except Exception:  # noqa: BLE001 - no verdict: this load unpacks that format first
             continue
     _READY[index] = ready = _READY.get(index, frozenset()) | passed
-    formats = {(_format(getattr(m.weight, "quant_type", None)), int(m.in_features)) for m in linears}
+    formats = {
+        (_format(getattr(m.weight, "quant_type", None)), int(m.in_features)) for m in linears
+    }
     return tuple(sorted({n for n, k in formats if n and (n, k) in ready}))
