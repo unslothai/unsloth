@@ -125,6 +125,39 @@ def test_a_rewind_can_be_undone(chat):
     assert (workdir / "a.txt").read_text(encoding = "utf-8") == "two\n"
 
 
+def _same_time_write(path, data):
+    before = path.stat()
+    path.write_bytes(data)
+    os.utime(path, ns = (before.st_atime_ns, before.st_mtime_ns))
+    assert path.stat().st_mtime_ns == before.st_mtime_ns and path.stat().st_size == before.st_size
+
+
+def test_a_same_size_edit_within_one_file_time_step_is_seen(chat):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "", "one\n")
+    _same_time_write(workdir / "a.txt", b"two\n")
+    assert _rewind(history, ["u1"]).conflicts == ["a.txt"]
+    assert (workdir / "a.txt").read_text(encoding = "utf-8") == "two\n"
+
+
+def test_only_a_freshly_written_file_is_read_again(chat, monkeypatch):
+    workdir, history = chat
+    root = os.path.realpath(workdir)
+    (workdir / "new.txt").write_text("new\n", encoding = "utf-8")
+    (workdir / "old.txt").write_text("old\n", encoding = "utf-8")
+    past = (workdir / "old.txt").stat().st_mtime_ns - 2 * file_history.FRESH_NS
+    os.utime(workdir / "old.txt", ns = (past, past))
+    history._walk_sync(root, _walk)
+    read = []
+    capture = history._capture
+    monkeypatch.setattr(
+        history, "_capture", lambda wd, rel, *rest: read.append(rel) or capture(wd, rel, *rest)
+    )
+    assert history._walk_sync(root, _walk) == {}
+    assert read == ["new.txt"]
+
+
 def test_nothing_is_recorded_outside_a_chat_turn(chat):
     workdir, history = chat
     _edit("a.txt", "", "a\n")
