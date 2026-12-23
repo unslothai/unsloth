@@ -2572,8 +2572,8 @@ def _torchao_stream_pinnable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
         denoiser = int(est["model_dense_mib"]) - int(est["companion_dense_mib"])
     except Exception:  # noqa: BLE001 - an unsized plan cannot prove the pin fits
         return False
-    budget = _pin_budget_mib()
-    return budget is not None and 0 <= denoiser <= budget + max(0, int(reclaimable_host_mib))
+    budget = _pin_budget_after_unload_mib(reclaimable_host_mib)
+    return budget is not None and 0 <= denoiser <= budget
 
 
 def _torchao_stream_stageable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
@@ -2585,8 +2585,8 @@ def _torchao_stream_stageable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
         denoiser = int(est["model_dense_mib"]) - int(est["companion_dense_mib"])
     except Exception:  # noqa: BLE001 - an unsized plan cannot prove the copy fits
         return False
-    budget = _pin_budget_mib(pageable = True)
-    return budget is not None and 0 <= denoiser <= budget + max(0, int(reclaimable_host_mib))
+    budget = _pin_budget_after_unload_mib(reclaimable_host_mib, pageable = True)
+    return budget is not None and 0 <= denoiser <= budget
 
 
 # "0": a torchao denoiser streams only when host RAM holds a pinned copy of all of it, resident blocks included.
@@ -2655,8 +2655,8 @@ def _partial_denoiser_pin_supported(device: Any = None) -> bool:
 def _streamed_part_pinnable(streamed_mib: Optional[int], reclaimable_host_mib: int = 0) -> bool:
     if streamed_mib is None or not _partial_denoiser_pin_supported():
         return False
-    budget = _pin_budget_mib()
-    return budget is not None and int(streamed_mib) <= budget + max(0, int(reclaimable_host_mib))
+    budget = _pin_budget_after_unload_mib(reclaimable_host_mib)
+    return budget is not None and int(streamed_mib) <= budget
 
 
 def _partial_pin_plan(plan: Any) -> Any:
@@ -9732,24 +9732,34 @@ def _pin_reserve_mib(total_mib: int) -> int:
     return max(_PIN_RESERVE_MIN_MIB, int(total_mib * _PIN_RESERVE_FRACTION))
 
 
-def _pin_budget_mib(pageable: bool = False) -> Optional[int]:
+def _pin_budget_after_unload_mib(reclaimable_mib: int, **kwargs: Any) -> Optional[int]:
+    """``_pin_budget_mib`` as it reads once the outgoing models gave ``reclaimable_mib`` back. Added to the free RAM,
+    not to the budget: that is floored at 0 under the reserve and capped on WSL2."""
+    credit = max(0, int(reclaimable_mib))
+    return (
+        _pin_budget_mib(**kwargs, reclaimable_mib = credit) if credit else _pin_budget_mib(**kwargs)
+    )
+
+
+def _pin_budget_mib(pageable: bool = False, reclaimable_mib: int = 0) -> Optional[int]:
     """Pinnable host MiB leaving ``max(4 GiB, 15%)`` of the cgroup-capped total free, or None if unreadable.
     ``pageable``: the same share for a copy that is not pinned (WSL2 bounds the pinned one further)."""
     total = _host_ram_capacity_mib()
     available = _available_system_memory_mib()
     if total is None or available is None:
         return None
-    available = _pin_available_mib(int(available))
+    available = _pin_available_mib(int(available)) + reclaimable_mib
     reserve = _pin_reserve_mib(int(total))
     if sys.platform == "win32":
         # page-locked pages are charged to the commit limit; physical availability alone does not see it (#13432)
         headroom = _windows_commit_headroom_mib()
         if headroom is None:
             return None
-        available = min(available, int(headroom))
+        available = min(available, int(headroom) + reclaimable_mib)
     elif not pageable and _is_wsl2_nvidia() and not _WSL2_VIDEO_LOAD.is_set():
         reserve = max(reserve, int(int(total) * _WSL2_PIN_FREE_SHARE))
-        share = int(int(total) * _WSL2_PIN_SHARE) - _locked_host_mib()
+        locked = max(0, _locked_host_mib() - reclaimable_mib)
+        share = int(int(total) * _WSL2_PIN_SHARE) - locked
         available = min(available, reserve + max(0, share))
     return max(0, available - reserve)
 

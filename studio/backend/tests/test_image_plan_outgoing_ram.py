@@ -174,6 +174,43 @@ def test_a_loaded_video_model_does_not_turn_int8_into_the_full_size_files(pc):
     assert INT8 in _planned()
 
 
+def test_the_plan_agrees_with_the_load_when_free_ram_is_under_the_reserve(pc):
+    # 2 GB free and 8 back make 10: less than the 11.5 INT8 wants, so the load reads the full-size files.
+    pc.video, pc.free = _video(8), 2 * GIB
+    before = _planned()
+    pc.video, pc.free = None, 10 * GIB
+    assert before == _planned() and SHARDS <= before
+
+
+@pytest.mark.parametrize("wsl2, windows", [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize("pageable", [False, True])
+@pytest.mark.parametrize("free", [1, 40])
+def test_the_pin_budget_before_an_unload_is_the_one_after_it(
+    pc, monkeypatch, wsl2, windows, pageable, free
+):
+    back = 8 * GIB
+    monkeypatch.setattr(dm, "_is_wsl2_nvidia", lambda: wsl2)
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 64 * GIB)
+    if windows:
+        monkeypatch.setattr(dm, "sys", types.SimpleNamespace(platform = "win32", modules = sys.modules))
+    pc.free = free * GIB
+    monkeypatch.setattr(dm, "_locked_host_mib", lambda: back)
+    planned = dm._pin_budget_after_unload_mib(back, pageable = pageable)
+    pc.free += back
+    monkeypatch.setattr(dm, "_locked_host_mib", lambda: 0)
+    assert planned == dm._pin_budget_mib(pageable = pageable)
+
+
+def test_the_staging_pool_both_engines_share_is_counted_once(pc, monkeypatch):
+    # Both loaded: "Keep multiple models loaded" was turned off with two in memory.
+    monkeypatch.setattr(dm, "_idle_pinned_pool_mib", lambda: 3 * GIB)
+    pc.video = _video(8)
+    backend = D.DiffusionBackend()
+    assert backend._outgoing_host_mib() == 11 * GIB
+    monkeypatch.setattr(backend, "_state", types.SimpleNamespace(pipe = _video(2)))
+    assert backend._outgoing_host_mib() == 13 * GIB
+
+
 def test_a_loaded_chat_model_counts_with_the_ram_only_it_holds(pc, monkeypatch):
     pc.chat = types.SimpleNamespace(pid = 4242)
     private = {4242: 2 * GIB}

@@ -9788,7 +9788,7 @@ class DiffusionBackend:
         from .gpu_residency import outgoing_host_mib
 
         pipe = getattr(getattr(self, "_state", None), "pipe", None)
-        return pipeline_host_mib(pipe) + outgoing_host_mib()
+        return pipeline_host_mib(pipe) + outgoing_host_mib(pipe)
 
     def _h3_image_planned_dit_scheme(
         self,

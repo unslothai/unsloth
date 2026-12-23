@@ -153,9 +153,10 @@ def idle_cache_credit_mib(gpu: int, idle_headroom_mib: int) -> int:
     return max(0, min(int(idle_headroom_mib), int(cached_mib)))
 
 
-def outgoing_host_mib() -> int:
+def outgoing_host_mib(image_pipe: Any = None) -> int:
     """Host RAM the chat and video models still hold that an image load unloads first (0 once they are gone), for a
-    download plan made before it. Only with one model at a time: the other modes may keep them. Never raises."""
+    download plan made before it. Only with one model at a time: the other modes may keep them. Never raises.
+    ``image_pipe``: a loaded pipeline the caller counts itself, with the staging pool both engines share."""
     if current_policy() != "off":
         return 0
     try:
@@ -164,10 +165,12 @@ def outgoing_host_mib() -> int:
         # Another image engine's server; the diffusers pipeline is the caller's own to count.
         servers = [getattr(getattr(_media_engine(arb.DIFFUSION), "_state", None), "server", None)]
         if arb.VIDEO in held:
-            from core.inference.diffusion_memory import pipeline_host_mib
+            from core.inference.diffusion_memory import _idle_pinned_pool_mib, pipeline_host_mib
 
             pipe = getattr(getattr(_media_engine(arb.VIDEO), "_state", None), "pipe", None)
             total += pipeline_host_mib(pipe)
+            if image_pipe is not None:
+                total = max(0, total - _idle_pinned_pool_mib())
             servers.append(getattr(pipe, "_unsloth_ltx25_encoder", None))
         h3 = sys.modules.get("core.inference.video_minimax_h3")
         servers += [slot._server for slot in list(getattr(h3, "_LIVE_SLOTS", ()))]
