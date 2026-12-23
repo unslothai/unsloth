@@ -2542,6 +2542,7 @@ def torchao_offload_plan(
     return torchao_streaming_plan(plan)
 
 
+# "0": torchao denoisers stream only from pinned blocks; a host that cannot pin them loads the bf16 shards.
 STAGED_TORCHAO_STREAM_ENV = "UNSLOTH_DIFFUSION_STAGED_TORCHAO_STREAM"
 
 
