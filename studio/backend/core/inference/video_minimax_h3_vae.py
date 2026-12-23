@@ -1270,7 +1270,7 @@ def _batched_decode_clip(self: Any, z: Any) -> Any:
         for j_pos, j_len in zip(x_indices, x_lengths)
     ]
     per = z.shape[0]
-    batch = _tile_batch_size(z)
+    batch = 1 if self.__dict__.get("_unsloth_one_tile") else _tile_batch_size(z)
     cols = len(x_indices)
     stitch = None
     canvas = None
@@ -1440,6 +1440,16 @@ def _install_tile_batch(vae: Any) -> bool:
     from .diffusion_vae_canvas import stock_tiling
 
     _CANVAS_KNOWN.setdefault(type(vae), stock_tiling(vae))
+    return True
+
+
+def _install_canvas(vae: Any) -> bool:
+    """The canvas alone (Mac, CPU, no Triton): one tile per decoder call."""
+    from .diffusion_vae_canvas import canvas_enabled, stock_tiling
+
+    if not (canvas_enabled() and stock_tiling(vae) and _install_tile_batch(vae)):
+        return False
+    vae._unsloth_one_tile = True
     return True
 
 
@@ -2040,6 +2050,14 @@ def apply_h3_vae_speedups(
                 logger.warning(
                     "video.h3_vae_fast: single_frame_encoder failed, keeping the stock path: %s",
                     exc,
+                )
+        try:
+            if planned and _install_canvas(vae):
+                engaged.append(LEVER_CANVAS)
+        except Exception as exc:  # noqa: BLE001
+            if logger is not None:
+                logger.warning(
+                    "video.h3_vae_fast: canvas failed, keeping the stock stitch: %s", exc
                 )
         try:
             vae._unsloth_h3_vae_levers = tuple(engaged)

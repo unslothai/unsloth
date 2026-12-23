@@ -289,6 +289,40 @@ def _free_bytes(device: Any) -> Optional[int]:
         return None
 
 
+def decode_free_bytes(device: Any, logger: Any = None) -> Optional[int]:
+    """``_free_bytes`` for a decode about to run. On a shared-memory AMD GPU under Windows the driver counts what is
+    in use twice and reads 0 with tens of GB left; there the Windows counters may raise the figure. Only decodes ask:
+    the request guard and the LTX-2.5 encoder's cache release keep the driver's reading."""
+    free = _free_bytes(device)
+    if getattr(device, "type", str(device).split(":")[0]) != "cuda":
+        return free
+    try:
+        from utils.hardware import rocm_windows_apu_free_bytes
+
+        counted = rocm_windows_apu_free_bytes(device)
+        if counted is None:
+            return free
+        import torch
+
+        from .diffusion_memory import cuda_reusable_cache_bytes, user_budget_reserve_bytes
+
+        total = torch.cuda.mem_get_info(device)[1]
+        room = (
+            counted + cuda_reusable_cache_bytes(device) - user_budget_reserve_bytes(device, total)
+        )
+    except Exception:  # noqa: BLE001 - the driver's reading stands
+        return free
+    if free is not None and room <= free:
+        return free
+    if logger is not None:
+        logger.info(
+            "video.vae_untiled: Windows counts %d MiB of room for this decode, the driver %s MiB",
+            room >> 20,
+            "?" if free is None else free >> 20,
+        )
+    return max(0, room)
+
+
 # torch's CPU allocator refusals: ``not enough memory`` (Windows commit limit), ``can't allocate memory`` (POSIX ENOMEM).
 _CPU_ALLOC_REFUSALS = ("not enough memory", "can't allocate memory")
 
@@ -801,7 +835,7 @@ def install_untiled_decode(
         itemsize = _decoder_itemsize(vae)
         device = _decode_device(vae, z)
         need = untiled_decode_bytes(family, shape, itemsize = itemsize)
-        free = _free_bytes(device)
+        free = decode_free_bytes(device, logger)
         latching = _latch_enabled()
         key = _plan_key(family, shape, itemsize, device) if _sticky_enabled() else None
         card_budget = None
