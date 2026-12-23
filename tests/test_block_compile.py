@@ -23,6 +23,15 @@ torch = pytest.importorskip("torch")
 _DIR = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models")
 
 
+@pytest.fixture(scope = "module", autouse = True)
+def _zoo_before_patches():
+    # Its first import keeps torch.compile for good, so it must not run while a test has that patched.
+    try:
+        import unsloth_zoo.temporary_patches  # noqa: F401
+    except Exception:
+        pass
+
+
 @pytest.fixture(autouse = True)
 def _block_env(monkeypatch):
     # Other test modules set these process-wide (e.g. UNSLOTH_COMPILE_DISABLE=1 at import).
