@@ -566,7 +566,8 @@ class ClawService:
 
         # Not the context of the request that pressed Start: it would keep that request's rights, such as
         # tools over the public link.
-        return asyncio.create_task(run(), name = f"claw-{name}", context = _loop_context())
+        # create_task copies the context it is called in; its context argument needs Python 3.11.
+        return _loop_context().run(asyncio.create_task, run(), name = f"claw-{name}")
 
     async def _watchdog(self) -> None:
         while self.running:
