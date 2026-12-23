@@ -48,6 +48,7 @@ def test_the_scan_sees_the_known_scoped_dist_steps():
     assert {
         "studio-backend-ci.yml",
         "distributed-cpu-ci.yml",
+        "core-repo-tests-ci.yml",
         "consolidated-tests-ci.yml",
         "version-compat-ci.yml",
     } <= files, files

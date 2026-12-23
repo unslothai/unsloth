@@ -51,6 +51,8 @@ def _fg_kernel(
 
 
 def swiglu_fg_kernel(e, g):
+    if e.is_cpu:
+        return torch.nn.functional.silu(e.float()).to(g.dtype) * g
     e = e.contiguous()
     g = g.contiguous()
     n_elements = e.numel()

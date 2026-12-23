@@ -5,7 +5,7 @@
 // round count, which under-drained on Node 22 and surfaced as stale reads.
 // Do not drain on store-row quiescence: rows only change when the write lands, so it stops early.
 
-import type { TestContext } from "node:test";
+import { mock, type TestContext } from "node:test";
 
 type TimerHandle = ReturnType<typeof setTimeout>;
 type SetTimeoutFn = typeof globalThis.setTimeout;
@@ -170,4 +170,46 @@ export async function drainMockedTimers(
       "the caller's condition never held, so the work either never ran or is not the " +
       "work this was waiting for. This is not the assertion below failing on a wrong value.",
   );
+}
+
+const ELAPSE_STEP_MS = 50;
+/** Real time, not mocked: the mocked clock runs far ahead while an import is still loading. */
+const MOCKED_CLOCK_REAL_LIMIT_MS = 60_000;
+
+/** Mocks setTimeout. `elapse(ms)` ticks in 50 ms steps so chained timers settle, awaiting `barrier` (no-timer work) each step. */
+export function mockElapsedTime(barrier?: Barrier): (ms: number) => Promise<void> {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  return async (ms) => {
+    for (let left = ms; left > 0; left -= ELAPSE_STEP_MS) {
+      mock.timers.tick(Math.min(ELAPSE_STEP_MS, left));
+      for (let turn = 0; turn < MICROTASK_TURNS; turn += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (turn === BARRIER_AFTER_TURN && barrier !== undefined) await barrier();
+      }
+    }
+  };
+}
+
+export async function onMockedClock<T>(
+  t: TestContext,
+  work: () => Promise<T>,
+): Promise<{ result: T; elapsedMs: number }> {
+  const started = Date.now();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: started });
+  let running = true;
+  const finished = work().finally(() => {
+    running = false;
+  });
+  finished.catch(() => undefined);
+  const giveUpAt = performance.now() + MOCKED_CLOCK_REAL_LIMIT_MS;
+  while (running) {
+    // The loop itself keeps the process alive, so work that never ends would hang the whole run.
+    if (performance.now() > giveUpAt) {
+      throw new Error(`the work had not ended after ${Date.now() - started} ms on the mocked clock`);
+    }
+    t.mock.timers.tick(10);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const result = await finished;
+  return { result, elapsedMs: Date.now() - started };
 }

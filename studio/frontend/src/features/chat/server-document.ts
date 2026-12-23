@@ -28,7 +28,7 @@ async function extract(file: File): Promise<string> {
   };
   let result: Awaited<ReturnType<typeof extractDocumentText>>;
   try {
-    result = await extractDocumentText(file, sameAccount);
+    result = await extractDocumentText(file, sameAccount, undefined, false, true);
     sameAccount();
   } catch (cause) {
     throw new Error(

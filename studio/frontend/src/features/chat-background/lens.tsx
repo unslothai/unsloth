@@ -7,18 +7,9 @@ import { visibleInterval } from "@/lib/visible-interval";
 import { useAppliedMaterial, useGlassStrength, useMaterialStore } from "./material";
 import { GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR } from "./glass-motion";
 import { LENS_CLEAR_HOSTS, LENS_HOSTS, LENS_SCALE, lensDrawn } from "./model";
+import { STATIC_GLASS_ATTR, glassLayer } from "./static-glass";
 
 const HOST_FLAG = "data-glass-lens-host";
-
-// The style drawing a surface's glass: its own, or its ::before (the Desktop sidebar frame, layered panels).
-function glassLayer(el: HTMLElement): CSSStyleDeclaration | null {
-  for (const pseudo of [null, "::before"]) {
-    const style = getComputedStyle(el, pseudo);
-    const filter = style.backdropFilter || style.getPropertyValue("-webkit-backdrop-filter");
-    if (filter && filter !== "none") return style;
-  }
-  return null;
-}
 
 // React rewrites a text-only element with textContent, which would delete a portaled lens.
 const textOnly = (el: HTMLElement) =>
@@ -160,9 +151,9 @@ function Lens({
       const glass = glassLayer(source);
       const own = getComputedStyle(source);
       // Settings and layered panels blur on ::before but keep their fill on the host.
-      const fill = !glass || painted(own) ? own : glass;
+      const fill = !glass || painted(own) ? own : glass.style;
       // The copy takes the surface's own blur: menus and dialogs blur more than the shared --glass-blur.
-      const blur = glass ? glass.backdropFilter || glass.getPropertyValue("-webkit-backdrop-filter") : "";
+      const blur = glass ? glass.filter : "";
       const key = [
         w.left,
         w.top,
@@ -231,7 +222,7 @@ function Lens({
     const motion = new MutationObserver(place);
     // Dragged panels move by a transform on the host or a wrapper, which no resize or scroll event reports.
     // One observe() per target: a second call replaces its options.
-    motion.observe(host, { attributes: true, attributeFilter: [GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR, "style"] });
+    motion.observe(host, { attributes: true, attributeFilter: [GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR, STATIC_GLASS_ATTR, "style"] });
     for (let node = host.parentElement; node && node !== document.body; node = node.parentElement)
       motion.observe(node, { attributes: true, attributeFilter: ["style"] });
     const mutations = new MutationObserver(recopy);

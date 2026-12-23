@@ -250,15 +250,24 @@ def pinned_arena_for_group_offload(
         try:
             pinned = arena.pin(tensor)
         except Exception:  # noqa: BLE001 -- any surprise keeps the stock per-tensor pin
-            return original.__func__(tensor, low_cpu_mem_usage)
+            try:
+                return original.__func__(tensor, low_cpu_mem_usage)
+            except RuntimeError as exc:
+                from .diffusion_memory import wsl2_pin_refused
+                if not wsl2_pin_refused(exc):
+                    raise
+                return original.__func__(tensor, True)
         try:
             _repoint(tensor, pinned)
         except Exception:  # noqa: BLE001 -- the stock path re-points at the first offload anyway
             pass
         return pinned
 
+    from .diffusion_memory import wsl2_pin_headroom
+
     group_cls._to_cpu = staticmethod(_to_cpu)
     try:
-        yield arena
+        with wsl2_pin_headroom():
+            yield arena
     finally:
         group_cls._to_cpu = original

@@ -412,6 +412,10 @@ def fast_layernorm(layernorm, X):
     W = layernorm.weight
     bias = layernorm.bias
     eps = layernorm.variance_epsilon if hasattr(layernorm, "variance_epsilon") else layernorm.eps
+    if X.is_cpu:
+        return torch.nn.functional.layer_norm(
+            X.float(), W.shape, W.float(), None if bias is None else bias.float(), eps
+        ).to(X.dtype)
     out = Fast_Layernorm.apply(X, W, bias, eps)
     return out
 

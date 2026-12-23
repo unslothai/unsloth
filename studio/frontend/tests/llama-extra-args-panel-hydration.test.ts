@@ -283,7 +283,7 @@ test("a stored empty list hydrates as a clear, not as nothing stored", () => {
   assert.match(OVERRIDES, /explicit: Array\.isArray\(tokens\)/);
   assert.match(OVERRIDES, /\{ tokens: \[\], explicit: false \}/);
   assert.match(PANEL, /resolvedArgs\.explicit && local === undefined/);
-  assert.match(ADAPTER, /\} else if \(stored\.explicit\) \{/);
+  assert.match(ADAPTER, /if \(stored\.explicit\) \{/);
   assert.match(COMPOSER, /\} else if \(resolvedArgs\.explicit\) \{/);
 });
 

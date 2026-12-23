@@ -378,8 +378,9 @@ def test_the_tool_loop_refits_every_turn_and_keeps_the_question_past_a_reprompt(
     final = prompts[-1]
     assert final[-1]["role"] == "user" and final[-1] is not QUESTION
     assert any(m is QUESTION for m in final) and not any(m is old for m in final)
-    record, newest = (m["content"] for m in final if m.get("role") == "tool")
-    assert record.startswith("[Compacted") and "release 1" in record and "release 2" in record
+    record, second, newest = (m["content"] for m in final if m.get("role") == "tool")
+    assert record.startswith("[Compacted") and "release 1" in record
+    assert second.startswith("[Removed to save room] finished")
     assert newest.startswith("result 3")
     assert sum(m["content"].startswith("result") for m in branches[2] if m["role"] == "tool") == 2
     last_fit = archive_calls[-1]
