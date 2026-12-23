@@ -71,6 +71,18 @@ fn sync_parent(path: &Path) {
     }
 }
 
+/// Windows fails with 225 on a file its antivirus blocks, and 226 once it has removed it. Reason
+/// first: the update banner shows two lines, and the path alone can fill them.
+fn bundle_file_error(path: &Path, error: &std::io::Error) -> String {
+    match error.raw_os_error() {
+        Some(code @ (225 | 226)) => format!(
+            "Antivirus blocked this update (Windows error {code}). The app stays on its current \
+             version. Try again later."
+        ),
+        _ => format!("{}: {error}", path.display()),
+    }
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
@@ -86,7 +98,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))?;
     temporary
         .persist(path)
-        .map_err(|error| format!("{}: {}", path.display(), error.error))?;
+        .map_err(|error| bundle_file_error(path, &error.error))?;
     sync_parent(path);
     Ok(())
 }
@@ -128,13 +140,13 @@ fn read_prepared_bundle(
     .map_err(|error| format!("{}: {error}", metadata.display()))?;
     if record.version != expected_version {
         return Err(format!(
-            "prepared update {} does not match {}",
+            "Prepared update {} does not match {}",
             record.version, expected_version
         ));
     }
-    let bytes = fs::read(bundle).map_err(|error| format!("{}: {error}", bundle.display()))?;
+    let bytes = fs::read(bundle).map_err(|error| bundle_file_error(bundle, &error))?;
     if bytes.len() as u64 != record.size || sha256(&bytes) != record.sha256 {
-        return Err("prepared update failed its integrity check".to_string());
+        return Err("Prepared update failed its integrity check".to_string());
     }
     Ok(bytes)
 }
@@ -343,7 +355,7 @@ pub(crate) async fn install_desktop_update(
         Ok(bundle) => bundle,
         Err(error) => {
             discard_prepared_bundle(&path, &metadata);
-            return Err(format!("Prepared update is invalid: {error}"));
+            return Err(error);
         }
     };
     if let Err(error) = verify_bundle_signature(&bundle, &update.signature) {
@@ -426,6 +438,23 @@ mod tests {
         let error = read_prepared_bundle(&bundle, &metadata, "0.1.901").unwrap_err();
 
         assert!(error.contains("integrity"), "{error}");
+    }
+
+    #[test]
+    fn an_antivirus_block_is_the_first_thing_the_error_says() {
+        let bundle = Path::new("studio").join(BUNDLE_FILE);
+        for code in [225, 226] {
+            let error = bundle_file_error(&bundle, &std::io::Error::from_raw_os_error(code));
+            assert!(
+                error.starts_with("Antivirus blocked this update"),
+                "{error}"
+            );
+            assert!(error.contains(&code.to_string()), "{error}");
+        }
+
+        let error = bundle_file_error(&bundle, &std::io::Error::from_raw_os_error(5));
+
+        assert!(error.starts_with(&bundle.display().to_string()), "{error}");
     }
 
     #[test]
