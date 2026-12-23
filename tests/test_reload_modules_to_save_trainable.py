@@ -13,7 +13,7 @@ from peft import LoraConfig, PeftModel, get_peft_model
 from peft.utils.other import ModulesToSaveWrapper
 
 
-_NAMES = {"_unfreeze_modules_to_save", "_match_input_dtype", "_cast_inputs_to_weight_dtype"}
+_NAMES = {"_unfreeze_modules_to_save", "_match_promoted_copies", "_cast_inputs_to_weight_dtype"}
 
 
 def _load_helper():
@@ -166,6 +166,31 @@ def test_float16_scoring_model_runs_without_autocast(tmp_path, task_type):
     unfreeze(reloaded)
     with torch.no_grad():
         assert torch.equal(reloaded.eval()(input_ids = ids).logits, scores)
+
+
+@pytest.mark.parametrize("task_type", ["SEQ_CLS", "TOKEN_CLS"])
+def test_float16_scoring_model_runs_without_autocast_through_fastmodel(monkeypatch, task_type):
+    """FastModel promotes the head in post_patch_model, not in _unfreeze_modules_to_save."""
+    from transformers import Trainer
+    from unsloth.models.vision import FastBaseModel
+
+    def _fast_inner_training_loop(*args, **kwargs):
+        raise AssertionError("no training here")
+
+    # Only patched in on a GPU; post_patch_model checks the name.
+    monkeypatch.setattr(Trainer, "_inner_training_loop", _fast_inner_training_loop)
+    ids = torch.arange(1, 9).view(2, 4)
+    _, model = _scoring_model(task_type)
+    with torch.no_grad():
+        expected = model(input_ids = ids).logits
+    for _ in range(2):  # get_peft_model, then for a reloaded adapter once more
+        model = FastBaseModel.post_patch_model(model, use_gradient_checkpointing = False)
+    head = model.base_model.model.score.modules_to_save["default"]
+    assert head.weight.dtype == torch.float32 and head.weight.requires_grad
+    with torch.no_grad():
+        scores = model.eval()(input_ids = ids).logits
+    assert scores.dtype == torch.float32 and len(head._forward_pre_hooks) == 1
+    torch.testing.assert_close(scores, expected.float(), atol = 1e-3, rtol = 1e-3)
 
 
 def test_language_model_heads_get_no_hook():

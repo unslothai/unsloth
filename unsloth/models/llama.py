@@ -439,20 +439,30 @@ def _cast_inputs_to_weight_dtype(module, args):
     return (x.to(weight.dtype), *args[1:])
 
 
-def _match_input_dtype(module) -> None:
-    """A saved copy promoted to float32 still gets float16 hidden states. Training autocast hides that; a plain
-    call (scoring with a trained or reloaded reward model) raised "mat1 and mat2 to have the same dtype"."""
-    if _cast_inputs_to_weight_dtype not in module._forward_pre_hooks.values():
-        module.register_forward_pre_hook(_cast_inputs_to_weight_dtype)
+def _match_promoted_copies(model) -> None:
+    """A saved copy (reward / classifier head) promoted to float32 still gets float16 hidden states. Training
+    autocast hides that; a plain call (scoring with a trained or reloaded reward model) raised "mat1 and mat2 to
+    have the same dtype". The fused losses skip an lm_head with hooks, and its callers cast for it."""
+    get_output_head = getattr(model, "get_output_embeddings", None)
+    output_head = get_output_head() if callable(get_output_head) else None
+    for module in model.modules():
+        if not isinstance(module, ModulesToSaveWrapper) or module is output_head:
+            continue
+        if not any(p.dtype == torch.float16 for p in module.original_module.parameters()):
+            continue
+        for copy in module.modules_to_save.values():
+            if (
+                not isinstance(copy, torch.nn.Embedding)
+                and any(p.dtype == torch.float32 for p in copy.parameters())
+                and _cast_inputs_to_weight_dtype not in copy._forward_pre_hooks.values()
+            ):
+                copy.register_forward_pre_hook(_cast_inputs_to_weight_dtype)
 
 
 def _unfreeze_modules_to_save(model) -> None:
     """Re-train each ModulesToSaveWrapper's active copy, as PEFT and FastModel do: kbit prep
     froze it, so a reloaded adapter dropped embed_tokens / lm_head and resume_from_checkpoint
     failed (#3108). Dtype only, never device."""
-    # The fused losses skip an lm_head with hooks, and its callers cast for it.
-    get_output_head = getattr(model, "get_output_embeddings", None)
-    output_head = get_output_head() if callable(get_output_head) else None
     for module in model.modules():
         if not isinstance(module, ModulesToSaveWrapper) or getattr(
             module, "disable_adapters", False
@@ -470,10 +480,9 @@ def _unfreeze_modules_to_save(model) -> None:
             # Any param, not .weight (a saved block has none); fp16 must train in fp32 (#1200).
             if any(p.dtype == torch.float16 for p in trainable.parameters()):
                 trainable.to(dtype = torch.float32)
-                if module is not output_head and not isinstance(trainable, torch.nn.Embedding):
-                    _match_input_dtype(trainable)
             trainable.requires_grad_(True)
         module.original_module.requires_grad_(False)
+    _match_promoted_copies(model)
 
 
 def _norm_modules_to_save(model, name) -> bool:

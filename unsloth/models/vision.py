@@ -5402,6 +5402,7 @@ class FastBaseModel:
             load_in_4bit, load_in_8bit = _checked_4bit, _checked_8bit
         from .modelopt_fp8 import (
             keep_fp8_scale_names_on_save,
+            keep_task_heads_out_of_bnb,
             keep_task_heads_unquantized,
             modelopt_planner_quantization_config,
             modelopt_rewritten,
@@ -5411,6 +5412,7 @@ class FastBaseModel:
         _modelopt_rewritten = modelopt_rewritten(auto_config)
         if _modelopt_rewritten:
             keep_task_heads_unquantized(auto_config, auto_model, model_class)
+        keep_task_heads_out_of_bnb(auto_config, auto_model, model_class)
         pop_modelopt_key_mapping(auto_config, kwargs, model_class)
         # Correct UNSLOTH_MODEL_NAME's bnb tokens now the effective bnb state is known (the per-load env was built before remap/disable). gpt-oss only.
         sync_unsloth_model_name_bnb_flags(
@@ -7741,6 +7743,9 @@ class FastBaseModel:
             float32_mixed_precision = float32_mixed_precision,
             patch_modules_to_save = True,
         )
+        from .llama import _match_promoted_copies
+
+        _match_promoted_copies(model)
         freeze_peft_variant_weights(model)
         if full_finetuning:
             # prepare_model_for_training re-enabled every parameter, a kept wrapper's siblings too.
