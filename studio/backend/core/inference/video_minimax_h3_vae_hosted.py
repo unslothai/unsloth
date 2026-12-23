@@ -47,17 +47,32 @@ def h3_hosted_vae_enabled() -> bool:
 
 
 def _snapshots(repo: str) -> Iterator[Path]:
+    """Every cached snapshot, ``refs/main`` first: an older one still holds its files after the ref moves on."""
     from huggingface_hub import constants
 
     from .diffusion import hub_cache_dir
     from .diffusion_families import _cached_revisions
 
     for root in dict.fromkeys((str(hub_cache_dir()), str(constants.HF_HUB_CACHE))):
-        yield from _cached_revisions(Path(root), repo)
+        older = Path(root) / f"models--{repo.replace('/', '--')}" / "snapshots"
+        yield from dict.fromkeys((*_cached_revisions(Path(root), repo), *sorted(older.glob("*"))))
 
 
-def h3_hosted_vae_cached(source: tuple[str, str]) -> bool:
-    return any((snapshot / source[1]).is_file() for snapshot in _snapshots(source[0]))
+def _is_expected(path: Any) -> bool:
+    from .diffusion_dense_twins import tensor_digest
+    try:
+        return os.path.getsize(path) == _BYTES and tensor_digest([path]) == _LAYOUT
+    except Exception:  # noqa: BLE001 -- an unreadable file is not the expected one
+        return False
+
+
+def _cached_copies(source: tuple[str, str]) -> list[Path]:
+    return [p for p in (snap / source[1] for snap in _snapshots(source[0])) if p.is_file()]
+
+
+def h3_hosted_vae_path(source: tuple[str, str]) -> Optional[str]:
+    """The checked hosted file on disk, or None."""
+    return next((str(p) for p in _cached_copies(source) if _is_expected(p)), None)
 
 
 def h3_released_vae_cached(base: str) -> bool:
@@ -97,9 +112,10 @@ def h3_hosted_vae_source(
     ):
         return None
     source = (h3_component_source(H3_VIDEO_VAE), H3_VIDEO_VAE)
-    if h3_hosted_vae_cached(source):
+    if h3_hosted_vae_path(source):
         return source
-    if local_files_only or h3_released_vae_cached(base):
+    # The Hub client returns a damaged copy as it is, so the load would fall back after the plan promised otherwise.
+    if local_files_only or _cached_copies(source) or h3_released_vae_cached(base):
         return None
     return source
 
@@ -144,10 +160,35 @@ def _join(parts: list, dtype: Any) -> Any:
     return out
 
 
+def h3_hosted_vae_files(source: Optional[tuple[str, str]], api: Any) -> list[tuple[str, int]]:
+    """``[(filename, size)]`` when the expected file is on disk or listed on the Hub, else []."""
+    if source is None:
+        return []
+    if h3_hosted_vae_path(source):
+        return [(source[1], _BYTES)]
+    try:
+        info = api.model_info(source[0], files_metadata = True)
+    except Exception:  # noqa: BLE001 -- an unavailable file keeps the released shards
+        return []
+    return [
+        (s.rfilename, _BYTES)
+        for s in (info.siblings or [])
+        if s.rfilename == source[1] and getattr(s, "size", None) == _BYTES
+    ]
+
+
 def check_h3_hosted_vae(path: str) -> None:
-    from .diffusion_dense_twins import tensor_digest
-    if os.path.getsize(path) != _BYTES or tensor_digest([path]) != _LAYOUT:
+    if not _is_expected(path):
         raise ValueError(f"'{os.path.basename(path)}' is not the expected MiniMax-H3 video VAE")
+
+
+def _reader(path: str) -> dict[str, str]:
+    """The backend this load gives diffusers' own shards (pread on DGX Spark, where mmap is 20x slower)."""
+    from safetensors import safe_open
+    from .safetensors_pread import _backend_for, _supports_backend
+
+    pread = _supports_backend(safe_open) and _backend_for(path, diffusers = True) == "pread"
+    return {"backend": "pread"} if pread else {}
 
 
 def load_h3_hosted_vae(
@@ -161,20 +202,21 @@ def load_h3_hosted_vae(
     import torch
     from accelerate import init_empty_weights
     from diffusers import AutoencoderKLMiniMaxH3
-    from safetensors.torch import load_file
+    from safetensors import safe_open
 
     with init_empty_weights():
         vae = AutoencoderKLMiniMaxH3.from_config(config)
-    stored = load_file(path)
+    heads = int(vae.config.decoder_num_attention_heads)
     pinned = set(getattr(type(vae), "_keep_in_fp32_modules", None) or ())
     state = {}
-    for key, parts in h3_native_vae_parts(
-        stored, int(vae.config.decoder_num_attention_heads)
-    ).items():
-        # diffusers' own rule for _keep_in_fp32_modules
-        to = torch.float32 if pinned.intersection(key.split(".")) else dtype
-        state[key] = _join(parts, to)
-    del stored
+    with safe_open(path, framework = "pt", **_reader(path)) as stored:
+        for native in stored.keys():
+            for key, parts in h3_native_vae_parts(
+                {native: stored.get_tensor(native)}, heads
+            ).items():
+                # diffusers' own rule for _keep_in_fp32_modules
+                to = torch.float32 if pinned.intersection(key.split(".")) else dtype
+                state[key] = _join(parts, to)
     vae.load_state_dict(state, strict = True, assign = True)
     vae.requires_grad_(False)
     vae.eval()

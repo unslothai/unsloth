@@ -9588,7 +9588,7 @@ class VideoBackend:
                 kwargs.get("hf_token"),
                 local_files_only = local_files_only,
             )
-            from .video_minimax_h3_vae_hosted import h3_hosted_vae_cached, h3_hosted_vae_source
+            from .video_minimax_h3_vae_hosted import h3_hosted_vae_path, h3_hosted_vae_source
 
             h3_vae = h3_hosted_vae_source(fam, kind, base, local_files_only = local_files_only)
             # Resolved once so the progress plan and the fetch name the same files.
@@ -9822,7 +9822,7 @@ class VideoBackend:
             # Only a listed or cached file may replace the released VAE shards in the base pull below.
             wants_h3_vae = h3_vae is not None and (
                 any(role.startswith(f"{_FETCH_H3_VAE}:") for role in planned_files)
-                or h3_hosted_vae_cached(h3_vae)
+                or h3_hosted_vae_path(h3_vae) is not None
             )
 
             def _fetch_hosted_vae(event: threading.Event) -> Optional[str]:
@@ -11619,18 +11619,8 @@ class VideoBackend:
 
     @staticmethod
     def _h3_vae_hub_files(source: Optional[tuple[str, str]], api: Any) -> list[tuple[str, int]]:
-        """``[(filename, size)]`` of the hosted video VAE when the Hub lists it, else []."""
-        if source is None:
-            return []
-        try:
-            info = hub_reachability.always_asked(api).model_info(source[0], files_metadata = True)
-        except Exception:  # noqa: BLE001 -- an unavailable file keeps the released shards
-            return []
-        return [
-            (s.rfilename, int(s.size))
-            for s in (info.siblings or [])
-            if s.rfilename == source[1] and getattr(s, "size", None)
-        ]
+        from .video_minimax_h3_vae_hosted import h3_hosted_vae_files
+        return h3_hosted_vae_files(source, hub_reachability.always_asked(api))
 
     def _fetch_h3_hosted_vae(
         self,
@@ -11643,8 +11633,11 @@ class VideoBackend:
         """Path of the hosted video VAE, on disk and checked; None keeps the released shards in the base pull."""
         from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 
-        from .video_minimax_h3_vae_hosted import check_h3_hosted_vae
+        from .video_minimax_h3_vae_hosted import check_h3_hosted_vae, h3_hosted_vae_path
 
+        cached = h3_hosted_vae_path(source)
+        if cached:
+            return cached
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         try:
             path = hf_hub_download_with_xet_fallback(
@@ -12606,12 +12599,16 @@ class VideoBackend:
             )
             if h3_te_repo:
                 total += add(h3_te_repo, h3_te_files)
-            from .video_minimax_h3_vae_hosted import h3_hosted_vae_source
+            from .video_minimax_h3_vae_hosted import h3_hosted_vae_path, h3_hosted_vae_source
 
             h3_vae = h3_hosted_vae_source(fam, kind, base)
             h3_vae_files = self._h3_vae_hub_files(h3_vae, api)
             if h3_vae_files:
                 total += add(h3_vae[0], h3_vae_files)
+                where = located[h3_vae[0]]
+                if where[h3_vae[1]][0] is None and h3_hosted_vae_path(h3_vae):
+                    # Read in place from an older snapshot.
+                    where[h3_vae[1]] = ("live", where[h3_vae[1]][1])
             if base and not Path(base).expanduser().exists():
                 listing = _video_listing_repo(base)
                 info = listings.info(listing)
@@ -16929,6 +16926,11 @@ class VideoBackend:
                 logger.warning(
                     "video.h3_hosted_vae: %s; loading the released fp32 VAE instead", exc
                 )
+                if _base_local_dir and offline_sources.get("vae") == _base_local_dir:
+                    # That folder was staged without the shards.
+                    offline_sources["vae"] = fetch_base
+                    if _base_fetch_revision:
+                        component_revisions["vae"] = _base_fetch_revision
             stop_check()
         # Strict: diffusers logs a failed component and registers None, which then fails at the first render.
         from .diffusion_component_fetch import load_components_strict

@@ -28,6 +28,7 @@ SHARDS = [f"vae/diffusion_pytorch_model-0000{i}-of-00003.safetensors" for i in (
 SHARD_BYTES = (5_055_640_024, 4_961_100_384, 398_811_096)
 VAE_BYTES = 5_207_808_496
 COMMIT = "a" * 40
+NEWER = "b" * 40
 
 
 @pytest.fixture(autouse = True)
@@ -149,6 +150,34 @@ def test_an_unlisted_file_keeps_the_released_shards(monkeypatch):
     assert _planned_vae_files(_plan()) == {(MIRROR, n) for n in SHARDS}
 
 
+def _expect(monkeypatch, path: Path) -> None:
+    """The tiny file stands for the hosted one."""
+    from core.inference import video_minimax_h3_vae_hosted as hosted
+    from core.inference.diffusion_dense_twins import tensor_digest
+
+    monkeypatch.setattr(hosted, "_BYTES", path.stat().st_size)
+    monkeypatch.setattr(hosted, "_LAYOUT", tensor_digest([path]))
+    monkeypatch.setattr(sys.modules[__name__], "VAE_BYTES", path.stat().st_size)
+
+
+def _cache_hosted(monkeypatch, root: Path) -> Path:
+    import torch
+    from safetensors.torch import save_file
+
+    path = _cache(root, VAE_REPO, VAE_FILE)
+    save_file({"w": torch.zeros(2)}, path)
+    _expect(monkeypatch, path)
+    return path
+
+
+def _move_main(root: Path, repo: str) -> None:
+    """Another file was fetched from a newer commit."""
+    _cache(root, repo, "README.md")
+    folder = root / f"models--{repo.replace('/', '--')}"
+    (folder / "snapshots" / NEWER).mkdir()
+    (folder / "refs" / "main").write_text(NEWER)
+
+
 def _source(**kw):
     from core.inference.video_minimax_h3_vae_hosted import h3_hosted_vae_source
     args = {"fam": detect_video_family(BASE), "kind": "pipeline", "base": BASE, **kw}
@@ -169,11 +198,47 @@ def test_a_partial_shard_set_does_not_count(fresh_install):
 
 
 @pytest.mark.parametrize("root", ["hub", "other"])
-def test_a_cached_hosted_file_is_used_offline_and_beside_the_shards(fresh_install, root):
+def test_a_cached_hosted_file_is_used_offline_and_beside_the_shards(
+    monkeypatch, fresh_install, root
+):
     assert _source(local_files_only = True) is None
     _cache_released_vae(fresh_install / "hub", MIRROR)
-    _cache(fresh_install / root, VAE_REPO, VAE_FILE)
+    _cache_hosted(monkeypatch, fresh_install / root)
     assert _source() == _source(local_files_only = True) == (VAE_REPO, VAE_FILE)
+
+
+def test_released_shards_of_an_older_snapshot_are_kept(fresh_install):
+    _cache_released_vae(fresh_install / "hub", MIRROR)
+    _move_main(fresh_install / "hub", MIRROR)
+    assert _source() is None
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_a_hosted_file_of_an_older_snapshot_is_read_in_place(monkeypatch, fresh_install, offline):
+    """The GGUF repo gets new quants, and fetching one moves refs/main."""
+    path = _cache_hosted(monkeypatch, fresh_install / "hub")
+    _move_main(fresh_install / "hub", VAE_REPO)
+    _hub(monkeypatch)
+    assert _source(local_files_only = offline) == (VAE_REPO, VAE_FILE)
+    monkeypatch.setattr(
+        "utils.hf_xet_fallback.hf_hub_download_with_xet_fallback",
+        lambda *a, **k: pytest.fail("asked the Hub"),
+    )
+    got = VideoBackend()._fetch_h3_hosted_vae((VAE_REPO, VAE_FILE), None, local_files_only = offline)
+    assert Path(got) == path
+    assert _planned_vae_files(_plan()) == set()
+
+
+def test_a_damaged_hosted_file_on_disk_plans_the_released_shards(monkeypatch, fresh_install):
+    _hub(monkeypatch)
+    _cache(fresh_install / "hub", VAE_REPO, VAE_FILE, "cut off")
+    assert _planned_vae_files(_plan()) == {(MIRROR, n) for n in SHARDS}
+
+
+def test_a_replaced_hosted_file_is_not_downloaded(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "VAE_BYTES", VAE_BYTES + 64)
+    _hub(monkeypatch)
+    assert _planned_vae_files(_plan()) == {(MIRROR, n) for n in SHARDS}
 
 
 def test_only_the_release_the_file_was_made_from(monkeypatch):
@@ -260,13 +325,36 @@ def test_the_hosted_file_gives_the_released_vae(release, tmp_path, dtype):
     assert (a - b).norm() / b.norm() < 0.02
 
 
-def _expect(monkeypatch, path: Path) -> None:
-    """The tiny file stands for the hosted one."""
-    from core.inference import video_minimax_h3_vae_hosted as hosted
-    from core.inference.diffusion_dense_twins import tensor_digest
+@pytest.mark.parametrize("integrated", [True, False])
+def test_the_hosted_file_is_read_like_the_released_shards(
+    monkeypatch, release, tmp_path, integrated
+):
+    import safetensors
+    import torch
 
-    monkeypatch.setattr(hosted, "_BYTES", path.stat().st_size)
-    monkeypatch.setattr(hosted, "_LAYOUT", tensor_digest([path]))
+    from core.inference.safetensors_pread import _supports_backend, pread_safetensors
+    from core.inference.video_minimax_h3_vae_hosted import load_h3_hosted_vae
+
+    if not _supports_backend(safetensors.safe_open):
+        pytest.skip("this safetensors has no backend keyword")
+    monkeypatch.delenv("UNSLOTH_SAFETENSORS_PREAD", raising = False)
+    path = str(_write_hosted(release, tmp_path / "v.safetensors"))
+    config = json.loads((release / "vae" / "config.json").read_text())
+    want = load_h3_hosted_vae(path, config, torch.bfloat16).state_dict()
+    backends: list = []
+    real = safetensors.safe_open
+
+    def spy(name, *a, **k):
+        if str(name) == path:
+            backends.append(k.get("backend"))
+        return real(name, *a, **k)
+
+    spy.__wrapped__ = real
+    monkeypatch.setattr(safetensors, "safe_open", spy)
+    with pread_safetensors(integrated_cuda = integrated):
+        got = load_h3_hosted_vae(path, config, torch.bfloat16).state_dict()
+    assert backends[-1] == ("pread" if integrated else None)
+    assert all(torch.equal(got[n], t) for n, t in want.items())
 
 
 def _run_load(monkeypatch, release: Path, tmp_path: Path, hosted_file: Path) -> tuple:
@@ -304,6 +392,44 @@ def _run_load(monkeypatch, release: Path, tmp_path: Path, hosted_file: Path) -> 
         _load_token = 7,
     )
     return backend, fetched, staged
+
+
+def test_a_failure_inside_the_load_reads_the_released_vae_from_the_hub(
+    monkeypatch, release, tmp_path
+):
+    """The staged folder has no shards: the component goes back to the repo it was staged from."""
+    from core.inference import diffusion_component_fetch as fetch
+    from core.inference import video_minimax_h3_vae_hosted as hosted_mod
+
+    hosted = _write_hosted(release, tmp_path / "hosted" / "v.safetensors")
+    _expect(monkeypatch, hosted)
+
+    def broken(*_a, **_k):
+        raise ValueError("unreadable")
+
+    seen: dict = {}
+    real = fetch.load_components_strict
+
+    def load(pipe, **kw):
+        assert getattr(pipe, "vae", None) is None
+        sources = dict(kw["pretrained_model_name_or_path"])
+        seen["vae"] = sources["vae"]
+        sources["vae"] = str(release)
+        kw["pretrained_model_name_or_path"] = sources
+        kw.pop("revision", None)
+        return real(pipe, **kw)
+
+    monkeypatch.setattr(hosted_mod, "load_h3_hosted_vae", broken)
+    monkeypatch.setattr(fetch, "load_components_strict", load)
+    monkeypatch.setattr(
+        video_mod,
+        "_h3_mirrored_component_sources",
+        lambda pipe, *a, staged_dir = None, **k: {"vae": staged_dir},
+    )
+    backend, _fetched, _staged = _run_load(monkeypatch, release, tmp_path, hosted)
+    assert backend._state is not None, getattr(backend._loading, "error", None)
+    assert seen["vae"] == MIRROR
+    assert backend._state.pipe.vae is not None
 
 
 def test_the_load_reads_the_hosted_vae_and_no_shards(monkeypatch, release, tmp_path):
