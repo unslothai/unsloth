@@ -168,6 +168,7 @@ def _subjects(text: str) -> list[str]:
 
 
 def _later_about(reserved: list[int], texts: dict[int, str]) -> dict[int, list[int]]:
+    """For each reserved request the later ones on its subject, newest first."""
     subjects = {index: _subjects(texts[index]) for index in sorted(texts, reverse = True)}
     uses = Counter(word for words in subjects.values() for word in set(words))
     most = max(3, len(subjects) // 4)
@@ -176,6 +177,7 @@ def _later_about(reserved: list[int], texts: dict[int, str]) -> dict[int, list[i
         words = subjects[request]
         found[request] = []
         for index, others in subjects.items():
+            # Said again: what came before that no longer changes it.
             if index <= request or texts[index] == texts[request]:
                 break
             shared = {word for word in set(words) & set(others) if uses[word] <= most}
@@ -328,6 +330,7 @@ def _pick(
     needs: dict[int, list[int]] = {}
     owed: list[int] = []
     for i, later in _later_about(unit, {i: entries[i][0] for i in unit + recent}).items():
+        # A question may only ask about the subject, so the newest other request counts too.
         newest = later[:1] + [j for j in later if not _ASKS.search(entries[j][0])][:1]
         if _item(i)[0] in chosen:
             owed += newest
@@ -771,6 +774,7 @@ def _with_block(
         )
     )
     if prior:
+        # Client resubmissions can span many epochs. Rank their updates alongside fresh ones.
         items = _recap(
             prior + items,
             max_tokens = budget,
@@ -789,6 +793,7 @@ def _with_block(
 def fit_keeping_requests(
     fit: Callable[..., tuple[list[dict], Optional[dict[str, Any]]]], messages: list[dict], **kwargs
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
+    """``fit`` only drops turns; what the user said in them stays in the system turn."""
     count_tokens = kwargs["count_tokens"]
     estimate_message = kwargs.get("estimate_message") or estimate_message_tokens
     prompt_target = prompt_budget(kwargs["context_length"], kwargs.get("max_tokens"))
@@ -816,7 +821,7 @@ def fit_keeping_requests(
         )
         if truncated and truncated["fits"]:
             return kept_with(shorter), truncated
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 -- e.g. a template without a system role
         logger.warning("Keeping the dropped requests failed", exc_info = True)
     return fitted, truncation
 
