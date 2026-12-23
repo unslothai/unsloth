@@ -35,11 +35,15 @@ def _claude_desktop_config() -> Path:
     folders = [_app_data("Claude")]
     if sys.platform == "win32":
         local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-        # The order Claude picks its own data folder in; files it moved away from can stay behind.
+        # The claude.ai download, then the Microsoft Store build.
+        packages = ("Claude_pzs8sxrjxfjjc", "AnthropicPBC.Claude_fnn82j28hfe8t")
+        moved = [local / "Claude-Data" / package for package in packages]
         folders[:0] = [
-            local / "Claude-Data" / "Claude_pzs8sxrjxfjjc",
-            local / "Packages" / "Claude_pzs8sxrjxfjjc" / "LocalCache" / "Roaming" / "Claude",
+            local / "Packages" / package / "LocalCache" / "Roaming" / "Claude"
+            for package in packages
         ]
+        # Once Claude has moved to Claude-Data it ignores the older files left behind.
+        folders = [folder for folder in moved if os.path.isdir(folder)] or folders
     paths = [folder / "claude_desktop_config.json" for folder in folders]
     return next((path for path in paths if os.path.isfile(path)), paths[-1])
 
