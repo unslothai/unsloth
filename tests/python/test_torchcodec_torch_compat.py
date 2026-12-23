@@ -125,6 +125,9 @@ _GUARD_CASES += [
     (torch_version, codec_version, ("torchcodec>=0.12.0",), ("unsloth[audio-torch",))
     for torch_version in ("2.12.1+cu130", "2.13.0")
     for codec_version in ("0.11.1", "0.10.0")
+] + [
+    # No torchcodec is published on the cu135 index.
+    ("2.16.0+cu135", "0.11.1", ("whl/cu134 ", "torchcodec>=0.12.0"), ("whl/cu135",)),
 ]
 
 
