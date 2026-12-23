@@ -842,6 +842,48 @@ def test_preference_reads_late_reasoning_from_json(tmp_path):
     assert "Json" not in str(kto.features) and "Json" not in str(dpo.features)
 
 
+@pytest.mark.parametrize("key", ["reasoning_content", "thinking", "reasoning"])
+@pytest.mark.parametrize("side", ["chosen", "rejected"])
+def test_preference_shared_history_may_have_reasoning_on_one_side(key, side):
+    user = {"role": "user", "content": "2+2?"}
+    reply = {"role": "assistant", "content": "4"}
+    again = {"role": "user", "content": "Sure?"}
+    pair = {
+        name: [user, reply, again, {"role": "assistant", "content": text}]
+        for name, text in (("chosen", "Yes"), ("rejected", "No"))
+    }
+    pair[side][1] = dict(reply, **{key: "Two pairs make four"})
+    row = _pref().build_preference_dataset(_dataset([pair]), "dpo")[0][0]
+    assert [m["content"] for m in row["prompt"]] == ["2+2?", "4", "Sure?"]
+    assert row["prompt"][1]["reasoning_content"] == "Two pairs make four"
+    assert [m["content"] for m in row["chosen"]] == ["Yes"]
+    assert [m["content"] for m in row["rejected"]] == ["No"]
+    # Two different reasonings stay a difference, and so does one with the same final reply.
+    other = {name: list(turns) for name, turns in pair.items()}
+    other["rejected" if side == "chosen" else "chosen"][1] = dict(reply, **{key: "A guess"})
+    pair["rejected"][-1] = pair["chosen"][-1]
+    for row in _pref().build_preference_dataset(_dataset([other, pair]), "dpo")[0]:
+        assert len(row["prompt"]) == 1 and row["chosen"] != row["rejected"]
+
+
+@pytest.mark.parametrize("both_call", [True, False])
+def test_preference_shared_call_may_have_reasoning_on_one_side(both_call):
+    user = {"role": "user", "content": "Refund order 71"}
+    call = {"role": "assistant", "content": "", "tool_calls": [_call("refund", {"order": 71})]}
+    turn = call if both_call else {"role": "assistant", "content": ""}
+    result = {"role": "tool", "content": "ok"}
+    done, no = ({"role": "assistant", "content": text} for text in ("Done", "No"))
+    pair = {
+        "chosen": [user, dict(call, reasoning = "It is late"), result, done],
+        "rejected": [user, turn, result, no],
+    }
+    row = _pref().build_preference_dataset(_dataset([pair]), "dpo")[0][0]
+    assert len(row["prompt"]) == (3 if both_call else 1)
+    asked = (row["prompt"] + row["chosen"])[1]
+    assert asked["reasoning_content"] == "It is late"
+    assert asked["tool_calls"][0]["function"]["name"] == "refund"
+
+
 def _reasoning_tokenizer(name):
     from ._chat_template_fixtures import byte_level_tokenizer
 
@@ -962,8 +1004,10 @@ def test_reasoning_is_read_once_and_only_from_text():
     assert messages([{**inline, "thinking": "Add them"}]) == [inline]
     assert messages([{**inline, "reasoning_content": "Add them"}]) == [inline]
     plain = {"role": "assistant", "content": "4"}
-    for value in (None, "", 7, ["Add them"], {"text": "Add them"}):
+    for value in (None, "", " ", 7, ["Add them"], {"text": "Add them"}):
         assert messages([{**plain, "thinking": value, "reasoning": value}]) == [plain]
+    kept = {**plain, "reasoning_content": "Add them", "thinking": "Add them"}
+    assert messages([{**plain, "reasoning_content": " ", "reasoning": "Add them"}]) == [kept]
     user = {"role": "user", "content": "2+2?"}
     assert messages([{**user, "thinking": "Add them"}]) == [user]
 
