@@ -1251,6 +1251,9 @@ export const es419 = {
     unifiedTightFit: "Ajuste justo",
     unifiedTightFitHint:
       "Puede cargarse con un contexto más corto o funcionar más lento en esta computadora.",
+    unifiedTooLarge: "Demasiado grande para esta computadora",
+    unifiedTooLargeHint:
+      "Necesita más memoria de la que tiene esta computadora. Una parte se leería del SSD y las respuestas serían lentas. Elige una versión más pequeña.",
     residentToRun: "para ejecutar",
     residentToRunHint:
       "Memoria de GPU que la comprobación de carga requiere durante la ejecución",
