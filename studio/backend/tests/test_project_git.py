@@ -620,6 +620,17 @@ def test_a_repository_without_commits(repo):
     assert not fresh.commit("Start", None, *fresh.sees("head"))["undoable"]
 
 
+def test_a_failed_version_probe_is_asked_again(repo, monkeypatch):
+    def slow(*args, **kwargs):
+        raise subprocess.TimeoutExpired("git", 10)
+
+    project_git._probed_version.cache_clear()
+    with monkeypatch.context() as patched:
+        patched.setattr(project_git.subprocess, "run", slow)
+        refused("unsupported", open_repo, repo.path)
+    assert open_repo(repo.path).root == os.path.realpath(repo.path)
+
+
 def test_a_worktree_is_made_beside_the_repository_and_removed_when_clean(repo, clone):
     repo.write(a_txt = "stays here")
     made = Checkout(repo.add_worktree("feature/one")["path"])

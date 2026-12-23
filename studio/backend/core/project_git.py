@@ -200,18 +200,22 @@ def _layout(root: str) -> Optional[tuple[str, str]]:
 
 
 @functools.lru_cache(maxsize = 4)
-def _version(git: str) -> tuple:
-    try:
-        out = subprocess.run(
-            [git, "version"],
-            capture_output = True,
-            timeout = 10,
-            creationflags = project_files._CREATE_NO_WINDOW if os.name == "nt" else 0,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return ()
+def _probed_version(git: str) -> tuple:
+    out = subprocess.run(
+        [git, "version"],
+        capture_output = True,
+        timeout = 10,
+        creationflags = project_files._CREATE_NO_WINDOW if os.name == "nt" else 0,
+    ).stdout
     found = re.search(rb"(\d+)\.(\d+)", out)
     return (int(found[1]), int(found[2])) if found else ()
+
+
+def _version(git: str) -> tuple:
+    try:
+        return _probed_version(git)
+    except (OSError, subprocess.SubprocessError):
+        return ()
 
 
 def _stop(process: subprocess.Popen) -> None:
