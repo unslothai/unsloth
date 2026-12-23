@@ -7345,6 +7345,15 @@ class FastBaseModel:
                     target_modules = expert_regex
                 _target_modules_auto_regex = True
                 _target_modules_from_explicit_list = True
+            else:
+                try:
+                    from unsloth_zoo.peft_utils import exclude_token_selectors
+                except ImportError:  # older unsloth_zoo
+                    pass
+                else:
+                    kwargs["exclude_modules"] = exclude_token_selectors(
+                        model, target_modules, target_modules, kwargs.get("exclude_modules")
+                    )
 
         if hasattr(model, "vllm_engine"):
             if (
