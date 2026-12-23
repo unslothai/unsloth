@@ -241,6 +241,31 @@ def test_a_refused_get_peft_model_keeps_the_adapter(base_dir, tmp_path, other, e
     torch.testing.assert_close(_encode(_add_lora(model)), want, atol = 1e-5, rtol = 1e-5)
 
 
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_continued_pissa_adapter_reloads(base_dir, tmp_path, refused):
+    options = dict(r = 4, target_modules = ["query", "value"], lora_alpha = 8)
+    model = FastSentenceTransformer.get_peft_model(
+        _load(base_dir), init_lora_weights = "pissa", **options
+    )
+    from unsloth.models._utils import snapshot_residual_lora_init
+
+    snapshot_residual_lora_init(model[0].auto_model, "pissa")  # as the decoder route does
+    _fill(model)
+    want = _encode(model)
+    if refused:
+        with pytest.raises(TypeError):
+            FastSentenceTransformer.get_peft_model(model, **{**options, "r": 2})
+        with pytest.raises(TypeError):
+            FastSentenceTransformer.get_peft_model(model, **{**options, "target_modules": ["key"]})
+    else:
+        FastSentenceTransformer.get_peft_model(model, **options)
+    torch.testing.assert_close(_encode(model), want, atol = 1e-5, rtol = 1e-5)
+    folder = str(tmp_path / "lora")
+    model.save_pretrained(folder)
+    torch.testing.assert_close(_encode(_load(folder)), want, atol = 1e-4, rtol = 1e-4)
+    assert sum(hasattr(m, "_unsloth_initial_lora") for m in model.modules()) == 2
+
+
 def test_get_peft_model_compares_the_alpha_pattern(base_dir):
     options = dict(r = 4, target_modules = ["query", "value"], lora_alpha = 8)
     pattern = {"query": 32}

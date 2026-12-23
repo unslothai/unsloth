@@ -745,7 +745,25 @@ def _continue_from_adapter(get_peft_model):
         state = get_peft_model_state_dict(encoder, adapter_name = name)
         state = {k: v.detach().clone() for k, v in state.items()}
         scaling = _lora_scaling(encoder, name)
-        # The other initializers also rewrite the base.
+        # The other initializers would rewrite the base again; saves still need the original one and its factors.
+        initializer = config.init_lora_weights
+        initial = {
+            n: m._unsloth_initial_lora
+            for n, m in encoder.named_modules()
+            if hasattr(m, "_unsloth_initial_lora")
+        }
+        converts_on_save = getattr(encoder, "_unsloth_residual_save", False)
+
+        def restore(peft_model):
+            adapter_name = peft_model.active_adapter
+            set_peft_model_state_dict(peft_model, state, adapter_name = adapter_name)
+            peft_model.peft_config[adapter_name].init_lora_weights = initializer
+            for n, factors in initial.items():
+                peft_model.get_submodule(n)._unsloth_initial_lora = factors
+            if converts_on_save:
+                from ._utils import save_lora_relative_to_original_base
+                save_lora_relative_to_original_base(peft_model)
+
         wanted["init_lora_weights"] = config.init_lora_weights = True
         _bare_encoder(model[0])
         try:
@@ -757,10 +775,10 @@ def _continue_from_adapter(get_peft_model):
                 )
             if _lora_scaling(model[0].auto_model, model[0].auto_model.active_adapter) != scaling:
                 _refuse_other_lora("alpha_pattern scales some modules differently")
-            set_peft_model_state_dict(model[0].auto_model, state)
+            restore(model[0].auto_model)
         except BaseException:
             old = peft_get_peft_model(_bare_encoder(model[0]), config, adapter_name = name)
-            set_peft_model_state_dict(old, state, adapter_name = name)
+            restore(old)
             if getattr(model, "_unsloth_fast_encoder", False):
                 _prepare_encoder_lora(old)
             _set_encoder(model[0], old)
