@@ -719,6 +719,7 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     # A CLASS named as diffusers names it: the cache layer matches on type(...).__name__.
     diffusers.FirstBlockCacheConfig = FirstBlockCacheConfig
 
+    monkeypatch.setattr("core.inference.diffusion_sdpa_pin.install", lambda: None)
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     monkeypatch.setattr("core.inference.video.clear_gpu_cache", lambda: None)
@@ -15743,7 +15744,10 @@ def test_h3_replacement_audio_full_selection_agrees_with_no_trim(monkeypatch):
     "filename, offered",
     [
         ("ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf", True),
-        ("ltx-2.5-22b-dev-UD-Q4_K_XL.gguf", False),  # the INT8 build was measured on the distilled DiT only
+        (
+            "ltx-2.5-22b-dev-UD-Q4_K_XL.gguf",
+            False,
+        ),  # the INT8 build was measured on the distilled DiT only
     ],
 )
 def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
@@ -15756,15 +15760,22 @@ def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
     seen: list = []
 
-    def _install(transformer, family, target, *, requested = None, logger = None):
+    def _install(
+        transformer,
+        family,
+        target,
+        *,
+        requested = None,
+        logger = None,
+    ):
         seen.append((family.name, requested))
         return 288
 
     monkeypatch.setattr(diffusion_gguf_w8a8, "install", _install)
-    monkeypatch.setattr(video_ltx25, "load_ltx25_transformer", lambda *_a, **_kw: _FakeTransformer())
     monkeypatch.setattr(
-        autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True}
+        video_ltx25, "load_ltx25_transformer", lambda *_a, **_kw: _FakeTransformer()
     )
+    monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True})
     (tmp_path / filename).write_bytes(b"weights")
     status = VideoBackend().load_pipeline(
         str(tmp_path),

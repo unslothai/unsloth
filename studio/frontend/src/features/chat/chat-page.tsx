@@ -2582,7 +2582,7 @@ function ProjectLanding({
             } as CSSProperties
           }
         >
-          <div className="mx-auto flex w-full max-w-[calc(44rem*var(--ui-space-scale,1))] flex-col pt-[calc(120px*var(--ui-space-scale,1))] pb-14">
+          <div className="mx-auto flex w-full max-w-[calc(44rem*var(--ui-space-scale,1))] flex-col self-start pt-[calc(120px*var(--ui-space-scale,1))] pb-20">
             <div className="mb-12 flex items-center gap-4">
               <span className="flex size-13 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground/80">
                 <HugeiconsIcon
@@ -2666,7 +2666,7 @@ function ProjectLanding({
             {projectTab === "sources" ? (
               <Suspense
                 fallback={
-                  <div className="mt-8 rounded-2xl bg-muted/30 px-6 py-10 text-center text-sm text-muted-foreground">
+                  <div className="mt-8 rounded-2xl bg-muted px-6 py-10 dark:bg-muted/30 text-center text-sm text-muted-foreground">
                     {t("chatPage.project.loadingSources")}
                   </div>
                 }
@@ -2676,7 +2676,7 @@ function ProjectLanding({
             ) : projectTab === "files" ? (
               <Suspense
                 fallback={
-                  <div className="mt-8 rounded-2xl bg-muted/30 px-6 py-10 text-center text-sm text-muted-foreground">
+                  <div className="mt-8 rounded-2xl bg-muted px-6 py-10 dark:bg-muted/30 text-center text-sm text-muted-foreground">
                     {t("chatPage.project.loadingFiles")}
                   </div>
                 }

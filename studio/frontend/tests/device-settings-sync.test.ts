@@ -6,6 +6,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 register("./helpers/tauri-webview-resolver.mjs", import.meta.url);
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
@@ -68,7 +69,8 @@ const { markPending, readPending } = await import(
   "../src/features/settings/lib/client-prefs-pending.ts"
 );
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 1600));
+const elapse = mockElapsedTime();
+const settle = () => elapse(1600);
 
 function freshBrowser() {
   store.clear();
