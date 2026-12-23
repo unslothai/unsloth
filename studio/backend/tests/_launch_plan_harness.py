@@ -620,7 +620,8 @@ def cells(full = None):
     add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_nomark", "pin_oi_lib_off"):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, profile)
-    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "pin_oi_lib_nomark")
+    for profile in ("pin_oi_lib_nomark", "pin_oi_lib_no_keep"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
         add(group, "muse_glimmer_q4kxl", 32, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib_mmqm_off", "pin_oi_lib_nospec"):
