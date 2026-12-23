@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export type { RenderContextUsage } from "./components/context-usage-bar";
+export { attachmentFailure, firstFailedFile } from "./attachment-failure";
 export { validateChatSearch, type ChatSearch } from "./chat-search";
 export {
   BACKGROUND_TAIL_LINES,
@@ -32,6 +33,7 @@ export {
 } from "./api/mcp-servers-api";
 export { broadcastMcpServerChange, subscribeToMcpServerMutationSettlements, trackMcpServerMutation } from "./api/mcp-server-mutation-tracker";
 export { ConnectionStatusLine } from "./connection-row";
+export { addMcpServersToChat } from "./mcp-chat-selection";
 export { argumentsAreBlank, looksLikeCommandLine } from "./mcp-server-form";
 export {
   loadChatPage,
@@ -112,6 +114,8 @@ export {
   pythonToolRunsInStudio,
   useChatActive,
   useInComparePane,
+  useInDetachedChat,
+  useChatShortcutsActive,
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
 export {
@@ -311,7 +315,12 @@ export type {
   SidebarProjectSort,
   SidebarOrganizeBy,
 } from "./stores/sidebar-organization-store";
-export { useChatPreferencesStore } from "./stores/chat-preferences-store";
+export {
+  COMPOSER_POSITION_DEFAULT,
+  isDefaultComposerPosition,
+  useChatPreferencesStore,
+} from "./stores/chat-preferences-store";
+export { newChatsStartTemporary } from "./utils/temporary-chat-default";
 export { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store";
 export {
   SystemPromptEditorDialog,
@@ -329,6 +338,7 @@ export { cloudCompactionTrigger } from "./utils/auto-compaction";
 export { SectionNameDialog } from "./components/section-name-dialog";
 export { removeCustomSectionWithUndo } from "./stores/remove-custom-section";
 export {
+  dropSavedPromptQueueMarks,
   usePromptQueueUI,
   type PromptQueueUIEntry,
   type PromptQueueUIItem,
@@ -367,6 +377,13 @@ export {
   promptQueueActiveItemChanged,
   reorderPromptQueueItems,
 } from "./utils/prompt-queue-reorder";
+export {
+  claimPromptQueue,
+  findSavedPromptQueues,
+  forgetPromptQueues,
+  isPromptQueueTakenOver,
+  savePromptQueues,
+} from "./utils/prompt-queue-storage";
 export {
   PROMPT_QUEUE_DRAG_TYPE,
   hasPendingPromptQueueStart,
@@ -426,8 +443,10 @@ export {
   isDecisionConnection,
   isExternalModelId,
   parseExternalModelId,
+  servesMediaRequests,
 } from "./external-providers";
 export type { ExternalProviderConfig } from "./external-providers";
+export { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
 export {
   externalReasoningTakesEffort,
   getExternalReasoningCapabilities,
@@ -525,7 +544,6 @@ export {
   mcpToolFromProvenance,
 } from "./utils/mcp-tool-name";
 export {
-  PASTED_TEXT_PREVIEW_MAX_CHARS,
   attachmentContentText,
   attachmentsPastedText,
   createPastedTextFile,
@@ -535,13 +553,16 @@ export {
   pasteLongTextAsFile,
   plainPasteStillCounts,
   pastedTextContentBytes,
-  pastedTextContentPreview,
+  pastedTextContentBody,
+  pastedTextOpening,
+  pastedTextTitle,
   pastedTextOf,
-  pastedTextPreview,
   shouldAttachPastedText,
 } from "./utils/pasted-text";
+export { showPasteInBox } from "./utils/show-paste";
 export { insertAtCaret, pasteAsMarkdown, richPasteMarkdown } from "./utils/rich-paste";
 export { useBookmarkedTurnsStore } from "./stores/bookmarked-turns-store";
+export { annotationPlace } from "./utils/annotation-place";
 export {
   type DocumentAnnotation,
   type DocumentAnnotations,
@@ -697,7 +718,7 @@ export {
 } from "./adapters/dictation-outcome";
 export {
   StudioDictationAdapter,
-  cancelActiveStudioDictation,
+  activeStudioDictation,
   isStudioDictationAvailable,
   micRecordsForModel,
   notifyStudioDictationUnavailable,
@@ -730,6 +751,10 @@ export {
 export { ChatSkillsDialog } from "./components/chat-skills-dialog";
 export { ChatAudioUploadMount } from "./components/chat-audio-upload-mount";
 export { useChatAudioUpload } from "./hooks/use-chat-audio-upload";
+export {
+  type RecordingProgress,
+  setRecordingTranscriptTarget,
+} from "./utils/recording-transcript";
 export { currentDictationEntryMode } from "./utils/dictation-entry";
 export {
   SKILL_MENTION_PATTERN,
@@ -767,3 +792,12 @@ export { chatLocalModelOptions } from "./local-model-options";
 export { readLastLocalModelLoad } from "./utils/last-local-model-load";
 export { decideAutoRead } from "./utils/auto-read-aloud";
 export { wantsDownloadManagerStaging } from "./utils/model-download-staging";
+export {
+  askUserChosen,
+  askUserDrafts,
+  askUserOptions,
+  askUserShown,
+  awaitsUserAnswer,
+  markAskUserLiteralReply,
+  takeAskUserLiteralReply,
+} from "./utils/ask-user";

@@ -35,6 +35,7 @@ holds every row mounted). Structure only, never a timing:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -201,9 +202,11 @@ SPACER_EQUATIONS = """() => ({
   increment: document.querySelector('[data-thread-spacer="top"]').style.counterIncrement,
 })"""
 
-EQUATIONS_BEFORE = """(first) => [...document.querySelectorAll('[data-role]')]
-  .slice(0, first - 1)
-  .reduce((sum, row) => sum + row.querySelectorAll('.eqn-num').length, 0)"""
+EQUATIONS_PER_ROW = """() => [...document.querySelectorAll('[data-role]')]
+  .map((row) => row.querySelectorAll('.eqn-num').length)"""
+
+MOUNTED_PROMPTS = """() => document.querySelectorAll('[data-role="user"]').length"""
+NO_PROMPT = "the window at the tail left out the prompt its reply answers"
 
 JUMP = """(top) => {
   const viewport = window.__threadWeight.viewport();
@@ -285,6 +288,11 @@ def open_thread(
     )
     page.goto(f"{BASE}/smoke-thread-weight.html?{query}", wait_until = "load")
     page.wait_for_function("() => window.__threadWeight !== undefined", timeout = 120_000)
+    seed_thread(page, messages, windowed = windowed, seed = seed)
+    return page, errors
+
+
+def seed_thread(page, messages: int, *, windowed: bool, seed: dict) -> None:
     page.evaluate("([n, o]) => window.__threadWeight.seed(n, o)", [messages, seed])
     page.wait_for_function(
         "(n) => window.__threadWeight.threadLength() >= n", arg = messages, timeout = 120_000
@@ -294,7 +302,6 @@ def open_thread(
             "(n) => window.__threadWeight.messageCount() >= n", arg = messages, timeout = 180_000
         )
     settle(page)
-    return page, errors
 
 
 def settle(page) -> dict:
@@ -375,8 +382,18 @@ def check_engine(playwright, engine: str) -> None:
         full = full_page.evaluate(STATE)
         full_page.evaluate(SELECT_THREAD)
         full_chars = full_page.evaluate("() => window.__selectedChars()")
+        # The mounted numbered thread, for 12. Emptied first, so no row of this one is counted.
+        full_page.evaluate("() => window.getSelection().removeAllRanges()")
+        full_page.evaluate("() => window.__threadWeight.seed(0)")
+        full_page.wait_for_function(
+            "() => document.querySelector('[data-role]') === null", timeout = 60_000
+        )
+        numbered = {"numbered": True}
+        seed_thread(full_page, LARGE, windowed = False, seed = numbered)
+        equations = full_page.evaluate(EQUATIONS_PER_ROW)
         full_page.close()
         assert full["mounted"] == LARGE and not full_errors, (full["mounted"], full_errors)
+        assert len(equations) == LARGE, f"{len(equations)} of {LARGE} numbered rows mounted"
         drift = abs(opened["scrollHeight"] - full["scrollHeight"]) / full["scrollHeight"]
         info(
             f"{engine}: scroll range {opened['scrollHeight']} windowed, {full['scrollHeight']} "
@@ -480,6 +497,13 @@ def check_engine(playwright, engine: str) -> None:
         )
         # Back onto it: the window takes the row in, without moving its node.
         page.evaluate(JUMP, pin["scrollTop"])
+        # The pinned row covers the viewport, so the slide is a transition: a loaded host can hold
+        # it past a settle. The assertion below reports one that never lands.
+        with contextlib.suppress(PlaywrightTimeoutError):
+            page.wait_for_function(
+                "() => document.querySelector('[data-thread-spacer=\"gap\"]') === null",
+                timeout = CATCH_UP_MS,
+            )
         state = settle(page)
         held = page.evaluate(PINNED)
         assert (
@@ -521,9 +545,11 @@ def check_engine(playwright, engine: str) -> None:
         assert not errors, errors
         page.close()
 
-        # 8. A hidden thread stays as it is, and holds nothing else up.
-        page, errors = open_thread(context, LARGE, windowed = True)
+        # 8. A hidden thread stays as it is, and holds nothing else up. 9 and 11 go on in this tab.
+        page, errors = open_thread(context, LARGE, windowed = True, stream = True)
         shown = page.evaluate(STATE)
+        # Half of 11, before 9 streams a reply short enough to leave its prompt on screen.
+        assert page.evaluate(MOUNTED_PROMPTS) >= 1, NO_PROMPT
         page.evaluate(
             "() => { document.querySelector('[data-smoke=\"thread\"]').style.display = 'none'; }"
         )
@@ -575,10 +601,8 @@ def check_engine(playwright, engine: str) -> None:
         )
         check_ordinals(settle(page), "after the abandoned full mount")
         assert not errors, errors
-        page.close()
 
         # 9. A streamed reply lands at the tail with the reader following it.
-        page, errors = open_thread(context, LARGE, windowed = True, stream = True)
         page.evaluate("() => window.__threadWeight.send('go')")
         page.wait_for_function("() => window.__threadWeight.isRunning()", timeout = 60_000)
         page.wait_for_function(
@@ -595,22 +619,23 @@ def check_engine(playwright, engine: str) -> None:
             sent["mounted"] <= small["mounted"] + 2 * ROW_SLACK
         ), f"{sent['mounted']} rows mounted after a reply"
         assert not errors, errors
-        page.close()
 
         # 10. A full mount goes in passes bounded by height.
-        page, errors = open_thread(context, TALL_MESSAGES, windowed = True, seed = TALL_SEED)
-        tall = page.evaluate(STATE)
+        tall_page, tall_errors = open_thread(context, TALL_MESSAGES, windowed = True, seed = TALL_SEED)
+        tall = tall_page.evaluate(STATE)
         assert (
             tall["mounted"] < TALL_MESSAGES
         ), f"the tall thread is not windowed: {tall['mounted']}"
-        page.evaluate(WATCH_PASSES)
-        page.evaluate(SELECT_ALL)
-        page.wait_for_function(
+        # The last reply alone is taller than the window here, so only the hold keeps its prompt.
+        assert tall_page.evaluate(MOUNTED_PROMPTS) >= 1, NO_PROMPT
+        tall_page.evaluate(WATCH_PASSES)
+        tall_page.evaluate(SELECT_ALL)
+        tall_page.wait_for_function(
             "(n) => document.querySelectorAll('[data-role]').length >= n",
             arg = TALL_MESSAGES,
             timeout = 120_000,
         )
-        passes = page.evaluate("() => window.__fillPasses")
+        passes = tall_page.evaluate("() => window.__fillPasses")
         tallest = max(passes, key = lambda entry: entry["px"])
         info(
             f"{engine}: select all mounted {TALL_MESSAGES} long replies in {len(passes)} passes, "
@@ -622,16 +647,10 @@ def check_engine(playwright, engine: str) -> None:
                 f"one pass of the full mount added {entry['rows']} rows, {entry['px']}px of them: "
                 f"the height budget ({FILL_BUDGET_PX}px) is not bounding it"
             )
-        assert not errors, errors
-        page.close()
+        assert not tall_errors, tall_errors
+        tall_page.close()
 
-        # 11. The last prompt is mounted with its reply, and an open prompt editor keeps its draft.
-        page, errors = open_thread(context, LARGE, windowed = True)
-        last_user = page.evaluate(
-            "() => [...document.querySelectorAll('[data-role]')].filter("
-            "(row) => row.dataset.role === 'user').length"
-        )
-        assert last_user >= 1, "the window at the tail left out the prompt its reply answers"
+        # 11. An open prompt editor keeps its draft. The mounted prompt is checked in 8 and 10.
         edited = page.evaluate("() => window.__threadWeight.editLastPrompt()")
         editor = page.locator(f'[data-message-id="{edited}"] textarea')
         editor.fill(DRAFT)
@@ -651,13 +670,9 @@ def check_engine(playwright, engine: str) -> None:
         page.close()
 
         # 12. Equation numbers continue across the rows the leading spacer stands for.
-        numbered = {"numbered": True}
         page, errors = open_thread(context, LARGE, windowed = True, seed = numbered)
         spacer = page.evaluate(SPACER_EQUATIONS)
-        page.close()
-        page, errors = open_thread(context, LARGE, windowed = False, seed = numbered)
-        expected = page.evaluate(EQUATIONS_BEFORE, spacer["first"])
-        page.close()
+        expected = sum(equations[: spacer["first"] - 1])
         info(
             f"{engine}: the leading spacer counts {spacer['increment']!r}, rows above hold {expected}"
         )
@@ -667,8 +682,7 @@ def check_engine(playwright, engine: str) -> None:
             f"numbered equations: equation numbers below it shift with the window"
         )
 
-        # 13. A block's wrap choice outlives its row.
-        page, errors = open_thread(context, LARGE, windowed = True, seed = numbered)
+        # 13. A block's wrap choice outlives its row. Same numbered thread as 12.
         row = page.evaluate(
             "() => window.__threadWeight.lastAssistantMessage().getAttribute('data-message-id')"
         )
@@ -702,10 +716,11 @@ def check_engine(playwright, engine: str) -> None:
         )
         box = page.locator(".aui-thread-viewport").bounding_box()
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        # Only as far as it takes: 3 already wheels the whole thread.
         for _ in range(400):
             page.mouse.wheel(0, -WHEEL_PX)
             page.wait_for_timeout(30)
-            if page.evaluate("() => document.querySelector('.aui-thread-viewport').scrollTop <= 0"):
+            if page.locator(f'[data-message-id="{last}"]').count() == 0:
                 break
         settle(page)
         assert page.locator(f'[data-message-id="{last}"]').count() == 0, "the last row never left"
@@ -716,7 +731,7 @@ def check_engine(playwright, engine: str) -> None:
             for write in page.evaluate("() => window.__threadWeight.apiWrites()")
             if write["url"].endswith("/fork")
         ]
-        info(f"{engine}: the fork chord at the top posts {forks!r}")
+        info(f"{engine}: the fork chord away from the tip posts {forks!r}")
         assert [fork.get("messageId") for fork in forks] == [
             last
         ], f"the fork chord posted {forks!r} with the last row unmounted, not one fork of {last}"

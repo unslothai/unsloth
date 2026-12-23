@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Turn-taking in a character chat, free of app state so it can be tested on its own.
-
+import { awaitsUserAnswer } from "../../chat/utils/ask-user.ts";
+import { replayTextWithoutClips } from "../../chat/utils/audio-player-tag.ts";
 import { lastSpeakerId, roleplayMetaOf, roundPlanOf, type MessageLike } from "../meta.ts";
 import type { Character, ChatScene, ReplyOrder } from "../types";
 import { planReplies } from "./speakers.ts";
@@ -19,6 +19,7 @@ export function endedEarly(message: RoundMessage): boolean {
   if (message.role !== "assistant") return false;
   const type = message.status?.type;
   if (type === "incomplete" || type === "requires-action") return true;
+  if (awaitsUserAnswer(message)) return true;
   const metadata = message.metadata as { custom?: Record<string, unknown> } | undefined;
   return Boolean(metadata?.custom?.incomplete);
 }
@@ -26,10 +27,12 @@ export function endedEarly(message: RoundMessage): boolean {
 export function textOf(message: { content: unknown }): string {
   const content = message.content as string | readonly { type: string; text?: string }[];
   if (typeof content === "string") return content;
-  return content
-    .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
-    .filter(Boolean)
-    .join("\n\n");
+  return replayTextWithoutClips(
+    content
+      .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
+      .filter(Boolean)
+      .join("\n\n"),
+  );
 }
 
 export function castOf(scene: ChatScene, characters: Record<string, Character>): Character[] {

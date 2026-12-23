@@ -8,6 +8,7 @@ import test from "node:test";
 
 import * as speechText from "../src/features/chat/voice/speech-text.ts";
 import * as ttsChunkPlan from "../src/features/chat/voice/tts-chunk-plan.ts";
+import * as paddedReply from "../src/lib/padded-reply.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 import { readSrc } from "./helpers/kit.ts";
@@ -97,6 +98,7 @@ function load(
       },
       // The Unsloth Studio engine's model lookup.
       "@/lib/format-fastapi-error": { formatApiErrorBody: () => null },
+      "@/lib/padded-reply": paddedReply,
       "../../settings/api/openai-model-catalog": {
         audioModelsFromCatalog: () => [],
         builtinVoiceFor: () => "",

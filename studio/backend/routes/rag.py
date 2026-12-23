@@ -1279,6 +1279,8 @@ def extract_text(
     max_chars: Annotated[int | None, Form(ge = 1)] = None,
     # Translate draws the translation over an image Tesseract read; a vision model gives no boxes.
     boxes: Annotated[bool, Form()] = False,
+    # Chat asks about pages by number; Translate must not get headings the document never had.
+    page_numbers: Annotated[bool, Form()] = False,
     subject: str = Depends(get_current_subject),
 ) -> dict:
     from core.rag import parsers
@@ -1328,6 +1330,8 @@ def extract_text(
         chunk = _page_text(page, scanned_text, raw = raw).encode("utf-8")
         if not chunk:
             continue
+        if page_numbers and ext == ".pdf":
+            chunk = f"## Page {page.page_number}\n\n".encode() + chunk
         if parts:
             chunk = b"\n\n" + chunk
         if len(chunk) > room:
@@ -1343,6 +1347,7 @@ def extract_text(
     result = {"filename": filename, "text": text, "truncated": truncated}
     if warning:
         result["warning"] = warning
+        result["unread_pages"] = unread
     return result
 
 

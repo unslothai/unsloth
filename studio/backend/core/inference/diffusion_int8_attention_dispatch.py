@@ -114,6 +114,11 @@ ROCM_AUTO_DITS: dict = {
         }
     ),
 }
+# (heads, head dim) of the DiTs whose first start builds the check's kernels while the weights are read
+FIRST_START_ATTENTION: dict = {
+    "Flux3Transformer2DModel": (24, 128),
+    "QwenImage21Transformer2DModel": (32, 128),
+}
 # processors that already run the kernel themselves
 _STRIDED_FLAG = "_unsloth_int8"
 # Blocks kept native under Auto (forced or NATIVE_BLOCKS_ENV=0 routes them): Qwen-Image-2.1 block 0 INT8 rel L2 error
@@ -823,6 +828,8 @@ def _install(
     import torch
 
     from . import diffusion_int8_attention as I8
+    from .diffusion_fp16_attention import wanted as fp16_attention_wanted
+    from .diffusion_native_quant import is_native_quantised
 
     remove(pipe)
     setting = I8.mode(policy)
@@ -852,10 +859,16 @@ def _install(
     cuda_only = set()
     family: dict = {}
     for dit in _dits(pipe):
+        # a float32 denoiser on an fp16-only card reaches the kernel through diffusion_fp16_attention alone
+        half = fp16_attention_wanted(dit, dev)
         if not forced and (
             type(dit).__name__ not in auto_dits
-            or (speed_unset_only and type(dit).__name__ not in SPEED_UNSET_DITS)
-            or (type(dit).__name__ in AUTO_QUANTIZED_ONLY and not quantized_weights(dit))
+            or (speed_unset_only and type(dit).__name__ not in SPEED_UNSET_DITS and not half)
+            or (
+                type(dit).__name__ in AUTO_QUANTIZED_ONLY
+                and not quantized_weights(dit)
+                and not (half and is_native_quantised(dit))
+            )
             or (type(dit).__name__ in AUTO_SINGLE_EXPERT_ONLY and two_expert_pipeline(pipe))
         ):
             continue

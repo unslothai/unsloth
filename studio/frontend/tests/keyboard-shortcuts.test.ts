@@ -484,6 +484,7 @@ test("no default takes a chord the browser owns without a reason", () => {
     "Mod+KeyF",
     "Mod+KeyP",
     "Mod+Alt+KeyR",
+    "Mod+Shift+KeyT",
   ]);
   for (const def of SHORTCUT_DEFS) {
     for (const slot of SHORTCUT_SLOTS) {
@@ -930,6 +931,23 @@ test("exactly one owner exists per contested chord", () => {
     shortcutOwningBinding(overrides, "Mod+KeyK"),
     contested.sort((a, b) => registryIndex(a) - registryIndex(b))[0],
   );
+});
+
+test("all shortcut listeners share one registry scan per overrides snapshot", () => {
+  let reads = 0;
+  const overrides = new Proxy({}, {
+    get() {
+      reads++;
+      return undefined;
+    },
+  });
+  assert.equal(shortcutOwningBinding(overrides, "Mod+KeyK"), "searchChats");
+  const first = reads;
+  assert.ok(first > 0);
+  assert.equal(shortcutOwningBinding(overrides, "Mod+Comma"), "openSettings");
+  assert.equal(shortcutOwningBinding(overrides, "Mod+Alt+KeyZ"), null);
+  assert.equal(reads, first);
+  assert.equal(shortcutOwningBinding({ searchChats: { disabled: true } }, "Mod+KeyK"), null);
 });
 
 test("an unbound or unclaimed chord has no owner", () => {
@@ -1508,6 +1526,7 @@ test("every action has a useShortcut call site", async () => {
     "../src/features/find-in-page/components/find-in-page.tsx",
     "../src/features/browser/browser-panel.tsx",
     "../src/features/browser/browser-toggle.tsx",
+    "../src/features/chat/workspace-surfaces.tsx",
   ];
   const sources = await Promise.all(
     files.map((file) => readFile(new URL(file, import.meta.url), "utf8")),

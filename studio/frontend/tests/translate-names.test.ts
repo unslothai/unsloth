@@ -203,7 +203,7 @@ function loadRunner(sent: string[]) {
       },
       "@/features/chat/stores/chat-runtime-store": {},
       "@/features/chat/utils/chat-title": {
-        buildTitleRequest: async (model: string) => ({
+        buildShortRequest: async (model: string) => ({
           model,
           messages: [],
           stream: true,

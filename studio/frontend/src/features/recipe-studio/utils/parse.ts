@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { normalizeTypedNumber } from "@/lib/typed-number";
+
 export function parseNumber(value?: string): number | null {
   if (!value) {
     return null;
@@ -10,7 +12,7 @@ export function parseNumber(value?: string): number | null {
 }
 
 export function parseIntNumber(value?: string): number | null {
-  const num = parseNumber(value);
+  const num = parseNumber(value && normalizeTypedNumber(value, true));
   if (num === null || !Number.isInteger(num)) {
     return null;
   }

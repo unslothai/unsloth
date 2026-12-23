@@ -7,10 +7,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as earlyRead from "../src/features/chat/voice/early-read-aloud.ts";
+import * as routing from "../src/features/chat/voice/speech-routing.ts";
 import * as speechText from "../src/features/chat/voice/speech-text.ts";
 import * as ttsChunkPlan from "../src/features/chat/voice/tts-chunk-plan.ts";
 import * as modelCatalog from "../src/features/settings/api/openai-model-catalog.ts";
 import * as formatError from "../src/lib/format-fastapi-error.ts";
+import * as paddedReply from "../src/lib/padded-reply.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Utterance = { status: { type: string }; cancel: () => void };
@@ -45,30 +48,37 @@ class FakeAudio {
   }
 }
 
-function load(failFrom = Infinity, engine = "studio", linuxVoice: object = { canProbeLinuxVoice: () => false }) {
+function load(failFrom = Infinity, engine = "studio", linuxVoice: object = { canProbeLinuxVoice: () => false },
+  earlyModel?: { id: string; voiceId: string },
+) {
+  const posted: Record<string, unknown>[] = [];
   const spoken: string[] = [];
   const answers: ((v: unknown) => void)[] = [];
   const adapter = loadWithStubs<Adapter>(
     new URL("../src/features/chat/adapters/studio-speech-synthesis-adapter.ts", import.meta.url),
     {
       "@/features/auth": {
-        authFetch: async (input: string, init?: { body?: string }) => {
-          if (input === "/api/inference/loaded-models" || input === "/v1/models") return { ok: true, status: 200, json: async () => ({ data: [] }) };
-          spoken.push(JSON.parse(init?.body ?? "{}").messages[0].content);
+        authFetch: async (input: string, init?: { body?: string; headers?: HeadersInit }) => {
+          if (input === "/api/inference/loaded-models" || input === "/v1/models") return { ok: true, status: 200, json: async () => ({ data: earlyModel ? [{ id: earlyModel.id, loaded: true, task: "text-to-speech", audio_workflows: ["clone"] }] : [] }) };
+          const body = JSON.parse(init?.body ?? "{}");
+          posted.push(body);
+          assert.equal(new Headers(init?.headers).get("X-Unsloth-Padded-Reply"), "1");
+          spoken.push(body.messages[0].content);
           await new Promise((resolve) => answers.push(resolve));
           if (spoken.length > failFrom) {
             return { ok: false, status: 400, json: async () => ({ detail: "No model loaded" }) };
           }
-          return { ok: true, status: 200, json: async () => ({ audio: { data: String(spoken.length) } }) };
+          return new Response(JSON.stringify({ audio: { data: String(spoken.length) } }));
         },
       },
       "../../settings/api/openai-model-catalog": modelCatalog,
       "@/lib/format-fastapi-error": formatError,
+      "@/lib/padded-reply": paddedReply,
       "../search-images/search-images": { stripSearchImageTokens: (text: string) => text },
-      "../voice/early-read-aloud": { currentEarlyReadFeed: () => undefined },
+      "../voice/early-read-aloud": earlyRead,
       "../voice/speech-text": speechText,
       "../voice/linux-system-voice": linuxVoice,
-      "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
+      "../voice/speech-routing": routing,
       "../voice/read-aloud-selection": { takeReadSelection: () => null },
       "../voice/speech-model-loader": { ensureSpeechModel: async () => "", SpeechModelNotLoadedError: class extends Error {} },
       "../voice/tts-chunk-plan": ttsChunkPlan,
@@ -78,14 +88,14 @@ function load(failFrom = Infinity, engine = "studio", linuxVoice: object = { can
       "../external-providers": { getExternalProviderApiKey: () => "" },
       "@/features/settings/stores/voice-settings-store": {
         useVoiceSettingsStore: {
-          getState: () => ({ ttsEngine: engine, ttsStudioVoiceId: "", ttsRate: 1, ttsPitch: 1, ttsVolume: 1 }),
+          getState: () => ({ ttsEngine: engine, ttsStudioVoiceId: earlyModel?.voiceId ?? "", ttsStudioLastModel: earlyModel?.id ?? "", setTtsStudioLastModel: () => {}, ttsRate: 1, ttsPitch: 1, ttsVolume: 1 }),
         },
       },
       "@/lib/toast": { toast: { error: () => {}, warning: () => {}, info: () => {} } },
       "@/features/audio/audio-workspace-constants": { TTS_MAX_TOKENS: 1000 },
     },
   );
-  return { adapter, spoken, answers };
+  return { adapter, spoken, answers, posted };
 }
 
 const tick = async (n = 20) => {
@@ -368,4 +378,68 @@ test("Translate falls back to Linux speech at the first unplayed sentence after 
   await tick(1);
   assert.deepEqual(said, [adapter.readAloudChunks(REPLY).slice(1).join(" ")]);
   assert.equal(u.status.type, "running");
+});
+
+test("early Studio synthesis keeps the named cloned voice and new padded-response protocol", async () => {
+  FakeAudio.live = [];
+  (globalThis as { Audio?: unknown }).Audio = FakeAudio;
+  const model = { id: "local-cloner", voiceId: "saved-voice" };
+  const { adapter, spoken, answers, posted } = load(Infinity, "studio", undefined, model);
+  const feed = earlyRead.createEarlyReadFeed();
+  feed.push("First sentence. Second");
+  const speaker = new adapter.StudioSpeechSynthesisAdapter();
+  let utterance: Utterance | undefined;
+  earlyRead.withEarlyReadFeed(feed, () => routing.speakAutomatically(() => {
+    utterance = speaker.speak("First sentence. Second");
+  }));
+  assert.ok(utterance);
+  assert.equal(feed.accepted, true);
+  await tick();
+  assert.deepEqual(spoken, ["First sentence."]);
+  assert.equal(posted[0].model, model.id);
+  assert.equal(posted[0].voice_id, model.voiceId);
+  assert.equal(posted[0].persist, false);
+  answers.shift()?.(undefined);
+  await tick();
+  assert.equal(FakeAudio.live.length, 1, "audio plays while text is unfinished");
+  assert.equal(utterance.status.type, "running");
+  feed.push("First sentence. Second sentence.", true);
+  await tick();
+  assert.deepEqual(spoken, ["First sentence.", "Second sentence."]);
+  answers.shift()?.(undefined);
+  await tick();
+  assert.equal(FakeAudio.live.length, 1, "prefetch never overlaps playback");
+  FakeAudio.live[0].end();
+  await tick();
+  assert.equal(FakeAudio.live.length, 2);
+  assert.ok(FakeAudio.live[0].paused);
+  FakeAudio.live[1].end();
+  await tick();
+  assert.equal(utterance.status.type, "ended");
+});
+
+test("cancelled early Studio playback pauses the clip and ignores the prefetched reply", async () => {
+  FakeAudio.live = [];
+  (globalThis as { Audio?: unknown }).Audio = FakeAudio;
+  const { adapter, answers, spoken } = load(Infinity, "studio", undefined, { id: "local-cloner", voiceId: "saved-voice" });
+  const feed = earlyRead.createEarlyReadFeed();
+  feed.push("First sentence. Second");
+  let utterance: Utterance | undefined;
+  earlyRead.withEarlyReadFeed(feed, () => routing.speakAutomatically(() => {
+    utterance = new adapter.StudioSpeechSynthesisAdapter().speak("First sentence. Second");
+  }));
+  assert.ok(utterance);
+  await tick();
+  answers.shift()?.(undefined);
+  await tick();
+  feed.push("First sentence. Second sentence. Third");
+  await tick();
+  assert.deepEqual(spoken, ["First sentence.", "Second sentence."]);
+  utterance.cancel();
+  assert.equal(feed.signal.aborted, true);
+  assert.equal(FakeAudio.live[0].paused, true);
+  answers.shift()?.(undefined);
+  await tick();
+  assert.equal(FakeAudio.live.length, 1);
+  assert.equal(utterance.status.type, "ended");
 });

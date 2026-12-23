@@ -5,12 +5,19 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 from dataclasses import dataclass
 from typing import Mapping, Optional
 from urllib.parse import urlsplit
 
-from core.inference.mcp_client import join_stdio_command
+from core.inference.mcp_client import (
+    _path_key,
+    is_stdio,
+    join_stdio_command,
+    parse_stdio_command,
+)
 
 _SCALAR = (str, int, float, bool)
 _UNSUPPORTED_STDIO_FIELDS = ("cwd", "envFile")
@@ -24,18 +31,53 @@ _EDITOR_VARIABLES = frozenset(
 )
 
 
+def stdio_argv(
+    command: str,
+    args: list,
+    env: Optional[dict] = None,
+) -> list[str]:
+    if not args and len(command.split()) > 1:
+        env = env or {}
+        try:
+            path = env.get(_path_key(env))
+            if not os.path.exists(command) and not shutil.which(command, path = path):
+                return parse_stdio_command(command)
+        except ValueError:
+            pass
+    return [command, *(str(a) for a in args)]
+
+
+def split_saved_command(url: str) -> Optional[str]:
+    try:
+        argv = parse_stdio_command(url) if is_stdio(url) else []
+    except ValueError:
+        return None
+    if len(argv) == 1 and len(split := stdio_argv(argv[0], [])) > 1:
+        return join_stdio_command(split)
+    return None
+
+
 class _Unresolved(ValueError):
     pass
 
 
-def _expand(value: object, env: Mapping[str, str]) -> object:
+def _expand(
+    value: object,
+    env: Mapping[str, str],
+    keep: frozenset = frozenset(),
+) -> object:
     """Fill environment references from ``env``; anything else in ${...} cannot be imported."""
     if isinstance(value, str):
+        kept = []
 
         def fill(match: re.Match) -> str:
             name, default = match.group(1), match.group(2)
-            if name in _EDITOR_VARIABLES and not match.group(0).startswith("${env:"):
-                raise _Unresolved("only environment variable references can be imported.")
+            if not match.group(0).startswith("${env:"):
+                if name in _EDITOR_VARIABLES:
+                    raise _Unresolved("only environment variable references can be imported.")
+                if name in keep and default is None:
+                    kept.append(name)
+                    return match.group(0)
             if name in env:
                 return env[name]
             if default is None:
@@ -43,14 +85,32 @@ def _expand(value: object, env: Mapping[str, str]) -> object:
             return default
 
         value = _ENV_REFERENCE.sub(fill, value)
-        if "${" in value:
+        if value.count("${") > len(kept):
             raise _Unresolved("only environment variable references can be imported.")
         return value
     if isinstance(value, list):
-        return [_expand(item, env) for item in value]
+        return [_expand(item, env, keep) for item in value]
     if isinstance(value, dict):
-        return {key: _expand(item, env) for key, item in value.items()}
+        return {key: _expand(item, env, keep) for key, item in value.items()}
     return value
+
+
+def _expand_spec(spec: dict, env: Mapping[str, str]) -> dict:
+    own_env = spec.get("env")
+    if not spec.get("command") or not isinstance(own_env, dict):
+        return _expand(spec, env)
+
+    def same_as_studio(name: str, value: object) -> bool:
+        reference = _ENV_REFERENCE.fullmatch(str(value))
+        return name in env and (value == env[name] or bool(reference and reference[1] == name))
+
+    # The server reads these from its own env, as mcp-remote and bash -c do.
+    own = frozenset(k for k, v in own_env.items() if not same_as_studio(k, v))
+    return {
+        **_expand({k: v for k, v in spec.items() if k not in ("args", "env")}, env),
+        "args": _expand(spec.get("args", []), env, own),
+        "env": {k: _expand(v, env, own - {k, *env}) for k, v in own_env.items()},
+    }
 
 
 @dataclass
@@ -110,7 +170,7 @@ def _parse_entry(
         if env is None:
             return None, f"{label}: VS Code variable references are not supported by import."
         try:
-            spec = _expand(spec, env)
+            spec = _expand_spec(spec, env)
         except _Unresolved as exc:
             return None, f"{label}: {exc}"
 
@@ -158,8 +218,8 @@ def _parse_entry(
             return None, f"{label}: 'env' must be an object."
         if _has_null_value(env):
             return None, f"{label}: null environment values are not supported by import."
-        url = join_stdio_command([command, *(str(a) for a in args)])
         headers = _coerce_str_dict(env) if env else None
+        url = join_stdio_command(stdio_argv(command, args, headers))
         return ParsedMcpEntry(label, url, headers, True, is_enabled = is_enabled, **filters), None
 
     url = spec["url"]

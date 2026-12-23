@@ -20,8 +20,9 @@ if HERE not in sys.path:
 
 import _launch_plan_harness as H  # noqa: E402
 
-# One xdist worker: the module-scoped plan fixture then builds the matrix once.
-pytestmark = pytest.mark.xdist_group("launch_plan_guard")
+_PLAN_TIMEOUT = 900
+# Any test can build the shared plan first. Let subprocess.run reap it before xdist loses the worker.
+pytestmark = [pytest.mark.xdist_group("launch_plan_guard"), pytest.mark.timeout(_PLAN_TIMEOUT + 30)]
 
 GIB = 1 << 30
 # Drafters needing recurrent rollback snapshots (llama.cpp need_n_rs_seq).
@@ -61,7 +62,7 @@ def plan(tmp_path_factory):
         ],
         capture_output = True,
         text = True,
-        timeout = 900,
+        timeout = _PLAN_TIMEOUT,
     )
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
@@ -299,6 +300,30 @@ def test_dropped_auto_drafter_launches_the_spec_off_plan(plan):
         assert any("mtp" in t for t in kept), (vram, profile, kept)
 
 
+def test_hip_hc_prompt_fuse_without_rocm_torch(plan):
+    """#24667's Qwen4 fusion reaches a chat-only HIP install (#22093) as it does a ROCm torch one; a Strix
+    Halo there plans blind, inside the Windows HIP APU ceiling (262144)."""
+    res = plan["results"]
+    want = {
+        "rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip": "1",
+        "rocm-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip_torch": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v32|g4|r64|r9700_hip_torch": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_hip": "1",
+        "rocm-win|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_hip_off": None,
+        "rocm-win|nemochonk_95b_a7b_q4kxl|v100|g4|r128|gfx1151_hip": None,
+    }
+    got = {cid: (res[cid].get("env_added") or {}).get("GGML_HIP_HC_PROMPT_FUSE") for cid in want}
+    assert got == want
+    grid = {
+        cid for cid in want if "GGML_CUDA_MOE_REDUCE_COL_GRID" in (res[cid].get("env_added") or {})
+    }
+    assert grid == {"rocm-win|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_hip"}
+    for cid in res:
+        if "gfx1151_hip" in cid:
+            assert 0 < _int(_flag(res[cid]["argv"], "-c", "--ctx-size"), 0) <= 262144, cid
+
+
 def test_golden_launch_table(plan):
     if os.environ.get("LAUNCH_PLAN_FILTER") or os.environ.get("LAUNCH_PLAN_FULL") == "1":
         pytest.skip("the golden table covers the whole CI matrix only")
@@ -356,7 +381,7 @@ def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
         ],
         capture_output = True,
         text = True,
-        timeout = 900,
+        timeout = _PLAN_TIMEOUT,
         env = env,
     )
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]

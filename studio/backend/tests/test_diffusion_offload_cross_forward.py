@@ -483,3 +483,13 @@ def test_streamed_render_is_bit_identical_and_leaves_nothing_resident(sleep_cycl
     assert pf.stats["carried_hits"] == pf.stats["carried"] > 0
     assert pf.stats["carried_hits"] == 2 * (forwards - (2 if cfg else 1))
     assert pf.stats["missed"] == 0 and pf.peak_inflight_bytes <= pf.window
+
+
+@pytest.mark.parametrize("carries, left", [(True, {"a", "b"}), (False, set())])
+def test_an_encoder_prefetcher_leaves_nothing_on_the_card_after_the_encode(carries, left):
+    pf, groups, _log = _cpu_prefetcher("abcdef", depth = 2)
+    pf.carries = carries
+    _forward(pf, groups)
+    with op.cross_forward_render(_pipe(pf)):
+        _forward(pf, groups)
+        assert {pf.by_id[gid].name for gid in pf.ready} == left

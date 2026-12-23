@@ -45,8 +45,12 @@ FP16_CARD_HOSTED_INT8_VARIANT_BASES: dict[str, dict[str, str]] = {
 # AUTO takes the hosted build on any host: MOSS-Image SFT on a T4, hosted 14.51 s/step LPIPS 0.023 vs per-row int8
 # 37.35 s/step LPIPS 0.029 and dense float32 36.01 s/step.
 FP16_CARD_HOSTED_INT8_AUTO_FAMILIES = frozenset({"moss-image"})
-# Measured host RAM peak (VmHWM, MiB, T4 51 GB host); a host below it plus the small-host reserve keeps the per-row build.
-FP16_CARD_HOSTED_INT8_AUTO_HOST_PEAK_MIB: dict[str, int] = {"moss-image": 30000}
+# Host RAM (MiB) the build needs; a host with less free, small-host reserve included, keeps the per-row build. Measured
+# as anonymous memory (16685 on a 31 GB T4 host, load and first image): VmHWM (29707) also counts pages of the mapped
+# checkpoint files, which the system drops when it needs the memory.
+FP16_CARD_HOSTED_INT8_AUTO_HOST_PEAK_MIB: dict[str, int] = {"moss-image": 17000}
+# Measured on a 12.7 GB T4: 2.6 s/step with the small-host placement, 13.5 without.
+SMALL_HOST_FIRST_BASES = frozenset({"qwen/qwen-image-2.1"})
 _TAG = "diffusion.fp16_hosted_int8"
 
 
@@ -258,7 +262,7 @@ def hosted_auto_host_ram_shortfall(fam: Any) -> Optional[str]:
         if available >= need:
             return None
         return (
-            f"the hosted int8 ConvRot build peaks at ~{peak} MiB of host RAM (+{need - int(peak)} MiB reserve), "
+            f"the hosted int8 ConvRot build needs ~{peak} MiB of host RAM (+{need - int(peak)} MiB reserve), "
             f"{available} MiB available: AUTO keeps the at-load per-row int8 build"
         )
     except Exception:  # noqa: BLE001 - unanswerable keeps the at-load route
@@ -315,6 +319,31 @@ def small_host_hosted_int8_reason(
         )
     except Exception:  # noqa: BLE001 - unanswerable keeps the old route
         return None
+
+
+def small_host_route_first(
+    fam: Any,
+    target: Any,
+    *,
+    base: Optional[str],
+    cache_dir: Optional[str] = None,
+) -> bool:
+    """Whether the dense DiT does not fit host RAM, so AUTO keeps the small-host placement over the Turing default,
+    with or without a LoRA or the hosted file. Never raises."""
+    try:
+        from .diffusion_families import canonical_base
+        from .diffusion_small_host import small_host_disabled
+        from .diffusion_transformer_quant import TQ_INT8, fp16_card_int8_scheme
+
+        if (
+            canonical_base(base).lower() not in SMALL_HOST_FIRST_BASES
+            or small_host_disabled()
+            or fp16_card_int8_scheme(target, TQ_INT8, getattr(fam, "name", None)) != TQ_INT8
+        ):
+            return False
+        return _dense_dit_fits_host(fam, base, cache_dir)[0] is False
+    except Exception:  # noqa: BLE001 - unanswerable keeps the Turing default
+        return False
 
 
 def fp16_card_hosted_int8_planned_scheme(

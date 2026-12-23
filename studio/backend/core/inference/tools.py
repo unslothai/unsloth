@@ -92,6 +92,7 @@ from core.inference.mcp_image import (
     strip_attached_image_note,
 )
 from core.inference.mcp_client import (
+    OAUTH_FLOW_WEB,
     REFUSED_SERVER,
     UNREACHABLE_SERVER,
     MCP_RESOURCE_TOOL,
@@ -99,6 +100,7 @@ from core.inference.mcp_client import (
     MCP_IMAGES_SENTINEL,
     TOOL_CACHE_INVALIDATING_FIELDS,
     _drop_forged_ui_sentinels,
+    _session_log_id,
     cache_tools,
     commit_tool_refresh,
     call_tool_sync,
@@ -7251,8 +7253,10 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "search_knowledge_base",
         "search_conversation",
         "update_memory",
+        "update_todos",
         "read_skill",
         "deep_research",
+        "ask_user",
         "mcp_tool_search",
         "view_image",
         # Reads, waits for or stops only the python/terminal calls this chat already started.
@@ -7267,8 +7271,14 @@ _ALWAYS_SAFE_TOOLS = frozenset(
 
 
 def never_needs_approval(name: str) -> bool:
-    """search_conversation only reads this chat's own compacted turns (#11671)."""
-    return name in {"search_conversation", "update_memory", "background_task"}
+    """search_conversation only reads this chat's own compacted turns (#11671); ask_user only shows a question."""
+    return name in {
+        "search_conversation",
+        "update_memory",
+        "update_todos",
+        "background_task",
+        "ask_user",
+    }
 
 
 def is_always_safe_tool(name: str) -> bool:
@@ -12185,9 +12195,9 @@ def _get_project_workdir(session_id: str) -> str | None:
     if not project:
         # The project is gone but a forked chat still shows cards for this sandbox.
         return _orphaned_project_workdir(project_id)
-    from storage.studio_db import available_project_working_folder, require_project_directory
+    from storage.studio_db import require_project_directory, require_project_working_folder
 
-    working_folder = available_project_working_folder(project)
+    working_folder = require_project_working_folder(project)
     if working_folder:
         return working_folder
     root_path = project.get("rootPath")
@@ -13707,6 +13717,22 @@ def _edit_file_parse_edits(raw) -> "tuple[list[tuple[str, str, bool]], str]":
     return edits, ""
 
 
+def _edit_match_examples(text: str, old: str, start: int) -> str:
+    examples = []
+    cursor, line = 0, 1
+    while start >= 0 and len(examples) < 3:
+        line += text.count("\n", cursor, start)
+        left, right = _edit_file_line_window(text, start, 2)
+        sample = text[max(left, start - 72) : min(right, start + 72)]
+        examples.append(f"line {line}: {json.dumps(sample, ensure_ascii = False)}")
+        cursor = start
+        start = text.find(old, start + 1)
+    count = "at least 4" if start >= 0 else str(len(examples))
+    return f"{count} places. Include more context to select one. File excerpts:\n" + "\n".join(
+        examples
+    )
+
+
 def _edit_file_apply_all(
     before: str, edits: "list[tuple[str, str, bool]]", name: str
 ) -> "tuple[str, int, str, str, int, str]":
@@ -13726,8 +13752,8 @@ def _edit_file_apply_all(
                     "may be empty, and only to create the file."
                 ),
             )
-        count = before.count(old)
-        if count == 0:
+        start = before.find(old)
+        if start < 0:
             return (
                 "",
                 0,
@@ -13740,7 +13766,8 @@ def _edit_file_apply_all(
                     "copy the text to replace out of it."
                 ),
             )
-        if count > 1 and not replace_all:
+        # str.count misses overlapping candidates, e.g. two blank lines in a run of three.
+        if not replace_all and before.find(old, start + 1) >= 0:
             return (
                 "",
                 0,
@@ -13748,12 +13775,11 @@ def _edit_file_apply_all(
                 "",
                 0,
                 (
-                    f"Error: edit {index}'s 'old_string' matches {count} places in {name}. "
-                    "Include surrounding lines to make it unique, or set replace_all on that "
-                    f"entry to change all {count}."
+                    f"Error: edit {index}'s 'old_string' in {name} matches "
+                    + _edit_match_examples(before, old, start)
                 ),
             )
-        # One entry needs no spans; str.replace avoids millions of span tuples.
+        count = before.count(old) if replace_all else 1
         if replace_all and len(edits) == 1:
             after = before.replace(old, new)
             first = before.find(old)
@@ -13772,7 +13798,6 @@ def _edit_file_apply_all(
                     "'old_string'."
                 ),
             )
-        start = before.find(old)
         while start >= 0:
             spans.append((start, start + len(old), new, index))
             if not replace_all:
@@ -14553,6 +14578,104 @@ DEEP_RESEARCH_TOOL = {
 }
 
 
+ASK_USER_MAX_OPTIONS = 4
+_ASK_USER_OPTION_CHARS = 400
+_ASK_USER_QUESTION_CHARS = 200
+_ASK_USER_MULTI_PART = re.compile(
+    r"\n[^\S\n]*(?:[-*\u2022]|\d+[.)])\s|[?\uff1f\u061f].*\n(?s:.*)[?\uff1f\u061f]"
+)
+
+# Not in ALL_TOOLS: only the Studio chat can show the card; the route offers it by name.
+ASK_USER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "ask_user",
+        "description": (
+            "Ask one essential multiple-choice question with 2 to 4 short options. "
+            "Ends this turn until the user picks or types a reply. Use only when "
+            "a missing decision changes the work and has no sensible default. "
+            "Request files or pasted text in a plain reply."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "question": {
+                    "type": "string",
+                    "description": "One short question for the user.",
+                },
+                "options": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 2,
+                    "maxItems": ASK_USER_MAX_OPTIONS,
+                    "description": (
+                        f"2 to {ASK_USER_MAX_OPTIONS} short, distinct answers the user can "
+                        "pick from."
+                    ),
+                },
+            },
+            "required": ["question", "options"],
+        },
+    },
+}
+
+
+def _well_formed(text: str) -> str:
+    # A lone surrogate (half an emoji from an escaped JSON string) cannot be encoded as UTF-8.
+    return re.sub("[\ud800-\udfff]", "\ufffd", text)
+
+
+def ask_user_options(raw) -> list[str]:
+    if isinstance(raw, str):
+        text = raw.strip()
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            raw = re.split(r"\s*(?:\n|\|)\s*", text)
+    if not isinstance(raw, list):
+        return []
+    options: list[str] = []
+    for item in raw:
+        if isinstance(item, dict):
+            item = item.get("label") or item.get("text") or item.get("value") or ""
+        if not isinstance(item, (str, int, float)) or isinstance(item, bool):
+            continue
+        option = re.sub(r"^\s*(?:[-*\u2022]|\d+[.)]|[A-Da-d][.)])\s+", "", _well_formed(str(item)))
+        option = " ".join(option.split())
+        if option and option.casefold() not in {o.casefold() for o in options}:
+            options.append(option)
+    return options[:ASK_USER_MAX_OPTIONS]
+
+
+def _ask_user_result(arguments: dict) -> str:
+    asked = _well_formed(str(arguments.get("question") or "")).strip()
+    question = " ".join(asked.split())
+    options = ask_user_options(arguments.get("options"))
+    if not question:
+        return "Error: ask_user needs a short question for the user."
+    if len(question) > _ASK_USER_QUESTION_CHARS or _ASK_USER_MULTI_PART.search(asked):
+        return (
+            "Error: ask_user takes one short question, and this one was not shown. "
+            "Ask only the most important question, or answer without asking."
+        )
+    if len(options) < 2:
+        return (
+            f"Error: ask_user needs 2 to {ASK_USER_MAX_OPTIONS} distinct short options for the "
+            "user to pick from. Ask again with an options list, or answer without asking."
+        )
+    if any(len(option) > _ASK_USER_OPTION_CHARS for option in options):
+        return (
+            f"Error: ask_user options can have at most {_ASK_USER_OPTION_CHARS} characters each, "
+            "and this question was not shown. Ask again with shorter options, or answer without "
+            "asking."
+        )
+    listed = "; ".join(options)
+    return (
+        f"Asked the user: {question} Options: {listed}. Your "
+        "response ended here; the user's answer is their next message. Continue from it."
+    )
+
+
 # OpenAI's function.name regex; MCP names that violate it would 400 the whole request, so they ship under an alias.
 _OPENAI_FN_NAME_MAX = 64
 _OPENAI_FN_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,%d}$" % _OPENAI_FN_NAME_MAX)
@@ -14981,7 +15104,9 @@ def mcp_match_exchange(messages: list[dict], tools) -> dict | None:
     if matches and messages[-1].get("role") == "user":
         exchange = build_synthetic_search_exchange(
             tool_name = MCP_TOOL_SEARCH_NAME,
-            call_prefix = "mcp_auto_",
+            # Mistral's templates refuse any id but nine alphanumerics.
+            call_prefix = "mcp",
+            id_digits = 6,
             status_label = "Finding MCP tools",
             query = _mcp_summary(_last_user_text(messages), _MCP_TOOL_SEARCH_SUMMARY_CHARS),
             text = _mcp_search_result(matches),
@@ -15128,6 +15253,12 @@ def mcp_tool_spec(name) -> dict | None:
     return mcp_tool_specs([name]).get(name) if isinstance(name, str) else None
 
 
+# getHTTPUrl -> get HTTP Url; a plural acronym (listPRs, getURLsForUser) keeps its "s".
+_MCP_NAME_CASE_RE = re.compile(
+    r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])(?![A-Z]s(?![a-z]))"
+)
+
+
 def _mcp_search_text(spec: dict) -> tuple[str, str, str]:
     function = spec["function"]
     parameters = function.get("parameters") or {}
@@ -15137,8 +15268,10 @@ def _mcp_search_text(spec: dict) -> tuple[str, str, str]:
         f"{key} {value.get('description') or ''}" if isinstance(value, dict) else str(key)
         for key, value in props.items()
     )
-    # Names are word-split so notion-create-pages matches "create pages".
-    return re.sub(r"[_\-.]+", " ", function["name"]), function.get("description") or "", param_text
+    # Word-split so createJiraIssue matches "create issue"; unsplit words stay adjacent for full-name phrases.
+    words = [word for word in re.split(r"[_\-.]+", function["name"]) if word]
+    split = [parts for word in words if (parts := _MCP_NAME_CASE_RE.sub(" ", word)) != word]
+    return " ".join([*words, *split]), function.get("description") or "", param_text
 
 
 def _mcp_search_index(specs: list[dict]) -> sqlite3.Connection:
@@ -15219,12 +15352,20 @@ def _mcp_ranked(specs: list[dict], query) -> tuple[list[int], int]:
     descriptions ranked by BM25 and fused as the knowledge-base search fuses its legs."""
     if not isinstance(query, str) or not query.strip() or not specs:
         return [], 0
-    words = [w.casefold() for w in re.split(r"[\s,]+", query) if w]
     by_name: dict[str, list[int]] = {}
     for i, spec in enumerate(specs):
         name = spec["function"]["name"]
         for key in dict.fromkeys((name.casefold(), _mcp_raw_tool_name(name).casefold())):
             by_name.setdefault(key, []).append(i)
+    words = []
+    for word in re.split(r"[\s,]+", query):
+        # "Use `create_issue`." names the tool too, but a sentence's last word ("then search.") does not.
+        bare = word.strip("`'\"*.:;!?()[]{}<>")
+        plain = bare.isalpha() and not _MCP_NAME_CASE_RE.search(bare)
+        if word.casefold() not in by_name and not (plain and bare == word.strip(".:;!?")):
+            word = bare
+        if word:
+            words.append(word.casefold())
     # A raw name two servers share ("search") is both of their tools.
     exact = list(dict.fromkeys(i for w in words for i in by_name.get(w, ())))
     if exact and all(w in by_name for w in words):
@@ -15551,6 +15692,24 @@ def mcp_project_excludes(server_id: str, session_id: str | None) -> bool:
     return selected is not None and server_id not in selected
 
 
+def mcp_thread_scope(thread_id: str) -> tuple[str | None, frozenset[str] | None]:
+    from core.characters.cards import assistant_config
+    from storage import characters_db
+    from storage.studio_db import get_chat_thread
+
+    project_id = (get_chat_thread(thread_id) or {}).get("projectId")
+    session_id = project_session_id(project_id) if project_id else None
+    allowed = _mcp_project_server_ids(session_id)
+    cast = (characters_db.get_chat_scene(thread_id) or {}).get("cast") or ()
+    if len(cast) == 1:
+        character = characters_db.get_character(cast[0]["characterId"]) or {}
+        assistant = assistant_config(character.get("extensions")) or {}
+        if assistant.get("mcpTools") and "mcpServers" in assistant:
+            chosen = frozenset(assistant["mcpServers"])
+            allowed = chosen if allowed is None else allowed & chosen
+    return session_id, allowed
+
+
 def set_mcp_server_scope(
     server_ids: frozenset[str] | None, *, allow_disabled: bool = False
 ) -> None:
@@ -15647,6 +15806,10 @@ async def _discover_mcp_tools(server: dict) -> list[dict]:
             await asyncio.to_thread(ensure_runtime)
         if hosted_blender.is_server(server):
             return hosted_blender.tools()
+    oauth = oauth_client_kwargs(server)
+    if server.get("use_oauth") and _MCP_ALLOW_DISABLED.get():
+        # Nobody is there to sign in during a scheduled run: this flow refuses instead of opening a window.
+        oauth["oauth_flow"] = OAUTH_FLOW_WEB
     return await list_tools_async(
         url = server["url"],
         headers = parse_server_headers(server),
@@ -15654,7 +15817,7 @@ async def _discover_mcp_tools(server: dict) -> list[dict]:
             server["url"], bool(server.get("use_oauth")), server.get("oauth_flow")
         ),
         use_oauth = bool(server.get("use_oauth")),
-        **oauth_client_kwargs(server),
+        **oauth,
     )
 
 
@@ -15714,6 +15877,8 @@ async def get_enabled_mcp_tools(
 
     # cool-off avoids blocking every send for the full probe timeout when a server is down. The in-process
     # Unsloth Studio row is re-listed every send, so tool toggles apply at once.
+    # A scheduled run fails without its apps, so it also tries one that just failed or listed nothing.
+    scheduled = _MCP_ALLOW_DISABLED.get()
     uncached = [
         s
         for s in servers
@@ -15721,7 +15886,7 @@ async def get_enabled_mcp_tools(
         or (
             (_catalog_tools(s) is None and not in_failure_cooloff(s["id"]))
             if hosted_blender.is_server(s) or hosted_runtime(s)
-            else needs_discovery(s["id"])
+            else needs_discovery(s["id"]) or (scheduled and not _mcp_offers_tools(s))
         )
     ]
     if uncached:
@@ -15740,11 +15905,13 @@ async def get_enabled_mcp_tools(
                 logger.warning(
                     "MCP server '%s' (%s) discovery failed: %s",
                     server.get("display_name") or server["id"],
-                    server.get("url"),
+                    _session_log_id(server["url"]),
                     payload,
                 )
                 # Not cached, but a failure is recorded so a down server isn't re-probed during the cool-off.
-                record_probe_failure(server["id"], bool(fresh.get("use_oauth")), payload)
+                # A chat can still ask for the sign-in that a scheduled run refused.
+                if not (scheduled and sign_in_required(payload)):
+                    record_probe_failure(server["id"], bool(fresh.get("use_oauth")), payload)
                 if is_studio_tools(server["url"]):
                     # Never fall back to an older listing that may name a tool since turned off.
                     invalidate_tool_cache(server["id"])
@@ -15765,6 +15932,23 @@ async def get_enabled_mcp_tools(
 
     # Off the loop: pricing the listing can make several synchronous token-count calls to llama-server.
     return await asyncio.to_thread(_listing)
+
+
+def _mcp_offers_tools(server: dict) -> bool:
+    payload = [public_tool(server, tool) for tool in _catalog_tools(server) or ()]
+    return bool(_mcp_specs_for_server(server, payload))
+
+
+def mcp_servers_without_tools(server_ids) -> list[str]:
+    rows = {server["id"]: server for server in mcp_servers_db.list_servers()}
+    listed = {
+        server["id"]
+        for server in _enabled_mcp_servers(list(rows.values()))
+        if _mcp_server_allowed(server) and _mcp_offers_tools(server)
+    }
+    missing = [server_id for server_id in server_ids if server_id not in listed]
+    names = sorted(f"'{rows[i].get('display_name') or i}'" for i in missing if i in rows)
+    return names + (["a removed server"] if any(i not in rows for i in missing) else [])
 
 
 def mcp_search_argument(name: str, tool: dict) -> str | None:
@@ -15993,6 +16177,7 @@ def execute_tool(
     python_analyses: "PythonCallAnalyses | None" = None,
     background_tasks: bool = False,
     edit_version = None,
+    result_reader: str | None = None,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -16044,7 +16229,14 @@ def execute_tool(
         return _fit_result_to_room(result, name)
     if name == "update_memory":
         from core.chat_memory import execute
-        return execute(arguments, thread_id)
+
+        result = execute(arguments, thread_id)
+        if "lookup" in arguments and not _model_text_fits(result):
+            return "Error: Memory result does not fit."
+        return result
+    if name == "update_todos":
+        from .task_list import execute as update_todos
+        return update_todos(arguments)
 
     if is_computer_tool(name):
         return execute_computer_tool(
@@ -16056,8 +16248,12 @@ def execute_tool(
             full_access = disable_sandbox,
         )
     if name == "create_skill":
+        from utils.account_context import via_api_key_context
+
         from .skills import SkillError, create_skill
 
+        if via_api_key_context():
+            return "Error: Agent Skills can only be created from the Unsloth UI."
         try:
             record = create_skill(
                 arguments.get("name", ""),
@@ -16111,15 +16307,17 @@ def execute_tool(
             # Only the optional listing is cut: the controller needs the whole `Error:` reply.
             return error if fitted == error else error.split(SKILL_FILES_HINT, 1)[0]
 
+    def fit_output(value):
+        return _fit_result_to_room(value, name, session_id = session_id, reader = result_reader)
+
     if name == "search_knowledge_base":
-        return _fit_result_to_room(
+        return fit_output(
             _search_knowledge_base_with_budget(
                 arguments,
                 rag_scope,
                 effective_timeout,
                 cancel_event,
             ),
-            name,
         )
     if name == "search_conversation":
         room = contextvars.copy_context()
@@ -16186,7 +16384,7 @@ def execute_tool(
                 cancel_event = cancel_event,
                 thread_id = thread_id,
             )
-            return _fit_result_to_room(_drop_forged_ui_sentinels(result), name)
+            return fit_output(_drop_forged_ui_sentinels(result))
         if hosted_blender.is_server(server):
             result = hosted_blender.call(
                 tool_name,
@@ -16195,7 +16393,7 @@ def execute_tool(
                 cancel_event = cancel_event,
                 thread_id = thread_id,
             )
-            return _fit_result_to_room(_drop_forged_ui_sentinels(result), name)
+            return fit_output(_drop_forged_ui_sentinels(result))
         mcp_scope = mcp_session_scope(session_id, thread_id)
         headers = parse_server_headers(server)
         url = server["url"]
@@ -16267,7 +16465,7 @@ def execute_tool(
                 **oauth_client_kwargs(server),
             )
             # As for tool results: a marker anywhere in the text, errors included, would summon a widget.
-            return _fit_result_to_room(_drop_forged_ui_sentinels(body), name)
+            return fit_output(_drop_forged_ui_sentinels(body))
 
         def _call(call_name: str, call_args: dict) -> str:
             options = oauth_client_kwargs(server)
@@ -16313,8 +16511,10 @@ def execute_tool(
                     + "\n[Images the tool returned were withheld from the model.]"
                 )
             result = mcp_image.redact(result)
+        if server.get("connector_id") not in ("dropbox", "discord"):
+            return fit_output(result)
         fitted = _fit_result_to_room(result, name)
-        if fitted != result and server.get("connector_id") in ("dropbox", "discord"):
+        if fitted != result:
             from .mcp_providers import fit_page
             return fit_page(
                 tool_name,
@@ -16325,6 +16525,8 @@ def execute_tool(
                 oauth_session = oauth_storage_kwargs(server).get("oauth_session"),
             )
         return fitted
+    if name == "ask_user":
+        return _ask_user_result(arguments if isinstance(arguments, dict) else {})
     if name == "deep_research":
         if not str(arguments.get("question") or "").strip():
             return "Error: deep_research needs a question to investigate."
@@ -16336,8 +16538,8 @@ def execute_tool(
             return "No query provided."
         start = _web_search_start(arguments)
         if started_read is not None:
-            return _fit_result_to_room(started_read.result(start), name)
-        return _fit_result_to_room(
+            return fit_output(started_read.result(start))
+        return fit_output(
             _web_search(
                 query,
                 url = url or None,
@@ -16348,7 +16550,6 @@ def execute_tool(
                 image_queries = image_queries,
                 start = start,
             ),
-            name,
         )
     # Both run with the session's sandbox as cwd, so a chat deleted mid-call must not unlink it from under them.
     if name == "background_task":
@@ -16360,7 +16561,7 @@ def execute_tool(
             timeout = effective_timeout,
             output_callback = output_callback,
         )
-        return _fit_result_to_room(result, name)
+        return fit_output(result)
     if name in ("python", "terminal") and background_tasks and thread_id:
         return _run_code_tool_backgroundable(
             name,
@@ -16402,6 +16603,13 @@ def execute_tool(
                 host_access_approved = host_access_approved,
                 use_host_gh_config = arguments.get("use_host_gh_config") is True,
             )
+    if name in ("view_image", "edit_file") or name in MEDIA_CHAT_TOOLS:
+        from storage.studio_db import ProjectWorkspaceUnavailableError
+        try:
+            with _session_in_flight(session_id):
+                _get_workdir(session_id)
+        except ProjectWorkspaceUnavailableError as exc:
+            return f"Error: {exc}"
     if name == "view_image":
         from .view_image import view_image
         with _session_in_flight(session_id):
@@ -16831,12 +17039,13 @@ def build_synthetic_search_exchange(
     query: str,
     text: str,
     sources: list[dict] | None,
+    id_digits: int = 12,
 ) -> dict:
     """Forced retrieval as tool exchange; sources None when replay cannot strip the source map."""
     import json as _json
     import uuid as _uuid
 
-    call_id = call_prefix + _uuid.uuid4().hex[:12]
+    call_id = call_prefix + _uuid.uuid4().hex[:id_digits]
     args = {"query": query}
     full_result = (
         text
@@ -20199,6 +20408,36 @@ def _note_text_search_outcome(found: bool, error, timeout) -> None:
         _text_search_failed_at = None if empty else time.monotonic()
 
 
+def _search_snippets(parts, footer):
+    separator = "\n\n---\n\n"
+    room = _request_result_room()
+    if room is not None and len(parts) > 1:
+        cap = _other_tool_result_char_budget("web_search")
+        overhead = len(footer) + len(separator) * (len(parts) - 1)
+        overhead += sum(_charged_quarters(header) for header, _ in parts)
+        sizes = [_charged_quarters(body) for _, body in parts]
+        if (
+            room * 4 * _UNMEASURED_ROOM_MARGIN < min(cap, overhead + sum(sizes))
+            and _loaded_token_counter(_window_context_tokens() or 0) is None
+        ):
+            room = int(room * _UNMEASURED_ROOM_MARGIN)
+        remaining = min(cap, room * 4) - overhead
+        if remaining < min(len(footer), sum(sizes)):
+            short = separator + 'Use web_search({"url":"..."})'
+            remaining += len(footer) - len(short)
+            footer = short
+        if 3 * len(parts) < remaining < sum(sizes):
+            # Satisfy short hits first so an encyclopedia extract cannot hide later sources.
+            for count, i in enumerate(sorted(range(len(parts)), key = sizes.__getitem__)):
+                share = remaining // (len(parts) - count)
+                if sizes[i] > share:
+                    header, body = parts[i]
+                    keep = _dense_prefix_chars(body, (share - 3) / 4)
+                    parts[i] = header, body[:keep] + "..."
+                remaining -= min(sizes[i], share)
+    return separator.join(header + body for header, body in parts) + footer
+
+
 def _web_search(
     query: str,
     max_results: int = 5,
@@ -20355,7 +20594,7 @@ def _web_search(
                 continue
             title = " ".join(str(r.get("title") or href).split())
             snippet = " ".join(str(r.get("body") or "").split())
-            parts.append(f"Title: {title}\nURL: {href}\nSnippet: {snippet}")
+            parts.append((f"Title: {title}\nURL: {href}\nSnippet: ", snippet))
         if not parts:
             return _empty_result_with_requested_images(
                 EMPTY_SEARCH_RESULTS[1],
@@ -20366,18 +20605,18 @@ def _web_search(
                 website_policy,
                 sweep,
             )
-        text = "\n\n---\n\n".join(parts)
+        footer = (
+            "\n\n---\n\nIMPORTANT: These are only short snippets. "
+            "To get the full page content, call web_search with "
+            'the url parameter (e.g. {"url": "<URL>"}).'
+        )
+        text = _search_snippets(parts, footer)
         if wikipedia_fallback:
             text = (
                 "General web search was unavailable or returned no usable results. "
                 "These are Wikipedia-only encyclopedia results, not current web coverage.\n\n"
                 + text
             )
-        text += (
-            "\n\n---\n\nIMPORTANT: These are only short snippets. "
-            "To get the full page content, call web_search with "
-            'the url parameter (e.g. {"url": "<URL>"}).'
-        )
         if include_images and subjects:
             # named subjects require one image each rather than a generic image batch.
             found = _image_search_or_none(subjects, timeout, cancel_event, website_policy, sweep)
@@ -23998,6 +24237,9 @@ def _appended_by_the_loop(text: str) -> float:
     return _text_token_cost(TOOL_ERROR_NUDGE, _window_context_tokens())
 
 
+_FAILURE_LINE = re.compile(r"^(?:fail(?:ed|ure)?|error|fatal|panic)\b", re.I | re.M | re.ASCII)
+
+
 def _truncate(
     text: str,
     limit: int | None = None,
@@ -24006,15 +24248,17 @@ def _truncate(
     hint: str = "",
     reserve_tokens: float = 0.0,
     omitted: "tuple[int, int]" = (0, 0),
+    *,
+    session_id: str | None = None,
+    reader: str | None = None,
+    task = None,
+    failed_command: bool = False,
 ) -> str:
-    # Resolved per call: an import-time default freezes before any model loads.
     if limit is None:
         limit = _tool_result_char_budget()
-    # `omitted` is the (chars, lines) the drain dropped between its head and tail, so only the head may be shown.
     size = len(text) + omitted[0]
     if omitted[0]:
         limit = min(limit, _SPILL_MAX_BYTES)
-    # Reserve room for text the loop or caller appends later, so that room is not spent twice.
     cap, cost = limit, _appended_by_the_loop(text) + reserve_tokens
     if hint:
         # Priced in tokens and capped at half the room; dense paths cost more than their length.
@@ -24028,29 +24272,51 @@ def _truncate(
             limit, hint, cost = plain, "", _appended_by_the_loop(text) + reserve_tokens
     else:
         limit = _dense_char_limit(text, limit, cost)
-    # Mode-neutral and byte-identical with or without an output_callback (tested invariant).
     if len(text) <= limit:
         return text + hint
-    # Charged only if certain and only against a priced room; legacy caps appended it past cap.
     if _request_result_room() is not None:
-        limit = _dense_char_limit(text, cap, cost + _RESULT_NOTICE_RESERVE)
+        cost += _RESULT_NOTICE_RESERVE
+        limit = _dense_char_limit(text, cap, cost)
     if limit <= 0 and len(_zero_room_stub(size, None, True)) >= len(text):
-        # Before the spill: no file for output that is never cut.
         return text + hint
-    spill, complete = _spill_full_output(text, workdir, scope)
+    if reader in _TOOL_TEXT_READERS:
+        spill, complete = _save_reader_output(text, session_id, None)
+        if limit > 0 and spill:
+            head = _head_whole_lines(text, limit)[0]
+            return (
+                head
+                + f"\n\n... ({size} chars total. {_spill_phrase(spill, complete)}. Read with {reader}.)"
+            )
+    else:
+        spill, complete = _spill_full_output(text, workdir, scope)
+    if spill and task is not None and task.handed_off.is_set():
+        task.output_notice = _spill_phrase(spill, complete)
     if limit <= 0:
-        # No room: a one-line stub keeps the thread servable so the next fit can recover.
         stub = _zero_room_stub(size, spill, complete)
-        # The call already ran: without its exit status a failure reads as a success (#19352).
         status = _EXIT_STATUS_LINE.match(text)
         if status:
             stub = status.group(0) + stub
-        # A short result costs less than any notice about it; a longer rewording saves nothing.
         return (stub if len(stub) < len(text) else text) + hint
     head, on_boundary = _head_whole_lines(text, limit)
+    preview = head
+    if failed_command and limit >= 128 and not omitted[0]:
+        prefix, boundary = _head_whole_lines(text, limit // 3)
+        marker = "\n... [output omitted] ...\n"
+        tail_chars = limit - len(prefix) - len(marker)
+        # Include one complete diagnostic without scanning a multi-MB log.
+        hidden_end = len(text) - tail_chars
+        match = _FAILURE_LINE.search(text, len(prefix), min(hidden_end, 65536))
+        if match and limit >= 512:
+            end = text.find("\n", match.end(), min(hidden_end, match.start() + limit // 4))
+            if end >= 0:
+                marker += text[match.start() : end] + marker
+                tail_chars = limit - len(prefix) - len(marker)
+        split = prefix + marker + text[-tail_chars:]
+        if _dense_char_limit(split, cap, cost) >= len(split):
+            head, on_boundary, preview = prefix, boundary, split
     if spill is None:
         return (
-            head
+            preview
             + (
                 f"\n\n... (truncated to {limit} chars for the model; {size} chars "
                 "total. The full output is not retained here; any files the code wrote "
@@ -24058,7 +24324,6 @@ def _truncate(
             )
             + hint
         )
-    # Name the exact paging command, or the model re-runs and truncates identically.
     if on_boundary:
         # No +1 when the head ends in a newline, or the hint skips a line.
         shown = 0 if not head else head.count("\n") + (0 if head.endswith("\n") else 1)
@@ -24068,21 +24333,18 @@ def _truncate(
     else:
         # Cut mid-line: resume by byte offset, which is what `tail -c` counts.
         offset = len(head.encode("utf-8", "surrogatepass"))
-        # Byte length of the next chunk's characters so `head -c` never splits a code point.
         chunk = text[len(head) : len(head) * 2 or None]
         span = len(chunk.encode("utf-8", "surrogatepass"))
         resume = f"tail -c +{offset + 1} {spill} | head -c {max(1, span)}"
         where = f"showing the first {len(head)} chars of {size}"
-    # Always kept: the only thing telling the model its written files survive.
     common = (
         f"\n\n... (truncated to {limit} chars for the model; {where}, {size} chars "
         f"total. {_capitalise(_spill_phrase(spill, complete))}, and any files the code "
         "wrote persist in the working directory"
     )
     if not _posix_tools_available():
-        # cmd-only Windows lacks sed/tail/head; do not promise paging.
-        return head + common + ".)" + hint
-    return head + common + f" -- continue with:\n  {resume})" + hint
+        return preview + common + ".)" + hint
+    return preview + common + f" -- continue with:\n  {resume})" + hint
 
 
 def _model_text_fits(text: str) -> bool:
@@ -24110,22 +24372,14 @@ def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
     return candidate + envelope, True
 
 
-def _fit_result_to_room(text, name = None):
-    """Cap a tool that does not cap its own output, when this request priced its room.
-
-    `python` and `terminal` truncate against this same budget before they return, so this is a no-op
-    for them. The other tools hand their string back whole: an MCP response is unbounded, a fetched
-    page or an edit receipt runs to a few thousand characters, and any of them can overflow a nearly
-    full local thread and then be protected as its newest exchange, which is the failure the budget
-    exists to prevent.
-
-    No spill file: these tools have no sandbox of their own, and `edit_file` must not have a workdir
-    created underneath a caller running with code execution off. So the cap comes with the plain
-    notice and no paging hint.
-
-    With no priced room (external providers, the hosted path, any loop that does not measure its own
-    conversation) the text is returned untouched, except an MCP result under a lowered setting.
-    """
+def _fit_result_to_room(
+    text,
+    name = None,
+    *,
+    session_id = None,
+    reader = None,
+):
+    """Only real results get readers. Fit probes must never write files."""
     if not isinstance(text, str) or not text:
         return text
     if _request_result_room() is None:
@@ -24193,7 +24447,9 @@ def _fit_result_to_room(text, name = None):
         # No room for the notice: the short form, cut as any other result.
         body = page + f"\n\n... (truncated, {total} chars total)"
         text = body + suffix
-    fitted = _truncate(body, cap)
+    if read_on or _request_result_room() is None:
+        reader = None
+    fitted = _truncate(body, cap, session_id = session_id, reader = reader)
     return fitted + suffix if fitted is not body else text
 
 
@@ -24238,6 +24494,28 @@ def _tool_text_search_hint(path: str, readers: "frozenset[str]") -> str:
     return "Search it instead of re-running the call, e.g. " + ", or ".join(ways)
 
 
+def result_reader_for(tools, client_tools = ()):
+    for reader in ("python", "terminal"):
+        if reader in (tools or ()) and reader not in (client_tools or ()):
+            return reader
+    return None
+
+
+def _save_reader_output(text, session_id, thread_id):
+    from .tool_loop_controller import redact_studio_credentials
+
+    scope = _spill_scope(session_id, thread_id)
+    if scope is None:
+        return None, True
+    with _session_in_flight(session_id):
+        try:
+            workdir = _get_workdir(session_id)
+        except Exception:
+            logger.debug("tool text spill: no workdir", exc_info = True)
+            return None, True
+        return _spill_full_output(redact_studio_credentials(text), workdir, scope)
+
+
 def cap_tool_text(
     text: str,
     *,
@@ -24251,18 +24529,8 @@ def cap_tool_text(
         return text
     head = _head_whole_lines(text, limit)[0]
     readers = readers & _TOOL_TEXT_READERS
-    if readers and session_id and _spill_scope(session_id, thread_id) is not None:
-        try:
-            workdir = _get_workdir(session_id)
-        except Exception:  # noqa: BLE001 -- no sandbox means the plain notice
-            logger.debug("tool text spill: no workdir", exc_info = True)
-            workdir = None
-        from .tool_loop_controller import redact_studio_credentials  # noqa: PLC0415
-
-        # Masked like the card and the model copy: the model reads this file.
-        spill, complete = _spill_full_output(
-            redact_studio_credentials(text), workdir, _spill_scope(session_id, thread_id)
-        )
+    if readers:
+        spill, complete = _save_reader_output(text, session_id, thread_id)
         if spill is not None:
             return (
                 head
@@ -25659,6 +25927,9 @@ def _call_started(workdir: "str | None") -> dict:
             token["shared"] = True
             for other in running:
                 other["shared"] = True
+                # Its history may already be ending, past the check of "shared".
+                if other.get("history") is not None:
+                    other["history"].ambiguous = True
         running.append(token)
     return token
 
@@ -25705,14 +25976,20 @@ def _history_begin(
     )
 
 
-def _history_end(call_token: "dict | None", walked: "dict | None" = None) -> None:
+def _history_end(
+    call_token: "dict | None",
+    walked: "dict | None" = None,
+    still_running: bool = False,
+) -> None:
     if not call_token or call_token.get("history") is None:
         return
     snap, complete = _history_walk(call_token["workdir"], walked)
     # Checked after the walk: an upload landing mid-walk is in `snap` and must not read as ours.
     if call_token.get("shared"):
         call_token["history"].ambiguous = True
-    file_history.end_call(call_token["history"], snap, complete = complete)
+    file_history.end_call(
+        call_token["history"], snap, complete = complete, still_running = still_running
+    )
 
 
 def _snapshot_and_history_begin(
@@ -26059,6 +26336,8 @@ def _python_exec(
             )
             watcher.start()
 
+        if task is not None:
+            task.on_handoff = lambda: _history_end(call_token, still_running = True)
         # Always drain this way: it kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
@@ -26100,7 +26379,15 @@ def _python_exec(
         # Before the fit: defusing inserts characters, growing the result after measurement.
         result = _defuse_sentinels(result)
         result = (
-            _truncate(result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted)
+            _truncate(
+                result,
+                workdir = spill_dir,
+                scope = spill_scope,
+                hint = hint,
+                omitted = omitted,
+                task = task,
+                failed_command = proc.returncode != 0,
+            )
             if result.strip()
             else "(no output)" + hint
         )
@@ -26395,6 +26682,8 @@ def _bash_exec(
             )
             watcher.start()
 
+        if task is not None:
+            task.on_handoff = lambda: _history_end(call_token, still_running = True)
         # Always drain via _drain_process_output: kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
@@ -26435,7 +26724,15 @@ def _bash_exec(
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
         result = _defuse_sentinels(result)  # before the fit; see _python_exec
         result = (
-            _truncate(result, workdir = spill_dir, scope = spill_scope, hint = hint, omitted = omitted)
+            _truncate(
+                result,
+                workdir = spill_dir,
+                scope = spill_scope,
+                hint = hint,
+                omitted = omitted,
+                task = task,
+                failed_command = proc.returncode != 0,
+            )
             if result.strip()
             else "(no output)" + hint
         )

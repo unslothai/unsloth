@@ -16,6 +16,29 @@ STREAM_CALL_NAME = all(
     for flag in ("SCAN_FAST", "XML_PREFIX", "NONCALL_MARKERS", "FUNCTION_CLOSE", "CALL_NAME")
 )
 
+STREAM_PIPE_CALLS = os.environ.get("UNSLOTH_STUDIO_STREAM_PIPE_CALLS", "1").strip() != "0"
+
+# Only streams led by literal DeepSeek output tags or Granite's pipe tag.
+# Any other angle tag, bracket signal, bare Gemma call or mask ends this shortcut.
+_PIPE_TEXT = ("<｜tool▁output", "<|tool_call|>")
+_PIPE_OTHER = re.compile(r"<(?!｜tool▁output|\|tool_call\|>)|\[/?[TA]|call(?<!\wcall)|\ue000")
+
+
+def pipe_text_until(checked: int, text: str) -> int:
+    """Return the clean prefix length, or -1 to stay on the ordinary strip path."""
+    if not checked and not text.startswith(_PIPE_TEXT):
+        return 0 if any(tag.startswith(text) for tag in _PIPE_TEXT) else -1
+    # Three characters cover a split 'call'. An incomplete pipe tag keeps
+    # its own start in range and takes the normal strip until disambiguated.
+    match = _PIPE_OTHER.search(text, max(0, checked - 3))
+    if match is None:
+        return len(text)
+    at = match.start()
+    if len(text) - at < 13 and any(tag.startswith(text[at:]) for tag in _PIPE_TEXT):
+        return at
+    return -1
+
+
 _GEMMA_NAMED_CALL_RE = re.compile(r"call(?<!\wcall)\s*:\s*(?:([\w.\-]+)\s*(?=\{|\Z)|\Z)")
 _GEMMA_TAIL_RE = re.compile(r"(?<!\w)c(?:a(?:l(?:l\s*)?)?)?\Z")
 _MENTION_CALL_RE = re.compile(r"call(?<!\wcall)(?:\s*:\s*(?:([\w.\-]+)\s*(?=\{|\Z)|\Z)|\s*\Z)")

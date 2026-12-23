@@ -13,10 +13,16 @@ const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 test("waits for a settled sentence, preserves abbreviations, and flushes on completion", () => {
   assert.deepEqual(settledSpeechSentences("Dr. Smith"), []);
-  assert.deepEqual(settledSpeechSentences("The value is 3.5. We continue"), ["The value is 3.5."]);
-  assert.deepEqual(settledSpeechSentences("Hello there.", true), ["Hello there."]);
+  assert.deepEqual(settledSpeechSentences("The value is 3.5. We continue"), [
+    "The value is 3.5.",
+  ]);
+  assert.deepEqual(settledSpeechSentences("Hello there.", true), [
+    "Hello there.",
+  ]);
   assert.deepEqual(settledSpeechSentences("Hello there."), []);
-  assert.deepEqual(settledSpeechSentences("Hello there. Next"), ["Hello there."]);
+  assert.deepEqual(settledSpeechSentences("Hello there. Next"), [
+    "Hello there.",
+  ]);
 });
 
 test("queues the first sentence before the final reply and drains the tail exactly once", async () => {
@@ -51,25 +57,35 @@ test("cancel wakes a pending reader", async () => {
 test("handoff is synchronous and cleared even when the runtime throws", () => {
   const feed = createEarlyReadFeed();
   assert.equal(currentEarlyReadFeed(), undefined);
-  assert.throws(() => withEarlyReadFeed(feed, () => {
-    assert.equal(currentEarlyReadFeed(), feed);
-    throw new Error("runtime unavailable");
-  }));
+  assert.throws(() =>
+    withEarlyReadFeed(feed, () => {
+      assert.equal(currentEarlyReadFeed(), feed);
+      throw new Error("runtime unavailable");
+    }),
+  );
   assert.equal(currentEarlyReadFeed(), undefined);
 });
 
 test("starts audio before final text and prefetches without overlapping playback", async () => {
   const feed = createEarlyReadFeed();
-  const generated: string[] = [], playing: string[] = [], released: string[] = [], ends: string[] = [];
+  const generated: string[] = [];
+  const playing: string[] = [];
+  const released: string[] = [];
+  const ends: string[] = [];
   const playback: { release?: () => void } = {};
   let active = 0;
   runEarlyReadAudio(feed, {
-    generate: async (text) => { generated.push(text); return text; },
+    generate: async (text) => {
+      generated.push(text);
+      return text;
+    },
     play: async (url) => {
       active++;
       assert.equal(active, 1);
       playing.push(url);
-      await new Promise<void>((resolve) => { playback.release = resolve; });
+      await new Promise<void>((resolve) => {
+        playback.release = resolve;
+      });
       active--;
     },
     release: (url) => released.push(url),
@@ -89,7 +105,11 @@ test("starts audio before final text and prefetches without overlapping playback
   assert.deepEqual(playing, ["First sentence.", "Second sentence."]);
   playback.release?.();
   await turn();
-  assert.deepEqual(playing, ["First sentence.", "Second sentence.", "Last part."]);
+  assert.deepEqual(playing, [
+    "First sentence.",
+    "Second sentence.",
+    "Last part.",
+  ]);
   playback.release?.();
   await turn();
   assert.deepEqual(ends, ["finished"]);
@@ -99,10 +119,17 @@ test("starts audio before final text and prefetches without overlapping playback
 test("cancelling while synthesis is pending releases a late result without playing it", async () => {
   const feed = createEarlyReadFeed();
   const audio: { resolve?: (url: string) => void } = {};
-  const played: string[] = [], released: string[] = [], ends: string[] = [];
+  const played: string[] = [];
+  const released: string[] = [];
+  const ends: string[] = [];
   const session = runEarlyReadAudio(feed, {
-    generate: () => new Promise<string>((resolve) => { audio.resolve = resolve; }),
-    play: async (url) => { played.push(url); },
+    generate: () =>
+      new Promise<string>((resolve) => {
+        audio.resolve = resolve;
+      }),
+    play: async (url) => {
+      played.push(url);
+    },
     release: (url) => released.push(url),
     markRunning: () => {},
     end: (reason) => ends.push(reason),
@@ -119,10 +146,15 @@ test("cancelling while synthesis is pending releases a late result without playi
 
 test("synthesis errors stop the feed and never start future audio", async () => {
   const feed = createEarlyReadFeed();
-  const ends: string[] = [], played: string[] = [];
+  const ends: string[] = [];
+  const played: string[] = [];
   runEarlyReadAudio(feed, {
-    generate: async () => { throw new Error("TTS unavailable"); },
-    play: async (url) => { played.push(url); },
+    generate: async () => {
+      throw new Error("TTS unavailable");
+    },
+    play: async (url) => {
+      played.push(url);
+    },
     release: () => {},
     markRunning: () => {},
     end: (reason) => ends.push(reason),

@@ -235,6 +235,51 @@ def test_parse_rejects_unrepresentable_imports(server):
     assert len(errors) == 1
 
 
+@pytest.mark.parametrize(
+    "args, env, want_args, want_env",
+    [
+        (["${KEY}", "${KEY:-x}"], {"KEY": "own"}, ["${KEY}", "x"], {"KEY": "own"}),
+        (["${SHARED}"], {"SHARED": "own"}, ["${SHARED}"], {"SHARED": "own"}),
+        (["${env:SHARED}"], {"SHARED": "own"}, ["studio"], {"SHARED": "own"}),
+        (["${SHARED}"], {"SHARED": "${SHARED}"}, ["studio"], {"SHARED": "studio"}),
+        (["${SHARED}"], {"SHARED": "${env:SHARED}"}, ["studio"], {"SHARED": "studio"}),
+        (["${SHARED}"], {"SHARED": "studio"}, ["studio"], {"SHARED": "studio"}),
+        (["${KEY}"], {"KEY": "${SHARED}"}, ["${KEY}"], {"KEY": "studio"}),
+        (["${SHARED}"], {"OTHER": "1"}, ["studio"], {"OTHER": "1"}),
+        ([], {"KEY": "own", "RUN": "echo ${KEY}"}, [], {"KEY": "own", "RUN": "echo ${KEY}"}),
+        ([], {"SHARED": "/own:${SHARED}"}, [], {"SHARED": "/own:studio"}),
+        ([], {"SHARED": "own", "DIR": "${SHARED}/x"}, [], {"SHARED": "own", "DIR": "studio/x"}),
+    ],
+)
+def test_a_local_server_reads_its_own_env_itself(args, env, want_args, want_env):
+    server = {"command": "run", "args": args, "env": env}
+    entries, errors = parse_mcp_config({"mcpServers": {"s": server}}, {"SHARED": "studio"})
+    assert errors == []
+    assert mcp_client.parse_stdio_command(entries[0].url) == ["run", *want_args]
+    assert entries[0].headers == want_env
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        {"command": "run", "args": ["${MISSING}"], "env": {"KEY": "own"}},
+        {"command": "${KEY}", "env": {"KEY": "own"}},
+        {"command": "run", "args": ["${KEY}${NO:-${KEY}}"], "env": {"KEY": "own"}},
+        {"url": "https://a.example/mcp", "headers": {"X": "${NO:-${SHARED}}"}},
+        {"command": "run", "disabled_tools": ["${KEY}"], "env": {"KEY": "own"}},
+        {"command": "run", "args": ["${KEY}"], "env": {"KEY": "${MISSING}"}},
+        {"command": "run", "args": ["${KEY}"], "env": {"KEY": "${KEY}"}},
+        {"command": "run", "args": ["${env:KEY}"], "env": {"KEY": "own"}},
+        {"command": "run", "args": ["${KEY}", "${input:ask}"], "env": {"KEY": "own"}},
+        {"command": "run", "args": ["${userHome}"], "env": {"userHome": "own"}},
+        {"url": "https://a.example/mcp", "headers": {"X": "${KEY}"}, "env": {"KEY": "own"}},
+    ],
+)
+def test_a_reference_nobody_can_fill_is_still_refused(server):
+    entries, errors = parse_mcp_config({"mcpServers": {"s": server}}, {"SHARED": "studio"})
+    assert entries == [] and len(errors) == 1
+
+
 def test_an_sse_server_without_an_sse_address_is_imported():
     server = {"type": "sse", "url": "https://example.com/custom"}
     entries, errors = parse_mcp_config({"servers": {"legacy": server}})
@@ -262,6 +307,37 @@ def test_args_optional():
     assert errors == []
     assert entries[0].url == "mcp-server-sqlite"
     assert entries[0].headers is None
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_one_string_command_is_split_like_cursor(monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
+    cfg = {"mcpServers": {"playwright": {"command": "npx @playwright/mcp@latest"}}}
+    entries, errors = parse_mcp_config(cfg)
+    assert errors == []
+    assert mcp_client.parse_stdio_command(entries[0].url) == ["npx", "@playwright/mcp@latest"]
+
+
+def test_one_string_command_keeps_an_existing_path_with_spaces(tmp_path):
+    server = tmp_path / "my tools" / "server"
+    server.parent.mkdir()
+    server.write_text("")
+    entries, errors = parse_mcp_config({"mcpServers": {"s": {"command": str(server)}}})
+    assert errors == []
+    assert mcp_client.parse_stdio_command(entries[0].url) == [str(server)]
+
+
+def test_one_string_command_keeps_a_spaced_program_on_the_servers_path(tmp_path, monkeypatch):
+    name = "my mcp.exe" if sys.platform == "win32" else "my mcp"
+    (tmp_path / name).write_text("")
+    (tmp_path / name).chmod(0o755)
+    server = {"command": name, "env": {"PATH": str(tmp_path)}}
+    entries, errors = parse_mcp_config({"mcpServers": {"s": server}})
+    assert errors == []
+    assert mcp_client.parse_stdio_command(entries[0].url) == [name]
+    monkeypatch.setenv("PATH", str(tmp_path))
+    entries, _ = parse_mcp_config({"mcpServers": {"s": {"command": name}}})
+    assert mcp_client.parse_stdio_command(entries[0].url) == [name]
 
 
 def test_bad_entry_does_not_sink_batch():

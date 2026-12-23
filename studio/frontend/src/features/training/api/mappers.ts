@@ -10,6 +10,10 @@ import type { SystemInfoResponse } from "@/hooks/use-system";
 import { drafterEligible, drafterRequestFrom } from "../lib/drafter-config";
 import { grpoRequestFrom } from "../lib/grpo-config";
 import {
+  type ModelTypeCapabilityFlags,
+  inferTrainingModelTypeFromFlags,
+} from "../lib/model-type-capabilities";
+import {
   PREFERENCE_TRAINING_TYPE,
   preferenceRequestFrom,
 } from "../lib/preference-config";
@@ -103,6 +107,29 @@ export function offloadHardwareSupported(
   if (system.device_backend !== "cuda" && system.device_backend !== "rocm") return false;
   const devices = system.gpu?.devices ?? [];
   return devices.length === 0 || devices.some((device) => device.unified_memory !== true);
+}
+
+/** Judges a model before it is picked, so by its own type and not the selected model's. */
+export function autoOffloads(
+  config: Pick<
+    TrainingConfigState,
+    "trainingMethod" | "gradientCheckpointing" | "offloadLayers"
+  >,
+  model: ModelTypeCapabilityFlags,
+  system: Parameters<typeof offloadHardwareSupported>[0],
+): boolean {
+  return (
+    config.offloadLayers === "auto" &&
+    offloadHardwareSupported(system) &&
+    offloadSupported({
+      trainingMethod: config.trainingMethod,
+      gradientCheckpointing: config.gradientCheckpointing,
+      isEmbeddingModel: model.isEmbedding === true,
+      isAudioModel: model.isAudio === true,
+      isVisionModel: model.isVision === true,
+      modelType: inferTrainingModelTypeFromFlags(model),
+    })
+  );
 }
 
 export function lowPrecisionSupported(

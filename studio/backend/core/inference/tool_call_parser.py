@@ -137,14 +137,12 @@ BUDGET_EXHAUSTED_NUDGE = (
     "any more tools."
 )
 
-# The exact-args dup guard misses paraphrased re-searches, so also cap KB searches per turn
-RAG_MAX_SEARCHES_PER_TURN = 3
-# Retrieved passages land in the protected current exchange, so uncapped searches overflow.
 RAG_SEARCH_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
-RAG_SEARCH_CAP_NUDGE = (
-    "You have already searched the knowledge base several times this turn. "
-    "Do not search again. Answer the question using the passages already "
-    "retrieved above; if they do not contain the answer, say so plainly."
+# Exact-args dedup misses paraphrased re-searches; count consecutive searches that find nothing new.
+RAG_STALE_SEARCH_LIMIT = 3
+RAG_STALE_SEARCH_NUDGE = (
+    "\n\nYour last few searches found no new passages. Answer the question using "
+    "the passages you have; if they do not contain the answer, say so plainly."
 )
 
 
@@ -1926,6 +1924,7 @@ class StreamingMarkupStripper:
         "_seen_tail",
         "_mentions",
         "_args_checked",
+        "_pipe_checked",
         "_gate_on",
         "_gate_out",
         "_gate_dead",
@@ -1963,6 +1962,13 @@ class StreamingMarkupStripper:
         if self._mentions is not None:
             self._mentions.names = self._enabled_tool_names
         self._args_checked = 0 if _STREAM_SCAN_FAST and _STREAM_PLAIN_ARGS else -1
+        self._pipe_checked = (
+            0
+            if _STREAM_NONCALL_MARKERS
+            and _STREAM_SCAN_FAST
+            and _stream_call_filter.STREAM_PIPE_CALLS
+            else -1
+        )
         self._seen_len = -1
         self._seen_head = ""
         self._seen_mid = ""
@@ -2190,6 +2196,12 @@ class StreamingMarkupStripper:
                 return out
 
         if self._degenerate:
+            # Keep the original first sentinel and settled prefix. A later
+            # mention or partial opener must see exactly the same history.
+            if not self._floor and self._pipe_checked >= 0:
+                self._pipe_checked = _stream_call_filter.pipe_text_until(self._pipe_checked, text)
+                if self._pipe_checked == len(text):
+                    return self._unchanged(text)
             # Guard on ``_floor``: with nothing settled both arms match, so the check would only add two scans.
             if self._floor and not self._needs_whole_buffer(text):
                 seg = self._full_strip(text[self._floor :])

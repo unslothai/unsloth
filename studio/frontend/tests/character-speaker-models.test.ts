@@ -15,6 +15,7 @@ const speakerModel = await import("../src/features/characters/speaker-model.ts")
 const { routeSpeakerModel } = speakerModel;
 const noticeSwitch = await import("../src/features/chat/components/chat-model-notice-switch.ts");
 const externalProviders = await import("../src/features/chat/external-providers.ts");
+const audioUtils = await import("../src/lib/audio-utils.ts");
 const modelIdentity = await import("../src/features/hub/lib/model-identity.ts");
 const { buildExternalModelId } = externalProviders;
 
@@ -53,7 +54,7 @@ const { restoreDisplacedChatModel, speakerModelRun } = loadWithStubs<typeof impo
     "@/features/chat/utils/chat-title": {
       resolveExternalRouting: (id: string) => ({ kind: id.includes("conn-off") ? "off" : "external" }),
     },
-    "@/features/chat/utils/queued-model-capabilities": { mergeQueuedModelCapabilities: (models: unknown) => models },
+    "@/features/chat/utils/queued-model-capabilities": await import("../src/features/chat/utils/queued-model-capabilities.ts"),
     "@/features/hub/lib/model-identity": modelIdentity,
     "@/features/hub/stores/hf-token-store": { useHfTokenStore: { getState: () => ({ token: "" }) } },
     "@/lib/navigation-nonce": { createNavigationNonce: () => "nonce-1" },
@@ -319,4 +320,66 @@ test("a turn on the chat's model loads it back once a pinned model displaced it,
   assert.deepEqual(loads.map((load) => load.model_path), [QWEN]);
   const adapter = readFileSync(new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url), "utf8");
   assert.match(adapter, /speakerServedModel = speaking\.served;\s*\} else if \(!options\.pairId\) \{\s*await restoreDisplacedChatModel\(/);
+});
+
+test("a speaker's own model keeps what its status says about hearing and replaying clips", async () => {
+  const status = { ...gemmaStatus, has_audio_input: true, chat_audio: true };
+  serveStatus({ [GEMMA]: status }, primaryStatus);
+  const turn = turnOf({ a: { id: GEMMA, variant: "Q8_0" } }, "a");
+  const { runtime } = await speakerModelRun(turn, chatRuntime(), new AbortController().signal);
+  const row = runtime.models.find((model) => model.id === GEMMA);
+  assert.equal(row?.hasAudioInput, true);
+  assert.equal(row?.chatAudio, true);
+});
+
+test("a chat whose character has its own model leaves the attachment check to the send", async () => {
+  const cast = {
+    own: { id: "own", model: { id: "org/hears" }, assistant: null },
+    chat: { id: "chat", model: { id: QWEN, variant: "Q4_K_M" }, assistant: null },
+    plain: { id: "plain", model: null, assistant: null },
+    hint: { id: "hint", model: null, assistant: { preferredModel: "org/hears" } },
+  };
+  const scenes = Object.fromEntries(
+    Object.keys(cast).map((id) => [id, { threadId: id, cast: [{ characterId: id, position: 0 }] }]),
+  );
+  const { characterModelAnswers } = loadWithStubs<typeof import("../src/features/characters/answering-model.ts")>(
+    new URL("../src/features/characters/answering-model.ts", import.meta.url),
+    {
+      "@/features/chat/utils/chat-title": { resolveExternalRouting: () => ({ kind: "off" }) },
+      "./prompt/round": await import("../src/features/characters/prompt/round.ts"),
+      "./speaker-model": speakerModel,
+      "./store": { useCharactersStore: { getState: () => ({ scenes, characters: cast }) } },
+    },
+  );
+  const errors: string[] = [];
+  const attach = (activeThreadId: string | null) => {
+    const state = {
+      activeThreadId,
+      activeGgufVariant: "Q4_K_M",
+      loadedModels: [],
+      modelLoading: false,
+      models: [{ id: QWEN, name: "Qwen", hasAudioInput: false }],
+      params: { checkpoint: QWEN },
+      pendingAudioBase64: null,
+    };
+    const { AudioAttachmentAdapter } = loadWithStubs<typeof import("../src/features/chat/audio-attachment-adapter.ts")>(
+      new URL("../src/features/chat/audio-attachment-adapter.ts", import.meta.url),
+      {
+        "@/features/characters/answering-model": { characterModelAnswers },
+        "@/i18n": { translate: (key: string) => key },
+        "@/lib/audio-utils": audioUtils,
+        "./utils/recording-transcript": { recordingTranscriptTarget: () => null },
+        sonner: { toast: { error: (message: string) => errors.push(message) } },
+        "./adapters/mic-clip-state": { micClipRecording: () => false },
+        "./lib/external-model-label": { externalModelLabel: () => null },
+        "./stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => state } },
+      },
+    );
+    return new AudioAttachmentAdapter().add({ file: new File(["clip"], "hi.wav", { type: "audio/wav" }) });
+  };
+  assert.equal((await attach("own")).name, "hi.wav");
+  for (const thread of ["chat", "plain", "hint", null]) {
+    await assert.rejects(attach(thread), /Qwen cannot accept audio/, String(thread));
+  }
+  assert.equal(errors.length, 4);
 });

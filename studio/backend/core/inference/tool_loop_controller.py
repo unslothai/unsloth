@@ -20,6 +20,7 @@ from core.inference.llama_tool_schema import unrelaxed
 from core.inference.mcp_images import is_image_tool, mark_as_taken, split_images as split_mcp_images
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
 from core.inference.tool_facts import (
+    ASK_USER_TOOL_NAME,
     REPEATABLE,
     awaits_user,
     reads_only,
@@ -31,7 +32,13 @@ from core.inference.tool_facts import (
 MCP_TOOL_PREFIX = "mcp__"
 # tools.MCP_TOOL_SEARCH_NAME; tools imports this module.
 MCP_TOOL_SEARCH_NAME = "mcp_tool_search"
-from core.inference.tool_call_parser import TOOL_ERROR_NUDGE, TOOL_ERROR_PREFIXES
+from core.inference.tool_call_parser import (
+    RAG_SEARCH_TOOLS,
+    RAG_STALE_SEARCH_LIMIT,
+    RAG_STALE_SEARCH_NUDGE,
+    TOOL_ERROR_NUDGE,
+    TOOL_ERROR_PREFIXES,
+)
 
 # Never deduplicated: an identical call is new work (the page as it is now, another render).
 REPEATABLE_TOOL_NAMES = REPEATABLE
@@ -162,10 +169,17 @@ TRUNCATED_TOOL_TURN_MESSAGE = (
 )
 
 
-_ONE_SHOT_TOOLS = frozenset({"render_html"})
+_ONE_SHOT_TOOLS = frozenset({"render_html", ASK_USER_TOOL_NAME})
 
-NoopReason = Literal["duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
-ToolAction = Literal["execute", "duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
+NoopReason = Literal[
+    "duplicate",
+    "disabled",
+    "forced_mismatch",
+    "render_html_repeat",
+    "awaiting_answer",
+    "schema_needed",
+]
+ToolAction = Literal["execute", NoopReason]
 
 
 @dataclass(frozen = True)
@@ -618,6 +632,25 @@ def _coerce_by_property(value: Any, spec: Any, depth: int, repair: bool) -> Any:
         if isinstance(items, Mapping):
             return [_coerce_by_property(v, items, depth + 1, repair) for v in value]
     return value
+
+
+def _restore_string_arguments(
+    arguments: Mapping[str, Any], tool: Mapping[str, Any]
+) -> tuple[dict, bool]:
+    """A server that never got the tool's schema (Strata) reads every value as JSON, so a string arrives as
+    ``123`` or ``true``. False when one cannot be written back exactly: ``3.10`` arrives as ``3.1``."""
+    properties = ((tool.get("function") or {}).get("parameters") or {}).get("properties") or {}
+    restored, exact = dict(arguments), True
+    for name, value in arguments.items():
+        if (
+            value is None
+            or isinstance(value, str)
+            or _read_schema(properties.get(name))[1] != "string"
+        ):
+            continue
+        restored[name] = json.dumps(value, ensure_ascii = False)
+        exact = exact and isinstance(value, int)
+    return restored, exact
 
 
 def coerce_arguments_by_schema(
@@ -1199,6 +1232,44 @@ def strip_result_for_model(
     return redact_studio_credentials(result) if redact else result
 
 
+class RagSearchProgress:
+    __slots__ = ("_seen", "_stale")
+
+    def __init__(self) -> None:
+        self._seen: set = set()
+        self._stale = 0
+
+    def annotate(self, tool_name: str, result: Any) -> Any:
+        if tool_name not in RAG_SEARCH_TOOLS or not isinstance(result, str):
+            return result
+        from core.inference.tools import RAG_SOURCES_SENTINEL, _split_frontend_suffix
+
+        body, suffix = _split_frontend_suffix(result, tool_name)
+        _, found, payload = suffix.partition(RAG_SOURCES_SENTINEL)
+        # A quoted chat message can end in text that only looks like a source map.
+        try:
+            sources = json.loads(payload) if found else []
+        except ValueError:
+            sources = []
+        # A result cut to the room left can list passages the model never received.
+        shown = {
+            source["chunkId"]
+            for source in sources
+            if isinstance(source, dict)
+            and isinstance(source.get("chunkId"), str)
+            and isinstance(source.get("text"), str)
+            and source["text"] in body
+        }
+        if shown - self._seen:
+            self._seen |= shown
+            self._stale = 0
+        elif shown or body.startswith("No "):
+            self._stale += 1
+            if self._stale >= RAG_STALE_SEARCH_LIMIT:
+                return body + RAG_STALE_SEARCH_NUDGE + suffix
+        return result
+
+
 def deferred_nudge_text(msgs: Sequence[dict]) -> str:
     """Body text without the role=user wrapper, so the in-exchange and user-message forms stay in sync."""
     return "\n\n".join(dict.fromkeys(msg["content"] for msg in msgs))
@@ -1287,6 +1358,11 @@ def _noop_result(
             "not executed because an identical call had already completed "
             f"successfully and nothing has changed since, {result_note} {follow_up}"
         )
+    if reason == "render_html_repeat" and tool_name == ASK_USER_TOOL_NAME:
+        return (
+            "ask_user already asked the user a question in this response, so this one was "
+            "not shown. Do not ask again; the user's answer arrives as their next message."
+        )
     if reason == "render_html_repeat":
         return (
             "render_html completed successfully earlier in this assistant "
@@ -1299,6 +1375,11 @@ def _noop_result(
             f"One earlier request to call tool '{tool_name}' in this batch was "
             "not executed because it does not match the required tool choice. "
             "Call the required tool instead."
+        )
+    if reason == "schema_needed":
+        return (
+            f"The call to tool '{tool_name}' was not executed because one of its text arguments "
+            "could not be read exactly. The tool is now in your list of tools: make the same call again."
         )
     return (
         f"One earlier request to call tool '{tool_name}' in this batch was "
@@ -1372,6 +1453,10 @@ class ToolLoopController:
             )
         self._auto_heal_tool_calls = auto_heal_tool_calls
         self._deduplicate_tool_calls = deduplicate_tool_calls
+        # Matched MCP tools are missing from the declared ones, until a release from the next round on.
+        self.mcp_listing_held = False
+        self.release_mcp_listing = False
+        self._mcp_found: set[str] | None = None
         self._one_shot_tools = one_shot_tools
         self._completed_one_shot_tools: set[str] = set()
         self._successful_keys: set[str] = set()
@@ -1393,6 +1478,11 @@ class ToolLoopController:
         self._batch_start: int | None = None
         self._force_final_answer = False
         self._awaiting_user = False
+        self._asked_user = False
+
+    @property
+    def asked_user(self) -> bool:
+        return self._asked_user
 
     @property
     def awaiting_user(self) -> bool:
@@ -1594,6 +1684,9 @@ class ToolLoopController:
             tool_schemas = tool_schemas,
         )
         arguments = coerced.arguments
+        exact = True
+        if extra_schema is not None and self.mcp_listing_held:
+            arguments, exact = _restore_string_arguments(arguments, extra_schema)
         if tool_name == "web_search" and UNPARSED_ARGUMENTS_KEY not in arguments:
             from core.inference.tools import canonicalize_web_search_arguments
             arguments = canonicalize_web_search_arguments(arguments)
@@ -1628,6 +1721,12 @@ class ToolLoopController:
         elif self._restrict_to_allowed and tool_name not in self._allowed_tool_names:
             action = "disabled"
             noop = _noop_result("disabled", tool_name)
+        elif self._asked_user:
+            action = "awaiting_answer"
+            noop = "Skipped while waiting for the user's answer."
+        elif not exact:
+            action = "schema_needed"
+            noop = _noop_result("schema_needed", tool_name)
         elif (
             self._deduplicate_tool_calls
             and key in self._successful_keys
@@ -1723,15 +1822,22 @@ class ToolLoopController:
             self._successful_keys.add(decision.key)
             self._results[decision.key] = completion.model_message()
             if self._mcp_search and decision.tool_name == MCP_TOOL_SEARCH_NAME:
-                for spec in _mcp_tool_search_specs(result_text):
-                    name = _tool_name_from_schema(spec) if isinstance(spec, Mapping) else None
-                    if name:
-                        self._allowed_tool_names.add(name)
+                names = {
+                    _tool_name_from_schema(spec)
+                    for spec in _mcp_tool_search_specs(result_text)
+                    if isinstance(spec, Mapping)
+                } - {None, ""}
+                self._allowed_tool_names |= names
+                if self._mcp_found is not None and names <= self._mcp_found:
+                    self.release_mcp_listing = True
+                self._mcp_found = names | (self._mcp_found or set())
             elif decision.tool_name.startswith(MCP_TOOL_PREFIX):
                 # Also while the catalog is listed in full, for a later turn that defers it.
                 self._remember_mcp_tools([decision.tool_name])
             if decision.tool_name in self._one_shot_tools:
                 self._completed_one_shot_tools.add(decision.tool_name)
+            if decision.tool_name == ASK_USER_TOOL_NAME:
+                self._asked_user = True
         return completion
 
     def _remember_mcp_tools(self, names) -> None:
@@ -1780,6 +1886,8 @@ class ToolLoopController:
                 self._force_final_answer = True
         elif decision.action in ("disabled", "render_html_repeat"):
             self._force_final_answer = True
+        elif decision.action == "schema_needed":
+            self.release_mcp_listing = True
         # Any repeat once the rounds have ended, so a later call in the same batch cannot offer a tool again.
         if decision.action == "duplicate" and self._force_final_answer:
             result = _noop_result("duplicate", decision.tool_name, final = True)

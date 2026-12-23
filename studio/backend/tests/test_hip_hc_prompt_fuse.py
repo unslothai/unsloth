@@ -156,10 +156,15 @@ def test_launch_path_calls_it():
     i = src.index("else_hip_hc_prompt_fuse_env(")
     call = src[i : i + 600]
     assert "qwen4=self._is_qwen4_model(model_path)" in call
-    assert "arch=lambda_i=_pin_gpu_ids[0]:self._rocm_arch_by_physical_id().get(_i)" in call
-    assert "single_gpu=_fit_devices==1" in call
     assert (
-        "if_spawn_cpu_onlyornot_detected_gpusorlen(_pin_gpu_ids)!=1else_hip_hc_prompt_fuse_env("
-        in src
-    )
+        "arch=lambda_i=(_pin_gpu_ids or[0])[0]:(self._rocm_arch_by_physical_id().get(_i)"
+        "or(_hc_listed_arch if_i==0 elseNone))"
+    ).replace(" ", "") in call
+    assert "single_gpu=_fit_devices==1" in call
+    # One GPU, or a blind plan whose single listed ROCm0 named the arch (chat-only, #22093).
+    assert (
+        "_hc_listed_arch=_hip_listed_arch_for_load(binary,_attempt_env)_hc_env=(Noneif_spawn_cpu_only"
+        "or((not_detected_gpusorlen(_pin_gpu_ids)!=1)and not(_hc_listed_arch and not_detected_gpus"
+        "and not_pin_gpu_ids))else_hip_hc_prompt_fuse_env("
+    ).replace(" ", "") in src
     assert src.index("else_hip_pin_env(") < i

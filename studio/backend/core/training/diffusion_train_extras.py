@@ -192,10 +192,13 @@ _LATENT_CACHE_VERSION = "2"
 
 
 def _latent_cache_salt() -> str:
-    """Windows ROCm keys apart: latents encoded there before its VAE attention was routed to exact math are wrong."""
+    """Where ROCm computes the VAE's wide attention head wrong (Windows, some Linux gfx11 wheels) keys are apart: latents
+    encoded there before that attention was routed to exact math are wrong."""
     try:
-        from core.inference.diffusion_vae_attn_chunked import windows_rocm
-        return "w" if windows_rocm() else ""
+        from core.inference import diffusion_vae_attn_chunked as chunked
+        if chunked.windows_rocm():
+            return "w"
+        return "g" if chunked.linux_wide_heads_untrusted() else ""
     except Exception:  # noqa: BLE001 -- unknown keeps the shared key
         return ""
 
