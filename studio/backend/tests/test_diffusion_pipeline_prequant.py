@@ -1022,6 +1022,42 @@ def test_a_seeded_int8_denoiser_takes_its_loras_before_the_compile(
     assert pipe._unsloth_loras == baked and pipe._unsloth_loras_baked is True
 
 
+def test_a_lora_load_quantises_the_released_weights_when_the_hosted_file_does_not_land(
+    fake_runtime, monkeypatch
+):
+    backend, spy = _load_backend(monkeypatch, seeded = False)
+    baked = (("styleA", "/a.safetensors", 0.8),)
+    monkeypatch.setattr(DiffusionBackend, "_resolve_lora_set", lambda *_a, **_k: baked)
+    attached: list = []
+    monkeypatch.setattr(
+        dmod.lora_files,
+        "load_adapter",
+        lambda _pipe, _path, name, _family: attached.append((name, len(spy.quantised))),
+    )
+    monkeypatch.setattr(dmod.lora_files, "set_adapter_weights", lambda *_a: None)
+    _load(backend, _pipeline_prequant_planned = "int8", loras = [("styleA", 0.8)])
+
+    assert spy.restored and set(DENOISER_SHARDS) <= set(spy.restored[0])
+    assert attached == [("styleA", 0)] and len(spy.quantised) == 1
+    assert backend._state.pipe._unsloth_loras == baked
+
+
+def test_a_lora_the_seeded_int8_denoiser_cannot_take_fails_the_load(fake_runtime, monkeypatch):
+    backend, _spy = _load_backend(monkeypatch)
+    monkeypatch.setattr(dmod, "torchao_offload_plan", lambda plan, _scheme: plan)
+    monkeypatch.setattr(
+        DiffusionBackend, "_resolve_lora_set", lambda *_a, **_k: (("bad", "/b.safetensors", 1.0),)
+    )
+
+    def _refuse(*_a):
+        raise ValueError("bad: none of its LoRA keys name a layer of this model")
+
+    monkeypatch.setattr(dmod.lora_files, "load_adapter", _refuse)
+    with pytest.raises(ValueError, match = "none of its LoRA keys"):
+        _load(backend, _pipeline_prequant_planned = "int8", loras = [("bad", 1.0)])
+    assert backend._state is None
+
+
 def test_the_resolved_record_names_the_hosted_file(fake_runtime, monkeypatch):
     """``resolved`` names the hosted FILE, which renders differently from a runtime quantise."""
     backend, _spy = _load_backend(monkeypatch)

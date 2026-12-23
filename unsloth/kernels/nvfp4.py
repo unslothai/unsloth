@@ -10,6 +10,7 @@ import torch
 import triton
 import triton.language as tl
 
+from ..fake_tensors import cpp_is_fake
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 
 from .fp8 import _fp8_triton_device_context, _is_transposed_view, _opaque_under_compile
@@ -807,7 +808,7 @@ def _raw_launch_declined(*tensors):
             _shim_weight_declined,
         )
         _DECLINED = (
-            _dispatch_stack or (lambda: 0),
+            _dispatch_stack,
             _forward_ad_active,
             _function_modes_active,
             _functorch_active,
@@ -821,6 +822,9 @@ def _raw_launch_declined(*tensors):
         if type(t) not in _PLAIN_TYPES:
             plain = False
             break
+    # The first operand answers for all (torch refuses a mix): this runs per linear per token.
+    if plain and cpp_is_fake is not None and tensors and cpp_is_fake(tensors[0]):
+        return True
     if plain and not functorch_active():
         return False
     return any(weight_declined(t) for t in tensors)
@@ -836,7 +840,7 @@ def _fake_or_dispatched(*tensors):
     for t in tensors:
         if type(t) not in _PLAIN_TYPES:
             return True
-    return False
+    return bool(cpp_is_fake is not None and tensors and cpp_is_fake(tensors[0]))
 
 
 def _gemv_ok(X, packed, scale, global_scale):

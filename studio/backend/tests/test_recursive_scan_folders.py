@@ -8,6 +8,8 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from hub.services.models import local_inventory
 from storage import studio_db
@@ -162,6 +164,27 @@ def test_add_endpoint_threads_the_flag(tmp_path):
     row = local_inventory.add_scan_folder_response(str(folder), True)
     assert row["recursive"] == 1
     assert os.path.samefile(row["path"], folder)
+
+
+@pytest.mark.parametrize("prefix, takes_a_file", [("/api/hub", True), ("/api/models", False)])
+def test_add_endpoint_docs_match_what_it_does_with_a_weight_file(tmp_path, prefix, takes_a_file):
+    from auth.authentication import authenticated_via_api_key, get_current_subject
+    from hub.routes import inventory
+    from routes import models
+
+    app = FastAPI()
+    app.include_router((inventory if takes_a_file else models).router, prefix = prefix)
+    app.dependency_overrides[get_current_subject] = lambda: "alice"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+    weights = _gguf(tmp_path / "models" / "tiny-Q4_K_M.gguf")
+    url = f"{prefix}/scan-folders"
+    response = TestClient(app).post(url, json = {"path": str(weights)})
+    assert response.status_code == (201 if takes_a_file else 400), response.text
+
+    spec = app.openapi()
+    body = spec["paths"][url]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    schema = spec["components"]["schemas"][body["$ref"].rsplit("/", 1)[-1]]
+    assert ("file" in schema["properties"]["path"]["description"]) == takes_a_file
 
 
 def test_a_config_only_folder_does_not_hide_the_model_below_it(tmp_path):

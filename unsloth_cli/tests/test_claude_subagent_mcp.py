@@ -469,7 +469,7 @@ def test_stdio_sigint_stops_the_running_local_agent(monkeypatch):
 
 @pytest.mark.parametrize(
     ("bypass", "permission"),
-    [("0", "plan"), ("1", "bypassPermissions")],
+    [("0", "default"), ("1", "bypassPermissions")],
 )
 def test_local_child_uses_unsloth_without_overwriting_parent_auth(
     monkeypatch, tmp_path, bypass, permission
@@ -502,7 +502,7 @@ def test_local_child_uses_unsloth_without_overwriting_parent_auth(
             input = None,
             timeout = None,
         ):
-            captured["timeout"] = timeout
+            captured.update(timeout = timeout, input = input)
             return json.dumps({"is_error": False, "result": "LOCAL_OK"}), ""
 
         def poll(self):
@@ -521,7 +521,9 @@ def test_local_child_uses_unsloth_without_overwriting_parent_auth(
     assert command[command.index("--permission-mode") + 1] == permission
     assert "--no-session-persistence" in command
     tools = command[command.index("--tools") + 1].split(",")
-    assert ("Edit" in tools) == (permission != "plan")
+    assert ("Edit" in tools) == (permission != "default")
+    assert any(a.startswith("--allowedTools") for a in command) == (permission == "default")
+    assert (bridge._SUBAGENT_READ_ONLY_NOTE in captured["input"]) == (permission == "default")
     assert "GH_TOKEN" not in captured["env"]
     assert captured["cwd"] == str(tmp_path)
     assert captured["stdin"] is bridge.subprocess.PIPE
@@ -597,7 +599,7 @@ def test_local_child_sheds_inherited_provider_routing(monkeypatch, tmp_path):
         assert child_env.get(name, "") == "", name
 
 
-def test_read_only_local_child_uses_plan_mode(monkeypatch, tmp_path):
+def test_read_only_local_child_only_gets_read_tools(monkeypatch, tmp_path):
     captured = {}
     monkeypatch.setenv("UNSLOTH_CLAUDE_SUBAGENT_BASE_URL", "http://127.0.0.1:8888")
     monkeypatch.setenv("UNSLOTH_CLAUDE_SUBAGENT_API_KEY", "sk-unsloth-test")
@@ -628,9 +630,10 @@ def test_read_only_local_child_uses_plan_mode(monkeypatch, tmp_path):
     monkeypatch.setattr(bridge.subprocess, "Popen", popen)
     assert bridge.run_local_agent("plan this", read_only = True) == "PLAN_OK"
     command = captured["command"]
-    assert command[command.index("--permission-mode") + 1] == "plan"
-    assert command[command.index("--tools") + 1] == "Read,Grep,Glob,ExitPlanMode"
-    # No Bash: plan-mode classifier runs on this same local model, so Bash could still write.
+    # Plan mode asks for a plan file, which these tools cannot write.
+    assert command[command.index("--permission-mode") + 1] == "default"
+    assert command[command.index("--tools") + 1] == "Read,Grep,Glob"
+    assert "--allowedTools=Read,Grep,Glob" in command
     prompt = command[command.index("--append-system-prompt") + 1]
     assert "read-only local coding subagent" in prompt
 
@@ -874,7 +877,7 @@ def test_local_child_is_spawned_through_the_shim_resolver(monkeypatch, tmp_path)
     assert not any("multi\nline\ntask" in argument for argument in arguments)
     assert environment is not None
     assert captured["command"][0] == "C:\\nodejs\\node.exe"
-    assert captured["input"] == "Task: multi\nline\ntask"
+    assert captured["input"] == f"Task: multi\nline\ntask\n\n{bridge._SUBAGENT_READ_ONLY_NOTE}"
 
 
 def test_task_reaches_the_child_over_stdin_not_argv(monkeypatch, tmp_path):
@@ -906,7 +909,7 @@ def test_task_reaches_the_child_over_stdin_not_argv(monkeypatch, tmp_path):
     assert bridge.run_local_agent(task) == "LOCAL_OK"
     assert not any(task in part for part in captured["command"])
     assert captured["stdin"] is subprocess.PIPE
-    assert captured["inputs"] == [f"Task: {task}"]
+    assert captured["inputs"] == [f"Task: {task}\n\n{bridge._SUBAGENT_READ_ONLY_NOTE}"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason = "cmd.exe shim parsing is Windows-only")

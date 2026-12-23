@@ -65,6 +65,7 @@ from utils.account_context import (
     current_account_id,
     is_owner_context,
     run_as,
+    via_api_key_context,
 )
 from utils.security.consent import MANAGED_REMOTE_CODE_REFUSAL, managed_remote_code_refused
 from loggers import get_logger
@@ -194,6 +195,7 @@ from core.inference.answer_stops import AnswerStops, cut_sse_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
 from core.inference import model_slots
+from core.inference.model_capabilities import describe_capabilities
 from core.inference.llama_cpp import (
     _DEVICE_FLAGS,
     _TERMINAL_RETIREMENT_HOOKS,
@@ -4070,6 +4072,7 @@ from models.inference import (
     OpenAIContainerRequest,
     OpenAIContainerSummary,
 )
+from core.inference.stray_think_close import StrayThinkClose, drop_stray_think_close
 from core.inference.anthropic_compat import (
     TOOL_RESULT_IMAGE_OMITTED,
     anthropic_input_split,
@@ -4315,6 +4318,7 @@ from core.inference.sse_control_frames import (
     is_ui_control_sse_line,
     UI_EVENTS_HEADER,
     ServerToolCallStripper,
+    ToolRoundTextBreak,
 )
 from core.inference.studio_tool_loop import (
     ToolLoopPolicy,
@@ -7205,7 +7209,9 @@ async def _select_request_tools(
         from core.inference.tools import CREATE_SKILL_TOOL, READ_SKILL_TOOL
 
         skill_tools = (READ_SKILL_TOOL,)
-        if any(skill["name"] == "skill-creator" for skill in enabled_skills):
+        if not via_api_key_context() and any(
+            skill["name"] == "skill-creator" for skill in enabled_skills
+        ):
             skill_tools += (CREATE_SKILL_TOOL,)
         if payload.enabled_tools is not None:
             skill_tools = tuple(
@@ -11446,6 +11452,16 @@ async def _preflight_audio_for_switch(audio_preflight: dict, target_is_gguf: boo
             status_code = 413,
             detail = _audio_too_long_detail(),
         ) from None
+    except _AudioTooShortError:
+        raise HTTPException(
+            status_code = 400,
+            detail = openai_error_body(
+                _AUDIO_TOO_SHORT_DETAIL,
+                status = 400,
+                code = "invalid_value",
+                param = "audio_base64",
+            ),
+        ) from None
     except Exception:
         raise HTTPException(
             status_code = 400,
@@ -12120,7 +12136,16 @@ def _alias_row_for_its_launch(row: dict) -> dict:
     launches = [model_slots.in_slot(slot, _probe) for slot in (None, *model_slots.visible())]
     if any(launches) or all(launch is None for launch in launches):
         return row
-    shared = ("id", "object", "created", "owned_by", "task", "alias_for", "load_settings")
+    shared = (
+        "id",
+        "object",
+        "created",
+        "owned_by",
+        "task",
+        "capabilities",
+        "alias_for",
+        "load_settings",
+    )
     return _with_openai_residency({**{k: row[k] for k in shared if k in row}, "loaded": False})
 
 
@@ -27409,7 +27434,8 @@ async def get_load_progress(current_subject: str = Depends(get_current_subject))
     exposes sampled progress so the UI can render a real bar plus rate/ETA.
 
     Returns an empty payload (``phase=null, bytes=0``) when no load is in
-    flight. The frontend should stop polling once ``phase`` becomes ``ready``.
+    flight. Poll until the load request returns: on a reload the previous model
+    can still answer ``ready`` while the new load downloads.
     """
     loading = model_slots.visible_loading()
     if loading is None and account_access.resident_hidden("chat"):
@@ -31557,6 +31583,8 @@ def _decode_audio_base64(b64: str) -> "np.ndarray":
         raise _DecodedAudioTooLongError(
             f"decoded audio exceeds the {_MAX_AUDIO_SECONDS // 60}-minute limit"
         )
+    if waveform.shape[-1] < sr * _MIN_AUDIO_SECONDS:
+        raise _AudioTooShortError(_AUDIO_TOO_SHORT_DETAIL)
 
     if waveform.shape[0] > 1:
         waveform = waveform.mean(dim = 0, keepdim = True)
@@ -31611,7 +31639,7 @@ class _DecodedAudioTooLongError(ValueError):
 
 
 class _AudioTooShortError(ValueError):
-    """A clip too short for llama-server to decode without aborting."""
+    """A clip too short for a model to hear."""
 
 
 _AUDIO_TOO_SHORT_DETAIL = "Audio is too short (min 1 ms)."
@@ -32514,14 +32542,27 @@ def _loaded_mlx_audio_entry() -> Optional[dict]:
     return entry if entry.get("audio_type") == "audio_vlm" else None
 
 
-def _drop_studio_audio_replay(payload) -> None:
+def _drop_studio_audio_replay(payload, which = lambda clip: True) -> None:
     for message in payload.messages:
         if isinstance(message.content, list):
             message.content = [
                 part
                 for part in message.content
-                if not (isinstance(part, InputAudioContentPart) and part.studio_replay)
+                if not (
+                    isinstance(part, InputAudioContentPart)
+                    and part.studio_replay
+                    and which(part.input_audio.data)
+                )
             ]
+
+
+def _audio_is_too_short(clip: str) -> bool:
+    try:
+        # One second left to decode is enough to tell.
+        _decode_within(_MAX_AUDIO_SECONDS - 1, _prepare_audio_clips_for_llama_uncached, [clip])
+    except Exception as exc:
+        return isinstance(exc, _AudioTooShortError)
+    return False
 
 
 def _studio_audio_replay_parts(payload) -> list[InputAudioContentPart]:
@@ -35668,7 +35709,7 @@ async def _proxy_to_external_provider(
             account_access.require_connection_model_allowed(
                 current, payload.external_model or payload.model
             )
-            if connection_api.is_published_id(payload.model):
+            if connection_api.uses_grant(payload):
                 await asyncio.to_thread(
                     connection_api.require_grant, payload.model, current, payload.external_model
                 )
@@ -36595,7 +36636,7 @@ async def _proxy_to_external_provider(
             _stop
             and payload.stream
             and not _non_stream_custom_responses
-            and not connection_api.is_published_id(payload.model)
+            and not connection_api.uses_grant(payload)
             and _connection_model_ref(payload.model) is None
         ):
             gen = _enforce_stop_sequences(gen, _stop, model)
@@ -36829,7 +36870,7 @@ def _only_this_machine_reason(payload, *, ui_events: bool, shared_by_owner: bool
     from core.inference.llama_keepwarm import is_unattended
 
     # An API key's grant covers the peer's model, not running tools on it as its owner.
-    if connection_api.is_published_id(payload.model):
+    if connection_api.uses_grant(payload):
         return "An API key can use this model only without tools."
     if not ui_events:
         return "API requests must stream and send X-Unsloth-Events: 1 to use tools there."
@@ -38163,6 +38204,8 @@ async def _relay_split_thinking(
                             delta.get("content") if isinstance(delta.get("content"), str) else "",
                             delta.get("reasoning_content"),
                         )
+                        if delta.get("tool_calls") or delta.get("refusal"):
+                            text += think.release()
                         if choice.get("finish_reason"):
                             tail_reasoning, tail_text = think.finish()
                             reasoning, text = reasoning + tail_reasoning, text + tail_text
@@ -38328,8 +38371,13 @@ async def openai_chat_completions(
     current_subject: str = Depends(get_current_subject),
 ):
     _admit_tool_access(payload)
-    connection = await _request_connection(payload.model)
-    if connection_api.is_published_id(payload.model) and (
+    granted = connection_api.uses_grant(payload)
+    connection = (
+        await _request_connection(payload.model)
+        if granted
+        else _connection_model_ref(payload.model)
+    )
+    if granted and (
         payload.provider_id
         or payload.provider_type
         or payload.provider_base_url
@@ -38572,6 +38620,10 @@ async def produce_openai_chat_completions(
     # Local path only: the lift targets audio_base64, which the proxy never reads.
     _normalise_chat_content_parts(payload)
     _replayed_audio = bool(_studio_audio_replay_parts(payload))
+    if _replayed_audio:
+        # A clip refused as too short stays in the chat, and later turns replay it.
+        await asyncio.to_thread(_drop_studio_audio_replay, payload, _audio_is_too_short)
+        _replayed_audio = bool(_studio_audio_replay_parts(payload))
 
     # Reject malformed function tools here, or llama-server fails opaquely with "Failed to parse tools".
     if payload.tools:
@@ -39159,6 +39211,9 @@ async def produce_openai_chat_completions(
                     status_code = 413,
                     detail = _audio_too_long_detail(),
                 )
+            except _AudioTooShortError as e:
+                api_monitor.fail(monitor_id, str(e))
+                raise HTTPException(status_code = 400, detail = str(e))
             except Exception as e:
                 api_monitor.fail(monitor_id, _friendly_error(e))
                 raise
@@ -40387,6 +40442,7 @@ async def produce_openai_chat_completions(
                         enabled_tool_names = _gguf_display_tool_names,
                     )
                     reasoning_extractor = _new_chat_reasoning_extractor()
+                    text_break = ToolRoundTextBreak(enabled = not _ui_events)
                     _gguf_turn_raw = ""
                     _stream_usage = None
                     _stream_timings = None
@@ -40422,6 +40478,7 @@ async def produce_openai_chat_completions(
                                 )
                             )
                         if visible_delta:
+                            visible_delta = text_break.before(visible_delta)
                             api_monitor.append_reply(monitor_id, visible_delta)
                             chunks.append(_gguf_chat_delta_line(ChoiceDelta(content = visible_delta)))
                         return chunks
@@ -40438,6 +40495,7 @@ async def produce_openai_chat_completions(
                                 )
                             )
                         if final_visible:
+                            final_visible = text_break.before(final_visible)
                             api_monitor.append_reply(monitor_id, final_visible)
                             chunks.append(_gguf_chat_delta_line(ChoiceDelta(content = final_visible)))
                         return chunks
@@ -40548,6 +40606,7 @@ async def produce_openai_chat_completions(
                                     yield chunk
                                 prev_text = ""
                                 reasoning_extractor = _new_chat_reasoning_extractor()
+                                text_break.round_ended()
                                 # Yielded just before the loop blocks on the user.
                                 await _park_admission(bool(event.get("awaiting_confirmation")))
                                 approval_flush_pending = bool(event.get("awaiting_confirmation"))
@@ -40632,6 +40691,7 @@ async def produce_openai_chat_completions(
                                 ChoiceDelta(reasoning_content = reasoning_delta)
                             )
                         if visible_delta:
+                            visible_delta = text_break.before(visible_delta)
                             api_monitor.append_reply(monitor_id, visible_delta)
                             yield _gguf_chat_delta_line(ChoiceDelta(content = visible_delta))
 
@@ -42012,6 +42072,8 @@ async def produce_openai_chat_completions(
                 _sf_audios = await asyncio.to_thread(_decode_audio_clips, _sf_clips)
             except _DecodedAudioTooLongError:
                 raise _reject(413, _audio_too_long_detail())
+            except _AudioTooShortError as e:
+                raise _reject(400, str(e))
             except Exception as e:
                 logger.warning("Audio decode failed: %s", e, exc_info = True)
                 raise _reject(400, "Could not decode the provided audio file.")
@@ -42550,6 +42612,7 @@ async def produce_openai_chat_completions(
                     enabled_tool_names = _sf_display_tool_names,
                 )
                 reasoning_extractor = _new_sf_reasoning_extractor()
+                text_break = ToolRoundTextBreak(enabled = not _ui_events)
                 approval_flush_pending = False
                 _sf_turn_raw = ""
                 _sf_client_calls = None
@@ -42579,6 +42642,7 @@ async def produce_openai_chat_completions(
                             )
                         )
                     if visible_delta:
+                        visible_delta = text_break.before(visible_delta)
                         api_monitor.append_reply(monitor_id, visible_delta)
                         out.append(
                             _chat_content_chunk(completion_id, created, model_name, visible_delta)
@@ -42594,6 +42658,7 @@ async def produce_openai_chat_completions(
                         api_monitor.mark_first_token(monitor_id)
                         out.append(_chat_reasoning_chunk(completion_id, created, model_name, fr))
                     if fv:
+                        fv = text_break.before(fv)
                         api_monitor.append_reply(monitor_id, fv)
                         out.append(_chat_content_chunk(completion_id, created, model_name, fv))
                     return out
@@ -42692,6 +42757,7 @@ async def produce_openai_chat_completions(
                                 yield _c
                             prev_text = ""
                             reasoning_extractor = _new_sf_reasoning_extractor()
+                            text_break.round_ended()
                             approval_flush_pending = bool(event.get("awaiting_confirmation"))
                             if (event.get("provenance") or {}).get("provisional"):
                                 _sf_reply["card"] = _sf_reply["turns"]
@@ -42741,6 +42807,7 @@ async def produce_openai_chat_completions(
                             completion_id, created, model_name, reasoning_delta
                         )
                     if visible_delta:
+                        visible_delta = text_break.before(visible_delta)
                         api_monitor.append_reply(monitor_id, visible_delta)
                         yield _chat_content_chunk(completion_id, created, model_name, visible_delta)
 
@@ -44626,6 +44693,33 @@ def _add_audio_voices(
             entry["audio_family"] = family
 
 
+def _serves_gguf_speech(llama_backend) -> bool:
+    """Same gate as /v1/audio/speech: _audio_type also matches whisper and audio_vlm."""
+    return bool(getattr(llama_backend, "_is_audio", False)) and (
+        getattr(llama_backend, "_audio_type", None) in _GGUF_TTS_AUDIO_TYPES
+    )
+
+
+def _loaded_gguf_capabilities(llama_backend) -> Optional[dict]:
+    if _serves_gguf_speech(llama_backend):
+        return None
+    flags = {
+        name: getattr(llama_backend, name, None)
+        for name in (
+            "supports_reasoning",
+            "reasoning_style",
+            "reasoning_always_on",
+            "reasoning_effort_levels",
+            "reasoning_effort_default",
+        )
+    }
+    # An API client brings its own tools, which a diffusion model also takes.
+    flags["supports_tools"] = getattr(
+        llama_backend, "supports_tool_passthrough", getattr(llama_backend, "supports_tools", False)
+    )
+    return describe_capabilities(flags, vision = bool(getattr(llama_backend, "is_vision", False)))
+
+
 def _slot_model_objects() -> list[dict]:
     """Shared by LIST and RETRIEVE so both report the same ids and shape; one per loaded local backend still answering to its advertised id"""
     from core.inference.audio_cpp_models import AUDIO_CPP_SEP_AUDIO_TYPE
@@ -44661,6 +44755,16 @@ def _slot_model_objects() -> list[dict]:
             _npu_entry["context_length"] = _npu_resident.context_length
         if _npu_model.max_context_length:
             _npu_entry["max_context_length"] = _npu_model.max_context_length
+        _npu_entry["capabilities"] = describe_capabilities(
+            {
+                "supports_tools": _npu_model.tools,
+                "supports_reasoning": _npu_model.reasoning,
+                "reasoning_style": "enable_thinking",
+                # ryzenai-server reads no thinking switch.
+                "reasoning_always_on": not getattr(_npu_model, "uses_flm", True),
+            },
+            vision = _npu_model.vision,
+        )
         models.append(_npu_entry)
 
     # Check GGUF backend
@@ -44697,13 +44801,13 @@ def _slot_model_objects() -> list[dict]:
         _native_ctx = _positive_int_or_none(getattr(llama_backend, "native_context_length", None))
         if _native_ctx is not None:
             entry["native_context_length"] = _native_ctx
-        # Same gate as /v1/audio/speech: _audio_type also matches whisper and audio_vlm.
-        if getattr(llama_backend, "_is_audio", False) and (
-            getattr(llama_backend, "_audio_type", None) in _GGUF_TTS_AUDIO_TYPES
-        ):
+        if _serves_gguf_speech(llama_backend):
             entry["task"] = _TTS_MODEL_TASK
             entry["audio_workflows"] = status_audio_workflows(True, llama_backend._audio_type)
             _add_audio_voices(entry, tts_voice_options(llama_backend._audio_type))
+        capabilities = _loaded_gguf_capabilities(llama_backend)
+        if capabilities is not None:
+            entry["capabilities"] = capabilities
         models.append(entry)
 
     # Must not construct an unused orchestrator: its cold init runs device detection.
@@ -44759,6 +44863,16 @@ def _slot_model_objects() -> list[dict]:
             entry["context_unbounded_when_batched"] = True
         if _serving["parallel_slots"] is not None:
             entry["parallel_slots"] = _serving["parallel_slots"]
+        if "task" not in entry:
+            features = dict(_sf_rendered_features(backend, model_info)[0])
+            # A request with tools renders the "tool_use" template of a model that ships one.
+            features["supports_tools"] = _sf_rendered_features(backend, model_info, ({},))[0].get(
+                "supports_tools"
+            )
+            entry["capabilities"] = describe_capabilities(
+                features,
+                vision = bool(model_info.get("is_vision")),
+            )
         models.append(entry)
 
     return models
@@ -45367,6 +45481,14 @@ async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
             if native is not None:
                 # No running window before load, only its ceiling; clients such as Hermes read max_context_length (#23596).
                 obj["native_context_length"] = obj["max_context_length"] = native
+        if is_gguf and loaded:
+            capabilities = _loaded_gguf_capabilities(get_llama_cpp_backend())
+        else:
+            capabilities = getattr(info, "_scan_chat_capabilities", {}).get(
+                quants[0] if quants else None
+            )
+        if capabilities is not None:
+            obj["capabilities"] = capabilities
         display = getattr(info, "display_name", None)
         if display:
             obj["display_name"] = display
@@ -45520,6 +45642,18 @@ def _pinned_quant_row(model_id: str, objects: list[dict]) -> Optional[dict]:
     return None if pinned is None else _with_openai_residency(pinned)
 
 
+def _scanned_capabilities(model_id: str, variant: str) -> Optional[dict]:
+    for info in _account_catalog_cache()["models"] or ():
+        found = getattr(info, "_scan_chat_capabilities", None)
+        if (
+            found
+            and variant in found
+            and (getattr(info, "model_id", None) or public_model_id(info.id)) == model_id
+        ):
+            return found[variant]
+    return None
+
+
 def _quant_pin_object(listed: dict, variant: str, resident_quants) -> dict:
     """*listed* pinned to its on-disk *variant*: the loaded row when that quant is resident."""
     pinned_id = f"{listed['id']}:{variant}"
@@ -45538,6 +45672,9 @@ def _quant_pin_object(listed: dict, variant: str, resident_quants) -> dict:
         shared.update(
             (k, listed[k]) for k in ("native_context_length", "max_context_length") if k in listed
         )
+    capabilities = _scanned_capabilities(listed["id"], variant)
+    if capabilities is not None:
+        shared["capabilities"] = capabilities
     return {"id": pinned_id, **shared, "loaded": False, "quant": variant}
 
 
@@ -47826,6 +47963,7 @@ class _ResponsesReasoningExtractor:
         self._after_lead = False
         self._fed = 0
         self._lead = None
+        self._stray_close = StrayThinkClose()
 
     def feed(
         self,
@@ -47834,24 +47972,45 @@ class _ResponsesReasoningExtractor:
     ) -> tuple[str, str]:
         reasoning_parts: list[str] = []
         visible_parts: list[str] = []
+
+        def think(part: str) -> None:
+            visible_parts.append(self._stray_close.flush())
+            reasoning_parts.append(part)
+            self._stray_close.arm()
+
+        def show(part: str) -> None:
+            visible_parts.append(self._stray_close.feed(part))
+
+        self._split(text, reasoning_content, think, show)
+        return "".join(reasoning_parts), "".join(visible_parts)
+
+    def finish(self) -> tuple[str, str]:
+        reasoning, visible = self._finish_split()
+        return reasoning, self._stray_close.feed(visible) + self._stray_close.flush()
+
+    def release(self) -> str:
+        """Text held as a possible repeated closer, for output that must follow it."""
+        return self._stray_close.flush()
+
+    def _split(self, text: str, reasoning_content: Any, think, show) -> None:
         structured_reasoning = _coerce_responses_reasoning_text(reasoning_content)
         if structured_reasoning:
-            reasoning_parts.append(structured_reasoning)
+            think(structured_reasoning)
             # The server split the reasoning out, so tags in the answer are literal text.
             self._parse_think_markers = False
         if text:
             self._buffer += text
             self._fed += len(text)
         if not self._parse_think_markers:
-            visible_parts.append(self._buffer)
+            show(self._buffer)
             self._buffer = ""
-            return "".join(reasoning_parts), "".join(visible_parts)
+            return
 
         while self._buffer:
             if self._wrap is not None:
                 take = int(self._wrap.get("len", 0)) - self._wrap_taken
                 if take > 0:
-                    reasoning_parts.append(self._buffer[:take])
+                    think(self._buffer[:take])
                     self._wrap_taken += min(take, len(self._buffer))
                     self._buffer = self._buffer[take:]
                     continue
@@ -47868,11 +48027,11 @@ class _ResponsesReasoningExtractor:
                 later = self._next_later_wrap()
                 gap = None if later is None else later["at"] - (self._fed - len(self._buffer))
                 if gap is None or gap >= len(self._buffer):
-                    visible_parts.append(self._buffer)
+                    show(self._buffer)
                     self._buffer = ""
                     break
                 if gap > 0:
-                    visible_parts.append(self._buffer[:gap])
+                    show(self._buffer[:gap])
                     self._buffer = self._buffer[gap:]
                     continue
                 if _RESPONSES_THINK_OPEN.startswith(self._buffer):
@@ -47892,9 +48051,7 @@ class _ResponsesReasoningExtractor:
             if self._in_reasoning:
                 close_idx = self._buffer.find(_RESPONSES_THINK_CLOSE)
                 if close_idx != -1:
-                    reasoning_parts.append(
-                        self._buffer[:close_idx].replace(_RESPONSES_THINK_OPEN, "")
-                    )
+                    think(self._buffer[:close_idx].replace(_RESPONSES_THINK_OPEN, ""))
                     self._buffer = self._buffer[close_idx + len(_RESPONSES_THINK_CLOSE) :]
                     self._in_reasoning = False
                     continue
@@ -47905,7 +48062,7 @@ class _ResponsesReasoningExtractor:
                 if keep == len(self._buffer):
                     break
                 emit = self._buffer[:-keep] if keep else self._buffer
-                reasoning_parts.append(emit.replace(_RESPONSES_THINK_OPEN, ""))
+                think(emit.replace(_RESPONSES_THINK_OPEN, ""))
                 self._buffer = self._buffer[-keep:] if keep else ""
                 break
 
@@ -47931,18 +48088,18 @@ class _ResponsesReasoningExtractor:
                     self._single_block = False
                     continue
                 self._parse_think_markers = False
-                visible_parts.append(self._buffer)
+                show(self._buffer)
                 self._buffer = ""
                 break
 
             open_idx = self._buffer.find(_RESPONSES_THINK_OPEN)
             close_idx = self._buffer.find(_RESPONSES_THINK_CLOSE)
             if close_idx != -1 and (open_idx == -1 or close_idx < open_idx):
-                visible_parts.append(self._buffer[:close_idx])
+                show(self._buffer[:close_idx])
                 self._buffer = self._buffer[close_idx + len(_RESPONSES_THINK_CLOSE) :]
                 continue
             if open_idx != -1:
-                visible_parts.append(self._buffer[:open_idx])
+                show(self._buffer[:open_idx])
                 self._buffer = self._buffer[open_idx + len(_RESPONSES_THINK_OPEN) :]
                 self._in_reasoning = True
                 continue
@@ -47953,11 +48110,9 @@ class _ResponsesReasoningExtractor:
             )
             if keep == len(self._buffer):
                 break
-            visible_parts.append(self._buffer[:-keep] if keep else self._buffer)
+            show(self._buffer[:-keep] if keep else self._buffer)
             self._buffer = self._buffer[-keep:] if keep else ""
             break
-
-        return "".join(reasoning_parts), "".join(visible_parts)
 
     def _server_splits(self) -> bool:
         # Once the server has split reasoning out in this request, only its recorded wraps are reasoning.
@@ -48003,7 +48158,7 @@ class _ResponsesReasoningExtractor:
         self._provenance["later_claimed"] = claimed
         return later[claimed] if claimed < len(later) else None
 
-    def finish(self) -> tuple[str, str]:
+    def _finish_split(self) -> tuple[str, str]:
         if not self._buffer:
             return "", ""
         remaining = self._buffer
@@ -49248,6 +49403,8 @@ class _ResponsesStreamTranslator:
             delta.get("content") or "",
             delta.get("reasoning_content"),
         )
+        if delta.get("tool_calls") or delta.get("refusal"):
+            visible_delta += self.extractor.release()
         if reasoning_delta:
             # Not on visible text: the client already has this, so waiting would
             # time from the end of the thinking block instead.
@@ -54808,6 +54965,7 @@ def _split_think_segments(text: str, wrap: Optional[dict] = None) -> list:
             thinking, after = rest, ""
         else:
             thinking, after = rest[:close], rest[close + len("</think>") :]
+    after = drop_stray_think_close(after)
     segments: list = []
     if lead_ws:
         segments.append(("text", lead_ws))
@@ -55812,6 +55970,8 @@ def _anthropic_message_from_openai_completion(
     choice = (data.get("choices") or [{}])[0]
     message = choice.get("message") or {}
     finish_reason = choice.get("finish_reason")
+    if parse_think and message.get("reasoning_content") and message.get("content"):
+        message = {**message, "content": drop_stray_think_close(message["content"])}
 
     healing_active = bool(allowed_tools)
     healed_events = (
@@ -60642,6 +60802,7 @@ async def add_gallery_image_to_project(
     """Copy one image into a chat project's folder."""
     from core.inference import image_gallery
     from core.inference.gallery_projects import ProjectNotFound, copy_into_project
+    from storage.studio_db import ProjectWorkspaceUnavailableError
 
     path = await asyncio.to_thread(image_gallery.owned_image_path, image_id)
     if path is None:
@@ -60650,6 +60811,8 @@ async def add_gallery_image_to_project(
         result = await asyncio.to_thread(copy_into_project, path, body.project_id, "images")
     except ProjectNotFound:
         raise HTTPException(status_code = 404, detail = "Project not found.")
+    except ProjectWorkspaceUnavailableError as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from exc
     except OSError as exc:
         logger.warning("image_gallery.add_to_project_failed: %s", exc)
         raise HTTPException(status_code = 500, detail = "Could not copy the image into the project.")
@@ -60898,6 +61061,7 @@ async def add_gallery_audio_to_project(
     """Copy one clip into a chat project's folder."""
     from core.inference import audio_gallery
     from core.inference.gallery_projects import ProjectNotFound, copy_into_project
+    from storage.studio_db import ProjectWorkspaceUnavailableError
 
     path = await asyncio.to_thread(audio_gallery.owned_audio_path, audio_id)
     if path is None:
@@ -60906,6 +61070,8 @@ async def add_gallery_audio_to_project(
         result = await asyncio.to_thread(copy_into_project, path, body.project_id, "audio")
     except ProjectNotFound:
         raise HTTPException(status_code = 404, detail = "Project not found.")
+    except ProjectWorkspaceUnavailableError as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from exc
     except OSError as exc:
         logger.warning("audio_gallery.add_to_project_failed: %s", exc)
         raise HTTPException(status_code = 500, detail = "Could not copy the clip into the project.")
