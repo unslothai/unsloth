@@ -18,6 +18,7 @@ import zlib
 from collections import Counter
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from typing import Iterable, Optional
 
 logger = logging.getLogger(__name__)
@@ -573,7 +574,8 @@ class FileHistory:
         back, skip = self._keep_others_text(theirs, wrote, state, last_after)
         # Someone's text goes back first: while it cannot (a file open elsewhere), copies of it stay.
         stuck = False
-        for rel in sorted(target, key = lambda rel: (rel not in back, rel)):
+        ahead = back.keys() | {str(up) for rel in back for up in PurePosixPath(rel).parents}
+        for rel in sorted(target, key = lambda rel: (rel not in ahead, rel)):
             kind, blob, mode = target[rel] if force else back.get(rel, target[rel])
             current = state.get(rel)
             now = self._version_now(state, rel)
@@ -662,13 +664,15 @@ class FileHistory:
             last = edits[-1][2]
             can_go_back = now == last_after.get(rel) and last[0] == "blob" and last[:2] != now
             held = self._line_counts(now)
+            # What the file lacks now but had after our last write, its author took out.
+            left = self._line_counts(last_after.get(rel, now))
             given_back = self._line_counts(last) if can_go_back else held
             still_there, gone_now, gone_back = True, None, None
             lost_now, lost_back = Counter(), Counter()
             # One edit at a time: the lines of every version of a large file do not fit in memory.
             for at, old, new in edits:
                 old, new = self._line_counts(old), self._line_counts(new)
-                if held is None or given_back is None or old is None or new is None:
+                if None in (held, left, given_back, old, new):
                     still_there = can_go_back = False
                     gone_now, unsure = gone_now or at, True
                     continue
@@ -676,7 +680,7 @@ class FileHistory:
                 still_there = still_there and bool(typed) and not typed - held
                 # Going back must not take out what is still in the file.
                 can_go_back = can_go_back and not (typed & held) - given_back
-                if lines := typed - held:
+                if lines := (typed - held) & (typed - left):
                     gone_now = gone_now or at
                     lost_now |= lines
                 if lines := typed - given_back:

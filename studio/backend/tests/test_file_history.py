@@ -968,6 +968,36 @@ def test_a_copy_stays_while_the_text_cannot_go_back_into_its_own_file(chat, monk
     assert report.restored == ["notes.md"] and report.deleted == ["copy.md"]
 
 
+def test_a_note_its_author_took_out_again_does_not_keep_other_files(chat):
+    workdir, history = chat
+    notes = workdir / "notes.md"
+    file_history.set_turn("chat-1", "u1")
+    _edit("notes.md", "", "one\n")
+    notes.write_text("one\nby hand\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _edit("notes.md", "one", "two")
+    _edit("unrelated.md", "", "x\n")
+    notes.write_text("two\n", encoding = "utf-8")
+
+    report = _rewind(history, ["u1", "u2"])
+    assert report.conflicts == ["notes.md"] and report.deleted == ["unrelated.md"]
+
+
+def test_text_goes_back_into_a_folder_the_chat_replaced_with_a_file(chat):
+    workdir, history = chat
+    (workdir / "folder").mkdir()
+    file_history.set_turn("chat-1", "u1")
+    _edit("folder/notes.md", "", "one\n")
+    (workdir / "folder" / "notes.md").write_text("one\nby hand\n", encoding = "utf-8")
+    replace = "import os; os.rename('folder/notes.md', 'copy.md'); os.rmdir('folder'); open('folder', 'w').write('x')"
+    execute_tool("python", {"code": replace}, session_id = "s")
+    assert (workdir / "folder").is_file()
+
+    report = _rewind(history, ["u1"])
+    assert report.errors == [] and report.deleted == ["copy.md", "folder"]
+    assert (workdir / "folder" / "notes.md").read_text(encoding = "utf-8") == "one\nby hand\n"
+
+
 def test_a_file_deleted_by_hand_and_made_again_is_left_alone(chat):
     workdir, history = chat
     file_history.set_turn("chat-1", "u1")
