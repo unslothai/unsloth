@@ -87,6 +87,7 @@ def test_a_path_goes_through_the_browser_allowlist_and_the_folder_checks(
         with pytest.raises(HTTPException) as exc_info:
             chat_history._resolve_server_working_folder(str(reserved))
         assert exc_info.value.status_code == 400
+        assert "Unsloth's own" in exc_info.value.detail
     (home / ".ssh").mkdir()
     with pytest.raises(HTTPException) as exc_info:
         chat_history._resolve_server_working_folder(str(home / ".ssh"))
