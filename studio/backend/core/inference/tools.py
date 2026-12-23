@@ -15243,6 +15243,12 @@ def mcp_tool_spec(name) -> dict | None:
     return mcp_tool_specs([name]).get(name) if isinstance(name, str) else None
 
 
+# getHTTPUrl -> get HTTP Url; a plural acronym (listPRs, getURLsForUser) keeps its "s".
+_MCP_NAME_CASE_RE = re.compile(
+    r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])(?![A-Z]s(?![a-z]))"
+)
+
+
 def _mcp_search_text(spec: dict) -> tuple[str, str, str]:
     function = spec["function"]
     parameters = function.get("parameters") or {}
@@ -15252,8 +15258,10 @@ def _mcp_search_text(spec: dict) -> tuple[str, str, str]:
         f"{key} {value.get('description') or ''}" if isinstance(value, dict) else str(key)
         for key, value in props.items()
     )
-    # Names are word-split so notion-create-pages matches "create pages".
-    return re.sub(r"[_\-.]+", " ", function["name"]), function.get("description") or "", param_text
+    # Word-split so createJiraIssue matches "create issue"; unsplit words stay adjacent for full-name phrases.
+    words = [word for word in re.split(r"[_\-.]+", function["name"]) if word]
+    split = [parts for word in words if (parts := _MCP_NAME_CASE_RE.sub(" ", word)) != word]
+    return " ".join([*words, *split]), function.get("description") or "", param_text
 
 
 def _mcp_search_index(specs: list[dict]) -> sqlite3.Connection:
@@ -15334,12 +15342,20 @@ def _mcp_ranked(specs: list[dict], query) -> tuple[list[int], int]:
     descriptions ranked by BM25 and fused as the knowledge-base search fuses its legs."""
     if not isinstance(query, str) or not query.strip() or not specs:
         return [], 0
-    words = [w.casefold() for w in re.split(r"[\s,]+", query) if w]
     by_name: dict[str, list[int]] = {}
     for i, spec in enumerate(specs):
         name = spec["function"]["name"]
         for key in dict.fromkeys((name.casefold(), _mcp_raw_tool_name(name).casefold())):
             by_name.setdefault(key, []).append(i)
+    words = []
+    for word in re.split(r"[\s,]+", query):
+        # "Use `create_issue`." names the tool too, but a sentence's last word ("then search.") does not.
+        bare = word.strip("`'\"*.:;!?()[]{}<>")
+        plain = bare.isalpha() and not _MCP_NAME_CASE_RE.search(bare)
+        if word.casefold() not in by_name and not (plain and bare == word.strip(".:;!?")):
+            word = bare
+        if word:
+            words.append(word.casefold())
     # A raw name two servers share ("search") is both of their tools.
     exact = list(dict.fromkeys(i for w in words for i in by_name.get(w, ())))
     if exact and all(w in by_name for w in words):
