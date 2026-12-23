@@ -527,6 +527,7 @@ def _mmproj_gate(
         "model_path": "/m.gguf",
         "mmproj_path": None,
         "disable_vision": False,
+        "_dv_unfetched_projectors": [],
         "_paravirtual_cpu_forced": paravirtual,
         "server_caps": caps,
         "is_vision": is_vision,
