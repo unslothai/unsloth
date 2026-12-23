@@ -813,9 +813,11 @@ def test_every_cell_carries_three_kinds_of_evidence_that_exist():
             if ref.startswith("eager:"):
                 assert cell.match["compile"] == ("eager",), cell.name
                 continue
-            path, name = re.match(r"(tests/[\w.]+\.py)::(\w+)", ref).groups()
-            with open(os.path.join(os.path.dirname(here), path), encoding = "utf-8") as f:
-                assert f"def {name}(" in f.read(), ref
+            tests = re.findall(r"(tests/[\w.]+\.py)::(\w+)", ref)
+            assert tests and ref.startswith("tests/"), ref
+            for path, name in tests:
+                with open(os.path.join(os.path.dirname(here), path), encoding = "utf-8") as f:
+                    assert f"def {name}(" in f.read(), ref
     assert caps.markdown_table("cells").count("\n") == len(caps.CELLS) + 1
 
 
@@ -824,9 +826,9 @@ def test_every_cell_carries_three_kinds_of_evidence_that_exist():
     [
         # unsloth_offload (Unsloth's checkpoint) is measured in the cp x tp cells; the legacy shim is not.
         (dict(memory = "unsloth_gc"), "memory='unsloth_gc'"),
-        (dict(mode = "qlora"), "mode='qlora'"),
-        (dict(kernels = True), "kernels=True"),
-        (dict(family = "qwen3"), "family='qwen3'"),
+        (dict(mode = "qlora", dp = 2), "mode='qlora'"),
+        (dict(loss = "chunked_ce"), "loss='chunked_ce'"),
+        (dict(family = "mistral"), "family='mistral'"),
         (dict(dp = 4), "dp=4"),
     ],
 )
@@ -849,6 +851,21 @@ def test_supported_cells_and_legacy_layouts(clean_env):
         _q(tp = 2, cp = 2, cp_backend = "ulysses"),
         _q(tp = 2, cp = 2, dp = 2, cp_backend = "ulysses", memory = "gc"),
         _q(tp = 2, cp = 2, dp = 2, fsdp2 = True, cp_backend = "ulysses", compile = "block"),
+        *(
+            _q(
+                tp = 2,
+                cp = 2,
+                cp_backend = "ulysses",
+                compile = "block",
+                kernels = True,
+                loss = "fused_ce",
+                memory = "unsloth_offload",
+                family = family,
+                mode = mode,
+            )
+            for family in ("llama", "qwen3")
+            for mode in ("lora", "qlora")
+        ),
     ):
         assert caps.cell_status(query)[0] == "supported", query
         caps.check(query)
@@ -860,6 +877,18 @@ def test_supported_cells_and_legacy_layouts(clean_env):
     with pytest.raises(NotImplementedError, match = "composition"):
         caps.check(legacy)
     caps.check(legacy, cells = False)  # the layout-only check at from_pretrained
+
+
+@pytest.mark.parametrize("mode, eager_runs", [("lora", True), ("qlora", False)])
+def test_an_older_torch_refusal_offers_eager_only_where_eager_runs(mode, eager_runs):
+    from unsloth import parallel_capabilities as caps
+
+    query = _q(tp = 2, cp = 2, cp_backend = "ulysses", mode = mode, compile = "block", torch = (2, 12))
+    status, why = caps.cell_status(query)
+    assert status == "unverified" and "torch 2.12 < 2.13" in why
+    assert ("UNSLOTH_BLOCK_COMPILE_LEGACY=0" in why) == eager_runs, why
+    eager = caps.cell_status(dataclasses.replace(query, compile = "eager"))[0]
+    assert (eager == "supported") == eager_runs
 
 
 @pytest.mark.parametrize(

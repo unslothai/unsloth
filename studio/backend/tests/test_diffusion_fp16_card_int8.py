@@ -428,17 +428,35 @@ _TURBO_BASES = (
     "qwen/qwen-image-2.1-turbo",
     "unsloth/Qwen-Image-2.1-Turbo",
 )
+_QWEN21_BASES = ("Qwen/Qwen-Image-2.1", "qwen/qwen-image-2.1", "unsloth/Qwen-Image-2.1")
 
 
-@pytest.mark.parametrize("base", _TURBO_BASES)
-def test_turing_auto_int8_takes_the_measured_qwen_image_turbo_variant(nvidia, monkeypatch, base):
+@pytest.mark.parametrize("base", _TURBO_BASES + _QWEN21_BASES)
+def test_turing_auto_int8_takes_the_measured_qwen_image_variants(nvidia, monkeypatch, base):
     _cap(monkeypatch, (7, 5))
     reason = tq.turing_auto_int8_reason(_target(torch.float16), "qwen-image-2.1", base = base)
     assert reason and "T4" in reason and "LPIPS" in reason
 
 
+def test_the_qwen_image_base_and_turbo_report_their_own_measurement(nvidia, monkeypatch):
+    _cap(monkeypatch, (7, 5))
+    base, turbo = (
+        tq.turing_auto_int8_reason(_target(torch.float16), "qwen-image-2.1", base = b)
+        for b in ("Qwen/Qwen-Image-2.1", "Qwen/Qwen-Image-2.1-Turbo")
+    )
+    assert base and turbo and base != turbo
+
+
 @pytest.mark.parametrize(
-    "base", [None, "Qwen/Qwen-Image-2.1", "unsloth/Qwen-Image-2.1", "someone/finetune"]
+    "base",
+    [
+        None,
+        "",
+        "someone/finetune",
+        "someone/Qwen-Image-2.1-anime",
+        "someone/Qwen-Image-2.1",
+        "/models/Qwen-Image-2.1",
+    ],
 )
 def test_turing_auto_int8_keeps_the_other_qwen_image_bases_on_fp16(nvidia, monkeypatch, base):
     _cap(monkeypatch, (7, 5))
@@ -460,8 +478,8 @@ def test_a_turbo_base_name_does_not_leak_into_other_families(nvidia, monkeypatch
 @pytest.mark.parametrize(
     "cap", [(6, 1), (7, 0), (8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0), None]
 )
-def test_the_turbo_variant_is_turing_fp16_only(nvidia, monkeypatch, cap):
-    base = "Qwen/Qwen-Image-2.1-Turbo"
+@pytest.mark.parametrize("base", ["Qwen/Qwen-Image-2.1-Turbo", "Qwen/Qwen-Image-2.1"])
+def test_the_qwen_image_variants_are_turing_fp16_only(nvidia, monkeypatch, cap, base):
     _cap(monkeypatch, cap)
     for dtype in (torch.float16, torch.float32, torch.bfloat16):
         assert tq.turing_auto_int8_reason(_target(dtype), "qwen-image-2.1", base = base) is None
