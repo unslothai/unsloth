@@ -2381,9 +2381,9 @@ export async function extractOfficeAttachmentText(
   const parts: string[] = [];
   if (label === "PPTX") {
     const deck = readPptx(bytes, { images: false, notes: true, keepHidden: true });
-    for (const [index, slide] of deck.slides.entries()) {
+    for (const slide of deck.slides) {
       if (budget.cut) break;
-      const lines = [budget.take(`Slide ${index + 1}`)];
+      const lines = [budget.take(`Slide ${slide.number}`)];
       for (const box of slide.boxes) {
         for (const p of box.paragraphs ?? []) lines.push(budget.take(p.text));
         if (box.caption) lines.push(budget.take(box.caption));
