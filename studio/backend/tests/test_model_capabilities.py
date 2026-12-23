@@ -28,9 +28,12 @@ _EFFORTS = (
 def _gguf(
     path,
     template = None,
+    kind = None,
     **bools,
 ):
     writer = GGUFWriter(str(path), "clip" if bools else "llama")
+    if kind:
+        writer.add_type(kind)
     if template:
         writer.add_chat_template(template)
     for key, value in bools.items():
@@ -209,6 +212,11 @@ def test_a_cloud_projector_beside_a_local_one_leaves_vision_unknown(catalog, mon
         lambda path, *_args: not str(path).endswith("mmproj-F16.gguf"),
     )
     monkeypatch.setitem(inf._SERVABLE_SCAN_CACHE, "entry", None)
+    assert "capabilities" not in _row()
+
+
+def test_a_lora_is_listed_without_capabilities(catalog):
+    _gguf(catalog / "Chat-Q4_K_M.gguf", kind = "adapter")
     assert "capabilities" not in _row()
 
 
