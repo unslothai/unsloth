@@ -21,6 +21,8 @@ let pendingResolver: Resolver | null = null;
 interface PdfExportDialogStore {
   prefs: PdfExportPrefs;
   open: boolean;
+  /** Bumped per request, so an open dialog resets when a new export replaces it. */
+  requestId: number;
   title: string;
   rows: PdfExportMessageRow[];
   hasThinking: boolean;
@@ -39,6 +41,7 @@ export const usePdfExportDialogStore = create<PdfExportDialogStore>()(
     (set) => ({
       prefs: DEFAULT_PDF_EXPORT_PREFS,
       open: false,
+      requestId: 0,
       title: "",
       rows: [],
       hasThinking: false,
@@ -47,7 +50,7 @@ export const usePdfExportDialogStore = create<PdfExportDialogStore>()(
         new Promise<PdfExportOptions | null>((resolve) => {
           pendingResolver?.(null);
           pendingResolver = resolve;
-          set({ open: true, title, rows, hasThinking, hasModel });
+          set((state) => ({ open: true, requestId: state.requestId + 1, title, rows, hasThinking, hasModel }));
         }),
       resolve: (options) => {
         const resolver = pendingResolver;

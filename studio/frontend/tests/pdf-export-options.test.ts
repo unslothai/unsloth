@@ -92,3 +92,17 @@ test("a reply that is only thinking is listed only while thinking is included", 
   assert.deepEqual(visiblePdfRows(rows, false).map((row) => row.index), [0, 2]);
   assert.deepEqual(visiblePdfRows(rows, true).map((row) => row.index), [0, 1, 2]);
 });
+
+test("a second export request cancels the first and marks a new request for the open dialog", async () => {
+  const { usePdfExportDialogStore } = await import("../src/features/chat/stores/pdf-export-dialog-store.ts");
+  const store = usePdfExportDialogStore.getState();
+  const first = store.request({ title: "A", rows: [{ index: 0, role: "user", preview: "a" }], hasThinking: false, hasModel: false });
+  const id = usePdfExportDialogStore.getState().requestId;
+  const second = store.request({ title: "B", rows: [{ index: 3, role: "user", preview: "b" }], hasThinking: false, hasModel: false });
+  assert.equal(await first, null);
+  assert.equal(usePdfExportDialogStore.getState().requestId, id + 1);
+  assert.equal(usePdfExportDialogStore.getState().open, true);
+  usePdfExportDialogStore.getState().resolve(null);
+  assert.equal(await second, null);
+  assert.equal(usePdfExportDialogStore.getState().open, false);
+});

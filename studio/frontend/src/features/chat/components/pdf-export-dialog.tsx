@@ -80,6 +80,7 @@ function OptionRow({
 /** Options for one chat's PDF; the last choice is remembered, except which messages were picked. */
 export function PdfExportDialog() {
   const open = usePdfExportDialogStore((s) => s.open);
+  const requestId = usePdfExportDialogStore((s) => s.requestId);
   const saved = usePdfExportDialogStore((s) => s.prefs);
   const allRows = usePdfExportDialogStore((s) => s.rows);
   const hasThinking = usePdfExportDialogStore((s) => s.hasThinking);
@@ -97,8 +98,8 @@ export function PdfExportDialog() {
     setPrefs(saved);
     setPicked(allRows.map((row) => row.index));
     setAnchor(null);
-    // Reset only when a new request opens the dialog.
-  }, [open]);
+    // Reset per request, including one that replaces a dialog still open.
+  }, [open, requestId]);
 
   const set = <K extends keyof PdfExportPrefs>(key: K, value: PdfExportPrefs[K]) =>
     setPrefs((prev) => ({ ...prev, [key]: value }));
