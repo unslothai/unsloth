@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import re
-import weakref
 from typing import Any, Optional
 
 from loggers import get_logger
@@ -19,10 +18,11 @@ logger = get_logger(__name__)
 KRON_ATTR = "_unsloth_kron_adapters"
 # Adapter names whose file held LoKR modules only: diffusers has no PEFT adapter of that name to set.
 KRON_ONLY_ATTR = "_unsloth_kron_only"
-# ``(weakref to parameter, requires_grad)`` of every LoRA-loadable component, taken before the first adapter of a set.
+# Set on each base weight that required grad before an adapter loaded; unloading gives the flag back.
 # PEFT freezes the base weights it injects into and unloading leaves them frozen, while torch.matmul picks its kernel
 # from requires_grad even under no_grad (a non-contiguous 3-D input folds into mm, else runs bmm: other bits on CUDA).
-# Weak, so a quantize after a load-time bake still frees the dense weights it replaced.
+# On the weight itself: an id can be reused by a later weight, and torch.utils.swap_tensors (group offload of torchao
+# weights) refuses a weight that has a weakref.
 REQUIRES_GRAD_ATTR = "_unsloth_lora_requires_grad"
 _PREFIXES = ("diffusion_model.", "model.diffusion_model.", "transformer.")
 # Kohya / SimpleTuner keys: the reference layer path with its dots written as underscores.
@@ -88,22 +88,27 @@ _METADATA_KEY = "lora_adapter_metadata"  # diffusers' LORA_ADAPTER_METADATA_KEY
 
 def read_lora_metadata(path: str) -> Optional[dict]:
     """The transformer's ``LoraConfig`` kwargs diffusers reads from the header on a path load, or None."""
-    import json
-
     from safetensors import safe_open
 
     try:
         with safe_open(str(path), framework = "pt") as handle:
-            raw = (handle.metadata() or {}).get(_METADATA_KEY)
-        metadata = json.loads(raw) if raw else None
+            metadata = handle.metadata()
     except Exception:  # noqa: BLE001 - unreadable header: no metadata, as diffusers treats it
         return None
-    if not isinstance(metadata, dict):
-        return None
     # Every normalised family loads under the "transformer" prefix, so diffusers keeps only those keys.
-    config = {
-        k[len("transformer.") :]: v for k, v in metadata.items() if k.startswith("transformer.")
-    }
+    return component_lora_config(metadata, "transformer.")
+
+
+def component_lora_config(metadata: Optional[dict], prefix: str) -> Optional[dict]:
+    import json
+
+    try:
+        saved = json.loads((metadata or {}).get(_METADATA_KEY) or "null")
+    except ValueError:
+        return None
+    if not isinstance(saved, dict):
+        return None
+    config = {k[len(prefix) :]: v for k, v in saved.items() if k.startswith(prefix)}
     return config if "lora_alpha" in config else None
 
 
@@ -1065,20 +1070,17 @@ def _lora_components(pipe: Any) -> list:
 
 
 def _remember_requires_grad(pipe: Any) -> None:
-    if REQUIRES_GRAD_ATTR in pipe.__dict__:
-        return  # an adapter of this set is already loaded: the flags were taken before the first one
-    pipe.__dict__[REQUIRES_GRAD_ATTR] = [
-        (weakref.ref(param), param.requires_grad)
-        for root in _lora_components(pipe)
-        for param in root.parameters()
-    ]
+    for root in _lora_components(pipe):
+        for param in root.parameters():
+            if param.requires_grad:
+                setattr(param, REQUIRES_GRAD_ATTR, True)
 
 
 def _restore_requires_grad(pipe: Any) -> None:
-    for ref, flag in pipe.__dict__.pop(REQUIRES_GRAD_ATTR, ()):
-        param = ref()
-        if param is not None and param.requires_grad != flag and param.is_leaf:
-            param.requires_grad_(flag)
+    for root in _lora_components(pipe):
+        for param in root.parameters():
+            if param.__dict__.pop(REQUIRES_GRAD_ATTR, False) and param.is_leaf:
+                param.requires_grad_(True)
 
 
 def _rewrite_metadata(path: str) -> Optional[dict]:

@@ -259,7 +259,6 @@ export const uk = {
       planEmpty: "У цьому чаті ще немає списку завдань",
       tasksProgress: "Виконано {done} з {total}",
       planCopy: "Копіювати як Markdown",
-      planCopied: "Скопійовано",
       planSave: "Зберегти як Markdown",
       planSaveFailed: "Не вдалося зберегти завдання",
       openResearch: "Відкривати дослідження тут",
@@ -276,7 +275,6 @@ export const uk = {
       activityFailed: "З помилкою: {count}",
       activityFinished: "Завершено: {count}",
       activityClear: "Очистити завершені",
-      edits: "Зміни",
       editsDescription: "Файли, які цей чат змінив у своєму проєкті",
       editsEmpty: "У цьому чаті ще немає змін",
       editsOpenFailed: "Не вдалося відкрити {name}",
@@ -322,7 +320,6 @@ export const uk = {
       unmute: "Увімкнути звук вкладки",
       close: "Закрити",
       closeRight: "Закрити вкладки праворуч",
-      reopenClosed: "Знову відкрити закриту вкладку",
       pageOptions: "Параметри сторінки",
     },
     siteInfo: {
@@ -541,7 +538,16 @@ export const uk = {
     annotate: {
       countOne: "1 анотація",
       countMany: "Анотацій: {count}",
-      cancel: "Скасувати",
+      clear: "Очистити",
+      cleared: "Анотації видалено",
+      removed: "Анотацію видалено",
+      undo: "Скасувати",
+      remove: "Видалити анотацію",
+      lost: "Тут не знайдено, не буде надіслано",
+      line: "Рядок {line}",
+      lines: "Рядки {from}–{to}",
+      pageNumber: "Сторінка {page}",
+      slide: "Слайд {slide}",
       send: "Надіслати",
       move: "Перемістити",
       placeholder: "Опишіть зміну або поставте запитання",
@@ -1127,10 +1133,6 @@ export const uk = {
   },
   chatFiles: {
     summary: {
-      activity: "Активність",
-      plan: "Завдання",
-      planProgress: "Виконано {done} з {total}",
-      running: "Виконується",
       memoryFailed: "Не вдалося змінити пам'ять",
       back: "Назад до підсумку",
       title: "Підсумок",
@@ -2605,6 +2607,11 @@ export const uk = {
         audioUploadFailed: "Не вдалося транскрибувати запис.",
         audioUploadCancel: "Скасувати транскрибування",
         audioUploadTranscribing: "Транскрибування аудіо…",
+        recordingTranscribe: "Транскрибувати запис",
+        recordingDescription: "{file} перетворюється на текст на вашому сервері Unsloth і додається до повідомлення. Довгі записи можуть зайняти кілька хвилин. Транскрипт також зберігається на сторінці аудіо.",
+        recordingPercent: "Транскрибування {percent}%",
+        recordingPercentLeft: "Транскрибування {percent}%, залишилося близько {minutes} хв",
+        recordingStopped: "Транскрибування зупинено, бо ви перейшли до іншого чату.",
         sectionTitle: "Диктування",
         micTargetLabel: "Кнопка мікрофона",
         micTargetAsr: "Розпізнавати через ASR",
@@ -3510,6 +3517,8 @@ export const uk = {
         loadError: "Не вдалося завантажити параметр візуалізації на GPU.",
         saveError: "Не вдалося зберегти параметр візуалізації на GPU.",
         restartError: "Не вдалося перезапустити Unsloth.",
+        releaseMemory: "Звільняти невикористану VRAM",
+        releaseMemoryDescription: "Драйвер NVIDIA утримує VRAM, яка Unsloth більше не потрібна. Цей параметр повертає її, і моделям лишається більше. Він додає в ~/.nv правило драйвера, яке діє й на інші застосунки WebKitGTK.",
       },
       theme: {
         title: "Візуальний стиль",
@@ -4156,9 +4165,11 @@ export const uk = {
         description:
           "Використовуйте завантажену модель у застосунку Claude Desktop. Під час підключення Claude перезапускається.",
         disconnect: "Відключити",
+        open: "Відкрити",
         quitBody:
           "Для перемикання його потрібно закрити. Усе, що ви не надіслали, буде втрачено.",
         quitTitle: "Claude Desktop відкрито",
+        stateChanged: "Стан підключення змінився. Спробуйте ще раз.",
       },
       dryRun: {
         title: "Попередній перегляд без запуску",
@@ -4333,6 +4344,10 @@ export const uk = {
       turnNavigationDescription: "Показує ваші повідомлення смугою біля лівого краю довгих чатів. Наведіть, щоб переглянути хід, натисніть, щоб перейти до нього, і додавайте закладки, щоб знаходити ходи.",
       composerPosition: "Розташування поля введення",
       composerPositionDescription: "Де розташоване поле введення в новому чаті: від верху сторінки до самого низу.",
+      temporaryByDefault: "Починати нові чати як тимчасові",
+      temporaryByDefaultDescription: "Нові чати не потрапляють в історію, доки ви їх не збережете.",
+      temporaryByDefaultHint:
+        "Діє для «Нового чату» та під час відкриття Unsloth. Чати в проєкті або розділі бічної панелі й чати з персонажем і далі зберігаються. Для одного чату це можна вимкнути кнопкою тимчасового чату вгорі.",
       projectAttachments: "Спільні файли в проєкті",
       projectAttachmentsDescription:
         "Робити нові вкладення чату доступними для всіх чатів проєкту.",
@@ -4789,6 +4804,10 @@ export const uk = {
       accessFullHint: "Може використовувати весь API Unsloth, зокрема завантаження, звантаження та видалення моделей",
       accessInferenceHint: "Може спілкуватися із завантаженими моделями та показувати їх список, але не може завантажувати, вивантажувати чи звантажувати моделі або змінювати налаштування",
       accessInferenceBadge: "Інференс",
+      accessSwitchAllow: "Дозволити перемикання моделей",
+      accessSwitchHint: "Може також завантажити в пам’ять іншу вже звантажену модель, якщо її вказано в запиті, поки ввімкнено «Перемикати модель за запитом»",
+      accessSwitchStop: "Заборонити перемикання моделей",
+      accessSwitchBadge: "Інференс + перемикання",
       accessError: "Не вдалося змінити доступ цього ключа",
       createTokenHint: "Створити токен із назвою «{name}»",
       defaultTokenName: "Новий токен {n}",
@@ -7418,6 +7437,8 @@ export const uk = {
       emptyDocument: "Цей файл порожній.",
       cannotPreview:
         "Цей файл не можна переглянути тут. Завантажте його, щоб відкрити.",
+      locked: "Цей файл захищено паролем.",
+      wrongPassword: "Неправильний пароль. Спробуйте ще раз.",
       noPreview: "Для цього типу файлів попередній перегляд недоступний.",
       tooLargeToPreview:
         "Цей файл завеликий для попереднього перегляду тут. Завантажте його, щоб відкрити.",
@@ -7431,6 +7452,8 @@ export const uk = {
         "Цей файл не є коректним текстом UTF-16, тому тут він відкривається лише для читання.",
       readOnlyNotUtf8:
         "Цей файл не є текстом UTF-8, тому тут він відкривається лише для читання. Деякі символи можуть відображатися неправильно.",
+      goToPage: "Перейти до сторінки",
+      cellOutput: "Вивід комірки",
     },
     viewer: {
       scale: "Масштаб",
@@ -8249,6 +8272,18 @@ export const uk = {
     stopResearch: "Зупинити дослідження",
     stoppingResearch: "Зупинення дослідження",
     waitingForDocuments: "Очікування документів…",
+    attachment: {
+      reading: "Читання…",
+      failed: "Не вдалося прочитати файл",
+      retry: "Спробувати ще раз",
+      locked: "Файл {name} захищено паролем.",
+      toolOnly: "Файл {name} не містить читабельного тексту. Відкрити його може лише інструмент python.",
+      unreadable: "Не вдалося прочитати файл {name}.",
+      long: "Дуже довгий: близько {tokens} токенів",
+      longerThanModel: "Довший за {limit} токенів, які читає ця модель",
+      pasted: "Вставлений текст",
+      showInTextField: "Показати в полі",
+    },
     enhanceNeedsModel:
       "Переписує ваше повідомлення за допомогою завантаженої моделі. Спочатку завантажте модель.",
     enhanceNeedsText:
@@ -8292,7 +8327,6 @@ export const uk = {
       queueStoppedDescription:
         "Один із кроків порівняння завершився помилкою; решту запитів не надіслано.",
       queueProgress: "Запит {current} / {total}",
-      queuePaused: "Чергу призупинено",
       queuePausedDescription: "Не вдалося надіслати наступний запит. Відновіть чергу, щоб спробувати ще раз.",
       messageNotQueued: "Повідомлення не додано до черги",
       messageNotQueuedDescription: "Чат або налаштування змінилися. Надішліть його ще раз.",
@@ -8323,6 +8357,8 @@ export const uk = {
       droppedDocumentFailed: "Не вдалося прикріпити перетягнутий документ",
       audioReadFailed: "Не вдалося прочитати цей аудіофайл.",
       prepareAttachmentsFailed: "Не вдалося підготувати вкладення",
+      removeOrRetryFile: "Вилучіть його або спробуйте ще раз, а потім надішліть повідомлення.",
+      sendWithoutFile: "Надіслати без нього",
       retrySend: "Спробуйте надіслати ще раз.",
       waitingForResponse: "Очікування завершення поточної відповіді",
       waitingForImages: "Очікування перетягнутих зображень",
@@ -8341,6 +8377,7 @@ export const uk = {
       imageEditOtherChatDescription: "Відкрийте оригінальний чат і повторіть редагування.",
       nothingToExport: "Поки що немає розмови для експорту.",
     },
+    projectFiles: "Файли проєкту",
   },
   chatCompare: {
     unavailable: "Порівняння недоступне",

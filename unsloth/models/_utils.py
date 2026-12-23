@@ -803,6 +803,21 @@ def _is_eager_only(model_type):
     return any(model_type.startswith(p) for p in _EAGER_ONLY_PREFIXES)
 
 
+def attention_used_in_training(model_type, attn_implementation):
+    """Attention a model resolved to "eager" really runs in training (memory estimates); other names pass through."""
+    if attn_implementation != "eager":
+        return attn_implementation
+    if (
+        model_type == "gpt_oss"
+        and os.environ.get("UNSLOTH_ENABLE_FLEX_ATTENTION", "1") != "0"
+        and os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") not in ("1", "partial")
+    ):
+        return "flex_attention"
+    if model_type in _FLEX_PREFERRED_MODELS:
+        return "sdpa"
+    return attn_implementation
+
+
 # Ampere. Below it the flex HOP runs its eager sdpa_dense fallback, whose backward casts softmax_scores but not grad_out; such a card also forces fp16, so a Half query meets a Float grad and the matmul is refused.
 _FLEX_ATTENTION_MIN_CAPABILITY = (8, 0)
 
@@ -7914,7 +7929,8 @@ def patch_gradient_accumulation_fix(Trainer):
                 self.__dict__["_unsloth_int8_lora_auto_settled"] = True
                 inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
                 try:
-                    from .float8_training import settle_int8_lora_auto
+                    from .float8_training import note_longest_int8_batch, settle_int8_lora_auto
+                    note_longest_int8_batch(self)
                     settle_int8_lora_auto(getattr(self, "model", None), inputs)
                 except torch.cuda.OutOfMemoryError:
                     # Not swallowed: training must not continue on a half-switched base.
@@ -11746,6 +11762,13 @@ def _convert_torchao_model(model):
     from torchao.quantization.qat import QATConfig
     from torchao.utils import TorchAOBaseTensor
 
+    from ._fp8_int4_export import savable_torchao_config
+
+    # First: if this raises, the model must stay untouched.
+    configs = [
+        (savable_torchao_config(base_config), filter_fn)
+        for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns
+    ]
     _materialize_offloaded_fake_quantized_embeddings(model)
     from .qat_expert_stacks import bake_trainable_expert_stacks
 
@@ -11754,7 +11777,7 @@ def _convert_torchao_model(model):
     )  # packed MoE expert stacks are saved as trained (on the QAT grid)
     module_to_fqn_dict = {}
     device = _TORCHAO_CONVERT_DEVICE[-1] if _TORCHAO_CONVERT_DEVICE else None
-    for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns:
+    for base_config, filter_fn in configs:
         filter_fn = _guard_grouped_filter(model, filter_fn)
         if device is not None:
             _convert_module_by_module(model, base_config, filter_fn, device)
@@ -12548,6 +12571,9 @@ def _prepare_model_for_qat(
                 from torchao.quantization import Float8DynamicActivationInt4WeightConfig
             except ImportError:
                 raise ImportError(TORCHAO_MSG)
+            from ._fp8_int4_export import warn_if_fp8_int4_is_not_savable
+
+            warn_if_fp8_int4_is_not_savable()
             group_size = 128
             base_config = Float8DynamicActivationInt4WeightConfig()
             filter_fn = _group_size_linear_filter(model, group_size, qat_scheme)
@@ -16664,11 +16690,21 @@ def replan_auto_offload_for_trainer(trainer):
     batch_size, rows, seq_len, optim = _trainer_batch(trainer)
     args = getattr(trainer, "args", None)
     options = _trainer_optim_options(trainer)
+    # A packed GGUF head priced at load that is no longer packed has since been densified.
+    head_decoded = any(
+        (getattr(m, "_unsloth_gguf_packed_census", None) or {}).get("packed_head")
+        for m in _wrapper_chain(model)
+    ) and not any(getattr(m, "_unsloth_packed_lm_head", False) for m in model.modules())
     if optim_only and not (
         _optimizer_outgrows_load_plan(model, optim, args, options)
         or _load_plan_left_out_expert_lora(model)
     ):
-        return getattr(model, "_unsloth_block_swap", None)
+        if not head_decoded:
+            return getattr(model, "_unsloth_block_swap", None)
+        # Make room for the head only: never plan for a larger batch than the load did.
+        planned_len = getattr(model, "max_seq_length", None) or 2048
+        if rows * (seq_len or planned_len) > _AUTO_OFFLOAD_BATCH_SIZE * planned_len:
+            rows, seq_len = _AUTO_OFFLOAD_BATCH_SIZE, planned_len
     reserve, seq_len = _training_reserve_bytes(
         model, seq_len, batch_size = rows, optim = optim, args = args, options = options
     )
@@ -16696,7 +16732,7 @@ def replan_auto_offload_for_trainer(trainer):
                     home = home,
                     max_bytes = max((b.nbytes() for b in swapper.blocks), default = None),
                 )
-                if optim_only
+                if optim_only or head_decoded
                 else None
             )
             budget = (
@@ -17126,13 +17162,17 @@ def get_moe_target_parameters(
     target_modules = None,
     moe_module_targets = None,
     path_prefix: str = "",
+    module_targets = None,
 ) -> Optional[List[str]]:
     """target_parameters for MoE expert layers, or None for a non-MoE model. Returns the expert weight parameter paths (gate_up_proj, down_proj) for PEFT's ``target_parameters``, under whichever layout the model uses (``mlp.experts.*`` or ``experts.*``, fused or unfused). Only MoE parameters matching *target_modules* are included: "down_proj" gives "mlp.experts.down_proj", and "gate_proj" or "up_proj" gives "mlp.experts.gate_up_proj", or the unfused "mlp.experts.gate_proj" / "mlp.experts.up_proj" pair when the model has no fused Parameter.
 
     *moe_module_targets* is get_moe_target_modules(model, target_modules) when the caller has
     already computed it. It is only read to decide whether the no-experts-resolved warning
     applies, and passing it in is what keeps this function from walking named_modules a
-    second time right before the caller does."""
+    second time right before the caller does.
+
+    *module_targets* is what PEFT matches module names against when that is not *target_modules*
+    (the default targets' regex). Only the no-experts-resolved warning reads it."""
     if not is_moe_model(model):
         return None
 
@@ -17250,7 +17290,7 @@ def get_moe_target_parameters(
         if not moe_module_targets and not _moe_experts_reachable_by_module_name(
             model,
             target_set,
-            target_modules,
+            target_modules if module_targets is None else module_targets,
         ):
             logger.warning(
                 f"Unsloth: MoE model with {num_experts = } resolved no expert parameters for "

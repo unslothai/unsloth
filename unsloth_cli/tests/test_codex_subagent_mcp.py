@@ -347,6 +347,25 @@ def test_auto_route_keeps_diagnosis_and_writes(monkeypatch, exit_code):
     assert result["structuredContent"]["writes"] == ["a"]
 
 
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_long_answers_reach_the_parent_whole(exit_code):
+    answer = "\n".join(f"line {i}" for i in range(2000))
+    command = dict(type = "command_execution", command = "pytest", exit_code = exit_code)
+    events = [
+        {"type": "item.completed", "item": command},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": answer}},
+    ]
+    stdout = "\n".join(map(json.dumps, events))
+    request = {
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "unsloth_agent", "arguments": {"task": "list"}},
+    }
+    result = worker._response(request, lambda _: bridge._result_text(stdout))["result"]
+    assert result["isError"] == bool(exit_code)
+    assert result["structuredContent"]["answer"] == answer
+
+
 def test_auto_route_result_shows_the_last_command_the_child_ran():
     events = [
         {

@@ -57,8 +57,8 @@ pub const OFFICE_ATTACHMENT_EXTS: &[&str] = &[
 /// Read on the server by the composer; keep in sync with `SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS`.
 pub const SERVER_DOCUMENT_ATTACHMENT_EXTS: &[&str] = &[
     "doc", "docm", "dotx", "dotm", "xls", "xlt", "xltx", "xltm", "ppt", "pps", "pptm", "potx",
-    "potm", "ppsx", "ppsm", "odp", "ott", "ots", "otp", "msg", "mht", "mhtml", "epub", "xhtml",
-    "xht",
+    "potm", "ppsx", "ppsm", "odp", "ott", "ots", "otp", "msg", "eml", "mht", "mhtml", "epub",
+    "xhtml", "xht",
 ];
 
 pub fn is_server_document_attachment(path: &Path) -> bool {
@@ -212,7 +212,6 @@ pub const TEXT_ATTACHMENT_EXTS: &[&str] = &[
     "xlf",
     "ics",
     "vcf",
-    "eml",
     "mbox",
     "m3u8",
     "pls",
