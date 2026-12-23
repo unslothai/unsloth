@@ -104,7 +104,7 @@ async function exportedBodies(
   const pdf: string[] = [];
   const pdfModels: (string | undefined)[] = [];
   const pdfBranding: boolean[] = [];
-  const dialogRequests: { rows: { index: number; role: string; preview: string }[]; hasThinking: boolean; hasModel: boolean }[] = [];
+  const dialogRequests: { rows: { index: number; role: string; preview: string; thinkingOnly?: boolean }[]; hasThinking: boolean; hasModel: boolean }[] = [];
   const context = {
     exports: {},
     toast: { info: () => {}, loading: () => 0, dismiss: () => {} },
@@ -159,7 +159,7 @@ async function exportedBodies(
   await exporters.exportConversationPdf("t");
   return {
     html: html[0] as string,
-    pdf: pdf[0] as string | undefined,
+    pdf: pdf[0] as string,
     pdfModel: pdfModels[0],
     pdfBranding: pdfBranding[0],
     dialog: dialogRequests[0],
@@ -245,4 +245,19 @@ test("answers only drops the person's turns, and a cancelled dialog renders noth
   assert.doesNotMatch(answers.pdf ?? "", /2\+2|3\+3/);
   const cancelled = await exportedBodies(THINKING_TURNS, null);
   assert.equal(cancelled.pdf, undefined);
+});
+
+test("a thought-only reply is flagged for the picker and prints only with thinking on", async () => {
+  const turns = [
+    { id: "u1", parentId: null, role: "user", content: [{ type: "text", text: "Think about it." }] },
+    { id: "a1", parentId: "u1", role: "assistant", content: [{ type: "reasoning", text: "Still pondering." }] },
+  ].map((turn, index) => ({ ...turn, threadId: "t", createdAt: index + 1 }));
+  const off = await exportedBodies(turns);
+  assert.deepEqual(
+    [...off.dialog.rows.map(({ role, preview, thinkingOnly }) => `${role}:${preview}:${Boolean(thinkingOnly)}`)],
+    ["user:Think about it.:false", "assistant:Still pondering.:true"],
+  );
+  assert.doesNotMatch(off.pdf ?? "", /Still pondering/);
+  const on = await exportedBodies(turns, { ...DEFAULT_PDF_EXPORT_PREFS, thinking: true });
+  assert.match(on.pdf ?? "", /Still pondering/);
 });

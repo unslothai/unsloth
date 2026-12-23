@@ -796,13 +796,17 @@ export const exportConversationHtml = (
   liveBranch?: string[] | null,
 ): Promise<void> => exportConversationDocument(threadId, liveBranch);
 
-function hasThinkingParts(content: unknown): boolean {
-  return Array.isArray(content) && content.some((part) => {
-    const { type, thinking, text } = (part ?? {}) as Record<string, unknown>;
-    if (type !== "reasoning" && type !== "thinking") return false;
-    const body = typeof thinking === "string" ? thinking : text;
-    return typeof body === "string" && body.trim().length > 0;
-  });
+function thinkingText(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => {
+      const { type, thinking, text } = (part ?? {}) as Record<string, unknown>;
+      if (type !== "reasoning" && type !== "thinking") return "";
+      const body = typeof thinking === "string" ? thinking : text;
+      return typeof body === "string" ? body : "";
+    })
+    .join(" ")
+    .trim();
 }
 
 function withoutThinking(msg: MessageRecord): MessageRecord {
@@ -839,7 +843,9 @@ export async function exportConversationPdf(
       preview ||
       hasImageParts(msg) ||
       (role !== "user" && role !== "system" && messageToMarkdown(msg, "pdf").trim());
-    return prints ? [{ index, role, preview }] : [];
+    if (prints) return [{ index, role, preview }];
+    const thought = role === "assistant" ? thinkingText(msg.content) : "";
+    return thought ? [{ index, role, preview: pdfMessagePreview(thought), thinkingOnly: true }] : [];
   });
   if (rows.length === 0) { toast.info("No exportable content."); return; }
   const hasModel =
@@ -850,7 +856,7 @@ export async function exportConversationPdf(
   const options = await usePdfExportDialogStore.getState().request({
     title: thread?.title?.trim() || "Conversation",
     rows,
-    hasThinking: messages.some((msg) => msg.role === "assistant" && hasThinkingParts(msg.content)),
+    hasThinking: messages.some((msg) => msg.role === "assistant" && thinkingText(msg.content)),
     hasModel,
   });
   if (!options) return;

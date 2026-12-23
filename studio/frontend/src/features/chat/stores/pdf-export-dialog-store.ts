@@ -5,16 +5,13 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import {
   DEFAULT_PDF_EXPORT_PREFS,
+  type PdfExportMessageRow,
   type PdfExportOptions,
   type PdfExportPrefs,
   normalizePdfExportPrefs,
 } from "../utils/pdf-export-options.ts";
 
-export type PdfExportMessageRow = {
-  readonly index: number;
-  readonly role: string;
-  readonly preview: string;
-};
+export type { PdfExportMessageRow };
 
 type Resolver = (options: PdfExportOptions | null) => void;
 

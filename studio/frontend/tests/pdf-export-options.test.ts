@@ -11,6 +11,7 @@ import {
   pdfMessageKept,
   pdfMessagePreview,
   togglePickedRange,
+  visiblePdfRows,
   withoutModelNames,
 } from "../src/features/chat/utils/pdf-export-options.ts";
 
@@ -80,4 +81,14 @@ test("previews flatten whitespace and cut long messages", () => {
   assert.equal(pdfMessagePreview("  a\n\n b  "), "a b");
   assert.equal(pdfMessagePreview("Use this:\n```python\nprint(1)\n```"), "Use this: print(1)");
   assert.equal(pdfMessagePreview("x".repeat(200), 10), `${"x".repeat(9)}…`);
+});
+
+test("a reply that is only thinking is listed only while thinking is included", () => {
+  const rows = [
+    { index: 0, role: "user", preview: "hi" },
+    { index: 1, role: "assistant", preview: "pondering", thinkingOnly: true },
+    { index: 2, role: "assistant", preview: "hello" },
+  ];
+  assert.deepEqual(visiblePdfRows(rows, false).map((row) => row.index), [0, 2]);
+  assert.deepEqual(visiblePdfRows(rows, true).map((row) => row.index), [0, 1, 2]);
 });

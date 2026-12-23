@@ -26,6 +26,7 @@ import {
   type PdfMessageScope,
   pdfMessageKept,
   togglePickedRange,
+  visiblePdfRows,
 } from "../utils/pdf-export-options";
 
 const SCOPE_LABELS: Record<PdfMessageScope, string> = {
@@ -80,7 +81,7 @@ function OptionRow({
 export function PdfExportDialog() {
   const open = usePdfExportDialogStore((s) => s.open);
   const saved = usePdfExportDialogStore((s) => s.prefs);
-  const rows = usePdfExportDialogStore((s) => s.rows);
+  const allRows = usePdfExportDialogStore((s) => s.rows);
   const hasThinking = usePdfExportDialogStore((s) => s.hasThinking);
   const hasModel = usePdfExportDialogStore((s) => s.hasModel);
   const resolve = usePdfExportDialogStore((s) => s.resolve);
@@ -88,19 +89,22 @@ export function PdfExportDialog() {
   const [prefs, setPrefs] = useState<PdfExportPrefs>(saved);
   const [picked, setPicked] = useState<number[]>([]);
   const [anchor, setAnchor] = useState<number | null>(null);
+  const rows = useMemo(() => visiblePdfRows(allRows, prefs.thinking), [allRows, prefs.thinking]);
   const order = useMemo(() => rows.map((row) => row.index), [rows]);
 
   useEffect(() => {
     if (!open) return;
     setPrefs(saved);
-    setPicked(order);
+    setPicked(allRows.map((row) => row.index));
     setAnchor(null);
     // Reset only when a new request opens the dialog.
   }, [open]);
 
   const set = <K extends keyof PdfExportPrefs>(key: K, value: PdfExportPrefs[K]) =>
     setPrefs((prev) => ({ ...prev, [key]: value }));
-  const kept = rows.filter((row) => pdfMessageKept(row.role, row.index, { ...prefs, picked }));
+  // Picks of rows hidden by the thinking toggle stay, but are not exported or counted.
+  const shownPicks = picked.filter((index) => order.includes(index));
+  const kept = rows.filter((row) => pdfMessageKept(row.role, row.index, { ...prefs, picked: shownPicks }));
 
   return (
     <Dialog
@@ -159,10 +163,10 @@ export function PdfExportDialog() {
             <>
               <div className="flex items-center justify-between text-ui-12 text-muted-foreground">
                 <span>
-                  {picked.length} of {rows.length} picked. Shift-click to pick a range.
+                  {shownPicks.length} of {rows.length} picked. Shift-click to pick a range.
                 </span>
                 <span className="flex gap-3">
-                  <button type="button" className="hover:text-foreground" onClick={() => setPicked(order)}>
+                  <button type="button" className="hover:text-foreground" onClick={() => setPicked(allRows.map((row) => row.index))}>
                     All
                   </button>
                   <button type="button" className="hover:text-foreground" onClick={() => setPicked([])}>
@@ -190,7 +194,9 @@ export function PdfExportDialog() {
                         <span className="block text-ui-11 font-medium text-muted-foreground">
                           {ROLE_LABELS[row.role] ?? row.role}
                         </span>
-                        <span className="block truncate text-ui-13">{row.preview || "(picture)"}</span>
+                        <span className={cn("block truncate text-ui-13", row.thinkingOnly && "italic text-muted-foreground")}>
+                          {row.preview || "(picture)"}
+                        </span>
                       </span>
                     </label>
                   </li>
@@ -205,7 +211,7 @@ export function PdfExportDialog() {
           </Button>
           <Button
             disabled={kept.length === 0}
-            onClick={() => resolve({ ...prefs, picked: prefs.scope === "custom" ? picked : undefined })}
+            onClick={() => resolve({ ...prefs, picked: prefs.scope === "custom" ? shownPicks : undefined })}
           >
             Export {kept.length === rows.length ? "PDF" : `${kept.length} of ${rows.length}`}
           </Button>

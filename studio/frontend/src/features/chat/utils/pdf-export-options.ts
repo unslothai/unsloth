@@ -18,6 +18,21 @@ export type PdfExportOptions = PdfExportPrefs & {
   readonly picked?: readonly number[];
 };
 
+export type PdfExportMessageRow = {
+  readonly index: number;
+  readonly role: string;
+  readonly preview: string;
+  /** A reply that is only reasoning prints only when thinking is included. */
+  readonly thinkingOnly?: boolean;
+};
+
+export function visiblePdfRows(
+  rows: readonly PdfExportMessageRow[],
+  thinking: boolean,
+): PdfExportMessageRow[] {
+  return rows.filter((row) => thinking || !row.thinkingOnly);
+}
+
 /** The defaults reproduce the export as it was before these options existed. */
 export const DEFAULT_PDF_EXPORT_PREFS: PdfExportPrefs = {
   branding: true,
