@@ -2810,9 +2810,8 @@ _is_dynamo_compiling = getattr(torch.compiler, "is_dynamo_compiling", lambda: Fa
 
 
 def _exporting():
-    # Set by torch.export (2.7 to 2.15), strict included; is_exporting() folds to True under 2.10 / 2.11 Dynamo.
-    # torch 2.16 has no flag and an exact is_exporting(). torch 2.6 has neither: strict export and plain
-    # compiles look the same there, so assume export.
+    # Flag first (torch 2.7 to 2.15): is_exporting() folds to True under 2.10 / 2.11 Dynamo. torch 2.16 has
+    # only is_exporting(); torch 2.6 has neither, so assume export.
     flag = getattr(torch.compiler, "_is_exporting_flag", None)
     if flag is not None:
         return flag

@@ -317,7 +317,7 @@ def test_compiled_lora_forward_and_backward_have_no_graph_break():
 
 def test_exporting_reads_the_export_flag_not_the_folded_query(monkeypatch):
     # torch 2.10 / 2.11 Dynamo folds is_exporting() to True in every compiled region, so plain compiles
-    # would lose the op; the flag torch.export sets is exact. Without the flag, assume export.
+    # would lose the op; the flag torch.export sets is exact.
     if hasattr(torch.compiler, "_is_exporting_flag"):
         monkeypatch.setattr(torch.compiler, "_is_exporting_flag", False)
         assert KU._exporting() is False
