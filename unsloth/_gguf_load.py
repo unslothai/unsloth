@@ -372,7 +372,7 @@ def load_gguf_tokenizer_if_missing(
     hub_kwargs = {k: v for k, v in hub_kwargs.items() if v is not None}
     if local_files_only:
         hub_kwargs["local_files_only"] = True
-    tokenizer_scope = _gguf_tokenizer_scope(model_name, token, local_files_only)
+    tokenizer_scope = _gguf_tokenizer_scope(model_name)
     try:
         with tokenizer_scope:
             tokenizer = AutoTokenizer.from_pretrained(
@@ -387,7 +387,7 @@ def load_gguf_tokenizer_if_missing(
         if scope is None:
             raise
         try:
-            with scope, _gguf_tokenizer_scope(model_name, token, local_files_only):
+            with scope, _gguf_tokenizer_scope(model_name):
                 tokenizer = AutoTokenizer.from_pretrained(
                     model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
                 )
@@ -401,14 +401,14 @@ def load_gguf_tokenizer_if_missing(
     return _drop_tokens_outside_the_gguf(tokenizer)
 
 
-def _gguf_tokenizer_scope(repo, token, local_files_only):
+def _gguf_tokenizer_scope(repo):
     """Scope in which transformers builds a GGUF's tokenizer with Unsloth's splits and keeps what an export needs."""
     import contextlib
 
     scope = contextlib.ExitStack()
     try:
         gguf_packed = _gguf_packed()
-        scope.enter_context(gguf_packed._gguf_tokenizer_hub(repo, token, local_files_only))
+        scope.enter_context(gguf_packed._gguf_tokenizer_repo(repo))
         scope.enter_context(gguf_packed._extra_gguf_tokenizer_overrides())
     except Exception:
         pass

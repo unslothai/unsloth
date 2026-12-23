@@ -200,3 +200,45 @@ def test_a_reloaded_adapter_names_the_gguf_of_its_base(tmp_path, old_adapter):
     assert model._unsloth_gguf_tokenizer_source == str(tmp_path / "tok.gguf")
     AutoTokenizer.from_pretrained(str(adapter)).save_pretrained(str(tmp_path / "again"))
     assert (tmp_path / "again" / "tokenizer.model").exists()
+
+
+def test_the_original_tokenizer_model_wins_over_a_rebuilt_one(tmp_path):
+    from transformers import AutoTokenizer
+
+    _, saved = _save_sentencepiece(tmp_path)
+    saved.write_bytes(b"original")
+    where = {"token": None, "revision": None, "cache_dir": None, "subfolder": None}
+    folder = str(saved.parent)
+    gp._remember_gguf_tokenizer_source(
+        types.SimpleNamespace(), folder, str(tmp_path / "tok.gguf"), where, folder
+    )
+    AutoTokenizer.from_pretrained(folder).save_pretrained(str(tmp_path / "again"))
+    assert (tmp_path / "again" / "tokenizer.model").read_bytes() == b"original"
+
+
+def test_a_replaced_special_token_is_spelled_as_in_the_tokenizer(tmp_path):
+    spm = pytest.importorskip("sentencepiece")
+    from transformers import AutoTokenizer
+
+    _, saved = _save_sentencepiece(tmp_path)
+    for file in saved.parent.glob("*.json"):
+        text = file.read_text(encoding = "utf-8")
+        file.write_text(text.replace("</s>", "<|im_end|>"), encoding = "utf-8")
+    saved.unlink()
+    where = {"token": None, "revision": None, "cache_dir": None, "subfolder": None}
+    folder = str(saved.parent)
+    gp._remember_gguf_tokenizer_source(
+        types.SimpleNamespace(), folder, str(tmp_path / "tok.gguf"), where, folder
+    )
+    AutoTokenizer.from_pretrained(folder).save_pretrained(str(tmp_path / "again"))
+    model = spm.SentencePieceProcessor(model_file = str(tmp_path / "again" / "tokenizer.model"))
+    assert model.IdToPiece(2) == "<|im_end|>" and model.IsControl(2)
+
+
+def test_without_the_gguf_reader_no_save_is_hooked(tmp_path, monkeypatch):
+    _write(tmp_path / "m.gguf", {"general.architecture": "llama"})
+    monkeypatch.setattr(gp, "_gguf_tokenizer_mapping", lambda: None)
+    model = types.SimpleNamespace()
+    gp._remember_gguf_tokenizer_source(model, str(tmp_path), "m.gguf", {}, str(tmp_path))
+    assert model._unsloth_gguf_tokenizer_source == str(tmp_path / "m.gguf")
+    assert str(tmp_path) not in gp._GGUF_SENTENCEPIECE_SOURCES
