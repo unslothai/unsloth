@@ -866,13 +866,13 @@ TE_INT8_FP32_ENV = "UNSLOTH_TE_INT8_FP32"
 _TE_INT8_FP16_FAMILIES = frozenset({"qwen-image-2.1"})
 # Families that a card without bf16 computes in float32 (``fp16_promotes_to_fp32``): no float16 range to exceed. T4,
 # 8 prompts, int8 against the dense encoder: MOSS-Image LPIPS 0.031, Krea-2 0.029, Qwen-Image-2512 0.056. HunyuanImage-2.1
-# stays dense: the same file, but it reads another layer and was not rendered on a T4.
+# and Qwen-Image-Edit stay dense: the same file, but one reads another layer and the other also a picture, and neither was
+# rendered on a T4.
 _TE_INT8_FP32_FAMILIES = frozenset(
     {
         "moss-image",
         "krea-2",
         "qwen-image",
-        "qwen-image-edit",
         "qwen-image-layered",
     }
 )

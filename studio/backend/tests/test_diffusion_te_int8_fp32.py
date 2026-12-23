@@ -35,7 +35,6 @@ FAMILIES = (
     "moss-image",
     "krea-2",
     "qwen-image",
-    "qwen-image-edit",
     "qwen-image-layered",
 )
 
@@ -101,6 +100,10 @@ def test_other_families_and_cards_are_unchanged(monkeypatch):
     _host(monkeypatch, HOST_31)
     # computed in float16 there, and not validated in it
     assert _file("flux.3-klein", "int8", CARD) is None
+    # computed in float32 and served by the same file, but not rendered on a T4
+    for name in ("qwen-image-edit", "hunyuanimage-2.1"):
+        for target in (CARD, LOADER):
+            assert _file(name, "int8", target) is _file(name, AutoTeQuant("int8"), target) is None
     monkeypatch.setenv(SWITCH, "0")
     assert _file("qwen-image-2.1", AutoTeQuant("int8"), CARD) is not None
     bf16 = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16)
