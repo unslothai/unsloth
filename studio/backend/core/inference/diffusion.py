@@ -15196,9 +15196,11 @@ class DiffusionBackend:
                         pipe._unsloth_loras_baked = True
                         _record_baked_lora_specs(pipe, loras)
                         setattr(pipe, _QUANT_FILE_LORA_BAKE_ATTR, True)
-                        # Resident loads merge them into the quantized weights; offloaded ones keep the adapter layers.
+                        # A resident single file merges them into its weights. The hosted int8 file keeps the adapter
+                        # layers: the pictures of the at-load int8 build, and no second copy of the weights in RAM.
                         quant_merged = (
-                            plan.offload_policy == OFFLOAD_NONE
+                            comfy_compile
+                            and plan.offload_policy == OFFLOAD_NONE
                             and lora_quant_merge.merge(
                                 pipe,
                                 _lora_fuse_dits(pipe),
