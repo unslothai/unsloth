@@ -111,10 +111,11 @@ class _Server:
                     outer.events.append(("start", start))
                     began = time.monotonic()
                     for sent in range(0, len(body), 32 * 1024):
+                        if sent + 32 * 1024 >= len(body):  # before the client can react to it
+                            outer.events.append(("end", start))
                         self.wfile.write(body[sent : sent + 32 * 1024])
                         due = began + (sent + 32 * 1024) / bps
                         time.sleep(max(0.0, due - time.monotonic()))
-                    outer.events.append(("end", start))
                     return
                 self.wfile.write(body)
 
