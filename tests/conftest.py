@@ -271,6 +271,16 @@ def _fresh_new_mapper_cache():
         loader_utils._NEW_MAPPER_CACHE["entry"] = None
 
 
+@pytest.fixture(autouse = True)
+def _fresh_bitsandbytes_overrides():
+    """bitsandbytes keeps per-parameter overrides for the whole process, by position in the optimizer: one left
+    by an earlier test changes the state or step of every later optimizer. Never imports bitsandbytes."""
+    optimizer = sys.modules.get("bitsandbytes.optim.optimizer")
+    manager = getattr(getattr(optimizer, "GlobalOptimManager", None), "_instance", None)
+    if manager is not None:
+        manager.initialize()
+
+
 # The variables that pick unsloth's device route. Every test in a worker, and every interpreter it spawns,
 # inherits them, so a test module that sets one while it is collected decides the route for all of them
 # (tests/test_pp_native_fused_ce.py once left UNSLOTH_FORCE_CPU=1: 14 tests elsewhere in its shard failed).

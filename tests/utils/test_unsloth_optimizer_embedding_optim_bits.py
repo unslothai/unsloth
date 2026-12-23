@@ -43,14 +43,9 @@ def _optimizer(model, embedding_learning_rate):
 
 
 @pytest.mark.parametrize("embedding_learning_rate", [None, 5e-5])
-def test_embedding_state_stays_32_bit_under_adamw_8bit(monkeypatch, embedding_learning_rate):
+def test_embedding_state_stays_32_bit_under_adamw_8bit(embedding_learning_rate):
     torch = pytest.importorskip("torch")
-    bnb = pytest.importorskip("bitsandbytes")
-    # bitsandbytes keeps overrides for the whole process, by parameter position: leave none behind.
-    manager = bnb.optim.GlobalOptimManager.get_instance()
-    monkeypatch.setattr(manager, "pid2config", {})
-    monkeypatch.setattr(manager, "index2config", {})
-    monkeypatch.setattr(manager, "module_weight_config_triple", [])
+    pytest.importorskip("bitsandbytes")
 
     model = _model(torch.nn)
     optimizer = _optimizer(model, embedding_learning_rate)
@@ -61,3 +56,12 @@ def test_embedding_state_stays_32_bit_under_adamw_8bit(monkeypatch, embedding_le
     embedding = model.model.embed_tokens.modules_to_save["default"].weight
     assert optimizer.state[embedding]["state1"].dtype == torch.float32
     assert optimizer.state[model.proj.weight]["state1"].dtype == torch.uint8
+
+
+def test_embedding_overrides_do_not_reach_the_next_test():
+    """The tests above leave 32-bit overrides behind; tests/conftest.py drops them before this one."""
+    bnb = pytest.importorskip("bitsandbytes")
+    manager = bnb.optim.GlobalOptimManager.get_instance()
+    assert not manager.pid2config
+    assert not manager.index2config
+    assert not manager.module_weight_config_triple
