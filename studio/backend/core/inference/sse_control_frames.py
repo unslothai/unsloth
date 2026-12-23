@@ -215,8 +215,6 @@ def _first_delta(payload: dict[str, Any] | None) -> dict[str, Any]:
 
 
 class ToolRoundTextBreak:
-    """A blank line between the text of two tool rounds, for clients that get no tool cards."""
-
     def __init__(self, enabled: bool = True) -> None:
         self._enabled = enabled
         self._shown = self._due = False
@@ -308,7 +306,6 @@ class ServerToolCallStripper:
         return out
 
     def _separate_text(self, line: str, payload: dict[str, Any] | None) -> str:
-        """The strip never edits text, so the undecoded ``line`` is rewritten only where a break is due."""
         content = _first_delta(payload).get("content")
         if not isinstance(content, str):
             return line
