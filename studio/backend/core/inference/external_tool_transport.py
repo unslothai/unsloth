@@ -76,6 +76,7 @@ class OAICompatTransport:
         before output; first_turn_overrides: replace kwargs on turn 1 only; reply_limit (only if
         no max_tokens) sizes it from the fitted prompt's leftover window."""
         self._client = client
+        client.throttle_retries_only = True
         self.prompt_usage = prompt_usage
         self._model = model
         self._continue_final_message = continue_final_message

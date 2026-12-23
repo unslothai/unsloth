@@ -255,6 +255,10 @@ def test_non_stream_route_returns_json_or_upstream_error(monkeypatch, upstream_s
         )
 
     async def run():
+        async def no_sleep(delay):
+            pass
+
+        monkeypatch.setattr(ep.asyncio, "sleep", no_sleep)
         async with httpx.AsyncClient(transport = httpx.MockTransport(handle)) as transport:
             monkeypatch.setattr(ep, "_http_client", transport)
             monitor = ApiMonitor(max_entries = 3)
