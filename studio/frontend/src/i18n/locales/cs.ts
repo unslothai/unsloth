@@ -259,7 +259,6 @@ export const cs = {
       planEmpty: "V tomto chatu zatím není seznam úkolů",
       tasksProgress: "Hotovo {done} z {total}",
       planCopy: "Kopírovat jako Markdown",
-      planCopied: "Zkopírováno",
       planSave: "Uložit jako Markdown",
       planSaveFailed: "Úkoly se nepodařilo uložit",
       openResearch: "Otevírat výzkum zde",
@@ -276,7 +275,6 @@ export const cs = {
       activityFailed: "Selhalo: {count}",
       activityFinished: "Dokončeno: {count}",
       activityClear: "Vymazat dokončené",
-      edits: "Změny",
       editsDescription: "Soubory, které tento chat změnil ve svém projektu",
       editsEmpty: "V tomto chatu zatím nejsou žádné změny",
       editsOpenFailed: "{name} se nepodařilo otevřít",
@@ -322,7 +320,6 @@ export const cs = {
       unmute: "Zrušit ztlumení karty",
       close: "Zavřít",
       closeRight: "Zavřít karty vpravo",
-      reopenClosed: "Znovu otevřít zavřenou kartu",
       pageOptions: "Možnosti stránky",
     },
     siteInfo: {
@@ -1131,10 +1128,6 @@ export const cs = {
   },
   chatFiles: {
     summary: {
-      activity: "Aktivita",
-      plan: "Úkoly",
-      planProgress: "Hotovo {done} z {total}",
-      running: "Probíhá",
       memoryFailed: "Paměť se nepodařilo změnit",
       back: "Zpět na shrnutí",
       title: "Shrnutí",
