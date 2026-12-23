@@ -14,6 +14,7 @@ import {
   useInCharacterChat,
   useInCharacterReply,
 } from "@/features/characters";
+import { characterModelAnswers } from "@/features/characters/answering-model";
 import { addressName } from "@/features/profile";
 import { AiSpeechIcon, AssistantIcon, BookmarkIcon, FileSearchIcon, FilterHorizontalCircleIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
@@ -7278,7 +7279,7 @@ function usePickComposerAttachment(): () => void {
   return useCallback(() => {
     const attachmentAccept = attachmentAcceptForPicker(
       aui.composer().getState().attachmentAccept,
-      audioAttachmentsEnabled,
+      audioAttachmentsEnabled || characterModelAnswers(useChatRuntimeStore.getState()),
     );
     openFilePicker(attachmentAccept, (files) => {
       for (const file of files) {

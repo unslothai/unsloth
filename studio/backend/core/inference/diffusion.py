@@ -32,7 +32,6 @@ import sys
 import threading
 import weakref
 import time
-import traceback
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -66,7 +65,7 @@ from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
-from . import hub_reachability, hub_replay, numpy_huge_pages
+from . import diffusion_memory, hub_reachability, hub_replay, numpy_huge_pages
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
     small_dit_rule_excludes,
@@ -378,7 +377,7 @@ from .diffusion_hires import HiresPass, with_hires
 from .image_orientation import exif_upright
 from .mcp_images import flattened_rgb
 from .media_decode_phase import decode_phase, denoise_phase
-from .stop_pacing import image_stop_scope
+from .stop_pacing import StopRequested, image_stop_scope
 from .diffusion_speed import (
     SPEED_DEFAULT,
     SPEED_EAGER,
@@ -2502,7 +2501,10 @@ def _release_render_on_unload(method):
         try:
             return method(self, *args, **kwargs)
         except BaseException as exc:
-            _clear_exception_frames(exc)
+            if isinstance(exc, StopRequested) or str(exc) == DIFFUSION_CANCELLED_MSG:
+                failed_load_cleanup.forget_exception_frames(exc)
+            else:  # a real failure keeps its traceback for the route's log
+                _clear_exception_frames(exc)
             raise
         finally:
             # Epoch too: a replacing load bumps the token before this render starts, then tears down.
@@ -5502,16 +5504,7 @@ def _uninstall_eager_patches() -> None:
         pass
 
 
-def _clear_exception_frames(exc: BaseException) -> None:
-    """Release failed-call locals while preserving traceback locations."""
-    errors, seen = [exc], set()
-    while errors:
-        error = errors.pop()
-        if id(error) in seen:
-            continue
-        seen.add(id(error))
-        traceback.clear_frames(error.__traceback__)
-        errors.extend(cause for cause in (error.__cause__, error.__context__) if cause is not None)
+_clear_exception_frames = failed_load_cleanup.clear_exception_frames
 
 
 def _dense_fast_path_reason(
@@ -9338,6 +9331,7 @@ class DiffusionBackend:
                     restore_media_need(DIFFUSION)
                     restore_resident_metadata(DIFFUSION)
                 if not release_after:
+                    failed_load_cleanup.forget_exception_frames(exc)
                     try:
                         clear_gpu_cache()
                     except Exception:  # noqa: BLE001
@@ -9362,7 +9356,7 @@ class DiffusionBackend:
                         self._loading.error_code = unified_memory_refusal_code(exc)
             finally:
                 if release_after:
-                    _clear_exception_frames(exc)
+                    failed_load_cleanup.forget_exception_frames(exc)
                     failed_load_cleanup.release(clear_gpu_cache, logger)
         finally:
             failed_load_cleanup.reset(release_token)
@@ -10138,6 +10132,7 @@ class DiffusionBackend:
                             speed_mode,
                             margin_mib = _PLAN_VRAM_MARGIN_MIB,
                         ),
+                        staged = True,
                     ):
                         logger.info(
                             "diffusion.denoiser_prequant: an artifact-sized plan for %s places the "
@@ -12312,6 +12307,7 @@ class DiffusionBackend:
 
         lora_fuse = normalize_lora_fuse(lora_fuse)
         normalize_transformer_cache(transformer_cache)
+        diffusion_memory.wsl2_pins_for(video = False)
         # Text-encoder tri-state resolved once so every consumer agrees; must run before the load evicts the previous pipeline, since it validates the raw request.
         text_encoder_quant_requested = text_encoder_quant
         from .diffusion_comfy_components import active_component_overrides
@@ -12625,6 +12621,7 @@ class DiffusionBackend:
                             )
                             is None
                             else 0,
+                            staged = True,
                         )
                     )
                     if (

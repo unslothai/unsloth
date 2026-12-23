@@ -25927,6 +25927,9 @@ def _call_started(workdir: "str | None") -> dict:
             token["shared"] = True
             for other in running:
                 other["shared"] = True
+                # Its history may already be ending, past the check of "shared".
+                if other.get("history") is not None:
+                    other["history"].ambiguous = True
         running.append(token)
     return token
 

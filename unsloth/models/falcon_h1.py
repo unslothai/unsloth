@@ -144,7 +144,9 @@ def FalconH1Attention_fast_forward(
         attention_mask is None and seq_info is not None and not had_cache and window == (-1, -1)
     )
 
-    backend = SDPA if attention_mask is not None else select_attention_backend(use_varlen)
+    backend = (
+        SDPA if attention_mask is not None or Q.is_cpu else select_attention_backend(use_varlen)
+    )
     attention_config = AttentionConfig(
         backend = backend,
         n_kv_heads = n_kv_heads,
