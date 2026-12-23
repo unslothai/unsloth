@@ -708,6 +708,8 @@ def test_load_time_swappers_allocate_the_planned_prefetch_depth():
         _Headless(), types.SimpleNamespace(layers = _Layers([]), indices = [0]), depth
     )
     assert built == [1] and ns["planned_prefetch_depth"](None) == 2
+    assert ns["planned_prefetch_depth"](None, 1) == 1
+    assert ns["planned_prefetch_depth"]({"prefetch_depth": 3}, 1) == 3
     for path, call in (
         ("llama.py", "attach_offload_layers"),
         ("vision.py", "finish_block_swap_load"),
@@ -718,9 +720,12 @@ def test_load_time_swappers_allocate_the_planned_prefetch_depth():
             for n in ast.walk(ast.parse(src))
             if isinstance(n, ast.Call) and getattr(n.func, "id", None) == call
         )
-        assert "planned_prefetch_depth(device_map_planner_kwargs)" in ast.get_source_segment(
-            src, node
+        depth = next(
+            n
+            for n in ast.walk(node)
+            if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "planned_prefetch_depth"
         )
+        assert [a.id for a in depth.args] == ["device_map_planner_kwargs", "_auto_depth"]
 
 
 def test_block_swap_layers_still_works_as_the_old_name_of_offload_layers():
