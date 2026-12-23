@@ -2028,8 +2028,8 @@ def _reasoning_under_template_names(conversations, fields):
 
 
 def fix_gemma4_string_tool_arguments():
-    """Before any chat template renders: decode JSON-string tool arguments for templates that need
-    a mapping, and copy reasoning to the field names the template reads."""
+    # Before any chat template renders: decode JSON-string tool arguments for templates that need
+    # a mapping, and copy reasoning to the field names the template reads.
     try:
         from transformers.utils import chat_template_utils
     except Exception as e:
