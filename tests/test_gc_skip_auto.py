@@ -958,7 +958,7 @@ def test_oom_retry_with_accumulated_gradients_never_adds_a_micro_batch_twice():
 
 
 @pytest.mark.parametrize("where", ["forward", "backward"])
-def test_oom_retry_draws_the_same_dropout_and_logs_the_batch_once(where):
+def test_oom_retry_leaves_no_trace_of_the_failed_attempt(where):
     from collections import defaultdict
 
     ns, found = _load()
@@ -968,6 +968,10 @@ def test_oom_retry_draws_the_same_dropout_and_logs_the_batch_once(where):
         model, planner, trainer, step = _oom_case(ns, where)
         for layer in model.model.layers:
             layer.self_attn.attention_dropout = 0.5
+        norm = model.model.embed_tokens.norm = torch.nn.BatchNorm1d(64)
+        model.model.embed_tokens.register_forward_hook(
+            lambda module, args, out: norm(out.flatten(0, 1)).view_as(out)
+        )
         trainer._metrics = {"train": defaultdict(list), "eval": defaultdict(list)}
         trainer._stored_metrics = defaultdict(lambda: defaultdict(list))
         trainer._metrics["train"]["entropy"].append(0.5)
@@ -987,12 +991,13 @@ def test_oom_retry_draws_the_same_dropout_and_logs_the_batch_once(where):
         assert trainer.steps == (2 if fails else 1)
         grads = {n: p.grad for n, p in model.named_parameters()}
         metrics = (trainer._metrics, trainer._stored_metrics, trainer._total_train_tokens)
-        return (loss, grads), metrics, torch.get_rng_state()
+        return (loss, grads), metrics, torch.get_rng_state(), norm.state_dict()
 
-    (got, logged, after), (want, wanted, end) = run(True), run(False)
+    (got, logged, after, stats), (want, wanted, end, once) = run(True), run(False)
     _assert_same_step(got, want)
     assert logged == wanted and logged[2] == 100 + ids.numel()
     assert torch.equal(after, end)  # the next step draws the same numbers too
+    assert stats["num_batches_tracked"] == 1 and all(torch.equal(stats[k], once[k]) for k in once)
 
 
 @pytest.mark.parametrize(

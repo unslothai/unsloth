@@ -15193,7 +15193,8 @@ def _drop_partial_grads(model, marks):
 
 
 def _step_state(trainer):
-    """What a step changes besides gradients: the metrics the trainer logs next, and the random numbers (dropout)."""
+    """What a step changes besides gradients: the metrics the trainer logs next, the random numbers (dropout) and
+    BatchNorm's running statistics."""
     import copy
 
     def copied(value):
@@ -15205,19 +15206,29 @@ def _step_state(trainer):
 
     held = trainer.__dict__
     names = ("_metrics", "_stored_metrics", "_total_train_tokens")
+    model, norms = held.get("model"), held.get("_unsloth_running_stat_norms")
+    if model is not None and (norms is None or norms[0] is not model):
+        kind = torch.nn.modules.batchnorm._NormBase
+        found = [m for m in model.modules() if isinstance(m, kind) and m.running_mean is not None]
+        norms = held["_unsloth_running_stat_norms"] = (model, found)
+    updating = [m for m in norms[1] if m.training] if norms is not None else ()
     return (
         {k: copied(held[k]) for k in names if k in held},
         torch.get_rng_state(),
         torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else None,
+        [(b, b.detach().clone()) for m in updating for b in m._buffers.values() if b is not None],
     )
 
 
 def _restore_step_state(trainer, state):
-    metrics, cpu, cuda = state
+    metrics, cpu, cuda, buffers = state
     trainer.__dict__.update(metrics)
     torch.set_rng_state(cpu)
     if cuda is not None:
         torch.cuda.set_rng_state_all(cuda)
+    with torch.no_grad():
+        for buffer, before in buffers:
+            buffer.copy_(before)
 
 
 def _step_runs_once(trainer):
