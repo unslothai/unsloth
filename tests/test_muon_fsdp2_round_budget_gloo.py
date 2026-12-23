@@ -58,9 +58,7 @@ def _allocator_peak(prof):
 
 
 class _ReleasedWork:
-    """Work handle whose wait() also waits until gloo's own thread has let go of the buffers. That thread drops its
-    reference a moment after wait() returns; if it is the last one, it frees the buffer, the profiler (main thread
-    only) misses that, and the buffer counts as live for the rest of the step."""
+    """wait() also waits for gloo's thread to drop the buffers, whose frees the main-thread profiler misses."""
 
     def __init__(self, work, buffers, counts):
         self.work, self.buffers, self.counts = work, buffers, counts
@@ -79,7 +77,6 @@ def _release_on_wait(dist):
 
     def all_to_all_single(recv, send, *args, **kwargs):
         counts = [recv._use_count(), send._use_count()]
-        # Holds the buffers until the caller drops the handle, as the real one does.
         return _ReleasedWork(real(recv, send, *args, **kwargs), (recv, send), counts)
 
     dist.all_to_all_single = all_to_all_single
