@@ -5694,8 +5694,9 @@ class _SpillEdgePlan(Exception):
 
 # Share of the context the plan with the drafter may give up for the expert cache's minimum.
 _SPILL_EDGE_CTX_TRIM = 0.25
-# Kept free over DFlash's --fit-target: at 1024 an RTX 3060 had 211 MiB left at the lowest (UD-IQ2_XXS, 11,700 MiB free).
-_SPILL_EDGE_RESERVE_MIB = 64
+# Kept free over DFlash's --fit-target. With 64 an RTX 3060 had 215 MiB left at the lowest, its context full (without
+# the longer context 141): UD-IQ2_XXS, 11,788 MiB free.
+_SPILL_EDGE_RESERVE_MIB = 128
 
 
 def _spill_edge_keeps_context(early: _one_card.Plan, plan: _one_card.Plan) -> bool:
