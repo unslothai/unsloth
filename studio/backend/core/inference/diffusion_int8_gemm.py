@@ -816,13 +816,8 @@ def _cut_forget_card(index: Any) -> None:
         d.pop(index, None)
 
 
-# (N, K + LoRA columns) -> K (``diffusion_int8_lora_columns``): such a layer keeps the tile its plain shape raced
-_CUT_WIDE: dict = {}
-
-
 def _cut_key(n: int, k: int, xs_dtype: Any, ws_dtype: Any, bias: bool) -> tuple:
-    n, k = int(n), int(k)
-    return (n, _CUT_WIDE.get((n, k), k), str(xs_dtype), str(ws_dtype), bool(bias))
+    return (int(n), int(k), str(xs_dtype), str(ws_dtype), bool(bias))
 
 
 def _cutlass_tile(
@@ -4702,6 +4697,14 @@ def _swiglu_down(down: Any, gate: Any, value: Any) -> Optional[Any]:
     return y.reshape(*gate.shape[:-1], y.shape[-1])
 
 
+def _columns_tiles(index: Any, n: int, k: int, wide: int) -> None:
+    """A weight with LoRA columns takes the tiles its plain shape ``[n, k]`` raced; read per call, races can end later."""
+    tiles = _CUT_PLAN.get(index)
+    for key in list(tiles or ()):
+        if key[:2] == (n, k) and tiles.get((n, wide, *key[2:])) is not tiles[key]:
+            tiles[(n, wide, *key[2:])] = tiles[key]
+
+
 def columns_linear(linear: Any, x: Any, plan: Any) -> Optional[Any]:
     """``linear(x)`` plus the LoRA ``plan`` holds as extra int8 columns, in one GEMM, else None (caller: its own way)."""
     import torch
@@ -4724,6 +4727,7 @@ def columns_linear(linear: Any, x: Any, plan: Any) -> Optional[Any]:
     if q is None:
         return None
     xq, xs = q
+    _columns_tiles(x.device.index, *wq.shape, plan.wide.shape[1])
     y = _OP_HANDLE(widened(xq, plan), plan.wide, xs.reshape(-1), ws, linear.bias)
     return y.reshape(*x.shape[:-1], y.shape[-1])
 
@@ -4773,6 +4777,7 @@ def producer_linear(
     xq, xs = q
     if plan is not None:
         from .diffusion_int8_lora_columns import widened
+        _columns_tiles(gate.device.index, *wq.shape, plan.wide.shape[1])
         xq, wq = widened(xq, plan), plan.wide
     if fused:
         y = _OP_HANDLE(xq, wq, xs.reshape(-1), ws, down.bias)

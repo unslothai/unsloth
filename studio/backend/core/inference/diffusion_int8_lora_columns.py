@@ -284,7 +284,6 @@ def install(linear: Any, a: Any, b: Any) -> bool:
         weight.qdata = wide[:, :k]
     wide[:, k:] = p.codes
     p.codes, p.wide = None, wide
-    gemm._CUT_WIDE[n, k + p.columns] = k
     if wq.is_cuda:  # checks its kernel now, not inside a render
         widened(torch.zeros((16, k), device = wq.device, dtype = torch.int8), p)
     linear.__dict__[WIDE] = p
