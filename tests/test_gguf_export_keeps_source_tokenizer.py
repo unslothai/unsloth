@@ -108,7 +108,7 @@ def test_a_sentencepiece_gguf_keeps_its_scores_for_the_export(tmp_path, unknown_
 def test_an_older_unsloth_zoo_cannot_carry_the_missing_space(
     tmp_path, monkeypatch, new_zoo, space_prefix, written
 ):
-    # Gemma 2 and 3 put no space in front of a text. From tokenizer.model alone the converter would add one.
+    # Gemma 2: from tokenizer.model alone the converter cuts runs of spaces differently.
     from unsloth_zoo import llama_cpp
 
     if new_zoo:
@@ -131,8 +131,8 @@ def test_gemma_3_converts_from_tokenizer_json(tmp_path, monkeypatch, arch, writt
     old, new = (name + struct.pack("<Q", len(a)) + a.encode() for a in ("llama", arch))
     assert old in header
     (tmp_path / "gemma.gguf").write_bytes(header.replace(old, new))
-    tokenizer = types.SimpleNamespace(name_or_path = "gemma", get_vocab = dict)
-    monkeypatch.setitem(gp._GGUF_SENTENCEPIECE_SOURCES, "gemma", str(tmp_path / "gemma.gguf"))
+    source = (str(tmp_path / "gemma.gguf"),)
+    tokenizer = types.SimpleNamespace(_unsloth_gguf_sentencepiece_source = source, get_vocab = dict)
     out = tmp_path / "tokenizer.model"
     assert gp.write_gguf_sentencepiece_model(tokenizer, str(out)) is written
     assert out.exists() is written
@@ -237,6 +237,46 @@ def test_the_original_tokenizer_model_wins_over_a_rebuilt_one(tmp_path):
     _, saved = _save_sentencepiece(tmp_path)
     saved.write_bytes(b"original")
     assert _reload_and_save(tmp_path, saved.parent).read_bytes() == b"original"
+
+
+def test_a_temporary_adapter_folder_falls_back_to_the_gguf(tmp_path):
+    # Unsloth Studio loads an adapter whose GGUF moved through a temporary folder.
+    import shutil
+
+    from transformers import AutoTokenizer
+
+    _, saved = _save_sentencepiece(tmp_path)
+    want, folder = saved.read_bytes(), str(tmp_path / "staged")
+    shutil.copytree(saved.parent, folder)
+    tokenizer = AutoTokenizer.from_pretrained(folder)
+    gguf = str(tmp_path / "tok.gguf")
+    gp._remember_gguf_tokenizer_source(types.SimpleNamespace(), folder, gguf, {}, tokenizer, folder)
+    shutil.rmtree(folder)
+    tokenizer.save_pretrained(str(tmp_path / "again"))
+    assert (tmp_path / "again" / "tokenizer.model").read_bytes() == want
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_without_a_network_the_gguf_is_the_source(tmp_path, monkeypatch, local):
+    import socket
+
+    lookups = []
+
+    def no_network(host, *args, **kwargs):
+        lookups.append(host)
+        raise socket.gaierror(-2, "no network")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_network)
+    gguf, repo = str(tmp_path / "tok.gguf"), str(tmp_path) if local else "some-user/some-adapter"
+    tokenizer = types.SimpleNamespace(name_or_path = repo)
+    gp._remember_gguf_sentencepiece(tokenizer, {repo}, gguf, {"cache_dir": str(tmp_path)})
+    assert tokenizer._unsloth_gguf_sentencepiece_source[-1] == gguf
+    assert not (local and lookups)
+    lookups.clear()
+    tokenizer = types.SimpleNamespace(name_or_path = repo)
+    where = {"cache_dir": str(tmp_path), "local_files_only": True}
+    gp._remember_gguf_sentencepiece(tokenizer, {repo}, gguf, where)
+    assert tokenizer._unsloth_gguf_sentencepiece_source[-1] == gguf and lookups == []
 
 
 def test_a_replaced_special_token_is_spelled_as_in_the_tokenizer(tmp_path):

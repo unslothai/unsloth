@@ -3410,10 +3410,13 @@ def _install_gguf_tokenizer_source_hooks(tokenizer_module):
     return restore
 
 
-def _set_gguf_sentencepiece_source(tokenizer, source):
+def _set_gguf_sentencepiece_source(tokenizer, *sources):
+    """The first of `sources` that still exists is used at a save."""
     if _gguf_tokenizer_mapping() is None:
         return  # transformers 4 has no reader for the scores
-    tokenizer._unsloth_gguf_sentencepiece_source = os.path.abspath(os.fspath(source))
+    tokenizer._unsloth_gguf_sentencepiece_source = tuple(
+        os.path.abspath(os.fspath(source)) for source in sources
+    )
     _save_gguf_sentencepiece_models()
 
 
@@ -3426,8 +3429,8 @@ def _remember_gguf_sentencepiece(tokenizer, repos, gguf_path, where):
         return
     file = "/".join(filter(None, (where.get("subfolder"), "tokenizer.model")))
     if os.path.isdir(repo):
-        own = os.path.join(repo, file)
-        _set_gguf_sentencepiece_source(tokenizer, own if os.path.isfile(own) else gguf_path)
+        # Studio loads an adapter through a temporary folder: that file is gone at the export, the GGUF is not.
+        _set_gguf_sentencepiece_source(tokenizer, os.path.join(repo, file), gguf_path)
         return
     from transformers.utils import has_file
 
@@ -3467,8 +3470,9 @@ def write_gguf_sentencepiece_model(tokenizer, path):
     """Write the sentencepiece model a tokenizer was read from (vocabulary, scores and types of its GGUF) to `path`.
     tokenizer.json has no scores: without this file llama.cpp's converter gives every token the same one, and llama.cpp
     then cuts nearly every text in other places than the model was trained on. Returns whether it was written."""
-    source = getattr(tokenizer, "_unsloth_gguf_sentencepiece_source", None)
-    if source is None or not os.path.isfile(source):
+    sources = getattr(tokenizer, "_unsloth_gguf_sentencepiece_source", ())
+    source = next(filter(os.path.isfile, sources), None)
+    if source is None:
         return False
     if os.path.basename(source) == "tokenizer.model":
         shutil.copyfile(source, path)
