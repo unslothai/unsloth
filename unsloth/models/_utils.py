@@ -7850,6 +7850,35 @@ def _trains_shifted_causal_labels(trainer):
         return False
 
 
+def eval_count_batch(trainer, inputs):
+    """`inputs` as transformers' `_get_num_items_in_batch` must see an evaluation batch: a causal loss never scores
+    column 0, but 4.57 counts it, and so does 5.x once unsloth_zoo replaces `ForCausalLMLoss` (`_loss_shifts_labels` is
+    False then), so eval_loss came out one token per row too low. Losses that do not shift their labels (seq2seq,
+    token classification) keep the batch."""
+    labels = inputs.get("labels")
+    if not isinstance(labels, torch.Tensor) or labels.dim() not in (1, 2):
+        return inputs
+    if isinstance(inputs.get("shift_labels"), torch.Tensor):
+        return {"labels": inputs["shift_labels"], "shift_labels": inputs["shift_labels"]}
+    try:
+        from unsloth_zoo.loss_utils import CAUSAL_LOSS_TYPES
+
+        model = getattr(trainer, "model", None)
+        head = _loss_head(model)
+        if (
+            getattr(head, "loss_type", None) not in CAUSAL_LOSS_TYPES
+            or getattr(getattr(head, "config", None), "is_encoder_decoder", False)
+            or _head_counts_unshifted_labels(model)
+        ):
+            return inputs
+    except Exception:
+        return inputs
+    # Right whether all columns or labels[..., 1:] are counted.
+    labels = labels.clone()
+    labels[..., 0] = -100
+    return {"labels": labels}
+
+
 def _with_pad_target_masking(trainer, args, kwargs):
     if not _trains_shifted_causal_labels(trainer):
         return args, kwargs
