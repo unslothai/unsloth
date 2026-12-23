@@ -1384,7 +1384,8 @@ def _patch_from_pretrained_rope_fix():
     PreTrainedModel.from_pretrained = classmethod(wrapped)
 
 
-# transformers >= 5.24 kernelizes every load by default (use_kernels = None means on) through the `kernels`
+# transformers >= 5.24 kernelizes every load by default (use_kernels = None means on; Unsloth keeps that for
+# Mamba layers only, see _needs_hub_kernels) through the `kernels`
 # package, which resolves each Hub kernel on the Hub. The load dies after the weights are in when that fails:
 # offline (HF_HUB_OFFLINE, Studio's GGUF runs) with the kernel not cached, or online when the lookup cannot complete
 # (rate limited, publisher trust unverifiable, token refused). The model runs without the kernel.
@@ -1430,6 +1431,54 @@ def _offline_kernel_miss(error, stop = None):
     return None
 
 
+# Set by the user, this keeps transformers' own default; Unsloth never writes it.
+_HUB_KERNELS_ENV = "USE_HUB_KERNELS"
+_HUB_KERNELS_SAID = False
+# Layers whose torch version steps through the sequence in Python: the Hub kernel is their only fast path.
+_HUB_SCAN_KERNELS = frozenset(
+    ("mamba_chunk_scan_combined", "mamba_inner_fn", "selective_scan_fn", "selective_state_update")
+)
+
+
+def _needs_hub_kernels(model):
+    """True for a model with Mamba layers, by the names kernelize looks up."""
+    return any(
+        getattr(type(layer), "kernel_layer_name", None) in _HUB_SCAN_KERNELS
+        for module in model.modules()
+        for layer in (module, *(getattr(module, "_kernel_funcs", None) or {}).values())
+    )
+
+
+def _hub_kernels_requested(kwargs):
+    """True when this load runs Hub kernels because the caller (or USE_HUB_KERNELS) asked for them."""
+    if os.environ.get(_HUB_KERNELS_ENV, "YES").lower() not in ("true", "1", "y", "yes", "on"):
+        return False
+    use_kernels = kwargs.get("use_kernels")
+    return use_kernels is None or bool(use_kernels) or kwargs.get("kernel_config") is not None
+
+
+def _say_hub_kernels_on():
+    global _HUB_KERNELS_SAID
+    if not _HUB_KERNELS_SAID:
+        _HUB_KERNELS_SAID = True
+        _print_best_effort(
+            "Unsloth: Hub kernels are on, so transformers may download compiled kernels from Hugging Face and run "
+            "them in place of some layers. use_kernels = False turns them off."
+        )
+
+
+def _print_best_effort(line):
+    """A non-ASCII cache path on a strict stdout (redirected Windows cp1252) or a closed pipe or stream must not
+    fail the load."""
+    try:
+        try:
+            print(line)
+        except UnicodeEncodeError:
+            print(line.encode("ascii", "backslashreplace").decode("ascii"))
+    except (OSError, ValueError):
+        pass
+
+
 def _set_use_kernels_or_skip(original, model, args, kwargs):
     """original(model, *args, **kwargs). Under the default use_kernels, a Hub kernel that cannot be resolved resets
     the model to its torch forwards instead of failing the load: the weights are already in, so nothing is reloaded.
@@ -1441,6 +1490,10 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
             # The caller's own kernelize: no longer the default load's.
             _HUB_KERNEL_FORWARDS.pop(model, None)
         return original(model, *args, **kwargs)
+    if default is True and _HUB_KERNELS_ENV not in os.environ:
+        if not _needs_hub_kernels(model):
+            return original(model, False)
+        _say_hub_kernels_on()
     # Each layer the default kernelize bound -> its repo, and the kernel forward functions it bound.
     layers, hub_forwards = _HUB_KERNEL_FORWARDS.get(model, ((), ()))
 
@@ -1537,19 +1590,14 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
         + ("Load once online, or pass" if offline else "Pass")
         + " use_kernels = False to skip this."
     )
-    # Best effort: a non-ASCII cache path on a strict stdout (redirected Windows cp1252) or a closed pipe or stream must not
-    # fail the recovered load.
-    try:
-        try:
-            print(line)
-        except UnicodeEncodeError:
-            print(line.encode("ascii", "backslashreplace").decode("ascii"))
-    except (OSError, ValueError):
-        pass
+    _print_best_effort(line)
     return None
 
 
 def _patch_from_pretrained_offline_kernels():
+    """Hub kernels fetch and run Hub code at load, need a network and change numerics. Unless the caller passes
+    use_kernels / kernel_config / kernels_mode or sets USE_HUB_KERNELS, only models in need of them get them
+    (_needs_hub_kernels). A kernel that cannot be resolved does not fail such a load."""
     import functools
     from transformers import PreTrainedModel
 
@@ -1580,6 +1628,8 @@ def _patch_from_pretrained_offline_kernels():
         default = all(
             kwargs.get(k) is None for k in ("use_kernels", "kernel_config", "kernels_mode")
         )
+        if (not default or _HUB_KERNELS_ENV in os.environ) and _hub_kernels_requested(kwargs):
+            _say_hub_kernels_on()
         token = _DEFAULT_HUB_KERNELS.set(default)
         try:
             return original(cls, *args, **kwargs)
