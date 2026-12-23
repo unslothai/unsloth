@@ -6,9 +6,12 @@
 from __future__ import annotations
 
 import codecs
+import re
 from typing import Any, AsyncIterator
 
-from core.inference.http_stream import SSE_LINE_END
+# SSE lines end only at CRLF, LF or CR. str.splitlines() (and httpx's aiter_lines) also cuts at
+# U+2028, U+2029 and U+0085, which JSON leaves unescaped inside a delta.
+SSE_LINE_END = re.compile(r"\r\n|\r|\n")
 
 
 class SSELineDecoder:

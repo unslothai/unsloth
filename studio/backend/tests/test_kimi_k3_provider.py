@@ -166,8 +166,9 @@ _SEARCH_CALL = (
 )
 
 
-def test_kimi_k3_web_search_keeps_reasoning_and_drops_thinking(monkeypatch):
-    bodies = _capture(monkeypatch, [_SEARCH_CALL, _PLAIN])
+@pytest.mark.parametrize("prefix", [b"", b"\xef\xbb\xbf"])
+def test_kimi_k3_web_search_keeps_reasoning_and_drops_thinking(monkeypatch, prefix):
+    bodies = _capture(monkeypatch, [prefix + _SEARCH_CALL, _PLAIN])
     _stream("kimi-k3", max_tokens = 64, reasoning_effort = "low", enabled_tools = ["web_search"])
     first, followup = bodies
     for body in (first, followup):
