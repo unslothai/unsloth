@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Internal assistant-ui import; keep this the only importer and re-test delete on upgrades. */
+/** Internal assistant-ui import, like lib/assistant-ui-message-wake.ts; re-test delete on upgrades. */
 import { MessageRepository } from "@assistant-ui/core/internal";
 import type {
   CompleteAttachment,
