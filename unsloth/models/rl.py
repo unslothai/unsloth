@@ -1121,7 +1121,8 @@ def _wrap_ppo_train(trainer_cls):
 
 
 def _wrap_nonfinite_loss_log(trainer_cls):
-    """transformers' `tr_loss -= tr_loss` keeps a NaN, so clear it for real and average over finite windows."""
+    """transformers clears its running loss with `tr_loss -= tr_loss`, which keeps a NaN: clear it for real, and
+    make train_loss the mean of the finite windows (NaN if the last one is not). UNSLOTH_CLEAR_NAN_LOSS=0: off."""
     original = getattr(trainer_cls, "_maybe_log_save_evaluate", None)
     if (
         original is None
