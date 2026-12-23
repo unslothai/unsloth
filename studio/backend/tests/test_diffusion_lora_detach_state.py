@@ -175,3 +175,19 @@ def test_the_record_does_not_keep_replaced_weights_alive(tmp_path):
     gc.collect()
     assert old() is None
     lf.unload_adapters(pipe)
+
+
+def test_an_attached_adapter_leaves_the_base_weights_swappable(tmp_path):
+    """Group offload moves an int8 weight with torch.utils.swap_tensors, which refuses one that has a weakref: every
+    render of a streamed int8 model with a LoRA failed."""
+    pipe = _pipe()
+    path = _lora_file(tmp_path, pipe.transformer)
+    flags = _requires_grad(pipe.transformer)
+    lf.load_adapter(pipe, path, "a", "hidream-i1")
+    for param in list(pipe.transformer.parameters()):
+        param.requires_grad_(False)
+        torch.utils.swap_tensors(
+            param, torch.nn.Parameter(param.detach().clone(), requires_grad = False)
+        )
+    lf.unload_adapters(pipe)
+    assert _requires_grad(pipe.transformer) == flags

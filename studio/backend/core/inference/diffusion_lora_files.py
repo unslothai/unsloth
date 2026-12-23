@@ -1073,17 +1073,21 @@ def _lora_components(pipe: Any) -> list:
 def _remember_requires_grad(pipe: Any) -> None:
     if REQUIRES_GRAD_ATTR in pipe.__dict__:
         return  # an adapter of this set is already loaded: the flags were taken before the first one
+    # By owner module, never a weakref to the weight: torch.utils.swap_tensors refuses a weight that has one, and group
+    # offload swaps every int8 weight on each onload.
     pipe.__dict__[REQUIRES_GRAD_ATTR] = [
-        (weakref.ref(param), param.requires_grad)
+        (weakref.ref(module), name, id(param), param.requires_grad)
         for root in _lora_components(pipe)
-        for param in root.parameters()
+        for module in root.modules()
+        for name, param in module.named_parameters(recurse = False)
     ]
 
 
 def _restore_requires_grad(pipe: Any) -> None:
-    for ref, flag in pipe.__dict__.pop(REQUIRES_GRAD_ATTR, ()):
-        param = ref()
-        if param is not None and param.requires_grad != flag and param.is_leaf:
+    for ref, name, ident, flag in pipe.__dict__.pop(REQUIRES_GRAD_ATTR, ()):
+        param = getattr(ref(), name, None)
+        # another weight in its place (a quantize since then) keeps its own flag
+        if id(param) == ident and param.requires_grad != flag and param.is_leaf:
             param.requires_grad_(flag)
 
 
