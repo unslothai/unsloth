@@ -2379,6 +2379,8 @@ def summary(row, models_dir = None):
         parts.append("img=%s" % flag(a, "--image-max-tokens"))
     if flag(a, "--kv-resident"):
         parts.append("kvr=%s" % flag(a, "--kv-resident"))
+    if "--no-cache-idle-slots" in a:
+        parts.append("idle=card")
     if spec.startswith("dspark") and isinstance(flag(a, "-md", "--model-draft"), str):
         parts.append("md=%s" % os.path.basename(flag(a, "-md", "--model-draft")))
     if flag(a, "-otd", "--override-tensor-draft", "--spec-draft-override-tensor"):
