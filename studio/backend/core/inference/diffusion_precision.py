@@ -493,6 +493,14 @@ def _quantize_text_encoders(
             "Module.to()); pin a resident memory mode, or use fp8",
             RESOLVED_UNSUPPORTED,
         )
+    if (
+        mode == TE_QUANT_FP8
+        and present
+        and all(_hosted_te_scheme(getattr(pipe, a)) == TE_QUANT_FP8 for a in present)
+        and not te_quant_supported(target, mode)
+    ):
+        # The loader took the hosted file for a card without bf16 (fp8_te_runs_without_bf16): already in place.
+        return TEQuantOutcome(TE_QUANT_FP8, "hosted fp8 text encoder", RESOLVED_APPLIED)
     if not te_quant_supported(target, mode):
         # Previously a silent return: the only decline site in the loader with no log at all.
         _note(logger, f"text-encoder '{mode}' is not supported on this device; left dense")

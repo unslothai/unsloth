@@ -919,13 +919,20 @@ def _int8_linear_class():
                 return False
             return int8_act_device_ok(x.device)
 
-        def _forward_int8_act(self, x):
+        def _int8_rows(self, x):
             x2 = x.reshape(-1, self.in_features)
             if self.rot_group:
                 x2 = _rotate_rows(x2, self.rot_group)
             xs = torch.linalg.vector_norm(x2, ord = float("inf"), dim = 1, keepdim = True)
             xs = xs.clamp_min_(1e-12).div_(127.0)
-            xq = torch.div(x2, xs).round_().clamp_(-127, 127).to(torch.int8)
+            return torch.div(x2, xs).round_().clamp_(-127, 127).to(torch.int8), xs
+
+        def _forward_int8_act(
+            self,
+            x,
+            rows = None,
+        ):
+            xq, xs = self._int8_rows(x) if rows is None else rows
             acc = torch._int_mm(xq, self.qweight.t())
             y = torch.mul(acc, xs).mul_(self.scale.reshape(1, -1).to(torch.float32))
             if self.bias is not None:
@@ -959,6 +966,29 @@ def _int8_linear_class():
 
 
 _INT8_CLS = None
+
+
+def shared_int8_linears(x: Any, linears: tuple) -> Optional[list]:
+    """``[m(x) for m in linears]``, bit for bit, with ``x`` rotated and quantised once; None when it does not apply."""
+    first = linears[0]
+    if _INT8_CLS is None or any(type(m) is not _INT8_CLS for m in linears) or not first.rot_group:
+        return None
+    if _thread_compiling():
+        return None
+    from .diffusion_int8_gemm import _hooked
+
+    if any(
+        # an offloaded or hooked layer keeps its own forward
+        m.rot_group != first.rot_group
+        or m.qweight.device != x.device
+        or _hooked(m)
+        or not m._int8_act_ok(x)
+        for m in linears
+    ):
+        return None
+    _INT8_ACT_COUNTS["int8_act"] += len(linears)
+    rows = first._int8_rows(x)
+    return [m._forward_int8_act(x, rows) for m in linears]
 
 
 def int8_linear_class():

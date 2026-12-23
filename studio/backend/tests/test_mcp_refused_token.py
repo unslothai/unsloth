@@ -141,6 +141,9 @@ def test_test_connection_says_the_server_refused_the_token(vault, status, reason
     vault.accept("good-token", otherwise = status)
     result = _test_connection(vault.url, headers)
     assert result.ok is False
+    if headers is None and status == 401:
+        assert result.needs_token is True and "access token" in result.error
+        return
     assert result.error.startswith(f"The server {reason}")
     assert "Authorization header" in result.error
     assert "wrong-token" not in result.error and "invalid_token" not in result.error
@@ -189,7 +192,7 @@ def test_a_refused_discovery_is_kept_for_the_server_list_until_a_probe_answers(v
     vault.accept("rotated-token", otherwise = 500)
     mcp_client._probe_cooloff_until.clear()
     assert asyncio.run(tools.get_enabled_mcp_tools()) == []
-    assert _listed("0123456789abcdef").probe_error is None
+    assert _listed("0123456789abcdef").probe_error.endswith("(HTTP 500). Try again in a minute.")
 
     vault.accept("good-token")
     mcp_client._probe_cooloff_until.clear()
@@ -304,7 +307,9 @@ def test_rate_limited_probe_does_not_report_a_bad_token(vault):
         assert mcp_client._REFUSALS.get() is pending and not pending
 
     asyncio.run(probe())
-    assert _listed("0123456789abcdef").probe_error is None
+    problem = _listed("0123456789abcdef").probe_error
+    assert "HTTP 429" in problem and "token" not in problem
+    assert mcp_client.probe_refusal("0123456789abcdef") is None
     vault.accept("good-token", otherwise = 401)
     assert "HTTP 401" in _test_connection(vault.url, WRONG).error
 

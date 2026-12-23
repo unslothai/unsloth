@@ -32,7 +32,6 @@ import sys
 import threading
 import weakref
 import time
-import traceback
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -66,7 +65,7 @@ from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
-from . import hub_reachability, hub_replay, numpy_huge_pages
+from . import diffusion_memory, hub_reachability, hub_replay, numpy_huge_pages
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
     small_dit_rule_excludes,
@@ -150,6 +149,7 @@ from .diffusion_zimage_cfg_split import render as zimage_cfg_split_render
 from .diffusion_prefix_kv import release_prefix_kv, track_prefix_kv
 from .diffusion_multigpu import (
     AUTOMATIC_ORDINALS,
+    FLUX2_PAIRS_ENV,
     current_selection,
     end_cfg_render,
     flux3_rows_pair_render,
@@ -416,6 +416,7 @@ from .diffusion_vae_fp16 import enable_fp16_vae_decode
 from .diffusion_vae_finite import install_finite_decode, prefers_fp32_decode
 from .diffusion_vae_upcast import pipeline_upcasts_keep_storage
 from .diffusion_vae_tiling import install as install_wide_vae_tiles
+from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
 from .diffusion_gguf_exact import install_exact_dequant
 from .diffusion_gguf_lowbit import install_lowbit_iq
 from .diffusion_gguf_mmap import install_gguf_mmap
@@ -606,6 +607,7 @@ from .diffusion_denoiser_prequant import (
     PIPELINE_SEED_DECLINED,
     denoiser_prequant_cached,
     denoiser_prequant_source,
+    hosted_int8_takes_loras,
     pipeline_seed_supported,
     prequant_artifact_label,
 )
@@ -1444,7 +1446,7 @@ def _load_lora_specs(pipe: Any) -> list:
     return [{"id": i, "weight": w} for (i, w) in getattr(pipe, _LOAD_LORA_SPECS_ATTR, ()) or ()]
 
 
-# Adapters baked into a quantized single file; ``_unsloth_loras_baked`` also stays set after a declined quantize.
+# Adapters baked into weights that arrived quantized (a single file, the hosted int8 denoiser); ``_unsloth_loras_baked`` also stays set after a declined quantize.
 _QUANT_FILE_LORA_BAKE_ATTR = "_unsloth_quant_file_loras_baked"
 # ``(module, adapter, base)`` for every baked LoRA scale held as a device tensor; ``base`` is lora_alpha / r.
 _PINNED_LORA_SCALES_ATTR = "_unsloth_pinned_lora_scales"
@@ -2560,7 +2562,10 @@ def _release_render_on_unload(method):
         try:
             return method(self, *args, **kwargs)
         except BaseException as exc:
-            _clear_exception_frames(exc)
+            if isinstance(exc, StopRequested) or str(exc) == DIFFUSION_CANCELLED_MSG:
+                failed_load_cleanup.forget_exception_frames(exc)
+            else:  # a real failure keeps its traceback for the route's log
+                _clear_exception_frames(exc)
             raise
         finally:
             # Epoch too: a replacing load bumps the token before this render starts, then tears down.
@@ -5563,16 +5568,7 @@ def _uninstall_eager_patches() -> None:
         pass
 
 
-def _clear_exception_frames(exc: BaseException) -> None:
-    """Release failed-call locals while preserving traceback locations."""
-    errors, seen = [exc], set()
-    while errors:
-        error = errors.pop()
-        if id(error) in seen:
-            continue
-        seen.add(id(error))
-        traceback.clear_frames(error.__traceback__)
-        errors.extend(cause for cause in (error.__cause__, error.__context__) if cause is not None)
+_clear_exception_frames = failed_load_cleanup.clear_exception_frames
 
 
 def _dense_fast_path_reason(
@@ -6218,6 +6214,37 @@ def _flux3_pair_coalesce(
 
     try:
         return flux3_rows_pair_refusal(pipe) is None
+    except Exception:  # noqa: BLE001 - unknown: render alone
+        return False
+
+
+def _flux2_rows_pairable(
+    state: Any,
+    guidance: Any = None,
+    steps: Any = None,
+    width: Any = None,
+    height: Any = None,
+) -> bool:
+    """Two FLUX.2 Klein images can render at once, one per card at batch 1. None: the load's default."""
+    if getattr(getattr(state, "family", None), "name", None) != "flux.2-klein":
+        return False
+    pipe = getattr(state, "pipe", None)
+    if type(pipe).__name__ == "Flux2KleinKVPipeline":
+        return False  # its steps carry the reference cache, which the split cannot copy
+    if not _flux2_klein_distilled(pipe):
+        return False  # guided: the two branches already take the two cards
+    if not _zimage_rows_nvidia(pipe):
+        return False  # two ROCm cards: not measured
+    try:
+        if guidance is not None and _negative_prompt_engaged(state.family, guidance):
+            return False
+        from .diffusion_multigpu import default_request, flux2_rows_pair_refusal
+
+        if steps is None:
+            steps = getattr(default_request(pipe), "steps", None)
+        if _step_cache_couples_rows(state, steps):
+            return False
+        return flux2_rows_pair_refusal(pipe, width, height) is None
     except Exception:  # noqa: BLE001 - unknown: render alone
         return False
 
@@ -8935,8 +8962,8 @@ class DiffusionBackend:
                 )
             )
             kwargs["_hosted_vae_planned"] = bool(vae_hosted_files)
-            # A float16 card's automatic encoder pick is settled once here, before the dense shards would be skipped, and
-            # carried into load_pipeline (never re-read from a later host reading).
+            # The automatic encoder pick of a card without bf16 is settled once here, before the dense shards would be
+            # skipped, and carried into load_pipeline (never re-read from a later host reading).
             te_fp16_pick, te_fp16_supplied = self._te_fp16_pick(
                 fam, base, kind, kwargs, te_quant_planned, replaced, bool(vae_hosted_files)
             )
@@ -9420,6 +9447,7 @@ class DiffusionBackend:
                     restore_media_need(DIFFUSION)
                     restore_resident_metadata(DIFFUSION)
                 if not release_after:
+                    failed_load_cleanup.forget_exception_frames(exc)
                     try:
                         clear_gpu_cache()
                     except Exception:  # noqa: BLE001
@@ -9444,7 +9472,7 @@ class DiffusionBackend:
                         self._loading.error_code = unified_memory_refusal_code(exc)
             finally:
                 if release_after:
-                    _clear_exception_frames(exc)
+                    failed_load_cleanup.forget_exception_frames(exc)
                     failed_load_cleanup.release(clear_gpu_cache, logger)
         finally:
             failed_load_cleanup.reset(release_token)
@@ -9818,6 +9846,11 @@ class DiffusionBackend:
 
         def on_te_source(source: str) -> None:
             if source == "deferred" and current["te"]:
+                with self._load_cancel_lock:
+                    planned = self._loading.planned_files if self._load_token == token else ()
+                encoder = [f for f in planned if f[1].startswith("text_encoder")]
+                if encoder and all(self._cache_file_bytes(r, n) >= size for r, n, size in encoder):
+                    return  # staged with the rest: dropping it now would shrink the total
                 publish(current["scheme"], False, current["te_quant"])
             elif source == "bf16" and current["te_quant"] != "bf16":
                 publish(current["scheme"], current["te"], "bf16")
@@ -9873,8 +9906,8 @@ class DiffusionBackend:
         replaced: tuple,
         hosted_vae: bool,
     ) -> tuple[Optional[bool], tuple[str, ...]]:
-        """(pick, supplied) for a float16 card's automatic encoder: None when the host-RAM rule does not apply. The
-        supplied set is what the loader will take from elsewhere (and so exclude from its small-host pricing): user
+        """(pick, supplied) for the automatic encoder of a card without bf16: None when the host-RAM rule does not apply.
+        The supplied set is what the loader will take from elsewhere (and so exclude from its small-host pricing): user
         components, a GGUF / single-file denoiser or its extra components, a pre-quantized denoiser seed, a hosted
         VAE."""
         try:
@@ -10017,7 +10050,8 @@ class DiffusionBackend:
             mode = TQ_AUTO if auto else normalize_transformer_quant(raw)
             if mode is None:
                 return None
-            if _has_active_lora(loras):
+            lora = _has_active_lora(loras)
+            if lora and not hosted_int8_takes_loras(fam):
                 return None
             # 'balanced' group-offload hooks refuse torchao weights. low_vram / cpu_offload (whole-module) seed on the
             # host when the weights survive, only the winning rung (a lower one would change the runtime's scheme),
@@ -10029,6 +10063,8 @@ class DiffusionBackend:
             with diffusion_device_scope(gpu_ordinal):
                 target = self._target_for_ordinal(fam, gpu_ordinal)
                 if not dense_transformer_supported(target):
+                    if lora:
+                        return None
                     # ROCm seeds no torchao checkpoint; an explicit int8 RDNA pick still reads the hosted int8 file.
                     return self._rocm_hosted_int8_seed(
                         fam,
@@ -10114,9 +10150,16 @@ class DiffusionBackend:
                     join_probe_table_prewarm(probe, discard = True)
                 if scheme is None or scheme == TQ_AUTO:
                     return None
+                # Adapters go onto a torchao int8 file, as on a ComfyUI one; another pick keeps the dense build.
+                if lora and (
+                    scheme != TQ_INT8
+                    or native_quant_scheme(target, scheme, family = getattr(fam, "name", None))
+                    is not None
+                ):
+                    return None
                 # Under auto, a rung whose plan still offloads yields to the next resident rung; an explicit scheme is never swapped, only honored or refused.
                 rungs: list[str] = [scheme]
-                if auto and not forced_offload:
+                if auto and not forced_offload and not lora:
                     try:
                         from .diffusion_transformer_quant import auto_scheme_candidates
                         below = list(
@@ -10210,6 +10253,7 @@ class DiffusionBackend:
                             speed_mode,
                             margin_mib = _PLAN_VRAM_MARGIN_MIB,
                         ),
+                        staged = True,
                     ):
                         logger.info(
                             "diffusion.denoiser_prequant: an artifact-sized plan for %s places the "
@@ -12131,7 +12175,7 @@ class DiffusionBackend:
             from .diffusion_te_prequant import (
                 TE_PREQUANT_BUDGET_SCALE,
                 TE_PREQUANT_COMPONENTS,
-                int8_convrot_te_runs_on,
+                _int8_convrot_only,
                 te_candidate_filenames,
                 te_candidate_is_readable,
                 te_int8_convrot_budget_scale,
@@ -12228,12 +12272,13 @@ class DiffusionBackend:
                 # its dense size): out of both the share and the hosted bytes.
                 te4_in_table = "text_encoder_4" in sources
                 share = table_priced / max(1, len(sources) - (1 if te4_in_table else 0))
-                # MPS and an automatic int8 pick only take the int8 ConvRot file, smaller than the fp8 one.
+                # MPS, a card without bf16 and an automatic int8 pick only take the int8 ConvRot file, smaller than the
+                # fp8 one.
                 from .diffusion_te_prequant import auto_int8_takes_file_only
 
                 scale = (
                     te_int8_convrot_budget_scale(fam)
-                    if int8_convrot_te_runs_on(target)
+                    if _int8_convrot_only(text_encoder_quant, target)
                     or auto_int8_takes_file_only(text_encoder_quant, sources)
                     else TE_PREQUANT_BUDGET_SCALE
                 )
@@ -12383,6 +12428,7 @@ class DiffusionBackend:
 
         lora_fuse = normalize_lora_fuse(lora_fuse)
         normalize_transformer_cache(transformer_cache)
+        diffusion_memory.wsl2_pins_for(video = False)
         # Text-encoder tri-state resolved once so every consumer agrees; must run before the load evicts the previous pipeline, since it validates the raw request.
         text_encoder_quant_requested = text_encoder_quant
         from .diffusion_comfy_components import active_component_overrides
@@ -12696,6 +12742,7 @@ class DiffusionBackend:
                             )
                             is None
                             else 0,
+                            staged = True,
                         )
                     )
                     if (
@@ -15382,9 +15429,11 @@ class DiffusionBackend:
                     split_refine = _SplitPreviewRefine()
                     split_expected = _layer_split_expected(pipe, plan, split_refine)
                     # A torchao (or torchao-free resident) int8 DiT must be compiled: eager is ~30x slower, losing to GGUF.
-                    if comfy_compile and _has_active_lora(loras):
+                    if (comfy_compile or pipeline_seed_scheme is not None) and _has_active_lora(
+                        loras
+                    ):
                         split_refine.clear()
-                        # A quantized single file bakes its adapters before the compile; a new adapter set reloads.
+                        # Quantized weights take their adapters before the compile; a new adapter set reloads.
                         baked = self._resolve_lora_set(
                             [(i, w) for (i, w) in loras if w != 0],
                             family = getattr(fam, "name", None),
@@ -15401,9 +15450,11 @@ class DiffusionBackend:
                         pipe._unsloth_loras_baked = True
                         _record_baked_lora_specs(pipe, loras)
                         setattr(pipe, _QUANT_FILE_LORA_BAKE_ATTR, True)
-                        # Resident loads merge them into the quantized weights; offloaded ones keep the adapter layers.
+                        # A resident single file merges them into its weights. The hosted int8 file keeps the adapter
+                        # layers: the pictures of the at-load int8 build, and no second copy of the weights in RAM.
                         quant_merged = (
-                            plan.offload_policy == OFFLOAD_NONE
+                            comfy_compile
+                            and plan.offload_policy == OFFLOAD_NONE
                             and lora_quant_merge.merge(
                                 pipe,
                                 _lora_fuse_dits(pipe),
@@ -15414,9 +15465,9 @@ class DiffusionBackend:
                         )
                         if not quant_merged:
                             logger.info(
-                                "diffusion.lora_bake: %d adapter(s) attached to the ComfyUI-quantized transformer "
-                                "before the compile",
+                                "diffusion.lora_bake: %d adapter(s) attached to the %s transformer before the compile",
                                 len(baked),
+                                "ComfyUI-quantized" if comfy_compile else "hosted int8",
                             )
                     quant_forces_compile = (
                         transformer_quant_engaged is not None or comfy_compile
@@ -16750,7 +16801,6 @@ class DiffusionBackend:
                 reclaimable_host_gb = reclaimable_gb,
                 listings = listings,
                 on_dit_source = self._h3_image_dit_source_hook(load_token),
-                on_te_source = self._h3_image_te_source_hook(load_token),
             )
         except Exception as exc:  # noqa: BLE001
             if (cancel_event is not None and cancel_event.is_set()) or (
@@ -18687,6 +18737,9 @@ class DiffusionBackend:
                         f"could not be created ({exc}). Point UNSLOTH_DIFFUSION_SMALL_HOST_SPILL_DIR at a disk "
                         f"with {decision.route_host_mib / 1024 + 2:.0f} GB free."
                     ) from exc
+                if stats.get("rotated"):
+                    from .diffusion_krea2_prefix_kv import share_small_host_int8
+                    share_small_host_int8(module, logger)
                 info["components"][name] = (
                     f"int8 weights ({stats['int8_bytes'] >> 20} MiB, {stats['linears']} linears"
                     + (", int8 activations" if act_int8 else "")
@@ -20871,17 +20924,24 @@ class DiffusionBackend:
                 # failed chunk; layered: one input per forward, as its layer stride fits one.
                 rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state, guidance)
                 rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)
+                if rows_alone and state.family.name == "flux.2-klein":
+                    # The step cache reads this request's steps, the second card's room its canvas.
+                    rows_alone = rows_pairs = _flux2_rows_pairable(
+                        state, guidance, steps, width, height
+                    )
                 zimage_pairs = (
                     rows_alone
                     and workflow == "txt2img"
                     and _hires_pass is None
                     and self._zimage_rows_pairs(state, guidance, width, height, steps)
                 )
+                # FLUX.2 pads every prompt to one length, so any two rows pair there too.
+                any_pairs = zimage_pairs or (rows_pairs and state.family.name == "flux.2-klein")
                 if rows_alone:
                     logger.info(
                         "diffusion.rows_alone: %d images render one per call%s (%s)",
                         len(jobs),
-                        ", two calls at a time, one per card" if zimage_pairs else "",
+                        ", two calls at a time, one per card" if any_pairs else "",
                         getattr(state.family, "name", "?"),
                     )
                 row_order: list[int] = []
@@ -20893,7 +20953,7 @@ class DiffusionBackend:
                     pipe = pipe,
                     rows_alone = rows_alone,
                     rows_pairs = rows_pairs,
-                    any_pairs = zimage_pairs,
+                    any_pairs = any_pairs,
                     row_order = (
                         row_order
                         if rows_pairs
@@ -20959,7 +21019,7 @@ class DiffusionBackend:
                     guard_width, guard_height = _compile_shape_dims(
                         workflow, init_pil, width, height, fam
                     )
-                    guard_batch = 1 if zimage_pairs else _activation_guard_batch(chunks)
+                    guard_batch = 1 if any_pairs else _activation_guard_batch(chunks)
                     guard_target = self._state_device_target(state)
                     # Prefix-KV pipes hold reference K/V all denoise, on top of the estimate.
                     if init_pil is not None:
@@ -21893,7 +21953,7 @@ class DiffusionBackend:
                             else:
                                 images.extend(out)
                                 per_image_seeds.extend(s for _, s in chunk)
-                        chunk_shapes.append(1 if zimage_pairs else len(chunk))
+                        chunk_shapes.append(1 if any_pairs else len(chunk))
                         # a pipeline that never enters the decoder is read once it returns
                         chunk_placements.extend(
                             chunk_placement[:1]
@@ -22077,6 +22137,7 @@ class DiffusionBackend:
                         upscale = upscale if workflow == "upscale" else None,
                     ),
                 )
+                log_h3_qknorm_choice(logger)
                 return result
             finally:
                 if restore_scheduler is not None:
@@ -22184,7 +22245,8 @@ class DiffusionBackend:
         policy = self.request_batching()
         if policy is None:
             return None
-        if policy["mode"] == "serial":
+        flux2_pairs = policy["mode"] == "serial" and _flux2_rows_pairable(state)
+        if policy["mode"] == "serial" and not flux2_pairs:
             if _zimage_pair_coalesce(self, state):
                 from .diffusion_zimage_cfg_split import PAIR_KEY
                 return PAIR_KEY, bool(has_loras)
@@ -22202,6 +22264,9 @@ class DiffusionBackend:
                 private = bool(diffusion_embeddings.list_embeddings())
             except Exception:  # noqa: BLE001 - an unreadable folder may still hold one
                 private = True
+        if flux2_pairs:
+            from .diffusion_multigpu import flux2_pair_key
+            prompt_key = flux2_pair_key(prompt_key)
         return prompt_key, private
 
     def _flux3_rows_alone(
@@ -22214,12 +22279,14 @@ class DiffusionBackend:
         A batch race (idle or explicit: batch_rows > 1) keeps its rows, as it measures them.
         Z-Image too, on one NVIDIA card: its CUDA graphs are captured at batch 1 only; and on one card plus a CFG
         replica for unguided calls (:func:`_zimage_rows_spread`). Qwen-Image-2.1 under tensor parallel, unguided
-        (:func:`_qwen21_rows_tp`)."""
+        (:func:`_qwen21_rows_tp`). Distilled FLUX.2 Klein on two cards, where the rows pair up
+        (:func:`_flux2_rows_pairable`)."""
         family = getattr(state, "family", None)
         name = getattr(family, "name", None)
         zimage = name == "z-image"
         qwen21 = name == "qwen-image-2.1"
-        if not (zimage or qwen21 or is_flux3_family(family)) or batch_idle_race.racing():
+        flux2 = name == "flux.2-klein"
+        if not (zimage or qwen21 or flux2 or is_flux3_family(family)) or batch_idle_race.racing():
             return False
         if (cuda_graph.current_batch_rows() or (1,))[0] > 1:
             return False
@@ -22228,6 +22295,8 @@ class DiffusionBackend:
             if zimage
             else QWEN21_ROWS_SERIAL_ENV
             if qwen21
+            else FLUX2_PAIRS_ENV
+            if flux2
             else FLUX3_ROWS_SERIAL_ENV
         )
         if (os.environ.get(env) or "").strip().lower() in (
@@ -22249,6 +22318,8 @@ class DiffusionBackend:
             or _rows_guided(family, guidance)
         ):
             return False
+        if flux2 and not _flux2_rows_pairable(state, guidance):
+            return False
         try:
             policy = self.request_batching() or {}
         except Exception:  # noqa: BLE001 - unreadable: today's batched call
@@ -22259,7 +22330,10 @@ class DiffusionBackend:
         """With :meth:`_flux3_rows_alone`: on a two-card load whose batch split can run, rows go to the denoiser two
         at a time and each card renders one at batch 1 with a single render's shapes (the same image as one card),
         instead of each image taking the token split alone. Not with guidance: its branches take the replica.
-        FLUX.3 only: Z-Image and Qwen-Image-2.1 have no batch split, so a pair would run both rows on one card."""
+        FLUX.3 and FLUX.2 Klein only: Z-Image and Qwen-Image-2.1 have no batch split, so a pair would run both rows
+        on one card."""
+        if getattr(getattr(state, "family", None), "name", None) == "flux.2-klein":
+            return _flux2_rows_pairable(state, guidance)
         if not is_flux3_family(getattr(state, "family", None)):
             return False
         try:
@@ -22365,6 +22439,7 @@ class DiffusionBackend:
         if policy["mode"] == "serial":
             if state is not None and (
                 _flux3_pair_coalesce(self, state, guidance)
+                or _flux2_rows_pairable(state, guidance, steps, width, height)
                 or _zimage_pair_coalesce(self, state, guidance, width, height, steps)
             ):
                 from .image_request_batching import batch_max

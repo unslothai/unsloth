@@ -52,3 +52,32 @@ export async function setMcpEnabledForChat(enabled: boolean): Promise<boolean> {
     return false;
   }
 }
+
+export async function addMcpServersToChat(ids: string[], chatEpoch: number | null): Promise<void> {
+  const state = useChatRuntimeStore.getState();
+  if (!ids.length || state.mcpChatEpoch !== chatEpoch) return;
+  if (state.mcpEnabledForChat && !state.mcpChatServerIds) return;
+  // One the chat already uses needs no adding, and may be unchecked while the project loads.
+  const wanted = state.mcpEnabledForChat ? ids.filter((id) => !state.mcpChatServerIds?.includes(id)) : ids;
+  if (!wanted.length) return;
+  let projectIds: string[] | null | undefined;
+  let enabled: string[];
+  try {
+    const projectId = await resolveProjectId(state.activeThreadId ?? undefined, undefined, {
+      composerProjectId: state.activeProjectId, rethrowReadFailure: true,
+    });
+    projectIds = projectId ? (await getChatProject(projectId))?.mcpServerIds : null;
+    // Read last: the server may be switched off again while the project loads.
+    enabled = (await listMcpServers()).filter((server) => server.is_enabled).map((server) => server.id);
+  } catch {
+    toast.error("Could not load apps for this chat.");
+    return;
+  }
+  const current = useChatRuntimeStore.getState();
+  if (current.mcpChatEpoch !== chatEpoch || current.activeProjectId !== state.activeProjectId) return;
+  const assistantIds = mcpServerScope(current.activeThreadId).mcp_server_ids;
+  for (const id of wanted) {
+    if (!enabled.includes(id) || (projectIds && !projectIds.includes(id)) || (assistantIds && !assistantIds.includes(id))) continue;
+    if (!current.includeMcpServer(id)) return;
+  }
+}

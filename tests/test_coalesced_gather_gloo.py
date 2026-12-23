@@ -72,6 +72,7 @@ else:
     out, n = gather([d])
     res["outside"] = [rank, n, same(out, [t]) if rank < 2 else tuple(out[0].shape)]
 json.dump(res, open(os.path.join(sys.argv[1], "rank%d.json" % rank), "w"))
+dist.barrier()  # rank 2 has nothing to gather: leaving first can cut off a joining peer
 dist.destroy_process_group()
 """
 
