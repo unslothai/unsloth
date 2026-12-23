@@ -267,8 +267,7 @@ def import_skill_link_route(
     _ui_session: None = Depends(_require_ui_session),
 ) -> dict[str, Any]:
     try:
-        link = parse_skill_link(payload.url)
-        data = download_skill_link(link)
+        link, data = download_skill_link(parse_skill_link(payload.url))
     except SkillError as exc:
         raise _http_error(exc) from exc
     return _import(

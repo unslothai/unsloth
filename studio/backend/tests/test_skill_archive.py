@@ -538,6 +538,40 @@ def test_only_github_links_name_a_repository_and_folder(url, expected):
             skill_links.parse_skill_link(url)
 
 
+@pytest.mark.parametrize(
+    "path,branch,folder,asked",
+    [
+        ("tree/main/skills/pdf", "main", "skills/pdf", 1),
+        ("tree/feature/new-skill/my-skill", "feature/new-skill", "my-skill", 2),
+        ("blob/feature/x/SKILL.md", "feature/x", "", 2),
+        ("tree/gone/skills", None, None, 2),
+        ("tree/gone/" + "/".join("abcdefghij"), None, None, 6),
+    ],
+)
+def test_a_branch_name_with_slashes_is_told_from_the_folder(
+    monkeypatch, path, branch, folder, asked
+):
+    import httpx
+
+    seen = []
+
+    def answer(request):
+        seen.append(request.url.path)
+        found = branch and request.url.path == f"/a/b/zip/{branch}"
+        return httpx.Response(200, content = b"zip") if found else httpx.Response(404)
+
+    client = httpx.Client(transport = httpx.MockTransport(answer))
+    monkeypatch.setattr(httpx, "stream", client.stream)
+    link = skill_links.parse_skill_link(f"https://github.com/a/b/{path}")
+    if branch:
+        resolved, data = skill_links.download_skill_link(link)
+        assert (resolved.ref, resolved.folder, data) == (branch, folder, b"zip")
+    else:
+        with pytest.raises(skills.SkillError, match = "no public repository or branch"):
+            skill_links.download_skill_link(link)
+    assert len(seen) == asked
+
+
 def test_a_failed_replace_brings_the_old_skill_back(isolated_skills, monkeypatch):
     home, _ = isolated_skills
     old = _write_skill(home, "agents", "pdf", body = "Old")
