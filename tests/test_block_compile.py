@@ -2164,6 +2164,7 @@ def test_gemma4_padded_batches_carry_segments_at_every_length(monkeypatch):
         _tagged(M, _window_mask(5, 8, (0, 5), (0, 5)), band = True),
         _tagged(M, _window_mask(20, 8, (0, 20), (0, 20)), long = True),
         {**_tagged(M, _window_mask(20, 8, (0, 20), (0, 9))), "packed_seq_lengths": torch.ones(2)},
+        _tagged(M, _window_mask(20, 8, (0, 9))),  # one mask row for both rows of the batch
     )
     for kwargs in kept:
         assert M._segment_mask(layer, hidden, kwargs) is kwargs

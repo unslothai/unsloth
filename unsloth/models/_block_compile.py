@@ -5282,6 +5282,8 @@ def _segment_mask(layer, hidden_states, kwargs):
         or getattr(getattr(attn, "config", None), "_attn_implementation", None)
         not in (None, "sdpa")
         or hidden_states.dtype not in (torch.float16, torch.bfloat16)
+        # A mask broadcast over the batch: its segments would cover the first row only.
+        or mask.shape[0] != hidden_states.shape[0]
         or mask.requires_grad
         or mask.is_inference()
         or _packed_kwargs(kwargs)
