@@ -112,11 +112,13 @@ def test_the_kill_switch_restores_the_whole_pin_rule(host, monkeypatch):
 
 
 def test_blocks_the_host_cannot_pin_still_decline(host, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_STAGED_TORCHAO_STREAM", "0")
     host["available"] = 5_000
     assert _planned(monkeypatch, QWEN, 8_188) == PIPELINE_SEED_DECLINED
 
 
 def test_a_family_with_no_measured_peak_keeps_the_whole_pin_rule(host, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_STAGED_TORCHAO_STREAM", "0")
     assert _planned(monkeypatch, "krea/Krea-2-Turbo", 12_282) == PIPELINE_SEED_DECLINED
 
 

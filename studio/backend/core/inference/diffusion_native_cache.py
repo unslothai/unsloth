@@ -1045,8 +1045,10 @@ def read_for_load(
     config_kwargs: Optional[dict] = None,
     logger: Any = None,
     cancel_check: Optional[Any] = None,
+    on_host_memory_error: Optional[Any] = None,
 ) -> Any:
-    """``lookup`` + ``load`` of the cached native ``component``, or None (a miss). Never raises."""
+    """``lookup`` + ``load`` of the cached native ``component``, or None (a miss). Raises only
+    ``on_host_memory_error(exc)``: see ``load``."""
     if spec is None or transformer_cls is None:
         return None
     path = lookup(
@@ -1063,4 +1065,5 @@ def read_for_load(
         config_kwargs = config_kwargs,
         logger = logger,
         cancel_check = cancel_check,
+        on_host_memory_error = on_host_memory_error,
     )
