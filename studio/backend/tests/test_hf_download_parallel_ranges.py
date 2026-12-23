@@ -251,13 +251,14 @@ def test_a_tiny_last_chunk_does_not_hide_a_slow_first_one(patched, monkeypatch):
     assert ("end", chunk) not in server.events[:raced]
 
 
-def test_a_slow_chunk_is_raced_after_the_line_speeds_up(patched, monkeypatch):
+@pytest.mark.parametrize("bps", [2 << 20, 8 << 20])
+def test_a_slow_chunk_is_raced_after_the_line_speeds_up(patched, monkeypatch, bps):
     chunk = 3 << 20
     monkeypatch.setattr(parallel_http, "CHUNK", chunk)
     monkeypatch.setattr(parallel_http, "HEDGE_AFTER", 1.0)
     payload = os.urandom(12 * chunk)
     slow = {k * chunk: 1 << 20 for k in range(8)} | {8 * chunk: 800 << 10}
-    server = _Server(payload, connection_bps = 2 << 20, first_bps = slow)
+    server = _Server(payload, connection_bps = bps, first_bps = slow)
     handle = io.BytesIO()
     try:
         patched(server.url, handle, headers = {}, expected_size = len(payload))

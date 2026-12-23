@@ -294,7 +294,7 @@ def _parallel(
     attempt_at: dict[int, float] = {}
     received: dict[int, int] = {}
     heard_at: dict[int, float] = {}
-    speeds: deque[float] = deque(maxlen = 8)
+    speeds: deque[float] = deque(maxlen = 3)  # few, so a line that speeds up shows at once
     cond = threading.Condition()
     state = {"next": 0, "head": 0, "abort": None, "retry": set(), "bytes": 0}
     link = {"at": time.monotonic(), "bytes": 0}
@@ -351,7 +351,7 @@ def _parallel(
 
     def peer_speed(j, now):
         # The faster of finished and live chunks: the lagging one can be the only one in flight, and
-        # finished ones are stale once the line speeds up.
+        # finished ones can predate a faster line.
         live = [
             received.get(k, 0) / age
             for k, count in inflight.items()
