@@ -553,7 +553,6 @@ def resolve_columns(
     # Less common names; last, so a chat's own final answer still wins.
     if answer is None:
         names = [c for c in ("expected_answer", "answerKey") if c in columns]
-        # A question answering row's {"text": [...], "answer_start": [...]}.
         reference = (first_row or {}).get("answers")
         if isinstance(reference, dict) and "text" in reference:
             names.append("answers")
@@ -680,14 +679,10 @@ _CHOICE_COLUMNS = ("choices", "options")
 
 
 class _ChoicePrompt(tuple):
-    """The prompt's column(s), then the column with its answer options."""
-
-    labels = "text"  # how the answers name an option, see _choice_labels
+    labels = "text"
 
 
 def _choices(value: Any) -> tuple[Optional[list], list[str]]:
-    """A row's options as (labels, texts), from ["x", "y"], {"label": [...], "text": [...]},
-    [{"label": "A", "text": "x"}, ...] or {"A": "x", "B": "y"}. Labels are None for a plain list."""
     labels = None
     if isinstance(value, dict) and isinstance(value.get("text"), list):
         labels, value = value.get("label"), value["text"]
@@ -717,8 +712,7 @@ def _option_names(kind: str, labels: Optional[list], texts: list[str]) -> Option
 
 
 def _choice_labels(dataset, column: str, answer_col: str) -> Optional[str]:
-    """How every answer names one of its row's options, compared as the rewards do: "text", "own"
-    label, "letter", or number counted from "0" or "1". None when they do not, or it is unclear."""
+    """How every answer names its row's option: "text", "own" label, "letter", or "0"/"1"-based number; else None."""
 
     def key(value):
         return _normalize_text(extract_answer(_answer_text(value)), False)
@@ -727,10 +721,10 @@ def _choice_labels(dataset, column: str, answer_col: str) -> Optional[str]:
     kinds, found = ["text", "own", "letter", "0", "1"], False
     batches = dataset.select_columns([column, answer_col]).iter(1000)
     for options, answer in ((o, a) for b in batches for o, a in zip(b[column], b[answer_col])):
-        (labels, texts), name = _choices(options), key(answer)  # lower case
+        (labels, texts), name = _choices(options), key(answer)
         if not name or not texts:
             continue
-        if not found and isinstance(answer, int):  # an index, unless only the texts fit
+        if not found and isinstance(answer, int):
             kinds = ["0"] if class_label else ["own", "0", "1", "text"]
         found = True
         kinds = [
@@ -750,9 +744,7 @@ def _choice_labels(dataset, column: str, answer_col: str) -> Optional[str]:
 
 
 def _with_choices(prompt: str, value: Any, kind: str) -> str:
-    """The prompt with its options below it, named the way the answers name them."""
     labels, texts = _choices(value)
-    # Nothing to add when the question already lists them.
     if not texts or all(f"{text}\n" in f"{prompt}\n" for text in texts):
         return prompt
     names = _option_names(kind, labels, texts)

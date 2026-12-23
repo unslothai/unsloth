@@ -1653,7 +1653,6 @@ def test_prepare_grpo_dataset_keeps_the_passage_of_nested_answers():
     g = _grpo_module()
     explicit = g.build_prompt_dataset(rows, prompt_column = "question", answer_column = "answers")
     assert explicit[0][0]["prompt"][-1]["content"] == "Who?"
-    # The columns that were found before still win.
     assert g.build_prompt_dataset(rows.add_column("answer", ["A", "B"]))[2] == "answer"
 
 
@@ -1675,20 +1674,16 @@ _XY = [["x", "y"], ["y", "x"]]
 @pytest.mark.parametrize(
     "rows, options",
     [
-        # Numbers count from 0 or from 1; the answers show which.
         (_choice_rows(_XY, [0, 1]), ["0. x\n1. y", "0. y\n1. x"]),
         (_choice_rows(_XY, ["0", "1"], "options"), ["0. x\n1. y", "0. y\n1. x"]),
         (_choice_rows(_XY, [1, 2]), ["1. x\n2. y", "1. y\n2. x"]),
         (_choice_rows([["0.5", "1.5"]] * 2, [0, 1]), ["0. 0.5\n1. 1.5"] * 2),
         (_choice_rows([[3, 5], [7, 9]], [5, 7]), ["- 3\n- 5", "- 7\n- 9"]),
-        # Letters, also at the end of a worked solution.
         (_choice_rows(_XY, ["B", "A"], "options"), ["A. x\nB. y", "A. y\nB. x"]),
         (_choice_rows(_XY, ["y is right.\n#### B", "A"]), ["A. x\nB. y", "A. y\nB. x"]),
         (_choice_rows([["A)5", "B)7"]] * 2, ["B", "A"]), ["A)5\nB)7"] * 2),
-        # The option's own text; a blank answer or a row without options changes nothing.
         (_choice_rows(_XY, ["x", "x"]), ["- x\n- y", "- y\n- x"]),
         (_choice_rows([["x", "y"], []], ["", "free"]) + _choice_rows(_XY[:1], ["y"]), None),
-        # Options that bring their own labels.
         (
             _choice_rows(
                 [
@@ -1736,7 +1731,7 @@ def test_prepare_grpo_dataset_lists_the_answer_options(rows, options):
 @pytest.mark.parametrize(
     "rows",
     [
-        _choice_rows([["w", "x", "y"]] * 2, [1, 1]),  # counted from 0 or from 1?
+        _choice_rows([["w", "x", "y"]] * 2, [1, 1]),
         _choice_rows(_XY, ["free text", "x"]),
         _choice_rows([["x"], None], ["x", "y"]),
         [{"question": "Which?\nA. x\nB. y", "choices": ["x", "y"], "answer": "B"}],
