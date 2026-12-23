@@ -501,17 +501,12 @@ def _copy_file_chunks(
 
     import torch
 
+    from .diffusion_fast_load import read_exactly
+
     if torch.device(device).type != "cuda":
         with open(path, "rb", buffering = 0) as handle:
             for offset, size, flat, at in jobs:
-                view = memoryview(flat.numpy())[at : at + size]
-                handle.seek(offset)
-                got = 0
-                while got < size:
-                    read = handle.readinto(view[got:])
-                    if not read:
-                        raise EOFError(f"{path}: short read at {offset + got}")
-                    got += read
+                read_exactly(handle, offset, memoryview(flat.numpy())[at : at + size])
         return
     buffers = max(1, min(buffers, len(jobs)))
     from .host_pinning import host_pinning_allowed
@@ -533,14 +528,7 @@ def _copy_file_chunks(
             handle = open(path, "rb", buffering = 0)
             opened.append(handle)
         try:
-            view = memoryview(staging[slot].numpy())[:size]
-            handle.seek(offset)
-            got = 0
-            while got < size:
-                read = handle.readinto(view[got:])
-                if not read:
-                    raise EOFError(f"{path}: short read at {offset + got}")
-                got += read
+            read_exactly(handle, offset, memoryview(staging[slot].numpy())[:size])
         finally:
             handles.put(handle)
 
