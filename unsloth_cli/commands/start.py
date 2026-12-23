@@ -9189,15 +9189,19 @@ def _release_desktop_key(record: dict) -> bool:
     if key_id is None:
         return True
     key = _claude_desktop.profile_key(record)
-    if not key:
-        return False
-    if record.get("key_proof"):
-        return _desktop_auth_storage().revoke_matching_api_key(
-            int(key_id), key, record["key_proof"]
-        )
-    return _revoke_app_key(
-        record.get("base", ""), key_id, expected_key = key, created_at = record.get("key_created_at")
-    )
+    created_at = record.get("key_created_at")
+    if key:
+        if record.get("key_proof"):
+            released = _desktop_auth_storage().revoke_matching_api_key(
+                int(key_id), key, record["key_proof"]
+            )
+        else:
+            released = _revoke_app_key(
+                record.get("base", ""), key_id, expected_key = key, created_at = created_at
+            )
+        if released:
+            return True
+    return _desktop_auth_storage().revoke_desktop_key(int(key_id), created_at)
 
 
 def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry: dict) -> None:

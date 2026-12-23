@@ -164,7 +164,9 @@ assert_gone "macOS: prefs removed when only a launcher is present"       "$H/Lib
 H=$(new_home)
 mkdir -p "$H/.cache/$BID" "$H/.local/share/$BID" "$H/.config/$BID" \
          "$H/.local/state/$BID" "$H/.cache/other.app" \
-         "$H/.local/share/applications"
+         "$H/.local/share/applications" "$H/.nv/nvidia-application-profiles-rc.d"
+: > "$H/.nv/nvidia-application-profiles-rc.d/unsloth-studio"
+: > "$H/.nv/nvidia-application-profiles-rc.d/mine"
 : > "$H/.local/share/applications/unsloth-studio-handler.desktop"
 : > "$H/.local/share/applications/other-app.desktop"
 : > "$XDG_RUNTIME_DIR/unsloth-studio-launcher-$(id -u).lock"
@@ -178,6 +180,8 @@ assert_gone "linux: ~/.local/share/$BID removed" "$H/.local/share/$BID"
 assert_gone "linux: ~/.config/$BID removed"      "$H/.config/$BID"
 assert_gone "linux: ~/.local/state/$BID removed" "$H/.local/state/$BID"
 assert_present "linux: unrelated app cache kept" "$H/.cache/other.app"
+assert_gone "linux: the app's NVIDIA rule removed" "$H/.nv/nvidia-application-profiles-rc.d/unsloth-studio"
+assert_present "linux: the user's NVIDIA rules kept" "$H/.nv/nvidia-application-profiles-rc.d/mine"
 # tauri-plugin-deep-link rewrites <exe>-handler.desktop on every launch.
 assert_gone "linux: deep-link handler .desktop removed" \
     "$H/.local/share/applications/unsloth-studio-handler.desktop"
