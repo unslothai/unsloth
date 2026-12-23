@@ -2037,9 +2037,10 @@ class _ModelMap:
 _FLEX_GENERATE_SERIAL = _ModelMap()
 _FLEX_GENERATE_ROUTING = _ModelMap()
 _NON_FLEX_DECODE = "eager"
-# Prompt tokens of a batch that run on the decode path: flex would first compile for seconds, again per prompt size.
-# RTX 3060, Gemma 3 1B: up to 2000 tokens as fast as flex or faster, 4 x 900 tokens 10% slower.
-_SHORT_PROMPT_TOKENS = 2048
+# Prompt tokens of a batch x attention heads that run on the decode path: flex would first compile for seconds, again
+# per prompt size. RTX 3060 / 5060 Ti: Gemma 3 1B (4 heads) reads up to 1024 tokens faster this way, 4B (8 heads) 512;
+# 4B is 2% slower at 4 x 250 tokens, 7% at 1500.
+_SHORT_PROMPT = 4096
 
 
 def _flex_generate_configs(model):
@@ -2145,7 +2146,10 @@ class _NonFlexGenerate:
             if (
                 value == "flex_attention"
                 and prompt is not None
-                and prompt * (batch or 1) <= _SHORT_PROMPT_TOKENS
+                and prompt
+                * (batch or 1)
+                * (_config_get(c, "num_attention_heads", None) or math.inf)
+                <= _SHORT_PROMPT
             ):
                 value = _NON_FLEX_DECODE
             # Needs fixed shapes (StaticCache); pays off only under CUDA graphs.
