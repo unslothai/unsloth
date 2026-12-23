@@ -9735,6 +9735,11 @@ class DiffusionBackend:
 
         def on_te_source(source: str) -> None:
             if source == "deferred" and current["te"]:
+                with self._load_cancel_lock:
+                    planned = self._loading.planned_files if self._load_token == token else ()
+                encoder = [f for f in planned if f[1].startswith("text_encoder")]
+                if encoder and all(self._cache_file_bytes(r, n) >= size for r, n, size in encoder):
+                    return  # staged with the rest: dropping it now would shrink the total
                 publish(current["scheme"], False, current["te_quant"])
             elif source == "bf16" and current["te_quant"] != "bf16":
                 publish(current["scheme"], current["te"], "bf16")
@@ -16659,7 +16664,6 @@ class DiffusionBackend:
                 reclaimable_host_gb = reclaimable_gb,
                 listings = listings,
                 on_dit_source = self._h3_image_dit_source_hook(load_token),
-                on_te_source = self._h3_image_te_source_hook(load_token),
             )
         except Exception as exc:  # noqa: BLE001
             if (cancel_event is not None and cancel_event.is_set()) or (

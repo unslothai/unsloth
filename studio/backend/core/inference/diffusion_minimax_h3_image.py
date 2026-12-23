@@ -7752,7 +7752,6 @@ def stage_minimax_h3_image_downloads(
     reclaimable_host_gb: float = 0.0,
     listings: Optional[dict[str, dict[str, Any]]] = None,
     on_dit_source: Optional[Callable[[Optional[str]], None]] = None,
-    on_te_source: Optional[Callable[[str], None]] = None,
 ) -> Optional[Path]:
     import threading as _threading
     from fnmatch import fnmatch
@@ -8171,7 +8170,6 @@ def load_minimax_h3_image_pipeline(
             include_te = text_encoder is None,
             include_dit = transformer is None,
             on_dit_source = on_dit_source,
-            on_te_source = on_te_source,
         )
     vram, host = device_budgets(device)
     patterns = list(H3_IMAGE_BASE_PATTERNS)
