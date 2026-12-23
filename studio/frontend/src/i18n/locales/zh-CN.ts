@@ -5605,7 +5605,6 @@ export const zhCN = {
     title: "Unsloth 笔记本",
     subtitle:
       "来自 unslothai/notebooks 的官方微调配方。可在 Colab 中打开，或预填到 Fine-tuning Studio。",
-    searchPlaceholder: "搜索笔记本…",
     pickerPlaceholder: "搜索并选择笔记本…",
     pickerEmpty: "没有与搜索匹配的笔记本。",
     pickedSection: "已选笔记本",

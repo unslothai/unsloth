@@ -6042,7 +6042,6 @@ export const vi = {
     title: "Sổ tay Unsloth",
     subtitle:
       "Công thức tinh chỉnh chính thức từ unslothai/notebooks. Mở trong Colab hoặc điền sẵn vào Fine-tuning Studio.",
-    searchPlaceholder: "Tìm sổ tay…",
     pickerPlaceholder: "Tìm và chọn một sổ tay…",
     pickerEmpty: "Không có sổ tay nào khớp với tìm kiếm của bạn.",
     pickedSection: "Sổ tay đã chọn",

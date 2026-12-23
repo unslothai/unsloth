@@ -5803,7 +5803,6 @@ export const de = {
     title: "Unsloth-Notebooks",
     subtitle:
       "Offizielle Fine-Tuning-Rezepte aus unslothai/notebooks. In Colab öffnen oder Fine-tuning Studio vorausfüllen.",
-    searchPlaceholder: "Notebooks durchsuchen…",
     pickerPlaceholder: "Notebook suchen und auswählen…",
     pickerEmpty: "Keine Notebooks entsprechen Ihrer Suche.",
     pickedSection: "Ausgewähltes Notebook",

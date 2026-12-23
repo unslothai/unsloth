@@ -5695,7 +5695,6 @@ export const ko = {
     title: "Unsloth 노트북",
     subtitle:
       "unslothai/notebooks의 공식 파인튜닝 레시피입니다. Colab에서 열거나 Fine-tuning Studio에 미리 채울 수 있습니다.",
-    searchPlaceholder: "노트북 검색…",
     pickerPlaceholder: "노트북을 검색하고 선택…",
     pickerEmpty: "검색과 일치하는 노트북이 없습니다.",
     pickedSection: "선택한 노트북",

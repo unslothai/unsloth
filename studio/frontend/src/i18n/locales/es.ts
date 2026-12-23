@@ -5800,7 +5800,6 @@ export const es = {
     title: "Cuadernos de Unsloth",
     subtitle:
       "Recetas oficiales de fine-tuning de unslothai/notebooks. Ábrelas en Colab o rellena Fine-tuning Studio.",
-    searchPlaceholder: "Buscar cuadernos…",
     pickerPlaceholder: "Busca y elige un cuaderno…",
     pickerEmpty: "Ningún cuaderno coincide con tu búsqueda.",
     pickedSection: "Cuaderno seleccionado",

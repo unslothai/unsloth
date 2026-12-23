@@ -5724,7 +5724,6 @@ export const ar = {
     title: "دفاتر Unsloth",
     subtitle:
       "وصفات الضبط الدقيق الرسمية من unslothai/notebooks. افتحها في Colab أو املأ Fine-tuning Studio مسبقًا.",
-    searchPlaceholder: "ابحث في الدفاتر…",
     pickerPlaceholder: "ابحث واختر دفترًا…",
     pickerEmpty: "لا توجد دفاتر تطابق بحثك.",
     pickedSection: "الدفتر المحدد",

@@ -6094,7 +6094,6 @@ export const nl = {
     title: "Unsloth-notebooks",
     subtitle:
       "Officiële finetuning-recepten uit unslothai/notebooks. Open ze in Colab of vul Fine-tuning Studio er vooraf mee in.",
-    searchPlaceholder: "Notebooks zoeken…",
     pickerPlaceholder: "Zoek en kies een notebook…",
     pickerEmpty: "Geen notebooks die bij je zoekopdracht passen.",
     pickedSection: "Geselecteerd notebook",

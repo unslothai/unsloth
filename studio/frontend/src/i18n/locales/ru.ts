@@ -5753,7 +5753,6 @@ export const ru = {
     title: "Ноутбуки Unsloth",
     subtitle:
       "Официальные рецепты дообучения из unslothai/notebooks. Откройте в Colab или заполните Fine-tuning Studio.",
-    searchPlaceholder: "Поиск ноутбуков…",
     pickerPlaceholder: "Найдите и выберите ноутбук…",
     pickerEmpty: "Нет ноутбуков, соответствующих запросу.",
     pickedSection: "Выбранный ноутбук",

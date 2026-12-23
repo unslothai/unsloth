@@ -6047,7 +6047,6 @@ export const id = {
     title: "Notebook Unsloth",
     subtitle:
       "Resep fine-tuning resmi dari unslothai/notebooks. Buka di Colab atau isi otomatis Fine-tuning Studio.",
-    searchPlaceholder: "Cari notebook…",
     pickerPlaceholder: "Cari dan pilih notebook…",
     pickerEmpty: "Tidak ada notebook yang cocok dengan pencarian Anda.",
     pickedSection: "Notebook terpilih",

@@ -5766,7 +5766,6 @@ export const zhTW = {
     routeTitle: "筆記本",
     title: "Unsloth 筆記本",
     subtitle: "來自 unslothai/notebooks 的官方微調配方。可在 Colab 中開啟，或預先填入 Fine-tuning Studio。",
-    searchPlaceholder: "搜尋筆記本…",
     pickerPlaceholder: "搜尋並選擇筆記本…",
     pickerEmpty: "沒有符合搜尋條件的筆記本。",
     pickedSection: "已選取的筆記本",

@@ -6018,7 +6018,6 @@ export const fa = {
     title: "نوت‌بوک‌های Unsloth",
     subtitle:
       "دستورالعمل‌های رسمی تنظیم دقیق از unslothai/notebooks. آن‌ها را در Colab باز کنید یا Fine-tuning Studio را با آن‌ها از پیش پر کنید.",
-    searchPlaceholder: "جستجوی نوت‌بوک‌ها…",
     pickerPlaceholder: "جستجو و انتخاب نوت‌بوک…",
     pickerEmpty: "هیچ نوت‌بوکی با جستجوی شما مطابقت ندارد.",
     pickedSection: "نوت‌بوک انتخاب‌شده",

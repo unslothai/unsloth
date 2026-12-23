@@ -6062,7 +6062,6 @@ export const cs = {
     title: "Notebooky Unsloth",
     subtitle:
       "Oficiální recepty pro doladění z unslothai/notebooks. Otevřete je v Colab, nebo jimi předvyplňte Fine-tuning Studio.",
-    searchPlaceholder: "Hledat notebooky…",
     pickerPlaceholder: "Vyhledejte a vyberte notebook…",
     pickerEmpty: "Vašemu hledání neodpovídá žádný notebook.",
     pickedSection: "Vybraný notebook",

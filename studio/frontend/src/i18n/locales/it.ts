@@ -5795,7 +5795,6 @@ export const it = {
     title: "Notebook Unsloth",
     subtitle:
       "Ricette ufficiali di fine-tuning da unslothai/notebooks. Aprili in Colab o precompila Fine-tuning Studio.",
-    searchPlaceholder: "Cerca notebook…",
     pickerPlaceholder: "Cerca e scegli un notebook…",
     pickerEmpty: "Nessun notebook corrisponde alla ricerca.",
     pickedSection: "Notebook selezionato",

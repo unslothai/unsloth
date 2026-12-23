@@ -5924,7 +5924,6 @@ export const sv = {
     title: "Unsloth-notebooks",
     subtitle:
       "Officiella finjusteringsrecept från unslothai/notebooks. Öppna i Colab eller förifyll Fine-tuning Studio.",
-    searchPlaceholder: "Sök notebooks …",
     pickerPlaceholder: "Sök och välj en notebook …",
     pickerEmpty: "Inga notebooks matchar sökningen.",
     pickedSection: "Vald notebook",

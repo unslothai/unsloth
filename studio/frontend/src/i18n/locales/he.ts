@@ -5785,7 +5785,6 @@ export const he = {
     title: "מחברות Unsloth",
     subtitle:
       "מתכוני כוונון רשמיים מ-unslothai/notebooks. פתחו ב-Colab או מלאו מראש את Fine-tuning Studio.",
-    searchPlaceholder: "חיפוש מחברות…",
     pickerPlaceholder: "חפשו ובחרו מחברת…",
     pickerEmpty: "אין מחברות שתואמות לחיפוש.",
     pickedSection: "המחברת שנבחרה",

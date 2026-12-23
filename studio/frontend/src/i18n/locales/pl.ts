@@ -6098,7 +6098,6 @@ export const pl = {
     title: "Notatniki Unsloth",
     subtitle:
       "Oficjalne przepisy na dostrajanie z unslothai/notebooks. Otwórz je w Colab lub wstępnie wypełnij nimi Fine-tuning Studio.",
-    searchPlaceholder: "Szukaj notatników…",
     pickerPlaceholder: "Wyszukaj i wybierz notatnik…",
     pickerEmpty: "Żaden notatnik nie pasuje do wyszukiwania.",
     pickedSection: "Wybrany notatnik",

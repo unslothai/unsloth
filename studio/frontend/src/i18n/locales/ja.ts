@@ -5657,7 +5657,6 @@ export const ja = {
     title: "Unsloth ノートブック",
     subtitle:
       "unslothai/notebooks の公式ファインチューニングレシピです。Colab で開くか、Fine-tuning Studio に事前入力できます。",
-    searchPlaceholder: "ノートブックを検索…",
     pickerPlaceholder: "ノートブックを検索して選択…",
     pickerEmpty: "検索に一致するノートブックはありません。",
     pickedSection: "選択中のノートブック",

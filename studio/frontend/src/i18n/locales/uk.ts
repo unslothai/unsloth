@@ -6087,7 +6087,6 @@ export const uk = {
     title: "Блокноти Unsloth",
     subtitle:
       "Офіційні рецепти донавчання з unslothai/notebooks. Відкрийте їх у Colab або попередньо заповніть ними Fine-tuning Studio.",
-    searchPlaceholder: "Пошук блокнотів…",
     pickerPlaceholder: "Знайдіть і виберіть блокнот…",
     pickerEmpty: "Немає блокнотів, що відповідають запиту.",
     pickedSection: "Вибраний блокнот",

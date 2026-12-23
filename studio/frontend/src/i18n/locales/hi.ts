@@ -5734,7 +5734,6 @@ export const hi = {
     title: "Unsloth नोटबुक",
     subtitle:
       "unslothai/notebooks की आधिकारिक फाइन-ट्यूनिंग रेसिपी। Colab में खोलें या Fine-tuning Studio पहले से भरें।",
-    searchPlaceholder: "नोटबुक खोजें…",
     pickerPlaceholder: "नोटबुक खोजें और चुनें…",
     pickerEmpty: "आपकी खोज से कोई नोटबुक मेल नहीं खाती।",
     pickedSection: "चयनित नोटबुक",

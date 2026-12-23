@@ -6045,7 +6045,6 @@ export const tr = {
     title: "Unsloth not defterleri",
     subtitle:
       "unslothai/notebooks deposundaki resmi ince ayar tarifleri. Colab'da açın veya Fine-tuning Studio'yu önceden doldurun.",
-    searchPlaceholder: "Not defterlerinde ara…",
     pickerPlaceholder: "Bir not defteri arayın ve seçin…",
     pickerEmpty: "Aramanızla eşleşen not defteri yok.",
     pickedSection: "Seçili not defteri",

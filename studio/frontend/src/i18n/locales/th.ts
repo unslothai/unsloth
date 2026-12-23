@@ -5825,11 +5825,10 @@ export const th = {
     title: "โน้ตบุ๊กของ Unsloth",
     subtitle:
       "สูตรการปรับแต่งอย่างเป็นทางการจาก unslothai/notebooks เปิดใน Colab หรือกรอกข้อมูลล่วงหน้าใน Fine-tuning Studio",
-    searchPlaceholder: "ค้นหาโน้ตบุ๊ก…",
     pickerPlaceholder: "ค้นหาและเลือกโน้ตบุ๊ก…",
     pickerEmpty: "ไม่มีโน้ตบุ๊กที่ตรงกับการค้นหาของคุณ",
     pickedSection: "โน้ตบุ๊กที่เลือก",
-    resultsCount: "{count} โน้ตบุ๊ก",
+    resultsCount: "โน้ตบุ๊ก {count} รายการ",
     allCategories: "ทั้งหมด",
     featured: "แนะนำ",
     featuredSection: "โน้ตบุ๊กแนะนำ",

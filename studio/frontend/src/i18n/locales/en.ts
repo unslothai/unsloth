@@ -5738,7 +5738,6 @@ export const en = {
     title: "Unsloth Notebooks",
     subtitle:
       "Official fine-tuning recipes from unslothai/notebooks. Open in Colab or pre-fill Fine-tuning Studio.",
-    searchPlaceholder: "Search notebooks…",
     pickerPlaceholder: "Search and pick a notebook…",
     pickerEmpty: "No notebooks match your search.",
     pickedSection: "Selected notebook",
