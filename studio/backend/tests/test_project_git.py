@@ -620,6 +620,16 @@ def test_a_repository_without_commits(repo):
     assert not fresh.commit("Start", None, *fresh.sees("head"))["undoable"]
 
 
+def test_large_files_kept_outside_the_repository_are_not_pushed_without_their_content(repo, clone):
+    repo.git("config lfs.storage ../shared-lfs")
+    repo.save("Plain", a_txt = "plain")
+    repo.send()
+    repo.save("Large", {".gitattributes": "*.bin filter=lfs\n", "x.bin": "pointer"})
+    repo.save("Next", a_txt = "next")
+    refused("lfs_push", repo.send)
+    assert repo.sees("ahead") == [2]
+
+
 def test_a_failed_version_probe_is_asked_again(repo, monkeypatch):
     def slow(*args, **kwargs):
         raise subprocess.TimeoutExpired("git", 10)

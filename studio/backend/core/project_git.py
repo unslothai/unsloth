@@ -817,6 +817,18 @@ def undo_commit(repo: Repo, head: str) -> dict:
     return {"message": message}
 
 
+def _sends_lfs(repo: Repo, remote: str) -> bool:
+    if os.path.isdir(os.path.join(repo.common, "lfs")):
+        return True
+    if not repo.settings.get("lfs.storage"):
+        return False
+    # That folder may be shared by several repositories, so only the commits can tell.
+    names = ("log", "--root", "-z", "--format=", "--name-only", "HEAD", "--not")
+    paths = _run(repo, *names, f"--remotes={remote}").out
+    fields = _run(repo, "check-attr", "-z", "--stdin", "filter", data = paths).out
+    return b"lfs" in fields.split(b"\0")[2::3]
+
+
 def push(repo: Repo, branch: str, head: str, url: str) -> dict:
     status = _status(repo)
     if status.branch != branch or status.head != head:
@@ -827,7 +839,7 @@ def push(repo: Repo, branch: str, head: str, url: str) -> dict:
         raise GitRefused("no_remote")
     if _destination(repo, remote) != url:
         raise GitRefused("changed")
-    if os.path.isdir(os.path.join(repo.common, "lfs")):
+    if _sends_lfs(repo, remote):
         raise GitRefused("lfs_push")
     try:
         _run(
