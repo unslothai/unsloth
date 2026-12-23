@@ -22,10 +22,8 @@ import { gitErrorText } from "../lib/git-actions";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { rereadProject } from "./chat-files-menu";
 
-/** Unsent commit messages by project: a closed panel must not lose one. */
 export const useCommitDrafts = create<Record<string, string>>(() => ({}));
 
-/** A view the Changes panel should open on, asked for from elsewhere. */
 export const useAskedChanges = create<{
   scope: "uncommitted" | "history" | null;
 }>(() => ({ scope: null }));
@@ -84,7 +82,6 @@ export function useGitAction(): {
   return { busy, act };
 }
 
-/** One id, so its Undo goes once the commit is pushed or undone. */
 export const COMMITTED = "git-committed";
 
 export async function undoLastCommit(
@@ -111,7 +108,6 @@ export function GitConfirm({
 }: { question: GitQuestion | null; onClose: () => void }) {
   const t = useT();
   const [shown, setShown] = useState(question);
-  // The words stay while the dialog fades out.
   if (question && question !== shown) setShown(question);
   return (
     <AlertDialog

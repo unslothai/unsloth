@@ -19,11 +19,9 @@ export function syncStep(state: GitState): SyncStep | null {
   return ahead ? "push" : null;
 }
 
-// remoteUrl has no scheme, and joins several addresses with a comma.
 const GITHUB =
   /^(?:(?:www\.)?github\.com|ssh\.github\.com:443)\/([\w-]+)\/([\w.-]+)$/i;
 
-/** Once all of a branch is there. GitHub picks the target. */
 export function pullRequestUrl(state: GitState): string | null {
   const { branch, published, mainBranch, operation } = state;
   const repository = GITHUB.exec(state.remoteUrl ?? "");
@@ -34,7 +32,7 @@ export function pullRequestUrl(state: GitState): string | null {
   return `https://github.com/${repository[1]}/${repository[2]}/pull/new/${name}`;
 }
 
-/** Which listed files are ticked, and what that commits. `paths` null is every change. */
+/** `paths` null is every change that is not left out. */
 export function commitChoice<File extends { path: string; oldPath?: string }>(
   state: GitState,
   files: readonly File[],
@@ -49,14 +47,13 @@ export function commitChoice<File extends { path: string; oldPath?: string }>(
   const leftOut = new Set([...state.large, ...state.secret]);
   const isTicked = ({ path }: File) => ticked[path] ?? !leftOut.has(path);
   const chosen = files.filter(isTicked);
-  // Ticks left as they were also cover the files past the end of the list.
+  // Untouched ticks also cover the files past the end of the list.
   const everything =
     truncated &&
     files.every((file) => isTicked(file) !== leftOut.has(file.path));
   return {
     chosen,
     count: everything ? state.changed - state.leftOut : chosen.length,
-    // A rename is two changes to Git: the new file and the missing old one.
     paths: everything
       ? null
       : chosen.flatMap(({ path, oldPath }) =>

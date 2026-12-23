@@ -6,13 +6,11 @@ import { useIsCompact } from "@/hooks/use-mobile";
 import { create } from "zustand";
 import { useChatRuntimeStore } from "./chat-runtime-store";
 
-/** `open` is kept while there is no room, so the sidebar comes back with it. */
 export const useActivitySidebar = create<{
   open: boolean;
   page: "summary" | "files";
 }>(() => ({ open: false, page: "summary" }));
 
-/** Run settings and the side panel come first; beside them the menu opens instead. */
 export function useActivitySidebarFits(): boolean {
   const compact = useIsCompact();
   const settings = useChatRuntimeStore((state) => state.settingsPanelOpen);

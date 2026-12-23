@@ -22,9 +22,7 @@ export type GitState = {
   changed: number;
   hidden: number;
   large: string[];
-  /** New files that may hold a password or key. */
   secret: string[];
-  /** Every new file, listed or not, that a commit takes only when it is picked. */
   leftOut: number;
   hooks: boolean;
   identity: boolean;
@@ -33,7 +31,6 @@ export type GitState = {
 };
 
 export type GitRef = {
-  /** `head` is the branch this folder is on. */
   kind: "head" | "branch" | "remote" | "tag";
   name: string;
 };
@@ -53,17 +50,14 @@ export type GitCommit = {
 export type GitLog = {
   commits: GitCommit[];
   more: boolean;
-  /** Only the first page counts and compares. */
   total: number | null;
   compared: { base: string; ahead: number; behind: number } | null;
-  /** owner/name, when the project is on GitHub. */
   github: string | null;
 };
 
 export type GitBranch = {
   name: string;
   current: boolean;
-  /** Another folder that has it checked out. */
   worktree?: string | null;
   remote?: string;
 };

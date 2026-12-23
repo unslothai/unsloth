@@ -90,7 +90,7 @@ export function isAttachmentCopy(file: ChatFile): boolean {
   return Boolean(file.sandbox?.name.startsWith(ATTACHMENTS_DIR));
 }
 
-/** `changed`: in a person's own folder, the paths this chat edited. The other files are theirs. */
+/** `changed`: the paths this chat edited, when the folder is a person's own. */
 export function summaryOutputs(
   files: readonly ChatFile[],
   changed?: ReadonlySet<string>,

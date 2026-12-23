@@ -80,7 +80,6 @@ function Branches({
   const running = useReplyRunning();
   const name = query.replace(/\s+/g, "-");
   const branches = read?.branches ?? [];
-  // A name only the remote has is picked from the list, not made again.
   const isNew =
     name !== "" &&
     !branches.some(

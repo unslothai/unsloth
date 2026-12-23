@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Git writes for a project's folder. The model's tools can write it, so nothing it defines may run."""
+"""Git for a project's folder. The model's tools can write it, so nothing it defines may run."""
 
 import functools
 import os
@@ -29,7 +29,7 @@ DISCARD_MAX_BYTES = 200 * 1024 * 1024
 MESSAGE_MAX_CHARS = 20000
 LOG_PAGE = 100
 LOG_MAX = 1000
-LOG_SORTED_MAX = 50_000  # Beyond it, sorting and counting read the whole history first.
+LOG_SORTED_MAX = 50_000  # Sorting or counting more reads the whole history.
 FACES_MAX = 5000
 SEARCH_MAX = 50_000
 BRANCHES_MAX = 100
@@ -83,7 +83,6 @@ _FIXED_CONFIG = (
     "fetch.recurseSubmodules=no",
     # Without it Git invents an address from the computer's name.
     "user.useConfigOnly=true",
-    # Hidden new files would be deleted with their worktree.
     "status.showUntrackedFiles=normal",
 )
 _FILTER_VARS = {"clean": "", "smudge": "", "process": "", "required": "false"}
@@ -93,7 +92,7 @@ _LFS_FILTER = {
     "process": "git-lfs filter-process",
     "required": "true",
 }
-# An include can add any of these later, on another branch or in a new worktree.
+# An include can add any of these later.
 _RUNS_PROGRAM = re.compile(
     r"gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|core\.(gitproxy|alternaterefscommand)"
     r"|remote\..*\.(uploadpack|receivepack|vcs)|merge\..*\.driver|hook\..*"
@@ -106,7 +105,6 @@ _REROUTES = re.compile(
     r"|http\.(?!(.*\.)?(postbuffer|lowspeedlimit|lowspeedtime|maxrequests|version)$).*",
     re.DOTALL,
 )
-# Often hold a password or key, so a new one is only committed when it is picked by name.
 _SECRET = re.compile(
     r"\.env(rc|\.(?!(example|sample|template|dist|defaults?)\Z).+)?|.+\.env|[._]netrc|\.pypirc|\.git-credentials"
     r"|id_(rsa|dsa|ecdsa|ed25519)(_sk)?|.+\.(pem|key|p12|pfx|jks|keystore|ppk)",
@@ -124,7 +122,6 @@ _OPERATIONS = {
 }
 _SHA = re.compile(r"\A[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
 _GITHUB = re.compile(r"\A(?:(?:www\.)?github\.com|ssh\.github\.com:443)/([\w-]+/[\w.-]+)\Z", re.I)
-# "12345+name@..." or, on older accounts, "name@...".
 _GITHUB_EMAIL = re.compile(r"\A(?:(\d+)\+.+|([A-Za-z0-9-]+))@users\.noreply\.github\.com\Z")
 _PULL = re.compile(r"\(#(\d+)\)\Z|\AMerge pull request #(\d+) ")
 _REMOTE_NAME = re.compile(r"\A[A-Za-z0-9_][\w./-]*\Z")
@@ -184,7 +181,7 @@ def _pointer(
 
 
 def _layout(root: str) -> Optional[tuple[str, str]]:
-    # Tools can rewrite a worktree's `.git` file, so the repository it names has to point back here.
+    # Tools can rewrite a worktree's `.git` file, so its repository has to point back here.
     dot_git = os.path.join(root, ".git")
     if os.path.islink(dot_git):
         return None
@@ -375,7 +372,7 @@ def _filter_config(defined: dict, own: dict) -> tuple[list[str], set]:
         mine = own.get(name, {})
         if values is None and all(_LFS_FILTER.get(var) == mine[var] for var in mine):
             values = mine
-        # An empty process still turns off clean and smudge, so it is only set to turn them all off.
+        # Even an empty process turns off clean and smudge.
         if values is None or ("process" in mine and "process" not in values):
             foreign.add(name)
             values = _FILTER_VARS
@@ -419,7 +416,7 @@ def open_repo(root: str) -> Repo:
     config = [
         *_FIXED_CONFIG,
         f"core.sshCommand={ssh or 'ssh -oBatchMode=yes'}",
-        # An empty helper clears every helper read so far, the repository's own included.
+        # An empty value clears the repository's own.
         "credential.helper=",
         *helpers,
         "push.pushOption=",
@@ -518,9 +515,7 @@ def _status(repo: Repo) -> _Status:
             elif key == "branch.ab":
                 found.ahead, found.behind = (int(part[1:]) for part in value.split())
         elif kind == "?":
-            # A trailing slash is another repository inside this one.
             if not rest.endswith("/"):
-                # One Git stopped tracking is still in the last commit.
                 if rest not in found.files:
                     found.new.add(rest)
                 found.files[rest] = "untracked"
@@ -539,7 +534,6 @@ def _hidden(path: str) -> bool:
 
 
 def _left_out(repo: Repo, status: _Status) -> tuple[list[str], list[str]]:
-    """New files a commit takes only when they are picked: large ones, and likely secrets."""
     large, secret = [], []
     for path in status.new:
         if status.files[path] == "deleted" or _hidden(path):
@@ -625,7 +619,7 @@ def _push_remote(repo: Repo, branch: str) -> Optional[str]:
         repo.settings.get("remote.pushdefault"),
         repo.settings.get(f"branch.{branch}.remote"),
     ):
-        # "." is a branch here. An address, such as a fork's, has no name to push to.
+        # "." is a local branch. Anything else unknown is an address, such as a fork's.
         if name and name != ".":
             return name if name in names else None
     if "origin" in names:
@@ -703,7 +697,6 @@ def state(root: str) -> dict:
         incoming = _count(repo, since, "--not", "HEAD") if known else 0
     behind = status.behind
     if status.ahead and status.upstream != f"{remote}/{branch}":
-        # Follows another branch and has work of its own, so a pull would be refused.
         behind = 0
     default = _run(
         repo,
@@ -748,8 +741,8 @@ def _own_index(repo: Repo, head: Optional[str]):
     try:
         env = {"GIT_INDEX_FILE": os.path.join(folder, "index")}
         if head:
-            # The real one knows each file's size and time. Without them a commit reads every file.
-            # Its own time is kept too: Git reads again any file changed about when it was written.
+            # Without the real index's file times a commit reads every file. copy2, not copy: Git
+            # compares the index's own time to spot files changed in the same second.
             with suppress(OSError):
                 shutil.copy2(os.path.join(repo.git_dir, "index"), env["GIT_INDEX_FILE"])
         _run(repo, "read-tree", *(["--reset", head] if head else ["--empty"]), env = env)
@@ -775,7 +768,7 @@ def commit(repo: Repo, message: str, paths: Optional[list[str]], head: Optional[
         raise GitRefused("identity")
     gone = [path for path in chosen if status.files[path] == "deleted"]
     here = [path for path in chosen if status.files[path] != "deleted"]
-    # Its own index: what the person staged stays staged, and out of this commit.
+    # Its own index, so what was already staged stays staged.
     with _own_index(repo, status.head) as (folder, env):
         if gone:
             _run(
@@ -833,11 +826,10 @@ def push(repo: Repo, branch: str, head: str, url: str) -> dict:
         )
     except GitRefused as exc:
         if exc.code == "rejected":
-            # So the panel can offer to bring in what is there.
             with suppress(GitRefused):
                 _fetch(repo, remote, branch)
         raise
-    # A clone of one branch keeps no copy of the others, and this one would look unpushed.
+    # Git does not record this in a clone of one branch.
     copy = f"refs/remotes/{remote}/{branch}"
     if _run(repo, "rev-parse", "--verify", "-q", copy, check = False).text != head:
         _run(repo, "update-ref", copy, head)
@@ -855,7 +847,6 @@ def _fetch(
     if not branch or sources & {"refs/heads/*", f"refs/heads/{branch}"}:
         return
     spec = f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}"
-    # The remote may not have it.
     with suppress(GitRefused):
         _run(repo, "fetch", "-q", remote, spec, timeout = NETWORK_SECONDS, network = True)
 
@@ -875,7 +866,6 @@ def _move_to(repo: Repo, commit: str) -> None:
 
 
 def fetch(repo: Repo) -> dict:
-    """Reads what the remote has now. No file or branch here changes."""
     branch = _status(repo).branch or ""
     _network(repo)
     remotes = {_push_remote(repo, branch), repo.settings.get(f"branch.{branch}.remote")}
@@ -905,7 +895,7 @@ def pull(repo: Repo, branch: str) -> dict:
 
 
 def _merged(repo: Repo, ours: str, theirs: str, message: str) -> str:
-    # Never touches the folder, the index or the branch, so a conflict changes nothing.
+    # Touches no file, so a conflict changes nothing.
     done = _run(
         repo,
         "merge-tree",
@@ -964,7 +954,7 @@ def _real_file(
     path: str,
     create: bool = False,
 ) -> str:
-    # Never through a link. Only Windows also separates folders with a backslash.
+    # Never through a link.
     *folders, name = path.split("/")
     if _hidden(path) or not name or (os.name == "nt" and re.search(r"[\\:]", path)):
         raise ProjectPathError(path)
@@ -994,7 +984,6 @@ def _delete_files(repo: Repo, paths: Iterable[str]) -> None:
 
 
 def _hash_files(repo: Repo, paths: list[str]) -> list[tuple[str, str, str]]:
-    # Exact bytes: a filter may not give back what it took.
     found, plain = [], []
     for path in paths:
         target = _real_file(repo, path)
@@ -1025,7 +1014,7 @@ def _hash_files(repo: Repo, paths: list[str]) -> list[tuple[str, str, str]]:
 
 
 def _in_the_way(repo: Repo, path: str) -> bool:
-    """Something else stands where this file goes. A checkout would delete it, and it is not saved."""
+    """A checkout would delete what stands where this file goes."""
     *folders, _ = path.split("/")
     current = repo.root
     for part in folders:
@@ -1041,7 +1030,7 @@ def _by_folded(paths: Iterable[str]) -> dict:
 
 
 def _recased(repo: Repo, path: str, others: dict) -> bool:
-    """Only there because this disk takes another name, in other capitals, for the same file."""
+    """The same file under other capitals, on a disk that ignores them."""
     other = others.get(path.casefold(), path)
     if other == path:
         return False
@@ -1052,7 +1041,6 @@ def _recased(repo: Repo, path: str, others: dict) -> bool:
 
 
 def _raw_changes(repo: Repo, *args: str) -> dict:
-    """Each path's old mode, new mode, old blob, new blob and letter."""
     fields = (
         _run(repo, *args, "-z", "--raw", "--no-renames", "--no-abbrev")
         .out.decode("utf-8", "surrogateescape")
@@ -1075,7 +1063,6 @@ def _set_entries(
 
 
 def discard(repo: Repo, paths: Optional[list[str]], head: Optional[str]) -> dict:
-    # What the files held is kept in a loose commit; Git drops it after about two weeks.
     status = _status(repo)
     _expect(repo, status, head)
     if not status.head:
@@ -1092,7 +1079,6 @@ def discard(repo: Repo, paths: Optional[list[str]], head: Optional[str]) -> dict
         except (OSError, ProjectPathError):
             chosen.append(path)
             continue
-        # A folder here is a submodule, or now holds other files.
         if status.files[path] == "deleted" or not stat.S_ISDIR(info.st_mode):
             chosen.append(path)
         if not stat.S_ISDIR(info.st_mode):
@@ -1129,7 +1115,6 @@ def discard(repo: Repo, paths: Optional[list[str]], head: Optional[str]) -> dict
 
         parents = [status.head]
         if staged:
-            # What was staged can differ from the file, so it is kept beside it.
             parents.append(keep(staged, status.head))
             _run(repo, "read-tree", "--reset", status.head, env = env)
         saved = keep(entries, *parents)
@@ -1155,7 +1140,6 @@ def discard(repo: Repo, paths: Optional[list[str]], head: Optional[str]) -> dict
 
 
 def _as_saved(repo: Repo, path: str, meta: list[str]) -> bool:
-    """Left as it was by a discard that could not finish."""
     try:
         target = _real_file(repo, path)
         found = None if os.path.isdir(target) else _hash_files(repo, [path])[0][:2]
@@ -1177,7 +1161,7 @@ def restore(repo: Repo, saved: str) -> dict:
     since = []
     for path, meta in list(changed.items()):
         if path not in status.files:
-            # Git lists no ignored file, and one may sit where a discarded file was.
+            # An ignored file is not in the status.
             there = os.path.lexists(os.path.join(repo.root, path)) and (
                 meta[4] == "A" or (moved and not _run(repo, "ls-files", "-z", "--", path).out)
             )
@@ -1253,7 +1237,6 @@ def _checked_name(repo: Repo, name: str) -> str:
 
 
 def _refuse_loose(repo: Repo) -> None:
-    # Commits made without a branch are lost from sight once the folder moves on.
     if _run(repo, "symbolic-ref", "-q", "HEAD", check = False).code == 0:
         return
     named = ("refs/heads", "refs/remotes", "refs/tags")
@@ -1348,7 +1331,6 @@ def add_worktree(repo: Repo, branch: str) -> dict:
         *([track, "-b", branch, path, start] if new else [path, branch]),
     )
     try:
-        # Its own settings are checked before any of its files are written.
         made = open_repo(path)
         _checkout_ready(made)
         _run(made, "reset", "-q", "--hard", timeout = CHECKOUT_SECONDS, network = True)
@@ -1364,7 +1346,7 @@ def remove_worktree(repo: Repo, forget_branch: Optional[str] = None) -> None:
     if not repo.linked:
         raise GitRefused("unsupported")
     _refuse_loose(repo)
-    # Git checks this folder for changes first, so it needs this folder's filters.
+    # Git checks this folder for changes, so it needs this folder's filters.
     main = replace(open_repo(_main_folder(repo)), config = repo.config)
     _run(main, "worktree", "remove", repo.root, timeout = CHECKOUT_SECONDS)
     if forget_branch:
@@ -1391,7 +1373,6 @@ def _read(root: str, *args: str) -> bytes:
 
 
 def _refs(root: str) -> tuple[dict, dict]:
-    """Labels by commit, the current branch first, and what every full ref name points at."""
     out = _read(
         root,
         "for-each-ref",
@@ -1419,7 +1400,6 @@ def _refs(root: str) -> tuple[dict, dict]:
 
 
 def _compared(root: str, targets: dict) -> Optional[dict]:
-    """How far this branch is from the main one on its remote."""
     main = targets.get("refs/remotes/origin/HEAD")
     for ref in (main, "refs/remotes/origin/main", "refs/remotes/origin/master"):
         if ref in targets:
@@ -1431,7 +1411,7 @@ def _compared(root: str, targets: dict) -> Optional[dict]:
 
 
 def _github(root: str) -> Optional[str]:
-    """owner/name of the repository pull requests go to: a fork's `upstream` before the fork."""
+    """Where pull requests go: a fork's `upstream` before the fork."""
     for remote in ("upstream", "origin"):
         try:
             url = _read(root, "config", "--get", f"remote.{remote}.url").decode("utf-8", "replace")
@@ -1461,7 +1441,6 @@ def log(
 ) -> dict:
     labels, targets = _refs(root)
     tips = ["HEAD", *(["--branches", "--remotes"] if every else [])]
-    # No name, address or subject has a line break in it.
     fields = "%H%n%P%n%at%n%an%n%ae%n%s"
     query = query.strip().casefold()
     page = (
@@ -1481,7 +1460,6 @@ def log(
         commits = commits[skip : skip + limit + 1]
     else:
         total = size if order and not skip else None
-    # Someone's other commits often name the GitHub account that these do not.
     faces = {}
     known = _read(root, "log", "-z", f"--max-count={FACES_MAX}", "--format=%an%n%ae", *tips, "--")
     for record in filter(None, known.decode("utf-8", "replace").split("\0")):

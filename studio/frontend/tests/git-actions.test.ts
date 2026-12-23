@@ -28,7 +28,6 @@ test("the branch offers the one step its remote needs", () => {
     [{ ahead: 1, behind: 1, incoming: 1 }, "update"],
     [{ ahead: 1, behind: 1, incoming: 1, canUpdate: false }, "diverged"],
     [{ published: false, upstream: null, ahead: 1 }, "publish"],
-    // A branch that follows main is published as itself, however far main has moved.
     [{ published: false, upstream: "origin/main", ahead: 1, behind: 3 }, "publish"],
     [{ remote: null, ahead: 1 }, null],
     [{ operation: "merge", ahead: 1 }, null],

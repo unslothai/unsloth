@@ -504,7 +504,6 @@ function useLatestResearch(): { runId: string; title?: string } | null {
   return runId ? { runId, title } : null;
 }
 
-/** The project folder's branch, what waits in it, and the way to a pull request. */
 function GitSection({ onClose }: { onClose: () => void }) {
   const t = useT();
   const projectId = useFilesProjectId();
@@ -669,7 +668,6 @@ function ConnectorsSection({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** What this chat has made, used and done, and what it runs with. */
 export function ChatSummaryPage({
   outputs,
   onJump,

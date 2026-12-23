@@ -3,7 +3,6 @@
 
 import type { Locale } from "@/i18n";
 
-/** Rows are one unit high and lanes one unit wide, with the dot at half height. */
 export type GraphEdge = {
   from: number;
   to: number;
@@ -12,11 +11,10 @@ export type GraphEdge = {
 };
 export type GraphRow = { lane: number; color: number; edges: GraphEdge[] };
 
-/** Places each commit in a lane. A commit has to come before its parents. */
+/** A commit has to come before its parents. */
 export function commitGraph(
   commits: readonly { sha: string; parents: readonly string[] }[],
 ): { rows: GraphRow[]; lanes: number } {
-  // The commit each lane leads down to.
   const open: ({ sha: string; color: number } | undefined)[] = [];
   let colors = 0;
   let lanes = 1;
@@ -64,7 +62,6 @@ export function commitGraph(
   return { rows, lanes };
 }
 
-/** "5d" within a week, then "Dec 2", with the year once it is another one. */
 export function shortDate(
   locale: Locale,
   at: number,

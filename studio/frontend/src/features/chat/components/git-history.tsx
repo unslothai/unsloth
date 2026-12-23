@@ -197,7 +197,6 @@ function Face({ commit }: { commit: GitCommit }) {
 
 // Whole pixels high, or the lines would show a seam between rows.
 const ROW_HEIGHT = "h-[round(calc(30px*var(--ui-space-scale,1)),1px)]";
-// The menu takes the place of the last detail while a row is pointed at.
 const GIVES_WAY =
   "group-hover/commit:invisible group-focus-within/commit:invisible group-data-menu/commit:invisible";
 
@@ -369,7 +368,7 @@ export function GitHistory({
       (error) => {
         if (controller.signal.aborted || loaded) return;
         setLog({
-          // Git also refuses to read a repository that has no commit.
+          // A repository with no commits is refused with "changed".
           failed: Boolean(shownHead.current) || error?.code !== "changed",
           commits: [],
           more: false,

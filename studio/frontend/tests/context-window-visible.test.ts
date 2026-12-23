@@ -136,7 +136,6 @@ test("the header renders the bar for single chats and active project threads", (
     page,
     /const showContextMeter =\s*showContextWindowUsage &&\s*\(view\.mode === "single" \|\|\s*\(view\.mode === "project" && activeThreadId != null\)\) &&\s*Boolean\(contextUsage \|\| contextWindowKnown\);/,
   );
-  // In the header, or beside the Activity sidebar while that is open.
   assert.equal(page.match(/<div ref=\{setContextMeterHost\}/g)?.length, 2);
   assert.match(page, /showContextMeter && !activityDocked \? \(/);
   assert.match(

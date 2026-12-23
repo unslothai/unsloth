@@ -337,7 +337,6 @@ function FileDiff({
   );
 }
 
-/** A rename is two changes to Git: the new file and the missing old one. */
 const pathsOf = ({ path, oldPath }: ChangedFile) =>
   oldPath ? [path, oldPath] : [path];
 
@@ -749,7 +748,7 @@ export function EditsPanel() {
         ? openProjectChange(
             projectId,
             file.path,
-            // An old commit's file is not the one in the folder now, so only its diff opens.
+            // "deleted" opens only the diff; the folder's file may differ.
             ofCommit(scope) ? "deleted" : file.status,
             folderScope(scope) ?? "uncommitted",
           )

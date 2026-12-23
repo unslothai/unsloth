@@ -423,7 +423,6 @@ function useActivityItems(chat: string): Item[] {
   }, [tools, runId, runStatus, runTitle, runMessageId, sideRunning, t]);
 }
 
-/** Steps that ended in this chat, research and side chats included. */
 export function useFinishedSteps(): { finished: number; failed: number } {
   const items = useActivityItems(useBrowserStore((state) => state.chat));
   const { finished, failed } = arrangeActivity(items, NONE);

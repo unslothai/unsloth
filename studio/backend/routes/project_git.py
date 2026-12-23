@@ -34,7 +34,6 @@ class _Body(BaseModel):
 
 class CommitRequest(_Body):
     message: Annotated[str, Field(min_length = 1, max_length = project_git.MESSAGE_MAX_CHARS)]
-    # None is every change, for a listing too long to send.
     paths: Optional[Paths] = None
     head: Optional[Sha] = None
 

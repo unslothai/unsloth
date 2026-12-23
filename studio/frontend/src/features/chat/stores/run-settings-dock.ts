@@ -7,7 +7,6 @@ export const useRunSettingsDock = create<{ slot: HTMLElement | null }>(() => ({
   slot: null,
 }));
 
-/** Run settings owns the instructions editor; others ask it to open. */
 export const useInstructionsRequest = create<{ asked: boolean }>(() => ({
   asked: false,
 }));
