@@ -824,19 +824,21 @@ def assert_video_precision_available(
                 else resolve_diffusion_device_target(ordinal = gpu_ordinal)
             )
             shortfall = _h3_preload_host_shortfall(target)
-            if shortfall is not None and _h3_unified_pool_holds_whole_set(
-                fam,
-                target,
-                transformer_quant = transformer_quant,
-                text_encoder_quant = text_encoder_quant,
-                speed_mode = speed_mode,
-                loras_active = loras_active,
-                model_kind = model_kind,
-                checkpoint_filename = checkpoint_filename,
-                checkpoint_repo = checkpoint_repo,
-                base_repo = base_repo,
-            ):
-                shortfall = _h3_preload_host_shortfall(target, whole_set_resident = True)
+            if shortfall is not None:
+                request = dict(
+                    transformer_quant = transformer_quant,
+                    text_encoder_quant = text_encoder_quant,
+                    speed_mode = speed_mode,
+                    loras_active = loras_active,
+                    model_kind = model_kind,
+                    checkpoint_filename = checkpoint_filename,
+                    checkpoint_repo = checkpoint_repo,
+                    base_repo = base_repo,
+                )
+                if _h3_unified_pool_holds_whole_set(fam, target, **request):
+                    shortfall = _h3_preload_host_shortfall(target, whole_set_resident = True)
+                elif released_gb := _h3_load_released_gb(fam, target, **request):
+                    shortfall = _h3_preload_host_shortfall(target, released_gb = released_gb)
         if shortfall is not None:
             logger.error("video.h3_host_ram: refusing load: %s", shortfall)
             raise RuntimeError(shortfall)
@@ -1498,6 +1500,88 @@ def h3_fp16_host_shortfall(
     )
 
 
+def _h3_load_schemes(
+    fam: Any,
+    target: Any,
+    *,
+    transformer_quant: Optional[str] = None,
+    text_encoder_quant: Optional[str] = None,
+    speed_mode: Optional[str] = None,
+    loras_active: bool = False,
+    model_kind: str = "pipeline",
+    checkpoint_filename: Optional[str] = None,
+    checkpoint_repo: Optional[str] = None,
+    base_repo: Optional[str] = None,
+) -> tuple[Optional[str], Optional[str]]:
+    """(conditioner, denoiser) scheme; None is bf16."""
+    if model_kind == "pipeline":
+        base = checkpoint_repo or fam.base_repo
+    else:
+        base = resolve_video_base_repo(fam, base_repo, checkpoint_repo)
+    te_scheme = VideoBackend._h3_te_quant_scheme(fam, text_encoder_quant, base, target)
+    if loras_active or _h3_precision_pinned_dense(transformer_quant):
+        scheme = None  # LoRAs merge into the bf16 denoiser
+    elif model_kind != "pipeline":
+        name = os.path.basename(str(checkpoint_filename or "")).lower()
+        quantised = any(t in name for t in ("int8", "fp8", "w6a8", "w4a8"))
+        scheme = H3_AUTO_FALLBACK_SCHEME if quantised else None
+    elif _h3_precision_unset(transformer_quant):
+        scheme = _h3_auto_denoiser_scheme(
+            fam,
+            target = target,
+            dtype = target.dtype,
+            device = target.device,
+            te_scheme = te_scheme,
+            task = fam.modular_workflow,
+            base_repo = base,
+            speed_mode = speed_mode,
+            free_reader = _h3_device_capacity_bytes,
+        )
+    else:
+        scheme = normalize_transformer_quant(transformer_quant)
+        if not video_family_prequant_available(fam, scheme, base_repo = base):
+            scheme = None
+    return te_scheme, scheme
+
+
+def _h3_released_floor_applies() -> bool:
+    """Linux, not ROCm: a 32 GB host was measured on NVIDIA; Windows commits mapped model files too, AMD is unmeasured."""
+    import torch
+
+    from .diffusion_memory import _torch_is_rocm
+    from .video_minimax_h3 import h3_host_released_floor_enabled
+
+    return h3_host_released_floor_enabled() and not _torch_is_rocm(torch)
+
+
+def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> float:
+    """Released GB sized on the card's total (the model loaded now is evicted first); 0.0 keeps the whole floor."""
+    try:
+        from .diffusion_memory import snapshot_device_memory
+        from .video_minimax_h3 import h3_predicted_released_gb
+        from .video_minimax_h3_te import h3_te_stream_enabled
+
+        speed = resolve_speed_mode(
+            request.get("speed_mode"), is_gguf = False, dense_default = SPEED_DEFAULT
+        )
+        if speed == SPEED_OFF or not h3_te_stream_enabled() or not _h3_released_floor_applies():
+            return 0.0
+        memory = snapshot_device_memory(target)
+        te_scheme, scheme = _h3_load_schemes(fam, target, **request)
+        if memory.memory_kind != "discrete_vram" or te_scheme is None or scheme is None:
+            return 0.0
+        total = int(memory.total_mib) << 20
+        usable = total - _user_reserve_bytes(target.device, total)
+        others = _h3_others_bytes(
+            fam, fam.bf16_components_gb, te_scheme = te_scheme, dtype = target.dtype, rotating = True
+        )
+        if _h3_dense_denoiser_fits((int(h3_transformer_resident_gb(scheme) * 1e9), others), usable):
+            return 0.0
+        return h3_predicted_released_gb(usable / 1e9)
+    except Exception:  # noqa: BLE001 -- unanswerable keeps the whole floor
+        return 0.0
+
+
 def _h3_unified_pool_holds_whole_set(
     fam: Any,
     target: Any,
@@ -1527,34 +1611,18 @@ def _h3_unified_pool_holds_whole_set(
         components = getattr(fam, "bf16_components_gb", None)
         if memory.memory_kind != "unified_memory" or not memory.total_mib or not components:
             return False
-        if model_kind == "pipeline":
-            base = checkpoint_repo or fam.base_repo
-        else:
-            base = resolve_video_base_repo(fam, base_repo, checkpoint_repo)
-        te_scheme = VideoBackend._h3_te_quant_scheme(fam, text_encoder_quant, base, target)
-        if loras_active or _h3_precision_pinned_dense(transformer_quant):
-            scheme = None  # LoRAs merge into the bf16 denoiser
-        elif model_kind != "pipeline":
-            # A ComfyUI denoiser file is the precision choice.
-            name = os.path.basename(str(checkpoint_filename or "")).lower()
-            quantised = any(t in name for t in ("int8", "fp8", "w6a8", "w4a8"))
-            scheme = H3_AUTO_FALLBACK_SCHEME if quantised else None
-        elif _h3_precision_unset(transformer_quant):
-            scheme = _h3_auto_denoiser_scheme(
-                fam,
-                target = target,
-                dtype = target.dtype,
-                device = target.device,
-                te_scheme = te_scheme,
-                task = fam.modular_workflow,
-                base_repo = base,
-                speed_mode = speed_mode,
-                free_reader = _h3_device_capacity_bytes,
-            )
-        else:
-            scheme = normalize_transformer_quant(transformer_quant)
-            if not video_family_prequant_available(fam, scheme, base_repo = base):
-                scheme = None
+        te_scheme, scheme = _h3_load_schemes(
+            fam,
+            target,
+            transformer_quant = transformer_quant,
+            text_encoder_quant = text_encoder_quant,
+            speed_mode = speed_mode,
+            loras_active = loras_active,
+            model_kind = model_kind,
+            checkpoint_filename = checkpoint_filename,
+            checkpoint_repo = checkpoint_repo,
+            base_repo = base_repo,
+        )
         sizes = (
             int(h3_transformer_resident_gb(scheme) * 1000.0**3),
             _h3_others_bytes(
@@ -1588,6 +1656,32 @@ def _h3_refuse_parked_unified_load(
     raise RuntimeError(message)
 
 
+def _h3_refuse_unreleased_load(target: Any, quantised: bool, free: Optional[int]) -> None:
+    """The gate read the card's total; another process holding part of it or a bf16 fallback leaves fewer copies released."""
+    if free is None or not _h3_released_floor_applies():
+        return
+    from .diffusion_memory import cuda_reusable_cache_bytes
+    from .video_minimax_h3 import (
+        H3_RELEASED_CARD_OTHER_GB,
+        h3_diffusers_min_host_ram_gb,
+        h3_predicted_released_gb,
+    )
+
+    free_gb = (free + cuda_reusable_cache_bytes(target.device)) / 1e9
+    released_gb = (
+        h3_predicted_released_gb(free_gb + H3_RELEASED_CARD_OTHER_GB) if quantised else 0.0
+    )
+    if _h3_preload_host_shortfall(target, released_gb = released_gb) is None:
+        return
+    message = (
+        f"MiniMax-H3 needs about {h3_diffusers_min_host_ram_gb() - released_gb:.0f} GB of free system RAM with the "
+        f"{free_gb:.0f} GB free on this GPU, more than this machine has. Close other programs that use the GPU or "
+        "system RAM and load it again."
+    )
+    logger.error("video.h3_host_ram: refusing load: %s", message)
+    raise RuntimeError(message)
+
+
 def _h3_shared_render_gb(state: Any, width: int, height: int, frames: int) -> float:
     """The clip's own GPU memory when the GPU takes it from the RAM the OS sees, else 0.0: a discrete card and a BIOS
     carve-out (a unified pool larger than the OS's RAM) hold it apart. Unreadable counts it."""
@@ -1609,7 +1703,7 @@ def _h3_shared_render_gb(state: Any, width: int, height: int, frames: int) -> fl
     return render_gb
 
 
-def _h3_preload_host_shortfall(target: Any, *, whole_set_resident: bool = False) -> Optional[str]:
+def _h3_preload_host_shortfall(target: Any, **placement: Any) -> Optional[str]:
     """``h3_diffusers_preload_host_shortfall`` where the generate-time host check runs (an accelerator whose torch
     module has ``mem_get_info``), else None; never raises."""
     try:
@@ -1623,7 +1717,7 @@ def _h3_preload_host_shortfall(target: Any, *, whole_set_resident: bool = False)
             return None
         from .video_minimax_h3 import h3_diffusers_preload_host_shortfall
 
-        return h3_diffusers_preload_host_shortfall(whole_set_resident = whole_set_resident)
+        return h3_diffusers_preload_host_shortfall(**placement)
     except Exception:  # noqa: BLE001 -- a probe must never refuse a load it cannot size
         return None
 
@@ -9280,6 +9374,10 @@ class VideoBackend:
         except Exception as exc:  # noqa: BLE001 - a safety net, never a new failure
             logger.debug("dynamo import gate skipped: %r", exc)
         try:
+            # Before any thread builds a kernel.
+            from .._triton_guard import ensure_triton_builds
+
+            ensure_triton_builds(logger)
             fam = _detect_load_family(
                 kwargs["repo_id"],
                 kwargs.get("gguf_filename"),
@@ -16880,6 +16978,12 @@ class VideoBackend:
                 _h3_refuse_parked_unified_load(
                     umem_target, preseed_memory.memory_kind, whole_set_sizes, free_before_placement
                 )
+                if preseed_memory.memory_kind == "discrete_vram":
+                    _h3_refuse_unreleased_load(
+                        umem_target,
+                        bool(transformer_quant_engaged and text_encoder_quant_engaged),
+                        free_before_placement,
+                    )
                 manager.enable_auto_cpu_offload(
                     # Measured H3 activations exceed the official 12 GB example; 40 GB keeps big GPUs from OOMing.
                     device = device,
@@ -19524,6 +19628,39 @@ class VideoBackend:
                             text_encoder_streamed = bool(getattr(state, "te_streamed", False)),
                             vae_gb = _h3_request_vae_gb(state),
                         )
+
+                        def check_host_ram(released_bytes: int) -> None:
+                            from .video_minimax_h3 import h3_host_ram_shortfall
+
+                            # A conditioner read from its file has no host copy, and the floor above priced the one pool.
+                            if state.te_from_file:
+                                return
+                            whole_set_resident = state.offload_policy == "none" and bool(
+                                getattr(state, "denoiser_pinned", False)
+                            )
+                            # Engaged components as in the VRAM floor; released-pair sizing would refuse quantized loads.
+                            shortfall = h3_host_ram_shortfall(
+                                max(0.0, available_vram_gb),
+                                text_encoder_gb = h3_te_resident_gb(
+                                    state.text_encoder_quant,
+                                    bf16_gb = h3_bf16_te_gb(H3_TEXT_ENCODER_BF16_GB, pipe = state.pipe),
+                                ),
+                                transformer_gb = h3_transformer_resident_gb(state.transformer_quant),
+                                transformer_streamed = bool(
+                                    getattr(state, "denoiser_host_copy", False)
+                                ),
+                                text_encoder_streamed = bool(getattr(state, "te_streamed", False)),
+                                whole_set_resident = whole_set_resident,
+                                shared_render_gb = _h3_shared_render_gb(state, width, height, frames)
+                                if whole_set_resident
+                                else 0.0,
+                                released_gb = released_bytes / 1e9
+                                if _h3_released_floor_applies()
+                                else 0.0,
+                            )
+                            if shortfall is not None:
+                                raise RuntimeError(shortfall)
+
                         residency = getattr(state, "h3_residency", None)
                         if residency is not None and getattr(state, "denoiser_streamed", False):
                             # Resident blocks are demotable, so they count as available. The floor omits the
@@ -19545,14 +19682,16 @@ class VideoBackend:
                             )
                             available_vram_gb += residency.resident_bytes() / 1_000_000_000
                             required_vram_gb = available_vram_gb - floor_room / 1_000_000_000
-                            residency.fit(
-                                max(
-                                    0,
-                                    _h3_residency_budget_bytes(
-                                        residency, state.device, **fit_kwargs
-                                    ),
-                                )
+                            budget = max(
+                                0,
+                                _h3_residency_budget_bytes(residency, state.device, **fit_kwargs),
                             )
+                            # The fit copies blocks that leave the card back into host RAM: refuse before that.
+                            if available_vram_gb + 0.25 >= required_vram_gb:
+                                planned = residency.planned_release_bytes(budget)
+                                if planned < residency.released_bytes:
+                                    check_host_ram(planned)
+                                residency.fit(budget)
                         if (
                             available_vram_gb + 0.25 < required_vram_gb
                             and getattr(state, "denoiser_pinned", False)
@@ -19586,30 +19725,7 @@ class VideoBackend:
                                 "or duration, or load the GGUF artifact."
                             )
 
-                        from .video_minimax_h3 import h3_host_ram_shortfall
-
-                        # No offload installed: every component sits on the GPU, none is parked in host RAM.
-                        whole_set_resident = state.offload_policy == "none" and bool(
-                            getattr(state, "denoiser_pinned", False)
-                        )
-                        # Same engaged components as the VRAM floor; released-pair sizing would refuse quantized loads.
-                        shortfall = h3_host_ram_shortfall(
-                            max(0.0, available_vram_gb),
-                            text_encoder_gb = h3_te_resident_gb(
-                                state.text_encoder_quant,
-                                bf16_gb = h3_bf16_te_gb(H3_TEXT_ENCODER_BF16_GB, pipe = state.pipe),
-                            ),
-                            transformer_gb = h3_transformer_resident_gb(state.transformer_quant),
-                            transformer_streamed = bool(getattr(state, "denoiser_host_copy", False)),
-                            text_encoder_streamed = bool(getattr(state, "te_streamed", False)),
-                            whole_set_resident = whole_set_resident,
-                            shared_render_gb = _h3_shared_render_gb(state, width, height, frames)
-                            if whole_set_resident
-                            else 0.0,
-                        )
-                        # A conditioner read from its file has no host copy, and the floor above priced the one pool.
-                        if shortfall is not None and not state.te_from_file:
-                            raise RuntimeError(shortfall)
+                        check_host_ram(int(getattr(residency, "released_bytes", 0) or 0))
                 elif (
                     state.engine == "diffusers"
                     and not fam.modular_workflow
