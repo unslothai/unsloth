@@ -29,6 +29,7 @@ import json
 import logging
 import math
 import os
+import platform
 import re
 import struct
 from core.inference.inference_gate import holds_inference
@@ -8809,6 +8810,54 @@ _TARGET_ROLLBACK_SPEC_TYPES = frozenset(
 )
 
 
+# These keep rollback snapshots per slot (Qwen, Kimi and NemoChonk replay instead). From three slots, reading two prompts
+# in one step can drop a replying slot's snapshots, and llama-server aborts with "failed to remove sequence".
+# Builds that read the variable keep them.
+_SNAPSHOT_ROLLBACK_ARCHS = frozenset(
+    {
+        "inkling2",
+        "inkling2_loop",
+        "lfm2",
+        "lfm2moe",
+        "lfm3",
+        "nemotron_h",
+        "nemotron_h_moe",
+    }
+)
+_SNAPSHOT_ROLLBACK_MAX_SLOTS = 2
+_RS_KEEP_OPEN_CELLS_ENV = "LLAMA_RS_KEEP_OPEN_CELLS"
+
+
+def _snapshot_rollback_slot_cap(
+    binary: Optional[str],
+    architecture: Optional[str],
+    spec_canon: Optional[str],
+    *,
+    auto_drafter: bool = False,
+    extra_args: Optional[Iterable[str]] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[int]:
+    """Most slots a model drafter may share on this build, or None for no limit."""
+    if not binary or architecture not in _SNAPSHOT_ROLLBACK_ARCHS:
+        return None
+    env = os.environ if env is None else env
+    if _extra_args_set_spec_type(extra_args):
+        drafter = bool(_accumulated_spec_types(extra_args, env) & _RS_SEQ_SPEC_TYPES)
+    else:
+        drafter = spec_canon in ("dspark", "dflash", "eagle3", "mtp", "mtp+ngram") or (
+            spec_canon == "auto" and auto_drafter
+        )
+    if not drafter:
+        return None
+    try:
+        fixed = _lib_reads_env(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _RS_KEEP_OPEN_CELLS_ENV)
+    except Exception:  # noqa: BLE001
+        fixed = False
+    if fixed and str(env.get(_RS_KEEP_OPEN_CELLS_ENV) or "1").strip() != "0":
+        return None
+    return _SNAPSHOT_ROLLBACK_MAX_SLOTS
+
+
 # Mirrors llama.cpp is_recr_impl for SSM headers with no full_attention_interval.
 _SSM_EVERY_LAYER_ARCHS = frozenset({"mamba", "mamba2", "falcon-h1"})
 # The looped Inkling 2 layout in llama.cpp: physical layers in block_count, cache slots expanded at load.
@@ -15004,6 +15053,116 @@ def _gguf_file_weight_types(
     return frozenset(experts), frozenset(other), frozenset(layers)
 
 
+# ggml type ids llama.cpp repacks into private CPU buffers (ggml-cpu/repack.cpp, amx/common.h).
+_REPACK_TYPES_X86 = frozenset({2, 10, 12, 20, 39})
+_REPACK_TYPES_AMX = frozenset({3, 8, 13, 14, 23})
+_REPACK_TYPES_ARM = frozenset({2, 8, 12, 13, 14, 20, 39, 41})
+_REPACK_FLAGS = frozenset({"--repack", "-nr", "--no-repack"})
+
+
+@functools.lru_cache(maxsize = 1)
+def _cpu_has_amx() -> bool:
+    try:
+        with open("/proc/cpuinfo", encoding = "utf-8", errors = "replace") as f:
+            return any("amx_int8" in line for line in f if line.startswith("flags"))
+    except OSError:
+        return False
+
+
+def _cpu_repack_types(env: Optional[Mapping[str, str]] = None) -> frozenset:
+    if platform.machine().lower() in ("arm64", "aarch64"):
+        return _REPACK_TYPES_ARM
+    types = _REPACK_TYPES_X86 | (_REPACK_TYPES_AMX if _cpu_has_amx() else frozenset())
+    if str((env or {}).get("GGML_CPU_REPACK_Q51") or "") == "1":
+        types |= {_GGML_TYPE_Q5_1}
+    return types
+
+
+@functools.lru_cache(maxsize = 64)
+def _gguf_file_bytes_by_type(path: str, size: int, _mtime_ns: int) -> tuple:
+    """((ggml type, bytes), ...) of the weights; -1 for the input embeddings, which are never repacked."""
+    rows: list = []
+    alignment = 32
+    with open(path, "rb") as f:
+        if f.read(4) != b"GGUF" or struct.unpack("<I", f.read(4))[0] < 2:
+            raise ValueError(f"not a GGUF v2+ file: {path}")
+        n_tensors, n_kv = struct.unpack("<QQ", f.read(16))
+        for _ in range(n_kv):
+            key = f.read(struct.unpack("<Q", f.read(8))[0])
+            vtype = struct.unpack("<I", f.read(4))[0]
+            if key == b"general.alignment" and vtype == 4:
+                alignment = max(1, struct.unpack("<I", f.read(4))[0])
+            else:
+                LlamaCppBackend._gguf_skip_value(f, vtype)
+        for _ in range(n_tensors):
+            name = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8", "replace")
+            f.seek(8 * struct.unpack("<I", f.read(4))[0], 1)
+            ggml_type, offset = struct.unpack("<IQ", f.read(12))
+            if _is_per_layer_embedding(name):
+                ggml_type = None
+            rows.append((offset, -1 if name == "token_embd.weight" else ggml_type))
+        end = max(0, size - -(-f.tell() // alignment) * alignment)
+    rows.sort(key = lambda row: row[0])
+    total: dict = {}
+    for (offset, ggml_type), following in zip(rows, [*rows[1:], (end,)]):
+        if ggml_type is not None:
+            total[ggml_type] = total.get(ggml_type, 0) + max(0, following[0] - offset)
+    return tuple(sorted(total.items()))
+
+
+def _repacked_weight_bytes(
+    model_path: str, env: Optional[Mapping[str, str]] = None
+) -> tuple[int, int]:
+    types = _cpu_repack_types(env)
+    rows = [
+        row for shard in _gguf_shard_stats(model_path) for row in _gguf_file_bytes_by_type(*shard)
+    ]
+    return sum(size for t, size in rows if t in types), sum(size for _type, size in rows)
+
+
+def _igpu_own_memory_mib(gpu_free_mib: int, total_ram_mib: Optional[int]) -> int:
+    """Memory an integrated GPU has beyond system RAM, by llama.cpp's common_fit_uma_dedicated rule."""
+    if not total_ram_mib or total_ram_mib <= 0:
+        return 0
+    excess = int(gpu_free_mib) - int(total_ram_mib)
+    return excess if excess >= max(4096, total_ram_mib // 8) else 0
+
+
+def _repack_copies_exceed_ram(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    avail_mib: Optional[int],
+    other_bytes: int = 0,
+) -> bool:
+    """Whether CPU_REPACK's private copies would exceed RAM; the whole model counts, iGPU layers too."""
+    if str(os.environ.get("UNSLOTH_REPACK_RAM_GUARD", "1")).strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    args = [str(a) for a in cmd]
+    if (
+        avail_mib is None
+        or str(env.get("LLAMA_ARG_REPACK") or "").strip()
+        or any(_flag_name(a) in _REPACK_FLAGS for a in args)
+        or any(resolve_effective_memory_state(args, env))
+    ):
+        return False
+    model = _extra_args_device(args, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
+    if not model:
+        return False
+    try:
+        copies, weights = _repacked_weight_bytes(str(model), env)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Repack pricing skipped: %s", e)
+        return False
+    room = (int(avail_mib) - _HOST_RAM_HEADROOM_MIB) * 1024 * 1024
+    return copies > 0 and weights + max(0, int(other_bytes)) > room
+
+
 def _gguf_shard_weight_types(model_path: str) -> list:
     """Per shard of a split; a missing shard raises, which keeps the row closed."""
     from core.inference.offload_layout import split_shard_paths
@@ -20899,6 +21058,7 @@ class LlamaCppBackend:
                 "ctx_checkpoints_flag": None,
                 "ctx_checkpoints_default": None,
                 "supports_no_cache_prompt": False,
+                "supports_no_repack": False,
                 "supports_metrics": False,
                 "supports_slot_save": False,
                 "supports_reasoning_budget": False,
@@ -20976,6 +21136,7 @@ class LlamaCppBackend:
         ctx_checkpoints_flag = None
         ctx_checkpoints_default = None
         supports_no_cache_prompt = False
+        supports_no_repack = False
         supports_metrics = False
         supports_slot_save = False
         supports_reasoning_budget = False
@@ -21215,6 +21376,7 @@ class LlamaCppBackend:
                     blocks.get(ctx_checkpoints_flag)
                 )
             supports_no_cache_prompt = _is_real("--no-cache-prompt")
+            supports_no_repack = _is_real("--no-repack")
             supports_metrics = _is_real("--metrics")
             supports_slot_save = _is_real("--slot-save-path")
             supports_reasoning_budget = _is_real("--reasoning-budget")
@@ -21350,6 +21512,7 @@ class LlamaCppBackend:
             "ctx_checkpoints_flag": ctx_checkpoints_flag,
             "ctx_checkpoints_default": ctx_checkpoints_default,
             "supports_no_cache_prompt": supports_no_cache_prompt,
+            "supports_no_repack": supports_no_repack,
             "supports_metrics": supports_metrics,
             "supports_slot_save": supports_slot_save,
             "supports_reasoning_budget": supports_reasoning_budget,
@@ -25852,6 +26015,42 @@ class LlamaCppBackend:
         if seen <= 0:
             return 0.0
         return max(0.0, (seen - headroom) / (1024 * 1024))
+
+    def _metal_ram_guard(self, need_mib: float) -> Optional[tuple[float, bool, bool]]:
+        """``(fit_target_floor_mib, no_repack, over_total)`` when layers stay on the CPU, else None."""
+        if str(os.environ.get("UNSLOTH_METAL_RAM_GUARD", "1")).strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return None
+        total = self._total_system_memory_mib()
+        available = self._available_system_memory_mib()
+        if not total or available is None or need_mib <= 0:
+            return None
+        macos_mib = max(_HOST_RAM_HEADROOM_MIB, total // 32)
+        tight = need_mib > min(available, total) - macos_mib
+        from utils.hardware.hardware import _metal_recommended_working_set_bytes
+
+        working_set = _metal_recommended_working_set_bytes() / (1024 * 1024)
+        if working_set <= 0:
+            return None
+        gpu_cap = total - max(4096, total // 8)
+        wired = self._apple_metal_wired_headroom_bytes()
+        gpu_left = working_set if wired is None else wired / (1024 * 1024)
+        if need_mib <= (min(gpu_left, gpu_cap) if tight else gpu_left):
+            return None
+        return max(0.0, working_set - gpu_cap), tight, need_mib > total - macos_mib
+
+    @staticmethod
+    def _metal_too_large_message(need_mib: float, total_mib: int) -> str:
+        return (
+            f"This model needs about {math.ceil(need_mib / 1024)} GB beside macOS and this Mac has "
+            f"{round(total_mib / 1024)} GB. Unsloth reads the part that does not fit from the SSD "
+            "so that macOS does not run out of memory, so replies will be slow. For normal speed, "
+            "use a smaller version: the model hub marks the ones that are too large for this Mac."
+        )
 
     @staticmethod
     def _rocm_arch_gate_keep(
@@ -39489,6 +39688,10 @@ class LlamaCppBackend:
             replay.append("--no-mmproj-offload")
         if has_draft:
             replay.extend([str(draft_ngl_flag), "0", "--device-draft", "none"])
+        if server_caps.get("supports_no_repack") and _repack_copies_exceed_ram(
+            replay, env, avail_mib = cls._available_system_memory_mib()
+        ):
+            replay.append("--no-repack")
 
         for name in (*cls._CPU_FALLBACK_MAIN_PLACEMENT_ENV_VARS, "GGML_BACKEND_PATH"):
             env.pop(name, None)
@@ -41410,6 +41613,27 @@ class LlamaCppBackend:
                 )
                 swa_full = _swa_full_from_args_or_env(extra_args)
 
+                _snapshot_slots = _snapshot_rollback_slot_cap(
+                    binary,
+                    self._architecture,
+                    _spec_canon,
+                    auto_drafter = self._architecture in _SNAPSHOT_ROLLBACK_ARCHS
+                    and (_auto_has_mtp() or bool(_trained_drafter_sidecar(model_path)[0])),
+                    extra_args = extra_args,
+                )
+                if _snapshot_slots is not None and n_parallel > _snapshot_slots:
+                    # The user's own --parallel comes after ours and wins.
+                    _own_slots = _extra_args_n_parallel(extra_args, {}) is not None
+                    logger.warning(
+                        "With a drafter, this llama.cpp build can stop when three or more chats run at once. "
+                        "%s Update llama.cpp to run more chats in parallel.",
+                        "Keeping --parallel from the custom arguments."
+                        if _own_slots
+                        else f"Reducing serving slots from {n_parallel} to {_snapshot_slots}.",
+                    )
+                    if not _own_slots:
+                        n_parallel = _snapshot_slots  # allow-slot-clamp: llama-server would abort
+
                 # Size from the emitted batch (floor max(slots, 2)), not the requested one.
                 def _ubatch_for_slots(slots: int) -> Optional[int]:
                     return _extra_args_n_ubatch(
@@ -41884,6 +42108,9 @@ class LlamaCppBackend:
                 _metal_full_offload_pinned = False
                 # --fit-target floor from the Metal wired headroom; 0 off Apple Silicon.
                 _metal_fit_target_floor_mib = 0.0
+                _metal_no_repack = False
+                _private_host_bytes = 0
+                _metal_too_large_notice: Optional[str] = None
                 # --fit-target headroom for a DSpark/DFlash sidecar the child's fitter cannot size.
                 _sidecar_fit_reserve_mib = 0
                 _sidecar_fit_reserve_eligible_mib = 0
@@ -47279,6 +47506,21 @@ class LlamaCppBackend:
                             _metal_fit_target_floor_mib = self._metal_fit_target_floor_mib()
                             if _metal_fit_target_floor_mib > 0:
                                 _metal_fit_target_floor_mib += _metal_media_wired_mib
+                        if not _paravirtual_cpu_forced and self._can_estimate_kv():
+                            _metal_need_mib = _apple_footprint_mib(
+                                effective_ctx, _fit_ctx_checkpoints
+                            )
+                            _metal_guard = self._metal_ram_guard(_metal_need_mib)
+                            if _metal_guard is not None:
+                                _metal_no_repack = _metal_guard[1]
+                                if not _caller_owns_budget:
+                                    _metal_fit_target_floor_mib = max(
+                                        _metal_fit_target_floor_mib, _metal_guard[0]
+                                    )
+                                if _metal_guard[2]:
+                                    _metal_too_large_notice = self._metal_too_large_message(
+                                        _metal_need_mib, self._total_system_memory_mib()
+                                    )
 
                         # The resident raise below needs an enumerated GPU, which Metal is not. The context is
                         # final here, so the larger compute buffers never shorten it.
@@ -50245,6 +50487,16 @@ class LlamaCppBackend:
                     )
                     if _ink_w1_host:
                         _fit_load_mode_kwargs["host_only_bytes"] += _ink_w1_host
+                    _private_host_bytes = sum(
+                        max(0, int(_fit_load_mode_kwargs.get(k) or 0))
+                        for k in (
+                            "kv_cache_bytes",
+                            "mtp_bytes",
+                            "host_only_bytes",
+                            "compute_buffer_flat",
+                            "compute_buffer_ctx",
+                        )
+                    )
                     _resident_inputs = max(0, _host_input_embd - _fit_lazy_bytes)
                     if _resident_inputs and _fit_load_mode_kwargs["model_size"]:
                         _fit_load_mode_kwargs["model_size"] = max(
@@ -51327,6 +51579,9 @@ class LlamaCppBackend:
                 # Vulkan and APU checks, which describe hardware this branch has ruled out.
                 if _metal_ctx_refusal:
                     raise RuntimeError(_metal_ctx_refusal)
+                if _metal_too_large_notice:
+                    self._prelaunch_load_notice = _metal_too_large_notice
+                    self._record_load_warning(_metal_too_large_notice)
                 self._record_load_warning(_metal_ctx_warning)
 
                 def _refuse_partial_fit(capped_only: bool) -> None:
@@ -52179,6 +52434,17 @@ class LlamaCppBackend:
                     if _sidecar_fit_reserve_mib and not server_caps.get("supports_fit_target"):
                         _sidecar_fit_reserve_mib = 0
                 cmd.extend(_integrity_flags)
+                # Ahead of the user's arguments, so their --repack still wins.
+                if (
+                    _metal_no_repack
+                    and server_caps.get("supports_no_repack")
+                    and not str(os.environ.get("LLAMA_ARG_REPACK") or "").strip()
+                ):
+                    cmd.append("--no-repack")
+                    logger.info(
+                        "Metal: this model does not fit in RAM, so the experts left on the CPU stay "
+                        "mapped from the file instead of being copied (--no-repack)."
+                    )
                 offload_overridden = _extra_args_set_any_flag(
                     extra_args, _GPU_OFFLOAD_OVERRIDE_FLAGS
                 )
@@ -54812,6 +55078,31 @@ class LlamaCppBackend:
                     self._record_memory_state(cmd, env)
                     _mem_policy_for_cmd = _snapshot_policy_for_cmd()
                 self._record_load_warning(_offload_msg)
+
+                if server_caps.get("supports_no_repack") and (
+                    _child_has_no_gpu
+                    or (
+                        _reachable_gpus
+                        and all(row[0] in _vulkan_igpu_ids for row in _reachable_gpus)
+                    )
+                ):
+                    _repack_room = self._available_system_memory_mib()
+                    if _repack_room is not None and not _child_has_no_gpu:
+                        _repack_room += _igpu_own_memory_mib(
+                            sum(int(row[1]) for row in _reachable_gpus),
+                            self._total_system_memory_mib(),
+                        )
+                    if _repack_copies_exceed_ram(
+                        cmd,
+                        env,
+                        avail_mib = _repack_room,
+                        other_bytes = _private_host_bytes,
+                    ):
+                        cmd = [*cmd, "--no-repack"]
+                        logger.info(
+                            "The weights kept on the CPU stay mapped from the file instead of being "
+                            "copied for faster kernels (--no-repack): the model would not fit in RAM."
+                        )
 
                 # Windows: the host-RAM advisory above loads anyway, but private host memory past
                 # the commit limit fails mid-load with no clean error, so refuse before the spawn.
@@ -70200,6 +70491,7 @@ _binary_scan.register(
         re.compile(re.escape(name.encode()) + b"\0")
         for name in (
             _INKLING2_CAUSAL_SEQS_ENV,
+            _RS_KEEP_OPEN_CELLS_ENV,
             _QSA_COMPACT_ALLFIT_ENV,
             _QSA_POOL_RESERVE_UNSHARED_ENV,
             _LM_UNION_ENV,

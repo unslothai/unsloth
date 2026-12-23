@@ -42,8 +42,8 @@ def _price_enabled() -> bool:
 
 
 def _device_free_bytes(device: Any) -> Optional[int]:
-    from .video_vae_untiled import _free_bytes
-    return _free_bytes(device)
+    from .video_vae_untiled import decode_free_bytes
+    return decode_free_bytes(device)
 
 
 def _hv15(vae: Any) -> bool:

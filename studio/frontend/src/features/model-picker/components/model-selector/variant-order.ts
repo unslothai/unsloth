@@ -33,6 +33,7 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
     cardGb,
     hostQuantLadder = false,
     repoId = null,
+    tablesStream = false,
   }: {
     fitOf: (sizeBytes: number) => GgufFitClass;
     anyBudget: boolean;
@@ -41,6 +42,7 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
     /** Image GGUFs on a CPU-only host or a Mac: start from the accuracy-first ladder (`hostImageQuantPick`). */
     hostQuantLadder?: boolean;
     repoId?: string | null;
+    tablesStream?: boolean;
   },
 ): Map<string, string> {
   const preferredByGroup = preferredGgufVariantByGroup(groups, defaultVariant);
@@ -57,6 +59,7 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
             fitOf,
             preferred,
             cardGb,
+            tablesStream,
           ) ?? preferred);
     if (pick) {
       recommended.set(group.key, pick.quant);
@@ -110,6 +113,7 @@ export function pickerOrderedGgufVariants<T extends OrderableVariant>(
     cardGb: number;
     hostQuantLadder?: boolean;
     repoId?: string | null;
+    tablesStream?: boolean;
   },
 ): { ordered: T[]; recommended: ReadonlySet<string> } {
   const groups = groupGgufVariantsForPicker(variants);
