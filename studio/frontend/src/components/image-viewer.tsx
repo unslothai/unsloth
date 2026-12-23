@@ -112,7 +112,7 @@ function RoundButton({
           <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-5" />
         </button>
       </TooltipTrigger>
-      {/* The viewer opens with its focused button's tooltip showing; the top layer, that tooltip gets Escape, not the dialog. */}
+      {/* An open tooltip is the top layer, so it gets Escape instead of the dialog. */}
       <TooltipContent
         side="bottom"
         className="tooltip-compact"
@@ -399,10 +399,11 @@ export function ImageViewer() {
           onOpenAutoFocus={() => {
             openerRef.current = document.activeElement as HTMLElement | null;
           }}
-          // Radix returns focus only to a Dialog.Trigger, and the viewer has none.
+          // Radix returns focus only to a Dialog.Trigger, and the viewer has none. A toast's action may have moved it already.
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            openerRef.current?.focus({ preventScroll: true });
+            if (document.activeElement === document.body)
+              openerRef.current?.focus({ preventScroll: true });
             openerRef.current = null;
           }}
           className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150"
