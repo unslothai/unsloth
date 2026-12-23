@@ -709,6 +709,13 @@ def _bare_encoder(transformer_module):
     return encoder
 
 
+def _lora_scaling(peft_model, adapter_name):
+    scaling = {n: getattr(m, "scaling", None) for n, m in peft_model.named_modules()}
+    return {
+        n: v[adapter_name] for n, v in scaling.items() if isinstance(v, dict) and adapter_name in v
+    }
+
+
 def _continue_from_adapter(get_peft_model):
     signature = inspect.signature(get_peft_model)
 
@@ -734,6 +741,7 @@ def _continue_from_adapter(get_peft_model):
                 _refuse_other_lora(f"{key} is {getattr(config, key, None)}, not {wanted[key]}")
         state = get_peft_model_state_dict(encoder, adapter_name = name)
         state = {k: v.detach().clone() for k, v in state.items()}
+        scaling = _lora_scaling(encoder, name)
         # The other initializers also rewrite the base.
         wanted["init_lora_weights"] = config.init_lora_weights = True
         _bare_encoder(model[0])
@@ -744,6 +752,8 @@ def _continue_from_adapter(get_peft_model):
                 _refuse_other_lora(
                     f"other modules are targeted, for example {sorted(set(fresh) ^ set(state))[:2]}"
                 )
+            if _lora_scaling(model[0].auto_model, model[0].auto_model.active_adapter) != scaling:
+                _refuse_other_lora("alpha_pattern scales some modules differently")
             set_peft_model_state_dict(model[0].auto_model, state)
         except BaseException:
             old = peft_get_peft_model(_bare_encoder(model[0]), config, adapter_name = name)

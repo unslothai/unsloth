@@ -211,6 +211,20 @@ def test_a_refused_get_peft_model_keeps_the_adapter(base_dir, tmp_path, other, e
     torch.testing.assert_close(_encode(_add_lora(model)), want, atol = 1e-5, rtol = 1e-5)
 
 
+def test_get_peft_model_compares_the_alpha_pattern(base_dir):
+    options = dict(r = 4, target_modules = ["query", "value"], lora_alpha = 8)
+    pattern = {"query": 32}
+    model = FastSentenceTransformer.get_peft_model(
+        _load(base_dir), alpha_pattern = pattern, **options
+    )
+    want = _encode(_fill(model))
+    with pytest.raises(TypeError, match = "alpha_pattern"):
+        FastSentenceTransformer.get_peft_model(model, **options)
+    torch.testing.assert_close(_encode(model), want, atol = 1e-5, rtol = 1e-5)
+    FastSentenceTransformer.get_peft_model(model, alpha_pattern = pattern, **options)
+    torch.testing.assert_close(_encode(model), want, atol = 1e-5, rtol = 1e-5)
+
+
 def test_get_peft_model_keeps_the_adapter_on_the_decoder_route(base_dir, monkeypatch):
     import peft
     from unsloth.models import sentence_transformer as module
