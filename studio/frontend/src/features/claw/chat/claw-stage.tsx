@@ -33,6 +33,8 @@ import { useClawView } from "./use-claw-view";
 
 export const CLAW_PANE_TOP =
   "pt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px)+1.75rem)]";
+const CLAW_GREETING_TOP =
+  "pt-[calc(var(--studio-content-top-inset,0px)+var(--studio-chat-header-height,48px)+var(--claw-identity-overhang)+var(--spacing)*6)]";
 
 export function ClawStage({
   threadId,
@@ -101,7 +103,7 @@ export function ClawStage({
               <ClawEmptyState />
             </>
           ) : (
-            <div className={cn("flex flex-1 flex-col items-center justify-between gap-6 px-4 pb-4", CLAW_PANE_TOP)}>
+            <div className={cn("flex flex-1 flex-col items-center justify-between gap-6 px-4 pb-4", CLAW_GREETING_TOP)}>
               <ClawGreeting running={false} intro={Boolean(status?.intro)} />
               <div className="w-full">
                 <ClawStoppedStand />
@@ -171,7 +173,7 @@ function ClawEmptyState(): ReactElement | null {
       ref={layer}
       className={cn(
         "absolute inset-x-0 top-0 bottom-[calc(140px*var(--ui-space-scale,1))] overflow-y-auto px-[calc(31px*var(--ui-space-scale,1))] pb-4 [scrollbar-width:none]! [&::-webkit-scrollbar]:hidden!",
-        CLAW_PANE_TOP,
+        CLAW_GREETING_TOP,
         dragging && "pointer-events-none",
       )}
       onDragEnter={() => setDragging(true)}

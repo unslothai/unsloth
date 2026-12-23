@@ -19,6 +19,7 @@ import {
   CLAW_BUBBLE_MAX,
   CLAW_FIRST_GAP,
   CLAW_GAP,
+  CLAW_THREAD_TOP,
   CLAW_USER_FILL,
   ClawAskBubble,
   ClawBubble,
@@ -2981,6 +2982,7 @@ export const Thread: FC<{
               hideComposer
                 ? "pt-4"
                 : "[--thread-header-offset:calc(var(--studio-content-top-inset,0px)-var(--studio-chat-scroller-top,0px)+var(--studio-chat-header-height,48px))] mt-[var(--studio-chat-scroller-top,0px)] pt-[var(--thread-header-offset)]",
+              inClawThread && CLAW_THREAD_TOP,
             )}
           />
           <GeneratedImageViewportOverlay
@@ -9954,6 +9956,7 @@ const AssistantMessage: FC = () => {
   const inClawThread = useInClawThread();
   const bubbles = useClawBubbles();
   const jobNotice = useIsClawJobNotice();
+  const clawOpening = useAuiState(({ message }) => inClawThread && message.index === 0);
   const replyRef = focusReveal.ref;
   useEffect(() => {
     if (replyRef.current) return observeReplyPaint(replyRef.current);
@@ -10044,7 +10047,7 @@ const AssistantMessage: FC = () => {
       <MessagePrimitive.Root
       className={cn(
         "group/assistant-message aui-assistant-message-root relative mx-auto min-w-0 w-full max-w-(--thread-content-max-width) text-ui-15p5 [font-weight:410] tracking-[0.01em] dark:tracking-[0.02em]",
-        bubbles ? "@container/bubbles" : "pt-0.5 pb-4",
+        bubbles ? "@container/bubbles" : clawOpening ? "pt-6 pb-4" : "pt-0.5 pb-4",
       )}
       data-role="assistant"
       data-claw-bubble-row={bubbles ? "" : undefined}
