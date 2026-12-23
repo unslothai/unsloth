@@ -191,6 +191,8 @@ class CharacterChatCreate(BaseModel):
     greetings: Optional[
         dict[Id, Annotated[list[LongText], Field(max_length = 2 * cards.MAX_GREETINGS + 1)]]
     ] = Field(default = None, max_length = db.MAX_CAST)
+    # Stores nothing: the reply carries the opening messages, scene and chat settings instead.
+    temporary: bool = False
 
 
 class SceneUpdate(BaseModel):
@@ -562,6 +564,7 @@ def create_character_chat(payload: CharacterChatCreate):
             settings = payload.settings.model_dump(exclude_none = True) if payload.settings else None,
             greetings = payload.greetings,
             reasoning_levels = payload.reasoningLevels,
+            temporary = payload.temporary,
         )
     except db.PersonaNotFound:
         raise HTTPException(status_code = 400, detail = _PERSONA_NOT_FOUND) from None
@@ -569,6 +572,8 @@ def create_character_chat(payload: CharacterChatCreate):
         raise HTTPException(status_code = 404, detail = _NOT_FOUND) from None
     except db.CharacterLimitReached as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from None
+    if payload.temporary:
+        return created
     return {**created, "scene": db.get_chat_scene(created["threadId"])}
 
 

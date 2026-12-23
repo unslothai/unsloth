@@ -49,6 +49,16 @@ test("edits group by path, not name, and a group keeps its id as newer steps joi
   for (const steps of [[first], [again, first], [other, again, first]]) assert.deepEqual(activity.groupActivity(steps).map(({ id }) => id), ["1"]);
 });
 
+test("a step that finishes changes only the newest chunk of the list, so the other rows are not drawn again", () => {
+  const steps = Array.from({ length: 45 }, (_, at) => ({ id: `${at}`, kind: at % 2 ? "python" : "search", subject: "x", state: "done" }) as const);
+  const chunks = (count: number) => activity.chunkFromOldest(activity.groupActivity(steps.slice(0, count).reverse()), 20);
+  const [before, after] = [chunks(44), chunks(45)];
+  assert.deepEqual([before, after].map((list) => list.map((chunk) => chunk.length)), [[4, 20, 20], [5, 20, 20]]);
+  assert.deepEqual(after.map((chunk, at) => activity.sameGroups(chunk, before[at])), [false, true, true]);
+  assert.deepEqual(after.flat().map(({ id }) => id), activity.groupActivity([...steps].reverse()).map(({ id }) => id));
+  assert.deepEqual([chunks(40).length, chunks(41).length, chunks(0).length], [2, 3, 0]);
+});
+
 test("a cancelled research run reads as stopped, and the approved call that started a run is not listed twice", () => {
   assert.deepEqual(["running", "completed", "failed", "cancelled"].map(activity.researchState), ["running", "done", "failed", "stopped"]);
   const research = tool("deep_research", { question: "llamas" }, "ok");
