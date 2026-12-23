@@ -3057,6 +3057,7 @@ type QueuedResolvedModelRuntime = {
   loadedContextLength: number | null;
   loadedIsGguf: boolean | null;
   loadedIsMlx: boolean | null;
+  loadedEngine: ChatRuntimeState["loadedEngine"];
   loadedIsMultimodal: boolean;
   modelCapabilities: QueuedModelCapabilities | null;
   sampling?: Partial<Pick<InferenceParams, RecommendedSamplingKey>>;
@@ -3246,6 +3247,7 @@ function queuedResolvedModelFromStore(
     loadedContextLength: state.loadedContextLength,
     loadedIsGguf: state.loadedIsGguf,
     loadedIsMlx: state.loadedIsMlx,
+    loadedEngine: state.loadedEngine,
     loadedIsMultimodal: state.loadedIsMultimodal,
     // Only model-owned keys: the user's and the chat's own values stay as the queued snapshot took them.
     sampling:
@@ -4897,6 +4899,7 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
             loadedContextLength: loadedContextFields(status).loadedContextLength,
             loadedIsGguf: loadedContextFields(status).loadedIsGguf,
             loadedIsMlx: loadedContextFields(status).loadedIsMlx,
+            loadedEngine: status.engine ?? "auto",
             loadedIsMultimodal: isMultimodalResponse(status),
             modelCapabilities: {
               isVision: status.is_vision ?? false,
@@ -5304,6 +5307,7 @@ export function createOpenAIStreamAdapter(
                 loadedContextLength: queuedEmptyModelRuntime.loadedContextLength,
                 loadedIsGguf: queuedEmptyModelRuntime.loadedIsGguf,
                 loadedIsMlx: queuedEmptyModelRuntime.loadedIsMlx,
+                loadedEngine: queuedEmptyModelRuntime.loadedEngine,
                 models: mergeQueuedModelCapabilities(
                   base.models,
                   queuedEmptyModelRuntime.checkpoint,
@@ -5621,6 +5625,7 @@ export function createOpenAIStreamAdapter(
                 queuedEmptyModelRuntime !== null
                   ? queuedEmptyModelRuntime.loadedIsMlx
                   : liveRuntime.loadedIsMlx,
+              loadedEngine: queuedEmptyModelRuntime?.loadedEngine ?? liveRuntime.loadedEngine,
               loadedIsMultimodal:
                 queuedEmptyModelRuntime?.loadedIsMultimodal ??
                 liveRuntime.loadedIsMultimodal,
