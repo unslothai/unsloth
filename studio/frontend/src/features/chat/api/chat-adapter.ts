@@ -332,6 +332,7 @@ import {
   providerSupportsFastMode,
 } from "../provider-capabilities";
 import { selectCodeToolNames } from "./code-tool-placement";
+import { connectAppTool } from "../utils/connect-app";
 import { skillToolNames } from "./skill-tools";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { noteMcpToolUse } from "../stores/plus-menu-prefs-store";
@@ -642,20 +643,20 @@ const EXTERNAL_ROUTING_REFUSALS: Record<
   { title: string; description: string; error: string }
 > = {
   "connections-disabled": {
-    title: "Connections are disabled.",
+    title: "Model providers are turned off.",
     description:
-      "Turn on Enable connections in Settings → Model providers to use hosted models.",
-    error: "Connections disabled.",
+      "Turn on Enable model providers in Settings → Model providers to use hosted models.",
+    error: "Model providers are turned off.",
   },
   "connection-missing": {
-    title: "Connection not found.",
+    title: "Provider not found.",
     description: "Open Settings → Model providers and add it again.",
-    error: "Connection not found.",
+    error: "Provider not found.",
   },
   "missing-api-key": {
-    title: "Missing API key for selected connection.",
+    title: "Missing API key for selected provider.",
     description: "Open Settings → Model providers and set the API key again.",
-    error: "Missing connection API key.",
+    error: "Missing provider API key.",
   },
 };
 
@@ -2646,6 +2647,7 @@ export async function buildLocalTokenCountExtras(
     skillsForTools(),
     codeToolsEnabled,
     userTexts(messages),
+    toolsEnabled || mcpEnabledForChat || ragOn,
   );
   const browserTools = browserAgentToolsForTurn();
   const computerTools = computerUseToolsForTurn();
@@ -2696,6 +2698,7 @@ export async function buildLocalTokenCountExtras(
       ...localMediaTools,
       ...taskListTools(codeToolsEnabled || browserTools.length > 0),
       ...askUserTool(rawMessages),
+      ...connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(messages)),
     ],
     mcp_enabled: mcpEnabledForChat,
     ...mcpServerScope(threadId, state.mcpChatServerIds),
@@ -5101,7 +5104,7 @@ async function deepResearchRunSettings(
       ) !== true)
   ) {
     throw new Error(
-      "Deep research requires a selected local model or a connection whose provider supports Unsloth tools.",
+      "Deep research requires a selected local model or a provider that supports Unsloth tools.",
     );
   }
   const reasoningRequested =
@@ -7544,6 +7547,7 @@ export function createOpenAIStreamAdapter(
             skillsForTools(),
             codeToolsEnabled,
             userTexts(outboundMessages),
+            toolsEnabled || mcpEnabledForChat || ragEnabled || projectRagEnabled,
           );
           if (externalSelection && externalProvider) {
             // Per-thread container reuse; empty falls back to container_auto. Anthropic has its own key.
@@ -7735,6 +7739,7 @@ export function createOpenAIStreamAdapter(
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
                       ...askUserTool(messages, !options.pairId && !queuedRunSettings),
+                      ...(options.pairId ? [] : connectAppTool(studioLocalCodeTools.length > 0 || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
                     ],
                     mcp_enabled: mcpEnabledForChat,
                     ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
@@ -7980,6 +7985,7 @@ export function createOpenAIStreamAdapter(
                     ...localMediaTools,
                     ...taskListTools(codeToolsEnabled || browserTools.length > 0),
                     ...askUserTool(messages, !options.pairId && !queuedRunSettings),
+                    ...(options.pairId ? [] : connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
                   ],
                   mcp_enabled: mcpEnabledForChat,
                   ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
@@ -9948,7 +9954,7 @@ export function createOpenAIStreamAdapter(
         ) {
           if (compactionFailure) {
             toast.warning("This chat was not compacted", {
-              description: `${COMPACTION_FAILURE_TEXT[compactionFailure]} Your message was sent with the full conversation. Try Compact again, or pick another compaction mode for this connection.`,
+              description: `${COMPACTION_FAILURE_TEXT[compactionFailure]} Your message was sent with the full conversation. Try Compact again, or pick another compaction mode for this provider.`,
               duration: 8000,
             });
           } else {
@@ -9956,7 +9962,7 @@ export function createOpenAIStreamAdapter(
               description: !isCloudForCompaction
                 ? "Compaction needs the conversation archive and the default checkpoint policy."
                 : externalProvider?.compactionMode === "rolling"
-                  ? "Drop oldest turns only drops turns once the chat is full. Pick Reset to latest turn or Summarize older turns for this connection to compact on demand."
+                  ? "Drop oldest turns only drops turns once the chat is full. Pick Reset to latest turn or Summarize older turns for this provider to compact on demand."
                   : externalProvider?.compactionMode === "checkpoint"
                     ? "Compaction needs the conversation archive and a model that can use Studio's tools."
                     : "There was nothing before your latest message to summarize.",

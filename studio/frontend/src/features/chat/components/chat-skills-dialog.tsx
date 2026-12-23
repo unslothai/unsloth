@@ -33,19 +33,29 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { isModEnter } from "@/features/settings/lib/keyboard-shortcuts";
+import { MarkdownPreview } from "@/components/markdown/markdown-preview";
+import { skillMentionText } from "@/components/assistant-ui/skill-mention-token";
+import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useT } from "@/i18n";
 import {
   ChevronLeftStandardIcon,
   ChevronRightStandardIcon,
 } from "@/lib/chevron-icons";
+import { useRevealLabel } from "@/features/library/reveal";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { FolderOpenIcon } from "@/lib/folder-icons";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
+  ArrowUpRight01Icon,
+  BubbleChatIcon,
   Cancel01Icon,
+  Copy01Icon,
   Download01Icon,
+  Edit03Icon,
   MoreHorizontalIcon,
   PlusSignIcon,
   Refresh01Icon,
@@ -54,6 +64,7 @@ import {
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useNavigate } from "@tanstack/react-router";
 import {
   type ChangeEvent,
   type ReactElement,
@@ -74,17 +85,33 @@ import {
   listSkills,
   saveSkillSource,
   setSkillEnabled,
+  showSkillFile,
   type SkillDraft,
   type SkillManifest,
   type SkillRecord,
   updateSkill,
   useSkillsCatalog,
 } from "../api/skills-api";
+import { noteRecentSkills } from "../api/recent-skills";
+import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 
 type EditDraft = { description: string; instructions: string };
 export type SkillsDialogView = { kind: "new" } | { kind: "skill"; key: string };
 
 const EMPTY_DRAFT: SkillDraft = { name: "", description: "", instructions: "" };
+
+export function SkillIcon({ className }: { className?: string }): ReactElement {
+  return (
+    <span
+      className={cn(
+        "flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-background text-muted-foreground dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]",
+        className,
+      )}
+    >
+      <HugeiconsIcon icon={Scroll01Icon} strokeWidth={1.75} className="size-5" />
+    </span>
+  );
+}
 
 // Shadowed rows share a name, so skills are keyed by source too.
 export const skillKey = (skill: SkillRecord) => `${skill.source}:${skill.name}`;
@@ -105,6 +132,7 @@ export function ChatSkillsDialog({
   onClose: () => void;
 }): ReactElement {
   const t = useT();
+  const navigate = useNavigate();
   const open = target !== null;
   const { skills, loading } = useSkillsCatalog();
   const [view, setView] = useState<SkillsDialogView>(target ?? { kind: "new" });
@@ -117,6 +145,7 @@ export function ChatSkillsDialog({
   // Bumped on catalog change so a stale read cannot land after it.
   const manifestGeneration = useRef(0);
   const [pending, setPending] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
   const [sourceDirty, setSourceDirty] = useState(false);
   const [creating, setCreating] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -131,6 +160,7 @@ export function ChatSkillsDialog({
       setView(target);
       setNewDraft(EMPTY_DRAFT);
       setDraft(null);
+      setEditing(false);
       setSourceDirty(false);
       setManifests(new Map());
       setConfirmingDelete(null);
@@ -192,6 +222,7 @@ export function ChatSkillsDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the catalog alone
   }, [skills]);
   const editable = selected !== null && isEditable(selected);
+  const reading = selected !== null && !broken && !editing;
   const newStarted =
     newDraft.name !== "" || newDraft.description !== "" || newDraft.instructions !== "";
   const dirty = view.kind === "new" ? newStarted : draft !== null || sourceDirty;
@@ -223,12 +254,37 @@ export function ChatSkillsDialog({
     setChanging(name);
     try {
       await setSkillEnabled(name, enabled);
+      return true;
     } catch (cause) {
       toast.error(t("skills.updateError"), { description: describe(cause) });
+      return false;
     } finally {
       setChanging(null);
     }
   };
+
+  async function showFile(name: string, action: "open" | "reveal") {
+    try {
+      await showSkillFile(name, action);
+    } catch (cause) {
+      toast.error(t("skills.openError"), { description: describe(cause) });
+    }
+  }
+
+  async function copyMarkdown(markdown: string) {
+    if (await copyToClipboard(markdown)) toast.success(t("settings.agents.copied"));
+    else toast.error(t("linkMenu.copyFailed"));
+  }
+
+  async function tryNow(skill: SkillRecord) {
+    if (!skill.enabled && !(await toggle(skill.name, true))) return;
+    const skillsSwitch = useSkillsSwitchStore.getState();
+    if (skillsSwitch.on === false) skillsSwitch.setOn(true);
+    noteRecentSkills([skill.name]);
+    onClose();
+    useSettingsDialogStore.getState().closeDialog();
+    void navigate({ to: "/chat", search: { q: skillMentionText("", skill.name) } });
+  }
 
   const editDraft = (patch: Partial<EditDraft>) => {
     if (!manifest) return;
@@ -257,6 +313,7 @@ export function ChatSkillsDialog({
         new Map(prev).set(name, { ...manifest, description, instructions }),
       );
       setDraft(null);
+      setEditing(false);
       toast.success(t("skills.saved", { name }));
     } catch (cause) {
       toast.error(t("skills.saveError"), { description: describe(cause) });
@@ -330,6 +387,33 @@ export function ChatSkillsDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="rounded-3xl shadow-border ring-0 max-sm:flex max-sm:flex-col max-sm:overflow-hidden sm:max-w-2xl">
+        {reading ? (
+          <SkillView
+            skill={selected}
+            path={manifest?.path ?? selected.path ?? null}
+            instructions={manifest?.instructions ?? null}
+            loading={readable && !manifest}
+            busy={busy || changing !== null}
+            exporting={exporting}
+            notice={
+              !selected.valid
+                ? (selected.error ?? t("skills.invalid"))
+                : selected.shadowed
+                  ? t("skills.shadowedBy", {
+                      source: selected.shadowed_by ? sourceLabel(selected.shadowed_by) : "",
+                    })
+                  : null
+            }
+            onToggle={(checked) => void toggle(selected.name, checked)}
+            onShowFile={readable ? (action) => void showFile(selected.name, action) : undefined}
+            onCopy={manifest ? () => void copyMarkdown(manifest.markdown) : undefined}
+            onEdit={editable && manifest ? () => setEditing(true) : undefined}
+            onExport={readable ? () => void exportSelected() : undefined}
+            onDelete={editable ? () => setConfirmingDelete(selected) : undefined}
+            onTry={readable && selected.user_invocable !== false ? () => void tryNow(selected) : undefined}
+          />
+        ) : (
+          <>
             <DialogHeader className="min-w-0 pr-8">
               <div className="flex min-w-0 items-center gap-2">
                 <DialogTitle className="truncate">
@@ -383,7 +467,6 @@ export function ChatSkillsDialog({
                   }
                   description={newDraft.description}
                   instructions={newDraft.instructions}
-                  readOnly={false}
                   disabled={creating}
                   onDescription={(value) => setNewDraft((prev) => ({ ...prev, description: value }))}
                   onInstructions={(value) =>
@@ -403,79 +486,19 @@ export function ChatSkillsDialog({
                   }}
                 />
               ) : selected ? (
-                readable && !manifest ? (
-                  <div className="flex justify-center p-10">
-                    <Spinner />
-                  </div>
-                ) : (
-                  <Editor
-                    formId="skill-edit-form"
-                    description={draft?.description ?? manifest?.description ?? selected.description}
-                    instructions={draft?.instructions ?? manifest?.instructions ?? ""}
-                    readOnly={!editable}
-                    disabled={pending === selected.name}
-                    notice={
-                      !selected.valid
-                        ? { tone: "error", text: selected.error ?? t("skills.invalid") }
-                        : selected.shadowed
-                          ? {
-                              tone: "muted",
-                              text: t("skills.shadowedBy", {
-                                source: selected.shadowed_by
-                                  ? sourceLabel(selected.shadowed_by)
-                                  : "",
-                              }),
-                            }
-                          : editable
-                            ? null
-                            : {
-                                tone: "muted",
-                                text: selected.linked
-                                  ? t("skills.readOnlyLinked")
-                                  : selected.source === "claude"
-                                    ? t("skills.readOnlyClaude")
-                                    : t("skills.readOnlyBundled"),
-                              }
-                    }
-                    onDescription={(value) => editDraft({ description: value })}
-                    onInstructions={(value) => editDraft({ instructions: value })}
-                    details={detailsOf(selected, t)}
-                    onSubmit={() => void save()}
-                  />
-                )
+                <Editor
+                  formId="skill-edit-form"
+                  description={draft?.description ?? manifest?.description ?? selected.description}
+                  instructions={draft?.instructions ?? manifest?.instructions ?? ""}
+                  disabled={pending === selected.name}
+                  onDescription={(value) => editDraft({ description: value })}
+                  onInstructions={(value) => editDraft({ instructions: value })}
+                  onSubmit={() => void save()}
+                />
               ) : null}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {selected ? (
-                <label className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Switch
-                    checked={selected.valid && !selected.shadowed && selected.enabled}
-                    disabled={
-                      !selected.valid ||
-                      selected.shadowed ||
-                      changing !== null
-                    }
-                    aria-label={t(selected.enabled ? "skills.disable" : "skills.enable", {
-                      name: selected.name,
-                    })}
-                    onCheckedChange={(checked) => void toggle(selected.name, checked)}
-                  />
-                  {t("skills.enabledLabel")}
-                </label>
-              ) : null}
-              <div className="ml-auto flex items-center gap-2">
-                {readable ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => void exportSelected()}
-                  >
-                    {exporting ? <Spinner /> : <HugeiconsIcon icon={Download01Icon} strokeWidth={2} />}
-                    {t("common.export")}
-                  </Button>
-                ) : null}
+            <div className="flex flex-wrap items-center justify-end gap-2">
                 {view.kind === "new" ? (
                   <>
                     <Button type="button" variant="ghost" disabled={creating} onClick={() => handleOpenChange(false)}>
@@ -502,34 +525,28 @@ export function ChatSkillsDialog({
                       {t("skills.save")}
                     </Button>
                   </>
-                ) : editable && selected ? (
+                ) : (
                   <>
                     <Button
                       type="button"
-                      variant="destructive"
+                      variant="ghost"
                       disabled={pending !== null}
-                      onClick={() => setConfirmingDelete(selected)}
-                      aria-label={t("skills.delete", { name: selected.name })}
-                      className="text-destructive hover:text-destructive"
+                      onClick={() => {
+                        setDraft(null);
+                        setEditing(false);
+                      }}
                     >
-                      {t("common.delete")}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={!dirty || pending !== null}
-                      onClick={() => setDraft(null)}
-                    >
-                      {t("skills.revert")}
+                      {t("common.cancel")}
                     </Button>
                     <Button type="submit" form="skill-edit-form" disabled={pending !== null || !canSave}>
                       {pending !== null ? <Spinner /> : null}
                       {t("skills.save")}
                     </Button>
                   </>
-                ) : null}
-              </div>
+                )}
             </div>
+          </>
+        )}
       </DialogContent>
 
       <AlertDialog
@@ -596,6 +613,198 @@ export function ChatSkillsDialog({
       </AlertDialog>
     </Dialog>
   );
+}
+
+function SkillView({
+  skill,
+  path,
+  instructions,
+  loading,
+  busy,
+  exporting,
+  notice,
+  onToggle,
+  onShowFile,
+  onCopy,
+  onEdit,
+  onExport,
+  onDelete,
+  onTry,
+}: {
+  skill: SkillRecord;
+  path: string | null;
+  instructions: string | null;
+  loading: boolean;
+  busy: boolean;
+  exporting: boolean;
+  notice: string | null;
+  onToggle: (enabled: boolean) => void;
+  onShowFile?: (action: "open" | "reveal") => void;
+  onCopy?: () => void;
+  onEdit?: () => void;
+  onExport?: () => void;
+  onDelete?: () => void;
+  onTry?: () => void;
+}): ReactElement {
+  const t = useT();
+  const usable = skill.valid && !skill.shadowed;
+  const on = usable && skill.enabled;
+  const details = detailsOf(skill, t);
+  const revealLabel = useRevealLabel();
+  return (
+    <>
+      <DialogHeader className="min-w-0 gap-4">
+        <div className="flex items-start justify-between pr-9">
+          <SkillIcon className="size-11" />
+          <div className="-mt-2.5 flex h-8 items-center gap-2">
+            <Switch
+              checked={on}
+              disabled={!usable || busy}
+              aria-label={t(skill.enabled ? "skills.disable" : "skills.enable", { name: skill.name })}
+              onCheckedChange={onToggle}
+            />
+            {onShowFile || onCopy || onEdit || onExport ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild={true}>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    disabled={busy}
+                    aria-label={`${t("library.menu.moreActions")} · ${skill.name}`}
+                  >
+                    {exporting ? <Spinner /> : <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} />}
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {onShowFile && revealLabel ? (
+                    <>
+                      <DropdownMenuItem onSelect={() => onShowFile("open")}>
+                        <HugeiconsIcon icon={ArrowUpRight01Icon} strokeWidth={1.75} />
+                        {t("shell.search.footer.open")}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => onShowFile("reveal")}>
+                        <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={1.75} />
+                        {revealLabel}
+                      </DropdownMenuItem>
+                    </>
+                  ) : null}
+                  {onCopy ? (
+                    <DropdownMenuItem onSelect={onCopy}>
+                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.75} />
+                      {t("skills.copyMarkdown")}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {onCopy && (onEdit || onExport) ? <DropdownMenuSeparator /> : null}
+                  {onEdit ? (
+                    <DropdownMenuItem onSelect={onEdit}>
+                      <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} />
+                      {t("settings.apiKeys.audioApi.edit")}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {onExport ? (
+                    <DropdownMenuItem onSelect={onExport}>
+                      <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} />
+                      {t("common.export")}
+                    </DropdownMenuItem>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
+          </div>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+            <DialogTitle className="min-w-0 text-xl [overflow-wrap:anywhere]">{skill.name}</DialogTitle>
+            {on ? null : <Badge variant="outline">{t("skills.off")}</Badge>}
+            {skill.user_invocable === false ? (
+              <Badge variant="outline" title={t("skills.agentOnlyHint")}>
+                {t("skills.agentOnly")}
+              </Badge>
+            ) : null}
+            <span className="text-xl text-muted-foreground">{t("skills.one")}</span>
+          </div>
+          <DialogDescription className="line-clamp-3 text-sm" title={skill.description}>
+            {skill.description}
+          </DialogDescription>
+        </div>
+      </DialogHeader>
+      {notice ? (
+        <p
+          className={cn(
+            "rounded-lg px-4 py-3 text-xs leading-relaxed",
+            skill.valid
+              ? "bg-muted/50 text-muted-foreground"
+              : "border border-destructive/30 bg-destructive/5 text-destructive",
+          )}
+        >
+          {notice}
+        </p>
+      ) : null}
+      {loading ? (
+        <div className="flex h-[min(26rem,46dvh)] items-center justify-center rounded-2xl border border-border bg-muted/60 dark:border-border/60 dark:bg-muted/20">
+          <Spinner />
+        </div>
+      ) : instructions === null ? null : (
+        <div className="flex h-[min(26rem,46dvh)] min-h-0 flex-col rounded-2xl border border-border bg-muted/60 py-3 pe-1.5 dark:border-border/60 dark:bg-muted/20 max-sm:h-auto max-sm:flex-1">
+          <MarkdownPreview
+            markdown={instructions}
+            inert={true}
+            className="min-h-0 max-h-none flex-1 rounded-none border-0 bg-transparent px-5 py-2 text-ui-13"
+          />
+        </div>
+      )}
+      {path || details.length > 0 ? (
+        <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
+          {path ? <span className="truncate font-mono" title={path}>{path}</span> : null}
+          {details.length > 0 ? (
+            <dl className="flex flex-wrap gap-x-6 gap-y-1">
+              {details.map(([label, value]) => (
+                <div key={label} className="flex min-w-0 gap-2">
+                  <dt className="shrink-0">{label}</dt>
+                  <dd className="truncate text-foreground">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+        </div>
+      ) : null}
+      {onDelete || onTry ? (
+        <div className="flex items-center justify-between gap-2">
+          {onDelete ? (
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={busy}
+              onClick={onDelete}
+              aria-label={t("skills.delete", { name: skill.name })}
+            >
+              {t("common.delete")}
+            </Button>
+          ) : (
+            <span className="text-xs text-muted-foreground">{readOnlyReason(skill, t)}</span>
+          )}
+          {onTry ? (
+            <Button
+              type="button"
+              disabled={busy}
+              onClick={onTry}
+              data-skill-try=""
+              className="bg-action text-background hover:bg-action hover:text-background hover:opacity-90"
+            >
+              <HugeiconsIcon icon={BubbleChatIcon} strokeWidth={2} data-icon="inline-start" />
+              {t("skills.tryNow")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function readOnlyReason(skill: SkillRecord, t: ReturnType<typeof useT>): string {
+  if (skill.linked) return t("skills.readOnlyLinked");
+  return skill.source === "claude" ? t("skills.readOnlyClaude") : t("skills.readOnlyBundled");
 }
 
 const BROKEN_FORM = "skill-source-form";
@@ -745,10 +954,7 @@ function Editor({
   nameField,
   description,
   instructions,
-  readOnly,
   disabled,
-  notice,
-  details,
   onDescription,
   onInstructions,
   onSubmit,
@@ -757,10 +963,7 @@ function Editor({
   nameField?: ReactNode;
   description: string;
   instructions: string;
-  readOnly: boolean;
   disabled: boolean;
-  notice?: { tone: "muted" | "error"; text: string } | null;
-  details?: Array<[string, string]>;
   onDescription: (value: string) => void;
   onInstructions: (value: string) => void;
   onSubmit: () => void;
@@ -772,37 +975,15 @@ function Editor({
       className="flex flex-col gap-4 py-1"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!readOnly) onSubmit();
+        onSubmit();
       }}
       onKeyDown={(event) => {
-        if (isModEnter(event) && !readOnly) {
+        if (isModEnter(event)) {
           event.preventDefault();
           onSubmit();
         }
       }}
     >
-      {notice ? (
-        <p
-          className={cn(
-            "rounded-lg px-4 py-3 text-xs leading-relaxed",
-            notice.tone === "error"
-              ? "border border-destructive/30 bg-destructive/5 text-destructive"
-              : "bg-muted/50 text-muted-foreground",
-          )}
-        >
-          {notice.text}
-        </p>
-      ) : null}
-      {details && details.length > 0 ? (
-        <dl className="flex flex-wrap gap-x-6 gap-y-1 text-xs">
-          {details.map(([label, value]) => (
-            <div key={label} className="flex min-w-0 gap-2">
-              <dt className="shrink-0 text-muted-foreground">{label}</dt>
-              <dd className="truncate">{value}</dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
       {nameField}
       <Field
         htmlFor={`${formId}-description`}
@@ -820,7 +1001,6 @@ function Editor({
             value={description}
             rows={2}
             maxLength={1024}
-            readOnly={readOnly}
             disabled={disabled}
             aria-label={t("skills.descriptionLabel")}
             placeholder={t("skills.descriptionPlaceholder")}
@@ -828,7 +1008,6 @@ function Editor({
             className={cn(
               SCROLL_FIELD_TEXTAREA,
               "max-h-[min(12rem,30vh)] min-h-[calc(3rem*var(--ui-space-scale,1))] overflow-y-auto leading-relaxed",
-              readOnly && "text-muted-foreground",
             )}
           />
         </ScrollField>
@@ -848,7 +1027,6 @@ function Editor({
             id={`${formId}-instructions`}
             value={instructions}
             fieldSizing="fixed"
-            readOnly={readOnly}
             disabled={disabled}
             spellCheck={false}
             aria-label={t("skills.instructionsLabel")}
@@ -857,7 +1035,6 @@ function Editor({
             className={cn(
               SCROLL_FIELD_TEXTAREA,
               "h-[min(13.5rem,29dvh)] min-h-22 font-mono text-ui-12 leading-relaxed md:text-ui-12",
-              readOnly && "text-muted-foreground",
             )}
           />
         </ScrollField>

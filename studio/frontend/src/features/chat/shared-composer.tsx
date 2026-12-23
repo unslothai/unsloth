@@ -2893,16 +2893,17 @@ export function SharedComposer({
     ...Object.keys(contextualRows).filter((key) => contextualRows[key].after === id),
   ];
   const connectors =
-    connectorsShown ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
+    connectorsShown && !search.pasting ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
   const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
     query,
     // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
     skillsSwitchOn && (supportsTools || !modelLoaded),
     supportsTools || !modelLoaded,
+    search.pasting,
   );
-  const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
+  const addSkillShown = !search.pasting && matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
   const groups = plusMenuGroups(plusOrder, { projectsLast: true })
-    .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter(rowShown) }))
+    .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter((key) => search.pasting ? key === "skillList" && skillMatches.length > 0 : rowShown(key)) }))
     .filter((group) => group.rows.length > 0);
   const sectionNode = (key: string) =>
     key === "connectedApps" ? (
@@ -2910,9 +2911,9 @@ export function SharedComposer({
     ) : (
       <>
         {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
-        <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} />
+        <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} pasting={search.pasting} />
         {addSkillShown ? (
-          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => openAppsPage({ add: true }))} />
+          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => openAppsPage({ add: true, tab: "skills" }))} />
         ) : null}
       </>
     );

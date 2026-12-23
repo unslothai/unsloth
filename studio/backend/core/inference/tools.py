@@ -100,6 +100,8 @@ from core.inference.mcp_client import (
     REFUSED_SERVER,
     StdioStderr,
     TOOL_CACHE_INVALIDATING_FIELDS,
+    restore_tools,
+    save_tools,
     UNREACHABLE_SERVER,
     _drop_forged_ui_sentinels,
     _session_log_id,
@@ -7263,6 +7265,7 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "read_skill",
         "deep_research",
         "ask_user",
+        "connect_app",
         "mcp_tool_search",
         "view_image",
         # Reads, waits for or stops only the python/terminal calls this chat already started.
@@ -7284,6 +7287,7 @@ def never_needs_approval(name: str) -> bool:
         "update_todos",
         "background_task",
         "ask_user",
+        "connect_app",
     }
 
 
@@ -14638,6 +14642,64 @@ ASK_USER_TOOL = {
 }
 
 
+CONNECT_APP_SHOWN = "Showed the user a card to connect"
+_CONNECT_APP_CONFIG_CHARS = 8000
+
+CONNECT_APP_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "connect_app",
+        "description": (
+            "Offer to connect an app or MCP server when the user asks for one. Shows the user a "
+            "card; nothing is added until they accept it. Never ask for or include a key, token "
+            "or password: the card asks for those privately."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "The app, such as Linear."},
+                "config": {
+                    "type": "string",
+                    "description": (
+                        "Its MCP address, command or JSON config, copied from its own guide. "
+                        "Leave out for a well-known app."
+                    ),
+                },
+                "reason": {"type": "string", "description": "One short line on what it is for."},
+            },
+            "required": ["name"],
+        },
+    },
+}
+
+
+def _connect_app_result(arguments: dict) -> str:
+    from core.inference.mcp_connectors import CONNECTORS
+    from core.inference.mcp_paste import parse_paste
+
+    name = " ".join(_well_formed(str(arguments.get("name") or "")).split())[:80]
+    config = str(arguments.get("config") or "").strip()
+    after = (
+        " Tell the user in one short sentence to check the card. Its tools are available from "
+        "their next message after they accept it."
+    )
+    if config:
+        if len(config) > _CONNECT_APP_CONFIG_CHARS:
+            return "Error: connect_app was given too much text. Pass only the server's own config."
+        entries, errors = parse_paste(config)
+        if not entries:
+            return f"Error: connect_app could not use that config. {' '.join(errors)}".strip()
+        return f"{CONNECT_APP_SHOWN} {name or entries[0].display_name}.{after}"
+    wanted = name.casefold()
+    known = next((c for c in CONNECTORS if wanted in (c.name.casefold(), c.id)), None)
+    if known is None:
+        return (
+            f"Error: {name or 'That app'} is not a built-in app. Find its MCP address or command "
+            "in its own documentation and pass it as config, or ask the user for it."
+        )
+    return f"{CONNECT_APP_SHOWN} {known.name} [{known.id}].{after}"
+
+
 def _well_formed(text: str) -> str:
     # A lone surrogate (half an emoji from an escaped JSON string) cannot be encoded as UTF-8.
     return re.sub("[\ud800-\udfff]", "\ufffd", text)
@@ -15077,11 +15139,96 @@ def _mcp_listing(listed: list[tuple[dict, list[dict], list[dict]]]) -> list[dict
     return listing[:1] + [by_name[name] for name in names]
 
 
+_MCP_READ_VERBS = frozenset(
+    "get fetch read show find search list check see look lookup open view query retrieve describe "
+    "summarize summarise summary any which".split()
+)
+_MCP_CHAT_WORDS = frozenset(
+    """
+again another answer back best better bit default detail details different else error example examples explain
+first give good great help idea in kind last less like long longer lot mean more multiple name need new next nice
+no not number ok okay old one ones only other part point previous question reason reply response result results
+right same second sentence short shorter single something specific specified step still sure test thank thanks
+thing things think third time times today tomorrow topic try two type use used user's using value version want way
+what's word words work works working write wrong yes yesterday
+""".split()
+)
+_MCP_POINTS_AT_APP = r"\b(?:in|on|from|to|into|via|using|my|our|the)\s+(?:my\s+|our\s+|the\s+)?"
+
+
+# "sort a list" asks for no listing.
+_MCP_AFTER_ARTICLE_RE = re.compile(r"\b(?:a|an|the|this|that)\s+\w+")
+
+
+def _mcp_verb_group(text: str) -> set[str]:
+    words = set(re.findall(r"[a-z]+", _MCP_AFTER_ARTICLE_RE.sub(" ", text)))
+    if words & {"schedule", "book", "draft"}:
+        words.add("create")
+    same = {v for w in words if w in _MCP_VERB_SYNONYMS for v in (*_MCP_VERB_SYNONYMS[w], w)}
+    return same | (_MCP_READ_VERBS if words & _MCP_READ_VERBS else set())
+
+
+def _mcp_clear_matches(specs: list[dict], query) -> list[str]:
+    """The ranked tools a message plainly asks for. Nobody asked for this search, so one shared word is not
+    enough ("what is 3+4?" is no reason to load GitHub): it takes two signs, such as a noun and a matching verb."""
+    ranked, exact = _mcp_ranked(specs, query)
+    if not ranked:
+        return []
+    from core.rag.store import _ARCHIVE_STOPWORDS, _TOKEN, _or_terms  # noqa: PLC0415
+
+    text = query[:_MCP_SEARCH_QUERY_CHARS].lower()
+    verbs = _mcp_verb_group(text)
+    has_id = bool(_MCP_SEARCH_ID_RE.search(text))
+    nouns = [
+        w
+        for w in dict.fromkeys(_TOKEN.findall(_MCP_SEARCH_ID_RE.sub(" ", text)))
+        if len(w) > 1
+        and w not in _ARCHIVE_STOPWORDS
+        and w not in _MCP_CHAT_WORDS
+        and w not in _MCP_READ_VERBS
+        and w not in _MCP_VERB_SYNONYMS
+    ][:80]
+    signs = dict.fromkeys(ranked, 0)
+    with _MCP_SEARCH_LOCK:
+        conn = _mcp_search_index(specs)
+        for noun in nouns:
+            term = _or_terms([noun])
+            if not term:
+                continue
+            named = {
+                r[0]
+                for r in conn.execute("SELECT rowid FROM tool_names WHERE name MATCH ?", (term,))
+            }
+            subject = {
+                r[0]
+                for r in conn.execute("SELECT rowid FROM tool_lead WHERE lead MATCH ?", (term,))
+            }
+            app = {
+                r[0] for r in conn.execute("SELECT rowid FROM tool_lead WHERE app MATCH ?", (term,))
+            }
+            pointed = bool(app) and bool(re.search(_MCP_POINTS_AT_APP + re.escape(noun), text))
+            for i in signs:
+                if i in app:
+                    signs[i] += 1 + pointed
+                elif i in named or i in subject:
+                    signs[i] += 1
+    chosen = []
+    for place, i in enumerate(ranked):
+        tool_words = set(
+            re.split(r"[_\-.\s]+", _mcp_raw_tool_name(specs[i]["function"]["name"]).casefold())
+        )
+        if place < exact or (signs[i] and signs[i] + bool(verbs & tool_words) + has_id >= 2):
+            chosen.append(specs[i]["function"]["name"])
+    return chosen[:_MCP_TOOL_PRELOAD]
+
+
 def _mcp_note_matches(specs: list[dict], by_name: dict, listed: list[str], ctx: int) -> None:
     box = _MCP_LISTING_MATCHES.get()
     if box is None or _mcp_thread_key() is None:
         return
-    best = [name for name in _mcp_best(specs) if name not in listed]
+    best = [
+        name for name in _mcp_clear_matches(specs, _MCP_LISTING_QUERY.get()) if name not in listed
+    ]
     # Gets only the room the listing, message and reply leave; else it ate the reply (#18529).
     room = (
         ctx
@@ -15122,6 +15269,7 @@ def mcp_match_exchange(messages: list[dict], tools) -> dict | None:
             query = _mcp_summary(_last_user_text(messages), _MCP_TOOL_SEARCH_SUMMARY_CHARS),
             text = _mcp_search_result(matches),
             sources = None,
+            provenance = {"auto": True},
         )
     return {**exchange, "names": names}
 
@@ -15277,6 +15425,13 @@ def _mcp_search_text(spec: dict) -> tuple[str, str, str]:
     return re.sub(r"[_\-.]+", " ", function["name"]), function.get("description") or "", param_text
 
 
+def _mcp_app_and_lead(description: str) -> tuple[str, str]:
+    app, _, rest = (
+        description.partition("] ") if description.startswith("[") else ("", "", description)
+    )
+    return app[1:], re.split(r"(?<=[.!?])\s", rest.strip(), maxsplit = 1)[0]
+
+
 def _mcp_search_index(specs: list[dict]) -> sqlite3.Connection:
     rows = [_mcp_search_text(spec) for spec in specs]
     digest = hashlib.sha256(json.dumps(rows).encode()).hexdigest()
@@ -15290,8 +15445,15 @@ def _mcp_search_index(specs: list[dict]) -> sqlite3.Connection:
     conn.execute(
         "CREATE VIRTUAL TABLE tool_text USING fts5(description, params, tokenize='porter unicode61')"
     )
+    conn.execute(
+        "CREATE VIRTUAL TABLE tool_lead USING fts5(app, lead, tokenize='porter unicode61')"
+    )
     from storage.rag_db import fts_text  # noqa: PLC0415
 
+    conn.executemany(
+        "INSERT INTO tool_lead(rowid, app, lead) VALUES (?, ?, ?)",
+        [(i, *map(fts_text, _mcp_app_and_lead(r[1]))) for i, r in enumerate(rows)],
+    )
     conn.executemany(
         "INSERT INTO tool_names(rowid, name) VALUES (?, ?)",
         [(i, fts_text(r[0])) for i, r in enumerate(rows)],
@@ -15884,6 +16046,7 @@ async def _discover_and_keep(server: dict, scheduled: bool = False) -> None:
         return
     if error is None:
         cache_tools(server["id"], payload)
+        save_tools(server, payload)
         return
     logger.warning(
         "MCP server '%s' (%s) discovery failed: %s",
@@ -15891,7 +16054,6 @@ async def _discover_and_keep(server: dict, scheduled: bool = False) -> None:
         _session_log_id(server["url"]),
         error,
     )
-    # Not cached, but a failure is recorded so a down server isn't re-probed during the cool-off.
     if not (scheduled and sign_in_required(error)):
         record_probe_failure(
             server["id"],
@@ -15952,6 +16114,9 @@ async def get_enabled_mcp_tools(
     servers = [s for s in servers if _mcp_server_allowed(s, include_stdio)]
     if not servers:
         return []
+
+    for server in servers:
+        restore_tools(server)
 
     # cool-off avoids blocking every send for the full probe timeout when a server is down. The in-process
     # Unsloth Studio row is re-listed every send, so tool toggles apply at once.
@@ -16583,6 +16748,8 @@ def execute_tool(
                 oauth_session = oauth_storage_kwargs(server).get("oauth_session"),
             )
         return fitted
+    if name == "connect_app":
+        return _connect_app_result(arguments if isinstance(arguments, dict) else {})
     if name == "ask_user":
         return _ask_user_result(arguments if isinstance(arguments, dict) else {})
     if name == "deep_research":
@@ -17091,6 +17258,7 @@ def build_synthetic_search_exchange(
     text: str,
     sources: list[dict] | None,
     id_digits: int = 12,
+    provenance: dict | None = None,
 ) -> dict:
     """Forced retrieval as tool exchange; sources None when replay cannot strip the source map."""
     import json as _json
@@ -17104,7 +17272,7 @@ def build_synthetic_search_exchange(
         else text + RAG_SOURCES_SENTINEL + _json.dumps(sources, ensure_ascii = False)
     )
     # Local and round-less: the client replays it as its own exchange.
-    provenance = {"source": "local"}
+    provenance = {"source": "local", **(provenance or {})}
     events = [
         {"type": "status", "text": f"{status_label}: {query[:60]}"},
         {
@@ -24370,8 +24538,12 @@ def _truncate(
             preview
             + (
                 f"\n\n... (truncated to {limit} chars for the model; {size} chars "
-                "total. The full output is not retained here; any files the code wrote "
-                "persist in the working directory.)"
+                "total. The full output is not retained here"
+                + (
+                    "; any files the code wrote persist in the working directory.)"
+                    if workdir
+                    else ". Ask for less at a time to see the rest.)"
+                )
             )
             + hint
         )

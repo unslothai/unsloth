@@ -23,7 +23,7 @@ under the `unslothai` GitHub organization with **Device Flow** enabled. Set
 `GITHUB_COPILOT_CLIENT_ID` in `backend/routes/github_copilot_auth.py` to the
 app's public Client ID. The regular Studio build includes this default. Device
 Flow uses the public ID alone. Until an ID is configured, the Copilot card is hidden
-from Connections (existing connections stay visible).
+from Model providers (existing ones stay visible).
 
 For local testing or a self-hosted override, set
 `UNSLOTH_GITHUB_COPILOT_CLIENT_ID` in the Studio backend environment to the

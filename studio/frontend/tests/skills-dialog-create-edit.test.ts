@@ -75,8 +75,8 @@ test("save and delete are offered only on skills the dialog can write", () => {
     /function isEditable\(skill: SkillRecord\): boolean \{\n\s*return skill\.valid && skill\.source === "agents" && !skill\.linked;/,
   );
   assert.match(DIALOG, /const editable = selected !== null && isEditable\(selected\);/);
-  assert.match(DIALOG, /readOnly=\{!editable\}/);
-  assert.match(DIALOG, /\) : editable && selected \? \([^]*?onClick=\{\(\) => setConfirmingDelete\(selected\)\}/);
+  assert.match(DIALOG, /onEdit=\{editable && manifest \? \(\) => setEditing\(true\) : undefined\}/);
+  assert.match(DIALOG, /onDelete=\{editable \? \(\) => setConfirmingDelete\(selected\) : undefined\}/);
   assert.match(
     DIALOG,
     /<AlertDialogAction\n\s*variant="destructive"\n\s*onClick=\{\(\) => \{\n\s*const skill = confirmingDelete;/,
@@ -124,9 +124,4 @@ test("the dialog guards writes and drafts, and reopens on what was asked for", (
     DIALOG,
     /if \(target !== seenTarget\) \{\n\s*setSeenTarget\(target\);\n\s*if \(target\) \{\n\s*setView\(target\);/,
   );
-});
-
-test("a skill that does not load can be repaired or deleted where it is", () => {
-  assert.match(DIALOG, /!selected\.valid && selected\.source === "agents" && !selected\.linked;/);
-  assert.match(DIALOG, /await deleteSkill\(skill\.name, !skill\.valid\);/);
 });

@@ -97,6 +97,7 @@ class ParsedMcpEntry:
     use_oauth: bool = False
     client_id: Optional[str] = None
     requires_secret: bool = False
+    client_secret: Optional[str] = None
     scopes: Optional[list[str]] = None
     oauth_resource: Optional[str] = None
     allowed_tools: Optional[list[str]] = None
@@ -119,7 +120,7 @@ def _take_inputs(spec: dict) -> tuple[dict, list[str]]:
             ]
             missing.extend(str(key) for key in asked)
             spec[field] = {
-                key: _INPUT_REFERENCE.sub("", value).strip() if key in asked else value
+                key: _INPUT_REFERENCE.sub("", value).lstrip() if key in asked else value
                 for key, value in values.items()
             }
     return spec, missing
@@ -294,6 +295,14 @@ def _parse_entry(
     if _has_null_value(headers_raw):
         return None, f"{label}: null header values are not supported by import."
     headers = _coerce_str_dict(headers_raw) if headers_raw else None
+    secret = next(
+        (
+            registration[k]
+            for k in ("clientSecret", "client_secret", "CLIENT_SECRET")
+            if registration.get(k)
+        ),
+        None,
+    )
     return ParsedMcpEntry(
         label,
         url,
@@ -304,9 +313,8 @@ def _parse_entry(
         client_id = client,
         scopes = scopes,
         oauth_resource = resource,
-        requires_secret = any(
-            registration.get(k) for k in ("clientSecret", "client_secret", "CLIENT_SECRET")
-        ),
+        requires_secret = secret is not None,
+        client_secret = secret,
         **filters,
     ), None
 

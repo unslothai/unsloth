@@ -5305,7 +5305,7 @@ def _selects_only_provider_hosted_tools(
         return False
     enabled = getattr(payload, "enabled_tools", None)
     if isinstance(enabled, list):
-        enabled = [name for name in enabled if name != "ask_user"]
+        enabled = [name for name in enabled if name not in {"ask_user", "connect_app"}]
     # None means every local tool; an empty list selects none. Neither is a hosted-tool request.
     if not enabled or not isinstance(enabled, list):
         return False
@@ -6635,6 +6635,11 @@ def _enabled_agent_skills() -> list[dict]:
     return [skill for skill in cached if skill_in_scope(skill["name"])]
 
 
+def _tool_policy_allows_cards() -> bool:
+    from state.tool_policy import get_tool_policy
+    return get_tool_policy() is not False
+
+
 _SKILL_WORD_RE = _re.compile(r"\bskills?\b", _re.IGNORECASE)
 
 
@@ -7342,6 +7347,14 @@ async def _select_request_tools(
         from state.tool_policy import get_tool_policy
         if get_tool_policy() is not False:
             tools = tools + [ASK_USER_TOOL]
+    if (
+        tools_on
+        and ui_events
+        and "connect_app" in (payload.enabled_tools or ())
+        and _tool_policy_allows_cards()
+    ):
+        from core.inference.tools import CONNECT_APP_TOOL
+        tools = tools + [CONNECT_APP_TOOL]
     delegated = _delegated_tool_names.get()
     if delegated is not None:
         tools = [tool for tool in tools if tool["function"]["name"] in delegated]

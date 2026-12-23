@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Whether a connected app's tool asks before it runs, as chosen per app and per tool."""
 
 from __future__ import annotations
 
@@ -62,7 +61,6 @@ def says_it_only_reads(raw_name: str, tool: Optional[Mapping[str, Any]]) -> bool
 
 
 def _asks_by_itself(row: Mapping[str, Any]) -> bool:
-    """Google's writes show their own card."""
     from core.inference.mcp_client import is_studio_decisions, is_studio_tools
     from core.inference.mcp_connectors import is_google
 

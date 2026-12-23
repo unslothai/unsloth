@@ -608,19 +608,14 @@ def test_reimporting_a_rotated_key_says_so_and_can_replace_it(tmp_path, monkeypa
     import asyncio
 
     from models.mcp_servers import McpServerImportRequest
-    import routes.mcp_servers as routes_mcp
-    from storage import mcp_servers_db
+    from routes.mcp_servers import import_mcp_servers
+    from storage import mcp_servers_db as db
 
-    monkeypatch.setattr(mcp_servers_db, "studio_db_path", lambda: tmp_path / "studio.db")
-    monkeypatch.setattr(mcp_servers_db, "_schema_ready", set())
-
-    def run(token, replace = False):
+    monkeypatch.setattr(db, "studio_db_path", lambda: tmp_path / "studio.db")
+    monkeypatch.setattr(db, "_schema_ready", set())
+    for token, replace, changed in (("old", False, []), ("new", False, ["gh"]), ("new", True, [])):
         config = {"mcpServers": {"gh": _bearer(token)}}
         request = McpServerImportRequest(config = config, replace = replace)
-        result = asyncio.run(routes_mcp.import_mcp_servers(request, current_subject = "u"))
-        return [s.display_name for s in result.created], result.changed, result.updated
-
-    assert run("old") == (["gh"], [], [])
-    assert run("new") == ([], ["gh"], [])
-    assert run("new", replace = True)[2] == ["gh"]
-    assert "new" in mcp_servers_db.list_servers()[0]["headers_json"]
+        result = asyncio.run(import_mcp_servers(request, current_subject = "u"))
+        assert result.changed == changed
+    assert result.updated == ["gh"] and "new" in db.list_servers()[0]["headers_json"]

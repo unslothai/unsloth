@@ -8,7 +8,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { decodeMcpStdioCommand, testMcpServer, updateMcpServer, type McpServerConfig } from "@/features/chat";
+import { SegmentedControl } from "@/components/segmented-control";
+import { createMcpServer, decodeMcpStdioCommand, testMcpServer, updateMcpServer, type McpServerConfig } from "@/features/chat";
 import { changedImageMappings } from "@/features/chat/api/mcp-image";
 import {
   DEFAULT_MCP_OAUTH_CALLBACK_HOST,
@@ -21,7 +22,7 @@ import { createMcpStdioSnapshot, resolveMcpStdioUrl, type McpStdioSnapshot } fro
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { SecretInput } from "./connector-connect";
 import { ConnectorError, FieldRow, SubpageHeader } from "./connector-layout";
 import { isLocalServer } from "./connector-model";
@@ -62,51 +63,73 @@ function RemoveRow({ label, disabled, onRemove }: { label: string; disabled: boo
   );
 }
 
-export function ServerForm({ server, onBack, onSaved }: {
-  server: McpServerConfig;
+export type ServerKind = "local" | "remote";
+
+export function ServerKindSwitch({ value, onChange }: { value: ServerKind; onChange: (value: ServerKind) => void }) {
+  const t = useT();
+  return (
+    <FieldRow label={t("settings.connectors.serverKind")}>
+      <SegmentedControl
+        value={value}
+        onValueChange={onChange}
+        ariaLabel={t("settings.connectors.serverKind")}
+        className="w-auto"
+        options={[
+          { value: "local", label: t("settings.connectors.kindLocal") },
+          { value: "remote", label: t("settings.connectors.kindRemote") },
+        ]}
+      />
+    </FieldRow>
+  );
+}
+
+export function ServerForm({ server, kindSwitch, onBack, onSaved }: {
+  server: McpServerConfig | null;
+  kindSwitch?: ReactNode;
   onBack: () => void;
   onSaved: (server: McpServerConfig) => void;
 }) {
   const t = useT();
-  const local = isLocalServer(server);
-  const saved = server.headers ?? {};
-  const [name, setName] = useState(server.display_name);
-  const [address, setAddress] = useState(local ? "" : server.url);
+  const local = !server || isLocalServer(server);
+  const saved = server?.headers ?? {};
+  const [name, setName] = useState(server?.display_name ?? "");
+  const [address, setAddress] = useState(local ? "" : (server?.url ?? ""));
   const [args, setArgs] = useState<Row[]>([]);
   const [snapshot, setSnapshot] = useState<McpStdioSnapshot | null>(null);
   const [folder, setFolder] = useState(saved[FOLDER_VARIABLE] ?? "");
   const [pairs, setPairs] = useState<Row[]>(() =>
     Object.entries(saved).filter(([key]) => key !== FOLDER_VARIABLE).map(([key, value]) => newRow(key, value)),
   );
-  const [useOauth, setUseOauth] = useState(server.use_oauth);
-  const [clientId, setClientId] = useState(server.oauth_client_id ?? "");
+  const [useOauth, setUseOauth] = useState(server?.use_oauth ?? false);
+  const [clientId, setClientId] = useState(server?.oauth_client_id ?? "");
   const [clientSecret, setClientSecret] = useState("");
   const [callbackHost, setCallbackHost] = useState<McpOauthCallbackHost>(
-    server.oauth_callback_host ?? DEFAULT_MCP_OAUTH_CALLBACK_HOST,
+    server?.oauth_callback_host ?? DEFAULT_MCP_OAUTH_CALLBACK_HOST,
   );
-  const [images, setImages] = useState<McpImageInputMapping[]>(server.image_input_mappings ?? []);
-  const [reading, setReading] = useState(local);
+  const [images, setImages] = useState<McpImageInputMapping[]>(server?.image_input_mappings ?? []);
+  const [reading, setReading] = useState(Boolean(server) && local);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [failedTest, setFailedTest] = useState(false);
   const [edited, setEdited] = useState(false);
 
+  const savedUrl = server?.url;
   useEffect(() => {
-    if (!local) return;
+    if (!local || !savedUrl) return;
     let stopped = false;
-    decodeMcpStdioCommand(server.url)
+    decodeMcpStdioCommand(savedUrl)
       .then((decoded) => {
         if (stopped) return;
         setAddress(decoded.command);
         setArgs((decoded.arguments ?? []).map((value) => newRow("", value)));
-        setSnapshot(createMcpStdioSnapshot(server.url, decoded.command, decoded.arguments ?? []));
+        setSnapshot(createMcpStdioSnapshot(savedUrl, decoded.command, decoded.arguments ?? []));
       })
       .catch((cause) => !stopped && setError(errorText(cause)))
       .finally(() => !stopped && setReading(false));
     return () => {
       stopped = true;
     };
-  }, [local, server.url]);
+  }, [local, savedUrl]);
 
   const busy = reading || saving;
   const change = <T,>(set: (value: T) => void) => (value: T) => {
@@ -119,6 +142,17 @@ export function ServerForm({ server, onBack, onSaved }: {
   const words = local
     ? { label: "Environment variables", add: "Add variable", key: "Variable name", value: "Variable value", remove: "Remove variable" }
     : { label: "Headers", add: "Add header", key: "Header name", value: "Header value", remove: "Remove header" };
+
+  // Guides print one line: "npx -y some-server". A path may hold spaces of its own, so only a bare name counts.
+  async function splitCommand() {
+    if (server || args.length > 0 || !/^[\w.-]+\s+\S/.test(address.trim())) return;
+    try {
+      const { command, arguments: rest } = await decodeMcpStdioCommand(address.trim());
+      setAddress(command);
+      setArgs((rest ?? []).map((value) => newRow("", value)));
+    } catch {
+    }
+  }
 
   async function save(untested: boolean) {
     setSaving(true);
@@ -135,13 +169,17 @@ export function ServerForm({ server, onBack, onSaved }: {
           : (await encodeMcpStdioCommand({ command: next.command, arguments: next.arguments })).url;
       }
       const oauth = local ? false : useOauth;
-      if (edited && !oauth && !untested) {
-        const probe = await testMcpServer({ url, headers: headers ?? undefined, serverId: server.id });
+      if ((edited || !server) && !oauth && !untested) {
+        const probe = await testMcpServer({ url, headers: headers ?? undefined, serverId: server?.id });
         if (!probe.ok) {
           setFailedTest(true);
           setError(probe.error ?? t("settings.connectors.failed"));
           return;
         }
+      }
+      if (!server) {
+        onSaved(await createMcpServer({ displayName: name.trim(), url, headers: headers ?? undefined }));
+        return;
       }
       onSaved(await updateMcpServer(server.id, {
         displayName: name.trim(),
@@ -165,8 +203,8 @@ export function ServerForm({ server, onBack, onSaved }: {
   }
 
   return (
-    <div className="@container -mt-3 flex shrink-0 flex-col gap-5 pb-6" data-server-form={server.id}>
-      <SubpageHeader onBack={onBack} parent={server.display_name} />
+    <div className="@container -mt-3 flex shrink-0 flex-col gap-5 pb-6" data-server-form={server?.id ?? "new"}>
+      <SubpageHeader onBack={onBack} parent={server?.display_name} />
       <form
         className="flex w-full max-w-[calc(640px*var(--ui-space-scale,1))] flex-col gap-5"
         aria-busy={busy}
@@ -175,16 +213,19 @@ export function ServerForm({ server, onBack, onSaved }: {
           if (!busy && name.trim() && address.trim()) void save(failedTest);
         }}
       >
-        <h1 className="font-heading text-xl font-semibold">{t("settings.connectors.allSettings")}</h1>
+        <h1 className="font-heading text-xl font-semibold">{t(server ? "settings.connectors.allSettings" : "settings.connectors.custom")}</h1>
         <FieldRow stacked id="server-name" label={t("settings.apiKeys.columnName")}>
           <Input id="server-name" value={name} disabled={busy} onChange={(event) => setName(event.target.value)} className="h-10 text-sm" />
         </FieldRow>
+        {kindSwitch}
         <FieldRow stacked id="server-address" label={local ? "Program" : "MCP URL"}>
           <Input
             id="server-address"
             value={address}
             disabled={busy}
             spellCheck={false}
+            placeholder={server ? undefined : "npx"}
+            onBlur={() => void splitCommand()}
             onChange={(event) => change(setAddress)(event.target.value)}
             className="h-10 font-mono text-sm"
           />
@@ -271,11 +312,11 @@ export function ServerForm({ server, onBack, onSaved }: {
               stacked
               id="server-client-secret"
               label={t("settings.connectors.secret")}
-              description={server.has_oauth_client_secret ? t("settings.connectors.saved") : undefined}
+              description={server?.has_oauth_client_secret ? t("settings.connectors.saved") : undefined}
             >
               <SecretInput id="server-client-secret" value={clientSecret} onChange={setClientSecret} />
             </FieldRow>
-            {server.oauth_flow !== "web" && (
+            {server?.oauth_flow !== "web" && (
               <FieldRow stacked id="server-callback" label="Sign-in returns to">
                 <Select value={callbackHost} onValueChange={(value) => setCallbackHost(value as McpOauthCallbackHost)}>
                   <SelectTrigger id="server-callback" className="h-10 w-full text-sm" disabled={busy}>
@@ -290,13 +331,15 @@ export function ServerForm({ server, onBack, onSaved }: {
             )}
           </>
         )}
-        <McpImageMappings
-          serverId={server.id}
-          value={images}
-          onChange={setImages}
-          disabled={busy}
-          connectionUnsaved={edited}
-        />
+        {server && (
+          <McpImageMappings
+            serverId={server.id}
+            value={images}
+            onChange={setImages}
+            disabled={busy}
+            connectionUnsaved={edited}
+          />
+        )}
         {error && <ConnectorError>{error}</ConnectorError>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" size="sm" onClick={onBack} disabled={saving}>
@@ -304,7 +347,7 @@ export function ServerForm({ server, onBack, onSaved }: {
           </Button>
           <Button type="submit" variant="primary" size="sm" disabled={busy || !name.trim() || !address.trim()}>
             {busy && <Spinner className="size-3.5" data-icon="inline-start" />}
-            {failedTest ? t("settings.connectors.saveAnyway") : t("common.save")}
+            {failedTest ? t("settings.connectors.saveAnyway") : server ? t("common.save") : t("settings.connectors.add")}
           </Button>
         </div>
       </form>

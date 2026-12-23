@@ -753,6 +753,7 @@ export { currentDictationEntryMode } from "./utils/dictation-entry";
 export {
   SKILL_MENTION_PATTERN,
   listSkills,
+  getSkillManifest,
   refreshSkillsCatalog,
   setSkillEnabled,
   settleSkillsForText,

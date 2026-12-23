@@ -24,7 +24,6 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
-import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -38,7 +37,7 @@ import {
   type SkillRecord,
   useSkillsCatalog,
 } from "../api/skills-api";
-import { skillKey } from "./chat-skills-dialog";
+import { SkillIcon, skillKey } from "./chat-skills-dialog";
 
 const SECTIONS: ReadonlyArray<SkillRecord["source"]> = ["agents", "claude", "bundled"];
 // `*` is the bulk-change sentinel because skill names cannot contain it.
@@ -85,11 +84,7 @@ export function SkillsSection({
     <section className="flex flex-col gap-3 pt-3" data-skills-section="" data-settings-label={t("skills.title")}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-heading text-lg font-medium text-foreground">{t("skills.title")}</h2>
-        <div className="flex items-center gap-1">
-          <Button type="button" variant="ghost" size="sm" onClick={onNew}>
-            <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
-            {t("skills.newSkill")}
-          </Button>
+        <div className="flex items-center">
           <DropdownMenu>
             <DropdownMenuTrigger asChild={true}>
               <Button
@@ -138,33 +133,29 @@ export function SkillsSection({
           {error}
         </div>
       ) : null}
-      {SECTIONS.map((source) => {
-        const rows = shown.filter((skill) => skill.source === source);
-        if (rows.length === 0) return null;
-        return (
-          <div key={source} className="flex flex-col gap-1">
-            <p className="text-xs text-muted-foreground">
-              {t(`skills.section${sectionSuffix(source)}`)}
-              <span className="text-muted-foreground/70"> · {t(`skills.section${sectionSuffix(source)}Hint`)}</span>
-            </p>
-            <div className="-mx-3 flex flex-col">
-              {rows.map((skill) => (
-                <SkillRow
-                  key={skillKey(skill)}
-                  skill={skill}
-                  changing={changing !== null}
-                  onOpen={() => onOpen(skill)}
-                  onToggle={(enabled) => void run(skill.name, () => setSkillEnabled(skill.name, enabled))}
-                />
-              ))}
-            </div>
-          </div>
-        );
-      })}
+      {shown.length > 0 ? (
+        <div className="-mx-3 flex flex-col">
+          {SECTIONS.flatMap((source) => shown.filter((skill) => skill.source === source)).map((skill) => (
+            <SkillRow
+              key={skillKey(skill)}
+              skill={skill}
+              changing={changing !== null}
+              onOpen={() => onOpen(skill)}
+              onToggle={(enabled) => void run(skill.name, () => setSkillEnabled(skill.name, enabled))}
+            />
+          ))}
+        </div>
+      ) : null}
       {!loading && shown.length === 0 && !error ? (
-        <p className="text-sm text-muted-foreground">
-          {query.trim() ? t("skills.noMatch", { query: query.trim() }) : t("skills.empty")}
-        </p>
+        <div className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted-foreground">
+          <p>{query.trim() ? t("skills.noMatch", { query: query.trim() }) : t("skills.empty")}</p>
+          {query.trim() ? null : (
+            <Button type="button" variant="outline" size="sm" onClick={onNew}>
+              <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
+              {t("skills.newSkill")}
+            </Button>
+          )}
+        </div>
       ) : null}
       <AlertDialog open={confirmingReset} onOpenChange={setConfirmingReset}>
         <AlertDialogContent>
@@ -190,7 +181,7 @@ export function SkillsSection({
   );
 }
 
-function sectionSuffix(source: SkillRecord["source"]): "Agents" | "Claude" | "Bundled" {
+function sourceSuffix(source: SkillRecord["source"]): "Agents" | "Claude" | "Bundled" {
   return source === "agents" ? "Agents" : source === "claude" ? "Claude" : "Bundled";
 }
 
@@ -207,11 +198,12 @@ function SkillRow({
 }): ReactElement {
   const t = useT();
   const usable = skill.valid && !skill.shadowed;
+  const on = usable && skill.enabled;
   const descriptionId = useId();
   return (
     <div
       className={cn(
-        "group pointer-events-none relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-10 gap-y-0.5 rounded-xl px-3 py-3 transition-colors hover:bg-muted/70 dark:hover:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]",
+        "pointer-events-none relative flex min-w-0 items-center gap-4 rounded-xl px-3 py-[calc(15px*var(--ui-space-scale,1))] transition-colors hover:bg-muted/70 dark:hover:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]",
         skill.shadowed && "opacity-60",
       )}
     >
@@ -223,39 +215,44 @@ function SkillRow({
         title={(skill.valid ? skill.description : skill.error) ?? undefined}
         className="pointer-events-auto absolute inset-0 cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       />
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="truncate font-medium text-ui-14">{skill.name}</span>
-        <HugeiconsIcon
-          icon={ChevronRightStandardIcon}
-          strokeWidth={2}
-          aria-hidden="true"
-          className="-ml-1 size-4 shrink-0 text-muted-foreground/50 transition-colors group-hover:text-foreground"
-        />
-        {skill.shadowed ? <Badge variant="secondary">{t("skills.shadowed")}</Badge> : null}
-        {skill.linked ? <Badge variant="outline">{t("skills.linked")}</Badge> : null}
-        {skill.user_invocable === false ? (
-          <Badge variant="outline" title={t("skills.agentOnlyHint")}>
-            {t("skills.agentOnly")}
-          </Badge>
-        ) : null}
-        {skill.valid ? null : <Badge variant="destructive">{t("skills.notWorking")}</Badge>}
+      <SkillIcon />
+      <div className="flex min-w-0 flex-1 flex-col gap-[calc(2px*var(--ui-space-scale,1))]">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className={cn("truncate text-ui-15 leading-ui-20 font-medium", on ? "text-foreground" : "text-muted-foreground")}>
+            {skill.name}
+          </span>
+          {skill.shadowed ? <Badge variant="secondary">{t("skills.shadowed")}</Badge> : null}
+          {skill.linked ? <Badge variant="outline">{t("skills.linked")}</Badge> : null}
+          {skill.user_invocable === false ? (
+            <Badge variant="outline" title={t("skills.agentOnlyHint")}>
+              {t("skills.agentOnly")}
+            </Badge>
+          ) : null}
+          {skill.valid ? null : <Badge variant="destructive">{t("skills.notWorking")}</Badge>}
+        </div>
+        <p
+          id={descriptionId}
+          className={cn(
+            "truncate text-sm leading-ui-20",
+            skill.valid ? "text-muted-foreground" : "text-destructive",
+          )}
+        >
+          {skill.valid ? skill.description : skill.error}
+        </p>
       </div>
+      <span
+        className="shrink-0 text-sm text-muted-foreground @max-[430px]:hidden"
+        title={t(`skills.section${sourceSuffix(skill.source)}Hint`)}
+      >
+        {t(`skills.source${sourceSuffix(skill.source)}`)}
+      </span>
       <Switch
-        className="pointer-events-auto self-start mt-[calc(var(--text-ui-14)*0.3865)] text-ui-14"
-        checked={usable && skill.enabled}
+        className="pointer-events-auto ms-4 shrink-0"
+        checked={on}
         disabled={!usable || changing}
         aria-label={t(skill.enabled ? "skills.disable" : "skills.enable", { name: skill.name })}
         onCheckedChange={onToggle}
       />
-      <p
-        id={descriptionId}
-        className={cn(
-          "line-clamp-2 text-ui-13",
-          skill.valid ? "text-muted-foreground" : "text-destructive",
-        )}
-      >
-        {skill.valid ? skill.description : skill.error}
-      </p>
     </div>
   );
 }

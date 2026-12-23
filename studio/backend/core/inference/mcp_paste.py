@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Turns whatever a README offers (a link, a command, JSON or TOML) into MCP server drafts."""
 
 from __future__ import annotations
 
@@ -165,6 +164,9 @@ def _ask_for_placeholders(entry: ParsedMcpEntry) -> ParsedMcpEntry:
             missing.append(key)
             headers[key] = "Bearer " if value.lower().startswith("bearer ") else ""
     entry.headers, entry.missing = headers or None, missing or None
+    secret = entry.client_secret
+    if not isinstance(secret, str) or "${" in secret or _PLACEHOLDER.search(secret):
+        entry.client_secret = None
     return entry
 
 

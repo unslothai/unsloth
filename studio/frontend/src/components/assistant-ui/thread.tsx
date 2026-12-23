@@ -125,6 +125,7 @@ import { plusMenuHintVisible } from "@/features/chat/plus-menu-hint-state";
 import { useOnboardingStore } from "@/features/onboarding/store";
 import { withToolConfirmation } from "@/components/assistant-ui/tool-confirmation-controls";
 import { ToolFallback } from "@/components/assistant-ui/tool-fallback";
+import { ConnectAppToolUI } from "@/components/assistant-ui/tool-ui-connect-app";
 import { AskUserToolUI } from "@/components/assistant-ui/tool-ui-ask-user";
 import { ToolGroup } from "@/components/assistant-ui/tool-group";
 import { CodeExecutionToolUI } from "@/components/assistant-ui/tool-ui-code-execution";
@@ -6718,7 +6719,7 @@ const Composer: FC<{
         event.preventDefault();
         clearStoredDraft();
         aui.composer().setText("");
-        openAppsPage();
+        openAppsPage({ tab: "skills" });
         return;
       }
       if (
@@ -8458,16 +8459,17 @@ const ComposerToolsMenu: FC<{
         panelNodes[key as PlusMenuItemId] != null &&
         shows(key);
   const connectors =
-    connectorsShown ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
+    connectorsShown && !search.pasting ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
   const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
     query,
     // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
     skillsSwitchOn && (supportsTools || !modelLoaded),
     supportsTools || !modelLoaded,
+    search.pasting,
   );
   const projectFiles = usePlusProjectFiles(search);
   const projectFileRows =
-    projectFiles.files.length > 0 ? (
+    projectFiles.files.length > 0 && !search.pasting ? (
       <PlusMenuGroup>
         {query ? null : <PlusMenuSection>{t("chatComposer.projectFiles")}</PlusMenuSection>}
         <PlusFileRows
@@ -8480,11 +8482,11 @@ const ComposerToolsMenu: FC<{
         />
       </PlusMenuGroup>
     ) : null;
-  const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
+  const addSkillShown = !search.pasting && matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
   const groups = plusMenuGroups(plusOrder, { projectsLast: !isNewChat })
     .map((group) => ({
       heading: group.heading,
-      rows: group.items.flatMap((id) => (id === "tools" ? [id, ...Object.keys(contextualRows)] : [id])).filter(rowShown),
+      rows: group.items.flatMap((id) => (id === "tools" ? [id, ...Object.keys(contextualRows)] : [id])).filter((key) => search.pasting ? key === "skillList" && skillMatches.length > 0 : rowShown(key)),
     }))
     .filter((group) => group.rows.length > 0);
   const sectionNode = (key: string) =>
@@ -8493,9 +8495,9 @@ const ComposerToolsMenu: FC<{
     ) : (
       <>
         {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
-        <PlusSkillRows skills={skillMatches} inputRef={inputRef} setText={setPlusText} />
+        <PlusSkillRows skills={skillMatches} inputRef={inputRef} setText={setPlusText} pasting={search.pasting} />
         {addSkillShown ? (
-          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => openAppsPage({ add: true }))} />
+          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => openAppsPage({ add: true, tab: "skills" }))} />
         ) : null}
       </>
     );
@@ -9565,6 +9567,7 @@ const ASSISTANT_PART_COMPONENTS = {
       generate_video: VideoGenerationToolUIConfirmable,
       render_html: RenderHtmlToolUIConfirmable,
       ask_user: AskUserToolUI,
+      connect_app: ConnectAppToolUI,
     },
     Fallback: ToolFallbackConfirmable,
   },

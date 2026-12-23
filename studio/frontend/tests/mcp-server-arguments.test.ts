@@ -157,15 +157,6 @@ test("a recipe split never overwrites arguments typed while it was pending", () 
   );
 });
 
-test("one form edits every setting, tests what changed and never splits a command itself", () => {
-  assert.match(SERVER_FORM, /decodeMcpStdioCommand\(server\.url\)/);
-  assert.match(SERVER_FORM, /resolveMcpStdioUrl\(address, args\.map/);
-  assert.match(SERVER_FORM, /next\.kind === "reuse"\s*\? next\.url\s*:/);
-  assert.match(SERVER_FORM, /if \(edited && !oauth && !untested\) \{\s*const probe = await testMcpServer/);
-  assert.doesNotMatch(SERVER_FORM, /address\.(?:split|join)\s*\(/);
-  assert.match(SERVER_FORM, /data-reload-snapshot-sensitive=\{true\}>\s*<SecretInput/);
-});
-
 test("composer applies new presets and keeps existing app choices local to the chat", () => {
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /updateMcpServer\(/);
   assert.match(
@@ -469,6 +460,7 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
     "api/mcp-servers-api.ts",
     "components/edit-project-dialog.tsx",
     "mcp-chat-selection.ts",
+    "mcp-tool-permission.ts",
     "runtime-provider.tsx",
   ]);
 
@@ -586,9 +578,11 @@ test("Unsloth Studio is the first preset, any loopback port, and never a custom 
   ];
   const studio = urls.map((u) => normalizeMcpUrl(u) === "studio:tools");
   assert.deepEqual(studio, [true, true, true, false, false, false]);
-  const presetThenFilter =
-    /const MCP_PRESETS: readonly McpPreset\[\] = \[\s*\{\s*id: "unsloth-studio",\s*displayName: "Unsloth",\s*url: UNSLOTH_STUDIO_TOOLS_MCP_URL,[\s\S]*const customServers = servers\.filter\([^;]*normalizeMcpUrl\(s\.url\) !== "studio:tools"/;
-  assert.match(MCP_COMPOSER_BUTTON, presetThenFilter);
+  assert.match(
+    readSrc("features/chat/mcp-presets.ts"),
+    /MCP_PRESETS: readonly McpPreset\[\] = \[\s*\{\s*id: "unsloth-studio",\s*displayName: "Unsloth",\s*url: UNSLOTH_STUDIO_TOOLS_MCP_URL,/,
+  );
+  assert.match(MCP_COMPOSER_BUTTON, /const customServers = servers\.filter\([^;]*normalizeMcpUrl\(s\.url\) !== "studio:tools"/);
 });
 
 test("an older Decision API settings response cannot replace a newer one", () => {

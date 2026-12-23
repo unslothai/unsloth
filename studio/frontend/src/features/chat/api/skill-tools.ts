@@ -13,11 +13,12 @@ export interface SkillToolEntry {
   user_invocable?: boolean | null;
 }
 
-// with Code off, only an @mention offers read_skill; create_skill stays gated by Code (#11671).
+// with every tool off, only an @mention offers read_skill; create_skill stays gated by Code (#11671).
 export function skillToolNames(
   skills: readonly SkillToolEntry[],
   codeToolsOn: boolean,
   userTexts: readonly string[],
+  otherToolsOn = false,
 ): string[] {
   const usableSkills = skills.filter(
     (skill) => skill.valid && !skill.shadowed && skill.enabled,
@@ -33,6 +34,7 @@ export function skillToolNames(
       .filter((skill) => skill.user_invocable !== false)
       .map((skill) => skill.name),
   );
+  if (otherToolsOn && usable.size > 0) return ["read_skill"];
   // earlier turns count because follow-ups must re-read SKILL.md contents that are not replayed.
   // do not mask code or quotes because frontend Markdown guesses can hide backend-literal mentions.
   const mentioned = userTexts.some((text) =>

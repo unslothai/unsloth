@@ -39,25 +39,18 @@ def app(tmp_path, monkeypatch):
     mcp_client.invalidate_tool_cache()
 
 
-def _asks(
-    tool,
-    mode = "auto",
-    server = "app1",
-    arguments = None,
-    **options,
-):
-    options = {"confirm_tool_calls": True, "bypass_permissions": False, **options}
-    name, risk = f"mcp__{server}__{tool}", is_high_risk_tool_call
+def _asks(tool, mode = "auto", server = "app1", arguments = None, bypass = False):  # fmt: skip
     return needs_tool_confirmation(
-        permission_mode = mode, name = name, arguments = arguments or {}, is_high_risk = risk, **options
+        permission_mode = mode,
+        name = f"mcp__{server}__{tool}",
+        arguments = arguments or {},
+        is_high_risk = is_high_risk_tool_call,
+        confirm_tool_calls = True,
+        bypass_permissions = bypass,
     )
 
 
-def _update(
-    server = "app1",
-    by_key = False,
-    **fields,
-):
+def _update(server = "app1", by_key = False, **fields):  # fmt: skip
     sent = McpServerUpdate(**fields)
     asyncio.run(routes_mcp.update_mcp_server(server, sent, current_subject = "u", via_api_key = by_key))
 
@@ -66,7 +59,7 @@ def test_by_default_only_reading_runs_without_asking():
     assert {tool: _asks(tool) for tool in ASKS} == {tool: asks for tool, (_, asks) in ASKS.items()}
     assert _asks("hf_whoami", arguments = {"path": "/Users/me/.ssh/id_rsa"}) is True
     assert _asks("list_issues", "ask") is True and _asks("send_email", "off") is False
-    assert _asks("send_email", bypass_permissions = True) is False
+    assert _asks("send_email", bypass = True) is False
 
 
 def test_choices_for_the_app_and_for_one_tool():
@@ -78,12 +71,16 @@ def test_choices_for_the_app_and_for_one_tool():
     assert saved_permissions(db.get_server("app1")) == {}
 
 
-def test_apps_with_their_own_approval_do_not_ask_twice():
+def test_apps_with_their_own_approval_do_not_ask_twice_and_managed_ones_do_ask():
     db.create_server("tools1", "Unsloth", f"http://127.0.0.1:8888{STUDIO_TOOLS_MCP_PATH}")
     assert _asks("update_status_page", server = "tools1") is False
     gmail = "https://gmailmcp.googleapis.com/mcp/v1"
     db.create_server("g1", "Gmail", gmail, connector_id = "gmail", use_oauth = True)
     assert _asks("create_draft", server = "g1") is False
+    db.create_server("b1", "Blender", "https://b.example/mcp", builtin_id = "blender")
+    assert _asks("delete_object", server = "blender") is True
+    _update("b1", tool_permissions = {"delete_object": "allow"})
+    assert _asks("delete_object", server = "blender") is False
 
 
 def test_an_api_key_cannot_loosen_a_choice_and_a_new_address_drops_allow():

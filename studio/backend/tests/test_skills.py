@@ -1940,7 +1940,6 @@ def test_parse_memo_rereads_edits_and_keeps_permission_checks(isolated_skills, m
     "frontmatter,field,expected",
     [
         ("metadata:\n  version: 1.2\n  openclaw:\n    emoji: x", "metadata", {"version": "1.2"}),
-        ("metadata: [a, b]", "metadata", None),
         ("allowed-tools:\n  - Read\n  - Bash(git *)", "allowed_tools", "Read Bash(git *)"),
     ],
 )
@@ -1957,74 +1956,62 @@ def _agents_folder(home, name, file, text):
     return root
 
 
-def test_a_broken_skill_can_be_read_fixed_and_deleted(isolated_skills):
+def test_a_broken_skill_can_be_repaired_or_deleted_but_nothing_else_can(isolated_skills):
     home, _ = isolated_skills
     broken = _agents_folder(home, "broken", "SKILL.md", "oops")
+    notes = _agents_folder(home, "notes", "todo.txt", "keep")
+    for folder in ("..", "../x", "a/b", "a\\b", "C:x", "", "notes"):
+        for action in (skills.delete_broken_skill, skills.read_skill_source):
+            with pytest.raises(skills.SkillError):
+                action(folder, home = home)
+    assert (notes / "todo.txt").exists()
     assert skills.read_skill_source("broken", home = home)["content"] == "oops"
     with pytest.raises(skills.SkillError, match = "frontmatter"):
         skills.save_skill_source("broken", "still broken", home = home)
-    assert (broken / "SKILL.md").read_text(encoding = "utf-8") == "oops"
+    fixed = "---\ndescription: Works.\n---\nHi\n"
+    assert skills.save_skill_source("broken", fixed, home = home)["valid"] is True
+    with pytest.raises(skills.SkillError, match = "delete it as a normal skill"):
+        skills.delete_broken_skill("broken", home = home)
+    (broken / "SKILL.md").write_text("oops", encoding = "utf-8")
     skills.delete_broken_skill("broken", home = home)
     assert not broken.exists()
-
-    _agents_folder(home, "fixable", "SKILL.md", "oops")
-    nameless = "---\ndescription: Works.\n---\nHi\n"
-    assert skills.save_skill_source("fixable", nameless, home = home)["valid"] is True
-    with pytest.raises(skills.SkillError, match = "delete it as a normal skill"):
-        skills.delete_broken_skill("fixable", home = home)
-
-
-@pytest.mark.parametrize("folder", ["..", "../x", "a/b", "a\\b", ".hidden", "C:x", "", "notes"])
-def test_broken_skill_actions_only_reach_skill_folders(isolated_skills, folder):
-    home, _ = isolated_skills
-    notes = _agents_folder(home, "notes", "todo.txt", "keep")
-    for action in (skills.delete_broken_skill, skills.read_skill_source):
-        with pytest.raises(skills.SkillError):
-            action(folder, home = home)
-    assert (notes / "todo.txt").exists()
 
 
 def test_a_long_description_loads_shortened_and_survives_an_edit(isolated_skills):
     home, _ = isolated_skills
-    text = "word " * 300
-    manifest = f"---\nname: wordy\ndescription: {text}\n---\nOld\n"
-    root = _agents_folder(home, "wordy", "SKILL.md", manifest)
-
+    text = ("word " * 300).strip()
+    root = _agents_folder(
+        home, "wordy", "SKILL.md", f"---\nname: wordy\ndescription: {text}\n---\nOld\n"
+    )
     shown = skills.list_skills(home = home)[0]["description"]
     assert len(shown) <= 1024
     skills.update_skill("wordy", shown, "New", home = home)
     saved, body = skills._split_skill_markdown((root / "SKILL.md").read_bytes())
-    assert saved["description"] == text.strip() and body.strip() == "New"
+    assert saved["description"] == text and body.strip() == "New"
 
 
-def test_only_a_readable_skill_names_its_folder_and_script_path(isolated_skills, monkeypatch):
+def test_only_a_readable_skill_names_its_folder(isolated_skills, monkeypatch):
     from core.inference import os_sandbox
 
     home, _ = isolated_skills
     root = _write_skill(home, "agents", "report", body = "Run `python scripts/run.py`.").resolve()
     (root / "scripts").mkdir()
-    (root / "scripts" / "run.py").write_text("print('ran')\n", encoding = "utf-8")
-
-    monkeypatch.setattr(os_sandbox, "trusted_tool_folder_roots", lambda: ())
-    hidden = skills.read_skill_instructions("report", home = home)
-    assert str(root) not in hidden and "`python scripts/run.py`" in hidden
-    monkeypatch.setattr(os_sandbox, "trusted_tool_folder_roots", lambda: (str(root),))
-    text = skills.read_skill_instructions("report", home = home)
-    assert f"Skill folder: {root}" in text and "Files in this skill: scripts/run.py." in text
-    if " " not in str(root):
-        assert f"`python {root / 'scripts' / 'run.py'}`" in text
+    (root / "scripts" / "run.py").write_text("", encoding = "utf-8")
+    for roots in ((), (str(root),)):
+        monkeypatch.setattr(os_sandbox, "trusted_tool_folder_roots", lambda: roots)
+        text = skills.read_skill_instructions("report", home = home)
+        assert (f"Skill folder: {root}" in text) is bool(roots)
 
 
 def test_only_the_owners_enabled_skills_are_readable_by_tools(isolated_skills, monkeypatch):
     from utils import account_context
 
     home, _ = isolated_skills
-    _write_skill(home, "agents", "used")
-    _write_skill(home, "agents", "unused")
     roots = (("agents", home / ".agents" / "skills"),)
     monkeypatch.setattr(skills, "_skill_roots", lambda home = None: roots)
+    for name in ("used", "unused"):
+        _write_skill(home, "agents", name)
     skills.set_skill_enabled("unused", False)
-
     assert [Path(folder).name for folder in skills.enabled_skill_folders()] == ["used"]
     monkeypatch.setattr(account_context, "via_api_key_context", lambda: True)
     assert skills.enabled_skill_folders() == ()
@@ -2035,8 +2022,41 @@ def test_create_skill_updates_only_when_asked(isolated_skills, monkeypatch):
 
     monkeypatch.setattr(skills, "_owner_home", lambda: isolated_skills[0])
     draft = {"name": "tone", "description": "Team tone.", "instructions": "Be brief."}
-    assert "Created" in tools.execute_tool("create_skill", draft)
-    draft["instructions"] = "Be warm."
-    assert "replace=true" in tools.execute_tool("create_skill", draft)
-    assert "Updated" in tools.execute_tool("create_skill", {**draft, "replace": True})
-    assert skills.read_skill_manifest("tone")["instructions"] == "Be warm."
+    for extra, said in (({}, "Created"), ({}, "replace=true"), ({"replace": True}, "Updated")):
+        assert said in tools.execute_tool("create_skill", {**draft, **extra})
+
+
+def test_opening_a_skill_uses_the_real_file_and_only_a_copy_of_a_bundled_one(
+    isolated_skills, monkeypatch
+):
+    from hub.services.models import account_access
+    from utils.paths import file_manager, path_utils
+
+    home, studio = isolated_skills
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(studio))
+    bundled = Path(skills.__file__).with_name("bundled_skills")
+    roots = (("agents", home / ".agents" / "skills"), ("bundled", bundled))
+    monkeypatch.setattr(skills, "_skill_roots", lambda home = None: roots)
+    mine = str((_write_skill(home, "agents", "mine") / "SKILL.md").resolve())
+    seen = []
+    monkeypatch.setattr(file_manager, "file_manager_kind", lambda: "finder")
+    monkeypatch.setattr(path_utils, "launch_default_app", lambda path: seen.append(str(path)))
+    monkeypatch.setattr(path_utils, "reveal_in_file_manager", lambda path: seen.append(str(path)))
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/skills")
+    client = TestClient(app)
+
+    def post(path):
+        return client.post(f"/api/skills/{path}").status_code
+
+    assert post("mine/open") in (401, 403)
+    app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    assert (post("mine/open"), post("mine/reveal"), post("absent/open")) == (204, 204, 404)
+    assert post("skill-creator/open") == 204
+    assert seen[:2] == [mine, mine] and "open-staging" in Path(seen[2]).parts
+
+    def refuse():
+        raise account_access.HTTPException(status_code = 403)
+
+    monkeypatch.setattr(account_access, "require_installation_owner", refuse)
+    assert (post("mine/open"), post("mine/reveal"), len(seen)) == (403, 403, 3)

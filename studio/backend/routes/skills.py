@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import subprocess
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
@@ -29,8 +30,10 @@ from core.inference.skills import (
     save_skill_source,
     set_all_skills_enabled,
     set_skill_enabled,
+    skill_file,
     update_skill,
 )
+from hub.services.models import account_access
 
 
 router = APIRouter()
@@ -59,6 +62,7 @@ class SkillRecord(BaseModel):
 
 class SkillManifest(SkillRecord):
     instructions: str
+    markdown: str
 
 
 class SkillEnabledRequest(BaseModel):
@@ -273,6 +277,42 @@ def export_skill_route(name: str, current_subject: str = Depends(get_current_sub
             "Cache-Control": "no-store",
         },
     )
+
+
+def _show_skill_file(name: str, action: Literal["open", "reveal"]) -> Response:
+    account_access.require_installation_owner()
+    from routes.library import _reveal
+    from utils.paths import path_utils
+    from utils.paths.file_manager import file_manager_kind
+
+    try:
+        path, source = skill_file(name)
+    except SkillError as exc:
+        raise _http_error(exc) from exc
+    if action == "reveal":
+        _reveal(path)
+        return Response(status_code = 204)
+    if file_manager_kind() is None:
+        raise HTTPException(status_code = 503, detail = "No desktop is available on this machine")
+    try:
+        if source == "bundled":
+            # A copy: an edit would change Unsloth's own files, and an update would drop it.
+            path_utils.open_in_default_app(path, path.parent)
+        else:
+            path_utils.launch_default_app(str(path))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        raise HTTPException(status_code = 500, detail = "Could not open the file") from exc
+    return Response(status_code = 204)
+
+
+@router.post("/{name}/open", status_code = 204, response_class = Response)
+def open_skill_file(name: str, current_subject: str = Depends(get_current_subject)) -> Response:
+    return _show_skill_file(name, "open")
+
+
+@router.post("/{name}/reveal", status_code = 204, response_class = Response)
+def reveal_skill_file(name: str, current_subject: str = Depends(get_current_subject)) -> Response:
+    return _show_skill_file(name, "reveal")
 
 
 @router.put("/{name}", response_model = SkillRecord)

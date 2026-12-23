@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from contextlib import aclosing, contextmanager
 from functools import cache, partial, wraps
 from typing import Any, Optional, get_type_hints
@@ -1180,7 +1181,7 @@ class McpSignInRequired(RuntimeError):
     def __init__(self, message: str = ""):
         super().__init__(
             message
-            or "Sign in to this app first: open Settings > Apps & skills and choose Sign in."
+            or "Sign in to this app first: open Settings > Apps & Skills and choose Sign in."
         )
 
 
@@ -1865,6 +1866,7 @@ def oauth_client_kwargs(row: dict) -> dict:
 
 
 _SESSION_IDLE_TTL = 300.0
+_STDIO_SESSION_IDLE_TTL = 3600.0
 _SESSION_REAP_INTERVAL = 30.0
 _STDIO_CONNECT_TIMEOUT = 60.0  # allows first-run `npx -y ...` package download
 _SESSION_CLOSE_TIMEOUT = 10.0
@@ -2161,12 +2163,20 @@ class _McpSession:
             self.loop.close()
 
     def connect(self, timeout: Optional[float], cancel_event) -> None:
+        saved = _saved_lists(self.url, self.headers) if is_stdio(self.url) else []
+
         async def _open():
             _SESSION_POSTS.set(self.posts)
             client = _client(self.url, self.headers, bool(self.oauth), **self.oauth)
             await client.__aenter__()
             # No await between: close() must see the client after a racing abort.
             self.client = client
+            if saved:
+                try:
+                    listed = await asyncio.wait_for(client.list_tools(), _SESSION_LIVENESS_TIMEOUT)
+                    _settle_saved_lists(saved, listed)
+                except Exception:  # noqa: BLE001
+                    logger.debug("MCP tools/list after connect failed", exc_info = True)
             # Discovery lists tools on another client: list here so the first call carries Mcp-Param-*.
             if not is_stdio(self.url) and _speaks_param_headers(client):
                 probe = getattr(client, "list_tools_mcp", None) or client.list_tools
@@ -2194,10 +2204,15 @@ class _McpSession:
                 return
             except (concurrent.futures.TimeoutError, asyncio.TimeoutError):
                 if future.done():
+                    _settle_saved_lists(saved, None)
                     raise  # the connect itself failed fast; don't wait out the window
                 if deadline is not None and time.monotonic() >= deadline:
                     _abort_future(future)
+                    _settle_saved_lists(saved, None)
                     raise _ConnectTimeout(window)
+            except Exception:
+                _settle_saved_lists(saved, None)
+                raise
 
     def is_connected(self) -> bool:
         client = self.client
@@ -2717,6 +2732,27 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child = _reset_after_fork)
 
 
+def _idle_ttl(url: str) -> float:
+    return _STDIO_SESSION_IDLE_TTL if is_stdio(url) else _SESSION_IDLE_TTL
+
+
+_restarted: "OrderedDict[tuple, None]" = OrderedDict()
+RESTARTED_NOTE = (
+    "[This server was restarted since its last call, so anything it kept open is gone.]\n"
+)
+
+
+def _note_restart(key: tuple, url: str) -> None:
+    if is_stdio(url):
+        _restarted[key] = None
+        while len(_restarted) > 256:
+            _restarted.popitem(last = False)
+
+
+def _take_restart(key: tuple) -> bool:
+    return _restarted.pop(key, False) is None
+
+
 def _reap_idle_sessions(now: Optional[float] = None) -> None:
     now = time.monotonic() if now is None else now
     with _mcp_sessions_lock:
@@ -2724,12 +2760,15 @@ def _reap_idle_sessions(now: Optional[float] = None) -> None:
             key
             for key, session in _mcp_sessions.items()
             if session.in_flight == 0
-            and (now - session.last_used >= _SESSION_IDLE_TTL or session.abandoned_overdue(now))
+            and (
+                now - session.last_used >= _idle_ttl(session.url) or session.abandoned_overdue(now)
+            )
         ]
         sessions = [_mcp_sessions.pop(key) for key in expired]
         for key in expired:
             _discard_key_lock(key)
-    for session in sessions:
+    for key, session in zip(expired, sessions):
+        _note_restart(key, session.url)
         logger.info("Closing idle MCP session: %s", _session_log_id(session.url))
         session.close()
 
@@ -2757,6 +2796,7 @@ class McpToolList(list):
     use_oauth: bool = False
     oauth_session: Optional[str] = None
     instructions: Optional[str] = None
+    saved_row: Optional[dict] = None
 
 
 def _capabilities(client) -> Any:
@@ -2849,7 +2889,6 @@ def _repair_tool_list(result: Any) -> None:
 
 
 def _accept_tools_without_a_schema() -> None:
-    """The SDK rejects the whole list over one bad tool; a changed SDK only loses the repair."""
     try:
         from mcp.client import session as sdk
         methods = sdk._methods
@@ -3094,6 +3133,81 @@ def cache_tools(server_id: str, tools: list[dict]) -> None:
         record_probe_failure(server_id, tools.use_oauth)
 
 
+def save_tools(server: dict, tools: Optional[list[dict]]) -> None:
+    from storage import mcp_servers_db
+
+    if not is_stdio(server["url"]) or server.get("builtin_id"):
+        return
+    if not getattr(tools, "complete", True):
+        return
+    saved = (
+        json.dumps(
+            {
+                "tools": list(tools),
+                "resources": getattr(tools, "resources", None),
+                "instructions": getattr(tools, "instructions", None),
+            },
+            default = str,
+        )
+        if tools
+        else None
+    )
+    try:
+        mcp_servers_db.save_tools(server, saved)
+    except Exception:  # noqa: BLE001
+        logger.debug("Could not save the tools of an MCP server", exc_info = True)
+
+
+def restore_tools(server: dict) -> bool:
+    from storage import mcp_servers_db
+
+    if (
+        not is_stdio(server["url"])
+        or server.get("builtin_id")
+        or get_cached_tools(server["id"]) is not None
+        or in_failure_cooloff(server["id"])
+    ):
+        return False
+    try:
+        saved = json.loads(mcp_servers_db.saved_tools(server) or "null")
+        if not saved:
+            return False
+        tools = McpToolList(saved["tools"])
+        tools.resources, tools.instructions = saved["resources"], saved["instructions"]
+    except Exception:  # noqa: BLE001
+        return False
+    tools.saved_row = server
+    cache_tools(server["id"], tools)
+    return True
+
+
+def _saved_lists(url: str, headers: Optional[dict]) -> list[McpToolList]:
+    with _tool_cache_lock:
+        return [
+            tools
+            for tools in _tool_cache.values()
+            if (row := getattr(tools, "saved_row", None))
+            and row["url"] == url
+            and _headers_key(parse_server_headers(row)) == _headers_key(headers)
+            and _tool_cache.get(_account_key(row["id"])) is tools
+        ]
+
+
+def _settle_saved_lists(lists: list[McpToolList], listed: Optional[list]) -> None:
+    for old in lists:
+        row, old.saved_row = old.saved_row, None
+        if listed is None:
+            invalidate_tool_cache(row["id"])
+            save_tools(row, None)
+            continue
+        fresh = McpToolList(tool.model_dump(exclude_none = True) for tool in listed)
+        fresh.resources, fresh.instructions = old.resources, old.instructions
+        with _tool_cache_lock:
+            if get_cached_tools(row["id"]) is old:
+                cache_tools(row["id"], fresh)
+                save_tools(row, fresh)
+
+
 def commit_tool_refresh(server: dict, result: list[dict] | McpAccessRefused) -> None:
     """Commit a background result only while its connection is still current."""
     from storage import mcp_servers_db
@@ -3170,7 +3284,7 @@ def tools_stale(server_id: str, url: str = "") -> bool:
     fetched = _tool_cached_at.get(_account_key(server_id))
     return fetched is not None and (
         time.monotonic() - fetched > TOOL_REFRESH_SECONDS
-        or _tools_changed_at.get(_transport_key(url), 0.0) > fetched
+        or _tools_changed_at.get(_transport_key(url), float("-inf")) >= fetched
     )
 
 
@@ -3729,6 +3843,29 @@ async def _enqueued(tracker: _PostTracker, slot: _PostSlot, call) -> Any:
     raise McpAccessRefused(refused[0])
 
 
+_RESTARTED: contextvars.ContextVar[bool] = contextvars.ContextVar("_RESTARTED", default = False)
+OUTCOME_UNKNOWN = (
+    "It had already been sent, so it may have taken effect. Check before calling it again."
+)
+
+
+def _mark_sent(exc: Optional[BaseException]) -> None:
+    if exc is not None:
+        exc._studio_sent = True
+
+
+def _after_sending(exc: BaseException) -> str:
+    return f". {OUTCOME_UNKNOWN}" if getattr(exc, "_studio_sent", False) else ""
+
+
+def _call_failure(exc: BaseException, url: str) -> str:
+    if _is_tool_error(exc) or _is_protocol_error(exc) or not getattr(exc, "_studio_sent", False):
+        return str(exc)
+    if is_stdio(url) and str(exc).strip() == "Connection closed":
+        return "the server stopped during the call"
+    return connection_error_detail(exc, url).rstrip(". ")
+
+
 def _call_session_tool(
     url: str,
     headers: Optional[dict],
@@ -3810,6 +3947,8 @@ def _call_session_tool(
             elif _transport_dead(session):
                 # Dead BEFORE dispatch: no request was sent, so reconnect + retry.
                 discard_session = True
+                if not ephemeral:
+                    _note_restart(key, url)
                 if attempt == 0:
                     retry = True
                 else:
@@ -3852,12 +3991,16 @@ def _call_session_tool(
                 out = session.run(coro, rem)
                 # A completed round trip proves the transport better than a probe, so it resets the idle clock.
                 session.proved_at = time.monotonic()
+                if out is not None and not ephemeral and _take_restart(key):
+                    _RESTARTED.set(True)
                 return out
         except (_MCPCancelled, asyncio.TimeoutError):
             # Keep the session so Stop doesn't destroy server state; reuse is gated on a live probe.
             session.dirty = True
-            if not ephemeral and slot is not None:
-                session.note_abandoned(slot)
+            if slot is not None:
+                _mark_sent(sys.exc_info()[1])
+                if not ephemeral:
+                    session.note_abandoned(slot)
             raise
         except _SessionWedged:
             discard_session = True
@@ -3881,6 +4024,10 @@ def _call_session_tool(
                 session.dirty = True
             elif not _is_tool_error(exc):
                 discard_session = True
+                if slot is not None:
+                    _mark_sent(exc)
+                    if not ephemeral:
+                        _note_restart(key, url)
             if not retry:
                 raise
         finally:
@@ -3957,7 +4104,12 @@ def call_tool_sync(
             if config_check is not None and not config_check():
                 raise RuntimeError("MCP server was updated or removed while connecting")
             # raise_on_error=False so an is_error result keeps its image content.
-            result = await _call_tool_with_param_headers(client, name, args, config_check)
+            try:
+                result = await _call_tool_with_param_headers(client, name, args, config_check)
+            except Exception as exc:
+                if not _is_tool_error(exc) and not _is_protocol_error(exc):
+                    _mark_sent(exc)
+                raise
             # Drive relevance search can repeat the previous page's tail: refill once at the same cursor.
             size = args.get("pageSize") if seen and not args.get("orderBy") else None
             if type(size) is int and size > 0:
@@ -3983,6 +4135,7 @@ def call_tool_sync(
             return result
 
     refused = watch_refusals()
+    _RESTARTED.set(False)
     try:
         pooled_oauth = use_oauth and _poolable_oauth(oauth)
         if is_stdio(url) or (scope and (not use_oauth or pooled_oauth)):
@@ -4006,9 +4159,9 @@ def call_tool_sync(
         # Report the window that expired: for stdio the cold-start cap, not the larger caller timeout.
         suffix = f" after {round(exc.window, 1):g}s" if exc.window is not None else ""
         return f"Error: MCP tool '{name}' timed out connecting{suffix}"
-    except asyncio.TimeoutError:
+    except asyncio.TimeoutError as exc:
         suffix = f" after {timeout:g}s" if timeout is not None else ""
-        return f"Error: MCP tool '{name}' timed out{suffix}"
+        return f"Error: MCP tool '{name}' timed out{suffix}{_after_sending(exc)}"
     except Exception as exc:
         _hide_address(exc, url)
         if (needs_sign_in := sign_in_required(exc)) is not None:
@@ -4026,11 +4179,13 @@ def call_tool_sync(
                 f"{REFUSED_ADVICE}"
             )
         logger.exception("MCP call_tool failed for %s: %s", name, exc)
-        return f"Error: MCP tool '{name}' failed: {exc}"
+        return f"Error: MCP tool '{name}' failed: {_call_failure(exc, url)}{_after_sending(exc)}"
 
     body = _flatten_result(result, ui_resource_uri)
     if getattr(result, "is_error", False) or body.startswith("Error:"):
         return body
+    if _RESTARTED.get():
+        body = RESTARTED_NOTE + body
     return describe_search_page(
         url, name, getattr(result, "structured_content", None), body, page_scope, seen
     )

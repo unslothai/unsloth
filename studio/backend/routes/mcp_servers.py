@@ -40,6 +40,8 @@ from core.inference.mcp_client import (
     DEFAULT_OAUTH_CALLBACK_HOST,
     MCP_RESOURCE_TOOL,
     TOOL_CACHE_INVALIDATING_FIELDS,
+    restore_tools,
+    save_tools,
     UI_RESOURCE_SCHEME,
     McpAccessRefused,
     StdioStderr,
@@ -86,6 +88,7 @@ from core.inference.mcp_client import (
 from core.inference import mcp_connectors, mcp_local_configs, mcp_paste
 from core.inference.mcp_permissions import (
     ALLOW,
+    EVERY_TOOL,
     may_change_something,
     permissions_json,
     saved_permissions,
@@ -763,8 +766,10 @@ async def create_mcp_server(
         raise HTTPException(status_code = 400, detail = "Use web sign-in for catalog connectors")
     if payload.slack_permissions is not None and connector_id != "slack":
         raise HTTPException(status_code = 400, detail = "Slack permissions require a Slack connector")
-    if use_oauth and client_id and not client_secret and mcp_connectors.is_google(connector_id):
-        client_secret = mcp_connectors.saved_google_secret(client_id, mcp_servers_db.list_servers())
+    if use_oauth and client_id and not client_secret and connector_id:
+        client_secret = mcp_connectors.saved_client_secret(
+            connector_id, client_id, mcp_servers_db.list_servers()
+        )
 
     if payload.pending_setup:
         if not use_oauth or payload.oauth_flow != OAUTH_FLOW_WEB:
@@ -776,6 +781,9 @@ async def create_mcp_server(
         display_name = display_name,
         pending_setup = ("on" if payload.is_enabled else "off") if payload.pending_setup else None,
         disabled_tools_json = _disabled_tools_json(payload.disabled_tools),
+        allowed_tools_json = json.dumps(payload.allowed_tools)
+        if payload.allowed_tools is not None
+        else None,
         url = url,
         headers_json = json.dumps(headers) if headers else None,
         is_enabled = payload.is_enabled and not payload.pending_setup,
@@ -907,7 +915,8 @@ def _validated_edits(
         changes["headers_json"] = json.dumps(restored)
     if old.get("builtin_id"):
         _require_managed_access(via_api_key, no_credential)
-        if payload.model_fields_set != {"is_enabled"} or payload.is_enabled is not False:
+        turned_off = payload.model_fields_set == {"is_enabled"} and payload.is_enabled is False
+        if not turned_off and payload.model_fields_set != {"tool_permissions"}:
             raise HTTPException(
                 status_code = 400,
                 detail = "Use the managed integration setup to configure or enable this server.",
@@ -1072,6 +1081,48 @@ async def delete_mcp_server(
     await _close_server_sessions(old)
 
 
+async def _forget_app_data(server: dict) -> None:
+    saved = saved_permissions(server)
+    # An approval card's "Always allow" is saved as that tool's permission.
+    kept = {tool: choice for tool, choice in saved.items() if choice != ALLOW or tool == EVERY_TOOL}
+    if kept != saved:
+        mcp_servers_db.update_server(
+            server["id"], {"tool_permissions_json": permissions_json(kept)}
+        )
+    mcp_servers_db.save_tools(server, None)
+    invalidate_tool_cache(server["id"])
+    await _close_server_sessions(server)
+
+
+def _only_from_the_app(via_api_key: bool) -> None:
+    if via_api_key:
+        raise HTTPException(status_code = 403, detail = "Clear app data in the Unsloth app itself.")
+
+
+@router.post("/clear-data", status_code = 204)
+@serialize_mcp_server_mutation
+async def clear_all_mcp_data(
+    current_subject: str = Depends(get_current_subject), via_api_key: ViaApiKey = False
+):
+    _only_from_the_app(via_api_key)
+    for server in mcp_servers_db.list_servers():
+        await _forget_app_data(server)
+
+
+@router.post("/{server_id}/clear-data", status_code = 204)
+@serialize_mcp_server_mutation
+async def clear_mcp_server_data(
+    server_id: str,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+):
+    _only_from_the_app(via_api_key)
+    server = mcp_servers_db.get_server(server_id)
+    if not server:
+        raise HTTPException(status_code = 404, detail = "MCP server not found")
+    await _forget_app_data(server)
+
+
 def _tool_summary(tool: dict) -> dict:
     notes = tool.get("annotations")
     notes = notes if isinstance(notes, dict) else {}
@@ -1099,6 +1150,7 @@ def list_mcp_server_tools(
         raise HTTPException(status_code = 404, detail = "MCP server not found")
     if is_stdio(server["url"]):
         require_ui_session_for_local_commands(via_api_key)
+    restore_tools(server)
     tools = get_cached_tools(server_id)
     if tools is None:
         raise HTTPException(status_code = 409, detail = "Refresh this server's tools first")
@@ -1193,6 +1245,7 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
         current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
     ):
         cache_tools(server_id, tools)
+        save_tools(server, tools)
     allowed = allowed_tool_names(server)
     return McpServerProbeResult(
         ok = True,
@@ -1626,7 +1679,6 @@ def parse_pasted_text(
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
 ):
-    """What a pasted link, command or config would add. Nothing is saved, run or contacted."""
     env = os.environ if _may_read_this_computer(via_api_key, no_credential) else None
     drafts, errors = mcp_paste.parse_paste(payload.text, env)
     taken = {(row["display_name"], row["url"]) for row in mcp_servers_db.list_servers()}
@@ -1641,6 +1693,10 @@ def parse_pasted_text(
                 missing = draft.missing or [],
                 use_oauth = draft.use_oauth,
                 client_id = draft.client_id,
+                client_secret = draft.client_secret,
+                needs_secret = draft.requires_secret,
+                disabled_tools = draft.disabled_tools or [],
+                allowed_tools = draft.allowed_tools,
                 exists = (draft.display_name, draft.url) in taken,
             )
             for draft in drafts
@@ -1821,6 +1877,7 @@ async def _warm_tool_cache(server: dict) -> None:
     """Rediscover once on a cold cache: a chat reopened after a restart never ran the chat path, and widget calls read the cache."""
     server_id = server["id"]
     async with _discovery_locks.setdefault(server_id, asyncio.Lock()):
+        restore_tools(server)
         tools = get_cached_tools(server_id)
         if tools is None and not in_failure_cooloff(server_id):
             use_oauth = bool(server.get("use_oauth"))
@@ -1843,6 +1900,7 @@ async def _warm_tool_cache(server: dict) -> None:
                 record_probe_failure(server_id, use_oauth, error)
             else:
                 cache_tools(server_id, tools)
+                save_tools(server, tools)
 
 
 def _refusal_or(message: str, error: Exception) -> str:

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { registerBundlerResolver } from "./helpers/kit.ts";
-import { filledHeaders, looksLikeSkill, tokenHeader } from "../src/features/connectors/add-box-model.ts";
+import { filledHeaders, githubLink, looksLikeSkill, tokenHeader } from "../src/features/connectors/add-box-model.ts";
 
 registerBundlerResolver();
 
@@ -15,7 +15,6 @@ test("a GitHub page or a SKILL.md is a skill, anything else an app", () => {
     "---\nname: pdf\ndescription: Reads PDFs\n---\n# Steps": "file",
     "https://mcp.notion.com/mcp": null,
     "uvx --from git+https://github.com/a/b server": null,
-    '{"mcpServers": {}}': null,
     "https://github.com": null,
   };
   for (const [text, kind] of Object.entries(kinds)) assert.equal(looksLikeSkill(text), kind, text);
@@ -40,4 +39,9 @@ test("a tool follows its own choice, then the app's, then whether it changes thi
   assert.equal(send({ tool_permissions: { "*": "allow" } }), "allow");
   assert.equal(send({ tool_permissions: { "*": "allow", send: "ask" } }), "ask");
   assert.equal(send({ disabled_tools: ["send"] }), "off");
+});
+
+test("owner/repo is enough to import skills from GitHub", () => {
+  assert.equal(githubLink("anthropics/skills"), "https://github.com/anthropics/skills");
+  assert.equal(githubLink("https://github.com/a/b"), "https://github.com/a/b");
 });

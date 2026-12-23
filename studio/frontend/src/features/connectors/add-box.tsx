@@ -23,7 +23,7 @@ import { Upload01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { filledHeaders, looksLikeSkill, tokenHeader } from "./add-box-model";
+import { filledHeaders, githubLink, looksLikeSkill, tokenHeader } from "./add-box-model";
 import { SecretInput } from "./connector-connect";
 import { ConnectorError, FieldRow } from "./connector-layout";
 
@@ -40,9 +40,10 @@ const FILE_TYPES = ".json,.jsonc,.toml,.zip,.skill,.md";
 const CARD =
   "flex flex-col gap-3 rounded-xl border border-border/80 p-4 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]";
 
-function DraftCard({ draft, only, onAdded, onSignIn, onDismiss }: {
+export function DraftCard({ draft, only, suggested, onAdded, onSignIn, onDismiss }: {
   draft: McpPasteServer;
   only: boolean;
+  suggested?: boolean;
   onAdded: (server: McpServerConfig, toolCount: number | null) => void;
   onSignIn: (draft: McpPasteServer) => void;
   onDismiss: () => void;
@@ -52,10 +53,11 @@ function DraftCard({ draft, only, onAdded, onSignIn, onDismiss }: {
   const [values, setValues] = useState<Record<string, string>>({});
   const [wants, setWants] = useState<"sign-in" | "token" | null>(draft.use_oauth ? "sign-in" : null);
   const [token, setToken] = useState("");
+  const [secret, setSecret] = useState(draft.client_secret ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
-  const complete = draft.missing.every((key) => values[key]?.trim()) && (wants !== "token" || token.trim());
+  const complete = draft.missing.every((key) => values[key]?.trim()) && (wants !== "token" || token.trim()) && (!draft.needs_secret || secret.trim());
 
   async function add(untested = false) {
     setBusy(true);
@@ -86,7 +88,10 @@ function DraftCard({ draft, only, onAdded, onSignIn, onDismiss }: {
       onAdded(
         saved
           ? await updateMcpServer(saved.id, sent ? { headers: sent } : {})
-          : await createMcpServer({ displayName: name.trim() || draft.name, url: draft.url, headers: sent }),
+          : await createMcpServer({
+              displayName: name.trim() || draft.name, url: draft.url, headers: sent,
+              disabledTools: draft.disabled_tools, allowedTools: draft.allowed_tools,
+            }),
         toolCount,
       );
     } catch (cause) {
@@ -98,7 +103,7 @@ function DraftCard({ draft, only, onAdded, onSignIn, onDismiss }: {
 
   const started = useRef(false);
   useEffect(() => {
-    if (started.current || !only || draft.local || draft.use_oauth || draft.missing.length || draft.exists) return;
+    if (started.current || suggested || !only || draft.local || draft.use_oauth || draft.missing.length || draft.exists) return;
     started.current = true;
     void add();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the card appears
@@ -111,7 +116,7 @@ function DraftCard({ draft, only, onAdded, onSignIn, onDismiss }: {
       onSubmit={(event) => {
         event.preventDefault();
         if (busy || !complete) return;
-        if (wants === "sign-in") onSignIn({ ...draft, name: name.trim() || draft.name });
+        if (wants === "sign-in") onSignIn({ ...draft, name: name.trim() || draft.name, client_secret: secret.trim() || null });
         else void add();
       }}
     >
@@ -127,6 +132,9 @@ function DraftCard({ draft, only, onAdded, onSignIn, onDismiss }: {
           {draft.local ? t("settings.connectors.runsHere", { program: draft.program }) : draft.program}
         </span>
       </div>
+      {suggested && (
+        <code className="max-h-32 overflow-auto rounded-lg bg-muted px-3 py-2 text-xs break-all whitespace-pre-wrap" data-suggested-config="">{draft.url}</code>
+      )}
       {draft.exists && <p className="text-xs text-muted-foreground">{t("settings.connectors.alreadyAdded")}</p>}
       {draft.missing.map((key, index) => (
         <FieldRow key={key} stacked id={`draft-${draft.name}-${index}`} label={key}>
@@ -140,6 +148,11 @@ function DraftCard({ draft, only, onAdded, onSignIn, onDismiss }: {
       {wants === "token" && (
         <FieldRow stacked id="draft-token" label={t("settings.connectors.token")} description={t("settings.connectors.tokenNeeded")}>
           <SecretInput id="draft-token" token value={token} onChange={setToken} />
+        </FieldRow>
+      )}
+      {draft.needs_secret && (
+        <FieldRow stacked id="draft-secret" label={t("settings.connectors.secret")}>
+          <SecretInput id="draft-secret" value={secret} onChange={setSecret} />
         </FieldRow>
       )}
       {wants === "sign-in" && <p className="text-sm text-muted-foreground">{t("settings.connectors.signInNeeded")}</p>}
@@ -241,25 +254,27 @@ function SkillPicker({ source, skills, onAdded, onDismiss }: {
   );
 }
 
-export function AddBox({ focus, onAdded, onSignIn, onSkillsAdded }: {
-  focus: boolean;
+export type AddBoxMode = "server" | "github" | "file";
+
+const EXAMPLE = {
+  server: "npx -y @modelcontextprotocol/server-github",
+  github: "https://github.com/owner/repo",
+};
+
+export function AddBox({ mode, onAdded, onSignIn, onSkillsAdded, onByHand }: {
+  mode: AddBoxMode;
   onAdded: (server: McpServerConfig, toolCount: number | null, last: boolean) => void;
   onSignIn: (draft: McpPasteServer) => void;
   onSkillsAdded: (skills: SkillRecord[]) => void;
+  onByHand: () => void;
 }) {
   const t = useT();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<Found | null>(null);
-  const box = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const attempt = useRef(0);
-
-  useEffect(() => {
-    if (focus) box.current?.focus();
-  }, [focus]);
-
   async function read(task: () => Promise<Found>) {
     const mine = ++attempt.current;
     setBusy(true);
@@ -289,8 +304,8 @@ export function AddBox({ focus, onAdded, onSignIn, onSkillsAdded }: {
   function submit() {
     const pasted = text.trim();
     if (!pasted || busy) return;
-    const kind = looksLikeSkill(pasted);
-    if (kind === "link") void readSkills(pasted);
+    const kind = looksLikeSkill(pasted) || (mode === "github" && "link");
+    if (kind === "link") void readSkills(githubLink(pasted));
     else if (kind === "file") void readSkills(new File([pasted], "SKILL.md", { type: "text/markdown" }));
     else void readApps(pasted);
   }
@@ -316,57 +331,70 @@ export function AddBox({ focus, onAdded, onSignIn, onSkillsAdded }: {
   });
 
   return (
-    <section className="flex flex-col gap-2" data-add-box="" ref={dropRef} {...dragHandlers}>
-      <form
-        className={cn(
-          "flex items-end gap-2 rounded-2xl border border-border bg-background p-2 transition-colors focus-within:border-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]",
-          dragging && "border-ring bg-muted/50",
-        )}
-        onSubmit={(event) => {
-          event.preventDefault();
-          submit();
+    <section className="flex min-w-0 flex-col gap-3" data-add-box={mode} ref={dropRef} {...dragHandlers}>
+      <input
+        ref={file}
+        type="file"
+        accept={FILE_TYPES}
+        className="hidden"
+        onChange={(event) => {
+          const picked = event.target.files?.[0];
+          event.target.value = "";
+          void open(picked);
         }}
-      >
-        <Textarea
-          ref={box}
-          data-reload-snapshot-sensitive={true}
-          value={text}
-          rows={1}
-          spellCheck={false}
-          aria-label={t("settings.connectors.pasteLabel")}
-          placeholder={t("settings.connectors.pastePlaceholder")}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              submit();
-            }
-          }}
-          className="max-h-48 min-h-9 resize-none border-0 bg-transparent px-2 py-2 text-sm shadow-none focus-visible:bg-transparent focus-visible:ring-0 dark:bg-transparent dark:focus-visible:bg-transparent"
-        />
-        <input
-          ref={file}
-          type="file"
-          accept={FILE_TYPES}
-          className="hidden"
-          onChange={(event) => {
-            const picked = event.target.files?.[0];
-            event.target.value = "";
-            void open(picked);
-          }}
-        />
-        <Button
-          type="button" size="icon-sm" variant="ghost" className="size-9 shrink-0 text-muted-foreground"
-          disabled={busy} aria-label={t("settings.connectors.chooseFile")} title={t("settings.connectors.chooseFile")}
+      />
+      {found ? null : mode === "file" ? (
+        <button
+          type="button"
+          disabled={busy}
           onClick={() => file.current?.click()}
+          className={cn(
+            "flex flex-col items-center gap-2 rounded-2xl border border-dashed border-border px-6 py-10 text-center transition-colors hover:bg-muted/50 focus-visible:border-ring focus-visible:outline-none",
+            dragging && "border-ring bg-muted/50",
+          )}
         >
-          <HugeiconsIcon icon={Upload01Icon} className="size-4" />
-        </Button>
-        <Button type="submit" variant="primary" className="h-9 shrink-0" disabled={busy || !text.trim()} data-add-read="">
-          {busy && <Spinner className="size-3.5" data-icon="inline-start" />}
-          {t("settings.connectors.add")}
-        </Button>
-      </form>
+          {busy ? <Spinner className="size-5" /> : <HugeiconsIcon icon={Upload01Icon} className="size-5 text-muted-foreground" />}
+          <span className="text-sm font-medium">{t("settings.connectors.dropFile")}</span>
+          <span className="text-xs text-muted-foreground">{t("settings.connectors.fileHint")}</span>
+        </button>
+      ) : (
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            submit();
+          }}
+        >
+          <Textarea
+            autoFocus={true}
+            data-reload-snapshot-sensitive={true}
+            value={text}
+            rows={mode === "server" ? 4 : 1}
+            spellCheck={false}
+            aria-label={t(mode === "server" ? "settings.connectors.pasteLabel" : "settings.connectors.importGithub")}
+            placeholder={EXAMPLE[mode]}
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                submit();
+              }
+            }}
+            className={cn("max-h-60 resize-none rounded-xl text-sm", mode === "server" ? "min-h-24" : "min-h-9", dragging && "border-ring")}
+          />
+          <div className="flex items-center justify-end gap-2">
+            {mode === "server" && (
+              <Button type="button" variant="ghost" className="me-auto -ms-2 text-muted-foreground" onClick={onByHand} data-add-by-hand="">
+                {t("settings.connectors.byHand")}
+              </Button>
+            )}
+            <Button type="submit" variant="primary" disabled={busy || !text.trim()} data-add-read="">
+              {busy && <Spinner className="size-3.5" data-icon="inline-start" />}
+              {t("settings.connectors.next")}
+            </Button>
+          </div>
+        </form>
+      )}
       {error && <ConnectorError><span className="whitespace-pre-line">{error}</span></ConnectorError>}
       {found?.kind === "apps" && (
         <>

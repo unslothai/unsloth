@@ -10,7 +10,7 @@ from fastmcp.tools import Tool
 
 from studio_mcp import prompts
 from studio_mcp.profile import AGENT, CHAT, CallerProfile
-from studio_mcp.surface import render, render_schema
+from studio_mcp.surface import compact_schema, render, render_schema
 from studio_mcp.tool_access import StudioToolAccess
 from studio_mcp.tools import (
     audio,
@@ -118,8 +118,10 @@ def create_studio_mcp(profile: CallerProfile = AGENT, exclude: frozenset = froze
                 built.model_copy(
                     update = {
                         "description": render(description, tools),
-                        "parameters": render_schema(parameters, tools),
-                        "output_schema": render_schema(built.output_schema, tools),
+                        "parameters": compact_schema(render_schema(parameters, tools)),
+                        "output_schema": compact_schema(
+                            render_schema(built.output_schema, tools), output = True
+                        ),
                     }
                 )
             )

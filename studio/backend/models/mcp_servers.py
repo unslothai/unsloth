@@ -56,6 +56,7 @@ class McpServerCreate(BaseModel):
     oauth_flow: OAuthFlow = None
     slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: DisabledTools = Field(default_factory = list)
+    allowed_tools: Optional[DisabledTools] = None
 
 
 class McpServerUpdate(BaseModel):
@@ -233,6 +234,10 @@ class McpPasteServer(BaseModel):
     missing: list[str] = Field(default_factory = list)
     use_oauth: bool = False
     client_id: Optional[str] = None
+    client_secret: Optional[str] = None
+    needs_secret: bool = False
+    disabled_tools: list[str] = Field(default_factory = list)
+    allowed_tools: Optional[list[str]] = None
     exists: bool = False
 
 

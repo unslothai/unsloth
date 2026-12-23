@@ -34,13 +34,6 @@ import {
 import { toast } from "sonner";
 
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -84,62 +77,24 @@ import {
   createMcpServer,
 } from "./api/mcp-servers-api";
 import type { EditorMcpId } from "./api/mcp-servers-api";
-import { BlenderMcpSetup } from "./blender-mcp-setup";
 import { EditorLogo } from "./editor-preview/editor-logo";
 import { StudioMcpToolsDialog } from "@/features/settings/components/studio-mcp-tools-dialog";
 import { EDITOR_MCP } from "./editor-mcp-catalog";
-import { EditorMcpSetup } from "./editor-mcp-setup";
+import { ManagedAppDialog, type ManagedAppId } from "./managed-app-dialog";
+import { MCP_PRESETS, type McpPreset } from "./mcp-presets";
 import { mcpSigninName, usePendingMcpSignins } from "./mcp-oauth-signins";
-import {
-  UNSLOTH_STUDIO_TOOLS_MCP_URL,
-  normalizeMcpUrl,
-} from "./mcp-server-url";
+import { normalizeMcpUrl } from "./mcp-server-url";
 import { useChatActive } from "./runtime-provider";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { noteConnectorUse, newlyEnabledExamples, noteMcpExamples, usePlusMenuPrefsStore } from "./stores/plus-menu-prefs-store";
 import { useEnabledMcpServersStore } from "./stores/enabled-mcp-servers-store";
 import { SkillsMenuRows, useSkillsSwitch } from "./skills-menu-rows";
 
-type McpPreset = {
-  id: string;
-  displayName: string;
-  url: string;
-  label?: string;
-  hint?: string;
-  disablesWebSearch?: boolean;
-};
-
-// Unsloth's tools, then keyless remote presets (rate-limited); Hugging Face runs anonymously.
 const MCP_PINNED_PRESET = "unsloth-studio";
 const MCP_SUGGESTED_EXAMPLES = ["unsloth-docs", "huggingface", "blender", "unreal"];
 const MCP_RECENT_EXAMPLES = 3;
 const MCP_MORE_EDITOR_ORDER: readonly EditorMcpId[] = ["godot", "unity", "figma", "roblox", "unreal"];
 const MCP_SUGGEST_UNTIL = 1;
-
-const MCP_PRESETS: readonly McpPreset[] = [
-  {
-    id: "unsloth-studio",
-    displayName: "Unsloth",
-    url: UNSLOTH_STUDIO_TOOLS_MCP_URL,
-    label: "Unsloth (this app)",
-  },
-  {
-    id: "unsloth-docs",
-    displayName: "Unsloth Docs",
-    url: "https://unsloth.ai/docs/~gitbook/mcp",
-  },
-  {
-    id: "context7",
-    displayName: "Context7",
-    url: "https://mcp.context7.com/mcp",
-    label: "Context7 (Realtime Docs)",
-  },
-  {
-    id: "huggingface",
-    displayName: "Hugging Face",
-    url: "https://huggingface.co/mcp",
-  },
-] as const;
 
 const UNSLOTH_APP_DESCRIPTION = "Ask it to load models, make images, train and export";
 
@@ -238,14 +193,9 @@ export function useMcpMenu({
 
   const [servers, setServers] = useState<McpServerConfig[]>([]);
   const settingsOpen = useSettingsDialogStore((s) => s.open);
-  const [blenderOpen, setBlenderOpen] = useState(false);
+  const [managedApp, setManagedApp] = useState<ManagedAppId | null>(null);
   const [studioToolsOpen, setStudioToolsOpen] = useState(false);
   const isOwner = useIsAccountOwner();
-  const [blenderBusy, setBlenderBusy] = useState(false);
-  const [editorOpen, setEditorOpen] = useState<EditorMcpId | null>(null);
-  // Labels keep the last editor while the dialog fades out after editorOpen is cleared.
-  const [editorShown, setEditorShown] = useState<EditorMcpId>("unity");
-  const [editorBusy, setEditorBusy] = useState(false);
   const [serversLoaded, setServersLoaded] = useState(false);
   const [pendingUrls, setPendingUrls] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -482,10 +432,7 @@ export function useMcpMenu({
         key={id}
         onSelect={() => {
           closeRef.current();
-          openDialog(() => {
-            setEditorShown(id);
-            setEditorOpen(id);
-          });
+          openDialog(() => setManagedApp(id));
         }}
         className={enabled ? "relative text-primary font-medium" : "relative"}
       >
@@ -751,7 +698,7 @@ export function useMcpMenu({
       key="blender"
       onSelect={() => {
         closeRef.current();
-        openDialog(() => setBlenderOpen(true));
+        openDialog(() => setManagedApp("blender"));
       }}
       className={blenderEnabled ? "relative text-primary font-medium" : "relative"}
     >
@@ -943,69 +890,9 @@ export function useMcpMenu({
       {isOwner ? (
         <StudioMcpToolsDialog open={studioToolsOpen} onOpenChange={setStudioToolsOpen} />
       ) : null}
-      <Dialog
-        open={blenderOpen}
-        onOpenChange={(open) => {
-          if (!open && blenderBusy) return;
-          setBlenderOpen(open);
-        }}
-      >
-        <DialogContent
-          className="max-w-lg max-h-[85dvh] overflow-y-auto"
-          showCloseButton={!blenderBusy}
-        >
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <EditorLogo editor="blender" className="size-5" />
-              Blender MCP
-            </DialogTitle>
-            <DialogDescription>
-              Let the model control Blender through MCP.
-            </DialogDescription>
-          </DialogHeader>
-          {blenderOpen && managedChatToggle("blender", blenderBusy)}
-          {blenderOpen && (
-            <BlenderMcpSetup
-              servers={servers}
-              disabled={false}
-              onBusyChange={setBlenderBusy}
-              onClose={() => setBlenderOpen(false)}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
-      <Dialog
-        open={editorOpen !== null}
-        onOpenChange={(open) => {
-          if (!open && editorBusy) return;
-          if (!open) setEditorOpen(null);
-        }}
-      >
-        <DialogContent
-          className="max-w-lg max-h-[85dvh] overflow-y-auto"
-          showCloseButton={!editorBusy}
-        >
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <EditorLogo editor={editorShown} className="size-5" />
-              {EDITOR_MCP[editorShown].name} MCP
-            </DialogTitle>
-            <DialogDescription>
-              Let the model control {EDITOR_MCP[editorShown].name} through MCP.
-            </DialogDescription>
-          </DialogHeader>
-          {editorOpen && managedChatToggle(editorOpen, editorBusy)}
-          {editorOpen && (
-            <EditorMcpSetup
-              key={editorOpen}
-              editorId={editorOpen}
-              servers={servers}
-              onBusyChange={setEditorBusy}
-              onClose={() => setEditorOpen(null)}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
+      <ManagedAppDialog app={managedApp} servers={servers} onClose={() => setManagedApp(null)}>
+        {managedChatToggle}
+      </ManagedAppDialog>
     </>
   );
   return { usable, active, refresh, renderBody, renderConnectors, dialogs };

@@ -195,7 +195,7 @@ export const PLUS_ITEM_LABELS: Record<PlusMenuItemId, string> = {
   chatWithFiles: "Chat with files",
   browserUse: "Browser use",
   computerUse: "Computer use",
-  mcp: "Apps & skills",
+  mcp: "Apps & Skills",
   memory: "Memory",
   enhancePrompt: "Enhance prompt",
   savedPrompts: "Saved prompts",
@@ -313,6 +313,7 @@ const RESULT_ROWS =
 const COMPOSER_SURFACE_SELECTOR = ".unsloth-composer-surface";
 
 /** Typing in the composer searches the open panel; a pick takes the query back out. */
+const PASTE_SKILL = /(?:^|\s)(:[a-z]{2})$/;
 const COMMAND = /^\/(skills|context|compact|rewind)\s*$/i;
 
 export function usePlusMenuSearch(
@@ -365,9 +366,17 @@ export function usePlusMenuSearch(
       const input = inputRef.current;
       if (!input || event.target !== input) return;
       const { inputType, data, isComposing } = event as InputEvent;
-      if (inputType !== "insertText" || (data !== "@" && data !== "/") || isComposing) return;
+      if (inputType !== "insertText" || isComposing) return;
       const { value, selectionStart, selectionEnd } = input;
       if (!openFromAtRef.current || selectionStart !== value.length || selectionEnd !== value.length) return;
+      const paste = PASTE_SKILL.exec(value);
+      if (paste) {
+        trigger.current = ":";
+        atBase.current = value.slice(0, -paste[1].length);
+        openFromAtRef.current();
+        return;
+      }
+      if (data !== "@" && data !== "/") return;
       const before = value.slice(0, -1);
       if (before && (data === "/" || !/\s$/.test(before))) return;
       trigger.current = data;
@@ -401,7 +410,8 @@ export function usePlusMenuSearch(
     () => {
       const list = rows();
       const wanted = query.toLowerCase();
-      return list.find((row) => row.textContent?.toLowerCase().includes(wanted)) ?? list[0] ?? null;
+      const text = (row: HTMLElement) => row.textContent?.trim().toLowerCase() ?? "";
+      return list.find((row) => text(row).startsWith(wanted)) ?? list.find((row) => text(row).includes(wanted)) ?? list[0] ?? null;
     },
     [query, rows],
   );
@@ -647,7 +657,7 @@ export function usePlusMenuSearch(
     };
   }, [open, query]);
 
-  return { query, viaAt, highlightFirst, onKeyDown, reset, restoreDraft, contentRef, contentProps };
+  return { query, viaAt, pasting: viaAt && trigger.current === ":", highlightFirst, onKeyDown, reset, restoreDraft, contentRef, contentProps };
 }
 
 export { PLUS_MENU_SECTIONS, plusHeadingLabel, plusMenuGroups, plusRowSegments } from "@/features/chat/stores/plus-menu-prefs-store";

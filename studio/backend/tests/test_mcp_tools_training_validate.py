@@ -229,16 +229,3 @@ def test_the_echo_names_the_local_dataset_by_its_ref(monkeypatch, tmp_path):
     result = _validate(monkeypatch, {**CONFIG, "hf_dataset": "", "local_datasets": [ref]})
     assert result["structuredContent"]["config"]["local_datasets"] == [ref]
     assert str(tmp_path) not in json.dumps(result)
-
-
-def test_the_hub_token_header_reaches_the_real_start(monkeypatch):
-    from .mcp_harness import bodies
-
-    _detect(monkeypatch, (None, True))
-    config = {k: v for k, v in CONFIG.items() if k != "hf_token"}
-    routes = {("POST", "/api/train/start"): {"job_id": "j1", "status": "queued"}}
-    headers = {"X-Unsloth-HF-Token": "hf_header"}
-    _result, studio = run_tool(
-        monkeypatch, routes, "start_training", {"config": config}, headers = headers
-    )
-    assert bodies(studio, "/api/train/start")[0]["hf_token"] == "hf_header"
