@@ -32469,7 +32469,6 @@ def _drop_studio_audio_replay(payload, which = lambda clip: True) -> None:
 
 def _audio_is_too_short(clip: str) -> bool:
     try:
-        # A one second budget settles it, so a long recording is not decoded twice.
         _decode_within(_MAX_AUDIO_SECONDS - 1, _prepare_audio_clips_for_llama_uncached, [clip])
     except Exception as exc:
         return isinstance(exc, _AudioTooShortError)

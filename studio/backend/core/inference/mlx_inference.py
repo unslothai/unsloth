@@ -6668,8 +6668,7 @@ def _clip_parts(clip, limit):
         parts.append(clip[:end])
         clip = clip[end:]
     parts.append(np.pad(clip, (0, -len(clip) % _CLIP_STEP_SAMPLES)))
-    # Part of a step can miss a row, and mlx-vlm's float math rounds some whole ones up to an extra
-    # placeholder. Either moves every later clip, so stop one sample short.
+    # One sample short: mlx-vlm's float math can add a placeholder to a whole step, shifting later clips.
     return [part[:-1] for part in parts]
 
 
@@ -7268,7 +7267,6 @@ class MLXInferenceBackend:
         if prompt_tokens is None and isinstance(prompt, list):
             prompt_tokens = prompt
         budget = getattr(self, "_kv_context_budget", None)
-        # Without a budget, only a clip or a picture with spliced columns is prepared for its count.
         splices = bool(images) and getattr(self, "_media_splices", False)
         if prompt_tokens is None and (budget or splices or audio):
             try:
