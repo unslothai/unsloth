@@ -8,7 +8,7 @@ import { type FileTabKind, MAX_EDIT_BYTES } from "./file-tab";
 
 type FileEntry = Extract<BrowserEntry, { kind: "file" }>;
 
-const TEXT_UNDERNEATH = /\.(svg|csv|tsv)$/i;
+const TEXT_UNDERNEATH = /\.(svg|csv|tsv|ipynb)$/i;
 const TEXT_UNDERNEATH_TYPE = /^(image\/svg\+xml|text\/csv|text\/tab-separated-values)\b/i;
 
 export function fileTabKind(entry: FileEntry): FileTabKind {

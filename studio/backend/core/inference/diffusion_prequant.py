@@ -1858,7 +1858,27 @@ def _verify_packed_fingerprint(
             len(expected),
             ", ".join(differing[:5]) or "counts only",
         )
+    if path is not None:
+        _DAMAGED_FILE.path = os.fspath(path)
     return False
+
+
+# The file this load refused. Per thread: every load runs on its own, so none shows another's.
+_DAMAGED_FILE = _threading.local()
+
+
+def take_damaged_file_notice() -> Optional[str]:
+    """What to tell the user when this load refused a damaged file and used other weights instead, else None."""
+    path, _DAMAGED_FILE.path = getattr(_DAMAGED_FILE, "path", None), None
+    if path is None:
+        return None
+    *folders, name = os.path.normpath(path).split(os.sep)
+    text = f"{name} is damaged, so the model was loaded without it."
+    cached = [f[len("models--") :] for f in folders if f.startswith("models--")]
+    if cached:
+        repo = cached[-1].replace("--", "/", 1)
+        text += f" To download it again, delete {repo} in the Model hub and load the model again."
+    return text
 
 
 HEADER_PROBE_ENV = "UNSLOTH_PREQUANT_HEADER_PROBE"
@@ -2418,6 +2438,7 @@ def load_prequantized_transformer(
     into: Optional[Any] = None,
     host_copy_follows: bool = False,
     cancel_event: Optional[Any] = None,
+    on_host_memory_error: Optional[Any] = None,
 ) -> Optional[Any]:
     """Load the pre-quantized transformer described by ``source`` onto ``device``.
 
@@ -2428,6 +2449,7 @@ def load_prequantized_transformer(
     always installed: a miss renders wrong pixels silently.
 
     Returns None on any problem so the caller quantises dense; never raises for a missing artifact.
+    ``on_host_memory_error(exc)``: raised instead on system-memory exhaustion, for a caller whose dense fallback is bigger.
     """
     _LAST_FAILURE.text = None
     try:
@@ -2700,6 +2722,10 @@ def load_prequantized_transformer(
         ):
             raise
         _warn(logger, f"{scheme}:{source.kind}", exc)
+        if on_host_memory_error is not None:
+            from .diffusion_batched import is_host_memory_error
+            if is_host_memory_error(exc):
+                raise on_host_memory_error(exc) from exc
         return None
 
 

@@ -279,8 +279,8 @@ def _native_path_log_spellings(path: str) -> tuple[str, ...]:
 
 
 def redact_native_paths(value: str) -> str:
-    with _REDACTION_LOCK:
-        paths = sorted(_NATIVE_PATH_REDACTIONS, key = len, reverse = True)
+    # No lock: a finalizer that logs may need it on this thread. sorted() copies in one step; writers only append/trim.
+    paths = sorted(_NATIVE_PATH_REDACTIONS, key = len, reverse = True)
     redacted = value
     for path in paths:
         for variant in _native_path_log_spellings(path):

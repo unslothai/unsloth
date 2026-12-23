@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { browserFrameUrl, type PageResponse, requestForPage } from "./api";
-import { type AnnotateEvent, type FrameMessage, parseFrameMessage, userActionGate } from "./frame-message";
+import { type AnnotateEvent, type FrameMessage, type WebAnchor, parseFrameMessage, userActionGate } from "./frame-message";
 import { pageRequests } from "./page-requests";
 import { type ScrollPosition, useBrowserStore } from "./store";
 import {
@@ -30,6 +30,8 @@ export function useFrameAvailable(tabId: string | null): boolean {
   return useSyncExternalStore(subscribeFrames, () => !!tabId && frames.has(tabId), () => false);
 }
 
+export type MarkNumber = [id: number, number: number, saved?: WebAnchor | null];
+
 export type FrameCommand =
   | { command: "find"; query: string }
   | { command: "findStep"; delta: -1 | 1 }
@@ -48,10 +50,10 @@ export type FrameCommand =
       seq: number | null;
       refused: boolean;
     }
-  | { command: "annotateInstall"; code: string }
+  | { command: "annotateInstall"; code: string; numbers?: MarkNumber[] }
   | { command: "annotate"; on: boolean; color?: string }
   | { command: "annotateForget"; id: number }
-  | { command: "annotateNumbers"; numbers: Array<[number, number]> }
+  | { command: "annotateNumbers"; numbers: MarkNumber[] }
   | { command: "agent"; id: string; op: Record<string, unknown>; code?: string }
   | ({ command: "response"; id: string } & (({ ok: true } & PageResponse) | { ok: false }));
 

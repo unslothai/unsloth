@@ -249,7 +249,6 @@ export const sv = {
       planEmpty: "Ingen uppgiftslista i den här chatten än",
       tasksProgress: "{done} av {total} klara",
       planCopy: "Kopiera som Markdown",
-      planCopied: "Kopierat",
       planSave: "Spara som Markdown",
       planSaveFailed: "Det gick inte att spara att göra-listan",
       openResearch: "Öppna research här",
@@ -266,7 +265,6 @@ export const sv = {
       activityFailed: "{count} misslyckades",
       activityFinished: "{count} klara",
       activityClear: "Rensa klara",
-      edits: "Ändringar",
       editsDescription: "Filer som den här chatten har ändrat i sitt projekt",
       editsEmpty: "Inga ändringar i den här chatten än",
       editsOpenFailed: "Kunde inte öppna {name}",
@@ -311,7 +309,6 @@ export const sv = {
       unmute: "Slå på ljud för flik",
       close: "Stäng",
       closeRight: "Stäng flikar till höger",
-      reopenClosed: "Öppna stängd flik igen",
       pageOptions: "Sidalternativ",
     },
     siteInfo: {
@@ -509,7 +506,16 @@ export const sv = {
     annotate: {
       countOne: "1 anteckning",
       countMany: "{count} anteckningar",
-      cancel: "Avbryt",
+      clear: "Rensa",
+      cleared: "Anteckningarna rensades",
+      removed: "Anteckningen togs bort",
+      undo: "Ångra",
+      remove: "Ta bort anteckning",
+      lost: "Hittades inte här, skickas inte",
+      line: "Rad {line}",
+      lines: "Rader {from}–{to}",
+      pageNumber: "Sida {page}",
+      slide: "Bild {slide}",
       send: "Skicka",
       move: "Flytta",
       placeholder: "Beskriv en ändring eller ställ en fråga",
@@ -1077,10 +1083,6 @@ export const sv = {
   },
   chatFiles: {
     summary: {
-      activity: "Aktivitet",
-      plan: "Att göra",
-      planProgress: "{done} av {total} klara",
-      running: "Körs",
       memoryFailed: "Det gick inte att ändra minnet",
       back: "Tillbaka till sammanfattningen",
       title: "Sammanfattning",
@@ -2533,6 +2535,11 @@ export const sv = {
         audioUploadFailed: "Inspelningen kunde inte transkriberas.",
         audioUploadCancel: "Avbryt transkribering",
         audioUploadTranscribing: "Transkriberar ljud…",
+        recordingTranscribe: "Transkribera inspelning",
+        recordingDescription: "{file} görs om till text på din Unsloth-server och bifogas i ditt meddelande. Långa inspelningar kan ta flera minuter. Transkriptionen sparas även på ljudsidan.",
+        recordingPercent: "Transkriberar {percent} %",
+        recordingPercentLeft: "Transkriberar {percent} %, cirka {minutes} min kvar",
+        recordingStopped: "Transkriberingen stoppades eftersom du bytte chatt.",
         sectionTitle: "Diktering",
         micTargetLabel: "Mikrofonknapp",
         micTargetAsr: "Transkribera med ASR",
@@ -3417,6 +3424,8 @@ export const sv = {
         loadError: "Det gick inte att läsa in inställningen för GPU-rendering.",
         saveError: "Det gick inte att spara inställningen för GPU-rendering.",
         restartError: "Det gick inte att starta om Unsloth.",
+        releaseMemory: "Frigör oanvänt VRAM",
+        releaseMemoryDescription: "NVIDIA-drivrutinen behåller VRAM som Unsloth är klar med. Det här alternativet lämnar tillbaka det, så att mer blir över till modeller. Det lägger till en drivrutinsregel i ~/.nv som även gäller andra WebKitGTK-appar.",
       },
       theme: {
         title: "Visuell stil",
@@ -4048,9 +4057,11 @@ export const sv = {
         description:
           "Använd din inlästa modell i Claude Desktop-appen. Claude startas om vid anslutning.",
         disconnect: "Koppla från",
+        open: "Öppna",
         quitBody:
           "Det måste avslutas för att växla. Allt du inte har skickat går förlorat.",
         quitTitle: "Claude Desktop är öppet",
+        stateChanged: "Anslutningen ändrades. Försök igen.",
       },
       dryRun: {
         title: "Förhandsgranska utan att starta",
@@ -4222,6 +4233,10 @@ export const sv = {
       turnNavigationDescription: "Visar dina meddelanden som en list vid vänsterkanten i långa chattar. Hovra för att förhandsgranska en tur, klicka för att hoppa dit och bokmärk turer för att hitta dem igen.",
       composerPosition: "Inmatningsfältets placering",
       composerPositionDescription: "Var inmatningsfältet hamnar när en ny chatt startar, från sidans överkant ända ned till botten.",
+      temporaryByDefault: "Starta nya chattar som tillfälliga",
+      temporaryByDefaultDescription: "Nya chattar hamnar inte i historiken förrän du sparar dem.",
+      temporaryByDefaultHint:
+        "Gäller Ny chatt och när Unsloth öppnas. Chattar i ett projekt eller en sektion i sidofältet och chattar med en karaktär sparas fortfarande. Stäng av det för en enskild chatt med knappen för tillfällig chatt högst upp.",
       projectAttachments: "Dela filer i ett projekt",
       projectAttachmentsDescription:
         "Gör nya chattbilagor tillgängliga för alla chattar i projektet.",
@@ -4747,6 +4762,10 @@ export const sv = {
       accessFullHint: "Kan använda hela Unsloth API, inklusive att läsa in, ladda ned och ta bort modeller",
       accessInferenceHint: "Kan chatta med inlästa modeller och lista dem, men kan inte läsa in, ta ur minnet eller ladda ned modeller eller ändra inställningar",
       accessInferenceBadge: "Inferens",
+      accessSwitchAllow: "Tillåt modellbyte",
+      accessSwitchHint: "Kan även läsa in en annan nedladdad modell när en begäran anger den, så länge ”Byt modell enligt begäran” är på",
+      accessSwitchStop: "Sluta tillåta modellbyte",
+      accessSwitchBadge: "Inferens + byte",
       accessError: "Det gick inte att ändra nyckelns åtkomst",
       createTokenHint: "Skapa en token med namnet \"{name}\"",
       defaultTokenName: "Ny token {n}",
@@ -7234,6 +7253,8 @@ export const sv = {
       emptyDocument: "Den här filen är tom.",
       cannotPreview:
         "Den här filen kan inte förhandsvisas här. Hämta den för att öppna den.",
+      locked: "Den här filen är lösenordsskyddad.",
+      wrongPassword: "Fel lösenord. Försök igen.",
       noPreview: "Ingen förhandsvisning för den här filtypen.",
       tooLargeToPreview:
         "Den här filen är för stor för att förhandsvisas här. Hämta den för att öppna den.",
@@ -7247,6 +7268,8 @@ export const sv = {
         "Den här filen är inte giltig UTF-16-text, så den öppnas skrivskyddad här.",
       readOnlyNotUtf8:
         "Den här filen är inte UTF-8-text, så den öppnas skrivskyddad här. Vissa tecken kanske inte visas korrekt.",
+      goToPage: "Gå till sida",
+      cellOutput: "Cellens utdata",
     },
     viewer: {
       scale: "Skala",
@@ -8044,6 +8067,18 @@ export const sv = {
     stopResearch: "Stoppa djupsökningen",
     stoppingResearch: "Stoppar djupsökningen",
     waitingForDocuments: "Väntar på dokument…",
+    attachment: {
+      reading: "Läser…",
+      failed: "Det gick inte att läsa filen",
+      retry: "Försök igen",
+      locked: "{name} är lösenordsskyddad.",
+      toolOnly: "{name} har ingen läsbar text. Endast python-verktyget kan öppna den.",
+      unreadable: "{name} kunde inte läsas.",
+      long: "Mycket lång: cirka {tokens} token",
+      longerThanModel: "Längre än de {limit} token som modellen läser",
+      pasted: "Inklistrad text",
+      showInTextField: "Visa i textfältet",
+    },
     enhanceNeedsModel:
       "Skriver om ditt meddelande med den inlästa modellen. Läs in en modell först.",
     enhanceNeedsText:
@@ -8087,7 +8122,6 @@ export const sv = {
       queueStoppedDescription:
         "Ett jämförelsesteg misslyckades; återstående uppmaningar skickades inte.",
       queueProgress: "Uppmaning {current} / {total}",
-      queuePaused: "Kön är pausad",
       queuePausedDescription: "Nästa uppmaning kunde inte skickas. Återuppta kön för att försöka igen.",
       messageNotQueued: "Meddelandet lades inte i kön",
       messageNotQueuedDescription: "Chatten eller inställningarna har ändrats. Skicka det igen.",
@@ -8119,6 +8153,8 @@ export const sv = {
       droppedDocumentFailed: "Det gick inte att bifoga det släppta dokumentet",
       audioReadFailed: "Det gick inte att läsa ljudfilen.",
       prepareAttachmentsFailed: "Det gick inte att förbereda bilagorna",
+      removeOrRetryFile: "Ta bort den eller försök igen och skicka sedan meddelandet.",
+      sendWithoutFile: "Skicka utan den",
       retrySend: "Försök skicka igen.",
       waitingForResponse: "Väntar på att det aktuella svaret ska bli klart",
       waitingForImages: "Väntar på släppta bilder",
@@ -8137,6 +8173,7 @@ export const sv = {
       imageEditOtherChatDescription: "Öppna den ursprungliga chatten och försök redigera igen.",
       nothingToExport: "Ingen konversation att exportera än.",
     },
+    projectFiles: "Projektfiler",
   },
   chatCompare: {
     unavailable: "Jämförelse inte tillgänglig",

@@ -481,6 +481,15 @@ def _builtin_specs() -> list[PatchSpec]:
         from ..diffusion_flux3_half_attn import uninstall
         uninstall()
 
+    def moss_fp16_attn(ctx: PatchContext) -> bool:
+        from ..diffusion_fp16_attention import install_image
+        device = getattr(ctx.target, "torch_device", None) or ctx.device
+        return install_image(ctx.pipe, device, ctx.logger, bool(ctx.explicit_off))
+
+    def moss_fp16_attn_uninstall() -> None:
+        from ..diffusion_fp16_attention import uninstall
+        uninstall()
+
     def flux3_qk_rope(ctx: PatchContext) -> bool:
         from ..diffusion_flux3_qk_rope import install_for_pipe
         return install_for_pipe(ctx.pipe, ctx.device, ctx.logger) > 0
@@ -693,6 +702,16 @@ def _builtin_specs() -> list[PatchSpec]:
             group = GROUP_FUSED_DIT,
             backends = ("image",),
             env = "UNSLOTH_DIFFUSION_FLUX3_FP16_ATTN",
+        ),
+        PatchSpec(
+            "moss_fp16_attn",
+            STAGE_LOAD,
+            moss_fp16_attn,
+            moss_fp16_attn_uninstall,
+            group = GROUP_FUSED_DIT,
+            classes = ("MOSSImageTransformer",),
+            backends = ("image",),
+            env = "UNSLOTH_DIFFUSION_FP16_ATTENTION",
         ),
         PatchSpec(
             "flux3_qk_rope",

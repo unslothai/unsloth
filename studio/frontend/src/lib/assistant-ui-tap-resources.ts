@@ -26,7 +26,7 @@ import {
   createResourceFiber,
   renderResourceFiber,
   unmountResourceFiber,
-} from "../../node_modules/@assistant-ui/tap/dist/core/ResourceFiber.js";
+} from "./assistant-ui-tap-fiber.ts";
 import { withContextProvider as upstreamWithContextProvider } from "../../node_modules/@assistant-ui/tap/dist/core/context.js";
 import { getCurrentResourceFiber } from "../../node_modules/@assistant-ui/tap/dist/core/helpers/execution-context.js";
 

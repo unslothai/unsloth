@@ -2509,9 +2509,11 @@ def torchao_offload_plan(
     *,
     torchao_version: Any = _UNSET,
     reclaimable_host_mib: int = 0,
+    streamed_mib: Optional[int] = None,
 ) -> Optional[Any]:
     """Placement a torchao ``scheme`` denoiser survives under ``plan``, or None (sequential offload: never measured).
-    ``reclaimable_host_mib``: host RAM the outgoing pipeline frees before this one pins."""
+    ``reclaimable_host_mib``: host RAM the outgoing pipeline frees before this one pins. ``streamed_mib``: what of the
+    denoiser streams (``streamed_denoiser_mib``), so a host too small to pin it whole pins that part only."""
     if plan_keeps_transformer_resident(plan):
         return plan
     policy = getattr(plan, "offload_policy", OFFLOAD_NONE)
@@ -2519,9 +2521,11 @@ def torchao_offload_plan(
         return plan
     if policy not in (OFFLOAD_MODEL, OFFLOAD_GROUP, OFFLOAD_STREAMING):
         return None
-    if not torchao_scheme_streams(
-        scheme, torchao_version = torchao_version
-    ) or not _torchao_stream_pinnable(plan, reclaimable_host_mib):
+    streams = torchao_scheme_streams(scheme, torchao_version = torchao_version)
+    whole_pin = streams and _torchao_stream_pinnable(plan, reclaimable_host_mib)
+    if streams and not whole_pin and _streamed_part_pinnable(streamed_mib, reclaimable_host_mib):
+        return _partial_pin_plan(plan if policy != OFFLOAD_MODEL else torchao_streaming_plan(plan))
+    if not whole_pin:
         # low_vram streams by default; a scheme that cannot stream keeps the whole-module tier it had before.
         whole = _low_vram_whole_module(plan)
         return whole if whole is not None and _model_offload_fits_quantised(whole) else None
@@ -2548,8 +2552,134 @@ def _torchao_stream_pinnable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
     return budget is not None and 0 <= denoiser <= budget + max(0, int(reclaimable_host_mib))
 
 
+# "0": a torchao denoiser streams only when host RAM holds a pinned copy of all of it, resident blocks included.
+PARTIAL_DENOISER_PIN_ENV = "UNSLOTH_DIFFUSION_PARTIAL_DENOISER_PIN"
+_PARTIAL_PIN_ESTIMATE = "partial_denoiser_pin"
+_PARTIAL_PIN_ATTR = "_unsloth_partial_denoiser_pin"
+# Prefetch window over the int8 denoiser: 625 of 6922 MiB (Qwen-Image-2.1), 703 of 6144 (FLUX.3 klein); rounded up.
+_STREAM_WINDOW_SHARE = 0.12
+
+
+def streamed_denoiser_mib(
+    plan: Any,
+    family: Optional[str],
+    speed_mode: Optional[str],
+    *,
+    margin_mib: int = 0,
+) -> Optional[int]:
+    """MiB of ``plan``'s quantised denoiser that stream every step once ``refine_plan_from_loaded_weights`` keeps what
+    the card holds, priced from the same measured peak; None where that placement does not run or nothing measured the
+    family. ``margin_mib``: VRAM other programs may take before the load."""
+    try:
+        memory = plan.device_memory
+        policy = plan.offload_policy
+        if (
+            _env_off(PARTIAL_RESIDENT_ENV)
+            or getattr(plan, "requested_mode", None) != MEMORY_MODE_AUTO
+            or memory.is_unified
+            or getattr(memory, "device", None) != "cuda"
+            or memory.free_mib is None
+            or not (
+                policy in (OFFLOAD_MODEL, OFFLOAD_STREAMING)
+                or (policy == OFFLOAD_GROUP and bool(getattr(plan, "stream_text_encoders", False)))
+            )
+        ):
+            return None
+        est = plan.estimates
+        companions = int(est["companion_dense_mib"])
+        denoiser = int(est["model_dense_mib"]) - companions
+        other = companions - int(est["text_encoder_dense_mib"])
+        headroom = measured_image_runtime_mib(family, speed_mode or "default", phase_seeds = True)
+        if headroom is None or denoiser <= 0 or other < 0:
+            return None
+        memory = replace(memory, free_mib = max(0, int(memory.free_mib) - int(margin_mib)))
+        if _resident_dit_fits(memory, denoiser, headroom, other):
+            return 0
+        window = int(denoiser * _STREAM_WINDOW_SHARE)
+        return max(0, denoiser - _streamed_dit_room_mib(memory, headroom, other, window))
+    except Exception:  # noqa: BLE001 - an unsized plan keeps the whole-pin rule
+        return None
+
+
+def _partial_denoiser_pin_supported(device: Any = None) -> bool:
+    """Linux only (``_fast_pin_supported``): there the resident blocks' host copy is the checkpoint's file mapping,
+    which the kernel drops under pressure; elsewhere it would be a second copy in RAM."""
+    return (
+        not _env_off(PARTIAL_DENOISER_PIN_ENV)
+        and not _env_off(LATE_DENOISER_PIN_ENV)
+        and not _env_off(PARTIAL_ENCODER_PIN_ENV)
+        and not (os.environ.get(GROUP_OFFLOAD_PIN_ENV) or "").strip()
+        and _fast_pin_supported(device)
+    )
+
+
+def _streamed_part_pinnable(streamed_mib: Optional[int], reclaimable_host_mib: int = 0) -> bool:
+    if streamed_mib is None or not _partial_denoiser_pin_supported():
+        return False
+    budget = _pin_budget_mib()
+    return budget is not None and int(streamed_mib) <= budget + max(0, int(reclaimable_host_mib))
+
+
+def _partial_pin_plan(plan: Any) -> Any:
+    return replace(
+        plan,
+        estimates = {**plan.estimates, _PARTIAL_PIN_ESTIMATE: True},
+        reasons = tuple(plan.reasons)
+        + (
+            "host RAM pins only the transformer blocks that stream; the resident ones stay file-mapped",
+        ),
+    )
+
+
+def plan_pins_streamed_part(plan: Any) -> bool:
+    return bool((getattr(plan, "estimates", None) or {}).get(_PARTIAL_PIN_ESTIMATE))
+
+
+def _mark_partial_denoiser_pins(pipe: Any, modules: Iterable[Any], device: Any) -> bool:
+    """Mark the torchao denoisers of a load planned that way (``plan_pins_streamed_part``) for a late pin of their
+    streamed groups, unless host RAM can pin them whole by now. Decided once per apply: the unstreamed fallback of
+    ``_torchao_group_offload_kwargs`` is ~35x slower."""
+    modules = list(modules)
+    if (
+        not getattr(pipe, _PARTIAL_PIN_ATTR, False)
+        or not modules
+        or not _partial_denoiser_pin_supported(device)
+    ):
+        return False
+    if not all(
+        (classes := _torchao_weight_classes(m)) and classes <= _TORCHAO_STREAM_SAFE_CLASSES
+        for m in modules
+    ):
+        return False
+    budget = _pin_budget_mib()
+    if budget is None or sum(_module_pin_mib(m) for m in modules) <= budget:
+        return False
+    for module in modules:
+        module.__dict__[_PARTIAL_PIN_ATTR] = True
+    return True
+
+
+def _partial_pin_share_mib(modules: Iterable[Any], resident_mib: Optional[int]) -> int:
+    return max(0, sum(_module_pin_mib(m) for m in modules) - int(resident_mib or 0))
+
+
+def _idle_pinned_pool_mib() -> int:
+    """MiB of page-locked staging blocks torch's host allocator keeps for reuse; an unload empties that pool."""
+    try:
+        import torch
+
+        if not torch.cuda.is_initialized():
+            return 0
+        # exact on torch 2.13+; 2.10 to 2.12 leave released blocks in active_bytes (credits less), older has no such key
+        stats = torch.cuda.host_memory_stats()
+        idle = int(stats["allocated_bytes.current"]) - int(stats["active_bytes.current"])
+        return max(0, idle) >> 20
+    except Exception:  # noqa: BLE001 - unreadable: credit nothing
+        return 0
+
+
 def pipeline_host_mib(pipe: Any) -> int:
-    """Host MiB held by ``pipe``'s components, which an unload hands back."""
+    """Host MiB an unload of ``pipe`` hands back: its components' weights and the staging pool their onloads filled."""
     if pipe is None:
         return 0
     total = 0
@@ -2558,9 +2688,13 @@ def pipeline_host_mib(pipe: Any) -> int:
         for module in components.values():
             if hasattr(module, "parameters"):
                 total += _module_host_mib_on_cpu(module)
+        # MemAvailable already counts file-mapped weights as free: crediting them again promised RAM twice.
+        from .video_load_host_ram import mapped_host_mib
+
+        total = max(0, total - mapped_host_mib(components))
     except Exception:  # noqa: BLE001 - unsizeable: credit nothing
         return 0
-    return total
+    return total + _idle_pinned_pool_mib()
 
 
 def _module_host_mib_on_cpu(module: Any) -> int:
@@ -2584,6 +2718,7 @@ def torchao_survives_plan(
     *,
     torchao_version: Any = _UNSET,
     reclaimable_host_mib: int = 0,
+    streamed_mib: Optional[int] = None,
 ) -> bool:
     return (
         torchao_offload_plan(
@@ -2591,6 +2726,7 @@ def torchao_survives_plan(
             scheme,
             torchao_version = torchao_version,
             reclaimable_host_mib = reclaimable_host_mib,
+            streamed_mib = streamed_mib,
         )
         is not None
     )
@@ -2650,7 +2786,7 @@ def _torchao_group_offload_kwargs(
     if classes <= _TORCHAO_STREAM_SAFE_CLASSES or (
         classes <= _TORCHAO_V1_INT8_CLASSES and install_torchao_v1_int8_pin_ops()
     ):
-        if not kwargs.get("low_cpu_mem_usage"):
+        if not kwargs.get("low_cpu_mem_usage") or getattr(module, _PARTIAL_PIN_ATTR, False):
             return kwargs
         # Same override the planner's _torchao_stream_pinnable honoured, so the two cannot disagree.
         forced = str(os.environ.get(GROUP_OFFLOAD_PIN_ENV, "")).strip().lower()
@@ -3088,6 +3224,11 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
         f"server installs can set {UNIFIED_OVERSIZE_ENV}=1). An oversized load can exhaust memory, "
         "swap heavily, stop Unsloth or make the computer unresponsive."
     )
+
+
+def unified_memory_shortfall(plan: Any) -> bool:
+    """Whether ``plan``'s weights are past the unified-memory budget, whatever override would load them anyway."""
+    return _unified_memory_shortfall_text(plan, None) is not None
 
 
 def unified_memory_shortfall_message(plan: Any, *, family: Optional[str] = None) -> Optional[str]:
@@ -3858,6 +3999,46 @@ def largest_streamable_companion_mib(pipe: Any) -> Optional[int]:
     except Exception:  # noqa: BLE001 - a sizing aid; the caller treats unknown as unmeasured
         return None
     return max(sizes) if sizes else None
+
+
+TWO_TOWER_STREAM_ENV = "UNSLOTH_DIFFUSION_TWO_TOWER_STREAM"
+
+
+def stream_two_tower_plan(
+    pipe: Any,
+    plan: MemoryPlan,
+    logger: Any = None,
+) -> MemoryPlan:
+    """Stream a 4-bit Ideogram 4 instead of whole-module offload. Its hooks leave both denoisers on the card from the
+    second step on (10 GiB, out of memory at 12 GB) and never bring up the text encoder, whose layers the pipeline calls
+    directly: the prompt encode ran on the CPU for minutes. ``UNSLOTH_DIFFUSION_TWO_TOWER_STREAM=0`` keeps the old plan."""
+    if plan.offload_policy != OFFLOAD_MODEL or _env_off(TWO_TOWER_STREAM_ENV):
+        return plan
+    if getattr(plan.device_memory, "backend", None) != "cuda":
+        return plan
+    try:
+        towers = [getattr(pipe, n, None) for n in ("transformer", "unconditional_transformer")]
+        if not all(
+            t is not None
+            and any(getattr(p, "quant_state", None) is not None for p in t.parameters())
+            for t in towers
+        ):
+            return plan
+    except Exception:  # noqa: BLE001 - not two modules: the plan stands
+        return plan
+    reason = (
+        "two 4-bit denoisers: whole-module offload would hold both on the card and encode the prompt on the CPU; "
+        "streaming their blocks and the text encoder's layers"
+    )
+    if logger is not None:
+        logger.info("diffusion.memory: %s", reason)
+    return replace(
+        plan,
+        offload_policy = OFFLOAD_GROUP,
+        stream_text_encoders = True,
+        stream_transformer = True,
+        reasons = tuple(plan.reasons) + (reason,),
+    )
 
 
 BALANCED_FIT_CHECK_ENV = "UNSLOTH_DIFFUSION_BALANCED_FIT_CHECK"
@@ -8605,6 +8786,7 @@ def apply_memory_plan(
     placement = placement_device or device
     try:
         pipe._unsloth_applied_plan = None
+        setattr(pipe, _PARTIAL_PIN_ATTR, plan_pins_streamed_part(plan))
     except Exception:  # noqa: BLE001
         pass
     # Before any hook keeps a host copy: ROCm turns copies from private file mappings into anonymous memory.
@@ -9232,6 +9414,42 @@ def _install_qwen3vl_text_prefetch(module: Any) -> None:
     model._unsloth_text_prefetch = True
 
 
+# Smaller tables (CLIP, 75 MiB: its textual inversion extends the table in place) stream as before.
+TOKEN_TABLE_HOST_MIN_MIB = 256
+
+
+def _keep_token_table_on_host(module: Any, logger: Any = None) -> bool:
+    """Take a streamed text encoder's token table out of its offload groups: the prompt's rows are gathered in RAM and
+    only they go to the card, so the table's share of the resident room (or of the per-encode upload) goes to decoder
+    layers. The rows are the same bytes. Run right after ``apply_group_offloading``, before the groups are pinned.
+    ``UNSLOTH_DIFFUSION_TE_EMBED_HOST=0`` streams the table like every other leaf. Never raises."""
+    try:
+        from .diffusion_te_embed_host import enabled
+        from .video_minimax_h3_te import keep_h3_embedding_on_host
+
+        if not enabled():
+            return False
+        emb = module.get_input_embeddings()
+        weight = emb.weight
+        users = [m for m in module.modules() if m._parameters.get("weight") is weight]
+        if weight.numel() * weight.element_size() < TOKEN_TABLE_HOST_MIN_MIB << 20:
+            return False
+        if users != [emb]:
+            return False  # tied (T5's shared table, an lm_head): the other user still needs it on the card
+        weight.requires_grad_(False)
+        if not keep_h3_embedding_on_host(module):
+            return False
+        if logger is not None:
+            logger.info(
+                "diffusion.memory: %s keeps its token table (%d MiB) in RAM; only the prompt's rows go to the card",
+                type(module).__name__,
+                (weight.numel() * weight.element_size()) >> 20,
+            )
+        return True
+    except Exception:  # noqa: BLE001 - the table streams like every other leaf
+        return False
+
+
 def _pin_vision_embedding_device(module: Any) -> int:
     import types
 
@@ -9518,6 +9736,9 @@ def _remove_group_offload_hooks(module: Any) -> None:
                 registry.remove_hook(hook, recurse = True)
     except Exception:  # noqa: BLE001 - the fallback reports its own failure
         pass
+    with contextlib.suppress(Exception):
+        from .video_minimax_h3_te import release_host_rows
+        release_host_rows(module)
 
 
 # "0" treats native Windows as capped again (streamed weights stay pageable, as WSL2).
@@ -10375,7 +10596,7 @@ def _late_denoiser_pin_enabled(
         bool(use_stream)
         and not _env_off(LATE_DENOISER_PIN_ENV)
         and not _env_off(PARTIAL_ENCODER_PIN_ENV)
-        and not _torchao_weight_classes(module)
+        and (getattr(module, _PARTIAL_PIN_ATTR, False) or not _torchao_weight_classes(module))
         and _fast_pin_supported(device)
     )
 
@@ -10656,6 +10877,29 @@ def registered_host_copy(src: Any) -> Any:
     return out
 
 
+def _packed_wrapper(src: Any) -> bool:
+    return type(src).__name__ in _TORCHAO_STREAM_SAFE_CLASSES and hasattr(src, "__tensor_flatten__")
+
+
+def _pin_page_bytes(src: Any) -> int:
+    """Pinned host bytes of ``src``; a packed wrapper reports its dequantised size, so its inner tensors are sized."""
+    if not _packed_wrapper(src):
+        return _page_bytes(src.nbytes)
+    return sum(_page_bytes(n) for n in _storage_nbytes(src))
+
+
+def _reads_host_copy(tensor: Any, src: Any) -> bool:
+    """Whether ``tensor`` itself (not a device copy) still points at the host copy ``src``."""
+    if not _packed_wrapper(src):
+        return tensor.device.type == "cpu" and tensor.data_ptr() == src.data_ptr()
+    from .diffusion_pinned_arena import _plain_leaves
+
+    mine, theirs = _plain_leaves(tensor), _plain_leaves(src)
+    return len(mine) == len(theirs) and all(
+        a.device.type == "cpu" and a.data_ptr() == b.data_ptr() for a, b in zip(mine, theirs)
+    )
+
+
 def _registered_pin(src: Any, device: Any = None) -> Any:
     """``src.pin_memory()`` in registered host memory where the type allows (GGUF re-wrapped, avoiding pow2 rounding)."""
     import torch
@@ -10664,6 +10908,11 @@ def _registered_pin(src: Any, device: Any = None) -> Any:
         return src  # integrated GPU: a pinned copy only takes RAM from the card
     if type(src) is torch.Tensor:
         return registered_host_copy(src)
+    if _packed_wrapper(src):
+        # a torchao int8 / fp8 weight: its packed inner tensors pin, the wrapper is rebuilt around them
+        names, ctx = src.__tensor_flatten__()
+        inner = {name: _registered_pin(getattr(src, name), device) for name in names}
+        return type(src).__tensor_unflatten__(inner, ctx, src.size(), src.stride())
     gguf = _gguf_parameter_class()
     if gguf is not None and type(src) is gguf and _exact_pin_supported(device):
         pinned = registered_host_copy(src.as_tensor())
@@ -10802,6 +11051,8 @@ class _GroupPinner:
         self.lazy_resident = False
         # groups resident when the pin starts keep their host copy unpinned and spend none of the cap
         self.skip_resident = False
+        # torchao int8 / fp8 weights pin here too (a partial denoiser pin); elsewhere they are pinned up front
+        self.packed = bool(getattr(module, _PARTIAL_PIN_ATTR, False))
         self._thread = threading.Thread(target = self._entry, name = "unsloth-offload-pin", daemon = True)
         self._started = False
         for group in groups:
@@ -10877,7 +11128,11 @@ class _GroupPinner:
         return [
             (tensor, src)
             for tensor, src in list(group.cpu_param_dict.items())
-            if (type(src) is torch.Tensor or (gguf is not None and type(src) is gguf))
+            if (
+                type(src) is torch.Tensor
+                or (gguf is not None and type(src) is gguf)
+                or (self.packed and _packed_wrapper(src))
+            )
             and src.device.type == "cpu"
             and src.numel() > 0
             and not src.is_pinned()
@@ -10903,7 +11158,7 @@ class _GroupPinner:
         """Bytes this pinner may still place: unpinned groups, capped by what its byte cap has left."""
         try:
             need = sum(
-                _page_bytes(src.nbytes)
+                _pin_page_bytes(src)
                 for group in self.groups
                 if not (self.skip_resident and getattr(group, "_unsloth_resident", False))
                 for _t, src in self._unpinned(group)
@@ -10988,7 +11243,7 @@ class _GroupPinner:
         left = self.byte_cap
         out: list = []
         for group in self.groups:
-            need = sum(_page_bytes(src.nbytes) for _t, src in self._unpinned(group))
+            need = sum(_pin_page_bytes(src) for _t, src in self._unpinned(group))
             if need > left:
                 break
             left -= need
@@ -10999,6 +11254,8 @@ class _GroupPinner:
         import time
 
         import torch
+
+        from .diffusion_pinned_arena import _repoint
 
         start = time.perf_counter()
         failed = None
@@ -11109,6 +11366,11 @@ class _GroupPinner:
                 for tensor, src, pinned in placed:
                     if cpu.get(tensor) is src:
                         cpu[tensor] = pinned
+                        if _packed_wrapper(src):
+                            if _reads_host_copy(tensor, src):
+                                _repoint(tensor, pinned)
+                            self.pinned += sum(_storage_nbytes(src))
+                            continue
                         if tensor.device.type == "cpu" and tensor.data_ptr() == src.data_ptr():
                             tensor.data = pinned
                         self.pinned += src.nbytes
@@ -11373,8 +11635,18 @@ def _install_group_offload_torchao_host_copy(go: Any) -> bool:
     return True
 
 
+def _keep_quant_states_onloaded(group: Any) -> None:
+    """A group without a stream offloads with ``module.to("cpu")``, which moves a bitsandbytes 4-bit weight's scales
+    too, while its onload re-points ``.data`` only: the 4-bit kernel then read a host pointer and broke the CUDA context."""
+    params = [p for m in getattr(group, "modules", None) or () for p in m.parameters()]
+    for param in (*params, *(getattr(group, "parameters", None) or ())):
+        state = getattr(param, "quant_state", None)
+        if state is not None and callable(getattr(state, "to", None)):
+            state.to(group.onload_device)
+
+
 def install_group_offload_buffer_restore() -> bool:
-    """Fix buffer restoration and torchao host-copy aliasing in diffusers stream group offload."""
+    """Fix buffer restoration, torchao host-copy aliasing and bitsandbytes 4-bit scales in diffusers group offload."""
     try:
         from diffusers.hooks import group_offloading as go
     except Exception:  # noqa: BLE001 - no group offload in this diffusers
@@ -11390,6 +11662,7 @@ def install_group_offload_buffer_restore() -> bool:
     @functools.wraps(original)
     def _offload_to_memory(self, *args: Any, **kwargs: Any) -> Any:
         out = original(self, *args, **kwargs)
+        _keep_quant_states_onloaded(self)
         cpu_copies = getattr(self, "cpu_param_dict", None)
         if getattr(self, "stream", None) is None or not cpu_copies:
             return out
@@ -11838,17 +12111,27 @@ def _apply_group_offload(
 
         pin_streamed = (True, True)
         dit_pin_mib = 0
+        partial_dits = False
         if stream_text_encoders and "low_cpu_mem_usage" in _params:
             # The streamed path PINS every offloaded parameter in host RAM when a copy stream is in use (diffusers
             # group_offloading `_init_cpu_param_dict`), which is a fine trade when group offload was already the plan.
             # Pin only what host RAM covers (unbounded pinning hurt #8188); unpinned re-pins on every onload.
             dit_pin_mib = sum(pin_mib(m) for m in streamed.values())
+            partial_dits = (
+                use_stream
+                and not defer
+                and _mark_partial_denoiser_pins(pipe, streamed.values(), onload)
+            )
+            if partial_dits:
+                dit_pin_mib = _partial_pin_share_mib(streamed.values(), resident_transformer_mib)
             pin_streamed = _streamed_pin_plan(
                 dit_pin_mib,
                 sum(enc_pin_mib(m) for m in streamed_encoders.values()),
                 logger,
                 device = onload,
             )
+            if partial_dits:
+                pin_streamed = (False, pin_streamed[1])
             gkwargs["low_cpu_mem_usage"] = not pin_streamed[0]
         small_host = bool(getattr(pipe, "_unsloth_small_host", None))
         if small_host and "low_cpu_mem_usage" in _params:
@@ -11885,7 +12168,9 @@ def _apply_group_offload(
             )
         late_image = False
         if encoders_defer and stream_text_encoders and not pin_streamed[1] and not small_host:
-            encoder_cap_mib = _streamed_pin_leftover_mib(dit_pin_mib, pin_streamed[0], onload)
+            encoder_cap_mib = _streamed_pin_leftover_mib(
+                dit_pin_mib, pin_streamed[0] or partial_dits, onload
+            )
             # only an encoder that can defer takes it (not torchao weights, not a pipe with none)
             late_image = _late_image_encoder_pin_enabled(small_host) and any(
                 _encoder_defers(m) for m in streamed_encoders.values()
@@ -12003,9 +12288,11 @@ def _apply_group_offload(
                 whole = not ekwargs.get("low_cpu_mem_usage", False)
                 if defer and whole:
                     apply_group_offloading(module, **{**ekwargs, "low_cpu_mem_usage": True})
+                    _keep_token_table_on_host(module, logger)
                     _defer_pinning(pipe, module, onload, logger)
                 elif late_prefix and use_stream and not _torchao_weight_classes(module):
                     apply_group_offloading(module, **{**ekwargs, "low_cpu_mem_usage": True})
+                    _keep_token_table_on_host(module, logger)
                     _defer_pinning(
                         pipe,
                         module,
@@ -12016,6 +12303,7 @@ def _apply_group_offload(
                     )
                 elif _encoder_defers(module) and (whole or late_image or encoder_left_mib > 0):
                     apply_group_offloading(module, **{**ekwargs, "low_cpu_mem_usage": True})
+                    _keep_token_table_on_host(module, logger)
                     if whole:
                         cap = None
                     elif late_image:
@@ -12034,8 +12322,29 @@ def _apply_group_offload(
                         encoder_left_mib = max(0, encoder_left_mib - _module_registered_mib(module))
                 else:
                     _apply_group_offloading_packed(apply_group_offloading, module, ekwargs, logger)
+                    _keep_token_table_on_host(module, logger)
                 installed += 1
                 _pin_vision_embedding_device(module)
+                if use_stream and ekwargs.get("record_stream") and not small_host:
+                    # leaves are small: stock diffusers is one leaf ahead and waits on the host for every copy
+                    from .diffusion_offload_prefetch import (
+                        DEFAULT_PREFETCH_DEPTH,
+                        MAX_PREFETCH_DEPTH,
+                        install_group_prefetch as install_leaf_prefetch,
+                        prefetch_depth_override,
+                    )
+
+                    # unpinned leaves are pinned as they are copied: WSL2 has room for few at once
+                    ahead = (
+                        DEFAULT_PREFETCH_DEPTH if _pinned_memory_capped() else MAX_PREFETCH_DEPTH
+                    )
+                    install_leaf_prefetch(
+                        module,
+                        onload,
+                        logger,
+                        depth = prefetch_depth_override() or ahead,
+                        carry = False,
+                    )
                 if te_room > 0:
                     # vision tower last, as on the streaming tier: a text prompt never runs it, an edit streams it once
                     te_room -= _keep_groups_resident(
@@ -12852,6 +13161,10 @@ def _apply_streaming_offload(
                 and _stream_companion_unpinned(module, onload, logger)
             ):
                 module.to(onload)
+        dits = [m for m, t in streamed.values() if t == "block_level"]
+        partial_dits = prefetch and not defer and _mark_partial_denoiser_pins(pipe, dits, onload)
+        if partial_dits:
+            dit_pin_mib = _partial_pin_share_mib(dits, resident_transformer_mib)
         if prefetch:
             pin_dits, pin_encoders = _streamed_pin_plan(
                 dit_pin_mib, leaf_mib, logger, device = onload
@@ -12873,10 +13186,14 @@ def _apply_streaming_offload(
         encoder_left_mib = 0
         small_host = bool(getattr(pipe, "_unsloth_small_host", None))
         # image loads: a plan-time miss re-reads the budget at pin start; denoiser prefix first, then encoders
-        late_dits = prefetch and not defer and not pin_dits
+        late_dits = prefetch and not defer and (not pin_dits or partial_dits)
+        if partial_dits:
+            pin_dits = False  # the streamed groups pin once the resident ones are on the card
         late_image = False
         if encoders_defer and not pin_encoders:
-            encoder_left_mib = _streamed_pin_leftover_mib(dit_pin_mib, pin_dits, onload)
+            encoder_left_mib = _streamed_pin_leftover_mib(
+                dit_pin_mib, pin_dits or partial_dits, onload
+            )
             late_image = _late_image_encoder_pin_enabled(small_host)
             if late_image and logger is not None:
                 logger.info(
@@ -12920,6 +13237,8 @@ def _apply_streaming_offload(
                 kwargs["low_cpu_mem_usage"] = not (pin and not defer and not enc_defer)
             kwargs = _torchao_group_offload_kwargs(module, kwargs, pinned_mib)
             _apply_group_offloading_packed(apply_group_offloading, module, kwargs, logger)
+            if offload_type == "leaf_level" and str(comp_name).startswith("text_encoder"):
+                _keep_token_table_on_host(module, logger)
             if pin and defer and kwargs.get("use_stream") and kwargs.get("low_cpu_mem_usage"):
                 _defer_pinning(pipe, module, onload, logger)
             elif (

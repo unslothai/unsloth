@@ -5,7 +5,9 @@
 
 import hashlib
 import json
+import os
 import sqlite3
+import subprocess
 from contextlib import closing
 from pathlib import Path
 
@@ -65,6 +67,30 @@ def seed_project(account) -> dict[str, str]:
         )
         conn.commit()
     return {"project_id": PROJECT_ID}
+
+
+@seeder("project-files")
+def seed_project_files(account) -> dict[str, str]:
+    """A project whose tool folder is a Git repository with one changed file."""
+    from core.inference.tools import _get_workdir, project_session_id
+
+    params = seed_project(account)
+    # Where this account's own tools run: a managed account never uses the project's host path.
+    sandbox = Path(run_as(account, _get_workdir, project_session_id(PROJECT_ID)))
+    notes = sandbox / "notes.txt"
+    # Only this repository's own settings, whatever Git setup the machine has.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL = os.devnull, GIT_CONFIG_NOSYSTEM = "1")
+    # A commit otherwise starts maintenance in the background, whose lock file races the snapshots.
+    config = ["-c", "maintenance.auto=false", "-c", "user.name=matrix"]
+    config += ["-c", "user.email=matrix@example.invalid"]
+    notes.write_text("before\n", encoding = "utf-8")
+    for args in (["init", "-q"], ["add", "notes.txt"], ["commit", "-q", "-m", "seed"]):
+        subprocess.run(
+            ["git", *config, *args], cwd = sandbox, env = env, check = True, capture_output = True
+        )
+    notes.write_text(f"{SENTINEL}\n", encoding = "utf-8")
+    return params
 
 
 @seeder("training")
@@ -163,7 +189,13 @@ CORE_FACTORIES = {
     "routes.chat_history:GET:/projects/{project_id}/files/search": Factory(
         "project", query = {"q": "notes"}
     ),
+    "routes.chat_history:GET:/projects/{project_id}/files/content": Factory(
+        "project-files", fragment = SENTINEL, query = {"path": "notes.txt"}
+    ),
     "routes.chat_history:GET:/projects/{project_id}/changes": Factory("project"),
+    "routes.chat_history:GET:/projects/{project_id}/changes/diff": Factory(
+        "project-files", fragment = SENTINEL, query = {"path": "notes.txt"}
+    ),
     "routes.chat_history:PATCH:/projects/{project_id}": Factory(
         "project", {"name": EDITED}, fragment = EDITED
     ),

@@ -25,7 +25,8 @@ on:
       - '.github/workflows/docker-publish.yml'
       - '.pre-commit-config.yaml'
       - '.github/workflows/studio-backend-ci.yml'
-      # Its shard-layout guards (tests/test_ci_repo_cpu_shards.py) run here.
+      # tests/studio/test_backend_ci_parallel_isolation.py reads these two.
+      - '.github/workflows/core-repo-tests-ci.yml'
       - '.github/workflows/distributed-cpu-ci.yml'
       # Tests this workflow collects read these files directly.
       - '.github/scripts/**'
@@ -65,7 +66,8 @@ on:
       - '.github/workflows/docker-publish.yml'
       - '.pre-commit-config.yaml'
       - '.github/workflows/studio-backend-ci.yml'
-      # Its shard-layout guards (tests/test_ci_repo_cpu_shards.py) run here.
+      # tests/studio/test_backend_ci_parallel_isolation.py reads these two.
+      - '.github/workflows/core-repo-tests-ci.yml'
       - '.github/workflows/distributed-cpu-ci.yml'
       # Tests this workflow collects read these files directly.
       - '.github/scripts/**'
@@ -126,7 +128,7 @@ jobs:
       matrix:
         # 3.13 runs the full suite, 3.11 only files with a pre-3.12 sys.version_info branch; shards
         # differ only in ignores (--ignore=FILE does not filter explicit arguments); rest catches
-        # new files (test_ci_backend_pytest_shards.py); ranges balanced vs 1500 s backstop;
+        # new files (test_ci_backend_pytest_shards.py); ranges balanced vs 1800 s backstop;
         # test_diffusion* split out.
         include:
           - python: '3.13'
@@ -284,7 +286,7 @@ jobs:
         #
         # Shared selection lives here so every shard inherits one list; shards differ only in matrix.selection.
         run: |
-          timeout --signal=INT --kill-after=60 1500 \
+          timeout --signal=INT --kill-after=60 1800 \
           python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             --ignore=tests/test_studio_api.py \
             --ignore=tests/test_streaming_stripper.py \
@@ -375,7 +377,8 @@ jobs:
             tests/test_diffusion_lm_studio.py \
             tests/test_drafter_training.py \
             tests/test_training_fp8_lora_gemm_stats.py \
-            tests/test_load_download_repos_mapper.py
+            tests/test_load_download_repos_mapper.py \
+            tests/test_vram_estimation_gpt_oss.py
 
       - name: Studio vs Core parity on tiny models
         # bitsandbytes enables the 4-bit CPU case; torchao uses Studio's installer pin (peft's pin can't load the newest).
@@ -414,23 +417,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
-      # Shards balanced on measured runner time. `rest` is "tests/ minus the other roots"
-      # so new files land in exactly one shard (tests/test_ci_repo_cpu_shards.py). Shard 1's
-      # roots are under tests/studio, which shards 2 and 3 exclude. The multi-rank fsdp2 / gloo
-      # shards live in distributed-cpu-ci.yml, which runs only when what they import changes;
-      # the shard guard reads both matrices. Renaming a shard changes a check name: update
-      # required checks together. fail-fast off to show every red shard.
+      # The Studio side of tests/: tests/studio, tests/python and the root tests that read studio/ or scan the
+      # whole repository. The rest of tests/ covers unsloth itself: core-repo-tests-ci.yml and
+      # distributed-cpu-ci.yml run it when something it reads changes. tests/test_ci_repo_cpu_shards.py
+      # checks that every file has exactly one shard. fail-fast off to show every red shard.
       fail-fast: false
       matrix:
         include:
-          # test_ggu*[!o]o.py brings back test_gguf_packed_offload_auto.py.
+          # Takes the slowest of the root readers, about 460 worker seconds: `studio` came near its 2100 s cap with it.
           - shard: studio-install
             selection: >-
               tests/studio/install
               tests/studio/studiobench
-              tests/test_ggu*[!o].py
-              tests/test_ggu*[!o]o.py
-          # Named `studio`: the spoof and load_freeze steps below select on it.
+              tests/test_source_read_encoding.py
+          # Named `studio`: steps below select on it. The files after the ignores are the root tests that read studio/.
           - shard: studio
             selection: >-
               tests/studio
@@ -442,91 +442,39 @@ jobs:
               --ignore=tests/studio/test_is_mlx_dispatch_gate.py
               --ignore=tests/studio/test_xpu_spoof_pipeline.py
               --ignore=tests/studio/test_mlx_context_platform_matrix.py
-          - shard: rest
-            selection: >-
-              tests/
-              --ignore=tests/studio
-              --ignore=tests/python
-              --ignore=tests/qlora
-              --ignore=tests/saving
-              --ignore=tests/utils
-              --ignore=tests/sh
-              --ignore=tests/vllm_compat
-              --ignore=tests/version_compat
-              --ignore=tests/diffusion
-              --ignore=tests/kaggle
-              --ignore=tests/security
-              --ignore-glob=tests/test_[dimsu]*.py
-              --ignore-glob=tests/test_cpu*.py
-              --ignore-glob=tests/test_gc_skip_auto_dist_c*.py
-              --ignore-glob=tests/test_ge*.py
-              --ignore-glob=tests/test_gra*.py
-              --ignore-glob=tests/test_to*.py
-              --ignore-glob=tests/test_w*.py
-              --ignore-glob=tests/test_y*.py
-              --ignore-glob=tests/test_layer_major_ga*.py
-              --ignore-glob=tests/test_bnb*.py
-              --ignore-glob=tests/test_qat*.py
-              --ignore-glob=tests/test_fle*.py
-              --ignore-glob=tests/test_off*.py
-              --ignore-glob=tests/test_pef*.py
-              --ignore-glob=tests/test_lor*.py
-              --ignore-glob=tests/test_pyt*.py
-              --ignore-glob=tests/test_fsdp2*.py
-              --ignore-glob=tests/test_ggu*.py
-              --ignore-glob=tests/test_aut*.py
-              --ignore-glob=tests/test_fp8*.py
-              --ignore-glob=tests/test_ada*.py
-              --ignore-glob=tests/test_[!f]*gloo*.py
-              --ignore-glob=tests/test_f[!s]*gloo*.py
-          # Split from rest at its 2100 s cap.
-          - shard: rest-3
-            selection: >-
-              tests/diffusion
-              tests/kaggle
-              tests/test_cpu*.py
-              tests/test_dp*.py
-              tests/test_gc_skip_auto_dist_c*.py
-              tests/test_ge*.py
-              tests/test_gra*.py
-              tests/test_m[!u]*.py
-              tests/test_sh*.py
-              tests/test_to*.py
-              tests/test_w*.py
-              tests/test_y*.py
-              --deselect tests/test_model_registry.py::test_model_registration
-              --deselect tests/test_model_registry.py::test_all_model_registration
-          # Gloo files starting with d, i, m, s or u run here, in rest-3 or (test_mu*) rest-4, not in distributed-cpu-ci.yml;
-          # tests/test_ci_repo_cpu_shards.py checks each file has exactly one shard.
-          # Collection order is the order xdist hands tests out. The multi-process gloo files (Muon
-          # DDP / FSDP2, Ulysses, DDP) go first, so the light files fill the other workers while they
-          # run; listed last they ran nearly alone for 7-11 minutes and pushed the shard past 2100 s.
-          - shard: rest-2
-            selection: >-
-              tests/test_[iu]*.py
-              tests/test_d[!p]*.py
-              tests/security
-              tests/test_s[!h]*.py
-              tests/test_aut*[!o].py
-              tests/test_fp8*[!o].py
-              tests/test_ada*[!o].py
-          # Split from rest and rest-2 (2026-12-10): rest reached 1941 s and rest-2 1810 s of the 2100 s
-          # cap, and a slower runner timed rest-2 out at 94%. Measured on 4 workers, test_mu* was 1095
-          # of rest-2's 2682 test-seconds, and these rest globs 1557 of rest's 4761. File roots only:
-          # pytest merges a file root into an overlapping directory root, where --ignore-glob drops it.
-          # So each glob here is free of *gloo* files (those are distributed-cpu-ci.yml's), and the
-          # test_lor*[!o] skips the test_lor*_gloo.py files, which distributed-cpu-ci.yml's test_lo*gloo* runs.
-          - shard: rest-4
-            selection: >-
-              tests/test_mu*.py
-              tests/test_layer_major_ga*.py
-              tests/test_bnb*.py
-              tests/test_qat*.py
-              tests/test_fle*.py
-              tests/test_off*.py
-              tests/test_pef*.py
-              tests/test_lor*[!o].py
-              tests/test_pyt*.py
+              tests/kaggle/test_studio_gpu_harness.py
+              tests/kaggle/test_studio_tabs.py
+              tests/test_ci_backend_pytest_shards.py
+              tests/test_cli_chat_compare_precision.py
+              tests/test_cli_chat_keeps_prompt_whitespace.py
+              tests/test_cli_export_unpacking.py
+              tests/test_compressed_export_gpu_release.py
+              tests/test_cpu_backend_init.py
+              tests/test_datasets_audio_fallback.py
+              tests/test_decision_gguf.py
+              tests/test_deliberate_crashes_suppress_cores.py
+              tests/test_formatter_fixed_point.py
+              tests/test_installer_elevation_report.py
+              tests/test_installer_interactive_prompts.py
+              tests/test_installer_profile_hardening.py
+              tests/test_installer_shortcut_icons.py
+              tests/test_installer_system32_guard.py
+              tests/test_lint_no_parallel_clamp.py
+              tests/test_managed_tools_master_root.py
+              tests/test_nf4_hybrid_experts_only.py
+              tests/test_ollama_hermes3_tulu3_template.py
+              tests/test_profile_startup_gate.py
+              tests/test_runtime_text_encoding.py
+              tests/test_setup_master_root.py
+              tests/test_stale_kernel_hint.py
+              tests/test_studio_install_workspace_guard.py
+              tests/test_studio_root_resilience.py
+              tests/test_studio_shutdown_thread_wait.py
+              tests/test_torch_config_guard.py
+              tests/test_unsloth_home_root_agreement.py
+              tests/test_version_single_source.py
+              tests/test_windows_no_sentencepiece.py
+              tests/test_xdist_group_check.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -643,14 +591,14 @@ jobs:
         run: python -m pytest tests/studio/load_freeze -q --tb=short
 
       - name: CLI tests (unsloth_cli)
-        # Not under tests/, so no shard discovers it; it rides `rest`.
-        if: matrix.shard == 'rest'
+        # Not under tests/, so no shard discovers it; it reads studio/backend, so it rides `studio`.
+        if: matrix.shard == 'studio'
         # Own step: pyproject's testpaths is tests/, and this suite self-bootstraps sys.path.
         run: python -m pytest unsloth_cli/tests -q --tb=short
 
       - name: Docker JupyterLab/notebook feature validation
         # Not test_*.py so pytest skips it; run explicitly.
-        if: matrix.shard == 'rest'
+        if: matrix.shard == 'studio'
         run: python tests/validate_studio_features.py
 
       - name: Why a failure here might already be fixed on the base branch

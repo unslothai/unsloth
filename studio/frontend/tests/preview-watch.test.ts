@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as paddedReply from "../src/lib/padded-reply.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Poll = (videoId?: string) => Promise<unknown>;
@@ -22,6 +23,7 @@ function polls(calls: string[]): { image: Poll; video: Poll } {
     "@/lib/api-base": { apiUrl: (path: string) => path },
     "@/lib/format-fastapi-error": { readFastApiError: async () => "" },
     "@/lib/multi-model-refusal": { parseLoadJson: async () => ({}) },
+    "@/lib/padded-reply": paddedReply,
     "@/lib/unified-memory-load-refusal": { withAllowOversizedLoad: (body: unknown) => body },
     "@/features/settings/api/vram-budget": {
       dropVramBudgetRetry: () => {},

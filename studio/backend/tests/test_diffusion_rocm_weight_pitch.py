@@ -16,6 +16,7 @@ torch = pytest.importorskip("torch")
 from core.inference import diffusion_families as fams  # noqa: E402
 from core.inference import diffusion_rocm_tunableop as tunableop  # noqa: E402
 from core.inference import diffusion_rocm_weight_pitch as wp  # noqa: E402
+from core.inference.video_families import _FAMILIES as VIDEO_FAMILIES  # noqa: E402
 
 TABLE_ROWS = [
     (
@@ -44,6 +45,7 @@ TABLE_ROWS = [
 def gfx(monkeypatch, tmp_path):
     """CPU tensors stand in for the card; gfx1151 unless a test says otherwise; no table, no local cache."""
     monkeypatch.delenv(wp.PITCH_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH_ROW_FREE", raising = False)
     monkeypatch.delenv(tunableop.TUNABLEOP_ENV, raising = False)
     monkeypatch.setattr(wp, "_DEVICE_TYPES", ("cpu",))
     state = {"arch": "gfx1151"}
@@ -181,6 +183,108 @@ def test_explicit_pitch_uses_the_family_rule(gfx, monkeypatch):
     assert (
         wp.pad_weights(dit, family = "qwen-image-2.1") == 1
     )  # table family keeps its rows either way
+
+
+def _shipped_rows() -> dict:
+    """{(N, K): {M, ...}} of every ``tn_*`` row in the shipped tables."""
+    out: dict = {}
+    for path in Path(tunableop._TABLE_DIR).glob("*.csv"):
+        for line in path.read_text(encoding = "utf-8").splitlines():
+            got = wp.parse_row(line.split(",")[1]) if line.startswith("Gemm") else None
+            if got is not None:
+                out.setdefault(got[:2], set()).add(got[2])
+    return out
+
+
+class LtxDit(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.time_embed = torch.nn.Linear(4096, 4096, bias = False, dtype = torch.bfloat16)
+        block = torch.nn.Module()
+        block.to_q = torch.nn.Linear(4096, 4096, bias = False, dtype = torch.bfloat16)
+        block.ff_up = torch.nn.Linear(4096, 16384, bias = False, dtype = torch.bfloat16)
+        block.ff_down = torch.nn.Linear(16384, 4096, bias = False, dtype = torch.bfloat16)
+        self.transformer_blocks = torch.nn.ModuleList([block])
+
+    def forward(self, x):
+        return self.transformer_blocks[0].to_q(self.time_embed(x))
+
+
+LTX_ROWS = [
+    (
+        "GemmTunableOp_BFloat16_TN",
+        "tn_4096_4096_4096_ld_4096_4096_4096",
+        "Gemm_Hipblaslt_547",
+        "4.4",
+    ),
+    (
+        "GemmTunableOp_BFloat16_TN",
+        "tn_16384_2_4096_ld_4096_4096_16384",
+        "Gemm_Hipblaslt_664",
+        "0.7",
+    ),
+]
+
+
+def test_shipped_rows_never_match_the_default_ltx_clip():
+    rows = _shipped_rows()
+    clip = {16 * 11 * 20, 16 * 22 * 40}  # stage 1 / 2 tokens at 1280x704x121
+    for shape in ((4096, 4096), (16384, 4096)):
+        assert shape in rows and not rows[shape] & clip
+    names = {f.name for f in VIDEO_FAMILIES}
+    assert wp.ROW_FREE_FAMILIES <= names and not wp.ROW_FREE_FAMILIES & wp.TABLE_FAMILIES
+
+
+def test_padded_4096_token_clip_keeps_the_tuned_solution():
+    """Else a 1024x1024x121 LTX clip rounds differently than with contiguous weights."""
+    lda = 4096 + wp.DEFAULT_PITCH
+    for path in Path(tunableop._TABLE_DIR).glob("*.csv"):
+        rows = dict(
+            line.split(",")[1:3]
+            for line in path.read_text(encoding = "utf-8").splitlines()
+            if line.startswith("GemmTunableOp_BFloat16_TN,")
+        )
+        tuned = rows["tn_4096_4096_4096_ld_4096_4096_4096"]
+        assert rows[f"tn_4096_4096_4096_ld_{lda}_4096_4096"] == tuned, path.name
+
+
+@pytest.mark.parametrize("family", ["ltx-2.5", "ltx-2"])
+def test_ltx_pads_shapes_only_another_token_count_is_tuned_for(gfx, monkeypatch, family):
+    _table_on(monkeypatch, LTX_ROWS)
+    dit = LtxDit()
+    ref = {k: v.detach().clone() for k, v in dit.state_dict().items()}
+    assert wp.install(dit, family = family) == 1
+    dit(torch.randn(3, 4096, dtype = torch.bfloat16))
+    block = dit.transformer_blocks[0]
+    assert _padded(block.to_q) and _padded(block.ff_up) and _padded(block.ff_down)
+    assert dit.time_embed.weight.is_contiguous()  # runs the tuned 2-token row under CFG
+    assert wp.STATS["padded"] == 3 and wp.STATS["skipped_table"] == 1
+    assert all(torch.equal(v, ref[k]) for k, v in dit.state_dict().items())
+
+
+def test_ltx_kill_switch_and_user_rows_keep_the_shapes(gfx, monkeypatch, tmp_path):
+    _table_on(monkeypatch, LTX_ROWS)
+    monkeypatch.setenv(wp.ROW_FREE_ENV, "0")
+    assert wp.pad_weights(LtxDit(), family = "ltx-2.5") == 1
+    monkeypatch.delenv(wp.ROW_FREE_ENV)
+    # rows tuned on this machine may hold the clip's own token counts
+    cache = tmp_path / "gfx1151_local.csv"
+    cache.write_text("Validator,PT_VERSION,2.11.0\n", encoding = "utf-8")
+    monkeypatch.setattr(tunableop, "results_file", lambda arch: cache)
+    assert wp.pad_weights(LtxDit(), family = "ltx-2.5") == 1
+
+
+def test_ltx_unreadable_table_still_pads_nothing(gfx, monkeypatch):
+    monkeypatch.setattr(wp, "table_shapes", lambda: {"*"})
+    assert wp.pad_weights(LtxDit(), family = "ltx-2.5") == 0
+
+
+def test_replaced_storage_is_released_in_steps(gfx, monkeypatch):
+    calls = []
+    monkeypatch.setattr(wp, "_release_old_storage", lambda _t: calls.append(wp.STATS["bytes"]))
+    monkeypatch.setattr(wp, "RELEASE_EVERY_BYTES", 3072 * 3072 * 2, raising = False)
+    assert wp.pad_weights(Dit()) == 2
+    assert len(calls) == 3 and calls[0] < calls[1] == calls[2]
 
 
 def test_no_table_pads_table_families(gfx):

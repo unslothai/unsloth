@@ -32,7 +32,6 @@ import { Folder02Icon, FolderOpenIcon } from "@/lib/folder-icons";
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import {
-  Activity01Icon,
   Cancel01Icon,
   CheckListIcon,
   CheckmarkCircle02Icon,
@@ -47,6 +46,7 @@ import {
   LayoutAlignLeftIcon,
   LayoutAlignRightIcon,
   LayoutTwoColumnIcon,
+  ListChecksIcon,
   ListIcon,
   MessageCirclePlusIcon,
   PlusMinusSquare01Icon,
@@ -169,9 +169,9 @@ const PanelIcon: FC<{ className?: string }> = ({ className }) => {
 };
 
 const TILES: readonly { icon: IconSvgElement; label: TranslationKey }[] = [
-  { icon: Activity01Icon, label: "browser.surfaces.activity" },
+  { icon: ListChecksIcon, label: "browser.surfaces.activity" },
   { icon: FolderLibraryIcon, label: "browser.surfaces.files" },
-  { icon: PlusMinusSquare01Icon, label: "browser.surfaces.edits" },
+  { icon: PlusMinusSquare01Icon, label: "browser.file.changes" },
   { icon: MessageCirclePlusIcon, label: "browser.surfaces.side" },
 ];
 
@@ -249,20 +249,10 @@ const TODO_WIDTHS = ["w-2/5", "w-3/5", "w-1/2"];
 const StepsScene: FC = () => {
   const t = useT();
   const steps = [
-    {
-      icon: InternetIcon,
-      text: t("chatExtras.activity.search.done", { subject: "pandas" }),
-    },
-    {
-      icon: Edit03Icon,
-      text: t("chatExtras.activity.edit.done", { subject: "sales.py" }),
-    },
-    {
-      icon: ComputerTerminal01Icon,
-      text: t("chatExtras.activity.terminal.running", { subject: "pytest" }),
-      running: true,
-    },
-  ];
+    [InternetIcon, t("chatExtras.activity.search.done", { subject: "pandas" })],
+    [Edit03Icon, t("chatExtras.activity.edit.done", { subject: "sales.py" })],
+    [ComputerTerminal01Icon, t("chatExtras.activity.terminal.running", { subject: "pytest" })],
+  ] as const;
   return (
     <div
       className={cn(
@@ -292,14 +282,14 @@ const StepsScene: FC = () => {
         ))}
       </div>
       <div className="flex flex-col gap-2.5 pt-3.5">
-        {steps.map(({ icon, text, running }) => (
+        {steps.map(([icon, text], index) => (
           <span
             key={text}
             className="flex min-w-0 items-center gap-2.5 text-foreground"
           >
             <Icon icon={icon} className="text-muted-foreground" />
             <span className="min-w-0 flex-1 truncate">{text}</span>
-            {running ? (
+            {index === steps.length - 1 ? (
               <span className="size-1.5 shrink-0 rounded-full bg-primary" />
             ) : null}
           </span>
@@ -357,7 +347,7 @@ const EditsScene: FC = () => (
       <span className="flex-1 font-medium text-foreground">sales.py</span>
       <Counts added={3} removed={1} />
     </div>
-    <div className="font-[ui-monospace,SFMono-Regular,Menlo,Consolas,monospace] text-foreground text-ui-11 leading-[21px]">
+    <div className="font-[ui-monospace,SFMono-Regular,Menlo,Consolas,monospace] text-foreground text-ui-11 leading-ui-21">
       {DIFF.map(({ mark, at, text, word }, index) => (
         <div
           // biome-ignore lint/suspicious/noArrayIndexKey: fixed rows
@@ -472,89 +462,57 @@ const FolderScene: FC = () => {
   );
 };
 
-type Feature = { icon: IconSvgElement | null; label: TranslationKey };
+type Text = Extract<TranslationKey, `composerModelPicker.announcement.${string}`> extends
+  `composerModelPicker.announcement.${infer Key}`
+  ? Key
+  : never;
 
 type Page = {
-  title: TranslationKey;
-  description: TranslationKey;
-  features: readonly Feature[];
+  title: Text;
+  description: Text;
+  /** No icon: the panel's own, which follows the side it is on. */
+  features: readonly (readonly [IconSvgElement | null, Text])[];
   scene: ReactNode;
 };
 
 const PAGES: readonly Page[] = [
   {
-    title: "composerModelPicker.announcement.title",
-    description: "composerModelPicker.announcement.description",
+    title: "title",
+    description: "description",
     features: [
-      {
-        icon: null,
-        label: "composerModelPicker.announcement.features.toggle",
-      },
-      {
-        icon: FilterHorizontalCircleIcon,
-        label: "composerModelPicker.announcement.features.runSettings",
-      },
-      {
-        icon: MessageCirclePlusIcon,
-        label: "composerModelPicker.announcement.features.sideQuestion",
-      },
+      [null, "features.toggle"],
+      [FilterHorizontalCircleIcon, "features.runSettings"],
+      [MessageCirclePlusIcon, "features.sideQuestion"],
     ],
     scene: <PanelScene />,
   },
   {
-    title: "composerModelPicker.announcement.folderTitle",
-    description: "composerModelPicker.announcement.folderDescription",
+    title: "folderTitle",
+    description: "folderDescription",
     features: [
-      {
-        icon: Folder02Icon,
-        label: "composerModelPicker.announcement.features.chooseFolder",
-      },
-      {
-        icon: Search01Icon,
-        label: "composerModelPicker.announcement.features.projectFiles",
-      },
-      {
-        icon: GitBranchIcon,
-        label: "composerModelPicker.announcement.features.gitChanges",
-      },
+      [Folder02Icon, "features.chooseFolder"],
+      [Search01Icon, "features.projectFiles"],
+      [GitBranchIcon, "features.gitChanges"],
     ],
     scene: <FolderScene />,
   },
   {
-    title: "composerModelPicker.announcement.stepsTitle",
-    description: "composerModelPicker.announcement.stepsDescription",
+    title: "stepsTitle",
+    description: "stepsDescription",
     features: [
-      {
-        icon: CheckListIcon,
-        label: "composerModelPicker.announcement.features.todos",
-      },
-      {
-        icon: ViewIcon,
-        label: "composerModelPicker.announcement.features.openStep",
-      },
-      {
-        icon: ListIcon,
-        label: "composerModelPicker.announcement.features.summary",
-      },
+      [CheckListIcon, "features.todos"],
+      [ViewIcon, "features.openStep"],
+      [ListIcon, "features.summary"],
     ],
     scene: <StepsScene />,
   },
   {
-    title: "composerModelPicker.announcement.editsTitle",
-    description: "composerModelPicker.announcement.editsDescription",
+    title: "editsTitle",
+    description: "editsDescription",
     features: [
-      {
-        icon: GitBranchIcon,
-        label: "composerModelPicker.announcement.features.compare",
-      },
-      {
-        icon: LayoutTwoColumnIcon,
-        label: "composerModelPicker.announcement.features.sideBySide",
-      },
-      {
-        icon: FilterIcon,
-        label: "composerModelPicker.announcement.features.jumpToFile",
-      },
+      [GitBranchIcon, "features.compare"],
+      [LayoutTwoColumnIcon, "features.sideBySide"],
+      [FilterIcon, "features.jumpToFile"],
     ],
     scene: <EditsScene />,
   },
@@ -573,20 +531,20 @@ const PageText: FC<{ page: Page; shown: boolean }> = ({ page, shown }) => {
       )}
     >
       <Title className="text-balance font-heading font-semibold text-[1.35rem] leading-tight tracking-[-0.02em]">
-        {t(page.title)}
+        {t(`composerModelPicker.announcement.${page.title}`)}
       </Title>
       <Description className="text-pretty text-ui-14 leading-relaxed">
-        {t(page.description)}
+        {t(`composerModelPicker.announcement.${page.description}`)}
       </Description>
       <ul className="mt-2.5 flex flex-col gap-2.5 text-foreground text-ui-13">
-        {page.features.map(({ icon, label }) => (
-          <li key={label} className="flex items-start gap-3">
+        {page.features.map(([icon, text]) => (
+          <li key={text} className="flex items-start gap-3">
             {icon ? (
               <Icon icon={icon} className="mt-0.5 size-4 text-primary" />
             ) : (
               <PanelIcon className="mt-0.5 size-4 text-primary" />
             )}
-            {t(label)}
+            {t(`composerModelPicker.announcement.${text}`)}
           </li>
         ))}
       </ul>
@@ -708,11 +666,7 @@ export const SidePanelAnnouncement: FC<{ className?: string }> = ({
               aria-label={t("composerModelPicker.announcement.hideCard")}
               className={cn(CLOSE, "absolute end-2.5 top-2.5 size-6")}
             >
-              <HugeiconsIcon
-                icon={Cancel01Icon}
-                strokeWidth={1.75}
-                className="size-3"
-              />
+              <Icon icon={Cancel01Icon} className="size-3" />
             </button>
           </div>
         </div>
@@ -739,11 +693,7 @@ export const SidePanelAnnouncement: FC<{ className?: string }> = ({
                 "absolute end-3 top-3 z-10 size-7 max-sm:fixed max-sm:top-[calc(0.75rem+var(--studio-window-chrome-top,0px))]",
               )}
             >
-              <HugeiconsIcon
-                icon={Cancel01Icon}
-                strokeWidth={1.75}
-                className="size-3.5"
-              />
+              <Icon icon={Cancel01Icon} />
             </button>
           </DialogClose>
           <div

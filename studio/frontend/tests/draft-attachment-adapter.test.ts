@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import type { AttachmentAdapter, PendingAttachment } from "@assistant-ui/react";
 import {
   DraftScopedAttachmentAdapter,
