@@ -13902,6 +13902,7 @@ def _edit_file_apply(
         )
         if result.startswith("Created "):
             created.append(target)
+            result = _with_syntax_error(result, name, edits[0][1])
         return result
     for index, (old, new, _) in enumerate(edits, 1):
         if not old:
@@ -13959,7 +13960,7 @@ def _edit_file_apply(
             # The ./ form records the resolved sandbox path without adding another download chip.
             name = f"./{relative}"
     # Windowed around the first replacement, rather than diffing the whole file.
-    return _edit_file_receipt(
+    receipt = _edit_file_receipt(
         before,
         first_old,
         first_new,
@@ -13967,6 +13968,7 @@ def _edit_file_apply(
         total,
         change_at = change_at,
     )
+    return _with_syntax_error(receipt, os.path.basename(target), after)
 
 
 WEB_SEARCH_TOOL = {
@@ -24372,6 +24374,27 @@ def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
     return candidate + envelope, True
 
 
+# Parsing this much takes a few milliseconds.
+_SYNTAX_CHECK_MAX_BYTES = 256 * 1024
+_MAX_SYNTAX_CHECKS = 3
+
+
+def _with_syntax_error(result: str, name: str, source: "str | bytes") -> str:
+    """`result` saying where the Python file `name`, which this call wrote, stops being Python."""
+    if not name.endswith(".py") or len(source) > _SYNTAX_CHECK_MAX_BYTES:
+        return result
+    try:
+        ast.parse(source)
+        return result
+    except SyntaxError as exc:
+        note = f"{name} has a syntax error now and will not run: line {exc.lineno}: {exc.msg}"
+        if exc.text and exc.text.strip():
+            note += f"\n    {exc.text.strip()[:160]}"
+    except (ValueError, RecursionError, MemoryError):
+        return result
+    return _append_if_fits(result, _defuse_sentinels(note))[0]
+
+
 def _fit_result_to_room(
     text,
     name = None,
@@ -26061,6 +26084,34 @@ def _snapshot_differs(before: tuple, after: tuple) -> bool:
     return before[2] is not None and after[2] is not None and before[2] != after[2]
 
 
+def _read_changed_file(workdir: str, name: str) -> bytes:
+    """A file a call left in its workdir; no link is followed, and a pipe cannot block."""
+    dir_fd, leaf = _edit_file_parent(os.path.join(os.path.realpath(workdir), name), workdir, False)
+    try:
+        if dir_fd is None and _is_outside_workdir(leaf, workdir):
+            return b""
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(leaf, flags | getattr(os, "O_BINARY", 0), dir_fd = dir_fd)
+        with os.fdopen(fd, "rb") as fh:
+            regular = S_ISREG(os.fstat(fd).st_mode)
+            return fh.read(_SYNTAX_CHECK_MAX_BYTES + 1) if regular else b""
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def _with_changed_files(result: str, sentinels: str, workdir: "str | None") -> str:
+    """`result` with the files its call wrote, for the app, and their syntax errors, for the model."""
+    # A traceback of the command itself already says it.
+    if workdir and ".py" in sentinels and "SyntaxError" not in result:
+        files = json.loads(sentinels.partition("__FILES__:")[2].partition("\n")[0])
+        names = [entry["name"] for entry in files if entry["name"].endswith(".py")]
+        for name in names[:_MAX_SYNTAX_CHECKS]:
+            with contextlib.suppress(OSError):
+                result = _with_syntax_error(result, name, _read_changed_file(workdir, name))
+    return result + sentinels
+
+
 def _created_file_sentinels(
     workdir: str | None,
     before: "dict[str, tuple]",
@@ -26391,7 +26442,8 @@ def _python_exec(
 
         # Without an id every first turn shares `_default`, so a card would serve another chat's file.
         if session_id:
-            result += _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            files = _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            result = _with_changed_files(result, files, workdir)
 
         _forget_sandbox_capability_if_the_backend_failed(prepared, result)
         return result
@@ -26735,7 +26787,8 @@ def _bash_exec(
         )
         # Only for a chat that has an id (see _python_exec).
         if session_id:
-            result += _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            files = _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            result = _with_changed_files(result, files, workdir)
         _forget_sandbox_capability_if_the_backend_failed(prepared, result)
         return result
 
