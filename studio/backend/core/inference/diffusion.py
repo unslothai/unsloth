@@ -533,6 +533,7 @@ from . import diffusion_lora_files as lora_files
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
+from . import page_read_ahead
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
 from .diffusion_fast_load import (
     start_load_prefetch,
@@ -12669,6 +12670,7 @@ class DiffusionBackend:
                     if kind in ("gguf", "single_file")
                     else None
                 )
+                page_read_ahead.note((single_file_path,))
                 # A renamed or hand-picked FLUX.2 GGUF can still land on a different-size base, and no name-based rule
                 # catches that. Say so here, naming the file and the repo, rather than letting the GGUF quantizer
                 # raise a bare shape mismatch.
@@ -14007,7 +14009,7 @@ class DiffusionBackend:
                                     logger = logger,
                                     variant = _fp16_variant,
                                 )
-                                self._load_te_prefetch = start_te_prefetch(
+                                _te_files = (
                                     te_precast_files(
                                         fam,
                                         fetch_base,
@@ -14016,8 +14018,12 @@ class DiffusionBackend:
                                         cache_dir = hub_cache_dir(),
                                     )
                                     if _te_replaced
-                                    and self._load_prefetch is not None
-                                    and te_prefetch_enabled()
+                                    else ()
+                                )
+                                page_read_ahead.note(_te_files)
+                                self._load_te_prefetch = start_te_prefetch(
+                                    _te_files
+                                    if self._load_prefetch is not None and te_prefetch_enabled()
                                     else (),
                                     after = self._load_prefetch,
                                     logger = logger,
@@ -16740,6 +16746,7 @@ class DiffusionBackend:
             "; ".join(plan.reasons),
             plan.estimates,
         )
+        page_read_ahead.loaded("images")
         finish_encoder_pins_at_load(getattr(state, "pipe", None), logger)
         diffusion_gc_settle.arm_after_load(logger)
         if self._state is not None:

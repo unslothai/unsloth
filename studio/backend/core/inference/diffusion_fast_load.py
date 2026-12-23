@@ -13,6 +13,8 @@ import sys
 import threading
 from typing import Any, Iterable, Iterator, Optional, Sequence
 
+from . import page_read_ahead
+
 PREFETCH_ENV = "UNSLOTH_DIFFUSION_PREFETCH"
 # "0": every slice is read whole, its page-cache-resident chunks included.
 PREFETCH_SKIP_CACHED_ENV = "UNSLOTH_DIFFUSION_PREFETCH_SKIP_CACHED"
@@ -180,6 +182,7 @@ def start_prefetch(
     thread_prefix: str = _PREFETCH_THREAD_PREFIX,
     what: str = "",
 ) -> Optional[LoadPrefetch]:
+    page_read_ahead.note(paths)  # skipped here or not, the load reads them
     if not prefetch_enabled():
         return None
     try:
