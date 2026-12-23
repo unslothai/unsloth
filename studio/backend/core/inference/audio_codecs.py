@@ -28,29 +28,12 @@ from utils.third_party_source import (
     import_outetts_module,
     import_sparktts_module,
 )
+from utils.transformers_backports import restore_torch_jit_script
 
 logger = get_logger(__name__)
 
-
-def _keep_jit_script_decorator() -> None:
-    """torch 2.16 removed torch.jit.script; SNAC and DAC put it on one function at import. The plain function does the same
-    work. ``import unsloth`` restores it too, but GGUF speech runs in the main process, which may not import unsloth."""
-    if hasattr(torch.jit, "script"):
-        return
-
-    def script(
-        obj = None,
-        *args,
-        **kwargs,
-    ):
-        if isinstance(obj, torch.nn.Module):
-            raise AttributeError("module 'torch.jit' has no attribute 'script'")
-        return obj
-
-    torch.jit.script = script
-
-
-_keep_jit_script_decorator()
+# SNAC and DAC apply torch.jit.script at import; torch 2.16 removed it.
+restore_torch_jit_script()
 _SPARK_TTS_REPO = SPARK_TTS_REPOSITORY
 _MAX_SPARK_EXPORT_METADATA_BYTES = 1_000_000
 

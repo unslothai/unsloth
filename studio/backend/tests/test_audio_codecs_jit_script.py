@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 BACKEND = Path(__file__).resolve().parents[1]
+ROOT = BACKEND.parents[1]
 _REMOVE = """
 import torch
 if hasattr(torch.jit, "script"):
@@ -20,7 +21,11 @@ if hasattr(torch.jit, "script"):
 
 
 def _run(code):
-    env = {**os.environ, "PYTHONPATH": str(BACKEND), "CUDA_VISIBLE_DEVICES": ""}
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join([str(BACKEND), str(ROOT)]),
+        "CUDA_VISIBLE_DEVICES": "",
+    }
     out = subprocess.run(
         [sys.executable, "-c", code],
         env = env,
