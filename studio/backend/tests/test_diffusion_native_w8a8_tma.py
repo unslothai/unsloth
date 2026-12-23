@@ -219,7 +219,9 @@ def _drawn_once(randint):
 
 
 def _computed_once(reference):
+    """``reference_gemm``, once per distinct operands, keyed on their contents."""
     import torch
+
     def run(*operands):
         digest = hashlib.sha1()
         for x in operands:
