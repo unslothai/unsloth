@@ -9,6 +9,7 @@ import json
 import re
 from typing import Any
 
+from core.inference.tools import _web_search_start
 from core.inference.web_access_policy import check_url_access
 from core.research.redaction import _sanitize_public_query
 
@@ -46,10 +47,12 @@ def _validate_agent_action(
         allowed, reason, _hostname = check_url_access(url, website_policy)
         if not allowed:
             raise ValueError(reason)
+        start = _web_search_start(value)
         return {
             "action": action,
             "title": title,
             "url": url,
+            **({"start": start} if start else {}),
             **({"researchState": research_state} if research_state else {}),
         }
     if action == "finish":

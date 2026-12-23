@@ -38,6 +38,7 @@ from core.inference.http_stream import aiter_sse_lines
 from core.inference.stream_errors import stream_error_from_chunk
 from core.inference.tool_loop_controller import is_tool_error, strip_result_for_model
 from core.inference.tools import (
+    _PAGE_READ_ON_RE,
     EMPTY_SEARCH_RESULTS,
     RAG_SOURCES_SENTINEL,
     execute_mcp_tool,
@@ -64,6 +65,7 @@ from core.research.citations import (
     _allowed_document_citations,
     _citation_title,
     _document_source_citation,
+    _escape_link_destination,
     _mcp_source_label,
     _trim_url_tail,
     _validate_report,
@@ -74,6 +76,9 @@ from core.research.prompts import (
     _ATTACHMENTS_PROMPT,
     _MARCO_REPORT_GRAMMAR,
     _MARCO_REPORT_INSTRUCTION,
+    _PAGE_PART_LABEL,
+    _READ_ON_MARK,
+    _READ_ON_PROMPT,
     _REPORT_BOUNDARY_MARKER,
     _REPORT_SYSTEM_PROMPT,
     _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
@@ -128,6 +133,7 @@ _MAX_ERROR_CHARS = 500
 _MAX_CONTEXT_CHARS = 12_000
 _MAX_CONTEXT_MESSAGE_CHARS = 4_000
 _MAX_ATTACHMENT_CHARS = 12_000
+_MAX_STEP_RESULT_CHARS = 12_000
 _MAX_SYNTHESIS_EVIDENCE_CHARS = 32_000
 # The synthesis prompt must fit context or it is silently truncated.
 _MIN_SYNTHESIS_EVIDENCE_CHARS = 1_500
@@ -1009,6 +1015,13 @@ def _truncate_evidence(text: str, limit: int) -> str:
     return text[: limit - len(suffix)].rstrip() + suffix
 
 
+def _newest_evidence(text: str, limit: int) -> str:
+    prefix = "[Earlier evidence truncated]\n"
+    if len(text) <= limit:
+        return text
+    return prefix + text[len(prefix) - limit :] if limit > len(prefix) else ""
+
+
 def _bounded_synthesis_evidence(
     notes: list[str | tuple[str, ...]], max_chars: int = _MAX_SYNTHESIS_EVIDENCE_CHARS
 ) -> str:
@@ -1069,6 +1082,30 @@ def _fit_synthesis_context(
     return _bounded_synthesis_evidence(notes, evidence_budget), serialized_payloads
 
 
+def _page_part(
+    result: str,
+    start: int = 0,
+    limit: int | None = None,
+) -> tuple[str, int, int]:
+    more = _PAGE_READ_ON_RE.search(result)
+    page = result[: more.start()] if more else result
+    total = int(more.group(1)) if more else start + len(page)
+    page = page[:limit]
+    return page, start + len(page), total
+
+
+def _mark_page_read(
+    unread: dict[str, tuple[int, int]], url: str, start: int, read_to: int, total: int
+) -> None:
+    read = unread.get(url, (0, total))[0]
+    if start <= read:
+        read = max(read, read_to)
+    if read < total:
+        unread[url] = (read, total)
+    else:
+        unread.pop(url, None)
+
+
 def _merge_scraped_evidence(raw_result: str, scraped_section: str) -> str:
     """Appends grounded excerpts after the snippets; replacing snippets lost answers to distractors."""
     raw = (raw_result or "").strip()
@@ -1121,7 +1158,7 @@ def _split_rag_result(result: str) -> tuple[str, list[dict[str, Any]]]:
                 "filename": str(candidate.get("filename") or "Document")[:500],
                 "page": candidate.get("page"),
                 "score": candidate.get("score"),
-                "snippet": str(candidate.get("text") or "")[:2000],
+                "snippet": _truncate_evidence(str(candidate.get("text") or ""), 2000),
             }
         )
     return text.rstrip(), sources
@@ -1132,7 +1169,8 @@ def _mcp_evidence(sources: list[dict]) -> str:
         return ""
     share = 6000 // len(sources)
     text = "\n\n".join(
-        f"{_document_source_citation(source)}\n{(source.get('snippet') or '')[:share]}"
+        f"{_document_source_citation(source)}\n"
+        f"{_truncate_evidence(source.get('snippet') or '', share)}"
         for source in sources
     )
     return f"\n\nMCP tools:\n{text}"
@@ -1207,6 +1245,19 @@ def _as_literal_markdown(text: str) -> str:
     # A span whose content touches a backtick needs padding, which the renderer then strips.
     pad = " " if text.startswith("`") or text.endswith("`") else ""
     return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def _with_partly_read_note(report: str, sources: list[dict], unread: dict) -> str:
+    links = ", ".join(
+        f"[{_citation_title(source, source['url'])}]({_escape_link_destination(source['url'])})"
+        for source in sources
+        if source["url"] in unread
+    )
+    return (
+        f"{report}\n\n*Read only in part, because of length: {links}*"
+        if report and links
+        else report
+    )
 
 
 def _report_under_notice(report: str, lead: str, notice: str) -> str:
@@ -1381,6 +1432,7 @@ class ResearchSupervisor:
         limit: int,
         tool_timeout: int,
         website_policy: dict | None,
+        unread: dict[str, tuple[int, int]] | None = None,
     ) -> tuple[str, list[str]]:
         """Reads up to limit URLs concurrently, dropping failures; the caller enforces cancellation."""
         cap = max(0, min(limit, _AUTO_SCRAPE_TOP_K))
@@ -1412,16 +1464,20 @@ class ResearchSupervisor:
         )
         pages = []
         fetched = []
+        partly_read = {}
         for source, result in zip(targets, results):
             if isinstance(result, BaseException) or not isinstance(result, str):
                 continue
             body = strip_result_for_model(result, "web_search")
             if is_tool_error(body):
                 continue
+            body, read_to, total = _page_part(body)
             body = _clean_scraped_text(body)
             if not body:
                 continue
             fetched.append(source["url"])
+            if read_to < total:
+                partly_read[source["url"]] = (read_to, total)
             pages.append(
                 {
                     "text": body,
@@ -1444,8 +1500,14 @@ class ResearchSupervisor:
         )
         if not section:
             return "", []
+        if unread is not None:
+            unread.update(partly_read)
+        labels = "".join(
+            _PAGE_PART_LABEL.format(0, read_to, total, url) + "\n"
+            for url, (read_to, total) in partly_read.items()
+        )
         return (
-            "Relevant passages retrieved from the top results (already read):\n\n" + section,
+            f"Relevant passages retrieved from the top results (already read):\n{labels}\n{section}",
             fetched,
         )
 
@@ -1506,7 +1568,7 @@ class ResearchSupervisor:
                     "filename": labels[tool["name"]],
                     "page": None,
                     "score": None,
-                    "snippet": text[:4000],
+                    "snippet": _truncate_evidence(text, 4000),
                 }
             )
         return found
@@ -2610,8 +2672,9 @@ class ResearchSupervisor:
         sources: list[dict] = []
         document_sources: list[dict] = []
         used_queries: set[str] = set()
-        fetched_urls: set[str] = set()
-        failed_fetches: set[str] = set()
+        fetched: set[tuple[str, int]] = set()
+        failed_fetches: set[tuple[str, int]] = set()
+        unread: dict[str, tuple[int, int]] = {}
         completed_steps = 0
         step_error = ""
         question, conversation_context, user_text = await asyncio.to_thread(
@@ -2647,7 +2710,10 @@ class ResearchSupervisor:
             action = str(result.get("action") or "search")
             argument = str(result.get("input") or step.get("query") or "")
             if action == "fetch":
-                fetched_urls.add(argument)
+                start = int(result.get("start") or 0)
+                fetched.add((argument, start))
+                if result.get("pageChars"):
+                    _mark_page_read(unread, argument, start, result["readTo"], result["pageChars"])
             elif argument:
                 used_queries.add(argument)
             if step.get("status") != "completed":
@@ -2738,7 +2804,7 @@ class ResearchSupervisor:
             await self._check_active(run["id"])
             linked_url = (
                 next(
-                    (url for url in question_urls if url not in fetched_urls),
+                    (url for url in question_urls if (url, 0) not in fetched),
                     None,
                 )
                 if len(sources) < max_sources
@@ -2747,14 +2813,20 @@ class ResearchSupervisor:
             if linked_url is not None:
                 action = {"action": "fetch", "title": "Reading the linked page", "url": linked_url}
             else:
+                read_on_marks = {
+                    url: _READ_ON_MARK.format(read_to = read_to, total = total) + " | "
+                    for url, (read_to, total) in unread.items()
+                }
                 source_catalog = "\n".join(
                     f"- {_citation_title(source, source['url'])} | {source['url']} | "
-                    f"{source.get('snippet') or ''}"
+                    f"{read_on_marks.get(source['url'], '')}{source.get('snippet') or ''}"
                     for source in sources
                 )
                 evidence = "\n\n".join(decision_notes)
                 decision_system = _system_prompt_with_instructions(
-                    _AGENT_SYSTEM_PROMPT + (f"\n\n{policy_prompt}" if policy_prompt else ""),
+                    _AGENT_SYSTEM_PROMPT
+                    + (_READ_ON_PROMPT if unread else "")
+                    + (f"\n\n{policy_prompt}" if policy_prompt else ""),
                     run["config"],
                 )
                 await _refresh_served_context_length(run)
@@ -2830,7 +2902,7 @@ class ResearchSupervisor:
                                 f"</untrusted_research_state_json>\n\n"
                                 f"<untrusted_web_evidence>\n"
                                 f"Gathered sources:\n{_shield_untrusted(decision_catalog) or '(none)'}\n\n"
-                                f"{_shield_untrusted(evidence[-evidence_chars:] if evidence_chars else '') or '(none)'}\n"
+                                f"{_shield_untrusted(_newest_evidence(evidence, evidence_chars)) or '(none)'}\n"
                                 f"</untrusted_web_evidence>"
                             ),
                         },
@@ -2873,8 +2945,12 @@ class ResearchSupervisor:
                         break
                     action = replacement
                     argument = action["query"]
+            read_to, page_chars = unread.get(argument, (0, 0))
+            start = action.get("start", 0)
+            if start >= page_chars or (argument, start) in fetched:
+                start = read_to
             duplicate = (action["action"] == "search" and argument in used_queries) or (
-                action["action"] == "fetch" and argument in fetched_urls
+                action["action"] == "fetch" and (argument, start) in fetched
             )
             if duplicate:
                 action = _next_unused_seed_action(run["plan"], used_queries)
@@ -2911,15 +2987,18 @@ class ResearchSupervisor:
             )
             await self._check_worker_write(run["id"], seq is not None)
             mcp_sources = []
+            page_part: dict[str, int] = {}
             if action["action"] == "fetch":
-                fetched_urls.add(argument)
+                fetched.add((argument, start))
+                page_part = {"start": start} if start else {}
                 result = await asyncio.to_thread(
                     execute_tool,
                     "web_search",
-                    {"url": argument},
+                    {"url": argument, **({"start": start} if start else {})},
                     cancel_event = self._cancel_event(run["id"]),
                     timeout = tool_timeout,
                     website_policy = website_policy,
+                    page_chars = _MAX_STEP_RESULT_CHARS,
                 )
                 rag_result = ""
             else:
@@ -3054,9 +3133,17 @@ class ResearchSupervisor:
                 await self._check_worker_write(run["id"], written)
             tool_failed = is_tool_error(result)
             step_failed = _research_step_failed(result, rag_sources)
-            if action["action"] == "fetch" and step_failed and argument not in failed_fetches:
-                failed_fetches.add(argument)
-                fetched_urls.discard(argument)
+            if action["action"] == "fetch" and step_failed:
+                if (argument, start) not in failed_fetches:
+                    failed_fetches.add((argument, start))
+                    fetched.discard((argument, start))
+            elif action["action"] == "fetch":
+                result, read_to, page_chars = _page_part(result, start, _MAX_STEP_RESULT_CHARS)
+                if start or read_to < page_chars:
+                    label = _PAGE_PART_LABEL.format(start, read_to, page_chars, "this page")
+                    result = f"{label}\n{result}"
+                    page_part.update(readTo = read_to, pageChars = page_chars)
+                    _mark_page_read(unread, argument, start, read_to, page_chars)
             if action["action"] == "search":
                 result = _cataloged_web_evidence(
                     result, {source["url"] for source in sources}, website_policy
@@ -3072,22 +3159,25 @@ class ResearchSupervisor:
                     run,
                     question,
                     step_sources,
-                    fetched_urls,
+                    {url for url, _start in fetched},
                     limit = max_auto_scrape,
                     tool_timeout = tool_timeout,
                     website_policy = website_policy,
+                    unread = unread,
                 )
-                fetched_urls.update(scraped_urls)
+                fetched.update((url, 0) for url in scraped_urls)
                 await self._check_active(run["id"])
                 if scraped_section:
                     # replacing snippets with scraped chunks reduced accuracy.
                     result = _merge_scraped_evidence(result, scraped_section)
+            if action["action"] == "search":
+                result = _truncate_evidence(result, _MAX_STEP_RESULT_CHARS)
             mcp_evidence = _mcp_evidence(
                 [source for source in rag_sources if source.get("kind") == "mcp"]
             )
             heading = f"### {action['title']} ({action['action']})\nInput: {argument}"
-            web_part = f"Result:\n{result[:12000]}"
-            rag_part = f"Knowledge base:\n{rag_result[:6000]}{mcp_evidence}"
+            web_part = f"Result:\n{result}"
+            rag_part = f"Knowledge base:\n{_truncate_evidence(rag_result, 6000)}{mcp_evidence}"
             # Text-only replies such as "No matching chunks" stay behind the web results, cut first.
             notes.append(
                 (heading, web_part, rag_part)
@@ -3096,7 +3186,7 @@ class ResearchSupervisor:
                 if rag_result
                 else f"{heading}\n{web_part}"
             )
-            decision_notes.append(f"{heading}\nResult:\n{result[:12000]}")
+            decision_notes.append(f"{heading}\nResult:\n{result}")
             clean_result = strip_result_for_model(result, "web_search")
             if step_failed:
                 step_error = _preferred_step_error(step_error, clean_result[:500])
@@ -3109,10 +3199,11 @@ class ResearchSupervisor:
                 "sourceUrls": [source["url"] for source in step_sources],
                 "evidenceSources": rag_sources,
                 **(
-                    {"excerpt": clean_result[:12000]}
+                    {"excerpt": clean_result}
                     if action["action"] == "fetch" or scraped_section
                     else {}
                 ),
+                **page_part,
                 **({"researchState": research_state} if research_state else {}),
                 # tool_failed as well as step_failed: a tool error RAG rescued still records why.
                 **({"error": clean_result[:500]} if tool_failed or step_failed else {}),
@@ -3367,7 +3458,9 @@ class ResearchSupervisor:
 
         def _delivered(draft: str) -> str:
             """What the reader would get: a model out of budget pads with citations validation drops."""
-            return _validate_report(draft, sources, document_sources)
+            return _with_partly_read_note(
+                _validate_report(draft, sources, document_sources), sources, unread
+            )
 
         def _keep_draft(
             report: str,
@@ -3526,14 +3619,15 @@ class ResearchSupervisor:
                     requested_max_tokens = requested_max_tokens,
                     inference = _run_inference_request(run),
                 ).rstrip(".")
-        report = _validate_report(report, sources, document_sources)
-        if not report:
+        delivered = _delivered(report)
+        if not delivered:
             raise ValueError(
                 "Local model returned no safely identifiable final report. Disable thinking or "
                 "use a compatible chat template and retry."
             )
         # Notice goes above, after the validators, which must only ever see what the model wrote.
         _keep_draft(report, synthesis_finish_reason, truncation_notice)
+        report = delivered
         if truncation_notice:
             report = _report_under_notice(report, "Incomplete report.", f"{truncation_notice}.")
         reasoning = await asyncio.to_thread(db.get_reasoning_text, run["id"])
