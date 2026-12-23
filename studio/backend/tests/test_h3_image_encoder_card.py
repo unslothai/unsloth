@@ -152,6 +152,8 @@ def _load(
         lambda self: torch.device("cpu") if self._unsloth_h3_plan.te_card is not None else None,
     )
     monkeypatch.setattr(torch.cuda, "device", lambda d: contextlib.nullcontext())
+    # the free RAM of the machine that runs the tests decides nothing here
+    monkeypatch.setattr(h3i, "_host_available_gb", lambda: 64.0)
     pipe = h3i.load_minimax_h3_image_pipeline(str(rel), device = "cpu", text_encoder_quant = "int8")
     assert pipe.text_encoder is None and not built  # loaded at the first prompt, as on one card
     return pipe, built
