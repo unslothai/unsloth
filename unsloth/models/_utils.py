@@ -1305,6 +1305,9 @@ _FLEX_SMALL_SMEM_KERNEL_OPTIONS = {
 # Smallest shared memory per block the tiles above were measured to fit (sm86 / sm89).
 _FLEX_SMALL_SMEM_MIN_SHARED_MEMORY = 101376
 _FLEX_SMALL_SMEM_CAPABILITY_MAJOR = 8
+# RTX 50 / RTX PRO Blackwell (sm120, 101376 B too): the default tiles do not fit either and Gemma 3 went to eager.
+# Measured on an RTX 5090: 4.6x faster attention at 4096 tokens. DGX Spark (sm121) is not measured.
+_FLEX_SMALL_SMEM_CAPABILITIES = ((12, 0),)
 _FLEX_SMALL_SMEM_ENV_VAR = "UNSLOTH_FLEX_SMALL_SMEM_TILES"
 # flex_decoding (no-grad query below 128) holds next_pow2(q_len * query heads per kv head) query rows
 # in one tile. At head_dim 256 on these cards up to 64 rows fit (one-token decode: 16), 128 need
@@ -1333,8 +1336,8 @@ def _flex_decode_rows(query, key):
 
 
 def _flex_small_smem_device_ok():
-    """Every visible device is sm8x with too little shared memory for the default head_dim 256 tiles
-    but enough for ours, torch >= 2.10. Read at wrap time. UNSLOTH_FLEX_SMALL_SMEM_TILES=0 disables."""
+    """Every visible device is sm8x or sm120 with too little shared memory for the default head_dim 256
+    tiles but enough for ours, torch >= 2.10. Read at wrap time. UNSLOTH_FLEX_SMALL_SMEM_TILES=0 disables."""
     if os.environ.get(_FLEX_SMALL_SMEM_ENV_VAR, "").strip() == "0":
         return False
     try:
@@ -1346,7 +1349,11 @@ def _flex_small_smem_device_ok():
         if count < 1:
             return False
         for index in range(count):
-            if torch.cuda.get_device_capability(index)[0] != _FLEX_SMALL_SMEM_CAPABILITY_MAJOR:
+            capability = tuple(torch.cuda.get_device_capability(index))
+            if (
+                capability[0] != _FLEX_SMALL_SMEM_CAPABILITY_MAJOR
+                and capability not in _FLEX_SMALL_SMEM_CAPABILITIES
+            ):
                 return False
             shared_memory = torch.cuda.get_device_properties(index).shared_memory_per_block_optin
             if not (
@@ -2206,7 +2213,7 @@ def _flex_preferred_fits(config, dtype = None):
     try:
         if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
             return True
-        # sm86 / sm89, torch >= 2.10: small tiles fit 2-byte dtypes only; fp32 (or forced fp32) overflows smem.
+        # sm86 / sm89 / sm120, torch >= 2.10: small tiles fit 2-byte dtypes only; fp32 (or forced fp32) overflows smem.
         if _flex_small_smem_device_ok():
             return not _flex_attention_runs_float32(dtype)
         return all(
