@@ -567,6 +567,22 @@ def test_rocm_keeps_the_stored_dtype_unless_asked(fp16_gemm, monkeypatch, wheel)
     assert _installed(enc)[1]["applied"]
 
 
+def test_layers_that_return_a_tuple_keep_the_stored_dtype(fp16_gemm, monkeypatch):
+    enc = _tiny_qwen3().to(torch.bfloat16)
+
+    def forward(
+        self,
+        hidden_states,
+        output_attentions = False,
+        **kwargs,
+    ):  # transformers 4.52
+        return (hidden_states,)
+
+    monkeypatch.setattr(type(enc.model.layers[0]), "forward", forward)
+    pipe, out = _installed(enc)
+    assert "skipped" in out and te32.te_compute_tag(pipe) is None
+
+
 def test_kernels_that_fail_their_check_leave_the_stored_dtype(fp16_gemm, monkeypatch):
     swiglu = te_fused.swiglu
     monkeypatch.setattr(te_fused, "swiglu", lambda g, u: swiglu(g, u) * 1.01)

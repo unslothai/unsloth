@@ -11,6 +11,7 @@ PyTorch on the card before the first encode, which also compiles them."""
 from __future__ import annotations
 
 import contextlib
+import inspect
 import threading
 from functools import lru_cache
 from typing import Any, Optional
@@ -130,6 +131,9 @@ def eligible(layers: Any, linears: Any) -> bool:
     ours = {id(m) for m in linears}
     for layer in layers:
         if (type(layer).__module__, type(layer).__name__) != _LAYER or "forward" in vars(layer):
+            return False
+        # transformers before 4.54: the layer returns a tuple
+        if "output_attentions" in inspect.signature(type(layer).forward).parameters:
             return False
         attn, mlp, cfg = layer.self_attn, layer.mlp, layer.self_attn.config
         gemms = (
