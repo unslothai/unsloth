@@ -35669,7 +35669,7 @@ async def _proxy_to_external_provider(
             account_access.require_connection_model_allowed(
                 current, payload.external_model or payload.model
             )
-            if connection_api.is_published_id(payload.model):
+            if connection_api.uses_grant(payload):
                 await asyncio.to_thread(
                     connection_api.require_grant, payload.model, current, payload.external_model
                 )
@@ -36596,7 +36596,7 @@ async def _proxy_to_external_provider(
             _stop
             and payload.stream
             and not _non_stream_custom_responses
-            and not connection_api.is_published_id(payload.model)
+            and not connection_api.uses_grant(payload)
             and _connection_model_ref(payload.model) is None
         ):
             gen = _enforce_stop_sequences(gen, _stop, model)
@@ -36830,7 +36830,7 @@ def _only_this_machine_reason(payload, *, ui_events: bool, shared_by_owner: bool
     from core.inference.llama_keepwarm import is_unattended
 
     # An API key's grant covers the peer's model, not running tools on it as its owner.
-    if connection_api.is_published_id(payload.model):
+    if connection_api.uses_grant(payload):
         return "An API key can use this model only without tools."
     if not ui_events:
         return "API requests must stream and send X-Unsloth-Events: 1 to use tools there."
@@ -38329,8 +38329,13 @@ async def openai_chat_completions(
     current_subject: str = Depends(get_current_subject),
 ):
     _admit_tool_access(payload)
-    connection = await _request_connection(payload.model)
-    if connection_api.is_published_id(payload.model) and (
+    granted = connection_api.uses_grant(payload)
+    connection = (
+        await _request_connection(payload.model)
+        if granted
+        else _connection_model_ref(payload.model)
+    )
+    if granted and (
         payload.provider_id
         or payload.provider_type
         or payload.provider_base_url
