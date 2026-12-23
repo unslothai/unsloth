@@ -1258,13 +1258,16 @@ _NATIVE_SETTLED_TILES = (
 
 
 def native_settled(index: int) -> Optional[dict]:
-    """A plan entry for any weight shape on sm75 card ``index``, or None: race (switched off, forced, no usable tile).
-    The caller checked that nothing captures or compiles: the first call per card may probe."""
+    """A plan entry for any weight shape on sm75 card ``index``, or None: another card, or race (switched off, forced, no
+    usable tile). Asked outside ``native_prepare``: a change of that code would void every card's shipped tables. The
+    caller checked that nothing captures or compiles: the first call per card may probe."""
     raw = (os.environ.get(NATIVE_SETTLED_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no") or mode() != "auto":
         return None
     import torch
 
+    if family(torch.cuda.get_device_capability(index)) != 75 or not probed_tiles(index):
+        return None
     ok = {tuple(int(v) for v in dims): t for t, dims in enumerate(tiles(75))}
     probed = probed_tiles(index)
     entry = {}
@@ -1336,10 +1339,6 @@ def native_prepare(weight_q: Any, x_dtype: Any, has_bias: bool) -> None:
             return
         _NATIVE_PLAN[key] = {}
         if family(torch.cuda.get_device_capability(index)) != 75 or not probed_tiles(index):
-            return
-        settled = native_settled(index)
-        if settled is not None:
-            _NATIVE_PLAN[key] = settled
             return
         kind, today = _native_today(index)
         cached = _native_cache_get(index, key, kind)
@@ -1428,6 +1427,17 @@ def native_prepare_or_defer(weight_q: Any, x_dtype: Any, has_bias: bool) -> None
         key = (index, int(weight_q.shape[0]), int(weight_q.shape[1]))
         if key in _NATIVE_PLAN or key in _NATIVE_DEFERRED:
             return
+        if (
+            x_dtype == torch.float16
+            and not has_bias
+            and weight_q.is_cuda
+            and not torch.cuda.is_current_stream_capturing()
+            and not _thread_compiling()
+        ):
+            settled = native_settled(index)
+            if settled is not None:
+                _NATIVE_PLAN[key] = settled
+                return
         from . import diffusion_int8_cutlass_defer as defer
 
         if (
@@ -1444,10 +1454,6 @@ def native_prepare_or_defer(weight_q: Any, x_dtype: Any, has_bias: bool) -> None
             return
         if family(torch.cuda.get_device_capability(index)) != 75 or not probed_tiles(index):
             _NATIVE_PLAN[key] = {}  # what native_prepare stores here, without probing twice
-            return
-        settled = native_settled(index)
-        if settled is not None:
-            _NATIVE_PLAN[key] = settled
             return
         cached = _native_cache_get(index, key, native_served_kind(index))
         if cached is not None:
@@ -1830,6 +1836,9 @@ def _traced_defer_unit(key: tuple) -> Any:
     with hold_device_off_capture(card) as safe:
         if not safe:
             return False
+        if native_settled(card) is not None:
+            _NATIVE_DEFERRED.pop(key, None)
+            return 0  # no layer would ever read the verdict
         races = _NATIVE_RACES.get(key)
         prev = _NATIVE_PLAN.pop(key, None)
         try:

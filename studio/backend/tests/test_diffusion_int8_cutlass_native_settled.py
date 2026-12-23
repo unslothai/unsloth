@@ -158,3 +158,15 @@ def test_layers_with_bias_or_float32_scales_are_left_alone(t4):
         cut.native_prepare_or_defer(_Wq(4096, 4096), torch.float32, False)
         cut.native_prepare_or_defer(_Wq(4096, 2048), torch.float16, True)
     assert not cut._NATIVE_PLAN and t4["raced"] == []
+
+
+def test_a_compiled_load_does_not_time_shapes_at_idle(t4, monkeypatch):
+    from contextlib import nullcontext
+
+    import core.inference.diffusion_cuda_graph as graph
+
+    monkeypatch.setattr(graph, "hold_device_off_capture", lambda card: nullcontext(True))
+    key = (0, 4096, 4096)
+    cut._NATIVE_DEFERRED[key] = 0
+    assert cut._traced_defer_unit(key) == 0
+    assert t4["raced"] == [] and not cut._NATIVE_DEFERRED and not cut._NATIVE_PLAN
