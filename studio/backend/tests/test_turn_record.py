@@ -738,7 +738,6 @@ def test_without_a_reset_a_newest_step_over_the_line_takes_the_older_ones_room(o
     assert 3072 < count([question, *messages[3:]]) < count(messages) < 4096
     fitted = without_reset(messages, TurnRecord(lambda: messages))
     if not goes:
-        # Next to nothing to win: the older step stays.
         assert fitted is None
         return
     fitted, report = fitted

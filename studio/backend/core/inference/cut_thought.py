@@ -207,15 +207,12 @@ def window_budget(
     return budget if requested is None or requested < 0 else min(budget, requested)
 
 
-# Of the room a thought had, a quarter goes to what the model writes down of it, up to these many
-# tokens, and a quarter to the last part of the thought itself.
 NOTES_TOKENS = 600
 _NOTES = (
     "The context is almost full, so before I go on I write down where I am. What is established so "
     "far (exact values and formulas), what I tried and ruled out, and what is left to do:\n\n"
 )
 _LAST_PART = "The last part of my reasoning before these notes:\n"
-# Of the request that was cut, what would shape or stop the notes.
 _NOT_FOR_NOTES = (
     "grammar",
     "json_schema",
@@ -238,18 +235,14 @@ def thought_tail(thought: str, limit: int) -> str:
 def half_the_room(
     carried: int, *, written: int, spent: int, prompt_tokens: int, window: int
 ) -> int:
-    """Characters that fill half the room a cut reply had, for what stays of it. ``written``
-    characters took ``spent`` tokens, and ``carried`` more stood in the prompt already."""
+    """Characters filling half a cut reply's room, at ``written`` characters per ``spent`` tokens."""
     per_token = max(1, written) / max(1, spent)
     room = window - max(0, prompt_tokens - int(carried / per_token))
     return int(max(room, window // 4) // 2 * per_token)
 
 
 class ReplyRoom:
-    """Tokens to keep free for the reply once the window has cut one off in this request.
-
-    The usual share is a quarter of the window. After a cut it follows the size of the last two
-    replies, up to half the window, and falls back when they get short again."""
+    """Room kept for the reply: a quarter of the window; after a cut, the last two replies up to half."""
 
     def __init__(self, window: int):
         self.window = window or 0
@@ -272,7 +265,6 @@ class ReplyRoom:
         return max(usual, min(self.window // 2, int(max(self._sizes))))
 
     def percent(self, asked: Optional[int]) -> Optional[int]:
-        """The share of the window a prompt may fill, as the "Auto-compact at" setting has it."""
         if self.window <= 1 or self.tokens <= self.window // 4:
             return asked
         ours = 100 * (self.window - self.tokens) // self.window
@@ -281,8 +273,7 @@ class ReplyRoom:
 
 @dataclasses.dataclass(frozen = True)
 class CutThought:
-    """A thought the window cut. ``written`` characters of it took ``spent`` tokens, after a prompt
-    of ``prompt_tokens``; what stands before them came with the prompt."""
+    """A thought the window cut: ``written`` characters of it took ``spent`` tokens."""
 
     text: str
     written: int
@@ -296,7 +287,6 @@ class CutThought:
 
     @property
     def _room(self) -> int:
-        """Tokens the whole thought had."""
         carried = int((len(self.text) - self.written) / self._per_token)
         return max(self.window - max(0, self.prompt_tokens - carried), 1)
 
@@ -313,9 +303,8 @@ class CutThought:
         before: list[dict],
         shown: bool = True,
     ) -> dict:
-        """The request in which the model writes them, at the end of its own reply. ``shown``: its
-        template keeps the thought of a message that also has text; without that it is text here."""
-        # The opening above, the end of the thought, and what the estimate of its size may miss.
+        """``shown``: the template keeps a thought beside a message's text; else the thought is text."""
+        # Room for the notes' opening, and for what the size estimate may miss.
         spare = 64 + self._room // 32
         asked = {key: value for key, value in payload.items() if key not in _NOT_FOR_NOTES}
         asked.pop("thinking_budget_tokens", None)
@@ -336,21 +325,17 @@ class CutThought:
         return asked
 
     def carried_on(self, notes: str) -> str:
-        """What stands for the thought in the next prompt."""
         if not notes.strip():
             return f"Where I had got to:\n{self._last(self._room // 2)}"
         return f"{notes.strip()}\n\n{_LAST_PART}{self._last(self._room // 4)}"
 
 
 def notes_alone(text: str) -> str:
-    """Without the last part of the thought, which is there only to go on from."""
     return text.partition(f"\n\n{_LAST_PART}")[0]
 
 
 def with_newest_notes_alone(messages: list[dict]) -> list[dict]:
-    """The same list when there is nothing to leave out."""
     from core.inference.context_window import goes_on_from_notes
-
     for at in range(len(messages) - 1, 0, -1):
         if goes_on_from_notes(messages[at]):
             notes = messages[at - 1]
@@ -378,7 +363,6 @@ def _events(lines):
 
 
 def _with_earlier(line: str, tokens: int, timings: dict) -> str:
-    """The closing line of the last request, counting what the ones before it wrote."""
     for event in _events([line]):
         usage, own = event.get("usage"), event.get("timings")
         if usage:
@@ -397,10 +381,7 @@ def read_on(
     *,
     thoughts: bool = True,
 ):
-    """The stream of one reply that goes on where the window cuts it: ``reopen(thought, said,
-    usage)`` gives the stream of the request that takes it up and the tokens spent on the way
-    there, or None. The caller reads one reply; the lines that end a cut stream are held back, and
-    the last ones count all of it."""
+    """One reply across its cuts: ``reopen(thought, said, usage)`` gives the next stream, or None."""
     tokens, timings, begins, answering = 0, {}, False, False
     while True:
         lines, ending, buffer = [], [], ""

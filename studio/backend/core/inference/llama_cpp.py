@@ -515,8 +515,7 @@ def _fit_with_instruction_pins(
     trims_reply = False,
     **kwargs,
 ):
-    """Pins are recomputed each fit (inline recall swaps the user dict), dropped if they block a fit, and must never mutate the anchor set the caller passed.
-    ``trims_reply``: the reply to go on with is this run's own, so it may be shown in part in any chat."""
+    """Never mutates the caller's anchor set; ``trims_reply`` keeps ``_reply_floor`` free for the reply."""
     if on_compacting is not None:
         kwargs["on_evict"] = _once(on_compacting)
     percent = kwargs.pop("compaction_percent", None)
@@ -3636,8 +3635,8 @@ _DEFAULT_STREAM_STALL_TIMEOUT_S = 120.0  # 2 min
 _MAX_TOOL_CALLS_PER_TURN = 8
 # The first retry already runs with thinking off; more attempts rarely help.
 _MAX_LENGTH_CONTINUATIONS = 2
-# Cut replies go on past those two while what they wrote stays under this: in a small window two
-# replies are only a few thousand tokens. A large window passes it within the two.
+# Cut replies go on past the continuation limit while they have written under this: in a small
+# window two replies are only a few thousand tokens.
 _CUT_REPLY_TOKENS = 32_768
 _CONTINUE_AFTER_LENGTH_STATUS = "Continuing after a long thought..."
 _CONTINUE_TRUNCATED_ANSWER_STATUS = "Continuing the answer..."
@@ -63540,7 +63539,6 @@ class LlamaCppBackend:
         return min(count, int(completion_tokens))
 
     def _reopens_thoughts(self, context_overflow: Optional[str]) -> bool:
-        """Whether a thought the window cuts goes on in a new request, so that none has to be closed."""
         return bool(
             self._supports_reasoning
             and self._reopens_replies(context_overflow)
@@ -63564,9 +63562,7 @@ class LlamaCppBackend:
         cancel_event,
         left: Optional[int] = None,
     ) -> tuple[str, int]:
-        """What stands for a thought the window cut in the next prompt: the model's own notes of it,
-        for which it is asked here, and its last part. With the tokens the notes took, at most half
-        of what is ``left`` of the caller's cap."""
+        """The next prompt's text for a cut thought; its notes get at most half of ``left``."""
         from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
         from core.inference.cut_thought import CutThought
 
@@ -63604,7 +63600,6 @@ class LlamaCppBackend:
                     _backfill_usage_from_timings(event.get("usage"), event.get("timings")) or {}
                 ).get("completion_tokens") or spent
         except Exception:
-            # The last part of the thought is there without them.
             logger.info("No notes of the cut thought", exc_info = True)
         logger.info(
             "Thought cut off after %d tokens; going on from %d characters of notes and its last part",
@@ -63614,8 +63609,7 @@ class LlamaCppBackend:
         return cut.carried_on(notes), spent
 
     def _with_open_answer(self, payload: dict, said: str, thread_id) -> Optional[list[dict]]:
-        """The prompt in which a cut answer goes on, or None where no window holds it. An answer
-        longer than the window is shown by how it began and its last part."""
+        """The prompt a cut answer goes on in, or None if no window holds it; long ones keep start and end."""
         from core.inference.chat_template_helpers import (
             neutralize_control_markup_in_messages,
             trailing_assistant_text,
@@ -63660,7 +63654,7 @@ class LlamaCppBackend:
         return neutralize_control_markup_in_messages(fitted, None, self.markup_profile)
 
     def _reply_reader(self, payload, cancel_event, thought, closing_budget, thread_id):
-        """``reopen`` for `cut_thought.read_on`: the request that goes on after a cut reply."""
+        """``reopen`` for ``cut_thought.read_on``: the request that goes on after a cut reply."""
         from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
 
         window = self._effective_context_length
@@ -64538,8 +64532,7 @@ class LlamaCppBackend:
             return rows
 
         def _shorten_notes(rows, tools, reasoning_kw):
-            """Once the model went on to a call, the last part of its cut thought is the first to
-            go from a prompt that gets full."""
+            """Once a call follows the notes, a full prompt drops the notes' last part first."""
             short = with_newest_notes_alone(rows)
             if short is rows or not self._effective_context_length:
                 return
@@ -66323,7 +66316,7 @@ class LlamaCppBackend:
                                 if _evicted_l is not None and _loop_continuation_fits(
                                     _evicted_l, safe_tools, _reasoning_kw
                                 ):
-                                    # The next round's fit makes the room, and leaves a record.
+                                    # Going on keeps the whole prompt: the next round's fit makes the room.
                                     _cand_l = _cand_l if _goes_on else _evicted_l
                                     _fits_l = True
                             if _cap_left_l == 0 or not _fits_l:
@@ -68569,19 +68562,7 @@ class LlamaCppBackend:
         _final_call_retried = False
 
         def _remaining_output_budget() -> "Optional[int]":
-            """What is left of a cap the CALLER set, or None when they set none.
-
-            `finish_reason: "length"` does not say which wall was hit. A caller asking for
-            at most 100 completion tokens gets it at their own cap, and continuing twice
-            more returned roughly 300 -- over the limit the API promised, for latency and
-            tokens nobody asked for. Only the context wall deserves a continuation, and a
-            caller who set a cap gets the remainder of it rather than a fresh one.
-
-            None means no explicit cap: `max_tokens` unset, or set to the whole window,
-            which is what the backend substitutes for "Max" and is indistinguishable from
-            unset. There the length stop IS the context wall, which is the case this
-            continuation exists for.
-            """
+            """What is left of the caller's own cap; None when unset or the whole window, where a length stop is the context wall."""
             if max_tokens is None:
                 return None
             window = self._effective_context_length or 0
@@ -68638,7 +68619,6 @@ class LlamaCppBackend:
             )
 
         def _final_thinking_budget():
-            """As in the loop: a thought is closed for the answer only once no cut one goes on."""
             stream_payload.pop("thinking_budget_tokens", None)
             budget = thinking_budget_tokens
             if not (_reopens_thoughts and _final_replies_go_on()):

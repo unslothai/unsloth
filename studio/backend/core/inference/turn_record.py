@@ -897,8 +897,7 @@ def fit_without_reset(
     if len(kept) == len(messages):
         return None
     if tokens > prompt_target:
-        # As at a reset, the newest exchange can be over the line by itself. The older ones go when
-        # that gives the reply a good part more room.
+        # As at a reset, the older ones go only if that gives the reply a good part more room.
         room = context_length - before
         if before - tokens < room // 4 or tokens + _reply_floor(context_length) > context_length:
             return None
