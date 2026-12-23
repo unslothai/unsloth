@@ -562,8 +562,6 @@ def test_auto_sizes_by_the_most_expensive_layer_type(monkeypatch):
 
 
 class _HybridLayer(_FakeLayer):
-    """One class for two mixers. Keeps its activations only while its checkpointing is off."""
-
     def __init__(self, cost, memory, kind, names_kind):
         super().__init__(cost, memory)
         if names_kind == "submodule":
@@ -579,9 +577,8 @@ class _HybridLayer(_FakeLayer):
 
 @pytest.mark.parametrize("names_kind", ["attention_type", "layer_type", "block_type", "submodule"])
 def test_auto_measures_every_mixer_of_a_hybrid_decoder(monkeypatch, names_kind):
-    """transformers >= 5.23 runs the layer hooks outside the checkpoint, so only the layers left unchecked in the first
-    forward are measured, one of each kind. Qwen3.5 names its kinds block_type: only its last layer, a cheap attention
-    one, was measured, the plan kept every gated delta layer, and the second step ran out of memory."""
+    """Measures one unchecked layer of each kind: transformers >= 5.23 runs the layer hooks outside the checkpoint.
+    Measuring only the last layer (Qwen3.5's block_type) kept every gated delta layer and ran out of memory."""
     ns, found = _load()
     gib = 1 << 30
     memory = _fake_cuda(monkeypatch, ns, usable = 10 * gib)
@@ -595,10 +592,8 @@ def test_auto_measures_every_mixer_of_a_hybrid_decoder(monkeypatch, names_kind):
     model(hidden)
     for layer in model.model.layers:
         layer(hidden)
-    assert planner.non_reentrant and memory["allocated"] == gib + gib // 8  # one layer of each kind
+    assert planner.non_reentrant and memory["allocated"] == gib + gib // 8
     model(hidden)
-    # 0.75 * (10 - 1.125 GiB for the step) - 1 GiB of margin = 5.66 GiB: both cheap layers and five dear ones. Where
-    # the last layer alone sized the plan it kept all eight, 6.25 GiB, and they do fit the free 7.88 GiB.
     assert planner.layer_bytes == gib and planner.held[8] == 6.25 * gib
     assert len(planner.kept) == (7 if names_kind == "attention_type" else 8)
     assert {3, 7} <= set(planner.kept)
@@ -616,8 +611,7 @@ def _hybrid_planned(
     other = 0,
     any_host = True,
 ):
-    """A planner after its planning forward. Layer costs in eighths of a GiB, one kind per cost. any_host: plan as for
-    a Linux card of its own on every machine that runs the tests."""
+    """Layer costs in eighths of a GiB, one kind per cost. any_host: _may_fill holds on every machine."""
     gib = 1 << 30
     if any_host:
         monkeypatch.setattr(
@@ -651,7 +645,7 @@ def _next_forward(
 ):
     _backward(model)
     if stepped and planner.sizing is not None:
-        planner.sizing["stepped"] = True  # what the optimizer hook records
+        planner.sizing["stepped"] = True
     model(torch.zeros(1, rows, 4))
     return len(planner.kept)
 
@@ -661,7 +655,6 @@ def test_auto_fills_free_memory_only_where_a_failed_step_runs_again(monkeypatch)
     kept = {}
     for name, retries in (("custom loop", None), ("no", 0), ("mostly", 1), ("always", 2)):
         ns, _ = _load()
-        # The step takes 1.13 GiB of 7: 4.88 GiB down to the margin, 3.4 GiB for the usual share.
         _, planner = _hybrid_planned(monkeypatch, ns, 7, 20, [0], retries)
         kept[name] = len(planner.kept)
         assert planner.held[kept[name]] <= (4.88 if retries == 2 else 3.41) * gib
@@ -692,9 +685,7 @@ def test_auto_corrects_the_count_once_from_the_real_peak(monkeypatch, capsys):
         ns, _ = _load()
         peak = [gib]
         model, planner = _hybrid_planned(monkeypatch, ns, 7, 20, peak, 2)
-        assert (
-            len(planner.kept) == 6 and ns["checkpoint_skip_pending"]()
-        )  # caches wait for the correction
+        assert len(planner.kept) == 6 and ns["checkpoint_skip_pending"]()
         peak[0] = int((20 - left) * gib)
         assert _next_forward(model, planner) == kept, left
         assert not ns["checkpoint_skip_pending"]()
@@ -707,7 +698,6 @@ def test_auto_corrects_the_count_once_from_the_real_peak(monkeypatch, capsys):
 
 
 def test_auto_corrects_accumulating_runs_only_after_an_optimizer_step(monkeypatch):
-    """Until then the optimizer's state is not in the peak. A longer batch than the measured one keeps the usual count."""
     gib = 1 << 30
     ns, _ = _load()
     peak = [gib]
@@ -776,13 +766,12 @@ def test_auto_never_keeps_fewer_layers_than_one_size_for_all_did(monkeypatch):
         model, planner = _hybrid_planned(monkeypatch, ns, usable, 20, [0], retries, costs)
         headroom = usable * gib - (planner.sizing["step"] + planner.sizing["optimizer"])
         held = lambda n: sum(sorted(costs)[:n]) * gib / 8
-        # It measured the last layer only, so its first step peaked lower by the other kinds' layers.
         extra = sum(set(costs)) * gib / 8 - costs[-1] * gib / 8
         old = min(
             len(costs), max(0, int((0.75 * (headroom + extra) - gib) // (costs[-1] * gib / 8)))
         )
         while old and held(old) > headroom - gib:
-            old -= 1  # what it kept did not fit
+            old -= 1
         assert len(planner.kept) >= old, (costs, usable, retries)
         assert held(len(planner.kept)) <= max(0, headroom - gib) + 1
         more += len(planner.kept) > old
@@ -797,7 +786,7 @@ def test_keep_max_gb_caps_what_the_layers_really_hold(monkeypatch):
     model, planner = _hybrid_planned(monkeypatch, ns, 20, 24, peak, 2)
     assert len(planner.kept) == 4 and planner.held[4] == 2.25 * (1 << 30)
     peak[0] = 2 << 30
-    assert _next_forward(model, planner) == 4  # nor does a correction pass it
+    assert _next_forward(model, planner) == 4
     monkeypatch.undo()
 
 
@@ -808,24 +797,23 @@ def test_auto_after_out_of_memory_recomputes_one_step_then_keeps_fewer(monkeypat
     failed = len(planner.kept)
     assert failed == 8
     assert planner.checkpoint_all() and planner.kept == []
-    model(torch.zeros(1, 16, 4))  # the second try: its first one never reached a backward
+    model(torch.zeros(1, 16, 4))
     assert planner.kept == [] and planner.sizing is not None
     kept = _next_forward(model, planner)
     assert 0 < kept < failed and _next_forward(model, planner) == kept
-    assert not planner.checkpoint_all()  # a second failure ends it
+    assert not planner.checkpoint_all()
     assert _next_forward(model, planner) == 0 and planner.sizing is None
     monkeypatch.undo()
 
 
 def test_a_retried_step_fed_embeddings_can_set_the_new_peak(monkeypatch):
-    """(batch, sequence, hidden) input: the forward after it corrects the plan from that peak."""
     gib = 1 << 30
     ns, _ = _load()
     peak = [gib]
     model, planner = _hybrid_planned(monkeypatch, ns, 9, 20, peak, 2)
     assert planner.checkpoint_all()
     model(torch.zeros(1, 16, 4))
-    peak[0] = 20 * gib - gib // 2  # inside the margin
+    peak[0] = 20 * gib - gib // 2
     _next_forward(model, planner)
     monkeypatch.undo()
 
@@ -919,7 +907,7 @@ def test_oom_with_kept_layers_retries_the_step_once_with_every_layer_recomputed(
 
     ns, found = _load()
     zoo_gc = types.ModuleType("unsloth_zoo.gradient_checkpointing")
-    zoo_gc.CURRENT_GC_INDEX, zoo_gc.BACKWARD_PASS = 3, False  # a forward that stopped half way
+    zoo_gc.CURRENT_GC_INDEX, zoo_gc.BACKWARD_PASS = 3, False
     zoo_gc.FIRST_PASS, zoo_gc.LAST_GC_INDEX = False, 6
     monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", zoo_gc)
     if "unsloth_zoo" in sys.modules:
@@ -1050,7 +1038,6 @@ def test_oom_is_raised_when_the_backward_already_updated_weights(case):
 
 
 def test_oom_inside_a_layer_major_window_reaches_the_window(monkeypatch):
-    """It interleaves the micro-batches of a step and puts every gradient back itself."""
     import sys, types
 
     ns, found = _load()
@@ -1071,7 +1058,6 @@ def test_oom_inside_a_layer_major_window_reaches_the_window(monkeypatch):
 
 
 def test_oom_retry_recounts_the_offloaded_layers_without_a_plan(monkeypatch):
-    """A first pass that stopped half way counted some layers already."""
     import sys, types
 
     ns, found = _load()
@@ -1155,7 +1141,6 @@ def test_oom_retry_empties_the_dequant_cache_before_the_second_try(monkeypatch, 
     held = []
     trainer._full = lambda *_: (held.append(cache.held), _OomTrainer._full(trainer)) and None
     step(ids)
-    # Full when the first try failed, empty for all of the second.
     assert trainer.steps == 2 and held[0] == 3 and set(held[1:]) == {0} and planner.kept == []
     assert not cache._DISABLED
 
@@ -1187,12 +1172,10 @@ def test_oom_retries_without_kept_layers_when_the_dequant_cache_holds_weights(
     with pytest.raises(torch.cuda.OutOfMemoryError):
         step(ids)
     assert trainer.steps == 3
-    # Filled again and in the way again: off for the rest of the run.
     model.zero_grad(set_to_none = True)
     trainer.state.global_step = 1
     step(ids)
     assert trainer.steps == 5 and cache._DISABLED
-    # An empty cache and no kept layer: nothing to give back.
     trainer._full, trainer.state.global_step = _OomTrainer._full.__get__(trainer), 2
     trainer.always = True
     with pytest.raises(torch.cuda.OutOfMemoryError):
@@ -1223,7 +1206,6 @@ def test_a_step_that_starts_without_gradients_costs_no_gradient_list(monkeypatch
 def test_every_trainer_gets_the_oom_retry():
     source = open(UTILS, encoding = "utf-8").read()
     retry = source.index("Trainer.training_step = _retry_step_on_oom(Trainer.training_step)")
-    # Inside the int8 wrapper: training must not go on after its switch ran out of memory half way.
     assert retry < source.index("Trainer.training_step = _unsloth_training_step_settling_int8_auto")
 
 

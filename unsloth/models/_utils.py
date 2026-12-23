@@ -13697,11 +13697,11 @@ class _AutoCheckpointSkip:
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
         self.layer_bytes = None
         self.layer_bytes_min = None
-        self.kind_bytes = {}  # layer kind -> activations one layer of it keeps, at the measured shape
-        self.order = None  # eligible layers in groups of equal cost, cheapest first
-        self.held = None  # held[n]: bytes the first n kept layers hold, at the measured shape
-        self.retries = None  # RETRY_*: what the trainer can do about a step that runs out of memory
-        self.trainer = None  # weakref to the trainer `retries` was asked for
+        self.kind_bytes = {}
+        self.order = None
+        self.held = None  # held[n]: bytes the first n kept layers hold
+        self.retries = None
+        self.trainer = None
         self.oom_seen = False
         self.recompute_next = False
         self.plan_shape = None
@@ -13994,8 +13994,7 @@ class _AutoCheckpointSkip:
             layer.__dict__["_unsloth_skip_checkpoint"] = True
 
     def _kind(self, index):
-        """Layers of one kind keep the same activations. Hybrid decoders use one layer class for every mixer (Qwen3.5:
-        gated delta or attention), named by layer_type / block_type or by the submodules only."""
+        """Same kind, same activations. Hybrid decoders share one class; names and submodules tell the mixers apart."""
         layer = self.layers[index]
         names = (getattr(layer, n, None) for n in ("attention_type", "layer_type", "block_type"))
         parts = (f"{n}:{type(m).__name__}" for n, m in layer.named_children())
@@ -14267,7 +14266,6 @@ class _AutoCheckpointSkip:
                 margin = margin,
                 cap = cap,
                 target = (batch, max_seq),
-                # Memory the plan may fill down to the margin: usable, then what the first kept step's peak shows.
                 full = None if full is None else usable if full else 0,
                 full_shape = None,
                 corrected = full is None,
@@ -14287,7 +14285,7 @@ class _AutoCheckpointSkip:
             spent = self.held[len(self.kept)] * scale * in_flight / 2**30
         else:
             spent = len(self.kept) * per_layer / 2**30
-        # The usual share can be passed, for as many layers as it was thought to hold when every layer cost the least.
+        # Never plan below what the kept layers already hold.
         budget = max(budget, spent * 2**30)
         held = max(spent, self._kept_calls(self.kept) * per_layer / 2**30 if self._looped() else 0)
         budgeted = f"{spent:.2f} GB of a {max(0, budget) / 2**30:.2f} GB budget" + (
@@ -14336,17 +14334,15 @@ class _AutoCheckpointSkip:
 
     @staticmethod
     def _may_fill(device):
-        """Not where memory runs out without an error: host RAM shared with the GPU, and Windows, whose driver moves
-        what does not fit to host RAM and only gets slow."""
+        """Not where a full card slows down instead of failing: shared host RAM, and Windows (or WSL) spilling to it."""
         import platform, sys
 
         windows = sys.platform == "win32" or "microsoft" in platform.release().lower()
         return not windows and not _shares_host_memory(device)
 
     def _order_layers(self, single):
-        """Which layers a count keeps, and what they hold: the cheapest kind first, evenly spaced within a kind. Several
-        processes must keep the same layers (a recompute runs collectives) but may measure different costs, and a looped
-        model counts calls: there every kind mixes, evenly spaced."""
+        """Cheapest kind first, evenly spaced within a kind. Processes must keep the same layers (recomputes run
+        collectives) but may measure different costs; a looped model counts calls, so every kind mixes."""
         eligible, most = self._eligible(), self.layer_bytes or 0
         kinds = {} if self._looped() else self.kind_bytes
         cost = {i: kinds.get(self._kind(i), most) for i in eligible}
@@ -14366,7 +14362,6 @@ class _AutoCheckpointSkip:
         self.usual = (
             max((cost[i] for i in last.values()), default = 0) if self.non_reentrant else most
         )
-        # What measuring the other kinds added to the first step's peak.
         measured = [i for i in self.measured if i in cost and i not in last.values()]
         self.extra = sum(cost[i] for i in measured) if self.non_reentrant else 0
 
@@ -14384,7 +14379,6 @@ class _AutoCheckpointSkip:
         return chosen
 
     def _fit(self, budget, scale):
-        """Most layers whose activations stay within `budget`."""
         if budget <= 0 or self.layer_bytes <= 0:
             return 0
         return max(n for n, held in enumerate(self.held) if held * scale <= budget)
@@ -14397,8 +14391,6 @@ class _AutoCheckpointSkip:
         cap,
         full = None,
     ):
-        """Layers that fit: FRACTION of the headroom, or all of it down to the margin (`full`) where a failed step is
-        retried."""
         capped = (lambda b: b) if cap is None else (lambda b: min(b, cap))
         share = headroom * self.FRACTION - margin
         count = self._fit(capped(share), scale)
@@ -14424,17 +14416,17 @@ class _AutoCheckpointSkip:
         if room < 0:
             s["corrected"] = True
             if not new:
-                return False  # a peak from before the plan
+                return False
             s["full"] = min(s["full"], measured)
             if kept <= self._count(s["usable"] - fixed, s["margin"], scale, s["cap"]):
-                return False  # the usual share itself is too much
+                return False
         elif (s["corrected"] and not longer) or not s.get("stepped"):
             return False  # without an optimizer step its state is not in the peak yet
         else:
             # An older, higher peak only shows the least that is free.
             s["full"], s["corrected"] = measured if new else max(s["full"], measured), True
             if self.retries != self.RETRY_ALWAYS:
-                s["full_shape"] = (int(shape[0]), int(shape[1]))  # a longer batch was not measured
+                s["full_shape"] = (int(shape[0]), int(shape[1]))
         before, self.planned = self.planned, self.count_for(*s["target"])
         now = self.count_for(*shape)
         if now != kept or self.planned != before:
@@ -14624,7 +14616,6 @@ class _AutoCheckpointSkip:
         return s["usable"] - activation_peak - s["optimizer"] - s.get("margin", self.MARGIN)
 
     def _spaced(self, count):
-        """The eligible layers a looped model keeps for `count` (evenly spaced)."""
         eligible = self._eligible()
         n = len(eligible)
         count = max(0, min(int(count), n))
@@ -14644,9 +14635,7 @@ class _AutoCheckpointSkip:
         self._recount_offload()
 
     def serve(self, trainer):
-        """`trainer` runs the steps now: ask again what it can do about one that runs out of memory."""
         import weakref
-
         before, self.retries, self.trainer = (
             self.retries,
             _oom_retry_covers(trainer),
@@ -14656,7 +14645,6 @@ class _AutoCheckpointSkip:
             self.keep_usual_share()
 
     def keep_usual_share(self):
-        """Give back what an earlier trainer kept beyond the usual share because its failed steps were retried."""
         s = self.sizing
         if s is None or s.get("full") is None:
             return
@@ -14668,12 +14656,9 @@ class _AutoCheckpointSkip:
 
     @property
     def can_give_back(self):
-        """Layers keep their activations, or the first step's measured ones do."""
         return bool(self.kept) or (self.kept is None and self.non_reentrant)
 
     def grad_marks(self):
-        """Every trainable weight's gradient before a micro-batch that adds to held ones ({id: (grad, version)}), None
-        when no layer is or can be kept."""
         if self.sizing is None and self.kept is not None and not self.kept:
             return None
         params = self.__dict__.get("_trainable")
@@ -14684,8 +14669,8 @@ class _AutoCheckpointSkip:
         }
 
     def checkpoint_all(self):
-        """Out of memory: recompute every layer in the next forward, as the first step did. After it the usual share is
-        kept again, below what just failed; after a second failure nothing. True while layers will be kept again."""
+        """Recomputes every layer in the next forward, then keeps less than what just failed; after a second failure
+        nothing. True while layers will be kept again."""
         s, last = self.sizing, getattr(self, "last_forward", None)
         if self.kept is None:
             self._recheck_probes()
@@ -15127,7 +15112,6 @@ class _AutoCheckpointSkip:
         """True until the plan has been in place for a training forward after the planning one: memory measured
         before that does not include the kept activations yet."""
         if self.sizing is not None:
-            # The first kept step's peak may still change how many layers are kept.
             settled = self.forwards > 0 and self.sizing.get("corrected", True)
             return not settled and bool(self.handles)
         return self.started is not None and self.kept is None and bool(self.handles)
@@ -15147,7 +15131,6 @@ class _AutoCheckpointSkip:
         if not module.training or not torch.is_grad_enabled():
             return
         if self.recompute_next:
-            # The second try of a step that ran out of memory.
             self.recompute_next, self.backward_seen = False, False
             self.forwards += 1
             self.last_forward = (self._input_shape(args, kwargs) or self.sizing["target"], 0)
@@ -15193,8 +15176,6 @@ def _drop_partial_grads(model, marks):
 
 
 def _step_state(trainer):
-    """What a step changes besides gradients: the metrics the trainer logs next, the random numbers (dropout) and
-    BatchNorm's running statistics."""
     import copy
 
     def copied(value):
@@ -15245,8 +15226,7 @@ def _step_runs_once(trainer):
 
 
 def _give_back_after_oom(trainer, planner, marks):
-    """Free what Unsloth keeps on the GPU only for speed: kept activations and the cache of decoded 4-bit weights. What
-    was freed, or None (nothing changed) when there is nothing, or the step cannot run a second time."""
+    """What was freed, or None (nothing changed): there was nothing, or the step cannot run a second time."""
     import sys
 
     cache = sys.modules.get("unsloth.kernels.dequant_cache")
@@ -15275,7 +15255,6 @@ def _give_back_after_oom(trainer, planner, marks):
 
 
 def _oom_retry_covers(trainer):
-    """How safely a step of this trainer that runs out of memory runs again (see _give_back_after_oom)."""
     plan = _AutoCheckpointSkip
     if _step_runs_once(trainer):
         return plan.RETRY_NO
@@ -15286,8 +15265,7 @@ def _oom_retry_covers(trainer):
 
 
 def _retry_step_on_oom(training_step):
-    """A training step that runs out of memory while Unsloth holds memory only for speed gives it back and runs once
-    more, instead of ending the run."""
+    """Runs a step that ran out of memory once more, without what Unsloth kept on the GPU only for speed."""
 
     @functools.wraps(training_step)
     def _unsloth_training_step_retrying_oom(self, *args, **kwargs):

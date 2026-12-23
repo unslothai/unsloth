@@ -160,7 +160,7 @@ def test_unhooked_weight_still_accumulates_in_place(gg, monkeypatch, hook):
 def test_the_kernel_write_moves_the_gradient_version(gg, monkeypatch):
     """The out-of-memory retry runs a micro-batch again only if no held gradient's version moved."""
 
-    def raw_write(dW, X, dY, **kw):  # like the Triton kernel: through the pointer
+    def raw_write(dW, X, dY, **kw):
         dW.numpy()[...] += (dY.T @ X).unsqueeze(0).numpy()
 
     versions = []
