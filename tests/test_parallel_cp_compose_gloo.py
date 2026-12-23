@@ -1251,6 +1251,13 @@ def test_cp_from_the_config_beside_a_tp_launch_is_refused_with_the_layout_hint()
         )
 
 
+_CP_TP_ARCHES = pytest.mark.parametrize("arch", ["llama", "qwen3"])
+_DECODER = {"llama": ("LlamaDecoderLayer", N_LAYERS), "qwen3": ("Qwen3DecoderLayer", 2)}
+# Qwen3 with dp 2: gradients agree to 3e-8, and two Adam steps (lr 1e-2, eps 1e-4) turn that into 4e-6 on a weight.
+_STATE_ATOL = {"llama": 1e-6, "qwen3": 1e-5}
+
+
+@_CP_TP_ARCHES
 @pytest.mark.parametrize(
     "world, flag, bs, ref_bs, layout",
     [
@@ -1267,13 +1274,13 @@ def test_cp_from_the_config_beside_a_tp_launch_is_refused_with_the_layout_hint()
     ],
     ids = ["cp2_tp2", "dp2_cp2_tp2", "fsdp2_cp2_tp2", "launcher_form"],
 )
-def test_cp_x_tp_from_unsloth_parallel_matches_one_process(world, flag, bs, ref_bs, layout):
-    ref = _ref(ref_bs)
+def test_cp_x_tp_from_unsloth_parallel_matches_one_process(world, flag, bs, ref_bs, layout, arch):
+    ref = _ref(ref_bs, arch = arch)
     env = {"UNSLOTH_PARALLEL": flag}
     if flag.startswith("dp=2,tp=2,pp=1"):
         # What the notebooks launcher exports: every axis, plus agreeing single-axis variables.
         env.update(UNSLOTH_FSDP2 = "1", UNSLOTH_TP_SIZE = "2", UNSLOTH_CP_SIZE = "2", UNSLOTH_PP_SIZE = "1")
-    results = _spawn("train", world, env, bs = bs, cp = 2, sft_cp = False)
+    results = _spawn("train", world, env, bs = bs, cp = 2, sft_cp = False, arch = arch)
     for rank, res in enumerate(results):
         assert "error" not in res, (rank, res.get("trace"))
         assert res["layout"] == layout and res["is_tp"], res["layout"]
@@ -1286,7 +1293,7 @@ def test_cp_x_tp_from_unsloth_parallel_matches_one_process(world, flag, bs, ref_
             "seen_lengths"
         ]
         assert res["ulysses_calls"] >= N_LAYERS, res["ulysses_calls"]
-        _close(res, ref, what = (flag, rank))
+        _close(res, ref, what = (flag, rank), state_atol = _STATE_ATOL[arch])
 
 
 @pytest.mark.parametrize("flag", ["pp=2,cp=2", "pp=2,tp=2,cp=2"])
@@ -1307,33 +1314,44 @@ needs_block_compile_torch = pytest.mark.skipif(
 )
 
 
+@_CP_TP_ARCHES
 @needs_block_compile_torch
 @pytest.mark.parametrize(
     "world, flag, ref_bs",
     [(4, "tp=2,cp=2", 2), (8, "dp=2,tp=2,cp=2,fsdp=1", 4)],
     ids = ["cp2_tp2", "fsdp2_cp2_tp2"],
 )
-def test_block_compile_composes_like_one_process(world, flag, ref_bs):
+def test_block_compile_composes_like_one_process(world, flag, ref_bs, arch):
     """Unsloth's block compile under cp x tp: the same numbers as one eager process, every decoder layer compiled,
     and no more graph breaks / recompiles than the same compiled script in one process (Dynamo's counters)."""
     from unsloth.utils.compile_counters import not_above
 
-    eager = _ref(ref_bs)
-    single = _ref(ref_bs, compile = True)
+    layer, layers = _DECODER[arch]
+    eager = _ref(ref_bs, arch = arch)
+    single = _ref(ref_bs, compile = True, arch = arch)
     assert (
-        single["compiled_classes"] == ["LlamaDecoderLayer"]
+        single["compiled_classes"] == [layer]
         and single["compile"]["unique_graphs"] > 0
-        and single["blocks_compiled"] == N_LAYERS
+        and single["blocks_compiled"] == layers
     ), single["blocks_compiled"]
-    _close(single, eager, what = "one process compiled")
+    _close(single, eager, what = "one process compiled", state_atol = _STATE_ATOL[arch])
     for rank, res in enumerate(
-        _spawn("train", world, {"UNSLOTH_PARALLEL": flag}, bs = 2, cp = 2, sft_cp = False, compile = True)
+        _spawn(
+            "train",
+            world,
+            {"UNSLOTH_PARALLEL": flag},
+            bs = 2,
+            cp = 2,
+            sft_cp = False,
+            compile = True,
+            arch = arch,
+        )
     ):
         assert "error" not in res, (rank, res.get("trace"))
         assert (
-            res["compiled_classes"] == ["LlamaDecoderLayer"]
+            res["compiled_classes"] == [layer]
             and res["compile"]["unique_graphs"] > 0
-            and res["blocks_compiled"] == N_LAYERS
+            and res["blocks_compiled"] == layers
         ), (rank, res["blocks_compiled"])
         assert res["cp_backend"] == "ulysses" and res["seen_lengths"] == [SEQ // 2], res[
             "seen_lengths"
@@ -1343,7 +1361,7 @@ def test_block_compile_composes_like_one_process(world, flag, ref_bs):
             res["compile"],
             single["compile"],
         )
-        _close(res, eager, what = (flag, "compiled", rank))
+        _close(res, eager, what = (flag, "compiled", rank), state_atol = _STATE_ATOL[arch])
 
 
 @needs_block_compile_torch
@@ -1609,6 +1627,7 @@ def _checkpoint_engaged(res, gc):
         ]
 
 
+@_CP_TP_ARCHES
 @_UNSLOTH_GC
 @pytest.mark.parametrize(
     "world, flag, ref_bs, layout",
@@ -1619,18 +1638,23 @@ def _checkpoint_engaged(res, gc):
     ],
     ids = ["cp2_tp2", "dp2_cp2_tp2", "fsdp2_cp2_tp2"],
 )
-def test_cp_x_tp_with_unsloth_checkpointing_matches_one_process(world, flag, ref_bs, layout, gc):
-    ref = _ref(ref_bs)
-    results = _spawn("train", world, {"UNSLOTH_PARALLEL": flag}, bs = 2, cp = 2, sft_cp = False, gc = gc)
+def test_cp_x_tp_with_unsloth_checkpointing_matches_one_process(
+    world, flag, ref_bs, layout, gc, arch
+):
+    ref = _ref(ref_bs, arch = arch)
+    results = _spawn(
+        "train", world, {"UNSLOTH_PARALLEL": flag}, bs = 2, cp = 2, sft_cp = False, gc = gc, arch = arch
+    )
     for rank, res in enumerate(results):
         assert "error" not in res, (rank, res.get("error"), res.get("trace"))
         assert res["layout"] == layout and res["is_tp"], res["layout"]
         assert res["cp_backend"] == "ulysses" and res["seen_lengths"] == [SEQ // 2]
         assert res["ulysses_calls"] >= N_LAYERS, res["ulysses_calls"]
         _checkpoint_engaged(res, gc)
-        _close(res, ref, what = (flag, gc, rank))
+        _close(res, ref, what = (flag, gc, rank), state_atol = _STATE_ATOL[arch])
 
 
+@_CP_TP_ARCHES
 @needs_block_compile_torch
 @_UNSLOTH_GC
 @pytest.mark.parametrize(
@@ -1639,36 +1663,43 @@ def test_cp_x_tp_with_unsloth_checkpointing_matches_one_process(world, flag, ref
     ids = ["cp2_tp2", "fsdp2_cp2_tp2"],
 )
 def test_block_compile_with_unsloth_checkpointing_composes_like_one_process(
-    world, flag, ref_bs, gc
+    world, flag, ref_bs, gc, arch
 ):
     from unsloth.utils.compile_counters import not_above
 
-    eager = _ref(ref_bs)
+    layer, layers = _DECODER[arch]
+    eager = _ref(ref_bs, arch = arch)
     # The baseline runs under 1-rank DDP, which refuses reentrant checkpointing ("marked ready twice"), so
     # path A is compared to the compiled run without checkpointing.
-    single = _ref(ref_bs, compile = True, gc = "none" if gc == "unsloth" else gc)
-    assert single["compile"]["unique_graphs"] > 0 and single["blocks_compiled"] == N_LAYERS, single[
+    single = _ref(ref_bs, compile = True, gc = "none" if gc == "unsloth" else gc, arch = arch)
+    assert single["compile"]["unique_graphs"] > 0 and single["blocks_compiled"] == layers, single[
         "blocks_compiled"
     ]
     if gc != "unsloth":
         _checkpoint_engaged(single, gc)
-    _close(single, eager, what = ("one process compiled", gc))
+    _close(single, eager, what = ("one process compiled", gc), state_atol = _STATE_ATOL[arch])
     results = _spawn(
-        "train", world, {"UNSLOTH_PARALLEL": flag}, bs = 2, cp = 2, sft_cp = False, compile = True, gc = gc
+        "train",
+        world,
+        {"UNSLOTH_PARALLEL": flag},
+        bs = 2,
+        cp = 2,
+        sft_cp = False,
+        compile = True,
+        gc = gc,
+        arch = arch,
     )
     for rank, res in enumerate(results):
         assert "error" not in res, (rank, res.get("error"), res.get("trace"))
-        assert res["compiled_classes"] == ["LlamaDecoderLayer"] and res["seen_lengths"] == [
-            SEQ // 2
-        ]
-        assert res["blocks_compiled"] == N_LAYERS, (rank, res["blocks_compiled"])
+        assert res["compiled_classes"] == [layer] and res["seen_lengths"] == [SEQ // 2]
+        assert res["blocks_compiled"] == layers, (rank, res["blocks_compiled"])
         _checkpoint_engaged(res, gc)
         assert not not_above(res["compile"], single["compile"]), (
             rank,
             res["compile"],
             single["compile"],
         )
-        _close(res, eager, what = (flag, "compiled", gc, rank))
+        _close(res, eager, what = (flag, "compiled", gc, rank), state_atol = _STATE_ATOL[arch])
 
 
 @_UNSLOTH_GC
