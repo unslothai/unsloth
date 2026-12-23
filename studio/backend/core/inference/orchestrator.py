@@ -455,9 +455,8 @@ def _encoded_images(images, to_base64) -> list:
 
 
 def fits_prompts(model_info: dict, *, tool_loop: bool = False) -> bool:
-    """Whether the loaded model's prompts are fitted to its window. A transformers model reads on
-    past the window it was loaded with unless its forward cuts there, so its chats are only fitted
-    in that case; a tool loop always is, as its results are cut to that window."""
+    """Whether prompts are fitted to the window. A transformers chat is only where the model's
+    forward cuts there, else it reads on; a tool loop's results are always cut to the window."""
     if model_info.get("is_mlx") or is_managed_engine(model_info.get("engine")):
         return True
     return bool(
@@ -3333,8 +3332,7 @@ class InferenceOrchestrator:
         one can search (``recall_reachable``). ``request_branch`` is the client's transcript and
         ``live_branch`` that plus the loop's replies and tool results; both default to the prompt.
         ``on_compacting`` is called once if the fit starts dropping turns, as on GGUF.
-        A tool loop hands over its ``turn_record`` and the ids of what recall has put into the
-        prompt: a reset lets go of those and may recall again, within the record's share.
+        A reset lets go of ``recalled_message_ids`` and may recall again.
         Never raises: a failed fit returns the request unchanged.
         """
         unchanged = {

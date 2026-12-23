@@ -653,9 +653,8 @@ def run_safetensors_tool_loop(
     mcp_match_exchange: Optional[dict] = None,
     client_tool_names: frozenset = frozenset(),
     reset_preview: Optional[Callable[[list, list], Optional[int]]] = None,
-    # Tokens of a prompt by the model's own tokenizer and template, or None when it cannot be counted.
     count_prompt: Optional[Callable[[list, list], Optional[int]]] = None,
-    # The same tokenizer on a text; raises while busy.
+    # Raises while the model is busy.
     count_text: Optional[Callable[[str], int]] = None,
 ) -> Generator[dict, None, None]:
     """Yields status, content, tool_start and tool_end events; content is cumulative per turn.

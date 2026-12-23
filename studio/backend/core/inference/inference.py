@@ -2228,7 +2228,6 @@ class InferenceBackend:
         audios: Optional[list] = None,
         **_unused,
     ) -> int:
-        """Prompt tokens of a text chat, rendered and tokenized as generation does."""
         if not (self.models.get(self.active_model_name) or {}).get("counts_prompts"):
             raise RuntimeError("The loaded model's prompts cannot be counted.")
         if images or audios:

@@ -78,7 +78,7 @@ _REQUEST_RESULT_BUDGET: ContextVar = ContextVar(
     default = None,
 )
 
-# Counts a text as the model of this request will read it. None: the GGUF backend's tokenizer, if any.
+# None: the GGUF backend's tokenizer, if any.
 _REQUEST_COUNT_TEXT: ContextVar = ContextVar("unsloth_request_count_text", default = None)
 
 import uuid
@@ -19783,7 +19783,7 @@ def set_local_tokenizer_applies(applies: bool) -> None:
 
 
 class _RequestTokenizer:
-    """The model of this request, where it is not the GGUF backend's, for `_loaded_token_counter`."""
+    """Stands in for the GGUF backend in `_loaded_token_counter`."""
 
     is_loaded = True
 
