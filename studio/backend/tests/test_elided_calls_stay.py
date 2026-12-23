@@ -18,6 +18,7 @@ from core.inference.context_window import (
     evicted_messages,
 )
 from core.rag import conversation_archive
+from state import tool_policy
 from test_llama_cpp_tool_loop import _done, _finish, _make_backend, _sse, _tool_call_sse
 from test_turn_record import loop
 
@@ -182,3 +183,25 @@ def test_a_batch_after_a_long_thought_is_archived_whole_and_once(monkeypatch):
     whole = [m for gone in archived for m in gone if m.get("reasoning_content") == thought]
     assert whole, "archived as cut"
     assert [call["id"] for call in whole[0]["tool_calls"]] == [call_id for call_id, _ in batch]
+
+
+def test_the_notes_after_a_reset_show_a_declined_long_call_in_short(monkeypatch):
+    verdicts = iter(["allow", "allow", "deny"])
+    monkeypatch.setattr(tool_policy, "needs_tool_confirmation", lambda **_k: True)
+    monkeypatch.setattr(llama_cpp, "wait_tool_decision", lambda *_a, **_k: next(verdicts, "allow"))
+    streams = [_round((f"new-{n}", _CODE if n == 2 else f"print({n})")) for n in range(6)]
+    _, payloads, _ = _loop(
+        monkeypatch,
+        [*streams, _ANSWER],
+        [{"role": "user", "content": "Extract all."}],
+        4096,
+        "record 17 of the set\n" * 110,
+        context_policy = "checkpoint",
+        confirm_tool_calls = True,
+        session_id = "s",
+    )
+    sent = payloads[-1]["messages"]
+    code = _code(sent)
+    assert "new-0" not in code, "never reset"
+    assert "refused before it ran" in code["new-2"] and _CODE not in code["new-2"]
+    assert any("did not run" in str(m.get("content")) for m in sent if m["role"] == "tool")
