@@ -578,8 +578,16 @@ class FileHistory:
         # What takes nothing away goes first. Once a write fails (a file open elsewhere), the text it
         # held may only be left in another file, so nothing more is overwritten or deleted.
         stuck = False
-        for rel in sorted(target, key = lambda rel: (rel in state, rel not in back, rel)):
-            kind, blob, mode = target[rel] if force else back.get(rel, target[rel])
+        goal = target if force else {**target, **back}
+        spelled = Counter(rel.casefold() for rel in target)
+
+        def turn(rel):
+            # Two spellings can be one file (macOS, Windows): the old one goes before the new one comes.
+            respelled = goal[rel][0] == "absent" and spelled[rel.casefold()] > 1
+            return not respelled, rel in state, rel not in back, rel
+
+        for rel in sorted(target, key = turn):
+            kind, blob, mode = goal[rel]
             current = state.get(rel)
             now = self._version_now(state, rel)
             if kind == "untracked" or now[0] == "untracked":
@@ -673,22 +681,24 @@ class FileHistory:
             given_back = self._line_counts(last) if can_go_back else held
             still_there, gone_now, gone_back = True, None, None
             lost_now, lost_back = Counter(), Counter()
+            taken = Counter()  # what a later edit by someone else took out again
             # One edit at a time: the lines of every version of a large file do not fit in memory.
-            for at, old, new in edits:
+            for at, old, new in reversed(edits):
                 old, new = self._line_counts(old), self._line_counts(new)
                 if None in (held, left, given_back, old, new):
                     still_there = can_go_back = False
-                    gone_now, unsure = gone_now or at, True
+                    gone_now, unsure = at, True
                     continue
-                typed = new - old
+                typed = (new - old) - taken
+                taken += old - new
                 still_there = still_there and bool(typed) and not typed - held
                 # Going back must not take out what is still in the file.
                 can_go_back = can_go_back and not (typed & held) - given_back
                 if lines := (typed - held) & (typed - left):
-                    gone_now = gone_now or at
+                    gone_now = at
                     lost_now |= lines
                 if lines := typed - given_back:
-                    gone_back = gone_back or at
+                    gone_back = at
                     lost_back |= lines
             if still_there:
                 continue

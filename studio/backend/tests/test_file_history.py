@@ -979,8 +979,33 @@ def test_a_note_its_author_took_out_again_does_not_keep_other_files(chat):
     _edit("unrelated.md", "", "x\n")
     notes.write_text("two\n", encoding = "utf-8")
 
-    report = _rewind(history, ["u1", "u2"])
+    report = _rewind(history, ["u1", "u2"], dry_run = True)
     assert report.conflicts == ["notes.md"] and report.deleted == ["unrelated.md"]
+    file_history.set_turn("chat-1", "u3")
+    _edit("notes.md", "two", "three")
+    report = _rewind(history, ["u1", "u2", "u3"])
+    assert report.conflicts == [] and report.deleted == ["unrelated.md"]
+    assert notes.read_text(encoding = "utf-8") == "two\n"
+
+
+@pytest.mark.parametrize("old, new", [("Readme.md", "README.md"), ("README.md", "Readme.md")])
+def test_a_respelled_name_is_removed_before_the_old_one_comes_back(chat, monkeypatch, old, new):
+    workdir, history = chat
+    (workdir / old).write_text("text\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    execute_tool("python", {"code": f"import os; os.rename({old!r}, {new!r})"}, session_id = "s")
+    steps = []
+    for name in ("_safe_write", "_safe_unlink"):
+        real = getattr(file_history, name)
+        monkeypatch.setattr(
+            file_history,
+            name,
+            lambda root, rel, *args, real = real: (steps.append(rel), real(root, rel, *args)),
+        )
+    _rewind(history, ["u1"])
+    assert steps.index(new) < steps.index(old)
+    assert (workdir / old).read_text(encoding = "utf-8") == "text\n"
 
 
 def test_nothing_is_touched_when_a_file_and_a_folder_swapped_places(chat):
