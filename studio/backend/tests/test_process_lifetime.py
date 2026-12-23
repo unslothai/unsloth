@@ -791,6 +791,64 @@ def test_a_fork_starts_after_the_bound_and_says_so(monkeypatch, caplog):
     assert (pl._fork_gate._computing, pl._fork_gate._forks) == (0, 0)
 
 
+_WHILE_A_FORK_WAITS = """
+import sys, threading, time
+sys.path.insert(0, {backend!r})
+import utils.process_lifetime as pl
+import subprocess, logging
+from concurrent.futures import ThreadPoolExecutor
+
+entered, leave = threading.Event(), threading.Event()
+
+
+def product():
+    with pl.forks_wait():
+        entered.set()
+        leave.wait(20)
+
+
+pool = ThreadPoolExecutor(2)
+pool.submit(int).result()
+threading.Thread(target = product, daemon = True).start()
+entered.wait()
+fork = threading.Thread(
+    target = lambda: subprocess.run(["true"], preexec_fn = lambda: None), daemon = True
+)
+fork.start()
+while not pl._fork_gate._forks:
+    time.sleep(0.01)
+done = {{}}
+
+
+def timed(name, act):
+    start = time.monotonic()
+    act()
+    done[name] = time.monotonic() - start
+
+
+acts = {{
+    "log": lambda: logging.getLogger("x").warning("still here"),
+    "submit": lambda: pool.submit(int).result(),
+}}
+threads = [threading.Thread(target = timed, args = act, daemon = True) for act in acts.items()]
+[t.start() for t in threads]
+[t.join(3) for t in threads]
+print("waiting", fork.is_alive(), "done at once", sorted(done))
+leave.set()
+fork.join(20)
+print("forked", not fork.is_alive())
+"""
+
+
+@_forks
+def test_other_threads_log_and_submit_while_a_fork_waits():
+    """logging and ThreadPoolExecutor lock themselves for a fork; those hooks must run after our wait."""
+    code = _WHILE_A_FORK_WAITS.format(backend = str(_BACKEND))
+    run = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True, timeout = 90)
+    assert "waiting True done at once ['log', 'submit']" in run.stdout, run.stdout + run.stderr
+    assert "forked True" in run.stdout, run.stdout + run.stderr
+
+
 def test_long_texts_are_embedded_eight_at_a_time_on_the_cpu_only():
     from core.rag import embeddings
 

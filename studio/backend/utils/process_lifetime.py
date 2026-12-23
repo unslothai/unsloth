@@ -11,9 +11,13 @@ import sys
 import contextlib
 import contextvars
 import functools
+import logging
 import threading
 import time
 from typing import Callable, Optional
+
+# Before the fork hooks below: hooks run in reverse order, so these two take their locks after our wait.
+import concurrent.futures.thread  # noqa: F401
 
 _PR_SET_PDEATHSIG = 1
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
@@ -426,7 +430,6 @@ class _ForkGate:
                 lambda: not self._computing, _FORK_WAIT_SECONDS
             )
         if not free:
-            import logging
             logging.getLogger(__name__).warning(
                 "Starting a process while a matrix product has been running for %.0f s.",
                 _FORK_WAIT_SECONDS,
