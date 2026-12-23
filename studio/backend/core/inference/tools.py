@@ -9991,6 +9991,18 @@ def _python_is_high_risk(code: str) -> bool:
     return False
 
 
+def mcp_arguments_are_risky(name: str, arguments) -> bool:
+    """The part of the MCP check that reads what is sent, for a tool already known to only read."""
+    raw_name = _mcp_raw_tool_name(name)
+    term = _CAMEL_CASE_RE.sub("_", _MCP_TERM_SEPARATOR_RE.sub("_", raw_name))
+    return (
+        bool(_AUTO_SENSITIVE_MCP_NOUN_RE.search(term))
+        or _mcp_resource_names_a_secret(name, term, arguments)
+        or _mcp_arguments_reference_sensitive(arguments)
+        or _mcp_arguments_mutate(arguments)
+    )
+
+
 def is_high_risk_tool_call(name: str, arguments: dict) -> bool:
     """Auto mode prompts only for sensitive actions (credentials, privilege, destructive, network exfil); unknown tools fail closed; hard blocks still apply."""
     # Caught in the body, not a wrapper: a wrapper frame would move the stack threshold.

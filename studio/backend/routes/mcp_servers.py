@@ -84,6 +84,12 @@ from core.inference.mcp_client import (
     until_signin,
 )
 from core.inference import mcp_connectors, mcp_local_configs, mcp_paste
+from core.inference.mcp_permissions import (
+    ALLOW,
+    may_change_something,
+    permissions_json,
+    saved_permissions,
+)
 from core.inference.mcp_config_import import parse_mcp_config, split_saved_command
 from core.inference.mcp_image import image_input_mappings, image_mapping
 from models.mcp_servers import (
@@ -373,6 +379,7 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
             else None
         ),
         disabled_tools = sorted(disabled_tool_names(row)),
+        tool_permissions = saved_permissions(row),
         all_chat_tools_off = _all_chat_tools_off(row),
         probe_error = probe_problem(row["id"]),
         created_at = row["created_at"],
@@ -876,6 +883,14 @@ def _validated_edits(
         # They were shown it masked, so sending it back means "unchanged".
         payload.url = old["url"]
     changes = _changes_from_payload(payload)
+    if payload.tool_permissions is not None:
+        if via_api_key or no_credential:
+            raise HTTPException(
+                status_code = 403, detail = "Choose what an app may do in the Unsloth app itself."
+            )
+        changes["tool_permissions_json"] = permissions_json(
+            {**saved_permissions(old), **payload.tool_permissions}
+        )
     if payload.disable_tools or payload.enable_tools:
         if "disabled_tools" in payload.model_fields_set:
             raise HTTPException(status_code = 400, detail = "Use either a tool list or tool changes.")
@@ -957,6 +972,15 @@ def _validated_edits(
         and _http_origin(changes["url"]) != _http_origin(old["url"])
     ):
         changes["headers_json"] = None
+    # "Always allow" was said about the old server.
+    if (
+        changes.get("url", old["url"]) != old["url"]
+        and (is_stdio(changes["url"]) or _http_origin(changes["url"]) != _http_origin(old["url"]))
+        and payload.tool_permissions is None
+    ):
+        changes["tool_permissions_json"] = permissions_json(
+            {name: c for name, c in saved_permissions(old).items() if c != ALLOW}
+        )
     return changes
 
 
@@ -1086,6 +1110,7 @@ def list_mcp_server_tools(
             "name": tool["name"],
             "inputSchema": tool.get("inputSchema") or tool.get("input_schema"),
             **_tool_summary(tool),
+            "changes": may_change_something(tool["name"], tool),
         }
         for tool in tools
         if isinstance(tool, dict)
