@@ -37,7 +37,7 @@ import json
 import os
 import shutil
 import re
-from .ollama_template_mappers import OLLAMA_TEMPLATES, _format_ollama_system_line
+from .ollama_template_mappers import OLLAMA_TEMPLATES, _format_ollama_system_line, _ollama_turn_format
 from .tokenizers_v1 import enable_tokenizers_v1
 from .tokenizers_compat import has_rust_backend
 try:
@@ -2684,6 +2684,25 @@ def _auto_bos_gap(tokenizer, text = "<|im_start|>user\nA<|im_end|>\n"):
 
 # Caller text is spliced into Jinja '...' / "..." literals: a bare quote closes the literal, a
 # backslash reads as an escape, and \r becomes \n before unescaping.
+def _choose_ollama_modelfile(tokenizer, mapped):
+    """`mapped` (the base model's Modelfile), unless the tokenizer's stock chat template uses other turns (#25268)."""
+    # Match the tail: get_chat_template prepends a BOS or role mapping and fills in the system message.
+    # Reading chat_template, not only _ollama_modelfile, also covers a tokenizer reloaded from a checkpoint.
+    stock = [
+        modelfile
+        for template, _, _, modelfile in CHAT_TEMPLATES.values()
+        if modelfile and tokenizer.chat_template.endswith(template.rpartition("{system_message}")[2])
+    ]
+    if not stock:
+        return mapped
+    picked = getattr(tokenizer, "_ollama_modelfile", None)
+    picked = picked if picked in stock else stock[0]
+    # Same turns: the mapped one is richer (tools, FIM, vision).
+    if mapped and _ollama_turn_format(mapped) == _ollama_turn_format(picked):
+        return mapped
+    return picked
+
+
 def _escape_jinja_literal(text):
     return text.replace("\\", "\\\\").replace("'", "\\'").replace('"', '\\"').replace("\r", "\\r")
 
