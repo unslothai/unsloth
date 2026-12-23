@@ -181,6 +181,22 @@ test("an answer that arrives after an account switch is dropped", async () => {
   assert.deepEqual(state().names, {});
 });
 
+test("a retry after an account switch is not sent", async () => {
+  let sent = 0;
+  // authFetch's own order: an expired token's 401, a refresh, then the same body with the current token.
+  setAuthFetchHandler((_url, _init, options) => {
+    sent += 1;
+    store.clear();
+    store.set("unsloth.browser-account.v1", "account:bob-id:bob");
+    options?.beforeRetry?.();
+    sent += 1;
+    return new Response(JSON.stringify({ names: { "org/a": "Alice's" } }), { status: 200 });
+  });
+  assert.equal(await state().setName("org/a", "Alice's"), true);
+  assert.equal(sent, 1);
+  assert.deepEqual([state().names, store.has(KEY)], [{}, false]);
+});
+
 test("a full browser storage does not lose names", async (t) => {
   const server = serve({});
   await state().setName("org/a", "A");

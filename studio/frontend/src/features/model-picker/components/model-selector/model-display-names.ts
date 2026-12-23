@@ -101,16 +101,19 @@ type Answer = { names: ModelDisplayNames } | "failed" | "other-account";
 async function request(account: string, init?: RequestInit): Promise<Answer> {
   try {
     // Imported on first use, so the store stays importable where there is no auth module to load.
-    const { authFetch, getAuthSessionEpoch } = await import("@/features/auth");
-    const epoch = getAuthSessionEpoch();
-    const switched = () => accountChanged(account) || getAuthSessionEpoch() !== epoch;
-    if (switched()) return "other-account";
-    const res = await authFetch(URL, init);
+    const { authFetch } = await import("@/features/auth");
+    const sameAccount = () => {
+      if (accountChanged(account)) throw new Error("The account changed.");
+    };
+    sameAccount();
+    // A retry reads the current token, so it could carry this account's names to the next one.
+    const res = await authFetch(URL, init, { beforeRetry: sameAccount });
     const body = res.ok ? await res.json() : null;
-    if (switched()) return "other-account";
+    sameAccount();
     if (res.ok) return { names: strings(body?.names) };
     console.warn(`Syncing model names failed (${res.status})`);
   } catch (error) {
+    if (accountChanged(account)) return "other-account";
     console.warn("Syncing model names failed", error);
   }
   return "failed";
