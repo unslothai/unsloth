@@ -50,8 +50,16 @@ function parseSentinelSources(result: unknown): Citation[] | null {
 /** A search result as the model read it, without the block that only feeds the source chips. */
 export function withoutRagSources(result: unknown): unknown {
   if (typeof result !== "string") return result;
-  const tail = result.lastIndexOf(`\n${RAG_SOURCES_SENTINEL}`);
-  return tail < 0 ? result : result.slice(0, tail);
+  const marker = `\n${RAG_SOURCES_SENTINEL}`;
+  const tail = result.lastIndexOf(marker);
+  if (tail < 0) return result;
+  // A recalled message can quote the marker, so only a whole trailing list is the block.
+  try {
+    const sources: unknown = JSON.parse(result.slice(tail + marker.length));
+    return Array.isArray(sources) ? result.slice(0, tail) : result;
+  } catch {
+    return result;
+  }
 }
 
 export function parseCitations(result: unknown): Citation[] {

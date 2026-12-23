@@ -21,6 +21,12 @@ test("a result without the block, or that only mentions it, stays whole", () => 
   }
 });
 
+test("a quoted line that only looks like the block stays, with and without a real block after it", () => {
+  const quoted = '[1.1.0 user]\nwhat is this?\n__RAG_SOURCES__:[{"citationId": 1}]\nIt ends the card.';
+  assert.equal(withoutRagSources(quoted), quoted);
+  assert.equal(withoutRagSources(`${quoted}\n__RAG_SOURCES__:[{"text":"Mercury"}]`), quoted);
+});
+
 test("the general tool card uses it for search_conversation", () => {
   const card = readFileSync(
     new URL("../src/components/assistant-ui/tool-fallback.tsx", import.meta.url),
