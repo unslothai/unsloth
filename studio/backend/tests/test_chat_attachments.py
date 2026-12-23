@@ -883,6 +883,16 @@ def test_image_original_keeps_safe_raster_media_type(tmp_path, monkeypatch):
                     "original": {"sha256": png_sha, "sizeBytes": png_size},
                 },
                 {
+                    **_image_attachment("att-png-param"),
+                    "contentType": "image/png; charset=binary",
+                    "original": {"sha256": png_sha, "sizeBytes": png_size},
+                },
+                {
+                    **_image_attachment("att-untyped"),
+                    "contentType": "",
+                    "original": {"sha256": png_sha, "sizeBytes": png_size},
+                },
+                {
                     "id": "att-svg",
                     "type": "image",
                     "name": "bad.svg",
@@ -890,10 +900,30 @@ def test_image_original_keeps_safe_raster_media_type(tmp_path, monkeypatch):
                     "content": [{"type": "image", "image": "data:image/svg+xml;base64,PHN2Zy8+"}],
                     "original": {"sha256": svg_sha, "sizeBytes": svg_size},
                 },
+                {
+                    "id": "att-svg-param",
+                    "type": "image",
+                    "name": "bad-param.svg",
+                    "contentType": "image/svg+xml; charset=utf-8",
+                    "content": [{"type": "image", "image": "data:image/png;base64,iVBORw0KGgo="}],
+                    "original": {"sha256": svg_sha, "sizeBytes": svg_size},
+                },
             ],
         )
     )
     png_resp = chat_history.get_attachment_file("msg-img", "att-png", current_subject = "unsloth")
+    png_param_resp = chat_history.get_attachment_file(
+        "msg-img", "att-png-param", current_subject = "unsloth"
+    )
+    untyped_resp = chat_history.get_attachment_file(
+        "msg-img", "att-untyped", current_subject = "unsloth"
+    )
     svg_resp = chat_history.get_attachment_file("msg-img", "att-svg", current_subject = "unsloth")
+    svg_param_resp = chat_history.get_attachment_file(
+        "msg-img", "att-svg-param", current_subject = "unsloth"
+    )
     assert png_resp.media_type == "image/png"
+    assert png_param_resp.media_type == "image/png"
+    assert untyped_resp.media_type == "image/png"
     assert svg_resp.media_type == "application/octet-stream"
+    assert svg_param_resp.media_type == "application/octet-stream"

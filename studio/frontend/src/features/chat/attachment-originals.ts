@@ -55,11 +55,15 @@ function imageUploadFile(file: File, complete: CompleteAttachment): File | null 
   ) {
     return file;
   }
-  const match = /^data:([^;,]+);base64,(.+)$/.exec(part.image);
+  const match = /^data:([^;,]+)(?:;[^,]*)?;base64,(.+)$/i.exec(part.image);
   if (!match) return null;
-  return new File([decodeBase64Bytes(match[2]!)], complete.name || file.name, {
-    type: complete.contentType || match[1]!,
-  });
+  try {
+    return new File([decodeBase64Bytes(match[2]!)], complete.name || file.name, {
+      type: complete.contentType || match[1]!,
+    });
+  } catch {
+    return null;
+  }
 }
 
 export async function withAttachmentOriginal(
@@ -99,9 +103,11 @@ export async function persistAttachmentOriginals(
     (attachments ?? []).map(async (attachment) => {
       const { file, ...rest } = attachment as CompleteAttachment & { file?: unknown };
       if (file === undefined) return attachment;
-      // A file was kept only because a send wanted it stored (a python turn keeps any document).
+      // A file was kept only because a send wanted it stored (a python turn keeps documents and non-MCP images).
       const upload =
-        file instanceof File && !attachmentOriginal(rest) ? (originalUpload(file) ?? file) : null;
+        file instanceof File && !attachmentOriginal(rest) && !isMcpToolOnlyAttachment(rest)
+          ? (originalUpload(file) ?? file)
+          : null;
       if (!upload) return rest as CompleteAttachment;
       try {
         const original: ChatAttachmentOriginal = await uploadChatAttachmentOriginal(upload, epoch);

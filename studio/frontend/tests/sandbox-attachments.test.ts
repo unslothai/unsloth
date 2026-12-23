@@ -14,18 +14,21 @@ import { readTextAttachmentOnce } from "../src/features/chat/text-attachment-acc
 
 const accept = await import("../src/features/chat/open-document-accept.ts");
 const { TOOL_ONLY_ATTACHMENT_EXTENSIONS } = accept;
+const base64Bytes = await import("../src/lib/base64-bytes.ts");
 const uploads: string[] = [];
+const uploadedFiles: File[] = [];
 const originals = loadWithStubs<typeof import("../src/features/chat/attachment-originals.ts")>(
   new URL("../src/features/chat/attachment-originals.ts", import.meta.url),
   {
     "./api/chat-api": {
       uploadChatAttachmentOriginal: async (file: File) => {
         uploads.push(file.name);
-        return { sha256: SHA, sizeBytes: 3 };
+        uploadedFiles.push(file);
+        return { sha256: SHA, sizeBytes: file.size };
       },
     },
     "@/lib/audio-utils": {},
-    "@/lib/base64-bytes": {},
+    "@/lib/base64-bytes": base64Bytes,
   },
 );
 const { persistAttachmentOriginals, reuseStagedUpload, withAttachmentOriginal } = originals;
@@ -231,4 +234,148 @@ test("image sandbox notes suggest viewing crops only when the turn can view imag
   assert.match(note(true), /PIL\.Image\.open\(path\).*you can crop it and \*view\* the crops\]$/);
   assert.doesNotMatch(note(false), /you can crop it and \*view\* the crops/);
   assert.match(note(false), /PIL\.Image\.open\(path\), where path = "\.unsloth_attachments\/abababababab\/chart\.png"\]$/);
+  const adapter = readFileSync(
+    new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    adapter,
+    /canViewImages:\s*targetReadsImages &&\s*!dropEarlierImages &&\s*studioLocalCodeTools\.includes\("view_image"\)/,
+  );
+});
+
+test("image attachments upload originals only for non-MCP python turns and decode converted bytes", async () => {
+  uploadedFiles.length = 0;
+  const pngFile = new File(["png"], "chart.png", { type: "image/png" });
+  const pngComplete = {
+    id: "img-1",
+    type: "image",
+    name: "chart.png",
+    contentType: "image/png",
+    content: [{ type: "image", image: "data:image/png;base64,cG5n" }],
+  } as never;
+
+  assert.equal(
+    "original" in (await withAttachmentOriginal({ file: pngFile }, pngComplete, false, 0, false)),
+    false,
+  );
+  assert.equal(
+    "original" in
+      (await withAttachmentOriginal(
+        { file: pngFile, mcpToolOnly: true } as never,
+        pngComplete,
+        false,
+        0,
+        true,
+      )),
+    false,
+  );
+  assert.equal(
+    "original" in
+      (await withAttachmentOriginal(
+        { file: pngFile },
+        { ...(pngComplete as object), mcpToolOnly: true } as never,
+        false,
+        0,
+        true,
+      )),
+    false,
+  );
+
+  const uploaded = (await withAttachmentOriginal(
+    { file: pngFile },
+    pngComplete,
+    false,
+    0,
+    true,
+  )) as { original?: unknown };
+  assert.deepEqual(uploaded.original, { sha256: SHA, sizeBytes: 3 });
+  assert.equal(uploadedFiles.at(-1), pngFile);
+
+  const heicFile = new File(["raw-heic"], "photo.heic", { type: "image/heic" });
+  const convertedComplete = {
+    id: "img-2",
+    type: "image",
+    name: "photo.jpg",
+    contentType: "image/jpeg",
+    content: [{ type: "image", image: "data:image/jpeg;charset=utf-8;base64,anBn" }],
+  } as never;
+  const converted = (await withAttachmentOriginal(
+    { file: heicFile },
+    convertedComplete,
+    false,
+    0,
+    true,
+  )) as { original?: unknown };
+  assert.deepEqual(converted.original, { sha256: SHA, sizeBytes: 3 });
+  const uploadedConverted = uploadedFiles.at(-1)!;
+  assert.equal(uploadedConverted.name, "photo.jpg");
+  assert.equal(uploadedConverted.type, "image/jpeg");
+  assert.equal(await uploadedConverted.text(), "jpg");
+
+  const brokenComplete = {
+    id: "img-3",
+    type: "image",
+    name: "broken.jpg",
+    contentType: "image/jpeg",
+    content: [{ type: "image", image: "data:image/jpeg;base64,%%%not-base64%%%" }],
+  } as never;
+  const broken = await withAttachmentOriginal({ file: heicFile }, brokenComplete, false, 0, true);
+  assert.equal(broken, brokenComplete);
+
+  const temp = (await withAttachmentOriginal(
+    { file: heicFile },
+    convertedComplete,
+    true,
+    0,
+    true,
+  )) as { file?: File; original?: unknown };
+  assert.equal(temp.original, undefined);
+  assert.equal(temp.file?.name, "photo.jpg");
+  const [persisted, skippedMcp] = await persistAttachmentOriginals(
+    [
+      temp as never,
+      { ...(temp as object), mcpToolOnly: true } as never,
+    ],
+    0,
+  );
+  assert.deepEqual((persisted as { original?: unknown }).original, { sha256: SHA, sizeBytes: 3 });
+  assert.equal("file" in (persisted as object), false);
+  assert.equal("original" in (skippedMcp as object), false);
+  assert.equal("file" in (skippedMcp as object), false);
+});
+
+test("backup exports image originals served with safe image or octet-stream media types", async () => {
+  const blobs: Record<string, { size: number; type: string }> = {
+    png: { size: 3, type: "image/png" },
+    svg: { size: 6, type: "application/octet-stream" },
+    docAsImg: { size: 3, type: "image/png" },
+    wrongSize: { size: 9, type: "image/png" },
+  };
+  const { backupAttachmentOriginals } = loadWithStubs<
+    typeof import("../src/features/chat/attachment-originals.ts")
+  >(new URL("../src/features/chat/attachment-originals.ts", import.meta.url), {
+    "./api/chat-api": {
+      fetchChatAttachmentBlob: async (_messageId: string, attachmentId: string) =>
+        blobs[attachmentId] ?? null,
+    },
+    "@/lib/audio-utils": { fileToBase64: async (file: File) => `b64:${file.name}` },
+    "@/lib/base64-bytes": base64Bytes,
+  });
+  const [shaPng, shaSvg, shaDoc, shaWrong] = ["1", "2", "3", "4"].map((c) => c.repeat(64));
+  const result = await backupAttachmentOriginals([
+    {
+      id: "m1",
+      attachments: [
+        { id: "png", type: "image", name: "a.png", original: { sha256: shaPng, sizeBytes: 3 } },
+        { id: "svg", type: "image", name: "b.svg", original: { sha256: shaSvg, sizeBytes: 6 } },
+        { id: "docAsImg", type: "document", name: "c.pdf", original: { sha256: shaDoc, sizeBytes: 3 } },
+        { id: "wrongSize", type: "image", name: "d.png", original: { sha256: shaWrong, sizeBytes: 3 } },
+      ],
+    },
+  ]);
+  assert.deepEqual(result, {
+    [shaPng!]: "b64:a.png",
+    [shaSvg!]: "b64:b.svg",
+  });
 });

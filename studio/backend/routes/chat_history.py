@@ -1380,9 +1380,24 @@ _AUDIO_FORMAT_MEDIA_TYPES = {
 
 def _safe_image_media_type(media_type: str) -> str:
     """Only plain raster types are echoed; imported text/html or SVG would run with the app origin."""
-    lowered = media_type.strip().lower()
-    if lowered.startswith("image/") and lowered != "image/svg+xml":
+    lowered = media_type.split(";", 1)[0].strip().lower()
+    if re.fullmatch(r"image/[a-z0-9.+-]+", lowered) and lowered != "image/svg+xml":
         return lowered
+    return "application/octet-stream"
+
+
+def _image_original_media_type(attachment: dict) -> str:
+    """Resolve a stored image original's Content-Type, falling back to its data URL only when untyped."""
+    declared = str(attachment.get("contentType") or "").strip()
+    if declared:
+        return _safe_image_media_type(declared)
+    for part in attachment.get("content") or []:
+        if not isinstance(part, dict):
+            continue
+        image = part.get("image")
+        if isinstance(image, str) and image[:5].lower() == "data:":
+            header, _, _ = image.partition(",")
+            return _safe_image_media_type(header[5:])
     return "application/octet-stream"
 
 
@@ -1423,7 +1438,7 @@ def get_attachment_file(
     original = chat_originals.path_for(attachment)
     if original is not None:
         media_type = (
-            _safe_image_media_type(str(attachment.get("contentType") or ""))
+            _image_original_media_type(attachment)
             if attachment.get("type") == "image"
             else "application/octet-stream"
         )

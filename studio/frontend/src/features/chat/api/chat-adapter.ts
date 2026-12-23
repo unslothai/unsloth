@@ -6067,6 +6067,7 @@ export function createOpenAIStreamAdapter(
           ? withSandboxAttachmentPaths(survivingMessages, {
               canViewImages:
                 targetReadsImages &&
+                !dropEarlierImages &&
                 studioLocalCodeTools.includes("view_image"),
             })
           : { messages: survivingMessages, sandboxAttachments: [] };
