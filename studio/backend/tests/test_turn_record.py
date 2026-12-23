@@ -683,6 +683,36 @@ def test_without_a_reset_the_record_replaces_the_results_that_went():
     assert messages[-1] is branch[-1]
 
 
+def test_without_a_reset_a_long_history_is_never_counted_whole():
+    chat = [
+        {"role": role, "content": f"{role} {index} " + "y" * 2000}
+        for index in range(100)
+        for role in ("user", "assistant")
+    ]
+    question = {"role": "user", "content": "What is the harbour fee?"}
+    result = call(0, body = "Harbour fee: 412 euros", query = "fees")
+    counted: list[int] = []
+
+    def counting(messages):
+        counted.append(count(messages))
+        return counted[-1]
+
+    def fit(messages):
+        return turn_record.fit_without_reset(
+            messages,
+            TurnRecord(lambda: messages),
+            context_length = 4096,
+            max_tokens = 1024,
+            count_tokens = counting,
+            estimate_message = lambda message: count([message]),
+        )
+
+    assert fit([*chat, question]) is None and not counted
+    fitted, report = fit([*chat, question, *result])
+    assert report["fits"] and report["prompt_tokens_before"] > 3072 and result[1] in fitted
+    assert max(counted) < 4 * 3072 < count(chat)
+
+
 def test_without_a_reset_a_prompt_that_fits_is_left_alone():
     messages = [{"role": "user", "content": "Hi"}, *call(0, body = "ok", query = "x")]
     assert without_reset(messages, TurnRecord(lambda: messages)) == (messages, None)
