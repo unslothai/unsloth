@@ -657,8 +657,10 @@ def test_hand_written_text_the_chat_then_moved_is_kept(chat):
         execute_tool("python", {"code": f"import os; os.rename({src!r}, {dst!r})"}, session_id = "s")
 
     report = _rewind(history, ["u1", "u2", "u3"])
-    assert report.conflicts == ["draft.md", "final.md"] and report.undo_turn_id is None
-    assert (workdir / "final.md").read_text(encoding = "utf-8") == "one\nadded by hand\n"
+    assert report.recreated == ["draft.md"] and report.deleted == ["final.md"]
+    assert (workdir / "draft.md").read_text(encoding = "utf-8") == "one\nadded by hand\n"
+    _rewind(history, [report.undo_turn_id])
+    assert not (workdir / "draft.md").exists() and (workdir / "final.md").exists()
     assert _rewind(history, ["u2", "u3"]).recreated == ["draft.md"]
     assert (workdir / "draft.md").read_text(encoding = "utf-8") == "one\nadded by hand\n"
 
@@ -713,7 +715,9 @@ def test_a_write_past_the_walk_cap_is_still_the_chats_own(chat, monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
-@pytest.mark.parametrize("by_hand", ["original\n", "one\nadded by hand\n"])
+@pytest.mark.parametrize(
+    "by_hand", ["original\n", "one\nadded by hand\n", "    one\n", "one\none\n"]
+)
 @pytest.mark.parametrize(
     "calls",
     [
@@ -723,6 +727,7 @@ def test_a_write_past_the_walk_cap_is_still_the_chats_own(chat, monkeypatch):
         [("u2", "mv draft.md final.md")],
         [("u2", "mv draft.md unsloth-tmp/"), ("u3", "mv unsloth-tmp/draft.md final.md")],
         [("u2", "cp draft.md final.md"), ("u3", "echo stub > draft.md")],
+        [("u2", "sed 's/^/> /' draft.md > final.md; echo stub > draft.md")],
         [("u2", "cp draft.md final.md; echo stub > draft.md"), ("u3", "echo more >> final.md")],
         [
             ("u2", "cat plain.md draft.md > part.md"),
@@ -737,11 +742,12 @@ def test_a_write_past_the_walk_cap_is_still_the_chats_own(chat, monkeypatch):
         "shell move",
         "through a temp folder",
         "then replaced",
+        "quoted elsewhere, then replaced",
         "replaced, then the copy edited",
         "through another file",
     ],
 )
-def test_hand_written_text_copied_before_its_file_was_deleted_is_kept(chat, by_hand, calls):
+def test_hand_written_text_the_chat_took_out_of_its_file_is_put_back(chat, by_hand, calls):
     workdir, history = chat
     (workdir / "unsloth-tmp").mkdir(exist_ok = True)
     (workdir / "draft.md").write_text("original\n", encoding = "utf-8")
@@ -754,8 +760,8 @@ def test_hand_written_text_copied_before_its_file_was_deleted_is_kept(chat, by_h
         _terminal(command)
 
     report = _rewind(history, ["u1", "u2", "u3"])
-    assert by_hand in (workdir / "final.md").read_text(encoding = "utf-8")
-    assert report.conflicts == ["draft.md", "final.md"] and report.deleted == ["plain.md"]
+    assert (workdir / "draft.md").read_text(encoding = "utf-8") == by_hand
+    assert report.conflicts == [] and report.deleted == ["final.md", "plain.md"]
 
 
 def test_a_capped_walk_stores_at_most_one_byte_budget(chat, monkeypatch):
@@ -789,9 +795,9 @@ def test_files_the_chat_made_before_the_hand_edit_or_without_one_are_removed(cha
     _terminal("mv log.md unsloth-tmp/")
 
     report = _rewind(history, ["u1", "u2"])
-    assert report.deleted == ["copy.md"] and report.recreated == ["draft.md"]
-    assert report.conflicts == ["log.md"]
+    assert report.deleted == ["copy.md"] and report.recreated == ["draft.md", "log.md"]
     assert (workdir / "draft.md").read_text(encoding = "utf-8") == "original\n"
+    assert (workdir / "log.md").read_text(encoding = "utf-8") == "by hand\n"
 
 
 @pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
@@ -820,7 +826,7 @@ def test_an_upload_while_a_capped_walk_catches_up_is_never_undone(chat, monkeypa
 
 
 @pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
-def test_text_from_a_chat_deleted_since_is_kept_where_it_was_copied(chat):
+def test_text_from_a_chat_deleted_since_is_put_back(chat):
     workdir, history = chat
     (workdir / "unsloth-tmp").mkdir(exist_ok = True)
     (workdir / "draft.md").write_text("original\n", encoding = "utf-8")
@@ -833,8 +839,8 @@ def test_text_from_a_chat_deleted_since_is_kept_where_it_was_copied(chat):
     history.delete_chat("chat-2")
 
     report = _rewind(history, ["u1", "u2"])
-    assert report.conflicts == ["draft.md", "final.md"]
-    assert (workdir / "final.md").read_text(encoding = "utf-8") == "original\n"
+    assert report.recreated == ["draft.md"] and report.deleted == ["final.md"]
+    assert (workdir / "draft.md").read_text(encoding = "utf-8") == "original\n"
 
 
 @pytest.mark.parametrize("by_hand", ["original\n", "mine\n"])
@@ -849,4 +855,37 @@ def test_redoing_an_edit_undone_by_hand_does_not_keep_unrelated_files(chat, by_h
     _edit("other.md", "", "unrelated\n")
 
     report = _rewind(history, ["u1", "u2"])
-    assert report.conflicts == ["notes.md"] and report.deleted == ["other.md"]
+    assert report.restored == ["notes.md"] and report.deleted == ["other.md"]
+    assert (workdir / "notes.md").read_text(encoding = "utf-8") == by_hand
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
+def test_text_no_version_can_give_back_is_kept_where_the_chat_may_have_put_it(chat):
+    workdir, history = chat
+    draft = workdir / "draft.md"
+    draft.write_text("original\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("draft.md", "original", "one")
+    _edit("before.md", "", "x\n")
+    draft.write_text("one\nfirst note\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _terminal("cp draft.md moved.md; echo one > draft.md")
+    # Edited again without the first note, so no version of the draft holds both.
+    draft.write_text("one\nsecond note\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u3")
+    _edit("draft.md", "second note", "gone")
+
+    report = _rewind(history, ["u1", "u2", "u3"])
+    assert draft.read_text(encoding = "utf-8") == "one\nsecond note\n"
+    assert (workdir / "moved.md").read_text(encoding = "utf-8") == "one\nfirst note\n"
+    assert report.conflicts == ["moved.md"] and report.deleted == ["before.md"]
+
+
+def test_a_file_deleted_by_hand_and_made_again_is_left_alone(chat):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    _edit("notes.md", "", "one\n")
+    (workdir / "notes.md").unlink()
+    file_history.set_turn("chat-1", "u2")
+    _edit("notes.md", "", "two\n")
+    assert _rewind(history, ["u1", "u2"]).conflicts == ["notes.md"]

@@ -15,9 +15,9 @@ import threading
 import time
 import uuid
 import zlib
+from collections import Counter
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from itertools import groupby
 from typing import Iterable, Optional
 
 logger = logging.getLogger(__name__)
@@ -567,7 +567,8 @@ class FileHistory:
                 )
             }
             state = dict(self._load_state(workdir))
-            mixed = self._mixed(chat_id, workdir, first)
+            theirs, wrote = self._others_edits(chat_id, workdir, first)
+        back, skip = self._keep_others_text(theirs, wrote, state, last_after)
         for rel in sorted(target):
             kind, blob, mode = target[rel]
             current = state.get(rel)
@@ -577,9 +578,11 @@ class FileHistory:
                 continue
             if now == (kind, blob):
                 continue
-            if (now != last_after.get(rel) or rel in mixed) and not force:
+            if (now != last_after.get(rel) or rel in skip) and not force:
                 report.conflicts.append(rel)
                 continue
+            if rel in back and not force:
+                kind, blob, mode = back[rel]
             bucket = (
                 report.deleted
                 if kind == "absent"
@@ -608,91 +611,76 @@ class FileHistory:
                 ),
             )
 
-    def _mixed(self, chat_id, workdir, first) -> set:
-        # Files someone else edited after this chat's first rewound change to them: a later change of
-        # this chat then starts from something other than what it last left there. Ones written while
-        # another chat's call ran (ambiguous) are either chat's, so never ours to undo.
-        mixed: set = set()
+    def _others_edits(self, chat_id, workdir, first) -> tuple[dict, dict]:
+        # Edits someone else made after this chat's first rewound change to a file: a later change of
+        # this chat then starts from something other than what it last left there. A call that ran
+        # beside another chat's (ambiguous) is either chat's, so it counts as theirs.
+        theirs: dict = {}  # rel -> [(checkpoint, version before, version after)]
         left: dict = {}
-        since: dict = {}  # rel -> the checkpoint someone else's text was first seen in it
-        typed: dict = {}  # rel -> (version before, version after) of each edit that is not ours
-        own: dict = {}
-        written: dict = {}
-        lost: set = set()  # lines typed by someone else that a write of ours dropped
-        lost_since = None
-        wrote: dict = {}
-        cutoff = None
+        seen: dict = {}
+        wrote: dict = {}  # rel -> this chat's last checkpoint for it
         steps = self._db.execute(
             # Untracked versions all look alike, so another writer's counts by its own row.
             "SELECT c.id, c.chat_id IS ? OR fv.after_kind='untracked', c.ambiguous OR c.chat_id IS NOT ?,"
-            " fv.rel_path, fv.before_kind || COALESCE(fv.before_blob, ''),"
-            " fv.after_kind || COALESCE(fv.after_blob, '')"
+            " fv.rel_path, fv.before_kind, fv.before_blob, fv.before_mode,"
+            " fv.after_kind, fv.after_blob, fv.after_mode"
             " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.workdir=? AND c.id>=?"
             " ORDER BY c.id",
             (chat_id, chat_id, workdir, min(first.values())),
         )
-        for checkpoint, group in groupby(steps, key = lambda step: step[0]):
-            starts, here = [], []
-            for _, counts, foreign, rel, before, after in group:
-                if rel not in first or first[rel] > checkpoint:
-                    continue
-                if foreign:
-                    since.setdefault(rel, checkpoint)
-                if not counts:
-                    continue
-                if foreign or left.setdefault(rel, before) != before:
-                    mixed.add(rel)
-                    typed.setdefault(rel, []).append(
-                        (before, after) if foreign else (left[rel], before)
-                    )
-                    # Another chat's own row goes with that chat, so fall back to our last write.
-                    since.setdefault(rel, own.get(rel, checkpoint))
-                elif rel not in mixed:
-                    since.pop(rel, None)
-                left[rel], own[rel] = after, checkpoint
-                if after != "absent":
-                    wrote[rel], written[rel] = checkpoint, after
-                    here.append(rel)
-                if after == "absent" and rel in mixed:
-                    starts.append(since[rel])
-                elif rel in typed:
-                    if (gone := self._gone(typed[rel], after)) is None:
-                        starts.append(since[rel])
-                    elif gone:
-                        lost |= gone
-                        lost_since = min(lost_since or since[rel], since[rel])
-            # Once such a file is deleted, any file written since, or later, may be where its text went.
-            if starts and (cutoff is None or min(starts) < cutoff):
-                cutoff = min(starts)
-                moved = [rel for rel, at in wrote.items() if at >= cutoff]
-            else:
-                moved = [rel for rel in here if cutoff is not None]
-            for rel in moved:
-                mixed.add(rel)
-                since.setdefault(rel, cutoff)
-        for rel, at in wrote.items() if lost else ():
-            if rel not in mixed and at >= lost_since:
-                lines = self._lines(written[rel])
-                if lines is None or lines & lost:
-                    mixed.add(rel)
-        return mixed
+        for checkpoint, counts, foreign, rel, *versions in steps:
+            if rel not in first or first[rel] > checkpoint:
+                continue
+            if foreign:
+                seen.setdefault(rel, checkpoint)
+            if not counts:
+                continue
+            before, after = tuple(versions[:3]), tuple(versions[3:])
+            if foreign:
+                theirs.setdefault(rel, []).append((checkpoint, before, after))
+            elif left.get(rel, before)[:2] != before[:2]:
+                # Another chat's row goes when that chat is deleted: fall back to our last write.
+                at = seen.get(rel, wrote[rel])
+                theirs.setdefault(rel, []).append((at, left[rel], before))
+            seen.pop(rel, None)
+            left[rel], wrote[rel] = after, checkpoint
+        return theirs, wrote
 
-    def _lines(self, version) -> Optional[set]:
+    def _keep_others_text(self, theirs, wrote, state, last_after) -> tuple[dict, set]:
+        """The version to put back for each file that lost someone else's text to a write of this
+        chat, and the files to leave alone."""
+        back: dict = {}
+        cutoff = None
+        for rel, edits in theirs.items():
+            current = state.get(rel)
+            now = ("absent", None) if current is None else (current.kind, current.blob)
+            held = self._line_counts(now)
+            typed = []
+            for at, old, new in edits:
+                old, new = self._line_counts(old), self._line_counts(new)
+                typed.append((at, None if old is None or new is None else new - old))
+            if held is not None and all(lines and not lines - held for _, lines in typed):
+                continue  # still there
+            last = edits[-1][2]
+            if now == last_after.get(rel) and last[0] == "blob" and last[:2] != now:
+                back[rel] = last
+                held = self._line_counts(last)
+            for at, lines in typed:
+                if held is None or lines is None or lines - held:
+                    cutoff = min(at, cutoff or at)
+        # Text that no version can give back may be in anything this chat wrote since.
+        skip = {rel for rel, at in wrote.items() if cutoff is not None and at >= cutoff}
+        return back, (skip | theirs.keys()) - back.keys()
+
+    def _line_counts(self, version) -> Optional[Counter]:
         """The lines of a stored version, or None when its text was not kept."""
+        if version[0] == "untracked":
+            return None
         try:
-            text = self._get_blob(version[4:]) if version.startswith("blob") else b""
+            text = b"" if version[0] == "absent" else self._get_blob(version[1])
         except OSError:
             return None
-        lines = {line.strip() for line in text.splitlines()} - {b""}
-        return None if version == "untracked" else lines
-
-    def _gone(self, edits, version) -> Optional[set]:
-        """What ``edits`` typed that ``version`` lacks, or None when that cannot be told."""
-        texts = [self._lines(each) for edit in edits for each in edit]
-        now = None if version == "absent" else self._lines(version)
-        if now is None or None in texts:
-            return None
-        return set().union(*(new - old for old, new in zip(texts[::2], texts[1::2]))) - now
+        return Counter(line for line in text.splitlines() if line.strip())
 
     # Retention
 
