@@ -2,13 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Leaves out a Core CI leg that would install the same transformers and TRL as the pyproject leg.
-
-The "latest" leg exists for the days when a release is newer than what pyproject allows. On every other day
-its two specs pick the versions the pyproject leg picks, and both legs run the same tests on the same packages.
-``--plan`` (resolve job) prints the matrix exclude list; anything unexpected prints an empty one, so every leg runs.
-``--check LEG`` (pyproject leg, after the install) fails if the installed versions are not what LEG asks for.
-Standard library plus packaging (pip's own copy will do)."""
+"""--plan runs before any install, so packaging may be missing and pip's vendored copy stands in."""
 
 from __future__ import annotations
 
@@ -27,15 +21,14 @@ except ImportError:
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github" / "workflows" / "consolidated-tests-ci.yml"
-KEEP = "pyproject"  # the one leg that runs the python floor gate, so never left out
+KEEP = "pyproject"  # runs the python floor gate; never left out
 MAY_LEAVE_OUT = ("tlatest5-trl1latest",)
 SENTINEL = "__from_pyproject__"
 PACKAGES = ("transformers", "trl")
-PYTHON = "3.12"  # both Core jobs' setup-python
+PYTHON = "3.12"  # must match both Core jobs' setup-python
 
 
 def legs(text: str) -> dict[str, dict[str, str]]:
-    """{leg id: {package: requirement}} of the first matrix; tests keep the two jobs' matrices equal."""
     out = {}
     for name, transformers, trl in re.findall(
         r'- id: (\S+)\n(?:\s+(?:label:|#).*\n)*\s+transformers_spec: "([^"]+)"\n\s+trl_spec: "([^"]+)"',
@@ -46,7 +39,7 @@ def legs(text: str) -> dict[str, dict[str, str]]:
 
 
 def pyproject_requirement(package: str, text: str) -> str:
-    """The first requirement on ``package`` in pyproject.toml, as .github/actions/core-cpu-setup picks it."""
+    """First pyproject requirement on ``package``, as .github/actions/core-cpu-setup picks it."""
     import tomllib
 
     project = tomllib.loads(text).get("project", {})
@@ -57,7 +50,6 @@ def pyproject_requirement(package: str, text: str) -> str:
 
 
 def newest(requirement: str, releases: dict) -> str:
-    """The newest final release pip may install for ``requirement`` on PYTHON."""
     from_spec = Requirement(requirement).specifier
     allowed = []
     for name, files in releases.items():
@@ -94,7 +86,6 @@ def plan(
     pyproject: str,
     releases_of = _releases,
 ) -> list[dict]:
-    """The matrix exclude entries: each leg whose specs pick the versions the pyproject leg's specs pick."""
     known = legs(workflow)
     releases = {p: releases_of(p) for p in PACKAGES}
     picks = {
@@ -106,7 +97,6 @@ def plan(
 
 
 def check(name: str, workflow: str, pyproject: str) -> list[str]:
-    """What the environment has that leg ``name`` does not allow; empty when it stands in for the leg."""
     from importlib.metadata import version
     return [
         f"{p} {version(p)} is outside {spec}"

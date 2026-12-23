@@ -26,7 +26,7 @@ def test_the_floor_gate_selects_exactly_one_existing_leg():
     assert condition.startswith("${{ !cancelled() &&"), condition
     selected = re.findall(r"matrix\.combo\.id == '([^']+)'", condition)
     assert len(selected) == 1 and selected[0] in ids, (selected, ids)
-    # The matrix exclude is computed per run; core_ci_plan.py may never name the floor leg in it.
+    # Exclude is computed per run; it must never name the floor leg.
     assert job["strategy"]["matrix"]["exclude"] == (
         "${{ fromJSON(needs.resolve-zoo-ref.outputs.exclude) }}"
     )

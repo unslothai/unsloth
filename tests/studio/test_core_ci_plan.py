@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A Core leg is left out only when it would install the pyproject leg's transformers and TRL."""
 
 import json
 import sys
@@ -24,7 +23,6 @@ def _file(**kw):
 
 
 def _cap(package):
-    """The version pyproject caps ``package`` at, and one past it."""
     spec = plan.Requirement(plan.pyproject_requirement(package, PYPROJECT)).specifier
     (cap,) = [s.version for s in spec if s.operator == "<="]
     major, minor, *_ = cap.split(".")

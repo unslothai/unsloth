@@ -29,7 +29,6 @@ on:
       - '.github/scripts/retry-with-apt-lock.sh'
       # Both Core jobs `uses:` this action, so a change to it must run them.
       - '.github/actions/core-cpu-setup/**'
-      # Decides which Core legs run.
       - '.github/scripts/core_ci_plan.py'
   push:
     branches: [main]
@@ -55,7 +54,6 @@ on:
       - '.github/scripts/retry-with-apt-lock.sh'
       # Both Core jobs `uses:` this action, so a change to it must run them.
       - '.github/actions/core-cpu-setup/**'
-      # Decides which Core legs run.
       - '.github/scripts/core_ci_plan.py'
   workflow_dispatch:
     inputs:
@@ -147,8 +145,7 @@ jobs:
             .github/scripts
             .github/workflows
 
-      # The "latest" leg installs exactly what the pyproject leg installs until a release passes pyproject's
-      # caps, and then both ran the same tests on the same 173 packages. It runs only when its versions differ.
+      # "latest" is left out while its versions match pyproject's; it runs once a release passes pyproject's caps.
       - name: Legs that would repeat the pyproject leg
         id: legs
         run: |
@@ -177,7 +174,6 @@ jobs:
             label: "HF=default + TRL=default"
             transformers_spec: "__from_pyproject__"
             trl_spec: "__from_pyproject__"
-        # A leg that would install what the pyproject leg installs; see resolve-zoo-ref.
         exclude: ${{ fromJSON(needs.resolve-zoo-ref.outputs.exclude) }}
     name: "Core (${{ matrix.combo.label }})"
     runs-on: ubuntu-24.04
