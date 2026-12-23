@@ -1,0 +1,269 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A GGUF denoiser on an NVIDIA bf16 card multiplies in INT8: one kernel turns a ``GGUFLinear``'s packed weight into
+rotated INT8 rows right before the multiply (``diffusion_gguf_rotq_triton``), the activation gets the same rotation, and
+both go through the fused INT8 GEMM. The packed weight stays the only stored copy, so a streamed load keeps its host
+RAM, transfers and LoRA support. Taken only by the Linears the family's hosted INT8 build quantises.
+UNSLOTH_DIFFUSION_GGUF_W8A8=0 keeps the bf16 multiply; so does Precision "Off"."""
+
+from __future__ import annotations
+
+import os
+import threading
+import weakref
+from functools import lru_cache
+from typing import Any, Optional
+
+GGUF_W8A8_ENV = "UNSLOTH_DIFFUSION_GGUF_W8A8"
+SPEED_OPTIM = "gguf_int8_matmul"
+# Families whose rotated INT8 denoiser was measured against bf16 with every quantised Linear rotated (group 256).
+FAMILIES = frozenset({"ltx-2.5"})
+_GROUP = 256
+# Fewer rows than this cost as much in the conversions as the INT8 multiply saves.
+MIN_ROWS = 256
+_MARK = "_unsloth_gguf_w8a8"
+_KEEP = "_unsloth_gguf_w8a8_keep"  # another Linear reads this one's input next (Q / K / V)
+_GELU = "_unsloth_gguf_w8a8_gelu"  # set around one call: put the tanh GELU in the multiply; "done" once it is
+_STATE: dict = {"calls": 0, "shared": 0, "gelu": 0}
+_SLOT = threading.local()  # .codes: (weak ref to an input, its INT8 rows and scales)
+
+
+def enabled() -> bool:
+    raw = (os.environ.get(GGUF_W8A8_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def _card_index(target: Any) -> int:
+    import torch
+    device = torch.device(getattr(target, "torch_device", None) or "cuda")
+    return device.index if device.index is not None else torch.cuda.current_device()
+
+
+def _refusal(family: Any, target: Any, requested: Optional[str]) -> Optional[str]:
+    """Why this load keeps the bf16 multiply, or None. Probes the card's INT8 kernels last."""
+    import torch
+
+    from . import diffusion_native_w8a8_cuda as cuda_rotq
+    from .diffusion_gguf_compile import is_forward_patched
+    from .diffusion_transformer_quant import auto_bf16_when_resident_cap_reason
+
+    if not enabled():
+        return f"{GGUF_W8A8_ENV}=0"
+    if str(requested or "").strip().lower() in ("none", "off"):
+        return "Precision is off"
+    if getattr(target, "device", None) != "cuda" or getattr(target, "backend", "cuda") != "cuda":
+        return "not an NVIDIA card"
+    if getattr(target, "dtype", None) != torch.bfloat16:
+        return "no bf16 compute"
+    if not is_forward_patched():
+        return "the compiled dequant is off"
+    index = _card_index(target)
+    slower = auto_bf16_when_resident_cap_reason(
+        getattr(family, "name", None), tuple(torch.cuda.get_device_capability(index))
+    )
+    if slower:
+        return slower
+    return None if cuda_rotq.eager_route_ready(index) else "no INT8 kernels on this card"
+
+
+def install(
+    transformer: Any,
+    family: Any,
+    target: Any,
+    *,
+    requested: Optional[str] = None,
+    logger: Any = None,
+) -> int:
+    """Marks the Linears to multiply in INT8 and returns their count (0: the load runs as before). Never raises."""
+    name = getattr(family, "name", None)
+    if transformer is None or name not in FAMILIES:
+        return 0
+    direct: tuple = ()
+    try:
+        why = _refusal(family, target, requested)
+        marked = 0 if why else mark(transformer, name)
+        if marked:
+            from .diffusion_gguf_rotq_triton import prepare
+            direct = prepare(_marked(transformer), _card_index(target))
+    except Exception as exc:  # noqa: BLE001 - a faster multiply only
+        why, marked = f"{type(exc).__name__}: {exc}", 0
+        unmark(transformer)
+    if logger is not None:
+        if marked:
+            logger.info(
+                "diffusion.gguf_w8a8: %d GGUF linears multiply in INT8 (straight from %s; %s=0 keeps bf16)",
+                marked,
+                ", ".join(direct) or "no packed type",
+                GGUF_W8A8_ENV,
+            )
+        else:
+            logger.info("diffusion.gguf_w8a8: bf16 multiply kept (%s)", why or "no matching linear")
+    return marked
+
+
+def _marked(transformer: Any) -> list:
+    return [m for m in transformer.modules() if getattr(m, _MARK, False)]
+
+
+def unmark(transformer: Any) -> None:
+    for module in _marked(transformer):
+        setattr(module, _MARK, False)
+
+
+def mark(transformer: Any, family: str) -> int:
+    from diffusers.quantizers.gguf.utils import GGUFLinear
+
+    from . import diffusion_native_w8a8_cuda as cuda_rotq
+    from .diffusion_transformer_quant import (
+        DEFAULT_MIN_LINEAR_FEATURES,
+        TQ_INT8,
+        exclude_tokens_for_scheme,
+        make_filter_fn,
+    )
+
+    wanted = make_filter_fn(
+        DEFAULT_MIN_LINEAR_FEATURES, exclude_tokens_for_scheme(TQ_INT8, family)
+    )
+    count = 0
+    for fqn, module in transformer.named_modules():
+        on = (
+            isinstance(module, GGUFLinear)
+            and _packed(module)
+            and wanted(module, fqn)
+            and cuda_rotq.shape_ok(module.in_features, _GROUP)
+            and cuda_rotq.gemm_shape_ok(module.in_features, module.out_features)
+        )
+        if on:
+            setattr(module, _MARK, True)
+            count += 1
+    for module in transformer.modules():
+        _mark_shared(module)
+        _fold_gelu(module)
+    return count
+
+
+def _packed(module: Any) -> bool:
+    """Block-quantised weights only: a BF16 / F16 GGUF was picked for its precision."""
+    name = getattr(getattr(module.weight, "quant_type", None), "name", "")
+    return name.startswith(("Q", "IQ", "TQ"))
+
+
+def _mark_shared(attn: Any) -> None:
+    """Q, K and V of one attention read one tensor: all but the last one called keep its INT8 rows for the next."""
+    qkv = [getattr(attn, n, None) for n in ("to_q", "to_k", "to_v")]
+    if not all(getattr(m, _MARK, False) for m in qkv):
+        return
+    # the perturbed-attention processors call V first, K last
+    last = 1 if "Perturbed" in type(getattr(attn, "processor", None)).__name__ else 2
+    for i, module in enumerate(qkv):
+        setattr(module, _KEEP, i != last)
+
+
+@lru_cache(maxsize = 1)
+def _gelu_class() -> Any:
+    from diffusers.models.activations import GELU
+
+    class Int8GELU(GELU):
+        """The multiply applies the tanh GELU itself. A LoRA wraps ``proj`` and its delta comes first: stock order."""
+
+        def forward(self, hidden_states: Any) -> Any:
+            proj = self.proj
+            if not getattr(proj, _MARK, False):
+                return super().forward(hidden_states)
+            setattr(proj, _GELU, True)
+            try:
+                out = proj(hidden_states)
+                done = getattr(proj, _GELU) == "done"
+            finally:
+                setattr(proj, _GELU, False)
+            return out if done else self.gelu(out)
+
+    return Int8GELU
+
+
+def _fold_gelu(module: Any) -> None:
+    cls = _gelu_class()
+    if (
+        type(module) is cls.__base__
+        and module.approximate == "tanh"
+        and getattr(module.proj, _MARK, False)
+    ):
+        module.__class__ = cls
+
+
+def _card_ready(device: Any, shape: tuple) -> bool:
+    from . import diffusion_native_w8a8_cuda as cuda_rotq
+    return (
+        device.type == "cuda"
+        and cuda_rotq.eager_ready(device.index)
+        and cuda_rotq.gemm_enabled_for(device.index)
+        and cuda_rotq.eager_shape_warm((device.index, *shape, "gguf"))
+    )
+
+
+def takes(module: Any, inputs: Any) -> bool:
+    if not getattr(module, _MARK, False):
+        return False
+    import torch
+
+    from . import diffusion_native_w8a8_cuda as cuda_rotq
+    from .diffusion_native_quant import _autocast_on
+
+    rows = inputs.numel() // module.in_features
+    # raw launches carry no autograd edge, no autocast dtype, and tracers miss them
+    return not (
+        inputs.dtype != torch.bfloat16
+        or rows < MIN_ROWS
+        or (torch.is_grad_enabled() and inputs.requires_grad)
+        or _autocast_on(inputs)
+        or cuda_rotq.eager_traced()
+        or not _card_ready(inputs.device, (rows, module.in_features, module.out_features))
+    )
+
+
+def packed_codes(weight: Any, quant_type: Any) -> Optional[tuple]:
+    """(int8 [out, in], fp32 [out]) of a packed weight in the rotated basis, or None (unpack it, then ``dense_codes``)."""
+    from .diffusion_gguf_rotq_triton import convert
+    return convert(weight.as_tensor(), quant_type)
+
+
+def dense_codes(dense: Any) -> tuple:
+    """``packed_codes`` of an unpacked bf16 weight; the caller drops ``dense`` before the GEMM."""
+    from . import diffusion_native_w8a8_cuda as cuda_rotq
+
+    codes, scale = cuda_rotq._launch(dense, _GROUP)
+    return codes, scale.reshape(-1)
+
+
+def _input_codes(module: Any, inputs: Any) -> tuple:
+    from .diffusion_gguf_rotq_triton import convert_rows
+
+    held = getattr(_SLOT, "codes", None)
+    if held is not None and held[0]() is inputs:
+        codes = held[1]
+        _STATE["shared"] += 1
+    else:
+        _SLOT.codes = held = None  # freed before the next one is allocated
+        codes = convert_rows(inputs.reshape(-1, inputs.shape[-1]))
+    _SLOT.codes = (weakref.ref(inputs), codes) if getattr(module, _KEEP, False) else None
+    return codes
+
+
+def multiply(module: Any, inputs: Any, codes: tuple, bias: Any) -> Any:
+    from . import diffusion_native_w8a8_cuda as cuda_rotq
+
+    _STATE["calls"] += 1
+    weight, weight_scale = codes
+    xq, xs = _input_codes(module, inputs)
+    act = 0
+    if getattr(module, _GELU, False) and cuda_rotq._STATE["act"].get(inputs.device.index):
+        act = 1
+        setattr(module, _GELU, "done")
+        _STATE["gelu"] += 1
+    out = cuda_rotq._gemm_launch(xq, weight, xs, weight_scale, bias, act = act)
+    return out.reshape(*inputs.shape[:-1], weight.shape[0])
+
+
+def call_count() -> int:
+    return int(_STATE["calls"])

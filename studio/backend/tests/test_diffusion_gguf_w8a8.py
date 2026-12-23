@@ -1,0 +1,347 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A streamed LTX-2.5 GGUF denoiser multiplies in INT8 on NVIDIA bf16 cards (diffusion_gguf_w8a8): the same numbers as
+the INT8 Linear built from the unpacked weight, only on the Linears the INT8 build quantises, through the real
+``GGUFLinear`` forward and the real video load. Runs on CPU (the kernels fall back to their reference maths there)."""
+
+from __future__ import annotations
+
+import types
+
+import pytest
+
+torch = pytest.importorskip("torch")
+np = pytest.importorskip("numpy")
+gguf = pytest.importorskip("gguf")
+gguf_utils = pytest.importorskip("diffusers.quantizers.gguf.utils")
+
+pytest.importorskip("accelerate")
+from diffusers import LTX2VideoTransformer3DModel  # noqa: E402
+
+from core.inference import diffusion_gguf_compile as gc  # noqa: E402
+from core.inference import diffusion_gguf_exact as ex  # noqa: E402
+
+T = gguf.GGMLQuantizationType
+pytestmark = pytest.mark.skipif(
+    not gc._torch_supports_fused_q8_0(torch.__version__),
+    reason = "the GGUF forward patch needs torch >= 2.7",
+)
+
+
+@pytest.fixture
+def w8(monkeypatch):
+    from core.inference import diffusion_gguf_w8a8 as mod
+
+    monkeypatch.delenv(mod.GGUF_W8A8_ENV, raising = False)
+    # eager dequant: the compiled one is covered by test_diffusion_gguf_compile
+    monkeypatch.setattr(gc, "_guard", lambda compiled, eager, logger: eager)
+    gc.uninstall_all()
+    ex.install_exact_dequant()
+    assert gc.install_compiled_dequant() is True
+    monkeypatch.setattr(mod, "_card_ready", lambda *_a: True)
+    mod._STATE.update(calls = 0, shared = 0, gelu = 0)
+    mod._SLOT.codes = None
+    yield mod
+    gc.uninstall_all()
+    ex.uninstall_exact_dequant()
+
+
+def _packed(out, k, bias = True, seed = 0):
+    """A Q8_0 GGUFLinear and the bf16 weight it unpacks to."""
+    rng = np.random.default_rng(seed)
+    raw = gguf.quants.quantize((rng.standard_normal((out, k)) * 0.05).astype(np.float32), T.Q8_0)
+    lin = gguf_utils.GGUFLinear(k, out, bias = bias, compute_dtype = torch.bfloat16)
+    lin.weight = gguf_utils.GGUFParameter(torch.from_numpy(raw.copy()), quant_type = T.Q8_0)
+    if bias:
+        lin.bias = torch.nn.Parameter(torch.randn(out), requires_grad = False)
+    dense = torch.from_numpy(gguf.quants.dequantize(raw, T.Q8_0)).to(torch.bfloat16)
+    return lin, dense
+
+
+def _x(rows, k, batch = 1):
+    g = torch.Generator().manual_seed(1)
+    return (torch.randn(batch, rows, k, generator = g) * 3).to(torch.bfloat16)
+
+
+@pytest.mark.parametrize("bias", [True, False])
+def test_the_forward_equals_the_int8_linear_of_the_unpacked_weight(w8, bias):
+    from core.inference.diffusion_native_w8a8_cuda import reference, reference_gemm
+
+    lin, dense = _packed(1024, 512, bias)
+    x = _x(1100, 512, batch = 2)
+    with torch.no_grad():
+        stock = lin(x)
+        assert w8.call_count() == 0
+        setattr(lin, w8._MARK, True)
+        out = lin(x)
+    assert w8.call_count() == 1
+    wq, ws = reference(dense, 256)
+    xq, xs = reference(x.reshape(-1, 512), 256)
+    b = lin.bias.to(torch.bfloat16) if bias else None
+    assert torch.equal(out.reshape(-1, 1024), reference_gemm(xq, wq, xs, ws, b))
+    assert float((out.float() - stock.float()).norm() / stock.float().norm()) < 0.02
+    assert isinstance(lin.weight, gguf_utils.GGUFParameter)  # the packed weight stays the stored one
+
+
+def test_calls_the_kernels_cannot_take_keep_the_bf16_multiply(w8, monkeypatch):
+    lin, dense = _packed(1024, 512)
+    setattr(lin, w8._MARK, True)
+    short = _x(w8.MIN_ROWS - 1, 512)
+    with torch.no_grad():
+        want = torch.nn.functional.linear(short, dense, lin.bias.to(torch.bfloat16))
+        assert torch.equal(lin(short), want)
+        with torch.autocast("cpu", dtype = torch.bfloat16):
+            lin(_x(1100, 512))
+    lin(_x(1100, 512).requires_grad_())  # an input gradient (training) needs the autograd edge
+    monkeypatch.setattr(w8, "_card_ready", lambda *_a: False)
+    with torch.no_grad():
+        lin(_x(1100, 512))
+    assert w8.call_count() == 0
+
+
+class _Block(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.attn1 = torch.nn.ModuleDict({"to_q": _packed(512, 512)[0]})
+        self.audio_attn1 = torch.nn.ModuleDict({"to_q": _packed(512, 512)[0]})
+        self.audio_to_video_attn = torch.nn.ModuleDict({"to_q": _packed(512, 512)[0]})
+        self.ff = torch.nn.ModuleList([_packed(1024, 512)[0], torch.nn.Linear(512, 512)])
+        self.gate = _packed(32, 512)[0]
+
+
+def _dit():
+    dit = torch.nn.Module()
+    dit.transformer_blocks = torch.nn.ModuleList([_Block()])
+    dit.adaln_single = _packed(1024, 512)[0]
+    return dit
+
+
+def test_the_real_ltx25_denoiser_marks_the_480_linears_of_the_hosted_int8_file(w8):
+    """Ten per block: the video attentions and the video feed-forward; audio, AV cross-attention and adaLN stay bf16."""
+    with torch.device("meta"):
+        dit = LTX2VideoTransformer3DModel(
+            num_layers = 48, use_prompt_embeddings = False, ff_bias = False, gated_attn = True
+        )
+        linears = [n for n, m in dit.named_modules() if type(m) is torch.nn.Linear]
+        packed = gguf_utils.GGUFParameter(torch.empty(1), quant_type = T.Q4_K)
+        gguf_utils._replace_with_gguf_linear(
+            dit, torch.bfloat16, {f"{n}.weight": packed for n in linears}
+        )
+    assert w8.mark(dit, "ltx-2.5") == 480
+    names = {n.split(".", 2)[2] for n, m in dit.named_modules() if getattr(m, w8._MARK, False)}
+    qkvo = ("to_q", "to_k", "to_v", "to_out.0")
+    assert names == {f"attn{i}.{p}" for i in (1, 2) for p in qkvo} | {"ff.net.0.proj", "ff.net.2"}
+
+
+def _attention(processor = "LTX2AudioVideoAttnProcessor"):
+    attn = torch.nn.Module()
+    for i, name in enumerate(("to_q", "to_k", "to_v")):
+        attn.add_module(name, _packed(512, 512, seed = i)[0])
+    attn.processor = type(processor, (), {})()
+    return attn
+
+
+@pytest.mark.parametrize(
+    "processor, order",
+    [
+        ("LTX2AudioVideoAttnProcessor", ("to_q", "to_k", "to_v")),
+        ("FusedQKRopeLTX2PerturbedAttnProcessor", ("to_v", "to_q", "to_k")),
+    ],
+)
+def test_q_k_v_round_one_input_once_and_let_it_go(w8, processor, order):
+    attn = _attention(processor)
+    for name in order:
+        setattr(getattr(attn, name), w8._MARK, True)
+    x, other = _x(1100, 512), _x(1100, 512) * 2
+    with torch.no_grad():
+        alone = [getattr(attn, n)(x) for n in order]
+        assert w8._STATE["shared"] == 0  # not known to share: every Linear rounds its own input
+        w8._mark_shared(attn)
+        together = [getattr(attn, n)(x) for n in order]
+        assert w8._STATE["shared"] == 2
+        assert w8._SLOT.codes is None  # nothing held while the attention itself runs
+        # cross-attention: another tensor is never answered with the held codes
+        getattr(attn, order[0])(x)
+        crossed = getattr(attn, order[1])(other)
+        getattr(attn, order[2])(other)
+    assert all(torch.equal(a, b) for a, b in zip(alone, together))
+    assert not torch.equal(crossed, together[1])
+    assert w8._STATE["shared"] == 3 and w8._SLOT.codes is None
+
+
+def test_the_gelu_moves_into_the_multiply_only_when_the_card_does_it(w8, monkeypatch):
+    from core.inference import diffusion_native_w8a8_cuda as cuda_rotq
+    from diffusers.models.activations import GELU
+
+    def layer(approximate = "tanh"):
+        act = GELU(8, 8, approximate = approximate)
+        act.proj = _packed(1024, 512)[0]
+        setattr(act.proj, w8._MARK, True)
+        return act
+
+    act, x = layer(), _x(1100, 512)
+    with torch.no_grad():
+        want, plain = act(x), act.proj(x)
+        w8._fold_gelu(act)
+        assert isinstance(act, GELU) and type(act) is not GELU
+        assert torch.equal(act(x), want) and w8._STATE["gelu"] == 0  # card not armed: the activation runs after
+        monkeypatch.setitem(cuda_rotq._STATE["act"], None, True)
+        folded = act(x)
+        assert w8._STATE["gelu"] == 1
+        assert torch.equal(folded, cuda_rotq.gelu_reference(act.proj(x)))
+        assert float((folded.float() - want.float()).norm() / want.float().norm()) < 2e-3
+        # the flag is per call: the Linear on its own never activates
+        assert torch.equal(act.proj(x), plain)
+        # an adapter around the Linear adds its part before the activation
+        inner = act.proj
+        act.proj = torch.nn.Module()
+        act.proj.forward = lambda t: inner(t) + 1
+        assert torch.equal(act(x), act.gelu(inner(x) + 1)) and w8._STATE["gelu"] == 1
+    exact = layer("none")
+    w8._fold_gelu(exact)
+    assert type(exact) is GELU
+
+
+def test_a_small_real_ltx25_denoiser_renders_the_same_latents_in_int8(w8, monkeypatch):
+    """The real Diffusers DiT with packed Linears, Studio's attention processors, streamed-size inputs."""
+    from core.inference.video_ltx25_qk_rope import install_ltx2_fused_qk_rope
+
+    torch.manual_seed(0)
+    dit = LTX2VideoTransformer3DModel(
+        in_channels = 16,
+        out_channels = 16,
+        num_attention_heads = 8,
+        attention_head_dim = 64,
+        cross_attention_dim = 512,
+        audio_in_channels = 16,
+        audio_out_channels = 16,
+        audio_num_attention_heads = 2,
+        audio_attention_head_dim = 32,
+        audio_cross_attention_dim = 64,
+        num_layers = 2,
+        caption_channels = 512,
+        use_prompt_embeddings = False,
+        ff_bias = False,
+        gated_attn = True,
+        perturbed_attn = True,
+    ).eval()
+    dit = dit.to(torch.bfloat16)
+    for block in dit.transformer_blocks:
+        for name, lin in list(block.named_modules()):
+            if type(lin) is not torch.nn.Linear or lin.in_features % 32:
+                continue
+            raw = gguf.quants.quantize(lin.weight.detach().float().numpy(), T.Q8_0)
+            packed = gguf_utils.GGUFLinear(
+                lin.in_features, lin.out_features, bias = lin.bias is not None, compute_dtype = torch.bfloat16
+            )
+            packed.weight = gguf_utils.GGUFParameter(torch.from_numpy(raw.copy()), quant_type = T.Q8_0)
+            packed.bias = lin.bias
+            parent, _, leaf = name.rpartition(".")
+            setattr(block.get_submodule(parent), leaf, packed)
+    install_ltx2_fused_qk_rope(types.SimpleNamespace(transformer = dit))
+    g = torch.Generator().manual_seed(3)
+    bf = dict(generator = g, dtype = torch.bfloat16)
+    rows = w8.MIN_ROWS
+    call = dict(
+        hidden_states = torch.randn(1, 4 * 9 * 9, 16, **bf),
+        audio_hidden_states = torch.randn(1, 10, 16, **bf),
+        encoder_hidden_states = torch.randn(1, rows, 512, **bf),
+        audio_encoder_hidden_states = torch.randn(1, rows, 64, **bf),
+        timestep = torch.full((1, 4 * 9 * 9), 500.0),
+        audio_timestep = torch.full((1, 10), 500.0),
+        sigma = torch.tensor([500.0]),
+        audio_sigma = torch.tensor([500.0]),
+        num_frames = 4,
+        height = 9,
+        width = 9,
+        fps = 24.0,
+        audio_num_frames = 10,
+        return_dict = False,
+    )
+    with torch.no_grad():
+        want = dit(**call)[0]
+        assert w8.call_count() == 0
+        assert w8.mark(dit, "ltx-2.5") == 20
+        out = dit(**call)[0]
+    assert w8.call_count() == 20 and w8._STATE["shared"] == 4 and w8._SLOT.codes is None
+    assert float((out.float() - want.float()).norm() / want.float().norm()) < 0.05
+
+
+_INTERPRETED = """
+import types
+import torch, triton.language as tl
+from triton.language.extra import libdevice
+libdevice.rint = lambda x: tl.floor(x + 0.5)
+from core.inference import diffusion_gguf_rotq_triton as rq
+torch.cuda.device = lambda *_a: __import__("contextlib").nullcontext()
+for name in ("bf16", *rq._FORMATS):
+    for k in (512, 8192):
+        assert rq._matches(name, k, torch.device("cpu")), (name, k)
+print("ALL MATCH")
+"""
+
+
+def test_the_kernel_equals_the_rotation_of_the_unpacked_weight_in_every_format():
+    """Triton's interpreter runs the kernel's own source on the CPU, one pass and several passes per row."""
+    import os
+    import pathlib
+    import subprocess
+    import sys
+
+    pytest.importorskip("triton")
+    backend = pathlib.Path(gc.__file__).resolve().parents[2]
+    env = {**os.environ, "TRITON_INTERPRET": "1", "PYTHONPATH": str(backend), "CUDA_VISIBLE_DEVICES": ""}
+    run = subprocess.run(
+        [sys.executable, "-c", _INTERPRETED], env = env, capture_output = True, text = True, timeout = 600
+    )
+    assert "ALL MATCH" in run.stdout, run.stderr[-3000:]
+
+
+def _install(w8, monkeypatch, *, cap = (8, 6), requested = None, ready = True, dit = None, **target):
+    from core.inference import diffusion_native_w8a8_cuda as cuda_rotq
+
+    from core.inference import diffusion_gguf_rotq_triton as rotq
+
+    asked = []
+    monkeypatch.setattr(rotq, "prepare", lambda linears, index: ("Q8_0",))
+    monkeypatch.setattr(cuda_rotq, "eager_route_ready", lambda index: asked.append(index) or ready)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: cap)
+    fields = dict(device = "cuda", backend = "cuda", dtype = torch.bfloat16, torch_device = "cuda:1")
+    dit = dit if dit is not None else _dit()
+    n = w8.install(
+        dit,
+        types.SimpleNamespace(name = "ltx-2.5"),
+        types.SimpleNamespace(**{**fields, **target}),
+        requested = requested,
+    )
+    return n, [name for name, m in dit.named_modules() if getattr(m, w8._MARK, False)], asked
+
+
+def test_install_marks_the_linears_of_the_int8_build_only(w8, monkeypatch):
+    count, names, asked = _install(w8, monkeypatch)
+    assert names == ["transformer_blocks.0.attn1.to_q", "transformer_blocks.0.ff.0"]
+    assert count == 2 and asked == [1]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        dict(requested = "off"),
+        dict(requested = "none"),
+        dict(backend = "rocm"),
+        dict(device = "mps"),
+        dict(dtype = torch.float16),
+        dict(cap = (10, 0)),  # B200: INT8 measured slower than bf16
+        dict(ready = False),
+    ],
+)
+def test_other_loads_keep_the_bf16_multiply(w8, monkeypatch, case):
+    assert _install(w8, monkeypatch, **case)[:2] == (0, [])
+
+
+def test_the_kill_switch_and_other_families(w8, monkeypatch):
+    monkeypatch.setenv(w8.GGUF_W8A8_ENV, "0")
+    assert _install(w8, monkeypatch)[0] == 0
+    monkeypatch.delenv(w8.GGUF_W8A8_ENV)
+    assert w8.install(_dit(), types.SimpleNamespace(name = "wan2.2-ti2v-5b"), None) == 0

@@ -15737,3 +15737,41 @@ def test_h3_replacement_audio_full_selection_agrees_with_no_trim(monkeypatch):
     full = resolve(trim_start_seconds = 0.0, trim_end_seconds = 3.0)
     assert full.shape == (96000, 2)
     assert np.array_equal(resolve(), full)
+
+
+@pytest.mark.parametrize(
+    "filename, offered",
+    [
+        ("ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf", True),
+        ("ltx-2.5-22b-dev-UD-Q4_K_XL.gguf", False),  # the INT8 build was measured on the distilled DiT only
+    ],
+)
+def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
+    fake_runtime, tmp_path, monkeypatch, filename, offered
+):
+    from core.inference import diffusion_autoopt as autoopt
+    from core.inference import diffusion_gguf_w8a8, video_ltx25
+
+    # the pin reads torch.compiler, which the fake torch lacks
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
+    seen: list = []
+
+    def _install(transformer, family, target, *, requested = None, logger = None):
+        seen.append((family.name, requested))
+        return 288
+
+    monkeypatch.setattr(diffusion_gguf_w8a8, "install", _install)
+    monkeypatch.setattr(video_ltx25, "load_ltx25_transformer", lambda *_a, **_kw: _FakeTransformer())
+    monkeypatch.setattr(
+        autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True}
+    )
+    (tmp_path / filename).write_bytes(b"weights")
+    status = VideoBackend().load_pipeline(
+        str(tmp_path),
+        gguf_filename = filename,
+        base_repo = "Lightricks/LTX-2.5-Diffusers",
+        family_override = "ltx-2.5",
+    )
+    assert status["loaded"] is True
+    assert seen == ([("ltx-2.5", None)] if offered else [])
+    assert ("gguf_int8_matmul" in status["speed_optims"]) is offered
