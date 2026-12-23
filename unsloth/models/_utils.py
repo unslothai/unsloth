@@ -6989,6 +6989,45 @@ def _install_bucket_dataloader_hook(Trainer):
     Trainer.get_train_dataloader = get_train_dataloader
 
 
+_MEDIA_MARKS = {
+    "gemma3": "token_type_ids",
+    "gemma4": "mm_token_type_ids",
+    "gemma4_unified": "mm_token_type_ids",
+}
+
+
+def _media_token_type_ids(input_ids, config):
+    """0 for text, 1 for image and 2 for video tokens, as the processor marks them."""
+    ids = torch.zeros_like(input_ids)
+    for name, mark in (("image_token_id", 1), ("video_token_id", 2)):
+        token = getattr(config, name, None)
+        if token is not None:
+            ids.masked_fill_(input_ids == token, mark)
+    return ids
+
+
+def _add_missing_media_marks(model, inputs):
+    """Without these marks the tokens of one image cannot all see each other. Transformers 5.0.0 to 5.5.4 also
+    refuse to train without them, even on text."""
+    import sys
+
+    if inputs.get("input_ids") is None:
+        return
+    inner = getattr(model, "module", model)
+    for attr in ("base_model", "model", "model"):
+        inner = getattr(inner, attr, inner)
+    config = getattr(inner, "config", None)
+    name = _MEDIA_MARKS.get(getattr(config, "model_type", None))
+    if name is None or inputs.get(name) is not None:
+        return
+    has_media = any(inputs.get(k) is not None for k in ("pixel_values", "pixel_values_videos"))
+    required = inner.training and hasattr(
+        sys.modules.get(type(inner).__module__), "create_causal_mask_mapping"
+    )
+    if has_media or required:
+        inputs[name] = _media_token_type_ids(inputs["input_ids"], config)
+
+
 def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
     num_items_in_batch = None
 
@@ -7033,30 +7072,7 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
             "Using gradient accumulation will be very slightly less accurate.\n"
             "Read more on gradient accumulation issues here: https://unsloth.ai/blog/gradient"
         )
-    # Gemma3 multimodal models on transformers 5.x require token_type_ids during training; for text-only SFT they are all zeros.
-    if "token_type_ids" not in inputs and "input_ids" in inputs:
-        _inner = model
-        for _attr in ("base_model", "model", "model"):
-            _inner = getattr(_inner, _attr, _inner)
-        if getattr(getattr(_inner, "config", None), "model_type", "") in ("gemma3",):
-            import sys as _sys
-
-            _mod = _sys.modules.get(type(_inner).__module__)
-            _has_ccm = _mod is not None and hasattr(_mod, "create_causal_mask_mapping")
-            if _has_ccm and _inner.training:
-                inputs["token_type_ids"] = torch.zeros_like(inputs["input_ids"])
-    # Gemma4 uses mm_token_type_ids, not token_type_ids, for VLM masking.
-    if "mm_token_type_ids" not in inputs and "input_ids" in inputs:
-        _inner = model
-        for _attr in ("base_model", "model", "model"):
-            _inner = getattr(_inner, _attr, _inner)
-        if getattr(getattr(_inner, "config", None), "model_type", "") in ("gemma4",):
-            import sys as _sys
-
-            _mod = _sys.modules.get(type(_inner).__module__)
-            _has_ccm = _mod is not None and hasattr(_mod, "create_causal_mask_mapping")
-            if _has_ccm and _inner.training:
-                inputs["mm_token_type_ids"] = torch.zeros_like(inputs["input_ids"])
+    _add_missing_media_marks(model, inputs)
 
     _unsloth_fp16_amp_init_scale(self)
     _unsloth_fp16_skip_watch(self)
