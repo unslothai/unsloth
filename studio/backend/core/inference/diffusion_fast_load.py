@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import threading
+import time
 from typing import Any, Iterable, Iterator, Optional, Sequence
 
 PREFETCH_ENV = "UNSLOTH_DIFFUSION_PREFETCH"
@@ -65,12 +66,22 @@ class LoadPrefetch:
     """Handle on a running prefetch: ``stop`` ends the reads at the next request boundary."""
 
     def __init__(
-        self, files: list[str], need: int, threads: list[threading.Thread], stop: threading.Event
+        self,
+        files: list[str],
+        need: int,
+        threads: list[threading.Thread],
+        stop: threading.Event,
+        read: Optional[list] = None,
     ):
         self.files = files
         self.need = need
         self.threads = threads
         self._stop = stop
+        self._read = read if read is not None else []
+
+    @property
+    def read_bytes(self) -> int:
+        return sum(self._read)
 
     def stop(self) -> None:
         self._stop.set()
@@ -160,6 +171,17 @@ def _on_rotational_disk(path: str) -> bool:
     return False
 
 
+def read_exactly(handle: Any, offset: int, view: memoryview) -> None:
+    """Fill ``view`` from an unbuffered file at ``offset``; OSError when the file ends first."""
+    handle.seek(offset)
+    got = 0
+    while got < len(view):
+        read = handle.readinto(view[got:])
+        if not read:
+            raise OSError(f"{handle.name}: short read at {offset + got}")
+        got += read
+
+
 def _slices(size: int, parts: int) -> list[tuple[int, int]]:
     """``parts`` contiguous [start, end) ranges covering ``size``, aligned to 1 MiB."""
     align = 1 << 20
@@ -238,8 +260,9 @@ def start_prefetch(
         return None
 
     stop = threading.Event()
+    read = [0] * len(plan)
 
-    def _worker(jobs: list[tuple[str, int, int]]) -> None:
+    def _worker(index: int, jobs: list[tuple[str, int, int]]) -> None:
         if after is not None:
             while not stop.is_set() and not after.join(0.25):
                 pass
@@ -265,6 +288,7 @@ def start_prefetch(
                             if not got:
                                 break
                             at += got
+                            read[index] += got
                 finally:
                     if mapped is not None:
                         mapped.close()
@@ -276,7 +300,7 @@ def start_prefetch(
         if not jobs:
             continue
         thread = threading.Thread(
-            target = _worker, args = (jobs,), name = f"{thread_prefix}-{index}", daemon = True
+            target = _worker, args = (index, jobs), name = f"{thread_prefix}-{index}", daemon = True
         )
         thread.start()
         workers.append(thread)
@@ -288,7 +312,7 @@ def start_prefetch(
             len(workers),
             what,
         )
-    return LoadPrefetch(pending, need, workers, stop)
+    return LoadPrefetch(pending, need, workers, stop, read)
 
 
 def stop_prefetch(handle: Optional[LoadPrefetch]) -> None:
@@ -300,7 +324,10 @@ def stop_prefetch(handle: Optional[LoadPrefetch]) -> None:
 
 
 def _snapshot_dir(
-    base: Optional[str], base_local_dir: Optional[str], cache_dir: Optional[str]
+    base: Optional[str],
+    base_local_dir: Optional[str],
+    cache_dir: Optional[str],
+    revision: Optional[str] = None,
 ) -> Optional[str]:
     if base_local_dir and os.path.isdir(base_local_dir):
         return base_local_dir
@@ -311,7 +338,12 @@ def _snapshot_dir(
     try:
         from huggingface_hub import try_to_load_from_cache
         for root in (cache_dir, None) if cache_dir else (None,):
-            hit = try_to_load_from_cache(base, "model_index.json", cache_dir = root)
+            hit = try_to_load_from_cache(
+                base,
+                "model_index.json",
+                cache_dir = root,
+                **({"revision": revision} if revision else {}),
+            )
             if isinstance(hit, str):
                 return os.path.dirname(hit)
     except Exception:  # noqa: BLE001 - uncached (the load downloads it) or an unreadable cache
@@ -373,6 +405,86 @@ def pipeline_component_files(
                 if os.path.isfile(path):
                     files.append(path)
     return files
+
+
+# A disk is fast from this rate: on an RTX 2080 Ti box a slow one gave one plain reader 350 to 500 MiB/s, 170 beside page faults.
+_SLOW_DISK_BPS = 600 << 20
+_SLOW_DISK_LOOK_BYTES = 256 << 20
+_SLOW_DISK_LOOK_S = 1.0
+
+
+def _wait_on_a_slow_disk(
+    handle: LoadPrefetch,
+    check: Any,
+    logger: Any = None,
+    clock: Any = time.perf_counter,
+) -> None:
+    """Return once the reader is judged fast (600 MiB/s, after 256 MiB or 1 s), else when it has finished; ``check`` raises for a stopped load."""
+    began = clock()
+    slow = None
+    while not handle.join(0.02):
+        if check is not None:
+            check()
+        spent = clock() - began
+        if slow is not None or (
+            handle.read_bytes < _SLOW_DISK_LOOK_BYTES and spent < _SLOW_DISK_LOOK_S
+        ):
+            continue
+        rate = handle.read_bytes / max(spent, 1e-6)
+        if rate >= _SLOW_DISK_BPS:
+            break
+        slow = rate
+    if logger is not None and slow is not None:
+        logger.info(
+            "diffusion.prefetch: slow disk (%d MiB/s at first), the load let the reader finish: %.1f GiB in %.1f s",
+            slow / 2**20,
+            handle.read_bytes / 2**30,
+            clock() - began,
+        )
+
+
+@contextlib.contextmanager
+def component_read_ahead(
+    source: Optional[str],
+    given: Iterable[str],
+    *,
+    cache_dir: Optional[str] = None,
+    revision: Optional[str] = None,
+    check: Any = None,
+    logger: Any = None,
+) -> Iterator[None]:
+    """Around a ``from_pretrained`` of ``source``: one plain reader reads ahead the components it loads itself, not ``given`` (passed in) or the denoiser."""
+    handle = None
+    try:
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+        if prefetch_enabled() and not is_rocm_torch(torch):
+            snapshot = _snapshot_dir(source, None, cache_dir, revision)
+            files = [
+                path
+                for path in pipeline_component_files(
+                    snapshot, skip_denoiser = True, skip_components = tuple(given)
+                )
+                # Wan 2.2 14B has a second denoiser, transformer_2
+                if "transformer" not in os.path.basename(os.path.dirname(path))
+            ]
+            if files:
+                with open(os.path.join(snapshot, "model_index.json"), encoding = "utf-8") as index:
+                    order = list(json.load(index))
+                files.sort(key = lambda path: order.index(os.path.basename(os.path.dirname(path))))
+                handle = start_prefetch(
+                    files, logger = logger, threads = 1, read_bytes = 8 << 20, what = " (video load)"
+                )
+    except Exception as exc:  # noqa: BLE001 - a prefetch is only a hint
+        if logger is not None:
+            logger.debug("diffusion.prefetch: skipped (%r)", exc)
+    try:
+        if handle is not None:
+            _wait_on_a_slow_disk(handle, check, logger)
+        yield
+    finally:
+        stop_prefetch(handle)
 
 
 def te_precast_components(fam: Any, base: str, te_quant_mode: Any, target: Any) -> frozenset:
