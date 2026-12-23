@@ -345,6 +345,12 @@ def test_a_newest_result_that_fills_the_prompt_leaves_room_for_a_short_list(wind
     assert "1. terminal seq 1 299" in notes[0] and "] 299" not in notes[0]
 
 
+def test_a_version_number_is_no_match_for_a_digit_in_the_request():
+    wanted = turn_record._features("Run `seq 1 700`, then `ls /usr/bin`.")
+    assert not turn_record._features("aclocal-1.16", wanted)
+    assert turn_record._features("automake 1.16", turn_record._features("Is 1.16 there?"))
+
+
 def test_the_newest_command_output_leaves_no_room_for_an_overview():
     runs = [
         call(n, "terminal", "".join(f"cc part{n}_{i}.c\n" for i in range(90)), command = f"make {n}")
