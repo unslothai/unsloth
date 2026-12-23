@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A turn's reasoning reaches the chat template whichever common field name the dataset uses."""
-
 import copy
 
 import pytest
@@ -59,7 +57,6 @@ def test_everything_else_renders_as_before(fixed, name):  # noqa: F811
     template = _template(name)
     plain = _render(template, [USER, _answer()])
     assert _render(template, [USER, _answer(**dict.fromkeys(FIELDS))]) == plain
-    # Reasoning of earlier turns is still dropped.
     chat = [USER, _answer(), USER]
     old = [USER, _answer(reasoning = "Old."), USER]
     for messages, reference in ((old, chat), (old + [_answer()], chat + [_answer()])):
@@ -67,7 +64,6 @@ def test_everything_else_renders_as_before(fixed, name):  # noqa: F811
         assert _render(template, messages, add_generation_prompt = generate) == _render(
             template, reference, add_generation_prompt = generate
         )
-    # The field the template reads is never overwritten.
     native = {NATIVE[name]: "Native."}
     other = "thinking" if NATIVE[name] == "reasoning_content" else "reasoning"
     assert _render(template, [USER, _answer(**native, **{other: "Other."})]) == _render(
@@ -86,7 +82,6 @@ def test_inline_reasoning_is_not_rendered_twice(fixed):  # noqa: F811
 
 
 def test_gpt_oss_tool_call_with_text_is_left_alone(fixed):  # noqa: F811
-    # The template raises when a tool call has both content and thinking.
     call = _answer("Calling add.", tool_calls = TOOL_CALL, reasoning = "Add them.")
     conversations = [[USER, call]]
     assert fixed._reasoning_under_template_names(conversations, ("thinking",)) is conversations

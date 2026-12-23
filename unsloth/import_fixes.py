@@ -1977,13 +1977,12 @@ def _gemma4_object_arguments(conversations):
     return result if changed else conversations
 
 
-# Names datasets store an assistant turn's reasoning under, in the order transformers >= 5.22 prefers them.
+# Reasoning field names datasets use, in the order transformers >= 5.22 prefers them.
 _REASONING_FIELDS = ("reasoning_content", "thinking", "reasoning")
 
 
 @functools.lru_cache(maxsize = 64)
 def _reasoning_fields_read_by(chat_template):
-    # `message.thinking`, `message["thinking"]` or `message.get("thinking")`, never `enable_thinking` or prose.
     return tuple(
         name for name in _REASONING_FIELDS if re.search(rf"""[.'"]{name}\b""", chat_template)
     )
@@ -1998,8 +1997,6 @@ def _has_inline_reasoning(content):
 
 
 def _reasoning_under_template_names(conversations, fields):
-    """Copy reasoning text to the names in `fields` that are missing, None or empty.
-    Returns the input itself when nothing is copied."""
     changed = False
     result = []
     for conversation in conversations:
@@ -2020,7 +2017,6 @@ def _reasoning_under_template_names(conversations, fields):
             # gpt-oss refuses a tool call that has both content and thinking.
             if "thinking" in missing and message.get("tool_calls") and message.get("content"):
                 missing.remove("thinking")
-            # The template reads inline <think> text itself: a copy would render it twice.
             if not missing or _has_inline_reasoning(message.get("content")):
                 continue
             if new_conversation is conversation:
@@ -2032,10 +2028,6 @@ def _reasoning_under_template_names(conversations, fields):
 
 
 def fix_gemma4_string_tool_arguments():
-    """Fix messages before any chat template renders them.
-    Tool arguments: decode OpenAI-style JSON objects for templates that expect mapping arguments.
-    Gemma 4 needs a mapping for its call syntax. Llama 3.x and Qwen 2.5 double-encode strings.
-    Reasoning: give the template the text under the field name it reads (`_REASONING_FIELDS`)."""
     try:
         from transformers.utils import chat_template_utils
     except Exception as e:
