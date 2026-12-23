@@ -254,8 +254,8 @@ def test_real_overlay_keeps_the_folder_when_its_inode_changes(env, repo_parent):
         repo.mkdir()
         twin.mkdir()
         inode = _identity(repo)[1]
-        for number, folder in enumerate((repo, image)):
-            project = {"id": f"p{number}", "name": folder.name, "createdAt": 1, "updatedAt": 1}
+        for folder in (repo, image):
+            project = {"id": folder.name, "name": folder.name, "createdAt": 1, "updatedAt": 1}
             studio_db.upsert_chat_project(
                 project, working_folder = (str(folder), _identity(folder))
             )
@@ -264,16 +264,16 @@ def test_real_overlay_keeps_the_folder_when_its_inode_changes(env, repo_parent):
             return studio_db.project_working_folder_status(studio_db.get_chat_project(id))
 
         (image / "first.txt").write_text("x")
-        assert status("p1") == "ok"
+        assert status("image") == "ok"
         assert sudo("umount", merged) == 0 and mount() == 0
         for path in (twin, image, repo):
             os.stat(path)
         if _identity(repo)[1] == inode:
             pytest.skip("the inode number did not change")
-        assert (status("p0"), status("p1")) == ("ok", "ok")
+        assert (status("repo"), status("image")) == ("ok", "ok")
         repo.rmdir()
         twin.rename(repo)
-        assert status("p0") == "replaced"
+        assert status("repo") == "replaced"
     finally:
         sudo("umount", "-l", merged)
         sudo("umount", "-l", lower)
