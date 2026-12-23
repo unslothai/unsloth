@@ -199,6 +199,9 @@ def release_host_copy(group: Any, logger: Any = None) -> int:
     nbytes = sum(_host_leaf_bytes(cpu[t]) for t in tensors)
     group.cpu_param_dict = {}
     setattr(group, _RELEASED_ATTR, max(1, nbytes))
+    # Only now: a block demoted before this (a promotion that failed partway) still has its unpinned copy to pin.
+    if getattr(group, _PIN_DEFERRED_ATTR, False):
+        setattr(group, _PIN_DEFERRED_ATTR, False)
     return nbytes
 
 
@@ -477,6 +480,92 @@ def h3_defer_resident_pin_enabled() -> bool:
     )
 
 
+# Partial fits too (24 GB cards): only the blocks that stay streamed are pinned. Pinning all 20.4 GB first and releasing
+# the resident 12.5 GB after made the load the host-RAM peak of the whole run. "0" = pin every block up front.
+H3_DEFER_PARTIAL_PIN_ENV = "UNSLOTH_H3_DEFER_PARTIAL_PIN"
+# Smaller resident prefixes (12 / 16 GB cards) keep the up-front pin: little to skip.
+H3_DEFER_PARTIAL_MIN_BYTES = 8_000_000_000
+# Pin-deferred blocks upload through diffusion_fast_load's bounded pinned ring (8 readers, exact bytes) instead of one
+# pageable copy per tensor. "0" = per-tensor copies.
+H3_STAGED_PROMOTE_ENV = "UNSLOTH_H3_STAGED_PROMOTE"
+
+
+def _env_on(name: str) -> bool:
+    return str(os.environ.get(name, "")).strip().lower() not in ("0", "off", "false", "no")
+
+
+def _on_rocm() -> bool:
+    """The partial deferral and the staged promotion are unmeasured on AMD, which keeps the up-front pin."""
+    import torch
+
+    from .rocm_bf16 import is_rocm_torch
+
+    return is_rocm_torch(torch)
+
+
+def h3_deferred_prefix(
+    top_bytes: int, block_bytes: list, budget_bytes: int
+) -> Optional[tuple[int, int]]:
+    """(blocks, bytes with the top-level group) a pin deferral covers within ``budget_bytes``: every block, or a
+    resident prefix of at least ``H3_DEFER_PARTIAL_MIN_BYTES``; None keeps the up-front pin."""
+    left = int(budget_bytes) - int(top_bytes)
+    if left < 0 or not block_bytes:
+        return None
+    n = 0
+    while n < len(block_bytes) and block_bytes[n] <= left:
+        left -= block_bytes[n]
+        n += 1
+    held = sum(block_bytes[:n])
+    if n < len(block_bytes) and (
+        not _env_on(H3_DEFER_PARTIAL_PIN_ENV) or held < H3_DEFER_PARTIAL_MIN_BYTES or _on_rocm()
+    ):
+        return None
+    return n, int(top_bytes) + held
+
+
+def h3_initial_fit_budget(deferred: Optional[int], whole: bool, read: Any) -> int:
+    """Budget of the initial fit. A partial deferral pins for seconds after ``deferred`` was read, so free VRAM is read
+    again: a stale budget could OOM the promotion, which leaves the denoiser fully streamed until the next load."""
+    if deferred is not None and whole:
+        return deferred
+    now = read()
+    return now if deferred is None else min(deferred, now)
+
+
+class _HostCopies:
+    """Module-shaped view of host copies, the shape ``fast_upload`` collects its sources from."""
+
+    def __init__(self, tensors: list) -> None:
+        self._tensors = tensors
+
+    def parameters(self) -> list:
+        return self._tensors
+
+    def buffers(self) -> list:
+        return []
+
+
+def _staged_promote(
+    groups: list,
+    device: Any,
+    logger: Any = None,
+) -> Any:
+    """Uploads the pin-deferred ``groups`` through the pinned ring; inside the block their onload takes those copies."""
+    from contextlib import nullcontext
+
+    tensors = [
+        host
+        for group in groups
+        if getattr(group, _PIN_DEFERRED_ATTR, False) and not is_resident(group)
+        for host in (getattr(group, "cpu_param_dict", None) or {}).values()
+    ]
+    if not tensors or not _env_on(H3_STAGED_PROMOTE_ENV) or _on_rocm():
+        return nullcontext(0)
+    from .diffusion_fast_load import fast_upload
+
+    return fast_upload([_HostCopies(tensors)], device, logger = logger)
+
+
 def _onload_pageable(group: Any) -> bool:
     """diffusers' stream onload of a pin-deferred group, read from the pageable host copy without pinning."""
     from contextlib import nullcontext
@@ -511,14 +600,16 @@ def defer_resident_block_pins(
     budget_bytes: int,
     logger: Any = None,
 ) -> bool:
-    """Engage the deferral if ``budget_bytes`` holds top + every block; call before the prefetch and initial fit."""
+    """Defer the pins of the blocks ``budget_bytes`` keeps resident (``h3_deferred_prefix``); the others stay lazy for
+    the caller to pin. Call before the prefetch and the initial fit."""
     if not h3_defer_resident_pin_enabled() or not h3_resident_unpin_enabled():
         return False
     if not residency.usable:
         return False
-    top, n = residency.plan(budget_bytes)
-    if (residency.top is not None and not top) or n != len(residency.blocks):
+    prefix = h3_deferred_prefix(residency.top_bytes, residency.block_bytes, budget_bytes)
+    if prefix is None:
         return False
+    deferred = residency.blocks[: prefix[0]]
     for group in residency.blocks:
         cpu = getattr(group, "cpu_param_dict", None)
         if (
@@ -533,21 +624,40 @@ def defer_resident_block_pins(
     try:
         aliases = [
             {t: _host_alias(src) for t, src in group.cpu_param_dict.items() if src is t}
-            for group in residency.blocks
+            for group in deferred
         ]
     except Exception:  # noqa: BLE001 -- unknown wrapper: pin as the lazy path does
         return False
-    for group, alias in zip(residency.blocks, aliases):
+    for group, alias in zip(deferred, aliases):
         group.cpu_param_dict.update(alias)
         group.low_cpu_mem_usage = False
         setattr(group, _PIN_DEFERRED_ATTR, True)
     if logger is not None:
         logger.info(
             "video.h3_block_pin: %d block groups will be resident, pin deferred (%.2f GB)",
-            len(residency.blocks),
-            sum(residency.block_bytes) / 1e9,
+            len(deferred),
+            sum(residency.block_bytes[: len(deferred)]) / 1e9,
         )
     return True
+
+
+def streamed_rest_pins_up_front(residency: "H3Residency", logger: Any = None) -> bool:
+    """Whether the blocks a partial deferral leaves streamed fit the pin budget now, as the up-front plan asks for the
+    whole denoiser; otherwise they pin in the background."""
+    from .diffusion_memory import _streamed_pin_plan
+
+    rest = [
+        nbytes
+        for group, nbytes in zip(residency.blocks, residency.block_bytes)
+        if not getattr(group, _PIN_DEFERRED_ATTR, False)
+    ]
+    if not rest:
+        return False
+    from .video_minimax_h3_te import _PIN_ARENA_BYTES
+
+    # pin_streamed_block_groups stops once less than one arena of budget is left
+    need = (sum(rest) + _PIN_ARENA_BYTES) >> 20
+    return _streamed_pin_plan(need, 0, logger, device = residency.device)[0]
 
 
 def pin_deferred_block_groups(transformer: Any, logger: Any = None) -> tuple[int, int]:
@@ -591,8 +701,6 @@ def make_resident(group: Any) -> None:
     group.onload_ = _resident_onload(group)
     group.offload_ = _noop
     group._unsloth_resident = True
-    if getattr(group, _PIN_DEFERRED_ATTR, False):
-        setattr(group, _PIN_DEFERRED_ATTR, False)
 
 
 def _promote_group(group: Any) -> None:
@@ -682,6 +790,7 @@ class H3Residency:
         self.compact_pending = False
         # video_minimax_h3_te.H3TeDeviceShare
         self.te_share: Any = None
+        self.stop_check: Any = None
 
     @property
     def usable(self) -> bool:
@@ -740,8 +849,14 @@ class H3Residency:
             torch.cuda.empty_cache()
         if self.top is not None and top:
             make_resident(self.top)
-        for i in range(n):
-            make_resident(self.blocks[i])
+        stop_check = getattr(self, "stop_check", None)
+        if stop_check is not None:
+            stop_check()
+        with _staged_promote(self.blocks[:n], getattr(self, "device", None), self.logger):
+            for i in range(n):
+                if stop_check is not None:
+                    stop_check()
+                make_resident(self.blocks[i])
         # Block groups only: the top-level group keeps its own pinned copy (it is re-pinned by its own path).
         freed = sum(release_host_copy(self.blocks[i], logger = self.logger) for i in range(n))
         self.compacted_bytes = 0
@@ -1030,6 +1145,7 @@ def pin_streamed_block_groups(transformer: Any, logger: Any = None) -> tuple[int
     if str(os.environ.get(H3_BLOCK_PIN_ENV, "")).strip().lower() in ("0", "off", "false", "no"):
         return 0, 0
     _top, blocks = h3_offload_groups(transformer)
+    blocks = [g for g in blocks if not getattr(g, _PIN_DEFERRED_ATTR, False)]
     lazy = [
         g
         for g in blocks
@@ -1275,6 +1391,7 @@ def defer_streamed_block_pins(
     if str(os.environ.get(H3_BLOCK_BACKGROUND_PIN_ENV, "")).strip().lower() in off:
         return None
     _top, blocks = h3_offload_groups(transformer)
+    blocks = [g for g in blocks if not getattr(g, _PIN_DEFERRED_ATTR, False)]
     lazy = [
         g
         for g in blocks

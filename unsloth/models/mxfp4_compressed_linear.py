@@ -22,6 +22,8 @@ from typing import Optional
 import torch
 from torch import nn
 
+from .packed_weight_metadata import weight_metadata
+
 __all__ = [
     "Mxfp4PackedLinear",
     "Mxfp4PackedState",
@@ -489,7 +491,10 @@ class Mxfp4PackedLinear(nn.Linear):
     @property
     def weight(self):
         # Fresh exact decode per read, never kept: writes are lost (merge densifies first).
-        return self.dequantize_weight()
+        metadata = weight_metadata(
+            self.weight_packed, (self.out_features, self.in_features), self.compute_dtype
+        )
+        return self.dequantize_weight() if metadata is None else metadata
 
     def reset_parameters(self):
         return

@@ -41,6 +41,8 @@ on:
       - 'studio/frontend/src/i18n/en/split.ts'
       - 'studio/frontend/src/i18n/locales/en.ts'
       - 'studio/frontend/src/i18n/types.ts'
+      # Imported by vite-plugin-pdf-data.ts, so it runs in `vite build`.
+      - 'studio/frontend/src/lib/pdf-data-dir.ts'
       # Frontend files the Rust tests embed with include_str!.
       - 'studio/frontend/src/features/auth/api.ts'
       - 'studio/frontend/src/features/settings/api/debug-logs.ts'
@@ -82,6 +84,8 @@ on:
       - 'studio/frontend/src/i18n/en/split.ts'
       - 'studio/frontend/src/i18n/locales/en.ts'
       - 'studio/frontend/src/i18n/types.ts'
+      # Imported by vite-plugin-pdf-data.ts, so it runs in `vite build`.
+      - 'studio/frontend/src/lib/pdf-data-dir.ts'
       # Frontend files the Rust tests embed with include_str!.
       - 'studio/frontend/src/features/auth/api.ts'
       - 'studio/frontend/src/features/settings/api/debug-logs.ts'

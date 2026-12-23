@@ -132,9 +132,7 @@ VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151", "gfx1152", "gfx1
 # Linux only: the r14.2 HIP bundle beats Vulkan on Strix Halo (pp8k +24%); gfx1150 / 1152 / 1153 unmeasured.
 LINUX_ROCM_PREFERRED_IGPU_GFX_TARGETS = frozenset({"gfx1151"})
 
-# Linux discrete RDNA 4: Vulkan (RADV) decodes faster than ROCm on a 32 GB R9700. The VRAM floor
-# exists because 16 GB cards spill MoE experts to RAM, where ROCm won and the MoE expert cache is
-# CUDA / ROCm only. Windows unmeasured. UNSLOTH_RDNA4_VULKAN=0 keeps ROCm, =1 skips the floor.
+# 24 GB+ RDNA 4: one card on ROCm (r14.2 R9700: decode +13%, 8K +12%, MoE cache); several cards on Vulkan, unmeasured.
 LINUX_VULKAN_PREFERRED_DGPU_GFX_TARGETS = frozenset({"gfx1200", "gfx1201"})
 RDNA4_VULKAN_MIN_VRAM_BYTES = 24 * 1024**3
 _KFD_TOPOLOGY_NODES = Path("/sys/class/kfd/kfd/topology/nodes")
@@ -1865,10 +1863,15 @@ def load_approved_release_checksums(
 def iter_published_release_bundles(
     repo: str, published_release_tag: str = ""
 ) -> Iterable[PublishedReleaseBundle]:
+    # Sorted here: GitHub does not list releases of one base build by date.
     releases = (
         [github_release(repo, published_release_tag)]
         if published_release_tag
-        else github_releases(repo, max_pages = DEFAULT_GITHUB_RELEASE_SCAN_MAX_PAGES)
+        else sorted(
+            github_releases(repo, max_pages = DEFAULT_GITHUB_RELEASE_SCAN_MAX_PAGES),
+            key = release_time_sort_key,
+            reverse = True,
+        )
     )
     for release in releases:
         if not published_release_tag and (release.get("draft") or release.get("prerelease")):
@@ -10772,7 +10775,6 @@ def _kfd_usable() -> bool:
 
 
 def _rdna4_vulkan_setting() -> bool | None:
-    """UNSLOTH_RDNA4_VULKAN: False keeps ROCm, True skips the VRAM floor, None (unset) decides."""
     raw = (os.environ.get("UNSLOTH_RDNA4_VULKAN") or "").strip().lower()
     if raw in {"0", "false", "no", "off"}:
         return False
@@ -10782,7 +10784,12 @@ def _rdna4_vulkan_setting() -> bool | None:
 
 
 def _kfd_rdna4_min_vram_bytes() -> int | None:
-    """Smallest VRAM of the RDNA 4 GPUs in the amdkfd topology, None when unreadable.
+    sizes = _kfd_rdna4_vram_sizes()
+    return min(sizes) if sizes else None
+
+
+def _kfd_rdna4_vram_sizes() -> list[int] | None:
+    """VRAM of each RDNA 4 GPU in the amdkfd topology, None when unreadable.
 
     A node's gfx_target_version is major*10000 + minor*100 + stepping (gfx1201 = 120001);
     its VRAM is the sum of its framebuffer banks (heap_type 1 public, 2 private).
@@ -10816,7 +10823,7 @@ def _kfd_rdna4_min_vram_bytes() -> int | None:
         except (OSError, ValueError):
             return None
         sizes.append(vram)
-    return min(sizes) if sizes else None
+    return sizes
 
 
 def _should_prefer_vulkan_for_amd_rdna4_linux(host: HostInfo) -> bool:
@@ -10848,6 +10855,8 @@ def _should_prefer_vulkan_for_amd_rdna4_linux(host: HostInfo) -> bool:
     if setting is None:
         vram = _kfd_rdna4_min_vram_bytes()
         if vram is None or vram < RDNA4_VULKAN_MIN_VRAM_BYTES:
+            return False
+        if len(_kfd_rdna4_vram_sizes() or ()) == 1 and _kfd_usable():
             return False
     return _amd_vulkan_icd_present()
 
@@ -11020,8 +11029,7 @@ def _route_to_vulkan_prebuilt(
         log(
             "AMD RDNA 4 GPU detected "
             f"({_active_rocm_gfx_target(host) or 'unknown'}); installing the Vulkan "
-            "Unsloth optimized llama.cpp prebuilt, which decodes faster on these cards than ROCm "
-            "(UNSLOTH_RDNA4_VULKAN=0 keeps ROCm)"
+            "Unsloth optimized llama.cpp prebuilt (UNSLOTH_RDNA4_VULKAN=0 keeps ROCm)"
         )
         host = _vulkan_only_host(host)
         persist_backend = "auto"

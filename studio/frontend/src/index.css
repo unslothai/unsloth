@@ -118,6 +118,9 @@
 		}
 	}
 
+	:root[data-file-drag] iframe {
+		pointer-events: none;
+	}
 	/* The custom Windows/Linux titlebar stays above modal backdrops so native
 	   window actions remain usable. Repeat the standard backdrop over the surface
 	   and page navigation. Window controls paint above it, keeping their glyphs
@@ -2267,6 +2270,7 @@ html[data-chat-font] .aui-root {
 	--leading-ui-18: calc(1.125rem * var(--ui-font-scale, 1));
 	--leading-ui-19: calc(1.1875rem * var(--ui-font-scale, 1));
 	--leading-ui-20: calc(1.25rem * var(--ui-font-scale, 1));
+	--leading-ui-21: calc(1.3125rem * var(--ui-font-scale, 1));
 	--leading-ui-24: calc(1.5rem * var(--ui-font-scale, 1));
 	--leading-ui-31: calc(1.9375rem * var(--ui-font-scale, 1));
 	/* Numeric leading would otherwise pin through --spacing. */
@@ -5079,6 +5083,16 @@ html[data-chat-font] .aui-root {
 		mask-image: none;
 	}
 
+	/* offscreen-code-scroller.ts: no scroller, so no GPU layer. Not in print, which shows whole blocks. */
+	@media screen {
+		.aui-thread-root [data-streamdown="code-block-body"][data-scroller-parked] {
+			overflow: hidden;
+			scrollbar-gutter: auto;
+			border-right: var(--parked-scrollbar-right, 0px) solid transparent !important;
+			border-bottom: var(--parked-scrollbar-bottom, 0px) solid transparent !important;
+		}
+	}
+
 	.aui-thread-root [data-streamdown="code-block"] {
 		padding-top: calc(0.25rem * var(--ui-space-scale, 1));
 		padding-bottom: 0;
@@ -5563,8 +5577,10 @@ html[data-chat-font] .aui-root {
 	margin-top: calc((1.4em - var(--ui-icon-size)) / 2 + 0.08em) !important;
 }
 
-[data-sonner-toast][data-styled='true'] [data-content] {
+/* As wide as its text: Sonner stretches it, and a bordered list inside would grow with it. */
+html [data-sonner-toast][data-styled='true'] [data-content] {
 	min-width: 0;
+	flex: 0 1 auto;
 }
 
 /* Load failures carry multi-line diagnostics; normal white-space collapsed the newlines. */
@@ -7263,7 +7279,7 @@ html[data-blocking-screen-open] .interface-zoom-position {
 	display: none;
 }
 
-html[data-browser-overlay-open] [data-find-bar-layer] {
+html[data-browser-overlay-open] [data-find-bar-layer]:not([data-find-target]) {
 	display: none;
 }
 
@@ -7296,17 +7312,65 @@ html[data-find-bar-open] [data-sonner-toaster][data-y-position="top"] {
 	--diff-add: #5baa50;
 	--diff-remove: #ee797e;
 }
+[data-diff-row] {
+	--diff-edge: calc(5px * var(--ui-space-scale, 1));
+	padding-inline: calc(var(--diff-edge) + var(--diff-number) + var(--diff-indent, 0ch)) calc(var(--spacing) * 3);
+	text-indent: calc(-1 * var(--diff-indent, 0ch));
+	white-space: pre;
+	background: 0 0 / var(--diff-edge) 100% no-repeat;
+}
+[data-diff-row][data-after] {
+	text-indent: calc(-1 * (var(--diff-number) + var(--diff-indent, 0ch)));
+}
+[data-diff-view][data-wrap] [data-diff-row] {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+[data-diff-row]::before {
+	content: attr(data-after);
+	content: attr(data-after) / "";
+	color: var(--muted-foreground);
+}
+[data-diff-row="remove"]::before,
+.diff-pair > :first-child::before {
+	content: attr(data-before);
+	content: attr(data-before) / "";
+}
 [data-diff-row="add"] {
-	background: color-mix(in srgb, var(--diff-add) 16%, transparent);
+	background-color: color-mix(in srgb, var(--diff-add) 16%, transparent);
+	background-image: linear-gradient(var(--diff-add) 0 0);
 }
 [data-diff-row="remove"] {
-	background: color-mix(in srgb, var(--diff-remove) 14%, transparent);
+	background-color: color-mix(in srgb, var(--diff-remove) 14%, transparent);
+	background-image: repeating-linear-gradient(-45deg, var(--diff-remove) 0 1.5px, transparent 1.5px 3px);
 }
-[data-diff-row="add"] > .diff-edge {
-	background: var(--diff-add);
+html[data-code-block-containment="on"] [data-diff-view]:not([data-wrap]) > [data-diff-chunk] {
+	content-visibility: auto;
+	contain-intrinsic-height: auto calc(var(--diff-lines) * 1.55em + var(--diff-spacing) * var(--spacing));
 }
-[data-diff-row="remove"] > .diff-edge {
-	background: repeating-linear-gradient(-45deg, var(--diff-remove) 0 1.5px, transparent 1.5px 3px);
+@media print {
+	[data-diff-chunk] {
+		content-visibility: visible !important;
+	}
+}
+.diff-widest {
+	height: 0;
+	overflow: clip;
+	visibility: hidden;
+}
+.diff-widest::before {
+	content: attr(data-text);
+	display: block;
+	padding-inline: calc(5px * var(--ui-space-scale, 1) + var(--diff-number)) calc(var(--spacing) * 3);
+	white-space: pre;
+}
+.diff-pair {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.diff-pair > :last-child {
+	border-inline-start: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+	background-clip: padding-box;
 }
 .diff-words-add {
 	background: color-mix(in srgb, var(--diff-add) 24%, transparent);
@@ -7905,6 +7969,16 @@ html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
     right var(--thread-composer-right, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius)),
     right bottom;
 }
+/* An unscrolled welcome has nothing to fade, and on WebKitGTK the mask costs two window-sized GPU surfaces.
+   Not in Compare, where one welcome pane flags the whole page. */
+html.tauri.render-linux[data-chat-welcome]:not([data-chat-compare]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not([data-thread-scrolled] *, .chat-full-view-dock *, .character-novel-dialogue *) {
+  mask-image: none;
+}
+/* The mask also hid the wallpaper from the blur of the glass in it, on every engine: keep it unblurred here too. */
+html.tauri.render-linux[data-glass][data-chat-welcome]:not([data-chat-compare]) :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not([data-thread-scrolled] *, .chat-full-view-dock *, .character-novel-dialogue *) :is(.unsloth-composer-surface, .glass-float-surface) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 /* Compare's model bars take the wash; the page-colour pane fade would read as a band. */
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .compare-pane-header {
   background: color-mix(in srgb, var(--background) calc((1 - var(--wallpaper-safe, 0)) * (1 - .65 * var(--wallpaper-conversation, 0)) * 100%), transparent);
@@ -8085,6 +8159,7 @@ html[data-glass] {
   --glass-composer-fill: color-mix(in srgb, var(--background), var(--foreground) max(var(--glass-shade, 0%), var(--glass-pane-tone)));
 }
 html[data-glass][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::before,
+html[data-glass][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::after,
 html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-inner"],
 html[data-glass="macos"] [data-slot="sidebar-inner"] {
   background-color: color-mix(in srgb, var(--glass-sidebar-fill) min(96%, calc(max(var(--glass-tint), var(--glass-pane-floor)) * var(--glass-opacity, 1))), transparent);
@@ -8220,6 +8295,7 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
   background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-pane-floor)) + 9%) * var(--glass-opacity, 1))), transparent);
 }
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::before,
+html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::after,
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-inner"],
 html[data-glass="frosted"] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] :is(.unsloth-composer-surface, .unsloth-files-panel),
 html[data-glass="frosted"] .wallpaper-preview-composer,
@@ -8286,6 +8362,7 @@ html[data-glass^="liquid"][data-glass-layers] :is(.unsloth-composer-surface, .un
   }
 }
 html[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::before,
+html[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::after,
 html[data-glass^="liquid"][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-inner"] {
   background-image: var(--glass-sheen);
   /* No inner glow: it read as a shadow around the scrollbar. */
@@ -8340,6 +8417,43 @@ html.tauri.render-linux.webkit-legacy-compositor[data-glass][data-chat-wallpaper
   background-color: color-mix(in srgb, var(--glass-sidebar-fill) min(96%, calc(max(var(--glass-tint), var(--glass-pane-floor)) * var(--glass-opacity, 1))), transparent);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+/* WebKitGTK 2.54+ holds GPU surfaces for a glass box's full size, masked or not, so the sheet is cut in two: ::before
+   takes the column, the corner and the start of the caption, ::after the rest. A blur stops at its box, so the cut
+   sits past the reach of the panel's left edge and ::before blurs on past it, trimmed by clip-path (a mask holds a
+   surface of its own). ::after must not overlap: it would blur ::before's tint into its own. One sheet while Run
+   settings is docked, and under a lens, which is drawn on the frame. */
+html.tauri.render-linux:not(.webkit-legacy-compositor)[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-container"][data-windows-glass-frame]:not([data-glass-lens-host], [data-run-settings-docked]) {
+  --glass-cut: round(up, calc(var(--sidebar-width) + var(--radius-md) + var(--glass-blur) * 2), 4px);
+  --glass-sheet: calc(var(--glass-cut) + var(--glass-blur) * 1.5);
+}
+/* Transparent has no blur, so its sheet stays whole and only trades the mask for clip-path. */
+html.tauri.render-linux:not(.webkit-legacy-compositor):is([data-glass], [data-glass-clear])[data-chat-wallpaper-workspace-ready] [data-slot="sidebar-container"][data-windows-glass-frame]:not([data-glass-lens-host], [data-run-settings-docked])::before {
+  width: var(--glass-sheet, 100vw);
+  mask: none;
+  clip-path: shape(
+    from 0 0,
+    hline to var(--glass-cut, 100%),
+    vline to var(--studio-custom-titlebar-height),
+    hline to calc(var(--sidebar-width) + var(--radius-md)),
+    arc to var(--sidebar-width) calc(var(--studio-custom-titlebar-height) + var(--radius-md)) of var(--radius-md) ccw,
+    vline to 100%,
+    hline to 0,
+    close
+  );
+}
+html.tauri.render-linux:not(.webkit-legacy-compositor)[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-container"][data-windows-glass-frame]:not([data-glass-lens-host], [data-run-settings-docked])::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 0 auto auto var(--glass-cut);
+  width: calc(100vw - var(--glass-cut));
+  height: calc(var(--studio-custom-titlebar-height) + var(--glass-blur) * 2);
+  background-attachment: fixed;
+  box-shadow: none;
+  pointer-events: none;
+  /* From the top: WebKit rounds the box's height, so an inset from the bottom half covers the caption's last row. */
+  clip-path: polygon(0 0, 100% 0, 100% var(--studio-custom-titlebar-height), 0 var(--studio-custom-titlebar-height));
 }
 html[data-glass^="liquid"] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] :is(.unsloth-composer-surface, .unsloth-files-panel),
 html[data-glass^="liquid"] .wallpaper-preview-composer {
@@ -9671,6 +9785,7 @@ html[data-glass][data-glass-motion] [data-settings-main-scroll] {
    search the subtree of every element whose data-state changes (the sidebar, collapsibles in the chat). */
 html:is([data-glass],[data-glass-clear])[data-glass-motion] [data-glass-moving],
 html:is([data-glass],[data-glass-clear])[data-glass-motion] [data-glass-moving]::before,
+html:is([data-glass],[data-glass-clear])[data-glass-motion] [data-windows-glass-frame][data-glass-moving]::after,
 html:is([data-glass],[data-glass-clear])[data-glass-motion] [data-glass-moving] .sticky,
 html:is([data-glass],[data-glass-clear])[data-glass-motion] [data-glass-moving] .composer-run-settings :is([data-config-header-row], [data-pinned-footer])::before,
 html:is([data-glass],[data-glass-clear])[data-glass-motion] [data-slot$="-content"][data-state="closed"],
@@ -9684,7 +9799,8 @@ html:is([data-glass],[data-glass-clear])[data-glass-motion] [data-slot$="-conten
   transition: none !important;
 }
 html[data-glass][data-glass-motion][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-inner"][data-glass-moving],
-html[data-glass][data-glass-motion][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame][data-glass-moving]::before {
+html[data-glass][data-glass-motion][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame][data-glass-moving]::before,
+html[data-glass][data-glass-motion][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame][data-glass-moving]::after {
   background-color: color-mix(in srgb, var(--glass-sidebar-fill) 96%, transparent) !important;
 }
 html[data-glass][data-glass-motion] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] :is(.unsloth-composer-surface, .unsloth-files-panel)[data-glass-moving],
@@ -9784,7 +9900,8 @@ html[data-glass][data-glass-menus].webkit-no-compositing :is(.tooltip-compact, .
    (the composer repaints with each scrolled frame): about as much as the rest of a frame. Plain there,
    on every surface that takes the grain, the pinned sidebar's shared title bar frame included. */
 html[data-glass="frosted"][data-glass-cpu] :is([data-slot="sidebar-inner"], .unsloth-composer-surface, .unsloth-files-panel, .wallpaper-preview-composer, .toast-surface, .glass-card),
-html[data-glass="frosted"][data-glass-cpu] [data-windows-glass-frame]::before {
+html[data-glass="frosted"][data-glass-cpu] [data-windows-glass-frame]::before,
+html[data-glass="frosted"][data-glass-cpu] [data-windows-glass-frame]::after {
   background-image: none !important;
 }
 /* Liquid 3D's wide inner glows and lifts are blurred box-shadows, which WebKitGTK re-rasterises on the

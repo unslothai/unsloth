@@ -3,13 +3,24 @@
 
 from contextvars import ContextVar
 import json
+import os
 import re
 import sqlite3
 import time
 from storage import studio_db
 
-MAX_BYTES = 2048
+DEFAULT_MAX_BYTES = 16 * 1024
+_MAX_BYTES_ENV = "UNSLOTH_STUDIO_MEMORY_MAX_BYTES"
+_MAX_BYTES_LIMIT = 1024 * 1024
 _snapshot = ContextVar("chat_memory_snapshot", default = None)
+
+
+def max_bytes():
+    try:
+        value = int(os.environ.get(_MAX_BYTES_ENV, "").strip())
+    except ValueError:
+        return DEFAULT_MAX_BYTES
+    return min(value, _MAX_BYTES_LIMIT) if value > 0 else DEFAULT_MAX_BYTES
 
 
 def enabled():
@@ -74,7 +85,7 @@ def read(project_id = None):
             revision = row["revision"] if row else 0,
             entries = entries,
             used_bytes = size(entries),
-            max_bytes = MAX_BYTES,
+            max_bytes = max_bytes(),
         )
     finally:
         conn.close()
@@ -113,6 +124,7 @@ def update(
         entries = json.loads(row["entries"]) if row else {}
         if revision != current:
             raise ValueError("Memory changed. Read the latest memory before editing again.")
+        previous_size = size(entries)
         if value is None:
             if key not in entries:
                 return current
@@ -122,7 +134,8 @@ def update(
             if key in entries and entries[key]["value"] == value:
                 return current
             entries[key] = dict(value = value, updated_at = time.time_ns(), source_thread_id = thread_id)
-        if size(entries) > MAX_BYTES:
+        # A store over a lowered cap can still shrink.
+        if size(entries) > max(max_bytes(), previous_size):
             raise ValueError("Memory is full. Shorten or remove an existing memory.")
         conn.execute(
             "INSERT INTO learned_memory VALUES (?,?,?,?) ON CONFLICT(scope) DO UPDATE SET revision=excluded.revision, entries=excluded.entries",

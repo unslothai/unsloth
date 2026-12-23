@@ -71,18 +71,38 @@ export function changedWords(
 
 const MAX_LOOKAHEAD = 8;
 
-export function wordRanges(rows: readonly DiffRow[]): Map<number, WordRange[]> {
+export function wordRanges(
+  rows: readonly DiffRow[],
+): (index: number) => readonly WordRange[] | undefined {
+  type Run = { old: number; added: number; next: number; end: number };
   const found = new Map<number, WordRange[]>();
-  let at = 0;
-  while (at < rows.length) {
-    const start = at;
+  const runs: Run[] = [];
+  for (let at = 0; at < rows.length; ) {
+    const old = at;
     while (rows[at]?.kind === "remove") at++;
     const added = at;
     while (rows[at]?.kind === "add") at++;
-    let next = added;
-    for (let old = start; old < added; old++) {
-      const last = Math.min(at, next + MAX_LOOKAHEAD);
-      for (let candidate = next; candidate < last; candidate++) {
+    if (old < added && added < at)
+      runs.push({ old, added, next: added, end: at });
+    if (at === old) at++;
+  }
+  return (index) => {
+    let [low, high] = [0, runs.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if ((runs[middle] as Run).end <= index) low = middle + 1;
+      else high = middle;
+    }
+    const run = runs[low];
+    while (
+      run &&
+      run.old < run.added &&
+      ((run.old <= index && index < run.added) ||
+        (run.added <= index && run.next <= index))
+    ) {
+      const old = run.old++;
+      const last = Math.min(run.end, run.next + MAX_LOOKAHEAD);
+      for (let candidate = run.next; candidate < last; candidate++) {
         const words = changedWords(
           rows[old]?.text ?? "",
           rows[candidate]?.text ?? "",
@@ -90,13 +110,12 @@ export function wordRanges(rows: readonly DiffRow[]): Map<number, WordRange[]> {
         if (!words) continue;
         found.set(old, words.before);
         found.set(candidate, words.after);
-        next = candidate + 1;
+        run.next = candidate + 1;
         break;
       }
     }
-    if (at === start) at++;
-  }
-  return found;
+    return found.get(index);
+  };
 }
 
 export function markedPieces<T extends { content: string }>(

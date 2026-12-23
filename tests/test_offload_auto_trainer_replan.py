@@ -4,12 +4,22 @@
 """offload_layers = "auto" re-planned at Trainer init for the real batch size; helpers extracted
 from _utils.py with ast, so no GPU or model is needed."""
 
-import ast, inspect, os, types, weakref
+import ast, inspect, os, re, types, weakref
+
+import numpy as np
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
 NAMES = (
     "_training_reserve_bytes",
+    "_outgrows_load_plan",
+    "_drop_layer_int8",
+    "_trainer_evaluates",
+    "_rows_with_eval",
+    "_tokenized_row_lengths",
+    "_known_row_tokens",
+    "_grow_auto_swap",
+    "_note_auto_replan",
     "_gguf_planner_view",
     "_auto_block_swap_indices",
     "install_block_swap",
@@ -28,7 +38,7 @@ NAMES = (
     "_auto_offload_host_bytes",
     "_auto_offload_too_big_message",
     "AutoOffloadDoesNotFit",
-    "_reserve_is_measured",
+    "_step_cannot_fit",
     "_trainer_batch",
     "_promote_disk_layers_for_trainer",
     "_trainer_optim_name",
@@ -56,7 +66,6 @@ def _load(
     left = 0,
     host_budget = None,
     disk_tier = False,
-    measured = True,
 ):
     """`free`: bytes the card has; the fake reserve is `per_row` per batch row and every swapped
     layer frees 1 GiB, so the planner picks ceil((reserve - free) / 1 GiB) layers."""
@@ -97,14 +106,6 @@ def _load(
         state.estimates.append((seq_len, batch_size))
         state.extras.append(extra_bytes)
         return batch_size * per_row
-
-    def old_estimate(
-        config,
-        seq_len,
-        batch_size = 1,
-        extra_bytes = 0,
-    ):
-        return estimate(config, seq_len, batch_size, extra_bytes)
 
     def auto(layers, reserve, depth):
         if pick is not None:
@@ -171,11 +172,16 @@ def _load(
         "_new_block_swap": lambda layers, n, depth, placement: FakeSwap(
             layers, n, depth, placement
         ),
-        "estimate_training_reserve_bytes": estimate if measured else old_estimate,
+        "training_step_bytes": None,
+        "_STEP_SURELY_TAKES": 0.85,
+        "_MEDIA_COLUMN": re.compile("image|pixel|video|audio|input_features"),
+        "np": np,
+        "estimate_training_reserve_bytes": estimate,
         "host_offload_budget_bytes": None if host_budget is None else (lambda: host_budget),
         "_block_swap_swappable": None,
         "disk_tier_reason": lambda: None if disk_tier else "UNSLOTH_OFFLOAD_DISK=0",
         "inspect": inspect,
+        "re": re,
         "usable_cuda_bytes": lambda device: state.free_by.get(device, state.free),
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
         "EXPERT_LORA_NOTE_ATTR": "_unsloth_auto_offload_expert_lora_note",
@@ -185,7 +191,11 @@ def _load(
         exec(ast.get_source_segment(SRC, node), ns)
     ns["_layer_devices"] = lambda layers: set(state.layer_devices)
     exec("_REPLAN_FAILED_PRINTED = False", ns)
-    exec('_PAIRED_FORWARD_TRAINERS = ("DPOTrainer", "ORPOTrainer", "CPOTrainer")', ns)
+    exec(
+        '_PAIRED_FORWARD_TRAINERS = ("DPOTrainer", "ORPOTrainer", "CPOTrainer", "RewardTrainer")',
+        ns,
+    )
+    exec('_MULTI_FORWARD_TRAINERS = ("GRPOTrainer", "RLOOTrainer", "OnlineDPOTrainer")', ns)
     return ns, state
 
 
@@ -632,17 +642,26 @@ def test_trainable_state_uses_the_optimizer():
     assert state.extras[-2:] == [1000 * (4 + 2), 1000 * (4 + 12)]
 
 
+def _full_rows(ns):
+    """Every row is known to be max_seq_length long, and a step takes 1 GiB per row."""
+    ns["_known_row_tokens"] = lambda trainer, rows, seq_len: (seq_len, seq_len)
+    ns["training_step_bytes"] = lambda config, seq_len, batch_size, extra_bytes: batch_size * GIB
+    estimate = ns["estimate_training_reserve_bytes"]
+    ns["estimate_training_reserve_bytes"] = lambda *a, known_batch = False, **kw: estimate(*a, **kw)
+
+
 def test_trainer_batch_that_no_plan_fits_fails_fast():
     import pytest
 
-    ns, state = _load(free = 2 * GIB, pick = [5, 6, 7], left = 3 * GIB)
+    ns, state = _load(free = 2 * GIB, pick = [5, 6, 7], left = 6 * GIB)
+    _full_rows(ns)
     with pytest.raises(ns["AutoOffloadDoesNotFit"]) as err:
         model = _Model()
         model._unsloth_offload_layers_auto = 2
         ns["_replan_auto_offload_safely"](_trainer(model, batch_size = 32))
     msg = str(err.value)
     assert "per_device_train_batch_size = 32" in msg and "Lower per_device_train_batch_size" in msg
-    assert "32.00 GiB" in msg and "29.00 GiB is free" in msg
+    assert "32.00 GiB" in msg and "26.00 GiB is free" in msg
 
 
 def test_load_time_shortfall_only_warns(capsys):
@@ -665,6 +684,10 @@ def test_host_ram_too_small_fails_fast_for_the_trainer():
     ns, state = _load(free = 1 * GIB, pick = [5, 6, 7], host_budget = 2 * GIB)
     model = _weighted_model()
     model._unsloth_offload_layers_auto = 2
+    # Row lengths not known: nothing is swapped and training starts.
+    ns["_replan_auto_offload_safely"](_trainer(model, batch_size = 16))
+    assert not state.swaps
+    _full_rows(ns)
     with pytest.raises(ns["AutoOffloadDoesNotFit"], match = "host RAM"):
         ns["_replan_auto_offload_safely"](_trainer(model, batch_size = 16))
 
@@ -684,12 +707,12 @@ def test_host_ram_too_small_is_left_to_the_disk_tier():
     ns["_replan_auto_offload_safely"](_trainer(model, batch_size = 16))
 
 
-def test_older_zoo_reserve_only_warns_for_the_trainer(capsys):
-    ns, state = _load(free = 2 * GIB, pick = [5, 6, 7], left = 3 * GIB, measured = False)
+def test_older_zoo_only_warns_for_the_trainer(capsys):
+    ns, state = _load(free = 2 * GIB, pick = [5, 6, 7], left = 6 * GIB)
     model = _Model()
     model._unsloth_offload_layers_auto = 2
     ns["_replan_auto_offload_safely"](_trainer(model, batch_size = 32))
-    assert "still 3.00 GiB short" in capsys.readouterr().out
+    assert "still 6.00 GiB short" in capsys.readouterr().out
 
 
 def test_host_ram_is_checked_against_the_plan_after_the_embedding_moves():

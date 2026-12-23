@@ -627,6 +627,8 @@ const MAX_NATIVE_OPEN_DOCUMENT_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_NATIVE_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 // Mirrors rawLimitFor in reference-budget.ts; each caller still enforces its own tighter limit.
 const MAX_NATIVE_VIDEO_BYTES: u64 = 75_497_280;
+// Past the composer's own audio limit, so it can offer a transcript instead of failing the read.
+const MAX_NATIVE_AUDIO_BYTES: u64 = MAX_NATIVE_VIDEO_BYTES;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -793,6 +795,8 @@ fn read_attachment_payload(entry: &NativePathEntry) -> Result<NativeAttachmentFi
         MAX_NATIVE_IMAGE_BYTES
     } else if mime_type.starts_with("video/") {
         MAX_NATIVE_VIDEO_BYTES
+    } else if mime_type.starts_with("audio/") {
+        MAX_NATIVE_AUDIO_BYTES
     } else if crate::native_path_policy::is_server_document_attachment(path)
         || mime_type.starts_with("application/vnd.oasis.opendocument.")
         || mime_type.starts_with("application/vnd.openxmlformats-officedocument.")
@@ -856,7 +860,7 @@ fn read_attachment_payload(entry: &NativePathEntry) -> Result<NativeAttachmentFi
         return Err("Attachment is unavailable or too large.".to_string());
     }
     // Reapply the audio cap once a provisional 3GP is identified as audio-only.
-    if mime_type.starts_with("audio/") && bytes.len() as u64 > MAX_NATIVE_ATTACHMENT_BYTES {
+    if mime_type.starts_with("audio/") && bytes.len() as u64 > MAX_NATIVE_AUDIO_BYTES {
         return Err("Attachment is unavailable or too large.".to_string());
     }
     let name = path
@@ -1003,7 +1007,7 @@ mod tests {
     fn audio_only_3gp_read_reapplies_the_audio_cap() {
         let path = temp_path("oversized-recording").with_extension("3gp");
         let mut raw = three_gp_with_tracks(&[*b"soun"]);
-        raw.resize(MAX_NATIVE_ATTACHMENT_BYTES as usize + 1, 0);
+        raw.resize(MAX_NATIVE_AUDIO_BYTES as usize + 1, 0);
         fs::write(&path, raw).unwrap();
         let (_state, entry) = attachment_entry(&path);
         let Err(error) = read_attachment_payload(&entry) else {
@@ -1292,7 +1296,7 @@ mod tests {
     #[test]
     fn audio_read_refuses_more_than_the_audio_cap() {
         let path = temp_path("huge").with_extension("wav");
-        fs::write(&path, vec![0u8; MAX_NATIVE_ATTACHMENT_BYTES as usize + 1]).unwrap();
+        fs::write(&path, vec![0u8; MAX_NATIVE_AUDIO_BYTES as usize + 1]).unwrap();
         let (_state, entry) = attachment_entry(&path);
         let Err(err) = read_attachment_payload(&entry) else {
             panic!("expected the read to be refused");

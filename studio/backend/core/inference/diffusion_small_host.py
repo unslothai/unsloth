@@ -776,7 +776,11 @@ def torch_dtype_map(decision: SmallHostDecision, compute_dtype: Any) -> Any:
 INT8_ACT_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_INT8_ACT"
 # Measured on a T4 (LPIPS inside the fp32-vs-bf16 spread). qwen-image-edit shares the DiT: 2.03x per step, same
 # LPIPS distance to the bf16 reference as weight-only int8.
-INT8_ACT_FAMILIES = frozenset({"qwen-image", "qwen-image-edit"})
+INT8_ACT_FAMILIES = frozenset({"qwen-image", "qwen-image-edit", "krea-2"})
+# Activations too outlier-heavy for a plain W8A8: ConvRot (block Hadamard) on weights and inputs.
+INT8_ACT_ROTATED_FAMILIES = frozenset({"krea-2"})
+# Prompt layers that stay weight-only: they run once per image, and int8 inputs there added most of the error.
+INT8_ACT_WEIGHT_ONLY: dict[str, tuple[str, ...]] = {"krea-2": ("text_fusion.", "txt_in.")}
 # torch._int_mm: rows M > 16, K and N multiples of 8.
 _INT8_ACT_MIN_ROWS = 17
 _INT8_ACT_ALIGN = 8
@@ -794,6 +798,37 @@ def int8_act_family(fam: Any) -> bool:
         return False
     name = str(getattr(fam, "name", fam) or "").strip().lower()
     return name in INT8_ACT_FAMILIES
+
+
+def int8_act_rot_group(fam: Any) -> int:
+    """ConvRot group for ``fam``'s small-host W8A8 build, 0 = unrotated."""
+    from .diffusion_convrot import DEFAULT_CONVROT_GROUPSIZE
+
+    name = str(getattr(fam, "name", fam) or "").strip().lower()
+    return DEFAULT_CONVROT_GROUPSIZE if name in INT8_ACT_ROTATED_FAMILIES else 0
+
+
+def int8_act_weight_only(fam: Any) -> tuple[str, ...]:
+    """Name prefixes of the Linears ``fam``'s W8A8 build keeps weight-only."""
+    return INT8_ACT_WEIGHT_ONLY.get(str(getattr(fam, "name", fam) or "").strip().lower(), ())
+
+
+def _rotate_rows(x2: Any, group: int) -> Any:
+    """``rotate_convrot_activation`` for ``[M, K]`` rows. H is a Kronecker power of H4, so group 256 goes through two
+    16x16 products."""
+    from .diffusion_convrot import (
+        build_convrot_hadamard,
+        is_power_of_four,
+        rotate_convrot_activation,
+    )
+
+    root = int(round(group**0.5))
+    if root * root != group or not is_power_of_four(root):
+        h = build_convrot_hadamard(group, device = x2.device, dtype = x2.dtype)
+        return rotate_convrot_activation(x2, h, group)
+    h = build_convrot_hadamard(root, device = x2.device, dtype = x2.dtype)
+    y = x2.reshape(-1, root) @ h
+    return (h @ y.reshape(-1, root, root)).reshape(x2.shape)
 
 
 def int8_act_counts() -> dict[str, int]:
@@ -836,10 +871,14 @@ def enable_int8_act_(module: Any) -> int:
     if int8_act_disabled() or _INT8_CLS is None:
         return 0
     count = 0
-    for sub in module.modules():
-        if isinstance(sub, _INT8_CLS):
-            sub.act_int8 = True
-            count += 1
+    linears = [sub for sub in module.modules() if isinstance(sub, _INT8_CLS)]
+    # a rotated build leaves some Linears weight-only on purpose
+    rotated = any(sub.rot_group for sub in linears)
+    for sub in linears:
+        if rotated and not sub.rot_group:
+            continue
+        sub.act_int8 = True
+        count += 1
     return count
 
 
@@ -850,9 +889,18 @@ def _int8_linear_class():
     class Int8WeightLinear(torch.nn.Module):
         """Linear with int8 per-output-channel weights, dequantised to the input dtype for each forward.
 
-        ``act_int8``: eligible float32 CUDA calls quantise activations per row and run ``torch._int_mm`` instead."""
+        ``act_int8``: eligible float32 CUDA calls quantise activations per row and run ``torch._int_mm`` instead.
+        ``rot_group``: the codes are ConvRot-rotated, so every call rotates its input first."""
 
-        def __init__(self, qweight, scale, bias, in_features: int, out_features: int):
+        def __init__(
+            self,
+            qweight,
+            scale,
+            bias,
+            in_features: int,
+            out_features: int,
+            rot_group: int = 0,
+        ):
             super().__init__()
             self.in_features = in_features
             self.out_features = out_features
@@ -860,6 +908,7 @@ def _int8_linear_class():
             self.scale = torch.nn.Parameter(scale, requires_grad = False)
             self.bias = None if bias is None else torch.nn.Parameter(bias, requires_grad = False)
             self.act_int8 = False
+            self.rot_group = int(rot_group)
 
         def _int8_act_ok(self, x) -> bool:
             if not self.act_int8 or x.dtype is not torch.float32 or not x.is_cuda:
@@ -872,6 +921,8 @@ def _int8_linear_class():
 
         def _forward_int8_act(self, x):
             x2 = x.reshape(-1, self.in_features)
+            if self.rot_group:
+                x2 = _rotate_rows(x2, self.rot_group)
             xs = torch.linalg.vector_norm(x2, ord = float("inf"), dim = 1, keepdim = True)
             xs = xs.clamp_min_(1e-12).div_(127.0)
             xq = torch.div(x2, xs).round_().clamp_(-127, 127).to(torch.int8)
@@ -890,6 +941,8 @@ def _int8_linear_class():
                 return self._forward_int8_act(x)
             if self.act_int8 and count:
                 _INT8_ACT_COUNTS["dequant"] += 1
+            if self.rot_group:
+                x = _rotate_rows(x.reshape(-1, self.in_features), self.rot_group).reshape(x.shape)
             scale = self.scale
             if scale.dtype == x.dtype:
                 # int8 * float promotes: cast + scale in one pass, bit-identical (int8 -> fp16/fp32 is exact).
@@ -899,7 +952,8 @@ def _int8_linear_class():
             return F.linear(x, w, None if self.bias is None else self.bias.to(x.dtype))
 
         def extra_repr(self) -> str:
-            return f"in_features={self.in_features}, out_features={self.out_features}, int8 weight"
+            rot = f", ConvRot g{self.rot_group}" if self.rot_group else ""
+            return f"in_features={self.in_features}, out_features={self.out_features}, int8 weight{rot}"
 
     return Int8WeightLinear
 
@@ -923,11 +977,15 @@ def quantize_int8_weight_(
     act_int8: bool = False,
     spill_dir: Any = None,
     stored_dtype: Any = None,
+    rot_group: int = 0,
+    weight_only: tuple[str, ...] = (),
 ) -> dict[str, int]:
     """Replace every large ``nn.Linear`` with per-row int8 weights in place, one Linear at a time (quantised on
     ``work_device``, stored on ``keep_device``); everything else casts to ``compute_dtype``. ``act_int8`` lets the
-    new Linears run W8A8 where ``Int8WeightLinear`` allows it. ``spill_dir``: int8 weights go to an ``Int8Spill``
-    there (same bytes, file-backed). ``stored_dtype`` float32: float32 parameters convert too."""
+    new Linears run W8A8 where ``Int8WeightLinear`` allows it. ``rot_group``: with ``act_int8``, Linears the group
+    tiles are ConvRot-rotated and the others stay weight-only, as do names that start with a ``weight_only`` prefix.
+    ``spill_dir``: int8 weights go to an ``Int8Spill`` there (same bytes, file-backed). ``stored_dtype`` float32:
+    float32 parameters convert too."""
     import torch
 
     sources = _source_dtypes(stored_dtype)
@@ -950,8 +1008,14 @@ def quantize_int8_weight_(
             continue
         with torch.no_grad():
             w = lin.weight.detach().to(work, non_blocking = False).float()
-            scale = w.abs().amax(dim = 1, keepdim = True).clamp_min(1e-12) / 127.0
-            q = torch.round(w / scale).clamp_(-127, 127).to(torch.int8)
+            tiled = lin.in_features % rot_group == 0 if rot_group else False
+            rot = rot_group if act_int8 and tiled and not name.startswith(weight_only) else 0
+            if rot:
+                from .diffusion_convrot import quantize_convrot_int8_weight
+                q, scale = quantize_convrot_int8_weight(w, rot)
+            else:
+                scale = w.abs().amax(dim = 1, keepdim = True).clamp_min(1e-12) / 127.0
+                q = torch.round(w / scale).clamp_(-127, 127).to(torch.int8)
             bias = None if lin.bias is None else lin.bias.detach().to(keep, compute_dtype)
             new = cls(
                 q.to(keep) if spill is None else spill.store(q),
@@ -959,8 +1023,10 @@ def quantize_int8_weight_(
                 bias,
                 lin.in_features,
                 lin.out_features,
+                rot,
             )
-            new.act_int8 = bool(act_int8)
+            new.act_int8 = bool(act_int8) and (bool(rot) or not rot_group)
+            stats["rotated"] = stats.get("rotated", 0) + bool(rot)
             del w, q, scale
         parent_name, _, attr = name.rpartition(".")
         parent = module.get_submodule(parent_name) if parent_name else module
