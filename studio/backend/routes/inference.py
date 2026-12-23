@@ -53851,8 +53851,19 @@ async def anthropic_messages(
                 "supported. Send them in separate requests."
             ),
         )
-    from state.tool_policy import get_tool_policy, tools_off_message
+    from state.tool_policy import (
+        allow_web_search_for_request,
+        get_tool_policy,
+        tools_off_message,
+    )
 
+    if (
+        requested_studio_tools == {"web_search"}
+        and not _has_client_tool
+        and payload.enable_tools is None
+        and payload.enabled_tools is None
+    ):
+        allow_web_search_for_request()
     # A plain reply would pose as the tool output.
     if (
         requested_studio_tools
