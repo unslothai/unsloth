@@ -225,12 +225,18 @@ for (const [label, refusal, expected, overrides] of [
 }
 
 test("a character with its own model takes an image the loaded model would refuse", async (t) => {
-  installReader(t);
+  const reads = installReader(t);
   const { add, errors } = adapter({
     chatModelLoaded: () => true,
     characterModelAnswers: () => true,
     getImageInputUnavailableReason: () => "No vision",
   });
   assert.equal((await nextAttachment(add)).status.type, "running");
+  const ready = nextAttachment(add);
+  const [reader] = reads;
+  assert.ok(reader);
+  reader.readyState = 2;
+  reader.onload();
+  assert.equal((await ready).status.type, "requires-action");
   assert.deepEqual(errors, []);
 });
