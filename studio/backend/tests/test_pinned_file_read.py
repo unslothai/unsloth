@@ -21,6 +21,22 @@ pytestmark = pytest.mark.skipif(
 SIZE = 3 << 20
 
 
+def _pagemap_readable():
+    # Another test in the process may have cleared the dumpable flag.
+    try:
+        os.close(os.open("/proc/self/pagemap", os.O_RDONLY))
+        return True
+    except OSError:
+        return False
+
+
+def _use_smaps(made):
+    from core.inference.rocm_shared_mapping import _dirty_ranges
+    if made._pagemap is not None:
+        os.close(made._pagemap)
+    made._pagemap, made._dirty = None, _dirty_ranges()
+
+
 def _sha(tensor):
     raw = tensor.detach().contiguous().reshape(-1).view(torch.uint8)
     return hashlib.sha256(raw.numpy().tobytes()).hexdigest()
@@ -66,7 +82,7 @@ def test_every_weight_has_the_files_bytes(mapped, monkeypatch, smaps):
             else real(p, *a, **k),
         )
     made = pfr.PinnedFileReader(pfr._Pace((1,)))
-    assert (made._pagemap is None) is smaps
+    assert (made._pagemap is None) is (smaps or not _pagemap_readable())
     raw = mapped[0].read_bytes()
     for name, src in _weights(mapped[1]).items():
         dst = torch.empty_like(src)
@@ -88,9 +104,7 @@ def test_a_weight_that_was_changed_keeps_its_changes(mapped, monkeypatch, smaps)
     src[700, 5] ^= 1
     made = pfr.PinnedFileReader(pfr._Pace((1,)))
     if smaps:
-        from core.inference.rocm_shared_mapping import _dirty_ranges
-        os.close(made._pagemap)
-        made._pagemap, made._dirty = None, _dirty_ranges()
+        _use_smaps(made)
     assert made.fill(torch.empty_like(src), src) is False
     assert made.copy(src) is None
     made.close()
@@ -104,8 +118,7 @@ def test_a_weight_written_while_its_file_is_read_is_copied(mapped, monkeypatch, 
     src, real = _weights(mapped[1])["int8"], fast.read_exactly
     made = pfr.PinnedFileReader(pfr._Pace((1,)))
     if smaps:
-        os.close(made._pagemap)
-        made._pagemap, made._dirty = None, []
+        _use_smaps(made)
 
     def write_first(*args):
         src[700, 5] ^= 1
@@ -303,7 +316,8 @@ def test_the_background_pin_reads_the_file_and_keeps_the_bytes(mapped, monkeypat
     for name, p in params.items():
         assert _sha(p.data) == _sha(group.cpu_param_dict[p]) == want[name], name
         assert p.data.data_ptr() != weights[name].data_ptr(), name
-    read = sum(t.nbytes for t in weights.values()) - changed.nbytes
+    # smaps knows only that something in the mapping was written
+    read = sum(t.nbytes for t in weights.values()) - changed.nbytes if _pagemap_readable() else 0
     assert pinner.reader.read_bytes == read
     assert not pinner.reader._files
 
