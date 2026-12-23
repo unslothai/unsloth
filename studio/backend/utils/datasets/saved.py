@@ -12,11 +12,12 @@ def load_saved_dataset(path):
         return None
     _require_manifest_inside(path)
     from datasets import DatasetDict, load_from_disk
+    from utils.datasets.cache_safe import with_preparation_version
 
     dataset = load_from_disk(str(path))
     if isinstance(dataset, DatasetDict):
         dataset = dataset["train"] if "train" in dataset else next(iter(dataset.values()))
-    return dataset
+    return with_preparation_version(dataset)
 
 
 def _is_saved_dataset(path: Path) -> bool:

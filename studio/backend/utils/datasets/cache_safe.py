@@ -13,6 +13,19 @@ logger = logging.getLogger(__name__)
 
 _WINDOWS_SYMLINK_PRIVILEGE_ERROR = 1314
 
+# Raise this in any change that prepares the same training data into different rows. datasets hashes a map
+# function but not the helpers it imports, so it would keep serving the rows the old code prepared.
+PREPARATION_VERSION = 1
+
+
+def with_preparation_version(dataset):
+    """Every map and filter result is cached under a name derived from this key. Apply once per load."""
+    fingerprint = getattr(dataset, "_fingerprint", None)
+    if isinstance(fingerprint, str):
+        from datasets.fingerprint import Hasher
+        dataset._fingerprint = Hasher.hash((fingerprint, "studio_preparation", PREPARATION_VERSION))
+    return dataset
+
 
 def _is_native_windows() -> bool:
     return os.name == "nt"
@@ -69,6 +82,10 @@ def studio_datasets_cache() -> str:
 
 def load_dataset_cache_safe(*args, **kwargs):
     """Load a dataset with narrow retries for known cache permission and JSON schema failures."""
+    return with_preparation_version(_load_dataset(*args, **kwargs))
+
+
+def _load_dataset(*args, **kwargs):
     from datasets import load_dataset
 
     # datasets is in sys.modules exactly now.

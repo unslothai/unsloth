@@ -104,12 +104,16 @@ def _rows(files):
 def json_rows_dataset(files, cache_dir = None):
     """Every row of ``files`` as parsed by ``json``, so strings stay strings; None if no schema fits."""
     from datasets import Dataset
+    from utils.datasets.cache_safe import PREPARATION_VERSION
 
     features = json_rows_features(files)
     if features is None:
         return None
-    # Size and mtime key the cache, so an edited file is reread.
-    stats = [(str(path), os.stat(path).st_size, os.stat(path).st_mtime_ns) for path in files]
+    # These key the cache, so an edited file or a raised version is reread.
+    stats = [
+        (str(path), os.stat(path).st_size, os.stat(path).st_mtime_ns, PREPARATION_VERSION)
+        for path in files
+    ]
     return Dataset.from_generator(
         _rows,
         features = features,
