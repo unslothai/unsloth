@@ -143,6 +143,7 @@ from hub.utils.hf_tokens import (
     hf_token_rejected_hint,
     is_rejected_credential_error,
 )
+from core.inference import auto_one_card as _one_card
 from core.inference.auto_tensor_split import (
     AUTO_TENSOR_SPLIT_ENV,
     auto_tensor_split_reason,
@@ -590,9 +591,6 @@ from core.inference.tool_call_parser import (
     promotable_gemma_call_pos,
     TOOL_XML_SIGNALS as _SHARED_TOOL_XML_SIGNALS,
     StreamingMarkupStripper as _StreamingMarkupStripper,
-    RAG_MAX_SEARCHES_PER_TURN,
-    RAG_SEARCH_CAP_NUDGE,
-    RAG_SEARCH_TOOLS,
     parse_tool_calls_from_text as _shared_parse_tool_calls_from_text,
     has_tool_signal,
     strip_leading_bare_json_call,
@@ -648,6 +646,7 @@ from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
+    RagSearchProgress,
     ToolLoopController,
     _reruns_after_new_work,
     append_deferred_nudges,
@@ -5597,6 +5596,64 @@ def _retry_failed_auto_tensor_split(load: Callable):
     return wrapped
 
 
+class _OneCardPlan(Exception):
+    """Plan again on ``card`` alone (None: today's plan); a plan keeping less than ``today`` is dropped."""
+
+    def __init__(self, card: Optional[int], chosen: int, today: _one_card.Plan):
+        super().__init__(card)
+        self.card, self.chosen, self.today = card, chosen, today
+        self.settled = card is None
+
+    def fallback(self) -> "_OneCardPlan":
+        return _OneCardPlan(
+            self.chosen if self.card != self.chosen else None, self.chosen, self.today
+        )
+
+    def settle(self, plan: Optional[_one_card.Plan]) -> None:
+        if not self.settled and (plan is None or not plan.keeps(self.today)):
+            raise self.fallback()
+        self.settled = True
+
+
+_ONE_CARD_PLAN = threading.local()
+
+
+def _plan_again_on_one_card(load: Callable):
+    """Slots, drafter, projector and KV type are chosen from every card's memory before the placement picks one card."""
+
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        # Held across the passes: no reload of another model lands between them.
+        with self._serial_load_lock:
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except Exception as exc:
+                        plan = getattr(_ONE_CARD_PLAN, "plan", None)
+                        if isinstance(exc, _OneCardPlan):
+                            plan = exc
+                        elif plan is None or plan.settled:
+                            raise
+                        else:
+                            logger.info("GPU %s cannot hold this launch alone: %s", plan.card, exc)
+                            plan = plan.fallback()
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info("Load cancelled while Auto planned one card")
+                            return False
+                        _ONE_CARD_PLAN.plan = plan
+            finally:
+                _ONE_CARD_PLAN.plan = None
+
+    return wrapped
+
+
 def _drafter_set_bytes(sizes: Mapping[str, int], name: str) -> int:
     """Total listed bytes of ``name``'s whole shard set (its own size when single)."""
     return (sizes.get(name, 0) or 0) + sum(
@@ -6848,7 +6905,7 @@ def _spec_draft_sampling_flags(
     extra_args: Optional[Sequence[str]],
     env: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
-    """``--spec-draft-sampling probabilistic`` for an MTP launch: at T > 0 the draft is sampled and
+    """``--spec-draft-sampling probabilistic`` for an MTP or DFlash2 launch: at T > 0 the draft is sampled and
     the target verifies it by rejection sampling, so its output distribution is unchanged and more
     drafts are accepted; T = 0 stays greedy inside llama-server. Never overrides a user choice."""
     env = os.environ if env is None else env
@@ -6866,6 +6923,28 @@ def _spec_draft_sampling_flags(
     except ValueError:
         return []  # a sampler flag with no value: leave the choice to llama-server's default
     return ["--spec-draft-sampling", "probabilistic"]
+
+
+_DFLASH_DRAFT_SAMPLING_ENV = "UNSLOTH_DFLASH_DRAFT_SAMPLING"
+# DFlash2 targets measured to keep more sampled drafts than first choices at their chat temperature (#25218).
+_DFLASH_SAMPLED_DRAFT_ARCHS = frozenset({"muse-glimmer"})
+
+
+def _dflash_samples_its_drafts(
+    arch: Optional[str],
+    path: Optional[str],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether a DFlash2 launch samples its drafts, as an MTP launch does. UNSLOTH_DFLASH_DRAFT_SAMPLING
+    =1 also samples them for a target that was not measured, =greedy keeps the drafter's first choice."""
+    env = os.environ if env is None else env
+    raw = str(env.get(_DFLASH_DRAFT_SAMPLING_ENV) or "").strip().lower()
+    if raw in ("greedy", "0", "off", "false"):
+        return False
+    if arch not in _DFLASH_SAMPLED_DRAFT_ARCHS and raw not in ("1", "on", "true", "probabilistic"):
+        return False
+    # The first DFlash was never measured, and Gemma 4's drafters lose with sampled drafts.
+    return arch != "gemma4" and _dflash2_draft_shape(path) is not None
 
 
 # On Metal each extra token the target checks costs real time, so an unsure draft is a loss.
@@ -8936,18 +9015,18 @@ _DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_SPILLED = 3
 _DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
-# Resident Muse: 7 beat 3 in CUDA measurements.
-_DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7, "rocm": 7}
+# Resident Muse: 7 beat 3 in CUDA and Strix Halo (ROCm) measurements; on Strix Halo (Vulkan) 3 won and is the fallback.
+_DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7, "rocm": 7, "apu": 7}
 _DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 # Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
 _DFLASH_NGRAM_CHAIN_ENV = "UNSLOTH_DFLASH_NGRAM_CHAIN"
 _DFLASH_NGRAM_CHAIN_DEFAULT_ARCHS = frozenset({"muse-glimmer"})
-_DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS = frozenset({"cuda", "rocm"})
+_DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS = frozenset({"cuda", "rocm", "apu", "amd-vulkan"})
 _DFLASH_NGRAM_CHAIN_MAX_CTX_CUT = 0.08
 # Muse's chain cost steps with context (RTX 5090, 4 slots, -ub 512, f16 KV): 271.57 MiB at 180224-195072, 71.17 at
 # 200192-232192, 0 at 568576-587776. The flat 64-row price is 217 MiB; contexts between the ranges take the largest.
-# ROCm: also 0 at 571904 (R9700, W6800).
+# ROCm: also 0 at 571904 (R9700, W6800). AMD Vulkan pays less (Strix Halo): 70 at 131072, else 0.
 _DFLASH_NGRAM_CHAIN_COST_ARCH = "muse-glimmer"
 _DFLASH_NGRAM_CHAIN_LOW_CTX_SCALE = 1.36
 _DFLASH_NGRAM_CHAIN_MID_CTX = (200_192, 232_192)
@@ -9009,7 +9088,7 @@ _AUTO_DFLASH_MAX_SPILL_RATIO = 1.25
 _AUTO_DFLASH_ONLY_DRAFTER_DEFAULT = True
 _AUTO_DFLASH_ONLY_DRAFTER_ENV = "UNSLOTH_AUTO_DFLASH_ONLY_DRAFTER"
 _AUTO_DFLASH_ONLY_DRAFTER_ARCHS = frozenset({"muse-glimmer"})
-_AUTO_DFLASH_ONLY_DRAFTER_BACKENDS = frozenset({"cuda", "rocm"})
+_AUTO_DFLASH_ONLY_DRAFTER_BACKENDS = frozenset({"cuda", "rocm", "apu", "amd-vulkan"})
 # Free VRAM beside the target before Auto fetches the sidecar: 2.5 GiB, so 16 GB cards do not fetch then drop it.
 _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES = 5 << 29
 
@@ -12252,6 +12331,8 @@ _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 # An Auto context may shrink for the resident micro-batch, keeping at least this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
+# Unified memory the raise leaves unused inside a Mac's budget.
+_METAL_MOE_UBATCH_SPARE_MIB = 1024
 # Pass-through flags and env twins that size the context: the user chose it, so the shrink leaves it alone.
 _CTX_OVERRIDE_FLAGS = frozenset({"-c", "--ctx-size", "-fitc", "--fit-ctx", "--kv-unified-per-slot"})
 _CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_UNIFIED_PER_SLOT")
@@ -13363,6 +13444,9 @@ _MOE_CPU_MISS_SWITCH_ENV = "UNSLOTH_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_MISS_ENV = "LLAMA_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_POOL_PROMOTE_ENV = "LLAMA_MOE_CPU_POOL_PROMOTE"
 _MOE_CPU_MISS_PROMOTE = "4"
+# Host rule below off for now: its wins are UD-Q4_K_XL on an older llama.cpp. On b13559 it costs time per step: UD-Q4_K_XL
+# +11-16% (RTX 5060 Ti), UD-IQ3_XXS +9-12% (RTX 3060 without a spare CPU) and +3-5% (RTX 5060 Ti).
+_MOE_CPU_MISS_AUTO = False
 # Measured only on 12 / 16 GB Linux cards (8 GB takes another plan).
 _MOE_CPU_MISS_MAX_LINK_GBPS = 16.0
 _MOE_CPU_MISS_MIN_PHYSICAL_CORES = 8
@@ -13809,8 +13893,7 @@ def _cuda_pin_env(
         added[_LLAMA_MOE_CPU_POOL_ENV] = "1"
     _cpu_miss_switch = _moe_switch(_MOE_CPU_MISS_SWITCH_ENV, switch_env)
     if (
-        (qwen4 or _cpu_miss_switch == "on")
-        and _cpu_miss_switch != "off"
+        (_cpu_miss_switch == "on" or (_MOE_CPU_MISS_AUTO and qwen4 and _cpu_miss_switch != "off"))
         and _argv_moe_cache_enabled(cmd)
         and _LLAMA_MOE_CPU_MISS_ENV not in env
         and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_MOE_CPU_MISS_ENV)
@@ -14674,6 +14757,31 @@ def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes)
     return lib_dir is not None and _lib_dir_matches(lib_dir, globs, re.compile(re.escape(marker)))
 
 
+# Each new kind of request takes VRAM for CUDA graphs that fit cannot count: at 512 a 12 GB Qwen4 MTP plan fell to 29 MiB free.
+# Plans that keep room for prompt groups gained nothing from more.
+def _cache_fit_target_argv(
+    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+) -> Optional[list[str]]:
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+    except ValueError:
+        return None
+    if (
+        arch not in _QWEN4_ARCHS
+        or not 0 < have <= _VRAM_FLOOR_RESERVE_MIB
+        or "draft-mtp" not in _accumulated_spec_types(cmd, env)
+        or "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB" in env
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    out = list(cmd)
+    at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+    out[at] = str(int(_LLAMA_FIT_TARGET_DEFAULT_MIB))
+    return out
+
+
 _GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
 _NEMOCHONK_ARCHS = frozenset({"nemochonk"})
 
@@ -14954,6 +15062,16 @@ def _cpu_repack_q51_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return LlamaCppBackend._get_gguf_size_bytes(model) <= avail_mib * 1024 * 1024
 
 
+def _spec_verifies_three_rows(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if not (_extra_args_requests_mtp(cmd, env) or _extra_args_requests_dspark(cmd, env)):
+        return False
+    depth = _extra_args_spec_draft_n_max(cmd)
+    if depth is None:
+        names = ("LLAMA_ARG_SPEC_DRAFT_N_MAX", "LLAMA_ARG_DRAFT_MAX")
+        return next((str(env[n]).strip() for n in names if env.get(n)), "") == "2"
+    return depth == 2
+
+
 def _moe_cache_on_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _moe_cache_on(cmd, env) and _extra_args_requests_mtp(cmd, env)
 
@@ -14979,6 +15097,9 @@ _KV_LEND_FREE_KEEP_MARKER = b"KV lend: a MoE cache of "
 _QWEN4_ARCHS = frozenset({"qwen4exp"})
 # unslothai/llama.cpp#796 with the LLAMA_KV_LEND_CARRY commit logs this when a growth refills the new MoE cache.
 _KV_LEND_CARRY_MARKER = b"carried into the new MoE cache"
+_KV_LEND_KEEP_ENV = "LLAMA_KV_LEND_KEEP"
+_KV_LEND_KEEP_MARKER = b"MoE cache kept (LLAMA_KV_LEND_KEEP)"
+_KV_LEND_KEEP_CELLS = 8192
 
 
 # llama.cpp's verdict on LLAMA_KV_LEND at context creation ("<func>: KV lend: on, ..." / "<func>: KV lend off: <reason>").
@@ -14999,6 +15120,10 @@ def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if raw is None:
         raw = env.get("LLAMA_ARG_CTX_SIZE")
     return int(str(raw or "0").strip()) >= 2 * _KV_LEND_CELLS
+
+
+def _kv_lend_keep_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return env.get(_KV_LEND_KEEP_ENV, "2").strip() not in ("", "0") and _kv_lend_launch(cmd, env)
 
 
 def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -15166,6 +15291,16 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         frozenset({"qwen35"}),
     ),
+    # MTP drafts of a dense Qwen read the frequent tokens' rows in place. The copy takes 394 MiB (Qwen3.8-27B): beside a long
+    # context on 24 GB cards b13559 leaves it out, every step reads the full head and takes 6% longer (RTX 3090, 4090).
+    _PinOptIn(
+        "LLAMA_MTP_DRAFT_HEAD_VIEW",
+        "UNSLOTH_MTP_DRAFT_HEAD_VIEW",
+        _LLAMA_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        when = _extra_args_requests_mtp,
+        gpu_only = True,
+    ),
     _PinOptIn(
         "LLAMA_SERVER_LM_TAIL_MERGE",
         "UNSLOTH_SERVER_LM_TAIL_MERGE",
@@ -15190,11 +15325,29 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
+    # Gemma 4 on 16 GB lends only if growth keeps the MoE cache: emptying it cost 1.4-3.8 s on a 32K prompt.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
         _LLAMA_LIB_GLOBS,
-        _GEMMA4_ARCHS | _INKLING2_ARCHS,
+        _GEMMA4_ARCHS,
+        when = _kv_lend_keep_launch,
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_16,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = (
+            (_SHARE_COMPUTE_BUFFERS_ENV, "0"),
+            (_KV_LEND_KEEP_ENV, "2"),  # 2: the kept experts also keep their use counts
+            ("LLAMA_KV_LEND_SHRINK", "1"),
+            ("LLAMA_KV_LEND_STEP", str(_KV_LEND_KEEP_CELLS)),
+        ),
+        markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
+    ),
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
         when = _kv_lend_launch,
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB_16,
@@ -15402,6 +15555,18 @@ _PIN_OPT_INS = (
         value = "0",
         absent = (_MOE_CACHE_LOOP_FIX_MARKER,),
     ),
+    # AVX2 only: AVX-512 libraries already read Q8_0 weights once per three-row verify step.
+    _PinOptIn(
+        "GGML_CPU_Q8_THREE",
+        "UNSLOTH_CPU_Q8_THREE",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        _QWEN4_ARCHS | _INKLING2_ARCHS,
+        backends = frozenset(),
+        single_gpu = False,
+        when = _spec_verifies_three_rows,
+        host = _x86_64_linux,
+        cpu_only = True,
+    ),
 )
 
 
@@ -15440,7 +15605,18 @@ def _pin_opt_in_env(
             on_cpu.append(bool(weights_on_cpu() if callable(weights_on_cpu) else weights_on_cpu))
         return on_cpu[0]
 
-    for row in rows:
+    def _card_fits(row: _PinOptIn) -> bool:
+        return row.free_mib is None or (
+            gpu_free_mib is not None
+            and len(gpu_free_mib) == 1
+            and row.free_mib[0] < gpu_free_mib[0] <= row.free_mib[1]
+        )
+
+    # =on lifts the card-class gate, so within one env the row measured on this card goes first.
+    first = {}
+    for i, row in enumerate(rows):
+        first.setdefault(row.env, i)
+    for row in sorted(rows, key = lambda r: (first[r.env], not _card_fits(r))):
         switch = _moe_switch(row.switch)
         if switch == "off" or row.env in env:
             continue
@@ -15450,15 +15626,7 @@ def _pin_opt_in_env(
             continue
         if switch != "on" and row.single_gpu and n_gpus is not None and n_gpus > 1:
             continue
-        if (
-            switch != "on"
-            and row.free_mib is not None
-            and not (
-                gpu_free_mib is not None
-                and len(gpu_free_mib) == 1
-                and row.free_mib[0] < gpu_free_mib[0] <= row.free_mib[1]
-            )
-        ):
+        if switch != "on" and not _card_fits(row):
             continue
         try:
             if row.when is not None and not row.when(cmd, env):
@@ -16988,6 +17156,88 @@ def _companion_repo_files(hf_repo: str, hf_token: Optional[str]) -> list[str]:
     return files
 
 
+def _remote_mmproj_is_image(hf_repo: str, filename: str, hf_token: Optional[str]) -> bool:
+    """Read from the remote header; an unreadable one is False, so a failed probe never costs an audio encoder."""
+    try:
+        from core.inference.diffusion_compat import _read_gguf_header
+        from utils.models.gguf_metadata import read_mmproj_vision_capability
+
+        prefix = _read_gguf_header(hf_repo, filename, hf_token)
+        if len(prefix) < 24:
+            return False
+        with tempfile.TemporaryDirectory(prefix = "unsloth-mmproj-probe-") as probe_dir:
+            probe = os.path.join(probe_dir, "mmproj.gguf")
+            with open(probe, "wb") as handle:
+                handle.write(prefix)
+            return read_mmproj_vision_capability(probe) is True
+    except Exception as exc:  # noqa: BLE001 - a probe that failed is not a verdict
+        logger.debug("Projector header probe failed for %s/%s: %s", hf_repo, filename, exc)
+        return False
+
+
+class _CompanionDownload:
+    def __init__(
+        self, hf_repo: str, names: list[str], hf_token: Optional[str], cache_dir: str
+    ) -> None:
+        self.name = Path(names[0]).name
+        self._finished = 0
+        self._files: list[tuple[Optional[str], int]] = []
+        try:
+            from huggingface_hub import HfApi
+            from huggingface_hub.file_download import repo_folder_name
+
+            self._blobs = Path(cache_dir) / repo_folder_name(repo_id = hf_repo, repo_type = "model")
+            self._blobs /= "blobs"
+            infos = {
+                info.path: info
+                for info in call_hub_with_anonymous_retry(
+                    HfApi().get_paths_info, hf_token, hf_repo, names
+                )
+            }
+            # The blob is named after the LFS sha256, else the git blob id.
+            self._files = [
+                (info.lfs.sha256 if info.lfs else info.blob_id, int(info.size or 0))
+                for info in (infos[name] for name in names)
+            ]
+        except Exception as exc:  # noqa: BLE001 - no size only means no percentage
+            logger.debug("Could not size the companion download %s: %s", self.name, exc)
+
+    def file_done(self) -> None:
+        self._finished += 1
+
+    def _file_bytes(self, key: Optional[str], size: int) -> int:
+        if not key:
+            return 0
+        try:
+            from hub.utils.hf_cache_state import blob_bytes_present, incomplete_blob_hash
+
+            if (self._blobs / key).is_file():
+                return size
+            # Hub >= 1.18 leaves a partial per attempt: only the newest is being written.
+            partials = [
+                p for p in self._blobs.glob(f"{key}*") if incomplete_blob_hash(p.name) == key
+            ]
+            if not partials:
+                return 0
+            return min(size, blob_bytes_present(max(partials, key = lambda p: p.stat().st_mtime)))
+        except OSError:
+            return 0
+
+    def progress(self) -> dict:
+        done = sum(
+            size if i < self._finished else self._file_bytes(key, size)
+            for i, (key, size) in enumerate(self._files)
+        )
+        total = sum(size for _key, size in self._files)
+        return {
+            "phase": "downloading",
+            "bytes_loaded": done,
+            "bytes_total": total,
+            "fraction": round(min(1.0, done / total), 4) if total > 0 else 0.0,
+            "file": self.name,
+        }
+
+
 def _forget_companion_listings() -> None:
     """A download can take minutes, so later lookups list again."""
     store = getattr(_LOAD_PROBE_STATE, "companion_listings", None)
@@ -17631,6 +17881,7 @@ class LlamaCppBackend:
         self._load_rss_hwm = (None, 0)  # ((pid, stage), peak bytes) for load_progress
         # (pid, "fit" | "placed" | "weights", read baseline, RSS baseline), set by _drain_stdout.
         self._load_stage = None
+        self._companion_download: Optional[_CompanionDownload] = None
         self._stats_logger = None  # vLLM-style engine-stats poller, set on load
         # Set by _classify_gpu_offload after _wait_for_health.
         self._gpu_offload_active: Optional[bool] = None
@@ -17777,6 +18028,7 @@ class LlamaCppBackend:
         self._reserves_micro_batch_outputs: bool = False
         self._qsa_kv_rows_ids: frozenset = frozenset()
         self._qsa_compact: bool = False
+        self._metal_ubatch_raise: bool = False
         self._moe_reduce_inplace: bool = False
         self._inkling2_seqs: bool = False
         # None resolves the installed build on first use.
@@ -18618,16 +18870,21 @@ class LlamaCppBackend:
         which counts buffers allocated before any read. The total includes projector, drafter and adapters.
         At trace verbosity (Studio's default) both counters start at the first weight read, and a --fit
         search before it reports phase "fit" with no bytes: its probes only re-read the GGUF header.
+        A projector or drafter fetched before the launch reports phase "downloading" with its "file".
 
         Shape::
 
             {
-                "phase": "fit" | "mmap" | "ready",
+                "phase": "downloading" | "fit" | "mmap" | "ready",
                 "bytes_loaded": int,   # as above, never decreasing
                 "bytes_total":  int,   # weight files the server loads
                 "fraction": float,     # bytes_loaded / bytes_total, 0..1
             }
         """
+        # First: the previous model may still be up while a companion downloads.
+        fetching = getattr(self, "_companion_download", None)
+        if fetching is not None:
+            return fetching.progress()
         proc = self._process
         if proc is None:
             return None
@@ -21279,6 +21536,63 @@ class LlamaCppBackend:
             logger.debug("Auto DFlash spill prediction failed: %s", exc)
             return False
 
+    def _one_card_for_whole_model(
+        self,
+        binary: Optional[str],
+        gpus: Sequence[tuple[int, int, int]],
+        chosen: int,
+        extra_args: Optional[list[str]] = None,
+        **placement: Any,
+    ) -> Optional[int]:
+        try:
+            if not _one_card.enabled(os.environ) or _gguf_use_all_gpus():
+                return None
+            rows = [(int(i), int(free)) for i, free, _total in gpus]
+            totals = {int(i): int(total) for i, _free, total in gpus}
+            if self._GPU_IDS_ARE_PCI_INDICES is not True or not _one_card.auto_places_cards(
+                backends = self._installed_ggml_backends(binary),
+                extra_args = extra_args,
+                env = os.environ,
+                gpus = rows,
+                total_by_idx = totals,
+                busy = self._other_planned_vram_mib(),
+                **placement,
+            ):
+                return None
+            rooms = self._one_card_room_mib(binary, rows, totals)
+            card = _one_card.lead_card(rows, totals, rooms, self._nvidia_card_speeds(), chosen)
+            if card != chosen:
+                logger.info(
+                    "Auto: GPU %d is faster than GPU %d, so the model goes there if the plan stays as good (%s=0 "
+                    "picks the card with the most free memory).",
+                    card,
+                    chosen,
+                    _one_card.AUTO_ONE_CARD_ENV,
+                )
+            return card
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("One-card check failed: %s", exc)
+            return None
+
+    def _one_card_room_mib(
+        self, binary: Optional[str], rows: Sequence[tuple[int, int]], totals: Mapping[int, int]
+    ) -> dict[int, float]:
+        fallback = self._sysmem_fallback_risk(binary)
+        frac = _active_vram_fraction()
+        return {
+            i: _vram_usable_mib(free, totals.get(i, 0), frac, sysmem_fallback = fallback)
+            for i, free in rows
+        }
+
+    @staticmethod
+    def _nvidia_card_speeds() -> dict[int, tuple[float, float]]:
+        try:
+            from utils.hardware import nvidia
+            return nvidia.get_cuda_card_speeds()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("GPU speed query failed: %s", exc)
+            return {}
+
     def _auto_dflash_only_drafter_resident(
         self,
         model_path: Optional[str],
@@ -21298,7 +21612,7 @@ class LlamaCppBackend:
                 return False
             if _is_qwen4_family((*model_names, model_path), ()):
                 return False
-            if self._mtp_draft_gpu_backend(binary) not in _AUTO_DFLASH_ONLY_DRAFTER_BACKENDS:
+            if self._dflash_draft_gpu_backend(binary) not in _AUTO_DFLASH_ONLY_DRAFTER_BACKENDS:
                 return False
             free = self._get_gpu_free_memory(binary, for_llama_server = True)
             poll = getattr(getattr(self, "_process", None), "poll", None)
@@ -21309,6 +21623,8 @@ class LlamaCppBackend:
                 wanted = {int(i) for i in gpu_ids}
                 free = [g for g in free if g[0] in wanted] or free
             free_bytes = sum(max(0, int(f)) for _i, f in free) * 1024 * 1024
+            if not free:
+                free_bytes = self._listed_strix_halo_free_mib(binary) * 1024 * 1024
             if free_bytes <= 0:
                 return False
             size = self._get_gguf_size_bytes(model_path)
@@ -21392,7 +21708,34 @@ class LlamaCppBackend:
 
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
         kind = self._mtp_draft_gpu_backend(binary)
+        if kind == "vulkan" and (
+            self._vulkan_targets_are_amd_igpus(binary)
+            or self._vulkan_targets_are_amd_discrete(binary)
+        ):
+            return "amd-vulkan"
         return "apu" if kind == "unified" and self._amd_apu_wants_unified_memory() else kind
+
+    @staticmethod
+    def _listed_strix_halo(binary: Optional[str]) -> bool:
+        """A Strix Halo without ROCm PyTorch: only --list-devices names it, so no GPU is counted or sized."""
+        return _hip_listed_arch_for_load(binary, os.environ) == "gfx1151"
+
+    def _listed_strix_halo_free_mib(self, binary: Optional[str]) -> int:
+        """What a ``_listed_strix_halo`` can give a new model: free RAM, its carve-out and our live server; else 0."""
+        if not self._listed_strix_halo(binary):
+            return 0
+        carve_out = int(self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) // (
+            1024 * 1024
+        )
+        free = int(self._available_system_memory_mib() or 0) + (
+            carve_out or int(self._linux_apu_carve_out_free_mib() or 0)
+        )
+        poll = getattr(getattr(self, "_process", None), "poll", None)
+        if callable(poll) and poll() is None and getattr(self, "_gguf_path", None):
+            free += self._get_gguf_size_bytes(self._gguf_path) // (1024 * 1024)
+        return (
+            min(free, int(self._host_memory_capacity_mib() or 0) + carve_out) if carve_out else free
+        )
 
     def _gguf_files_read(self, model_path: str) -> list[str]:
         from core.inference.engram_tables import files_llama_reads
@@ -32219,8 +32562,8 @@ class LlamaCppBackend:
         extra_args: Optional[Iterable[str]],
         env: Optional[Mapping[str, str]] = None,
     ) -> Optional[int]:
-        if getattr(self, "_architecture", None) != "qwen4exp" or not getattr(
-            self, "_qsa_compact", False
+        if getattr(self, "_architecture", None) != "qwen4exp" or not (
+            getattr(self, "_qsa_compact", False) or getattr(self, "_metal_ubatch_raise", False)
         ):
             return None
         if not caps.get("supports_spec_draft_n_ubatch"):
@@ -35271,8 +35614,9 @@ class LlamaCppBackend:
         reuse_snapshot_sibling: bool = True,
         outcome: Optional[dict] = None,
         on_transient_failure: Optional[Callable[[], None]] = None,
+        skip_fetch: Optional[Callable[[str], bool]] = None,
     ) -> Optional[str]:
-        """Split companion fetched whole (llama-server needs siblings); on_transient_failure only on retryable drops; reuse_snapshot_sibling=False skips snapshot reuse."""
+        """Split companion fetched whole (llama-server needs siblings); on_transient_failure only on retryable drops; reuse_snapshot_sibling=False skips snapshot reuse; skip_fetch(name) True answers None instead of downloading."""
         cancel_event = cancel_event if cancel_event is not None else self._cancel_event
         if cancel_event.is_set():
             return None
@@ -35388,9 +35732,15 @@ class LlamaCppBackend:
                 outcome["listed"] = False
                 outcome["listed_live"] = False
             return None
+        if skip_fetch is not None and skip_fetch(target):
+            return None
         _forget_companion_listings()
         try:
             logger.info(f"Downloading {label}: {hf_repo}/{target}")
+            fetching = _CompanionDownload(
+                hf_repo, [target, *extra_shards], hf_token, companion_cache_dir
+            )
+            self._companion_download = fetching
             # Same policy; companions are best-effort (caller below swallows failures to None).
             local_path = hf_hub_download_with_xet_fallback(
                 hf_repo,
@@ -35400,6 +35750,7 @@ class LlamaCppBackend:
                 cache_dir = companion_cache_dir,
             )
             for shard in extra_shards:
+                fetching.file_done()
                 if cancel_event.is_set():
                     return None
                 logger.info(f"Downloading {label} shard: {hf_repo}/{shard}")
@@ -35422,6 +35773,8 @@ class LlamaCppBackend:
             ):
                 self._report_transient_companion_failure(on_transient_failure, label)
             return None
+        finally:
+            self._companion_download = None
 
     @staticmethod
     def _report_transient_companion_failure(
@@ -35442,6 +35795,7 @@ class LlamaCppBackend:
         hf_token: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
         near_path: Optional[str] = None,
+        skip_fetch: Optional[Callable[[str], bool]] = None,
     ) -> Optional[str]:
         """Downloads the mmproj, preferring mmproj-F16.gguf; falls back to a hand-added projector beside the cached weight only if the repo publishes none; else None."""
 
@@ -35471,6 +35825,7 @@ class LlamaCppBackend:
             near_path = near_path,
             reuse_snapshot_sibling = not f16_unsafe,
             outcome = outcome,
+            skip_fetch = skip_fetch,
         )
         if resolved is not None:
             # An interrupted zero-byte copy must not shadow a working projector.
@@ -39330,6 +39685,29 @@ class LlamaCppBackend:
         )
         return {**env, _CUDA_MMQ_PREC_ENV: value}
 
+    def _cache_fit_target_spawn_argv(
+        self,
+        cmd: list[str],
+        env: Mapping[str, str],
+        cards: Optional[Sequence],
+        user_args: Optional[Sequence[str]],
+    ) -> list[str]:
+        if (
+            len(cards or ()) != 1
+            or fit_target_margin_in(user_args or (), os.environ) is not None
+            or self._mtp_draft_gpu_backend(cmd[0]) != "cuda"
+        ):
+            return cmd
+        raised = _cache_fit_target_argv(cmd, env, getattr(self, "_architecture", None))
+        if raised is None:
+            return cmd
+        logger.info(
+            "--fit-target raised to %s MiB: beside the expert cache this launch "
+            "needs more free memory than llama.cpp's fit counts.",
+            _last_flag_value(raised, frozenset({"--fit-target", "-fitt"})),
+        )
+        return raised
+
     def _start_llama_process(
         self,
         cmd: list[str],
@@ -39393,6 +39771,14 @@ class LlamaCppBackend:
         _fp4_env = self._fp4_act_prec_spawn_env(cmd, env, child_gpu_physical_ids)
         if _fp4_env is not None:
             env = _fp4_env
+        if not _device_selection_is_cpu(cmd, env):
+            cmd = self._cache_fit_target_spawn_argv(
+                cmd,
+                env,
+                detected_gpus if child_gpu_physical_ids is None else child_gpu_physical_ids,
+                user_args,
+            )
+            self._launched_argv = list(cmd)
         _tsb_env = _tensor_split_share_buffers_env(cmd, env)
         if _tsb_env is not None:
             env = _tsb_env
@@ -39460,6 +39846,7 @@ class LlamaCppBackend:
     @_with_gguf_load_marker
     @holds_inference
     @_retry_failed_auto_tensor_split
+    @_plan_again_on_one_card
     def load_model(
         self,
         intent: GgufLoadIntent,
@@ -39713,7 +40100,9 @@ class LlamaCppBackend:
                 return True
 
             # Stays armed until spawn: a reload prompt beats sizing against a replaced budget.
-            self._cancel_event.clear()
+            _one_card_plan = getattr(_ONE_CARD_PLAN, "plan", None)
+            if _one_card_plan is None:  # First pass only: a second pass must not undo a cancel.
+                self._cancel_event.clear()
             # Per attempt: a guard before the first health wait would see the old cancellation.
             self._health_wait_cancelled = False
             if _load_cancelled():
@@ -39978,6 +40367,7 @@ class LlamaCppBackend:
                     return ""
 
             _auto_dflash_spill_verdict: list = []
+            _lone_card = None if _one_card_plan is None else _one_card_plan.card
 
             def _auto_dflash_wanted() -> bool:
                 if _auto_dflash_enabled():
@@ -39999,7 +40389,7 @@ class LlamaCppBackend:
                         model_names = (model_identifier, hf_repo),
                         mmproj_path = _projector,
                         binary = binary,
-                        gpu_ids = gpu_ids,
+                        gpu_ids = gpu_ids if _lone_card is None else [_lone_card],
                         extra_args = extra_args,
                     )
                     _auto_dflash_spill_verdict.append(
@@ -40054,6 +40444,15 @@ class LlamaCppBackend:
             model_path = _preflight_model_path
             _mmproj_q8_fetched: Optional[str] = None
             _mmproj_small_fetched: Optional[str] = None
+            _dv_unfetched_projectors: list[str] = []
+
+            def _vision_off_skips_projector(name: str) -> bool:
+                if not _remote_mmproj_is_image(hf_repo, name, hf_token):
+                    return False
+                logger.info("Vision is off: not downloading the projector %s/%s", hf_repo, name)
+                _dv_unfetched_projectors.append(name)
+                return True
+
             try:
                 if hf_repo:
                     # Scope HF_HUB_OFFLINE to the download block only when DNS is dead.
@@ -40080,7 +40479,7 @@ class LlamaCppBackend:
                                 near_path = model_path,
                             )
                             self._launch_ple = (model_path, engram_path)
-                        # Vision off does not skip the fetch: an mmproj may be an audio encoder instead.
+                        # Vision off still fetches an audio-only mmproj.
                         if (
                             is_vision
                             and not mmproj_path
@@ -40091,6 +40490,11 @@ class LlamaCppBackend:
                                 hf_token = hf_token,
                                 cancel_event = download_cancel_event,
                                 near_path = model_path,
+                                **(
+                                    {"skip_fetch": _vision_off_skips_projector}
+                                    if disable_vision
+                                    else {}
+                                ),
                             )
                         # Fetch the separate MTP drafter; no size gate (helps even sub-3B).
                         # The MTP/ fallback is qwen4exp only, whose GGUFs carry no head.
@@ -40148,19 +40552,22 @@ class LlamaCppBackend:
                                     near_path = model_path,
                                     binary = binary,
                                 )
-                        # Never for a user --mmproj.
+                        _can_fetch_mmproj_sibling = bool(
+                            is_vision
+                            and mmproj_path
+                            and model_path
+                            and not extra_args_disable_mmproj(extra_args)
+                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
+                            and (not disable_vision or _mmproj_env_is_audio_only(mmproj_path))
+                        )
                         _mm_drafter_floor_fetch = bool(
                             (mtp_draft_path or dspark_draft_path or dflash_draft_path)
                             and not _extra_args_set_spec_type(extra_args)
                             and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
                         )
                         if (
-                            is_vision
-                            and mmproj_path
-                            and model_path
+                            _can_fetch_mmproj_sibling
                             and _mmproj_small_sibling_enabled()
-                            and not extra_args_disable_mmproj(extra_args)
-                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
                             and not _mmproj_small_siblings(mmproj_path)[:1]
                             and (
                                 _mm_drafter_floor_fetch
@@ -40193,16 +40600,9 @@ class LlamaCppBackend:
                             except Exception as exc:  # noqa: BLE001 - optional companion
                                 logger.debug("Smaller projector fetch failed: %s", exc)
                                 _mmproj_small_fetched = None
-                        # Q8_0 projector for the drafter-floor plan; never for a user --mmproj.
                         if (
-                            is_vision
-                            and mmproj_path
-                            and model_path
-                            and (mtp_draft_path or dspark_draft_path or dflash_draft_path)
-                            and not _extra_args_set_spec_type(extra_args)
-                            and not extra_args_disable_mmproj(extra_args)
-                            and _extra_args_device(extra_args, {"--mmproj", "-mm"}) is None
-                            and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
+                            _can_fetch_mmproj_sibling
+                            and _mm_drafter_floor_fetch
                             and not _mmproj_q8_sibling(mmproj_path)
                             and not _mmproj_small_fetched
                             and not (
@@ -40593,6 +40993,7 @@ class LlamaCppBackend:
             self._server_preempt = None
             self._preempt_dsv4_pool = bool(_parking_planned and _has_dsv4_pool)
             self._reserves_micro_batch_outputs = self.reserves_micro_batch_outputs(binary)
+            self._metal_ubatch_raise = False
             try:
                 self._qsa_kv_rows_ids = (
                     self._cuda_ids_running_at_least(binary, _QSA_KV_ROWS_MIN_SM)
@@ -40919,7 +41320,7 @@ class LlamaCppBackend:
                 # Keep fit-budget and launch-flag mmproj resolution in sync.
                 launch_mmproj_path = None
                 # Only where the switch dropped a usable projector; None also means a missing file or family mismatch, so do not tell the user to re-enable Vision.
-                _dv_dropped_image_projector = False
+                _dv_dropped_image_projector = bool(_dv_unfetched_projectors)
                 if not extra_args_disable_mmproj(extra_args):
                     launch_mmproj_path = self._resolve_launch_mmproj_path(
                         model_path = model_path,
@@ -40980,6 +41381,14 @@ class LlamaCppBackend:
                     )
                 # Seed before the try (except falls through to the launch; the probe may throw first). Capture before manual empties gpus so defaults stay GPU-aware.
                 _detected_gpus: list[tuple[int, int]] = []
+                _auto_pool: list[tuple[int, int]] = []
+
+                def _use_gpus(rows: list[tuple[int, int]]) -> None:
+                    nonlocal gpus, _detected_gpus
+                    gpus, _detected_gpus = list(rows), list(rows)
+                    self._detected_gpu_count = len(rows)
+                    self._detected_gpu_free_mib = tuple(int(free) for _idx, free in rows)
+
                 self._detected_gpu_count = 0
                 self._detected_gpu_free_mib = None
                 _shared_gpu_ids: set[int] = set()
@@ -41289,6 +41698,14 @@ class LlamaCppBackend:
                             binary,
                             _abort_memo_model,
                         )
+                    if (
+                        _lone_card is not None
+                        and not gpu_ids
+                        and not tensor_parallel
+                        and any(i == _lone_card for i, _free in gpus)
+                    ):
+                        gpu_ids, _auto_pool = [_lone_card], list(gpus)
+                        _use_gpus([g for g in gpus if g[0] == _lone_card])
                     _single_slot_card_mib = self._small_card_overflow_total_mib(
                         gpus,
                         total_by_idx,
@@ -41981,7 +42398,11 @@ class LlamaCppBackend:
                                 ),
                             )
                             if _mtp_effective == "dflash"
-                            and (_detected_gpus or _metal_capable_host())
+                            and (
+                                _detected_gpus
+                                or _metal_capable_host()
+                                or self._listed_strix_halo(binary)
+                            )
                             else _mtp_default_draft_n_max(
                                 bool(_detected_gpus),
                                 (model_identifier, hf_repo, self._gguf_path),
@@ -42386,7 +42807,7 @@ class LlamaCppBackend:
                                 auto = _spec_canon_requested == "auto",
                                 arch = getattr(self, "_architecture", None),
                                 backend = self._dflash_draft_gpu_backend(binary),
-                                gpus = bool(_detected_gpus),
+                                gpus = bool(_detected_gpus) or self._listed_strix_halo(binary),
                             ),
                         )
 
@@ -42459,7 +42880,8 @@ class LlamaCppBackend:
                                 and int(_ub or self._DEFAULT_N_UBATCH) == 512
                                 and _rows_n_max == _NGRAM_MOD_DEFAULT_N_MAX
                                 and _kv_bytes_per_elem(cache_type or _scratch_cache_type_kv) == 2.0
-                                and self._dflash_draft_gpu_backend(binary) in ("cuda", "rocm"),
+                                and self._dflash_draft_gpu_backend(binary)
+                                in ("cuda", "rocm", "amd-vulkan"),
                             )
                         return max(1, n_gpus) * self._compute_buffer_ctx_bytes(
                             ctx,
@@ -44241,11 +44663,16 @@ class LlamaCppBackend:
 
                     if _chain_gate["phase"] == "pre":
                         # A user-picked DFlash skips the context check; =1 takes the chain's context cost as asked.
-                        if _chain_gate["accept"] or (
-                            _spec_canon_requested != "auto"
-                            and len(_detected_gpus or ()) == 1
-                            and _dflash_ngram_chain_forced()
-                            and _dflash_chain_wanted_here()
+                        # An unsized Strix Halo keeps its fixed context; --fit-target covers the drafter there.
+                        if (
+                            _chain_gate["accept"]
+                            or self._listed_strix_halo(binary)
+                            or (
+                                _spec_canon_requested != "auto"
+                                and len(_detected_gpus or ()) == 1
+                                and _dflash_ngram_chain_forced()
+                                and _dflash_chain_wanted_here()
+                            )
                         ):
                             _chain_gate["phase"] = "on"
                         else:
@@ -46250,6 +46677,104 @@ class LlamaCppBackend:
                             _metal_fit_target_floor_mib = self._metal_fit_target_floor_mib()
                             if _metal_fit_target_floor_mib > 0:
                                 _metal_fit_target_floor_mib += _metal_media_wired_mib
+
+                        # The resident raise below needs an enumerated GPU, which Metal is not. The context is
+                        # final here, so the larger compute buffers never shorten it.
+                        _metal_ub_switch = _moe_switch(_QWEN4_UBATCH_ENV)
+                        if (
+                            self._is_qwen4_model(model_path)
+                            and _metal_ub_switch != "off"
+                            and not _user_named_batch
+                            and self._can_estimate_kv()
+                            and gpu_memory_mode != "manual"
+                            and not _paravirtual_cpu_forced
+                            and not _arch_gate_forced_cpu
+                            and not _device_selection_is_cpu(extra_args, os.environ)
+                            and not _expert_spill_places_tensors_on_cpu(extra_args, os.environ)
+                            and _layer_count_keeps_every_layer_on_gpu(
+                                extra_args, os.environ, self.n_layers
+                            )
+                        ):
+                            # Keeps an embedded draft head at 512, about half the cost of the raise.
+                            self._metal_ubatch_raise = True
+                            _metal_ub_contexts = 1 + bool(
+                                _mtp_reserves_gpu
+                                and (
+                                    _mtp_draft_for_budget
+                                    or not self._qwen4_pinned_draft_n_ubatch(
+                                        server_caps, extra_args, os.environ
+                                    )
+                                )
+                            )
+
+                            def _metal_ub_flat_bytes() -> int:
+                                # Each raised context also maps an attention mask on the CPU side.
+                                return self._estimate_compute_buffer_bytes(
+                                    n_ubatch = _effective_ubatch, n_parallel = n_parallel
+                                ) + _metal_ub_contexts * 2 * effective_ctx * int(
+                                    _effective_ubatch or 0
+                                )
+
+                            _metal_ub_budget_mib = _apple_resident_budget_mib
+                            if _apple_wired is not None:
+                                _metal_ub_budget_mib = min(
+                                    _metal_ub_budget_mib,
+                                    _apple_wired_left_mib(_apple_wired)
+                                    * max(0.0, 1.0 - _flat_mtp_reserve),
+                                )
+                            _metal_ub_held = (
+                                n_batch,
+                                n_ubatch,
+                                _effective_ubatch,
+                                mtp_overhead_fn,
+                            )
+                            _metal_ub_before_mib = _apple_footprint_mib(
+                                effective_ctx, _fit_ctx_checkpoints
+                            )
+                            _metal_ub_flat = -_metal_ub_flat_bytes()
+                            n_batch, n_ubatch = _resident_moe_batch_ubatch(
+                                n_batch,
+                                n_ubatch,
+                                architecture = _MOE_CACHE_ANY_SPILL_ARCH,
+                                experts_resident = True,
+                                user_named_batch = False,
+                            )
+                            _effective_ubatch = _ubatch_for_slots(n_parallel)
+                            if mtp_overhead_fn is not None:
+                                mtp_overhead_fn = functools.partial(
+                                    mtp_overhead_fn, _n_ubatch = _effective_ubatch
+                                )
+                            _metal_ub_flat += _metal_ub_flat_bytes()
+                            _metal_ub_need_mib = _apple_footprint_mib(
+                                effective_ctx, _fit_ctx_checkpoints
+                            ) + _metal_ub_flat / (1024 * 1024)
+                            _metal_ub_raised = (
+                                _metal_ub_switch == "on"
+                                or _metal_ub_need_mib + _METAL_MOE_UBATCH_SPARE_MIB
+                                <= _metal_ub_budget_mib
+                            )
+                            logger.info(
+                                "Qwen4 on Metal: %s --ubatch-size %s at context %d: +%.0f MiB of compute buffers, "
+                                "%.0f of %.0f MiB (%s=0 keeps the default).",
+                                "raising to" if _metal_ub_raised else "no room for",
+                                _effective_ubatch,
+                                effective_ctx,
+                                _metal_ub_need_mib - _metal_ub_before_mib,
+                                _metal_ub_need_mib,
+                                _metal_ub_budget_mib,
+                                _QWEN4_UBATCH_ENV,
+                            )
+                            if _metal_ub_raised:
+                                model_size_fit += _metal_ub_flat
+                                _apple_model_size_fit += _metal_ub_flat
+                                _compute_buffer_pipeline += _metal_ub_flat
+                                # A launch that cannot allocate the larger buffers retries with this pair.
+                                self._moe_spill_batch_restore = _metal_ub_held[:2]
+                            else:
+                                self._metal_ubatch_raise = False
+                                n_batch, n_ubatch, _effective_ubatch, mtp_overhead_fn = (
+                                    _metal_ub_held
+                                )
 
                         if (
                             intent.refuse_partial_gpu_fit
@@ -50256,7 +50781,7 @@ class LlamaCppBackend:
                     gpu_indices = sorted(idx for idx, _free in _detected_gpus)
 
                 # Reload dedupe compares requested_gpu_ids; a forced-CPU launch pins no GPU.
-                if gpu_ids and not _paravirtual_cpu_forced:
+                if gpu_ids and not _auto_pool and not _paravirtual_cpu_forced:
                     effective_pin = gpu_indices if gpu_indices is not None else gpu_ids
                     # Survivor order, not sorted: _runtime_matches_intent compares positionally.
                     self._gpu_ids = [int(idx) for idx in effective_pin]
@@ -51200,6 +51725,31 @@ class LlamaCppBackend:
                     ):
                         self._arch_gate_dropped_tensor_parallel = True
                     _pool_ids = [i for i, _f in _detected_gpus if total_by_idx.get(i, 1) > 0]
+                    _this_plan = _one_card.Plan(
+                        int(effective_ctx or 0),
+                        int(n_parallel or 1),
+                        bool(_mtp_will_engage),
+                        (cache_type_kv or "f16") in self._NON_QUANTIZED_KV_TYPES,
+                        bool(launch_mmproj_path) and not _mmproj_cpu_pinned,
+                    )
+                    if _one_card_plan is not None:
+                        _one_card_plan.settle(None if use_fit else _this_plan)
+                        if _auto_pool:
+                            gpu_ids = None  # From here Auto's choice again: a failed start may use the other cards.
+                    elif not use_fit and len(gpu_indices or ()) == 1 and len(_detected_gpus) > 1:
+                        _chosen = int(gpu_indices[0])
+                        _lone = self._one_card_for_whole_model(
+                            binary,
+                            _gpu_mem,
+                            _chosen,
+                            extra_args,
+                            gpu_memory_mode = gpu_memory_mode,
+                            tensor_parallel = tensor_parallel,
+                            tensor_split = tensor_split,
+                            gpu_ids = gpu_ids,
+                        )
+                        if _lone is not None:
+                            raise _OneCardPlan(_lone, _chosen, _this_plan)
                     if (
                         gpu_memory_mode != "manual"
                         and gpu_indices
@@ -53269,7 +53819,7 @@ class LlamaCppBackend:
                     else:
                         self._emit_child_gpu_visibility(env, _child_mask, prefer_rocr = True)
                         # Only Auto's own narrowing; manual and companion masks are the user's.
-                        _pool_ids = sorted({int(i) for i, _free in _detected_gpus})
+                        _pool_ids = sorted({int(i) for i, _free in _auto_pool or _detected_gpus})
                         if (
                             gpu_memory_mode != "manual"
                             and not _companion_widen
@@ -53704,7 +54254,10 @@ class LlamaCppBackend:
                         _child_gpu_physical_ids,
                         self._gpu_ids,
                         self._pending_plan_mib,
+                        _planned_gpus,
                     ) = _fit_retry_restore
+                    if _auto_pool:
+                        _use_gpus(_planned_gpus)
                     for name, value in _saved_env.items():
                         if value is None:
                             env.pop(name, None)
@@ -53740,7 +54293,10 @@ class LlamaCppBackend:
                         _child_gpu_physical_ids,
                         self._gpu_ids,
                         self._pending_plan_mib,
+                        _detected_gpus,
                     )
+                    if _auto_pool:
+                        _use_gpus(_auto_pool)
                     self._emit_child_gpu_visibility(env, _wide_mask, prefer_rocr = True)
                     # Studio enables peer copies only on a confirmed NVLink set; a user's value stands.
                     if (
@@ -54773,6 +55329,13 @@ class LlamaCppBackend:
                         )
                         if _fp4_env is not None:
                             _attempt_env = _fp4_env
+                        if not _spawn_cpu_only:
+                            _spawn_argv = self._cache_fit_target_spawn_argv(
+                                _spawn_argv,
+                                _attempt_env,
+                                _child_gpu_physical_ids or _detected_gpus,
+                                extra_args,
+                            )
                         _tsb_env = _tensor_split_share_buffers_env(_spawn_argv, _attempt_env)
                         if _tsb_env is not None:
                             _attempt_env = _tsb_env
@@ -55806,6 +56369,8 @@ class LlamaCppBackend:
                     and not is_vulkan_backend
                     and self._kernel_image_invalid(_arch_crash_tail)
                 ):
+                    if _auto_pool:
+                        _use_gpus(_auto_pool)
                     # Use _detected_gpus, not gpus: manual mode empties gpus to skip planning.
                     _enumerated = [i for i, _free in _detected_gpus]
                     if gpu_indices:
@@ -57728,7 +58293,9 @@ class LlamaCppBackend:
                 return spill_draft_n_max
             if mtp_trained and trained_steps and self._spec_drafter_kind == "mtp":
                 return trained_steps  # the depth the exported head was trained for
-            if self._spec_drafter_kind == "dflash" and (gpus or _metal_capable_host()):
+            if self._spec_drafter_kind == "dflash" and (
+                gpus or _metal_capable_host() or self._listed_strix_halo(binary)
+            ):
                 # The MTP depth rules below were tuned for MTP heads; DFlash2 drafts a whole block per pass.
                 # CPU only is unmeasured and _mtp_draft_gpu_backend would call it "cuda", so it keeps the MTP rule.
                 # Metal: the CUDA / HIP probe leaves gpus empty.
@@ -57841,7 +58408,7 @@ class LlamaCppBackend:
                         auto = auto,
                         arch = getattr(self, "_architecture", None),
                         backend = self._dflash_draft_gpu_backend(binary),
-                        gpus = bool(gpus),
+                        gpus = bool(gpus) or self._listed_strix_halo(binary),
                     ),
                 )
             ):
@@ -57880,6 +58447,8 @@ class LlamaCppBackend:
                 )
             ):
                 flags.append("--spec-draft-adaptive")
+            if _dflash_samples_its_drafts(getattr(self, "_architecture", None), dflash_draft_path):
+                flags.extend(_spec_draft_sampling_flags(caps, extra_args))
             if draft_device:
                 # Check capability first, as DSpark does: a missing sidecar is usually the binary's fault.
                 flags.extend(["--spec-draft-device", draft_device])
@@ -63816,8 +64385,7 @@ class LlamaCppBackend:
         # Hold a leading ``{`` well past the 32-char XML cap until it balances (mirrors safetensors).
         _MAX_BARE_JSON_BUFFER = 16384
         _append_budget_exhausted_nudge = True
-        # KB search cap per assistant turn; lives here as the controller is tool-agnostic.
-        _kb_search_count = 0
+        _rag_progress = RagSearchProgress()
 
         # ── Re-prompt on plan-without-action ─────────────────
         # Re-prompt once when the model states intent without a tool call; direct answers will not match. Pattern shared with tool_call_parser.INTENT_SIGNAL.
@@ -66646,358 +67214,343 @@ class LlamaCppBackend:
                         continue
 
                     _effective_timeout = None if tool_call_timeout >= 9999 else tool_call_timeout
-                    # RAG: cap paraphrased KB re-searches that slip past the dup guard.
+                    # Worker thread so stdout and SSE heartbeats stream while the tool blocks;
+                    # result is byte-identical to a direct call; _invoke_tool fills
+                    # _last_result_budget, a list outliving the closure, for the log.
+                    _last_result_budget: list = ["<not passed>"]
+
+                    # Only a call the user answered: the executor lets it reach the host paths it names.
+                    _host_access_approved = _decision not in (None, "deny")
+                    _started_spec, _, _started_read = _started_reads.pop(
+                        _call_index, (None, None, None)
+                    )
                     if (
-                        decision.tool_name in RAG_SEARCH_TOOLS
-                        and _kb_search_count >= RAG_MAX_SEARCHES_PER_TURN
+                        _started_spec is None
+                        or _started_spec.key != decision.key
+                        or needs_confirm
+                        or strict_isolation
                     ):
-                        result = RAG_SEARCH_CAP_NUDGE
-                    else:
-                        # Worker thread so stdout and SSE heartbeats stream while the tool blocks;
-                        # result is byte-identical to a direct call; _invoke_tool fills
-                        # _last_result_budget, a list outliving the closure, for the log.
-                        _last_result_budget: list = ["<not passed>"]
+                        _started_read = None
+                    _read_host = _web_fetch_host(decision.tool_name, decision.arguments)
+                    if (
+                        _read_host is not None
+                        and not forced_name
+                        and mcp_image is None
+                        and not (cancel_event is not None and cancel_event.is_set())
+                        and accepts_kwarg(execute_tool, "started_read")
+                    ):
+                        _start_following_reads(_call_index, _read_host, decision.key)
 
-                        # Only a call the user answered: the executor lets it reach the host paths it names.
-                        _host_access_approved = _decision not in (None, "deny")
-                        _started_spec, _, _started_read = _started_reads.pop(
-                            _call_index, (None, None, None)
+                    def _invoke_tool(
+                        _output_callback,
+                        _decision = decision,
+                        approved_connection = connection,
+                        _approved = _host_access_approved,
+                        _strict = strict_isolation,
+                        _read = _started_read,
+                        _analyses = python_analyses,
+                    ):
+                        # Bound top_k to the room left: the result lands in the protected tool exchange, so an oversized top_k ends the turn in an unrecoverable context error.
+                        kwargs = dict(
+                            cancel_event = cancel_event,
+                            timeout = _effective_timeout,
+                            session_id = session_id,
+                            thread_id = thread_id,
+                            rag_scope = rag_scope,
+                            disable_sandbox = bypass_permissions,
                         )
-                        if (
-                            _started_spec is None
-                            or _started_spec.key != decision.key
-                            or needs_confirm
-                            or strict_isolation
-                        ):
-                            _started_read = None
-                        _read_host = _web_fetch_host(decision.tool_name, decision.arguments)
-                        if (
-                            _read_host is not None
-                            and not forced_name
-                            and mcp_image is None
-                            and not (cancel_event is not None and cancel_event.is_set())
-                            and accepts_kwarg(execute_tool, "started_read")
-                        ):
-                            _start_following_reads(_call_index, _read_host, decision.key)
-
-                        def _invoke_tool(
-                            _output_callback,
-                            _decision = decision,
-                            approved_connection = connection,
-                            _approved = _host_access_approved,
-                            _strict = strict_isolation,
-                            _read = _started_read,
-                            _analyses = python_analyses,
-                        ):
-                            # Bound top_k to the room left: the result lands in the protected tool exchange, so an oversized top_k ends the turn in an unrecoverable context error.
-                            kwargs = dict(
-                                cancel_event = cancel_event,
-                                timeout = _effective_timeout,
-                                session_id = session_id,
-                                thread_id = thread_id,
-                                rag_scope = rag_scope,
-                                disable_sandbox = bypass_permissions,
-                            )
-                            if website_policy:
-                                kwargs["website_policy"] = website_policy
-                            if _edit_version is not None:
-                                kwargs["edit_version"] = _edit_version
-                            # Run unasked only because the OS sandbox was on: refuse if it is not any more.
-                            if _strict and accepts_kwarg(execute_tool, "tool_execution_mode"):
-                                kwargs["tool_execution_mode"] = "required"
-                            elif runs_without_os_sandbox(
-                                _decision.tool_name, sandbox_level
-                            ) and accepts_kwarg(execute_tool, "tool_execution_mode"):
-                                kwargs["tool_execution_mode"] = "software"
-                            # Same filter as forced recall: no search reaches refused siblings.
-                            if accepts_kwarg(execute_tool, "conversation_branch"):
-                                kwargs["conversation_branch"] = _extend_live_branch(conversation)
-                            if _approved and accepts_kwarg(execute_tool, "host_access_approved"):
-                                kwargs["host_access_approved"] = True
-                            # Exact count with the catalogue, recomputed on every search: a cached count misses the loop's new exchanges; the offset is only the fallback.
-                            if self._effective_context_length:
-                                _exact_prompt_tokens: Optional[int] = None
-                                # When compaction will run, price the result against the compacted prompt, or a large call gets a near-zero budget and its output is thrown away.
-                                _size_probe: dict = {
-                                    "role": "tool",
-                                    "name": decision.tool_name,
-                                    "content": "",
-                                }
-                                if decision.tool_call_id:
-                                    _size_probe["tool_call_id"] = decision.tool_call_id
-                                try:
-                                    _exact_prompt_tokens = self.count_chat_tokens(
-                                        neutralize_control_markup_in_messages(
-                                            self._countable_messages([*conversation, _size_probe]),
-                                            _markup_cache,
-                                            self.markup_profile,
-                                        ),
-                                        None,
-                                        safe_tools,
-                                        strict = True,
-                                        chat_template_kwargs = _reasoning_kw,
-                                    )
-                                except Exception:
-                                    logger.debug(
-                                        "recall budget: exact prompt count failed",
-                                        exc_info = True,
-                                    )
-                                _spent = (
-                                    _compacted_turn_tokens
-                                    if _compact_after_execution and _compacted_turn_tokens
-                                    else _exact_prompt_tokens
-                                    if _exact_prompt_tokens is not None
-                                    else estimate_messages_tokens_dense(
-                                        self._countable_messages(conversation)
-                                    )
-                                    + (
-                                        _prompt_token_offset
-                                        if _prompt_token_offset is not None
-                                        else estimate_messages_tokens_dense(safe_tools or [])
-                                    )
+                        if website_policy:
+                            kwargs["website_policy"] = website_policy
+                        if _edit_version is not None:
+                            kwargs["edit_version"] = _edit_version
+                        # Run unasked only because the OS sandbox was on: refuse if it is not any more.
+                        if _strict and accepts_kwarg(execute_tool, "tool_execution_mode"):
+                            kwargs["tool_execution_mode"] = "required"
+                        elif runs_without_os_sandbox(
+                            _decision.tool_name, sandbox_level
+                        ) and accepts_kwarg(execute_tool, "tool_execution_mode"):
+                            kwargs["tool_execution_mode"] = "software"
+                        # Same filter as forced recall: no search reaches refused siblings.
+                        if accepts_kwarg(execute_tool, "conversation_branch"):
+                            kwargs["conversation_branch"] = _extend_live_branch(conversation)
+                        if _approved and accepts_kwarg(execute_tool, "host_access_approved"):
+                            kwargs["host_access_approved"] = True
+                        # Exact count with the catalogue, recomputed on every search: a cached count misses the loop's new exchanges; the offset is only the fallback.
+                        if self._effective_context_length:
+                            _exact_prompt_tokens: Optional[int] = None
+                            # When compaction will run, price the result against the compacted prompt, or a large call gets a near-zero budget and its output is thrown away.
+                            _size_probe: dict = {
+                                "role": "tool",
+                                "name": decision.tool_name,
+                                "content": "",
+                            }
+                            if decision.tool_call_id:
+                                _size_probe["tool_call_id"] = decision.tool_call_id
+                            try:
+                                _exact_prompt_tokens = self.count_chat_tokens(
+                                    neutralize_control_markup_in_messages(
+                                        self._countable_messages([*conversation, _size_probe]),
+                                        _markup_cache,
+                                        self.markup_profile,
+                                    ),
+                                    None,
+                                    safe_tools,
+                                    strict = True,
+                                    chat_template_kwargs = _reasoning_kw,
                                 )
-                                # Caps what any result adds before the next prompt overflows, for
-                                # every tool; the old window-share cap never fell as the thread
-                                # filled, so late results claimed as much as early ones; nothing
-                                # downstream recovers since the fit protects the newest turn.
-                                if accepts_kwarg(execute_tool, "result_budget_tokens"):
-                                    if accepts_kwarg(execute_tool, "result_reader"):
-                                        kwargs["result_reader"] = result_reader_for(
-                                            {
-                                                (tool.get("function") or {}).get("name")
-                                                for tool in active_tools
-                                            }
-                                            if forced_name
-                                            else _enabled_tool_names,
-                                            client_tool_names,
+                            except Exception:
+                                logger.debug(
+                                    "recall budget: exact prompt count failed",
+                                    exc_info = True,
+                                )
+                            _spent = (
+                                _compacted_turn_tokens
+                                if _compact_after_execution and _compacted_turn_tokens
+                                else _exact_prompt_tokens
+                                if _exact_prompt_tokens is not None
+                                else estimate_messages_tokens_dense(
+                                    self._countable_messages(conversation)
+                                )
+                                + (
+                                    _prompt_token_offset
+                                    if _prompt_token_offset is not None
+                                    else estimate_messages_tokens_dense(safe_tools or [])
+                                )
+                            )
+                            # Caps what any result adds before the next prompt overflows, for
+                            # every tool; the old window-share cap never fell as the thread
+                            # filled, so late results claimed as much as early ones; nothing
+                            # downstream recovers since the fit protects the newest turn.
+                            if accepts_kwarg(execute_tool, "result_budget_tokens"):
+                                if accepts_kwarg(execute_tool, "result_reader"):
+                                    kwargs["result_reader"] = result_reader_for(
+                                        {
+                                            (tool.get("function") or {}).get("name")
+                                            for tool in active_tools
+                                        }
+                                        if forced_name
+                                        else _enabled_tool_names,
+                                        client_tool_names,
+                                    )
+                                _pending = list(tool_calls or [])[_call_index + 1 :]
+                                # One message: llama-server refuses two trailing assistant turns.
+                                _pending_msgs = []
+                                if _pending:
+                                    _calls = json.dumps(_pending, default = str)
+                                    _pending_msgs.append({"role": "assistant", "content": _calls})
+                                # reserve the notice before sharing space among retained results.
+                                if _over_cap:
+                                    _pending_msgs.append(
+                                        tool_call_limit_nudge(_over_cap, _MAX_TOOL_CALLS_PER_TURN)
+                                    )
+                                _pending_args = 0
+                                _pending_exact = True
+                                if _pending_msgs:
+                                    try:
+                                        _pending_args = self.count_chat_tokens(
+                                            _pending_msgs, None, None, strict = True
                                         )
-                                    _pending = list(tool_calls or [])[_call_index + 1 :]
-                                    # One message: llama-server refuses two trailing assistant turns.
-                                    _pending_msgs = []
-                                    if _pending:
-                                        _calls = json.dumps(_pending, default = str)
-                                        _pending_msgs.append(
-                                            {"role": "assistant", "content": _calls}
+                                    except Exception:
+                                        logger.debug(
+                                            "result budget: pending call count failed",
+                                            exc_info = True,
                                         )
-                                    # reserve the notice before sharing space among retained results.
-                                    if _over_cap:
-                                        _pending_msgs.append(
-                                            tool_call_limit_nudge(
-                                                _over_cap, _MAX_TOOL_CALLS_PER_TURN
-                                            )
+                                        _pending_exact = False
+                                        _pending_args = 2 * estimate_messages_tokens_dense(
+                                            _pending_msgs
                                         )
-                                    _pending_args = 0
-                                    _pending_exact = True
-                                    if _pending_msgs:
+                                # This iteration's cap, not the caller's whole one. A
+                                # recovery turn with 100 of 1000 tokens left had the
+                                # result priced as if 1000 were still to come, which
+                                # reserves room away and can starve a read the request
+                                # had space for.
+                                _result_max_tokens = _iteration_max_tokens
+                                # Auto-compaction off, prompt_budget's quarter-window reply
+                                # reserve emptied results past 75% of the window (#13784); the
+                                # admission gate's reply floor prices only exact counts with no
+                                # unpriced media; the quarter reserve covers either error.
+                                if (
+                                    context_overflow != "truncate_oldest"
+                                    and (
+                                        _exact_prompt_tokens is not None
+                                        or (_compact_after_execution and _compacted_turn_tokens)
+                                    )
+                                    and _pending_exact
+                                    and messages_without_unpriced_media(conversation)
+                                    is conversation
+                                ):
+                                    _ctx = self._effective_context_length
+                                    _requested = (
+                                        _iteration_max_tokens
+                                        if _iteration_max_tokens and _iteration_max_tokens > 0
+                                        else _ctx
+                                    )
+                                    _reserve = min(_requested, _reply_floor(_ctx))
+                                    # Images join after batch, unpriced, this call's too.
+                                    _images = sum(map(len, batch_mcp_images))
+                                    if (
+                                        mcp_is_image_tool(decision.tool_name)
+                                        and image_share is None
+                                        and self.is_vision
+                                    ):
+                                        _images += MCP_MAX_MODEL_IMAGES
+                                    if _images:
+                                        _reserve += min(
+                                            MCP_MAX_TOTAL_MODEL_IMAGES, _images
+                                        ) * _mcp_image_tokens(self)
+                                    _result_max_tokens = min(
+                                        _reserve, _requested, max(1, _ctx // 4)
+                                    )
+                                _result_budget = tool_result_budget(
+                                    self._effective_context_length,
+                                    _result_max_tokens,
+                                    _spent + _pending_args,
+                                ) // (len(_pending) + 1)
+                                # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
+                                if (
+                                    _result_budget < _MIN_USEFUL_RESULT_TOKENS
+                                    or _turn_rescued[0] is not None
+                                ) and self._effective_context_length:
+                                    _compact_after = _result_budget < _MIN_USEFUL_RESULT_TOKENS
+                                    _every, _n_every = compact_completed_tool_arguments(
+                                        conversation, protect_last = 1
+                                    )
+                                    _spent_every = None
+                                    if _n_every:
                                         try:
-                                            _pending_args = self.count_chat_tokens(
-                                                _pending_msgs, None, None, strict = True
+                                            # Same stand-in reply as initial sizing; else reply-gated templates drop this call's args from count.
+                                            _spent_every = _fit_count_tokens(
+                                                [*_every, _size_probe],
+                                                safe_tools,
+                                                _reasoning_kw,
                                             )
                                         except Exception:
                                             logger.debug(
-                                                "result budget: pending call count failed",
+                                                "result budget rescue: count failed",
                                                 exc_info = True,
                                             )
-                                            _pending_exact = False
-                                            _pending_args = 2 * estimate_messages_tokens_dense(
-                                                _pending_msgs
-                                            )
-                                    # This iteration's cap, not the caller's whole one. A
-                                    # recovery turn with 100 of 1000 tokens left had the
-                                    # result priced as if 1000 were still to come, which
-                                    # reserves room away and can starve a read the request
-                                    # had space for.
-                                    _result_max_tokens = _iteration_max_tokens
-                                    # Auto-compaction off, prompt_budget's quarter-window reply
-                                    # reserve emptied results past 75% of the window (#13784); the
-                                    # admission gate's reply floor prices only exact counts with no
-                                    # unpriced media; the quarter reserve covers either error.
-                                    if (
-                                        context_overflow != "truncate_oldest"
-                                        and (
-                                            _exact_prompt_tokens is not None
-                                            or (_compact_after_execution and _compacted_turn_tokens)
-                                        )
-                                        and _pending_exact
-                                        and messages_without_unpriced_media(conversation)
-                                        is conversation
-                                    ):
-                                        _ctx = self._effective_context_length
-                                        _requested = (
-                                            _iteration_max_tokens
-                                            if _iteration_max_tokens and _iteration_max_tokens > 0
-                                            else _ctx
-                                        )
-                                        _reserve = min(_requested, _reply_floor(_ctx))
-                                        # Images join after batch, unpriced, this call's too.
-                                        _images = sum(map(len, batch_mcp_images))
+                                    if _spent_every is not None:
+                                        _rescued = tool_result_budget(
+                                            self._effective_context_length,
+                                            # Same cap as the first pricing, else the rescue
+                                            # measures a different request.
+                                            _result_max_tokens,
+                                            _spent_every + _pending_args,
+                                        ) // (len(_pending) + 1)
                                         if (
-                                            mcp_is_image_tool(decision.tool_name)
-                                            and image_share is None
-                                            and self.is_vision
+                                            _rescued > _result_budget
+                                            and not _compact_after
+                                            and _turn_rescued[0] is not _batch_marker
                                         ):
-                                            _images += MCP_MAX_MODEL_IMAGES
-                                        if _images:
-                                            _reserve += min(
-                                                MCP_MAX_TOTAL_MODEL_IMAGES, _images
-                                            ) * _mcp_image_tokens(self)
-                                        _result_max_tokens = min(
-                                            _reserve, _requested, max(1, _ctx // 4)
-                                        )
-                                    _result_budget = tool_result_budget(
-                                        self._effective_context_length,
-                                        _result_max_tokens,
-                                        _spent + _pending_args,
-                                    ) // (len(_pending) + 1)
-                                    # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
-                                    if (
-                                        _result_budget < _MIN_USEFUL_RESULT_TOKENS
-                                        or _turn_rescued[0] is not None
-                                    ) and self._effective_context_length:
-                                        _compact_after = _result_budget < _MIN_USEFUL_RESULT_TOKENS
-                                        _every, _n_every = compact_completed_tool_arguments(
-                                            conversation, protect_last = 1
-                                        )
-                                        _spent_every = None
-                                        if _n_every:
-                                            try:
-                                                # Same stand-in reply as initial sizing; else reply-gated templates drop this call's args from count.
-                                                _spent_every = _fit_count_tokens(
-                                                    [*_every, _size_probe],
-                                                    safe_tools,
-                                                    _reasoning_kw,
-                                                )
-                                            except Exception:
-                                                logger.debug(
-                                                    "result budget rescue: count failed",
-                                                    exc_info = True,
-                                                )
-                                        if _spent_every is not None:
-                                            _rescued = tool_result_budget(
-                                                self._effective_context_length,
-                                                # Same cap as the first pricing, else the rescue
-                                                # measures a different request.
-                                                _result_max_tokens,
-                                                _spent_every + _pending_args,
-                                            ) // (len(_pending) + 1)
-                                            if (
-                                                _rescued > _result_budget
-                                                and not _compact_after
-                                                and _turn_rescued[0] is not _batch_marker
-                                            ):
-                                                # A later call leaves half the extra room to the call after it, which one greedy result would starve.
-                                                _rescued = (_result_budget + _rescued) // 2
-                                            if _rescued > _result_budget:
-                                                logger.info(
-                                                    "Result budget for %s was %d; it is %d against "
-                                                    "the prompt with %d completed call(s) compacted "
-                                                    "(%d -> %d tokens)",
-                                                    decision.tool_name,
-                                                    _result_budget,
-                                                    _rescued,
-                                                    _n_every,
-                                                    _spent,
-                                                    _spent_every,
-                                                )
-                                                _result_budget = _rescued
-                                                _compact_after = True
-                                        # Armed even when no room is won or the count fails; otherwise the next fit drops turns instead of compacting.
-                                        if _n_every and _compact_after:
-                                            _rescue_ceiling[0] = tool_result_budget(
-                                                self._effective_context_length,
-                                                _result_max_tokens,
-                                                _pending_args,
-                                            )
-                                            _turn_rescued[0] = _batch_marker
-                                    if _result_budget < int(
-                                        self._effective_context_length * _PAGE_CONTEXT_SHARE
-                                    ):
-                                        _price = _after_reset(_size_probe, _result_budget)
-                                        if _price is not None:
-                                            _spent = min(_spent, _price)
-                                            _result_budget = max(
+                                            # A later call leaves half the extra room to the call after it, which one greedy result would starve.
+                                            _rescued = (_result_budget + _rescued) // 2
+                                        if _rescued > _result_budget:
+                                            logger.info(
+                                                "Result budget for %s was %d; it is %d against "
+                                                "the prompt with %d completed call(s) compacted "
+                                                "(%d -> %d tokens)",
+                                                decision.tool_name,
                                                 _result_budget,
-                                                tool_result_budget(
-                                                    self._effective_context_length,
-                                                    _iteration_max_tokens,
-                                                    _spent + _pending_args,
-                                                )
-                                                // (len(_pending) + 1),
+                                                _rescued,
+                                                _n_every,
+                                                _spent,
+                                                _spent_every,
                                             )
-                                    kwargs["result_budget_tokens"] = _result_budget
-                                    _last_result_budget[0] = kwargs["result_budget_tokens"]
-                                    # Known before the tool runs; the repeat guard below would only reach it three calls later.
-                                    _starved_call[0] = _result_budget < _MIN_USEFUL_RESULT_TOKENS
-                                if accepts_kwarg(execute_tool, "conversation_budget_tokens"):
-                                    if accepts_kwarg(execute_tool, "conversation_token_counter"):
-                                        # Hand over the tokenizer: char estimates undercount dense ASCII.
-                                        kwargs["conversation_token_counter"] = lambda text: (
-                                            self.count_chat_tokens(
-                                                [{"role": "tool", "content": text}],
-                                                None,
-                                                None,
-                                                strict = False,
-                                            )
+                                            _result_budget = _rescued
+                                            _compact_after = True
+                                    # Armed even when no room is won or the count fails; otherwise the next fit drops turns instead of compacting.
+                                    if _n_every and _compact_after:
+                                        _rescue_ceiling[0] = tool_result_budget(
+                                            self._effective_context_length,
+                                            _result_max_tokens,
+                                            _pending_args,
                                         )
-                                    # Result and reply are protected on the next fit, so the result cannot spend the whole shared budget.
-                                    kwargs["conversation_budget_tokens"] = _retrieval_budget(
-                                        self._effective_context_length,
-                                        # Iteration cap: a near-spent continuation must not reserve the whole allowance and starve recall.
-                                        _iteration_max_tokens,
-                                        _spent,
-                                        reply_returns = True,
+                                        _turn_rescued[0] = _batch_marker
+                                if _result_budget < int(
+                                    self._effective_context_length * _PAGE_CONTEXT_SHARE
+                                ):
+                                    _price = _after_reset(_size_probe, _result_budget)
+                                    if _price is not None:
+                                        _spent = min(_spent, _price)
+                                        _result_budget = max(
+                                            _result_budget,
+                                            tool_result_budget(
+                                                self._effective_context_length,
+                                                _iteration_max_tokens,
+                                                _spent + _pending_args,
+                                            )
+                                            // (len(_pending) + 1),
+                                        )
+                                kwargs["result_budget_tokens"] = _result_budget
+                                _last_result_budget[0] = kwargs["result_budget_tokens"]
+                                # Known before the tool runs; the repeat guard below would only reach it three calls later.
+                                _starved_call[0] = _result_budget < _MIN_USEFUL_RESULT_TOKENS
+                            if accepts_kwarg(execute_tool, "conversation_budget_tokens"):
+                                if accepts_kwarg(execute_tool, "conversation_token_counter"):
+                                    # Hand over the tokenizer: char estimates undercount dense ASCII.
+                                    kwargs["conversation_token_counter"] = lambda text: (
+                                        self.count_chat_tokens(
+                                            [{"role": "tool", "content": text}],
+                                            None,
+                                            None,
+                                            strict = False,
+                                        )
                                     )
-                            if accepts_output_callback(execute_tool):
-                                kwargs["output_callback"] = _output_callback
-                            kwargs.update(search_images_kwargs(execute_tool, _decision.tool_name))
-                            if approved_connection is not None:
-                                kwargs["mcp_approval"] = approved_connection
-                            if image_share is not None:
-                                kwargs["mcp_image"] = image_share["image"]
-                            if _read is not None:
-                                kwargs["started_read"] = _read
-                            if _analyses is not None and accepts_kwarg(
-                                execute_tool, "python_analyses"
-                            ):
-                                kwargs["python_analyses"] = _analyses
-                            if offers_background_tasks(tools) and accepts_kwarg(
-                                execute_tool, "background_tasks"
-                            ):
-                                kwargs["background_tasks"] = True
-                            return execute_tool(
-                                _decision.tool_name,
-                                _decision.arguments,
-                                **kwargs,
-                            )
-
-                        # Without this the handler below re-raises and a bad argument kills the
-                        # whole answer; the other two loops hand a raising tool's failure back.
-                        _started_events = (
-                            (_pending_context_usage,) if _pending_context_usage is not None else ()
+                                # Result and reply are protected on the next fit, so the result cannot spend the whole shared budget.
+                                kwargs["conversation_budget_tokens"] = _retrieval_budget(
+                                    self._effective_context_length,
+                                    # Iteration cap: a near-spent continuation must not reserve the whole allowance and starve recall.
+                                    _iteration_max_tokens,
+                                    _spent,
+                                    reply_returns = True,
+                                )
+                        if accepts_output_callback(execute_tool):
+                            kwargs["output_callback"] = _output_callback
+                        kwargs.update(search_images_kwargs(execute_tool, _decision.tool_name))
+                        if approved_connection is not None:
+                            kwargs["mcp_approval"] = approved_connection
+                        if image_share is not None:
+                            kwargs["mcp_image"] = image_share["image"]
+                        if _read is not None:
+                            kwargs["started_read"] = _read
+                        if _analyses is not None and accepts_kwarg(execute_tool, "python_analyses"):
+                            kwargs["python_analyses"] = _analyses
+                        if offers_background_tasks(tools) and accepts_kwarg(
+                            execute_tool, "background_tasks"
+                        ):
+                            kwargs["background_tasks"] = True
+                        return execute_tool(
+                            _decision.tool_name,
+                            _decision.arguments,
+                            **kwargs,
                         )
-                        _pending_context_usage = None
-                        try:
-                            result = yield from stream_tool_execution(
-                                _invoke_tool,
-                                tool_name = decision.tool_name,
-                                tool_call_id = decision.tool_call_id,
-                                cancel_event = cancel_event,
-                                started_events = _started_events,
-                            )
-                        except _LlamaStreamCancelled:
-                            # Nudge only on evidence of truncation, since short results like OK can be complete; a false nudge makes the model discard a write or repeat it.
+
+                    # Without this the handler below re-raises and a bad argument kills the
+                    # whole answer; the other two loops hand a raising tool's failure back.
+                    _started_events = (
+                        (_pending_context_usage,) if _pending_context_usage is not None else ()
+                    )
+                    _pending_context_usage = None
+                    try:
+                        result = yield from stream_tool_execution(
+                            _invoke_tool,
+                            tool_name = decision.tool_name,
+                            tool_call_id = decision.tool_call_id,
+                            cancel_event = cancel_event,
+                            started_events = _started_events,
+                        )
+                    except _LlamaStreamCancelled:
+                        # Nudge only on evidence of truncation, since short results like OK can be complete; a false nudge makes the model discard a write or repeat it.
+                        raise
+                    except Exception as _tool_exc:
+                        if cancel_event is not None and cancel_event.is_set():
                             raise
-                        except Exception as _tool_exc:
-                            if cancel_event is not None and cancel_event.is_set():
-                                raise
-                            logger.exception(
-                                "Tool %s raised: %s",
-                                decision.tool_name,
-                                _tool_exc,
-                            )
-                            result = f"Error: tool raised an exception: {_tool_exc}"
-                        if decision.tool_name in RAG_SEARCH_TOOLS:
-                            _kb_search_count += 1
+                        logger.exception(
+                            "Tool %s raised: %s",
+                            decision.tool_name,
+                            _tool_exc,
+                        )
+                        result = f"Error: tool raised an exception: {_tool_exc}"
                     # Logs actual cost beside allowance: only the pair tells an undelivered budget from an ignored one.
                     logger.info(
                         "tool result: name=%s budget_tokens=%s chars=%d",
@@ -67068,6 +67621,7 @@ class LlamaCppBackend:
                             )
                             _identical_result_runs[0] = 0
                             _last_tool_result_key[0] = None
+                    result = _rag_progress.annotate(decision.tool_name, result)
                     completion = tool_controller.record_result(decision, result)
                     resolved_provisional_tool_call_ids.add(decision.tool_call_id)
                     # Reset so the post-tool nudge isn't swallowed as a repeat.

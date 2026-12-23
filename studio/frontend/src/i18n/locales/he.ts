@@ -252,7 +252,6 @@ export const he = {
       planEmpty: "עדיין אין רשימת משימות בצ'אט הזה",
       tasksProgress: "{done} מתוך {total} הושלמו",
       planCopy: "העתק כ-Markdown",
-      planCopied: "הועתק",
       planSave: "שמור כ-Markdown",
       planSaveFailed: "לא ניתן לשמור את המשימות",
       openResearch: "פתח את המחקר כאן",
@@ -272,7 +271,6 @@ export const he = {
       activityFailed: "{count} נכשלו",
       activityFinished: "{count} הסתיימו",
       activityClear: "ניקוי שהסתיימו",
-      edits: "שינויים",
       editsDescription: "קבצים שהצ'אט הזה שינה בפרויקט שלו",
       editsEmpty: "אין עדיין שינויים בצ'אט הזה",
       editsOpenFailed: "לא ניתן לפתוח את {name}",
@@ -317,7 +315,6 @@ export const he = {
       unmute: "בטל השתקת כרטיסייה",
       close: "סגירה",
       closeRight: "סגור כרטיסיות מימין",
-      reopenClosed: "פתח מחדש כרטיסייה שנסגרה",
       pageOptions: "אפשרויות דף",
     },
     siteInfo: {
@@ -510,7 +507,16 @@ export const he = {
     annotate: {
       countOne: "הערה אחת",
       countMany: "{count} הערות",
-      cancel: "ביטול",
+      clear: "ניקוי",
+      cleared: "ההערות נוקו",
+      removed: "ההערה הוסרה",
+      undo: "ביטול",
+      remove: "הסרת הערה",
+      lost: "לא נמצאה כאן ולא תישלח",
+      line: "שורה {line}",
+      lines: "שורות {from}–{to}",
+      pageNumber: "עמוד {page}",
+      slide: "שקופית {slide}",
       send: "שליחה",
       move: "הזזה",
       placeholder: "תאר שינוי או שאל שאלה",
@@ -1063,10 +1069,6 @@ export const he = {
   },
   chatFiles: {
     summary: {
-      activity: "פעילות",
-      plan: "משימות",
-      planProgress: "{done} מתוך {total} הושלמו",
-      running: "פועל",
       memoryFailed: "לא ניתן לשנות את הזיכרון",
       back: "חזרה לסיכום",
       title: "סיכום",
@@ -2498,6 +2500,11 @@ export const he = {
         audioUploadFailed: "לא ניתן היה לתמלל את ההקלטה.",
         audioUploadCancel: "ביטול תמלול",
         audioUploadTranscribing: "מתמלל אודיו…",
+        recordingTranscribe: "תמלול ההקלטה",
+        recordingDescription: "{file} מומר לטקסט בשרת Unsloth שלך ומצורף להודעה. הקלטות ארוכות עשויות להימשך כמה דקות. התמליל נשמר גם בדף האודיו.",
+        recordingPercent: "מתמלל {percent}%",
+        recordingPercentLeft: "מתמלל {percent}%, נותרו כ-{minutes} דק׳",
+        recordingStopped: "התמלול נעצר כי עברת לצ'אט אחר.",
         sectionTitle: "הכתבה",
         micTargetLabel: "כפתור המיקרופון",
         micTargetAsr: "תמלול באמצעות ASR",
@@ -3348,6 +3355,8 @@ export const he = {
         loadError: "לא ניתן לטעון את הגדרת הרינדור ב-GPU.",
         saveError: "לא ניתן לשמור את הגדרת הרינדור ב-GPU.",
         restartError: "לא ניתן להפעיל מחדש את Unsloth.",
+        releaseMemory: "שחרור VRAM שאינו בשימוש",
+        releaseMemoryDescription: "מנהל ההתקן של NVIDIA שומר VRAM ש-Unsloth כבר סיים להשתמש בו. האפשרות הזו מחזירה אותו ומשאירה יותר למודלים. היא מוסיפה ב-~/.nv כלל למנהל ההתקן שחל גם על יישומי WebKitGTK אחרים.",
       },
       theme: {
         title: "סגנון חזותי",
@@ -3402,6 +3411,7 @@ export const he = {
         },
         reset: "איפוס",
         resetAll: "אפס התאמה אישית",
+        resetDone: "ההתאמה האישית אופסה",
         preferencesTitle: "העדפות",
         colors: {
           accent: "צבע הדגשה",
@@ -3971,9 +3981,11 @@ export const he = {
         description:
           "השתמשו במודל הטעון באפליקציית Claude Desktop. החיבור מפעיל מחדש את Claude.",
         disconnect: "התנתקות",
+        open: "פתיחה",
         quitBody:
           "צריך לסגור אותו כדי להחליף. כל מה שלא שלחת יאבד.",
         quitTitle: "Claude Desktop פתוח",
+        stateChanged: "מצב החיבור השתנה. נסו שוב.",
       },
       dryRun: {
         title: "תצוגה מקדימה ללא הפעלה",
@@ -4142,6 +4154,10 @@ export const he = {
       turnNavigationDescription: "הצגת ההודעות שלך כפס בקצה השמאלי של צ׳אטים ארוכים. רחפו לתצוגה מקדימה של סבב, לחצו כדי לקפוץ אליו וסמנו סבבים כדי למצוא אותם שוב.",
       composerPosition: "מיקום תיבת הכתיבה",
       composerPositionDescription: "היכן תיבת הכתיבה מופיעה כשמתחילים צ'אט חדש, מראש הדף ועד תחתיתו.",
+      temporaryByDefault: "התחל צ'אטים חדשים כזמניים",
+      temporaryByDefaultDescription: "צ'אטים חדשים לא יופיעו בהיסטוריה עד שתשמור אותם.",
+      temporaryByDefaultHint:
+        "חל על צ'אט חדש ועל פתיחת Unsloth. צ'אטים בפרויקט או במקטע בסרגל הצד וצ'אטים עם דמות עדיין נשמרים. אפשר לכבות לצ'אט אחד בכפתור הצ'אט הזמני למעלה.",
       projectAttachments: "שתף קבצים בכל הפרויקט",
       projectAttachmentsDescription:
         "הפוך קבצים מצורפים חדשים לזמינים לכל צ'אט בפרויקט.",
@@ -4651,6 +4667,10 @@ export const he = {
       accessFullHint: "יכול להשתמש בכל ה-API של Unsloth, כולל טעינה, הורדה ומחיקה של מודלים",
       accessInferenceHint: "יכול לשוחח עם מודלים טעונים ולהציג אותם, אך אינו יכול לטעון, לפרוק או להוריד מודלים או לשנות הגדרות",
       accessInferenceBadge: "הסקה",
+      accessSwitchAllow: "אפשר החלפת מודל",
+      accessSwitchHint: "יכול גם לטעון מודל אחר שהורד כשבקשה נוקבת בשמו, כל עוד „החלף מודל לפי בקשה” פעיל",
+      accessSwitchStop: "הפסק החלפת מודל",
+      accessSwitchBadge: "הסקה + החלפה",
       accessError: "לא ניתן לשנות את הגישה של מפתח זה",
       createTokenHint: "יצירת טוקן בשם \"{name}\"",
       defaultTokenName: "טוקן חדש {n}",
@@ -7092,6 +7112,8 @@ export const he = {
       emptyDocument: "קובץ זה ריק.",
       cannotPreview:
         "לא ניתן להציג תצוגה מקדימה של קובץ זה כאן. הורד אותו כדי לפתוח.",
+      locked: "הקובץ הזה מוגן בסיסמה.",
+      wrongPassword: "הסיסמה שגויה. נסו שוב.",
       noPreview: "אין תצוגה מקדימה לסוג קובץ זה.",
       tooLargeToPreview:
         "קובץ זה גדול מדי לתצוגה מקדימה כאן. הורד אותו כדי לפתוח.",
@@ -7105,6 +7127,8 @@ export const he = {
         "קובץ זה אינו טקסט UTF-16 תקין, ולכן הוא נפתח כאן לקריאה בלבד.",
       readOnlyNotUtf8:
         "קובץ זה אינו טקסט UTF-8, ולכן הוא נפתח כאן לקריאה בלבד. ייתכן שחלק מהתווים לא יוצגו כראוי.",
+      goToPage: "מעבר לעמוד",
+      cellOutput: "פלט התא",
     },
     viewer: {
       scale: "קנה מידה",
@@ -7900,6 +7924,18 @@ export const he = {
     stopResearch: "עצור מחקר",
     stoppingResearch: "עוצר את המחקר",
     waitingForDocuments: "ממתין למסמכים…",
+    attachment: {
+      reading: "קורא…",
+      failed: "לא ניתן לקרוא את הקובץ",
+      retry: "ניסיון חוזר",
+      locked: "{name} מוגן בסיסמה.",
+      toolOnly: "אין ב-{name} טקסט קריא. רק הכלי python יכול לפתוח אותו.",
+      unreadable: "לא ניתן לקרוא את {name}.",
+      long: "ארוך מאוד: כ-{tokens} טוקנים",
+      longerThanModel: "ארוך מ-{limit} הטוקנים שהמודל הזה קורא",
+      pasted: "טקסט שהודבק",
+      showInTextField: "הצגה בתיבת הטקסט",
+    },
     enhanceNeedsModel: "מנסח מחדש את ההודעה שלך בעזרת המודל הטעון. טען מודל תחילה.",
     enhanceNeedsText:
       "מנסח מחדש את ההודעה שלך בעזרת המודל הטעון: מתקן איות וניסוח, או הופך אותה להנחיה ברורה יותר. הקלד הודעה תחילה.",
@@ -7938,7 +7974,6 @@ export const he = {
       queueStopped: "תור ההנחיות נעצר",
       queueStoppedDescription: "שלב השוואה נכשל; ההנחיות הנותרות לא נשלחו.",
       queueProgress: "הנחיה {current} / {total}",
-      queuePaused: "התור הושהה",
       queuePausedDescription: "לא ניתן היה לשלוח את ההנחיה הבאה. המשיכו את התור כדי לנסות שוב.",
       messageNotQueued: "ההודעה לא נוספה לתור",
       messageNotQueuedDescription: "הצ'אט או ההגדרות השתנו. שלחו אותה שוב.",
@@ -7967,6 +8002,8 @@ export const he = {
       droppedDocumentFailed: "לא ניתן לצרף את המסמך שנגרר",
       audioReadFailed: "לא ניתן לקרוא את קובץ האודיו הזה.",
       prepareAttachmentsFailed: "לא ניתן להכין את הקבצים המצורפים",
+      removeOrRetryFile: "הסירו אותו או נסו שוב, ואז שלחו את ההודעה.",
+      sendWithoutFile: "שליחה בלי הקובץ",
       retrySend: "נסה לשלוח שוב.",
       waitingForResponse: "ממתין לסיום התשובה הנוכחית",
       waitingForImages: "ממתין לתמונות שנגררו",
@@ -7985,6 +8022,7 @@ export const he = {
       imageEditOtherChatDescription: "פתח את הצ'אט המקורי ונסה שוב לערוך.",
       nothingToExport: "אין עדיין שיחה לייצוא.",
     },
+    projectFiles: "קבצי הפרויקט",
   },
   chatCompare: {
     unavailable: "ההשוואה אינה זמינה",

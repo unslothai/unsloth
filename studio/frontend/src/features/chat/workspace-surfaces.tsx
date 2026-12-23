@@ -16,14 +16,15 @@ import {
 } from "@/features/browser/surfaces";
 import { useShortcut } from "@/features/settings";
 import {
-  Activity01Icon,
+  ActivityIcon,
   CheckListIcon,
   FolderLibraryIcon,
+  ListChecksIcon,
   MessageCirclePlusIcon,
   PlusMinusSquare01Icon,
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect } from "react";
 import {
   ActivityBridge,
   ActivityPanel,
@@ -142,7 +143,7 @@ const EDITS = { surface: "edits" } as const;
 
 registerSurface("edits", {
   icon: PlusMinusSquare01Icon,
-  title: "browser.surfaces.edits",
+  title: "browser.file.changes",
   description: "browser.surfaces.editsDescription",
   empty: "browser.surfaces.editsEmpty",
   shortcut: "openSidePanelChanges",
@@ -153,7 +154,7 @@ registerSurface("edits", {
 const ACTIVITY = { surface: "activity" } as const;
 
 registerSurface("activity", {
-  icon: Activity01Icon,
+  icon: ListChecksIcon,
   title: "browser.surfaces.activity",
   description: "browser.surfaces.activityDescription",
   empty: "browser.surfaces.activityEmpty",
@@ -166,6 +167,22 @@ registerSurface("activity", {
     return tools || plan || research ? ACTIVITY : null;
   },
   component: ActivityPanel,
+});
+
+const MONITOR = { surface: "monitor" } as const;
+const MonitorPanel = lazy(() => import("@/features/monitor").then((module) => ({ default: module.MonitorPanel })));
+
+registerSurface("monitor", {
+  icon: ActivityIcon,
+  title: "settings.resources.liveMonitor.title",
+  description: "settings.resources.description",
+  empty: "settings.resources.description",
+  useTarget: () => MONITOR,
+  component: ({ active }) => (
+    <Suspense fallback={null}>
+      <MonitorPanel active={active} />
+    </Suspense>
+  ),
 });
 
 const openView = (target: SurfaceTarget) => () =>

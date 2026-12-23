@@ -50,18 +50,19 @@ export class VideoAttachmentAdapter implements AttachmentAdapter {
       unavailableReason = `${label} cannot accept video. Video needs a GGUF model whose mmproj supports video, with a llama.cpp build with video enabled and ffmpeg installed on this machine, or an MLX vision model that reads video.`;
     }
     if (unavailableReason) {
-      toast.error(unavailableReason);
+      // The message is the id, so a refusal that covers the whole drop toasts once.
+      toast.error(unavailableReason, { id: unavailableReason });
       throw new Error(unavailableReason);
     }
     const sizeReason = getVideoSizeError(file.size);
     if (sizeReason) {
-      toast.error(sizeReason);
+      toast.error(sizeReason, { id: sizeReason });
       throw new Error(sizeReason);
     }
     // One clip per message: a second would blow the context in frames alone.
     if (this.attachmentIds.size > 0) {
       const duplicateReason = "Only one video can be attached per message.";
-      toast.error(duplicateReason);
+      toast.error(duplicateReason, { id: duplicateReason });
       throw new Error(duplicateReason);
     }
 

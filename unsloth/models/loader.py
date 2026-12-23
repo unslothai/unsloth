@@ -45,6 +45,7 @@ from .inkling2_default_load import (
     inkling2_resolver_target,
 )
 from .onthefly_quant import onthefly_fp4_active, onthefly_lowbit_load
+from .fsdp2_load import refuse_resize, table_rows
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
 from .float8_training import (
     convert_model_to_float8_training,
@@ -740,10 +741,11 @@ def _output_vocab_rows(output):
         out_features = getattr(output, "out_features", None)
         if isinstance(out_features, int):
             return out_features
-    return output.weight.shape[0]
+    return table_rows(output.weight)
 
 
 def _resize_vocab(model, new_size):
+    refuse_resize(model, new_size)
     try:
         getter = getattr(model, "get_output_embeddings", None)
         output = getter() if callable(getter) else None
@@ -793,7 +795,7 @@ def _replay_added_rows(model, gguf_load = False):
         base = first[0] if isinstance(first, list) and first else None
         if type(base) is not int:
             return False
-        rows = model.get_input_embeddings().weight.shape[0]
+        rows = table_rows(model.get_input_embeddings().weight)
         output = model.get_output_embeddings()
         out_rows = _output_vocab_rows(output) if output is not None else base
     except Exception:
@@ -850,7 +852,7 @@ def _grow_vocab_for_adapter(model, adapter_name, **hub_kwargs):
     if rows is None:
         return False
     try:
-        current = model.get_input_embeddings().weight.shape[0]
+        current = table_rows(model.get_input_embeddings().weight)
         # patch_model_and_tokenizer grows only the input embedding to len(tokenizer), so lm_head can still be short.
         output = model.get_output_embeddings()
         if output is not None:
@@ -2993,6 +2995,7 @@ class FastLanguageModel(FastLlamaModel):
                     trust_remote_code = trust_remote_code,
                     **peft_load_kwargs,
                 )
+            restore_embedding_for_trained_tokens(model)
             if fast_pissa:
                 record_fast_pissa(model)
             _reattach_saved_mtp_head(
@@ -3046,7 +3049,12 @@ from ..kernels import (
     patch_loss_functions,
     post_patch_loss_function,
 )
-from .vision import FastBaseModel, _is_text_seq2seq_config, _audio_lm_class
+from .vision import (
+    FastBaseModel,
+    _audio_lm_class,
+    _is_text_seq2seq_config,
+    restore_embedding_for_trained_tokens,
+)
 from .diffusion import FastDiffusionModel, is_diffusion_model_type
 from .diffusion_profiles import resolve_diffusion_profile
 from transformers import (
@@ -4796,6 +4804,7 @@ class FastModel(FastBaseModel):
                 if _clippable_linear_cls is not None:
                     _LoraModel._create_and_replace = _original_car
 
+            restore_embedding_for_trained_tokens(model)
             model = FastBaseModel.post_patch_model(
                 model, use_gradient_checkpointing, trust_remote_code = trust_remote_code
             )

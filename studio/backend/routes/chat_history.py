@@ -52,6 +52,7 @@ from storage.studio_db import (
     MAX_PINNED_CHAT_ID_LENGTH,
     ChatMessageConflictError,
     ChatMessageProtectedError,
+    ChatMessagesMissingError,
     ChatThreadDeletedError,
     ChatThreadPreconditionFailed,
     CorruptSettingsError,
@@ -77,6 +78,7 @@ from storage.studio_db import (
     get_chat_project,
     chat_revision_probe,
     chat_revision_span,
+    chat_settings_in_conn,
     get_chat_history_revisions,
     get_chat_thread,
     get_chat_pins,
@@ -303,6 +305,43 @@ def _settings_write_from_patch(patch: dict) -> Optional[dict]:
         "writer": writer,
         "keep_unreadable": _unreadable_thread_settings,
     }
+
+
+_PERMISSION_RANK = {"ask": 0, "auto": 1, "off": 2}
+
+
+def _permission_rank(settings: dict, inherited: int = _PERMISSION_RANK["auto"]) -> int:
+    mode = settings.get("permissionMode")
+    if mode is None and settings.get("confirmToolCalls") is not None:
+        mode = "ask" if settings["confirmToolCalls"] else "off"
+    return _PERMISSION_RANK.get(mode, inherited)
+
+
+def _refuse_looser_permissions(before: dict, after: dict, **inherited: int) -> None:
+    if (
+        (after.get("fullAccess") is True and before.get("fullAccess") is not True)
+        or (after.get("sandboxLevel") == "low" and before.get("sandboxLevel") != "low")
+        or (after.get("confirmToolCalls") is False and before.get("confirmToolCalls") is not False)
+        or _permission_rank(after, **inherited) > _permission_rank(before, **inherited)
+    ):
+        raise HTTPException(
+            status_code = 403, detail = "Tool permissions can only be loosened from the Unsloth UI."
+        )
+
+
+def _check_api_thread_settings(conn, before: dict, after: dict) -> None:
+    _refuse_looser_permissions(
+        before, after, inherited = _permission_rank(chat_settings_in_conn(conn))
+    )
+
+
+def _check_api_chat_settings(_conn, before: dict, after: dict) -> None:
+    _refuse_looser_permissions(before, after)
+
+
+def _api_check(check):
+    """``check`` for storage to run inside the write, so a key cannot race the owner's change."""
+    return check if policy.api_full_access_refused() else None
 
 
 class ChatThreadPatch(BaseModel):
@@ -542,6 +581,7 @@ class ChatMessageSyncRequest(BaseModel):
     messages: list[ChatMessage]
     pruneMissing: bool = False
     deletedMessageIds: list[str] = Field(default_factory = list)
+    storedMessageIds: list[str] = Field(default_factory = list)
 
 
 class ChatDeleteRequest(BaseModel):
@@ -900,7 +940,11 @@ def _set_revision_header(response: Optional[Response], probe: dict) -> None:
 
 
 def _conflict_headers(exc: Exception) -> dict:
-    kind = "protected" if isinstance(exc, ChatMessageProtectedError) else "thread-collision"
+    kind = "thread-collision"
+    if isinstance(exc, ChatMessageProtectedError):
+        kind = "protected"
+    elif isinstance(exc, ChatMessagesMissingError):
+        kind = "missing"
     return {CONFLICT_KIND_HEADER: kind}
 
 
@@ -990,7 +1034,9 @@ def save_thread(
         raise _missing_project_error(payload.projectId)
     try:
         with chat_revision_probe(payload.id) as probe:
-            saved = upsert_chat_thread(payload.model_dump())
+            saved = upsert_chat_thread(
+                payload.model_dump(), check_settings = _api_check(_check_api_thread_settings)
+            )
         _set_revision_header(response, probe)
         return thread_from_row(saved)
     except ChatThreadDeletedError as exc:
@@ -1050,6 +1096,8 @@ def patch_thread(
     if patch.get("projectId") and get_chat_project(patch["projectId"]) is None:
         raise _missing_project_error(patch["projectId"])
     settings_write = _settings_write_from_patch(patch)
+    if settings_write is not None:
+        settings_write["check_settings"] = _api_check(_check_api_thread_settings)
     try:
         with chat_revision_probe(thread_id) as probe:
             thread = update_chat_thread(
@@ -2576,13 +2624,18 @@ def replace_thread_messages(
                 messages,
                 prune_missing = payload.pruneMissing,
                 deleted_message_ids = payload.deletedMessageIds,
+                stored_message_ids = payload.storedMessageIds,
                 return_rows = echo_messages,
             )
     except sqlite3.IntegrityError as exc:
         if get_chat_thread(thread_id) is None:
             raise _missing_thread_error(thread_id) from exc
         raise
-    except (ChatMessageConflictError, ChatMessageProtectedError) as exc:
+    except (
+        ChatMessageConflictError,
+        ChatMessageProtectedError,
+        ChatMessagesMissingError,
+    ) as exc:
         raise log_and_http_error(
             exc,
             409,
@@ -2763,6 +2816,7 @@ def compare_and_set_settings(
             operation_id = parsed.operationId,
             unpinned_chat_ids = parsed.unpinnedChatIds,
             cancelled_operation_ids = parsed.cancelledOperationIds,
+            check_settings = _api_check(_check_api_chat_settings),
         )
         return ConditionalChatSettingsResponse(settings = settings, applied = applied)
     except CorruptSettingsError as exc:
@@ -2785,7 +2839,10 @@ def put_settings(payload: dict[str, Any], current_subject: str = Depends(get_cur
     # Atomic read + deep-merge + write in one BEGIN IMMEDIATE so concurrent updates don't clobber.
     try:
         return ChatSettingsResponse(
-            settings = upsert_chat_settings_merge(parsed.model_dump(exclude_unset = True))
+            settings = upsert_chat_settings_merge(
+                parsed.model_dump(exclude_unset = True),
+                check_settings = _api_check(_check_api_chat_settings),
+            )
         )
     except CorruptSettingsError as exc:
         raise log_and_http_error(

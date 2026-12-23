@@ -259,7 +259,6 @@ export const tr = {
       planEmpty: "Bu sohbette henüz görev listesi yok",
       tasksProgress: "{total} adımdan {done} tanesi bitti",
       planCopy: "Markdown olarak kopyala",
-      planCopied: "Kopyalandı",
       planSave: "Markdown olarak kaydet",
       planSaveFailed: "Yapılacaklar kaydedilemedi",
       openResearch: "Araştırmayı burada aç",
@@ -279,7 +278,6 @@ export const tr = {
       activityFailed: "{count} başarısız",
       activityFinished: "{count} tamamlandı",
       activityClear: "Tamamlananları temizle",
-      edits: "Değişiklikler",
       editsDescription: "Bu sohbetin projesinde değiştirdiği dosyalar",
       editsEmpty: "Bu sohbette henüz değişiklik yok",
       editsOpenFailed: "{name} açılamadı",
@@ -325,7 +323,6 @@ export const tr = {
       unmute: "Sekmenin sesini aç",
       close: "Kapat",
       closeRight: "Sağdaki sekmeleri kapat",
-      reopenClosed: "Kapatılan sekmeyi yeniden aç",
       pageOptions: "Sayfa seçenekleri",
     },
     siteInfo: {
@@ -544,7 +541,16 @@ export const tr = {
     annotate: {
       countOne: "1 ek açıklama",
       countMany: "{count} ek açıklama",
-      cancel: "İptal",
+      clear: "Temizle",
+      cleared: "Ek açıklamalar temizlendi",
+      removed: "Ek açıklama kaldırıldı",
+      undo: "Geri al",
+      remove: "Ek açıklamayı kaldır",
+      lost: "Burada bulunamadı, gönderilmeyecek",
+      line: "Satır {line}",
+      lines: "Satır {from}–{to}",
+      pageNumber: "Sayfa {page}",
+      slide: "Slayt {slide}",
       send: "Gönder",
       move: "Taşı",
       placeholder: "Bir değişikliği açıklayın veya soru sorun",
@@ -1118,10 +1124,6 @@ export const tr = {
   },
   chatFiles: {
     summary: {
-      activity: "Etkinlik",
-      plan: "Yapılacaklar",
-      planProgress: "{total} adımdan {done} tamamlandı",
-      running: "Çalışıyor",
       memoryFailed: "Bellek değiştirilemedi",
       back: "Özete dön",
       title: "Özet",
@@ -2601,6 +2603,11 @@ export const tr = {
         audioUploadFailed: "Kayıt metne dönüştürülemedi.",
         audioUploadCancel: "Metne dönüştürmeyi iptal et",
         audioUploadTranscribing: "Ses metne dönüştürülüyor…",
+        recordingTranscribe: "Kaydı metne dönüştür",
+        recordingDescription: "{file} Unsloth sunucunuzda metne dönüştürülür ve mesajınıza eklenir. Uzun kayıtlar birkaç dakika sürebilir. Metin, Ses sayfasına da kaydedilir.",
+        recordingPercent: "Metne dönüştürülüyor: %{percent}",
+        recordingPercentLeft: "Metne dönüştürülüyor: %{percent}, yaklaşık {minutes} dk kaldı",
+        recordingStopped: "Başka bir sohbete geçtiğiniz için metne dönüştürme durduruldu.",
         sectionTitle: "Dikte",
         micTargetLabel: "Mikrofon düğmesi",
         micTargetAsr: "ASR ile yazıya dök",
@@ -3490,6 +3497,8 @@ export const tr = {
         loadError: "GPU ile işleme ayarı yüklenemedi.",
         saveError: "GPU ile işleme ayarı kaydedilemedi.",
         restartError: "Unsloth yeniden başlatılamadı.",
+        releaseMemory: "Kullanılmayan VRAM'i serbest bırak",
+        releaseMemoryDescription: "NVIDIA sürücüsü, Unsloth'un işi biten VRAM'i elinde tutar. Bu seçenek onu geri verir ve modellere daha fazla yer kalır. ~/.nv içine diğer WebKitGTK uygulamalarını da kapsayan bir sürücü kuralı ekler.",
       },
       theme: {
         title: "Görsel stil",
@@ -3544,6 +3553,7 @@ export const tr = {
         },
         reset: "Sıfırla",
         resetAll: "Özelleştirmeyi sıfırla",
+        resetDone: "Özelleştirme sıfırlandı",
         preferencesTitle: "Tercihler",
         colors: {
           accent: "Vurgu",
@@ -4139,9 +4149,11 @@ export const tr = {
         description:
           "Yüklü modelinizi Claude Desktop uygulamasında kullanın. Bağlanınca Claude yeniden başlatılır.",
         disconnect: "Bağlantıyı kes",
+        open: "Aç",
         quitBody:
           "Geçiş için kapatılması gerekiyor. Göndermediğiniz her şey kaybolacak.",
         quitTitle: "Claude Desktop açık",
+        stateChanged: "Bağlantı değişti. Tekrar deneyin.",
       },
       dryRun: {
         title: "Başlatmadan önizleyin",
@@ -4316,6 +4328,10 @@ export const tr = {
       turnNavigationDescription: "Uzun sohbetlerin sol kenarında mesajlarınızı bir şerit olarak gösterir. Önizlemek için üzerine gelin, gitmek için tıklayın ve yeniden bulmak için yer imi ekleyin.",
       composerPosition: "Yazma alanının konumu",
       composerPositionDescription: "Yeni bir sohbet başlarken yazma alanının nerede duracağı, sayfanın üstünden en altına kadar.",
+      temporaryByDefault: "Yeni sohbetleri geçici olarak başlat",
+      temporaryByDefaultDescription: "Yeni sohbetler, siz kaydedene kadar geçmişe eklenmez.",
+      temporaryByDefaultHint:
+        "Yeni sohbet için ve Unsloth açıldığında geçerlidir. Bir projedeki veya kenar çubuğu bölümündeki sohbetler ile karakter sohbetleri yine kaydedilir. Tek bir sohbet için üstteki geçici sohbet düğmesiyle kapatın.",
       projectAttachments: "Dosyaları proje genelinde paylaş",
       projectAttachmentsDescription:
         "Yeni sohbet eklerini projedeki her sohbet için kullanılabilir yapın.",
@@ -4767,6 +4783,10 @@ export const tr = {
       accessFullHint: "Modelleri yükleme, indirme ve silme dahil tüm Unsloth API'sini kullanabilir",
       accessInferenceHint: "Yüklü modellerle sohbet edebilir ve onları listeleyebilir, ancak model yükleyemez, kaldıramaz, indiremez veya ayarları değiştiremez",
       accessInferenceBadge: "Çıkarım",
+      accessSwitchAllow: "Model değiştirmeye izin ver",
+      accessSwitchHint: "“Modeli isteğe göre değiştir” açıkken, istekte adı geçen indirilmiş başka bir modeli de yükleyebilir",
+      accessSwitchStop: "Model değiştirmeyi durdur",
+      accessSwitchBadge: "Çıkarım + değiştirme",
       accessError: "Bu anahtarın erişimi değiştirilemedi",
       createTokenHint: "“{name}” adlı bir token oluştur",
       defaultTokenName: "Yeni Token {n}",
@@ -7384,6 +7404,8 @@ export const tr = {
       documentTruncated: "Bu belgenin başlangıcı gösteriliyor",
       emptyDocument: "Bu dosya boş.",
       cannotPreview: "Bu dosya burada önizlenemiyor. Açmak için indirin.",
+      locked: "Bu dosya parola korumalı.",
+      wrongPassword: "Yanlış parola. Tekrar deneyin.",
       noPreview: "Bu dosya türü için önizleme yok.",
       tooLargeToPreview:
         "Bu dosya burada önizlenemeyecek kadar büyük. Açmak için indirin.",
@@ -7397,6 +7419,8 @@ export const tr = {
         "Bu dosya geçerli bir UTF-16 metni olmadığından burada salt okunur olarak açılır.",
       readOnlyNotUtf8:
         "Bu dosya UTF-8 metni olmadığından burada salt okunur olarak açılır. Bazı karakterler doğru görünmeyebilir.",
+      goToPage: "Sayfaya git",
+      cellOutput: "Hücre çıktısı",
     },
     viewer: {
       scale: "Ölçek",
@@ -8213,6 +8237,18 @@ export const tr = {
     stopResearch: "Araştırmayı durdur",
     stoppingResearch: "Araştırma durduruluyor",
     waitingForDocuments: "Belgeler bekleniyor…",
+    attachment: {
+      reading: "Okunuyor…",
+      failed: "Bu dosya okunamadı",
+      retry: "Tekrar dene",
+      locked: "{name} parola korumalı.",
+      toolOnly: "{name} okunabilir metin içermiyor. Yalnızca python aracı açabilir.",
+      unreadable: "{name} okunamadı.",
+      long: "Çok uzun: yaklaşık {tokens} token",
+      longerThanModel: "Bu modelin okuduğu {limit} tokenden uzun",
+      pasted: "Yapıştırılan metin",
+      showInTextField: "Metin kutusunda göster",
+    },
     enhanceNeedsModel: "Mesajınızı yüklü modelle yeniden yazar. Önce bir model yükleyin.",
     enhanceNeedsText:
       "Mesajınızı yüklü modelle yeniden yazar: yazımı ve ifadeyi düzeltir ya da daha net bir isteme dönüştürür. Önce bir mesaj yazın.",
@@ -8255,7 +8291,6 @@ export const tr = {
       queueStoppedDescription:
         "Bir karşılaştırma adımı başarısız oldu; kalan istemler gönderilmedi.",
       queueProgress: "İstem {current} / {total}",
-      queuePaused: "Sıra duraklatıldı",
       queuePausedDescription: "Sonraki istem gönderilemedi. Yeniden denemek için sırayı sürdürün.",
       messageNotQueued: "Mesaj sıraya alınmadı",
       messageNotQueuedDescription: "Sohbet veya ayarlar değişti. Yeniden gönderin.",
@@ -8286,6 +8321,8 @@ export const tr = {
       droppedDocumentFailed: "Bırakılan belge eklenemedi",
       audioReadFailed: "Bu ses dosyası okunamadı.",
       prepareAttachmentsFailed: "Ekler hazırlanamadı",
+      removeOrRetryFile: "Dosyayı kaldırın veya tekrar deneyin, ardından mesajınızı gönderin.",
+      sendWithoutFile: "Dosyasız gönder",
       retrySend: "Lütfen yeniden göndermeyi deneyin.",
       waitingForResponse: "Mevcut yanıtın bitmesi bekleniyor",
       waitingForImages: "Bırakılan görseller bekleniyor",
@@ -8304,6 +8341,7 @@ export const tr = {
       imageEditOtherChatDescription: "Özgün sohbeti açın ve düzenlemeyi tekrar deneyin.",
       nothingToExport: "Henüz dışa aktarılacak konuşma yok.",
     },
+    projectFiles: "Proje dosyaları",
   },
   chatCompare: {
     unavailable: "Karşılaştırma kullanılamıyor",

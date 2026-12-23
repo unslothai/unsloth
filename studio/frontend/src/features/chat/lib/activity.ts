@@ -467,6 +467,21 @@ export function groupActivity<T extends Line & { id: string }>(
   return groups;
 }
 
+export const sameGroups = <T>(a: readonly ActivityGroup<T>[], b: readonly ActivityGroup<T>[]): boolean =>
+  a.length === b.length &&
+  a.every(({ items }, at) => {
+    const next = b[at]?.items ?? [];
+    return items.length === next.length && items.every((item, index) => item === next[index]);
+  });
+
+/** Newest first, but counted from the oldest: a new row changes only the first chunk. */
+export function chunkFromOldest<T>(items: readonly T[], size: number): T[][] {
+  const first = items.length % size;
+  const chunks = first ? [items.slice(0, first)] : [];
+  for (let at = first; at < items.length; at += size) chunks.push(items.slice(at, at + size));
+  return chunks;
+}
+
 const MAX_SUBJECTS = 3;
 
 function subjectsOf(items: readonly Line[]): string[] {

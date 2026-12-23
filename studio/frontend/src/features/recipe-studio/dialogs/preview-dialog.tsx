@@ -17,6 +17,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import { cn } from "@/lib/utils";
 import {
   Alert02Icon,
@@ -102,7 +103,7 @@ function commitInt(
     setDraft(String(current));
     return;
   }
-  const parsed = Number(trimmed);
+  const parsed = Number(normalizeTypedNumber(trimmed, true));
   if (!Number.isFinite(parsed)) {
     setDraft(String(current));
     return;
@@ -125,7 +126,7 @@ function commitFloat(
     setDraft(String(current));
     return;
   }
-  const parsed = Number(trimmed);
+  const parsed = Number(normalizeTypedNumber(trimmed));
   if (!Number.isFinite(parsed)) {
     setDraft(String(current));
     return;
@@ -471,7 +472,7 @@ function RunDialogBody({
                     setLlmParallelDraft("");
                     return;
                   }
-                  const parsed = Number(trimmed);
+                  const parsed = Number(normalizeTypedNumber(trimmed, true));
                   if (!Number.isFinite(parsed)) {
                     setLlmParallelDraft(
                       settings.llmParallelRequests === null

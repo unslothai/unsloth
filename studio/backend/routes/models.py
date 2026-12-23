@@ -26,7 +26,7 @@ from core.inference.memory_contract import (
 )
 from core.inference.diffusion_prequant import cached_prequant_stands_in
 from core.inference.model_ids import display_model_name
-from hub.schemas.inventory import LocalArtifactKind
+from hub.schemas.inventory import LocalArtifactKind, ScanFolderInfo
 from hub.services.models import account_access
 from hub.services.models import catalog_classification as _catalog_classification
 from utils import gguf_archs as _gguf_archs
@@ -326,15 +326,13 @@ from models import (
     ModelListResponse,
 )
 from models.models import (
+    AddScanFolderRequest,
     BrowseEntry,
     BrowseFoldersResponse,
     BrowsePlace,
     ExportSizeResponse,
-    GgufVariantDetail,
     GgufVariantsResponse,
     ModelType,
-    ScanFolderInfo,
-    AddScanFolderRequest,
 )
 from models.responses import (
     LoRABaseModelResponse,
@@ -1834,14 +1832,17 @@ async def get_model_config(
             selected_snapshot = prefer_local_cache and inspection_target != model_name
             bnb_4bit = False
             config_read = False
+            num_params = None
             # Raw config.json of the target the worker loads: declarative fields only, never a repo's auto_map.
             try:
+                from utils.models.training_defaults import language_model_params
                 from utils.transformers_version import _load_config_json
                 from types import SimpleNamespace
 
                 _cfg = _load_config_json(inspection_target, hf_token = hf_token)
                 if isinstance(_cfg, dict):
                     config_read = True
+                    num_params = language_model_params(_cfg)
                     quant = _cfg.get("quantization_config")
                     bnb_4bit = (
                         isinstance(quant, dict)
@@ -1887,6 +1888,7 @@ async def get_model_config(
                 is_audio = audio_type is not None,
                 is_embedding = is_embedding,
                 is_decision = is_decision,
+                num_params = num_params,
             )
             logger.info(
                 f"Model config result for {model_name}: is_vision={is_vision}, is_embedding={is_embedding}, audio_type={audio_type}, audio_type_known={audio_type_definitive}, is_lora={is_lora}, max_position_embeddings={max_position_embeddings}"
@@ -4125,7 +4127,6 @@ async def get_gguf_variants(
             include_cache_locations = include_cache_locations,
             hf_token = hf_token,
         )
-        response = answer.response
         # The copy the listing answered from, else the pin; both beat a repo-wide walk.
         context_model = (
             answer.context_source
@@ -4150,55 +4151,15 @@ async def get_gguf_variants(
         )
         context_lengths = dict(zip(read_models, context_values))
 
+        response = GgufVariantsResponse.model_validate(answer.response, from_attributes = True)
+        response.context_length = context_lengths.get(context_model)
+        for v in response.variants:
+            v.context_length = context_lengths.get(
+                variant_sources.get(v.quant.lower(), context_model)
+            )
+            v.download_size_bytes = v.download_size_bytes or v.size_bytes
         # The identifier is resolved on the way in, so it is referenced again on the way out, as in /hub.
-        return redact_host_paths(
-            GgufVariantsResponse(
-                repo_id = response.repo_id,
-                variants = [
-                    GgufVariantDetail(
-                        filename = v.filename,
-                        is_strata_ple = getattr(v, "is_strata_ple", False),
-                        quant = v.quant,
-                        cache_path = getattr(v, "cache_path", None),
-                        context_length = context_lengths.get(
-                            variant_sources.get(v.quant.lower(), context_model)
-                        ),
-                        # Path-qualified keys are not pickable labels; without display_label the row reads as its whole path.
-                        display_label = getattr(v, "display_label", None),
-                        size_bytes = v.size_bytes,
-                        download_size_bytes = int(
-                            getattr(v, "download_size_bytes", v.size_bytes) or v.size_bytes
-                        ),
-                        estimated_resident_gb = getattr(v, "estimated_resident_gb", None),
-                        lookup_table_bytes = int(getattr(v, "lookup_table_bytes", 0) or 0),
-                        pending_drafter_filename = getattr(v, "pending_drafter_filename", None),
-                        pending_drafter_size_bytes = int(
-                            getattr(v, "pending_drafter_size_bytes", 0) or 0
-                        ),
-                        downloaded = bool(v.downloaded),
-                        update_available = bool(getattr(v, "update_available", False)),
-                        partial = bool(getattr(v, "partial", False)),
-                        cleanable = bool(getattr(v, "cleanable", False)),
-                        engram_precision = getattr(v, "engram_precision", None),
-                        engram_ready = list(getattr(v, "engram_ready", None) or ()),
-                    )
-                    for v in response.variants
-                ],
-                has_vision = response.has_vision,
-                default_variant = response.default_variant,
-                context_length = context_lengths.get(context_model),
-                resolved_locally = bool(getattr(response, "resolved_locally", False)),
-                dependencies_resolved = bool(getattr(response, "dependencies_resolved", False)),
-                loadable_variants = getattr(response, "loadable_variants", None),
-                loadable = getattr(response, "loadable", None),
-                variant_format = getattr(response, "variant_format", None),
-                engram_tables = [
-                    table.model_dump() for table in getattr(response, "engram_tables", None) or ()
-                ],
-                engram_supported = getattr(response, "engram_supported", None),
-            ),
-            via_api_key = via_api_key,
-        )
+        return redact_host_paths(response, via_api_key = via_api_key)
     except HTTPException:
         raise
     except Exception as e:

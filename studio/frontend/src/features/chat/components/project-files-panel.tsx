@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SegmentedControl } from "@/components/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
+import { useBrowserStore } from "@/features/browser";
 import { formatBytes } from "@/features/hub";
 import { isImeComposing } from "@/features/settings";
 import "@/i18n/en/surfaces";
@@ -50,6 +51,7 @@ import {
   searchAllProjectFiles,
   searchProjectFiles,
 } from "../api/chat-api";
+import { attachProjectFile } from "../api/project-file";
 import { useChatArtifactsStore } from "../artifacts/store";
 import { useChatProjects } from "../hooks/use-chat-projects";
 import {
@@ -157,7 +159,7 @@ function RetryButton({ onClick }: { onClick: () => void }): ReactElement {
     <button
       type="button"
       onClick={onClick}
-      className="rounded-full px-2 py-0.5 text-ui-12 font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="rounded-full px-2 py-0.5 text-ui-12 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       {t("messageActions.retry")}
     </button>
@@ -494,11 +496,20 @@ function ProjectFiles({
   );
 
   const addToChat = useCallback(
-    (path: string) => {
-      useChatArtifactsStore.getState().stageFixPrompt(addToChatText(path));
-      toast.success(t("chatExtras.projectFiles.addedToMessage"));
+    async (path: string) => {
+      const { attachToChat, chat } = useBrowserStore.getState();
+      try {
+        if (!attachToChat) useChatArtifactsStore.getState().stageFixPrompt(addToChatText(path));
+        else {
+          const attach = async (file: File) => (useBrowserStore.getState().chat === chat ? attachToChat(file) : undefined);
+          if (!(await attachProjectFile(chat, projectId, path, attach))) return;
+        }
+        toast.success(t("chatExtras.projectFiles.addedToMessage"));
+      } catch (error) {
+        toast.error(errorMessage(error));
+      }
     },
-    [t],
+    [projectId, t],
   );
 
   const list = useRef<HTMLDivElement>(null);
@@ -717,9 +728,9 @@ function ProjectFiles({
   }
 
   return (
-    <div className={cn("mt-8 rounded-2xl bg-muted/30 px-4 py-4", className)}>
+    <div className={cn("mt-8 rounded-2xl bg-muted px-4 py-4 dark:bg-muted/30", className)}>
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex h-[calc(32px*var(--ui-space-scale,1))] min-w-0 flex-1 basis-36 items-center gap-2 rounded-full bg-muted ps-3 pe-2">
+        <div className="flex h-[calc(32px*var(--ui-space-scale,1))] min-w-0 flex-1 basis-36 items-center gap-2 rounded-full bg-wash-5 ps-3 pe-2 dark:bg-muted">
           <HugeiconsIcon
             icon={Search01Icon}
             strokeWidth={1.75}
