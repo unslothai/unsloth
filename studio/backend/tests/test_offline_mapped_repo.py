@@ -206,6 +206,14 @@ def test_embedding_runs_never_take_the_copy(tmp_path):
     assert f"{PLAIN} is missing" in error.detail["message"]
 
 
+def test_apple_silicon_never_takes_the_copy(monkeypatch, tmp_path):
+    route = _load_route_module("training_route_offline_mapped_mlx")
+    _cache(tmp_path, BNB)
+    monkeypatch.setattr("core.training.training.should_use_mlx_training_backend", lambda **kw: True)
+    error = _refusal(route, model_name = PLAIN, load_in_4bit = True)
+    assert f"{PLAIN} is missing" in error.detail["message"]
+
+
 def test_an_online_start_does_not_look_for_the_copy(monkeypatch, tmp_path):
     monkeypatch.delenv("HF_HUB_OFFLINE")
     route = _load_route_module("training_route_online_mapped")
