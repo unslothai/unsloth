@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every backend test file must land in exactly one shard: letter ranges, the diffusion files, plus a catch-all shard."""
-
 import fnmatch
 from pathlib import Path
 
@@ -13,7 +11,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 _TESTS_CI = REPO_ROOT / ".github" / "workflows" / "studio-backend-ci.yml"
-# Runs the backend files that read unsloth/ or unsloth_cli/ broadly, which the shards ignore.
+# Backend files that read unsloth/ or unsloth_cli/ broadly; the shards ignore them.
 _CROSS_CI = REPO_ROOT / ".github" / "workflows" / "studio-cross-tests-ci.yml"
 _CROSS_STEP = "Backend tests that read unsloth or the CLI"
 _BACKEND_TESTS = REPO_ROOT / "studio" / "backend" / "tests"
@@ -112,7 +110,6 @@ def _serial_paths() -> list:
 
 
 def _cross_paths() -> list:
-    """The files studio-cross-tests-ci.yml runs instead of the shards."""
     steps = yaml.safe_load(_CROSS_CI.read_text(encoding = "utf-8"))["jobs"]["studio-cross-tests"][
         "steps"
     ]

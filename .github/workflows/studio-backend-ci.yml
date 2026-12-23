@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# studio/backend/tests and studio/backend/hub/tests, except the live-model / live llama.cpp tests.
-# They start only when a file they read changes. The files that also read unsloth/ broadly run in
-# studio-cross-tests-ci.yml. The nightly run catches unpinned dependencies.
-
 name: Backend CI
 
 on:
@@ -13,9 +9,8 @@ on:
       - 'studio/backend/**'
       - 'studio/*'
       - 'studio/native_kernels/**'
-      # The conftest and the helpers it puts on sys.path.
       - 'tests/_shared/**'
-      # Read outside studio/backend by single tests (traced on a runner; ci_lock_untriggered_paths.py keeps this complete).
+      # Read by single tests outside studio/backend; ci_lock_untriggered_paths.py keeps this list complete.
       - '.github/workflows/consolidated-tests-ci.yml'
       - '.github/workflows/studio-cross-tests-ci.yml'
       - '.github/workflows/studio-mac-ui-smoke.yml'
@@ -115,7 +110,6 @@ on:
       - 'unsloth/utils/nvtx_ranges.py'
       - 'unsloth_cli/**'
       - '!unsloth_cli/tests/**'
-      # What the job itself runs.
       - 'scripts/ci_lock_untriggered_paths.py'
       - '.github/scripts/retry-with-apt-lock.sh'
       - '.github/actions/**'
@@ -123,7 +117,7 @@ on:
   push:
     branches: [main]
     paths:
-      # Main runs all of the backend CI workflows (tests/studio/test_push_filters_match_pull_request_filters.py).
+      # Main runs every backend workflow; test_push_filters_match_pull_request_filters.py checks the lists agree.
       - 'studio/**'
       - 'unsloth/**'
       - 'unsloth_cli/**'
@@ -150,8 +144,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # On a PR a new push cancels the old run; on main a running run finishes
-  # and only the newest pending one is kept (tests/studio/test_main_runs_survive_merge_bursts.py).
+  # PRs cancel superseded runs; main keeps the newest pending run (test_main_runs_survive_merge_bursts.py).
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -305,8 +298,7 @@ jobs:
 
       - name: Take read permission from every file whose change does not start this workflow
         if: github.event_name == 'pull_request'
-        # A test that reads one fails here, in the pull request that adds it: list the path above, or name
-        # the test in studio-cross-tests-ci.yml.
+        # A test that reads an unlisted file fails here: list its path above, or name it in studio-cross-tests-ci.yml.
         run: python scripts/ci_lock_untriggered_paths.py .github/workflows/studio-backend-ci.yml
 
       - name: Backend tests
@@ -327,9 +319,7 @@ jobs:
         # the log) dumps the stacks 30 s earlier. --max-worker-restart=0: a loadgroup/loadfile replacement worker is
         # handed one work unit and never runs it (xdist 3.8), so a crash wedged the shard; now it fails, naming the test.
         #
-        # The files from test_account_tool_confinement on read unsloth/ or unsloth_cli/ broadly, so
-        # studio-cross-tests-ci.yml runs them instead.
-        #
+        # Ignored here from test_account_tool_confinement on: they read unsloth/ or unsloth_cli/ broadly, so studio-cross-tests-ci.yml runs them.
         # Shared selection lives here so every shard inherits one list; shards differ only in matrix.selection.
         run: |
           timeout --signal=INT --kill-after=60 1800 \

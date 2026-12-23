@@ -2,15 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Make every tracked file that does not trigger a workflow unreadable in that workflow's jobs.
-
-A path-gated workflow is only right while its `paths` hold everything its tests read. Run after the
-install and before pytest, this turns a gap into a failure: a test that opens, imports or hands to
-node, bash or git a file no path lists gets "Permission denied", in the pull request that adds it.
-Directories stay listable and names stay visible, so only contents are guarded.
-
-    python scripts/ci_lock_untriggered_paths.py .github/workflows/studio-contract-tests-ci.yml
-"""
+"""Make tracked files outside a workflow's paths unreadable in its CI jobs, so a new unlisted read fails in its PR."""
 
 import os
 import re
@@ -22,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def trigger_paths(workflow: Path) -> list:
-    """The workflow's pull_request `paths`, in order."""
     import yaml
 
     doc = yaml.safe_load(workflow.read_text(encoding = "utf-8"))

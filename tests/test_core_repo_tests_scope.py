@@ -135,7 +135,6 @@ def test_the_tests_left_here_do_run_for_studio_changes_elsewhere():
 
 
 def test_the_cross_tests_run_whenever_this_workflow_does():
-    """The root tests moved to studio-cross-tests-ci.yml must also run when unsloth/ or tests/ change."""
     cross = yaml.safe_load(
         (REPO / ".github" / "workflows" / "studio-cross-tests-ci.yml").read_text(encoding = "utf-8")
     )

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each tests/ file is run by exactly one CPU job, and a new one by a catch-all without a workflow edit."""
-
 import fnmatch
 import re
 import sys
@@ -14,7 +12,6 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# The matrix jobs: the shards for unsloth itself, and the multi-rank ones.
 _CORE_CI = REPO_ROOT / ".github" / "workflows" / "core-repo-tests-ci.yml"
 _DISTRIBUTED_CI = _CORE_CI.with_name("distributed-cpu-ci.yml")
 _SHARD_JOBS = ((_CORE_CI, "core-repo-tests"), (_DISTRIBUTED_CI, "distributed-cpu-tests"))
@@ -53,7 +50,6 @@ def _shard_entries() -> list:
 
 
 def _parse(selection: str) -> tuple:
-    """(roots, ignores) out of a pytest argument list."""
     roots, ignores = [], []
     tokens = selection.split()
     index = 0
@@ -74,8 +70,6 @@ def _parse(selection: str) -> tuple:
 
 
 def _studio_jobs() -> dict:
-    """The same for the jobs outside the matrices, read from their pytest steps."""
-
     def steps(path, job):
         for step in _workflow(path)["jobs"][job]["steps"]:
             run = str(step.get("run", ""))
@@ -103,7 +97,7 @@ def _studio_jobs() -> dict:
 
 
 def _shards() -> dict:
-    """{shard name: (roots, ignores)} of the matrices and the Studio jobs; a split shard's parts count as one."""
+    """{shard name: (roots, ignores)}; the parts of a split shard count as one."""
     shards, names = _studio_jobs(), set()
     for entry in _shard_entries():
         assert entry["shard"] not in names, f"shard {entry['shard']} is defined twice"
@@ -143,7 +137,6 @@ def _claiming_shards(path: str, shards: dict) -> list:
 
 
 def _isolated_paths() -> list:
-    """Files a matrix job names in a step of its own, outside the shared one."""
     paths = []
     steps = [step for path, job in _SHARD_JOBS for step in _workflow(path)["jobs"][job]["steps"]]
     for step in steps:

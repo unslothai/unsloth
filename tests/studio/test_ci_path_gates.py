@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Studio test job that starts only on some paths must fail, not go stale, when a test reads another file.
-
-Each job takes read permission from every tracked file its `paths` leave out before its first pytest, so
-the pull request that adds such a read is the one that fails.
-"""
+"""A path-gated Studio job must fail, not go stale, when a test reads a file its paths leave out."""
 
 import os
 import stat
@@ -65,7 +61,6 @@ def test_the_job_locks_what_does_not_trigger_it_before_its_first_test(name):
 def test_push_to_main_and_a_nightly_run_everything(name):
     on = _on(name)
     assert on["push"]["branches"] == ["main"]
-    # Its paths there: tests/studio/test_push_filters_match_pull_request_filters.py.
     assert "studio/**" in on["push"]["paths"] and "unsloth/**" in on["push"]["paths"]
     assert on["schedule"][0]["cron"].endswith(
         "* * *"

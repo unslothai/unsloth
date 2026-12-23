@@ -31,7 +31,6 @@ from core.inference.chat_template_helpers import (
 from ._stub_unsloth import stubbed_unsloth
 
 try:
-    # core.inference.inference imports unsloth, which backend CI does not install.
     with stubbed_unsloth():
         from core.inference.inference import (
             ReasoningTextIteratorStreamer as _ReasoningTextIteratorStreamer,

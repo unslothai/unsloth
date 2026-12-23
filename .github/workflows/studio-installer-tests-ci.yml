@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# tests/studio/install, tests/python and tests/sh: installers, Docker images and prebuilt pins. Split out
-# of Backend CI so they start only when a file they read changes. The tests/python files that
-# import unsloth run in core-repo-tests-ci.yml's gguf shard.
+# The tests/python files that import unsloth run in core-repo-tests-ci.yml's gguf shard.
 
 name: Studio installer tests CI
 
@@ -100,7 +98,6 @@ on:
   push:
     branches: [main]
     paths:
-      # Main runs all of the backend CI workflows (tests/studio/test_push_filters_match_pull_request_filters.py).
       - 'studio/**'
       - 'unsloth/**'
       - 'unsloth_cli/**'
@@ -127,9 +124,6 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # Same contract as studio-backend-ci.yml: on a PR a new push cancels the old run; on main a
-  # running run finishes and only the newest pending one is kept
-  # (tests/studio/test_main_runs_survive_merge_bursts.py).
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -160,15 +154,10 @@ jobs:
 
       - name: Install deps (shared shape with backend pytest job)
         env:
-          # uv installs exactly what pip installed here (same packages and versions, checked by
-          # comparing pip freeze): unsafe-best-match picks across both indexes the way pip's
-          # --extra-index-url does, and bytecode is compiled like pip's. uv's cache stays in the
-          # runner's temp dir: it is never saved, so the pip cache family keeps what it held.
           UV_INDEX_STRATEGY: unsafe-best-match
           UV_COMPILE_BYTECODE: '1'
           UV_LINK_MODE: copy
           UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
-          # No uv.toml or user config may add an index or change how it resolves.
           UV_NO_CONFIG: '1'
         run: |
           python -m pip install --upgrade pip
@@ -177,12 +166,11 @@ jobs:
             python-multipart aiofiles sqlalchemy cryptography psutil \
             pyyaml jinja2 mammoth unpdf requests typer \
             'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx
-          # pytest<9.2: see the first install step. pytest-timeout names a hung test instead of a `cancelled` job.
+          # pytest<9.2: pytest-timeout names a hung test instead of a `cancelled` job.
           # torchvision: unsloth_zoo.vision_utils imports it at module scope.
           uv pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.11' 'torchvision<0.26' 'torchaudio<2.11'
-          # sentence-transformers rides the transformers pin so it cannot raise the ceiling, and
-          # makes tests/test_st_modules_json_trust_gate.py run instead of skip.
+          # sentence-transformers rides the transformers pin so it cannot raise the ceiling; without it a trust-gate test skips.
           uv pip install --system 'transformers>=4.51,<=5.27.1' sentence-transformers
           # bitsandbytes: hard import in unsloth/models/_utils.py; recent versions import on CPU.
           uv pip install --system 'bitsandbytes>=0.45'
@@ -198,13 +186,10 @@ jobs:
 
       - name: Take read permission from every file whose change does not start this workflow
         if: github.event_name == 'pull_request'
-        # A test that reads one fails here, in the pull request that adds it: list the path above, or name
-        # the test in studio-cross-tests-ci.yml.
         run: python scripts/ci_lock_untriggered_paths.py .github/workflows/studio-installer-tests-ci.yml
 
       - name: Studio installer tests
         env:
-          # tests/python/* import install_python_stack from studio/.
           PYTHONPATH: ${{ github.workspace }}/studio
           UNSLOTH_COMPILE_DISABLE: '1'
         run: |
@@ -264,6 +249,5 @@ jobs:
           exit "$failed"
 
       - name: Why a failure here might already be fixed on the base branch
-        # Only on failure; the action reports when the base branch moved since the merge ref.
         if: failure() && github.event_name == 'pull_request'
         uses: ./.github/actions/merge-ref-age

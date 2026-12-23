@@ -16,8 +16,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO / ".github" / "workflows" / "studio-backend-ci.yml"
 
-# Both trees CI executes: studio-backend-ci.yml's shards, and studio-cross-tests-ci.yml's
-# `pytest unsloth_cli/tests`.
+# Trees CI runs: studio-backend-ci.yml's shards and studio-cross-tests-ci.yml's unsloth_cli tests.
 ROOTS = (
     REPO / "studio" / "backend",
     REPO / "unsloth_cli",

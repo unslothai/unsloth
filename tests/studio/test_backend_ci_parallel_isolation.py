@@ -17,7 +17,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from ci_run_elsewhere import ALSO_HERE, named_paths  # noqa: E402
 
-# Every workflow that runs a part of tests/ or studio/backend/tests; the isolation checks apply to all.
 WORKFLOWS = [
     REPO_ROOT / ".github" / "workflows" / name
     for name in (
@@ -29,8 +28,6 @@ WORKFLOWS = [
         "studio-installer-tests-ci.yml",
     )
 ]
-# The jobs that run repository tests from the root; the other parallel runs are backend tests or the
-# compiled package floor.
 REPO_JOBS = (
     "core-repo-tests",
     "distributed-cpu-tests",
@@ -79,9 +76,7 @@ def _expand(line: str, entry: dict) -> str:
 
 
 def _commands_in(job_name: str, backend: bool | None = None) -> list[str]:
-    """Expands `${{ matrix.selection }}` from this job's own matrix, not the other parallel job's.
-
-    `backend` keeps only the steps that run in studio/backend (True) or at the root (False)."""
+    """Expands `${{ matrix.selection }}` from this job's own matrix; `backend` keeps only studio/backend (True) or root (False) steps."""
     job = _jobs()[job_name]
     commands = []
     elsewhere = " ".join(f"--ignore={path}" for path in sorted(set(named_paths()) - ALSO_HERE))
@@ -102,7 +97,6 @@ def _commands_in(job_name: str, backend: bool | None = None) -> list[str]:
 
 
 def _pytest_commands() -> list[str]:
-    """Every pytest invocation in these workflows, across every job."""
     return [command for job_name in _jobs() for command in _commands_in(job_name)]
 
 
@@ -418,7 +412,6 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
     assert shards > 2, shards
     whole = ("studio-cross-tests", "studio-contract-tests", "studio-installer-tests")
     shards += len(whole)
-    # Backend steps outside the matrix that run their own file list under -n, in the cross tests job.
     backend_steps = [command for command in _backend_parallel() if not _over_the_backend(command)]
     assert len(parallel) == shards + 5 + len(backend_steps) + 1, (
         f"expected {shards + 6 + len(backend_steps)} parallel pytest runs, five shards of the "

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Tests that read the files of more than one path-gated workflow: tree scans, contracts between
-# studio/backend, unsloth, the frontend and the installers, and the backend suites that import unsloth.
-# One job on a broad path list, so studio-backend-ci.yml, studio-contract-tests-ci.yml and
-# studio-installer-tests-ci.yml can each start only for their own files.
+# Tests that read files from more than one path-gated workflow; one job on a broad path list.
 
 name: Studio cross tests CI
 
@@ -25,7 +22,6 @@ on:
       - 'build.sh'
       - 'cli.py'
       - 'unsloth-cli.py'
-      # What pip reads to install the package.
       - 'README.md'
       - 'LICENSE*'
       - 'COPYING'
@@ -34,7 +30,6 @@ on:
   push:
     branches: [main]
     paths:
-      # Main runs all of the backend CI workflows (tests/studio/test_push_filters_match_pull_request_filters.py).
       - 'studio/**'
       - 'unsloth/**'
       - 'unsloth_cli/**'
@@ -61,9 +56,6 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # Same contract as studio-backend-ci.yml: on a PR a new push cancels the old run; on main a
-  # running run finishes and only the newest pending one is kept
-  # (tests/studio/test_main_runs_survive_merge_bursts.py).
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -86,8 +78,7 @@ jobs:
           python-version: '3.13'
 
       - name: Install bubblewrap, so the sandbox tests run instead of skipping
-        # Apt retries are bounded: 25 minutes covers both calls' 1450 s worst case; apt overlaps pip
-        # and is collected before the first bwrap-dependent pytest step.
+        # Apt retries are bounded: 25 minutes covers both calls' 1450 s worst case.
         id: bubblewrap
         background: true
         timeout-minutes: 25
@@ -113,15 +104,10 @@ jobs:
 
       - name: Install backend test dependencies (CPU only)
         env:
-          # uv installs exactly what pip installed here (same packages and versions, checked by
-          # comparing pip freeze): unsafe-best-match picks across both indexes the way pip's
-          # --extra-index-url does, and bytecode is compiled like pip's. uv's cache stays in the
-          # runner's temp dir: it is never saved, so the pip cache family keeps what it held.
           UV_INDEX_STRATEGY: unsafe-best-match
           UV_COMPILE_BYTECODE: '1'
           UV_LINK_MODE: copy
           UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
-          # No uv.toml or user config may add an index or change how it resolves.
           UV_NO_CONFIG: '1'
           # Installed to a separate target and called by path, so uv stays off PATH for tests.
           UV: ${{ runner.temp }}/uv-tool/bin/uv
@@ -134,14 +120,11 @@ jobs:
             pyyaml jinja2 mammoth unpdf requests \
             'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx \
             soundfile librosa
-          # pytest 9.2.0 breaks later torch config reads after monkeypatch.setattr undo; without
-          # soundfile and librosa the no-torchcodec decode test silently skips.
+          # pytest 9.2.0 breaks later torch config reads after monkeypatch.setattr undo; without soundfile and librosa a decode test skips silently.
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.11' 'torchaudio<2.11'
-          # Tracks pyproject.toml's cap.
           "$UV" pip install --system 'transformers>=4.51,<=5.27.1'
-          # peft is needed or importorskips of core/inference silently skip (a stub breaks find_spec).
-          # Install after CPU torch; version from extras-no-deps.txt.
+          # peft is required, or importorskips of core/inference silently skip. Install after CPU torch.
           "$UV" pip install --system "$(grep -m1 -E '^peft==' studio/backend/requirements/extras-no-deps.txt)"
           # torchao: the pre-quant allowlist imports its tensor constructors; CPU-only is fine.
           "$UV" pip install --system torchao
@@ -153,11 +136,10 @@ jobs:
 
       - name: Take read permission from every file whose change does not start this workflow
         if: github.event_name == 'pull_request'
-        # A test that reads one fails here, in the pull request that adds it: list the path above.
         run: python scripts/ci_lock_untriggered_paths.py .github/workflows/studio-cross-tests-ci.yml
 
       - name: Backend tests that read unsloth or the CLI
-        # Before unsloth_zoo is installed, as in the backend shards, which ignore these files.
+        # Before unsloth_zoo is installed; the backend shards ignore these files.
         working-directory: studio/backend
         run: |
           timeout --signal=INT --kill-after=60 1800 \
@@ -198,9 +180,7 @@ jobs:
             tests/test_training_optimizer_options.py
 
       - name: Decision model training and unsloth-backed early stopping tests
-        # Their worker imports unsloth, so unsloth_zoo is installed here, after the suite above ran
-        # without it (it skipped these cases). trl stays at Studio's pin, which keeps datasets at the studio.txt version.
-        # The drafter and progress-callback tests need this step's unsloth_zoo and trl pin too.
+        # Its worker imports unsloth; trl stays at Studio's pin, which keeps datasets at the studio.txt version.
         working-directory: studio/backend
         run: |
           pip install unsloth_zoo "$(grep -m1 -E '^trl==' requirements/extras-no-deps.txt)"
@@ -209,8 +189,6 @@ jobs:
             tests/test_training_offload_optimizer_async_checkpoint.py::test_progress_callback_overrides_on_save_only_for_gguf
 
       - name: Backend tests that need unsloth_zoo
-        # The suite above runs before unsloth_zoo is installed, so their unsloth_zoo cases (completion
-        # masking, marker checks, token preview, training pricing) skipped there. The step above installed it.
         working-directory: studio/backend
         env:
           # unsloth is not installed; the drafter capability probe imports it in a child process.
@@ -255,8 +233,7 @@ jobs:
           uv pip install --system --upgrade-package transformers 'transformers>=4.51,<=5.27.1'
           uv pip install --system -e . --no-deps
 
-      # ruff-unsloth wheels read from .pre-commit-config.yaml so test_formatter_fixed_point.py
-      # does not skip. pip keeps the one whose marker matches this runner and checks its sha256.
+      # ruff-unsloth is read from .pre-commit-config.yaml; test_formatter_fixed_point.py skips without it.
       - name: Install the pinned ruff-unsloth (formatter fixed-point guard)
         if: '!cancelled()'
         run: |
@@ -265,8 +242,7 @@ jobs:
             echo "::error::.pre-commit-config.yaml no longer pins ruff-unsloth for ruff-format-with-kwargs"
             exit 1
           fi
-          # The wheel is a GitHub release asset; a 504 there is not retried by pip, so retry here.
-          # Those 504s come in bursts lasting minutes, so back off for about five minutes in total.
+          # pip does not retry the release-asset 504s, which come in bursts lasting minutes; back off about five minutes.
           for attempt in 1 2 3 4 5 6; do
             if pip install -r "$RUNNER_TEMP/ruff-unsloth.txt"; then
               break
@@ -277,10 +253,8 @@ jobs:
 
       - name: Repo tests that read more than one group's files
         if: '!cancelled()'
-        # Tree scans, and contracts between studio/backend, unsloth, the frontend and the installers.
         # scripts/ci_run_elsewhere.py keeps the files named here out of the contract and installer jobs.
         env:
-          # tests/python/* import install_python_stack from studio/.
           PYTHONPATH: ${{ github.workspace }}/studio
           UNSLOTH_COMPILE_DISABLE: '1'
         run: |
@@ -368,7 +342,6 @@ jobs:
 
       - name: CLI tests (unsloth_cli)
         if: '!cancelled()'
-        # Not under tests/, so no shard discovers it; it reads studio/backend and the CLI.
         # One process: some of them seed a Studio admin password in HOME, and the CLI then refuses to open a tunnel.
         run: HOME="$(mktemp -d)" python -m pytest unsloth_cli/tests -q --tb=short
 
@@ -393,6 +366,5 @@ jobs:
         run: python -m pytest tests/studio/load_freeze -q --tb=short
 
       - name: Why a failure here might already be fixed on the base branch
-        # Only on failure; the action reports when the base branch moved since the merge ref.
         if: failure() && github.event_name == 'pull_request'
         uses: ./.github/actions/merge-ref-age
