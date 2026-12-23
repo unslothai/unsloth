@@ -136,3 +136,32 @@ def test_a_stream_cut_without_a_finish_keeps_its_last_text():
     for delta in ({"reasoning_content": THOUGHT}, {"content": "</thi"}):
         events += emitter.feed_chunk({"choices": [{"delta": delta}]})
     assert _blocks(events + emitter.finish()) == [["thinking", THOUGHT], ["text", "</thi"]]
+
+
+@pytest.mark.parametrize("said", ["\n\n", "<", "</thi", "</think>\n\n"])
+def test_text_before_a_tool_call_stays_before_it_for_codex(said):
+    from models.inference import ChatCompletionRequest, ResponsesRequest
+
+    stream = inference._ResponsesStreamTranslator(
+        payload = ResponsesRequest(model = "m", input = "hi"),
+        chat_req = ChatCompletionRequest(messages = [{"role": "user", "content": "hi"}]),
+        request = None,
+        monitor_id = None,
+        resp_id = "resp_1",
+        created_at = 1,
+        model = "m",
+        context_length = None,
+        parse_think_markers = True,
+        healer = None,
+    )
+    call = {"index": 0, "id": "a", "function": {"name": "Read", "arguments": "{}"}}
+    events = []
+    for delta in ({"reasoning_content": THOUGHT}, {"content": said}, {"tool_calls": [call]}):
+        events += stream.feed({"choices": [{"delta": delta}]})
+    events += stream.finish()
+    added = [
+        json.loads(event.split("data: ", 1)[1])["item"]["type"]
+        for event in events
+        if event.startswith("event: response.output_item.added")
+    ]
+    assert added == ["reasoning", "message", "function_call"]

@@ -47808,6 +47808,10 @@ class _ResponsesReasoningExtractor:
         reasoning, visible = self._finish_split()
         return reasoning, self._stray_close.feed(visible) + self._stray_close.flush()
 
+    def release(self) -> str:
+        """Text held as a possible repeated closer, for output that must follow it."""
+        return self._stray_close.flush()
+
     def _split(self, text: str, reasoning_content: Any, think, show) -> None:
         structured_reasoning = _coerce_responses_reasoning_text(reasoning_content)
         if structured_reasoning:
@@ -49219,6 +49223,8 @@ class _ResponsesStreamTranslator:
             delta.get("content") or "",
             delta.get("reasoning_content"),
         )
+        if delta.get("tool_calls"):
+            visible_delta += self.extractor.release()
         if reasoning_delta:
             # Not on visible text: the client already has this, so waiting would
             # time from the end of the thinking block instead.
