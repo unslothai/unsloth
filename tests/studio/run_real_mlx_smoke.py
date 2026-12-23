@@ -641,6 +641,8 @@ def _reload_gguf(save_dir: Path, metrics: dict) -> int:
         elif name == "llama-completion":
             argv = [str(binary), *flags, *once, "-no-cnv", "--no-display-prompt"]
             reply = _run_llama(argv, reload_timeout, metrics, stdin = "")
+            # Printed to stdout when the model stops by itself, also after an empty reply.
+            reply = reply.strip().removesuffix("[end of text]")
         else:
             # Newer llama.cpp keeps llama-cli in chat mode; exit after one reply.
             argv = [str(binary), *flags, *once]

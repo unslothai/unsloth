@@ -21,11 +21,11 @@ print("  /exit or Ctrl+C     stop or exit\\n\\n\\n> " + {prompt!r} + "\\n{reply}
 print("[ Prompt: 991.8 t/s | Generation: 0.0 t/s ]\\n\\n> ///exit\\n\\n\\nExiting...")
 """
 
-# Raw text in, only the reply out; refuses the chat mode and the echo of the prompt.
+# Raw text in, the reply and the end marker out; refuses the chat mode and the echo of the prompt.
 FAKE_LLAMA_COMPLETION = """#!{python}
 import sys
 assert "-no-cnv" in sys.argv and "--no-display-prompt" in sys.argv
-print("{reply}" if sys.argv[sys.argv.index("-p") + 1] == {prompt!r} else "wrong prompt")
+print("{reply}" if sys.argv[sys.argv.index("-p") + 1] == {prompt!r} else "wrong prompt", "[end of text]\\n")
 """
 
 FAKE_LLAMA_SERVER = """#!{python}
