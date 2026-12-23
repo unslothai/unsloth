@@ -13103,7 +13103,7 @@ def stale_kernel_hint(package: str, error) -> str:
     stable = re.fullmatch(r"(\d+)\.(\d+)\.\d+", public)
     minor = ".".join(stable.groups()) if stable else ""
     # Keep in step with wheel_utils' reused torch minors.
-    minor = {"2.15": "2.14"}.get(minor, minor)
+    minor = {"2.15": "2.14", "2.16": "2.14"}.get(minor, minor)
     loose = re.match(r"(\d+)\.(\d+)", public)
     torch_minor = tuple(int(x) for x in loose.groups()) if loose else (0, 0)
     head = f"Unsloth: {package} was built for a different torch than {torch_version}, so its fast kernels are off."
