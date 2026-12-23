@@ -9725,7 +9725,16 @@ class VideoBackend:
             _discard_resident_quant_write(self, token)
             # Token-scoped: a newer LTX-2.5 load may already hold the slot with its own worker.
             self._close_pending_ltx25_encoder(token)
+            # The error's frames hold the half-loaded pipeline: the collection in clear_gpu_cache() freed nothing of it,
+            # and after Stop none ran, so its weights stayed in RAM and on the card until some later one.
+            from .diffusion_failed_load_cleanup import clear_exception_frames
+
+            clear_exception_frames(exc)
             if self._load_token != token:
+                try:
+                    clear_gpu_cache()
+                except Exception:  # noqa: BLE001 -- cleanup is best-effort
+                    pass
                 return
             try:
                 logger.error("video.load_failed: %s", exc)
