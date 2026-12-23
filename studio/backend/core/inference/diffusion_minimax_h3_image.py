@@ -40,6 +40,7 @@ from loggers import get_logger
 
 from . import diffusion_minimax_h3_image_batch as h3_batch
 from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
+from . import diffusion_minimax_h3_image_split as h3_split
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .stop_pacing import image_stop_enabled, stop_before_calls
 
@@ -1383,7 +1384,10 @@ def _h3_image_forward(
     }
     calls = [first] + [dict(kw) for kw in (lockstep or ())]
     states = [_h3_image_block_inputs(self, **_call_inputs(kw)) for kw in calls]
-    if lockstep:
+    split = self.__dict__.get(h3_split.SPLIT_ATTR)
+    if split is not None:
+        split.run(states, self.__dict__.get(LOCKSTEP_GATE_ATTR) if lockstep else None)
+    elif lockstep:
         lockstep_blocks(self, states)
     else:
         hidden_states, temb, adaln_indices, rotary_emb = states[0]
@@ -2973,6 +2977,8 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         self._unsloth_h3_plan: Optional[H3ImagePlan] = None
         self._unsloth_h3_device: Any = None
         self._unsloth_h3_te_loader: Optional[Callable[[], Any]] = None
+        self._unsloth_h3_split_card: Optional[int] = None
+        self._unsloth_h3_split: Any = None
         # the encoder a second card keeps between prompts, and its host copies in the making
         self._unsloth_h3_te_kept: Any = None
         self._unsloth_h3_te_fill: Any = None
@@ -3138,6 +3144,13 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
     def _enter(self, name: str) -> Any:
         """Put component ``name`` where its phase runs; returns it."""
         module = getattr(self, name, None)
+        if (
+            name == "text_encoder"
+            and self.__dict__.get("_unsloth_h3_split") is not None
+            and self._encoder_card() is not None
+        ):
+            # a prompt needs the room of the block shells; they come back for the denoise
+            h3_split.drop(self)
         if module is None and name == "text_encoder" and self._unsloth_h3_te_loader is not None:
             fill = self._unsloth_h3_te_fill
             if fill is not None and not fill.wait():
@@ -3253,6 +3266,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
     def release(self) -> None:
         """Drop every component and streaming hook so an unload frees the card and the host at once (the hooks hold
         the host copies of the streamed blocks)."""
+        h3_split.drop(self)
         if self._unsloth_h3_te_kept is not None or self._unsloth_h3_te_fill is not None:
             self._drop_text_encoder()
         for streamer in list(self._unsloth_h3_streamers):
@@ -3858,15 +3872,17 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         try:
             self._denoise_setup(job, transformer)
             self._keep_for_denoise([job])
+            h3_split.arm(self, transformer, [job])
             for i, t in enumerate(job["timesteps"]):
                 _check_te_stop()
                 if self.interrupt:
                     return None
-                velocity = transformer(**self._step_inputs(job, i))[0]
+                velocity = h3_split.step(self, transformer, **self._step_inputs(job, i))[0]
                 self._step_update(job, velocity, i, t)
                 if callback is not None:
                     callback(self, i, t, self._step_payload(job, callback_inputs))
         finally:
+            transformer.__dict__.pop(h3_split.SPLIT_ATTR, None)
             self._release_denoise_keep([job])
             self._leave("transformer")
         return self._render_finish(job, height, width, output_type)
@@ -4303,6 +4319,8 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     # Auto's verdict covers one call of every image; layout groups are sizes nobody raced
                     batches = [[j] for j in range(len(jobs))]
             self._keep_for_denoise(jobs)
+            if len(batches) == len(jobs):
+                h3_split.arm(self, transformer, jobs)
             statics = None
             for i, t in enumerate(jobs[0]["timesteps"]):
                 _check_te_stop()
@@ -4316,9 +4334,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     for b, static in zip(batches, statics)
                 ]
                 if len(merged) == 1:
-                    outputs = transformer(**merged[0])
+                    outputs = h3_split.step(self, transformer, **merged[0])
                 else:
-                    outputs = transformer(**merged[0], lockstep = merged[1:])
+                    outputs = h3_split.step(self, transformer, **merged[0], lockstep = merged[1:])
                 for b, output in zip(batches, outputs):
                     for j, velocity in zip(b, h3_batch.split_rows(output, len(b))):
                         self._step_update(jobs[j], velocity, i, t)
@@ -4326,6 +4344,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     callback(self, i, t, self._step_payload(jobs[0], callback_inputs))
         finally:
             transformer.__dict__.pop(LOCKSTEP_GATE_ATTR, None)
+            transformer.__dict__.pop(h3_split.SPLIT_ATTR, None)
             if gate is not None:
                 gate.remove()
             self._release_denoise_keep(jobs)
@@ -4457,7 +4476,8 @@ def _empty_cache() -> None:
     try:
         import torch
         if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+            from .diffusion_cuda_graph import empty_cache_synced
+            empty_cache_synced(torch)  # the second card may still run on memory this gives back
     except Exception:  # noqa: BLE001 - best effort
         pass
 
@@ -8738,9 +8758,18 @@ def load_minimax_h3_image_pipeline(
         speed_levers = speed_levers,
     )
     pipe._unsloth_h3_report = report
-    if plan.te_card is not None:
-        from .diffusion_minimax_h3_image_cards import record
-        record(pipe, plan)
+    if plan.placement == PLACE_STREAM and device.type == "cuda" and scheme in QUANT_SCHEMES:
+        from . import diffusion_minimax_h3_image_cards as h3_cards
+
+        card, why = h3_cards.split_card(plan)
+        pipe._unsloth_h3_split_card = card
+        pipe._unsloth_h3_link = (plan_args["h2d_gib_s"], plan_args["block_tops"])
+        logger.info(
+            "diffusion.minimax_h3_image: h3_split %s (%s)",
+            "off" if card is None else f"with cuda:{card}",
+            why,
+        )
+        h3_cards.record(pipe, plan)
     pipe._unsloth_h3_lora_layers = int(stats.get("lora_merged_layers", 0))
     try:
         transformer._unsloth_runtime_quant = scheme
