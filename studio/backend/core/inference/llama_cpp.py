@@ -12677,7 +12677,21 @@ _MOE_CACHE_MATERIALIZE_MIN_MARGIN = 2 * 1024**3
 _CUDA_BATCH_COPY_TOOLKIT = (12, 8)
 # =0 on either leaves the mapped experts pageable on CUDA too (no device lookup, or no host copy).
 _MOE_CACHE_MATERIALIZE_ENV = "LLAMA_MOE_CACHE_MATERIALIZE"
-_MOE_CACHE_MAPPING_ENVS = ("LLAMA_MOE_CACHE_DEVICE", _MOE_CACHE_MATERIALIZE_ENV)
+_MOE_CACHE_DEVICE_ENV = "LLAMA_MOE_CACHE_DEVICE"
+_MOE_CACHE_MAPPING_ENVS = (_MOE_CACHE_DEVICE_ENV, _MOE_CACHE_MATERIALIZE_ENV)
+# llama.cpp checks that copy against the RAM free while it loads, not against the prompt cache and the
+# buffers that grow later: RTX 4090, Qwen4-35B-A3B UD-Q4_K_XL, 23 GB free, killed after one 8K prompt.
+# A driver that maps the file instead locks the same pages in RAM. Studio prices either on CUDA; "off"
+# leaves them to llama.cpp.
+_MOE_CACHE_COPY_RAM_ENV = "UNSLOTH_MOE_CACHE_COPY_RAM"
+# Per-expert scales keep these on host lookups: llama.cpp copies none (Gemma 4) or 4 of 24 layers (Inkling 2).
+_MOE_CACHE_HOST_LOOKUP_ARCHS = frozenset({"gemma4", "inkling2", "inkling2_loop"})
+# llama-server's own host RAM beside experts, projector and prompt cache, checkpoints included: 1.1 to
+# 2.6 GB on nine host / model pairs, 3.1 GB after 10 minutes of chats. A full set of checkpoints on
+# top of the server's baseline would price NemoChonk and Gemma 4 about 2 GB too high.
+_MOE_CACHE_COPY_SERVER_MIB = 3072
+# The smallest prompt cache kept for the copy (one saved chat of about 10K tokens); below it the copy goes.
+_MOE_CACHE_COPY_MIN_CACHE_RAM_MIB = 512
 # "on" prices the rollback copies for a dense / hybrid in-file MTP head again.
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
 _MTP_SLOTS_CTX_FIRST_ENV = "UNSLOTH_MTP_SLOTS_CTX_FIRST"
@@ -14718,21 +14732,20 @@ def _rocm_expert_copy_override(env: Mapping[str, str]) -> Optional[bool]:
     return True if _MOE_CACHE_MATERIALIZE_ENV in env else None
 
 
-def _skip_rocm_mapped_experts_copy(cmd: Sequence[str], env: dict, planned: bool) -> bool:
-    """Set LLAMA_MOE_CACHE_MATERIALIZE=0 when cmd carries the cache and ``planned`` (the planner's
-    ROCm mapped-cache path, with no room for a copy of the routed experts beside the load). When
-    ROCm cannot register the mapping, materialize_mapped otherwise copies every routed expert into
-    RAM; a successful registration is unaffected. Any value the user set, an empty one included,
-    stays."""
-    if not planned or _MOE_CACHE_MATERIALIZE_ENV in env:
+def _skip_mapped_experts_copy(cmd: Sequence[str], env: dict, name: Optional[str]) -> bool:
+    """Set ``name`` to 0 when cmd carries the cache, for a mapped-cache load with no room for a copy
+    of the routed experts beside it (None: there is room). ROCm: LLAMA_MOE_CACHE_MATERIALIZE, only
+    the copy goes. CUDA: LLAMA_MOE_CACHE_DEVICE, which also keeps a driver that can map the file from
+    locking those pages in RAM. Any value the user set, an empty one included, stays."""
+    if not name or name in env or _MOE_CACHE_MATERIALIZE_ENV in env:
         return False
     if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
         return False
-    env[_MOE_CACHE_MATERIALIZE_ENV] = "0"
+    env[name] = "0"
     logger.info(
         "MoE cache: launching with %s=0 because the planner could not fit a copy of the routed "
-        "experts beside this load. If ROCm cannot register their mapping, llama.cpp uses host lookups.",
-        _MOE_CACHE_MATERIALIZE_ENV,
+        "experts beside this load. llama.cpp looks the experts up on the host instead.",
+        name,
     )
     return True
 
@@ -18020,8 +18033,8 @@ class LlamaCppBackend:
         self._moe_cache_follow_main = False
         self._moe_spill_batch_tokens: Optional[tuple[list[str], list[str]]] = None
         self._moe_cache_flags: List[str] = []
-        # A ROCm mapped-cache load without room for the expert copy (_skip_rocm_mapped_experts_copy)
-        self._moe_cache_on_rocm_mmap = False
+        # Switch that keeps a mapped-cache load without room from copying (_skip_mapped_experts_copy)
+        self._moe_cache_no_copy_env: Optional[str] = None
         # -ub value pair (raised, fallback) to swap when the cache that kept the raise is dropped.
         self._moe_cache_ubatch_swap: Optional[tuple[str, str]] = None
         self._moe_cache_cache_ram_swap: Optional[tuple[str, str]] = None
@@ -29522,6 +29535,7 @@ class LlamaCppBackend:
         avail_mib: int,
         commit_mib: Optional[int] = None,
         table_bytes: int = 0,
+        min_mib: int = 0,
     ) -> Optional[int]:
         def fits(mib: int) -> bool:
             growth = self._llama_server_growth_bytes(mib * 1024 * 1024, state_bytes)
@@ -29530,9 +29544,9 @@ class LlamaCppBackend:
                 peak + table_bytes, expert_bytes, avail_mib, commit_mib, growth
             )
 
-        if cache_mib <= 0 or not fits(0):
+        if cache_mib <= min_mib or not fits(min_mib):
             return None
-        lo, hi = 0, cache_mib - 1
+        lo, hi = min_mib, cache_mib - 1
         while lo < hi:
             mid = (lo + hi + 1) // 2
             if fits(mid):
@@ -31414,6 +31428,19 @@ class LlamaCppBackend:
         return _llama_lib_reuses_pageable_moe_cache(
             binary or LlamaCppBackend._find_llama_server_binary(), env
         )
+
+    def _cuda_copies_mapped_experts(self, binary: Optional[str], rocm: bool) -> bool:
+        """A CUDA build: it cannot register the read-only mapping, so llama.cpp copies the experts."""
+        if (
+            rocm
+            or _moe_switch(_MOE_CACHE_COPY_RAM_ENV) == "off"
+            or getattr(self, "_architecture", None) in _MOE_CACHE_HOST_LOOKUP_ARCHS
+        ):
+            return False
+        try:
+            return "cuda" in LlamaCppBackend._installed_ggml_backends(binary)
+        except Exception:  # noqa: BLE001 -- unknown build: its plan stays
+            return False
 
     def _moe_pins_for_cache(self, model_path: Optional[str]) -> bool:
         """Whether a spilled load gets the expert cache where a plain pin is refused (pinned only
@@ -35352,7 +35379,7 @@ class LlamaCppBackend:
         self._memory_mlock_applicable = True
         self._fit_load_mode_flags = []
         self._lazy_mode_flags = []
-        self._moe_cache_on_rocm_mmap = False
+        self._moe_cache_no_copy_env = None
         self._apple_lazy_flags = []
         self._mixed_split_flags = []
         self._memory_pending_launch = None
@@ -39862,9 +39889,7 @@ class LlamaCppBackend:
             self._llama_log_path = None
 
         _guard_moe_cache_direct_io(cmd, env)
-        _skip_rocm_mapped_experts_copy(
-            cmd, env, bool(getattr(self, "_moe_cache_on_rocm_mmap", False))
-        )
+        _skip_mapped_experts_copy(cmd, env, getattr(self, "_moe_cache_no_copy_env", None))
         if getattr(self, "_architecture", None) == "nemochonk":
             try:
                 _nc_backend = self._mtp_draft_gpu_backend(cmd[0] if cmd else None)
@@ -41560,6 +41585,8 @@ class LlamaCppBackend:
                 _moe_cache_on_mmap = False
                 _moe_expert_bytes = 0
                 _moe_cache_on_mmap_rocm = False
+                _moe_cache_copy_cuda = False
+                _moe_copied_bytes = 0
                 # A fixed --moe-cache-mib in MiB instead of auto (_MOE_CACHE_LOWRAM_FIXED_ENV).
                 _moe_cache_fixed_mib: Optional[int] = None
                 _moe_cache_fixed_host_bytes = 0
@@ -50259,9 +50286,12 @@ class LlamaCppBackend:
                             _moe_cache_lazy_table = _mapped_cache_lazy
                             _moe_cache_on_mmap = True
                             # Confirmed by the devices llama-server lists: a CUDA server misread as
-                            # ROCm keeps its fallback copy (_skip_rocm_mapped_experts_copy).
+                            # ROCm keeps its fallback copy (_skip_mapped_experts_copy).
                             _moe_cache_on_mmap_rocm = _moe_on_rocm and self._lists_only_rocm_gpus(
                                 binary, _fit_env
+                            )
+                            _moe_cache_copy_cuda = self._cuda_copies_mapped_experts(
+                                binary, _moe_on_rocm
                             )
                             _pin_cache_ram_cap = True
                             logger.info(
@@ -50388,6 +50418,9 @@ class LlamaCppBackend:
                                     _moe_cache_fixed_host_bytes = 0
                             _moe_cache_on_mmap_rocm = _moe_on_rocm and self._lists_only_rocm_gpus(
                                 binary, _fit_env
+                            )
+                            _moe_cache_copy_cuda = self._cuda_copies_mapped_experts(
+                                binary, _moe_on_rocm
                             )
                             _pin_cache_ram_cap = True
                             if _moe_cache_fixed_mib is None:
@@ -50689,7 +50722,7 @@ class LlamaCppBackend:
                     )
                     # A named prompt cache still contributes to the peak used for the ROCm copy.
                     _cache_fit = None
-                    if _size_prompt_cache or _moe_cache_on_mmap_rocm:
+                    if _size_prompt_cache or _moe_cache_on_mmap_rocm or _moe_cache_copy_cuda:
                         _cache_fit = dict(_fit_load_mode_kwargs)
                         if not _moe_cache_lazy_table:
                             _cache_fit["host_only_bytes"] += int(
@@ -50825,11 +50858,17 @@ class LlamaCppBackend:
                         self._host_peak_estimate_bytes = self._host_peak_bytes(
                             _cache_fit, _peak_growth
                         )
-                        if _moe_cache_on_mmap_rocm:
+                        if _moe_cache_on_mmap_rocm or _moe_cache_copy_cuda:
                             # materialize_mapped releases each source tensor once copied, so the
                             # experts the mapped peak already spills are not paid twice.
+                            # On CUDA an automatic cache keeps every routed expert in host memory.
+                            _moe_copied_bytes = (
+                                _moe_expert_bytes
+                                if _moe_cache_copy_cuda and _moe_cache_fixed_mib is None
+                                else _moe_host_expert_bytes
+                            )
                             _rocm_copy_peak = self._host_peak_bytes(
-                                _rocm_copy_fit(_cache_fit, _moe_host_expert_bytes), _peak_growth
+                                _rocm_copy_fit(_cache_fit, _moe_copied_bytes), _peak_growth
                             )
                             _rocm_cache_fit = _cache_fit
                             _rocm_copy_growth = _peak_growth
@@ -50860,7 +50899,7 @@ class LlamaCppBackend:
                     kv_cache_bytes = None
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
-                    _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = False
+                    _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = _moe_cache_copy_cuda = False
                     _moe_cache_fixed_mib = None
                     _moe_cache_fixed_host_bytes = 0
                     _rocm_copy_peak = _rocm_cache_fit = None
@@ -53096,7 +53135,7 @@ class LlamaCppBackend:
                 self._moe_cache_flags = []
                 self._moe_cache_ubatch_swap = None
                 self._moe_cache_cache_ram_swap = None
-                self._moe_cache_on_rocm_mmap = False
+                self._moe_cache_no_copy_env = None
                 if (
                     _moe_switch(_INKLING_LOOP_FIT_ENV) != "off"
                     and _moe_cache_candidate
@@ -53313,13 +53352,13 @@ class LlamaCppBackend:
                 # Library paths so llama-server finds its shared libs and CUDA DLLs.
                 env = self._llama_server_env_for_binary(binary)
                 # A tensor-spill plan can replace the fitter's placement and omit the cache.
-                if self._moe_cache_flags and _moe_cache_on_mmap_rocm:
+                if self._moe_cache_flags and (_moe_cache_on_mmap_rocm or _moe_cache_copy_cuda):
                     _mapped_peak = self._host_peak_estimate_bytes
                     _copy_peak: Optional[int] = None
                     if _mapped_peak is not None:
                         if _argv_locks_pages(cmd) or _rocm_copy_peak is None:
                             # A libllama without the locked-page release keeps both copies.
-                            _copy_peak = _mapped_peak + _moe_host_expert_bytes
+                            _copy_peak = _mapped_peak + _moe_copied_bytes
                         else:
                             _copy_peak = max(_mapped_peak, _rocm_copy_peak)
                     _copy_allowed = _rocm_expert_copy_override(env)
@@ -53341,10 +53380,23 @@ class LlamaCppBackend:
                         )
                         # The table every token reads stays in RAM beside the copy (file-backed, so
                         # it needs RAM, not commit).
-                        _copy_table = _rocm_copy_table_bytes(_rocm_cache_fit)
+                        # Not on CUDA: decode stayed fast there with the table read from the file.
+                        _copy_table = (
+                            0 if _moe_cache_copy_cuda else _rocm_copy_table_bytes(_rocm_cache_fit)
+                        )
+                        # Checkpoints the price counts past what the server was measured to hold.
+                        _copy_surplus = (
+                            max(
+                                0,
+                                _rocm_copy_ckpt
+                                + (_LLAMA_SERVER_HOST_MIB - _MOE_CACHE_COPY_SERVER_MIB) * 1024**2,
+                            )
+                            if _moe_cache_copy_cuda
+                            else 0
+                        )
                         _copy_allowed = _copy_peak is not None and self._rocm_expert_copy_fits(
-                            _copy_peak + _copy_table,
-                            _moe_host_expert_bytes,
+                            _copy_peak + _copy_table - _copy_surplus,
+                            _moe_copied_bytes,
                             _copy_budget,
                             _copy_commit,
                             _rocm_copy_growth,
@@ -53353,7 +53405,7 @@ class LlamaCppBackend:
                         if (
                             not _copy_allowed
                             and _copy_budget is not None
-                            and _rocm_copies_mapped_experts()
+                            and (_moe_cache_copy_cuda or _rocm_copies_mapped_experts())
                             and _rocm_cache_fit is not None
                             and len(_sized_cache) == 2
                             and _sized_cache[1].isdigit()
@@ -53364,11 +53416,14 @@ class LlamaCppBackend:
                                 _rocm_cache_fit,
                                 int(_sized_cache[1]),
                                 _rocm_cache_state,
-                                _moe_host_expert_bytes,
+                                _moe_copied_bytes,
                                 locked = _locked,
                                 avail_mib = _copy_budget,
                                 commit_mib = _copy_commit,
-                                table_bytes = _copy_table,
+                                table_bytes = _copy_table - _copy_surplus,
+                                min_mib = _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB
+                                if _moe_cache_copy_cuda
+                                else 0,
                             )
                             if _cache_mib is not None:
                                 _at = len(cmd) - 1 - cmd[::-1].index(_sized_cache[0])
@@ -53392,7 +53447,7 @@ class LlamaCppBackend:
                                 _copy_peak = self._rocm_copy_peak_bytes(
                                     _rocm_cache_fit,
                                     _growth,
-                                    _moe_host_expert_bytes,
+                                    _moe_copied_bytes,
                                     locked = _locked,
                                 )
                                 self._host_peak_estimate_bytes = _mapped_peak
@@ -53410,12 +53465,18 @@ class LlamaCppBackend:
                                 _copy_table / (1024**3),
                                 _ROCM_COPY_COUNT_TABLE_ENV,
                             )
-                        self._moe_cache_on_rocm_mmap = not _copy_allowed
+                        self._moe_cache_no_copy_env = (
+                            None
+                            if _copy_allowed
+                            else _MOE_CACHE_DEVICE_ENV
+                            if _moe_cache_copy_cuda
+                            else _MOE_CACHE_MATERIALIZE_ENV
+                        )
                     if _copy_allowed and _copy_peak is not None:
                         self._host_peak_estimate_bytes = _copy_peak
                         logger.info(
                             "MoE cache: the host peak includes up to %.1f GB for a copy "
-                            "of the routed experts if ROCm cannot register their mapping.",
+                            "of the routed experts if the GPU driver cannot register their mapping.",
                             (_copy_peak - _mapped_peak) / (1024**3),
                         )
                 # Don't re-run the earlier speculative fit: it could pick a different drafter or KV type.
@@ -54875,7 +54936,7 @@ class LlamaCppBackend:
                                 _ckpt_flag,
                             )
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
-                        _skip_rocm_mapped_experts_copy(run_cmd, env, self._moe_cache_on_rocm_mmap)
+                        _skip_mapped_experts_copy(run_cmd, env, self._moe_cache_no_copy_env)
                         self._follow_swapped_cache_ram(run_cmd)
                         if _prompt_group_pair:
                             run_cmd = _without_subsequence(run_cmd, _prompt_group_pair)
