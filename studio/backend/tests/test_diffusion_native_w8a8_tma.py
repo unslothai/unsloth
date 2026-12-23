@@ -16,7 +16,6 @@ import types
 
 import pytest
 
-# One group, so one worker fills _MEMO for every test.
 pytestmark = [
     pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason = "needs torch"),
     pytest.mark.xdist_group("diffusion_native_w8a8_tma"),
@@ -195,8 +194,7 @@ def test_tma_oom_propagates(cr, monkeypatch):
         cr._gemm_launch(*_ops(2048))
 
 
-# The probe operands are seeded, so every test draws the same tensors and asks for the same products (up to 300 x 4096 x
-# 16384). Copies are handed out: a probe must be able to free its operands.
+# Copies are handed out: a probe must be able to free its operands.
 _MEMO: dict = {}
 
 
@@ -221,9 +219,7 @@ def _drawn_once(randint):
 
 
 def _computed_once(reference):
-    """``reference_gemm``, once per distinct operands, keyed on their contents."""
     import torch
-
     def run(*operands):
         digest = hashlib.sha1()
         for x in operands:

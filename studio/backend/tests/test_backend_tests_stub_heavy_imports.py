@@ -12,7 +12,6 @@ from pathlib import Path
 
 import pytest
 
-# One worker, so _heavy_backend_modules parses the backend once.
 pytestmark = pytest.mark.xdist_group("backend_tests_stub_heavy_imports")
 
 _TESTS_DIR = Path(__file__).resolve().parent

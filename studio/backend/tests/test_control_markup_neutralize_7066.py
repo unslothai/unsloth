@@ -3243,7 +3243,7 @@ def test_every_tool_loop_controller_is_classified():
         if "tests" in path.parts:
             continue
         if "ToolLoopController" not in path.read_text(encoding = "utf-8"):
-            continue  # an alias still imports it by name, so parsing would find no site
+            continue
         tree = _ctrl_parse(path)
         relative = path.relative_to(backend).as_posix()
         for call in _ctrl_controller_sites(tree, _ctrl_aliases(tree)):
@@ -3280,7 +3280,7 @@ def test_the_sanitized_by_contract_catalog_is_sanitized_at_every_caller():
             continue
         source = path.read_text(encoding = "utf-8")
         if not any(name in source for name in wanted):
-            continue  # a keyword is spelled out at its call
+            continue
         tree = _ctrl_parse(path)
         aliases = _ctrl_aliases(tree)
         for node in ast.walk(tree):
