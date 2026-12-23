@@ -495,6 +495,22 @@ def h3_diffusers_preload_host_shortfall(
 H3_DIFFUSERS_FIT_TIERS_ENV = "UNSLOTH_H3_DIFFUSERS_WIDE_TIERS"
 H3_DIFFUSERS_CATALOG_TIER_GPU_GIB = 30.0
 H3_DIFFUSERS_CATALOG_TIER_RAM_GIB = 80.0
+# Measured with 11.6 GiB free on 12 GB NVIDIA cards; Windows, WSL2 and laptops are unmeasured, so they stay off unless the switch is "1".
+H3_12GB_TIER_ENV = "UNSLOTH_H3_DIFFUSERS_12GB_TIER"
+H3_12GB_TIER_GPU_GIB = 11.5
+
+
+def h3_12gb_tier_applies(laptop: bool = False) -> bool:
+    value = os.environ.get(H3_12GB_TIER_ENV, "").strip().lower()
+    if value in ("0", "off", "false", "no"):
+        return False
+    if value in ("1", "on", "true", "yes"):
+        return True
+    if laptop or platform.system() != "Linux":
+        return False
+    from utils.paths.path_utils import _is_wsl
+
+    return not _is_wsl()
 
 
 def _h3_streamed_default_request_gpu_gib() -> float:
@@ -530,7 +546,7 @@ def _h3_streamed_host_floor_gib(
     return float(math.ceil(floor_gb * 1e9 / 2**30))
 
 
-def h3_diffusers_fit_tiers(nvidia: bool = False) -> list[dict]:
+def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[dict]:
     """Extra H3 Diffusers picker tiers; [] when UNSLOTH_H3_DIFFUSERS_WIDE_TIERS=0; must stay torch-free since /api/system polls it."""
     import os
 
@@ -553,6 +569,14 @@ def h3_diffusers_fit_tiers(nvidia: bool = False) -> list[dict]:
         else H3_DIFFUSERS_CATALOG_TIER_RAM_GIB
     )
     tiers = [{"gpu_gb": gpu_gib, "system_ram_gb": ram_gib, "requires_quantised_streaming": True}]
+    if nvidia and te_streamed and single_copy and h3_12gb_tier_applies(laptop):
+        tiers.append(
+            {
+                "gpu_gb": H3_12GB_TIER_GPU_GIB,
+                "system_ram_gb": ram_gib,
+                "requires_quantised_streaming": True,
+            }
+        )
     if (
         nvidia
         and te_streamed

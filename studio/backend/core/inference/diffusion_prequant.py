@@ -324,8 +324,10 @@ def _load_prequant_checkpoint(
     **kwargs: Any,
 ) -> Any:
     """Dispatches on extension, not content; nvfp4 (asked for or recorded) is refused unless safetensors."""
+    from . import page_read_ahead
     from .prequant_safetensors import is_safetensors_checkpoint, load_prequant_safetensors
 
+    page_read_ahead.note((path,))
     if is_safetensors_checkpoint(path):
         ckpt = load_prequant_safetensors(path, mmap = bool(kwargs.get("mmap")))
     else:

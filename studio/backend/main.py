@@ -3287,7 +3287,7 @@ def _nvidia_backend() -> bool:
         return False
 
 
-def _diffusers_offload_tiers() -> dict:
+def _diffusers_offload_tiers(gpu_info = None) -> dict:
     """Extra picker fit tiers per curated Diffusers repo (lower-cased id), in the picker's GiB units.
     Torch-free; the picker unions them with the catalog's own tiers, so they can only widen."""
     nvidia = _nvidia_backend()
@@ -3295,7 +3295,11 @@ def _diffusers_offload_tiers() -> dict:
     # Each on its own: a picker hint must never break the polled route, nor take the other one along.
     try:
         from core.inference.video_minimax_h3 import h3_diffusers_fit_tiers
-        tiers = h3_diffusers_fit_tiers(nvidia = nvidia)
+
+        names = [str(d.get("name") or "") for d in (gpu_info or {}).get("devices") or []]
+        tiers = h3_diffusers_fit_tiers(
+            nvidia = nvidia, laptop = any("laptop" in name.lower() for name in names)
+        )
         if tiers:
             found["minimaxai/minimax-h3"] = tiers
     except Exception:  # noqa: BLE001
@@ -3578,7 +3582,7 @@ def get_system_info(
         # The streamed MiniMax-H3 tier needs group offload that swaps torchao weights.
         "quantised_streaming": _quantised_streaming(),
         # Backend-measured offload tiers the picker unions with the catalog's. Additive key.
-        "diffusers_offload_tiers": _diffusers_offload_tiers(),
+        "diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info),
         # Torch-free env read, safe on this polled route.
         "nvfp4_diffusion": _nvfp4_diffusion_enabled(),
         # Prequantized FP8 / NVFP4 LLM checkpoints this host runs natively. Additive key.
