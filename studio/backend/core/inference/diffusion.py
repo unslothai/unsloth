@@ -3290,6 +3290,10 @@ _UNSHARDED_PIPELINE_WEIGHT_RE = re.compile(
 )
 
 
+def _is_transformer_weight(rfilename: str) -> bool:
+    return rfilename.startswith("transformer/") and rfilename.endswith(_BASE_WEIGHT_EXTS)
+
+
 def _transformer_folder_complete(folder: Path) -> bool:
     """Complete checkpoint for diffusers' default load: safetensors index first, never a ``.bin`` index."""
     if not folder.is_dir():
@@ -7509,7 +7513,20 @@ class DiffusionBackend:
             logger = None,
         )
         if candidate is None:
-            return False
+            # A family without a size entry (Chroma): a named precision or a baked LoRA still needs the weights staged.
+            scheme = _planned_quant_scheme(
+                fam,
+                target,
+                mode,
+                base_repo = kwargs.get("base_repo"),
+                prequant_path = kwargs.get("transformer_prequant_path"),
+            )
+            return (
+                (not auto or _has_active_lora(kwargs.get("loras")))
+                and scheme is not None
+                and dense_transformer_supported(target)
+                and estimate_dense_quant(fam, scheme, base_repo = kwargs.get("base_repo")) is None
+            )
         if candidate.prequant:
             scheme = getattr(candidate, "scheme", None)
             if self._hosted_prequant_reachable(fam, scheme, kwargs):
@@ -9180,10 +9197,6 @@ class DiffusionBackend:
                         fetch_te_list.append((repo, name, int(size or 0)))
             fetch_te_files = tuple(fetch_te_list)
             expected += sum(size for _repo, _name, size in te_hub_files)
-            # Dense fallback uses only shards this prefetch staged, or a local base on disk.
-            kwargs["_transformer_prefetched"] = any(
-                f.startswith("transformer/") for f in base_files
-            ) or _local_base_transformer_present(base)
             # One mirror decision per load, so staging and assembly use the same repo.
             fetch_base = fetch_repos.get(base) or prefer_ungated_mirror(
                 base,
@@ -9191,6 +9204,13 @@ class DiffusionBackend:
                 files = base_files or _cached_mirror_manifest(base, _base_manifest_name(fam)),
             )
             kwargs["_fetch_base"] = fetch_base
+            # A dense build uses only weights this prefetch staged or the disk already holds: the load would pull missing
+            # ones itself, unasked. transformer/config.json is staged for every GGUF, so a name under transformer/ is no proof.
+            kwargs["_transformer_prefetched"] = (
+                any(_is_transformer_weight(f) for f in base_files)
+                or _local_base_transformer_present(base)
+                or (bool(base_files) and self._released_transformer_cached(fetch_base))
+            )
             # Catch a gated base before the prefetch moves any bytes; probes fetch_base.
             base_snapshot = _assert_base_repo_accessible(
                 fetch_base,
@@ -17399,7 +17419,7 @@ class DiffusionBackend:
             raise RuntimeError(
                 "prequant checkpoint unavailable"
                 + (f" ({note})" if note else "")
-                + " and the dense transformer does not fit resident"
+                + " and the dense transformer is not downloaded or does not fit resident"
             )
         # Hub id, not base_local_dir: diffusers treats a local dir as terminal and would not refetch shards.
         check_cancelled()

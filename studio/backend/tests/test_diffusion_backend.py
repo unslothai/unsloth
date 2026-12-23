@@ -15957,3 +15957,177 @@ def test_auto_plan_reports_its_encoder_decision_for_the_cache_only_load(monkeypa
     monkeypatch.setattr(backend, "_hosted_vae_plan_files", lambda *a, **kw: {})
     plan = backend.download_plan(base, model_kind = "pipeline", memory_verdict = False)
     assert DiffusionDownloadPlanResponse(**plan).planned_te_bf16_auto is room
+
+
+# A GGUF picked on Auto brings the denoiser: no load may also fetch the base repo's 16-bit transformer/.
+_PICK_REPO, _PICK_BASE = "unsloth/Z-Image-GGUF", "Tongyi-MAI/Z-Image"
+_PICK_SHARDS = [f"transformer/diffusion_pytorch_model-0000{i}-of-00002.safetensors" for i in (1, 2)]
+# the layout of unsloth/Z-Image-GGUF: the GGUF files beside a complete 16-bit pipeline
+_PICK_SIBLINGS = [
+    _FakeSibling("z-image-Q4_K_M.gguf", 4 * GB),
+    _FakeSibling("model_index.json", 467),
+    _FakeSibling("transformer/config.json", 500),
+    _FakeSibling("transformer/diffusion_pytorch_model.safetensors.index.json", 48_969),
+    _FakeSibling(_PICK_SHARDS[0], 10 * GB),
+    _FakeSibling(_PICK_SHARDS[1], 2 * GB),
+    _FakeSibling("vae/config.json", 820),
+    _FakeSibling("vae/diffusion_pytorch_model.safetensors", 160 << 20),
+]
+
+
+@pytest.fixture
+def pick_hub(fake_runtime, tmp_path, monkeypatch):
+    from core.inference import diffusion as dmod
+
+    """A new install on a 24 GB card against a stand-in Hub. ``staged``: files of the download step. ``inline``: weights
+    asked for afterwards, under the load lock."""
+    state = types.SimpleNamespace(staged = [], inline = [], cached = set(), root = tmp_path)
+    _fake_hf_api(monkeypatch, {_PICK_REPO: _PICK_SIBLINGS, _PICK_BASE: _PICK_SIBLINGS})
+    monkeypatch.setattr(dmod, "_resolve_base_repo", lambda *a, **k: _PICK_BASE)
+    monkeypatch.setattr(dmod, "prefer_ungated_mirror", lambda base, *a, **k: _PICK_REPO)
+    monkeypatch.setattr(dmod, "cache_holds_files", lambda repo, files: set(files) <= state.cached)
+    for name in (
+        "_assert_base_repo_accessible",
+        "assert_flux2_pick_compatible",
+        "assert_flux3_pick_compatible",
+        "assert_pick_is_not_speech",
+    ):
+        monkeypatch.setattr(dmod, name, lambda *a, **k: None)
+    monkeypatch.setattr(
+        DiffusionBackend, "declared_footprint_shortfall", lambda self, *a, **k: None
+    )
+    monkeypatch.setattr(
+        DiffusionBackend, "_te_prequant_plan_files", staticmethod(lambda *a, **k: {})
+    )
+    # INT8 is what Auto wants here, and nobody hosts an INT8 file of base Z-Image
+    monkeypatch.setattr(dmod, "dense_transformer_supported", lambda target: True)
+    monkeypatch.setattr(dmod, "select_transformer_quant_scheme", lambda target, mode, **k: "int8")
+    monkeypatch.setattr(dmod, "usable_prequant_source", lambda *a, **k: None)
+    monkeypatch.setattr(dmod, "resolve_prequant_source", lambda *a, **k: None)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_dense_transformer_resident_bytes",
+        staticmethod(
+            lambda base, staged_dir = None: sum(
+                s.size
+                for s in _PICK_SIBLINGS
+                if s.rfilename in state.cached and s.rfilename in _PICK_SHARDS
+            )
+        ),
+    )
+
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_released_transformer_cached",
+        staticmethod(lambda base: set(_PICK_SHARDS) <= state.cached),
+    )
+    _stub_dense_candidate(monkeypatch, prequant = False)
+
+    def prefetch(self, repo_id, gguf_filename, base, base_files, *a, **k):
+        state.staged += [gguf_filename, *base_files]
+        state.cached |= set(base_files)
+
+    def from_pretrained(
+        cls,
+        repo,
+        subfolder = None,
+        **k,
+    ):
+        state.inline.append((repo, subfolder))
+        raise RuntimeError("stop here: the weights were asked for")
+
+    monkeypatch.setattr(DiffusionBackend, "_prefetch_files", prefetch)
+    monkeypatch.setattr(
+        _FakeTransformer, "from_pretrained", classmethod(from_pretrained), raising = False
+    )
+    gguf = tmp_path / "z-image-Q4_K_M.gguf"
+    gguf.write_bytes(b"x")
+    monkeypatch.setattr(DiffusionBackend, "_resolve_gguf_path", lambda self, *a, **k: str(gguf))
+
+    def load(ok = True, **kwargs):
+        backend = DiffusionBackend()
+        _force_cuda_target(backend, monkeypatch)
+        backend._loading = _LoadingState(repo_id = _PICK_REPO, base_repo = None)
+        backend._load_token = 7
+        backend._run_load(
+            _load_token = 7,
+            repo_id = _PICK_REPO,
+            gguf_filename = "z-image-Q4_K_M.gguf",
+            model_kind = "gguf",
+            **kwargs,
+        )
+        assert (backend.load_progress()["phase"] != "error") is ok, backend.load_progress()
+        return backend.status()
+
+    state.load = load
+    state.on_card = lambda backend: _force_cuda_target(backend, monkeypatch)
+    return state
+
+
+def test_a_new_install_loads_the_picked_file_only(pick_hub):
+    # transformer/config.json is staged for every GGUF; it must not pass for the 12 GB of weights beside it
+    status = pick_hub.load()
+    assert "transformer/config.json" in pick_hub.staged
+    assert not set(_PICK_SHARDS) & set(pick_hub.staged)
+    assert pick_hub.inline == []
+    assert status["loaded"] is True and status["transformer_quant"] is None
+    assert _FakeTransformer.last["path"].endswith("z-image-Q4_K_M.gguf")
+
+
+@pytest.mark.parametrize("left", [[_PICK_SHARDS[0]], [_PICK_SHARDS[1]]])
+def test_a_download_stopped_half_way_is_not_finished_by_a_gguf_pick(pick_hub, left):
+    pick_hub.cached |= set(left)
+    status = pick_hub.load()
+    assert not set(_PICK_SHARDS) & set(pick_hub.staged) and pick_hub.inline == []
+    assert status["loaded"] is True and status["transformer_quant"] is None
+
+
+def test_an_offline_gguf_pick_asks_for_no_weights(pick_hub):
+    pick_hub.load(local_files_only = True)
+    assert pick_hub.staged == ["z-image-Q4_K_M.gguf"] and pick_hub.inline == []
+
+
+def test_weights_already_on_disk_are_still_used(pick_hub):
+    pick_hub.cached |= set(_PICK_SHARDS)
+    pick_hub.load()
+    assert pick_hub.inline == [(_PICK_REPO, "transformer")]
+
+
+@pytest.mark.parametrize("sized", [True, False])
+def test_a_named_precision_still_stages_the_weights_first(pick_hub, monkeypatch, sized):
+    from core.inference import diffusion as dmod
+
+    if not sized:  # Chroma has no entry in the size table
+        monkeypatch.setattr(dmod, "resolve_dense_quant_candidate", lambda **kw: None)
+        monkeypatch.setattr(dmod, "estimate_dense_quant", lambda *a, **k: None)
+    pick_hub.load(ok = False, transformer_quant = "int8")  # the stand-in ends the build at the weights
+    assert set(_PICK_SHARDS) <= set(pick_hub.staged)
+    assert pick_hub.inline == [(_PICK_REPO, "transformer")]
+
+
+@pytest.mark.parametrize("on_disk, asked", [(False, []), (True, [(_PICK_REPO, "transformer")])])
+def test_an_unreadable_int8_file_does_not_fetch_the_16_bit_weights(
+    pick_hub, monkeypatch, on_disk, asked
+):
+    from core.inference import diffusion as dmod
+
+    for name in ("usable_prequant_source", "resolve_prequant_source"):
+        monkeypatch.setattr(dmod, name, lambda *a, **k: _HOSTED_PREQUANT)
+    monkeypatch.setattr(dmod, "prequant_checkpoint_cached", lambda source, **k: True)
+    monkeypatch.setattr(dmod, "load_prequantized_transformer", lambda *a, **k: None)
+    _stub_dense_candidate(monkeypatch, prequant = True)
+    monkeypatch.setattr(
+        DiffusionBackend, "_released_transformer_cached", staticmethod(lambda base: on_disk)
+    )
+    status = pick_hub.load()
+    assert pick_hub.inline == asked
+    assert status["loaded"] is True and status["transformer_quant"] is None
+
+
+def test_the_download_plan_names_what_the_load_fetches(pick_hub):
+    backend = DiffusionBackend()
+    pick_hub.on_card(backend)
+    plan = backend.download_plan(_PICK_REPO, gguf_filename = "z-image-Q4_K_M.gguf", model_kind = "gguf")
+    planned = {f for entry in plan["entries"] for f in entry["files"]}
+    pick_hub.load()
+    assert planned == set(pick_hub.staged) and pick_hub.inline == []
