@@ -9,7 +9,7 @@ import math
 import re
 from collections import Counter
 
-from core.inference.turn_record import _URL, _blocks, _words
+from core.inference.turn_record import _HEADING, _URL, _blocks, _words
 
 MAX_CHARS = 2000
 SHARE = 0.25
@@ -51,9 +51,12 @@ def matches(text: str, begin: int, request: str, chars: int) -> list[tuple[int, 
         return []
     words = frozenset(term for item in asked for term in item)
     pairs = {pair for item in asked for pair in zip(item, item[1:])}
+    blocks = list(_blocks(text[: begin + _SCAN_CHARS]))
+    leads = {lead for _, lead, _ in blocks}
     passages, seen = [], set()
-    for offset, lead, passage in _blocks(text[: begin + _SCAN_CHARS]):
-        if passage in seen:
+    for offset, lead, passage in blocks:
+        # A heading is quoted with what stands under it, not alone.
+        if passage in seen or (offset >= begin and passage.strip() in leads):
             continue
         seen.add(passage)
         above, own = _terms(lead), _terms(passage)
@@ -82,17 +85,32 @@ def matches(text: str, begin: int, request: str, chars: int) -> list[tuple[int, 
                 key = lambda row: (-row[0], row[1][0]),
             )[:16]
         )
-    picked: dict[int, str] = {}
+    picked: dict[int, tuple[str, str]] = {}
     for rank in range(16):
         for column in columns:
             if rank >= len(column) or column[rank][1][0] in picked:
                 continue
             offset, lead, passage, *_ = column[rank][1]
-            shown = f"{lead}\n{passage}" if lead else passage
-            if len(shown) + 20 <= chars:
-                chars -= len(shown) + 20
-                picked[offset] = shown
-    return sorted(picked.items())
+            more = {**picked, offset: (lead, passage)}
+            if sum(len(shown) + 20 for _, shown in _joined(text, more)) <= chars:
+                picked = more
+    return _joined(text, picked)
+
+
+def _joined(text: str, picked: dict[int, tuple[str, str]]) -> list[tuple[int, str]]:
+    """Passages that follow each other in ``text`` as one quote, with their heading once."""
+    runs: list[list] = []
+    for offset, (lead, passage) in sorted(picked.items()):
+        start = text.index(passage, offset)
+        own = passage.split("\n", 1)[0].strip() if _HEADING.match(passage) else ""
+        if runs and runs[-1][0] == (lead or own) and not text[runs[-1][3] : start].strip():
+            runs[-1][3] = start + len(passage)
+        else:
+            runs.append([lead or own, lead, start, start + len(passage)])
+    return [
+        (start, f"{lead}\n{text[start:end]}" if lead else text[start:end])
+        for _, lead, start, end in runs
+    ]
 
 
 def quoted(found: list[tuple[int, str]], place: str) -> str:
