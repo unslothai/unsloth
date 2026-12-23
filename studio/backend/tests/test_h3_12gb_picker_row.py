@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""12 GB NVIDIA cards are offered the MiniMax-H3 INT8 row, and the render check lets its clips through."""
-
 import os
 import platform
 import sys
@@ -21,7 +19,7 @@ from test_h3_video_preload_host_ram import H3, host  # noqa: E402,F401
 from test_video_backend import fake_runtime  # noqa: E402,F401
 
 SWITCH = "UNSLOTH_H3_DIFFUSERS_12GB_TIER"
-RTX_5070_MIB, DESKTOP_MIB = 12227, 1024  # the smallest total a 12 GB card reports
+RTX_5070_MIB, DESKTOP_MIB = 12227, 1024
 
 
 @pytest.fixture(autouse = True)
@@ -39,9 +37,7 @@ def _offered(
     nvidia = True,
     name = "NVIDIA GeForce RTX 5070",
 ):
-    """The picker's rule over the rows ``/api/system`` reports."""
     import main
-
     with pytest.MonkeyPatch.context() as m:
         m.setattr(main, "_nvidia_backend", lambda: nvidia)
         rows = main._diffusers_offload_tiers({"devices": [{"name": name}]})["minimaxai/minimax-h3"]
@@ -56,10 +52,10 @@ def test_a_12_gb_nvidia_card_in_a_64_gb_pc_is_offered_the_int8_row():
 @pytest.mark.parametrize(
     "gpu_gib, ram_gib, nvidia",
     [
-        (12.0, 28.0, True),  # a PC with 32 GB of RAM
+        (12.0, 28.0, True),
         (11.0, 54.0, True),
         (8.0, 54.0, True),
-        (12.0, 54.0, False),  # Radeon: not measured
+        (12.0, 54.0, False),
     ],
 )
 def test_smaller_pcs_and_radeon_keep_the_gguf(gpu_gib, ram_gib, nvidia):
@@ -88,12 +84,12 @@ def test_a_12_gb_laptop_card_is_unchanged_unless_switched_on(monkeypatch):
 def test_the_switch_brings_the_gguf_back(monkeypatch):
     monkeypatch.setenv(SWITCH, "0")
     assert not _offered(12.0, 54.0)
-    assert _offered(15.99, 54.0)  # 16 GB cards as before
+    assert _offered(15.99, 54.0)
 
 
 def _generate(monkeypatch, width, height, frames):
     def admit(*_a, **_k):
-        raise _Admitted  # the check after the one on VRAM
+        raise _Admitted
 
     monkeypatch.setattr(vmh3, "h3_host_ram_shortfall", admit)
     usable_gb = (RTX_5070_MIB - DESKTOP_MIB) * 1024**2 / 1e9
@@ -103,7 +99,6 @@ def _generate(monkeypatch, width, height, frames):
 
 @pytest.mark.parametrize("size", H3.resolution_presets)
 def test_the_row_renders_every_size_at_the_default_length(host, fake_runtime, monkeypatch, size):
-    """With 1 GB of the card taken by a desktop."""
     assert _offered(RTX_5070_MIB / 1024, 54.0)
     host(total_gb = 67.2, available_gb = 50.0)
     with pytest.raises(_Admitted):

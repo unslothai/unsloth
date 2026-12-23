@@ -495,8 +495,7 @@ def h3_diffusers_preload_host_shortfall(
 H3_DIFFUSERS_FIT_TIERS_ENV = "UNSLOTH_H3_DIFFUSERS_WIDE_TIERS"
 H3_DIFFUSERS_CATALOG_TIER_GPU_GIB = 30.0
 H3_DIFFUSERS_CATALOG_TIER_RAM_GIB = 80.0
-# 12 GB NVIDIA cards (11.94 to 12.0 GiB): measured with 11.6 GiB free, while the tier above keeps an older, higher charge.
-# "0" withdraws the row; "1" also offers it where nobody measured it: Windows, WSL2, laptop cards.
+# Measured with 11.6 GiB free on 12 GB NVIDIA cards; Windows, WSL2 and laptops are unmeasured, so they stay off unless the switch is "1".
 H3_12GB_TIER_ENV = "UNSLOTH_H3_DIFFUSERS_12GB_TIER"
 H3_12GB_TIER_GPU_GIB = 11.5
 
