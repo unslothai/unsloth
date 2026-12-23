@@ -311,7 +311,6 @@ def test_other_bases_are_left_alone():
 
 
 def _moe_checkpoint(folder, kind):
-    """Qwen3-MoE as released (Qwen3-30B-A3B-FP8, Qwen3-30B-A3B-NVFP4, GLM-4.7-FP8): each expert is quantized on its own."""
     config = transformers.Qwen3MoeConfig(
         hidden_size = 128, intermediate_size = 128, moe_intermediate_size = 128, num_hidden_layers = 1, num_experts = 3,
         num_experts_per_tok = 2, num_attention_heads = 4, num_key_value_heads = 2, head_dim = 32, vocab_size = 96,
@@ -365,11 +364,10 @@ def _loaded_moe(kind, base, monkeypatch):
     from unsloth.models.packed_expert_loader import install_packed_expert_loading
 
     install_packed_expert_loading()
-    # As on a card with FP8, where transformers 5 keeps the fused experts in FP8.
     monkeypatch.setattr(FineGrainedFP8HfQuantizer, "validate_environment", lambda *a, **k: None)
     decoded = _moe_checkpoint(base, kind)
     model = transformers.AutoModelForCausalLM.from_pretrained(base, dtype = torch.bfloat16)
-    model._unsloth_full_finetuning = True  # the checkpoint on disk is no longer the model
+    model._unsloth_full_finetuning = True
     return model, decoded
 
 
@@ -387,7 +385,6 @@ def test_experts_are_written_one_by_one_as_released(kind, dtype, tmp_path, monke
     assert "quantization_config" not in config and set(written) == set(decoded)
     for key, value in decoded.items():
         assert written[key].dtype == (dtype or torch.bfloat16), key
-        # transformers 4 rounds the scales to bfloat16 when it decodes the experts itself.
         torch.testing.assert_close(written[key].float(), value.float(), rtol = 2**-7, atol = 0)
     after = (
         {k: type(v) for k, v in model.named_parameters()},

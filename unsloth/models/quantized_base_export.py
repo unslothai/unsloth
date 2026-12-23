@@ -203,7 +203,6 @@ def _dense_state_dict(state_dict, quant, dtype):
         elif is_packed_expert_param(value):
             value = value.dequantize(dtype = dtype).cpu()
         elif value.dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
-            # Fused experts (transformers' FP8Experts) name their scale `gate_up_proj_scale_inv`.
             value, companions = saving_utils._fp8_dequantize_weight(
                 _Tensors(state_dict), state_dict, key, block_size
             )
@@ -226,13 +225,11 @@ def dense_state_dict(
 
 
 def _release_conversions(model):
-    """The load's weight conversions without the quantizer's decode step, which save_pretrained cannot undo, and with
-    the expert merge packed_expert_loader took out: experts are written one by one, as the checkpoint stores them."""
     conversions = vars(model).get("_weight_conversions")
 
     def targets(conversion):
         patterns = getattr(conversion, "_original_target_patterns", None)
-        patterns = patterns or getattr(conversion, "target_patterns", None)  # transformers < 5.5
+        patterns = patterns or getattr(conversion, "target_patterns", None)
         return tuple(str(p).rstrip("$") for p in patterns or ())
 
     def decodes(conversion):
@@ -261,7 +258,6 @@ def saved_as_dense(
     state_dict = None,
     save_directory = None,
 ):
-    """state_dict: what dense_state_dict decoded, so unsloth_zoo's save does not decode the packed experts again."""
     from unsloth_zoo.packed_experts import is_packed_expert_param
 
     from ..save import _detach_hf_quantizers
@@ -273,7 +269,6 @@ def saved_as_dense(
     try:
         detached = _detach_hf_quantizers(model)
         for config in (model.config, getattr(model.config, "text_config", None)):
-            # transformers 4 drops the dtype, which is not JSON, only beside a quantization_config.
             for name in ("quantization_config", "_pre_quantization_dtype", FP8_TABLES_SAVED_ATTR):
                 if config is not None and name in vars(config):
                     popped.append((config, name, vars(config).pop(name)))
