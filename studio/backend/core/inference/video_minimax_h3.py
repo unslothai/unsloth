@@ -1104,8 +1104,11 @@ def h3_output_audio(audio: Any, sample_rate: int, fps: int, frames: int) -> Any:
 
 
 def _open_reference_media(av: Any, blob: bytes) -> Any:
-    # No protocols: a probed concat or HLS playlist would otherwise open the files it names.
     import io
+
+    from utils.media_playlist import refuse_playlist
+
+    refuse_playlist(blob)
     return av.open(io.BytesIO(blob), container_options = {"protocol_whitelist": "none"})
 
 
