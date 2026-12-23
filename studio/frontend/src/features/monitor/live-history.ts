@@ -3,7 +3,7 @@
 
 // Pure, so it runs under `node --test`, which cannot resolve the "@/" alias.
 
-import { clippedWh, gpuInterval, integral, tail, type Point } from "./sensor-energy.ts";
+import { clippedWh, gpuInterval, integral, packagePoints, tail, type ClockSync, type Point } from "./sensor-energy.ts";
 import type { ApiMonitorEntry, ApiMonitorResponse } from "../chat/types/api.ts";
 
 export interface LiveCounters {
@@ -65,12 +65,15 @@ interface GpuEnergy {
   from: number;
   through: number;
   wh: number;
-  points: Point[];
+  points: Float64Array;
 }
 
 export interface MonitorSample {
   gpuEnergy?: GpuEnergy;
   gpuOffset?: number;
+  sync?: ClockSync;
+  mono?: number;
+  cpuTrace?: [number, number][];
   t: number;
   cpu: number | null;
   cpuTempC: number | null;
@@ -110,9 +113,42 @@ export function appendSample(
     ? firstIndex(samples, sample.t) : samples.length;
   const kept = samples.slice(firstIndex(samples, cutoff), end);
   const previous = kept.at(-1);
+  if (previous && sample.mono != null && previous.mono != null &&
+      (sample.mono <= previous.mono || Math.abs(sample.t - previous.t - (sample.mono - previous.mono)) > 1000)) {
+    sample = { ...sample, breakBefore: true };
+  }
+  if (sample.cpuTrace) {
+    // The full ring overlaps consecutive polls. Keep only the knots that
+    // are not already represented by the two dashboard observations.
+    const lo = previous?.cpuTime, hi = sample.cpuTime;
+    const offset = sample.cpuOffset ?? 0;
+    const inner = !sample.breakBefore && lo != null && hi != null &&
+      Array.isArray(sample.cpuTrace) && sample.cpuTrace.length <= 32
+      ? sample.cpuTrace.filter(pair => Array.isArray(pair) && pair[0] + offset > lo && pair[0] + offset < hi)
+      : [];
+    sample = { ...sample, cpuTrace: inner.length ? inner : undefined };
+  }
   const energy = previous && measureGpu(previous, sample, trace);
   kept.push(energy ? { ...sample, gpuEnergy: energy } : sample);
   return kept;
+}
+
+// Only expand the clipped boundary and the unsettled tail. All full segments
+// use their cached integral. Two doubles per knot preserve the driver precision.
+function unpack(points: Float64Array, tailAt?: number): Point[] {
+  let i = points.length - 2;
+  if (tailAt == null) i = 0;
+  else while (i > 0 && points[i] > tailAt) i -= 2;
+  const result: Point[] = [];
+  for (; i < points.length; i += 2) result.push({ at: points[i], watts: points[i+1] });
+  return result;
+}
+
+function timeScale(a: MonitorSample, b: MonitorSample) {
+  if (a.mono == null || b.mono == null) return 1;
+  const wall = b.t - a.t;
+  const elapsed = b.mono - a.mono;
+  return wall > 0 && elapsed > 0 && Math.abs(wall - elapsed) > 2 ? elapsed / wall : 1;
 }
 
 // Cache only this interval, never the overlapping eight-second driver buffer.
@@ -130,9 +166,15 @@ function measureGpu(a: MonitorSample, b: MonitorSample, trace?: [number, number]
   const { points, through } = gpuInterval([
     { t: a.t, gpu: x.powerW },
     { t: b.t, gpu: y.powerW, gpuTrace: trace },
-  ], from, pending && tail(pending.points, from));
+  ], from, pending && tail(unpack(pending.points, from), from));
   const wh = integral(points, from, through);
-  return wh == null ? null : { key: y.key, previous: a.t, from, through, wh, points };
+  if (wh == null) return null;
+  const packed = new Float64Array(points.length * 2);
+  for (let i = 0; i < points.length; i++) {
+    packed[i*2] = points[i].at;
+    packed[i*2+1] = points[i].watts!;
+  }
+  return { key: y.key, previous: a.t, from, through, wh, points: packed };
 }
 
 export function samplesInWindow(
@@ -684,11 +726,15 @@ export function windowEnergy(raw: readonly MonitorSample[], start: number) {
       prior = b;
       floor = Math.max(start, b.t);
     } else if (at > pt) {
-      const wh = clippedWh(pt, at, prior.cpuPowerW, b.cpuPowerW, floor, end);
-      if (wh != null) cpuWh = (cpuWh ?? 0) + wh;
+      const wh = b.cpuTrace?.length && at - pt <= 15000
+        ? integral(packagePoints({at:pt, watts:prior.cpuPowerW}, {at, watts:b.cpuPowerW},
+            b.cpuTrace, b.cpuOffset), Math.max(pt,floor), Math.min(at,end))
+        : clippedWh(pt, at, prior.cpuPowerW, b.cpuPowerW, floor, end);
+      if (wh != null && at > floor && end > pt) cpuWh = (cpuWh ?? 0) + wh * timeScale(prior,b);
       prior = b;
     }
     if (b.t <= start) continue;
+    const scale = timeScale(a,b);
     let index: Map<string, number | null> | undefined;
     for (let j = 0; j < b.gpus.length; j++) {
       const gpu = b.gpus[j], same = a.gpus[j]?.key === gpu.key;
@@ -697,9 +743,9 @@ export function windowEnergy(raw: readonly MonitorSample[], start: number) {
       const segment = b.gpuEnergy;
       const wh = segment?.key === gpu.key && segment.previous === a.t
         ? start <= segment.from ? segment.wh : start >= segment.through ? null
-          : integral(segment.points, start, segment.through)
+          : integral(unpack(segment.points), start, segment.through)
         : clippedWh(a.t, b.t, watts, gpu.powerW, start);
-      if (wh != null) energyTotals[gpu.key] = (energyTotals[gpu.key] ?? 0) + wh;
+      if (wh != null) energyTotals[gpu.key] = (energyTotals[gpu.key] ?? 0) + wh * scale;
     }
   }
   return { cpuWh, energyTotals };

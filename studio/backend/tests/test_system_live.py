@@ -394,3 +394,23 @@ def test_windows_reader_startup_is_not_cached_for_a_full_period(monkeypatch):
     clock[0] += 0.6
     monkeypatch.setattr(system_live, "_lhm_sample", lambda with_age: (42, 75, 100, 100500))
     assert system_live.cpu_telemetry()["power_draw_w"] == 75
+
+def test_package_history_keeps_unseen_publications_once_and_expires(monkeypatch):
+    history = system_live._PackageHistory()
+    clock = [100.0]
+    monkeypatch.setattr(system_live.time, "time", lambda: clock[0])
+    monkeypatch.setattr(system_live.time, "monotonic", lambda: clock[0])
+    started = []
+    monkeypatch.setattr(system_live.threading.Thread, "start", lambda self: started.append(self))
+    assert history.snapshot(100000, 40) == [(100000, 40)]
+    clock[0] = 102.0
+    history.add(102000, 140)
+    assert history.snapshot(100000, 40) == [(100000, 40)]
+    history.add(102000, 140)
+    assert history.snapshot(104000, 40) == [(100000, 40), (102000, 140), (104000, 40)]
+    assert len(started) == 1
+    assert history.snapshot(125000, 50) == [(125000, 50)]
+    assert history.snapshot(99000, 50) == [(99000, 50)]
+    clock[0] += 11
+    history.run()
+    assert not history.running and not history.samples

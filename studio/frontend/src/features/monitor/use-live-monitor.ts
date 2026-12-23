@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { sensorClock, translateGpuTrace } from "./sensor-energy";
+import { sensorClock, syncClock, translateGpuTrace } from "./sensor-energy";
 import { authFetch } from "@/features/auth";
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import type { ApiMonitorResponse } from "@/features/chat/types/api";
@@ -106,16 +106,18 @@ function settled<T>(result: PromiseSettledResult<T | null>): T | null {
 
 async function poll(intervalMs: number, active: () => boolean, continuous: boolean): Promise<void> {
   let measured = Date.now();
-  const started = measured;
-  let apiReceived = started;
+  const started = performance.now();
+  let mono = started, apiReceived = measured, latency = 0;
   const [systemResult, countersResult, apiResult] = await Promise.allSettled([
     fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs, powerHistory: true }).then(info => {
       measured = Date.now();
+      mono = performance.now();
       return info;
     }),
     fetchCounters(),
     withTimeout(getApiMonitor(), REQUEST_TIMEOUT_MS).then(info => {
       apiReceived = Date.now();
+      latency = performance.now() - started;
       return info;
     }),
   ]);
@@ -131,20 +133,23 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
     // change the duration between two hardware readings.
     const stamp = system?.cpu?.sampled_at_ms;
     const age = system?.cpu?.sample_age_ms ?? 0;
-    const reset = !previous || measured - previous.t > 15000 || !system;
-    const clock = sensorClock(measured, stamp, age, reset ? undefined : previous?.cpuOffset);
-    // The request monitor supplies server time even when logging is disabled.
-    const offset = api?.server_time ? (started + apiReceived) / 2 - api.server_time * 1000 : undefined;
-    const priorOffset = reset ? undefined : previous?.gpuOffset;
-    const jump = offset != null && priorOffset != null && Math.abs(offset - priorOffset) > 2000;
-    const gpuOffset = jump ? offset : priorOffset ?? offset;
+    const wallJump = previous?.mono != null &&
+      (measured <= previous.t || Math.abs(measured - previous.t - (mono - previous.mono)) > 1000);
+    const reset = !previous || measured - previous.t > 15000 || !system || wallJump;
+    const prior = reset ? undefined : previous?.sync;
+    const observation = api?.server_time ? syncClock(prior, apiReceived, latency, api.server_time * 1000) : undefined;
+    const jump = observation?.jump ?? false;
+    const sync = observation ?? prior;
+    const gpuOffset = sync?.offset;
+    const clock = sensorClock(measured, stamp, age, reset || jump ? undefined : previous?.cpuOffset);
     const sample: MonitorSample = {
-      gpuOffset,
+      gpuOffset, mono, sync,
+      cpuTrace: stamp != null ? system?.cpu?.power_history : undefined,
       t: measured,
       cpuTime: clock.time,
       cpuOffset: clock.offset,
       cpu: system ? finite(system.cpu?.usage_percent) : null,
-      breakBefore: reset,
+      breakBefore: reset || jump,
       cpuPowerW: finite(system?.cpu?.power_draw_w),
       cpuTempC: finite(system?.cpu?.temperature_c === undefined
         ? counters?.cpu.temperature_c : system.cpu.temperature_c),

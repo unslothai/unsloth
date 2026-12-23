@@ -102,3 +102,35 @@ export function joinPoints(prev: Point[] | undefined, points: Point[]) {
   }
   return all;
 }
+
+// Prefer a lower-latency time anchor. A slow metadata request must never
+// permanently shift sensor history outside its freshness tolerance.
+export type ClockSync = { offset: number; latency: number };
+export function syncClock(prior: ClockSync | undefined, received: number, latency: number, server: number) {
+  const offset = received - latency / 2 - server;
+  const delta = prior ? Math.abs(offset - prior.offset) : 0;
+  const jump = delta > 2000 && latency < 1000 && (prior?.latency ?? 0) < 1000;
+  if (!prior || jump || (latency < prior.latency && delta > 10)) {
+    return { offset, latency, jump };
+  }
+  return { offset: prior.offset, latency: Math.min(prior.latency, latency), jump: false };
+}
+
+// Keep the published endpoints, inserting only real intermediate package readings.
+// History uses the same server clock as the CPU stamp (including on a remote host).
+export function packagePoints(x: Point, y: Point, history?: [number, number][], offset = 0): Point[] {
+  const endpoints = [x, y];
+  if (!Array.isArray(history) || history.length > 32 || x.watts == null || y.watts == null) return endpoints;
+  const points = [x];
+  for (const pair of history) {
+    if (!Array.isArray(pair) || pair.length !== 2) return endpoints;
+    const at = pair[0] + offset;
+    const watts = pair[1];
+    if (!Number.isFinite(at) || !Number.isFinite(watts) || watts < 0) return endpoints;
+    if (at <= x.at || at >= y.at) continue;
+    if (at <= points[points.length - 1].at) return endpoints;
+    points.push({ at, watts });
+  }
+  points.push(y);
+  return points;
+}

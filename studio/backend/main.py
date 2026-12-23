@@ -3402,6 +3402,7 @@ def get_system_info(
     gpu_max_age: Optional[float] = None,
     probe_media: bool = False,
     gpu_power_history: bool = False,
+    cpu_power_history: bool = False,
 ):
     """Get system information.
 
@@ -3532,7 +3533,7 @@ def get_system_info(
             "logical_count": psutil.cpu_count(logical = True),
             "physical_count": psutil.cpu_count(logical = False),
             "usage_percent": _cpu_usage_percent(),
-            **cpu_telemetry(),
+            **cpu_telemetry(history = cpu_power_history or gpu_power_history),
             "frequency_mhz": cpu_freq_mhz,
         },
         "memory": {

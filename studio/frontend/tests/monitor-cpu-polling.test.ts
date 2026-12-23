@@ -37,6 +37,7 @@ test("polling drops late results and never bridges failures or hidden time", asy
     },
   });
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   const stubs = new Set(["@/features/auth", "@/features/chat/api/chat-api",
     "@/hooks/use-system", "./window-store", "react"]);
   const source = `

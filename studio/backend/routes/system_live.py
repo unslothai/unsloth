@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -281,7 +282,64 @@ def _lhm_sample(with_age: bool = False):
         return None
 
 
-def cpu_telemetry() -> dict:
+class _PackageHistory:
+    # Preserve the intermediate two-second V3/V4 publications across UI polls.
+    # Only the existing shared memory mapping is read. No hardware probes here.
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.samples = deque(maxlen = 16)
+        self.running = False
+        self.expires = 0.0
+
+    def add(self, stamp, watts):
+        if self.samples and stamp < self.samples[-1][0]:
+            self.samples.clear()
+        if watts is None:
+            self.samples.clear()
+            return
+        if not self.samples or stamp > self.samples[-1][0]:
+            self.samples.append((stamp, watts))
+        while self.samples and self.samples[0][0] < stamp - 16000:
+            self.samples.popleft()
+
+    def snapshot(self, stamp, watts):
+        with self.lock:
+            self.expires = time.monotonic() + 10
+            # The cached UI snapshot can lag a background read by one publication.
+            if not self.samples or stamp >= self.samples[-1][0] or time.time() * 1000 < self.samples[-1][0]:
+                self.add(stamp, watts)
+            if not self.running:
+                self.running = True
+                try:
+                    threading.Thread(target = self.run, name = "cpu-power", daemon = True).start()
+                except RuntimeError:
+                    self.running = False
+            return [point for point in self.samples if point[0] <= stamp]
+
+    def run(self):
+        try:
+            while True:
+                with self.lock:
+                    if time.monotonic() >= self.expires:
+                        self.samples.clear()
+                        self.running = False
+                        return
+                time.sleep(0.5)
+                point = _lhm_sample(with_age = True)
+                if point:
+                    with self.lock:
+                        if not self.samples or point[3] > self.samples[-1][0]:
+                            self.add(point[3], point[1])
+        except (OSError, RuntimeError, ValueError):
+            with self.lock:
+                self.running = False
+                self.samples.clear()
+
+
+_package_history = _PackageHistory()
+
+
+def cpu_telemetry(history: bool = False) -> dict:
     if sys.platform == "win32":
         with _temperature_lock:
             temp = _cached_cpu_temperature()
@@ -292,12 +350,15 @@ def cpu_telemetry() -> dict:
             age = round(time.time() * 1000) - sampled_at
             if not 0 <= age <= 8000:
                 return {"temperature_c": None, "power_draw_w": None}
-            return {
+            values = {
                 "temperature_c": temp,
                 "power_draw_w": watts,
                 "sample_age_ms": age,
                 "sampled_at_ms": sampled_at,
             }
+            if history and watts is not None:
+                values["power_history"] = _package_history.snapshot(sampled_at, watts)
+            return values
     else:
         temp, watts = _cached_cpu_temperature(), None
     return {"temperature_c": temp, "power_draw_w": watts}

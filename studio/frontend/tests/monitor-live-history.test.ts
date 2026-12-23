@@ -661,3 +661,28 @@ test("an unavailable driver settles the previous GPU tail with the same fallback
   rows = appendSample(rows,sample(2000,40));
   assert.ok(Math.abs(windowEnergy(rows,0).energyTotals["0"]*3600-137)<1e-10);
 });
+
+test("the dashboard integrates CPU publications skipped by a 5 second refresh", () => {
+  const a = {...sample(0), cpuPowerW: 40, cpuTime: 0};
+  const b = {...sample(5000), cpuPowerW: 40, cpuTime: 4000,
+    cpuTrace: [[0,40],[2000,140],[4000,40]] as [number,number][]};
+  assert.equal(windowEnergy([a,b],0).cpuWh, 0.1);
+  assert.ok(Math.abs(windowEnergy([a,b],1000).cpuWh! * 3600 - 295) < 1e-8);
+});
+test("wall clock corrections do not charge a fictitious interval", () => {
+  const a = {...sample(1000,40), cpuPowerW: 100, mono: 1000};
+  const z = {...sample(12000,40), cpuPowerW: 100, mono: 2000};
+  const totals = windowEnergy(appendSample([a], z),0);
+  assert.deepEqual(totals, {cpuWh:null, energyTotals:{}});
+  const small = {...z,t:4500,mono:4000};
+  const s = windowEnergy(appendSample([a],small),0);
+  assert.ok(Math.abs(s.cpuWh! * 3600 - 300) < 1e-8);
+  assert.ok(Math.abs(s.energyTotals["0"] * 3600 - 120) < 1e-8);
+});
+test("dense GPU intervals keep bounded numeric storage and exact fractional clipping", () => {
+  const trace = Array.from({length:51},(_,i):[number,number] => [20*i, 40+i]);
+  const rows = appendSample([sample(0,40)],sample(1000,90),60000,trace);
+  const points = rows[1].gpuEnergy!.points;
+  assert.ok(ArrayBuffer.isView(points) && points.byteLength <= trace.length * 16);
+  assert.ok(Math.abs(windowEnergy(rows,500).energyTotals["0"]*3600-38.75)<1e-8);
+});
