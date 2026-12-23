@@ -142,9 +142,9 @@ def _discover_gguf_companions(
         return extra_move_sources, companion_copies, retired
 
     dst_comp = dst_parent / comp.name
-    same_parent = (
-        _identity(comp.parent) == _identity(source_target.parent) and not _is_reparse_link(comp)
-    )
+    same_parent = _identity(comp.parent) == _identity(
+        source_target.parent
+    ) and not _is_reparse_link(comp)
     shared = (not same_parent) or _companion_used_by_sibling_gguf(comp, moving_shards)
 
     if shared:
@@ -266,19 +266,14 @@ def _is_inside_source(path: Path, src: Path, src_real: Path) -> bool:
     return resolved == src_real or resolved.is_relative_to(src_real)
 
 
-def _path_in_sources(
-    path: Path, sources: tuple[Path, ...], source_reals: tuple[Path, ...]
-) -> bool:
+def _path_in_sources(path: Path, sources: tuple[Path, ...], source_reals: tuple[Path, ...]) -> bool:
     return any(
         _is_inside_source(path, src, src_real) for src, src_real in zip(sources, source_reals)
     )
 
 
 def _base_matches_sources(
-    base: object,
-    sources: tuple[Path, ...],
-    source_reals: tuple[Path, ...],
-    source_ids: set[str],
+    base: object, sources: tuple[Path, ...], source_reals: tuple[Path, ...], source_ids: set[str]
 ) -> bool:
     if not isinstance(base, str):
         return False
@@ -460,7 +455,9 @@ def _check_dependent_adapters(
     source_reals = tuple(Path(os.path.realpath(path)) for path in sources)
     source_ids = {_identity(path) for path in sources}
     seen_ggufs: set[str] = set()
-    detail = "A LoRA adapter needs this base model. Move the folder together or leave a symbolic link."
+    detail = (
+        "A LoRA adapter needs this base model. Move the folder together or leave a symbolic link."
+    )
 
     def _check_gguf_file(gguf_path: Path) -> None:
         if gguf_path.suffix.lower() != ".gguf":

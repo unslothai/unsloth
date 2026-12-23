@@ -204,9 +204,7 @@ class Record(BaseModel):
             return
         tree = next(e for e in self.entries if e.action == "move")
         if not _exists(tree.src) or storage._is_reparse_link(tree.src):
-            _require(
-                not storage._is_reparse_link(tree.dst) and _identity(tree.dst) == self.tree_id
-            )
+            _require(not storage._is_reparse_link(tree.dst) and _identity(tree.dst) == self.tree_id)
             for path, original, rebased, is_dir in self.rewrites:
                 _require(path.parent.resolve().is_relative_to(tree.dst.resolve()))
                 if not _exists(path) and is_dir:

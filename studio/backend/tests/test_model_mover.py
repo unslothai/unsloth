@@ -2377,7 +2377,6 @@ def test_rename_no_replace_concurrent_creation_race_never_overwrites(move_env, m
 
 def _write_adapter_gguf(path: Path, base_name: str) -> None:
     import struct
-
     keys = {b"general.type": b"adapter", b"adapter.unsloth.base_gguf": base_name.encode()}
     with path.open("wb") as stream:
         stream.write(struct.pack("<4sIQQ", b"GGUF", 3, 0, len(keys)))
