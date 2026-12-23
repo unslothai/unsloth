@@ -10,6 +10,7 @@ from .format_detection import (
     detect_multimodal_dataset,
     detect_vlm_dataset_structure,
     detect_custom_format_heuristic,
+    has_message_prompt_completion,
     is_plain_text_dataset,
     detect_video_columns,
     detect_video_structure,
@@ -413,6 +414,12 @@ def format_dataset(dataset, *args, **kwargs):
         info["dataset"] = normalize_chatml_roles(
             info["dataset"], info["chat_column"], bound.arguments["batch_size"]
         )
+    # SFTTrainer reads these two before the chat column and "text".
+    if has_message_prompt_completion(info["dataset"]):
+        for column in ("prompt", "completion"):
+            info["dataset"] = normalize_chatml_roles(
+                info["dataset"], column, bound.arguments["batch_size"]
+            )
     return info
 
 
