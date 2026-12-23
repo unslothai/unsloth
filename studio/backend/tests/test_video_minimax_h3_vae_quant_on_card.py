@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A host-resident (offloaded / streamed) H3 video VAE decoder is quantized on the CUDA card at load, not on the
-host; the codes come back to the host. CPU-only: the "card" is faked by a Tensor.to that records moves to cuda and
-keeps the tensor on the host, so the card's codes here are the host's codes."""
+"""A host-resident H3 video VAE decoder is quantized on the CUDA card at load and its codes come back to the host. The
+card is faked: ``Tensor.to`` records moves to cuda and keeps the tensor on the host."""
 
 from __future__ import annotations
 
@@ -74,7 +73,6 @@ def card(monkeypatch):
 
 
 def _host_codes(monkeypatch):
-    """The codes main computes: every weight quantized where it lives (the host)."""
     vae = _decoder()
     with monkeypatch.context() as m:
         m.setattr(torch.cuda, "is_available", lambda: False)
@@ -88,10 +86,11 @@ def test_host_resident_decoder_is_quantized_on_the_card(card, monkeypatch):
     freed = H._install_int8_decoder(vae, keep_blocks = ())
     assert freed > 0
     weights = [(s, d) for s, d in card["moves"] if d == torch.float16 and len(s) == 2]
-    # every quantized weight (4 per decoder: up + down in 2 blocks; the 60-wide one is skipped) went to the card
     assert sorted(weights) == sorted(
         [((128, 512), torch.float16), ((64, 128), torch.float16)] * 2
     ), "the host quantized a host-resident decoder although a CUDA card had room"
+    # a copy, not an entry of the process-wide per-device cache, which would stay on the card
+    assert card["moves"].count(((256, 256), torch.float32)) == 1
     got = _codes(vae)
     assert set(got) == set(want)
     for name, (wq, ws, device) in got.items():
@@ -99,7 +98,7 @@ def test_host_resident_decoder_is_quantized_on_the_card(card, monkeypatch):
             device == "cpu"
         ), f"{name}: codes must stay with the host weights the offload hooks move"
         assert torch.equal(wq, want[name][0]) and torch.equal(ws, want[name][1])
-    assert card["emptied"] >= 1  # the card's scratch is handed back before later free-memory reads
+    assert card["emptied"] >= 1
     lin = vae.decoder.transformer_blocks[0]["up"]
     assert lin.weight is None and lin._unsloth_rot.device.type == "cpu"
 
@@ -154,7 +153,6 @@ def test_no_cuda_keeps_the_host_bit_for_bit(monkeypatch):
 
 
 def test_float32_weights_keep_the_host(card, monkeypatch):
-    """Only fp16 / bf16 products with the Hadamard are exact under TF32; an fp32 decoder (no pre-cast) stays put."""
     vae = _decoder().float()
     H._install_int8_decoder(vae, keep_blocks = ())
     assert not [

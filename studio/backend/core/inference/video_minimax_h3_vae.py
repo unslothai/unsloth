@@ -1650,14 +1650,14 @@ def _quantize_int8_weight(w: Any, hadamard: Any) -> tuple:
 
 def _host_quant_card(weights: list) -> Optional[Any]:
     """The CUDA card that quantizes a decoder kept in system RAM (an offloaded or streamed load), or None for the CPU:
-    0.5 GB of card memory for a few seconds instead of 10 to 20 s on a slow CPU. Never raises."""
+    about 0.5 GB of card memory for a few seconds. Never raises."""
     try:
         if _env(H3_VAE_INT8_QUANT_CARD_ENV) in _FALSE or not weights:
             return None
         import torch
 
-        # fp16 / bf16 times the +-2^-k Hadamard is exact in fp32 and in TF32 (a process-wide flag another load may
-        # have turned on), so the card differs from the host only in summation order; fp32 weights stay on the host
+        # fp16 / bf16 times the +-2^-k Hadamard stays exact under TF32 (process-wide, another load may set it); fp32
+        # weights would not
         if any(
             w.device.type != "cpu" or w.dtype not in (torch.float16, torch.bfloat16)
             for w in weights
@@ -1680,7 +1680,7 @@ def _host_quant_card(weights: list) -> Optional[Any]:
 
 
 def _release_card_scratch() -> None:
-    """Hand the quantization's cached blocks back, so later free-memory reads (residency, prebuild) see them."""
+    """Return the cached blocks, so later free-memory reads see them."""
     try:
         import torch
         torch.cuda.empty_cache()
@@ -1689,20 +1689,26 @@ def _release_card_scratch() -> None:
 
 
 def _stage_int8(linears: list, group: int, card: Any) -> list:
-    """``(linear, codes, scales, rotated)`` per Linear, codes and scales on the weight's own device. ``card``: compute
-    on that CUDA card (one weight at a time), else where the weight lives."""
+    """``(linear, codes, scales, rotated)`` per Linear, on the weight's own device; ``card`` only computes, one weight
+    at a time."""
     import torch
 
     from .diffusion_convrot import build_convrot_hadamard
 
     staged = []
+    # build_convrot_hadamard caches per device for the process: a copy leaves nothing on the card
+    on_card = (
+        None
+        if card is None
+        else build_convrot_hadamard(group, device = "cpu", dtype = torch.float32).to(card)
+    )
     for linear in linears:
         src = linear.weight.data
         w = (src if card is None else src.to(card)).float()
         rotate = linear.in_features % group == 0
-        hadamard = (
-            build_convrot_hadamard(group, device = w.device, dtype = torch.float32) if rotate else None
-        )
+        hadamard = on_card if rotate else None
+        if rotate and card is None:
+            hadamard = build_convrot_hadamard(group, device = w.device, dtype = torch.float32)
         wq, ws = _quantize_int8_weight(w, hadamard)
         del w
         if card is not None:
@@ -1748,7 +1754,7 @@ def _install_int8_decoder(vae: Any, *, keep_blocks: Optional[tuple] = None) -> i
         if card is not None:
             try:
                 staged = _stage_int8(linears, group, card)
-            except Exception:  # noqa: BLE001 - e.g. out of memory on the card: the host quantizes, as before
+            except Exception:  # noqa: BLE001 - e.g. out of memory on the card
                 staged = None
             finally:
                 _release_card_scratch()
