@@ -1802,7 +1802,9 @@ def _quant_state_dtype(quant_state):
 
 # Max GEMV decode rows per compute capability, from end-to-end decode A/Bs (#2798). Fixed, not timed, so
 # decoding is reproducible; others dequantize. UNSLOTH_GEMV_MAX_ROWS overrides where the Triton GEMV runs.
-_GEMV_ROWS_BY_ARCH = {(7, 5): 4, (8, 0): 2, (8, 9): 4, (12, 0): 4}
+# RTX 3070, Llama 3.2 3B: 4 rows take 15.5 ms per token against 23.9 ms with bitsandbytes; A10 / A40 / RTX A6000 unmeasured.
+_GEMV_ROWS_BY_ARCH = {(7, 5): 4, (8, 0): 2, (8, 6): 4, (8, 9): 4, (12, 0): 4}
+_GEMV_ROWS_GEFORCE_ONLY = {(8, 6)}
 _GEMV_ROWS_CAP = {}
 # Rows from which bnb gemm_4bit replaces the GEMV (default: above the cap). T4 used it from 4 rows until the
 # GEMV dequantized each tile once for all rows: Colab T4 Llama-3.2-3B decode at 4 rows, 115 vs 92 tok/s.
@@ -1821,6 +1823,8 @@ def _gemv_rows_cap(device):
             try:
                 # ROCm reports gfx versions here (gfx1200 is (12, 0)), so the table is CUDA only.
                 arch = None if _is_rocm_torch(torch) else torch.cuda.get_device_capability(device)
+                if arch in _GEMV_ROWS_GEFORCE_ONLY and not _is_geforce_device(device):
+                    arch = None
             except Exception:
                 arch = None
             cap = min(_GEMV_MAX_ROWS, _GEMV_ROWS_BY_ARCH.get(arch, 1))
