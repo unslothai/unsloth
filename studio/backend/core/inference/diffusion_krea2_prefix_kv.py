@@ -400,6 +400,7 @@ def processor_cls() -> Any:
                 key = qkvg[1].unflatten(-1, (attn.num_kv_heads, attn.head_dim))
                 value = qkvg[2].unflatten(-1, (attn.num_kv_heads, attn.head_dim))
                 gate = qkvg[3]
+                del qkvg  # held, it would keep the projections alive through the attention
             else:
                 query = attn.to_q(hidden_states).unflatten(-1, (attn.num_heads, attn.head_dim))
                 key = attn.to_k(hidden_states).unflatten(-1, (attn.num_kv_heads, attn.head_dim))
@@ -443,7 +444,10 @@ def _make_swiglu_forward(stock: Any) -> Any:
         if self.__dict__.get(_SWIGLU_INT8_ATTR, False) and not torch.is_grad_enabled():
             pair = _small_host.shared_int8_linears(hidden_states, (self.gate, self.up))
             if pair is not None:
-                return self.down(F.silu(pair[0]) * pair[1])
+                # in place: both outputs are fresh, and only the product may be alive in ``down``
+                hidden_states = F.silu(pair[0], inplace = True).mul_(pair[1])
+                del pair
+                return self.down(hidden_states)
         if (
             self.__dict__.get(_SWIGLU_SHARED_ATTR, False)
             and not torch.is_grad_enabled()

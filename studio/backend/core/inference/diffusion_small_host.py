@@ -975,9 +975,16 @@ def shared_int8_linears(x: Any, linears: tuple) -> Optional[list]:
     first = linears[0]
     if _INT8_CLS is None or any(type(m) is not _INT8_CLS for m in linears) or not first.rot_group:
         return None
-    if _thread_compiling() or any(
-        # a layer that waits in system memory for its own forward keeps it
-        m.rot_group != first.rot_group or m.qweight.device != x.device or not m._int8_act_ok(x)
+    if _thread_compiling():
+        return None
+    from .diffusion_int8_gemm import _hooked
+
+    if any(
+        # a layer that waits in system memory, or whose hooks move it, keeps its own forward
+        m.rot_group != first.rot_group
+        or m.qweight.device != x.device
+        or _hooked(m)
+        or not m._int8_act_ok(x)
         for m in linears
     ):
         return None
