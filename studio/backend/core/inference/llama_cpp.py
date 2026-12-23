@@ -66228,8 +66228,7 @@ class LlamaCppBackend:
                                     _it_c = _iter_timings or {}
                                     _accumulated_predicted_ms += _it_c.get("predicted_ms", 0)
                                     _accumulated_predicted_n += _it_c.get("predicted_n", 0)
-                                    if _continuation_credits < _MAX_CONTINUATION_CREDITS:
-                                        _continuation_credits += 1
+                                    _continuation_credits += 1
                                     yield {"type": "status", "text": ""}
                                     yield {
                                         "type": "status",
@@ -66349,8 +66348,7 @@ class LlamaCppBackend:
                                 _accumulated_predicted_ms += _it_l.get("predicted_ms", 0)
                                 _accumulated_predicted_n += _it_l.get("predicted_n", 0)
                                 # Blank status first so the route resets its text cursor.
-                                if _continuation_credits < _MAX_CONTINUATION_CREDITS:
-                                    _continuation_credits += 1
+                                _continuation_credits += 1
                                 yield {"type": "status", "text": ""}
                                 yield {"type": "status", "text": _CONTINUE_AFTER_LENGTH_STATUS}
                                 continue

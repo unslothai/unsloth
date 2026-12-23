@@ -69,12 +69,12 @@ def _run(
     backend._effective_context_length = window
     monkeypatch.setattr(backend, "count_chat_tokens", _count)
     kwargs.setdefault("messages", [dict(_QUESTION)])
+    kwargs.setdefault("max_tool_iterations", 8)
     events = list(
         backend.generate_chat_completion_with_tools(
             tools = list(offered),
             context_overflow = "truncate_oldest",
             session_id = "cut",
-            max_tool_iterations = 8,
             permission_mode = "off",
             sandbox_level = "low",
             **kwargs,
@@ -239,6 +239,14 @@ def test_a_call_after_it_runs_and_the_notes_stay(monkeypatch, tmp_path):
     assert ran == [{"command": "ls"}] and before == payloads[2]["messages"]
     assert [turn["role"], result["role"]] == ["assistant", "tool"]
     assert turn["reasoning_content"] == rest
+
+
+def test_cut_thoughts_leave_the_calls_the_user_allows(monkeypatch, tmp_path):
+    cuts = [stream for n in range(9) for stream in _cut(f"p{n}")]
+    call, ran = _reply("terminal", '{"command":"ls"}', "tool_calls", tokens = 40), []
+    streams = [*cuts, call, _ANSWER]
+    _run(monkeypatch, tmp_path, streams, ran = ran, max_tool_iterations = 1)
+    assert ran == [{"command": "ls"}]
 
 
 def test_older_results_make_room_for_it(monkeypatch, tmp_path):
