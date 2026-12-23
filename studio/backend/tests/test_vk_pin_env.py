@@ -15,6 +15,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import core.inference.llama_cpp as lc  # noqa: E402
 
 CARD = dict(index = 0, name = "AMD Radeon AI PRO R9700 (RADV GFX1201)", type_known = True, is_igpu = False)
+IGPU = dict(
+    index = 1,
+    name = "AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)",
+    type_known = True,
+    is_igpu = True,
+)
 CMD = ["llama-server", "--device", "Vulkan0", "--parallel", "1", "--fit", "off", "-ngl", "-1"]
 MTP = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
 FUSIONS = {
@@ -85,6 +91,9 @@ def test_visible_device_kept_and_env_not_mutated(select):
     [
         [],
         [CARD, {**CARD, "index": 1}],
+        [CARD, {**CARD, "index": 1, "name": "NVIDIA GeForce RTX 3060"}],
+        [CARD, {**IGPU, "type_known": False}],
+        [CARD, {**IGPU, "is_igpu": None}],
         [{**CARD, "index": 1}],
         [{**CARD, "is_igpu": True}],
         [{**CARD, "type_known": False}],
@@ -95,6 +104,29 @@ def test_visible_device_kept_and_env_not_mutated(select):
 )
 def test_unmeasured_inventory(select, cards):
     assert select(cards = cards) is None
+
+
+@pytest.mark.parametrize(
+    "igpu",
+    [IGPU["name"], "Intel(R) UHD Graphics 770 (ADL-S GT1)"],
+)
+def test_igpu_beside_the_card(select, igpu):
+    other = {**IGPU, "name": igpu}
+    first = (dict(other, index = 0), dict(CARD, index = 1))
+    on_card = CMD + ["--device", "Vulkan1"]
+    assert select(cards = (CARD, other)) == select()
+    assert select(cmd = on_card + MTP, cards = first) == select()
+    assert select(cmd = on_card, cards = first) == FUSIONS
+    # The launch runs on the integrated GPU, over both, or on no named device.
+    assert select(cards = first) is None
+    assert select(cmd = CMD + ["--device", "Vulkan1,Vulkan0"], cards = first) is None
+    assert select(cmd = ["llama-server", "--parallel", "1"], cards = (CARD, other)) is None
+
+
+def test_card_is_matched_by_index_not_position(select):
+    cards = (dict(CARD, index = 1), dict(IGPU, index = 0))
+    assert select(cmd = CMD + ["--device", "Vulkan1"], cards = cards) == FUSIONS
+    assert select(cmd = CMD, cards = cards) is None
 
 
 @pytest.mark.parametrize(

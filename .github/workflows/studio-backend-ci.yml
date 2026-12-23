@@ -126,7 +126,7 @@ jobs:
       matrix:
         # 3.13 runs the full suite, 3.11 only files with a pre-3.12 sys.version_info branch; shards
         # differ only in ignores (--ignore=FILE does not filter explicit arguments); rest catches
-        # new files (test_ci_backend_pytest_shards.py); ranges balanced vs 1500 s backstop;
+        # new files (test_ci_backend_pytest_shards.py); ranges balanced vs 1800 s backstop;
         # test_diffusion* split out.
         include:
           - python: '3.13'
@@ -284,7 +284,7 @@ jobs:
         #
         # Shared selection lives here so every shard inherits one list; shards differ only in matrix.selection.
         run: |
-          timeout --signal=INT --kill-after=60 1500 \
+          timeout --signal=INT --kill-after=60 1800 \
           python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             --ignore=tests/test_studio_api.py \
             --ignore=tests/test_streaming_stripper.py \
@@ -375,7 +375,8 @@ jobs:
             tests/test_diffusion_lm_studio.py \
             tests/test_drafter_training.py \
             tests/test_training_fp8_lora_gemm_stats.py \
-            tests/test_load_download_repos_mapper.py
+            tests/test_load_download_repos_mapper.py \
+            tests/test_vram_estimation_gpt_oss.py
 
       - name: Studio vs Core parity on tiny models
         # bitsandbytes enables the 4-bit CPU case; torchao uses Studio's installer pin (peft's pin can't load the newest).

@@ -7237,7 +7237,11 @@ def _determine_attention_impl_for_gpu_estimate(config) -> str:
     if isinstance(impl, dict):
         named = [value for key, value in impl.items() if key != "" and value is not None]
         impl = named[0] if named else impl.get("", "eager")
-    return impl
+    # gpt-oss resolves to "eager" but trains with FlexAttention; charging S x S scores would overstate it.
+    in_training = getattr(
+        sys.modules["unsloth.models._utils"], "attention_used_in_training", lambda _, name: name
+    )
+    return in_training(model_type, impl)
 
 
 def _estimate_fp16_model_size_bytes_from_config(config) -> Optional[int]:
