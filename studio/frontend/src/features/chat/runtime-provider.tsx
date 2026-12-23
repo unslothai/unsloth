@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { readGenerationProgress } from "./lib/generation-progress";
 import { NewChatNonceContext } from "./query-draft";
 import { useAppShellReadySignal } from "@/components/app-readiness";
@@ -33,6 +34,7 @@ import {
   unstable_useRemoteThreadListRuntime as useRemoteThreadListRuntime,
 } from "@assistant-ui/react";
 import { createAssistantStream } from "assistant-stream";
+import "@/lib/assistant-ui-message-wake";
 import {
   type ReactElement,
   type ReactNode,
@@ -106,7 +108,13 @@ import {
   savedAttachmentOriginals,
   withAttachmentOriginal,
 } from "./attachment-originals";
+import { failedAttachment, isLockedOfficeFile } from "./attachment-failure";
 import { AudioAttachmentAdapter } from "./audio-attachment-adapter";
+import { pdfPassword, pdfPasswordNeeded } from "@/lib/pdf-passwords";
+import { noteAttachmentLength } from "./attachment-length";
+import { readableText } from "./readable-text";
+import { type Readings, addWhileReading } from "./add-while-reading";
+import { toolOnlyPlaceholder } from "./sandbox-attachments";
 import { DraftScopedAttachmentAdapter } from "./draft-attachment-adapter";
 import {
   isBinaryPropertyList,
@@ -161,6 +169,7 @@ import {
   beginThreadScopedPairing,
   codeToolsOn,
   commitHeldThreadScopedEditsToTheirThread,
+  threadScopedSettingsSnapshot,
   releaseHeldThreadScopedEdits,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
@@ -175,6 +184,9 @@ import { usePromptQueueUI } from "./stores/prompt-queue-ui-store";
 import { useGlobalSystemPromptStore } from "./stores/global-system-prompt-store";
 import { SIDE_CHAT_TOOL_SCOPE, ToolPaneScopeContext, toolPaneScope } from "./tool-output-scope";
 import { ChatProjectScopeContext } from "./chat-project-scope";
+import { temporaryCharacterChatRecord } from "@/features/characters/chat-runtime";
+import { useCharactersStore } from "@/features/characters/store";
+import { takeTemporaryCharacterChat } from "@/features/characters/temporary-chat";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
 import {
   claimUntitledForkTitle,
@@ -292,7 +304,7 @@ import {
   requestTitle,
   titleCheckpoint,
 } from "./utils/chat-title";
-import { syncExportedRepositoryToBackend } from "./utils/delete-thread-message";
+import { noteMessagesStored, syncExportedRepositoryToBackend } from "./utils/delete-thread-message";
 import { getImageInputUnavailableReason } from "./utils/image-input-support";
 import {
   attachmentContentText,
@@ -304,6 +316,7 @@ import { completeTextAttachment } from "./utils/queued-text-attachments";
 import {
   adoptPreStreamRunReservation,
   claimPreStreamRunReservation,
+  failPreStreamRunReservation,
   findPreStreamRunReservation,
   isPreStreamRunReservationCancelled,
   preStreamRunThreadIdsForRuntime,
@@ -425,10 +438,10 @@ class PreStreamAwareAttachmentAdapter implements AttachmentAdapter {
         pythonToolRunsInStudio(),
       );
     } catch (error) {
-      if (
-        reservationToken &&
-        releasePreStreamRunReservation(reservationToken)
-      ) {
+      toast.error(translate("chatComposer.toast.prepareAttachmentsFailed"), {
+        description: error instanceof Error ? error.message : undefined,
+      });
+      if (reservationToken && failPreStreamRunReservation(reservationToken)) {
         notifyPromptQueueRunFailed(threadIds.find(Boolean) ?? null);
       }
       throw error;
@@ -611,7 +624,6 @@ class VisionImageAdapter implements AttachmentAdapter {
         current === null
           ? MCP_LOOKUP_FAILED
           : "MCP image settings changed since this image was attached. Remove it and attach it again.";
-      toast.error(reason);
       throw new Error(reason);
     }
     // Also flagged on the part so modelVisibleMessage drops it.
@@ -633,11 +645,42 @@ class VisionImageAdapter implements AttachmentAdapter {
   }
 }
 
+function documentText(attachment: PendingAttachment, text: string): CompleteAttachment {
+  return {
+    id: attachment.id,
+    type: "document",
+    name: attachment.name,
+    contentType: attachment.contentType,
+    content: [{ type: "text", text }],
+    status: { type: "complete" },
+  };
+}
+
+type PdfText = { text: string; unread?: string };
+
 class PDFAttachmentAdapter implements AttachmentAdapter {
   accept = "application/pdf";
-  private readonly texts = new Map<string, Promise<string | null>>();
+  private readonly texts: Readings<PdfText> = new Map();
 
-  // Refused here, not at send: the composer clears before send(), losing the message.
+  private async read(file: File): Promise<PdfText> {
+    let unread: string | undefined;
+    try {
+      const text = await extractPdfAttachmentText(file, {
+        password: await pdfPassword(file),
+        onUnread: (reason) => {
+          unread = reason;
+        },
+      });
+      return { text, unread };
+    } catch (cause) {
+      const password = pdfPasswordNeeded(cause);
+      const message = password
+        ? translate("chatComposer.attachment.locked", { name: file.name })
+        : `PDF file could not be read: ${file.name}`;
+      throw Object.assign(new Error(message), { password });
+    }
+  }
+
   async *add({
     file,
   }: {
@@ -648,54 +691,23 @@ class PDFAttachmentAdapter implements AttachmentAdapter {
       toast.error(sizeError);
       throw new Error(sizeError);
     }
-    const attachment = {
-      id: crypto.randomUUID(),
-      type: "document",
-      name: file.name,
-      contentType: file.type,
-      file,
-      status: { type: "running", reason: "uploading", progress: 0 },
-    } satisfies PendingAttachment;
-    yield attachment;
-    const text = extractPdfAttachmentText(file).catch(() => null);
-    this.texts.set(attachment.id, text);
-    const error = pdfAttachmentError(file.name, await text);
-    // Removed or sent while reading: yielding again would put the chip back.
-    if (this.texts.get(attachment.id) !== text) return;
-    if (error) {
-      toast.error(error);
-      yield { ...attachment, status: { type: "incomplete", reason: "error" } };
-      return;
-    }
-    yield {
-      ...attachment,
-      status: { type: "requires-action", reason: "composer-send" },
-    };
+    yield* addWhileReading(file, this.texts, () => this.read(file), ({ text, unread }) => {
+      const refused = getPdfAttachmentTextError(file.name, text, pythonToolOpensAttachments());
+      return {
+        text,
+        refused: refused && (unread ?? refused),
+        warning: unread ?? (text ? undefined : translate("chatComposer.attachment.toolOnly", { name: file.name })),
+      };
+    });
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
-    const pending = this.texts.get(attachment.id);
+    const reading = this.texts.get(attachment.id) ?? this.read(attachment.file);
     this.texts.delete(attachment.id);
-    const text = await (pending ??
-      extractPdfAttachmentText(attachment.file).catch(() => null));
-    // Rechecked: settings can change after the attach check passed.
-    const textError = pdfAttachmentError(attachment.name, text);
-    if (textError && attachment.status.type !== "incomplete") {
-      toast.error(textError);
-    }
-    return {
-      id: attachment.id,
-      type: "document",
-      name: attachment.name,
-      contentType: attachment.contentType,
-      content: [
-        {
-          type: "text",
-          text: `[PDF: ${attachment.name}]\n${textError ?? text}`,
-        },
-      ],
-      status: { type: "complete" },
-    };
+    const { text } = await reading;
+    const error = getPdfAttachmentTextError(attachment.name, text, pythonToolOpensAttachments());
+    if (error) throw new Error(error);
+    return documentText(attachment, text ? `[PDF: ${attachment.name}]\n${text}` : toolOnlyPlaceholder(attachment.name));
   }
 
   remove(attachment: Attachment): Promise<void> {
@@ -748,7 +760,7 @@ class TextAttachmentAdapter implements AttachmentAdapter {
       throw new Error(reason);
     }
     try {
-      await readTextAttachmentOnce(file, pastedTextOf(file));
+      noteAttachmentLength(file, await readTextAttachmentOnce(file, pastedTextOf(file), readableText));
     } catch (error) {
       if (error instanceof UndecodableTextError) {
         toast.error(error.message);
@@ -769,7 +781,7 @@ class TextAttachmentAdapter implements AttachmentAdapter {
     const annotations = annotationsOfFile(attachment.file);
     const text = annotations
       ? ""
-      : await readTextAttachmentOnce(attachment.file, pastedTextOf(attachment.file));
+      : await readTextAttachmentOnce(attachment.file, pastedTextOf(attachment.file), readableText);
     return completeTextAttachment(attachment, text);
   }
 
@@ -795,14 +807,7 @@ class HtmlAttachmentAdapter implements AttachmentAdapter {
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const bytes = new Uint8Array(await attachment.file.arrayBuffer());
     const text = extractHtmlAttachmentText(decodeHtmlAttachmentBytes(bytes));
-    return {
-      id: attachment.id,
-      type: "document",
-      name: attachment.name,
-      contentType: attachment.contentType,
-      content: [{ type: "text", text: `[HTML: ${attachment.name}]\n${text}` }],
-      status: { type: "complete" },
-    };
+    return documentText(attachment, `[HTML: ${attachment.name}]\n${text}`);
   }
 
   remove(): Promise<void> {
@@ -810,42 +815,48 @@ class HtmlAttachmentAdapter implements AttachmentAdapter {
   }
 }
 
-class DocxAttachmentAdapter implements AttachmentAdapter {
-  // The extension too: a .docx can arrive with an empty MIME type.
-  accept =
-    ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+async function officeFileError(file: File, reason: string): Promise<string> {
+  const locked = await isLockedOfficeFile(file).catch(() => false);
+  return locked ? translate("chatComposer.attachment.locked", { name: file.name }) : reason;
+}
 
-  // Check archive parts too: a small .docx can inflate past the cap.
-  async add({ file }: { file: File }): Promise<PendingAttachment> {
-    const error = await getDocxAttachmentError(file);
-    if (error) {
-      toast.error(error);
-      throw new Error(error);
-    }
-    return {
-      id: crypto.randomUUID(),
-      type: "document",
-      name: file.name,
-      contentType: file.type,
-      file,
-      status: { type: "requires-action", reason: "composer-send" },
-    };
+abstract class ReadDocumentAdapter implements AttachmentAdapter {
+  abstract accept: string;
+  protected abstract label(name: string, type: string): string;
+  protected abstract read(file: File): Promise<string>;
+  private readonly texts: Readings = new Map();
+
+  add({ file }: { file: File }): AsyncGenerator<PendingAttachment, void> {
+    return addWhileReading(file, this.texts, () => this.read(file));
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
-    const text = await extractDocxAttachmentText(attachment.file);
-    return {
-      id: attachment.id,
-      type: "document",
-      name: attachment.name,
-      contentType: attachment.contentType,
-      content: [{ type: "text", text: `[DOCX: ${attachment.name}]\n${text}` }],
-      status: { type: "complete" },
-    };
+    const text = await (this.texts.get(attachment.id) ?? this.read(attachment.file));
+    this.texts.delete(attachment.id);
+    const label = this.label(attachment.name, attachment.contentType ?? "");
+    return documentText(attachment, `[${label}: ${attachment.name}]\n${text}`);
   }
 
-  remove(): Promise<void> {
+  remove(attachment: Attachment): Promise<void> {
+    this.texts.delete(attachment.id);
     return Promise.resolve();
+  }
+}
+
+class DocxAttachmentAdapter extends ReadDocumentAdapter {
+  accept =
+    ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+  protected label = () => "DOCX";
+
+  protected async read(file: File): Promise<string> {
+    const refusal = await getDocxAttachmentError(file);
+    if (refusal) throw new Error(await officeFileError(file, refusal));
+    try {
+      return await extractDocxAttachmentText(file);
+    } catch {
+      throw new Error(await officeFileError(file, `DOCX file could not be read: ${file.name}`));
+    }
   }
 }
 
@@ -855,7 +866,7 @@ const OFFICE_LABELS: Record<string, "XLSX" | "PPTX"> = {
   pptx: "PPTX",
 };
 
-class OfficeAttachmentAdapter implements AttachmentAdapter {
+class OfficeAttachmentAdapter extends ReadDocumentAdapter {
   accept = [
     ".xlsx,.xlsm,.pptx",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -863,105 +874,39 @@ class OfficeAttachmentAdapter implements AttachmentAdapter {
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   ].join(",");
 
-  private label(name: string, type: string): "XLSX" | "PPTX" {
+  protected label(name: string, type: string): "XLSX" | "PPTX" {
     const extension = name.split(".").pop()?.toLowerCase() ?? "";
     const byName = Object.hasOwn(OFFICE_LABELS, extension) ? OFFICE_LABELS[extension] : undefined;
     return byName ?? (type.includes("presentationml") ? "PPTX" : "XLSX");
   }
 
-  // Read at add: the composer drops the typed message before send().
-  private readonly texts = new Map<string, string>();
-
-  async add({ file }: { file: File }): Promise<PendingAttachment> {
+  protected async read(file: File): Promise<string> {
     const label = this.label(file.name, file.type);
-    let text: string;
     try {
-      text = await extractOfficeAttachmentText(file, label);
+      return await extractOfficeAttachmentText(file, label);
     } catch (cause) {
       const message = (cause as Error | undefined)?.message;
       const tooLarge = `${label} file is too large: ${file.name}`;
-      const error =
+      throw new Error(
         message === tooLarge || message === "File is too large to preview."
           ? tooLarge
-          : `${label} file could not be read: ${file.name}`;
-      toast.error(error);
-      throw new Error(error);
+          : await officeFileError(file, `${label} file could not be read: ${file.name}`),
+      );
     }
-    const id = crypto.randomUUID();
-    this.texts.set(id, text);
-    return {
-      id,
-      type: "document",
-      name: file.name,
-      contentType: file.type,
-      file,
-      status: { type: "requires-action", reason: "composer-send" },
-    };
-  }
-
-  async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
-    const label = this.label(attachment.name, attachment.contentType ?? "");
-    const text = this.texts.get(attachment.id) ?? (await extractOfficeAttachmentText(attachment.file, label));
-    this.texts.delete(attachment.id);
-    return {
-      id: attachment.id,
-      type: "document",
-      name: attachment.name,
-      contentType: attachment.contentType,
-      content: [{ type: "text", text: `[${label}: ${attachment.name}]\n${text}` }],
-      status: { type: "complete" },
-    };
-  }
-
-  remove(attachment: Attachment): Promise<void> {
-    this.texts.delete(attachment.id);
-    return Promise.resolve();
   }
 }
 
-class RtfAttachmentAdapter implements AttachmentAdapter {
+class RtfAttachmentAdapter extends ReadDocumentAdapter {
   accept = RTF_ATTACHMENT_ACCEPT;
-  private readonly texts = new Map<string, string>();
 
-  async add({ file }: { file: File }): Promise<PendingAttachment> {
-    let text: string;
+  protected label = () => "RTF";
+
+  protected async read(file: File): Promise<string> {
     try {
-      ({ text } = await readRtfAttachmentContent(file, file.name));
+      return (await readRtfAttachmentContent(file, file.name)).text;
     } catch (cause) {
-      const error = `RTF file could not be read: ${file.name}: ${(cause as Error).message}`;
-      toast.error(error);
-      throw new Error(error);
+      throw new Error(`RTF file could not be read: ${file.name}: ${(cause as Error).message}`);
     }
-    const id = crypto.randomUUID();
-    this.texts.set(id, text);
-    return {
-      id,
-      type: "document",
-      name: file.name,
-      contentType: file.type,
-      file,
-      status: { type: "requires-action", reason: "composer-send" },
-    };
-  }
-
-  async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
-    const text =
-      this.texts.get(attachment.id) ??
-      (await readRtfAttachmentContent(attachment.file, attachment.name)).text;
-    this.texts.delete(attachment.id);
-    return {
-      id: attachment.id,
-      type: "document",
-      name: attachment.name,
-      contentType: attachment.contentType,
-      content: [{ type: "text", text: `[RTF: ${attachment.name}]\n${text}` }],
-      status: { type: "complete" },
-    };
-  }
-
-  remove(attachment: Attachment): Promise<void> {
-    this.texts.delete(attachment.id);
-    return Promise.resolve();
   }
 }
 
@@ -990,74 +935,22 @@ class ServerDocumentAttachmentAdapter implements AttachmentAdapter {
     });
   }
 
-  async *add({
-    file,
-  }: {
-    file: File;
-  }): AsyncGenerator<PendingAttachment, void> {
-    const attachment = {
-      id: crypto.randomUUID(),
-      type: "document",
-      name: file.name,
-      contentType: file.type,
-      file,
-      status: { type: "running", reason: "uploading", progress: 0 },
-    } satisfies PendingAttachment;
-    const text = this.read(file);
-    this.texts.set(attachment.id, text);
-    yield attachment;
-    let error: string | null = null;
-    try {
-      await text;
-    } catch (cause) {
-      error = (cause as Error).message;
-    }
-    // Removed or sent while reading: yielding again would put the chip back.
-    if (this.texts.get(attachment.id) !== text) return;
-    if (error) {
-      toast.error(error);
-      yield { ...attachment, status: { type: "incomplete", reason: "error" } };
-      return;
-    }
-    yield {
-      ...attachment,
-      status: { type: "requires-action", reason: "composer-send" },
-    };
+  add({ file }: { file: File }): AsyncGenerator<PendingAttachment, void> {
+    return addWhileReading(file, this.texts, () => this.read(file));
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const pending = this.texts.get(attachment.id) ?? this.read(attachment.file);
     this.texts.delete(attachment.id);
-    let text: string | null;
-    try {
-      text = await pending;
-    } catch (cause) {
-      // Thrown, not sent as text: PreStreamAwareAttachmentAdapter then cancels the run.
-      toast.error((cause as Error).message);
-      throw cause;
-    }
+    const text = await pending;
     // Rechecked: without the python tool no original is kept, leaving the model only the placeholder.
     if (text === null && !pythonToolOpensAttachments()) {
-      const error = `${attachment.name} has no text to read. Turn on Tools so the python tool can open it.`;
-      toast.error(error);
-      throw new Error(error);
+      throw new Error(`${attachment.name} has no text to read. Turn on Tools so the python tool can open it.`);
     }
-    return {
-      id: attachment.id,
-      type: "document",
-      name: attachment.name,
-      contentType: attachment.contentType,
-      content: [
-        {
-          type: "text",
-          text:
-            text === null
-              ? `[${attachment.name}: only the python tool can read this file]`
-              : attachmentContentText(attachment.name, text, false),
-        },
-      ],
-      status: { type: "complete" },
-    };
+    return documentText(
+      attachment,
+      text === null ? toolOnlyPlaceholder(attachment.name) : attachmentContentText(attachment.name, text, false),
+    );
   }
 
   remove(attachment: Attachment): Promise<void> {
@@ -1174,14 +1067,12 @@ class OpenDocumentAttachmentAdapter implements AttachmentAdapter {
         };
       }
     } catch {
-      this.active.delete(id);
+      const removed = !this.active.delete(id);
       this.content.delete(id);
-      if (!this.sending.has(id)) {
-        yield {
-          ...attachment,
-          status: { type: "incomplete", reason: "error" },
-        };
-      }
+      if (removed || this.sending.has(id)) return;
+      const message = translate("chatComposer.attachment.unreadable", { name: file.name });
+      toast.error(message);
+      yield failedAttachment(attachment, { message });
     }
   }
 
@@ -1197,16 +1088,7 @@ class OpenDocumentAttachmentAdapter implements AttachmentAdapter {
         ));
       const { label, text } = content;
 
-      return {
-        id: attachment.id,
-        type: "document",
-        name: attachment.name,
-        contentType: attachment.contentType,
-        content: [
-          { type: "text", text: `[${label}: ${attachment.name}]\n${text}` },
-        ],
-        status: { type: "complete" },
-      };
+      return documentText(attachment, `[${label}: ${attachment.name}]\n${text}`);
     } finally {
       this.active.delete(attachment.id);
       this.content.delete(attachment.id);
@@ -1313,12 +1195,6 @@ function pythonToolOpensAttachments(): boolean {
   return pythonToolRunsInStudio() && !useChatRuntimeStore.getState().incognito;
 }
 
-function pdfAttachmentError(name: string, text: string | null): string | null {
-  return text === null
-    ? `PDF file could not be read: ${name}`
-    : getPdfAttachmentTextError(name, text, pythonToolOpensAttachments());
-}
-
 class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
   accept = TOOL_ONLY_ATTACHMENT_EXTENSIONS;
   private readonly alwaysTemporary: boolean;
@@ -1367,8 +1243,9 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
     if (this.uploads.get(attachment.id) !== upload) return;
     if (!original) {
       this.uploads.delete(attachment.id);
-      toast.error(`Could not upload ${file.name}`);
-      yield { ...attachment, status: { type: "incomplete", reason: "error" } };
+      const message = `Could not upload ${file.name}`;
+      toast.error(message);
+      yield failedAttachment(attachment, { message });
       return;
     }
     yield {
@@ -1385,16 +1262,9 @@ class ToolOnlyAttachmentAdapter implements AttachmentAdapter {
     this.uploads.delete(attachment.id);
     this.uploadedAt.delete(attachment.id);
     const text = original
-      ? `[${attachment.name}: only the python tool can read this file]`
+      ? toolOnlyPlaceholder(attachment.name)
       : `[${attachment.name} could not be uploaded, so it cannot be read]`;
-    const complete: CompleteAttachment = {
-      id: attachment.id,
-      type: "document",
-      name: attachment.name,
-      contentType: attachment.contentType,
-      content: [{ type: "text", text }],
-      status: { type: "complete" },
-    };
+    const complete = documentText(attachment, text);
     return original ? ({ ...complete, original } as CompleteAttachment) : complete;
   }
 
@@ -2197,6 +2067,8 @@ export async function ensureThreadRecord({
   modelId,
   modelGgufVariant,
   createdAt,
+  title,
+  settings,
 }: {
   threadId: string;
   modelType: ModelType;
@@ -2207,6 +2079,8 @@ export async function ensureThreadRecord({
   modelId?: string;
   modelGgufVariant?: string | null;
   createdAt?: number;
+  title?: string;
+  settings?: ThreadRecord["settings"];
 }): Promise<void> {
   if (isChatThreadDeleted(threadId)) {
     return;
@@ -2234,6 +2108,8 @@ export async function ensureThreadRecord({
   // A point lookup, not a listing: must not scale with chat count.
   const existing = await getStoredChatThread(threadId);
   if (existing) {
+    // Only saving a temporary character chat passes these, so the row is from a save that failed later.
+    if (title || settings) await updateStoredChatThread(threadId, { title, settings });
     return;
   }
   // After the row check, so an already-persisted thread is never tagged temporary.
@@ -2245,7 +2121,7 @@ export async function ensureThreadRecord({
 
   const record: ThreadRecord = {
     id: threadId,
-    title: "New Chat",
+    title: title ?? "New Chat",
     modelType,
     modelId: modelIdAtInit,
     modelGgufVariant: modelGgufVariantAtInit,
@@ -2253,6 +2129,7 @@ export async function ensureThreadRecord({
     projectId: projectId ?? null,
     archived: false,
     createdAt: createdAtInit,
+    ...(settings && { settings }),
   };
 
   try {
@@ -2295,6 +2172,7 @@ export async function persistTemporaryThread({
       .map(({ message }) => message.createdAt?.getTime?.())
       .filter((time): time is number => typeof time === "number");
     const creation = temporaryThreadCreation.get(threadId);
+    const character = temporaryCharacterChatRecord(threadId);
     await ensureThreadRecord({
       threadId,
       modelType,
@@ -2306,7 +2184,13 @@ export async function persistTemporaryThread({
       }),
       createdAt:
         creation?.createdAt ?? (times.length > 0 ? Math.min(...times) : Date.now()),
+      ...(character && {
+        title: character.title,
+        settings: threadScopedSettingsSnapshot(threadId) ?? character.settings,
+      }),
     });
+    // Before the messages, so a failed save never leaves a transcript without its characters.
+    const scene = character ? await character.saveScene() : null;
     const epoch = getAuthSessionEpoch();
     const records: MessageRecord[] = await Promise.all(parentsFirst(messages).map(async ({ parentId, message }) => {
       // Upload in-memory documents now, before the File is lost to JSON.
@@ -2330,6 +2214,7 @@ export async function persistTemporaryThread({
     }));
     await syncStoredChatMessages(threadId, records, { pruneMissing: false });
     temporaryThreadCreation.delete(threadId);
+    if (character) character.saved(scene);
     return savedAttachmentOriginals(records);
   } catch (error) {
     markThreadIncognito(threadId);
@@ -3264,17 +3149,16 @@ function useStudioRuntimeAdapters(
           const ordered = orderParentsFirst(
             msgs.map((m) => ({ record: m, id: m.id, parentId: resolveParent(m) })),
           );
-          return completeLoad(
-            {
-              // savedBranchHead selects a leaf so import retains its descendants.
-              headId,
-              messages: ordered.map(({ record, parentId }) => ({
-                parentId,
-                message: toThreadMessage(record),
-              })),
-            },
+          const messages = ordered.map(({ record, parentId }) => ({
+            parentId,
+            message: toThreadMessage(record),
+          }));
+          // A parent link worked out here is not stored yet: the next save writes it.
+          noteMessagesStored(
             remoteId,
+            messages.filter(({ parentId }, i) => parentId === (ordered[i].record.parentId ?? null)),
           );
+          return completeLoad({ headId, messages }, remoteId);
         }
         return completeLoad(
           ExportedMessageRepository.fromArray(msgs.map(toThreadMessage)),
@@ -3690,6 +3574,38 @@ function ThreadAutoSwitch({
   return null;
 }
 
+/** Fills a new temporary chat with the character chat queued for it, if any. */
+async function openTemporaryCharacterChat(
+  aui: ReturnType<typeof useAui>,
+  nonce: string,
+  isCurrent: () => boolean,
+): Promise<void> {
+  const chat = takeTemporaryCharacterChat(nonce);
+  const runtime = aui.threads().__internal_getAssistantRuntime?.();
+  if (!chat || !runtime) return;
+  try {
+    // Before initialize(), which reads it to keep the thread off disk.
+    useChatRuntimeStore.getState().setIncognito(true);
+    const { remoteId } = await runtime.threads.mainItem.initialize();
+    if (!isCurrent()) return;
+    useCharactersStore
+      .getState()
+      .setTemporaryScene({ ...chat.scene, threadId: remoteId }, chat.chatSettings);
+    runtime.threads.main.import({
+      headId: chat.headId,
+      messages: chat.messages.map((message) => ({
+        parentId: message.parentId ?? null,
+        message: toThreadMessage(message),
+      })),
+    });
+    useChatRuntimeStore.getState().setActiveThreadId(remoteId);
+  } catch (error) {
+    toast.error(translate("characters.chat.startFailed"), {
+      description: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 function ThreadNewChatSwitch({
   nonce,
   paused,
@@ -3797,6 +3713,11 @@ function ThreadNewChatSwitch({
           const switchStateNow = newThreadSwitchStateRef.current;
           if (switchStateNow.attempt === attempt) {
             switchStateNow.landedAttempt = attempt;
+            void openTemporaryCharacterChat(
+              aui,
+              nonce,
+              () => newThreadSwitchStateRef.current.attempt === attempt,
+            );
           }
         }
         if (!clearAfterSwitch) return;
@@ -4053,6 +3974,12 @@ function ThreadScopedSettingsSync({
             return;
           }
           if (!thread) {
+            const temporary = useCharactersStore.getState().temporaryChats[activeThreadId];
+            if (temporary) {
+              paired = true;
+              applyThreadScopedSettings(activeThreadId, sanitizeThreadScopedSettings(temporary));
+              return;
+            }
             releaseHeldThreadScopedEdits();
             if (unpaired) return;
             unpaired = true;
@@ -4373,7 +4300,8 @@ function ThreadContextUsageRecount({
   // and a mounted chat never reruns the history loader, so estimate from the branch it shows. No
   // storage read: a just-sent chat has no server row yet.
   useEffect(() => {
-    if (!enabled || !activeThreadId || runActive || modelLoading) return;
+    // The run ends before its last text reaches the thread; the tip stops running once it has.
+    if (!enabled || !activeThreadId || runActive || tipRunning || modelLoading) return;
     // An estimate is replaced, so a run that ends without usage still re-prices the new turn.
     const shown = useChatRuntimeStore.getState().contextUsage;
     if (shown != null && !shown.estimated) return;
@@ -4412,7 +4340,7 @@ function ThreadContextUsageRecount({
     if (!usage) return;
     store.setThreadContextUsage(activeThreadId, usage);
     store.setContextUsage(usage);
-  }, [activeThreadId, aui, checkpoint, enabled, loadedContextLength, modelLoading, runActive]);
+  }, [activeThreadId, aui, checkpoint, enabled, loadedContextLength, modelLoading, runActive, tipRunning]);
 
   useEffect(() => {
     if (!enabled || !activeThreadId || modelLoading) return;

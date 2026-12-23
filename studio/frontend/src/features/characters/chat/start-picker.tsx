@@ -16,6 +16,10 @@ export function CharacterChatPicker({ onClose, only }: { onClose: () => void; on
       onClose={onClose}
       onPick={async (ids) => {
         onClose();
+        if (useChatRuntimeStore.getState().incognito) {
+          void open(ids, { temporary: true });
+          return;
+        }
         // From the thread's own row: activeProjectId lags a thread opened without ?project=.
         const threadId = useChatRuntimeStore.getState().activeThreadId ?? undefined;
         void open(ids, { projectId: await resolveProjectId(threadId).catch(() => null) });
