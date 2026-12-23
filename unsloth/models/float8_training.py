@@ -1268,14 +1268,11 @@ def _nf4_int8_candidates(model, exact = None):
 _INT8_EXACT = "_unsloth_int8_exact_linears"
 _INT8_EXACT_REPORTED = "_unsloth_int8_exact_reported"
 _INT8_SPIKE_MIN_BLOCKS = 8
-# How far the largest first-token output of a block's MLP must stand above the median block's.
 _INT8_SPIKE_RATIO = 30.0
 
 
 def _int8_spike_blocks(rows):
-    """Blocks whose MLP writes the huge first-token activation. `rows`: per first token, the largest |output| of every
-    block in order. A block counts in a row from _INT8_SPIKE_RATIO x the median block and a tenth of the largest one, and
-    is picked when most rows agree. The last quarter only takes the activation out again: no later token reads it there."""
+    """Blocks whose MLP writes the first token's huge activation; the last quarter only takes it out again."""
     import math
     import statistics
 
@@ -1290,7 +1287,6 @@ def _int8_spike_blocks(rows):
 
 
 def _first_token_ids(model, vocab):
-    """The model's own first token and a few ordinary ones: one odd special token must not decide alone."""
     config = getattr(model, "config", None)
     ids = [100, 300, 1000, 3000, 10000, 30000]
     for cfg in (config, getattr(config, "text_config", None)):
@@ -1301,7 +1297,6 @@ def _first_token_ids(model, vocab):
 
 
 def _mlp_output_linear(module, hidden):
-    """An MLP widens and comes back: its output Linear reads more features than the hidden size it writes."""
     inp = getattr(module, "in_features", None)
     return (
         isinstance(inp, int)
@@ -1320,8 +1315,6 @@ def _nothing_compiles():
 
 
 def _probe_first_token(model):
-    """{id(Linear): name} of the MLP output Linears that write the first token's huge activation, from one eager,
-    gradient-free eval forward of a few one-token rows; None when that forward is not possible here."""
     _, decoder = _precision.selectors._language_roots(model)
     prefix, count = _precision.selectors.decoder_layers(model)
     hidden, embedding = _model_hidden_size(model), model.get_input_embeddings()
@@ -1389,10 +1382,7 @@ def _probe_first_token(model):
 
 
 def int8_exact_linears(model):
-    """ids of the Linears the int8 base must not round: the one or two that write the first token's huge activation,
-    which every later token attends to (Qwen3-1.7B: layer 2's down_proj alone raised the loss by 1.2%). Probed once per
-    model; where that is not possible: the MLP output Linears a 4-bit checkpoint keeps in 16 bit. Ranks need not agree:
-    only the frozen base differs, and both paths compute the same product. UNSLOTH_INT8_LORA_EXACT=0 rounds them too."""
+    """ids of Linears to keep out of int8: those writing the first token's huge activation (Qwen3-1.7B: 1.2% loss if rounded)."""
     if os.environ.get("UNSLOTH_INT8_LORA_EXACT", "1").strip().lower() in (
         "0",
         "false",
@@ -1413,7 +1403,7 @@ def int8_exact_linears(model):
             try:
                 found = _probe_first_token(model)
             except Exception:
-                found = None  # an unusual forward, or no memory for it
+                found = None
             if found is None:
                 found = _kept_16bit_writers(model)
         except Exception:
@@ -1423,7 +1413,6 @@ def int8_exact_linears(model):
 
 
 def report_int8_exact_linears(model, kept):
-    """Say once which Linears (ids) were left out, only when the rest really runs in int8."""
     owner = _fp8_lora_owner(model).__dict__
     found = owner.get(_INT8_EXACT) or {}
     short = sorted(
@@ -1712,7 +1701,6 @@ def _settle_int8_lora_nf4(model, inputs):
     reserve = _int8_revert_reserve_bytes(model, inputs)
     if reserve is None:
         return _stay("this step's memory cannot be estimated")
-    # Probed only now: a run that stays 4-bit never pays for it.
     bases = _nf4_int8_candidates(model)
     if not bases:
         return _stay(None)

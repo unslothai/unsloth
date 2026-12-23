@@ -1690,7 +1690,6 @@ def prepare_gguf_int8(model):
                 )
             _drop_gguf_int8(bases)
             return 0
-    # Probed only once the codes fit: a base that stays packed never pays for it.
     from .float8_training import int8_exact_linears, report_int8_exact_linears
 
     exact = int8_exact_linears(model)

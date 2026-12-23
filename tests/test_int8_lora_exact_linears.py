@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The int8 LoRA base leaves the Linear alone that writes the first token's huge activation."""
-
 import multiprocessing
 import sys
 
@@ -137,7 +135,6 @@ def test_the_probe_compiles_nothing():
 
 
 def test_the_probe_does_not_import_the_block_compiler(monkeypatch):
-    # Its import hooks DDP: one rank alone doing so would wait for the others forever.
     monkeypatch.delitem(sys.modules, "unsloth.models._block_compile", raising = False)
     model = _model()
     assert f8t.int8_exact_linears(model) == {id(_down(model, SPIKE).base_layer)}
@@ -175,7 +172,7 @@ def test_a_4bit_run_that_stays_4bit_is_not_probed(monkeypatch):
 def test_without_a_probe_the_layers_a_4bit_checkpoint_keeps_are_used(monkeypatch):
     monkeypatch.setattr(f8t, "_parallel_layout_requested", lambda: True)
     model = _model()
-    assert f8t.int8_exact_linears(model) == frozenset()  # a 16-bit model names none
+    assert f8t.int8_exact_linears(model) == frozenset()
     model = _model()
     _down(model, 0).base_layer = _nf4_linear(out = 128, inp = 256)
     kept = {id(_down(model, i).base_layer) for i in range(1, LAYERS)}
@@ -192,10 +189,8 @@ def test_the_exact_layer_is_no_4bit_candidate(monkeypatch):
     assert f8t._nf4_int8_candidates(model) == [_down(model, SPIKE + 1).base_layer]
 
 
-QWEN3 = (
-    [14, 35, 13312] + [1.0] * 22 + [40, 40, 9216]
-)  # Qwen3-1.7B, measured; the last block takes it out again
-LLAMA = [5.6, 420] + [1.35] * 24 + [11, 306]  # Llama-3.2-3B, measured
+QWEN3 = [14, 35, 13312] + [1.0] * 22 + [40, 40, 9216]
+LLAMA = [5.6, 420] + [1.35] * 24 + [11, 306]
 FLAT = [1.0] * 28
 
 
@@ -206,7 +201,7 @@ FLAT = [1.0] * 28
         ([LLAMA] * 6, [1]),
         ([FLAT] * 6, []),
         ([[14, 30, 12] + [3.0] * 25] * 6, []),
-        ([FLAT] + [QWEN3] * 5, [2]),  # one odd special token
+        ([FLAT] + [QWEN3] * 5, [2]),
         ([QWEN3] + [FLAT] * 5, []),
         ([[1.0, 900.0, 800.0] + [1.0] * 13] * 6, [1, 2]),
         ([[1.0, 900.0]] * 6, []),
@@ -218,7 +213,6 @@ def test_what_counts_as_a_huge_activation(rows, picked):
 
 
 def _rank(rank, path, sharded):
-    """Rank 0 leaves the layer out, rank 1 rounds it (as if its card had decided otherwise): DDP does not care."""
     import os
 
     import torch.distributed as dist
