@@ -31514,9 +31514,10 @@ class LlamaCppBackend:
         gpu_free_mib: int = 0,
         env: Optional[Mapping[str, str]] = None,
     ) -> bool:
-        """Whether llama.cpp copies the mapped experts at all (toolkit, mapping switches) and the RAM
-        available now (on Windows also the commit, which GPU memory uses too) holds them beside the
-        server and the user's or the smallest prompt cache. Without the copy the cache was never measured against the launch a band load has without it."""
+        """Whether llama.cpp copies the mapped experts at all (toolkit, mapping switches) and they fit
+        the RAM available now (on Windows also the commit, which GPU memory uses too) beside the server
+        and the user's or the smallest prompt cache. Without the copy the cache was never measured
+        against the launch a band load has without it."""
         if LlamaCppBackend._cuda_mapped_experts_stay_pageable(binary, 0, None, env):
             return False
         if not self._cuda_copies_mapped_experts(binary, rocm):
