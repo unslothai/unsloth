@@ -3592,6 +3592,8 @@ _MAX_LENGTH_CONTINUATIONS = 2
 _CUT_REPLY_TOKENS = 32_768
 # Cut tool calls in a row with no call completed between them. Each one leaves its text saved.
 _MAX_CUT_CALLS_IN_A_ROW = 6
+# Tools whose call is a program or a file: what is written once, before it is written again, is whole.
+_CALLS_THAT_WRITE = frozenset({"python", "terminal", "edit_file"})
 _CONTINUE_AFTER_LENGTH_STATUS = "Continuing after a long thought..."
 _CONTINUE_TRUNCATED_ANSWER_STATUS = "Continuing the answer..."
 _CONTINUE_CUT_CALL_STATUS = "Continuing the tool call..."
@@ -63760,7 +63762,9 @@ class LlamaCppBackend:
             Refusal,
             ReplyRoom,
             before_it_repeated,
+            before_the_outline,
             cut_turn,
+            ended_where_it_began_again,
             half_the_room,
             is_whole,
             open_call,
@@ -65688,7 +65692,7 @@ class LlamaCppBackend:
                         - _carried_args
                         + len(content_accum)
                     )
-                    _carried = 0
+                    _carried, _copied_alone = 0, False
                     if _open_reply:
                         # One reply again: what it said before the calls, and the calls as a whole.
                         _carried = _open_reply.size
@@ -65696,8 +65700,18 @@ class LlamaCppBackend:
                         reasoning_accum = _open_reply.thought + reasoning_accum
                         conversation[:] = conversation[:-1]
                         continue_final_message, _resume_kind = _caller_continue_final_message, None
-                        if _iter_finish_reason != "length" and not is_whole(
-                            [*tool_calls_acc.values()][-1]
+                        *_before, _last_call = [c["function"] for c in tool_calls_acc.values()]
+                        # Zero for a call it began after the one it went on with.
+                        _shown_of_it = max(
+                            0, _carried_args - sum(len(c["arguments"]) for c in _before)
+                        )
+                        _own_words = before_the_outline(_last_call["arguments"], _shown_of_it)
+                        if _own_words != _last_call["arguments"]:
+                            # It goes on from before the copy, or not at all if that is all it wrote.
+                            _last_call["arguments"], _iter_finish_reason = _own_words, "length"
+                            _copied_alone = len(_own_words) <= _shown_of_it + 1
+                        elif _iter_finish_reason != "length" and not is_whole(
+                            {"function": _last_call}
                         ):
                             # Taken up again, and still not written to its end.
                             _iter_finish_reason, _calls_go_on = "length", False
@@ -65764,6 +65778,44 @@ class LlamaCppBackend:
                             yield _meta
                         return
 
+                if (
+                    _iter_finish_reason == "length"
+                    and context_overflow == "truncate_oldest"
+                    and not client_tool_names
+                    and requested_choice == "auto"
+                    and has_structured_tc
+                    and _edit_draft is None
+                    and tool_calls[-1]["function"]["name"] in _CALLS_THAT_WRITE
+                    and all(call["function"]["name"] in _enabled_tool_names for call in tool_calls)
+                    and all(map(is_whole, tool_calls[:-1]))
+                    and not (cancel_event and cancel_event.is_set())
+                    and _loop_budget_left(
+                        (_backfill_usage_from_timings(_iter_usage, _iter_timings) or {}).get(
+                            "completion_tokens"
+                        )
+                        or 0
+                    )
+                    != 0
+                ):
+                    _last_call = tool_calls[-1]
+                    _schemas = [
+                        tool["function"].get("parameters") or {}
+                        for tool in safe_tools
+                        if tool["function"]["name"] == _last_call["function"]["name"]
+                    ]
+                    _once = _schemas and ended_where_it_began_again(_last_call, _schemas[0])
+                    if _once:
+                        logger.info("Tool call began again from the top; it ends where it did")
+                        _arguments, _is_whole = _once
+                        _last_call["function"] = {
+                            **_last_call["function"],
+                            "arguments": _arguments,
+                        }
+                        if _is_whole:
+                            _iter_finish_reason = "tool_calls"
+                        else:
+                            _last_call["asked"] = True
+
                 # A cut turn runs no call, siblings included: a healed tail may be half a rewrite.
                 if _iter_finish_reason in ("length", "content_filter"):
 
@@ -65802,6 +65854,7 @@ class LlamaCppBackend:
                         if (
                             left != 0
                             and _calls_go_on
+                            and not _copied_alone
                             and has_structured_tc
                             and known
                             and _edit_draft is None

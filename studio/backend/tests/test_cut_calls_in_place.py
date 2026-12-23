@@ -131,6 +131,7 @@ def _pieces(
     thought = "",
     text = "",
     size = 97,
+    kept = cut_calls._at_rest,
 ):
     """The replies that write one call, cut at these places, as the server streams them."""
     streams, start = [], 0
@@ -146,7 +147,7 @@ def _pieces(
         done = end == len(arguments)
         lines += [_finish("tool_calls" if done else "length"), _usage(tokens), _done()]
         streams.append(lines)
-        start = len(cut_calls._at_rest(arguments[:end]))
+        start = len(kept(arguments[:end]))
     return streams
 
 
@@ -186,7 +187,8 @@ def test_the_call_goes_on_where_it_stopped(monkeypatch, tmp_path, name, saved):
         # A call that is its own message follows the thought, not an answer.
         assert bool(payload["messages"][-1]["content"]) is (name != "own message")
         # It ends exactly where the arguments kept so far end.
-        kept = json.loads(cut_calls._at_rest(raw[:cut]) + '"}]}')["edits"][0]["new_string"]
+        kept = json.loads(cut_calls._up_to_its_break(raw[:cut]) + '"}]}')["edits"][0]["new_string"]
+        kept = kept.rstrip() if name == "gemma" else kept
         end = kept[-60:] if name == "gemma" else json.dumps(kept[-60:], ensure_ascii = False)[1:-1]
         assert shown.endswith(end)
         assert _count(payload["messages"], None, payload["tools"]) < 4096 * 3 // 4
@@ -290,7 +292,7 @@ def test_the_note_is_left_where_the_server_cannot_go_on(monkeypatch, tmp_path, p
     post = {"no template": lambda *_: None, "refused": _server(_tagged, refuses = True)}
     if problem in post:
         monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_llama_post_json", post[problem])
-    cut = '{"command": "ls", "wor' if problem == "key" else raw[:5000]
+    cut = '{"comm' if problem == "key" else raw[:5000]
     streams = [_reply("terminal", cut, "length")]
     if problem == "turned down":
         opens = llama_cpp.LlamaCppBackend._open_chat_stream_with_respawn_retry
@@ -438,22 +440,83 @@ def _module(part, functions = 9):
     )
 
 
+_TESTED = _module("first") + "def test_all():\n    assert step_1(1) == 2\n\n\ntest_all()\n"
+
+
 @pytest.mark.parametrize("name, field", [("python", "code"), ("terminal", "command")])
-def test_a_call_that_begins_again_keeps_what_it_wrote_once(monkeypatch, tmp_path, name, field):
-    once = _module("first") + "def test_all():\n    assert step_1(1) == 2\n\n\ntest_all()\n"
-    raw = json.dumps({field: once + "# --- The functions ---\n\n" + _module("second")})
+def test_a_call_that_begins_again_runs_as_it_was_written_once(monkeypatch, tmp_path, name, field):
+    raw = json.dumps({field: _TESTED + "\n" + _module("second")})
     tool = {"python": tools.PYTHON_TOOL, "terminal": tools.TERMINAL_TOOL}[name]
+    ran = []
     payloads, events = _run(
         monkeypatch,
         tmp_path,
         [_reply(name, raw[:-40], "length"), _ANSWER],
         offered = (tool,),
-        ran = [],
+        ran = ran,
+    )
+    assert ran == [{field: _TESTED}]
+    call, result = payloads[1]["messages"][-2:]
+    assert json.loads(call["tool_calls"][0]["function"]["arguments"]) == ran[0]
+    assert result["content"] == "ok" and events[-1]["finish_reason"] == "stop"
+
+
+@pytest.mark.parametrize("name", _FORMATS)
+@pytest.mark.parametrize("order", ["path first", "path last"])
+def test_a_file_that_begins_again_is_created_as_it_was_written_once(
+    monkeypatch, tmp_path, name, order
+):
+    monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_llama_post_json", _server(_FORMATS[name]))
+    edits = [{"old_string": "", "new_string": _TESTED + "\n" + _module("second")}]
+    known = {"path": "a.py"} if order == "path first" else {}
+    raw = json.dumps({**known, "edits": edits})[:-40]
+    # Without its path the model is asked for that alone.
+    path = [] if known else [_reply("edit_file", 'a.py"}', "tool_calls", "call_2")]
+    ran = []
+    payloads, events = _run(
+        monkeypatch,
+        tmp_path,
+        [_reply("edit_file", raw, "length"), *path, _ANSWER],
+        offered = (tools.EDIT_FILE_TOOL, tools.TERMINAL_TOOL),
+        ran = ran,
+    )
+    assert ran == [{"path": "a.py", "edits": [{"old_string": "", "new_string": _TESTED}]}]
+    if path:
+        shown = _open_text(payloads[1])
+        assert shown.endswith(("<parameter=path>\n", '"path": "', 'path:<|"|>'))
+        assert "asked" not in json.dumps(payloads[2]["messages"][-2])
+    assert events[-1]["finish_reason"] == "stop"
+
+
+def test_a_file_that_begins_again_without_what_it_replaces_is_kept(monkeypatch, tmp_path):
+    raw = json.dumps({"edits": [{"new_string": _TESTED + "\n" + _module("second")}]})
+    ran = []
+    payloads, _ = _run(
+        monkeypatch,
+        tmp_path,
+        [_reply("edit_file", raw[:-40], "length"), _ANSWER],
+        offered = (tools.EDIT_FILE_TOOL, tools.TERMINAL_TOOL),
+        ran = ran,
+    )
+    noted = payloads[1]["messages"][-1]["content"]
+    assert not ran and "begun again from the top" in noted
+    assert _saved(tmp_path, noted) == _TESTED.rstrip()
+
+
+def test_a_text_that_is_no_program_when_it_begins_again_is_kept(monkeypatch, tmp_path):
+    once = "content = '''" + _module("first")
+    raw = json.dumps({"code": once + "\n" + _module("second")})
+    ran = []
+    payloads, events = _run(
+        monkeypatch,
+        tmp_path,
+        [_reply("python", raw[:-40], "length"), _ANSWER],
+        offered = (tools.PYTHON_TOOL,),
+        ran = ran,
     )
     noted = payloads[1]["messages"][-1]
-    assert noted["role"] == "tool" and "begun again from the top" in noted["content"]
-    saved = _saved(tmp_path, noted["content"])
-    assert saved.startswith(once) and "second pass" not in saved
+    assert not ran and "begun again from the top" in noted["content"]
+    assert _saved(tmp_path, noted["content"]).startswith(once.rstrip())
     assert events[-1]["finish_reason"] == "stop"
 
 
@@ -505,3 +568,133 @@ def test_an_edit_that_repeats_the_lines_it_replaces_is_left_alone():
     edits = [{"old_string": _module("first"), "new_string": _module("second")}]
     raw = json.dumps({"path": "a.py", "edits": edits})
     assert cut_calls.before_it_repeated(raw[:-20]) is None
+
+
+def _opened(
+    arguments,
+    end,
+    write,
+    limit = 3000,
+):
+    """The end of the arguments a call goes on from, and what the model is shown of it."""
+    raw = arguments if isinstance(arguments, str) else json.dumps(arguments)
+    raw = raw[: len(raw) - end]
+    render = _server(write)
+    call = {"id": "c", "function": {"name": "edit_file", "arguments": raw}}
+
+    def _prompt(message):
+        body = {"messages": [{"role": "user", "content": "x"}], "add_generation_prompt": False}
+        if message:
+            result = {"role": "tool", "tool_call_id": "c", "name": "edit_file", "content": "ok"}
+            body["messages"] += [message, result]
+        return render(None, "/apply-template", body)["prompt"]
+
+    opened = cut_calls.open_call([call], "", render = _prompt, limit = limit)
+    if opened is None:
+        return None
+    shown, [kept] = opened
+    assert raw.startswith(kept["function"]["arguments"]) and len(shown) <= limit
+    return kept["function"]["arguments"], shown
+
+
+@pytest.mark.parametrize("name", _FORMATS)
+def test_a_line_break_that_was_written_is_not_asked_for_again(name):
+    text = '    """Whole numbers only."""\n    '
+    raw = json.dumps({"path": "a.py", "edits": [{"old_string": "", "new_string": text}]})
+    kept, shown = _opened(raw, 4, _FORMATS[name])
+    if name == "gemma":
+        # Written as it is, a break at the end of a message is cut off by templates and servers.
+        assert kept.endswith('only.\\"\\"\\"') and shown.endswith('only."""')
+    else:
+        # The model reads `"""\\n` as other words than `"""`: left there, it goes on in that line.
+        assert kept.endswith('\\"\\"\\"\\n') and shown.endswith('\\"\\"\\"\\n')
+
+
+@pytest.mark.parametrize("name", _FORMATS)
+def test_a_long_value_that_is_finished_does_not_end_the_call(name):
+    edits = [{"new_string": _module("first", 60), "old_string": "def step_1(value: int)"}]
+    raw = json.dumps({"edits": edits, "path": "a.py"})
+    kept, shown = _opened(raw, len(raw) - raw.index('(value: int)"}'), _FORMATS[name])
+    assert kept == raw[: raw.index('(value: int)"}')]
+    assert shown.endswith("def step_1") and "return value + 59" in shown
+
+
+@pytest.mark.parametrize(
+    "cut, end",
+    [
+        ('"}], "path": "a.py"}', '"}], "path": "a.py'),
+        ('"}], "path": "a.py"', '"}], "path": "a.py'),
+        ('"}], "path": "', ""),
+        ('"}], "pa', ""),
+        ('"', ""),
+    ],
+)
+def test_a_call_cut_between_two_values_goes_on_from_the_last_one(cut, end):
+    text = '{"edits": [{"old_string": "", "new_string": "x = \\"1\\"\\ny = 2'
+    kept, shown = _opened(text + cut, 0, _tagged)
+    assert kept == text + end and shown.endswith("a.py" if end else "y = 2")
+
+
+@pytest.mark.parametrize("finish", ["length", "tool_calls"])
+def test_an_outline_the_model_copies_gets_into_no_file(monkeypatch, tmp_path, finish):
+    code = _module("first", 60)
+    raw = json.dumps({"path": "a.py", "edits": [{"old_string": "", "new_string": code}]})
+    cut = raw.index("def step_40")
+    copied = "def step_0(value: int) -> int:  […6 lines…]\n" * (finish == "length") + (
+        "def step_41(value: int) -> int:  […6 lines…]\ndef step_42(value: int) -> int:  […6 lines…]\n"
+    )
+    rest = json.dumps(code[code.index("def step_40") : code.index("def step_41")] + copied)[1:-1]
+    begun = raw[raw.index("def step_40") : raw.index("def step_41")]
+    first = _pieces("edit_file", raw, [cut])[0]
+    last = _pieces("edit_file", raw, [cut + len(begun)], kept = cut_calls._up_to_its_break)[1]
+    head = {"index": 0, "id": "srv1", "type": "function"}
+    second = [
+        _sse({"tool_calls": [{**head, "function": {"name": "edit_file", "arguments": ""}}]}),
+        _sse({"tool_calls": [{"index": 0, "function": {"arguments": rest}}]}),
+        _sse(
+            {"tool_calls": [{"index": 0, "function": {"arguments": '"}]}' * (finish != "length")}}]}
+        ),
+        _finish(finish),
+        _usage(900),
+        _done(),
+    ]
+    ran = []
+    payloads, _ = _run(
+        monkeypatch,
+        tmp_path,
+        [first, second, last, _ANSWER],
+        offered = (tools.EDIT_FILE_TOOL, tools.TERMINAL_TOOL),
+        ran = ran,
+    )
+    # The lines that stand for others are gone, and the model goes on from before them.
+    assert ran == [json.loads(raw)]
+    assert _open_text(payloads[2]).endswith("return value + 40\\n\\n\\n")
+
+
+def test_a_reply_that_only_copies_the_outline_leaves_the_note(monkeypatch, tmp_path):
+    raw = json.dumps({"command": "cat > a.py <<'EOF'\n" + _module("first", 60)})
+    first = _pieces("terminal", raw, [raw.index("def step_40")])[0]
+    copy = "\\n\\n\\ndef step_0(value: int) -> int:  [\\u20266 lines\\u2026]\\n"
+    ran = []
+    payloads, _ = _run(
+        monkeypatch,
+        tmp_path,
+        [first, _reply("terminal", copy + '"}', "tool_calls"), _ANSWER],
+        ran = ran,
+    )
+    assert not ran and len(payloads) == 3
+    noted = payloads[2]["messages"][-1]["content"]
+    assert noted.startswith("This call did not run")
+    assert _saved(tmp_path, noted).rstrip().endswith("return value + 39")
+
+
+@pytest.mark.parametrize("ends", ["def step_1(value):\\n    return", '"}]}'])
+def test_functions_without_a_body_are_not_taken_for_code(ends):
+    raw = json.dumps({"edits": [{"old_string": "", "new_string": _module("first", 5)}]})[:-4]
+    whole = "def step_5(value):\\n    return value\\n\\n\\n"
+    heads = "def step_6(value):\\ndef step_7(value: int) -> int:\\n"
+    assert cut_calls.before_the_outline(raw + whole + heads + ends, len(raw)) == raw + whole
+    assert cut_calls.before_the_outline(raw + whole + ends, len(raw)) == raw + whole + ends
+    # What stood in the call before it was cut is the model's own.
+    text = raw + whole + heads
+    assert cut_calls.before_the_outline(text + ends, len(text)) == text + ends

@@ -3,14 +3,17 @@
 
 """A tool call the window cut off: it never runs half-written, and nothing written in it is lost.
 
-The model goes on writing it where it stopped, from the end of what it wrote (``open_call``). Where
-that cannot be, the turn stays an ordinary tool exchange: the call keeps how it began, and its
+The model goes on writing it where it stopped, from the end of what it wrote (``open_call``). A
+program or file it begins to write a second time ends where it did (``ended_where_it_began_again``),
+and lines that only copy the outline it saw are left out (``before_the_outline``). Where going on
+cannot be, the turn stays an ordinary tool exchange: the call keeps how it began, and its
 result says that it did not run, where the whole text is saved, how that text ends, and how much a
 reply can hold now (``cut_turn``).
 """
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from collections import deque
@@ -23,6 +26,8 @@ _TAIL_LINES = 8
 _LINES_AGAIN = 3
 # How much text has to stand there again, to be a circle and no table or list.
 _CIRCLE_CHARS = 2_400
+# Cut between two values, a call is taken back over at most this many quotes: `", "key": "`.
+_QUOTES_BACK = 6
 # A save is worth a file only when the two ends shown do not already cover it.
 _WHOLE_CHARS = 640
 _NOT_RUN = (
@@ -41,6 +46,11 @@ _SIBLING = (
     "was full."
 )
 _FOLDED = "  […{} lines…]"
+_FOLD_WRITTEN = re.compile(r"\s\s\[(?:…|\\u2026)\d+ lines(?:…|\\u2026)\]")
+# A function without a body before the next one, as an outline has them and no program does.
+_HEAD_ALONE = re.compile(r'(?<=\\n)(?:def|class) (?:[^\\"]|\\[^n])*:\\n(?=(?:def|class) )')
+# Where a line starts in the text of a JSON string: behind a break, or with the string.
+_LINE_START = re.compile(r'(?<!\\)(?:\\\\)*(?:\\n|")')
 _DANGLING_ESCAPE = re.compile(r"\\(?:u[0-9a-fA-F]{0,3})?\Z")
 # White space, or the first half of a character pair, as the end of a JSON string has it.
 _LOOSE_END = re.compile(r"(?:\s|\\(?:[nrt]|u[dD][89abAB][0-9a-fA-F]{2}))\Z")
@@ -112,6 +122,34 @@ def _at_rest(raw: str) -> str:
     return raw
 
 
+def _inside_a_value(raw: str) -> Optional[str]:
+    """Arguments up to the last value something is written in. Of a call cut between two values, that
+    leaves the end of the last one for the model to write again."""
+    ends = [len(raw)]
+    for quote in re.finditer(r'(?<!\\)(?:\\\\)*(")', raw):
+        ends.append(quote.start(1))
+    for end in sorted(set(ends[:1] + ends[-_QUOTES_BACK:]), reverse = True):
+        body = next(reversed(_strings(_parsed(_at_rest(raw[:end]) + _CUT_HERE))), "")
+        if body.endswith(_CUT_HERE) and body != _CUT_HERE:
+            return raw[:end]
+    return None
+
+
+def _up_to_its_break(raw: str) -> str:
+    """Arguments that end in line breaks and spaces, up to the last break, the others at rest."""
+    kept = _at_rest(raw)
+    return raw[: max(len(kept), raw.rfind("\\n", len(kept)) + 2)]
+
+
+def _in_brief(value, limit: int):
+    """The same value with every long text in it in short."""
+    if isinstance(value, str):
+        return _in_short(value, limit)
+    if isinstance(value, dict):
+        return {key: _in_brief(item, limit) for key, item in value.items()}
+    return [_in_brief(item, limit) for item in value] if isinstance(value, list) else value
+
+
 def _with_last_string(value, text: str):
     if isinstance(value, str):
         return text
@@ -175,21 +213,30 @@ def open_call(
     calls: list[dict], text: str, *, render: Callable[[Optional[dict]], Optional[str]], limit: int
 ) -> Optional[tuple[str, list[dict]]]:
     """A cut reply in the model's own words, for it to go on with, and its calls as far as they
-    count; None where the cut is not inside a value. ``render`` gives the prompt that ends in one
-    assistant message, or that asks for one. Of the value being written an outline and the last part
-    are kept, all in ``limit`` characters."""
+    count; None where nothing is written in the last one yet. A call that is ``asked`` for the value
+    it ends in goes on in that. ``render`` gives the prompt that ends
+    in one assistant message, or that asks for one. Of the value being written an outline and the
+    last part are kept, of finished ones as much as leaves it half the room, all in ``limit``
+    characters."""
     *whole, last = [{**call, "function": dict(call["function"])} for call in calls]
-    raw = _at_rest(last["function"]["arguments"])
+    # A value it is asked for may be empty. One the window cut there is begun again.
+    asked = last.pop("asked", False)
+    written_in = (
+        last["function"]["arguments"] if asked else _inside_a_value(last["function"]["arguments"])
+    )
     arguments = [_parsed(call["function"]["arguments"]) for call in whole]
-    value = _parsed(raw + _CUT_HERE)
-    body = next(reversed(_strings(value)), "")
-    if None in arguments or not body.endswith(_CUT_HERE) or body == _CUT_HERE:
+    if None in arguments or written_in is None:
         return None
-    body = body[: -len(_CUT_HERE)]
-    last["function"]["arguments"] = raw
 
-    def _as_written(end: str) -> Optional[str]:
-        parsed = [*arguments, _with_last_string(value, end + _CUT_HERE)]
+    def _as_written(raw: str, size: int, values: int) -> Optional[str]:
+        """The reply with the value being written in ``size`` characters, and the finished ones in
+        ``values`` each, 0 for as they are."""
+        parsed = [*arguments, _parsed(raw + _CUT_HERE)]
+        end = next(reversed(_strings(parsed[-1])))[: -len(_CUT_HERE)]
+        end = _in_short(end, size) if size else ""
+        if values:
+            parsed = _in_brief(parsed, values)
+        parsed[-1] = _with_last_string(parsed[-1], end + _CUT_HERE)
         message = {
             "role": "assistant",
             "content": _TEXT_HERE,
@@ -216,16 +263,41 @@ def open_call(
             shown = shown[len(start) :]
         return text.rstrip() + shown if text.strip() else shown.lstrip()
 
-    opening = _as_written("")
+    raw = _at_rest(written_in)
+    for values in (0, *(limit // part for part in (4, 8, 16, 32))):
+        opening = _as_written(raw, 0, values)
+        if opening is None or 2 * len(opening) <= limit:
+            break
     if opening is None or 2 * len(opening) > limit:
         return None
-    room = limit - len(opening)
-    end = _in_short(body, room)
-    shown = _as_written(end)
+    size = limit - len(opening)
+    shown = _as_written(raw, size, values)
     if shown and len(shown) > limit:
         # The format spells some characters with more than one.
-        shown = _as_written(_in_short(body, room * len(end) // (len(shown) - len(opening))))
+        body = _strings(_parsed(raw + _CUT_HERE))[-1][: -len(_CUT_HERE)]
+        size = size * len(_in_short(body, size)) // (len(shown) - len(opening))
+        shown = _as_written(raw, size, values)
+    broken = _up_to_its_break(written_in)
+    if shown and broken != raw:
+        # A break the format spells out shares a word with what stands before it, so a text that
+        # ends before the break reads as if the line went on.
+        after = _as_written(broken, size, values)
+        if after and after.endswith("\\n"):
+            raw, shown = broken, after
+    last["function"]["arguments"] = raw
     return (shown, [*whole, last]) if shown else None
+
+
+def before_the_outline(raw: str, shown: int) -> str:
+    """Arguments up to where a call that was taken up again after ``shown`` characters goes on like
+    the outline it saw of itself: with "[…12 lines…]" for lines, or with functions without a body."""
+    copied = [
+        found.start() for sign in (_FOLD_WRITTEN, _HEAD_ALONE) if (found := sign.search(raw, shown))
+    ]
+    if not copied:
+        return raw
+    *_, line = _LINE_START.finditer(raw, 0, min(copied))
+    return raw[: max(line.end(), shown)]
 
 
 class Refusal:
@@ -272,6 +344,7 @@ def _before_a_new_start(text: str) -> Optional[str]:
     lines = text.splitlines(keepends = True)
     seen: set[str] = set()
     again: list[str] = []
+    opening: set[str] = {""}
     at = began = 0
     for position, line in enumerate(lines):
         inside = ""
@@ -284,8 +357,14 @@ def _before_a_new_start(text: str) -> Optional[str]:
                 began = began if again else at
                 again.append(line)
             if len(again) == _LINES_AGAIN:
-                return text[:began].rstrip()
+                # What a file opens with, as its imports, is written again with the rest.
+                once = text[:began].rstrip().split("\n")
+                while once[-1] in opening:
+                    once.pop()
+                return "\n".join(once).rstrip()
             seen.add(line)
+        elif not seen:
+            opening.add(line.rstrip("\n"))
         at += len(line)
     return None
 
@@ -320,6 +399,42 @@ def before_it_repeated(raw: str) -> Optional[BeforeRepeat]:
     if once is not None:
         return BeforeRepeat(once, _WENT_ROUND, "Add only what is still missing to that file.")
     return None
+
+
+def _lacks(value, schema) -> list[str]:
+    """What a call may not go without and its arguments do not have yet, at any depth."""
+    schema = schema if isinstance(schema, dict) else {}
+    if isinstance(value, list):
+        return [key for item in value for key in _lacks(item, schema.get("items"))]
+    if not isinstance(value, dict):
+        return []
+    parts = schema.get("properties") or {}
+    inside = [key for name, item in value.items() for key in _lacks(item, parts.get(name))]
+    return inside + [key for key in schema.get("required") or () if key not in value]
+
+
+def ended_where_it_began_again(call: dict, schema: dict) -> Optional[tuple[str, bool]]:
+    """The arguments of a call whose text begins again from the top, as they stood when it had been
+    written once: its text ended there, only the call did not. With whether that is the whole call;
+    if not, they end in the one short value that is missing, for the model to write. None where
+    more is missing, or the text is no program as it stands."""
+    value = _parsed(call["function"]["arguments"] + _CUT_HERE)
+    text = next(reversed(_strings(value)), "")
+    once = _before_a_new_start(text[: -len(_CUT_HERE)]) if text.endswith(_CUT_HERE) else None
+    if once is None:
+        return None
+    if call["function"]["name"] == "python":
+        try:
+            ast.parse(once)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            return None
+    value, missing = _with_last_string(value, once + "\n"), _lacks(value, schema)
+    if not missing:
+        return json.dumps(value, ensure_ascii = False), True
+    kind = (schema.get("properties") or {}).get(missing[0]) or {}
+    if len(missing) > 1 or kind.get("type") != "string":
+        return None
+    return json.dumps({**value, missing[0]: ""}, ensure_ascii = False)[: -len('"}')], False
 
 
 def _opening(raw: str) -> str:
