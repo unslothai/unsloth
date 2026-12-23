@@ -7,8 +7,10 @@ the full-size denoiser is not downloaded. Memory set to Fast gets an error inste
 from __future__ import annotations
 
 import dataclasses
+import gc
 import sys
 import types
+import weakref
 
 import pytest
 
@@ -18,6 +20,7 @@ from core.inference.video import VideoBackend
 
 from . import test_diffusion_pipeline_prequant as image
 from . import test_video_quantised_offload as video
+from .test_video_backend import _FakeLtx25Encoder
 from .test_video_load_host_memory import ABSENT, SHORT, _no_file
 
 CARD = RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
@@ -45,9 +48,6 @@ def _plan(
         reasons = ("planned",),
     )
     return dm.MemoryPlan(**{**fields, **over})
-
-
-# --- the shared rule
 
 
 @pytest.mark.parametrize(
@@ -98,7 +98,32 @@ def test_the_loader_tells_a_full_card_from_other_faults(monkeypatch, exc, card):
     assert prequant.take_card_oom() is False
 
 
-# --- image pipelines
+def test_a_failed_attempt_leaves_nothing_on_the_card(monkeypatch):
+    """The second read needs the room: neither the error nor its traceback may keep the half-moved module."""
+    import torch
+    import core.inference.diffusion_comfy_quant as comfy
+
+    held = []
+
+    class Half(torch.nn.Module):
+        def to(self, *_a, **_k):
+            held.append(weakref.ref(self))
+            raise RuntimeError(str(CARD))
+
+    monkeypatch.setattr(prequant, "hosted_prequant_refusal", lambda *_a, **_k: None)
+    monkeypatch.setattr(prequant, "_resolve_checkpoint_path", lambda *_a, **_k: "x.safetensors")
+    monkeypatch.setattr(comfy, "scan_comfy_quant", lambda _p: object())
+    monkeypatch.setattr(comfy, "load_comfy_prequant", lambda *_a, **_k: Half())
+    source = prequant.PrequantSource(kind = "repo", location = "unsloth/x", filename = "x")
+    assert (
+        prequant.load_prequantized_transformer(
+            object, "org/x", source, device = "cpu", dtype = None, scheme = "int8"
+        )
+        is None
+    )
+    assert prequant.take_card_oom()
+    gc.collect()
+    assert [ref() for ref in held] == [None]
 
 
 def _image(
@@ -151,6 +176,31 @@ def test_an_image_model_loads_the_same_file_again_offloaded(image_runtime, monke
     assert status["resolved"]["memory_mode"]["reason"] == dm.CARD_OOM_REASON
 
 
+def test_an_image_model_retries_where_only_pageable_memory_streams(image_runtime, monkeypatch):
+    """WSL2: the first plan takes a stream without an up-front pin, so the second one must too."""
+    backend, spy = _image(monkeypatch, [CARD, None])
+    monkeypatch.setattr(dm, "_torchao_stream_pinnable", lambda *_a, **_k: False)
+    monkeypatch.setattr(dm, "_torchao_stream_stageable", lambda *_a, **_k: True)
+    image._load(backend)
+    assert [seed["placement_device"] for seed in spy.seeds] == ["cuda", "cpu"]
+    assert spy.restored == []
+
+
+def test_an_image_model_stopped_after_the_full_card_is_not_read_again(image_runtime, monkeypatch):
+    backend, spy = _image(monkeypatch, [CARD, None])
+    checks = backend._raise_if_load_cancelled
+
+    def cancelled(token):
+        if spy.seeds:
+            raise RuntimeError("Cancelled")
+        return checks(token)
+
+    monkeypatch.setattr(backend, "_raise_if_load_cancelled", cancelled)
+    with pytest.raises(RuntimeError, match = "Cancelled"):
+        image._load(backend)
+    assert len(spy.seeds) == 1
+
+
 def test_an_image_model_that_fits_loads_once_as_before(image_runtime, monkeypatch):
     backend, spy = _image(monkeypatch, [None])
     status = image._load(backend)
@@ -189,9 +239,6 @@ def test_an_image_model_set_to_fast_is_not_offloaded(image_runtime, monkeypatch,
             image._load(backend, memory_mode = "fast")
         assert spy.restored == []
     assert len(spy.seeds) == 1
-
-
-# --- video families
 
 
 def _video(
@@ -255,6 +302,44 @@ def test_a_video_model_reads_the_same_int8_file_offloaded(video_runtime, monkeyp
     assert status["resolved"]["memory_mode"]["reason"] == dm.CARD_OOM_REASON
 
 
+@pytest.mark.parametrize("full", [True, False])
+def test_the_ltx25_encoder_leaves_the_card_with_the_denoiser(video_runtime, monkeypatch, full):
+    import core.inference.video as V
+
+    spy = _video(monkeypatch, [CARD if full else None], tier = 80, free_after = 30_000)
+    monkeypatch.setattr(V, "_video_native_hosted_scheme", lambda *_a, **_k: "int8")
+    workers, events = [], []
+
+    class Worker(_FakeLtx25Encoder):
+        def __init__(self, **kw):
+            self.config = kw
+            workers.append(kw["resident"])
+            events.append("start")
+
+        def close(self):
+            events.append("stop")
+
+    monkeypatch.setattr("core.inference.video_ltx25.start_text_encoder", lambda **kw: Worker(**kw))
+    VideoBackend().load_pipeline("Lightricks/LTX-2.5-Diffusers", transformer_quant = "int8")
+    assert spy.seeded == ["int8"]
+    assert workers == ([True, False] if full else [True])
+    assert events[:2] == (["start", "stop"] if full else ["start"])
+
+
+def test_a_video_status_does_not_claim_the_retry_when_the_file_cannot_be_read(
+    video_runtime, monkeypatch
+):
+    import core.inference.video as V
+
+    _video(monkeypatch, [CARD], tier = 24)
+    monkeypatch.setattr(V, "_video_native_hosted_scheme", lambda *_a, **_k: "int8")
+    monkeypatch.setattr(V, "_read_native_quant_from_hosted", lambda *_a, **_k: {})
+    status = VideoBackend().load_pipeline(
+        video.FAMILIES["wan2.2-ti2v-5b"], transformer_quant = "int8"
+    )
+    assert status["resolved"]["memory_mode"]["reason"] != dm.CARD_OOM_REASON
+
+
 def test_a_video_model_that_fits_loads_once_as_before(video_runtime, monkeypatch):
     spy = _video(monkeypatch, [None], tier = 24)
     status = VideoBackend().load_pipeline(video.FAMILIES["wan2.2-ti2v-5b"])
@@ -269,9 +354,6 @@ def test_a_video_model_set_to_fast_is_not_offloaded(video_runtime, monkeypatch):
             video.FAMILIES["wan2.2-ti2v-5b"], transformer_quant = "int8", memory_mode = "fast"
         )
     assert spy.seeded == ["int8"]
-
-
-# --- MiniMax-H3-Image
 
 
 def _h3(

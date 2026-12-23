@@ -12691,22 +12691,8 @@ class DiffusionBackend:
                         fetch_base = fetch_base,
                         text_encoder_quant = text_encoder_quant,
                     )
-                    seeded_placement = (
-                        None
-                        if seeded_plan is None
-                        else torchao_offload_plan(
-                            seeded_plan,
-                            pipeline_seed_scheme,
-                            # The int8 file is staged and the released shards are not: what the host cannot pin
-                            # stages through each onload, still less to move than the released bf16 blocks.
-                            streamed_mib = None
-                            if streamed_denoiser_mib(
-                                seeded_plan, getattr(fam, "name", None), speed_mode
-                            )
-                            is None
-                            else 0,
-                            staged = True,
-                        )
+                    seeded_placement = self._seeded_offload_placement(
+                        seeded_plan, pipeline_seed_scheme, fam, speed_mode
                     )
                     if (
                         seeded_placement is not None
@@ -14064,6 +14050,7 @@ class DiffusionBackend:
                                             fam,
                                             memory_mode,
                                             cpu_offload,
+                                            speed_mode = speed_mode,
                                             repo_id = repo_id,
                                             base_local_dir = _base_local_dir,
                                             fetch_base = fetch_base,
@@ -18224,6 +18211,23 @@ class DiffusionBackend:
             text_encoder_quant = text_encoder_quant,
         )
 
+    @staticmethod
+    def _seeded_offload_placement(
+        plan: Any, scheme: str, fam: Any, speed_mode: Optional[str]
+    ) -> Optional[Any]:
+        if plan is None:
+            return None
+        return torchao_offload_plan(
+            plan,
+            scheme,
+            # The int8 file is staged and the released shards are not: what the host cannot pin
+            # stages through each onload, still less to move than the released bf16 blocks.
+            streamed_mib = None
+            if streamed_denoiser_mib(plan, getattr(fam, "name", None), speed_mode) is None
+            else 0,
+            staged = True,
+        )
+
     def _seed_plan_after_card_oom(
         self,
         scheme: str,
@@ -18232,6 +18236,7 @@ class DiffusionBackend:
         fam: Any,
         memory_mode: Optional[str],
         *args: Any,
+        speed_mode: Optional[str] = None,
         **kwargs: Any,
     ) -> Optional[Any]:
         """The offloaded plan for the one retry of a hosted denoiser that did not fit on the card, or None (nothing here
@@ -18248,7 +18253,7 @@ class DiffusionBackend:
                 self._seeded_pipeline_plan(scheme, target, base, fam, memory_mode, *args, **kwargs),
                 target,
             )
-            placed = None if plan is None else torchao_offload_plan(plan, scheme)
+            placed = self._seeded_offload_placement(plan, scheme, fam, speed_mode)
             if placed is None or prequant_seed_device(placed, "cuda", scheme) != "cpu":
                 return None
             return placed
