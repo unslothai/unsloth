@@ -1768,7 +1768,8 @@ async def get_model_config(
                 model_name = resolved
 
             logger.info(f"Getting model config for: {model_name}")
-            from utils.models.model_config import detect_audio_type_checked
+            from utils.models.model_config import _offline_metadata_repo, detect_audio_type_checked
+            from utils.utils import hf_env_offline
 
             inspection_target = _model_config_inspection_target(
                 model_name,
@@ -1776,6 +1777,11 @@ async def get_model_config(
                 local_path,
                 hf_token,
             )
+            offline_copy = False
+            if inspection_target == model_name and hf_env_offline():
+                # Only the copy Unsloth loads for this name is downloaded: describe the model from that one.
+                inspection_target = _offline_metadata_repo(model_name)
+                offline_copy = inspection_target != model_name
             config_dict = load_model_defaults(model_name)
             training_gguf_file, training_gguf_quant = _training_gguf_choice(
                 model_name, prefer_local_cache, local_path
@@ -1845,8 +1851,10 @@ async def get_model_config(
                     config_read = True
                     num_params = language_model_params(_cfg)
                     quant = _cfg.get("quantization_config")
+                    # The picked name is not a 4-bit repo when only its copy is: both load modes stay open.
                     bnb_4bit = (
-                        isinstance(quant, dict)
+                        not offline_copy
+                        and isinstance(quant, dict)
                         and quant.get("quant_method") == "bitsandbytes"
                         and quant.get("load_in_4bit", quant.get("_load_in_4bit")) is True
                     )
@@ -1915,7 +1923,9 @@ async def get_model_config(
                 model_size_bytes = (
                     _get_snapshot_model_size_bytes(inspection_target)
                     if selected_snapshot
-                    else _get_model_size_bytes(model_name, hf_token)
+                    else _get_model_size_bytes(
+                        inspection_target if offline_copy else model_name, hf_token
+                    )
                 ),
                 bnb_4bit = bnb_4bit,
                 training_gguf_file = training_gguf_file,
