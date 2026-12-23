@@ -816,8 +816,13 @@ def _cut_forget_card(index: Any) -> None:
         d.pop(index, None)
 
 
+# (N, K + LoRA columns) -> K (``diffusion_int8_lora_columns``): such a layer keeps the tile its plain shape raced
+_CUT_WIDE: dict = {}
+
+
 def _cut_key(n: int, k: int, xs_dtype: Any, ws_dtype: Any, bias: bool) -> tuple:
-    return (int(n), int(k), str(xs_dtype), str(ws_dtype), bool(bias))
+    n, k = int(n), int(k)
+    return (n, _CUT_WIDE.get((n, k), k), str(xs_dtype), str(ws_dtype), bool(bias))
 
 
 def _cutlass_tile(
@@ -4697,11 +4702,43 @@ def _swiglu_down(down: Any, gate: Any, value: Any) -> Optional[Any]:
     return y.reshape(*gate.shape[:-1], y.shape[-1])
 
 
-def producer_linear(down: Any, prefix: Any, gate: Any, value: Any) -> Optional[Any]:
+def columns_linear(linear: Any, x: Any, plan: Any) -> Optional[Any]:
+    """``linear(x)`` plus the LoRA ``plan`` holds as extra int8 columns, in one GEMM, else None (caller: its own way)."""
+    import torch
+
+    rec = _swapped_rec(linear)
+    if rec is None or not rec[2] or not rec[4]:
+        return None
+    if x.dtype != torch.bfloat16 or not x.is_cuda or x.numel() < _MIN_ROWS * x.shape[-1]:
+        return None
+    kind, group, _rotq, weight, _fused = rec
+    wq, ws = _payload(kind, weight)
+    if wq.device != x.device or not plan.holds(wq):
+        return None
+    from .diffusion_convrot_quant import convrot_act_quant
+    from .diffusion_int8_lora_columns import widened
+
+    q = convrot_act_quant(
+        x.reshape(-1, x.shape[-1]), group, kind == "v2", bool(linear.__dict__.get(_EXACT))
+    )
+    if q is None:
+        return None
+    xq, xs = q
+    y = _OP_HANDLE(widened(xq, plan), plan.wide, xs.reshape(-1), ws, linear.bias)
+    return y.reshape(*x.shape[:-1], y.shape[-1])
+
+
+def producer_linear(
+    down: Any,
+    prefix: Any,
+    gate: Any,
+    value: Any,
+    plan: Any = None,
+) -> Optional[Any]:
     """``down(cat([prefix.flatten(-2), silu(gate) * value], -1))`` (no prefix: ``down(silu(gate) * value)``) with the
     product, concat, rotation and act quant in one kernel reading the producers' buffers, else None (caller: stock).
     ``gate`` / ``value``: ``[..., F]`` halves of one projection output; ``prefix``: the attention output
-    ``[B, S, H, D]`` as the attention backend returned it."""
+    ``[B, S, H, D]`` as the attention backend returned it. ``plan``: LoRAs to add (``columns_linear``)."""
     import torch
 
     rec = _swapped_rec(down)
@@ -4724,7 +4761,7 @@ def producer_linear(down: Any, prefix: Any, gate: Any, value: Any) -> Optional[A
     if prefix is not None and (prefix.dim() != 4 or prefix.shape[:2] != lead):
         return None
     wq, ws = _payload(kind, weight)
-    if wq.device != gate.device:
+    if wq.device != gate.device or (plan is not None and not (fused and plan.holds(wq))):
         return None
     from .diffusion_convrot_quant import convrot_producer_act_quant
 
@@ -4734,6 +4771,9 @@ def producer_linear(down: Any, prefix: Any, gate: Any, value: Any) -> Optional[A
     if q is None:
         return None
     xq, xs = q
+    if plan is not None:
+        from .diffusion_int8_lora_columns import widened
+        xq, wq = widened(xq, plan), plan.wide
     if fused:
         y = _OP_HANDLE(xq, wq, xs.reshape(-1), ws, down.bias)
     else:

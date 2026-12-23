@@ -81,11 +81,16 @@ def _forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
     y = act.proj(hidden_states)
     half = y.shape[-1] // 2
     # SwiGLU.forward: value, gate = proj(x).chunk(2) -> value * silu(gate)
-    out = gemm.producer_linear(down, None, y[..., half:], y[..., :half])
+    columns = loras.columns if loras is not None else None
+    parts = (down, None, y[..., half:], y[..., :half])
+    out = None if columns is None else gemm.producer_linear(*parts, columns)
+    if out is None:
+        columns = None
+        out = gemm.producer_linear(*parts)
     if out is None:
         out = net[2](net[1](y[..., :half] * act.activation(y[..., half:])))
     else:
-        if loras is not None:
+        if loras is not None and columns is None:
             out = loras.add(y[..., :half] * act.activation(y[..., half:]), out)
         if not _thread_compiling():
             _CALLS[0] += 1

@@ -22,6 +22,9 @@ def _side_lora_class() -> Any:
     import torch
     from torch import nn
 
+    from .diffusion_int8_gemm import columns_linear
+    from .diffusion_int8_lora_columns import installed
+
     class H3SideLora(nn.Module):
         """``base(x) + (x @ A) @ B``. ``A`` / ``B`` hold every LoRA of the layer; they are plain attributes, so a
         streamer moves only the int8 weights and these stay on the card."""
@@ -61,8 +64,15 @@ def _side_lora_class() -> Any:
                 return torch.addmm(flat, u, b).reshape(y.shape)
             return flat.addmm_(u, b).reshape(y.shape)
 
+        @property
+        def columns(self) -> Any:
+            """The LoRAs as part of the base layer's int8 multiply (``diffusion_int8_lora_columns``), or None."""
+            return installed(self.base) if self._terms is not None else None
+
         def forward(self, x: Any) -> Any:
-            return self.add(x, self.base(x))
+            plan = self.columns
+            y = None if plan is None else columns_linear(self.base, x, plan)
+            return self.add(x, self.base(x)) if y is None else y
 
         def __getattr__(self, name: str) -> Any:
             try:
@@ -135,7 +145,13 @@ def _output_scale(root: Any, seat: _Seat, linear: Any, b: Any) -> Any:
 class SideLoras:
     """The LoRAs of one transformer. ``weights`` are in the order of the load's selection."""
 
-    def __init__(self, transformer: Any, loras: Sequence[dict], device: Any) -> None:
+    def __init__(
+        self,
+        transformer: Any,
+        loras: Sequence[dict],
+        device: Any,
+        resident: bool = False,
+    ) -> None:
         from .diffusion_minimax_h3_image import FP16_CONTRACT_ATTR
 
         import torch
@@ -143,6 +159,7 @@ class SideLoras:
         self.root, self.device = transformer, torch.device(device)
         fp16 = bool(transformer.__dict__.get(FP16_CONTRACT_ATTR))
         self.dtype = torch.float32 if fp16 else torch.bfloat16
+        self.fused = resident and not fp16
         self.weights: tuple = ()
         seats: dict = {}
         for index, deltas in enumerate(loras):
@@ -162,6 +179,8 @@ class SideLoras:
 
     def set_weights(self, weights: Sequence[float]) -> None:
         import torch
+
+        from .diffusion_int8_lora_columns import install
 
         weights = tuple(float(w) for w in weights)
         if len(weights) != self.count:
@@ -199,7 +218,15 @@ class SideLoras:
             left = torch.cat([a.to(self.device, torch.float32).T for a in columns_a], dim = 1)
             right = _output_scale(self.root, seat, seat.layer.base, torch.cat(rows_b))
             ready.append((left.to(self.dtype).contiguous(), right.to(self.dtype).contiguous()))
+        self.columns = 0
         for seat, terms in zip(self.seats, ready):
+            left, right = terms or (None, None)
+            fused = self.fused and seat.path.startswith("transformer_blocks.")
+            if fused and install(seat.layer.base, left, right):
+                self.columns += 1
+                terms = tuple(
+                    t.cpu() for t in terms
+                )  # only for a call the int8 multiply does not take
             seat.layer.set_terms(terms)
         self.weights = weights
 
@@ -209,13 +236,20 @@ def _put(parent: Any, leaf: str, module: Any) -> None:
     parent._modules[leaf] = module
 
 
-def attach(transformer: Any, loras: Sequence[dict], weights: Sequence[float], device: Any) -> int:
+def attach(
+    transformer: Any,
+    loras: Sequence[dict],
+    weights: Sequence[float],
+    device: Any,
+    resident: bool = False,
+) -> SideLoras:
     """Puts each LoRA (``native_lora_deltas`` output, read at weight 1) beside the layers it trains; after the speed
-    levers, which look for the bare int8 layers. Returns the number of layers."""
-    side = SideLoras(transformer, loras, device)
+    levers, which look for the bare int8 layers. ``resident``: no block ever leaves the card, so the LoRAs may share the
+    int8 multiply of its layers."""
+    side = SideLoras(transformer, loras, device, resident)
     side.set_weights(weights)
     transformer.__dict__[_ATTR] = side
-    return len(side.seats)
+    return side
 
 
 def side_loras(transformer: Any) -> Optional[SideLoras]:

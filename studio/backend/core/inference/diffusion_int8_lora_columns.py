@@ -11,15 +11,28 @@ is left. The rounding stays far below the one of ``xq`` itself; all-zero factors
 from __future__ import annotations
 
 import math
+import os
 import types
 from functools import lru_cache
 from typing import Any, Optional
 
 WIDE = "_unsloth_int8_lora_columns"
+COLUMNS_ENV = "UNSLOTH_DIFFUSION_INT8_LORA_COLUMNS"  # 0: two small multiplies beside the layer
 ALIGN = 128  # the widest BLOCK_K of the int8 tiles
 MAX_COLUMNS = 512
 # |U| <= |xq| |a|; the rotated activations' largest code is 127 at 3.5 or more standard deviations.
 _CREST = 3.5
+
+
+class Columns(types.SimpleNamespace):
+    """``aq`` [r, K] int8 and ``scale`` [r]: A; ``source`` / ``digit`` [columns]: which rank and digit a column holds;
+    ``codes`` [N, columns] int8: B; ``wide`` [N, K + columns]: the layer's weight with ``codes`` behind it."""
+
+    wide: Any = None
+
+    def holds(self, qdata: Any) -> bool:
+        """``wide`` still is this weight (one moved or replaced since then is not)."""
+        return self.wide is not None and qdata.data_ptr() == self.wide.data_ptr()
 
 
 def plan(
@@ -27,10 +40,9 @@ def plan(
     b: Any,
     ws: Any,
     h: Any = None,
-) -> Optional[tuple]:
-    """``(aq [r, K] int8, scale [r], digits [columns], beta columns [N, columns] int8, columns)`` for ``a`` [K, R] /
-    ``b`` [R, N] (float32) on a layer with row scales ``ws`` [N]; ``h``: the ConvRot matrix its input is rotated by.
-    None when it would need more than ``MAX_COLUMNS``."""
+) -> Optional[Columns]:
+    """The columns of ``a`` [K, R] / ``b`` [R, N] (float32) for a layer with row scales ``ws`` [N]; ``h``: the ConvRot
+    matrix its input is rotated by. None when it would need more than ``MAX_COLUMNS``."""
     import torch
 
     k = a.shape[0]
@@ -39,9 +51,10 @@ def plan(
         a = (a.T.reshape(-1, k // g, g) @ h.T.to(a)).reshape(-1, k).T
     # orthonormal directions of A, strongest first: no two columns carry the same thing twice
     qa, ra = torch.linalg.qr(a)
-    u, s, vh = torch.linalg.svd(ra @ b, full_matrices = False)
+    qb, rb = torch.linalg.qr(b.T)
+    u, s, vh = (t.to(a) for t in torch.linalg.svd((ra @ rb.T).cpu(), full_matrices = False))
     keep = s > s[0].clamp(min = 1e-30) * 1e-4
-    a, b = (qa @ u[:, keep]).T, s[keep, None] * vh[keep]  # [r, K], [r, N]
+    a, b = (qa @ u[:, keep]).T, s[keep, None] * (vh[keep] @ qb.T)  # [r, K], [r, N]
     beta = b / ws.reshape(1, -1).clamp(min = 1e-30)
     top = beta.abs().amax(dim = 1)
     rms = beta.square().mean(dim = 1).sqrt().clamp(min = 1e-30)
@@ -69,7 +82,7 @@ def plan(
     codes[:, :count] = torch.stack(out, dim = 1).clamp(-127, 127).to(torch.int8)
     pad = columns - count
     scale = a.abs().amax(dim = 1, keepdim = True) / 127.0
-    return types.SimpleNamespace(
+    return Columns(
         aq = torch.round(a / scale).to(torch.int8).contiguous(),
         scale = scale.reshape(-1).float().contiguous(),
         c0 = float(c0),
@@ -231,3 +244,52 @@ def widened(xq: Any, p: Any) -> Any:
         if good:
             return _launch(xq, p)
     return torch.cat([xq, digits(xq, p)], dim = 1)
+
+
+def enabled() -> bool:
+    raw = (os.environ.get(COLUMNS_ENV) or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def install(linear: Any, a: Any, b: Any) -> bool:
+    """Puts the LoRA product ``a`` [K, R] @ ``b`` [R, N] into ``linear``'s int8 weight as extra columns (None: takes them
+    out). The weight itself becomes a view of the wider tensor: same codes, same memory, every other path still reads it.
+    False when this layer does not run the fused rotated GEMM: the caller adds the product itself."""
+    import torch
+
+    from . import diffusion_int8_gemm as gemm
+    from .diffusion_convrot import build_convrot_hadamard
+
+    linear.__dict__.pop(WIDE, None)
+    if a is None or not enabled():
+        return False
+    rec = gemm._swapped_rec(linear)
+    if rec is None or rec[0] != "v2" or not rec[2] or not rec[4]:
+        return False
+    group, weight = rec[1], rec[3]
+    wq, ws = gemm._payload("v2", weight)
+    n, k = wq.shape
+    h = build_convrot_hadamard(group, device = wq.device, dtype = torch.float32)
+    p = plan(a.float(), b.float(), ws.float(), h)
+    if p is None:
+        return False
+    if wq.stride(0) == k + p.columns:  # another strength, same columns
+        wide = wq.as_strided((n, k + p.columns), (k + p.columns, 1))
+    else:
+        try:
+            wide = torch.empty((n, k + p.columns), device = wq.device, dtype = torch.int8)
+        except torch.OutOfMemoryError:  # no room for a second copy of one layer
+            return False
+        wide[:, :k] = wq
+        weight.qdata = wide[:, :k]
+    wide[:, k:] = p.codes
+    p.codes, p.wide = None, wide
+    gemm._CUT_WIDE[n, k + p.columns] = k
+    if wq.is_cuda:  # checks its kernel now, not inside a render
+        widened(torch.zeros((16, k), device = wq.device, dtype = torch.int8), p)
+    linear.__dict__[WIDE] = p
+    return True
+
+
+def installed(linear: Any) -> Any:
+    return linear.__dict__.get(WIDE)
