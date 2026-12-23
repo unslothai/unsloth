@@ -50,7 +50,7 @@ class _Server:
         slow_chunk_start = None,
         redirect_to = None,
         connection_bps = None,
-        first_head_bps = None,
+        first_bps = None,
         first_wait = 0,
     ):
         self.payload = payload
@@ -58,7 +58,7 @@ class _Server:
         self.slow_chunk_start = slow_chunk_start
         self.redirect_to = redirect_to
         self.connection_bps = connection_bps
-        self.first_head_bps = first_head_bps
+        self.first_bps = first_bps or {}
         self.first_wait = first_wait
         self.events: list[tuple[str, int]] = []
         self.requests: list[tuple[str, str, object, bool]] = []
@@ -106,8 +106,8 @@ class _Server:
                         outer.events.append(("end", start))
                 if outer.connection_bps:
                     bps = outer.connection_bps
-                    if outer.first_head_bps and ("start", start) not in outer.events and not start:
-                        bps = outer.first_head_bps
+                    if ("start", start) not in outer.events:
+                        bps = outer.first_bps.get(start, bps)
                     outer.events.append(("start", start))
                     began = time.monotonic()
                     for sent in range(0, len(body), 32 * 1024):
@@ -234,7 +234,7 @@ def test_a_tiny_last_chunk_does_not_hide_a_slow_first_one(patched, monkeypatch):
     monkeypatch.setattr(parallel_http, "CHUNK", chunk)
     monkeypatch.setattr(parallel_http, "HEDGE_AFTER", 1.0)
     payload = os.urandom(4 * chunk + 1)
-    server = _Server(payload, connection_bps = 1 << 20, first_head_bps = 320 << 10)
+    server = _Server(payload, connection_bps = 1 << 20, first_bps = {0: 320 << 10})
     handle = io.BytesIO()
     try:
         patched(server.url, handle, headers = {}, expected_size = len(payload))
@@ -243,6 +243,22 @@ def test_a_tiny_last_chunk_does_not_hide_a_slow_first_one(patched, monkeypatch):
     assert handle.getvalue() == payload
     raced = server.events.index(("start", 0), server.events.index(("start", 0)) + 1)
     assert ("end", chunk) not in server.events[:raced]
+
+
+def test_a_slow_chunk_is_raced_after_the_line_speeds_up(patched, monkeypatch):
+    chunk = 3 << 20
+    monkeypatch.setattr(parallel_http, "CHUNK", chunk)
+    monkeypatch.setattr(parallel_http, "HEDGE_AFTER", 1.0)
+    payload = os.urandom(12 * chunk)
+    slow = {k * chunk: 1 << 20 for k in range(8)} | {8 * chunk: 800 << 10}
+    server = _Server(payload, connection_bps = 2 << 20, first_bps = slow)
+    handle = io.BytesIO()
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(payload))
+    finally:
+        server.close()
+    assert handle.getvalue() == payload
+    assert server.events.count(("start", 8 * chunk)) > 1
 
 
 def test_server_without_range_falls_back_to_the_stock_writer(patched):

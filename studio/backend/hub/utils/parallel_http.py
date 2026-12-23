@@ -347,14 +347,16 @@ def _parallel(
         return i
 
     def peer_speed(j, now):
-        # Finished chunks first: once the window is full, the lagging chunk can be the only one in flight.
-        peers = speeds or [
-            received.get(k, 0) / max(now - attempt_at[k], 0.001)
+        # The faster of finished and live chunks: the lagging one can be the only one in flight, and
+        # finished ones are stale once the line speeds up.
+        live = [
+            received.get(k, 0) / age
             for k, count in inflight.items()
-            if count and k != j
+            if count and k != j and (age := now - attempt_at[k]) > HEDGE_AFTER / 2
         ]
+        speed = max((statistics.median(s) for s in (speeds, live) if s), default = 0)
         # Nothing arriving anywhere says nothing about the line, so the head is raced as before.
-        return (statistics.median(peers) if peers else 0) or HEDGE_BPS / HEDGE_SHARE
+        return speed or HEDGE_BPS / HEDGE_SHARE
 
     def lagging(j, now):
         if j in done or inflight.get(j, 0) >= MAX_HEAD_FETCHERS:
