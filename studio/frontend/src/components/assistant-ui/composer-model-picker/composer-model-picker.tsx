@@ -2985,7 +2985,8 @@ export function ComposerModelPicker({
       }
       const list = local ? loraModels : cachedRefresh;
       const last = quantReads.current.get(row.key);
-      if (last && last.list === list) {
+      // Null while a rescan is pending: its answer, not this moment, is when to read again.
+      if (last && (last.list === list || list === null)) {
         return [];
       }
       const read: QuantRead = { list, local, at: Date.now(), failed: false };

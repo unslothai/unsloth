@@ -522,6 +522,7 @@ test("quants are read once per refresh, reread on reopen when stale or failed, a
     { key: "export", kind: "localGguf" },
     { key: "repo", kind: "gguf" },
   ];
+  let cachedRefresh: number | null = 1;
   const show = async (open: boolean) => {
     let ref = 0;
     let effect = 0;
@@ -529,7 +530,7 @@ test("quants are read once per refresh, reread on reopen when stale or failed, a
       open,
       prefetch: false,
       rows,
-      cachedRefresh: 1,
+      cachedRefresh,
       loraModels,
       INVENTORY_FRESHNESS_WINDOW_MS: 30_000,
       QUANT_READ_CHUNK: 64,
@@ -608,6 +609,14 @@ test("quants are read once per refresh, reread on reopen when stale or failed, a
   answer = ["Q6"];
   await show(true);
   assert.deepEqual(shown.get("export"), ["Q6"]);
+
+  // A download or delete clears the refresh time until the rescan lands: one read, not two.
+  requested.length = 0;
+  cachedRefresh = null;
+  await show(true);
+  cachedRefresh = 2;
+  await show(true);
+  assert.deepEqual(requested, [["repo"]]);
 });
 
 test("resident rows key, pick and eject by their serving checkpoint", () => {
