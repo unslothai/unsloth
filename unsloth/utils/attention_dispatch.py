@@ -193,7 +193,9 @@ def _rocm_chunked_math_sdpa(sdpa, args, kwargs):
             call,
         )
         if recompute:
-            outs.append(torch.utils.checkpoint.checkpoint(_math_sdpa_rows, *part, use_reentrant = False))
+            outs.append(
+                torch.utils.checkpoint.checkpoint(_math_sdpa_rows, *part, use_reentrant = False)
+            )
         else:
             outs.append(_sdpa_rows(*part))
     return torch.cat(outs, dim = -2)
