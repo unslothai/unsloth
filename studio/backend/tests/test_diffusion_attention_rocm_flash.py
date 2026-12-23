@@ -23,6 +23,7 @@ except Exception:  # noqa: BLE001
     pass
 
 _REAL_TOOLCHAIN_KEY = att._rocm_flash_toolchain_key
+_REAL_CHECK_CONTEXT = att._rocm_flash_check_context
 _REAL_PROBE_FITS = att._rocm_flash_probe_fits
 _REAL_GUARD = att._install_rocm_flash_dispatch_guard
 
@@ -34,6 +35,9 @@ def _clean(monkeypatch, tmp_path):
     monkeypatch.setattr(att, "_rocm_flash_toolchain_key", lambda device: "tc-A", raising = False)
     monkeypatch.setattr(
         att, "_indexed_cuda_device", lambda d: "cuda:0" if d == "cuda" else d, raising = False
+    )
+    monkeypatch.setattr(
+        att, "_rocm_flash_check_context", lambda device, dtype: "ctx-A", raising = False
     )
     monkeypatch.setattr(att, "_cuda_capability", lambda: (9, 0))
     monkeypatch.setattr(att, "_INSTALL_ATTEMPTED", set())
@@ -115,6 +119,124 @@ def test_rocm_unaskable_check_is_native_and_not_cached(monkeypatch):
     monkeypatch.setattr(att, "_run_rocm_flash_probe", boom)
     assert select_attention_backend(_target(), "flash", speed_active = True) is None
     assert att._ROCM_FLASH_PROBE_CACHE == {}
+
+
+def test_rocm_check_that_passed_is_not_run_at_the_next_start(monkeypatch):
+    _rocm(monkeypatch)
+    ran, answer = [], [False]
+    monkeypatch.setattr(
+        att, "_run_rocm_flash_probe", lambda device, dtype: ran.append(str(dtype)) or answer[0]
+    )
+
+    def next_start(toolchain = "tc-A", dtype = "torch.bfloat16"):
+        monkeypatch.setattr(att, "_ROCM_FLASH_PROBE_CACHE", {})
+        monkeypatch.setattr(att, "_rocm_flash_toolchain_key", lambda device: toolchain)
+        ran.clear()
+        return att._rocm_flash_attn_runs(_target(dtype = dtype)), len(ran)
+
+    assert next_start() == (False, 1)
+    answer[0] = True
+    assert next_start() == (True, 1)  # a failure was not stored
+    answer[0] = False
+    assert next_start() == (True, 0)
+    assert next_start(dtype = "torch.float16") == (False, 1)
+    assert next_start(toolchain = "tc-B") == (
+        False,
+        1,
+    )  # another driver, torch, card or flash_attn build
+    assert next_start(toolchain = None) == (False, 1)
+
+
+@pytest.mark.parametrize("damage", ["", "tc-A", "tc-A|ctx-", "tc-A|ctx-A\n{}", b"\xff\xfe\x00"])
+def test_rocm_damaged_note_is_a_fresh_check(monkeypatch, damage):
+    calls = _rocm(monkeypatch)
+    assert att._rocm_flash_attn_runs(_target())
+    path, content = att._rocm_flash_runs_note("cuda:0", "torch.bfloat16")
+    with open(path, "wb") as f:
+        f.write(damage if isinstance(damage, bytes) else damage.encode())
+    monkeypatch.setattr(att, "_ROCM_FLASH_PROBE_CACHE", {})
+    assert att._rocm_flash_attn_runs(_target()) and len(calls) == 2
+    with open(path, encoding = "utf-8") as f:
+        assert f.read() == content
+
+
+def test_rocm_note_survives_servers_starting_at_once(tmp_path):
+    import threading
+
+    path, content = str(tmp_path / "d" / "runs.json"), "tc|" + "x" * 200_000
+    torn, stop = [], threading.Event()
+
+    def read():
+        while not stop.is_set():
+            if os.path.exists(path) and not att._rocm_flash_known_to_run(path, content):
+                torn.append(1)
+
+    reader = threading.Thread(target = read)
+    writers = [
+        threading.Thread(
+            target = lambda: [att._note_rocm_flash_runs(path, content) for _ in range(20)]
+        )
+        for _ in range(4)
+    ]
+    reader.start()
+    for w in writers:
+        w.start()
+    for w in writers:
+        w.join()
+    stop.set()
+    reader.join()
+    assert att._rocm_flash_known_to_run(path, content)
+    assert os.name == "nt" or not torn
+    assert os.listdir(tmp_path / "d") == ["runs.json"]
+
+
+def test_rocm_note_covers_the_check_the_card_and_the_overrides(monkeypatch):
+    import platform
+
+    torch = pytest.importorskip("torch")
+    props = types.SimpleNamespace(uuid = "u1", pci_domain_id = 0, pci_bus_id = 3)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: props)
+    monkeypatch.setattr(att.os.path, "exists", lambda path: False)
+    monkeypatch.setattr(att.os, "name", "posix")
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "11.0.0")
+
+    def context():
+        return _REAL_CHECK_CONTEXT("cuda:0", "torch.bfloat16")
+
+    seen = [context()]
+    assert context() == seen[0]
+    props.uuid = "u2"
+    seen.append(context())
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
+    seen.append(context())
+    monkeypatch.setattr(platform, "release", lambda: "7.0.0-next")
+    seen.append(context())
+    monkeypatch.setattr(att, "_ROCM_FLASH_PROBE_TOL", 1e-3)
+    seen.append(context())
+    monkeypatch.setattr(att, "_run_rocm_flash_probe", lambda device, dtype: True)
+    seen.append(context())
+    assert None not in seen and len(set(seen)) == len(seen)
+    monkeypatch.setattr(att.os.path, "exists", lambda path: path == "/dev/dxg")
+    assert context() is None
+
+
+def test_rocm_unidentifiable_card_stores_nothing(monkeypatch, tmp_path):
+    calls = _rocm(monkeypatch)
+    for context in (lambda *a: None, lambda *a: 1 / 0):
+        monkeypatch.setattr(att, "_rocm_flash_check_context", context)
+        monkeypatch.setattr(att, "_ROCM_FLASH_PROBE_CACHE", {})
+        assert att._rocm_flash_attn_runs(_target())
+    assert len(calls) == 2 and not (tmp_path / "rocm_flash").exists()
+
+
+@pytest.mark.parametrize("nvidia", [True, False])
+def test_only_rocm_reads_or_writes_the_note(monkeypatch, nvidia):
+    monkeypatch.setattr(att, "_is_cuda_nvidia", lambda target: nvidia)
+    monkeypatch.setattr(att, "_is_cuda_rocm", lambda target: False)
+    monkeypatch.setattr(att, "_rocm_flash_runs_note", lambda *a: pytest.fail("read the note"))
+    for device in ("cuda", "mps", "cpu"):
+        for alias in ("auto", "flash"):
+            select_attention_backend(_target(device), alias, speed_active = True)
 
 
 def test_rocm_auto_is_a_timed_candidate_not_flash(monkeypatch):

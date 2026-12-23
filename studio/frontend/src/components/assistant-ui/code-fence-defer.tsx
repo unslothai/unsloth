@@ -51,6 +51,7 @@ import {
   needsHighlightBatches,
   retainHighlightProgress,
 } from "./fence-highlight-progress";
+import { parkOffscreenScroller, useOffscreenCodeScroller } from "./offscreen-code-scroller";
 import { unslothDarkTheme, unslothLightTheme } from "./code-themes";
 import { installTokenClasses, tokenClassesFor } from "./fence-token-classes";
 import {
@@ -213,6 +214,7 @@ function FenceShell({
         className="overflow-x-auto rounded-md border border-border bg-background p-4 text-sm"
         data-language={language ?? undefined}
         data-streamdown="code-block-body"
+        ref={parkOffscreenScroller}
       >
         <pre>
           <code>{plain ? <PlainFenceText source={source} /> : shellBody(source)}</code>
@@ -805,6 +807,13 @@ const tokenStyle = (
   return { style, hasBackground };
 };
 
+export const lineForeground = (
+  foreground: ReturnType<typeof fenceLineForeground>,
+): { className?: string; style?: CSSProperties } =>
+  foreground
+    ? styledSpan(TOKEN_CLASS, { "--sdm-c": foreground.light, "--shiki-dark": foreground.dark })
+    : {};
+
 /** One line of a fence; `line` is never mutated after commit, so the shallow memo holds. */
 export const FenceLine = memo(function FenceLine({
   line,
@@ -852,16 +861,16 @@ export const FenceLine = memo(function FenceLine({
   );
 });
 
-const FenceTokenChunk = memo(function FenceTokenChunk({
+export const FenceTokenChunk = memo(function FenceTokenChunk({
   tokens,
   foreground,
   start,
-  highlighted,
+  highlighted = Number.POSITIVE_INFINITY,
 }: {
   tokens: readonly FenceToken[];
   foreground: ReturnType<typeof fenceLineForeground>;
   start: number;
-  highlighted: number;
+  highlighted?: number;
 }) {
   return <>{(highlighted >= tokens.length ? tokens : tokens.slice(0, highlighted)).map((token, index) => {
     if (foreground?.inherited[start + index]) return token.content;
@@ -1901,6 +1910,7 @@ export const FenceBody = memo(function FenceBody({
     tokens, isIncomplete, windowing, language, source, code, frame, surface, offscreenPlain,
   );
   usePinnedWhileStreaming(surface, isIncomplete, tokens, language, source);
+  useOffscreenCodeScroller(surface, !!tokens?.length);
   const languageClass = language === null ? null : `language-${language}`;
 
   const rootStyle = useMemo(() => {

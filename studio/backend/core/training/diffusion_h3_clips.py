@@ -15,6 +15,7 @@ from core.training.diffusion_caption_files import (
     find_caption_sidecar,
     metadata_caption_files,
 )
+from utils.audio_resampler import AudioResampler
 from utils.paths.path_utils import drop_appledouble_metadata
 
 # Mirrored from diffusers.modular_pipelines.minimax_h3 because the trainer cannot import it; asserted against the live components so a move is caught.
@@ -211,6 +212,7 @@ def decode_clip(
     from PIL import Image
 
     from core.inference.video_color import sdr_image, tagged_rgb_kwargs
+    from core.inference.video_frames import square_pixels
 
     target_samples = h3_audio_sample_count(num_frames)
     with av.open(str(path)) as container:
@@ -241,6 +243,7 @@ def decode_clip(
             if int(next_target * source_fps / H3_FPS) > source_index:
                 continue
             image = frame.to_image(**tagged_rgb_kwargs(frame)).convert("RGB")
+            image = square_pixels(image, stream)
             # Before the crop: the canvas is in display orientation.
             image = apply_display_rotation(image, display_rotation_degrees(frame, stream), Image)
             image = sdr_image(_cover_resize(image, width, height, Image), stream)
@@ -332,7 +335,7 @@ def _cover_resize(image: Any, width: int, height: int, Image: Any) -> Any:
 
 def _decode_clip_audio(path: Any, target_samples: int, av: Any, np: Any) -> Any:
     """Pads a short audio tail only up to _MAX_AUDIO_PAD_FRACTION, so the target is not mostly silence."""
-    resampler = av.AudioResampler(format = "flt", layout = "stereo", rate = H3_AUDIO_SAMPLING_RATE)
+    resampler = AudioResampler(av, format = "flt", layout = "stereo", rate = H3_AUDIO_SAMPLING_RATE)
     chunks = []
     have = 0
     from core.inference.audio_inputs import default_audio_stream

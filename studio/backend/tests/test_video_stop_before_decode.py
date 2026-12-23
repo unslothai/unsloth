@@ -35,6 +35,8 @@ def _switch(monkeypatch, enabled):
         monkeypatch.delenv(_ENV, raising = False)
     else:
         monkeypatch.setenv(_ENV, "0")
+        # Its checks inside the decode would end the render before the soundtrack.
+        monkeypatch.setenv("UNSLOTH_VIDEO_STOP", "0")
 
 
 def _count_decodes(

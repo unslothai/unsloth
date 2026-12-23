@@ -823,6 +823,7 @@ class TestEmbedLlamaServerPinsTheGatedGpus:
     def test_the_launch_env_masks_the_child_to_them(self, monkeypatch):
         self._probes(monkeypatch, gated = [(1, 24000)], everything = [(0, 60000), (1, 24000)])
         calls = self._spy_visibility(monkeypatch)
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
         from core.rag.embed_llama_server import LlamaServerBackend
 
         env = LlamaServerBackend()._build_env("/fake/llama-server", use_gpu = True)

@@ -48,7 +48,7 @@ test("sending waits for a running rewrite", () => {
   );
   const guard = submit.indexOf("usePromptEnhanceRun.getState().running");
   assert.ok(guard > 0 && guard < submit.indexOf("if (isResearchActive)"));
-  assert.match(THREAD, /hasPendingAttachments \|\|\n\s+enhanceRunning;/);
+  assert.match(THREAD, /isComposing \|\|\n\s+enhanceRunning;/);
 });
 
 test("dictation waits for a running rewrite", () => {
@@ -175,8 +175,9 @@ test("a long local draft leaves the budget to the window, not its length", () =>
   const SRC_ENHANCE = readSrc("features/chat/prompt-enhance.ts");
   assert.match(
     SRC_ENHANCE,
-    /max_tokens: enhanceMaxTokens\(windowSized, base\.max_tokens, draft\.length\),/,
+    /max_tokens: enhanceMaxTokens\(windowSized, base\.max_tokens, length\),/,
   );
+  assert.match(SRC_ENHANCE, /<\/draft>`,\n    draft\.length,/);
   assert.match(SRC_ENHANCE, /windowSized: Boolean\(status\.is_gguf\)/);
   assert.match(SRC_ENHANCE, /return \{ model: picked, windowSized: false \}/);
   assert.equal(enhanceMaxTokens(true, 24, 8000), undefined);

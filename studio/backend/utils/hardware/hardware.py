@@ -2432,9 +2432,30 @@ def _video_capability_verdict() -> dict:
     }
 
 
+_COLLECT_LOCK = threading.RLock()
+_COLLECT_WAIT_S = 5.0
+
+
+def _collect_garbage() -> None:
+    """One full collection. CPython skips the call while another thread collects, and what this thread just let go of
+    then stayed: such a call waits and runs its own. Bounded, as that collection may run finalizers that need a lock
+    this thread holds."""
+    locked = _COLLECT_LOCK.acquire(timeout = _COLLECT_WAIT_S)
+    try:
+        for _ in range(400):
+            before = gc.get_stats()[2]["collections"]
+            gc.collect()
+            if gc.get_stats()[2]["collections"] != before:
+                return
+            time.sleep(0.005)
+    finally:
+        if locked:
+            _COLLECT_LOCK.release()
+
+
 def clear_gpu_cache():
     """Clear GPU memory cache for the current device. Safe on any platform: no-ops gracefully."""
-    gc.collect()
+    _collect_garbage()
 
     device = get_device()
 
@@ -3415,7 +3436,7 @@ def _torch_get_device_inventory(device_indices: list[int]) -> list[Dict[str, Any
 
 
 def _torch_get_per_device_info(device_indices: list[int]) -> list[Dict[str, Any]]:
-    """Per-GPU name, total VRAM and used VRAM from torch. Creates a driver context on CUDA/HIP, so call it only when live occupancy is consumed. ``used_gb`` is None on Windows ROCm when the driver reports free == total: that 0 means unknown, not empty, and this is the DISPLAY path, where unknown is right and a pessimistic ceiling is not."""
+    """Per-GPU name, total VRAM and used VRAM from torch. Creates a driver context on HIP, so call it only when occupancy is used. ``used_gb`` is None on Windows ROCm when free == total: that 0 is unknown, not idle."""
     mod, _ = _torch_get_device_module()
     if mod is None:
         return []
@@ -3423,6 +3444,13 @@ def _torch_get_per_device_info(device_indices: list[int]) -> list[Dict[str, Any]
     device = get_device()
     # free==total is a Windows-ROCm-only quirk.
     _win_rocm = rocm_windows_free_is_untrusted()
+    cuda_memory: dict[int, tuple[int, int]] = {}
+    if device == DeviceType.CUDA and not IS_ROCM and hasattr(mod, "mem_get_info"):
+        try:
+            from . import nvidia
+            cuda_memory = nvidia.cuda_memory_by_ordinal(int(mod.device_count()))
+        except Exception as e:
+            logger.debug("CUDA memory child failed: %s", e)
     devices = []
     for ordinal, phys_idx in enumerate(device_indices):
         try:
@@ -3433,7 +3461,7 @@ def _torch_get_per_device_info(device_indices: list[int]) -> list[Dict[str, Any]
             # Prefer mem_get_info (system-wide) so auto-select sees other consumers.
             if hasattr(mod, "mem_get_info"):
                 try:
-                    free_bytes, total_bytes = mod.mem_get_info(ordinal)
+                    free_bytes, total_bytes = cuda_memory.get(ordinal) or mod.mem_get_info(ordinal)
                     used_bytes = total_bytes - free_bytes
                 except Exception as e:
                     if device != DeviceType.XPU:

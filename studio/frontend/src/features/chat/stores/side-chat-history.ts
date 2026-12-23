@@ -12,6 +12,7 @@ export type SideChatSession = {
   id: string;
   chat: string;
   title: string;
+  customTitle?: string | null;
   updatedAt: number;
   repo: unknown;
   temporary?: boolean;
@@ -57,18 +58,10 @@ export function mergeSideChats(
 // Per window, like the tabs.
 const OPEN_KEY = "unsloth_side_chat_tabs";
 
-function sessionStore(): Storage | null {
-  try {
-    return globalThis.sessionStorage ?? null;
-  } catch {
-    return null;
-  }
-}
-
 function readOpen(): Record<string, string> {
   try {
     const parsed: unknown = JSON.parse(
-      sessionStore()?.getItem(OPEN_KEY) ?? "{}",
+      globalThis.sessionStorage?.getItem(OPEN_KEY) ?? "{}",
     );
     return parsed && typeof parsed === "object"
       ? (parsed as Record<string, string>)
@@ -115,7 +108,7 @@ globalThis.addEventListener?.("storage", (event) => {
 useSideChatHistory.subscribe((state, previous) => {
   if (state.open === previous.open) return;
   try {
-    sessionStore()?.setItem(OPEN_KEY, JSON.stringify(state.open));
+    globalThis.sessionStorage?.setItem(OPEN_KEY, JSON.stringify(state.open));
   } catch {
   }
 });
@@ -185,6 +178,27 @@ export function adoptSideChats(from: string, to: string): void {
       session.chat === from ? { ...session, chat: to } : session,
     ),
   }));
+}
+
+export function deleteSideChat(id: string): () => void {
+  const gone = useSideChatHistory
+    .getState()
+    .sessions.find((session) => session.id === id);
+  useSideChatHistory.setState((state) => ({
+    sessions: state.sessions.filter((session) => session.id !== id),
+  }));
+  return () => {
+    if (!gone) return;
+    useSideChatHistory.setState((state) =>
+      state.sessions.some((session) => session.id === id)
+        ? state
+        : {
+            sessions: [...state.sessions, gone].sort(
+              (a, b) => b.updatedAt - a.updatedAt,
+            ),
+          },
+    );
+  };
 }
 
 export function forgetSideChats(chat: string): void {

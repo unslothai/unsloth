@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import os
+import sys
 import threading
 import types
 from functools import lru_cache, partial
@@ -4457,6 +4458,8 @@ def _rdna_shared(x: Any, linears: tuple) -> Optional[list]:
         d = m.__dict__
         if "_diffusers_hook" in d or "_hf_hook" in d:
             return None
+        if m.weight_q.device != x.device:
+            return None
     from . import diffusion_native_w8a8_rdna as rdna
 
     # [..., K] in, [..., N] out: no reshape around the ops (a compiled reshape fed them an unbound size symbol)
@@ -5284,6 +5287,7 @@ def _unlisted_probe_jobs(index: int, cap: tuple) -> list:
 # card index -> the early warm-up thread, and once it ran: (rotq, producer, gemm jobs, launches, gelu)
 _EARLY_PREWARM: dict = {}
 _EARLY_DONE: dict = {}
+_EARLY_STOP: dict = {}  # card -> Event a Stop sets: the ROCm builds not started yet are skipped
 _EARLY_LOCK = threading.Lock()
 
 
@@ -5330,6 +5334,7 @@ def start_early_probe_prewarm(
     producer: bool,
     logger: Any = None,
     gelu: bool = False,
+    attention: Optional[tuple] = None,
 ) -> bool:
     """Run ``_prewarm_probes``' compiles in a thread during the disk-bound load (saved 10-14 s on a new L4).
 
@@ -5342,7 +5347,7 @@ def start_early_probe_prewarm(
         import torch
 
         if is_rocm_torch(torch):
-            return torch.cuda.is_available() and _start_rdna_parity_prewarm(index)
+            return torch.cuda.is_available() and _start_rdna_parity_prewarm(index, attention)
         if int8_gemm_mode() == "off":
             return False
         from .diffusion_convrot_quant import verdict_file_present
@@ -5376,21 +5381,42 @@ def start_early_probe_prewarm(
         return False
 
 
-def _rdna_parity_run(index: int) -> None:
+def _rdna_parity_run(
+    index: int,
+    attention: Optional[tuple] = None,
+    stop: Any = None,
+) -> None:
+    builds = None
     try:
         import torch
 
-        from .diffusion_native_w8a8_rdna import prepare
+        from .diffusion_native_w8a8_rdna import first_start, prepare
 
-        prepare(torch.device("cuda", int(index)))
-        _EARLY_DONE[index] = ("rdna_parity",)
+        device = torch.device("cuda", int(index))
+        if attention is not None and first_start(device):
+            from .diffusion_int8_attention import prebuild_check_kernels
+            builds = threading.Thread(
+                target = prebuild_check_kernels,
+                args = (index, *attention, stop),
+                name = "unsloth-int8-attention-early",
+                daemon = True,
+            )
+            builds.start()
+        prepare(device, stop)
+        if stop is None or not stop.is_set():
+            _EARLY_DONE[index] = ("rdna_parity",)
     except Exception:  # noqa: BLE001
         pass
+    finally:
+        # joined with this thread, so no timed check runs beside a build
+        if builds is not None and builds.ident is not None:
+            builds.join()
 
 
-def _start_rdna_parity_prewarm(index: int) -> bool:
+def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) -> bool:
     """ROCm RDNA: ``diffusion_native_w8a8_rdna.prepare`` (cold Triton compiles) beside the load's reads; its lock
-    makes the load's own call wait for it. Never raises."""
+    makes the load's own call wait for it. ``attention`` = (heads, head dim) of a DiT whose INT8 attention check
+    follows: its kernels are built beside it on a first start. Never raises."""
     try:
         from .diffusion_native_w8a8_rdna import rdna_triton_disabled
 
@@ -5399,9 +5425,10 @@ def _start_rdna_parity_prewarm(index: int) -> bool:
         with _EARLY_LOCK:
             if index in _EARLY_PREWARM or index in _EARLY_DONE:
                 return False
+            stop = threading.Event()
             thread = threading.Thread(
                 target = _rdna_parity_run,
-                args = (index,),
+                args = (index, attention, stop),
                 name = "unsloth-rdna-parity-early",
                 daemon = True,
             )
@@ -5410,13 +5437,25 @@ def _start_rdna_parity_prewarm(index: int) -> bool:
             except Exception:  # noqa: BLE001
                 return False
             _EARLY_PREWARM[index] = thread
+            _EARLY_STOP[index] = stop
         return True
     except Exception:  # noqa: BLE001
         return False
 
 
+def stop_early_probe_prewarm() -> None:
+    """A Stop: skip the ROCm builds that have not started, then join. A later load builds what is missing."""
+    with _EARLY_LOCK:
+        for stop in _EARLY_STOP.values():
+            stop.set()
+    join_early_probe_prewarm()
+
+
 def join_early_probe_prewarm(index: Optional[int] = None) -> None:
     """Wait for card ``index``'s early warm-up (all when None). No-op under tracing / graph capture. Never raises."""
+    native = sys.modules.get(f"{__package__}.diffusion_native_w8a8_cuda")
+    if native is not None:
+        native.join_prebuild(index)
     with _EARLY_LOCK:
         if not _EARLY_PREWARM:
             return  # nothing started: no torch import, no CUDA query
@@ -5436,7 +5475,9 @@ def join_early_probe_prewarm(index: Optional[int] = None) -> None:
         for i, thread in items:
             thread.join()
             with _EARLY_LOCK:
-                _EARLY_PREWARM.pop(i, None)
+                if _EARLY_PREWARM.get(i) is thread:
+                    del _EARLY_PREWARM[i]
+                    _EARLY_STOP.pop(i, None)
     except Exception:  # noqa: BLE001
         pass
 

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { normalizeTypedNumber } from "../../../lib/typed-number.ts";
+
 /** Shift override (core/inference/diffusion_flow_shift.py): sd3 one shift; flux base/max shift. */
 export interface ShiftControl {
   node: "sd3" | "flux";
@@ -23,7 +25,7 @@ export const SHIFT_MAX = 100;
 function parse(text: string, min: number, exclusiveMin: boolean): number | undefined {
   const trimmed = text.trim();
   if (!trimmed) return undefined;
-  const value = Number(trimmed);
+  const value = Number(normalizeTypedNumber(trimmed));
   if (!Number.isFinite(value) || value > SHIFT_MAX) return undefined;
   if (exclusiveMin ? value <= min : value < min) return undefined;
   return value;
