@@ -413,6 +413,7 @@ from .stop_pacing import record_device_event as _record_device_event
 from .stop_pacing import StopRequested, stop_before_calls
 from .video_encode import encode_x264
 from .video_nvenc import encode_nvenc, nvenc_gpu, nvenc_requested
+from .windows_free_pages import make_room_for_load
 from .video_stream_encode import (
     claim_stream,
     offer_stream,
@@ -14459,6 +14460,7 @@ class VideoBackend:
 
         # Unified memory has no offload: oversize is an OS kill; refuse after eviction, before weights load.
         raise_on_unified_memory_shortfall(plan, family = getattr(fam, "name", None), logger = logger)
+        make_room_for_load(plan, target.torch_device, (repo_id, base), logger)
 
         # A first start compiles its INT8 check kernels beside the encoder start and the file reads below.
         if (
@@ -16691,6 +16693,7 @@ class VideoBackend:
         device_memory: Optional[DeviceMemory] = None,
         pipe: Any = None,
         te_in_memory: bool = False,
+        before_load: bool = False,
     ) -> bool:
         """Refuse H3 modular loads that cannot fit unified memory; best-effort, skipped if no table/device.
 
@@ -16753,6 +16756,8 @@ class VideoBackend:
             # The least this load can hold, so also the number a refusal names.
             plan = _plan(transformer_gb + H3_TE_FILE_STREAM_GB + min(vae_gb, H3_VAE_BUILT_GB))
         raise_on_unified_memory_shortfall(plan, family = family, logger = logger)
+        if before_load:
+            make_room_for_load(plan, target.torch_device, (fam.base_repo,), logger)
         return bool(from_file)
 
     def _load_h3_modular_pipeline(
@@ -16947,6 +16952,7 @@ class VideoBackend:
             te_scheme = te_scheme,
             device_memory = preseed_memory,
             pipe = pipe,
+            before_load = True,
         )
         if comfy_scan is not None:
             from .video_minimax_h3_comfy import load_h3_comfy_transformer

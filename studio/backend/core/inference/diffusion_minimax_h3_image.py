@@ -40,6 +40,7 @@ from loggers import get_logger
 
 from . import diffusion_minimax_h3_image_batch as h3_batch
 from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
+from .windows_free_pages import make_room_for_load
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .stop_pacing import image_stop_enabled, stop_before_calls
 
@@ -8372,6 +8373,9 @@ def load_minimax_h3_image_pipeline(
     if text_encoder is None and rdna_reason is None:
         from .diffusion_minimax_h3_image_cards import plan_with_encoder_card
         plan = plan_with_encoder_card(plan, te_gb_for(te_scheme), plan_args, device)
+    make_room_for_load(
+        (plan.dit_gb + plan.te_gb + plan.vae_gb) * 1e9 / 2**20, device, (repo_id,), logger
+    )
     logger.info(
         "diffusion.minimax_h3_image: dit=%s (%s) te=%s placement=%s reasons=%s",
         scheme or "bf16",
