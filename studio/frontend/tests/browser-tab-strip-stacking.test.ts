@@ -23,7 +23,7 @@ test("no query container wraps the browser tab strip, so it stays above the macO
 // Not the section (a stacking context) nor a pseudo-element (macOS native pages cut holes only through elements).
 test("the browser's glass frosts the tab strip and panel body, never the section", () => {
   const css = readSrc("index.css").replace(/\/\*[\s\S]*?\*\//g, "");
-  const rules = [...css.matchAll(/([^{}]*\[data-slot="browser-panel"\][^{}]*)\{([^}]*)\}/g)];
+  const rules = [...css.matchAll(/(?<![^{}])([^{}]*\[data-slot="browser-panel"\][^{}]*)\{([^}]*)\}/g)];
   const frosted = rules.filter(([, , body]) => /backdrop-filter/.test(body));
   assert.ok(frosted.length > 0);
   for (const [, selector] of frosted) {
