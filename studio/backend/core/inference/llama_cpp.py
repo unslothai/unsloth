@@ -26472,6 +26472,12 @@ class LlamaCppBackend:
             # Windows ROCm over-reports free on discrete cards too; cap against this process's allocator.
             from utils.hardware import trusted_mem_get_info
 
+            # torch's own reading would keep about 600 MiB of every NVIDIA card in Studio until it exits.
+            cuda_memory = {}
+            if not LlamaCppBackend._torch_is_rocm(torch):
+                from utils.hardware import nvidia
+                cuda_memory = nvidia.cuda_memory_by_ordinal(torch.cuda.device_count())
+
             for ordinal in range(torch.cuda.device_count()):
                 idx = (
                     physical_ids[ordinal]
@@ -26481,7 +26487,9 @@ class LlamaCppBackend:
                 if not arch_keeps(idx):
                     continue
                 try:
-                    free_bytes, total_bytes = trusted_mem_get_info(ordinal)
+                    free_bytes, total_bytes = cuda_memory.get(ordinal) or trusted_mem_get_info(
+                        ordinal
+                    )
                 except Exception as e:
                     _TORCH_GPU_READ_FAILED.set(True)
                     logger.warning(

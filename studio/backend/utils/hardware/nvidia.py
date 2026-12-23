@@ -881,7 +881,7 @@ for ordinal in range(count.value):
 
 
 # Read in a child: this process must never hold a CUDA context.
-_CUDA_FREE_MIB_SCRIPT = r"""
+_CUDA_MEMORY_SCRIPT = r"""
 import ctypes, sys
 try:
     lib = ctypes.WinDLL("nvcuda.dll") if sys.platform == "win32" else ctypes.CDLL("libcuda.so.1")
@@ -905,20 +905,21 @@ for ordinal in range(count.value):
         continue
     ok = lib.cuCtxSetCurrent(ctx) == 0 and mem_info(ctypes.byref(free), ctypes.byref(total)) == 0
     lib.cuDevicePrimaryCtxRelease(dev)
-    print(free.value // (1024 * 1024) if ok else "ERR")
+    print(*((free.value, total.value) if ok else ("ERR",)))
 """
 
 
-def get_cuda_free_mib() -> Optional[list[Optional[int]]]:
-    """CUDA's own free MiB per ordinal (None: no answer), read now in a driver-API child; None if unread.
-    Uncached: free memory moves, so only call it where one launch needs the live figure."""
+def get_cuda_memory() -> Optional[list[Optional[tuple[int, int]]]]:
+    """CUDA's own (free, total) bytes per ordinal (None: no answer), read now in a driver-API child; None if unread.
+    What torch.cuda.mem_get_info answers, without its cost: there the context (about 600 MiB per card) stays in
+    this process until it exits. Uncached: free memory moves."""
     import sys
 
     from utils.child_stdio import utf8_child_env
 
     try:
         child = subprocess.run(
-            [sys.executable, "-c", _CUDA_FREE_MIB_SCRIPT],
+            [sys.executable, "-c", _CUDA_MEMORY_SCRIPT],
             capture_output = True,
             text = True,
             encoding = "utf-8",
@@ -931,10 +932,37 @@ def get_cuda_free_mib() -> Optional[list[Optional[int]]]:
         return None
     if child.returncode != 0:
         return None
-    lines = [line.strip() for line in child.stdout.strip().splitlines()]
-    if not all(line == "ERR" or line.isdigit() for line in lines):
+    memory: list[Optional[tuple[int, int]]] = []
+    for line in child.stdout.strip().splitlines():
+        parts = line.split()
+        if parts == ["ERR"]:
+            memory.append(None)
+        elif len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            memory.append((int(parts[0]), int(parts[1])))
+        else:
+            return None
+    return memory
+
+
+def cuda_memory_by_ordinal(count: int) -> dict[int, tuple[int, int]]:
+    """get_cuda_memory() for torch's ``count`` NVIDIA cards; {} when it is unread or lists other cards.
+    The caller asks torch for the ordinals missing here, so a failed child costs no card its reading."""
+    try:
+        memory = get_cuda_memory()
+    except Exception as e:  # noqa: BLE001 - torch can still answer
+        logger.debug("CUDA memory child failed: %s", e)
+        return {}
+    if memory is None or len(memory) != count:
+        return {}
+    return {o: card for o, card in enumerate(memory) if card is not None and card[1] > 0}
+
+
+def get_cuda_free_mib() -> Optional[list[Optional[int]]]:
+    """The free half of get_cuda_memory() in MiB."""
+    memory = get_cuda_memory()
+    if memory is None:
         return None
-    return [None if line == "ERR" else int(line) for line in lines]
+    return [None if card is None else card[0] // (1024 * 1024) for card in memory]
 
 
 _CUDA_DEVICE_INFO_RETRY_S = 60.0

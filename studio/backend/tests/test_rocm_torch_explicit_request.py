@@ -958,6 +958,8 @@ def test_a_real_card_with_a_declared_arch_is_still_served(stack, monkeypatch):
     monkeypatch.setattr(stack, "_is_wsl", lambda: False)
     monkeypatch.setattr(stack, "_linux_amd_display_device_present", lambda: True)
     monkeypatch.delenv("UNSLOTH_ROCM_TORCH_INSTALLED", raising = False)
+    for mask in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+        monkeypatch.delenv(mask, raising = False)
     monkeypatch.setattr(
         stack,
         "_probe_torch_runtime",
