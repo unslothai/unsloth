@@ -1977,9 +1977,65 @@ def _gemma4_object_arguments(conversations):
     return result if changed else conversations
 
 
+# Names datasets store an assistant turn's reasoning under, in the order transformers >= 5.22 prefers them.
+_REASONING_FIELDS = ("reasoning_content", "thinking", "reasoning")
+
+
+@functools.lru_cache(maxsize = 64)
+def _reasoning_fields_read_by(chat_template):
+    # `message.thinking`, `message["thinking"]` or `message.get("thinking")`, never `enable_thinking` or prose.
+    return tuple(
+        name for name in _REASONING_FIELDS if re.search(rf"""[.'"]{name}\b""", chat_template)
+    )
+
+
+def _has_inline_reasoning(content):
+    if isinstance(content, str):
+        return "</think>" in content
+    return isinstance(content, (list, tuple)) and any(
+        isinstance(part, dict) and "</think>" in str(part.get("text") or "") for part in content
+    )
+
+
+def _reasoning_under_template_names(conversations, fields):
+    """Copy reasoning text to the names in `fields` that are missing, None or empty.
+    Returns the input itself when nothing is copied."""
+    changed = False
+    result = []
+    for conversation in conversations:
+        new_conversation = conversation
+        messages = conversation if isinstance(conversation, (list, tuple)) else ()
+        for i, message in enumerate(messages):
+            if not isinstance(message, dict):
+                continue
+            reasoning = None
+            for name in _REASONING_FIELDS:
+                value = message.get(name)
+                if value and isinstance(value, str):
+                    reasoning = value
+                    break
+            if reasoning is None:
+                continue
+            missing = [name for name in fields if not message.get(name)]
+            # gpt-oss refuses a tool call that has both content and thinking.
+            if "thinking" in missing and message.get("tool_calls") and message.get("content"):
+                missing.remove("thinking")
+            # The template reads inline <think> text itself: a copy would render it twice.
+            if not missing or _has_inline_reasoning(message.get("content")):
+                continue
+            if new_conversation is conversation:
+                new_conversation = list(conversation)
+            new_conversation[i] = {**message, **dict.fromkeys(missing, reasoning)}
+            changed = True
+        result.append(new_conversation)
+    return result if changed else conversations
+
+
 def fix_gemma4_string_tool_arguments():
-    """Decode OpenAI-style JSON objects before rendering templates that expect mapping arguments.
-    Gemma 4 needs a mapping for its call syntax. Llama 3.x and Qwen 2.5 double-encode strings."""
+    """Fix messages before any chat template renders them.
+    Tool arguments: decode OpenAI-style JSON objects for templates that expect mapping arguments.
+    Gemma 4 needs a mapping for its call syntax. Llama 3.x and Qwen 2.5 double-encode strings.
+    Reasoning: give the template the text under the field name it reads (`_REASONING_FIELDS`)."""
     try:
         from transformers.utils import chat_template_utils
     except Exception as e:
@@ -2008,6 +2064,14 @@ def fix_gemma4_string_tool_arguments():
                 args = (_gemma4_object_arguments(args[0]),) + args[1:]
             elif "conversations" in kwargs:
                 kwargs["conversations"] = _gemma4_object_arguments(kwargs["conversations"])
+        fields = _reasoning_fields_read_by(chat_template) if isinstance(chat_template, str) else ()
+        if fields:
+            if args:
+                args = (_reasoning_under_template_names(args[0], fields),) + args[1:]
+            elif "conversations" in kwargs:
+                kwargs["conversations"] = _reasoning_under_template_names(
+                    kwargs["conversations"], fields
+                )
         return original(*args, **kwargs)
 
     setattr(render_jinja_template, _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG, True)
