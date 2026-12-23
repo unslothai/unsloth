@@ -15125,10 +15125,7 @@ _KV_LEND_KEEP_SETS = (
     (_SHARE_COMPUTE_BUFFERS_ENV, "0"),
     (_KV_LEND_KEEP_ENV, "2"),  # 2: the kept experts also keep their use counts
     ("LLAMA_KV_LEND_SHRINK", "1"),
-    (
-        "LLAMA_KV_LEND_SHRINK_FIRST",
-        "1",
-    ),  # the first short request after a long chat gets the memory back
+    ("LLAMA_KV_LEND_SHRINK_FIRST", "1"),  # shrink at the first short request
     ("LLAMA_KV_LEND_STEP", str(_KV_LEND_KEEP_CELLS)),
 )
 
@@ -15344,8 +15341,7 @@ _PIN_OPT_INS = (
     # ROCm (too slow to earn back), nor Inkling 2 on 12 GB (unmeasured with the growth fix).
     # Lending is not audited with shared draft compute buffers (only ~5 MiB on Gemma 4), so it runs with =0: builds on
     # llama.cpp v1.2.0 share them unless told not to, and the lending check there only refuses an explicit =1.
-    # Gemma 4 on 12 GB with a build whose growth keeps the MoE cache; older builds take the next row. RTX 3060, 32K prompt:
-    # 1,634 tok/s against 1,470 (next row) and 1,619 (no lending), lowest free VRAM 380 MiB against 154 and 402.
+    # Gemma 4 on 12 GB: a build whose growth keeps the MoE cache; older builds take the next row.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
