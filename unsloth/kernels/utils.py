@@ -753,7 +753,6 @@ def _host_matmul_4bit(
     quant_state,
     out = None,
 ):
-    """X @ W.T for a 4-bit weight on the CPU, via bitsandbytes."""
     packed = getattr(quant_state, "packing_format_for_cpu", False)
     result = bnb.matmul_4bit(X, W if packed else W.t(), quant_state = quant_state)
     return result if out is None else out.copy_(result.view(out.shape))
@@ -765,7 +764,7 @@ def _host_dequantize_4bit(
     out = None,
 ):
     if getattr(quant_state, "packing_format_for_cpu", False):
-        # A CPU forward repacks the weight (AVX512-BF16): unpack a copy.
+        # CPU forwards repack the weight (AVX512-BF16): unpack on a copy of quant_state.
         if W.shape[0] != quant_state.shape[0]:
             W = W.t()
         W, quant_state = bnb_functional._convert_weight_packed_for_cpu_inverse(

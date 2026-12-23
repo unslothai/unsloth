@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A GPU made of host memory: apply the CUDA spoof (tests/_zoo_aggressive_cuda_spoof.py) before FakeGPU()."""
+"""Host-memory GPU: apply the CUDA spoof (tests/_zoo_aggressive_cuda_spoof.py) before FakeGPU()."""
 
 import torch
 from torch.overrides import TorchFunctionMode
@@ -83,7 +83,7 @@ class FakeGPU(TorchFunctionMode):
         on_gpu = was_on_gpu if target is None else target == _CUDA
         out = func(*args, **kwargs)
         if isinstance(out, torch.Tensor) and target is not None and _tagged(out) != on_gpu:
-            # A move can return its input as is: clone it, so the input keeps its tag.
+            # A move may return its input: clone it so the input keeps its tag.
             out = out.detach().clone() if any(out is t for t in tensors) or _tagged(out) else out
             out.__dict__.pop("_fake_gpu", None)
         if on_gpu:
