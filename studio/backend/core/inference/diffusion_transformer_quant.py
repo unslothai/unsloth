@@ -1956,9 +1956,8 @@ def _rdna_explicit_w8a8_arch_measured(target: Any, family: Optional[str] = None)
         import torch
 
         from .diffusion_rocm_hosted_int8 import (
-            rocm_hosted_int8_archs_for,
+            rocm_hosted_int8_card_measured,
             rocm_image_hosted_int8_enabled,
-            rocm_small_card_hosted_int8,
         )
         from .rocm_bf16 import _device_gfx_arch
 
@@ -1966,10 +1965,10 @@ def _rdna_explicit_w8a8_arch_measured(target: Any, family: Optional[str] = None)
         arch = _device_gfx_arch(torch, ordinal)
         if arch in RDNA_EXPLICIT_W8A8_ARCHS:
             return True
-        if not family or not rocm_image_hosted_int8_enabled():
-            return False
-        return arch in rocm_hosted_int8_archs_for(family) or rocm_small_card_hosted_int8(
-            torch, arch, ordinal, family
+        return bool(
+            family
+            and rocm_image_hosted_int8_enabled()
+            and rocm_hosted_int8_card_measured(torch, arch, ordinal, family)
         )
     except Exception:  # noqa: BLE001 - an unreadable arch keeps the weight-only build
         return False
@@ -1995,8 +1994,8 @@ def rdna_compiles_after_load(target: Any, engaged: Optional[str]) -> bool:
 
 def rdna_explicit_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
     """Measured reason an explicit int8 request runs W8A8 for ``family`` on ROCm RDNA, else None (weight-only).
-    Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``, plus the family's own in
-    ``ROCM_HOSTED_INT8_EXTRA_ARCHS``)."""
+    Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``, plus the family's own cards in
+    ``rocm_hosted_int8_card_measured``)."""
     reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(str(family or "").strip().lower())
     if reason is None or rdna_explicit_int8_reason(target, family) is None:
         return None

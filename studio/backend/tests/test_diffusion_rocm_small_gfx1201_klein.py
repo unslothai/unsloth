@@ -131,6 +131,42 @@ def test_z_image_stays_off_on_the_small_card(monkeypatch):
     assert _planned(monkeypatch, ZIMAGE) is None
 
 
+@pytest.mark.parametrize("current", [0, 1])
+@pytest.mark.parametrize("ordinal", [0, 1, None])
+def test_two_cards_the_one_that_is_used_decides(monkeypatch, current, ordinal):
+    _card(monkeypatch)
+    cards = [
+        types.SimpleNamespace(gcnArchName = "gfx1201", total_memory = mib << 20)
+        for mib in (R9700_MIB, RX9070_MIB)
+    ]
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index = None: cards[index or 0])
+    small = (current if ordinal is None else ordinal) == 1
+    target = _target(ordinal)
+    assert (D._rocm_hosted_int8_route_reason(_fam(), target, None, **ARGS) is not None) is small
+    assert (tq.rdna_auto_w8a8_reason(target, "flux.3-klein") is not None) is small
+
+
+def test_offline_with_only_the_16_bit_files_builds_int8_from_them(monkeypatch, tmp_path):
+    """No network and no hosted file on disk: the plan drops the hosted seed, and the load builds int8 itself."""
+    from core.inference import diffusion_denoiser_prequant as DP
+
+    _card(monkeypatch)
+    assert not DP.denoiser_prequant_cached(
+        _fam(), tq.TQ_INT8, base_repo = KLEIN[0], cache_dir = str(tmp_path)
+    )
+    fam, base, target = _fam(), KLEIN[0], _target()
+    backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
+    bf16 = backend._bf16_table_plan(
+        target, fam, base, None, False, kind = "pipeline", repo_id = base, fetch_base = base
+    )
+    assert backend._rocm_discrete_auto_int8(
+        bf16, target, fam, base, None, False, single_file_path = None, kind = "pipeline", repo_id = base
+    )
+    assert tq.rdna_explicit_int8_reason(target, fam.name) is not None
+    assert tq.native_quant_scheme(target, tq.TQ_INT8, family = fam.name) == tq.TQ_INT8
+
+
 def test_unreadable_memory_keeps_the_old_build(monkeypatch):
     _card(monkeypatch)
     props = types.SimpleNamespace(gcnArchName = "gfx1201")
