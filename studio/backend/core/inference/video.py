@@ -14127,6 +14127,28 @@ class VideoBackend:
             )
             native_from_hosted = bool(native_cache_hits)
             self._raise_if_video_load_superseded(_load_token)
+            if not native_from_hosted:
+                # The dense shards run instead: their own build and cache entry, not the hosted file's.
+                _video_native_hosted_planned = None
+                dense_spec = _video_native_cache_spec(
+                    fam,
+                    target = target,
+                    transformer_quant = transformer_quant,
+                    plan = plan,
+                    kind = kind,
+                    source_dir = _base_local_dir or repo_id,
+                )
+                if native_cache_spec is not None and dense_spec != native_cache_spec:
+                    native_cache_spec = dense_spec
+                    native_cache_hits = _read_native_quant_from_cache(
+                        fam,
+                        None if fp16_card_hosted else native_cache_spec,
+                        base = base,
+                        source = _base_local_dir or fetch_base,
+                        config_kwargs = native_config_kwargs,
+                        cancel_check = lambda: self._raise_if_video_load_superseded(_load_token),
+                    )
+                    self._raise_if_video_load_superseded(_load_token)
         if not native_cache_hits and native_cache_spec is not None and not fp16_card_hosted:
             # A miss whose dense load would not fit host RAM: build the same native experts per shard into the cache.
             native_cache_hits = _video_native_stream_build(
