@@ -28,6 +28,7 @@ function adapter(overrides: Record<string, unknown> = {}) {
     useChatRuntimeStore: { getState: () => ({ params: {}, models: [] }) },
     parseExternalModelId: () => null,
     chatModelLoaded: () => false,
+    characterModelAnswers: () => false,
     mcpToolOnlyEnabled: async () => false,
     isMcpToolOnly: () => false,
     toast: {
@@ -222,3 +223,14 @@ for (const [label, refusal, expected, overrides] of [
     assert.equal(toastIds[0], toastIds[1]);
   });
 }
+
+test("a character with its own model takes an image the loaded model would refuse", async (t) => {
+  installReader(t);
+  const { add, errors } = adapter({
+    chatModelLoaded: () => true,
+    characterModelAnswers: () => true,
+    getImageInputUnavailableReason: () => "No vision",
+  });
+  assert.equal((await nextAttachment(add)).status.type, "running");
+  assert.deepEqual(errors, []);
+});
