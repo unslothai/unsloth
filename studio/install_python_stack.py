@@ -641,7 +641,7 @@ def _cuda_repair_torch_specs(
             audio_minor = min(minor, 11)
             return (
                 f"torch=={release}",
-                f"torchvision==0.{minor + 15}.*",
+                _torchvision_spec_for(minor),
                 f"torchaudio==2.{audio_minor}.*",
             )
     return default

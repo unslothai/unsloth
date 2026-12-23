@@ -345,6 +345,9 @@ try {
     Check "setup.ps1 pairs every kept torch 2.12+ with torchaudio 2.11" (
         ([regex]::Matches($setup, 'torchaudio==2\.\$\(\[Math\]::Min\(\$_keptMinor, 11\)\)\.\*')).Count -eq 3 -and
         $setup -notmatch 'torchaudio==2\.\$\(\$_keptMinor\)\.\*')
+    Check "setup.ps1 builds every kept torchvision pin (CPU, CUDA, ROCm) in one place" (
+        ([regex]::Matches($setup, 'Get-KeptTorchvisionSpec -TorchMinor \$_keptMinor')).Count -eq 3 -and
+        ([regex]::Matches($setup, 'torchvision==0\.\$\(')).Count -eq 1)
 } finally {
     foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
 }

@@ -1365,16 +1365,20 @@ function Install-UnslothStudio {
             $verdict = & $admits $TorchVersion $TorchRequirement
             if ($null -ne $verdict) { return [bool]$verdict }
         }
-        # Unread metadata: stable releases share an empty stamp, so they pair by offset: torchvision 0.(M+15) to 2.M.
+        # Unread metadata: stable releases share an empty stamp, so they pair by offset: torchvision 0.(M+15) to 2.M,
+        # and 0.29.2 or a later 0.29 to every torch from 2.15 on (there is no 0.30).
         $rel = {
             param($v)
-            $m = [regex]::Match($v, '^(\d+)\.(\d+)')
-            if ($m.Success) { return @([int]$m.Groups[1].Value, [int]$m.Groups[2].Value) } else { return $null }
+            $m = [regex]::Match($v, '^(\d+)\.(\d+)(?:\.(\d+))?')
+            if ($m.Success) { return @([int]$m.Groups[1].Value, [int]$m.Groups[2].Value, [int]("0" + $m.Groups[3].Value)) } else { return $null }
         }
         $t = & $rel $TorchVersion; $o = & $rel $OtherVersion
         if (-not $t -or -not $o) { return $false }
         switch (($Project -replace '[-_.]+', '-').ToLowerInvariant()) {
-            "torchvision" { return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq ($t[1] + 15))) }
+            "torchvision" {
+                if ($t[1] -ge 15) { return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq 29) -and ($o[2] -ge 2)) }
+                return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq ($t[1] + 15)))
+            }
             "torchaudio"  { return (($o[0] -eq $t[0]) -and ($o[1] -eq $t[1])) }
             default       { return $true }
         }
