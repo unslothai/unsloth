@@ -141,6 +141,7 @@ import {
   decodeSegment,
   markdownSandboxImageSrc,
   markdownSandboxVideoSrc,
+  replySandboxSession,
   sandboxFileForHref,
   sandboxFilePath,
   sandboxSessionIdFor,
@@ -1621,18 +1622,20 @@ function MarkdownTextRenderer({
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
   const projectId = useChatProjectScope();
   const highlightCode = useContext(CodeHighlightModeContext) === "all";
-  const threadId = remoteId ?? activeThreadId ?? undefined;
+  // A bare link names a file in the folder the reply ran in, even after the chat moved.
+  const repliedIn = useAuiState(({ message }) => replySandboxSession(message));
   // Streamdown's memo comparator ignores rehypePlugins.
-  const sandboxScopeKey = JSON.stringify([threadId, projectId]);
+  const sandboxSession =
+    repliedIn ?? sandboxSessionIdFor(remoteId ?? activeThreadId ?? undefined, projectId);
   const rehypePlugins = useMemo(
     () =>
       // Streamdown caches processors by plugin name and serialized options.
       withDataImageSupport(STREAMDOWN_ALLOWED_TAGS, [
-        [rehypeSandboxImages, { threadId, projectId }],
+        [rehypeSandboxImages, { threadId: sandboxSession, projectId: null }],
         rehypeAutoDirection,
         rehypeChatSnippets,
       ]),
-    [threadId, projectId],
+    [sandboxSession],
   );
   const searchImages = useMemo(
     () => searchImagesKey ? parseSearchImagesSignature(searchImagesKey) : EMPTY_SEARCH_IMAGES,
@@ -1704,7 +1707,7 @@ function MarkdownTextRenderer({
       <SearchImagesContext.Provider value={searchImages}>
         <div data-status={statusType} data-chat-text-part={filePartIndex} className="min-w-0 max-w-full">
           <Streamdown
-            key={`${messageId}:${incrementalCache.renderGeneration}:${renderKey}:${sandboxScopeKey}:${cut}`}
+            key={`${messageId}:${incrementalCache.renderGeneration}:${renderKey}:${sandboxSession}:${cut}`}
             mode="streaming"
             parseIncompleteMarkdown={!incrementalRender}
             remend={

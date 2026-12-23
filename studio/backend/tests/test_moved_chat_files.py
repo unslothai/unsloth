@@ -1,0 +1,430 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A chat keeps its files when it moves into, out of or between projects."""
+
+import errno
+import os
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from auth.authentication import get_current_subject
+from core.inference import file_history, moved_chats, tools
+from routes import chat_history
+from storage import studio_db
+from utils.account_context import AccountContext, current_account_id, run_as
+
+COSTS = b"item,cost\nrent,900\n"
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    monkeypatch.delenv("UNSLOTH_STUDIO_SANDBOX_HOME", raising = False)
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+    monkeypatch.setattr(tools, "_workdirs", {})
+    monkeypatch.setattr(tools, "_legacy_sandbox_migrated", True)
+    api = FastAPI()
+    api.include_router(chat_history.router, prefix = "/api/chat")
+    api.dependency_overrides[get_current_subject] = lambda: "test-user"
+    yield Chats(TestClient(api))
+    file_history.set_turn(None, None)
+
+
+class Chats:
+    def __init__(self, client):
+        self.client = client
+        self.turns = 0
+
+    def chat(
+        self,
+        chat_id,
+        project = None,
+    ):
+        body = {"id": chat_id, "modelType": "base", "createdAt": 1, "projectId": project}
+        assert self.client.post("/api/chat/threads", json = body).status_code == 200
+
+    def project(
+        self,
+        project_id,
+        folder = None,
+    ):
+        studio_db.upsert_chat_project(
+            {"id": project_id, "name": project_id, "createdAt": 1, "updatedAt": 1}
+        )
+        if folder:
+            st = os.stat(folder)
+            studio_db.set_chat_project_working_folder(
+                project_id, os.path.realpath(folder), (st.st_dev, st.st_ino)
+            )
+
+    def session(self, chat_id):
+        project = studio_db.get_chat_thread(chat_id)["projectId"]
+        return tools.project_session_id(project) if project else chat_id
+
+    def folder(self, session_id):
+        return Path(tools.get_sandbox_workdir(session_id))
+
+    def edit(
+        self,
+        chat_id,
+        path,
+        new,
+        old = "",
+    ):
+        self.turns += 1
+        file_history.set_turn(chat_id, f"turn-{self.turns}")
+        return tools.execute_tool(
+            "edit_file",
+            {"path": path, "edits": [{"old_string": old, "new_string": new}]},
+            session_id = self.session(chat_id),
+            thread_id = chat_id,
+        )
+
+    def move(
+        self,
+        chat_id,
+        project,
+        status = 200,
+    ):
+        response = self.client.patch(f"/api/chat/threads/{chat_id}", json = {"projectId": project})
+        assert response.status_code == status, response.text
+        return response.json()
+
+    def attach(
+        self,
+        chat_id,
+        name = "costs.csv",
+        data = COSTS,
+    ):
+        upload = self.client.post("/api/chat/attachment-originals", files = {"file": (name, data)})
+        sha256 = upload.json()["sha256"]
+        message = {
+            "id": f"{chat_id}-m",
+            "threadId": chat_id,
+            "role": "user",
+            "content": [],
+            "attachments": [{"id": "a", "name": name, "original": {"sha256": sha256}}],
+            "createdAt": 1,
+        }
+        studio_db.upsert_chat_message(message)
+        self.next_turn(chat_id, sha256, name)
+        return sha256, tools.sandbox_attachment_path(sha256, name)
+
+    def next_turn(
+        self,
+        chat_id,
+        sha256,
+        name = "costs.csv",
+    ):
+        tools.materialize_sandbox_attachments(self.session(chat_id), [(sha256, name)])
+
+
+def test_a_file_made_before_the_move_can_be_edited_after_it(app):
+    app.chat("c1")
+    app.project("p1")
+    app.edit("c1", "notes/budget.md", "food 300\n")
+    os.chmod(app.folder("c1") / "notes/budget.md", 0o755)
+    moved = app.move("c1", "p1")
+    assert moved["projectId"] == "p1" and not moved.get("movedFiles")
+    assert "Edited" in app.edit("c1", "notes/budget.md", "food 350", old = "food 300")
+    copy = app.folder("project-p1") / "notes/budget.md"
+    assert copy.read_text() == "food 350\n"
+    assert os.name == "nt" or copy.stat().st_mode & 0o777 == 0o755
+    assert (app.folder("c1") / "notes/budget.md").read_text() == "food 300\n"
+
+
+def test_an_edited_attachment_keeps_its_edits_in_both_directions(app):
+    app.chat("c1")
+    app.project("p1")
+    sha256, path = app.attach("c1")
+    app.edit("c1", path, "rent,950", old = "rent,900")
+    app.move("c1", "p1")
+    app.next_turn("c1", sha256)
+    assert "rent,950" in (app.folder("project-p1") / path).read_text()
+    app.edit("c1", path, "rent,975", old = "rent,950")
+    app.move("c1", None)
+    app.next_turn("c1", sha256)
+    assert "rent,975" in (app.folder("c1") / path).read_text()
+
+
+def test_an_untouched_attachment_is_left_to_the_next_turn(app):
+    app.chat("c1")
+    app.project("p1")
+    _sha256, path = app.attach("c1")
+    assert not app.move("c1", "p1").get("movedFiles")
+    assert not (app.folder("project-p1") / path).exists()
+
+
+def test_leaving_a_project_takes_only_what_the_chat_made_there(app):
+    app.project("p1")
+    app.project("p2")
+    app.chat("c1", "p1")
+    app.chat("c2", "p1")
+    app.edit("c2", "shared.md", "from the other chat\n")
+    app.edit("c1", "mine.md", "one\n")
+    app.edit("c1", "shared.md", "from this chat", old = "from the other chat")
+    (app.folder("project-p1") / "by-hand.md").write_text("typed by the user\n")
+    app.move("c1", "p2")
+    assert [p.name for p in app.folder("project-p2").iterdir()] == ["mine.md"]
+    app.edit("c1", "mine.md", "two", old = "one")
+    app.move("c1", None)
+    assert (app.folder("c1") / "mine.md").read_text() == "two\n"
+    assert (app.folder("project-p1") / "mine.md").read_text() == "one\n"
+
+
+def test_a_file_that_may_be_another_chats_stays_and_is_named(app):
+    app.project("p1")
+    app.chat("c1", "p1")
+    store, folder = file_history.store(), str(app.folder("project-p1"))
+    theirs = store.begin("c2", folder, "t", {})
+    app.edit("c1", "during.md", "1\n")
+    store.end(theirs, tools._history_walk(folder)[0])
+    app.edit("c1", "after.md", "2\n")
+    assert app.move("c1", None).get("movedFiles")["kept"] == ["during.md"]
+    assert [p.name for p in app.folder("c1").glob("*.md")] == ["after.md"]
+
+
+def test_a_file_the_project_already_has_is_never_replaced(app):
+    app.project("p1")
+    app.chat("theirs", "p1")
+    app.edit("theirs", "budget.md", "theirs\n")
+    for chat in ("left", "right"):
+        app.chat(chat)
+        app.edit(chat, "budget.md", f"{chat}\n")
+    assert app.move("left", "p1").get("movedFiles", {}).get("renamed") == {
+        "budget.md": "budget (2).md"
+    }
+    assert app.move("right", "p1").get("movedFiles", {}).get("renamed") == {
+        "budget.md": "budget (3).md"
+    }
+    folder = app.folder("project-p1")
+    texts = [(folder / f"budget{n}.md").read_text() for n in ("", " (2)", " (3)")]
+    assert texts == ["theirs\n", "left\n", "right\n"]
+    app.edit("left", "budget (2).md", "edited", old = "left")
+    app.move("left", None)
+    assert (app.folder("left") / "budget.md").read_text() == "edited\n"
+    app.move("left", "p1")
+    assert len(list(folder.iterdir())) == 3
+    assert (folder / "budget.md").read_text() == "theirs\n"
+
+
+def test_a_file_another_chat_made_with_the_same_text_is_not_replaced_later(app):
+    app.project("p1")
+    app.project("p2")
+    app.chat("theirs", "p1")
+    app.edit("theirs", "requirements.txt", "numpy\n")
+    app.chat("c1")
+    app.edit("c1", "requirements.txt", "numpy\n")
+    app.move("c1", "p1")
+    app.move("c1", "p2")
+    app.edit("c1", "requirements.txt", "pandas", old = "numpy")
+    moved = app.move("c1", "p1").get("movedFiles", {}).get("renamed")
+    assert moved == {"requirements.txt": "requirements (2).txt"}
+    assert (app.folder("project-p1") / "requirements.txt").read_text() == "numpy\n"
+
+
+def test_moving_back_updates_only_the_version_this_chat_left(app):
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "a1\n")
+    app.edit("c1", "b.md", "b1\n")
+    app.move("c1", "p1")
+    app.edit("c1", "a.md", "a2", old = "a1")
+    app.edit("c1", "b.md", "b2", old = "b1")
+    (app.folder("c1") / "b.md").write_text("typed by the user\n")
+    moved = app.move("c1", None).get("movedFiles")
+    assert moved["renamed"] == {"b.md": "b (2).md"}
+    own = {p.name: p.read_text() for p in app.folder("c1").glob("*.md")}
+    assert own == {"a.md": "a2\n", "b.md": "typed by the user\n", "b (2).md": "b2\n"}
+
+
+def test_nothing_is_added_to_a_folder_of_the_users_own(app, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "main.py").write_text("print('hi')\n")
+    app.project("p1", repo)
+    app.chat("c1")
+    sha256, path = app.attach("c1")
+    app.edit("c1", path, "rent,950", old = "rent,900")
+    app.edit("c1", "budget.md", "food 300\n")
+    moved = app.move("c1", "p1").get("movedFiles")
+    assert moved == {"kept": ["budget.md"], "renamed": {}, "ownFolder": True}
+    assert sorted(p.name for p in repo.iterdir()) == [tools._ATTACHMENTS_DIR, "main.py"]
+    assert (repo / tools._ATTACHMENTS_DIR / ".gitignore").read_text() == "*\n"
+    app.next_turn("c1", sha256)
+    assert "rent,950" in (repo / path).read_text()
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "creating links needs a privilege there")
+def test_links_are_not_followed_on_either_side(app, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret\n")
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "data/new.md", "mine\n")
+    app.edit("c1", "note.md", "mine\n")
+    os.symlink(outside / "secret.txt", app.folder("c1") / "secret.txt")
+    os.symlink(outside, app.folder("c1") / "dir")
+    os.symlink(outside, app.folder("project-p1") / "data")
+    os.symlink(outside / "secret.txt", app.folder("project-p1") / "note.md")
+    moved = app.move("c1", "p1").get("movedFiles")
+    assert moved["kept"] == ["data/new.md"] and moved["renamed"] == {"note.md": "note (2).md"}
+    assert not (app.folder("project-p1") / "secret.txt").exists()
+    assert [p.name for p in outside.iterdir()] == ["secret.txt"]
+    assert (outside / "secret.txt").read_text() == "secret\n"
+
+
+def test_what_is_too_large_or_rebuilt_stays_and_is_named(app, monkeypatch):
+    monkeypatch.setattr(moved_chats, "MAX_BYTES", 10)
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "small.md", "small\n")
+    app.edit("c1", "large.md", "l" * 50)
+    for folder in ("node_modules", ".git", "__pycache__"):
+        (app.folder("c1") / folder).mkdir()
+        (app.folder("c1") / folder / "x").write_text("x")
+    moved = app.move("c1", "p1").get("movedFiles")
+    assert moved["kept"] == [".git", "node_modules", "large.md"]
+    assert [p.name for p in app.folder("project-p1").iterdir()] == ["small.md"]
+
+
+def test_a_failed_copy_leaves_the_chat_and_the_project_as_they_were(app, monkeypatch):
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "1\n")
+    app.edit("c1", "b.md", "22\n")
+    install = tools._install_upload
+
+    def disk_full(workdir, name, *args):
+        if name == "b.md":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return install(workdir, name, *args)
+
+    monkeypatch.setattr(tools, "_install_upload", disk_full)
+    assert "No space left on device" in app.move("c1", "p1", status = 500)["detail"]
+    assert studio_db.get_chat_thread("c1")["projectId"] is None
+    assert list(app.folder("project-p1").iterdir()) == []
+
+
+def test_a_refused_write_takes_the_copies_back(app):
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "1\n")
+    body = {"projectId": "p1", "expectedTitle": "another title"}
+    assert app.client.patch("/api/chat/threads/c1", json = body).status_code == 409
+    assert list(app.folder("project-p1").iterdir()) == []
+
+
+def test_a_project_whose_drive_is_gone_does_not_trap_its_chats(app):
+    app.project("p1")
+    app.chat("empty")
+    app.chat("c1")
+    app.edit("c1", "a.md", "1\n")
+    app.chat("inside", "p1")
+    app.edit("inside", "b.md", "2\n")
+    root = Path(studio_db.get_chat_project("p1")["rootPath"])
+    root.rename(root.with_name("unplugged"))
+    app.move("inside", None)
+    app.move("empty", "p1")
+    assert "unavailable" in app.move("c1", "p1", status = 503)["detail"]
+    assert studio_db.get_chat_thread("c1")["projectId"] is None
+
+
+def test_saving_the_whole_chat_record_with_another_project_moves_the_files_too(app):
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "1\n")
+    app.chat("c1", "p1")
+    assert (app.folder("project-p1") / "a.md").read_text() == "1\n"
+
+
+def test_what_a_running_reply_writes_after_the_move_comes_along(app, monkeypatch):
+    from state import active_generations
+
+    monkeypatch.setattr(moved_chats, "_POLL_S", 0.01)
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "1\n")
+    with active_generations.ActiveGeneration(threading.Event(), thread_id = "c1"):
+        app.move("c1", "p1")
+        (app.folder("c1") / "a.md").write_text("finished\n")
+        (app.folder("c1") / "late.md").write_text("late\n")
+        time.sleep(0.05)
+        assert not (app.folder("project-p1") / "late.md").exists()
+    deadline = time.monotonic() + 10
+    while not (app.folder("project-p1") / "late.md").exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert (app.folder("project-p1") / "late.md").read_text() == "late\n"
+    assert (app.folder("project-p1") / "a.md").read_text() == "finished\n"
+
+
+def test_rewind_after_a_move_leaves_the_projects_other_files_alone(app):
+    app.project("p1")
+    app.chat("theirs", "p1")
+    app.edit("theirs", "budget.md", "theirs\n")
+    app.chat("c1")
+    app.edit("c1", "budget.md", "food 300\n")
+    app.move("c1", "p1")
+    app.edit("c1", "budget (2).md", "food 350", old = "food 300")
+    turns = [f"turn-{n}" for n in range(1, app.turns + 1)]
+    report = app.client.post("/api/chat/threads/c1/rewind", json = {"turn_ids": turns}).json()
+    assert report["deleted"] == ["budget.md"] and report["restored"] == ["budget (2).md"]
+    folder = app.folder("project-p1")
+    assert (folder / "budget.md").read_text() == "theirs\n"
+    assert (folder / "budget (2).md").read_text() == "food 300\n"
+
+
+def test_an_unreadable_file_history_does_not_stop_a_move(app, monkeypatch):
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "1\n")
+
+    def broken():
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(file_history, "store", broken)
+    app.move("c1", "p1")
+    assert (app.folder("project-p1") / "a.md").read_text() == "1\n"
+
+
+def test_another_accounts_chat_with_the_same_ids_is_left_alone(app):
+    def setup():
+        app.project("p1")
+        app.chat("c1")
+        app.edit("c1", "a.md", f"{current_account_id()}\n")
+
+    def move():
+        with moved_chats.files_follow("c1", "p1"):
+            studio_db.update_chat_thread("c1", {"projectId": "p1"})
+
+    def moved():
+        copy = app.folder("project-p1") / "a.md"
+        return copy.read_text() if copy.exists() else None
+
+    alice = AccountContext("a" * 32, "alice")
+    setup()
+    run_as(alice, setup)
+    move()
+    assert (moved(), run_as(alice, moved)) == (f"{current_account_id()}\n", None)
+    run_as(alice, move)
+    assert run_as(alice, moved) == f"{alice.account_id}\n"
+
+
+def test_deleting_the_chat_forgets_what_it_moved(app):
+    app.project("p1")
+    app.chat("c1")
+    app.edit("c1", "a.md", "1\n")
+    app.move("c1", "p1")
+    assert file_history.store().moved_files("c1", "c1")
+    app.client.request("DELETE", "/api/chat/threads", json = {"ids": ["c1"]})
+    assert not file_history.store().moved_files("c1", "c1")
+    assert (app.folder("project-p1") / "a.md").exists()

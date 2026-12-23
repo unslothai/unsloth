@@ -25176,12 +25176,13 @@ def save_sandbox_upload(
 def _install_upload(workdir: str, name: str, chunks: "Iterable[bytes]", overwrite: bool) -> bool:
     """Stream into a fresh O_EXCL file, then link it in or, when replacing, rename onto the name. Through a
     directory descriptor where the platform has one, like the spill writer, so no link is followed."""
-    dir_fd = (
-        os.open(workdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW) if _DIR_FD_WRITES else None
-    )
-    tmp, dest = f".tmp-{uuid.uuid4().hex[:12]}", name
-    if dir_fd is None:
-        tmp, dest = os.path.join(workdir, tmp), os.path.join(workdir, name)
+    if "/" in name:
+        dir_fd, dest, _path = file_history._open_parent(workdir, name, create_dirs = True)
+    elif _DIR_FD_WRITES:
+        dir_fd, dest = os.open(workdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW), name
+    else:
+        dir_fd, dest = None, os.path.join(workdir, name)
+    tmp = os.path.join(os.path.dirname(dest), f".tmp-{uuid.uuid4().hex[:12]}")
     at = {} if dir_fd is None else {"dir_fd": dir_fd}
     pair = {} if dir_fd is None else {"src_dir_fd": dir_fd, "dst_dir_fd": dir_fd}
     flags = (

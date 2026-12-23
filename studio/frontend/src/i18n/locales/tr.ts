@@ -1635,6 +1635,11 @@ export const tr = {
       failedToDeleteRun: "Çalıştırma silinemedi",
       failedToRenameChat: "Sohbet yeniden adlandırılamadı",
       failedToRenameRun: "Çalıştırma yeniden adlandırılamadı",
+      filesKept: "Kopyalanmadı: {names}",
+      filesKeptDescription: "Sohbetin önceki klasöründe kalıyorlar ve model artık onları orada açamıyor.",
+      filesKeptOwnFolder: "Bu proje kendi klasörünüzde çalışıyor, bu yüzden oraya hiçbir şey eklenmedi. Dosyalar sohbetin önceki klasöründe kalıyor ve model artık onları orada açamıyor.",
+      filesRenamed: "Yeni adla kopyalandı: {names}",
+      filesRenamedDescription: "Eski ad zaten başka bir dosyadaydı.",
     },
   },
   settings: {

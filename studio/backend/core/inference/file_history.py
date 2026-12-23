@@ -69,6 +69,9 @@ CREATE INDEX IF NOT EXISTS ws_blob ON workdir_state(blob);
 CREATE TABLE IF NOT EXISTS workdirs(workdir TEXT PRIMARY KEY, baseline_at REAL);
 CREATE TABLE IF NOT EXISTS chat_workdirs(chat_id TEXT NOT NULL, workdir TEXT NOT NULL,
   PRIMARY KEY(chat_id, workdir));
+CREATE TABLE IF NOT EXISTS moved_files(
+  chat_id TEXT NOT NULL, session_id TEXT NOT NULL, rel_path TEXT NOT NULL, digest TEXT NOT NULL,
+  name TEXT NOT NULL, PRIMARY KEY(chat_id, session_id, rel_path));
 """
 
 
@@ -505,6 +508,40 @@ class FileHistory:
                 self._trim_chat(token.chat_id)
             return checkpoint
 
+    def created_by(self, chat_id, workdir) -> dict:
+        """Files that appeared in ``workdir`` during this chat's calls -> whether someone else may have made them."""
+        first: dict = {}
+        with self._lock:
+            for rel, before, unsure in self._db.execute(
+                "SELECT fv.rel_path, fv.before_kind, c.ambiguous FROM file_versions fv"
+                " JOIN checkpoints c ON c.id=fv.checkpoint_id"
+                " WHERE c.chat_id=? AND c.workdir=? AND c.kind='tool' ORDER BY c.id",
+                (chat_id, os.path.realpath(workdir)),
+            ):
+                first.setdefault(rel, (before, bool(unsure)))
+        return {rel: unsure for rel, (before, unsure) in first.items() if before == "absent"}
+
+    def note_moved(self, chat_id, rows) -> None:
+        with self._lock:
+            self._transaction(
+                None,
+                lambda: self._db.executemany(
+                    "INSERT OR REPLACE INTO moved_files VALUES(?,?,?,?,?)",
+                    [(chat_id, *row) for row in rows],
+                ),
+            )
+
+    def moved_files(self, chat_id, session_id) -> dict:
+        """rel -> (digest, name): what this chat last left there, and what it calls the file."""
+        with self._lock:
+            return {
+                rel: (digest, name)
+                for rel, digest, name in self._db.execute(
+                    "SELECT rel_path, digest, name FROM moved_files WHERE chat_id=? AND session_id=?",
+                    (chat_id, session_id),
+                )
+            }
+
     # Rewind
 
     def rewind(
@@ -786,6 +823,7 @@ class FileHistory:
             ]
             self._db.execute("DELETE FROM checkpoints WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM chat_workdirs WHERE chat_id=?", (chat_id,))
+            self._db.execute("DELETE FROM moved_files WHERE chat_id=?", (chat_id,))
             # A folder no other chat uses keeps no stored images either.
             for workdir in workdirs:
                 if (

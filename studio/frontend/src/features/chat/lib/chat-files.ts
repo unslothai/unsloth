@@ -53,6 +53,13 @@ export type ChatFile = {
 /** The chat folder listing (`GET /api/inference/sandbox/{id}`). */
 export type ChatFolder = { sessionId: string; files: readonly SandboxFile[] };
 
+/** A chat's files are copied to its new folder when it moves; an unchanged copy is listed once. */
+export function withoutMovedCopies(current: ChatFolder, earlier: readonly ChatFolder[]): ChatFolder {
+  const key = ({ name, size, modified }: SandboxFile) => `${name}\0${size}\0${modified}`;
+  const originals = new Set(earlier.flatMap(({ files }) => files.map(key)));
+  return { ...current, files: current.files.filter((file) => !originals.has(key(file))) };
+}
+
 type PartLike = {
   type?: string;
   text?: unknown;

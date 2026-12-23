@@ -1631,6 +1631,11 @@ export const fa = {
       failedToDeleteRun: "حذف اجرا ناموفق بود",
       failedToRenameChat: "تغییر نام گفتگو ناموفق بود",
       failedToRenameRun: "تغییر نام اجرا ناموفق بود",
+      filesKept: "کپی نشد: {names}",
+      filesKeptDescription: "در پوشهٔ قبلی گفتگو می‌مانند و مدل دیگر نمی‌تواند آن‌ها را آنجا باز کند.",
+      filesKeptOwnFolder: "این پروژه در پوشهٔ خود شما کار می‌کند، برای همین چیزی به آن اضافه نشد. فایل‌ها در پوشهٔ قبلی گفتگو می‌مانند و مدل دیگر نمی‌تواند آن‌ها را آنجا باز کند.",
+      filesRenamed: "با نام تازه کپی شد: {names}",
+      filesRenamedDescription: "فایل دیگری از پیش نام قبلی را داشت.",
     },
   },
   settings: {

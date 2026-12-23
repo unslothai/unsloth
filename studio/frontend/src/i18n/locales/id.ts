@@ -1640,6 +1640,11 @@ export const id = {
       failedToDeleteRun: "Gagal menghapus proses",
       failedToRenameChat: "Gagal mengganti nama chat",
       failedToRenameRun: "Gagal mengganti nama proses",
+      filesKept: "Tidak disalin: {names}",
+      filesKeptDescription: "File tetap di folder chat sebelumnya, dan model tidak bisa lagi membukanya di sana.",
+      filesKeptOwnFolder: "Proyek ini bekerja di folder Anda sendiri, jadi tidak ada yang ditambahkan ke sana. File tetap di folder chat sebelumnya, dan model tidak bisa lagi membukanya di sana.",
+      filesRenamed: "Disalin dengan nama baru: {names}",
+      filesRenamedDescription: "File lain sudah memakai nama lamanya.",
     },
   },
   settings: {

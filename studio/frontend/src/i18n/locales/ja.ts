@@ -1536,6 +1536,11 @@ export const ja = {
       failedToDeleteRun: "実行の削除に失敗しました",
       failedToRenameChat: "チャット名の変更に失敗しました",
       failedToRenameRun: "実行名の変更に失敗しました",
+      filesKept: "コピーされませんでした: {names}",
+      filesKeptDescription: "ファイルはチャットの元のフォルダーに残り、モデルからは開けなくなりました。",
+      filesKeptOwnFolder: "このプロジェクトはご自身のフォルダーで動作するため、そこには何も追加していません。ファイルはチャットの元のフォルダーに残り、モデルからは開けなくなりました。",
+      filesRenamed: "新しい名前でコピーしました: {names}",
+      filesRenamedDescription: "元の名前は別のファイルがすでに使っています。",
     },
   },
   settings: {

@@ -1649,6 +1649,11 @@ export const pl = {
       failedToDeleteRun: "Nie udało się usunąć przebiegu",
       failedToRenameChat: "Nie udało się zmienić nazwy czatu",
       failedToRenameRun: "Nie udało się zmienić nazwy przebiegu",
+      filesKept: "Nie skopiowano: {names}",
+      filesKeptDescription: "Pozostają w poprzednim folderze czatu, gdzie model nie może ich już otworzyć.",
+      filesKeptOwnFolder: "Ten projekt działa w Twoim własnym folderze, więc nic do niego nie dodano. Pliki pozostają w poprzednim folderze czatu, gdzie model nie może ich już otworzyć.",
+      filesRenamed: "Skopiowano pod nową nazwą: {names}",
+      filesRenamedDescription: "Inny plik miał już starą nazwę.",
     },
   },
   settings: {

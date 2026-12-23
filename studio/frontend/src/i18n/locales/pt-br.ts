@@ -1539,6 +1539,11 @@ export const ptBR = {
       failedToDeleteRun: "Falha ao excluir a execução",
       failedToRenameChat: "Falha ao renomear o chat",
       failedToRenameRun: "Falha ao renomear a execução",
+      filesKept: "Não copiados: {names}",
+      filesKeptDescription: "Eles ficam na pasta anterior do chat, onde o modelo não consegue mais abri-los.",
+      filesKeptOwnFolder: "Este projeto trabalha na sua própria pasta, então nada foi adicionado a ela. Os arquivos ficam na pasta anterior do chat, onde o modelo não consegue mais abri-los.",
+      filesRenamed: "Copiados com um novo nome: {names}",
+      filesRenamedDescription: "Outro arquivo já tinha o nome antigo.",
     },
   },
   settings: {

@@ -1581,6 +1581,11 @@ export const zhTW = {
       failedToDeleteRun: "無法刪除執行作業",
       failedToRenameChat: "無法重新命名聊天",
       failedToRenameRun: "無法重新命名執行作業",
+      filesKept: "未複製：{names}",
+      filesKeptDescription: "檔案仍在此聊天先前的資料夾中，模型無法再從那裡開啟它們。",
+      filesKeptOwnFolder: "此專案在你自己的資料夾中運作，因此沒有新增任何內容。檔案仍在此聊天先前的資料夾中，模型無法再從那裡開啟它們。",
+      filesRenamed: "已用新名稱複製：{names}",
+      filesRenamedDescription: "原名稱已被另一個檔案使用。",
     },
   },
   settings: {
