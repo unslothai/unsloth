@@ -151,7 +151,7 @@ function loadExporters(
       slice(CHAT_API, "function parseErrorText(", "export async function listModels("),
       slice(CHAT_API, "export async function getChatProject(", "export async function getChatAgentsMd("),
       slice(STORAGE, "export async function getStoredChatProject(", "export async function createStoredChatProject("),
-      slice(ADAPTER, "function parseSystemVariablesMap(", "export const ThreadAutosaveHandle"),
+      slice(ADAPTER, "function parseSystemVariablesMap(", "export { ThreadAutosaveHandle, useThreadAutosaveHandle }"),
       slice(ADAPTER, "async function resolveProjectInstructions(", "// Answered once per thread"),
       slice(ADAPTER, "export async function resolveProjectId(", "async function resolveSandboxSessionId("),
       slice(DIALOG, "function contentBlocksToText(", "/** A sidebar row as one markdown document."),
