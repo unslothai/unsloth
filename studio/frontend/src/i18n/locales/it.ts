@@ -257,9 +257,9 @@ export const it = {
       sideNew: "Nuova chat laterale",
       sideEarlier: "Chat laterali precedenti",
       sideReopen: "Riapri «{title}»",
-      activity: "Attività",
+      activity: "Passaggi",
       activityDescription: "Cosa ha eseguito l'assistente in questa chat",
-      activityEmpty: "Ancora nessuna attività",
+      activityEmpty: "Ancora nessun passaggio",
       activityRunning: "In corso",
       activityFailed: "{count} non riusciti",
       activityFinished: "{count} completate",
@@ -1768,7 +1768,7 @@ export const it = {
           description: "Mostra l'elenco di attività della chat nel pannello laterale",
         },
         openSidePanelActivity: {
-          label: "Apri l'attività nel pannello laterale",
+          label: "Apri i passaggi nel pannello laterale",
           description: "Mostra cosa ha eseguito l'assistente in questa chat",
         },
         openSidePanelFiles: {

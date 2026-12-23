@@ -268,9 +268,9 @@ export const id = {
       sideNew: "Chat samping baru",
       sideEarlier: "Chat samping sebelumnya",
       sideReopen: "Buka lagi “{title}”",
-      activity: "Aktivitas",
+      activity: "Langkah",
       activityDescription: "Yang dijalankan asisten di chat ini",
-      activityEmpty: "Belum ada aktivitas",
+      activityEmpty: "Belum ada langkah",
       activityRunning: "Berjalan",
       activityFailed: "{count} gagal",
       activityFinished: "{count} selesai",
@@ -2145,7 +2145,7 @@ export const id = {
           description: "Tampilkan daftar tugas chat di panel samping",
         },
         openSidePanelActivity: {
-          label: "Buka Aktivitas di panel samping",
+          label: "Buka Langkah di panel samping",
           description: "Tampilkan yang dijalankan asisten di chat ini",
         },
         openSidePanelFiles: {

@@ -268,9 +268,9 @@ export const uk = {
       sideNew: "Новий бічний чат",
       sideEarlier: "Попередні бічні чати",
       sideReopen: "Відкрити знову «{title}»",
-      activity: "Активність",
+      activity: "Кроки",
       activityDescription: "Що асистент запускав у цьому чаті",
-      activityEmpty: "Поки немає активності",
+      activityEmpty: "Поки немає кроків",
       activityRunning: "Виконується",
       activityFailed: "З помилкою: {count}",
       activityFinished: "Завершено: {count}",
@@ -2155,7 +2155,7 @@ export const uk = {
           description: "Показати список завдань чату на бічній панелі",
         },
         openSidePanelActivity: {
-          label: "Відкрити активність на бічній панелі",
+          label: "Відкрити кроки на бічній панелі",
           description: "Показати, що асистент запускав у цьому чаті",
         },
         openSidePanelFiles: {

@@ -23,8 +23,8 @@ import { useAuiState } from "@assistant-ui/react";
 import {
   Attachment01Icon,
   CheckListIcon,
-  CheckmarkCircle02Icon,
   ComputerIcon,
+  ComputerTerminal01Icon,
   GitCommitHorizontalIcon,
   GitPullRequestIcon,
   LaptopIcon,
@@ -32,7 +32,6 @@ import {
   Telescope02Icon,
   Brain03Icon,
   InternetIcon,
-  ListChecksIcon,
   McpServerIcon,
   SparklesIcon,
   MoreHorizontalIcon,
@@ -215,6 +214,7 @@ export function SummaryRow({
   label,
   meta,
   muted = false,
+  wide = false,
   onClick,
   data,
 }: {
@@ -222,6 +222,7 @@ export function SummaryRow({
   label: ReactNode;
   meta?: ReactNode;
   muted?: boolean;
+  wide?: boolean;
   onClick?: () => void;
   data?: string;
 }) {
@@ -231,7 +232,7 @@ export function SummaryRow({
       <span dir="auto" className="min-w-0 flex-1 truncate">
         {label}
       </span>
-      {meta ? <span className={META}>{meta}</span> : null}
+      {meta ? <span className={cn(META, wide && "max-w-[75%]")}>{meta}</span> : null}
     </>
   );
   return (
@@ -436,7 +437,7 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
       {running ? (
         <SummaryRow
           data="running"
-          icon={summaryGlyph(ListChecksIcon)}
+          icon={summaryGlyph(ComputerTerminal01Icon)}
           label={t("browser.surfaces.activityRunning")}
           meta={running}
           onClick={open}
@@ -445,14 +446,19 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
       {finished > 0 ? (
         <SummaryRow
           data="finished"
-          icon={summaryGlyph(CheckmarkCircle02Icon)}
-          label={t("browser.surfaces.activityFinished", { count: finished })}
+          wide={true}
+          icon={summaryGlyph(ComputerTerminal01Icon)}
+          label={t("browser.surfaces.activity")}
           meta={
-            failed ? (
-              <span className="text-destructive">
-                {t("browser.surfaces.activityFailed", { count: failed })}
-              </span>
-            ) : null
+            <>
+              {t("browser.surfaces.activityFinished", { count: finished })}
+              {failed ? (
+                <span className="text-destructive">
+                  {" · "}
+                  {t("browser.surfaces.activityFailed", { count: failed })}
+                </span>
+              ) : null}
+            </>
           }
           onClick={open}
         />

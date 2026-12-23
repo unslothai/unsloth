@@ -268,9 +268,9 @@ export const cs = {
       sideNew: "Nový vedlejší chat",
       sideEarlier: "Dřívější vedlejší chaty",
       sideReopen: "Znovu otevřít „{title}“",
-      activity: "Aktivita",
+      activity: "Kroky",
       activityDescription: "Co asistent v tomto chatu spustil",
-      activityEmpty: "Zatím žádná aktivita",
+      activityEmpty: "Zatím žádné kroky",
       activityRunning: "Probíhá",
       activityFailed: "Selhalo: {count}",
       activityFinished: "Dokončeno: {count}",
@@ -2148,7 +2148,7 @@ export const cs = {
           description: "Zobrazit seznam úkolů chatu v postranním panelu",
         },
         openSidePanelActivity: {
-          label: "Otevřít aktivitu v postranním panelu",
+          label: "Otevřít kroky v postranním panelu",
           description: "Zobrazit, co asistent v tomto chatu spustil",
         },
         openSidePanelFiles: {

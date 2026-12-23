@@ -261,9 +261,9 @@ export const he = {
       sideNew: "צ'אט צדדי חדש",
       sideEarlier: "צ'אטים צדדיים קודמים",
       sideReopen: "פתיחה מחדש של „{title}”",
-      activity: "פעילות",
+      activity: "שלבים",
       activityDescription: "מה שהעוזר הריץ בצ'אט הזה",
-      activityEmpty: "אין פעילות עדיין",
+      activityEmpty: "אין שלבים עדיין",
       activityRunning: "פועל",
       activityFailed: "{count} נכשלו",
       activityFinished: "{count} הסתיימו",
@@ -2055,7 +2055,7 @@ export const he = {
           description: "הצגת רשימת המשימות של הצ'אט בחלונית הצד",
         },
         openSidePanelActivity: {
-          label: "פתיחת הפעילות בחלונית הצד",
+          label: "פתיחת השלבים בחלונית הצד",
           description: "הצגת מה שהעוזר הריץ בצ'אט הזה",
         },
         openSidePanelFiles: {

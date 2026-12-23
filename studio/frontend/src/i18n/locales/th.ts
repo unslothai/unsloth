@@ -265,9 +265,9 @@ export const th = {
       sideNew: "แชตข้างใหม่",
       sideEarlier: "แชตข้างก่อนหน้า",
       sideReopen: "เปิด “{title}” อีกครั้ง",
-      activity: "กิจกรรม",
+      activity: "ขั้นตอน",
       activityDescription: "สิ่งที่ผู้ช่วยเรียกใช้ในแชตนี้",
-      activityEmpty: "ยังไม่มีกิจกรรม",
+      activityEmpty: "ยังไม่มีขั้นตอน",
       activityRunning: "กำลังทำงาน",
       activityFailed: "ล้มเหลว {count} รายการ",
       activityFinished: "เสร็จแล้ว {count} รายการ",
@@ -2075,7 +2075,7 @@ export const th = {
           description: "แสดงรายการงานของแชตในแผงด้านข้าง",
         },
         openSidePanelActivity: {
-          label: "เปิดกิจกรรมในแผงด้านข้าง",
+          label: "เปิดขั้นตอนในแผงด้านข้าง",
           description: "แสดงสิ่งที่ผู้ช่วยเรียกใช้ในแชตนี้",
         },
         openSidePanelFiles: {

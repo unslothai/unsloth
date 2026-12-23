@@ -260,9 +260,9 @@ export const hi = {
       sideNew: "नई साइड चैट",
       sideEarlier: "पिछली साइड चैट",
       sideReopen: "“{title}” फिर से खोलें",
-      activity: "गतिविधि",
+      activity: "चरण",
       activityDescription: "इस चैट में असिस्टेंट ने क्या चलाया",
-      activityEmpty: "अभी कोई गतिविधि नहीं",
+      activityEmpty: "अभी कोई चरण नहीं",
       activityRunning: "चल रहा है",
       activityFailed: "{count} विफल",
       activityFinished: "{count} पूरे",
@@ -2016,7 +2016,7 @@ export const hi = {
           description: "चैट की कार्य सूची साइड पैनल में दिखाएँ",
         },
         openSidePanelActivity: {
-          label: "साइड पैनल में गतिविधि खोलें",
+          label: "साइड पैनल में चरण खोलें",
           description: "दिखाएँ कि असिस्टेंट ने इस चैट में क्या चलाया",
         },
         openSidePanelFiles: {

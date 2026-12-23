@@ -260,9 +260,9 @@ export const zhCN = {
       sideNew: "新旁聊",
       sideEarlier: "之前的旁聊",
       sideReopen: "重新打开“{title}”",
-      activity: "活动",
+      activity: "步骤",
       activityDescription: "助手在此对话中运行的内容",
-      activityEmpty: "暂无活动",
+      activityEmpty: "暂无步骤",
       activityRunning: "运行中",
       activityFailed: "{count} 项失败",
       activityFinished: "{count} 项已完成",
@@ -1998,7 +1998,7 @@ export const zhCN = {
           description: "在侧边面板中显示对话的任务列表",
         },
         openSidePanelActivity: {
-          label: "在侧边面板中打开活动",
+          label: "在侧边面板中打开步骤",
           description: "显示助手在此对话中运行的内容",
         },
         openSidePanelFiles: {

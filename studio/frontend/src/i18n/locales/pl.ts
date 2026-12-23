@@ -268,9 +268,9 @@ export const pl = {
       sideNew: "Nowy czat boczny",
       sideEarlier: "Wcześniejsze czaty boczne",
       sideReopen: "Otwórz ponownie „{title}”",
-      activity: "Aktywność",
+      activity: "Kroki",
       activityDescription: "Co asystent uruchomił w tym czacie",
-      activityEmpty: "Brak aktywności",
+      activityEmpty: "Brak kroków",
       activityRunning: "W toku",
       activityFailed: "Niepowodzenia: {count}",
       activityFinished: "Ukończone: {count}",
@@ -2158,7 +2158,7 @@ export const pl = {
           description: "Pokaż listę zadań czatu w panelu bocznym",
         },
         openSidePanelActivity: {
-          label: "Otwórz aktywność w panelu bocznym",
+          label: "Otwórz kroki w panelu bocznym",
           description: "Pokaż, co asystent uruchomił w tym czacie",
         },
         openSidePanelFiles: {

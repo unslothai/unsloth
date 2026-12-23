@@ -268,9 +268,9 @@ export const tr = {
       sideNew: "Yeni yan sohbet",
       sideEarlier: "Önceki yan sohbetler",
       sideReopen: "“{title}” yeniden aç",
-      activity: "Etkinlik",
+      activity: "Adımlar",
       activityDescription: "Asistanın bu sohbette çalıştırdıkları",
-      activityEmpty: "Henüz etkinlik yok",
+      activityEmpty: "Henüz adım yok",
       activityRunning: "Çalışıyor",
       activityFailed: "{count} başarısız",
       activityFinished: "{count} tamamlandı",
@@ -2143,7 +2143,7 @@ export const tr = {
           description: "Sohbetin görev listesini yan panelde göster",
         },
         openSidePanelActivity: {
-          label: "Etkinliği yan panelde aç",
+          label: "Adımları yan panelde aç",
           description: "Asistanın bu sohbette çalıştırdıklarını göster",
         },
         openSidePanelFiles: {

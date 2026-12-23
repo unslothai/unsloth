@@ -264,9 +264,9 @@ export const zhTW = {
       sideNew: "新旁聊",
       sideEarlier: "先前的旁聊",
       sideReopen: "重新開啟「{title}」",
-      activity: "活動",
+      activity: "步驟",
       activityDescription: "助理在此對話中執行的內容",
-      activityEmpty: "尚無活動",
+      activityEmpty: "尚無步驟",
       activityRunning: "執行中",
       activityFailed: "{count} 項失敗",
       activityFinished: "{count} 項已完成",
@@ -2060,7 +2060,7 @@ export const zhTW = {
           description: "在側邊面板中顯示對話的任務清單",
         },
         openSidePanelActivity: {
-          label: "在側邊面板中開啟活動",
+          label: "在側邊面板中開啟步驟",
           description: "顯示助理在此對話中執行的內容",
         },
         openSidePanelFiles: {

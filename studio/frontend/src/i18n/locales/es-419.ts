@@ -269,9 +269,9 @@ export const es419 = {
       sideNew: "Nuevo chat lateral",
       sideEarlier: "Chats laterales anteriores",
       sideReopen: "Volver a abrir «{title}»",
-      activity: "Actividad",
+      activity: "Pasos",
       activityDescription: "Lo que el asistente ejecutó en este chat",
-      activityEmpty: "Aún no hay actividad",
+      activityEmpty: "Aún no hay pasos",
       activityRunning: "En curso",
       activityFailed: "{count} con error",
       activityFinished: "{count} terminadas",
@@ -2157,7 +2157,7 @@ export const es419 = {
           description: "Mostrar la lista de tareas del chat en el panel lateral",
         },
         openSidePanelActivity: {
-          label: "Abrir la actividad en el panel lateral",
+          label: "Abrir los pasos en el panel lateral",
           description: "Mostrar lo que el asistente ejecutó en este chat",
         },
         openSidePanelFiles: {

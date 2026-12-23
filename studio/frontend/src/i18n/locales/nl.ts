@@ -268,9 +268,9 @@ export const nl = {
       sideNew: "Nieuwe zijchat",
       sideEarlier: "Eerdere zijchats",
       sideReopen: "‘{title}’ opnieuw openen",
-      activity: "Activiteit",
+      activity: "Stappen",
       activityDescription: "Wat de assistent in deze chat heeft uitgevoerd",
-      activityEmpty: "Nog geen activiteit",
+      activityEmpty: "Nog geen stappen",
       activityRunning: "Bezig",
       activityFailed: "{count} mislukt",
       activityFinished: "{count} klaar",
@@ -2162,7 +2162,7 @@ export const nl = {
           description: "De takenlijst van de chat in het zijpaneel tonen",
         },
         openSidePanelActivity: {
-          label: "Activiteit openen in het zijpaneel",
+          label: "Stappen openen in het zijpaneel",
           description: "Tonen wat de assistent in deze chat heeft uitgevoerd",
         },
         openSidePanelFiles: {

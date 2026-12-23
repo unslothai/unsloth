@@ -260,9 +260,9 @@ export const de = {
       sideNew: "Neuer Nebenchat",
       sideEarlier: "Frühere Nebenchats",
       sideReopen: "„{title}“ wieder öffnen",
-      activity: "Aktivität",
+      activity: "Schritte",
       activityDescription: "Was der Assistent in diesem Chat ausgeführt hat",
-      activityEmpty: "Noch keine Aktivität",
+      activityEmpty: "Noch keine Schritte",
       activityRunning: "Läuft",
       activityFailed: "{count} fehlgeschlagen",
       activityFinished: "{count} abgeschlossen",
@@ -2023,7 +2023,7 @@ export const de = {
           description: "Die Aufgabenliste des Chats in der Seitenleiste zeigen",
         },
         openSidePanelActivity: {
-          label: "Aktivität in der Seitenleiste öffnen",
+          label: "Schritte in der Seitenleiste öffnen",
           description: "Zeigen, was der Assistent in diesem Chat ausgeführt hat",
         },
         openSidePanelFiles: {

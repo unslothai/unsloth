@@ -261,9 +261,9 @@ export const ja = {
       sideNew: "新しいサイドチャット",
       sideEarlier: "以前のサイドチャット",
       sideReopen: "「{title}」をもう一度開く",
-      activity: "アクティビティ",
+      activity: "ステップ",
       activityDescription: "このチャットでアシスタントが実行した内容",
-      activityEmpty: "アクティビティはまだありません",
+      activityEmpty: "ステップはまだありません",
       activityRunning: "実行中",
       activityFailed: "{count} 件失敗",
       activityFinished: "{count} 件完了",
@@ -2002,7 +2002,7 @@ export const ja = {
           description: "チャットのタスクリストをサイドパネルに表示",
         },
         openSidePanelActivity: {
-          label: "サイドパネルでアクティビティを開く",
+          label: "サイドパネルでステップを開く",
           description: "このチャットでアシスタントが実行した内容を表示",
         },
         openSidePanelFiles: {

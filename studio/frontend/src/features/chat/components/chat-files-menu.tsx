@@ -113,7 +113,7 @@ import {
 import { MAX_CHAT_IMAGE_BYTES } from "../image-normalize";
 import { decodeHtmlAttachmentBytes } from "../attachment-content";
 import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
-import { summaryOutputs } from "../lib/chat-summary";
+import { summaryOutputs, withoutFolderFiles } from "../lib/chat-summary";
 import { matchRanges } from "../lib/match-ranges";
 import {
   useActivitySidebar,
@@ -153,9 +153,14 @@ export function ChatFilesBridge() {
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
   const projectId = useChatProjectScope();
   const threadId = remoteId ?? activeThreadId ?? undefined;
-  const sessionKey = [
-    ...new Set([sandboxSessionIdFor(threadId, projectId), threadId]),
-  ]
+  const { projects } = useChatProjects();
+  const ownFolder = projects.some(
+    ({ id, workingFolder }) => id === projectId && Boolean(workingFolder),
+  );
+  const edits = useChatEdits();
+  const folderSession = sandboxSessionIdFor(threadId, projectId);
+  const [found, setFound] = useState<ChatFile[]>([]);
+  const sessionKey = [...new Set([folderSession, threadId])]
     .filter((id): id is string => Boolean(id))
     .join("\u0000");
   const [listed, setListed] = useState<{
@@ -207,6 +212,7 @@ export function ChatFilesBridge() {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new chat drops the last one's files at once.
   useEffect(() => {
+    setFound([]);
     useChatFiles.setState({ files: [] });
   }, [sessionKey]);
 
@@ -214,10 +220,20 @@ export function ChatFilesBridge() {
   useEffect(() => {
     const messages =
       settled ?? aui.thread().getState().messages.slice(0, settledCount);
-    return scheduleChatFiles(messages, folders, (files) =>
-      useChatFiles.setState({ files }),
-    );
+    return scheduleChatFiles(messages, folders, setFound);
   }, [aui, sessionKey, settled, settledCount, folders]);
+  useEffect(() => {
+    useChatFiles.setState({
+      files:
+        ownFolder && folderSession
+          ? withoutFolderFiles(
+              found,
+              folderSession,
+              new Set(edits.map(({ path }) => path)),
+            )
+          : found,
+    });
+  }, [found, ownFolder, folderSession, edits]);
   useEffect(() => () => useChatFiles.setState({ files: [] }), []);
 
   return null;
@@ -1314,20 +1330,7 @@ export function ActivityPages({
 }) {
   const files = useChatFiles((state) => state.files);
   const [view, setView] = useState<ChatFilesView>(DEFAULT_VIEW);
-  const projectId = useFilesProjectId();
-  const { projects } = useChatProjects();
-  const ownFolder = projects.some(
-    ({ id, workingFolder }) => id === projectId && Boolean(workingFolder),
-  );
-  const edits = useChatEdits();
-  const outputs = useMemo(
-    () =>
-      summaryOutputs(
-        files,
-        ownFolder ? new Set(edits.map(({ path }) => path)) : undefined,
-      ),
-    [files, ownFolder, edits],
-  );
+  const outputs = useMemo(() => summaryOutputs(files), [files]);
   const jump: JumpToMessage = (messageId, findTarget) => {
     onClose();
     requestJumpToMessage(messageId, findTarget);

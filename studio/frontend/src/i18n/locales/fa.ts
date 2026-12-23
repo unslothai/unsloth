@@ -268,9 +268,9 @@ export const fa = {
       sideNew: "گفتگوی کناری جدید",
       sideEarlier: "گفتگوهای کناری قبلی",
       sideReopen: "باز کردن دوبارهٔ «{title}»",
-      activity: "فعالیت",
+      activity: "مرحله‌ها",
       activityDescription: "آنچه دستیار در این گفتگو اجرا کرد",
-      activityEmpty: "هنوز فعالیتی نیست",
+      activityEmpty: "هنوز مرحله‌ای نیست",
       activityRunning: "در حال اجرا",
       activityFailed: "{count} ناموفق",
       activityFinished: "{count} پایان‌یافته",
@@ -2135,7 +2135,7 @@ export const fa = {
           description: "نمایش فهرست کارهای گفتگو در پنل کناری",
         },
         openSidePanelActivity: {
-          label: "باز کردن فعالیت در پنل کناری",
+          label: "باز کردن مرحله‌ها در پنل کناری",
           description: "نمایش آنچه دستیار در این گفتگو اجرا کرد",
         },
         openSidePanelFiles: {

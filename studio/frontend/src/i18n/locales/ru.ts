@@ -260,9 +260,9 @@ export const ru = {
       sideNew: "Новый побочный чат",
       sideEarlier: "Предыдущие побочные чаты",
       sideReopen: "Открыть снова «{title}»",
-      activity: "Активность",
+      activity: "Шаги",
       activityDescription: "Что ассистент запускал в этом чате",
-      activityEmpty: "Пока нет активности",
+      activityEmpty: "Пока нет шагов",
       activityRunning: "Выполняется",
       activityFailed: "С ошибкой: {count}",
       activityFinished: "Завершено: {count}",
@@ -2017,7 +2017,7 @@ export const ru = {
           description: "Показать список задач чата в боковой панели",
         },
         openSidePanelActivity: {
-          label: "Открыть активность в боковой панели",
+          label: "Открыть шаги в боковой панели",
           description: "Показать, что ассистент запускал в этом чате",
         },
         openSidePanelFiles: {

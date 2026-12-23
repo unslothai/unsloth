@@ -260,9 +260,9 @@ export const ptBR = {
       sideNew: "Novo chat lateral",
       sideEarlier: "Chats laterais anteriores",
       sideReopen: "Reabrir “{title}”",
-      activity: "Atividade",
+      activity: "Etapas",
       activityDescription: "O que o assistente executou neste chat",
-      activityEmpty: "Nenhuma atividade ainda",
+      activityEmpty: "Nenhuma etapa ainda",
       activityRunning: "Em execução",
       activityFailed: "{count} com falha",
       activityFinished: "{count} concluídas",
@@ -2017,7 +2017,7 @@ export const ptBR = {
           description: "Mostrar a lista de tarefas do chat no painel lateral",
         },
         openSidePanelActivity: {
-          label: "Abrir a atividade no painel lateral",
+          label: "Abrir as etapas no painel lateral",
           description: "Mostrar o que o assistente executou neste chat",
         },
         openSidePanelFiles: {

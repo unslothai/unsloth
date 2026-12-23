@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { ChatFile } from "../src/features/chat/lib/chat-files.ts";
-import { summaryOutputs } from "../src/features/chat/lib/chat-summary.ts";
+import { withoutFolderFiles } from "../src/features/chat/lib/chat-summary.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 test("the sidebar gives way to run settings, the side panel and a small window", () => {
@@ -24,10 +24,7 @@ test("the sidebar gives way to run settings, the side panel and a small window",
 });
 
 test("a person's own files are not outputs of the chat", () => {
-  const files = ["README.md", "notes.md", "made.csv"].map(
-    (name) => ({ name, kind: "file", messageId: name === "made.csv" ? "m1" : null, sandbox: { name } }) as ChatFile,
-  );
-  const names = (changed?: Set<string>) => summaryOutputs(files, changed).map(({ name }) => name);
-  assert.deepEqual(names(), ["made.csv", "README.md", "notes.md"]);
-  assert.deepEqual(names(new Set(["notes.md"])), ["made.csv", "notes.md"]);
+  const file = (name: string, messageId: string | null, sessionId = "folder") => ({ messageId, sandbox: { name, sessionId } }) as ChatFile;
+  const kept = [file("notes.md", null), file("made.csv", "m1"), file("plot.png", null, "chat")];
+  assert.deepEqual(withoutFolderFiles([file("README.md", null), ...kept], "folder", new Set(["notes.md"])), kept);
 });

@@ -268,9 +268,9 @@ export const vi = {
       sideNew: "Trò chuyện phụ mới",
       sideEarlier: "Các trò chuyện phụ trước",
       sideReopen: "Mở lại “{title}”",
-      activity: "Hoạt động",
+      activity: "Các bước",
       activityDescription: "Những gì trợ lý đã chạy trong cuộc trò chuyện này",
-      activityEmpty: "Chưa có hoạt động",
+      activityEmpty: "Chưa có bước nào",
       activityRunning: "Đang chạy",
       activityFailed: "{count} thất bại",
       activityFinished: "{count} đã xong",
@@ -2147,7 +2147,7 @@ export const vi = {
           description: "Hiện danh sách việc của cuộc trò chuyện trong bảng bên",
         },
         openSidePanelActivity: {
-          label: "Mở hoạt động trong bảng bên",
+          label: "Mở các bước trong bảng bên",
           description: "Hiện những gì trợ lý đã chạy trong cuộc trò chuyện này",
         },
         openSidePanelFiles: {

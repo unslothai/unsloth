@@ -258,9 +258,9 @@ export const sv = {
       sideNew: "Ny sidochatt",
       sideEarlier: "Tidigare sidochattar",
       sideReopen: "Öppna ”{title}” igen",
-      activity: "Aktivitet",
+      activity: "Steg",
       activityDescription: "Vad assistenten har kört i den här chatten",
-      activityEmpty: "Ingen aktivitet än",
+      activityEmpty: "Inga steg än",
       activityRunning: "Pågår",
       activityFailed: "{count} misslyckades",
       activityFinished: "{count} klara",
@@ -2092,7 +2092,7 @@ export const sv = {
           description: "Visa chattens uppgiftslista i sidopanelen",
         },
         openSidePanelActivity: {
-          label: "Öppna aktivitet i sidopanelen",
+          label: "Öppna steg i sidopanelen",
           description: "Visa vad assistenten har kört i den här chatten",
         },
         openSidePanelFiles: {

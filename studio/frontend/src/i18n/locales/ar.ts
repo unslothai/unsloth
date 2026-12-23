@@ -260,9 +260,9 @@ export const ar = {
       sideNew: "محادثة جانبية جديدة",
       sideEarlier: "المحادثات الجانبية السابقة",
       sideReopen: "إعادة فتح “{title}”",
-      activity: "النشاط",
+      activity: "الخطوات",
       activityDescription: "ما شغّله المساعد في هذه المحادثة",
-      activityEmpty: "لا يوجد نشاط بعد",
+      activityEmpty: "لا توجد خطوات بعد",
       activityRunning: "قيد التشغيل",
       activityFailed: "فشل {count}",
       activityFinished: "{count} مكتملة",
@@ -2013,7 +2013,7 @@ export const ar = {
           description: "عرض قائمة مهام المحادثة في اللوحة الجانبية",
         },
         openSidePanelActivity: {
-          label: "فتح النشاط في اللوحة الجانبية",
+          label: "فتح الخطوات في اللوحة الجانبية",
           description: "عرض ما شغّله المساعد في هذه المحادثة",
         },
         openSidePanelFiles: {

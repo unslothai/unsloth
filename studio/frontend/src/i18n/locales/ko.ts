@@ -260,9 +260,9 @@ export const ko = {
       sideNew: "새 사이드 채팅",
       sideEarlier: "이전 사이드 채팅",
       sideReopen: "‘{title}’ 다시 열기",
-      activity: "활동",
+      activity: "단계",
       activityDescription: "이 채팅에서 어시스턴트가 실행한 작업",
-      activityEmpty: "아직 활동이 없습니다",
+      activityEmpty: "아직 단계가 없습니다",
       activityRunning: "실행 중",
       activityFailed: "{count}개 실패",
       activityFinished: "{count}개 완료",
@@ -2001,7 +2001,7 @@ export const ko = {
           description: "채팅의 작업 목록을 사이드 패널에 표시",
         },
         openSidePanelActivity: {
-          label: "사이드 패널에서 활동 열기",
+          label: "사이드 패널에서 단계 열기",
           description: "이 채팅에서 어시스턴트가 실행한 작업 표시",
         },
         openSidePanelFiles: {

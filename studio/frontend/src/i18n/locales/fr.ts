@@ -260,9 +260,9 @@ export const fr = {
       sideNew: "Nouvelle discussion annexe",
       sideEarlier: "Discussions annexes précédentes",
       sideReopen: "Rouvrir « {title} »",
-      activity: "Activité",
+      activity: "Étapes",
       activityDescription: "Ce que l'assistant a exécuté dans cette discussion",
-      activityEmpty: "Aucune activité",
+      activityEmpty: "Aucune étape",
       activityRunning: "En cours",
       activityFailed: "{count} en échec",
       activityFinished: "{count} terminées",
@@ -2024,7 +2024,7 @@ export const fr = {
           description: "Afficher la liste de tâches de la discussion dans le panneau latéral",
         },
         openSidePanelActivity: {
-          label: "Ouvrir l'activité dans le panneau latéral",
+          label: "Ouvrir les étapes dans le panneau latéral",
           description: "Afficher ce que l'assistant a exécuté dans cette discussion",
         },
         openSidePanelFiles: {

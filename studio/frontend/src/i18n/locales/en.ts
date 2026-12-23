@@ -275,9 +275,9 @@ export const en = {
       sideNew: "New side chat",
       sideEarlier: "Earlier side chats",
       sideReopen: "Reopen “{title}”",
-      activity: "Activity",
+      activity: "Steps",
       activityDescription: "What the assistant ran in this chat",
-      activityEmpty: "No activity yet",
+      activityEmpty: "No steps yet",
       activityRunning: "Running",
       activityFailed: "{count} failed",
       activityFinished: "{count} finished",
@@ -2020,7 +2020,7 @@ export const en = {
           description: "Show the chat's task list in the side panel",
         },
         openSidePanelActivity: {
-          label: "Open Activity in the side panel",
+          label: "Open Steps in the side panel",
           description: "Show what the assistant ran in this chat",
         },
         openSidePanelFiles: {
