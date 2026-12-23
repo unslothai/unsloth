@@ -1087,6 +1087,7 @@ def fit_checkpoint_context(
                 current_tokens,
                 room = room_for(
                     prompt_target,
+                    tokens = current_tokens,
                     left = receipt_limit - current_tokens,
                     free = hold_target - current_tokens,
                 ),

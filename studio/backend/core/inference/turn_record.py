@@ -13,6 +13,7 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from heapq import heapify, heappop, heappush
 from itertools import accumulate, groupby, zip_longest
 from typing import NamedTuple, Optional
 
@@ -32,6 +33,8 @@ _NAMES_SHARE = 0.1
 _QUOTES_SHARE = 0.4
 _RECENT_SHARE = float(os.environ.get("UNSLOTH_TURN_RECORD_RECENT_SHARE", "0.4"))
 _RECENT_MIN_CHARS = 240
+_OPENING_SHARE = 0.25
+_OPENING_CHARS = 40
 _UNIT_CHARS = 320
 _SCAN_CHARS = 2_000_000
 _CHARS_PER_TOKEN = 3.2
@@ -42,6 +45,7 @@ _HEADER = (
     "list replaces {}.]"
 )
 _QUOTES = "Exact quotes from the removed results that match the request:"
+_OVERVIEW = "Other exact passages from the removed results:"
 _RECENT = "The newest removed results{cut}:"
 _SEARCHABLE = "search_conversation finds the rest of the removed text."
 
@@ -63,6 +67,7 @@ _CUT_FILE = re.compile(r"[Ff]ull output saved to (\S+?\.txt)")
 _CUT_NOTICE_CHARS = 2000
 _DIGITS = re.compile(r"\d+")
 _FURTHER = re.compile(r"^\[character (\d+)\] ", re.MULTILINE)
+_LETTER = re.compile(r"[^\W\d_]")
 _ALIKE_RUN = 5
 _RARE_ENOUGH = 0.25
 
@@ -114,10 +119,13 @@ def recall_budget(prompt_target: int) -> int:
     return token_budget(prompt_target) or prompt_target // 8
 
 
-def room_for(prompt_target: int, *, left: int, free: int) -> int:
-    """Its share of ``left``, plus ``free`` room under the headroom line."""
+def room_for(prompt_target: int, *, tokens: int, left: int, free: int) -> int:
+    """Its share of ``left``, plus ``free`` room under the headroom line. The newest result can take
+    all of ``left``; a short record then goes into what the prompt of ``tokens`` has beyond it, or
+    nothing tells the model what it did before."""
     share = token_budget(prompt_target)
-    return min(max(min(share, left), free), max(share, min(MAX_TOKENS, _FREE_TOKENS)))
+    room = max(min(share, left), free, min(share // 2, prompt_target - tokens))
+    return min(room, max(share, min(MAX_TOKENS, _FREE_TOKENS)))
 
 
 def _arguments(call: dict) -> dict:
@@ -358,7 +366,9 @@ def _units(
         if text in seen:
             continue
         seen.add(text)
-        units.append(_Unit(source, len(units), where, text, _features(text, wanted), lead == _OWN))
+        # A number alone is in every log and says nothing about what it counts.
+        features = _features(text, wanted) if _LETTER.search(text) else frozenset()
+        units.append(_Unit(source, len(units), where, text, features, lead == _OWN))
     shapes = [_DIGITS.sub("0", unit.text) for unit in units]
     alike, most = Counter(shapes), math.log(1 + len(units))
     return [
@@ -544,6 +554,57 @@ def _fill(
     return picked, used
 
 
+def _overview(units: list[_Unit], picked: list[_Unit], chars: float) -> list[_Unit]:
+    """For a request that names little of what it wants: how each result begins, then the passages
+    with the words the rest returns to, each word once."""
+    held = {id(unit) for unit in picked}
+    left = [unit for unit in units if id(unit) not in held]
+    words = [
+        [w for w, *_ in _words(unit.text) if w not in _FUNCTION_WORDS and not w.isdecimal()]
+        for unit in left
+    ]
+    said = Counter(word for found in words for word in found)
+    spread = Counter(word for found in words for word in set(found))
+    weight = {word: said[word] * math.log(len(left) / spread[word]) for word in said}
+    chosen: list[_Unit] = []
+    covered: set[str] = set()
+
+    def take(index: int) -> bool:
+        nonlocal chars
+        cost = len(left[index].text) + 1
+        if cost > chars:
+            return False
+        chars -= cost
+        covered.update(words[index])
+        chosen.append(left[index])
+        return True
+
+    def gain(index: int) -> float:
+        fresh = sum(weight[word] for word in set(words[index]) - covered)
+        return fresh / max(_OPENING_CHARS, len(left[index].text))
+
+    sources = Counter(unit.source for unit in left)
+    opening = dict.fromkeys(sources, chars * _OPENING_SHARE / max(1, len(sources)))
+    later = []
+    for index, unit in enumerate(left):
+        opening[unit.source] -= len(unit.text) + 1
+        if opening[unit.source] < 0 or not take(index):
+            opening[unit.source] = 0
+            later.append(index)
+    heap = [(-gain(index), index) for index in later]
+    heapify(heap)
+    while heap and chars > _OPENING_CHARS:
+        _, index = heappop(heap)
+        now = gain(index)
+        if heap and now < -heap[0][0]:
+            heappush(heap, (-now, index))
+        elif now <= 0:
+            break
+        else:
+            take(index)
+    return chosen
+
+
 def _render(
     count: int,
     lines: list[_Line],
@@ -551,6 +612,7 @@ def _render(
     units: Sequence[_Unit] = (),
     recent: Sequence[_Recent] = (),
     searchable: bool = False,
+    overview: Sequence[_Unit] = (),
 ) -> str:
     out = [_HEADER.format(count, *(("", "was", "it") if count == 1 else ("s", "were", "them")))]
     # The output of these is below, so their last line would only repeat it.
@@ -565,6 +627,17 @@ def _render(
         for unit in sorted(units, key = lambda unit: unit.order):
             out.append(f"[{_label(unit, lines, named)}] {unit.text}")
             named.add(unit.source)
+    if overview:
+        out.append(_OVERVIEW)
+        for source, part in groupby(
+            sorted(overview, key = lambda unit: unit.order), key = lambda unit: unit.source
+        ):
+            text, heading = [], ""
+            for unit in part:
+                first, _, rest = unit.text.partition("\n")
+                text.append(rest if rest and first == heading else unit.text)
+                heading = first
+            out.append(f"[{source + 1}] " + "\n".join(text))
     if recent:
         out.append(_RECENT.format(cut = ", cut where marked" if any(r.cut for r in recent) else ""))
         for part in reversed(recent):
@@ -684,7 +757,8 @@ class _Draft:
             return projected, tokens
         lines, source_of = _progress(dropped, live)
         visible = _lines([m.body for m in live] + [m.note for m in live])
-        ranked = _ranked(_units(dropped, source_of, self.wanted, visible), self.items)
+        units = _units(dropped, source_of, self.wanted, visible)
+        ranked = _ranked(units, self.items)
         call, name, _, body, *_ = dropped[-1]
         reply = {"role": "tool", "tool_call_id": call["id"], **({"name": name} if name else {})}
         host = {"role": "assistant", "content": "", "tool_calls": [call]}
@@ -712,7 +786,12 @@ class _Draft:
                 rest = [u for u in ranked if u in picked or not _lines([u.text]) <= held]
                 again = _fill(rest, share, most, leads, lines, listed)[0]
                 picked = max(picked, again, key = len)
-            return _render(len(dropped), lines, listed, picked, recent, searchable)
+            text = _render(len(dropped), lines, listed, picked, recent, searchable)
+            left = chars - len(text) - len(_OVERVIEW) - 1
+            if recent or left < _RECENT_MIN_CHARS:
+                return text
+            overview = _overview(units, picked, left)
+            return _render(len(dropped), lines, listed, picked, recent, searchable, overview)
 
         chars = room * _CHARS_PER_TOKEN
         for _ in range(6):
@@ -806,6 +885,7 @@ def fit_without_reset(
         tokens,
         room = room_for(
             prompt_target,
+            tokens = tokens,
             left = prompt_target - prompt_target // 16 - tokens,
             free = hold_target - tokens,
         ),
