@@ -836,8 +836,9 @@ def _packed_rows_graphable_here():
 
 
 def _router_aux_loss_on(model, inputs):
-    """The MoE router auxiliary loss runs on this batch (output_router_logits per call or on the config)."""
-    if inputs.get("output_router_logits"):
+    """TRL sets output_router_logits in compute_loss, after bucketing, so aux_loss_enabled is the earlier signal."""
+    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
+    if inputs.get("output_router_logits") or getattr(trainer, "aux_loss_enabled", False):
         return True
     config = getattr(model, "config", None)
     configs = [config]
