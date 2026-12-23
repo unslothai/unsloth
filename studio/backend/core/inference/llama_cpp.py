@@ -15969,8 +15969,7 @@ _GEMMA_SMALL_CARD_MIN_LINK_GBPS = 15.0
 _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB = 2047
 # --fit-target: 640 left 175 MiB free at the lowest on an RTX 3070 Ti, 768 left 303.
 _GEMMA_SMALL_CARD_FIT_TARGET_MIB = 768
-# The same for a 12 GB card that keeps its cache (LLAMA_KV_LEND_KEEP): on an RTX 3060 512 left 95 MiB free, 640 left 195, 832
-# left 273 and 704 only 149: from there on an 8K prompt takes 391 MiB instead of 253.
+# RTX 3060 with LLAMA_KV_LEND_KEEP: 512 left 95 MiB free, 640 left 195, 704 only 149, 832 left 273.
 _GEMMA_12GB_FIT_TARGET_MIB = 832
 
 
