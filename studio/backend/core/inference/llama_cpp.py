@@ -12679,18 +12679,11 @@ _CUDA_BATCH_COPY_TOOLKIT = (12, 8)
 _MOE_CACHE_MATERIALIZE_ENV = "LLAMA_MOE_CACHE_MATERIALIZE"
 _MOE_CACHE_DEVICE_ENV = "LLAMA_MOE_CACHE_DEVICE"
 _MOE_CACHE_MAPPING_ENVS = (_MOE_CACHE_DEVICE_ENV, _MOE_CACHE_MATERIALIZE_ENV)
-# llama.cpp checks that copy against the RAM free while it loads, not against the prompt cache and the
-# buffers that grow later: RTX 4090, Qwen4-35B-A3B UD-Q4_K_XL, 23 GB free, killed after one 8K prompt.
-# A driver that maps the file instead locks the same pages in RAM. Studio prices either on CUDA; "off"
-# leaves them to llama.cpp.
+# llama.cpp checks the expert copy against free RAM only at load, not the prompt cache that grows later.
 _MOE_CACHE_COPY_RAM_ENV = "UNSLOTH_MOE_CACHE_COPY_RAM"
-# Per-expert scales keep these on host lookups: llama.cpp copies none (Gemma 4) or 4 of 24 layers (Inkling 2).
 _MOE_CACHE_HOST_LOOKUP_ARCHS = frozenset({"gemma4", "inkling2", "inkling2_loop"})
-# llama-server's own host RAM beside experts, projector and prompt cache, checkpoints included: 1.1 to
-# 2.6 GB on nine host / model pairs, 3.1 GB after 10 minutes of chats. A full set of checkpoints on
-# top of the server's baseline would price NemoChonk and Gemma 4 about 2 GB too high.
+# llama-server's host RAM beside the experts, projector, prompt cache and checkpoints: measured 1.1-3.1 GB.
 _MOE_CACHE_COPY_SERVER_MIB = 3072
-# The smallest prompt cache kept for the copy (one saved chat of about 10K tokens); below it the copy goes.
 _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB = 512
 # "on" prices the rollback copies for a dense / hybrid in-file MTP head again.
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
@@ -14733,10 +14726,7 @@ def _rocm_expert_copy_override(env: Mapping[str, str]) -> Optional[bool]:
 
 
 def _skip_mapped_experts_copy(cmd: Sequence[str], env: dict, name: Optional[str]) -> bool:
-    """Set ``name`` to 0 when cmd carries the cache, for a mapped-cache load with no room for a copy
-    of the routed experts beside it (None: there is room). ROCm: LLAMA_MOE_CACHE_MATERIALIZE, only
-    the copy goes. CUDA: LLAMA_MOE_CACHE_DEVICE, which also keeps a driver that can map the file from
-    locking those pages in RAM. Any value the user set, an empty one included, stays."""
+    """Set ``name`` to 0 with no room for the copy; CUDA's DEVICE stops mappings locking RAM pages."""
     if not name or name in env or _MOE_CACHE_MATERIALIZE_ENV in env:
         return False
     if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
@@ -18033,7 +18023,6 @@ class LlamaCppBackend:
         self._moe_cache_follow_main = False
         self._moe_spill_batch_tokens: Optional[tuple[list[str], list[str]]] = None
         self._moe_cache_flags: List[str] = []
-        # Switch that keeps a mapped-cache load without room from copying (_skip_mapped_experts_copy)
         self._moe_cache_no_copy_env: Optional[str] = None
         # -ub value pair (raised, fallback) to swap when the cache that kept the raise is dropped.
         self._moe_cache_ubatch_swap: Optional[tuple[str, str]] = None
@@ -31430,7 +31419,6 @@ class LlamaCppBackend:
         )
 
     def _cuda_copies_mapped_experts(self, binary: Optional[str], rocm: bool) -> bool:
-        """A CUDA build: it cannot register the read-only mapping, so llama.cpp copies the experts."""
         if (
             rocm
             or _moe_switch(_MOE_CACHE_COPY_RAM_ENV) == "off"
@@ -31439,7 +31427,7 @@ class LlamaCppBackend:
             return False
         try:
             return "cuda" in LlamaCppBackend._installed_ggml_backends(binary)
-        except Exception:  # noqa: BLE001 -- unknown build: its plan stays
+        except Exception:  # noqa: BLE001
             return False
 
     def _moe_pins_for_cache(self, model_path: Optional[str]) -> bool:
@@ -50285,8 +50273,7 @@ class LlamaCppBackend:
                             _moe_cache_ram_ok = True
                             _moe_cache_lazy_table = _mapped_cache_lazy
                             _moe_cache_on_mmap = True
-                            # Confirmed by the devices llama-server lists: a CUDA server misread as
-                            # ROCm keeps its fallback copy (_skip_mapped_experts_copy).
+                            # Confirmed by llama-server's device list: a CUDA server misread as ROCm keeps its copy.
                             _moe_cache_on_mmap_rocm = _moe_on_rocm and self._lists_only_rocm_gpus(
                                 binary, _fit_env
                             )
@@ -50859,9 +50846,7 @@ class LlamaCppBackend:
                             _cache_fit, _peak_growth
                         )
                         if _moe_cache_on_mmap_rocm or _moe_cache_copy_cuda:
-                            # materialize_mapped releases each source tensor once copied, so the
-                            # experts the mapped peak already spills are not paid twice.
-                            # On CUDA an automatic cache keeps every routed expert in host memory.
+                            # materialize_mapped frees each source once copied, so spilled experts are not paid twice.
                             _moe_copied_bytes = (
                                 _moe_expert_bytes
                                 if _moe_cache_copy_cuda and _moe_cache_fixed_mib is None
@@ -53351,7 +53336,6 @@ class LlamaCppBackend:
 
                 # Library paths so llama-server finds its shared libs and CUDA DLLs.
                 env = self._llama_server_env_for_binary(binary)
-                # A tensor-spill plan can replace the fitter's placement and omit the cache.
                 if self._moe_cache_flags and (_moe_cache_on_mmap_rocm or _moe_cache_copy_cuda):
                     _mapped_peak = self._host_peak_estimate_bytes
                     _copy_peak: Optional[int] = None
@@ -53363,7 +53347,6 @@ class LlamaCppBackend:
                             _copy_peak = max(_mapped_peak, _rocm_copy_peak)
                     _copy_allowed = _rocm_expert_copy_override(env)
                     if _copy_allowed is None:
-                        # One reading decides the copy and the prompt cache that makes room for it.
                         _copy_budget = self._host_ram_budget_mib()
                         _copy_commit = self._host_commit_budget_mib(
                             cmd,
@@ -53378,13 +53361,12 @@ class LlamaCppBackend:
                             draft_bytes = _rocm_copy_draft
                             + max(0, int(_sidecar_fit_reserve_mib or 0)) * 1024 * 1024,
                         )
-                        # The table every token reads stays in RAM beside the copy (file-backed, so
-                        # it needs RAM, not commit).
+                        # The table every token reads needs RAM beside the copy (file-backed), not commit.
                         # Not on CUDA: decode stayed fast there with the table read from the file.
                         _copy_table = (
                             0 if _moe_cache_copy_cuda else _rocm_copy_table_bytes(_rocm_cache_fit)
                         )
-                        # Checkpoints the price counts past what the server was measured to hold.
+                        # Checkpoints and server RAM above the measured baseline come off the copy's peak.
                         _copy_surplus = (
                             max(
                                 0,
@@ -53429,8 +53411,6 @@ class LlamaCppBackend:
                                 _at = len(cmd) - 1 - cmd[::-1].index(_sized_cache[0])
                                 cmd[_at + 1] = str(_cache_mib)
                                 self._sized_cache_ram_flags = cmd[_at : _at + 2]
-                                # A retry without the expert cache restores the planned size, at most
-                                # the default: a raised size rests on the fit's proof retries give up.
                                 _restored = max(
                                     _cache_mib,
                                     min(int(_sized_cache[1]), _LLAMA_CACHE_RAM_DEFAULT_MIB),

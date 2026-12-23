@@ -335,7 +335,6 @@ def test_the_prompt_cache_gives_way_to_the_rocm_copy(tmp_path, _rocm_cache_env, 
 
 @pytest.fixture
 def _cuda_cache_env(_moe_cache_host, monkeypatch):
-    """A CUDA build with a memory-mapped expert cache: llama.cpp copies the experts into RAM."""
     for name in (*lc._MOE_CACHE_MAPPING_ENVS, lc._MOE_CACHE_COPY_RAM_ENV):
         monkeypatch.delenv(name, raising = False)
     _refuse_pin(monkeypatch)
@@ -367,7 +366,6 @@ def test_cuda_skips_the_copy_when_no_prompt_cache_makes_room(
         _copy_fits(monkeypatch, False)
     _backend, cmd, kept = _planned(tmp_path, "short")
     assert placement._has_moe_cache(cmd) and int(kept) > 0, cmd
-    # No device lookup: neither a copy nor a mapping that locks the same pages in RAM.
     assert _cuda_cache_env.get(lc._MOE_CACHE_DEVICE_ENV) == (None if switch else "0")
     assert lc._MOE_CACHE_MATERIALIZE_ENV not in _cuda_cache_env
 
@@ -872,7 +870,6 @@ def test_tensor_spill_omits_the_cache_and_its_copy_from_the_peak(
     "planner_rocm, gpus, expected",
     [
         (True, ("ROCm0",), lc._MOE_CACHE_MATERIALIZE_ENV),
-        # A CUDA server the planner misreads as ROCm (a ROCm torch beside it) keeps its copy.
         (True, ("CUDA0",), None),
         (True, ("CUDA0", "ROCm0"), None),
         (True, (None,), None),
@@ -938,12 +935,10 @@ def test_the_pageable_guard_truth_table():
         assert env == {name: "0"}
     for args, name, env in (
         (cache, None, {}),
-        # A retry without the cache sets nothing; a value an earlier attempt left is inert there.
         (["llama-server"], copy, {}),
         (cache, copy, {copy: "1"}),
         (cache, lookup, {copy: "1"}),
         (cache, lookup, {lookup: "1"}),
-        # Any value the user set is theirs, an empty one included.
         (cache, copy, {copy: ""}),
         (cache, lookup, {lookup: ""}),
     ):
