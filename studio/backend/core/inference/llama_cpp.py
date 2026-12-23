@@ -6905,7 +6905,7 @@ def _spec_draft_sampling_flags(
     extra_args: Optional[Sequence[str]],
     env: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
-    """``--spec-draft-sampling probabilistic`` for an MTP launch: at T > 0 the draft is sampled and
+    """``--spec-draft-sampling probabilistic`` for an MTP or DFlash2 launch: at T > 0 the draft is sampled and
     the target verifies it by rejection sampling, so its output distribution is unchanged and more
     drafts are accepted; T = 0 stays greedy inside llama-server. Never overrides a user choice."""
     env = os.environ if env is None else env
@@ -6923,6 +6923,28 @@ def _spec_draft_sampling_flags(
     except ValueError:
         return []  # a sampler flag with no value: leave the choice to llama-server's default
     return ["--spec-draft-sampling", "probabilistic"]
+
+
+_DFLASH_DRAFT_SAMPLING_ENV = "UNSLOTH_DFLASH_DRAFT_SAMPLING"
+# DFlash2 targets measured to keep more sampled drafts than first choices at their chat temperature (#25218).
+_DFLASH_SAMPLED_DRAFT_ARCHS = frozenset({"muse-glimmer"})
+
+
+def _dflash_samples_its_drafts(
+    arch: Optional[str],
+    path: Optional[str],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether a DFlash2 launch samples its drafts, as an MTP launch does. UNSLOTH_DFLASH_DRAFT_SAMPLING
+    =1 also samples them for a target that was not measured, =greedy keeps the drafter's first choice."""
+    env = os.environ if env is None else env
+    raw = str(env.get(_DFLASH_DRAFT_SAMPLING_ENV) or "").strip().lower()
+    if raw in ("greedy", "0", "off", "false"):
+        return False
+    if arch not in _DFLASH_SAMPLED_DRAFT_ARCHS and raw not in ("1", "on", "true", "probabilistic"):
+        return False
+    # The first DFlash was never measured, and Gemma 4's drafters lose with sampled drafts.
+    return arch != "gemma4" and _dflash2_draft_shape(path) is not None
 
 
 # On Metal each extra token the target checks costs real time, so an unsure draft is a loss.
@@ -58234,6 +58256,8 @@ class LlamaCppBackend:
                 )
             ):
                 flags.append("--spec-draft-adaptive")
+            if _dflash_samples_its_drafts(getattr(self, "_architecture", None), dflash_draft_path):
+                flags.extend(_spec_draft_sampling_flags(caps, extra_args))
             if draft_device:
                 # Check capability first, as DSpark does: a missing sidecar is usually the binary's fault.
                 flags.extend(["--spec-draft-device", draft_device])

@@ -5759,13 +5759,15 @@ def load_hosted_prequant_transformer(
     local_files_only: bool,
     keep_on_device: bool,
     cancel_event: Optional[Any] = None,
+    dense_cached: bool = False,
 ) -> Optional[Any]:
     """A hosted pre-quantized DiT for ``scheme`` when the family declares one (``prequant_repos`` /
     ``prequant_filenames``, the H3 video mechanism), else None and the caller quantizes on the fly.
 
     The checkpoint is Studio's prequant container over the diffusers-layout model INCLUDING ``pdd_proj_out.*``, with a
     curve-form or table-form AdaLN that ``h3_image_prepare_prequant_model`` installs on the skeleton before the state
-    dict is assigned. Nothing is fetched unless ``hosted_prequant_available`` finds the file."""
+    dict is assigned. Out of system memory it raises unless ``dense_cached`` (shards on disk, never downloaded for that)."""
+    from .video_minimax_h3_te import H3HostMemoryError, h3_host_memory_error
     try:
         from .diffusion_families import (
             detect_family,
@@ -5816,10 +5818,15 @@ def load_hosted_prequant_transformer(
             logger = logger,
             placement_device = str(device) if keep_on_device else "cpu",
             family = H3_IMAGE_FAMILY_NAME,
+            on_host_memory_error = None
+            if dense_cached
+            else functools.partial(h3_host_memory_error, "denoiser", H3_IMAGE_DIT_BF16_GB),
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
     except Exception as exc:  # noqa: BLE001 - a hosted artifact is an optimisation: quantize on the fly instead
         if _is_download_cancelled(exc, cancel_event):
+            raise
+        if isinstance(exc, H3HostMemoryError):
             raise
         logger.warning(
             "diffusion.minimax_h3_image: hosted %s DiT unusable (%s); quantizing on the fly",
@@ -8264,6 +8271,7 @@ def load_minimax_h3_image_pipeline(
                 local_files_only = local_files_only,
                 keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
                 cancel_event = cancel_event,
+                dense_cached = _staged_base_root is not None and dense_dit_cached(root),
             )
         if transformer is not None and stats.get("layout") != "hosted_native_w8a8_rdna":
             for block in transformer.transformer_blocks:
