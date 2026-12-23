@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tiny real Z-Image GGUF through the real load and render on the CPU: as INT8, then as stored once a LoRA comes; and
-with its packed weights turned into INT8 at every multiply, where a LoRA needs no reload."""
+"""A tiny real Z-Image GGUF through the real load and render on the CPU, its packed weights turned into INT8 at every
+multiply: LoRAs need no reload, and the first load of an install checks the kernels on idle time."""
 
 import contextlib
 import dataclasses
@@ -28,10 +28,8 @@ from core.inference import diffusion_gguf_compile as gc
 from core.inference import diffusion_gguf_rotq_triton as rotq
 from core.inference import diffusion_gguf_w8a8 as w8
 import core.inference.diffusion_gguf_int8 as gi8
-import core.inference.diffusion_gguf_int8_prepare as prepare
 import core.inference.diffusion_transformer_quant as tq
 import core.inference.video  # noqa: F401 - copies names from tq, so before a test patches them
-from core.inference.diffusion_convrot import is_rotated_linear
 
 DIM = 512
 _RENAME = (
@@ -143,15 +141,6 @@ def _write_lora(path):
     )
 
 
-def _packed(backend):
-    from diffusers.quantizers.gguf.utils import GGUFLinear
-    modules = list(backend._state.pipe.transformer.modules())
-    return (
-        sum(isinstance(m, GGUFLinear) for m in modules),
-        sum(is_rotated_linear(m) for m in modules),
-    )
-
-
 def _stand_in_for_the_card(monkeypatch, tmp_path):
     # The CPU stands in for the card: only the "is this an NVIDIA bf16 card" answers are replaced.
     real_takes = gi8.takes
@@ -168,10 +157,8 @@ def _stand_in_for_the_card(monkeypatch, tmp_path):
         dtype = torch.bfloat16
 
     monkeypatch.setattr(gi8, "_CHECKED", {0})  # not the first load of an install
-    monkeypatch.setattr(gi8, "LOAD_FAMILIES", {"z-image"})
-    monkeypatch.setattr(prepare, "ready", lambda *a: True)
     monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
-    monkeypatch.setattr(gi8, "takes", lambda fam, s, target, name: real_takes(fam, s, _Card, name))
+    monkeypatch.setattr(gi8, "takes", lambda fam, target, name: real_takes(fam, _Card, name))
     monkeypatch.setattr(
         d.DiffusionBackend,
         "_resolve_lora_set",
@@ -179,48 +166,6 @@ def _stand_in_for_the_card(monkeypatch, tmp_path):
             ("style", str(tmp_path / "style.safetensors"), w) for _i, w in specs
         ),
     )
-
-
-def test_a_tiny_gguf_renders_as_int8_and_takes_a_lora_from_the_same_file(tmp_path, monkeypatch):
-    base, picks = tmp_path / "base", tmp_path / "picks"
-    picks.mkdir()
-    model = _transformer()
-    _write_base(base, model)
-    _write_gguf(picks / "tiny-Q4_0.gguf", model)
-    _write_lora(tmp_path / "style.safetensors")
-
-    _stand_in_for_the_card(monkeypatch, tmp_path)
-    backend = d.DiffusionBackend()
-    load = dict(gguf_filename = "tiny-Q4_0.gguf", base_repo = str(base), family_override = "z-image")
-    render = dict(prompt = "a cat", width = 256, height = 256, steps = 2, seed = 0)
-    picture = lambda **k: np.asarray(backend.generate(**render, **k)["images"][0])  # noqa: E731
-
-    backend.load_pipeline(str(picks), transformer_quant = "off", **load)
-    packed, rotated = _packed(backend)
-    assert packed and not rotated and backend.status()["gguf_int8"] is False
-    stored = picture()
-    stored_lora = picture(loras = [("style", 1.0)])
-    assert not np.array_equal(stored, stored_lora)
-
-    backend.load_pipeline(str(picks), **load)
-    status = backend.status()
-    assert status["transformer_quant"] == "int8" and status["gguf_int8"] is True
-    assert "GGUF file (Q4_0) runs as INT8" in status["resolved"]["transformer_quant"]["reason"]
-    packed, rotated = _packed(backend)
-    assert rotated and not packed
-    refiner = (
-        backend._state.pipe.transformer.context_refiner
-    )  # sees only the prompt: bf16 both ways
-    assert not any(is_rotated_linear(m) for m in refiner.modules())
-    as_int8 = picture()
-    assert np.abs(as_int8.astype(int) - stored.astype(int)).mean() < 8
-
-    with_lora = picture(loras = [("style", 1.0)])
-    status = backend.status()
-    assert status["transformer_quant"] is None and status["gguf_int8"] is False
-    assert status["resolved"]["transformer_quant"]["reason"] == gi8.STORED_FOR_LORA_REASON
-    assert np.array_equal(with_lora, stored_lora)
-    assert np.array_equal(picture(), stored)
 
 
 def _stand_in_for_the_kernels(monkeypatch):
@@ -266,12 +211,9 @@ def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_pa
         stored, calls = picture()
         assert calls == 0
         stored_lora, _ = picture(loras = [("style", 1.0)])
-        # a card where the larger INT8 weights do not stay beside the text encoder
-        with monkeypatch.context() as small:
-            small.setattr(d.DiffusionBackend, "_gguf_int8_plan", staticmethod(lambda *a, **k: None))
-            backend.load_pipeline(str(picks), **load)
+        backend.load_pipeline(str(picks), **load)
         status = backend.status()
-        assert status["transformer_quant"] is None and status["gguf_int8"] is False
+        assert status["transformer_quant"] is None
         assert "turned into INT8 as it is used" in status["resolved"]["transformer_quant"]["reason"]
         assert w8.SPEED_OPTIM in status["speed_optims"]
         pipe = backend._state.pipe
@@ -284,146 +226,17 @@ def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_pa
         assert np.abs(with_lora.astype(int) - stored_lora.astype(int)).mean() < 8
         assert np.array_equal(picture()[0], plain)
 
-        # a card where they do: converted once, nothing per multiply, until a LoRA brings the stored file back
-        backend.load_pipeline(str(picks), **load)
-        assert _packed(backend)[0] == 0 and picture()[1] == 0
-        assert w8.SPEED_OPTIM not in backend.status()["speed_optims"]
-        reloaded, lora_calls = picture(loras = [("style", 1.0)])
-        assert _packed(backend)[1] == 0 and lora_calls == calls
-        assert np.array_equal(reloaded, with_lora)
-
         # picked before the load: the stored file from the start, no bake on the full model
         backend.load_pipeline(str(picks), loras = [("style", 1.0)], **load)
-        assert _packed(backend)[1] == 0 and backend.status()["transformer_quant"] is None
+        assert backend.status()["transformer_quant"] is None
         assert np.array_equal(picture(loras = [("style", 1.0)])[0], with_lora)
 
-        monkeypatch.setenv(gi8.GGUF_INT8_ENV, "step")
-        backend.load_pipeline(str(picks), **load)
-        assert np.array_equal(picture()[0], plain)
         monkeypatch.setenv(gi8.GGUF_INT8_ENV, "0")
         backend.load_pipeline(str(picks), **load)
         off, calls = picture()
         assert calls == 0 and np.array_equal(off, stored)
     finally:
         gc.uninstall_all()
-
-
-def test_no_load_waits_for_the_compile_of_the_converted_model(tmp_path, monkeypatch):
-    """Until a child compiled it on idle time a load multiplies in INT8 as it goes; a request ends the child."""
-    from core.inference import diffusion_cuda_graph
-    from core.inference import diffusion_vae_prebuild as children
-
-    base, picks = tmp_path / "base", tmp_path / "picks"
-    picks.mkdir()
-    model = _transformer()
-    _write_base(base, model)
-    _write_gguf(picks / "tiny-Q4_0.gguf", model)
-    _stand_in_for_the_card(monkeypatch, tmp_path)
-    _stand_in_for_the_kernels(monkeypatch)
-    stored, jobs, killed = [False], [], []
-    monkeypatch.setattr(gi8, "IDLE_CHECK_S", 0.5)
-    monkeypatch.setattr(prepare, "ready", lambda *a: stored[0])
-    monkeypatch.setattr(prepare, "_room", lambda index: True)
-    monkeypatch.setattr(
-        diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(True)
-    )
-
-    def spawn(job, logger, target, timeout, on_exit):
-        json.dumps(job)  # it goes to another process
-        jobs.append((job, on_exit))
-        if len(jobs) == 2:
-            stored[0] = True
-            on_exit(0)
-        return True
-
-    def kill(owner):
-        killed.append(owner)
-        jobs[-1][1](-9)
-
-    monkeypatch.setattr(children, "_spawn", spawn)
-    monkeypatch.setattr(
-        children, "cancel_all", lambda owner = None: owner == "gguf_int8" and kill(owner)
-    )
-    backend = d.DiffusionBackend()
-    load = dict(
-        gguf_filename = "tiny-Q4_0.gguf",
-        base_repo = str(base),
-        family_override = "z-image",
-        hf_token = "hf_secret",
-    )
-    render = dict(prompt = "a cat", width = 256, height = 256, steps = 2, seed = 0)
-    try:
-        backend.load_pipeline(str(picks), **load)
-        assert _packed(backend)[1] == 0 and w8.SPEED_OPTIM in backend.status()["speed_optims"]
-        before = w8.call_count()
-        backend.generate(**render)
-        assert w8.call_count() > before and not jobs  # INT8 from the first picture on
-        for _ in range(100):
-            if jobs:
-                break
-            time.sleep(0.1)
-        assert jobs[0][0]["args"] == (str(picks),) and "hf_token" not in jobs[0][0]["kwargs"]
-        backend.generate(**render)  # clicked while the child compiles
-        assert killed == ["gguf_int8"] and not stored[0]
-        _wait_for_the_check()
-        assert len(jobs) == 2 and killed == ["gguf_int8"]
-        backend.load_pipeline(str(picks), **load)
-        assert _packed(backend)[0] == 0 and backend.status()["gguf_int8"] is True
-    finally:
-        gc.uninstall_all()
-
-
-def test_the_stored_compile_counts_only_on_the_same_install(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    from core.inference import diffusion_compile_cache as compile_cache
-
-    env, table = {"torch": "2.14"}, {}
-    fam, ctx = SimpleNamespace(name = "flux.3-klein"), SimpleNamespace(key = "abc", env_fp = dict(env))
-    store = SimpleNamespace(
-        get = lambda card, key: table.get((card, key)),
-        put = lambda card, key, value: table.__setitem__((card, key), value),
-    )
-    monkeypatch.setattr(prepare, "_store", lambda: store)
-    monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
-    monkeypatch.setattr(compile_cache, "cache_root", lambda: tmp_path)
-    monkeypatch.setattr(compile_cache, "environment_fingerprint", lambda: dict(env))
-    assert not prepare.ready(fam, None)
-    prepare.note("flux.3-klein", 0, ctx)
-    assert not prepare.ready(fam, None)  # the bundle is not there
-    (tmp_path / "abc").mkdir()
-    (tmp_path / "abc" / "manifest.json").write_text("{}")
-    assert prepare.ready(fam, None)
-    env["torch"] = "2.15"
-    assert not prepare.ready(fam, None)
-
-
-def test_the_child_keeps_two_blocks_of_each_kind():
-    model = diffusers.ZImageTransformer2DModel(
-        dim = 64,
-        n_layers = 5,
-        n_refiner_layers = 2,
-        n_heads = 2,
-        n_kv_heads = 2,
-        cap_feat_dim = 8,
-        axes_dims = [8, 12, 12],
-        axes_lens = [8, 8, 8],
-    )
-    assert prepare.shorten(model) == 3
-    assert [len(m) for m in (model.layers, model.context_refiner, model.noise_refiner)] == [2, 2, 2]
-
-
-def test_only_a_measured_family_is_converted_at_load(monkeypatch):
-    from core.inference.diffusion_families import detect_family
-
-    klein = detect_family("black-forest-labs/flux-3-image-klein")
-    others = [detect_family(r) for r in ("Tongyi-MAI/Z-Image-Turbo", "Qwen/Qwen-Image-2.1")]
-    monkeypatch.delenv(gi8.GGUF_INT8_ENV, raising = False)
-    assert not gi8.steps_only(klein) and all(gi8.steps_only(f) for f in others)
-    monkeypatch.setenv(gi8.GGUF_INT8_ENV, "step")
-    assert gi8.steps_only(klein)
-    monkeypatch.setenv(gi8.GGUF_INT8_ENV, "load")
-    assert not any(gi8.steps_only(f) for f in (klein, *others)) and gi8.enabled()
 
 
 def test_a_lora_picked_before_the_load_stages_no_full_transformer(monkeypatch):
@@ -507,7 +320,7 @@ def test_the_first_load_of_an_install_starts_as_stored_and_checks_after_a_pictur
         backend.load_pipeline(str(picks), transformer_quant = "off", **load)
         stored = picture()[0]
         backend.load_pipeline(str(picks), **load)
-        assert _packed(backend)[1] == 0 and w8.SPEED_OPTIM not in backend.status()["speed_optims"]
+        assert w8.SPEED_OPTIM not in backend.status()["speed_optims"]
         reason = lambda: backend.status()["resolved"]["transformer_quant"]["reason"]  # noqa: E731
         assert reason() == gi8.FIRST_START_REASON
         first, calls = picture()
@@ -521,7 +334,7 @@ def test_the_first_load_of_an_install_starts_as_stored_and_checks_after_a_pictur
         assert calls > 0 and 0 < np.abs(second.astype(int) - stored.astype(int)).mean() < 8
         if not lora:
             backend.load_pipeline(str(picks), **load)
-            assert _packed(backend)[0] == 0 and checks == [0]
+            assert w8.SPEED_OPTIM in backend.status()["speed_optims"]  # from its first picture on
     finally:
         gc.uninstall_all()
 
@@ -552,11 +365,14 @@ def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
     monkeypatch.setattr(w8, "_multiply_refusal", kernels)
     monkeypatch.setattr(native, "_prebuild", lambda i, stopped: built.append(lock.locked()))
     monkeypatch.setattr(native, "eager_route_ready", lambda i: True)
+    monkeypatch.setattr(rotq, "start_builds", lambda *a: None)
+    monkeypatch.setattr(rotq, "prepare", lambda *a: ())
     monkeypatch.setattr(diffusion_vae_fold_race, "studio_busy", lambda: busy[0])
     monkeypatch.setattr(
         diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(True)
     )
     lock, held = threading.Lock(), [torch.nn.Identity()]
+    held[0].__dict__[gi8._HELD_ATTR] = [(torch.nn.Linear(4, 4), 1)]
     start = lambda: gi8.check_on_idle(  # noqa: E731
         held[0], None, lock, renders = lambda: renders[0], engaged = lambda: engaged.append(1)
     )
@@ -581,6 +397,46 @@ def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
     held.clear()
     waiting.join(10)
     assert not waiting.is_alive() and len(built) == 2
+
+
+def test_a_speed_layer_that_starts_later_gets_its_check_too(tmp_path, monkeypatch):
+    """Speed on Auto compiles the dequant after the load, so the layers wait only from then on."""
+    from core.inference import diffusion_cuda_graph
+
+    base, picks = tmp_path / "base", tmp_path / "picks"
+    picks.mkdir()
+    model = _transformer()
+    _write_base(base, model)
+    _write_gguf(picks / "tiny-Q4_0.gguf", model)
+    _stand_in_for_the_card(monkeypatch, tmp_path)
+    _stand_in_for_the_kernels(monkeypatch)
+    later = autoopt.run_speed_layer
+    monkeypatch.setattr(autoopt, "run_speed_layer", lambda *a, **k: {})
+    monkeypatch.setattr(gi8, "_CHECKED", set())
+    monkeypatch.setattr(gi8, "IDLE_CHECK_S", 0.5)
+    monkeypatch.setattr(
+        diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(True)
+    )
+    backend = d.DiffusionBackend()
+    render = dict(prompt = "a cat", width = 256, height = 256, steps = 1, seed = 0)
+    try:
+        backend.load_pipeline(
+            str(picks),
+            gguf_filename = "tiny-Q4_0.gguf",
+            base_repo = str(base),
+            family_override = "z-image",
+        )
+        assert not gi8.waits_for_check(backend._state.pipe)
+        backend.generate(**render)
+        monkeypatch.setattr(autoopt, "run_speed_layer", later)
+        backend._engage_deferred_profile(backend._state)
+        assert gi8.waits_for_check(backend._state.pipe)
+        _wait_for_the_check()
+        before = w8.call_count()
+        backend.generate(**render)
+        assert w8.call_count() > before
+    finally:
+        gc.uninstall_all()
 
 
 def test_int8_never_switches_on_under_a_request_of_several_images(monkeypatch):

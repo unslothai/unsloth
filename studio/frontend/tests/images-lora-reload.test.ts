@@ -54,12 +54,6 @@ test("an NVFP4 build bakes LoRAs at load like INT8 / FP8", () => {
   assert.equal(loraReloadReason({ ...int8(), transformer_quant: "mxfp8", supports_lora: false }, [{ id: "a", weight: 1 }]), null);
 });
 
-test("a GGUF file that runs as INT8 takes a LoRA without a manual reload", () => {
-  const gguf = { ...int8(), gguf_int8: true };
-  assert.equal(bakesLorasAtLoad(gguf), false);
-  assert.equal(loraReloadReason(gguf, [{ id: "tarot", weight: 1 }]), null);
-});
-
 test("every scheme the backend bakes LoRAs into reloads here", () => {
   const backend = readFileSync(new URL("../../backend/core/inference/diffusion_lora.py", import.meta.url), "utf8");
   const tuple = /_DIFFUSERS_LORA_BAKED_QUANT = \(([^)]*)\)/.exec(backend);
