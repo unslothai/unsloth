@@ -5942,10 +5942,17 @@ def _video_hosted_read_dit_gb(
 VIDEO_UNIFIED_AUTO_INT8_ENV = "UNSLOTH_VIDEO_UNIFIED_AUTO_INT8"
 
 
-def _video_encoder_worker_mib(pipe: Any) -> int:
-    """MiB the pipeline's LTX-2.5 encoder process keeps on the device; the load stops it with the pipeline."""
-    info = getattr(getattr(pipe, "_unsloth_ltx25_encoder", None), "info", None) or {}
-    return int(info.get("weights_mib") or 0) if info.get("resident") else 0
+def _video_encoder_worker_mib(pipe: Any, ordinal: Optional[int] = None) -> int:
+    """MiB the pipeline's LTX-2.5 encoder process keeps on card ``ordinal``; the load stops it with the pipeline."""
+    client = getattr(pipe, "_unsloth_ltx25_encoder", None)
+    info = getattr(client, "info", None) or {}
+    if not info.get("resident"):
+        return 0
+    # On a two-card split the worker runs on the partner card.
+    card = str((getattr(client, "config", None) or {}).get("device") or "").partition(":")[2]
+    if ordinal is not None and card.isdigit() and int(card) != ordinal:
+        return 0
+    return int(info.get("weights_mib") or 0)
 
 
 def _evictable_before_video_load_mib(target: Any) -> int:
@@ -5956,17 +5963,21 @@ def _evictable_before_video_load_mib(target: Any) -> int:
         return 0
     from routes.inference import get_llama_cpp_backend
 
+    from . import model_slots
     from .gpu_arbiter import DIFFUSION, physical_gpu_ids
     from .gpu_residency import media_owner_held_mib
     from .media_keepwarm import engine_if_imported
 
-    llama, ordinal = get_llama_cpp_backend(), _target_ordinal(target)
+    ordinal = _target_ordinal(target)
+    # "fit" can keep more chat models beside the primary one.
+    llamas = [get_llama_cpp_backend(), *(slot.llama for slot in list(model_slots.slots))]
     if snapshot_device_memory(target).memory_kind == "unified_memory":
-        chat = llama.resident_memory_mib() or 0
+        chat = sum(llama.resident_memory_mib() or 0 for llama in llamas)
     else:
         # A chat model in RAM or on another card frees nothing on this one.
         cards = physical_gpu_ids([ordinal or 0]) or ()
-        chat = sum((llama.gpu_footprint_gb() or {}).get(card, 0) for card in cards) * 1024
+        held = [llama.gpu_footprint_gb() or {} for llama in llamas]
+        chat = sum(gpus.get(card, 0) for gpus in held for card in cards) * 1024
     # Image loads are priced only while several models may stay loaded: by default nothing is on record, so measure.
     pipe = getattr(getattr(engine_if_imported(DIFFUSION), "_state", None), "pipe", None)
     image = media_owner_held_mib(DIFFUSION) if pipe is None else _pipeline_device_mib(pipe, ordinal)
@@ -11203,8 +11214,10 @@ class VideoBackend:
     def _outgoing_device_mib(self, target: Any, before_eviction: bool) -> int:
         """MiB on ``target`` of the models this load replaces; ``before_eviction``: chat and images are still loaded."""
         pipe = getattr(self._state, "pipe", None)
-        held = _pipeline_device_mib(pipe, ordinal = _target_ordinal(target))
-        held += _video_encoder_worker_mib(pipe)
+        ordinal = _target_ordinal(target)
+        held = _pipeline_device_mib(pipe, ordinal = ordinal) + _video_encoder_worker_mib(
+            pipe, ordinal
+        )
         return held + (_evictable_before_video_load_mib(target) if before_eviction else 0)
 
     def _ltx25_te_bf16_auto(

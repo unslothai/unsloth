@@ -709,3 +709,34 @@ def test_a_reload_counts_the_encoder_process_it_stops(monkeypatch, resident, sch
         fam, kind = "pipeline", base = LTX[0], transformer_quant = None, speed_mode = None
     )
     assert picked is (scheme == "int8")
+
+
+@pytest.mark.parametrize("device, held", [("cuda:0", 26), ("cuda", 26), ("cuda:1", 0)])
+def test_the_encoder_process_counts_on_its_own_card(monkeypatch, device, held):
+    _unified_host(monkeypatch, free_gib = 12, total_gib = 24, kind = "discrete_vram")
+    client = types.SimpleNamespace(
+        info = {"weights_mib": 26 * GIB, "resident": True}, config = {"device": device}
+    )
+    b = V.VideoBackend()
+    b._state = types.SimpleNamespace(pipe = types.SimpleNamespace(_unsloth_ltx25_encoder = client))
+    target = types.SimpleNamespace(device = "cuda", ordinal = 0)
+    assert b._outgoing_device_mib(target, before_eviction = False) == held * GIB
+
+
+@pytest.mark.parametrize("kind, held", [("discrete_vram", 9), ("unified_memory", 16)])
+def test_every_kept_chat_model_counts(monkeypatch, kind, held):
+    """The primary is split over two cards; the second one sits on the video model's card."""
+    from core.inference import gpu_arbiter, model_slots
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    _unified_host(monkeypatch, free_gib = 4, total_gib = 24, kind = kind)
+    second = types.SimpleNamespace(
+        gpu_footprint_gb = lambda: {0: 5.0}, resident_memory_mib = lambda: 5 * GIB
+    )
+    monkeypatch.setattr(model_slots, "slots", [types.SimpleNamespace(llama = second)])
+    monkeypatch.setattr(gpu_arbiter, "physical_gpu_ids", frozenset)
+    monkeypatch.setattr(LlamaCppBackend, "gpu_footprint_gb", lambda self: {0: 4.0, 1: 7.0})
+    monkeypatch.setattr(LlamaCppBackend, "resident_memory_mib", lambda self: 11 * GIB)
+    monkeypatch.setattr("utils.multi_model_settings.get_multi_model_mode", lambda: "fit")
+    target = types.SimpleNamespace(device = "cuda", ordinal = 0)
+    assert V._evictable_before_video_load_mib(target) == held * GIB
