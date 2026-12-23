@@ -63,7 +63,6 @@ import { type BrowserTab, currentEntry, useBrowserStore } from "./store";
 const PAD = 5;
 const DRAG_THRESHOLD = 4;
 const BUBBLE = 28;
-// Added to a mark's number to scroll to it (_ANNOTATE_JS).
 const SCROLL_TO = 1000;
 const SETTLE_MS = 1200;
 
@@ -116,7 +115,6 @@ type Draft = { id: number | null; tab: BrowserTab; mark: Omit<SavedMark, "id" | 
 
 const exit = () => useBrowserStore.getState().setAnnotating(null);
 
-/** A document's marks and the comment being written, which is kept when another begins or the layer goes. */
 function useMarks(tab: BrowserTab, page: HTMLElement | null, about: { file: string; url?: string }) {
   const t = useT();
   const key = marksKey(tab) ?? "";
@@ -161,7 +159,7 @@ function useMarks(tab: BrowserTab, page: HTMLElement | null, about: { file: stri
     const outgoing = marksOf(key)
       .map((mark, index) => ({ mark, number: index + 1 }))
       .filter(({ mark }) => !lost(mark));
-    // A second click while staging would add the annotations twice.
+    // A second click would add them twice.
     if (outgoing.length === 0 || !sendAnnotations || sending) return [];
     setSending(true);
     try {
@@ -189,7 +187,6 @@ function useMarks(tab: BrowserTab, page: HTMLElement | null, about: { file: stri
   };
   useEscape(page, stepBack);
   useLayerFocus(layerRef, inputRef, pending);
-  // A first comment still being typed can go too: Send commits it.
   const typed = pending?.id === null && draft.trim() !== "";
   return {
     key,
@@ -389,7 +386,6 @@ export function AnnotateLayer({ tab, page, fileName, url }: { tab: BrowserTab; p
     page.addEventListener("transitionend", zoomed, true);
     const resize = new ResizeObserver(redraw);
     resize.observe(page);
-    // A remounted page renders its text later; marks are found again then. A diff's rows only change colour.
     const added = new MutationObserver((records) => {
       const moves = ({ target, addedNodes }: MutationRecord) =>
         addedNodes.length > 0 && !layerRef.current?.contains(target) && !(target as Element).closest?.("[data-diff-row]");
@@ -633,7 +629,6 @@ function bringIntoView(scene: Scene, anchor: MarkAnchor, read: () => Scene, cach
       return;
     }
     if (!scroller || !view || (content.top >= view.top + ROOM && content.bottom <= view.bottom - ROOM)) return;
-    // The scroller can carry the zoom itself, and then counts in its own pixels.
     scroller.scrollBy({ top: (content.top - view.top - Math.max(ROOM, (view.height - content.height) / 3)) / cssZoomOf(scroller) });
     return;
   }
@@ -921,7 +916,6 @@ export function WebAnnotateLayer({
     return id > 0 && (lostIds.has(id) || (reported && settled && !rects.has(id)));
   };
   const sendAll = async () => {
-    // With the comment's form also closed, a native view shows again for the screenshot.
     setListOpen(false);
     const sent = await own.send(isLost, null);
     if (sent.length === 0) return;
@@ -929,7 +923,7 @@ export function WebAnnotateLayer({
     exit();
   };
 
-  // A press in a native view keeps key focus there: move it back to the comment.
+  // A press in a native view keeps key focus there.
   const takeKeys = () => {
     if (native) void focusPanel(tabId).then(() => inputRef.current?.focus());
   };

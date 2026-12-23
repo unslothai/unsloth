@@ -3,7 +3,6 @@
 
 export type PercentBox = { left: number; top: number; width: number; height: number };
 
-/** Line, page and slide numbers start at 1. */
 export type AnnotationLocation = {
   lines?: [first: number, last: number];
   removed?: true;

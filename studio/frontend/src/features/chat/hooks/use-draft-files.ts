@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { draftFiles, draftFilesRead, keepDraftFiles, sameFile, unsentFiles } from "../utils/draft-files";
 import { draftPasteOf } from "../utils/pasted-text";
 
-// Storage that never answers must not hold Send for good.
+// Storage may never answer.
 const MAX_WAIT_MS = 3000;
 
 export function useDraftFiles(key: string | null, scope: string, attachmentIds: string, onRestoring: (restoring: boolean) => void): void {

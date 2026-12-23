@@ -3735,7 +3735,6 @@ const Composer: FC<{
         if (composer.getState().text !== value) return;
         composer.setText(value.slice(0, selectionStart) + value.slice(selectionEnd));
       };
-      // Converting a huge page would freeze the box, so it stays plain.
       let converted: string | null | undefined;
       const asMarkdown = () => {
         if (converted === undefined) {
@@ -4906,7 +4905,7 @@ const Composer: FC<{
     if (!composer.getState().isEditing) return;
     if (restoredPasteScopeRef.current === draftScope) return;
     if (pasteKeyShownRef.current !== (incognito ? null : draftKey)) {
-      // Turning Temporary off leaves its files behind as well: the saved draft would store them.
+      // Or the saved draft would store the temporary chat's files.
       const leftTemporary = pasteKeyShownRef.current === null;
       const pasted = composer
         .getState()
@@ -6057,7 +6056,7 @@ const Composer: FC<{
     const assistantRuntime =
       aui.threads().__internal_getAssistantRuntime?.();
     let reservationToken: symbol | null = null;
-    // The runtime empties the composer before its files are ready, so keep what it held.
+    // The runtime empties the composer before its files are ready.
     const { text: unsentText, attachments: unsentFiles } = aui.composer().getState();
     const unsentFrom = {
       composer: composerIdentity,

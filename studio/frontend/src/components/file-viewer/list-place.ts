@@ -80,7 +80,7 @@ export function childAt(flow: Element, edge: number): Element | undefined {
   return flow.children[low];
 }
 
-/** The scroller needs overflow-anchor: none, or the browser moves it a second time. */
+/** Needs overflow-anchor: none on the scroller. */
 export function useFlowPlace(scroller: HTMLElement | null, flow: HTMLElement | null, layout: string): void {
   const place = useRef<{ block: Element; into: number } | null>(null);
   useEffect(() => {

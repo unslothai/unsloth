@@ -10,7 +10,6 @@ const MAX_UNDONE_PASTES = 10;
 const GROW_MS = 500;
 const watched = new WeakMap<HTMLTextAreaElement, ShownPaste[]>();
 
-/** Null leaves the key to the browser. */
 export function stepShownPaste(
   pastes: readonly ShownPaste[],
   command: EditHistoryCommand | null,
@@ -50,7 +49,6 @@ export function showPasteInBox(
     setText(next);
     input.focus();
     requestAnimationFrame(() => input.setSelectionRange(next.length, next.length));
-    // The box takes a few frames to grow, and its scroll position is lost meanwhile.
     const grown = new ResizeObserver(() => {
       input.scrollTop = input.scrollHeight;
     });
@@ -58,7 +56,6 @@ export function showPasteInBox(
     setTimeout(() => grown.disconnect(), GROW_MS);
   };
   const before = input.value;
-  // As a textarea reads its line ends back.
   const after = `${before.trim() ? `${before}\n\n` : ""}${text.replace(/\r\n?/g, "\n")}`;
   write(after);
   const paste = { before, after, undone: false, card };
@@ -69,9 +66,8 @@ export function showPasteInBox(
   }
   const pastes: ShownPaste[] = [paste];
   watched.set(input, pastes);
-  // Not fired by our own writes, only by the user's edits.
   input.addEventListener("input", () => dropRedo(pastes));
-  // Not execCommand's undo: WebKit joins it to the typing before, and long text takes Chromium seconds.
+  // Not execCommand's undo: slow in Chromium, and WebKit joins it to earlier typing.
   input.addEventListener("keydown", (event) => {
     const { key, code, altKey, shiftKey } = event;
     const command = editHistoryCommand({ key, code, altKey, shiftKey, ctrlKey: event.ctrlKey || event.metaKey, metaKey: false });

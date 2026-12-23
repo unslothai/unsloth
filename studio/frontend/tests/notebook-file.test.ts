@@ -46,5 +46,7 @@ test("saved HTML gets a policy before anything of its own, in a frame that runs 
 test("the model reads the cells and their output, not the file's markup", () => {
   const text = notebook(code([result({ "text/plain": "a\n1", "text/html": "<table></table>" }), result({ "image/png": PNG })]));
   assert.equal(notebookText(text), "Code cell [2]:\n```python\ndf\n```\n\nOutput:\na\n1\n[picture]");
+  const long = "x".repeat(300_000);
+  for (const cell_type of ["code", "raw"]) assert.ok(notebookText(notebook({ cell_type, source: `${long}END` })).includes(`${long}END`));
   assert.equal(readableText("a.ipynb", "{broken"), "{broken");
 });

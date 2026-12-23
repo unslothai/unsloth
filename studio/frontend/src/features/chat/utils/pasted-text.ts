@@ -161,7 +161,7 @@ export function pastedTextOf(file: File | undefined): string | undefined {
 
 const MAX_DRAFT_PASTE_CHARS = 250_000;
 
-/** Undefined for a paste too big for localStorage, which draft-files.ts keeps instead, except for a query link's chat. */
+/** Undefined for a paste too big for localStorage. */
 export function draftPasteOf(
   file: File | undefined,
   queryChat = false,

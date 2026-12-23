@@ -839,14 +839,13 @@ abstract class ReadDocumentAdapter implements AttachmentAdapter {
 }
 
 class DocxAttachmentAdapter extends ReadDocumentAdapter {
-  // The extension too: a .docx can arrive with an empty MIME type.
   accept =
     ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
   protected label = () => "DOCX";
 
   protected async read(file: File): Promise<string> {
-    // Check archive parts too: a small .docx can inflate past the cap.
+    // A small .docx can inflate past the cap.
     const refusal = await getDocxAttachmentError(file);
     if (refusal) throw new Error(await officeFileError(file, refusal));
     try {

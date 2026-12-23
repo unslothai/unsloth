@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { memo, useEffect, useLayoutEffect, useState } from "react";
 import { fileTextChanged } from "./file-text";
 import { type FilePlace, type ListPlace, childAt, useFlowPlace, usePlaceReport } from "./list-place";
-import { type FrameLook, type Notebook, type NotebookCell, type NotebookOutput, outputDocument, readNotebook } from "./notebook";
+import { type FrameLook, type Notebook, type NotebookCell, type NotebookOutput, cut, outputDocument, readNotebook } from "./notebook";
 import { queueParse } from "./parse-queue";
 import { decodeFileText } from "./text-bytes";
 
@@ -22,7 +22,7 @@ const THUMBNAIL_CELLS = 6;
 const MAX_FRAME_HEIGHT = 512;
 const TEXT_OUTPUT = "max-h-[calc(32rem*var(--ui-space-scale,1))] overflow-auto whitespace-pre px-4 font-mono text-xs leading-relaxed select-text";
 
-/** Same-origin only so its height can be read; it runs no scripts. */
+/** Same-origin only to read its height; it runs no scripts. */
 function HtmlOutput({ html }: { html: string }) {
   const t = useT();
   const { resolved } = useTheme();
@@ -76,7 +76,7 @@ const CODE =
   "h-auto px-4 py-3 [&_[data-streamdown=code-block-header]]:hidden [&_[data-streamdown=code-block-body]_code>span]:before:hidden";
 const MARKDOWN = "max-h-none select-text overflow-visible rounded-none border-0 bg-transparent p-0 text-ui-15p5";
 
-// A cell is drawn in one go: a longer one would freeze the page.
+// A longer cell freezes the page.
 const MAX_DRAWN = 50_000;
 
 function CellMarkdown({ text, pictures, thumbnail, className }: { text: string; pictures?: Record<string, string>; thumbnail: boolean; className?: string }) {
@@ -113,10 +113,10 @@ const Cell = memo(function Cell({ cell, language, thumbnail }: { cell: NotebookC
       </span>
       <div className="flex min-w-0 flex-1 flex-col gap-3">
         {cell.kind === "raw" ? (
-          <pre className={cn(TEXT_OUTPUT, "whitespace-pre-wrap text-muted-foreground")}>{cell.source}</pre>
+          <pre className={cn(TEXT_OUTPUT, "whitespace-pre-wrap text-muted-foreground")}>{cut(cell.source)}</pre>
         ) : (
           <div className="rounded-xl bg-muted/60">
-            <CodeSourceView code={cell.source} language={language} className={CODE} />
+            <CodeSourceView code={cut(cell.source)} language={language} className={CODE} />
           </div>
         )}
         {cell.outputs.map((output, index) => (

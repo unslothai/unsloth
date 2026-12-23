@@ -43,7 +43,6 @@ test("redo shows only the paste undone last, and nothing once the user types", (
   dropRedo(pastes);
   assert.equal(stepShownPaste(pastes, "redo", ""), null);
 
-  // Two that leave the same text: the newer is undone.
   recordShownPaste(pastes, paste("a\n\nb"));
   recordShownPaste(pastes, paste("a\n\nb", "a"));
   assert.equal(stepShownPaste(pastes, "undo", "a\n\nb"), "a");

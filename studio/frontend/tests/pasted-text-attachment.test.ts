@@ -258,7 +258,6 @@ test("a formatted paste attaches as its Markdown", () => {
 test("only a small paste is kept with the draft's text", () => {
   const kept = [4000, 300_000].map((size) => draftPasteOf(createPastedTextFile("a".repeat(size)))?.length);
   assert.deepEqual(kept, [4000, undefined]);
-  // A query link's chat has no file draft.
   assert.equal(draftPasteOf(createPastedTextFile("a".repeat(300_000)), true)?.length, 300_000);
 });
 

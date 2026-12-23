@@ -30,7 +30,6 @@ export function useFrameAvailable(tabId: string | null): boolean {
   return useSyncExternalStore(subscribeFrames, () => !!tabId && frames.has(tabId), () => false);
 }
 
-/** Adding 1000 to the number scrolls to the mark. */
 export type MarkNumber = [id: number, number: number, saved?: WebAnchor | null];
 
 export type FrameCommand =
