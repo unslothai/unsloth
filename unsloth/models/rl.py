@@ -25,6 +25,7 @@ import importlib.util
 import collections
 import contextvars
 import inspect
+import math
 import os
 import re
 import sys
@@ -696,10 +697,23 @@ def prepare_for_training_mode(f):
                 # Tensor / pipeline parallel: for_inference gathers a whole replica (refused for some layouts);
                 # restoring the mode needs only eval, and generate gathers when it is asked for.
                 self.model.eval()
-            elif _was_training is False:
-                self.model.for_inference()
-            elif _was_training is True and hasattr(self.model, "for_training"):
-                self.model.for_training(use_gradient_checkpointing=use_gc)
+            else:
+                try:
+                    if _was_training is False:
+                        self.model.for_inference()
+                    elif _was_training is True and hasattr(self.model, "for_training"):
+                        self.model.for_training(use_gradient_checkpointing=use_gc)
+                except Exception as e:
+                    # Training is complete: a mode switch must not cost the caller its result. Several ranks still
+                    # raise, since one of them carrying on alone would hang the others.
+                    if int(os.environ.get("WORLD_SIZE", "1") or 1) > 1:
+                        raise
+                    # No braces: this source goes through str.format.
+                    print(
+                        "Unsloth: Training is complete, but switching the model back to its previous mode failed ("
+                        + type(e).__name__ + ": " + str(e)[:300]
+                        + "). Save the adapter with model.save_pretrained first."
+                    )
         # Reset gradient checkpointing buffers to free memory while staying ready for next run
         try:
             reset_unsloth_gradient_checkpointing_buffers()
@@ -1104,6 +1118,53 @@ def _wrap_ppo_train(trainer_cls):
     functools.update_wrapper(wrapped, original)
     wrapped._unsloth_ppo_train_wrapped = True
     trainer_cls.train = wrapped
+
+
+def _wrap_nonfinite_loss_log(trainer_cls):
+    """transformers clears its running loss with `tr_loss -= tr_loss`, which keeps a NaN: clear it for real, and
+    make train_loss the mean of the finite windows (NaN if the last one is not). UNSLOTH_CLEAR_NAN_LOSS=0: off."""
+    original = getattr(trainer_cls, "_maybe_log_save_evaluate", None)
+    if (
+        original is None
+        or getattr(original, "_unsloth_nonfinite_loss_log", False)
+        or os.environ.get("UNSLOTH_CLEAR_NAN_LOSS", "1") == "0"
+    ):
+        return
+
+    @functools.wraps(original)
+    def wrapped(self, *args, **kwargs):
+        # TRL's IterativeSFTTrainer passes nothing and keeps the running loss on itself.
+        tr_loss = args[0] if args else kwargs.get("tr_loss", getattr(self, "tr_loss", None))
+        logged = self._globalstep_last_logged
+        total = getattr(self, "_total_loss_scalar", 0.0)
+        start = total if math.isfinite(total) else 0.0
+        self._total_loss_scalar = start
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            last = self._globalstep_last_logged
+            # [finite sum, finite steps, non-finite steps] on the state, which each train() makes anew.
+            seen = vars(self.state).setdefault("_unsloth_finite_loss", [0.0, 0, 0])
+            if last != logged:
+                tr_loss.zero_()
+                window = self._total_loss_scalar - start
+                if math.isfinite(window):
+                    seen[0] += window
+                    seen[1] += last - logged
+                    if seen[2]:
+                        self._total_loss_scalar = seen[0] * (seen[1] + seen[2]) / seen[1]
+                else:
+                    seen[2] += last - logged
+            else:
+                self._total_loss_scalar = total
+                rest_steps = self.state.global_step - last
+                if seen[2] and rest_steps and self.control.should_training_stop:
+                    # transformers re-adds the unlogged tail itself, so pre-subtract it.
+                    rest, finite = tr_loss.item(), seen[1] + rest_steps
+                    self._total_loss_scalar = (seen[0] + rest) * (finite + seen[2]) / finite - rest
+
+    wrapped._unsloth_nonfinite_loss_log = True
+    trainer_cls._maybe_log_save_evaluate = wrapped
 
 
 def _wrap_distillation_padding_mask(trainer_cls):
@@ -3213,15 +3274,11 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             if k == "self":
                 continue
             v = v.default
-            if v == "\n":
-                v = re.escape("\n")
             if v is EMPTY:
                 arguments.append(k)
-            elif type(v) is str and v != re.escape("\n") and ("\n" in v or "'" in v):
-                # A newline or quote ends the bare '...' literal early (SDFT's teacher_prompt_template).
-                arguments.append(f"{k} = {v!r}")
             elif type(v) is str:
-                arguments.append(f"{k} = '{v}'")
+                # repr: a newline (PRM's step_separator), quote or backslash must survive in the generated source.
+                arguments.append(f"{k} = {v!r}")
             elif type(v) in types:
                 arguments.append(f"{k} = {v}")
             else:
@@ -4974,6 +5031,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             _wrap_grpo_hidden_states_fallback(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap hidden-state fallback for {RLTrainer_name}: {e}")
+    try:
+        _wrap_nonfinite_loss_log(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+    except Exception as e:
+        logger.info(f"Unsloth: Could not wrap the loss log of {RLTrainer_name}: {e}")
     if trainer_file == "dpo_trainer":
         try:
             from .dpo import wrap_dpo_label_smoothing_warning
@@ -8276,6 +8337,9 @@ def PatchFastRL(algorithm = None, FastLanguageModel = None):
         fix_trl_fused_lm_head_backbone()
     except Exception as e:
         logger.info(f"Unsloth: Could not patch trl add_fused_lm_head's backbone lookup: {e}")
+    from ..import_fixes import fix_transformers_trainer_removed_attributes
+
+    fix_transformers_trainer_removed_attributes()
     try:
         patch_trl_fused_lm_head_devices()
     except Exception as e:

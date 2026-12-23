@@ -33,6 +33,7 @@ import {
   dismissStartToasts,
 } from "@/features/hub/download-manager";
 import { LoadedModelsIndicator } from "@/features/loaded-models";
+import { FloatingStopReading } from "@/components/floating-stop-reading";
 import { NativeIntentDrain } from "@/features/native-intents/native-intent-drain";
 import {
   NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
@@ -1077,6 +1078,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
             enabled={!WEB_UPDATE_HIDDEN_ROUTES.has(pathname)}
           />
           <DownloadManagerPanel positioned={false} />
+          <FloatingStopReading />
           {/* Last in the stack, so the persistent card sits at the corner. */}
           <LoadedModelsIndicator positioned={false} />
         </div>
@@ -1115,6 +1117,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
                 enabled={!hidesTitlebarSidebar}
               />
               <DownloadManagerPanel positioned={false} />
+              <FloatingStopReading />
               <LoadedModelsIndicator positioned={false} />
             </TauriUpdateLayer>
           </AppReadinessBoundary>

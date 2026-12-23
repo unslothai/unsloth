@@ -10,6 +10,7 @@ import test from "node:test";
 
 import * as speechText from "../src/features/chat/voice/speech-text.ts";
 import * as ttsChunkPlan from "../src/features/chat/voice/tts-chunk-plan.ts";
+import * as paddedReply from "../src/lib/padded-reply.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 import * as modelCatalog from "../src/features/settings/api/openai-model-catalog.ts";
@@ -59,7 +60,7 @@ function load(
     ),
     {
       "@/features/auth": {
-        authFetch: async (input: string, init?: { body?: string }) => {
+        authFetch: async (input: string, init?: { body?: string; headers?: HeadersInit }) => {
           if (!init?.body) {
             listed.push(input);
             if (input !== "/api/inference/loaded-models") {
@@ -69,15 +70,13 @@ function load(
             return { ok: true, status: 200, json: async () => models };
           }
           posted.push(JSON.parse(init?.body ?? "{}"));
-          return {
-            ok: reply.status < 400,
-            status: reply.status,
-            json: async () => reply.body,
-          };
+          assert.equal(new Headers(init.headers).get("X-Unsloth-Padded-Reply"), "1");
+          return new Response(`  ${JSON.stringify(reply.body)}`, { status: reply.status });
         },
       },
       "../../settings/api/openai-model-catalog": modelCatalog,
       "@/lib/format-fastapi-error": formatError,
+      "@/lib/padded-reply": paddedReply,
       "../search-images/search-images": {
         stripSearchImageTokens: (text: string) => text,
       },
@@ -137,6 +136,14 @@ test("read aloud keeps its clip out of history and speaks in the model's voice b
       max_tokens: MAX_TOKENS,
     },
   ]);
+});
+
+test("read aloud reports a failure that arrives after the padded reply started", async () => {
+  const { adapter } = load("", {
+    status: 200,
+    body: { _deferred_error: { status_code: 500, detail: "the speech engine stopped" } },
+  });
+  await assert.rejects(adapter.generateStudioTtsAudio("hello"), /the speech engine stopped/);
 });
 
 test("read aloud warns only when the speech stops before the end of the reply", async () => {

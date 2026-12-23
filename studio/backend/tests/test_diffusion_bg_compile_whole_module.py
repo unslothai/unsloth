@@ -24,7 +24,13 @@ needs_monitoring = pytest.mark.skipif(
 
 @pytest.fixture(autouse = True)
 def _idle_env(monkeypatch):
-    for env in (bg.IDLE_ENV, bg.IDLE_GRACE_ENV, bg.FREEZE_ENV, bg.YIELD_ENV):
+    for env in (
+        bg.IDLE_ENV,
+        bg.STARVED_ENV,
+        bg.IDLE_GRACE_ENV,
+        bg.FREEZE_ENV,
+        bg.YIELD_ENV,
+    ):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setenv(bg.IDLE_GRACE_ENV, "0.3")
     yield
@@ -86,6 +92,9 @@ class _WholeModuleBg:
 
     def compiling(self):
         return True
+
+    def starved(self, warm = False):
+        return False
 
     def yields(self):
         return False
@@ -269,3 +278,38 @@ def test_a_stance_taken_right_after_the_wait_does_not_count_as_compiled():
     assert taken == [1]
     assert job.state == "done", job.error
     assert len(graphs) >= 1, "the job reported done after running every sample eager"
+
+
+def test_a_starved_whole_module_compile_makes_one_render_wait_and_never_runs_beside_one(
+    monkeypatch,
+):
+    from core.inference import diffusion as d
+
+    monkeypatch.setenv(bg.STARVED_ENV, "0.2")
+    monkeypatch.setenv(bg.IDLE_GRACE_ENV, "30")
+    net = _net()
+    job = bg.arm(net, logger = LOG)
+    x = torch.randn(2, 8)
+    with torch.no_grad(), bg.force_eager():
+        want = net(x)
+    job.kick()
+    state = SimpleNamespace(
+        pipe = SimpleNamespace(_unsloth_loras = ()),
+        speed_optims = (),
+        offload_policy = "none",
+        compile_cache_ctx = None,
+    )
+    eager, t_end = [], time.time() + 120
+    while job.pending() and time.time() < t_end:
+        paused = d._wait_or_pause_bg_compile(job, state, None, threading.Event())
+        assert paused is not None or not job.compiling()
+        eager.append(paused is not None)
+        with torch.no_grad(), bg.force_eager():
+            torch.testing.assert_close(net(x), want)
+        time.sleep(0.05)
+        if paused is not None:
+            paused.resume()
+    assert job.state == "done" and job.error is None
+    assert eager[0] is True and eager.count(False) == 1
+    with torch.no_grad():
+        torch.testing.assert_close(net(x), want)

@@ -1689,3 +1689,26 @@ def test_claude_app_reconnect_checks_the_bound_key_after_reset(studio, claude_de
     assert result.exit_code == 0, result.output
     assert checked == [(3, "old-key", "old-proof")]
     assert studio["opened"] == MODEL["context_length"]
+
+
+@pytest.mark.parametrize("released", [True, False])
+def test_claude_app_reconnect_releases_a_sealed_key_by_its_creation_time(
+    studio, claude_desktop, monkeypatch, released
+):
+    calls = []
+    storage = SimpleNamespace(
+        desktop_key_proof = lambda *args: "new-proof",
+        revoke_matching_api_key = lambda *args: False,
+        revoke_desktop_key = lambda *args: calls.append(args) or released,
+    )
+    monkeypatch.setattr(start, "_desktop_auth_storage", lambda: storage)
+    start._claude_desktop.connect(
+        BASE,
+        "__sealed__:v1:opaque",
+        "old",
+        key_id = 3,
+        key_created_at = "2026-12-21T00:00:00+00:00",
+        key_proof = "old-proof",
+    )
+    assert start._release_desktop_key(start._claude_desktop.state()) is released
+    assert calls == [(3, "2026-12-21T00:00:00+00:00")]

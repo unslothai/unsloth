@@ -7,6 +7,7 @@ isolated, opaque-origin shell that a page cannot navigate out from under the pro
 import asyncio
 import codecs
 import json
+import re
 import threading
 import time
 from email.message import Message
@@ -303,7 +304,10 @@ def test_a_clicked_link_is_followed_after_an_unfollowed_script_navigation():
 def test_annotate_code_is_sent_only_when_annotating():
     shell, code = browser_mod._FRAME_HTML, browser_mod._ANNOTATE_JS
     assert "const BLOCK =" in code and "const BLOCK =" not in shell
-    assert 'const value = node.type === "password" ? "" : node.value;' in code
+    assert (
+        len(re.findall(r"\.value\b", code)) == 1
+        and "(/^(button|submit|reset)$/i.test(field.type) && field.value)" in code
+    )
     assert code.rstrip().endswith("return { start, stop, forget, number, redraw };")
     assert 'if (data.command === "annotateInstall") install(data.code);' in shell
     assert 'if (annotation || typeof code !== "string"' in shell
@@ -798,14 +802,15 @@ def test_only_unsloth_hosts_get_the_studio_header(monkeypatch):
     "result, detail",
     [
         (("Blocked: refusing to fetch non-public address 127.0.0.1.", "", ""), "non-public"),
-        ((None, b"x" * (browser_mod._MAX_BROWSER_HTML_BYTES + 1), "text/html"), "byte limit"),
+        (("(content exceeds the 1000 byte limit)", "", ""), "'sizeLimit': 1000}"),
+        ((None, b"x" * (10 * 1024 * 1024 + 1), "text/html"), "'sizeLimit': 10485760}"),
     ],
 )
 def test_refused_and_oversized_fetches_are_a_bad_gateway(monkeypatch, result, detail):
     _fetch(monkeypatch, result)
     with pytest.raises(HTTPException) as caught:
         _call()
-    assert caught.value.status_code == 502 and detail in caught.value.detail
+    assert caught.value.status_code == 502 and detail in str(caught.value.detail)
 
 
 def test_fetches_run_in_their_own_pool(monkeypatch):

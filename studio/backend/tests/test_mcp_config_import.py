@@ -264,6 +264,37 @@ def test_args_optional():
     assert entries[0].headers is None
 
 
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_one_string_command_is_split_like_cursor(monkeypatch, platform):
+    monkeypatch.setattr(sys, "platform", platform)
+    cfg = {"mcpServers": {"playwright": {"command": "npx @playwright/mcp@latest"}}}
+    entries, errors = parse_mcp_config(cfg)
+    assert errors == []
+    assert mcp_client.parse_stdio_command(entries[0].url) == ["npx", "@playwright/mcp@latest"]
+
+
+def test_one_string_command_keeps_an_existing_path_with_spaces(tmp_path):
+    server = tmp_path / "my tools" / "server"
+    server.parent.mkdir()
+    server.write_text("")
+    entries, errors = parse_mcp_config({"mcpServers": {"s": {"command": str(server)}}})
+    assert errors == []
+    assert mcp_client.parse_stdio_command(entries[0].url) == [str(server)]
+
+
+def test_one_string_command_keeps_a_spaced_program_on_the_servers_path(tmp_path, monkeypatch):
+    name = "my mcp.exe" if sys.platform == "win32" else "my mcp"
+    (tmp_path / name).write_text("")
+    (tmp_path / name).chmod(0o755)
+    server = {"command": name, "env": {"PATH": str(tmp_path)}}
+    entries, errors = parse_mcp_config({"mcpServers": {"s": server}})
+    assert errors == []
+    assert mcp_client.parse_stdio_command(entries[0].url) == [name]
+    monkeypatch.setenv("PATH", str(tmp_path))
+    entries, _ = parse_mcp_config({"mcpServers": {"s": {"command": name}}})
+    assert mcp_client.parse_stdio_command(entries[0].url) == [name]
+
+
 def test_bad_entry_does_not_sink_batch():
     cfg = {
         "mcpServers": {

@@ -730,7 +730,7 @@ def _gemm_tile(index: Any, m: int, n: int, k: int) -> Optional[tuple]:
 
     if not _STATE["gemm"].get(index):
         return None
-    if g8._DEVICE_CFG.get(index) is not None:
+    if index not in g8._UNLISTED_CARDS and g8._DEVICE_CFG.get(index) is not None:
         return g8.tile_for(index, m, n, k)
     return _STATE["gemm_cfg"].get(index)
 
@@ -955,7 +955,7 @@ def _gemm_probe(index: int) -> Optional[str]:
     cfg = None
     try:
         if g8._kernels() is not None and g8._triton_version_ok():
-            cfg = g8.device_config(index)
+            cfg = g8.native_config(index)
             if cfg is None:
                 cfg = g8.arch_config(tuple(torch.cuda.get_device_capability(index)))
     except Exception:  # noqa: BLE001

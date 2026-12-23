@@ -42,6 +42,7 @@ import {
 } from "../components/color-theme-select";
 import { GreetingSettingsRows } from "../components/greeting-controls";
 import { GpuRenderingSegmented } from "../components/gpu-rendering-segmented";
+import { NvidiaVideoMemoryRow } from "../components/nvidia-video-memory-row";
 import { SettingsRow } from "../components/settings-row";
 import { SidebarMenuCustomizer } from "../components/sidebar-menu-customizer";
 import { SidebarNavCustomizer } from "../components/sidebar-nav-customizer";
@@ -352,6 +353,7 @@ export function AppearanceTab() {
       {isTauri ? (
         <SettingsSection title={t("settings.appearance.gpuRendering.sectionTitle")}>
           <GpuRenderingRow />
+          <NvidiaVideoMemoryRow />
         </SettingsSection>
       ) : null}
 
