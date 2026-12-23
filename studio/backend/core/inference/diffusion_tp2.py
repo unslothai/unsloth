@@ -163,12 +163,7 @@ def _linear_refusal(
     a plain sliced Linear."""
     import torch
 
-    if _is_native(lin):
-        g = int(getattr(lin, "rot_group", 0) or 0)
-        if path in row and g and (lin.in_features // 2) % g:
-            return f"{path}: half of {lin.in_features} input channels is not whole {g}-channel ConvRot groups"
-        return None
-    if int8w_ok and _is_int8w(lin):
+    if _is_native(lin) or (int8w_ok and _is_int8w(lin)):
         g = int(getattr(lin, "rot_group", 0) or 0)
         if path in row and g and (lin.in_features // 2) % g:
             return f"{path}: half of {lin.in_features} input channels is not whole {g}-channel ConvRot groups"

@@ -777,11 +777,9 @@ INT8_ACT_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_INT8_ACT"
 # Measured on a T4 (LPIPS inside the fp32-vs-bf16 spread). qwen-image-edit shares the DiT: 2.03x per step, same
 # LPIPS distance to the bf16 reference as weight-only int8.
 INT8_ACT_FAMILIES = frozenset({"qwen-image", "qwen-image-edit", "krea-2"})
-# Families whose per-row activations are too outlier-heavy for a plain W8A8: their weights are stored ConvRot-rotated
-# (block Hadamard) and each call rotates its input, as the hosted INT8-ConvRot files do.
+# Activations too outlier-heavy for a plain W8A8: ConvRot (block Hadamard) on weights and inputs.
 INT8_ACT_ROTATED_FAMILIES = frozenset({"krea-2"})
-# Layers that stay weight-only in such a build. Krea-2 reads the prompt through these once per image, so they cost
-# little time, and int8 inputs there added most of the error: LPIPS to float32 0.087 with, 0.058 without (8 prompts).
+# Prompt layers that stay weight-only: they run once per image, and int8 inputs there added most of the error.
 INT8_ACT_WEIGHT_ONLY: dict[str, tuple[str, ...]] = {"krea-2": ("text_fusion.", "txt_in.")}
 # torch._int_mm: rows M > 16, K and N multiples of 8.
 _INT8_ACT_MIN_ROWS = 17
@@ -816,8 +814,8 @@ def int8_act_weight_only(fam: Any) -> tuple[str, ...]:
 
 
 def _rotate_rows(x2: Any, group: int) -> Any:
-    """``rotate_convrot_activation`` for ``[M, K]`` rows. H is a Kronecker power of H4, so a group with a square root
-    of 4^n goes through two small products (32 multiplies a channel instead of 256 at group 256)."""
+    """``rotate_convrot_activation`` for ``[M, K]`` rows. H is a Kronecker power of H4, so group 256 goes through two
+    16x16 products."""
     from .diffusion_convrot import (
         build_convrot_hadamard,
         is_power_of_four,
@@ -874,7 +872,7 @@ def enable_int8_act_(module: Any) -> int:
         return 0
     count = 0
     linears = [sub for sub in module.modules() if isinstance(sub, _INT8_CLS)]
-    # a rotated build left the Linears its group cannot tile weight-only on purpose
+    # a rotated build leaves some Linears weight-only on purpose
     rotated = any(sub.rot_group for sub in linears)
     for sub in linears:
         if rotated and not sub.rot_group:

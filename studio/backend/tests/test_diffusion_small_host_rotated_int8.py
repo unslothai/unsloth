@@ -206,7 +206,7 @@ def test_a_krea2_load_keeps_its_prompt_layers_as_they_were(monkeypatch):
 def test_the_weight_only_names_exist_in_krea2():
     diffusers = pytest.importorskip("diffusers")
     if not hasattr(diffusers, "Krea2Transformer2DModel"):
-        pytest.skip("diffusers without Krea 2")
+        pytest.skip(reason = "this diffusers version has no Krea2Transformer2DModel")
     with torch.device("meta"):
         dit = diffusers.Krea2Transformer2DModel(num_layers = 1)
     names = [n for n, m in dit.named_modules() if type(m) is torch.nn.Linear]
