@@ -92,10 +92,15 @@ export const CompactionDivider: FC<
           <DetailRow label="Passages recalled" value={recalled} />
         )}
         {before !== undefined && after !== undefined && (
-          <DetailRow
-            label="Prompt tokens"
-            value={`${before.toLocaleString()} → ${after.toLocaleString()}`}
-          />
+          <>
+            <DetailRow
+              label="Prompt at this point"
+              value={`${before.toLocaleString()} → ${after.toLocaleString()}`}
+            />
+            <p className="text-muted-foreground leading-snug">
+              Later tool calls and replies add to it. The context meter shows the current size.
+            </p>
+          </>
         )}
       </div>
     </DividerRule>
