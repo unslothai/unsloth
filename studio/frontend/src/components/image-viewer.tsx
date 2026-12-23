@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ModalDragStrip } from "@/components/tauri/modal-drag-strip";
 import { Spinner } from "@/components/ui/spinner";
 import {
   Tooltip,
@@ -203,7 +204,6 @@ function ViewerBody() {
   });
   const fitted = Boolean(zoom?.fit && image && zoom.key === image.key);
   const closesOnClick = fitted && image?.closeOnClick === true;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refit only when fit mode or the image's size changes
   // Anything above the viewer can open another page; the viewer would cover it.
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const [openedOn] = useState(pathname);
@@ -211,6 +211,7 @@ function ViewerBody() {
     if (pathname !== openedOn) close();
   }, [pathname, openedOn, close]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refit only when fit mode or the image's size changes
   useEffect(() => {
     const stage = stageRef.current;
     if (!fitted || !stage) return;
@@ -267,6 +268,7 @@ function ViewerBody() {
 
   return (
     <>
+      <ModalDragStrip />
       <DialogPrimitive.Title className="sr-only">
         {image?.title || t("imageViewer.title")}
       </DialogPrimitive.Title>
