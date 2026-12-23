@@ -5627,7 +5627,6 @@ class _OneCardPlan(Exception):
 
 
 _ONE_CARD_PLAN = threading.local()
-# ``active`` while a load runs once more, planned for the CPU.
 _CPU_REPLAN = threading.local()
 
 
@@ -17551,12 +17550,10 @@ _GGML_GPU_BACKEND_RE = re.compile(
     r"^(?:lib)?ggml-(?:cann|cuda|hip|metal|musa|opencl|sycl|virtgpu|vulkan)"
     r"(?:\.dll|\.so(?:\.\d+)*|(?:\.\d+)*\.dylib)$"
 )
-# Any ggml library beside the server; a static build has none.
 _GGML_LIBRARY_RE = re.compile(r"^(?:lib)?ggml(?:-[\w-]+)?(?:\.\d+)*\.(?:dll|so|dylib)(?:\.\d+)*$")
 _GGML_CPU_LIBRARY_RE = re.compile(
     r"^(?:lib)?ggml(?:-(?:accelerate|amx|base|blas|cpu|kleidiai|rpc|zendnn)[\w-]*)?\."
 )
-# --list-devices rows that are the CPU under another name (ACCEL devices), not a GPU.
 _CPU_LISTED_DEVICES = ("cpu", "blas", "amx", "accelerate", "zendnn", "kleidiai")
 _NO_GPU_LISTED_TTL_S = 60.0
 # libllama the same way: a `.bak` / `.disabled` copy is not the library the child loads.
@@ -27568,9 +27565,7 @@ class LlamaCppBackend:
         split_library = any(name.startswith((cpu_stem, base_stem)) for name in files)
         return split_library and not any(_GGML_GPU_BACKEND_RE.match(name) for name in files)
 
-    # (build revision, visibility env) -> (monotonic time, whether the build lists a GPU).
     _listed_gpu_verdicts: dict[tuple, tuple[float, bool]] = {}
-    # Builds that ship a GPU backend but found no device at a load (missing runtime DLLs, old driver).
     _gpuless_loads: set[tuple] = set()
 
     @staticmethod
@@ -27582,12 +27577,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _build_cannot_use_gpu(binary: Optional[str] = None) -> bool:
-        """This build runs on the CPU whatever cards the host has (#25136).
-
-        Candidates are a CPU-only library layout, a static build (nothing beside it to read) and a
-        build whose last load found no device. The build's own --list-devices then decides, so a
-        backend whose file name is unknown here keeps its GPU plan; the check starts no process for
-        an ordinary GPU build. An unreadable answer counts only for a CPU-only layout."""
+        """This build runs on the CPU whatever cards the host has (#25136); --list-devices settles the unclear cases."""
         binary = binary or LlamaCppBackend._find_llama_server_binary()
         if not binary or _metal_capable_host():
             return False
@@ -27610,7 +27600,6 @@ class LlamaCppBackend:
                 return False
         now = time.monotonic()
         cached = LlamaCppBackend._listed_gpu_verdicts.get(key)
-        # A listed GPU or only CPU libraries stand until the build changes; a driver can be repaired.
         cpu_only = cpu_layout and all(_GGML_CPU_LIBRARY_RE.match(name) for name in ggml)
         if cached is not None and (cached[1] or cpu_only or now - cached[0] < _NO_GPU_LISTED_TTL_S):
             if not (cached[1] and key in LlamaCppBackend._gpuless_loads):
@@ -29484,7 +29473,6 @@ class LlamaCppBackend:
             # On a CPU build the cache would push the weights it decodes from out of RAM: none.
             self._last_fit_spill_bytes = None
             if not fits(0):
-                # Only a priced shortfall: an unknown KV size is no reason to lose the cache.
                 priced = self._last_fit_spill_bytes is not None
                 return 0 if cpu_build and priced else None
             low, high = 0, _LLAMA_CACHE_RAM_DEFAULT_MIB - 1
@@ -29532,7 +29520,6 @@ class LlamaCppBackend:
 
     @staticmethod
     def _cpu_load_overflows_ram(model_size: Optional[int]) -> bool:
-        """Weights plus the server's own memory exceed the RAM a CPU load may use."""
         avail = LlamaCppBackend._available_system_memory_mib()
         if avail is None or not model_size:
             return False
@@ -41654,9 +41641,7 @@ class LlamaCppBackend:
                     )
                 # Seed before the try (except falls through to the launch; the probe may throw first). Capture before manual empties gpus so defaults stay GPU-aware.
                 _detected_gpus: list[tuple[int, int]] = []
-                # Cards the host has but this CPU-only build cannot use.
                 _unusable_gpus: list[tuple[int, int]] = []
-                # The build runs on the CPU, with or without a card in the host.
                 _cpu_build = False
                 # The same without --rpc, whose servers may hold the weights and the KV cache.
                 _cpu_ram_only = False
@@ -41859,7 +41844,6 @@ class LlamaCppBackend:
                         binary, for_llama_server = not gpu_ids and not _cpu_build
                     )
                     if _cpu_build and _gpu_mem:
-                        # Plan as a host with no GPU, but remember the cards for the notices (#25136).
                         _unusable_gpus = [(idx, free) for idx, free, _total in _gpu_mem]
                         _gpu_mem = []
                         logger.warning(
@@ -58618,7 +58602,6 @@ class LlamaCppBackend:
                     if self._gpu_backend_unavailable
                     else None
                 )
-                # A shipped GPU backend that found no device: plan this and later loads for the CPU.
                 if (
                     self._gpu_backend_unavailable
                     and _detected_gpus
@@ -58674,7 +58657,7 @@ class LlamaCppBackend:
                 elif (
                     self._gpu_offload_active is False
                     and not _deliberate_cpu_only
-                    and not _unusable_gpus  # the plan already said the build has no GPU backend
+                    and not _unusable_gpus
                 ):
                     logger.warning(
                         "llama-server appears to have loaded the model entirely "

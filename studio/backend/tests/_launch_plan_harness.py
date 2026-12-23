@@ -86,7 +86,6 @@ GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "c
 # "i22854" is the #22854 reporter's Model settings, which exposed the MTP rollback assert.
 PROFILES = {
     "auto": {},
-    # #25136: a GTX 970 beside a build that cannot use it (CPU-only libraries, or static with none).
     "cpu_build_4g": {"total_mib": 4096, "free_mib": 2886, "avail_mib": 4096},
     "cpu_build_64g": {"total_mib": 4096, "free_mib": 2886},
     # #24637: the Windows ROCm MTP reserve under a capped expert cache, switched off.
@@ -844,7 +843,6 @@ def cells(full = None):
         add("rocm-linux", model, 16, 4, 64, "pin_oi_lib_torch_igpu")
     for profile in ("r9700x_hip", "r9700x_hip_igpu", "r9700x_hip_mask"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 12, 4, 32, profile)
-    # #25136: the plans equal the cpu-linux ones of the same RAM.
     for group in ("cuda-linux-cpubuild", "cuda-win-static"):
         for model in ("gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
             add(group, model, 4, 3, 16, "cpu_build_4g")
@@ -1046,7 +1044,6 @@ def make_tools(
     vendor,
     build = "",
 ):
-    """``build``: "cpubuild" ships only CPU backends, "static" no ggml library at all."""
     libs = "cpu" if build else vendor
     bindir, smidir = os.path.join(dest, "bin"), os.path.join(dest, "smi")
     os.makedirs(bindir, exist_ok = True)
