@@ -12,7 +12,6 @@ import math
 import subprocess
 import tempfile
 import threading
-import uuid
 import wave
 from contextlib import contextmanager
 from dataclasses import replace
@@ -57,18 +56,13 @@ from core.inference.stt_sidecar import (
     SttModelNotDownloadedError,
     SttTranscriptionCancelledError,
     SttUnavailableError,
-    _capture_stt_hub_cache,
     _claim_stt_repository,
     _decode_audio_bounded,
-    _downloaded_file_bytes,
-    _HF_COMMIT_SHA,
     _prepare_stt_cache_for_http,
-    _remember_completed_download,
+    _SttDownloadState,
     _training_active,
     normalize_whisper_language,
 )
-from hub.utils.hf_errors import modelscope_missing
-from hub.utils.hf_tokens import normalize_token
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -373,107 +367,31 @@ def ensure_engine_available() -> str:
         raise SttEngineUnavailableError(str(exc)) from exc
 
 
-class _AudioCppDownloadState:
+def _base_and_variant(name: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    if not name:
+        return None, None
+    base, variant = split_variant_ref(name)
+    ref = parse_identifier(base)
+    return base, variant or (ref.variant_hint if ref is not None else None)
+
+
+class _AudioCppDownloadState(_SttDownloadState):
     """One background download of an audio.cpp ASR model's files."""
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._thread: Optional[threading.Thread] = None
-        self._process: Optional[subprocess.Popen] = None
-        self._model_id: Optional[str] = None
-        self._download_id: Optional[str] = None
-        self._completed_download_ids: list[str] = []
-        self._error: Optional[str] = None
-        self._total_bytes: Optional[int] = None
-        self._etag: Optional[str] = None
-        self._revision: Optional[str] = None
-        self._hub_cache: Optional[Path] = None
-        self._repo: Optional[str] = None
-        self._filename: Optional[str] = None
-        self._cancelled = False
+    _label = "audio.cpp STT"
 
     def status(self) -> dict:
-        with self._lock:
-            downloading = self._thread is not None and self._thread.is_alive()
-            # Callers track the row they picked; a variant pick arrives folded in as ``row:variant``.
-            base, variant = split_variant_ref(self._model_id) if self._model_id else (None, None)
-            ref = parse_identifier(base)
-            row = base
-            variant = variant or (ref.variant_hint if ref is not None else None)
-            snapshot = {
-                "downloading": downloading,
-                "model": row if downloading else None,
-                "download_id": self._download_id,
-                "completed_download_ids": list(self._completed_download_ids),
-                "variant": variant if downloading else None,
-                "error": self._error,
-                "cancelled": self._cancelled,
-                "cancelled_model": row if self._cancelled else None,
-                "bytes_total": self._total_bytes if downloading else None,
-            }
-            captured = (
-                self._repo,
-                self._filename,
-                self._etag,
-                self._total_bytes,
-                self._hub_cache,
-                self._revision,
-            )
-        snapshot["bytes_done"] = self._downloaded_bytes(*captured) if downloading else None
+        snapshot = super().status()
+        # Callers track the row they picked; a variant pick arrives folded in as ``row:variant``.
+        snapshot["model"], snapshot["variant"] = _base_and_variant(snapshot["model"])
+        snapshot["cancelled_model"], _variant = _base_and_variant(snapshot["cancelled_model"])
         return snapshot
 
-    def cancel(
-        self,
-        model_id: Optional[str] = None,
-        download_id: Optional[str] = None,
-    ) -> bool:
-        with self._lock:
-            if self._thread is None or not self._thread.is_alive():
-                return False
-            if self._download_id in self._completed_download_ids:
-                return False
-            if download_id is not None:
-                if self._download_id != download_id:
-                    return False
-            elif model_id is not None:
-                active_base, active_variant = split_variant_ref(self._model_id or "")
-                expected_base, expected_variant = split_variant_ref(model_id)
-                active_ref = parse_identifier(active_base)
-                expected_ref = parse_identifier(expected_base)
-                active_row = active_ref.id if active_ref is not None else ""
-                expected_row = expected_ref.id if expected_ref is not None else ""
-                active_variant = active_variant or (
-                    active_ref.variant_hint if active_ref is not None else None
-                )
-                expected_variant = expected_variant or (
-                    expected_ref.variant_hint if expected_ref is not None else None
-                )
-                if active_row.lower() != expected_row.lower() or (
-                    expected_variant is not None and active_variant != expected_variant
-                ):
-                    return False
-            self._cancelled = True
-            process = self._process
-        if process is not None and process.poll() is None:
-            from core.inference.stt_download_worker import terminate_download
-            terminate_download(process)
-        return True
-
-    @staticmethod
-    def _downloaded_bytes(repo, filename, etag, total, hub_cache, revision) -> Optional[int]:
-        try:
-            if not repo or not filename or not etag or total is None or hub_cache is None:
-                return None
-            return _downloaded_file_bytes(
-                hub_cache = hub_cache,
-                repo = repo,
-                filename = filename,
-                size = total,
-                blob_key = etag,
-                revision = revision,
-            )
-        except Exception:
-            return None
+    def _is_target(self, model_id: str) -> bool:
+        if acm_resolve_folder(self._model_id) != acm_resolve_folder(model_id):
+            return False
+        _base, variant = _base_and_variant(model_id)
+        return variant is None or variant == _base_and_variant(self._model_id)[1]
 
     def start(
         self,
@@ -482,41 +400,15 @@ class _AudioCppDownloadState:
     ) -> str:
         model_id = str(model_id or DEFAULT_AUDIO_CPP_STT_MODEL).strip()
         resolve_audio_cpp_stt_model_id(model_id)
-        hub_cache = _capture_stt_hub_cache()
-        with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                if self._model_id == model_id:
-                    if not self._cancelled:
-                        return str(self._download_id)
-                    raise SttModelIdError(
-                        f"'{model_id}' is still cancelling; try again in a moment."
-                    )
-                raise SttModelIdError(
-                    f"Another dictation model ('{self._model_id}') is still downloading; "
-                    "wait for it to finish."
-                )
-            self._model_id = model_id
-            self._download_id = uuid.uuid4().hex
-            self._error = None
-            self._total_bytes = None
-            self._etag = None
-            self._revision = None
-            self._repo = None
-            self._filename = None
-            self._hub_cache = hub_cache
-            self._cancelled = False
-            self._process = None
-            thread = threading.Thread(
-                target = self._run, args = (model_id, hf_token, hub_cache), daemon = True
-            )
-            self._thread = thread
-            thread.start()
-            return str(self._download_id)
+        return self._start(model_id, model_id, hf_token)
 
-    def _run(self, model_id: str, hf_token: Optional[str], hub_cache: Path) -> None:
-        registry = None
-        owner = None
-        repo = None
+    def _run(
+        self,
+        model_id: str,
+        hf_token: Optional[str],
+        hub_cache: Optional[Path] = None,
+    ) -> None:
+        hub_cache = self._cache_root(hub_cache)
         try:
             model = resolve_audio_cpp_stt_model(model_id, network = True, hf_token = hf_token)
             problem = audio_cpp_server.stale_runtime_download_problem(
@@ -527,90 +419,17 @@ class _AudioCppDownloadState:
             repo = model.repo_id
             if not repo:
                 raise RuntimeError("a local model file has nothing to download")
-            filename = model.gguf_file
-            from huggingface_hub import get_hf_file_metadata, hf_hub_url
-
-            try:
-                meta = get_hf_file_metadata(
-                    hf_hub_url(repo, filename),
-                    token = normalize_token(hf_token),
-                )
-                total_bytes = int(meta.size or 0)
-            except (AttributeError, TypeError, ValueError) as exc:
-                raise RuntimeError("could not resolve the download metadata") from exc
-            revision = meta.commit_hash
-            etag = meta.etag
-            if not isinstance(revision, str) or not _HF_COMMIT_SHA.fullmatch(revision):
-                raise RuntimeError("could not resolve an immutable revision")
-            if not isinstance(etag, str) or not etag or total_bytes <= 0:
-                raise RuntimeError("could not resolve the file identity")
-            with self._lock:
-                if self._cancelled:
-                    return
-            registry, owner = _claim_stt_repository(repo)
-            with self._lock:
-                if self._cancelled:
-                    return
-            _prepare_stt_cache_for_http(repo, hub_cache)
-            with self._lock:
-                self._repo = repo
-                self._filename = filename
-                self._total_bytes = total_bytes
-                self._etag = etag
-                self._revision = revision
-            from core.inference.stt_download_worker import (
-                reap_download,
-                spawn_download,
-                terminate_download,
-            )
-
-            file_args = [arg for path in model.files for arg in ("--filename", path)]
-            process = spawn_download(
-                ["--repo-id", repo, "--revision", revision, *file_args],
-                hf_token = normalize_token(hf_token),
-                hub_cache = hub_cache,
-            )
-            with self._lock:
-                if self._cancelled:
-                    terminate_download(process)
-                self._process = process
-            stderr = reap_download(process)
-            with self._lock:
-                if self._process is process:
-                    self._process = None
-                cancelled = self._cancelled
-            if process.returncode == 0 and not cancelled:
+            revision, files = self._resolve_files(repo, model.files, hf_token)
+            with self._reserved(
+                repo, hub_cache, _claim_stt_repository, _prepare_stt_cache_for_http
+            ):
+                self._download_files(repo, revision, files, hf_token, hub_cache)
                 if audio_cpp_files.cached_files(model, hub_cache = hub_cache) is None:
                     raise RuntimeError("downloaded file is missing from the captured cache")
-                from core.inference.audio_cpp_models import forget
-
                 forget(model.id)
-                with self._lock:
-                    _remember_completed_download(
-                        self._completed_download_ids,
-                        self._download_id,
-                        cancelled = self._cancelled,
-                    )
-                return
-            with self._lock:
-                if cancelled or process.returncode < 0:
-                    self._cancelled = True
-                    return
-            detail = (stderr or b"").decode("utf-8", "replace").strip()
-            logger.warning("audio.cpp STT download failed for %s: %s", model_id, detail)
-            with self._lock:
-                self._error = modelscope_missing(detail) or f"Download failed for '{model_id}'."
-        except SttModelIdError as exc:
-            with self._lock:
-                self._error = str(exc)
+                self._mark_completed()
         except Exception as exc:
-            with self._lock:
-                if not self._cancelled:
-                    logger.warning("audio.cpp STT download failed for %s: %s", model_id, exc)
-                    self._error = modelscope_missing(exc) or f"Download failed for '{model_id}'."
-        finally:
-            if registry is not None and owner is not None and repo is not None:
-                registry.release_repository_owner(repo, owner)
+            self._fail(model_id, exc)
 
 
 _download_state = _AudioCppDownloadState()

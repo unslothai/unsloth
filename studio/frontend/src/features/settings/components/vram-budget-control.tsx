@@ -30,7 +30,8 @@ import {
 export function VramBudgetControl({
   modelLoading = false,
   image = false,
-}: { modelLoading?: boolean; image?: boolean }) {
+  showMoeReserve = false,
+}: { modelLoading?: boolean; image?: boolean; showMoeReserve?: boolean }) {
   const t = useT();
   // macOS sizes Metal from _APPLE_UNIFIED_MEMORY_FRACTION and ignores this budget.
   const isMac = usePlatformStore((s) => s.deviceType === "mac");
@@ -118,6 +119,12 @@ export function VramBudgetControl({
 
   const defaultPercent = vramFractionToPercent(settings.defaultFraction);
   const shownPercent = draftPercent ?? percent;
+  const windowsMoeNote =
+    showMoeReserve && settings.moeReserveMib
+      ? t("modelConfigPage.vramBudget.infoWindowsMoe", {
+          size: Math.round(settings.moeReserveMib / 102.4) / 10,
+        })
+      : null;
   // Stored beats UNSLOTH_VRAM_FRACTION, so once the slider has been touched there is otherwise
   // no way back to inheriting it. Clearing is what the null the API accepts is for.
   const resetBudget = () => {
@@ -179,6 +186,7 @@ export function VramBudgetControl({
           <div className="flex flex-col gap-1.5">
             <div>{t("modelConfigPage.vramBudget.infoShared", { percent: defaultPercent })}</div>
             <div>{t("modelConfigPage.vramBudget.infoGpu")}</div>
+            {windowsMoeNote && <div>{windowsMoeNote}</div>}
           </div>
         }
       />
@@ -201,6 +209,9 @@ export function VramBudgetControl({
               : t("modelConfigPage.vramBudget.belowDetail")}
           </InfoHint>
         </p>
+      )}
+      {windowsMoeNote && shownPercent > defaultPercent && (
+        <p className="text-ui-11 text-muted-foreground">{windowsMoeNote}</p>
       )}
       {settings.isStored && (
         <button

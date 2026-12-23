@@ -39,12 +39,12 @@ _USE_DIR_FD = (
 
 
 def _sandbox_dir(project_id: str) -> str:
-    from storage.studio_db import available_project_working_folder, ensure_chat_project_workspace
+    from storage.studio_db import ensure_chat_project_workspace, require_project_working_folder
 
     project = ensure_chat_project_workspace(project_id)
     if not project:
         raise ProjectNotFound(project_id)
-    working_folder = available_project_working_folder(project)
+    working_folder = require_project_working_folder(project)
     if working_folder:
         return working_folder
     root_path = project.get("rootPath")

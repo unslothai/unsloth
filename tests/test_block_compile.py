@@ -23,6 +23,15 @@ torch = pytest.importorskip("torch")
 _DIR = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models")
 
 
+@pytest.fixture(scope = "module", autouse = True)
+def _zoo_before_patches():
+    # Its first import keeps torch.compile for good, so it must not run while a test has that patched.
+    try:
+        import unsloth_zoo.temporary_patches  # noqa: F401
+    except Exception:
+        pass
+
+
 @pytest.fixture(autouse = True)
 def _block_env(monkeypatch):
     # Other test modules set these process-wide (e.g. UNSLOTH_COMPILE_DISABLE=1 at import).
@@ -4156,6 +4165,78 @@ def test_shared_kv_writer_recompute_sees_the_carriers_gradient_leaves(monkeypatc
             torch.testing.assert_close(pb.grad, pa.grad, msg = f"layer {i} {name}")
     # The writer consumed every leaf.
     assert not vars(shared).get("_unsloth_kv_leaves")
+
+
+@pytest.mark.parametrize("use_reentrant", [True, False])
+@pytest.mark.parametrize(
+    "layout",
+    [
+        dict(kv_source_layers = [0, 1, 2, 2, 2, 5], no_rope_layers = [1] * 6),
+        dict(kv_source_layers = [0, 0, 2, 2, 4, 4], no_rope_layers = [1, 1, 1, 1, 0, 0]),
+    ],
+    ids = ["one_writer", "writers_share_a_key"],
+)
+def test_mistral_large4_shared_kv_keeps_its_gradients_under_checkpointing(
+    monkeypatch, layout, use_reentrant
+):
+    """The zoo's K/V state, created inside the first writer's block, stayed on the scratch: the writers' K/V
+    gradients were lost, or backward failed."""
+    modeling = pytest.importorskip("transformers.models.mistral_large4.modeling_mistral_large4")
+    zoo = pytest.importorskip("unsloth_zoo.temporary_patches.mistral_large4")
+    from transformers.models.mistral_large4.configuration_mistral_large4 import (
+        MistralLarge4TextConfig,
+    )
+
+    attention = modeling.MistralLarge4TextAttention
+    monkeypatch.setattr(attention, "forward", attention.forward)
+    zoo.patch_MistralLarge4TextAttention_kv_sharing()
+    torch.manual_seed(0)
+    config = MistralLarge4TextConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        moe_intermediate_size = 16,
+        num_hidden_layers = 6,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        n_routed_experts = 4,
+        num_experts_per_tok = 2,
+        kv_lora_rank = 16,
+        qk_rope_head_dim = 8,
+        v_head_dim = 16,
+        qk_nope_head_dim = 8,
+        head_dim = 8,
+        index_topk = 8,
+        index_head_dim = 8,
+        index_n_heads = 2,
+        max_position_embeddings = 256,
+        first_k_dense_replace = 1,
+        **layout,
+    )
+    config._attn_implementation = config._experts_implementation = "eager"
+    model = modeling.MistralLarge4TextModel(config).train()
+    for name, param in model.named_parameters():
+        if name.endswith("rotary_emb.alpha"):
+            param.requires_grad_(False)
+    ids = torch.randint(0, 64, (2, 12))
+
+    def grads():
+        model.zero_grad(set_to_none = True)
+        model(input_ids = ids).last_hidden_state.pow(2).mean().backward()
+        return {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
+
+    want = grads()
+    M = _load()
+    torch._dynamo.reset()
+    inner = _install_blocks(M, model, monkeypatch)
+    model.gradient_checkpointing_enable({"use_reentrant": use_reentrant})
+    model.enable_input_require_grads()
+    got = grads()
+    torch._dynamo.reset()
+    assert inner, "no block ran compiled"
+    assert got.keys() == want.keys()
+    for name in want:
+        torch.testing.assert_close(got[name], want[name], msg = name)
 
 
 def test_shared_kv_scratch_carries_side_state_but_no_kv():
