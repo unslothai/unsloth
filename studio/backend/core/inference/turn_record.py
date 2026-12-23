@@ -859,17 +859,29 @@ def fit_without_reset(
     from core.inference import context_window
 
     prompt_target = context_window.prompt_budget(context_length, max_tokens)
-    before = count_tokens(list(messages))
-    if before <= prompt_target and not force:
-        return messages, None
     draft = record.open(messages, source)
     if draft is None:
         return None
+    base = record.originals(messages)
+    # Proves a long history too long from its newest part, without rendering all of it.
+    proof = context_window._counted_overflow(
+        base, prompt_target, count_tokens, estimate_message, protected_message_ids
+    )
+    if proof is None:
+        before, least_dropped = count_tokens(list(messages)), 1
+        if before <= prompt_target and not force:
+            return messages, None
+    else:
+        window, least_dropped, window_tokens = proof
+        total = sum(map(estimate_message, messages))
+        before = max(
+            prompt_target + 1,
+            context_window._calibrated_total(total, window, window_tokens, estimate_message),
+        )
     ratio = context_window.clamp_compaction_headroom_ratio(headroom_ratio)
     if ratio is None:
         ratio = context_window._COMPACTION_HEADROOM_RATIO
     hold_target = prompt_target - int(prompt_target * ratio)
-    base = record.originals(messages)
 
     def cut(least: int) -> tuple[list[dict], int, bool]:
         kept, _ = context_window.truncate_oldest_messages(
@@ -882,7 +894,7 @@ def fit_without_reset(
         tokens = count_tokens(kept)
         return kept, tokens, tokens <= hold_target - draft.reserve(kept, prompt_target)
 
-    low, high = max(1, sticky_dropped), len(base)
+    low, high = max(least_dropped, sticky_dropped), len(base)
     kept, tokens, roomy = cut(high)
     while roomy and low < high:
         middle = (low + high) // 2
