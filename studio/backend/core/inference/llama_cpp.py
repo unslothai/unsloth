@@ -5627,6 +5627,7 @@ class _OneCardPlan(Exception):
 
 
 _ONE_CARD_PLAN = threading.local()
+_CPU_REPLAN = threading.local()
 
 
 def _plan_again_on_one_card(load: Callable):
@@ -15218,6 +15219,13 @@ _KV_LEND_CARRY_MARKER = b"carried into the new MoE cache"
 _KV_LEND_KEEP_ENV = "LLAMA_KV_LEND_KEEP"
 _KV_LEND_KEEP_MARKER = b"MoE cache kept (LLAMA_KV_LEND_KEEP)"
 _KV_LEND_KEEP_CELLS = 8192
+_KV_LEND_KEEP_SETS = (
+    (_SHARE_COMPUTE_BUFFERS_ENV, "0"),
+    (_KV_LEND_KEEP_ENV, "2"),  # 2: the kept experts also keep their use counts
+    ("LLAMA_KV_LEND_SHRINK", "1"),
+    ("LLAMA_KV_LEND_SHRINK_FIRST", "1"),  # shrink at the first short request
+    ("LLAMA_KV_LEND_STEP", str(_KV_LEND_KEEP_CELLS)),
+)
 
 
 # llama.cpp's verdict on LLAMA_KV_LEND at context creation ("<func>: KV lend: on, ..." / "<func>: KV lend off: <reason>").
@@ -15431,6 +15439,19 @@ _PIN_OPT_INS = (
     # ROCm (too slow to earn back), nor Inkling 2 on 12 GB (unmeasured with the growth fix).
     # Lending is not audited with shared draft compute buffers (only ~5 MiB on Gemma 4), so it runs with =0: builds on
     # llama.cpp v1.2.0 share them unless told not to, and the lending check there only refuses an explicit =1.
+    # Gemma 4 on 12 GB: a build whose growth keeps the MoE cache; older builds take the next row.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        when = _kv_lend_keep_launch,
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = _KV_LEND_FREE_MIB,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = _KV_LEND_KEEP_SETS,
+        markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
+    ),
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
@@ -15453,12 +15474,7 @@ _PIN_OPT_INS = (
         value = str(_KV_LEND_KEEP_CELLS),
         free_mib = _KV_LEND_FREE_MIB_16,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
-        sets = (
-            (_SHARE_COMPUTE_BUFFERS_ENV, "0"),
-            (_KV_LEND_KEEP_ENV, "2"),  # 2: the kept experts also keep their use counts
-            ("LLAMA_KV_LEND_SHRINK", "1"),
-            ("LLAMA_KV_LEND_STEP", str(_KV_LEND_KEEP_CELLS)),
-        ),
+        sets = _KV_LEND_KEEP_SETS,
         markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
     ),
     _PinOptIn(
@@ -17549,6 +17565,12 @@ _GGML_GPU_BACKEND_RE = re.compile(
     r"^(?:lib)?ggml-(?:cann|cuda|hip|metal|musa|opencl|sycl|virtgpu|vulkan)"
     r"(?:\.dll|\.so(?:\.\d+)*|(?:\.\d+)*\.dylib)$"
 )
+_GGML_LIBRARY_RE = re.compile(r"^(?:lib)?ggml(?:-[\w-]+)?(?:\.\d+)*\.(?:dll|so|dylib)(?:\.\d+)*$")
+_GGML_CPU_LIBRARY_RE = re.compile(
+    r"^(?:lib)?ggml(?:-(?:accelerate|amx|base|blas|cpu|kleidiai|rpc|zendnn)[\w-]*)?\."
+)
+_CPU_LISTED_DEVICES = ("cpu", "blas", "amx", "accelerate", "zendnn", "kleidiai")
+_NO_GPU_LISTED_TTL_S = 60.0
 # libllama the same way: a `.bak` / `.disabled` copy is not the library the child loads.
 _LLAMA_SHARED_LIB_RE = re.compile(
     r"^(?:lib)?llama(?:\.dll|\.so(?:\.\d+)*|(?:\.\d+)*\.dylib)$", re.IGNORECASE
@@ -26555,6 +26577,9 @@ class LlamaCppBackend:
         if LlamaCppBackend._is_sycl_only_backend(binary):
             # The probes below size NVIDIA / AMD cards a SYCL build never runs on (#17787); unsized, --fit on sizes the SYCL device itself.
             return []
+        if for_llama_server and LlamaCppBackend._build_cannot_use_gpu(binary):
+            # A CPU-only build ignores the cards; sizing them plans VRAM the load never gets (#25136).
+            return []
         from utils.hardware import mig
 
         mig_rows = mig.visible_devices(fresh = True, listing = True)
@@ -27555,6 +27580,54 @@ class LlamaCppBackend:
         split_library = any(name.startswith((cpu_stem, base_stem)) for name in files)
         return split_library and not any(_GGML_GPU_BACKEND_RE.match(name) for name in files)
 
+    _listed_gpu_verdicts: dict[tuple, tuple[float, bool]] = {}
+    _gpuless_loads: set[tuple] = set()
+
+    @staticmethod
+    def _gpu_listing_key(binary: str) -> tuple:
+        return (
+            LlamaCppBackend._binary_revision(binary) or binary,
+            LlamaCppBackend._device_visibility_key(None),
+        )
+
+    @staticmethod
+    def _build_cannot_use_gpu(binary: Optional[str] = None) -> bool:
+        """This build runs on the CPU whatever cards the host has (#25136); --list-devices settles the unclear cases."""
+        binary = binary or LlamaCppBackend._find_llama_server_binary()
+        if not binary or _metal_capable_host():
+            return False
+        cpu_layout = LlamaCppBackend._binary_ships_no_gpu_backend(binary)
+        key = LlamaCppBackend._gpu_listing_key(binary)
+        try:
+            names = [path.name for path in _llama_lib_dir(binary).iterdir()]
+        except OSError:
+            names = None
+        ggml = [name for name in names or () if _GGML_LIBRARY_RE.match(name)]
+        if not cpu_layout and key not in LlamaCppBackend._gpuless_loads:
+            from utils.llama_cpp_update import _install_dir_for
+            if (
+                LlamaCppBackend._installed_ggml_backends(binary) - {"base", "cpu"}
+                # The folder of an install marker is a prebuilt's, and a prebuilt is never static.
+                or _install_dir_for(binary) is not None
+            ):
+                return False
+            if names is None or ggml:
+                return False
+        now = time.monotonic()
+        cached = LlamaCppBackend._listed_gpu_verdicts.get(key)
+        cpu_only = cpu_layout and all(_GGML_CPU_LIBRARY_RE.match(name) for name in ggml)
+        if cached is not None and (cached[1] or cpu_only or now - cached[0] < _NO_GPU_LISTED_TTL_S):
+            if not (cached[1] and key in LlamaCppBackend._gpuless_loads):
+                return not cached[1]
+        rows = LlamaCppBackend._run_list_device_rows(binary)
+        if rows is None:
+            return cpu_layout
+        sees_gpu = any(not ident.lower().startswith(_CPU_LISTED_DEVICES) for ident, _name in rows)
+        if sees_gpu:
+            LlamaCppBackend._gpuless_loads.discard(key)
+        LlamaCppBackend._listed_gpu_verdicts[key] = (now, sees_gpu)
+        return not sees_gpu
+
     def _argv_offloads_every_layer(
         self,
         argv: Iterable[str],
@@ -27810,6 +27883,8 @@ class LlamaCppBackend:
                     # A caller's reading already sits under the cgroup it was taken in.
                     cgroup_mib = max(cgroup_mib, avail_mib)
                 return self._apu_ram_shortfall_message(heap_bytes, cgroup_mib)
+            if child_has_no_gpu:
+                return self._host_offload_shortfall_message(offload_bytes, avail, on_cpu = True)
             return self._host_offload_shortfall_message(offload_bytes, avail)
 
         free_bytes = free_vram_mib * 1024 * 1024
@@ -28067,6 +28142,8 @@ class LlamaCppBackend:
         offload_bytes: int,
         avail_mib: Optional[int],
         headroom_mib: int = _HOST_RAM_HEADROOM_MIB,
+        *,
+        on_cpu: bool = False,
     ) -> Optional[str]:
         """Discrete-GPU spill warning vs free VRAM, no margin; None if avail unknown or nothing spills; advisory, never a refusal."""
         if offload_bytes <= 0 or avail_mib is None:
@@ -28077,14 +28154,20 @@ class LlamaCppBackend:
         # need up, usable down, so the printed pair cannot round into a tie
         need_gb = math.ceil(need_mib / 1024)
         usable_gb = math.floor(max(0, avail_mib - headroom_mib) / 1024)
+        why = (
+            "runs from system RAM, because llama.cpp runs it on the CPU"
+            if on_cpu
+            else "does not fit in GPU memory and would run from system RAM"
+        )
+        vision = "turning Vision off, " if on_cpu else ""
         return (
-            f"About {need_gb} GB of this model does not fit in GPU memory and would run "
-            f"from system RAM. Only about {avail_mib / 1024:.0f} GB is available and "
+            f"About {need_gb} GB of this model {why}. "
+            f"Only about {avail_mib / 1024:.0f} GB is available and "
             f"{headroom_mib / 1024:.0f} GB of that is kept free for the rest of the "
             f"system, leaving about {usable_gb} GB usable. The weights are memory-mapped, "
             "so the machine pages them in from disk as it runs. Loading anyway: expect "
             "slow generation, and slower still on a hard disk than on an SSD. A smaller "
-            "or more quantized GGUF, or more free memory, would run faster."
+            f"or more quantized GGUF, {vision}or more free memory, would run faster."
         )
 
     @staticmethod
@@ -29376,7 +29459,11 @@ class LlamaCppBackend:
         return max(0, int(fit_bytes) - max(0, weights))
 
     def _sized_cache_ram_mib(
-        self, fit_kwargs: Mapping[str, Any], state_bytes: int
+        self,
+        fit_kwargs: Mapping[str, Any],
+        state_bytes: int,
+        *,
+        cpu_build: bool = False,
     ) -> Optional[int]:
         mib = 1024 * 1024
         avail = self._host_ram_budget_mib()
@@ -29398,8 +29485,11 @@ class LlamaCppBackend:
         low = _LLAMA_CACHE_RAM_DEFAULT_MIB
         if not fits(low):
             # Lower default to what fits, down to 0; if 0 fails, it pages anyway: keep default.
+            # On a CPU build the cache would push the weights it decodes from out of RAM: none.
+            self._last_fit_spill_bytes = None
             if not fits(0):
-                return None
+                priced = self._last_fit_spill_bytes is not None
+                return 0 if cpu_build and priced else None
             low, high = 0, _LLAMA_CACHE_RAM_DEFAULT_MIB - 1
             while low < high:
                 mid = (low + high + 1) // 2
@@ -29442,6 +29532,14 @@ class LlamaCppBackend:
             return None
         free_bytes = sum(max(0, int(free)) for _idx, free in rows) * 1024 * 1024
         return largest if model_size > free_bytes else None
+
+    @staticmethod
+    def _cpu_load_overflows_ram(model_size: Optional[int]) -> bool:
+        avail = LlamaCppBackend._available_system_memory_mib()
+        if avail is None or not model_size:
+            return False
+        budget = avail - _HOST_RAM_HEADROOM_MIB - _LLAMA_SERVER_HOST_MIB
+        return model_size > budget * 1024 * 1024
 
     # The last launch's projected llama-server host RSS at peak; None when unpriced.
     _host_peak_estimate_bytes: Optional[int] = None
@@ -40084,6 +40182,7 @@ class LlamaCppBackend:
         disable_vision = intent.disable_vision
         n_ctx = intent.n_ctx
         _replayed_ctx_refit = False
+        _replan_for_cpu = False
         chat_template_override = intent.chat_template_override
         cache_type_kv = intent.cache_type_kv
         speculative_type = intent.speculative_type
@@ -40275,7 +40374,8 @@ class LlamaCppBackend:
 
             # Stays armed until spawn: a reload prompt beats sizing against a replaced budget.
             _one_card_plan = getattr(_ONE_CARD_PLAN, "plan", None)
-            if _one_card_plan is None:  # First pass only: a second pass must not undo a cancel.
+            # First pass only: a second pass must not undo a cancel.
+            if _one_card_plan is None and not getattr(_CPU_REPLAN, "active", False):
                 self._cancel_event.clear()
             # Per attempt: a guard before the first health wait would see the old cancellation.
             self._health_wait_cancelled = False
@@ -41556,6 +41656,10 @@ class LlamaCppBackend:
                     )
                 # Seed before the try (except falls through to the launch; the probe may throw first). Capture before manual empties gpus so defaults stay GPU-aware.
                 _detected_gpus: list[tuple[int, int]] = []
+                _unusable_gpus: list[tuple[int, int]] = []
+                _cpu_build = False
+                # The same without --rpc, whose servers may hold the weights and the KV cache.
+                _cpu_ram_only = False
                 _auto_pool: list[tuple[int, int]] = []
 
                 def _use_gpus(rows: list[tuple[int, int]]) -> None:
@@ -41746,7 +41850,22 @@ class LlamaCppBackend:
                     # After the download, so the launch reuses fresh rows instead of re-probing (15 s).
                     if self._is_vulkan_backend(binary):
                         _arm_load_probe_memo()
-                    _gpu_mem = self._get_gpu_memory(binary, for_llama_server = not gpu_ids)
+                    _cpu_build = not gpu_ids and self._build_cannot_use_gpu(binary)
+                    _cpu_ram_only = _cpu_build and not (
+                        (_extra_args_device(extra_args, {"--rpc"}) or "").strip()
+                        or str(os.environ.get("LLAMA_ARG_RPC", "")).strip()
+                    )
+                    _gpu_mem = self._get_gpu_memory(
+                        binary, for_llama_server = not gpu_ids and not _cpu_build
+                    )
+                    if _cpu_build and _gpu_mem:
+                        _unusable_gpus = [(idx, free) for idx, free, _total in _gpu_mem]
+                        _gpu_mem = []
+                        logger.warning(
+                            "This llama.cpp build cannot use GPU(s) %s: it has no working GPU backend. "
+                            "Planning this load for the CPU and system RAM.",
+                            ", ".join(str(idx) for idx, _free in _unusable_gpus),
+                        )
                     # Snapshot before subtracting unallocated budgets from device-wide free.
                     _single_gpu_row = _gpu_mem[0] if len(_gpu_mem) == 1 else None
                     _held_by_others = self._other_planned_vram_mib()
@@ -41760,6 +41879,7 @@ class LlamaCppBackend:
                     if (
                         not gpu_ids
                         and not _gpu_mem
+                        and not _unusable_gpus
                         and not is_vulkan_backend
                         and self._host_torch_is_rocm()
                     ):
@@ -41902,6 +42022,24 @@ class LlamaCppBackend:
                         )
                         _host_ram_slots_asked = n_parallel
                         n_parallel = 1  # allow-slot-clamp: weights spill to host RAM
+                        _effective_ubatch = _ubatch_for_slots(n_parallel)
+                        planned_kv_unified = _kv_unified_from_args(extra_args, default = False)
+                    elif (
+                        _cpu_ram_only
+                        and n_parallel > 1
+                        and intent.n_parallel_from_default
+                        and _extra_args_n_parallel(extra_args, env = {}) is None
+                        and self._cpu_load_overflows_ram(model_size)
+                    ):
+                        logger.info(
+                            "Auto: serving slots reduced %d -> 1; the model runs on the CPU and "
+                            "does not fit in the free RAM, where every extra slot adds checkpoints "
+                            "and a saved prompt. Set Parallel Slots to keep %d.",
+                            n_parallel,
+                            n_parallel,
+                        )
+                        _host_ram_slots_asked = n_parallel
+                        n_parallel = 1  # allow-slot-clamp: weights overflow host RAM
                         _effective_ubatch = _ubatch_for_slots(n_parallel)
                         planned_kv_unified = _kv_unified_from_args(extra_args, default = False)
                     if not gpu_ids and not is_vulkan_backend and len(gpus) > 1:
@@ -47189,6 +47327,7 @@ class LlamaCppBackend:
                         and effective_ctx > 0
                         and (
                             _arch_gate_forced_cpu
+                            or _cpu_build
                             or self._binary_ships_no_gpu_backend(binary)
                             or self._vulkan_only_build_lists_no_gpu(binary)
                             or _blind_plan_host_ctx
@@ -47202,6 +47341,7 @@ class LlamaCppBackend:
                         _cpu_native_ctx = effective_ctx
                         _blind_host_ctx_sized = _blind_plan_host_ctx and not (
                             _arch_gate_forced_cpu
+                            or _cpu_build
                             or self._binary_ships_no_gpu_backend(binary)
                             or self._vulkan_only_build_lists_no_gpu(binary)
                         )
@@ -49779,6 +49919,7 @@ class LlamaCppBackend:
                         and not _detected_gpus
                         and not gpu_ids
                         and not _arch_gate_forced_cpu
+                        and not _unusable_gpus
                         and not _metal_capable_host()
                     ):
                         # Claims no placement (llama.cpp enumerates devices); _detected_gpus, not
@@ -50919,7 +51060,7 @@ class LlamaCppBackend:
                                 // effective_ctx,
                             )
                         _planned_cache_ram = self._sized_cache_ram_mib(
-                            _cache_fit, _saved_state + _title_bytes
+                            _cache_fit, _saved_state + _title_bytes, cpu_build = _cpu_ram_only
                         )
                         if _pin_cache_ram_cap and _moe_cache_on_mmap:
                             _lo, _hi = (
@@ -54408,6 +54549,7 @@ class LlamaCppBackend:
                     # each names a device present but unusable, so it owns the empty pool
                     _arch_gate_forced_cpu
                     or _paravirtual_cpu_forced
+                    or _cpu_build
                     # neither says a device exists, so an empty pool stays unreadable
                     or (
                         bool(_detected_gpus)
@@ -54567,11 +54709,12 @@ class LlamaCppBackend:
 
                 # Windows: the host-RAM advisory above loads anyway, but private host memory past
                 # the commit limit fails mid-load with no clean error, so refuse before the spawn.
+                # A computer without a card is warned, never refused: Windows may still page the load.
                 _win_commit_msg = self._windows_host_commit_refusal(
                     cmd,
                     _reachable_gpus,
                     env,
-                    child_has_no_gpu = _child_has_no_gpu,
+                    child_has_no_gpu = _child_has_no_gpu and (not _cpu_build or bool(_unusable_gpus)),
                     avail_mib = _preflight_avail_mib,
                     auto_unmapped = _launch_auto_unmapped,
                     shared_gpu_ids = _shared_gpu_ids,
@@ -58432,7 +58575,7 @@ class LlamaCppBackend:
                 ) or _arch_gate_forced_cpu
                 # Publish on every load so a stale value is never read for the new child.
                 self._arch_gate_forced_cpu = bool(_arch_gate_forced_cpu)
-                if _arch_gate_forced_cpu:
+                if _arch_gate_forced_cpu or _unusable_gpus:
                     # False, never None: training spares only an exactly-False server.
                     self._gpu_offload_active = False
                 elif _deliberate_cpu_only:
@@ -58454,7 +58597,7 @@ class LlamaCppBackend:
                     _offload_counts is not None
                     and _offload_counts[0] <= 0
                     and not (
-                        (_detected_gpus or _metal_capable_host())
+                        (_detected_gpus or _unusable_gpus or _metal_capable_host())
                         and (gpu_indices is not None or use_fit or gpu_memory_mode == "manual")
                     )
                 ):
@@ -58466,14 +58609,26 @@ class LlamaCppBackend:
                     if self._gguf_path
                     else None,
                 )
-                self._gpu_backend_unavailable = bool(_detected_gpus or _metal_capable_host()) and (
-                    llama_saw_gpu_device(self._stdout_lines) is False
-                )
+                self._gpu_backend_unavailable = bool(
+                    _detected_gpus or _unusable_gpus or _metal_capable_host()
+                ) and (llama_saw_gpu_device(self._stdout_lines) is False)
                 self._gpu_backend_error = (
                     self._explain_gpu_backend_failure(binary, env, self._stdout_lines)
                     if self._gpu_backend_unavailable
                     else None
                 )
+                if (
+                    self._gpu_backend_unavailable
+                    and _detected_gpus
+                    and binary
+                    and not gpu_ids
+                    and gpu_memory_mode != "manual"
+                    and not _deliberate_cpu_only
+                    and not _device_selection_is_cpu(extra_args, env)
+                    and not is_vulkan_backend
+                ):
+                    self._gpuless_loads.add(self._gpu_listing_key(binary))
+                    _replan_for_cpu = True
                 if self._gpu_backend_error:
                     logger.warning(
                         "llama-server at %s found no GPU device: %s",
@@ -58514,7 +58669,11 @@ class LlamaCppBackend:
                         "expect slow decode. The GPU holds the compute, KV and sidecar "
                         "buffers; a shorter context leaves room for layers.",
                     )
-                elif self._gpu_offload_active is False and not _deliberate_cpu_only:
+                elif (
+                    self._gpu_offload_active is False
+                    and not _deliberate_cpu_only
+                    and not _unusable_gpus
+                ):
                     logger.warning(
                         "llama-server appears to have loaded the model entirely "
                         "on CPU even though Unsloth detected at least one GPU. "
@@ -58564,12 +58723,28 @@ class LlamaCppBackend:
 
             if not self._healthy:
                 return False
+            _replan_for_cpu = _replan_for_cpu and self._build_cannot_use_gpu(binary)
             if _load_cancelled():
                 # Publishing after a cancel would leave the child resident, visible as loaded.
                 _cleanup_cancelled_load(
                     "Load cancelled after llama-server became healthy; unwinding"
                 )
                 return False
+            if _replan_for_cpu:
+                logger.warning(
+                    "llama.cpp found no usable GPU, so the GPU plan of this load does not hold. "
+                    "Loading once more, planned for the CPU and system RAM."
+                )
+                # Forced: the running server already matches this request, so a plain load would keep it.
+                _CPU_REPLAN.active = True
+                try:
+                    loaded = self.load_model(replace(intent, force_reload = True), load_cancel_event)
+                finally:
+                    _CPU_REPLAN.active = False
+                if not loaded and _load_cancelled():
+                    # Cancelled before it replaced the first server, which must not stay resident.
+                    _cleanup_cancelled_load("Load cancelled while planning again for the CPU")
+                return loaded
             # Snapshot loaded files so save_slots_for_resume() can refuse after on-disk swaps.
             if self._slot_save_dir:
                 self._slot_loaded_identity = (

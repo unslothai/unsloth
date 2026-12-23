@@ -198,6 +198,12 @@ def discover_clip_caption_pairs(
     return pairs
 
 
+def open_clip(av: Any, path: str | os.PathLike[str]) -> Any:
+    from utils.media_playlist import refuse_playlist
+    refuse_playlist(path)
+    return av.open(str(path), container_options = {"protocol_whitelist": "file"})
+
+
 def decode_clip(
     path: str | os.PathLike[str],
     *,
@@ -215,7 +221,7 @@ def decode_clip(
     from core.inference.video_frames import square_pixels
 
     target_samples = h3_audio_sample_count(num_frames)
-    with av.open(str(path)) as container:
+    with open_clip(av, path) as container:
         if not container.streams.video:
             raise ValueError(f"{Path(path).name} carries no video track.")
         if not container.streams.audio:
@@ -340,7 +346,7 @@ def _decode_clip_audio(path: Any, target_samples: int, av: Any, np: Any) -> Any:
     have = 0
     from core.inference.audio_inputs import default_audio_stream
 
-    with av.open(str(path)) as container:
+    with open_clip(av, path) as container:
         # Only the training window: decoding the rest wastes time and can fail on unused damage.
         for frame in container.decode(default_audio_stream(container)):
             for resampled in resampler.resample(frame):

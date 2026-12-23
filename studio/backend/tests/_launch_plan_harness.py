@@ -42,6 +42,7 @@ VRAM_GB = (6, 8, 10, 12, 16, 24, 32)
 RAM_GB = (16, 32, 64)
 
 CUDA_CARDS = {
+    4: ("NVIDIA GeForce GTX 970", "5.2"),
     6: ("NVIDIA GeForce RTX 2060", "7.5"),
     8: ("NVIDIA GeForce RTX 3070", "8.6"),
     10: ("NVIDIA GeForce RTX 3080", "8.6"),
@@ -85,6 +86,8 @@ GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "c
 # "i22854" is the #22854 reporter's Model settings, which exposed the MTP rollback assert.
 PROFILES = {
     "auto": {},
+    "cpu_build_4g": {"total_mib": 4096, "free_mib": 2886, "avail_mib": 4096},
+    "cpu_build_64g": {"total_mib": 4096, "free_mib": 2886},
     # #24637: the Windows ROCm MTP reserve under a capped expert cache, switched off.
     "rocm_win_reserve_off": {"env": {"UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE": "0"}},
     # Inkling-2-Mini 8 GB: direct I/O off at ~21 GiB free; kill switch, user value, 18 GiB keep it.
@@ -621,7 +624,8 @@ def cells(full = None):
     add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_nomark", "pin_oi_lib_off"):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, profile)
-    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "pin_oi_lib_nomark")
+    for profile in ("pin_oi_lib_nomark", "pin_oi_lib_no_keep"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
         add(group, "muse_glimmer_q4kxl", 32, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib_mmqm_off", "pin_oi_lib_nospec"):
@@ -840,6 +844,12 @@ def cells(full = None):
         add("rocm-linux", model, 16, 4, 64, "pin_oi_lib_torch_igpu")
     for profile in ("r9700x_hip", "r9700x_hip_igpu", "r9700x_hip_mask"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 12, 4, 32, profile)
+    for group in ("cuda-linux-cpubuild", "cuda-win-static"):
+        for model in ("gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
+            add(group, model, 4, 3, 16, "cpu_build_4g")
+            add(group, model, 4, 3, 64, "cpu_build_64g")
+    for model in ("gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
+        add("cpu-linux", model, 0, 0, 16, "cpu_build_4g")
     for group, model, vram, profile in two_card_cells():
         add(group, model, vram, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
@@ -1030,7 +1040,12 @@ _LIBS = {
 _LIST_KIND = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": ""}
 
 
-def make_tools(dest, vendor):
+def make_tools(
+    dest,
+    vendor,
+    build = "",
+):
+    libs = "cpu" if build else vendor
     bindir, smidir = os.path.join(dest, "bin"), os.path.join(dest, "smi")
     os.makedirs(bindir, exist_ok = True)
     os.makedirs(smidir, exist_ok = True)
@@ -1038,14 +1053,16 @@ def make_tools(dest, vendor):
         help_text = f.read()
     with open(os.path.join(bindir, "help.txt"), "w", encoding = "utf-8") as f:
         f.write(help_text)
-    for lib, raw in {**_LIBS["base"], **_LIBS[vendor]}.items():
+    for lib, raw in {**_LIBS["base"], **_LIBS[libs]}.items():
+        if build == "static" and "ggml" in lib:
+            continue
         with open(os.path.join(bindir, lib), "wb") as f:
             f.write(raw)
     server = os.path.join(bindir, "llama-server")
     fake = _FAKE_SERVER.format(
         python = sys.executable,
         build = load_manifest().get("build", "13146"),
-        kind = _LIST_KIND[vendor],
+        kind = _LIST_KIND[libs],
     )
     real = os.environ.get("LAUNCH_PLAN_REAL_LIBS")
     if real:
@@ -1152,8 +1169,8 @@ def _set_home(home):
 
 
 def _set_tools(group, workdir):
-    vendor = group.split("-")[0]
-    server, smidir = make_tools(os.path.join(workdir, "tools"), vendor)
+    vendor, _os, *build = group.split("-")
+    server, smidir = make_tools(os.path.join(workdir, "tools"), vendor, *build)
     global _TOOL_ROOT
     _TOOL_ROOT = os.path.realpath(os.path.join(workdir, "tools"))
     shutil.rmtree(os.path.join(_TOOL_ROOT, "outputs"), ignore_errors = True)  # a reused --root
@@ -1192,7 +1209,7 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     studio = _import_studio(os.path.join(workdir, "home", "hf"))
     _log_to(workdir)
     _prime_headers(studio, models_dir, load_manifest()["files"] if group_cells else ())
-    if group.endswith("-win"):
+    if group.split("-")[1] == "win":
         sys.platform = "win32"
     _warm(group_cells, models_dir, workdir, studio)
     return _run_cells(group_cells, models_dir, workdir, jobs, studio)
@@ -1501,7 +1518,7 @@ def _serve_run(run, base_home, models_dir, jobs, tokens, studio):
         _move_home(base_home, os.path.join(workdir, "home"))
         _set_tools(run["group"], workdir)
         _log_to(workdir)
-        if run["group"].endswith("-win"):
+        if run["group"].split("-")[1] == "win":
             sys.platform = "win32"
         _warm(todo, models_dir, workdir, studio)
         queue, fill = os.pipe()
