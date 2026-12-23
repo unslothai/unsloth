@@ -148,17 +148,28 @@ export function shownName(row: Pick<PickerRow, "label" | "displayName">): string
   return row.displayName ?? row.label;
 }
 
-/** Only what is on the device can be renamed: Discover and providers list models by their own names. */
+/** Only rows of the device listing: Discover and providers list models by their own names, and a `loaded` row stands
+ *  in for a listing still on its way under the path it runs from, which is not the id that listing will use. */
 export function isRenamable(row: Pick<PickerRow, "kind">): boolean {
-  return row.kind !== "hub" && row.kind !== "external" && row.kind !== "npu";
+  return (
+    row.kind === "gguf" ||
+    row.kind === "cached" ||
+    row.kind === "local" ||
+    row.kind === "localGguf"
+  );
 }
 
 export function withDisplayNames<T extends PickerRow>(
   rows: readonly T[],
   nameOf: (id: string) => string | undefined,
 ): T[] {
+  const nameFor = (row: T) => {
+    if (isRenamable(row)) return nameOf(row.id);
+    if (row.kind !== "loaded") return undefined;
+    return [row.id, ...(row.aliases ?? [])].map(nameOf).find(Boolean);
+  };
   return rows.map((row) => {
-    const displayName = isRenamable(row) ? nameOf(row.id) : undefined;
+    const displayName = nameFor(row);
     return displayName ? { ...row, displayName } : row;
   });
 }

@@ -15,7 +15,7 @@ const {
   normalizeModelDisplayName,
   useModelDisplayNamesStore,
 } = await import("../src/features/model-picker/components/model-selector/model-display-names.ts");
-const { filterRows, findChosenRow, shownName, sortDeviceRows, withDisplayNames } = await import(
+const { filterRows, findChosenRow, isRenamable, shownName, sortDeviceRows, withDisplayNames } = await import(
   "../src/components/assistant-ui/composer-model-picker/picker-model.ts"
 );
 const { browserAccountKey } = await import("../src/lib/account-transition.ts");
@@ -235,4 +235,17 @@ test("rows show, sort and search by the given name but keep their identity", () 
   for (const query of ["zebra", "qwen4"]) {
     assert.ok(filterRows(rows, "device", query, () => false).includes(rows[0]), query);
   }
+});
+
+test("a loaded model shows its name before the device listing arrives, and is renamed only after", () => {
+  const path = "/hf/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/abc/Q4_K_M.gguf";
+  const stand = (id: string, aliases?: string[]): PickerRow => ({
+    key: `loaded:${id}`, id, label: "Qwen4", tab: "device", kind: "loaded", aliases, loaded: true,
+  });
+  const names: Record<string, string> = { [REPO]: "Mine", "/models/A.gguf": "Big A" };
+  const rows = withDisplayNames([stand(path, [REPO]), stand("/models/A.gguf", ["A.gguf"]), stand("org/b")], (id) => names[id]);
+  assert.deepEqual(rows.map(shownName), ["Mine", "Big A", "Qwen4"]);
+  assert.equal(rows.some(isRenamable), false);
+  for (const kind of ["gguf", "cached", "local", "localGguf"] as const) assert.equal(isRenamable({ kind }), true);
+  for (const kind of ["hub", "npu", "external"] as const) assert.equal(isRenamable({ kind }), false);
 });
