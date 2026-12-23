@@ -117,8 +117,8 @@ def test_capacity_429_is_retried_until_the_stream_starts(monkeypatch):
 
     assert len(requests) == 3
     assert len(sleeps) == 2
-    assert 1.6 <= sleeps[0] <= 2.4
-    assert 3.2 <= sleeps[1] <= 4.8
+    assert 0.8 <= sleeps[0] <= 1.2
+    assert 1.6 <= sleeps[1] <= 2.4
     assert '"content": "ok"' in out
     assert "capacity is exhausted" not in out
 
@@ -145,6 +145,18 @@ def test_retry_after_seconds_is_honoured(monkeypatch):
 
     assert len(requests) == 2
     assert sleeps == [3.0]
+    assert '"content": "ok"' in out
+
+
+def test_a_short_retry_after_is_trusted_once_then_backed_off(monkeypatch):
+    def handler(request, attempt):
+        if attempt < 3:
+            return httpx.Response(429, json = _capacity_error(), headers = {"retry-after-ms": "200"})
+        return httpx.Response(200, content = _sse(), headers = {"content-type": "text/event-stream"})
+
+    _, sleeps, out = _stream(monkeypatch, handler)
+
+    assert sleeps[0] == 0.2 and 1.6 <= sleeps[1] <= 2.4
     assert '"content": "ok"' in out
 
 
@@ -275,11 +287,11 @@ def test_custom_provider_on_a_local_server_reports_being_down_at_once(monkeypatc
 def test_slow_failures_stop_at_the_retry_window(monkeypatch):
     clock = [0.0]
     monkeypatch.setattr(retry_mod.time, "monotonic", lambda: clock[0])
-    budget = retry_mod.RetryBudget()
+    budget = retry_mod.RetryBudget("https://gateway.example/v1")
     clock[0] = 60.0
-    assert budget.after_response(504, {}, "") is not None
+    assert budget.after_response(504, {}, b"") is not None
     clock[0] = 122.0
-    assert budget.after_response(504, {}, "") is None
+    assert budget.after_response(504, {}, b"") is None
 
 
 def test_first_token_timeout_is_not_retried(monkeypatch):

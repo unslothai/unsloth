@@ -18,9 +18,9 @@ import httpx
 
 from core.inference.cloud_compaction import is_context_overflow_error
 
-# OpenCode's model-retry budget: 2s doubling to 10s per gap, about 84s when every attempt fails.
+# 1s doubling to 10s per gap, about 75s when every attempt fails.
 MAX_RETRIES = 10
-BASE_DELAY_S = 2.0
+BASE_DELAY_S = 1.0
 MAX_DELAY_S = 10.0
 JITTER_MIN = 0.8
 JITTER_MAX = 1.2
@@ -28,6 +28,8 @@ MAX_TRANSPORT_RETRIES = 3
 RETRY_AFTER_MAX_S = 60.0
 # From the first attempt, so a gateway's slow 504s are not multiplied by the budget.
 RETRY_WINDOW_S = 120.0
+# The cause is stated up front; scanning a gateway's whole HTML page would block the event loop.
+_SCANNED_CHARS = 8192
 
 _ACCOUNT_CAP_RE = re.compile(
     r'"(?:code|type)"\s*:\s*"(?:'
@@ -84,48 +86,52 @@ def retry_after_seconds(headers: Mapping[str, str]) -> Optional[float]:
 
 
 def _is_tls_refusal(exc: Optional[BaseException]) -> bool:
-    seen: set[int] = set()
-    while exc is not None and id(exc) not in seen:
-        seen.add(id(exc))
-        if isinstance(exc, ssl.SSLError):
-            # A dropped connection mid-handshake is transient; a bad certificate or protocol is not.
-            return not isinstance(exc, (ssl.SSLEOFError, ssl.SSLZeroReturnError))
+    while exc is not None and not isinstance(exc, ssl.SSLError):
         exc = exc.__cause__ or exc.__context__
-    return False
+    # A dropped connection mid-handshake is transient; a bad certificate or protocol is not.
+    return exc is not None and not isinstance(exc, (ssl.SSLEOFError, ssl.SSLZeroReturnError))
+
+
+def _retry_limit() -> int:
+    try:
+        return int(os.environ.get("UNSLOTH_STUDIO_PROVIDER_RETRIES", MAX_RETRIES))
+    except ValueError:
+        return MAX_RETRIES
 
 
 class RetryBudget:
-    def __init__(self) -> None:
+    def __init__(self, base_url: str) -> None:
+        self._base_url = base_url
         self.attempt = 0
         self._transport_retries = 0
         self._started = time.monotonic()
-        try:
-            self._limit = int(os.environ.get("UNSLOTH_STUDIO_PROVIDER_RETRIES", MAX_RETRIES))
-        except ValueError:
-            self._limit = MAX_RETRIES
 
-    def _next(self, minimum: float = 0.0) -> Optional[float]:
-        if self.attempt >= self._limit:
+    def _next(self, requested: float = 0.0) -> Optional[float]:
+        if self.attempt >= _retry_limit() or is_local_url(self._base_url):
             return None
-        backoff = min(BASE_DELAY_S * 2**self.attempt, MAX_DELAY_S)
-        delay = max(backoff * random.uniform(JITTER_MIN, JITTER_MAX), minimum)
+        delay = requested
+        if self.attempt or not requested:
+            # Past the first retry the provider's own estimate was already wrong once.
+            backoff = min(BASE_DELAY_S * 2**self.attempt, MAX_DELAY_S)
+            delay = max(backoff * random.uniform(JITTER_MIN, JITTER_MAX), requested)
         if time.monotonic() - self._started + delay > RETRY_WINDOW_S:
             return None
         self.attempt += 1
         return delay
 
     def after_response(
-        self, status_code: int, headers: Mapping[str, str], error_text: str
+        self, status_code: int, headers: Mapping[str, str], body: bytes
     ) -> Optional[float]:
-        if not is_retryable_status(status_code):
-            return None
-        if status_code == 429 and is_quota_exhausted(error_text):
-            return None
-        # Some gateways answer 500 for a prompt that is too long; the caller compacts and resends it.
-        if is_context_overflow_error(error_text, status_code):
-            return None
         requested = retry_after_seconds(headers) or 0.0
-        return None if requested > RETRY_AFTER_MAX_S else self._next(requested)
+        if not is_retryable_status(status_code) or requested > RETRY_AFTER_MAX_S:
+            return None
+        text = body[:_SCANNED_CHARS].decode("utf-8", errors = "replace")
+        # Some gateways answer 500 for a prompt that is too long; the caller compacts and resends it.
+        if is_context_overflow_error(text, status_code):
+            return None
+        if status_code == 429 and is_quota_exhausted(text):
+            return None
+        return self._next(requested)
 
     def after_error(self, exc: httpx.TransportError) -> Optional[float]:
         if (
@@ -134,7 +140,5 @@ class RetryBudget:
             or _is_tls_refusal(exc)
         ):
             return None
-        delay = self._next()
-        if delay is not None:
-            self._transport_retries += 1
-        return delay
+        self._transport_retries += 1
+        return self._next()

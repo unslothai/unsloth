@@ -20,7 +20,6 @@ import uuid
 import weakref
 import wave
 from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Union
-from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 import httpx
@@ -41,7 +40,11 @@ from core.inference.sse_control_frames import (
     UI_EVENTS_HEADER,
 )
 from core.inference.http_stream import aiter_sse_lines
-from core.inference.provider_retry import RetryBudget, is_local_url, is_retryable_status
+from core.inference.provider_retry import (
+    RetryBudget,
+    is_retryable_status,
+    retry_after_seconds,
+)
 from utils.first_token_timeout import (
     finish_first_token_wait,
     socket_timeout,
@@ -1333,16 +1336,9 @@ def _gemini_retry_delay(response: httpx.Response, attempt: int) -> Optional[floa
     """Seconds before resending, or None to surface the error (a longer Retry-After included)."""
     if response.status_code not in _GEMINI_RETRY_STATUSES or attempt >= len(_GEMINI_RETRY_DELAYS_S):
         return None
-    raw = response.headers.get("Retry-After", "").strip()
-    try:
-        requested = float(raw)
-    except ValueError:
-        try:
-            requested = parsedate_to_datetime(raw).timestamp() - time.time()
-        except (TypeError, ValueError, IndexError):
-            requested = math.nan  # Absent or malformed.
-    if math.isfinite(requested):
-        return max(requested, 0.0) if requested <= _GEMINI_RETRY_AFTER_MAX_S else None
+    requested = retry_after_seconds(response.headers)
+    if requested is not None:
+        return requested if requested <= _GEMINI_RETRY_AFTER_MAX_S else None
     return _GEMINI_RETRY_DELAYS_S[attempt] * random.uniform(1.0, 1.5)
 
 
@@ -2075,7 +2071,6 @@ class ExternalProviderClient:
             retry_transient
             and not managed_loopback
             and provider_type not in _LOCAL_ENGINE_PROVIDERS
-            and not is_local_url(self.base_url)
         )
         self._first_token_minutes = first_token_timeout_minutes
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.
@@ -2114,7 +2109,7 @@ class ExternalProviderClient:
 
     @contextlib.asynccontextmanager
     async def _open_with_retries(self, bounds: _StreamBounds, model: str, send: Callable[[], Any]):
-        budget = RetryBudget()
+        budget = RetryBudget(self.base_url)
         while True:
             yielded = False
             try:
@@ -2123,9 +2118,8 @@ class ExternalProviderClient:
                     if response.status_code in (409, 429) or (
                         not self.throttle_retries_only and is_retryable_status(response.status_code)
                     ):
-                        error_text = (await response.aread()).decode("utf-8", errors = "replace")
                         delay = budget.after_response(
-                            response.status_code, response.headers, error_text
+                            response.status_code, response.headers, await response.aread()
                         )
                     if delay is None:
                         yielded = True
