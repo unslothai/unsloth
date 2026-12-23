@@ -1659,6 +1659,15 @@ def prepare_gguf_int8(model):
         bases = measured
         if not bases:
             return 0
+    from .float8_training import int8_exact_linears
+
+    exact = int8_exact_linears(model)
+    for base in bases:
+        if id(base) in exact:
+            base.__dict__["_unsloth_gguf_int8_ok"] = False
+    bases = [base for base in bases if id(base) not in exact]
+    if not bases:
+        return 0
     need, peak = {}, {}
     for base in bases:
         out_features, in_features = base.shape
