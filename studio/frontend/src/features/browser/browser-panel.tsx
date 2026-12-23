@@ -60,6 +60,7 @@ import {
 } from "@/features/settings";
 import { FIND_SKIP_ATTRIBUTE, requestFind } from "@/features/find-in-page";
 import { registerZoomScope } from "@/features/interface-zoom";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useLocale, useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
@@ -2100,7 +2101,7 @@ function BrowserFileToolbar({
   const canAnnotate = useBrowserStore((state) => state.sendAnnotations !== null);
   const annotating = useBrowserStore((state) => state.annotateTabId === tab.id);
   const view = useBrowserStore((state) => state.fileViews[tab.id]) ?? DEFAULT_FILE_VIEW;
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback(2000);
   const { goBack, goForward } = useBrowserStore.getState();
   const download = tabDownload(tab);
   const blob = download?.blob;
@@ -2113,13 +2114,8 @@ function BrowserFileToolbar({
     useBrowserStore.getState().setAnnotating(annotating ? null : tab.id);
   const copyContents = () => {
     if (!blob) return;
-    void copyToClipboardFrom(() => blob.text()).then((ok) => {
-      if (!ok) {
-        toast.error(t("browser.file.copyFailed"));
-        return;
-      }
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+    void copy(() => blob.text()).then((ok) => {
+      if (!ok) toast.error(t("browser.file.copyFailed"));
     });
   };
   const runAgain = () => {
@@ -2330,7 +2326,7 @@ function FloatingFileToolbar({
   const canAnnotate = useBrowserStore((state) => state.sendAnnotations !== null);
   const annotating = useBrowserStore((state) => state.annotateTabId === tab.id);
   const view = useBrowserStore((state) => state.fileViews[tab.id]) ?? DEFAULT_FILE_VIEW;
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback(2000);
   const download = tabDownload(tab);
   const blob = download?.blob;
   // HTML and code take BrowserFileToolbar.
@@ -2344,13 +2340,8 @@ function FloatingFileToolbar({
     useBrowserStore.getState().setAnnotating(annotating ? null : tab.id);
   const copyContents = () => {
     if (!blob) return;
-    void copyToClipboardFrom(() => blob.text()).then((ok) => {
-      if (!ok) {
-        toast.error(t("browser.file.copyFailed"));
-        return;
-      }
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+    void copy(() => blob.text()).then((ok) => {
+      if (!ok) toast.error(t("browser.file.copyFailed"));
     });
   };
   const fileLabel = (
