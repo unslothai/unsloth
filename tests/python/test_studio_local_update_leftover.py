@@ -48,6 +48,14 @@ def _npm_files(studio):
     (studio / NPM_FILE).write_text("")
 
 
+def _link(link, target):
+    if os.name == "nt":  # a junction needs no privilege
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory = True)
+
+
 class _Env:
     """Studio's environment after the released package was replaced by an editable checkout."""
 
@@ -124,19 +132,27 @@ def test_a_real_package_stays(env):
     assert (env.studio / NPM_FILE).is_file() and env.where() == "release"
 
 
-@pytest.mark.skipif(os.name == "nt", reason = "links need a privilege on Windows")
+@pytest.mark.parametrize("record", [f"studio/{NPM_FILE},,\n".encode(), b"\xff"])
+def test_files_that_another_distribution_may_own_stay(env, record):
+    info = env.studio.parent / "other-1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: other\nVersion: 1.0\n")
+    (info / "RECORD").write_bytes(record)
+    assert env.overlay().returncode == 0
+    assert (env.studio / NPM_FILE).is_file()
+
+
 def test_a_link_and_what_it_points_to_stay(env, tmp_path):
     env.studio.rename(tmp_path / "elsewhere")
-    env.studio.symlink_to(tmp_path / "elsewhere", target_is_directory = True)
+    _link(env.studio, tmp_path / "elsewhere")
     assert env.overlay().returncode == 0
-    assert env.studio.is_symlink() and (tmp_path / "elsewhere" / NPM_FILE).is_file()
+    assert os.path.lexists(env.studio) and (tmp_path / "elsewhere" / NPM_FILE).is_file()
 
 
-@pytest.mark.skipif(os.name == "nt", reason = "links need a privilege on Windows")
 def test_a_link_inside_the_leftover_is_not_followed(env, tmp_path):
     (tmp_path / "mine").mkdir()
     (tmp_path / "mine" / "file").write_text("")
-    (env.studio / "link").symlink_to(tmp_path / "mine", target_is_directory = True)
+    _link(env.studio / "link", tmp_path / "mine")
     assert env.overlay().returncode == 0
     assert not env.studio.exists() and (tmp_path / "mine" / "file").is_file()
 

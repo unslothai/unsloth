@@ -8478,8 +8478,12 @@ def _remove_leftover_studio_package() -> None:
     if leftover.resolve() != site_packages.resolve() / "studio":
         return
     try:
+        # Another installed distribution may keep a namespace package of this name.
+        for dist in importlib.metadata.distributions(path = [str(site_packages)]):
+            if re.search(r'^"?studio[/\\]', dist.read_text("RECORD") or "", re.I | re.M):
+                return
         shutil.rmtree(leftover)
-    except OSError as error:
+    except (OSError, ValueError) as error:
         _note(f"could not remove {leftover} ({error}) -- `unsloth` will not start until it is gone")
 
 
