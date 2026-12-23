@@ -13,7 +13,6 @@ export type GitState = {
   upstream: string | null;
   ahead: number;
   behind: number;
-  /** Commits only the pushed copy of this branch has. */
   incoming: number;
   canUpdate: boolean;
   rewritten: boolean;

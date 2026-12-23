@@ -29,8 +29,6 @@ SIGNED = CONFIG + "[gpg]\nprogram = false\n[commit]\ngpgsign = true\n"
 
 
 class Checkout:
-    """`repo.switch(...)` is `project_git.switch`, and `repo.git(...)` a terminal."""
-
     def __init__(self, root, home):
         self.root, self.home, self.path = Path(root), home, str(root)
 

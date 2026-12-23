@@ -24,7 +24,6 @@ export function useActivityDocked(): boolean {
   return useActivitySidebar((state) => state.open) && fits && shown;
 }
 
-/** The chat header's buttons lie over the title row, so they stay put. */
 export function ActivitySidebar() {
   const t = useT();
   const page = useActivitySidebar((state) => state.page);

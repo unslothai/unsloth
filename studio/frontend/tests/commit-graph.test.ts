@@ -6,7 +6,6 @@ import test from "node:test";
 
 import { commitGraph, shortDate } from "../src/features/chat/lib/commit-graph.ts";
 
-/** "merge:left,right" is a commit and its parents. A row is "lane color | from>to part". */
 const draw = (commits: string) =>
   commitGraph(
     commits.split(" ").map((commit) => {

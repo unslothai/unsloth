@@ -11,7 +11,6 @@ export type GraphEdge = {
 };
 export type GraphRow = { lane: number; color: number; edges: GraphEdge[] };
 
-/** A commit has to come before its parents. */
 export function commitGraph(
   commits: readonly { sha: string; parents: readonly string[] }[],
 ): { rows: GraphRow[]; lanes: number } {

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Git for a project's folder. Only the owner writes."""
 
 import os
 import time
@@ -120,7 +119,6 @@ def _refusals():
 
 
 def _owner_only() -> None:
-    # Sandboxed code can call this server without a key.
     if not _may_write():
         raise HTTPException(
             status_code = 403, detail = "Only the owner can change a repository, from the Unsloth UI."

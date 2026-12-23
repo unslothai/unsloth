@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Git for a project's folder. The model's tools can write it, so nothing it defines may run."""
 
 import functools
 import os
@@ -35,9 +34,8 @@ SEARCH_MAX = 50_000
 BRANCHES_MAX = 100
 DRAFT_MAX_BYTES = 24 * 1024
 DRAFT_MAX_FILES = 40
-MIN_VERSION = (2, 27)  # merge --no-autostash
-MERGE_VERSION = (2, 38)  # merge-tree --write-tree
-# No local paths: a push to a folder runs that folder's hooks.
+MIN_VERSION = (2, 27)
+MERGE_VERSION = (2, 38)
 PROTOCOLS = "https:http:ssh"
 DISCARD_NOTE = "Changes discarded in Unsloth"
 
@@ -91,14 +89,12 @@ _LFS_FILTER = {
     "process": "git-lfs filter-process",
     "required": "true",
 }
-# An include can add any of these later.
 _RUNS_PROGRAM = re.compile(
     r"gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|core\.(gitproxy|alternaterefscommand)"
     r"|remote\..*\.(uploadpack|receivepack|vcs)|merge\..*\.driver|hook\..*"
     r"|lfs\.(customtransfer\..*|extension\..*|standalonetransferagent)|include(if\..*)?\.path",
     re.DOTALL,
 )
-# Could send the person's sign-in through someone else's proxy.
 _REROUTES = re.compile(
     r"core\.sshcommand|remote\..*\.proxy(authmethod)?"
     r"|http\.(?!(.*\.)?(postbuffer|lowspeedlimit|lowspeedtime|maxrequests|version)$).*",
@@ -109,7 +105,6 @@ _SECRET = re.compile(
     r"|id_(rsa|dsa|ecdsa|ed25519)(_sk)?|.+\.(pem|key|p12|pfx|jks|keystore|ppk)",
     re.I,
 )
-# Git writes through a link in its folder, except in these.
 _LINKS_ALLOWED = frozenset({"hooks", "info", "lfs", "modules", "worktrees"})
 _HOOKS = ("pre-commit", "prepare-commit-msg", "commit-msg", "pre-push")
 _OPERATIONS = {
@@ -180,7 +175,6 @@ def _pointer(
 
 
 def _layout(root: str) -> Optional[tuple[str, str]]:
-    # Tools can rewrite `.git`, so the repository it names has to point back here.
     dot_git = os.path.join(root, ".git")
     if os.path.islink(dot_git):
         return None
@@ -220,7 +214,6 @@ def _version(git: str) -> tuple:
 
 
 def _stop(process: subprocess.Popen) -> None:
-    # SIGTERM first: Git removes its lock files on it.
     if os.name == "nt":
         process.kill()
         process.wait()
@@ -275,7 +268,6 @@ def _run(
         env = {**(env or {}), "GIT_ALLOW_PROTOCOL": PROTOCOLS}
     flags = [part for item in repo.config for part in ("-c", item)]
     argv = [repo.git, *flags, *_worktree_args(repo.root), *args]
-    # Not pipes: a reused ssh connection would hold one open.
     with (
         tempfile.TemporaryFile() as given,
         tempfile.TemporaryFile() as out,
@@ -606,7 +598,6 @@ def _network(repo: Repo) -> None:
 
 
 def _checkout_ready(repo: Repo) -> None:
-    # A checkout runs filters and may download.
     if repo.foreign_filters:
         raise GitRefused("filter", sorted(repo.foreign_filters)[0])
     _network(repo)
@@ -635,7 +626,6 @@ def _push_remote(repo: Repo, branch: str) -> Optional[str]:
         repo.settings.get("remote.pushdefault"),
         repo.settings.get(f"branch.{branch}.remote"),
     ):
-        # "." is a local branch. Anything else unknown is an address.
         if name and name != ".":
             return name if name in names else None
     if "origin" in names:
@@ -701,7 +691,6 @@ def set_identity(repo: Repo, name: str, email: str) -> None:
 
 
 def _rewritten(repo: Repo, ref: str) -> bool:
-    """HEAD has commits the remote dropped."""
     last = _run(repo, "merge-base", "--fork-point", ref, "HEAD", check = False).text
     kept = _run(repo, "merge-base", "--is-ancestor", last, ref, check = False) if last else None
     return kept is not None and kept.code == 1
@@ -765,8 +754,6 @@ def _own_index(repo: Repo, head: Optional[str]):
     try:
         env = {"GIT_INDEX_FILE": os.path.join(folder, "index")}
         if head:
-            # Without its file times a commit reads every file. copy2 keeps the index's own time,
-            # which Git needs to spot files changed in the same second.
             with suppress(OSError):
                 shutil.copy2(os.path.join(repo.git_dir, "index"), env["GIT_INDEX_FILE"])
         _run(repo, "read-tree", *(["--reset", head] if head else ["--empty"]), env = env)
@@ -833,9 +820,7 @@ def push(repo: Repo, branch: str, head: str, url: str) -> dict:
     if _destination(repo, remote) != url:
         raise GitRefused("changed")
     if os.path.isdir(os.path.join(repo.common, "lfs")):
-        # Git LFS uploads from a hook.
         raise GitRefused("lfs_push")
-    # Both names, or a branch that follows main is pushed to main.
     try:
         _run(
             repo,
@@ -865,7 +850,6 @@ def _fetch(
 ) -> None:
     asked = _run(repo, "config", "--get-all", f"remote.{remote}.fetch", check = False).text
     specs = [line.lstrip("+").partition(":")[::2] for line in asked.splitlines()]
-    # Pruning a mirror's fetch would delete local branches.
     prune = ["--prune", "--no-prune-tags"]
     if not all(target.startswith(f"refs/remotes/{remote}/") for _, target in specs):
         prune = []
@@ -1055,7 +1039,6 @@ def _by_folded(paths: Iterable[str]) -> dict:
 
 
 def _recased(repo: Repo, path: str, others: dict) -> bool:
-    """The same file, on a disk that ignores capitals."""
     other = others.get(path.casefold(), path)
     if other == path:
         return False
@@ -1399,7 +1382,6 @@ def remove_worktree(repo: Repo, forget_branch: Optional[str] = None) -> None:
     if not repo.linked:
         raise GitRefused("unsupported")
     _refuse_loose(repo)
-    # Git checks this folder for changes, so it needs this folder's filters.
     main = replace(open_repo(_main_folder(repo)), config = repo.config)
     _run(main, "worktree", "remove", repo.root, timeout = CHECKOUT_SECONDS)
     if forget_branch:

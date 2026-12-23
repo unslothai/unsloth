@@ -41,7 +41,6 @@ export function pullRequestUrl(state: GitState): string | null {
   return `https://github.com/${repository[1]}/${repository[2]}/pull/new/${name}`;
 }
 
-/** `paths` null is every change that is not left out. */
 export function commitChoice<File extends { path: string; oldPath?: string }>(
   state: GitState,
   files: readonly File[],

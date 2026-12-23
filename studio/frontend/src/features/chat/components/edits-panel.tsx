@@ -750,7 +750,6 @@ export function EditsPanel() {
         ? openProjectChange(
             projectId,
             file.path,
-            // "deleted" opens only the diff; the folder's file may differ.
             ofCommit(scope) ? "deleted" : file.status,
             folderScope(scope) ?? "uncommitted",
           )
