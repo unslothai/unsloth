@@ -102,7 +102,7 @@ def _rdna(monkeypatch, gate = None):
 
     seen = []
 
-    def prepare(device = None):
+    def prepare(device = None, stop = None):
         if gate is not None:
             assert gate.wait(10)
         seen.append((str(device), threading.current_thread().name))
@@ -147,7 +147,7 @@ def test_rocm_first_start_builds_the_attention_check_beside_the_parity_probe(mon
 
     built, gate = [], threading.Event()
 
-    def prebuild(index, heads, head_dim):
+    def prebuild(index, heads, head_dim, stop):
         built.append((index, heads, head_dim, threading.current_thread().name))
         gate.set()
 
@@ -178,7 +178,30 @@ def test_the_join_waits_for_the_attention_builds(monkeypatch):
     )
     assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False, attention = (24, 128))
     gemm.join_early_probe_prewarm(0)
-    assert done == [(0, 24, 128)]  # no timed check may run beside a build
+    assert [d[:3] for d in done] == [(0, 24, 128)]  # no timed check may run beside a build
+
+
+def test_a_stop_skips_the_builds_that_have_not_started(monkeypatch):
+    import core.inference.diffusion_native_w8a8_rdna as rdna
+
+    stops, started = [], threading.Event()
+
+    def prepare(device = None, stop = None):
+        stops.append(stop)
+        started.set()
+        assert stop.wait(10)  # a join alone would wait here
+        return False
+
+    _rdna(monkeypatch)
+    monkeypatch.setattr(rdna, "prepare", prepare)
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False)
+    assert started.wait(10)
+    gemm.stop_early_probe_prewarm()
+    assert not gemm._EARLY_PREWARM and not gemm._EARLY_STOP and 0 not in gemm._EARLY_DONE
+    # the next load starts them again, with a fresh stop
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False)
+    gemm.stop_early_probe_prewarm()
+    assert len(stops) == 2 and stops[0] is not stops[1]
 
 
 @pytest.mark.parametrize("arch", ["gfx1151", "gfx1201"])

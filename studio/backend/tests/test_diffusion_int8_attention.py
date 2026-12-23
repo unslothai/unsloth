@@ -10,6 +10,7 @@ import contextlib
 import copy
 import math
 import re
+import threading
 import types
 
 import pytest
@@ -3047,6 +3048,10 @@ def test_rocm_check_builds_exactly_the_kernels_it_launches(monkeypatch):
     assert len(built) == len(set(built)) and set(built) == set(launched)
 
     built.clear()
+    stop = threading.Event()
+    stop.set()
+    I._prebuild("cpu", torch.float32, 32, 128, True, stop)
+    assert not built
     monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "0")
     I._prebuild("cpu", torch.float32, 32, 128, True)
     assert not built

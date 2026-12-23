@@ -916,7 +916,7 @@ def _build_one(job: tuple, device: Any) -> None:
     _launch_rotq(kern, x2, h, q, s, 1, ng, g, bm, bk, per, group, _rotq_warps_for(device), stages)
 
 
-def _build_probe_kernels(device: Any) -> Optional[dict]:
+def _build_probe_kernels(device: Any, stop: Any = None) -> Optional[dict]:
     """Build the probe's kernels on ``parallel_build_workers()`` threads; the probe's own launches then hit Triton's
     cache. Stats ``{"built", "jobs", "threads", "s"}``, or None when off. Never raises (a build that fails here is
     built, and judged, by the probe)."""
@@ -933,6 +933,8 @@ def _build_probe_kernels(device: Any) -> Optional[dict]:
         t0 = time.perf_counter()
 
         def one(job: tuple) -> bool:
+            if stop is not None and stop.is_set():
+                return False
             _WARM.on = True
             try:
                 with torch.cuda.device(device):
@@ -1099,7 +1101,9 @@ def first_start(device: Any = None) -> bool:
         return False
 
 
-def prepare(device: Any = None) -> bool:
+def prepare(device: Any = None, stop: Any = None) -> bool:
+    """Whether the RDNA kernels run on ``device``, probed once. ``stop`` (an Event) set during the builds ends the call
+    with nothing decided or stored: the next call probes."""
     if rdna_triton_disabled():
         return False
     try:
@@ -1141,7 +1145,10 @@ def prepare(device: Any = None) -> bool:
                 build = None
                 try:
                     from .diffusion_rdna_int8_tile_race import suspended
-                    build = _build_probe_kernels(key)
+
+                    build = _build_probe_kernels(key, stop)
+                    if stop is not None and stop.is_set():
+                        return False
                     with suspended():
                         why = _probe(key)
                 except Exception as exc:  # noqa: BLE001 - a kernel that cannot build keeps the stock path

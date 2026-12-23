@@ -22678,7 +22678,7 @@ class DiffusionBackend:
             try:
                 int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
                 if int8_gemm_mod is not None:
-                    int8_gemm_mod.join_early_probe_prewarm()
+                    int8_gemm_mod.stop_early_probe_prewarm()
             except Exception:  # noqa: BLE001
                 pass
         finally:

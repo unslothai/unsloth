@@ -5284,6 +5284,7 @@ def _unlisted_probe_jobs(index: int, cap: tuple) -> list:
 # card index -> the early warm-up thread, and once it ran: (rotq, producer, gemm jobs, launches, gelu)
 _EARLY_PREWARM: dict = {}
 _EARLY_DONE: dict = {}
+_EARLY_STOP: dict = {}  # card -> Event a Stop sets: the ROCm builds not started yet are skipped
 _EARLY_LOCK = threading.Lock()
 
 
@@ -5377,7 +5378,11 @@ def start_early_probe_prewarm(
         return False
 
 
-def _rdna_parity_run(index: int, attention: Optional[tuple] = None) -> None:
+def _rdna_parity_run(
+    index: int,
+    attention: Optional[tuple] = None,
+    stop: Any = None,
+) -> None:
     builds = None
     try:
         import torch
@@ -5389,13 +5394,14 @@ def _rdna_parity_run(index: int, attention: Optional[tuple] = None) -> None:
             from .diffusion_int8_attention import prebuild_check_kernels
             builds = threading.Thread(
                 target = prebuild_check_kernels,
-                args = (index, *attention),
+                args = (index, *attention, stop),
                 name = "unsloth-int8-attention-early",
                 daemon = True,
             )
             builds.start()
-        prepare(device)
-        _EARLY_DONE[index] = ("rdna_parity",)
+        prepare(device, stop)
+        if stop is None or not stop.is_set():
+            _EARLY_DONE[index] = ("rdna_parity",)
     except Exception:  # noqa: BLE001
         pass
     finally:
@@ -5416,9 +5422,10 @@ def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) ->
         with _EARLY_LOCK:
             if index in _EARLY_PREWARM or index in _EARLY_DONE:
                 return False
+            stop = threading.Event()
             thread = threading.Thread(
                 target = _rdna_parity_run,
-                args = (index, attention),
+                args = (index, attention, stop),
                 name = "unsloth-rdna-parity-early",
                 daemon = True,
             )
@@ -5427,9 +5434,18 @@ def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) ->
             except Exception:  # noqa: BLE001
                 return False
             _EARLY_PREWARM[index] = thread
+            _EARLY_STOP[index] = stop
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+def stop_early_probe_prewarm() -> None:
+    """A Stop: skip the ROCm builds that have not started, then join. A later load builds what is missing."""
+    with _EARLY_LOCK:
+        for stop in _EARLY_STOP.values():
+            stop.set()
+    join_early_probe_prewarm()
 
 
 def join_early_probe_prewarm(index: Optional[int] = None) -> None:
@@ -5453,7 +5469,9 @@ def join_early_probe_prewarm(index: Optional[int] = None) -> None:
         for i, thread in items:
             thread.join()
             with _EARLY_LOCK:
-                _EARLY_PREWARM.pop(i, None)
+                if _EARLY_PREWARM.get(i) is thread:
+                    del _EARLY_PREWARM[i]
+                    _EARLY_STOP.pop(i, None)
     except Exception:  # noqa: BLE001
         pass
 
