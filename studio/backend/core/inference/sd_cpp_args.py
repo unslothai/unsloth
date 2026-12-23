@@ -815,9 +815,7 @@ def _cpu_mmap_repack_in_help(binary: str, size: int, mtime_ns: int) -> bool:
 
 
 def gpu_offload_maps_weights(binary: Optional[str], *, to_install: bool = False) -> bool:
-    """True when an offloaded GPU render on ``binary`` can keep its weights as file pages the system may drop
-    (--mmap), for a host whose free RAM cannot hold them. Not on macOS (``mac_mmap_flags`` decides there) and not under
-    ``UNSLOTH_DIFFUSION_SD_CPP_MMAP`` = 0. ``to_install``: with no binary yet, answer for the build Studio installs."""
+    """Whether the build maps offloaded weights from disk; no binary plus ``to_install`` answers for the install."""
     import sys
 
     if sys.platform == "darwin":
@@ -833,8 +831,7 @@ def mmap_flags(
     backend_args: Optional[Sequence[str]] = None,
 ) -> list[str]:
     """``--mmap`` on macOS Metal-mmap builds and on CPU renders whose --mmap still repacks CPU weights (keeps
-    unrepacked weights file-backed: ~4.6 GB vs 13.3 GB anonymous, pixel-identical). GPU renders are left alone: a load
-    short of RAM already carries the flag in ``backend_args``."""
+    unrepacked weights file-backed: ~4.6 GB vs 13.3 GB anonymous, pixel-identical)."""
     import sys
 
     if "--mmap" in (backend_args or ()):

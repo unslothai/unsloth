@@ -1743,7 +1743,6 @@ def _h3_preload_host_shortfall(target: Any, **placement: Any) -> Optional[str]:
 
 
 def h3_gguf_host_shortfall(*args: Any, **kwargs: Any) -> Optional[str]:
-    """The refusal of ``h3_gguf_host_fit``, or None."""
     fit = h3_gguf_host_fit(*args, **kwargs)
     return fit.refusal if fit else None
 
@@ -1758,8 +1757,8 @@ def h3_gguf_host_fit(
     local_files_only: bool = False,
     sizes: Optional[dict[str, int]] = None,
 ) -> Any:
-    """The ``h3_native_memory_fit`` (the loader's own rule) of a MiniMax-H3 GGUF load that would be refused for host
-    RAM once its ~34 GB are on disk, or would read its weights from disk (``notice``); else None. Runs before anything is evicted, installed or fetched, so every reading is the
+    """The loader's own rule (``h3_native_memory_fit``) for a MiniMax-H3 GGUF load: a host-RAM refusal, or a disk read
+    (``notice``); else None. Runs before anything is evicted, installed or fetched, so every reading is the
     best the load could meet, and whatever cannot be read lets the load go on. ``sizes`` are file sizes the caller
     already has; the rest come from disk, else from one Hub listing per repo. Never raises."""
     try:
@@ -1825,8 +1824,7 @@ def h3_gguf_host_fit(
         if total_mib is None:
             return None
         ram, swap = total_mib << 20, int(psutil.swap_memory().total)
-        # The load evicts a loaded model, and what a model server gives back is not in Studio's own RSS: then only the
-        # whole RAM and swap are certain. With nothing loaded, the loader's live reading plus what Studio itself holds.
+        # A loaded model is outside Studio's RSS and the load evicts it: only the whole RAM and swap are certain.
         if not (
             arbiter.residents()
             or arbiter._chat_occupied()
@@ -3442,7 +3440,6 @@ def _h3_ram_is_back(
     memory_mode: Optional[str],
     compute_bytes: Optional[int],
 ) -> bool:
-    """A live server that reads its weights from disk, on a host whose RAM now holds them beside it."""
     from .video_minimax_h3 import h3_native_live_fit
 
     if not (inputs.mappable and "--mmap" in live_flags):
@@ -3505,7 +3502,6 @@ def _h3_launch_flags(
     if fit.note:
         logger.info("video.h3_native_memory_fit (launch): %s", fit.note)
     if mode != "auto":
-        # The placement is the mode's; only a UMA device's --max-vram reserve and --mmap are applied.
         out = h3_native_with_max_vram(render_flags, fit.max_vram)
         if inputs.mappable:
             out = [f for f in out if f != "--mmap"]

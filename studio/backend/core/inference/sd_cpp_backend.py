@@ -3409,8 +3409,7 @@ _RAM_SETTLE_S = 2.0
 
 
 def _settled_host_spare_mib(files: Any, cancel_event: threading.Event) -> Optional[int]:
-    """``_offload_host_spare_mib`` once memory still being given back has had ``_RAM_SETTLE_S`` to return: the answer
-    holds until the next load."""
+    """Spare RAM, re-read up to ``_RAM_SETTLE_S`` while short: an evicted model's memory is still being returned."""
     spare = _offload_host_spare_mib(files)
     deadline = time.monotonic() + _RAM_SETTLE_S
     while spare is not None and spare < 0 and time.monotonic() < deadline:
@@ -3427,9 +3426,7 @@ def _with_mmap_when_ram_short(
     device: Optional[str],
     cancel_event: threading.Event,
 ) -> tuple[str, ...]:
-    """``offload`` plus --mmap when free RAM cannot hold the offloaded weights and the host reserve: they then stay
-    file pages the system can drop, where a plain offload is killed. Call it once the old model is gone; unread RAM
-    and a host with room keep the flags."""
+    """Call once the old model is gone, so the RAM reading sees the memory it gave back."""
     flags = tuple(offload or ())
     if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
         return flags
@@ -3562,9 +3559,8 @@ def _cpu_backend_offload(
     binary: Optional[str],
     family: Optional[str] = None,
 ) -> list[str]:
-    """``flags`` without the device pin, for a restart onto the CPU backend. A GPU VAE's tile was sized from the
-    card's free VRAM, so the decode there gets the CPU VAE flags and RAM-sized tile it had before that gate. A GPU
-    load's --mmap goes too: on the CPU ``mmap_flags`` decides by build."""
+    """``flags`` for a restart onto the CPU backend: no device pin, no --mmap (``mmap_flags`` decides that there).
+    A GPU VAE tile was sized from the card's free VRAM, so it is dropped and the VAE moves to the CPU."""
     flags = [f for f in without_device_backend_flags(flags) if f != "--mmap"]
     if "--offload-to-cpu" not in flags or "--vae-on-cpu" in flags or "--vae-tile-size" not in flags:
         return flags

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A native GPU render whose offloaded weights do not fit free RAM maps them from disk (--mmap); a host with room for
-them keeps its flags."""
-
 import threading
 import types
 
@@ -65,7 +62,7 @@ def test_h3_weights_ram_cannot_hold_are_mapped(host, mode):
         (AUTO, "auto", 40, 0),
         (AUTO, "balanced", 40, 0),
         (LOW_VRAM, "low_vram", 40, 0),
-        (AUTO, "auto", 25, 20),  # the encoder moves to the CPU, as before
+        (AUTO, "auto", 25, 20),
     ],
 )
 def test_h3_with_room_keeps_its_flags(flags, mode, host, swap):
@@ -148,7 +145,6 @@ def test_h3_advice_names_the_gguf_that_reads_from_disk():
 
 @pytest.fixture
 def image_host(monkeypatch, tmp_path):
-    """12 GiB of image weights (sparse files) and a build with --mmap; ``free`` GiB of RAM."""
     monkeypatch.delenv(sd_cpp_args.SD_CPP_MMAP_ENV, raising = False)
     monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.setattr(sd_cpp_backend, "_RAM_SETTLE_S", 0.0)

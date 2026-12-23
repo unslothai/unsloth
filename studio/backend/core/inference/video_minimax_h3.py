@@ -380,7 +380,6 @@ def h3_gguf_host_room_bytes() -> Optional[int]:
 
 
 def _h3_gguf_maps_from_disk() -> bool:
-    """Whether the GGUF engine of this host's NVIDIA card may leave weights on disk that RAM cannot hold."""
     try:
         import torch
 
@@ -395,8 +394,6 @@ def _h3_gguf_maps_from_disk() -> bool:
 
 
 def h3_gguf_host_advice(room_bytes: Optional[int], maps_from_disk: Optional[bool] = None) -> str:
-    """The GGUF hint for a Diffusers host-RAM refusal: the bare GGUF repo's default pair when it fits or can be read
-    from disk, else the Q2_K pair Auto never picks (named as a manual pick), else that no GGUF pair fits."""
     vae_overhead = H3_NATIVE_VAE_PAIR_BYTES + H3_NATIVE_HOST_OVERHEAD_BYTES
     auto_need = sum(H3_NATIVE_AUTO_PAIR_BYTES) + vae_overhead
     q2_need = sum(H3_NATIVE_Q2_PAIR_BYTES) + vae_overhead
@@ -2335,7 +2332,6 @@ class H3NativeFit:
     refusal: Optional[str] = None
     # The --max-vram value a UMA device needs (its budget less the pinned weights), or None to keep the committed one.
     max_vram: Optional[str] = None
-    # For the user, before the download: the load works, but slowly.
     notice: Optional[str] = None
 
 
@@ -2380,8 +2376,7 @@ def h3_native_memory_fit(
     build that keeps Vulkan-offloaded weights in pageable RAM, ``vulkan_pageable_offload``) charges GTT only for what
     the GPU holds at once: on a UMA device the one module running (the denoiser with its activations, else the text
     encoder or VAE when they run on the GPU), on a discrete card only the activation spill; the weights then count against RAM plus swap
-    and no reserve is taken. ``auto`` may move the text encoder to the CPU; else refuse. ``mappable`` (a CUDA build
-    with --mmap): weights that RAM cannot hold stay file pages the system can drop, instead of a refusal."""
+    and no reserve is taken. ``mappable``: RAM-short weights stay file pages, not a refusal."""
     flags = tuple(flags)
     if not h3_native_fit_check_enabled(env):
         return H3NativeFit(flags)
@@ -2590,7 +2585,6 @@ class H3NativeFitInputs:
     uma: bool = False
     # The build keeps Vulkan-offloaded weights in pageable RAM (sd_cpp_args.vulkan_pageable_offload).
     pageable_offload: bool = False
-    # The build can leave offloaded weights as file pages (sd_cpp_args.gpu_offload_maps_weights).
     mappable: bool = False
     split: Any = field(default = None, compare = False, hash = False)
 

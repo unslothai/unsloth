@@ -42,7 +42,6 @@ FILES = {
 def host(monkeypatch):
     """An 8 GB NVIDIA card in a 32 GB PC with nothing loaded; keyword arguments change it."""
     monkeypatch.delenv(h3.H3_NATIVE_FIT_ENV, raising = False)
-    # The rule of a build that cannot leave weights on disk; the last test has one that can.
     monkeypatch.setenv(SD_CPP_MMAP_ENV, "0")
     _plan_api(monkeypatch, {REPO: [_PlanSibling(n, s) for n, s in FILES.items()]})
     monkeypatch.setattr(gpu_residency, "_cached_pick", lambda repo, name: None)
@@ -239,11 +238,9 @@ def test_a_build_that_maps_weights_from_disk_is_not_refused(host, monkeypatch):
     plan = _plan()
     assert "incompatible_reason" not in plan and "12.0 GiB" in plan["memory_notice"]
     assert v.h3_gguf_host_shortfall(REPO, Q3) is None
-    # The weights stay in VRAM, or RAM holds them: nothing to say.
     for room in (dict(cards = (48,)), dict(total = 47.0, available = 40.0)):
         host(**{"total": 15.5, "available": 11.0, **room})
         assert "memory_notice" not in _plan()
-    # Too little even for the frames, and a card whose build is not CUDA: refused as before.
     host(total = 15.5, available = 1.5)
     assert v.h3_gguf_host_shortfall(REPO, Q3)
     host(backend = "rocm", total = 15.5, available = 11.0)
