@@ -18,6 +18,7 @@ export {
   deleteCachedDataset,
   DELETABLE_LOCAL_SOURCES,
   deleteCachedModel,
+  deleteEngramTable,
   deleteLocalModel,
   deleteUploadedDataset,
   revealLocalModel,

@@ -3,7 +3,8 @@
 
 import type { ThreadMessage } from "@assistant-ui/react";
 import { getLocale, translate } from "@/i18n";
-import { getCharacter } from "./api";
+import { getCharacter, getChatScene, updateChatScene } from "./api";
+import { castNames, castTitle } from "./chat-title";
 import { isCharacterChat } from "./chat-gate";
 import { alternatingTurns, roleplayMetaOf, type MessageLike } from "./meta";
 import { resolvePersona } from "./persona";
@@ -19,6 +20,7 @@ import {
 import { characterPromptOptions, useCharacterPreferences } from "./preferences-store";
 import { castOf, resolveSpeaker, textOf } from "./prompt/round";
 import { useCharactersStore } from "./store";
+import { scenePatchOf } from "./temporary-chat";
 import type { Character, CharacterReplyMeta, ChatScene, ResolvedPersona } from "./types";
 
 export const CHARACTER_SPEAKER_RUN_KEY = "roleplaySpeakerId";
@@ -127,6 +129,40 @@ function isKnownCharacterChat(threadId: string | null | undefined): boolean {
   return Boolean(store.scenes[threadId]) || threadId in store.chatIndex;
 }
 
+/** The scene without a persona deleted since it was picked, which the server would refuse. */
+function savableScene(scene: ChatScene): ChatScene {
+  const { personas, personasStatus } = useCharactersStore.getState();
+  const deleted = personasStatus === "ready" && !personas.some((p) => p.id === scene.personaId);
+  return deleted ? { ...scene, personaId: null } : scene;
+}
+
+/** What saving a temporary character chat adds to an ordinary save; null for any other chat. */
+export function temporaryCharacterChatRecord(threadId: string) {
+  const { scenes, temporaryChats, characters } = useCharactersStore.getState();
+  const scene = scenes[threadId];
+  const settings = temporaryChats[threadId];
+  // With every character deleted, it is saved as an ordinary chat.
+  if (!settings || !scene || scene.cast.length === 0) return null;
+  return {
+    title: castTitle(castNames(scene, characters) ?? []),
+    settings,
+    saveScene: async () => updateChatScene(threadId, scenePatchOf(savableScene(scene), await getChatScene(threadId))),
+    saved: (stored: ChatScene | null) => {
+      const store = useCharactersStore.getState();
+      const current = store.scenes[threadId];
+      if (stored && current && current !== scene) {
+        // Edited while saving: keep the edit and store it too.
+        store.setScene(current);
+        void store
+          .patchScene(threadId, scenePatchOf(savableScene(current), stored))
+          .catch(() => store.loadScene(threadId, true))
+          .catch(() => undefined);
+      } else if (stored) store.setScene(stored);
+      void store.refresh().catch(() => undefined);
+    },
+  };
+}
+
 function stampOf(message: ThreadMessage | undefined): Date | undefined {
   return message?.createdAt instanceof Date && !Number.isNaN(message.createdAt.getTime()) ? message.createdAt : undefined;
 }
@@ -201,6 +237,7 @@ export async function prepareCharacterRun(
     /** Resolved once per send, so the speaker cannot change between its model and its prompt. */
     turn?: CharacterTurn | null;
     model?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
+    modelName?: string;
   },
 ): Promise<CharacterRun | null> {
   const { threadId, messages } = args;
@@ -216,6 +253,7 @@ export async function prepareCharacterRun(
     scene: scene.settings,
     ...input,
     options,
+    model: args.modelName,
   });
   const byId = new Map(chat.map((m, index) => [m.id, built.texts[index]]));
   const unsent = new Set(chat.filter((_m, index) => !built.sent[index]).map((m) => m.id));

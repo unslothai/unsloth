@@ -11,6 +11,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import sys
+
 import numpy as np
 import pytest
 import torch
@@ -134,7 +136,30 @@ def _expert_mixes(layers):
     }
 
 
-def test_mixed_expert_types_share_one_compiled_graph(tmp_path):
+@pytest.fixture
+def pinned_cpu_bf16_native():
+    # Zoo fills CPU_BF16_NATIVE at the first eager MoE call once its CPU runtime is loaded: between trace and
+    # eager that flips the expert dtype (recompile or mismatch). Never import the runtime here: that leaks the state.
+    runtime = sys.modules.get("unsloth_zoo.cpu.runtime")
+    try:
+        from unsloth_zoo import packed_experts as pe
+    except ImportError:
+        pe = None
+    native = getattr(pe, "CPU_BF16_NATIVE", None)
+    if runtime is None or native is None or native[0] is not None:
+        yield
+        return
+    try:
+        native[0] = bool(runtime.cpu_bf16_supported())
+    except Exception:
+        native[0] = False
+    try:
+        yield
+    finally:
+        native[0] = None
+
+
+def test_mixed_expert_types_share_one_compiled_graph(tmp_path, pinned_cpu_bf16_native):
     _supported()
     from torch._dynamo.testing import CompileCounter
 

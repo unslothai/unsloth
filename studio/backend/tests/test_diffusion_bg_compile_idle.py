@@ -29,7 +29,7 @@ needs_monitoring = pytest.mark.skipif(
 
 @pytest.fixture(autouse = True)
 def _idle_env(monkeypatch):
-    for env in (bg.IDLE_ENV, bg.IDLE_GRACE_ENV, bg.FREEZE_ENV, bg.YIELD_ENV):
+    for env in (bg.IDLE_ENV, bg.STARVED_ENV, bg.IDLE_GRACE_ENV, bg.FREEZE_ENV, bg.YIELD_ENV):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setenv(bg.IDLE_GRACE_ENV, "0.3")
     yield
@@ -384,6 +384,9 @@ class _FakeBg:
     def compiling(self):
         return True
 
+    def starved(self, warm = False):
+        return False
+
     def yields(self):
         return True
 
@@ -459,3 +462,217 @@ class _FakeBlocks(torch.nn.Module):
         for blk in self.blocks:
             x = blk(x)
         return x
+
+
+def _session(
+    job,
+    state,
+    renders,
+    render_s = 0.05,
+):
+    from core.inference import diffusion as d
+
+    out = []
+    for _ in range(renders):
+        t0 = time.perf_counter()
+        paused = d._wait_or_pause_bg_compile(job, state, None, threading.Event())
+        out.append((time.perf_counter() - t0, job.pending()))
+        time.sleep(render_s)
+        if paused is not None:
+            paused.resume()
+        time.sleep(0.01)
+    return out
+
+
+def _fake_job(
+    monkeypatch,
+    starved_s,
+    n = 4,
+    compile_s = 0.05,
+):
+    monkeypatch.setenv(bg.IDLE_GRACE_ENV, "5")
+    if starved_s is not None:
+        monkeypatch.setenv(bg.STARVED_ENV, starved_s)
+    net = _FakeBlocks(n = n, compile_s = compile_s)
+    job = bg.arm(net, logger = LOG)
+    with torch.no_grad(), bg.force_eager():
+        net(torch.randn(2, 4))
+    job.kick()
+    pipe = SimpleNamespace(_unsloth_loras = ())
+    return (
+        net,
+        job,
+        SimpleNamespace(pipe = pipe, speed_optims = (), offload_policy = "none", compile_cache_ctx = None),
+    )
+
+
+def test_back_to_back_renders_get_the_compiled_denoiser(monkeypatch):
+    net, job, state = _fake_job(monkeypatch, "0.3")
+    got = _session(job, state, 12)
+    eager = [e for _, e in got]
+    assert eager[0] is True and eager[-1] is False
+    first = eager.index(False)
+    assert 1 <= first <= 7, eager
+    assert not any(eager[first:]) and job.state == "done" and len(net.compiled_blocks) == 4
+    assert got[first][0] < 3.0
+    assert max(w for i, (w, _) in enumerate(got) if i != first) < 4.0, got
+
+
+def test_a_starved_compile_never_waits_when_switched_off(monkeypatch):
+    net, job, state = _fake_job(monkeypatch, "0")
+    got = _session(job, state, 10)
+    assert all(e for _, e in got) and max(w for w, _ in got) < 4.0
+    job.close(timeout = 5.0)
+
+
+def test_a_cancelled_render_leaves_the_starved_compile_running(monkeypatch):
+    from core.inference import diffusion as d
+
+    net, job, state = _fake_job(monkeypatch, "0.04", n = 6, compile_s = 0.5)
+    _session(job, state, 1)
+    assert job.pending() and job.starved()
+    cancel = threading.Event()
+    cancel.set()
+    assert d._wait_or_pause_bg_compile(job, state, None, cancel) is None
+    assert job.pending()
+    _wait_for(lambda: job.state == "done")
+
+
+def test_starved_limits(monkeypatch):
+    whole = bg.BackgroundCompile(torch.nn.Linear(2, 2))
+    blocks = bg.BackgroundCompile(_FakeBlocks(n = 1, compile_s = 0.0))
+    assert not whole.yields() and blocks.yields()
+    whole.held_s = blocks.held_s = 30.0
+    assert whole.starved(warm = True) and not whole.starved() and not blocks.starved(warm = True)
+    whole.held_s = blocks.held_s = 100.0
+    assert whole.starved() and not blocks.starved()
+    blocks.held_s = 1000.0
+    assert blocks.starved()
+    blocks.held_s = 100.0
+    monkeypatch.setenv(bg.STARVED_ENV, "junk")
+    assert whole.starved() and not blocks.starved()
+    monkeypatch.setenv(bg.STARVED_ENV, "0")
+    assert not whole.starved()
+    monkeypatch.setenv(bg.STARVED_ENV, "90")
+    assert whole.starved() and blocks.starved()
+    monkeypatch.setenv(bg.IDLE_ENV, "0")
+    assert not bg.BackgroundCompile(torch.nn.Linear(2, 2)).starved()
+
+
+def _count_finishes(monkeypatch, job):
+    calls, finish = [], job.finish
+    monkeypatch.setattr(job, "finish", lambda cancel = None: calls.append(1) or finish(cancel))
+    return calls
+
+
+def test_pauses_between_images_never_cost_one_a_wait(monkeypatch):
+    from core.inference import diffusion as d
+
+    net, job, state = _fake_job(monkeypatch, "0.5", n = 10, compile_s = 0.3)
+    job._idle_grace_s = 0.1
+    waits = _count_finishes(monkeypatch, job)
+    t_end = time.time() + 60
+    while job.pending() and time.time() < t_end:
+        paused = d._wait_or_pause_bg_compile(job, state, None, threading.Event())
+        time.sleep(0.3)
+        if paused is not None:
+            paused.resume()
+        time.sleep(0.5)
+    assert job.state == "done" and not waits
+
+
+def test_held_seconds_count_each_stopped_second_once(monkeypatch):
+    net, job, state = _fake_job(monkeypatch, None)
+    _wait_for(lambda: job._parked)
+    time.sleep(0.2)
+    assert job.held_s == 0.0
+    t0 = time.perf_counter()
+    job.pause()
+    job.pause()
+    time.sleep(0.2)
+    job.resume()
+    assert job.held_s == 0.0
+    time.sleep(0.2)
+    job.resume()
+    assert 0.4 <= job.held_s <= time.perf_counter() - t0
+    job.close(timeout = 5.0)
+
+
+def test_a_render_that_never_stopped_the_compile_did_not_hold_it_up(monkeypatch):
+    net, job, state = _fake_job(monkeypatch, None, n = 1, compile_s = 1.5)
+    with job._cv:
+        job._release_at = 0.0
+        job._cv.notify_all()
+    _wait_for(lambda: not job._parked)
+    job._lock_proxy = True
+    assert job.pause(freeze = True)[1]
+    time.sleep(0.3)
+    assert not job._parked  # blocked outside Python: it goes on beside the render
+    job.resume()
+    assert job.held_s == 0.0
+    job.close(timeout = 10.0)
+
+
+def test_a_render_under_a_held_pause_or_stance_does_not_wait_for_the_compile(monkeypatch):
+    from core.inference import diffusion_batch_race as race
+
+    net, job, state = _fake_job(monkeypatch, "0.04")
+    _session(job, state, 1)
+    assert job.starved()
+    job.pause()
+    assert not job.starved()
+    job.resume()
+    with race.dynamo_stance(True):
+        assert not job.starved()
+    assert job.starved()
+    job.close(timeout = 5.0)
+
+
+@pytest.mark.parametrize("ends", ["failed", "closed", "done"])
+def test_the_wait_happens_once_however_the_compile_ends(monkeypatch, ends):
+    from core.inference import diffusion as d
+
+    net, job, state = _fake_job(monkeypatch, "0.04", n = 2, compile_s = 0.3)
+    if ends == "failed":
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("no compiler")
+
+        net.blocks[1].forward = boom
+    waits = _count_finishes(monkeypatch, job)
+    _session(job, state, 1)
+    got: list = []
+    threads = [
+        threading.Thread(
+            target = lambda: got.append(
+                d._wait_or_pause_bg_compile(job, state, None, threading.Event())
+            ),
+            daemon = True,
+        )
+        for _ in range(2)
+    ]
+    for t in threads:
+        t.start()
+    _wait_for(lambda: len(waits) == 2)
+    if ends == "closed":
+        job.close(timeout = 10.0)
+    for t in threads:
+        t.join(20.0)
+    assert got == [None, None]
+    assert job.state == ("done" if ends == "done" else "failed")
+    assert _session(job, state, 3) and len(waits) == 2
+
+
+def test_a_cancelled_wait_leaves_the_rest_to_the_next_render(monkeypatch):
+    from core.inference import diffusion as d
+
+    net, job, state = _fake_job(monkeypatch, "0.04", n = 6, compile_s = 0.3)
+    waits = _count_finishes(monkeypatch, job)
+    _session(job, state, 1)
+    cancel = threading.Event()
+    threading.Timer(0.2, cancel.set).start()
+    t0 = time.perf_counter()
+    d._wait_or_pause_bg_compile(job, state, None, cancel)
+    assert job.pending() and time.perf_counter() - t0 < 1.5
+    d._wait_or_pause_bg_compile(job, state, None, threading.Event())
+    assert job.state == "done" and len(waits) == 2

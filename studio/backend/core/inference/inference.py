@@ -41,6 +41,7 @@ from core.inference.runtime_context import (
 )
 from core.inference.message_content import content_to_text, named_turn
 from core.inference.model_ids import is_deepseek_ocr
+from core.inference.lfm3_speech import _SPEECH_REPLY_SYSTEM_PROMPT, _tts_system_prompt
 from core.inference.lfm3_conv_fallback import disable_lfm3_triton_conv_where_unsupported
 from core.inference.chat_eos import (
     chat_eos_repair,
@@ -883,32 +884,6 @@ def _audio_chat_auto_model(config):
     return getattr(transformers, "AutoModelForMultimodalLM", None)
 
 
-# Audio sampling stays with each checkpoint's generation_config: LFM3-Audio and -Omni differ.
-_SPEECH_REPLY_SYSTEM_PROMPT = "Respond with interleaved text and audio."
-_TTS_LOCALES = {
-    "ar": "Arabic",
-    "da": "Danish",
-    "de": "German",
-    "el": "Greek",
-    "en": "American English",
-    "en-us": "American English",
-    "en-gb": "British English",
-    "fi": "Finnish",
-    "fr": "French",
-    "he": "Hebrew",
-    "it": "Italian",
-    "ja": "Japanese",
-    "ko": "Korean",
-    "nl": "Dutch",
-    "pl": "Polish",
-    "pt": "Portuguese",
-    "es": "Spanish",
-    "sv": "Swedish",
-    "tr": "Turkish",
-    "zh": "Chinese",
-}
-
-
 def _speech_codec(model, processor):
     """The processor's bundled codec when the model speaks (LFM3-Audio / -Omni), else None."""
     codec = getattr(processor, "audio_tokenizer", None)
@@ -917,17 +892,6 @@ def _speech_codec(model, processor):
     ):
         return None
     return codec
-
-
-def _tts_system_prompt(language: Optional[str], audio_options: Optional[dict]) -> str:
-    """The model card's TTS prompt; an unknown language falls back to American English."""
-    lang = str(language or "").strip()
-    locale = _TTS_LOCALES.get(lang.lower().replace("_", "-")) or next(
-        (name for name in _TTS_LOCALES.values() if name.lower() == lang.lower()),
-        "American English",
-    )
-    voice = str((audio_options or {}).get("voice") or "").strip().lower()
-    return f"Perform TTS in {locale} using a {'male' if voice == 'male' else 'female'} voice."
 
 
 class _SpeechStopped(Exception):

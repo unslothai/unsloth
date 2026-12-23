@@ -53,6 +53,7 @@ def test_studio_cache_switch_is_live_and_keeps_history(settings_store, tmp_path)
     assert selected.child_env({}) == {
         "HF_HUB_CACHE": str(first / "hub"),
         "HF_XET_CACHE": str(first / "xet"),
+        "UNSLOTH_XET_STALL_TIMEOUT": "300.0",
     }
 
     hf_cache_settings.set_hf_cache_home(str(second))

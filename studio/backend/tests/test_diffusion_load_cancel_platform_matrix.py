@@ -17,6 +17,9 @@ _SIBLING = "test_diffusion_backend"
 if _SIBLING in sys.modules:
     _backend_tests = sys.modules[_SIBLING]
 else:
+    # The sibling imports its helpers (_sparse_file, ...) top-level when it is not loaded as a package module.
+    if str(Path(__file__).parent) not in sys.path:
+        sys.path.insert(0, str(Path(__file__).parent))
     _spec = importlib.util.spec_from_file_location(
         _SIBLING, Path(__file__).with_name(f"{_SIBLING}.py")
     )

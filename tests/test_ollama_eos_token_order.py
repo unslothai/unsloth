@@ -150,3 +150,28 @@ def test_ollama_eos_tokens_skip_non_special_html_tags():
         check = True,
     )
     assert json.loads(completed.stdout) == ["</s>", "<end_of_turn>", "<think>"]
+
+
+def test_ollama_eos_tokens_skip_non_special_plain_words():
+    tokens = [
+        ["<|pad|>", True],
+        ["python", False],
+        ["Mathias", False],
+        ["</s>", False],
+        ["[INST]", False],
+        ["<|im_end|>", True],
+    ]
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _RUNNER_ADDED,
+            json.dumps(_extract_source()),
+            json.dumps(tokens),
+            json.dumps("<|pad|>"),
+        ],
+        capture_output = True,
+        text = True,
+        check = True,
+    )
+    assert json.loads(completed.stdout) == ["</s>", "<|im_end|>", "[INST]"]

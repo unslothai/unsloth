@@ -41,10 +41,12 @@ from .llama import (
     resolve_logit_scaling,
     resolve_logit_transforms,
     fake_quantize_lm_head_inputs,
+    output_head_ce_not_fusable,
     output_head_weight,
     lm_head_needs_forward,
     output_head_not_fusable,
     _cache_as_legacy_tuple,
+    _cached_decode_position_ids,
     _cached_prefill_defaults,
     _run_backbone,
     _scoring_output_hidden_states,
@@ -214,6 +216,8 @@ def MistralForCausalLM_fast_forward(
     past_key_values = _cache_as_legacy_tuple(past_key_values)
     if past_key_values is not None and len(past_key_values) == 0:
         past_key_values = None
+    if past_key_values is not None and input_ids is not None and input_ids.shape[1] == 1:
+        position_ids = _cached_decode_position_ids(past_key_values, input_ids, position_ids)
     if (
         past_key_values is not None
         and input_ids is not None
@@ -412,7 +416,7 @@ def MistralForCausalLM_fast_forward(
         if (
             not RETURN_LOGITS
             and (labels is not None or shift_labels is not None)
-            and not output_head_not_fusable(self.lm_head)
+            and not output_head_ce_not_fusable(self.lm_head)
         ):
             n_items = kwargs.get("num_items_in_batch", None)
             if n_items is None:

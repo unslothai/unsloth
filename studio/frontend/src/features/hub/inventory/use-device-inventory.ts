@@ -25,6 +25,7 @@ import {
   inventoryRefreshDecision,
   nextRevalidationStamp,
 } from "./inventory-freshness";
+import { shareRows } from "./share-rows";
 
 export type DeviceInventorySource =
   | "cachedGguf"
@@ -283,9 +284,13 @@ export function fetchInventorySource<K extends DeviceInventorySource>(
 
   const refreshStartedAt = Date.now();
   const request = runSourceFetch(source, options.hfToken)
-    .then(({ rows, scanConfirmed }) => {
+    .then(({ rows: fetched, scanConfirmed }) => {
+      let rows = fetched;
       if (useDeviceInventoryStore.getState()[source].key === key) {
         const refreshedAt = Date.now();
+        const stored = useDeviceInventoryStore.getState()[source]
+          .rows as DeviceInventoryRows[K];
+        rows = shareRows(stored, fetched);
         updateSourceState(source, {
           rows,
           loading: false,

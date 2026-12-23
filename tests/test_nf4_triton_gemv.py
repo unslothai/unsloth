@@ -168,6 +168,28 @@ def test_decode_plan_is_rebuilt_or_bypassed_when_inputs_change():
     assert getattr(pickle.loads(pickle.dumps(s)), "_unsloth_gemv_plan", None) is None
 
 
+@pytest.mark.parametrize("bsz", [1, 3])
+@pytest.mark.parametrize("field", ["offset", "code", "state2.absmax", "state2.code"])
+def test_decode_plan_is_rebuilt_when_a_nested_input_is_replaced(field, bsz):
+    utils = _utils_with_kernels()
+    q, s = _quant(512, 256, torch.bfloat16)
+    X = torch.randn(bsz, 1, 256, dtype = torch.bfloat16, device = "cuda")
+
+    def run():
+        if bsz == 1:
+            return utils.fast_gemv(X, q, s).clone()
+        return utils._gemv_rows(X, q, s, None, max_rows = 4).clone()
+
+    for _ in range(2):
+        before = run()
+    owner, name = (s.state2, field[7:]) if field.startswith("state2.") else (s, field)
+    setattr(owner, name, getattr(owner, name) * 2)
+    got = run()
+    assert not torch.equal(got, before)
+    s._unsloth_gemv_plan = s._unsloth_gemv_rows = None
+    assert torch.equal(got, run())
+
+
 def _linear4bit(
     n,
     k,

@@ -42,6 +42,25 @@ export function setLocalViewCloser(close: (tabId: string) => void): void {
   closeLocalView = close;
 }
 
+const closedOrigins = new Map<string, string>();
+const reopening = new Map<string, Promise<void>>();
+
+export function reopenClosedTab(): void {
+  const { closed, chat, reopenTab } = useBrowserStore.getState();
+  const origin = closedOrigins.get([...closed].reverse().find((item) => item.tab.chat === chat)?.tab.id ?? "");
+  const tab = reopenTab();
+  const entry = tab && currentEntry(tab);
+  if (!tab || !origin || entry?.kind !== "web" || new URL(entry.url).origin !== origin) return;
+  const granted = grantLocalOrigin(tab.id, entry.url).catch(() => undefined);
+  reopening.set(tab.id, granted);
+  void granted.finally(() => reopening.delete(tab.id));
+}
+
+/** Its page must not open before its local address is allowed. */
+export function reopenedTabReady(tabId: string): Promise<void> | undefined {
+  return reopening.get(tabId);
+}
+
 let watching = false;
 
 // Subscribed on the first grant, not at module scope: the store is reached through the chat import cycle.
@@ -53,9 +72,13 @@ function watchLocalTabs(): void {
       const tab = state.tabs.find((tab) => tab.id === tabId);
       const entry = tab && currentEntry(tab);
       if (entry?.kind === "web" && localOriginGranted(tabId, entry.url)) continue;
+      if (!tab) closedOrigins.set(tabId, localOrigins.get(tabId) ?? "");
       localOrigins.delete(tabId);
       if (!tab) void callNative("browser_view_close", { tabId, forgetLocal: true }).catch(() => undefined);
       else if (entry?.kind !== "web") closeLocalView(tabId);
+    }
+    for (const tabId of closedOrigins.keys()) {
+      if (!state.closed.some((item) => item.tab.id === tabId)) closedOrigins.delete(tabId);
     }
   });
 }
@@ -78,5 +101,8 @@ if (isTauri) {
 }
 
 import { onNativeViewsClosed } from "@/lib/native-browser-clear";
-onNativeViewsClosed(() => localOrigins.clear());
+onNativeViewsClosed(() => {
+  localOrigins.clear();
+  closedOrigins.clear();
+});
 export { clearNativeBrowsingData, nativeClearing, onNativeViewsClosed } from "@/lib/native-browser-clear";

@@ -1292,7 +1292,8 @@ def test_an_automatic_image_load_keeps_the_pre_eviction_preflight_offline():
     assert "assert_pick_is_not_speech(repo_id, gguf_filename, hf_token, allow_network)" in preflight
 
     route = inspect.getsource(inference_route.load_diffusion_model_gated)
-    assert "allow_network = user_initiated" in route
+    assert "allow_network = user_initiated and not request.local_files_only" in route
+    assert "allow_network = allow_network" in route
 
     for backend in (diffusion.DiffusionBackend, sd_cpp_backend.SdCppDiffusionBackend):
         assert "allow_network" in inspect.signature(backend.preflight_base_access).parameters

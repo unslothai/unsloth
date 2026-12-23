@@ -10,6 +10,7 @@
 # limitations under the License.
 """FastDiffusionModel: unpatched HF text-diffusion models; outputs bit-identical to transformers."""
 
+from .._lora_init_seed import seed_default_lora_init
 import os
 import re
 import torch
@@ -510,6 +511,7 @@ class FastDiffusionModel:
         return _mark_requested_float32(model, user_float32), tokenizer
 
     @staticmethod
+    @seed_default_lora_init
     def get_peft_model(
         model,
         r = 16,

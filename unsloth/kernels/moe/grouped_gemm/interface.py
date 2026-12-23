@@ -12,6 +12,7 @@ from typing import Optional
 from dataclasses import asdict
 from unsloth import DEVICE_TYPE
 from unsloth.device_type import cuda_visible_capabilities
+from unsloth.fake_tensors import is_cpp_fake_tensor
 from unsloth.kernels.utils import torch_gpu_device
 
 import torch
@@ -221,6 +222,8 @@ def _is_tracing(*tensors):
     for t in tensors:
         name = type(t).__name__
         if name in ("FakeTensor", "FunctionalTensor", "FunctionalTensorWrapper"):
+            return True
+        if is_cpp_fake_tensor(t):
             return True
     return False
 

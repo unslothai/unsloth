@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
+import type { MessageRecord } from "@/features/chat/types";
+import type { ThreadScopedSettings } from "@/features/chat/utils/thread-scoped-settings";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import type {
   Character,
@@ -238,7 +240,7 @@ interface CreatedCharacterChat {
   scene: ChatScene;
 }
 
-export async function createCharacterChat(input: {
+interface CharacterChatInput {
   characterIds: string[];
   personaId?: string | null;
   userName?: string;
@@ -247,9 +249,24 @@ export async function createCharacterChat(input: {
   reasoningLevels?: string[];
   /** Per character, [firstMes, ...alternateGreetings, ...groupOnlyGreetings in a group] with macros resolved. */
   greetings?: Record<string, string[]>;
-}): Promise<CreatedCharacterChat> {
+}
+
+export async function createCharacterChat(input: CharacterChatInput): Promise<CreatedCharacterChat> {
   return json(
     await authFetch(`${CHARACTERS_API}/chats`, { method: "POST", ...body(input) }),
+    "Could not start the chat",
+  );
+}
+
+export interface TemporaryCharacterChat extends CreatedCharacterChat {
+  chatSettings: ThreadScopedSettings;
+  messages: MessageRecord[];
+}
+
+/** A character chat's opening without storing it. */
+export async function createTemporaryCharacterChat(input: CharacterChatInput): Promise<TemporaryCharacterChat> {
+  return json(
+    await authFetch(`${CHARACTERS_API}/chats`, { method: "POST", ...body({ ...input, temporary: true }) }),
     "Could not start the chat",
   );
 }

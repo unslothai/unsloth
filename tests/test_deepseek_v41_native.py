@@ -2215,7 +2215,10 @@ def test_building_the_model_installs_grouped_lora_for_plain_peft(monkeypatch, in
 
     create = LoraModel.__dict__["_create_new_module"]
     func = getattr(create, "__func__", create)
-    while getattr(func, "_unsloth_dsv41_grouped", False):
+    # gguf_packed_head wraps it at first import, so it can sit above or below the grouped wrapper.
+    while getattr(func, "_unsloth_dsv41_grouped", False) or getattr(
+        func, "_unsloth_packed_head", False
+    ):
         func = func.__wrapped__  # back to PEFT's own dispatcher
     monkeypatch.setattr(LoraModel, "_create_new_module", staticmethod(func))
     monkeypatch.setattr(dsv41, "_GROUPED_LORA_READY", [False])

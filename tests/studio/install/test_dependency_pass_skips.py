@@ -874,7 +874,8 @@ def test_a_pip_that_cannot_run_is_bootstrapped_again(monkeypatch) -> None:
 
 
 def test_the_mlx_stack_is_current_only_when_all_four_hold(monkeypatch) -> None:
-    versions = {"mlx": "0.32.5", "mlx-metal": "0.32.5", "mlx-lm": "0.32.2", "mlx-vlm": "0.6.4"}
+    mlx = stack._MLX_VERSION
+    versions = {"mlx": mlx, "mlx-metal": mlx, "mlx-lm": "0.32.2", "mlx-vlm": "0.6.4"}
     monkeypatch.setattr(stack, "_installed_distribution_version", lambda name: versions.get(name))
     monkeypatch.setattr(stack, "_mlx_closure_unmet", lambda: False)
     monkeypatch.setattr(stack, "_mlx_lm_spec_for_installed_zoo", lambda: stack._MLX_LM_SPEC)
@@ -891,7 +892,7 @@ def test_the_mlx_stack_is_current_only_when_all_four_hold(monkeypatch) -> None:
     monkeypatch.setattr(
         stack,
         "_installed_distribution_version",
-        lambda n: {**versions, "mlx-vlm": "0.8.4"}.get(n),
+        lambda n: {**versions, "mlx-vlm": "0.8.6"}.get(n),
     )
     assert stack._mlx_stack_is_current() is True
     for name, wrong in (
@@ -901,7 +902,7 @@ def test_the_mlx_stack_is_current_only_when_all_four_hold(monkeypatch) -> None:
         ("mlx-lm", "0.32.3"),
         ("mlx-lm", None),
         ("mlx-vlm", "0.6.3"),
-        ("mlx-vlm", "0.8.5"),
+        ("mlx-vlm", "0.8.7"),
         ("mlx-vlm", None),
     ):
         broken = dict(versions)
@@ -912,8 +913,14 @@ def test_the_mlx_stack_is_current_only_when_all_four_hold(monkeypatch) -> None:
 
 def test_a_satisfied_mlx_pin_with_a_broken_closure_is_not_current(monkeypatch, tmp_path) -> None:
     """Needs deps: a satisfied mlx-vlm version can still have miniaudio or mlx-audio missing."""
-    versions = {"mlx": "0.32.5", "mlx-metal": "0.32.5", "mlx-lm": "0.32.2", "mlx-vlm": "0.6.4"}
+    mlx = stack._MLX_VERSION
+    versions = {"mlx": mlx, "mlx-metal": mlx, "mlx-lm": "0.32.2", "mlx-vlm": "0.6.4"}
     monkeypatch.setattr(stack, "_installed_distribution_version", lambda name: versions.get(name))
+    monkeypatch.setattr(stack, "_mlx_lm_spec_for_installed_zoo", lambda: stack._MLX_LM_SPEC)
+    monkeypatch.setattr(stack, "_mlx_vlm_spec_for_installed_zoo", lambda: stack._MLX_VLM_SPEC)
+    monkeypatch.setattr(stack, "_mlx_pins_for_installed_zoo", lambda: stack._MLX_PINS)
+    monkeypatch.setattr(stack, "_mlx_closure_unmet", lambda: False)
+    assert stack._mlx_stack_is_current() is True
     monkeypatch.setattr(stack, "_mlx_closure_unmet", lambda: True)
     assert stack._mlx_stack_is_current() is False
 
@@ -1011,12 +1018,12 @@ def test_the_pip_fallback_never_names_one_project_twice() -> None:
             "--upgrade-package",
             "mlx-vlm",
             "mlx==0.32.3",
-            "mlx-vlm>=0.6.4,<=0.8.4",
+            "mlx-vlm>=0.6.4,<=0.8.6",
         )
     )
     assert "--upgrade" in cmd and "--upgrade-package" not in cmd
     assert cmd.count("mlx") == 0 and cmd.count("mlx-vlm") == 0
-    assert "mlx==0.32.3" in cmd and "mlx-vlm>=0.6.4,<=0.8.4" in cmd
+    assert "mlx==0.32.3" in cmd and "mlx-vlm>=0.6.4,<=0.8.6" in cmd
 
 
 def test_a_package_named_only_by_the_flag_is_still_passed() -> None:

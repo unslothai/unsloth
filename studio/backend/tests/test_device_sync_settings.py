@@ -136,6 +136,7 @@ def test_chat_menu_time_and_spellcheck_preferences_follow_the_account(client):
         "pastedTextMinChars": 8000,
         "generationStatsUpdates": "realtime",
         "titlePrompt": "Use an emoji and German words",
+        "followUpQuestions": False,
     }
     plus_menu = {
         "pins": {"mcp": True},

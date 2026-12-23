@@ -78,6 +78,24 @@ BAD_MAPPINGS = {
 }
 
 
+_NOTED_16BIT_REDIRECTS = set()
+
+
+def _note_16bit_redirect(model_name, new_model_name, load_in_4bit):
+    requested = str(model_name)
+    if not (
+        load_in_4bit and type(new_model_name) is str and requested.lower().endswith("bnb-4bit")
+    ):
+        return
+    if new_model_name.lower().endswith("bnb-4bit") or requested.lower() in _NOTED_16BIT_REDIRECTS:
+        return
+    _NOTED_16BIT_REDIRECTS.add(requested.lower())
+    print(
+        f"Unsloth: `{requested}` loads from the 16-bit `{new_model_name}` and is quantized to 4-bit while loading, "
+        "so the download and the disk space it needs are the 16-bit checkpoint's."
+    )
+
+
 def _get_torchao_fp8_config(fp8_mode):
     from unsloth_zoo.vllm_utils import _get_torchao_fp8_config as _impl
     return _impl(fp8_mode)
@@ -996,6 +1014,21 @@ def _plan_device_map_from_inputs(planner_inputs, max_memory, planner_kwargs):
         hf_quantizer = hf_quantizer,
         **kwargs,
     )
+    peak = getattr(model, "__dict__", {}).get("_unsloth_load_peak_bytes", 0)
+    if plan is not None and any(
+        plan.free_bytes[d] < peak for d, used in plan.weight_bytes.items() if used
+    ):
+        asked = kwargs.get("activation_reserve_bytes")
+        kwargs["activation_reserve_bytes"] = {
+            d: max(peak, _as_bytes(asked.get(d) if isinstance(asked, dict) else asked) or 0)
+            for d in plan.raw_budgets
+        }
+        try:
+            plan = plan_device_map(
+                model, max_memory = max_memory, hf_quantizer = hf_quantizer, **kwargs
+            )
+        except RuntimeError:
+            pass  # DeviceMapInfeasible: peak is a generous bound, keep the plan that fits
     if plan is not None and dropped:
         from unsloth_zoo.device_map_planner import unmap_dropped_modules
         plan.device_map = unmap_dropped_modules(plan.device_map, model, dropped)
@@ -1107,7 +1140,14 @@ def resolve_unsloth_device_map(
 
     # Free, not total: this process's context and anything else resident make total an overcommit. Guarded, because a card can still refuse mid-probe.
     try:
-        max_memory = {index: torch.cuda.mem_get_info(index)[0] for index in probe}
+        from ._utils import capped_cuda_free_bytes as _free_bytes
+    except Exception:  # this function executed on its own (source-exec test harnesses)
+
+        def _free_bytes(index):
+            return torch.cuda.mem_get_info(index)[0]
+
+    try:
+        max_memory = {index: _free_bytes(index) for index in probe}
     except Exception as error:
         return _fallback(f"free memory could not be read ({error})")
 
@@ -1123,6 +1163,17 @@ def resolve_unsloth_device_map(
                 # Under what is actually free: they may know of reservations we cannot measure, but planning above free is how a plan OOMs on dispatch.
                 budgets[device] = budget if measured is None else min(measured, budget)
         max_memory = budgets
+
+    if planner_inputs is None:
+        try:
+            from .onthefly_quant import onthefly_fp4_planner_inputs
+            planner_inputs = onthefly_fp4_planner_inputs(
+                model_name,
+                **{k: v for k, v in planner_kwargs.items() if k == "config"},
+                **config_kwargs,
+            )
+        except Exception:  # this function executed on its own (source-exec test harnesses)
+            pass
 
     try:
         if planner_inputs is not None:
@@ -1262,6 +1313,7 @@ def resolve_auto_block_swap(
     planner_kwargs = None,
     skip_reason = None,
     placement = "tail",
+    tables_only = False,
     **config_kwargs,
 ):
     """`from_pretrained(offload_layers = "auto")`: `(layers, device_map, embedding)`, the trailing
@@ -1269,9 +1321,12 @@ def resolve_auto_block_swap(
     the rest with, and whether to move the input embedding to host RAM first (one GPU, when
     `offload_embedding` allows; None when nothing was planned). 0, the map unchanged and no move when
     everything fits, so nothing slows down. `device_map = "unsloth"` / `"unsloth_balanced"` sizes every
-    card through the multi-GPU planner; anything else sizes the one card the load uses."""
+    card through the multi-GPU planner; anything else sizes the one card the load uses. `tables_only`: the caller
+    asked for no offload, so only the third value may change, and nothing is printed (load_needs_host_tables)."""
 
     def _none(reason):
+        if tables_only:
+            return 0, device_map, None
         print(f"Unsloth: offload_layers = 'auto' loads every layer onto the GPU: {reason}.")
         return 0, device_map, None
 
@@ -1296,6 +1351,11 @@ def resolve_auto_block_swap(
         from unsloth_zoo.device_map_planner import plan_block_swap
     except ImportError:
         return _none("this unsloth_zoo cannot plan block swap")
+    try:
+        from .onthefly_quant import onthefly_fp4_block_swap_planner
+        plan_block_swap = onthefly_fp4_block_swap_planner(plan_block_swap)
+    except Exception:
+        pass
 
     planner_kwargs = dict(planner_kwargs or {})
     requested_memory = planner_kwargs.pop("max_memory", None)
@@ -1358,6 +1418,11 @@ def resolve_auto_block_swap(
         if "placement" not in planner_parameters:
             return _none("this unsloth_zoo plans only trailing layers")
         options["placement"] = placement
+    if tables_only:
+        needed = _plan_host_tables(
+            plan_block_swap, model_name, max_memory, max_seq_length, {**options, **config_kwargs}
+        )
+        return 0, device_map, needed or None
     plan = plan_block_swap(
         model_name,
         max_memory = max_memory,
@@ -1402,6 +1467,111 @@ def resolve_auto_block_swap(
             )
         return plan.layers, device_map, embedding
     return plan.layers, {"": target}, embedding
+
+
+def per_layer_table_bytes(config, dtype = None):
+    """Bytes of the per-layer embedding table of Gemma 3n / 4 E models (5.25 GiB for E4B in 16-bit), else 0."""
+    text = getattr(config, "text_config", None) or config
+    sizes = [
+        getattr(text, name, None)
+        for name in (
+            "vocab_size_per_layer_input",
+            "hidden_size_per_layer_input",
+            "num_hidden_layers",
+        )
+    ]
+    if not all(isinstance(size, int) and size > 0 for size in sizes):
+        return 0
+    width = dtype.itemsize if isinstance(dtype, torch.dtype) else 2
+    return sizes[0] * sizes[1] * sizes[2] * width
+
+
+# The 16-bit E models are 2 to 3 times their table: a card with this many times it free needs no plan.
+_HOST_TABLE_PLAN_BELOW = 4
+
+
+def load_may_need_host_tables(config, dtype, device_map, offload_embedding):
+    """Whether a load nobody asked to offload could fit only with its per-layer table in host RAM. Cheap: no plan is
+    made for other models, larger cards, several GPUs or a placement the caller chose."""
+    if (
+        offload_embedding != OFFLOAD_EMBEDDING_AUTO
+        # The FastModel loaders hand the untouched default on as "unsloth".
+        or not (isinstance(device_map, _DefaultDeviceMap) or device_map == UNSLOTH_DEVICE_MAP)
+        or os.environ.get("UNSLOTH_HOST_TABLES", "1").strip().lower() in ("0", "false", "no", "off")
+        or DEVICE_TYPE_TORCH != "cuda"
+        or is_distributed()
+    ):
+        return False
+    table = per_layer_table_bytes(config, dtype)
+    if not table:
+        return False
+    try:
+        from unsloth_zoo.block_swap import tables_load_straight_to_host
+
+        from ._utils import usable_cuda_bytes
+        return (
+            tables_load_straight_to_host()
+            and torch.cuda.device_count() == 1
+            and usable_cuda_bytes(torch.cuda.current_device()) < _HOST_TABLE_PLAN_BELOW * table
+        )
+    except Exception:
+        return False
+
+
+def load_needs_host_tables(device_map, model_name, **plan_kwargs):
+    """True when the default load fits its GPU only with the model's token tables in host RAM, else None."""
+    needed = resolve_auto_block_swap(device_map, model_name, tables_only = True, **plan_kwargs)[2]
+    if needed:
+        print(
+            "Unsloth: this GPU has no room for the model's per-layer embedding table, so the table stays in host RAM "
+            "and only the rows of each batch are copied to the GPU. UNSLOTH_HOST_TABLES=0 turns this off."
+        )
+    return needed
+
+
+def _plan_host_tables(plan_block_swap, model_name, max_memory, seq_len, options):
+    """True when the load would be refused with the token tables on the GPU and its weights fit with them in host RAM
+    (training may still need offload_layers = "auto"). False leaves the load as it was: a card that holds the weights
+    keeps today's load, which moves the tables afterwards when a step is short of room. Also False, without a word,
+    when the planner cannot size the model at all (a missing package, a config it cannot rebuild)."""
+
+    from unsloth_zoo.device_map_planner import DeviceMapInfeasible
+
+    def plan(**extra):
+        try:
+            return plan_block_swap(
+                model_name, max_memory = max_memory, seq_len = seq_len, **{**options, **extra}
+            )
+        except DeviceMapInfeasible:
+            return None
+
+    try:
+        # No reserve: like transformers, the planner itself leaves 10% of the free memory to a bitsandbytes load.
+        weights = plan(reserve_bytes = 0)
+        if weights is not None and not weights.layers and not weights.offload_embedding:
+            return False
+        full = plan()
+        if full is not None and not full.layers:
+            return True
+    except Exception:
+        return False
+    fits = weights is not None and not weights.layers
+    if full is None:
+        hint = (
+            "Lower max_seq_length, load a smaller model, or free GPU memory held by other programs."
+        )
+    else:
+        hint = (
+            'Pass `offload_layers = "auto"` to from_pretrained: it also keeps '
+            f"{full.layers} decoder layers in host RAM and streams them in during training."
+        )
+    print(
+        "Unsloth: this GPU holds the model's weights but may be short of memory for training. "
+        f"DPO needs about twice the memory of SFT. If training runs out of memory: {hint[0].lower()}{hint[1:]}"
+        if fits
+        else f"Unsloth: this model does not fit this GPU, even with its token tables in host RAM. {hint}"
+    )
+    return fits
 
 
 def auto_block_swap_spans_gpus(device_map, planner_kwargs = None):
@@ -2375,6 +2545,7 @@ def get_model_name(
     elif new_model_name is None and model_name.lower() in BAD_MAPPINGS:
         # Some bad names (the -unsloth-bnb-4bit dynamic quants) are keys of the mappers, not values, so the resolver returns None and the remap above is skipped; remap the input name directly.
         new_model_name = BAD_MAPPINGS[model_name.lower()]
+    _note_16bit_redirect(model_name, new_model_name, load_in_4bit)
 
     if (
         load_in_4bit
@@ -2728,12 +2899,20 @@ def _fp8_needs_offline_quantize(resolved_name, requested_name, fast_inference):
 
 def _drop_fp8_dequantize_conversions(model):
     """Drop reverse FP8 conversions that would save unmarked FP8 weights as a 16-bit checkpoint."""
-    conversions = getattr(model, "_weight_conversions", None)
-    if not conversions:
-        return 0
     try:
         from transformers.integrations.finegrained_fp8 import Fp8Dequantize
+        import transformers.core_model_loading  # noqa: F401  (5.x conversion loader)
     except Exception:
+        return 0
+    state = getattr(model, "__dict__", {})
+    if "_weight_conversions" not in state and state.get("is_quantized") is False:
+        # Newer transformers (5.27) `remove_quantization_config` deletes the conversions with the config
+        # of a dequantizing load; from_pretrained otherwise always sets them. The weights are 16bit:
+        # mark them so the loader neither restores the fp8 config nor stamps bnb over them.
+        model._unsloth_fp8_dequantized = True
+        return 0
+    conversions = getattr(model, "_weight_conversions", None)
+    if not conversions:
         return 0
 
     def _targets(conversion):
@@ -3655,15 +3834,23 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
     compiled LoRA forwards from casting activations to it. Built on each access so `.to()` / device moves stay valid.
     """
 
+    forward = _unsloth_compressed_tensors_nvfp4_forward
+
     @property
     def weight(self):
         from unsloth.kernels.nvfp4 import NVFP4QuantState
 
         packed = self.weight_packed
+        # An offloaded layer's packed tensor is an empty stand-in without the two dimensions.
+        shape = (
+            (packed.shape[0], packed.shape[1] * 2)
+            if packed.dim() == 2
+            else (self.out_features, self.in_features)
+        )
         packed.quant_state = NVFP4QuantState(
             self.weight_scale,
             self.weight_global_scale,
-            (packed.shape[0], packed.shape[1] * 2),
+            shape,
             getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16),
         )
         return packed
@@ -3693,6 +3880,10 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
 
     def dequantize_(self):
         """Turn this layer into a plain nn.Linear holding the dense weight (PEFT merges add into `.weight`)."""
+        if "_unsloth_fp8_lora" in self.__dict__:
+            # The int8 base decodes packed codes, so restore its master before going dense.
+            from unsloth.kernels.fp8_lora import detach_fp8_lora_base
+            detach_fp8_lora_base(self)
         dtype = getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16)
         dense = None
         if dtype != torch.bfloat16:
@@ -3730,9 +3921,13 @@ def _decompress_like_a_full_load(module, dense = None):
         if dense is not None:
             module._parameters.pop("weight_packed", None)
             module.weight = torch.nn.Parameter(dense, requires_grad = False)
-        elif decompress_module is not None:
+        elif (
+            decompress_module is not None
+            and getattr(module, "quantization_scheme", None) is not None
+        ):
             decompress_module(module)
         else:
+            # decompress_module skips modules with no quantization_scheme (and may be absent), so decode them here.
             _dequantize_in_place_without_compressed_tensors(module)
     for name in _CT_QUANT_PARAMS:
         module._parameters.pop(name, None)
@@ -3840,8 +4035,8 @@ def _patch_peft_for_native_fp8(model):
     except Exception:
         return False
     for module in modules:
-        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
-            continue  # GGUF blocks, never fp8; their `weight` decodes the whole matrix
+        if getattr(type(module), "_unsloth_mxfp4_packed_linear", False):
+            continue  # Packed GGUF / MXFP4, never fp8; `weight` decodes the whole matrix
         weight = getattr(module, "weight", None)
         if (
             isinstance(weight, torch.Tensor)
@@ -3874,6 +4069,8 @@ def _patch_peft_adapter_dtype_for_fp8():
         device = None,
     ):
         base = self.get_base_layer()
+        if getattr(type(base), "_unsloth_mxfp4_packed_linear", False):
+            return move(self, adapter_name, device)
         weight = getattr(base, "weight", None)
         if not isinstance(weight, torch.Tensor) or weight.dtype not in _FP8_DTYPES:
             return move(self, adapter_name, device)

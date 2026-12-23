@@ -300,5 +300,102 @@ def test_input_switch_reads_aria_checked(form):
     assert page.locator("input").get_attribute("aria-checked") == "false"
 
 
+MODEL_EDITOR = """
+<div id="ed" contenteditable="true" role="textbox" aria-label="Message"></div>
+<script>{
+  const ed = document.getElementById("ed");
+  window.model = %s;
+  const render = (at) => {
+    ed.textContent = window.model;
+    if (at === undefined || !ed.firstChild) return;
+    getSelection().collapse(ed.firstChild, at);
+  };
+  const span = () => {
+    const range = getSelection().getRangeAt(0);
+    const before = range.cloneRange();
+    before.selectNodeContents(ed);
+    before.setEnd(range.startContainer, range.startOffset);
+    const from = before.toString().length;
+    return [from, from + range.toString().length];
+  };
+  ed.addEventListener("beforeinput", (event) => {
+    event.preventDefault();
+    let [from, to] = span();
+    if (from === to && event.inputType === "deleteContentBackward") from = Math.max(0, from - 1);
+    const text = event.inputType === "insertParagraph" ? "\\n" : event.data ?? "";
+    window.model = window.model.slice(0, from) + text + window.model.slice(to);
+    render(from + text.length);
+  });
+  ed.addEventListener("input", () => render());
+  render();
+}</script>
+"""
+
+
+@pytest.mark.parametrize("start", ["", "Hello world"])
+def test_typing_into_a_rich_editor_reaches_its_model_once(form, start):
+    page, run, refs = form(MODEL_EDITOR % json.dumps(start))
+    model = lambda: page.evaluate("window.model")
+    for text in ["first", "second"]:
+        assert run("type", ref = refs["Message"], text = text)["ok"]
+        assert model() == text
+    assert run("press", key = "Backspace")["ok"]
+    assert model() == "secon"
+    assert run("press", key = "Enter")["ok"]
+    assert model() == "secon\n"
+    assert page.locator("#ed").text_content() == model()
+
+
+KEYCODE_EDITOR = """
+<div id="ed" contenteditable="true" role="textbox" aria-label="Message"></div>
+<script>{
+  const ed = document.getElementById("ed");
+  window.model = %s;
+  const render = () => (ed.textContent = window.model);
+  ed.addEventListener("textInput", (event) => {
+    event.preventDefault();
+    window.model = event.data;
+    render();
+  });
+  ed.addEventListener("keydown", (event) => {
+    if (event.keyCode !== 8 && event.keyCode !== 13) return;
+    event.preventDefault();
+    window.model = event.keyCode === 8 ? window.model.slice(0, -1) : window.model + "\\n";
+    render();
+  });
+  ed.addEventListener("input", render);
+  render();
+}</script>
+"""
+
+
+@pytest.mark.parametrize("start", ["", "Hello world"])
+def test_typing_into_a_textinput_editor_reaches_its_model_once(form, start):
+    page, run, refs = form(KEYCODE_EDITOR % json.dumps(start))
+    model = lambda: page.evaluate("window.model")
+    for text in ["first", "second"]:
+        assert run("type", ref = refs["Message"], text = text)["ok"]
+        assert model() == text
+    assert run("press", key = "Backspace")["ok"]
+    assert run("press", key = "Enter")["ok"]
+    assert model() == "secon\n"
+
+
+@pytest.mark.parametrize("start", ["", "Hello world"])
+def test_typing_into_a_contenteditable_fires_one_edit(form, start):
+    page, run, refs = form(
+        f'<div id="ed" contenteditable="true" aria-label="Notes">{start}</div>'
+        "<script>window.events = [];"
+        "for (const name of ['beforeinput', 'input']) document.getElementById('ed')"
+        ".addEventListener(name, (e) => window.events.push(`${e.type} ${e.inputType} ${e.data}`));</script>"
+    )
+    assert run("type", ref = refs["Notes"], text = "first")["ok"]
+    assert page.locator("#ed").inner_text() == "first"
+    assert page.evaluate("window.events") == [
+        "beforeinput insertText first",
+        "input insertText first",
+    ]
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "--confcutdir", str(Path(__file__).parent)]))

@@ -12,6 +12,7 @@ import {
   normalizeCustomReasoningConfig,
 } from "../custom-reasoning";
 import {
+  CLAUDE_AGENT_PROVIDER_TYPE,
   type ExternalProviderConfig,
   getExternalProviderApiKey,
   isCustomProviderType,
@@ -245,6 +246,7 @@ export function resolveExternalRouting(
   const keyOptional =
     Boolean(provider.hasApiKey) ||
     provider.authKind === "chatgpt_oauth" ||
+    provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE ||
     isCustomProviderType(provider.providerType) ||
     (provider.providerType === "gemini" &&
       isGeminiCustomOpenAICompatBase(provider.baseUrl));
@@ -359,6 +361,7 @@ type TitleReasoningFields = Pick<
 function titleReasoningCaps(connection: ResolvedExternalConnection) {
   const { provider, modelId } = connection;
   return getExternalReasoningCapabilities(provider.providerType, modelId, {
+    id: provider.id,
     isReasoningProvider: provider.isReasoningModel === true,
     baseUrl: provider.baseUrl ?? null,
     apiType: provider.apiType,
@@ -540,6 +543,29 @@ export async function buildTitleRequest(
   systemPrompt: string = TITLE_SYSTEM_PROMPT,
 ): Promise<OpenAIChatCompletionsRequest | null> {
   const routing = resolveExternalRouting(checkpoint);
+  // Each request starts a whole Claude Code process, so its chats take the local title.
+  if (
+    routing.kind === "external" &&
+    routing.provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE
+  ) {
+    return null;
+  }
+  const request = await buildShortRequest(checkpoint, prompt, systemPrompt);
+  if (request && routing.kind === "local") request.unsloth_background = true;
+  // Custom instructions may ask for longer titles than the built-in prompts do.
+  if (request && systemPrompt !== TITLE_SYSTEM_PROMPT && systemPrompt !== TITLE_REFRESH_SYSTEM_PROMPT) {
+    request.max_tokens = Math.max(request.max_tokens ?? 0, 96);
+  }
+  return request;
+}
+
+/** A short, tool-free completion request; Translate uses it for every connection. */
+export async function buildShortRequest(
+  checkpoint: string,
+  prompt: string,
+  systemPrompt: string = TITLE_SYSTEM_PROMPT,
+): Promise<OpenAIChatCompletionsRequest | null> {
+  const routing = resolveExternalRouting(checkpoint);
   if (routing.kind === "unavailable") return null;
 
   // The backend forwards sampling fields verbatim, so gate them as the chat request does.
@@ -553,8 +579,6 @@ export async function buildTitleRequest(
         )
       : null;
   const local = routing.kind === "local";
-  const customPrompt =
-    systemPrompt !== TITLE_SYSTEM_PROMPT && systemPrompt !== TITLE_REFRESH_SYSTEM_PROMPT;
 
   return {
     model: checkpoint,
@@ -562,7 +586,7 @@ export async function buildTitleRequest(
     stream: true,
     ...(local || caps?.temperature !== false ? { temperature: 0.2 } : {}),
     ...(local || caps?.topP !== false ? { top_p: 0.9 } : {}),
-    max_tokens: Math.max(routing.kind === "external" ? titleMaxTokens(routing) : 24, customPrompt ? 96 : 0),
+    max_tokens: routing.kind === "external" ? titleMaxTokens(routing) : 24,
     ...(local || caps?.topK ? { top_k: 20 } : {}),
     ...(local || caps?.repetitionPenalty ? { repetition_penalty: 1.0 } : {}),
     ...(routing.kind === "external"
@@ -629,7 +653,7 @@ export async function requestTitle(
 
 /** Clean generated text while preserving custom formatting when requested. */
 export function normalizeTitle(raw: string, preserveFormatting = false): string | null {
-  let title = raw.split(/\r?\n/, 1)[0] ?? "";
+  let title = raw.trimStart().split(/\r?\n/, 1)[0] ?? "";
   title = title.replace(/^\s*title\s*:\s*/i, "");
   // Apply the original echo check to both default and custom formatting.
   const plainTitle = title

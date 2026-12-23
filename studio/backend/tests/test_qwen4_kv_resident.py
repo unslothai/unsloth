@@ -254,3 +254,112 @@ def test_window_plan_exclusions(kw, monkeypatch):
 def test_window_default_on_with_kill_switch(value, on):
     env = {} if value is None else {lc._QWEN4_WINDOW_CTX_ENV: value}
     assert lc._qwen4_window_ctx_enabled(env) is on
+
+
+_PLAIN = [
+    "--parallel",
+    "1",
+    "--flash-attn",
+    "on",
+    "-c",
+    "32768",
+    "--load-mode",
+    "none",
+    "--moe-cache-mib",
+    "auto",
+    "--fit",
+    "on",
+    "--fit-target",
+    "512",
+    "--ubatch-size",
+    "1024",
+    "--spec-type",
+    "none",
+]
+
+
+def _plain_ok(
+    cmd = _PLAIN,
+    env = None,
+    **kw,
+):
+    args = dict(
+        model_path = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        free_mib = 7800,
+        total_mib = 8192,
+        available_mib = 85 * 1024,
+        peak_bytes = 41 * 1024**3,
+    )
+    args.update(kw)
+    return lc._qwen4_plain_window_ok(cmd = cmd, env = env or {}, **args)
+
+
+def test_plain_window_admission():
+    assert _plain_ok()
+    assert _plain_ok(free_mib = 9928, total_mib = 10240)
+    assert _plain_ok(
+        cmd = [*_PLAIN, "--ubatch-size", "1536", "--cache-ram", "8192"],
+        free_mib = 9928,
+        total_mib = 10240,
+        available_mib = 60 * 1024,
+        peak_bytes = 27 * 1024**3,
+    )
+    assert lc._qwen4_window_device_bytes(lc._QWEN4_PLAIN_WINDOW_CELLS) == 640 * 1024**2
+    assert lc._QWEN4_PLAIN_WINDOW_HOST == 1360 * 1024**2
+    assert not _plain_ok(cmd = [*_PLAIN, "--cache-type-k", "q8_0"])
+    assert not _plain_ok(cmd = [*_PLAIN, "--moe-cache-cpu-share", "0.25"])
+    assert not _plain_ok(cmd = [*_PLAIN, "--fit-target", "256"])
+    assert not _plain_ok(cmd = [*_PLAIN, "--ubatch-size", "512"])
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"free_mib": None},
+        {"free_mib": 7679},
+        {"total_mib": 10240},
+        {"total_mib": 12288, "free_mib": 12288},
+        {"available_mib": 47 * 1024, "peak_bytes": 20 * 1024**3},
+        {"peak_bytes": None},
+        {"peak_bytes": 42 * 1024**3},
+        {"model_path": "Qwen4-35B-A3B-UD-Q5_K_XL.gguf"},
+        {"model_path": "Qwen4-35B-A3B-UD-IQ3_XXS.gguf"},
+        {"env": {"UNSLOTH_QWEN4_PLAIN_WINDOW": "0"}},
+        {"env": {"UNSLOTH_QWEN4_PLAIN_WINDOW": "off"}},
+        {"env": {"UNSLOTH_KV_RESIDENT": "0"}},
+        {"env": {"UNSLOTH_QWEN4_WINDOW_CTX": "0"}},
+        {"env": {"LLAMA_ARG_CTX_SIZE": "32768"}},
+        {"env": {"LLAMA_KV_RESIDENT_SINK": "0"}},
+        {"env": {"GGML_CUDA_KV_RESIDENT": "0"}},
+    ],
+)
+def test_plain_window_rejects_unpriced_settings(kw):
+    assert not _plain_ok(**kw)
+
+
+def test_plain_window_rechecks_the_final_command():
+    assert _flags(_PLAIN) == []
+    assert _flags(_PLAIN, plain_window = True) == ["--kv-resident", "28672"]
+    assert _flags(_PLAIN, plain_window = True, pinned = False) == []
+    assert _flags(_PLAIN, plain_window = True, resident_share = 0.3) == []
+    assert _flags(_PLAIN, plain_window = True, supported = False) == []
+    assert _flags(_PLAIN, plain_window = True, single_gpu = False) == []
+    for extra in (["--spec-type", "draft-mtp"], ["--parallel", "2"], ["--kv-resident", "0"]):
+        assert _flags([*_PLAIN, *extra], plain_window = True) == []
+
+
+@pytest.mark.parametrize(
+    "value, on",
+    [
+        (None, True),
+        ("", True),
+        ("1", True),
+        ("0", False),
+        ("off", False),
+        ("false", False),
+        ("no", False),
+    ],
+)
+def test_plain_window_default_on_with_kill_switch(value, on):
+    env = {} if value is None else {lc._QWEN4_PLAIN_WINDOW_ENV: value}
+    assert lc._qwen4_plain_window_enabled(env) is on

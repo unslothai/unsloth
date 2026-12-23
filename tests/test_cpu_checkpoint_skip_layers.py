@@ -53,7 +53,8 @@ def run(m):
     return {"calls": calls, "lora_grads": grads, "lora_B_nonzero": moved}
 
 out = {"device_type": unsloth.DEVICE_TYPE}
-for keep in (0, 2, "max"):
+import os
+for keep in json.loads(os.environ.get("PROBE_KEEPS", '[0, 2, "max"]')):
     m = model()
     try:
         m = FastLanguageModel.get_peft_model(m, r = 4, target_modules = ["q_proj", "v_proj"],
@@ -73,8 +74,7 @@ def _zoo_has_cpu_backend():
     )
 
 
-@pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
-def test_checkpoint_skip_layers_on_the_cpu_route():
+def _run_probe(extra_env = None):
     torch = pytest.importorskip("torch")
     pytest.importorskip("transformers")
     pytest.importorskip("peft")
@@ -98,6 +98,7 @@ def test_checkpoint_skip_layers_on_the_cpu_route():
         )
     }
     env.update({"CUDA_VISIBLE_DEVICES": "", "UNSLOTH_FORCE_GPU_PATH": "1"})
+    env.update(extra_env or {})
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(_ROOT), env.get("PYTHONPATH")]))
     out = subprocess.run(
         [sys.executable, "-c", _PROBE], capture_output = True, text = True, env = env, timeout = 1200
@@ -111,6 +112,12 @@ def test_checkpoint_skip_layers_on_the_cpu_route():
         )
     assert probe is not None, out.stderr[-3000:]
     assert probe["device_type"] == "cpu"
+    return probe
+
+
+@pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
+def test_checkpoint_skip_layers_on_the_cpu_route():
+    probe = _run_probe()
     # Each value is {"calls": checkpoint replays per decoder layer, "lora_grads": LoRA tensors with a gradient}.
     expected = {"0": [1, 1, 1, 1], "2": [1, 0, 1, 0], "max": [0, 0, 0, 0]}
     for keep, calls in expected.items():
@@ -126,3 +133,34 @@ def test_checkpoint_skip_layers_on_the_cpu_route():
         assert (
             got["lora_B_nonzero"] == 8
         ), f"checkpoint_skip_layers = {keep}: {got['lora_B_nonzero']} of 8 lora_B grads"
+
+
+@pytest.mark.skipif(not _zoo_has_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
+@pytest.mark.parametrize(
+    "value, keep, calls",
+    [
+        (
+            "2",
+            0,
+            [1, 0, 1, 0],
+        ),  # keep = 0 counts as unset, so the env var applies
+        ("max", 0, [0, 0, 0, 0]),
+        ("0", 0, [1, 1, 1, 1]),
+        ("auto", 0, [1, 1, 1, 1]),
+        ("x", 0, [1, 1, 1, 1]),
+        ("max", 2, [1, 0, 1, 0]),
+    ],
+)
+def test_gc_keep_layers_env_on_the_cpu_route(value, keep, calls):
+    probe = _run_probe({"UNSLOTH_GC_KEEP_LAYERS": value, "PROBE_KEEPS": json.dumps([keep])})
+    got = probe[str(keep)]
+    assert isinstance(
+        got, dict
+    ), f"UNSLOTH_GC_KEEP_LAYERS = {value}, checkpoint_skip_layers = {keep}: {got}"
+    assert got["calls"] == calls, (
+        f"UNSLOTH_GC_KEEP_LAYERS = {value}, checkpoint_skip_layers = {keep}: replays {got['calls']}, "
+        f"expected {calls}"
+    )
+    assert (
+        got["lora_B_nonzero"] == 8
+    ), f"UNSLOTH_GC_KEEP_LAYERS = {value}: {got['lora_B_nonzero']} of 8 lora_B grads"

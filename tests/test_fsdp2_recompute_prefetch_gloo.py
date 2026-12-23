@@ -104,6 +104,14 @@ def _worker(rank, world, port, out, path):
         dist.destroy_process_group()
 
 
+def _recompute_runs_module_hooks():
+    """transformers < 5.23 checkpoints a decoder layer's __call__, so the recompute re-runs its FSDP hooks; 5.23
+    wraps each subclass's forward (__init_subclass__) instead. Not read from __call__: unsloth_zoo, imported by
+    this process's conftest but not by the ranks, replaces GradientCheckpointingLayer.__call__."""
+    from transformers.modeling_layers import GradientCheckpointingLayer
+    return "__init_subclass__" not in GradientCheckpointingLayer.__dict__
+
+
 def test_recompute_does_not_refire_forward_prefetch(tmp_path):
     pytest.importorskip("transformers")
     path = str(tmp_path / "recompute_prefetch.pt")
@@ -121,7 +129,7 @@ def test_recompute_does_not_refire_forward_prefetch(tmp_path):
             head["per_step"],
         )
         assert base["fits"] and base["prefetch"], base
-        if reentrant:
+        if reentrant and _recompute_runs_module_hooks():
             # Reentrant checkpointing runs forward under no_grad (no FSDP pre-backward hook), so
             # recompute prefetches the next block; kill switch reproduces it, default removes it.
             assert all(h < b for h, b in zip(head["per_step"], base["per_step"])), (
@@ -130,6 +138,8 @@ def test_recompute_does_not_refire_forward_prefetch(tmp_path):
             )
         else:
             # Non-reentrant: FSDP's pre-forward already returns early in PRE_BACKWARD; nothing to remove.
+            # transformers >= 5.23 checkpoints the layer's forward inside __call__, so FSDP's hooks stay
+            # outside the recompute and it prefetches nothing under either kind of checkpointing.
             assert head["per_step"] == base["per_step"], (base["per_step"], head["per_step"])
         assert base["grads"].keys() == head["grads"].keys() and base["grads"]
         for n in base["grads"]:

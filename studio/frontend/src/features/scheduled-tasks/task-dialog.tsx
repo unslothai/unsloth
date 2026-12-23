@@ -475,6 +475,7 @@ function effortMenu(
   }
   const { provider, modelId } = connection;
   const caps = getExternalReasoningCapabilities(provider.providerType, modelId, {
+    id: provider.id,
     isReasoningProvider: provider.isReasoningModel === true,
     baseUrl: provider.baseUrl ?? null,
     apiType: provider.apiType,
@@ -581,12 +582,14 @@ export function TaskDialog({
   const mentionsSkills = /(^|\s)@[a-z0-9]/.test(prompt);
   const [mcpServerIds, setMcpServerIds] = useState(task?.mcpServerIds ?? []);
   const [mcpServers, setMcpServers] = useState<McpServerConfig[] | "error" | null>(null);
+  // A task may use a custom server switched off in chat; a managed integration needs its consent on.
+  const mcpUsable = (server: McpServerConfig) => server.is_enabled || !server.builtin_id;
   const mcpOptions = Array.isArray(mcpServers)
     ? mcpServers
-      .filter((server) => server.is_enabled || mcpServerIds.includes(server.id))
+      .filter((server) => mcpUsable(server) || mcpServerIds.includes(server.id))
       .map((server) => ({
         id: server.id,
-        label: server.is_enabled
+        label: mcpUsable(server)
           ? server.display_name
           : t("scheduledTasks.form.mcpServerUnavailable", { name: server.display_name }),
       }))

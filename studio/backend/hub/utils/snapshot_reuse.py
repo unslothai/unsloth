@@ -55,7 +55,15 @@ def digest_kind(digest: Optional[str]) -> Optional[str]:
     return None
 
 
-def file_digest(path: Path, kind: str) -> str:
+class HashCancelled(OSError):
+    """An OSError so ``cached_file_digest`` reports no digest and caches nothing."""
+
+
+def file_digest(
+    path: Path,
+    kind: str,
+    cancel: Optional[Callable[[], bool]] = None,
+) -> str:
     if kind == "sha256":
         h = hashlib.sha256()
     elif kind == "git-sha1":
@@ -68,6 +76,8 @@ def file_digest(path: Path, kind: str) -> str:
             chunk = f.read(_HASH_CHUNK)
             if not chunk:
                 break
+            if cancel is not None and cancel():
+                raise HashCancelled(path)
             h.update(chunk)
     return h.hexdigest()
 
@@ -139,6 +149,7 @@ def cached_file_digest(
     compute: bool = True,
     learned: Optional[dict] = None,
     persisted: Optional[Callable[[], Mapping[str, str]]] = None,
+    cancel: Optional[Callable[[], bool]] = None,
 ) -> tuple[Optional[str], int]:
     """(digest, bytes hashed). Stat metadata cannot prove unchanged bytes, so the persisted cache only serves ``compute=False`` estimates."""
     try:
@@ -150,7 +161,7 @@ def cached_file_digest(
         cached = (persisted or _load_digest_cache)().get(key)
         return (cached, 0) if isinstance(cached, str) and digest_kind(cached) == kind else (None, 0)
     try:
-        digest = file_digest(path, kind)
+        digest = file_digest(path, kind, cancel)
         after = os.stat(path)
     except OSError:
         return None, 0
@@ -246,6 +257,7 @@ def find_reusable_copies(
     *,
     remote_digests: Optional[RemoteDigests] = None,
     allow_hashing: bool = True,
+    cancel: Optional[Callable[[], bool]] = None,
 ) -> tuple[dict[str, Path], int]:
     snapshots = _other_snapshots(repo_dir, commit_hash)
     if not snapshots:
@@ -290,12 +302,15 @@ def find_reusable_copies(
             continue
         kind = digest_kind(expected[path][1])
         for candidate in found:
+            if cancel is not None and cancel():
+                break
             local, spent = cached_file_digest(
                 candidate,
                 kind,
                 compute = allow_hashing,
                 learned = learned,
                 persisted = persisted,
+                cancel = cancel,
             )
             hashed += spent
             if local == expected[path][1]:
@@ -367,6 +382,7 @@ def reuse_unchanged_snapshot_files(
     remote_digests: Optional[RemoteDigests] = None,
     allow_hashing: bool = True,
     protected_blob_hashes: frozenset[str] = frozenset(),
+    cancel: Optional[Callable[[], bool]] = None,
 ) -> ReuseResult:
     """Never raises: anything it cannot prove is left for the normal download."""
     try:
@@ -399,7 +415,10 @@ def reuse_unchanged_snapshot_files(
             pending,
             remote_digests = remote_digests,
             allow_hashing = allow_hashing,
+            cancel = cancel,
         )
+        if cancel is not None and cancel():
+            return ReuseResult()
         reused, linked, copied, reused_bytes = [], 0, 0, 0
         from hub.utils.hf_cache_state import blob_download_lock_held
 

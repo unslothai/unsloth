@@ -10,6 +10,7 @@ from models.inference import ChatCompletionRequest, ChatMessage
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_STUDIO_MEMORY_MAX_BYTES", raising = False)
     path = tmp_path / "memory.db"
 
     def connect(*args, **kwargs):
@@ -28,11 +29,17 @@ def db(tmp_path, monkeypatch):
     )
     threads = {"chat": {"projectId": None}, "project-chat": {"projectId": "p"}}
     monkeypatch.setattr(memory.studio_db, "get_chat_thread", lambda key: threads.get(key))
+    modes = {"p": "default"}
+    monkeypatch.setattr(
+        memory.studio_db,
+        "get_chat_project",
+        lambda key: {"id": key, "memoryMode": modes[key]} if key in modes else None,
+    )
     conn = connect()
     conn.execute("INSERT INTO chat_projects(id) VALUES ('p')")
     conn.commit()
     conn.close()
-    return settings, connect
+    return settings, connect, modes
 
 
 def _write(
@@ -49,11 +56,35 @@ def test_store_saves_corrects_forgets_and_refuses_unsafe_writes(db):
     with pytest.raises(ValueError, match = "changed"):
         memory.update(None, "language", "Rust", 0)
     with pytest.raises(ValueError, match = "full"):
-        memory.update(None, "large", "x" * 2048, 1)
+        memory.update(None, "large", "x" * memory.DEFAULT_MAX_BYTES, 1)
     assert memory.update(None, "language", "Rust", 1) == 2
     assert memory.read()["entries"]["language"]["value"] == "Rust"
     memory.update(None, "language", None, 2)
     assert memory.read()["entries"] == {}
+
+
+def test_cap_is_configurable_and_an_oversized_store_can_still_shrink(db, monkeypatch):
+    env = "UNSLOTH_STUDIO_MEMORY_MAX_BYTES"
+    revision = 0
+    for i in range(20):
+        revision = memory.update(None, f"fact_{i}", "x" * 200, revision)
+    assert memory.read()["max_bytes"] == 16384
+    monkeypatch.setenv(env, "2048")
+    block = memory.read()
+    assert block["used_bytes"] > block["max_bytes"] == 2048
+    with pytest.raises(ValueError, match = "full"):
+        memory.update(None, "one_more", "x", revision)
+    revision = memory.update(None, "fact_0", "shorter", revision)
+    memory.update(None, "fact_1", None, revision)
+    assert len(memory.read()["entries"]) == 19
+    for value, expected in (
+        ("65536", 65536),
+        ("9999999999", 1024 * 1024),
+        ("0", 16384),
+        ("", 16384),
+    ):
+        monkeypatch.setenv(env, value)
+        assert memory.read()["max_bytes"] == expected
 
 
 def test_project_memory_is_scoped_and_dies_with_its_project(db):
@@ -187,6 +218,62 @@ def test_context_is_injected_bounded_and_never_slices_facts(db):
     )
     memory.apply_to_request(payload)
     assert payload.messages[0].role == "system" and "語" in payload.messages[0].content
+
+
+def test_omitted_memory_lookup(db):
+    from routes import inference as inf
+
+    memory.update(None, "release_codename", "RAVEN", 0)
+    memory.update(None, "codename_archive", "OLD", 1)
+    memory.update(None, "editor", "Neovim", 2)
+    payload = ChatCompletionRequest(
+        model = "probe", thread_id = "chat", messages = [{"role": "user", "content": "Codename?"}]
+    )
+    memory.apply_to_request(payload, 2048)
+    assert "RAVEN" not in payload.messages[0].content
+    tools = memory.offer("chat")
+    args = {"scope": "personal", "lookup": "release codename"}
+    assert "RAVEN" in memory.execute(args, "chat")
+    assert "RAVEN" in memory.execute({**args, "lookup": "personal.release_codename"}, "chat")
+    assert "lookup" in tools[0]["function"]["parameters"]["properties"]
+    assert "lookup" in inf._build_tool_action_nudge(tools = tools, model_name = "test")
+    assert "RAVEN" in memory.execute({**args, "lookup": "raven"}, "chat")
+    matches = memory.execute({**args, "lookup": "codename"}, "chat")
+    assert "release_codename" in matches and "RAVEN" not in matches
+    assert memory.execute({**args, "value": None, "key": "editor"}, "chat").startswith("Error:")
+    assert memory.read()["revision"] == 3
+    memory.update(None, "release_codename", "NEW", 3)
+    assert memory.execute(args, "chat").startswith("Error:")
+    memory.apply_to_request(payload, 8192)
+    assert "lookup" not in memory.offer("chat")[0]["function"]["parameters"]["properties"]
+    assert memory.execute(args, "chat").startswith("Error:")
+
+
+def test_lookup_tracks_live_memory_permissions(db):
+    memory.update(None, "editor", "Neovim", 0)
+    memory.update("p", "editor", "Vim", 0)
+    memory.context("project-chat", 16)
+    memory.offer("project-chat")
+    args = {"scope": "project", "lookup": "editor"}
+    assert "Vim" in memory.execute(args, "project-chat")
+    assert memory.execute(args, "chat").startswith("Error:")
+    db[2]["p"] = "project_only"
+    assert memory.execute({**args, "scope": "personal"}, "project-chat").startswith("Error:")
+    db[0]["learned_memory_enabled"] = False
+    assert memory.execute(args, "project-chat").startswith("Error:")
+    assert memory.offer("project-chat") == []
+
+
+def test_short_facts_fit_small_windows(db):
+    memory.offer("project-chat")
+    assert _write("style", "Metric", "project-chat").startswith("Memory updated")
+    result = memory.execute(
+        {"scope": "project", "key": "version", "value": "RAVEN"}, "project-chat"
+    )
+    assert result.startswith("Memory updated")
+    block = memory.context("project-chat", 2048)
+    assert len(block["text"].encode()) <= 128
+    assert [fact["value"] for fact in block["facts"]] == ["Metric", "RAVEN"]
 
 
 def test_context_reports_selected_facts_and_attribution_for_omitted_facts(db):
@@ -459,6 +546,13 @@ _LM_STUDIO = {
 _OLLAMA = {"/api/ps": {"models": [{"name": "m:latest", "context_length": 32768}]}}
 _OLLAMA_8K = {"/api/ps": {"models": [{"name": "m:latest", "context_length": 8192}]}}
 _SILENT = {"/v1/models": {"data": [{"id": "m", "owned_by": "someone"}]}}
+_REMOTE_UNSLOTH_8K = {
+    "/v1/models": {
+        "data": [
+            {"id": "m", "loaded": True, "context_length": 8192, "native_context_length": 131072}
+        ]
+    }
+}
 
 
 @pytest.mark.parametrize(
@@ -473,6 +567,7 @@ _SILENT = {"/v1/models": {"data": [{"id": "m", "owned_by": "someone"}]}}
         ("custom", _LM_STUDIO, False, 32768, None, None),
         ("ollama", _OLLAMA, True, 24576, None, None),
         ("ollama", _OLLAMA_8K, True, 6144, 98304, 131072),
+        ("unsloth_studio", _REMOTE_UNSLOTH_8K, True, 6144, 98304, 131072),
         ("llama_cpp", _SILENT, False, 4096, None, None),
         ("custom", _SILENT, False, 4096, None, None),
         ("unsloth_studio", _SILENT, False, 4096, None, None),
@@ -672,6 +767,58 @@ def test_offered_memory_scopes_follow_the_chat_without_mutating_other_offers(db)
     assert "stack" not in memory.read()["entries"]
 
 
+def test_project_only_memory_keeps_personal_facts_out_both_ways(db):
+    db[2]["p"] = "project_only"
+    memory.update(None, "editor", "You prefer Neovim.", 0)
+    memory.update("p", "stack", "This project uses Kotlin.", 0)
+    assert "Neovim" in memory.context("chat", 16384)["text"]
+    block = memory.context("project-chat", 16384)
+    assert block["status"] == "enabled"
+    assert "Kotlin" in block["text"] and "Neovim" not in block["text"]
+    function = memory.offer("project-chat")[0]["function"]
+    assert function["parameters"]["properties"]["scope"]["enum"] == ["project"]
+    assert "project-only" in function["description"]
+    assert "personal" not in function["parameters"]["properties"]["scope"]["description"]
+    assert memory.execute(
+        {"scope": "personal", "key": "editor", "value": "You prefer Helix."}, "project-chat"
+    ).startswith("Error:")
+    assert memory.read()["entries"]["editor"]["value"] == "You prefer Neovim."
+    assert memory.execute(
+        {"scope": "project", "key": "editor", "value": "You prefer Helix here."}, "project-chat"
+    ).startswith("Memory updated:")
+    # Switched to default mid-reply: the reply read no personal memory, so it cannot write it.
+    db[2]["p"] = "default"
+    assert memory.execute(
+        {"scope": "personal", "key": "editor", "value": "You prefer Helix."}, "project-chat"
+    ).startswith("Error:")
+    assert memory.read()["entries"]["editor"]["value"] == "You prefer Neovim."
+    # And the reverse: a reply that started in default cannot write personal once project-only.
+    memory.context("project-chat", 16384)
+    db[2]["p"] = "project_only"
+    assert memory.execute(
+        {"scope": "personal", "key": "editor", "value": "You prefer Helix."}, "project-chat"
+    ).startswith("Error:")
+    assert memory.read()["entries"]["editor"]["value"] == "You prefer Neovim."
+
+
+def test_project_memory_off_drops_memory_and_the_tool_for_its_chats_only(db):
+    memory.update(None, "editor", "You prefer Neovim.", 0)
+    memory.update("p", "stack", "This project uses Kotlin.", 0)
+    memory.offer("project-chat")
+    db[2]["p"] = "off"
+    assert memory.execute(
+        {"scope": "project", "key": "stack", "value": "This project uses Go."}, "project-chat"
+    ).startswith("Error:")
+    assert memory.context("project-chat", 16384) == dict(
+        text = "", omitted = 0, status = "project_disabled", facts = [], saved_here = []
+    )
+    assert memory.offer("project-chat") == []
+    assert memory.read("p")["entries"]["stack"]["value"] == "This project uses Kotlin."
+    assert "Neovim" in memory.context("chat", 16384)["text"]
+    db[2]["p"] = "default"
+    assert "Kotlin" in memory.context("project-chat", 16384)["text"]
+
+
 @pytest.mark.parametrize("enable_tools", [None, False])
 def test_memory_only_chat_falls_through_without_a_managed_tool_parser(
     db, monkeypatch, enable_tools
@@ -790,3 +937,17 @@ def test_explicit_memory_scope_takes_priority(db):
     description = memory.offer("project-chat")[0]["function"]["description"]
     assert "If the user names a scope" in description
     assert "are personal, even in a project chat" in description
+
+
+def test_settings_report_the_project_memory_mode_of_a_chat_or_project(db):
+    from routes.settings import get_learned_memory
+
+    db[2]["p"] = "off"
+    db[2]["q"] = "project_only"
+    assert get_learned_memory(None, "project-chat", "u")["project_mode"] == "off"
+    assert get_learned_memory("p", None, "u")["project_mode"] == "off"
+    assert get_learned_memory("q", None, "u")["project_mode"] == "project_only"
+    assert get_learned_memory(None, "chat", "u")["project_mode"] == "default"
+    # The chat's own project, not the one whose memories Settings is showing.
+    assert get_learned_memory("q", "project-chat", "u")["project_mode"] == "off"
+    assert get_learned_memory("q", "chat", "u")["project_mode"] == "default"

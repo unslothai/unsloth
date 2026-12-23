@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Install Microsoft's pinned MXC runtime for Studio on Windows: 1.2.0, or 1.0.1 without BaseContainer."""
+"""Install Microsoft's pinned MXC runtime for Studio on Windows: the one release this Windows runs, chosen from its OS facts (1.3.0 with the built-in container, else 1.0.1)."""
 
 from __future__ import annotations
 
@@ -263,28 +263,56 @@ class KeptCurrentRuntime(Exception):
     """No verdict on the primary candidate, so the working runtime already installed stays."""
 
 
-def _require_builtin_container(root: Path, *, install_dir: Path | None = None) -> None:
-    """Raise NoBuiltinContainer when the primary pin at ``root`` reports another tier, or none.
+def _require_builtin_container(
+    root: Path,
+    *,
+    install_dir: Path | None = None,
+    pin: mxc_runtime.MxcPin | None = None,
+) -> None:
+    """Raise NoBuiltinContainer when ``pin`` (default: the primary) at ``root`` reports another tier, or none.
 
-    No verdict never demotes; it keeps a working 1.0.1 at ``install_dir`` instead of replacing it unproven.
+    No verdict never demotes; it keeps another approved runtime at ``install_dir`` instead of replacing it unproven.
     """
+    pin = pin or mxc_runtime.PRIMARY_PIN
     try:
-        tier = mxc_runtime.probe_tier(root, pin = mxc_runtime.PRIMARY_PIN)
+        tier = mxc_runtime.probe_tier(root, pin = pin)
     except (mxc_runtime.MxcRuntimeUnavailable, OSError, subprocess.SubprocessError) as exc:
-        problem = f"MXC {mxc_runtime.PRIMARY_PIN.version} could not be probed: {exc}"
+        problem = f"MXC {pin.version} could not be probed: {exc}"
     else:
         if tier != "base-container":
             raise NoBuiltinContainer(tier)
         return
-    if (
-        install_dir is not None
-        and root != install_dir
-        and _already_installed(install_dir, mxc_runtime.LEGACY_PIN)
-    ):
-        raise KeptCurrentRuntime(
-            f"{problem}; kept the installed MXC {mxc_runtime.LEGACY_PIN.version}, the next install tries again"
-        )
+    if install_dir is not None and root != install_dir:
+        for kept in mxc_runtime.PINS:
+            if kept is not pin and _already_installed(install_dir, kept):
+                raise KeptCurrentRuntime(
+                    f"{problem}; kept the installed MXC {kept.version}, the next install tries again"
+                )
     print(f"[mxc-prebuilt] {problem}; installing it", file = sys.stderr)
+
+
+def _install_selected(
+    install_dir: Path, pin: mxc_runtime.MxcPin
+) -> tuple[bool, mxc_runtime.MxcPin]:
+    """Install the one BaseContainer ``pin`` the selector chose, qualified by its own `wxc-exec --probe`.
+
+    Only when that probe reports another tier does it fall back one step, to MXC 1.0.1 (AppContainer +
+    DACL), and record that for this Windows release. The BaseContainer pins share one OS requirement,
+    so no older one is tried. (changed, installed pin)."""
+    qualify = functools.partial(_require_builtin_container, install_dir = install_dir, pin = pin)
+    try:
+        return install_mxc_release(install_dir, pin, qualify = qualify), pin
+    except NoBuiltinContainer as exc:
+        failure = exc
+    legacy = mxc_runtime.LEGACY_PIN
+    print(
+        f"[mxc-prebuilt] this Windows cannot run MXC {pin.version} ({failure}); "
+        f"installing MXC {legacy.version} for the fallback sandbox"
+    )
+    changed = install_mxc_release(install_dir, legacy)
+    # Only once a runtime is in place: a failed fallback asks the newest pin again next time.
+    mxc_runtime.record_probe_demotion(f"MXC {pin.version} {failure}")
+    return changed, legacy
 
 
 def install_mxc_release(
@@ -505,6 +533,20 @@ def prepare_host(install_dir: Path) -> tuple[str, ...]:
         steps = mxc_runtime.HOST_PREP_STEPS
     if not steps:
         return ()
+    if not _is_elevated() and not mxc_runtime.host_prep_uac_allowed():
+        command = subprocess.list2cmdline(
+            [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "--prepare-host",
+                "--install-dir",
+                str(install_dir),
+            ]
+        )
+        raise MxcInstallError(
+            f"wxc-host-prep {', '.join(steps)} needs administrator rights, and Unsloth does not open an "
+            f"administrator (UAC) prompt itself. Run this once in an administrator PowerShell: & {command}"
+        )
     with mxc_runtime.acquire_host_prep(package_root = install_dir) as lease:
         for step in steps:
             code = _run_host_prep(lease.info.path, step)
@@ -550,19 +592,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--install-dir is required")
     install_dir = args.install_dir.expanduser().resolve()
     try:
-        pin = mxc_runtime.target_pin()
-        auto = pin is mxc_runtime.PRIMARY_PIN and mxc_runtime.forced_pin() is None
-        qualify = functools.partial(_require_builtin_container, install_dir = install_dir)
-        try:
-            changed = install_mxc_release(install_dir, pin, qualify = qualify if auto else None)
-        except NoBuiltinContainer as exc:
-            print(
-                f"[mxc-prebuilt] this Windows has no built-in container for MXC {pin.version} "
-                f"({exc}); installing MXC {mxc_runtime.LEGACY_PIN.version} for the fallback sandbox"
-            )
-            changed = install_mxc_release(install_dir, mxc_runtime.LEGACY_PIN)
-            # Only once 1.0.1 is in place: a failed fallback retries the whole choice next time.
-            mxc_runtime.record_probe_demotion(f"MXC {pin.version} {exc}")
+        pin, reason = mxc_runtime.selection()
+        print(f"[mxc-prebuilt] selected MXC {pin.version}: {reason}")
+        if pin in mxc_runtime.BASE_CONTAINER_PINS and mxc_runtime.forced_pin() is None:
+            changed, pin = _install_selected(install_dir, pin)
+        else:
+            changed = install_mxc_release(install_dir, pin)
     except KeptCurrentRuntime as exc:
         print(f"[mxc-prebuilt] {exc}")
         return 0
@@ -572,7 +607,7 @@ def main(argv: list[str] | None = None) -> int:
     except (MxcInstallError, mxc_runtime.MxcRuntimeUnavailable, OSError) as exc:
         print(f"[mxc-prebuilt] {exc}", file = sys.stderr)
         return 1
-    version = mxc_runtime.target_pin().version
+    version = pin.version
     print(
         f"[mxc-prebuilt] MXC {version} installed and validated"
         if changed

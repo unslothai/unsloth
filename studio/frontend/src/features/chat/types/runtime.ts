@@ -30,7 +30,6 @@ export interface InferenceParams {
   checkpoint: string;
   /** Only enable for repos you trust. */
   trustRemoteCode?: boolean;
-  /** Opus 4.6 / 4.7 only; 6x Opus pricing. */
   fastMode?: boolean;
   /** `null` leaves the backend to draw its own seed per request. */
   seed?: number | null;
@@ -109,6 +108,8 @@ export interface ChatModelSummary {
   hasAudioInput?: boolean;
   hasVideoInput?: boolean;
   speaks?: boolean;
+  /** MLX: hears several clips in its chat. */
+  chatAudio?: boolean;
 }
 
 export interface ChatLoraSummary {

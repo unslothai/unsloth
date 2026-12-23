@@ -29,6 +29,8 @@ on:
       # test_gguf_packed_parallel_gloo.py imports GGUF writers and reference blocks from these two.
       - 'tests/test_gguf_packed_lora.py'
       - 'tests/test_gguf_packed_moe_export.py'
+      # test_fsdp2_gguf_mixed_scale_modules_to_save_gloo.py imports the packed offload helpers from this one.
+      - 'tests/test_gguf_packed_offload_auto.py'
       - 'tests/_*.py'
       - 'tests/_shared/**'
       - 'tests/conftest.py'
@@ -57,6 +59,8 @@ on:
       # test_gguf_packed_parallel_gloo.py imports GGUF writers and reference blocks from these two.
       - 'tests/test_gguf_packed_lora.py'
       - 'tests/test_gguf_packed_moe_export.py'
+      # test_fsdp2_gguf_mixed_scale_modules_to_save_gloo.py imports the packed offload helpers from this one.
+      - 'tests/test_gguf_packed_offload_auto.py'
       - 'tests/_*.py'
       - 'tests/_shared/**'
       - 'tests/conftest.py'

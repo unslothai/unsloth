@@ -103,6 +103,37 @@ def test_a_paired_pick_drops_both_dense_experts_from_the_base_pull():
     assert "transformer_2/diffusion_pytorch_model-00001-of-00002.safetensors" in pipeline
 
 
+def test_gguf_inline_fetch_offers_header_reuse_to_both_experts(monkeypatch, tmp_path):
+    import core.inference.video as video
+
+    repo = "QuantStack/Wan2.2-T2V-A14B-GGUF"
+    revision = "b" * 40
+    info = types.SimpleNamespace(
+        sha = revision, siblings = [_sibling(GGUF_HIGH, 100), _sibling(GGUF_LOW, 100)]
+    )
+    monkeypatch.setattr("huggingface_hub.HfApi.model_info", lambda *a, **kw: info)
+    monkeypatch.setattr(video, "_assert_pick_is_not_speech", lambda *a, **kw: None)
+    monkeypatch.setattr(video, "hub_cache_dir", lambda: str(tmp_path))
+    pulls = []
+
+    def fetch(source, name, token, **kw):
+        pulls.append((source, name, kw["revision"], kw.get("gguf_header_delta")))
+        return str(tmp_path / name)
+
+    monkeypatch.setattr("utils.hf_xet_fallback.hf_hub_download_with_xet_fallback", fetch)
+    backend = VideoBackend()
+    monkeypatch.setattr(backend, "load_pipeline", lambda **kw: None)
+    backend._run_load(
+        repo_id = repo,
+        gguf_filename = GGUF_LOW,
+        model_kind = "gguf",
+        base_repo = str(tmp_path),
+        text_encoder_quant = "none",
+        _load_token = backend._load_token,
+    )
+    assert pulls == [(repo, name, revision, True) for name in (GGUF_LOW, GGUF_HIGH)]
+
+
 def _touch(path: Path) -> Path:
     path.parent.mkdir(parents = True, exist_ok = True)
     path.write_bytes(b"\0")

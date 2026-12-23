@@ -88,6 +88,7 @@ export interface CachedModelRepo {
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
+  audio_workflows?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -127,6 +128,7 @@ export interface LocalModelInfo {
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
+  audio_workflows?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -230,6 +232,7 @@ export interface EngramTableDetail {
   filename: string;
   size_bytes: number;
   downloaded: boolean;
+  deletable?: boolean;
 }
 
 export interface GgufVariantsResponse {
@@ -311,6 +314,21 @@ export async function listCachedGguf(
   hfToken?: string | null,
 ): Promise<CachedGgufRepo[]> {
   return (await fetchCachedGgufInventory(hfToken)).cached;
+}
+
+export interface CachedLoraAdapter {
+  repo_id: string;
+  filename: string;
+  /** Path on the server, as llama-server's --lora takes it. */
+  path: string;
+}
+
+export async function listCachedLoraAdapters(): Promise<CachedLoraAdapter[]> {
+  const response = await withHubTimeout(INVENTORY_TIMEOUT_MS, (signal) =>
+    authFetch("/api/hub/cached-lora-adapters", { signal }),
+  );
+  return (await parseJsonOrThrow<{ adapters: CachedLoraAdapter[] }>(response))
+    .adapters;
 }
 
 export async function fetchCachedModelsInventory(
@@ -451,6 +469,23 @@ export async function deleteCachedModel(
     discardDeletedModelInventoryHints(repoId, variant);
     bumpInventoryVersion();
     notifyModelDeleted(repoId);
+  } finally {
+    invalidateGgufVariantsCache(repoId);
+  }
+}
+
+export async function deleteEngramTable(
+  repoId: string,
+  precision: string,
+): Promise<void> {
+  const response = await authFetch("/api/hub/engram-table", {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo_id: repoId, precision }),
+  });
+  try {
+    await throwIfNotOk(response, `Failed to delete the ${precision} Engram table`);
+    bumpInventoryVersion();
   } finally {
     invalidateGgufVariantsCache(repoId);
   }
