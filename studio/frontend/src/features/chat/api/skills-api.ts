@@ -43,6 +43,17 @@ export type SkillImportResult = {
   failed: { name: string; error: string }[];
 };
 
+export type SkillPreview = {
+  name: string;
+  description: string;
+  files: number;
+  scripts: number;
+  exists: boolean;
+  error: string | null;
+};
+
+export type SkillImportSource = File | string;
+
 type SkillsSnapshot = {
   skills: readonly SkillRecord[];
   loading: boolean;
@@ -264,26 +275,75 @@ export async function updateSkill(
   return updated;
 }
 
-export async function deleteSkill(name: string): Promise<void> {
+export async function deleteSkill(name: string, broken = false): Promise<void> {
   pinSkillsSwitch();
-  const response = await authFetch(`/api/skills/${encodeURIComponent(name)}`, {
+  const response = await authFetch(`/api/skills/${encodeURIComponent(name)}${broken ? "?broken=true" : ""}`, {
     method: "DELETE",
   });
   await parseResponse<unknown>(response);
   await skillsMutated();
 }
 
-export async function importSkills(file: File): Promise<SkillImportResult> {
+async function postSkillImport<T>(
+  source: SkillImportSource,
+  options: { names?: readonly string[]; replace?: boolean; preview?: boolean },
+): Promise<T> {
+  if (typeof source === "string") {
+    const response = await authFetch("/api/skills/import/link", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: source, ...options }),
+    });
+    return parseResponse<T>(response);
+  }
+  return postSkillFile<T>(source, options);
+}
+
+async function postSkillFile<T>(
+  file: File,
+  options: { names?: readonly string[]; replace?: boolean; preview?: boolean },
+): Promise<T> {
   const form = new FormData();
   form.append("file", file);
+  for (const name of options.names ?? []) form.append("names", name);
+  if (options.replace) form.append("replace", "true");
+  if (options.preview) form.append("preview", "true");
   // No Content-Type: the browser sets the multipart boundary.
   const response = await authFetch("/api/skills/import", {
     method: "POST",
     body: form,
   });
-  const result = await parseResponse<SkillImportResult>(response);
+  return parseResponse<T>(response);
+}
+
+export async function previewSkills(source: SkillImportSource): Promise<SkillPreview[]> {
+  return (await postSkillImport<{ found: SkillPreview[] }>(source, { preview: true })).found;
+}
+
+export async function importSkills(
+  source: SkillImportSource,
+  names?: readonly string[],
+  replace = false,
+): Promise<SkillImportResult> {
+  const result = await postSkillImport<SkillImportResult>(source, { names, replace });
   await skillsMutated();
   return result;
+}
+
+export async function getSkillSource(name: string): Promise<{ content: string; path: string }> {
+  const response = await authFetch(`/api/skills/${encodeURIComponent(name)}/source`);
+  return parseResponse(response);
+}
+
+export async function saveSkillSource(name: string, content: string): Promise<SkillRecord> {
+  const response = await authFetch(`/api/skills/${encodeURIComponent(name)}/source`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content }),
+  });
+  const saved = await parseResponse<SkillRecord>(response);
+  await skillsMutated();
+  return saved;
 }
 
 export async function exportSkill(name: string): Promise<Blob> {

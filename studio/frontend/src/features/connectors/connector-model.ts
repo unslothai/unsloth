@@ -32,6 +32,29 @@ export function isRemoteServer(server: McpServerConfig): boolean {
   return /^https?:\/\//i.test(server.url.trim());
 }
 
+export function isLocalServer(server: McpServerConfig): boolean {
+  return !server.builtin_id && !isRemoteServer(server) && !normalizeMcpUrl(server.url).startsWith("studio:");
+}
+
+/** Every app the user added; the built-in ones have rows of their own. */
+export function isAddedServer(server: McpServerConfig): boolean {
+  return isRemoteServer(server) || isLocalServer(server);
+}
+
+export function serverLabel(server: McpServerConfig): string {
+  return isLocalServer(server) ? server.program ?? "" : serverHost(server.url);
+}
+
+export type ToolChoice = "allow" | "ask" | "off";
+
+/** What a tool does in a chat set to Approve for me. */
+export function toolChoice(server: McpServerConfig, tool: Pick<McpServerToolInfo, "name" | "changes">): ToolChoice {
+  if (server.disabled_tools?.includes(tool.name)) return "off";
+  const saved = server.tool_permissions ?? {};
+  const choice = saved[tool.name] ?? saved["*"] ?? "changes";
+  return choice === "changes" ? (tool.changes === false ? "allow" : "ask") : choice;
+}
+
 export function connectorForServer(
   server: McpServerConfig,
   catalog: readonly ConnectorEntry[],
@@ -63,11 +86,12 @@ export function signInKeyFor(
 export type ConnectorView =
   | { kind: "list" }
   | { kind: "connect"; entryId: string | null; editId?: string }
+  | { kind: "settings"; serverId: string }
   | { kind: "detail"; serverId: string; fromGoogle?: boolean }
   | { kind: "google" };
 
 export function sameConnectorView(a: ConnectorView, b: ConnectorView): boolean {
-  if (a.kind === "detail" && b.kind === "detail") return a.serverId === b.serverId;
+  if ((a.kind === "detail" || a.kind === "settings") && a.kind === b.kind) return a.serverId === b.serverId;
   if (a.kind === "connect" && b.kind === "connect") {
     return a.entryId === b.entryId && (a.editId ?? null) === (b.editId ?? null);
   }
@@ -120,7 +144,7 @@ export function matchesConnector(
 ): boolean {
   const haystack = [
     server.display_name,
-    serverHost(server.url),
+    serverLabel(server),
     entry && searchable(entry),
     entry?.category === "google" && "google workspace",
   ].filter(Boolean).join(" ").toLowerCase();

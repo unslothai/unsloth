@@ -644,17 +644,17 @@ const EXTERNAL_ROUTING_REFUSALS: Record<
   "connections-disabled": {
     title: "Connections are disabled.",
     description:
-      "Turn on Enable connections in Settings → Connections to use hosted models.",
+      "Turn on Enable connections in Settings → Model providers to use hosted models.",
     error: "Connections disabled.",
   },
   "connection-missing": {
     title: "Connection not found.",
-    description: "Open Settings → Connections and add it again.",
+    description: "Open Settings → Model providers and add it again.",
     error: "Connection not found.",
   },
   "missing-api-key": {
     title: "Missing API key for selected connection.",
-    description: "Open Settings → Connections and set the API key again.",
+    description: "Open Settings → Model providers and set the API key again.",
     error: "Missing connection API key.",
   },
 };

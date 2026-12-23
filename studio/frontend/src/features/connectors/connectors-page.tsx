@@ -71,22 +71,29 @@ import {
   connectorForServer,
   connectorEdits,
   connectorStatus,
-  isRemoteServer,
+  isAddedServer,
+  isLocalServer,
   matchesConnector,
   probeRequiresSignIn,
   sameConnectorView,
   setToolsEnabled,
-  serverHost,
+  serverLabel,
   signInKeyFor,
   tokenHeaders,
 } from "./connector-model";
 import { ConnectorRow } from "./connector-row";
+import { AddBox } from "./add-box";
+import { ServerForm } from "./server-form";
 import { LocalAppRow } from "./local-app-row";
 import { UNSLOTH_APP_ID } from "./connector-layout";
 import { EditorLogo } from "@/features/chat/editor-preview/editor-logo";
+import { ChatSkillsDialog, type SkillsDialogView, skillKey } from "@/features/chat/components/chat-skills-dialog";
+import { SkillsSection } from "@/features/chat/components/skills-section";
+import { McpOauthSignins } from "@/features/chat/mcp-oauth-signins";
 import {
   type EditorMcpId,
   type McpBuiltinConfig,
+  type McpPermission,
   listMcpBuiltins,
   updateBlenderMcp,
   updateEditorMcp,
@@ -118,7 +125,8 @@ function errorText(error: unknown): string {
 }
 
 function canAutoCheck(server: McpServerConfig, authState: Record<string, ConnectorAuthState>): boolean {
-  return server.is_enabled &&
+  // Checking a local server starts its program, which opening a page must not do.
+  return server.is_enabled && !isLocalServer(server) &&
     (!server.use_oauth || (server.oauth_flow === "web" && authState[server.id] === "signed_in"));
 }
 
@@ -153,6 +161,8 @@ function useConnectorRequests() {
   return { pending, begin, clear };
 }
 
+const signsIn = (item: LocalServer) => item.kind === "remote" && item.auth === "oauth";
+
 function LocalConnection({ item, adding, needsClient, onConnect }: {
   item: LocalServer;
   adding: boolean;
@@ -163,7 +173,8 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
   const [confirming, setConfirming] = useState(false);
   const [manual, setManual] = useState(false);
   const required = needsClient || Boolean(item.needs_secret);
-  const showClient = item.auth === "oauth" && (required || manual);
+  const oauth = signsIn(item);
+  const showClient = oauth && (required || manual);
   const [id, setId] = useState(item.client_id ?? "");
   const [secret, setSecret] = useState("");
   return (
@@ -176,7 +187,7 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
           setConfirming(true);
           return;
         }
-        if (item.auth === "oauth") onConnect(id.trim() || undefined, secret || undefined);
+        if (oauth) onConnect(id.trim() || undefined, secret || undefined);
         else onConnect();
         setSecret("");
       }}
@@ -186,14 +197,16 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
         <span className="truncate text-sm font-medium">
           {item.name}{item.provider_name && item.provider_name !== item.name && " · " + item.provider_name}
         </span>
-        <span className="truncate text-xs text-muted-foreground">{item.app} · {item.target}</span>
+        <span className="truncate text-xs text-muted-foreground">
+          {item.app} · {item.kind === "command" ? t("settings.connectors.runsHere", { program: item.target }) : item.target}
+        </span>
         {!item.replacement && (item.project || item.disabled) && (
           <span className="text-xs">
             {item.project ? "Project " + item.project : "Disabled in " + item.app} · Off in chat until enabled
           </span>
         )}
       </div>
-      {item.auth === "oauth" && !required && (
+      {oauth && !required && (
         <Button
           type="button" size="icon-sm" variant="ghost" disabled={adding}
           className="text-muted-foreground" aria-expanded={manual}
@@ -206,7 +219,7 @@ function LocalConnection({ item, adding, needsClient, onConnect }: {
       )}
       <Button type="submit" size="sm" variant="outline" className="h-8 px-3 text-xs" disabled={adding}>
         {adding && <Spinner className="size-3.5" />}
-        {item.replacement ? "Replace token" : item.auth === "oauth"
+        {item.replacement ? "Replace token" : oauth
           ? t("settings.connectors.signIn") : t("settings.connectors.connect")}
       </Button>
       {item.replacement && (
@@ -265,7 +278,16 @@ export function ConnectorsPage() {
   const [view, setView] = useState<View>({ kind: "list" });
   const [connectBusy, setConnectBusy] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{ name: string; url: string; clientId: string } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<McpServerConfig | null>(null);
+  const [skillsView, setSkillsView] = useState<SkillsDialogView | null>(null);
+  const adding = useConnectorsDeepLink((state) => state.add);
+  useEffect(() => {
+    if (!adding) return;
+    // Read once by the paste box, then cleared, or it would take the focus on every later visit.
+    const timer = window.setTimeout(() => useConnectorsDeepLink.setState({ add: false }), 500);
+    return () => window.clearTimeout(timer);
+  }, [adding]);
   const [tools, setTools] = useState<Record<string, McpServerToolInfo[] | null>>({});
   const { pending: toolsLoading, begin: beginListing, clear: clearListing } = useConnectorRequests();
   const newServers = useRef(new Map<string, string>());
@@ -358,8 +380,7 @@ export function ConnectorsPage() {
     listLocalServers()
       .then(({ servers, warnings }) => {
         if (!mounted.current || scanRevision.current !== scan) return;
-        const remote = servers.filter((row) => row.kind === "remote");
-        setLocal((old) => JSON.stringify(old) === JSON.stringify(remote) ? old : remote);
+        setLocal((old) => JSON.stringify(old) === JSON.stringify(servers) ? old : servers);
         setLocalWarnings((old) => JSON.stringify(old) === JSON.stringify(warnings) ? old : warnings);
       })
       .catch((error) => {
@@ -396,7 +417,7 @@ export function ConnectorsPage() {
     };
   }, [loadCatalog, loadLocal, reload]);
 
-  const listed = useMemo(() => servers.filter(isRemoteServer), [servers]);
+  const listed = useMemo(() => servers.filter(isAddedServer), [servers]);
   const entryFor = (server: McpServerConfig) => connectorForServer(server, catalog);
 
   useEffect(() => {
@@ -705,11 +726,17 @@ export function ConnectorsPage() {
 
   async function saveServer(
     server: McpServerConfig,
-    edits: { isEnabled?: boolean; tools?: McpServerToolInfo[]; enabled?: boolean },
+    edits: {
+      isEnabled?: boolean;
+      tools?: McpServerToolInfo[];
+      enabled?: boolean;
+      permissions?: Record<string, McpPermission>;
+    },
   ) {
     setServers((current) => current.map((row) => row.id !== server.id ? row : {
       ...row,
       is_enabled: edits.isEnabled ?? row.is_enabled,
+      tool_permissions: { ...row.tool_permissions, ...edits.permissions },
       disabled_tools: edits.tools
         ? setToolsEnabled(new Set(row.disabled_tools), edits.tools, Boolean(edits.enabled))
         : row.disabled_tools,
@@ -717,10 +744,11 @@ export function ConnectorsPage() {
     await withBusy(server.id, async () => {
       try {
         const names = edits.tools?.map((tool) => tool.name);
-        const change = names
-          ? edits.enabled ? { enableTools: names } : { disableTools: names }
-          : { isEnabled: edits.isEnabled };
-        applyServer(await updateMcpServer(server.id, change));
+        applyServer(await updateMcpServer(server.id, {
+          isEnabled: edits.isEnabled,
+          toolPermissions: edits.permissions,
+          ...(names ? (edits.enabled ? { enableTools: names } : { disableTools: names }) : {}),
+        }));
       } catch (error) {
         applyServer(server);
         throw error;
@@ -767,7 +795,7 @@ export function ConnectorsPage() {
       setLocal((current) => current.filter((row) => localKey(row) !== localKey(item)));
       return created;
     };
-    if (item.auth === "oauth") {
+    if (signsIn(item)) {
       beginSignIn(localKey(item), { kind: "list" }, {
         connectorId: item.connector_id ?? "custom",
         create: async () => {
@@ -1034,6 +1062,7 @@ export function ConnectorsPage() {
         key={`${view.entryId ?? "custom"}:${view.editId ?? ""}`}
         entry={entry}
         editing={editing}
+        draft={entry || editing ? null : draft}
         signIn={signIn.states[key]}
         busy={connectBusy}
         error={connectError ?? (signIn.states[key]?.status === "failed" ? signIn.states[key]?.error : null)}
@@ -1049,6 +1078,24 @@ export function ConnectorsPage() {
         onCancelSignIn={() => void signIn.cancel(key)}
       />
     );
+  } else if (view.kind === "settings") {
+    const server = servers.find((row) => row.id === view.serverId);
+    if (server) {
+      const back: View = { kind: "detail", serverId: server.id };
+      subpage = (
+        <ServerForm
+          key={server.id}
+          server={server}
+          onBack={() => navigate(back)}
+          onSaved={(saved) => {
+            applyServer(saved);
+            resetConnection(saved.id);
+            navigate(back);
+            if (!saved.use_oauth) void check(saved);
+          }}
+        />
+      );
+    }
   } else if (view.kind === "detail") {
     const server = servers.find((row) => row.id === view.serverId);
     if (server) {
@@ -1078,7 +1125,17 @@ export function ConnectorsPage() {
           onSignIn={(fresh) => beginSignIn(server.id, view, { fresh, connectorId: entry?.id ?? "custom" })}
           onSignOut={() => void signOut(server)}
           onCheck={() => server.use_oauth && !authState[server.id] ? void reload() : void check(server)}
-          onEdit={() => navigate({ kind: "connect", entryId: entry?.id ?? null, editId: server.id })}
+          // The sign-in page knows one token; anything beyond that has its own form.
+          onEdit={() => navigate(
+            isLocalServer(server) || (!entry && Object.keys(server.headers).length > 1)
+              ? { kind: "settings", serverId: server.id }
+              : { kind: "connect", entryId: entry?.id ?? null, editId: server.id },
+          )}
+          onAllSettings={() => navigate({ kind: "settings", serverId: server.id })}
+          onPermissionChange={(name, choice) => void saveServer(server, { permissions: { [name]: choice } })}
+          onToolChoice={(tool, choice) => void saveServer(server, choice === "off"
+            ? { tools: [tool], enabled: false }
+            : { tools: [tool], enabled: true, permissions: { [tool.name]: choice } })}
           onDelete={() => setPendingDelete(server)}
           onToolsChange={(tools, enabled) => void saveServer(server, { tools, enabled })}
           onReopen={() => signIn.reopen(signInKey)}
@@ -1161,11 +1218,37 @@ export function ConnectorsPage() {
         <p className="text-xs text-muted-foreground">{t("settings.connectors.intro")}</p>
       </header>
       <RemoteToolsPausedNotice />
+      <AddBox
+        focus={adding}
+        onAdded={(server, toolCount, last) => {
+          addServer(server);
+          applyServer(server);
+          broadcastMcpServerChange();
+          if (toolCount !== null) recordProbe(server.id, newProbe(true, toolCount));
+          toast.success(`${server.display_name} · ${t("settings.connectors.connected")}`);
+          if (last) openServer(server);
+          if (toolCount !== null) void check(server, { quiet: true });
+        }}
+        onSignIn={(draft) => {
+          const next: View = { kind: "connect", entryId: null };
+          setDraft({ name: draft.name, url: draft.url, clientId: draft.client_id ?? "" });
+          navigate(next);
+          void connect(null, {
+            name: draft.name, url: draft.url, auth: "oauth", tokenHeader: "", token: "",
+            clientId: draft.client_id ?? "", clientSecret: "",
+          }, null, next);
+        }}
+        onSkillsAdded={(added) => added.length === 1 && setSkillsView({ kind: "skill", key: skillKey(added[0]) })}
+      />
+      <McpOauthSignins active={listed.some((server) => server.use_oauth && server.oauth_flow !== "web")} servers={servers} />
       <div className="flex flex-wrap items-center gap-2.5 @max-[460px]:flex-col @max-[460px]:items-stretch">
         <ConnectorSearch value={query} onChange={setQuery} label={t("settings.connectors.searchConnectors")} />
         <Button
-          type="button" variant="outline" className="h-9" data-connector-tile="custom"
-          onClick={() => navigate({ kind: "connect", entryId: null })}
+          type="button" variant="ghost" className="h-9 text-muted-foreground" data-connector-tile="custom"
+          onClick={() => {
+            setDraft(null);
+            navigate({ kind: "connect", entryId: null });
+          }}
         >
           <HugeiconsIcon icon={PlusSignIcon} className="size-4" />
           {t("settings.connectors.custom")}
@@ -1204,7 +1287,8 @@ export function ConnectorsPage() {
                   server={server}
                   connectorId={serverLogoId(server.url, entry?.id)}
                   status={statusFor(server)}
-                  source={entry && entry.name === server.display_name ? "" : serverHost(server.url)}
+                  source={entry && entry.name === server.display_name ? "" : isLocalServer(server)
+                    ? t("settings.connectors.runsHere", { program: serverLabel(server) }) : serverLabel(server)}
                   busy={busyIds.has(server.id)}
                   checking={checking.has(server.id)}
                   signingIn={signingIn(server.id)}
@@ -1244,7 +1328,7 @@ export function ConnectorsPage() {
                   key={item.replacement ?? item.revision}
                   item={item}
                   adding={adding}
-                  needsClient={item.auth === "oauth" && Boolean(item.needs_client || state?.needsClient)}
+                  needsClient={signsIn(item) && Boolean(item.needs_client || state?.needsClient)}
                   onConnect={(id, secret) => void addLocal(item, id, secret)}
                 />
               );
@@ -1252,6 +1336,12 @@ export function ConnectorsPage() {
           </div>
         </section>
       )}
+      <SkillsSection
+        query={query}
+        onNew={() => setSkillsView({ kind: "new" })}
+        onOpen={(skill) => setSkillsView({ kind: "skill", key: skillKey(skill) })}
+      />
+      <ChatSkillsDialog target={skillsView} onClose={() => setSkillsView(null)} />
       {catalogLoading || !loaded ? (
         <div role="status" className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
           <Spinner className="size-4" /> {t("common.loading")}

@@ -57,12 +57,12 @@ test("the api speaks to the four skill routes", () => {
   );
   assert.match(
     API,
-    /authFetch\(`\/api\/skills\/\$\{encodeURIComponent\(name\)\}`, \{\n\s*method: "DELETE",/,
+    /authFetch\(`\/api\/skills\/\$\{encodeURIComponent\(name\)\}\$\{broken \? "\?broken=true" : ""\}`, \{\n\s*method: "DELETE",/,
   );
 });
 
 test("every write re-reads the folders and tells the other windows", () => {
-  assert.equal((API.match(/await skillsMutated\(\);/g) ?? []).length, 4);
+  assert.equal((API.match(/await skillsMutated\(\);/g) ?? []).length, 5);
   assert.match(
     API,
     /async function skillsMutated\(\): Promise<void> \{\n\s*channel\?\.postMessage\("changed"\);\n\s*void refreshContextUsage\(\{ invalidate: true \}\);\n\s*await listSkills\(true\)/,
@@ -114,18 +114,21 @@ test("save is held back until the draft differs from the file and is complete", 
   );
 });
 
-test("the dialog guards writes and drafts, and reopens on the library", () => {
+test("the dialog guards writes and drafts, and reopens on what was asked for", () => {
   assert.match(DIALOG, /if \(!next && busy\) return;/);
   assert.match(
     DIALOG,
-    /if \(!next && dirty\) \{\n\s*setConfirmingDiscard\(\(\) => \(\) => onOpenChange\(false\)\);\n\s*return;/,
+    /if \(!next && dirty\) \{\n\s*setConfirmingDiscard\(\(\) => onClose\);\n\s*return;/,
   );
   assert.match(
     DIALOG,
-    /const leaveTo = \(next: \(\) => void\) => \{\n\s*if \(dirty\) setConfirmingDiscard\(\(\) => next\);/,
+    /if \(target !== seenTarget\) \{\n\s*setSeenTarget\(target\);\n\s*if \(target\) \{\n\s*setView\(target\);/,
   );
-  assert.match(
-    DIALOG,
-    /if \(open !== seenOpen\) \{\n\s*setSeenOpen\(open\);\n\s*if \(open\) \{\n\s*setSearchQuery\(""\);\n\s*setView\(LIBRARY\);/,
-  );
+});
+
+test("a skill that does not load can be repaired or deleted where it is", () => {
+  assert.match(API, /\/source`\);/);
+  assert.match(DIALOG, /!selected\.valid && selected\.source === "agents" && !selected\.linked;/);
+  assert.match(DIALOG, /await deleteSkill\(skill\.name, !skill\.valid\);/);
+  assert.match(DIALOG, /saveSkillSource\(skill\.name, content\)/);
 });

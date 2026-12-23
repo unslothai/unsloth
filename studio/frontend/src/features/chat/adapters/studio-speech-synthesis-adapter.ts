@@ -445,7 +445,7 @@ export async function generateCustomTtsAudio(
   const providersState = useExternalProvidersStore.getState();
   if (!providersState.connectionsEnabled) {
     throw new Error(
-      "Connections are disabled. Turn on Enable connections in Settings → Connections to use a custom TTS endpoint.",
+      "Connections are disabled. Turn on Enable connections in Settings → Model providers to use a custom TTS endpoint.",
     );
   }
   const settings = useVoiceSettingsStore.getState();
@@ -490,7 +490,7 @@ export async function generateCustomTtsAudio(
     const currentProvidersState = useExternalProvidersStore.getState();
     if (!currentProvidersState.connectionsEnabled) {
       throw new Error(
-        "Connections are disabled. Turn on Enable connections in Settings → Connections to use a custom TTS endpoint.",
+        "Connections are disabled. Turn on Enable connections in Settings → Model providers to use a custom TTS endpoint.",
       );
     }
     const currentProvider = currentProvidersState.providers.find(

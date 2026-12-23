@@ -22,7 +22,14 @@ export const DEFAULT_MCP_OAUTH_CALLBACK_HOST: McpOauthCallbackHost = "127.0.0.1"
 
 export type SlackPermission = "private" | "messages" | "send" | "upload";
 
+/** "changes" (the default): reads run, anything that may change something asks. */
+export type McpPermission = "allow" | "ask" | "changes";
+export const EVERY_MCP_TOOL = "*";
+
 export interface McpServerConfig {
+  /** What a local server runs, without its arguments; null for a remote one. */
+  program?: string | null;
+  tool_permissions?: Record<string, McpPermission>;
   id: string;
   builtin_id: string | null;
   display_name: string;
@@ -50,6 +57,8 @@ export interface McpServerProbeResult {
   access_refused?: boolean;
   discord_app?: { application_id: string; message_content: boolean } | null;
   sign_in_required?: boolean;
+  offers_sign_in?: boolean;
+  needs_token?: boolean;
   ok: boolean;
   tool_count: number;
   error: string | null;
@@ -165,6 +174,27 @@ export interface McpServerImportResult {
   created: McpServerConfig[];
   skipped: string[];
   errors: string[];
+  changed: string[];
+  updated: string[];
+  notes: string[];
+}
+
+export interface McpPasteServer {
+  name: string;
+  url: string;
+  local: boolean;
+  program: string;
+  headers: Record<string, string>;
+  missing: string[];
+  use_oauth: boolean;
+  client_id: string | null;
+  exists: boolean;
+}
+
+export function parseMcpPaste(
+  text: string,
+): Promise<{ servers: McpPasteServer[]; errors: string[] }> {
+  return mcpRequest("/parse", { method: "POST", body: { text } });
 }
 
 export interface McpStdioCommand {
@@ -312,6 +342,7 @@ export function updateMcpServer(
     disabledTools?: string[];
     enableTools?: string[];
     disableTools?: string[];
+    toolPermissions?: Record<string, McpPermission>;
   },
 ): Promise<McpServerConfig> {
   const body: Record<string, unknown> = {};
@@ -333,6 +364,7 @@ export function updateMcpServer(
   if (payload.slackPermissions !== undefined) body.slack_permissions = payload.slackPermissions;
   if (payload.enableTools) body.enable_tools = payload.enableTools;
   if (payload.disableTools) body.disable_tools = payload.disableTools;
+  if (payload.toolPermissions) body.tool_permissions = payload.toolPermissions;
   if (payload.disabledTools !== undefined)
     body.disabled_tools = payload.disabledTools;
   return trackMcpServerMutation(
@@ -362,6 +394,8 @@ export interface McpServerToolInfo {
   description?: string;
   readOnly?: boolean;
   destructive?: boolean;
+  /** Asks first unless the app or tool is set to Always allow. */
+  changes?: boolean;
 }
 
 export function listMcpServerTools(
@@ -440,9 +474,10 @@ export function encodeMcpStdioCommand(payload: McpStdioCommand): Promise<{
 // Backend skips duplicates and reports per-entry errors instead of failing the batch.
 export function importMcpServers(
   config: unknown,
+  replace = false,
 ): Promise<McpServerImportResult> {
   return trackMcpServerMutation(
-    mcpRequest("/import", { method: "POST", body: { config } }),
+    mcpRequest("/import", { method: "POST", body: { config, replace } }),
   );
 }
 

@@ -193,9 +193,10 @@ export function SignInWaiting({ name, state, onReopen, onCancel }: {
   );
 }
 
-export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, onConnect, onReopen, onCancelSignIn }: {
+export function ConnectorConnect({ entry, editing, draft, signIn, busy, error, onBack, onConnect, onReopen, onCancelSignIn }: {
   entry: ConnectorEntry | null;
   editing: McpServerConfig | null;
+  draft?: { name: string; url: string; clientId: string } | null;
   signIn: SignInState | undefined;
   busy: boolean;
   error: string | null;
@@ -209,12 +210,12 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
     ([key]) => !entry || key.toLowerCase() === entry.token_header?.toLowerCase(),
   );
   const [values, setValues] = useState<ConnectValues>(() => ({
-    name: editing?.display_name ?? entry?.name ?? "",
-    url: editing?.url ?? entry?.url ?? "",
+    name: editing?.display_name ?? entry?.name ?? draft?.name ?? "",
+    url: editing?.url ?? entry?.url ?? draft?.url ?? "",
     auth: editing ? (editing.use_oauth ? "oauth" : editingHeader ? "token" : "none") : (entry?.auth ?? "oauth"),
     tokenHeader: editingHeader?.[0] ?? entry?.token_header ?? "Authorization",
     token: "",
-    clientId: editing?.oauth_client_id ?? "",
+    clientId: editing?.oauth_client_id ?? draft?.clientId ?? "",
     clientSecret: "",
     slackPermissions: entry?.slack_scopes ? editing?.slack_permissions ?? [] : undefined,
   }));
@@ -231,7 +232,6 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
   // Open when the provider asked for the user's own OAuth app, and never hide a client that was typed in.
   const showAdvanced = advancedToggled || Boolean(signIn?.needsClient) || Boolean(values.clientId.trim());
   const custom = entry === null;
-  const advancedHeaders = custom && Object.keys(editing?.headers ?? {}).length > 1;
   const name = custom ? values.name.trim() || "MCP" : entry.name;
   const waiting = signIn && signIn.status !== "failed";
   const slack = entry?.slack_scopes;
@@ -414,7 +414,6 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                       setUrlTouched(true);
                       if (url !== values.url) set({ url });
                     }}
-                    disabled={advancedHeaders}
                     value={values.url}
                     placeholder="https://example.com/mcp"
                     spellCheck={false}
@@ -438,15 +437,12 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                   id="connector-auth"
                   label={t("settings.connectors.authentication")}
                   description={
-                    advancedHeaders
-                      ? t("shell.commandPalette.manageMcpServers")
-                      : values.auth === "none" && editingHeader
-                        ? `${t("common.delete")} ${t("settings.connectors.header")} · ${editingHeader[0]}`
-                        : undefined
+                    values.auth === "none" && editingHeader
+                      ? `${t("common.delete")} ${t("settings.connectors.header")} · ${editingHeader[0]}`
+                      : undefined
                   }
                 >
                   <Select
-                    disabled={advancedHeaders}
                     value={values.auth}
                     onValueChange={(value) => set({ auth: value as ConnectorAuth })}
                   >
@@ -460,7 +456,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
                     </SelectContent>
                   </Select>
                 </FieldRow>
-                {!guided && values.auth === "token" && !advancedHeaders && (
+                {!guided && values.auth === "token" && (
                   <FieldRow stacked id="connector-header" label={t("settings.connectors.header")}>
                     <Input
                       id="connector-header"
@@ -474,7 +470,7 @@ export function ConnectorConnect({ entry, editing, signIn, busy, error, onBack, 
               </>
             )}
 
-            {!guided && values.auth === "token" && !advancedHeaders && (
+            {!guided && values.auth === "token" && (
               <FieldRow
                 stacked
                 id="connector-token"

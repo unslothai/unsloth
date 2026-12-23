@@ -124,7 +124,7 @@ test("status walks off, sign-in, failure and connected", () => {
     probe: {
       ok: false,
       toolCount: 0,
-      error: "Sign in to this app first: open Settings > Connected apps and choose Sign in.",
+      error: "Sign in to this app first: open Settings > Apps & skills and choose Sign in.",
       checkedAt: 1,
     },
   });
@@ -371,19 +371,18 @@ test("a tool call or a menu pick marks a connected app as used", async () => {
   assert.match(readSrc("features/chat/mcp-composer-button.tsx"), /if \(opts\.existing\) noteConnectorUse\(opts\.existing\.id\);/);
 });
 
-test("with apps added, the MCP submenu lists the recent ones under their own Connected apps heading", () => {
+test("with apps added, the one menu lists the recent ones with the other apps, above the skills", () => {
   const src = readSrc("features/chat/mcp-composer-button.tsx");
   assert.match(src, /const appRows = renderAppRows\("", true\);/);
-  assert.match(src, /\{appRows\.length > 0 \? \(\s*<>\s*<DropdownMenuSeparator \/>\s*<DropdownMenuLabel>\{t\("settings\.tabs\.connectors"\)\}<\/DropdownMenuLabel>\s*\{appRows\}/);
-  assert.match(src, /data-mcp-connectors="">\s*<HugeiconsIcon[^>]*\/>\s*\{t\("settings\.connectors\.manageApps"\)\}/);
-  assert.equal(en.settings.connectors.manageApps, "Manage connected apps");
+  assert.match(src, /<DropdownMenuLabel>\{t\("settings\.connectors\.apps"\)\}<\/DropdownMenuLabel>[\s\S]*?\{mainExamples\.map\(renderExample\)\}\s*\{appRows\}[\s\S]*?<DropdownMenuLabel>\{t\("skills\.title"\)\}<\/DropdownMenuLabel>\s*<SkillsMenuRows \/>/);
+  assert.match(src, /data-mcp-connectors=""\s*>\s*<HugeiconsIcon[^>]*\/>\s*\{t\("settings\.connectors\.manageApps"\)\}/);
+  assert.equal(en.settings.connectors.manageApps, "Manage apps & skills");
 });
 
-test("the MCP submenu always heads its servers apart from Connected apps, and both Manage rows carry an icon", () => {
+test("no master switch: ticking an app or skill turns it on, and one Manage row carries an icon", () => {
   const src = readSrc("features/chat/mcp-composer-button.tsx");
-  assert.match(src, /<>\s*<DropdownMenuItem onSelect=\{\(\) => setMcpEnabledForChat\(!mcpEnabledForChat\)\}>[\s\S]{0,220}?<\/DropdownMenuItem>\s*<DropdownMenuSeparator \/>\s*<DropdownMenuLabel>MCP Servers<\/DropdownMenuLabel>/);
-  assert.match(src, /data-mcp-connectors="">\s*<HugeiconsIcon icon=\{ConnectorPlugIcon\} strokeWidth=\{2\} \/>/);
-  assert.match(src, /<HugeiconsIcon icon=\{McpServerIcon\} strokeWidth=\{2\} \/>\s*\{t\("shell\.commandPalette\.manageMcpServers"\)\}/);
+  assert.doesNotMatch(src, /Turn on MCP|PowerIcon/);
+  assert.match(src, /data-mcp-connectors=""\s*>\s*<HugeiconsIcon icon=\{ConnectorPlugIcon\} strokeWidth=\{2\} \/>/);
 });
 
 test("MCP submenu: Unsloth always; then what is on, the 3 most recently used, and suggestions until another server is on", async () => {

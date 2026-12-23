@@ -49,10 +49,8 @@ import { useChatEdits } from "../stores/chat-edits-store";
 import { useRunningActivityLine } from "./activity";
 import { Counts } from "./edits";
 import { useTaskList } from "./task-list";
-import {
-  useEnabledMcpServersStore,
-  useMcpServersDialogStore,
-} from "../stores/mcp-servers-dialog-store";
+import { openAppsPage } from "@/features/connectors";
+import { useEnabledMcpServersStore } from "../stores/enabled-mcp-servers-store";
 
 const useSummaryStore = create<{ sources: SummarySource[]; hasMessages: boolean }>(() => ({
   sources: [],
@@ -277,7 +275,7 @@ function SourcesSection({ onJump, onClose }: { onJump: (messageId: string) => vo
   const sources = useSummaryStore((state) => state.sources);
   const [expanded, setExpanded] = useState(false);
   const attach = () => afterClose(onClose, () => triggerShortcut("attachFiles"));
-  const connect = () => afterClose(onClose, () => useMcpServersDialogStore.getState().setOpen(true));
+  const connect = () => afterClose(onClose, () => openAppsPage());
   const more = sources.length > SUMMARY_PREVIEW_ROWS;
   return (
     <SummarySection
@@ -502,7 +500,7 @@ function EnvironmentSection({ onClose }: { onClose: () => void }) {
 function ConnectorsSection({ onClose }: { onClose: () => void }) {
   const t = useT();
   const names = useEnabledMcpServersStore((state) => state.names);
-  const open = () => afterClose(onClose, () => useMcpServersDialogStore.getState().setOpen(true));
+  const open = () => afterClose(onClose, () => openAppsPage());
   return (
     <SummarySection
       id="connectors"
