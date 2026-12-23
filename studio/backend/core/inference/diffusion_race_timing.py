@@ -35,8 +35,8 @@ _WORK: dict = {}
 
 
 class Times(dict):
-    """Best ms per arm. ``steady``: the card had worked for the asked time and both halves agree; ``awake_s``:
-    unbroken work up to the last sample; ``settled``: may be stored."""
+    """Best ms per arm. ``steady``: the card had worked for the asked time, did not idle since, and both halves agree;
+    ``awake_s``: unbroken work up to the last sample; ``settled``: may be stored."""
 
     steady = True
     settled = True
@@ -69,11 +69,13 @@ def time_arms(
 
     card = _card()
     best: dict = {}
+    slept = False
 
     def awake() -> float:
         return _WORK[card][0]
 
     def once(name: str, calls: int) -> float:
+        nonlocal slept
         check()
         begin = time.perf_counter()
         a, b = torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True)
@@ -90,7 +92,7 @@ def time_arms(
             worked = min(end - begin, 2.0 * calls * best[name] / 1000.0)
         before, last = _WORK.get(card, (0.0, begin))
         if not 0.0 <= begin - last <= GAP_S or end - begin - worked > GAP_S:
-            before = 0.0
+            before, slept = 0.0, True
         _WORK[card] = (before + worked, end)
         return ms
 
@@ -98,7 +100,7 @@ def time_arms(
     while passes < 2 or (awake() < burst_s and time.perf_counter() < limit):
         now = {name: once(name, 1) for name in fns}
         passes += 1
-    waited = awake() >= burst_s
+    waited, slept = awake() >= burst_s, False
     calls = {
         name: max(1, min(MAX_REPS, math.ceil(MIN_SAMPLE_MS / max(ms, 1e-6))))
         for name, ms in now.items()
@@ -110,7 +112,7 @@ def time_arms(
         for name in names if r % 2 == 0 else names[::-1]:
             half[name] = min(half.get(name, math.inf), once(name, calls[name]))
     out = Times({name: min(halves[0][name], halves[1][name]) for name in names})
-    out.steady, out.awake_s = waited and _agree(*halves), awake()
+    out.steady, out.awake_s = waited and not slept and _agree(*halves), awake()
     return out
 
 

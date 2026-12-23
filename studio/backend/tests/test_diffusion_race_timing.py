@@ -430,3 +430,35 @@ def test_host_time_inside_a_sample_does_not_count_as_work(monkeypatch, disk, hos
     assert won or card.calls > calls, "a loss at low clocks was stored"
     if not every_call:
         assert won and again
+
+
+@pytest.mark.parametrize(
+    "sample, inside", [(n, True) for n in range(7)] + [(n, False) for n in range(1, 7)]
+)
+def test_a_card_that_idles_during_the_timed_rounds_gives_no_steady_race(
+    monkeypatch, sample, inside
+):
+    """The VAE races store every steady result: a 5 s stall after the wait puts the clocks back down."""
+    from core.inference import diffusion_race_timing as T
+
+    monkeypatch.setattr(T, "_WORK", {})
+    state = {"timed": False, "samples": 0}
+
+    def cost(name, tokens, now):
+        host = 0.0
+        if T._WORK.get(-1, (0.0,))[0] >= T.AWAKE_S or state["timed"]:
+            state["timed"] = True
+            host = 5000.0 if inside and state["samples"] == sample else 0.0
+            state["samples"] += 1
+        return host + (30.0 if name == "int8" else 20.0)
+
+    card = Card(monkeypatch, cost)
+    x = torch.zeros(1, 4096)
+
+    def check():
+        if not inside and state["timed"] and state["samples"] == sample:
+            card.now += 5000.0
+
+    fns = {name: (lambda name = name: card.run(name, x)) for name in ("incumbent", "int8")}
+    assert not T.time_arms(fns, check = check).steady
+    assert card.now > 5000.0
