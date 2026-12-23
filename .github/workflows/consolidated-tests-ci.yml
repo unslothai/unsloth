@@ -29,7 +29,8 @@ on:
       - '.github/scripts/retry-with-apt-lock.sh'
       # Both Core jobs `uses:` this action, so a change to it must run them.
       - '.github/actions/core-cpu-setup/**'
-      # Both Core jobs `uses:` this action, so a change to it must run them.
+      # Decides which Core legs run.
+      - '.github/scripts/core_ci_plan.py'
   push:
     branches: [main]
     paths:
@@ -54,7 +55,8 @@ on:
       - '.github/scripts/retry-with-apt-lock.sh'
       # Both Core jobs `uses:` this action, so a change to it must run them.
       - '.github/actions/core-cpu-setup/**'
-      # Both Core jobs `uses:` this action, so a change to it must run them.
+      # Decides which Core legs run.
+      - '.github/scripts/core_ci_plan.py'
   workflow_dispatch:
     inputs:
       unsloth_zoo_ref:
@@ -80,6 +82,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
+      exclude: ${{ steps.legs.outputs.exclude }}
     steps:
       - name: Resolve
         id: resolve
@@ -137,6 +140,23 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "unsloth_zoo $REF is $sha"
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            .github/workflows
+
+      # The "latest" leg installs exactly what the pyproject leg installs until a release passes pyproject's
+      # caps, and then both ran the same tests on the same 173 packages. It runs only when its versions differ.
+      - name: Legs that would repeat the pyproject leg
+        id: legs
+        run: |
+          set -euo pipefail
+          exclude="$(python3 .github/scripts/core_ci_plan.py --plan)"
+          echo "exclude=$exclude" >> "$GITHUB_OUTPUT"
+          echo "left out: $exclude"
+
   consolidated:
     needs: resolve-zoo-ref
     # Three (transformers, TRL) combos: 4.57.6 + TRL <1.0, latest 5.x + 1.x, and pyproject pins.
@@ -157,6 +177,8 @@ jobs:
             label: "HF=default + TRL=default"
             transformers_spec: "__from_pyproject__"
             trl_spec: "__from_pyproject__"
+        # A leg that would install what the pyproject leg installs; see resolve-zoo-ref.
+        exclude: ${{ fromJSON(needs.resolve-zoo-ref.outputs.exclude) }}
     name: "Core (${{ matrix.combo.label }})"
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -194,6 +216,12 @@ jobs:
           transformers-spec: ${{ matrix.combo.transformers_spec }}
           trl-spec: ${{ matrix.combo.trl_spec }}
           unsloth-zoo-ref: ${{ env.UNSLOTH_ZOO_REF }}
+
+      - name: This leg covers the one left out (HARD GATE)
+        if: matrix.combo.id == 'pyproject'
+        env:
+          EXCLUDE: ${{ needs.resolve-zoo-ref.outputs.exclude }}
+        run: python .github/scripts/core_ci_plan.py --check "$EXCLUDE"
 
       - name: Sanity — collection only (both repos)
         run: |
@@ -2076,6 +2104,7 @@ jobs:
             trl_spec: "__from_pyproject__"
         # Each combo's zoo suite runs as two shards of whole test files (.github/scripts/pytest_file_shard.py).
         shard: [1, 2]
+        exclude: ${{ fromJSON(needs.resolve-zoo-ref.outputs.exclude) }}
     name: "Core zoo (${{ matrix.combo.label }}, ${{ matrix.shard }}/2)"
     runs-on: ubuntu-24.04
     # PYTEST_TIMEOUT names a hung test; this job cap only bounds the cell.
