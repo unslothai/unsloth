@@ -31,6 +31,7 @@ import {
 } from "@/features/computer-use/api";
 import { refreshComputerUseStatus, useComputerUseStore } from "@/features/computer-use/store";
 import { useT } from "@/i18n";
+import { bold } from "@/lib/bold";
 import { isTauri } from "@/lib/api-base";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { Cursor02Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
@@ -42,20 +43,6 @@ import { SettingsSection } from "../components/settings-section";
 
 const GRANTS: ComputerUsePermission[] = ["screen", "input"];
 const ROW_ICON_CLASS = "me-1.5 size-7";
-
-function bold(text: string): ReactNode {
-  return text
-    .split(/<\/?b>/)
-    .map((part, index) =>
-      index % 2 ? (
-        <strong key={part} className="font-semibold text-foreground">
-          {part}
-        </strong>
-      ) : (
-        part
-      ),
-    );
-}
 
 function AppList({
   apps,

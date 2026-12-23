@@ -14,6 +14,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { useLocale, useT } from "@/i18n";
+import { bold } from "@/lib/bold";
 import { withTimeFormat } from "@/lib/time-format";
 import { chooseChatView, chooseExpandThinking } from "../chat-view";
 import { ClawZonePicker } from "../pickers";
@@ -183,7 +184,7 @@ export function ClawSettingsSections({
       {library}
       <SettingsSection
         title={t("settings.general.permissions.sectionTitle")}
-        description={<strong className="font-semibold text-foreground">{t("claw.settings.access.agentOnly")}</strong>}
+        description={bold(t("claw.settings.access.agentOnly"))}
         anchor="approvals"
       >
         <ClawPermissionList

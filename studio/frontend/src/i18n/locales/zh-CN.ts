@@ -9730,7 +9730,7 @@ export const zhCN = {
         hintChosen: "{name} 会在启动时以及每次需要时加载此模型。如果 Unsloth 加载的是其他模型，{name} 会使用那个模型回复。",
       },
       access: {
-        agentOnly: "这些权限仅适用于 Agent。",
+        agentOnly: "这些权限<b>仅</b>适用于 <b>Agent</b>。",
         fullDisabled: "此 Unsloth 已关闭完全访问。",
         confirmIntro: "{name} 的工具将在沙盒之外运行，包括：",
         confirmRisks: "这包括 Unsloth 的设置和 Telegram 机器人令牌。有风险的操作仍会先询问。风险包括数据丢失或泄露以及提示词注入。你可以随时关闭。",

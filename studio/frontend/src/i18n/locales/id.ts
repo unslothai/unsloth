@@ -10304,7 +10304,7 @@ export const id = {
         hintChosen: "{name} memuat model ini saat dimulai, dan lagi setiap kali dibutuhkan. Jika Unsloth memuat model lain sebagai gantinya, {name} menjawab dengan model tersebut.",
       },
       access: {
-        agentOnly: "Izin ini hanya berlaku untuk Agent.",
+        agentOnly: "Izin ini <b>hanya</b> berlaku untuk <b>Agent</b>.",
         fullDisabled: "Akses penuh dinonaktifkan untuk Unsloth ini.",
         confirmIntro: "Alat {name} akan berjalan di luar sandbox, termasuk:",
         confirmRisks: "Ini mencakup pengaturan Unsloth dan token bot Telegram. Tindakan berisiko tetap bertanya dulu. Risikonya meliputi kehilangan atau kebocoran data dan injeksi prompt. Anda dapat menonaktifkannya kapan saja.",

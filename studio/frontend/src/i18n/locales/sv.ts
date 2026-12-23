@@ -10144,7 +10144,7 @@ export const sv = {
         hintChosen: "{name} läser in den här modellen vid start och igen varje gång den behövs. Om Unsloth har en annan modell inläst i stället svarar {name} med den.",
       },
       access: {
-        agentOnly: "De här behörigheterna gäller bara Agent.",
+        agentOnly: "De här behörigheterna gäller <b>bara</b> <b>Agent</b>.",
         fullDisabled: "Full åtkomst är avstängd för den här Unsloth.",
         confirmIntro: "Verktygen för {name} körs utanför sandlådan, bland annat:",
         confirmRisks: "Det omfattar även Unsloths inställningar och Telegram-botens token. Riskabla åtgärder frågar fortfarande först. Riskerna är bland annat dataförlust, dataläckor och promptinjektion. Du kan stänga av detta när som helst.",

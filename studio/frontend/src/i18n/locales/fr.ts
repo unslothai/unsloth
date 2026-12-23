@@ -10004,7 +10004,7 @@ export const fr = {
         hintChosen: "{name} charge ce modèle au démarrage, puis à chaque fois que c'est nécessaire. Si Unsloth a un autre modèle chargé à la place, {name} répond avec celui-ci.",
       },
       access: {
-        agentOnly: "Ces autorisations ne s'appliquent qu'à Agent.",
+        agentOnly: "Ces autorisations s'appliquent <b>uniquement</b> à <b>Agent</b>.",
         fullDisabled: "L'accès complet est désactivé pour ce Unsloth.",
         confirmIntro: "Les outils de {name} s'exécuteront hors du bac à sable, notamment :",
         confirmRisks: "Cela inclut les paramètres d'Unsloth et le jeton du bot Telegram. Les actions risquées demandent toujours d'abord. Les risques incluent la perte ou l'exposition de données et l'injection de prompt. Vous pouvez désactiver cela à tout moment.",

@@ -10399,7 +10399,7 @@ export const es419 = {
         hintChosen: "{name} carga este modelo al iniciarse y de nuevo siempre que haga falta. Si Unsloth tiene otro modelo cargado en su lugar, {name} responde con ese.",
       },
       access: {
-        agentOnly: "Estos permisos solo se aplican a Agent.",
+        agentOnly: "Estos permisos <b>solo</b> se aplican a <b>Agent</b>.",
         fullDisabled: "El acceso completo está desactivado en este Unsloth.",
         confirmIntro: "Las herramientas de {name} se ejecutarán fuera del sandbox, incluyendo:",
         confirmRisks: "Esto incluye la configuración de Unsloth y el token del bot de Telegram. Las acciones arriesgadas siguen preguntando antes. Los riesgos incluyen pérdida o exposición de datos e inyección de prompts. Puedes desactivarlo en cualquier momento.",

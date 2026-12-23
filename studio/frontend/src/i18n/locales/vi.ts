@@ -10300,7 +10300,7 @@ export const vi = {
         hintChosen: "{name} tải mô hình này khi khởi động và tải lại mỗi khi cần. Nếu Unsloth đã tải một mô hình khác thay vào đó, {name} sẽ trả lời bằng mô hình đó.",
       },
       access: {
-        agentOnly: "Các quyền này chỉ áp dụng cho Agent.",
+        agentOnly: "Các quyền này <b>chỉ</b> áp dụng cho <b>Agent</b>.",
         fullDisabled: "Toàn quyền truy cập đã bị tắt cho Unsloth này.",
         confirmIntro: "Công cụ của {name} sẽ chạy bên ngoài sandbox, bao gồm:",
         confirmRisks: "Điều này gồm cả cài đặt của Unsloth và token bot Telegram. Hành động rủi ro vẫn hỏi trước. Rủi ro gồm mất hoặc lộ dữ liệu và chèn prompt. Bạn có thể tắt bất cứ lúc nào.",

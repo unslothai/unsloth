@@ -10357,7 +10357,7 @@ export const pl = {
         hintChosen: "{name} wczytuje ten model przy uruchomieniu i ponownie za każdym razem, gdy jest potrzebny. Jeśli w Unsloth wczytany jest zamiast niego inny model, {name} odpowiada przy jego użyciu.",
       },
       access: {
-        agentOnly: "Te uprawnienia dotyczą tylko Agent.",
+        agentOnly: "Te uprawnienia dotyczą <b>tylko</b> <b>Agent</b>.",
         fullDisabled: "Pełny dostęp jest wyłączony w tym Unsloth.",
         confirmIntro: "Narzędzia agenta {name} będą działać poza piaskownicą, w tym:",
         confirmRisks: "Obejmuje to ustawienia Unsloth i token bota Telegram. Ryzykowne działania nadal najpierw pytają. Ryzyko obejmuje utratę lub ujawnienie danych oraz prompt injection. Możesz to wyłączyć w każdej chwili.",

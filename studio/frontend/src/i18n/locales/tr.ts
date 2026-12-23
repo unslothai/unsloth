@@ -10295,7 +10295,7 @@ export const tr = {
         hintChosen: "{name} bu modeli başlarken ve her gerektiğinde yeniden yükler. Unsloth'da bunun yerine başka bir model yüklüyse {name} o modelle yanıt verir.",
       },
       access: {
-        agentOnly: "Bu izinler yalnızca Agent için geçerlidir.",
+        agentOnly: "Bu izinler <b>yalnızca</b> <b>Agent</b> için geçerlidir.",
         fullDisabled: "Bu Unsloth için tam erişim kapalı.",
         confirmIntro: "{name} araçları korumalı alanın dışında çalışır, şunlar dahil:",
         confirmRisks: "Buna Unsloth ayarları ve Telegram bot belirteci de dahildir. Riskli işlemler yine önce sorar. Riskler arasında veri kaybı veya ifşası ve istem enjeksiyonu bulunur. Bunu istediğiniz zaman kapatabilirsiniz.",
