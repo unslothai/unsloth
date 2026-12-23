@@ -3768,11 +3768,25 @@ def get_hardware_info(
     return body
 
 
+_CROSSORIGIN_ATTR = _re.compile(r'\s+crossorigin(?:="[^"]*")?')
+_CROSSORIGIN_TAG = _re.compile(r"<[^>]*\scrossorigin\b[^>]*>")
+_MANIFEST_LINK = _re.compile(r'^<link\b[^>]*\srel="manifest"')
+
+
+def _strip_tag_crossorigin(match) -> str:
+    tag = match.group(0)
+    # An auth proxy in front of Studio needs cookies on the manifest fetch, which omits them by default.
+    if _MANIFEST_LINK.match(tag) and 'crossorigin="use-credentials"' in tag:
+        return tag
+    return _CROSSORIGIN_ATTR.sub("", tag)
+
+
 def _strip_crossorigin(html_bytes: bytes) -> bytes:
     """Remove ``crossorigin`` attributes from script/link tags. Vite's default ``crossorigin`` forces
-    CORS mode on font loads, which Firefox HTTPS-Only Mode breaks over plain HTTP."""
+    CORS mode on font loads, which Firefox HTTPS-Only Mode breaks over plain HTTP. The manifest
+    link keeps its ``use-credentials``."""
     html = html_bytes.decode("utf-8")
-    html = _re.sub(r'\s+crossorigin(?:="[^"]*")?', "", html)
+    html = _CROSSORIGIN_TAG.sub(_strip_tag_crossorigin, html)
     return html.encode("utf-8")
 
 
