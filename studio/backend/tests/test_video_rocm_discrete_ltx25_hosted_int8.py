@@ -162,7 +162,7 @@ def test_a_16gb_card_keeps_its_own_build(monkeypatch, arch, requested):
         native_hosted = out,
     )
     assert (got, out) == (None, [])
-    assert V._video_int8_act(target, _fam(), requested, offload_auto = True) is False
+    assert V._video_int8_act(target, _fam(), requested, hosted_read = True) is False
 
 
 @pytest.mark.parametrize(
@@ -240,6 +240,7 @@ def test_offloaded_native_cache_spec_matches_hosted_convrot_w8a8(
         plan = plan,
         kind = "pipeline",
         source_dir = None,
+        hosted_read = True,
     )
     assert spec is not None
     assert spec["scheme"] == "int8"
@@ -258,6 +259,23 @@ def test_offloaded_native_cache_spec_matches_hosted_convrot_w8a8(
         "exclude_name_tokens": [t for t in spec["exclude_name_tokens"] if t != "lora_"],
     }
     assert NH.metadata_refusal(meta, spec, family = "ltx-2.5", component = "transformer") is None
+
+
+@pytest.mark.parametrize("requested", ["auto", "int8"])
+def test_a_build_from_dense_shards_stays_weight_only(monkeypatch, requested):
+    """A LoRA, another base or an offline load reads no hosted file: it keeps main's build and its cache entry."""
+    target, _ = _setup_rocm(monkeypatch, arch = "gfx1201", vram_gib = 32)
+    spec = V._video_native_cache_spec(
+        _fam(),
+        target = target,
+        transformer_quant = requested,
+        plan = types.SimpleNamespace(offload_policy = OFFLOAD_GROUP, stream_transformer = True),
+        kind = "pipeline",
+        source_dir = None,
+    )
+    assert spec["scheme"] == "int8" and spec["act_int8"] is False
+    assert V._video_int8_act(target, _fam(), requested) is False
+    assert tq.rdna_video_explicit_w8a8_reason(target, "ltx-2.5", requested) is None
 
 
 def test_48gb_replanned_resident_auto_gets_rocm_hosted_spec(monkeypatch):
@@ -354,10 +372,22 @@ class _FakeHfApi:
         return types.SimpleNamespace(sha = "b" * 40, siblings = base_siblings)
 
 
+DENSE = "transformer/diffusion_pytorch_model-"
+
+
+def _plan_files(backend, **asked) -> list[str]:
+    plan = backend.download_plan(repo_id = LTX[0], **asked)
+    return [
+        str(f)
+        for item in plan["entries"]
+        for f in (item.get("files") or item.get("allow_patterns") or ())
+    ]
+
+
 def test_download_plan_on_windows_rocm_stubbed_torchao_drops_42gb_dense_shards_only_for_convrot(
     monkeypatch, tmp_path
 ):
-    """On Windows ROCm (torchao stubbed) + discrete RDNA4 (R9700 32 GB / RX 9060 XT 16 GB), download_plan under
+    """On Windows ROCm (torchao stubbed) + R9700 32 GB, download_plan under
     default Auto stages LTX-2.5-INT8-ConvRot.safetensors (25.11 GB) and drops the 42.02 GB dense transformer shards,
     while refusing unrotated / pickle fallbacks when ConvRot is absent."""
     _setup_rocm(monkeypatch, arch = "gfx1201", vram_gib = 32)
@@ -376,28 +406,26 @@ def test_download_plan_on_windows_rocm_stubbed_torchao_drops_42gb_dense_shards_o
         "huggingface_hub.HfApi",
         lambda token = None: _FakeHfApi([(PLAIN, 25_110_000_000), (CONVROT, 25_110_000_000)]),
     )
-    plan_convrot = backend.download_plan(repo_id = LTX[0])
-    all_files = [
-        f
-        for item in plan_convrot["entries"]
-        for f in (item.get("files") or item.get("allow_patterns") or ())
-    ]
+    all_files = _plan_files(backend)
     assert CONVROT in all_files
-    assert not any(str(f).startswith("transformer/diffusion_pytorch_model-") for f in all_files)
+    assert not any(f.startswith(DENSE) for f in all_files)
+
+    # A LoRA merges into the dense DiT, and Precision Off runs it: the dense shards alone.
+    for asked in (
+        {"loras": [{"id": "someone/lora", "weight": 1.0}]},
+        {"transformer_quant": "none"},
+    ):
+        files = _plan_files(backend, **asked)
+        assert any(f.startswith(DENSE) for f in files) and CONVROT not in files
 
     # 2) Only unrotated safetensors + pickle on Hub under stubbed torchao: refuses prequant and keeps dense shards.
     monkeypatch.setattr(
         "huggingface_hub.HfApi",
         lambda token = None: _FakeHfApi([(PLAIN, 25_110_000_000), (PICKLE, 25_110_000_000)]),
     )
-    plan_plain = backend.download_plan(repo_id = LTX[0])
-    plain_files = [
-        f
-        for item in plan_plain["entries"]
-        for f in (item.get("files") or item.get("allow_patterns") or ())
-    ]
-    assert CONVROT not in plain_files and PLAIN not in plain_files and PICKLE not in plain_files
-    assert any(str(f).startswith("transformer/diffusion_pytorch_model-") for f in plain_files)
+    plain_files = _plan_files(backend)
+    assert not {CONVROT, PLAIN, PICKLE} & set(plain_files)
+    assert any(f.startswith(DENSE) for f in plain_files)
 
 
 def test_load_native_from_hosted_builds_rotated_w8a8_ltx25_transformer(monkeypatch, tmp_path):
@@ -424,6 +452,7 @@ def test_load_native_from_hosted_builds_rotated_w8a8_ltx25_transformer(monkeypat
         plan = offload_plan,
         kind = "pipeline",
         source_dir = None,
+        hosted_read = True,
     )
     assert live_spec is not None
 

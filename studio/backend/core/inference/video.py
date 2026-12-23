@@ -251,6 +251,7 @@ from .diffusion_transformer_quant import (
     precision_target,
     native_int8_act,
     native_offload_host,
+    rdna_video_explicit_w8a8_reason,
     rdna_video_w8a8_reason,
     native_quant_host,
     native_quant_scheme as _tq_native_quant_scheme,
@@ -5624,30 +5625,22 @@ def _video_int8_act(
     fam: Any,
     transformer_quant: Optional[str],
     *,
-    offload_auto: bool = False,
+    hosted_read: bool = False,
 ) -> bool:
-    """W8A8 for the native int8 build: host default, explicit (or offloaded AUTO) int8 on ROCm RDNA, or the fp16-only
-    card's hosted int8 read (``_video_fp16_card_hosted_int8``, whose pickle holds W8A8 codes). Never raises."""
+    """W8A8 for the native int8 build: host default, int8 on ROCm RDNA, or the fp16-only card's hosted int8 read
+    (``_video_fp16_card_hosted_int8``, whose pickle holds W8A8 codes). ``hosted_read``: this load reads the hosted
+    file; a build from dense shards (LoRA, another base) is W8A8 only where that was measured. Never raises."""
     if native_int8_act(target):
         return True
     if _video_fp16_card_hosted_int8(fam, target):
         return True
-    if (
-        offload_auto
-        and normalize_transformer_quant(transformer_quant) == TQ_AUTO
-        and not _offload_hosted_read_enabled()
-    ):
-        return False
     try:
-        return (
-            rdna_video_w8a8_reason(
-                target,
-                getattr(fam, "name", None),
-                transformer_quant,
-                offload_auto = offload_auto,
-            )
-            is not None
-        )
+        name = getattr(fam, "name", None)
+        if hosted_read and rdna_video_w8a8_reason(
+            target, name, transformer_quant, offload_auto = True
+        ):
+            return True
+        return rdna_video_explicit_w8a8_reason(target, name, transformer_quant) is not None
     except Exception:  # noqa: BLE001 - unanswerable keeps the host default
         return False
 
@@ -5832,6 +5825,7 @@ def _video_native_cache_spec(
     plan: Any,
     kind: str,
     source_dir: Optional[str],
+    hosted_read: bool = False,
 ) -> Optional[dict]:
     """Native build cache spec for an offloaded CUDA load's runtime quant, or None; never raises.
     Inputs must match the quant step's native_scheme and native_kwargs so a hit replays it."""
@@ -5862,7 +5856,7 @@ def _video_native_cache_spec(
             scheme,
             fam.name,
             act_int8 = scheme == TQ_INT8
-            and _video_int8_act(target, fam, transformer_quant, offload_auto = True),
+            and _video_int8_act(target, fam, transformer_quant, hosted_read = hosted_read),
         )
     except Exception:  # noqa: BLE001 -- unanswerable: no cache, the dense build runs
         return None
@@ -13870,6 +13864,7 @@ class VideoBackend:
                     plan = plan,
                     kind = kind,
                     source_dir = _base_local_dir or repo_id,
+                    hosted_read = _video_native_hosted_planned is not None,
                 ),
                 target,
                 _load_token,
@@ -14060,6 +14055,7 @@ class VideoBackend:
                 plan = plan,
                 kind = kind,
                 source_dir = _base_local_dir or repo_id,
+                hosted_read = _video_native_hosted_planned is not None,
             )
             # LoRA loads quantise merged weights; a ModelOpt FP8 DiT is read from its own checkpoint.
             if kind == "pipeline"
@@ -14619,7 +14615,12 @@ class VideoBackend:
             {
                 "offload": video_offload,
                 "act_int8": native_scheme == TQ_INT8
-                and _video_int8_act(target, fam, transformer_quant, offload_auto = rocm_offload_auto),
+                and _video_int8_act(
+                    target,
+                    fam,
+                    transformer_quant,
+                    hosted_read = _video_native_hosted_planned is not None,
+                ),
             }
             if native_scheme is not None
             else {}
@@ -14637,6 +14638,7 @@ class VideoBackend:
                 plan = plan,
                 kind = kind,
                 source_dir = _base_local_dir or repo_id,
+                hosted_read = _video_native_hosted_planned is not None,
             )
             == native_cache_spec
         ) or (

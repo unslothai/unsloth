@@ -2067,7 +2067,7 @@ def _rdna_video_w8a8_arch_measured(target: Any) -> bool:
             return True
         if arch not in ROCM_VIDEO_DISCRETE_W8A8_ARCHS or not rocm_video_discrete_w8a8_enabled():
             return False
-        total = torch.cuda.get_device_properties(ordinal or 0).total_memory
+        total = torch.cuda.get_device_properties(ordinal).total_memory
         return total >= ROCM_VIDEO_DISCRETE_W8A8_MIN_VRAM_GIB * 2**30
     except Exception:  # noqa: BLE001 - an unreadable card keeps the weight-only build
         return False
@@ -2080,8 +2080,8 @@ def rdna_video_w8a8_reason(
     *,
     offload_auto: bool = False,
 ) -> Optional[str]:
-    """Why a video request runs W8A8 on this ROCm RDNA card (explicit int8, or AUTO when the bf16 DiT offloads),
-    else None. Kill switches UNSLOTH_ROCM_VIDEO_HOSTED_INT8=0, UNSLOTH_ROCM_VIDEO_DISCRETE_W8A8=0,
+    """Why a video request reads the hosted int8 file as W8A8 on this ROCm RDNA card (explicit int8, or AUTO when the
+    bf16 DiT offloads), else None. Kill switches UNSLOTH_ROCM_VIDEO_HOSTED_INT8=0, UNSLOTH_ROCM_VIDEO_DISCRETE_W8A8=0,
     UNSLOTH_ROCM_VIDEO_OFFLOAD_HOSTED_AUTO=0, UNSLOTH_NATIVE_INT8_ACT=0."""
     norm = normalize_transformer_quant(requested)
     if norm != TQ_INT8 and not (
@@ -2102,8 +2102,12 @@ def rdna_video_explicit_w8a8_reason(
     target: Any, family: Optional[str], requested: Optional[str]
 ) -> Optional[str]:
     """Why an EXPLICIT int8 video request runs W8A8 on this ROCm RDNA card (the family's ``rdna_explicit_w8a8``),
-    else None. AUTO is never changed here (offloaded AUTO asks ``rdna_video_w8a8_reason(..., offload_auto=True)``)."""
-    return rdna_video_w8a8_reason(target, family, requested, offload_auto = False)
+    else None. AUTO is never changed. Kill switches UNSLOTH_ROCM_VIDEO_HOSTED_INT8=0, UNSLOTH_NATIVE_INT8_ACT=0."""
+    if normalize_transformer_quant(requested) != TQ_INT8 or not rocm_video_hosted_int8_enabled():
+        return None
+    if not _rocm_cuda(target):
+        return None
+    return rdna_explicit_w8a8_reason(target, family)
 
 
 def select_transformer_quant_scheme(
