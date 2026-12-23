@@ -216,7 +216,7 @@ def test_overlay_folder_survives_a_new_inode_but_not_a_replacement(env, monkeypa
     monkeypatch.setattr(project_folder_identity, "_overlay_handle", lambda fd: None)
     studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
     monkeypatch.setattr(project_folder_identity, "_overlay_handle", lambda fd: handle)
-    assert status() == "ok"  # Saved by an older build: gains the handle.
+    assert status() == "ok"
     shift = 1
     assert status() == "ok"
     shift, handle = 0, "1.bb"

@@ -73,7 +73,7 @@ def _apfs_volume_uuid(fd: int) -> bytes | None:
 
 
 def _overlay_handle(fd: int) -> str | None:
-    """Overlayfs (Docker, Colab) may renumber a directory's inode at any time. Its handle stays, from Linux 6.6."""
+    """Overlayfs may renumber a directory's inode at any time; its handle stays (Linux 6.6+)."""
     libc = ctypes.CDLL(None)
     result = ctypes.create_string_buffer(4096)
     try:
