@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Padding-free backbone forward: padded [B, L] batches run as one packed row, gathered back to [B, L, H].
-Real tokens match the padded forward: attention is per sequence, and RoPE is relative, so positions restart per row."""
-
 from __future__ import annotations
 
 import os
@@ -39,7 +36,7 @@ def varlen_packing_on() -> bool:
 class VarlenLayout:
     flat_ids: torch.Tensor
     position_ids: torch.Tensor
-    lengths: torch.Tensor  # [rows] int32, one more entry when the row was extended to a bucket
+    lengths: torch.Tensor
     gather: torch.Tensor  # [rows * L] flat index per (row, col); pads read the nearest real token, which must stay finite
     rows: int
     L: int
@@ -53,8 +50,6 @@ def build_varlen_layout(
     max_row_length = None,
     bucket = None,
 ):
-    """VarlenLayout for a batch whose mask is one contiguous run per row (left or right padded), else None.
-    Unpadded batches pack too, so every batch runs the same compiled blocks."""
     if not (isinstance(input_ids, torch.Tensor) and isinstance(attention_mask, torch.Tensor)):
         return None
     if input_ids.dim() != 2 or attention_mask.shape != input_ids.shape:
@@ -123,7 +118,6 @@ def _fast_backbone(backbone) -> bool:
 
 
 def varlen_model_eligible(causal_lm, backbone, device) -> bool:
-    """Cached per model; the caller keeps the distributed check, which can change after load."""
     if not varlen_packing_on() or backbone is None or getattr(backbone, _UNSAFE, False):
         return False
     if device is None or device.type != "cuda":

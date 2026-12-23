@@ -20,8 +20,6 @@ forwards, ``COST_DECLINED_COUNT`` the ones the cost gate alone kept unshared.
 
 Active dropout (p > 0) or NEFTune keeps a training forward unshared: one shared prompt dropout mask
 for both rows changes the expected DPO gradient, and NEFTune noise scales with sequence length.
-
-Declined batches run padding-free instead where ``varlen_pack`` allows; KTO and Distillation use only that.
 """
 
 from __future__ import annotations
@@ -830,7 +828,7 @@ def _varlen_post(module, state, output, layout, original_kwargs):
             with torch.no_grad(), _uncompiled(), _dropout_off(state.causal_lm) as had_dropout:
                 reference = _hidden_of(module(**original_kwargs))
                 packed = full.detach()
-                if had_dropout:  # two random masks never agree: compare without dropout
+                if had_dropout:
                     packed = _hidden_of(
                         module(**_varlen_pack.packed_kwargs(original_kwargs, layout))
                     )
@@ -1003,7 +1001,6 @@ def wrap_preference_trainer(trainer_cls):
     return wrapped
 
 
-# TRL 1.x and TRL < 1.0 score KTO through different methods; both names are listed.
 _KTO_METHODS = (
     "compute_loss",
     "prediction_step",

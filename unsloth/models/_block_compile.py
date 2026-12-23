@@ -704,8 +704,6 @@ def packed_rows_lose_graphs():
 
 
 def packed_row_bucket():
-    """Returns the length rule for a packed row: graph buckets as in bucket_training_inputs, where packed rows
-    can get graphs (not in auto mode on several GPUs), else int."""
     if not (_PACKED_GRAPHS and graph_buckets_wanted() and _packed_rows_graphable_here()):
         return int
     if _CUDAGRAPH_MODE == "auto" and _auto_world() > 1:

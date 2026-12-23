@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Padding-free preference / distillation forward matches the padded forward on real tokens (CPU, fp64)."""
-
 import importlib.util
 import math
 import sys
@@ -407,7 +405,7 @@ def test_wrap_varlen_trainer_scopes_kto_methods():
             seen.append(model)
             return 1
 
-        def compute_reference_log_probs(self, padded_batch):  # TRL < 1.0: no model argument
+        def compute_reference_log_probs(self, padded_batch):
             return 2
 
         def compute_ref_log_probs(self, model, inputs):
@@ -495,7 +493,6 @@ def test_rows_stay_padded_only_while_padded_rows_alone_can_get_graphs(
 
 
 def test_policy_and_reference_take_the_same_path_when_graphs_switch_off_in_between(monkeypatch):
-    # Graphs may switch off between a loss's two forwards; padded vs packed rounding misses the first loss's log(2).
     from importlib import import_module
 
     bc = import_module("_varlen_test_pkg.models._block_compile")
