@@ -8,9 +8,11 @@ from __future__ import annotations
 import contextlib
 import os
 import queue as _queue
+import sys
 import threading
 import time
 import uuid
+import weakref
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -2168,6 +2170,63 @@ def close_encoder(pipe: Any) -> None:
             client.close()
         except Exception as exc:  # noqa: BLE001 -- teardown is best-effort
             logger.warning("video.ltx25_te: could not stop the encoder worker: %s", exc)
+
+
+# "0": the streamed host weights start pinning only after the load has committed, as before.
+PIN_BESIDE_WORKER_ENV = "UNSLOTH_LTX25_PIN_BESIDE_WORKER"
+# RAM the starting worker takes beside its weights (1.5 GiB when ready).
+_WORKER_START_MIB = 2048
+
+
+def _worker_start_mib(config: dict) -> int:
+    """RAM the starting worker may still take. A bf16 or hosted int8 encoder stays mapped from its file; another dtype
+    or quantizing at load copies it, and Windows charges the whole private mapping to the commit limit."""
+    dtype, hosted = str(config.get("dtype") or "bfloat16"), bool(config.get("te_prequant"))
+    quantizes = bool(config.get("te_quant")) and not hosted
+    if sys.platform != "win32" and dtype == "bfloat16" and not quantizes:
+        return _WORKER_START_MIB
+    scale = 1.0 if dtype in ("bfloat16", "float16") else 2.0
+    dense_part = max(0.0, 2.0 * LTX25_TE_INT8_GB - LTX25_TE_BF16_GB)
+    gb = LTX25_TE_INT8_GB + dense_part * (scale - 1.0) if hosted else LTX25_TE_BF16_GB * scale
+    return _WORKER_START_MIB + int(gb * 1e9 / (1 << 20))
+
+
+def wait_encoder_while_pinning(
+    client: Any,
+    pipe: Any,
+    cancel: Optional[threading.Event] = None,
+) -> dict:
+    """``client.wait_ready`` with the load's deferred pins running meanwhile, except beside a resident encoder, which is
+    reading its weights onto the card. A later failure before the commit stops them through ``stop_early_pins``."""
+    from .diffusion_memory import background_pins_fit, start_background_pins
+
+    off = str(os.environ.get(PIN_BESIDE_WORKER_ENV) or "").strip().lower()
+    config = getattr(client, "config", None) or {}
+    streamed = not config.get("resident", True)
+    if (
+        off in ("0", "off", "false", "no")
+        or not streamed
+        or (cancel is not None and cancel.is_set())
+        or not background_pins_fit(pipe, _worker_start_mib(config))
+    ):
+        return client.wait_ready(cancel)
+    client.early_pins = weakref.ref(pipe)
+    start_background_pins(pipe)
+    logger.info("video.ltx25_te: pinning the host weights while the encoder worker starts")
+    try:
+        return client.wait_ready(cancel)
+    except BaseException:
+        stop_early_pins(client)
+        raise
+
+
+def stop_early_pins(client: Any) -> None:
+    """Stop the pins a load that never committed started beside this worker."""
+    ref, client.early_pins = getattr(client, "early_pins", None), None
+    pipe = ref() if ref is not None else None
+    if pipe is not None:
+        from .diffusion_memory import stop_background_pins
+        stop_background_pins(pipe)
 
 
 def start_text_encoder(

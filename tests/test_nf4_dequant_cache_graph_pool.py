@@ -110,7 +110,8 @@ def test_torch_tree_contract():
     assert "self.stream" in inspect.getsource(trees.CUDAGraphTreeManager.__init__)
     assert "self.stream" in inspect.getsource(trees.CUDAWarmupNode.run)
     pool = inspect.getsource(trees._use_cuda_memory_pool_manager)
-    assert "torch.cuda.stream(stream)" in pool and "AllocateCurrent" in pool
+    assert "with torch.cuda.stream(stream)" in pool or "with stream" in pool
+    assert "AllocateCurrent" in pool or "begin_allocate_to_pool" in pool
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a real CUDA device")

@@ -76,6 +76,7 @@ def _generic_save():
         _refuse_mtp_variant = lambda m, v: None,
         _attached_mtp_head = lambda m: None,
         _internal_mtp_save = contextlib.nullcontext,
+        _gguf_dense_load_saveable = contextlib.nullcontext,
         _stitch_mtp_head = lambda m, d: None,
         _mtp_head_tensor_names = lambda m: [],
         # A merged save moves an earlier adapter out of its destination (#23847).

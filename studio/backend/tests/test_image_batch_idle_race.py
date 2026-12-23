@@ -1423,6 +1423,137 @@ def test_the_idle_race_never_warms_or_records_a_cuda_graph():
     assert len(recorded) == 1, "a user's render still records"
 
 
+@pytest.mark.parametrize("streamed", [False, True])
+def test_the_pass_after_a_load_runs_its_steps_and_leaves_no_trace_on_the_cuda_graphs(
+    monkeypatch, streamed
+):
+    """It neither records, nor ends in ``WouldRecord``, nor counts as a warm-up or as a timed step of an image."""
+    import torch
+
+    from core.inference import diffusion_cuda_graph as cg
+
+    class _Step(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = torch.nn.Linear(4, 4)
+
+        def forward(
+            self,
+            x,
+            return_dict = True,
+        ):
+            return (self.lin(x),)
+
+    monkeypatch.delenv(cg.SPEED_CHECK_ENV, raising = False)
+    handle = cg.GraphedForward(_Step()).enable()
+    if streamed:
+        handle.placement = types.SimpleNamespace(
+            token = lambda: handle.valid_token, refusal = lambda _stats: None, skip = None
+        )
+    recorded, timed = [], []
+    handle._capture = lambda args, kwargs, call, key: recorded.append(key)
+    handle._timed_eager = lambda call, args, kwargs, key: timed.append(key) or call(*args, **kwargs)
+    x = torch.randn(2, 4)
+    want = handle.module.lin(x)
+    before = {
+        k: (dict(v) if isinstance(v, dict) else set(v)) for k, v in _graph_books(handle).items()
+    }
+    with idle_race.idle_render([5]) as stopped:
+        assert stopped is not None
+        for _ in range(4):
+            assert torch.equal(handle(x, return_dict = False)[0], want)
+    assert not recorded and not timed and _graph_books(handle) == before
+    handle(x, return_dict = False)
+    assert (
+        bool(timed) is streamed and bool(recorded) is not streamed
+    ), "an image's step counts again"
+
+
+def test_a_first_step_that_stop_ended_is_no_timing_reference(monkeypatch):
+    """Left as the warm-up, it made the next image's compiling step the eager reference, and a recording that is no
+    faster was kept."""
+    import torch
+
+    from core.inference import diffusion_cuda_graph as cg
+
+    class _Step(torch.nn.Module):
+        stop = True
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = torch.nn.Linear(4, 4)
+
+        def forward(
+            self,
+            x,
+            return_dict = True,
+        ):
+            if self.stop:
+                raise RuntimeError("stopped")
+            return (self.lin(x),)
+
+    monkeypatch.delenv(cg.SPEED_CHECK_ENV, raising = False)
+    handle = cg.GraphedForward(_Step()).enable()
+    handle.placement = types.SimpleNamespace(
+        token = lambda: handle.valid_token, refusal = lambda _stats: None, skip = None
+    )
+    x = torch.randn(2, 4)
+    with pytest.raises(RuntimeError, match = "stopped"):
+        handle(x, return_dict = False)
+    assert [state["seen"] for state in handle._judge.values()] == [1]
+    cg.forget_first_step([handle, object()])
+    assert not handle._judge and not handle._warmed
+    handle.module.stop = False
+    handle(x, return_dict = False)
+    assert [(s["seen"], len(s["eager"])) for s in handle._judge.values()] == [(1, 0)]
+
+
+def test_a_stop_in_a_warm_up_step_keeps_the_cuda_graphs(monkeypatch):
+    """With the whole model on the card, it counted as a failed warm-up and the load rendered without graphs."""
+    import torch
+
+    from core.inference import diffusion_cuda_graph as cg
+    from core.inference.stop_pacing import StopRequested
+
+    class _Step(torch.nn.Module):
+        stop = True
+
+        def forward(
+            self,
+            x,
+            return_dict = True,
+        ):
+            if self.stop:
+                raise StopRequested("stopped")
+            return (x,)
+
+    handle = cg.GraphedForward(_Step()).enable()
+    handle._render_steps = 4
+    recorded = []
+
+    def capture(*_a):
+        recorded.append(1)
+        raise cg.CaptureRefused("no card")
+
+    handle._capture = capture
+    x = torch.randn(2, 4)
+    with pytest.raises(StopRequested):
+        handle(x, return_dict = False)
+    assert handle.stats["real_warmups"] == 1 and not handle.poisoned
+    cg.forget_first_step([handle])
+    handle.module.stop = False
+    for _ in range(4):
+        handle(x, return_dict = False)
+    assert recorded, "the next image still records"
+
+
+def _graph_books(handle) -> dict:
+    return {
+        k: getattr(handle, k)
+        for k in ("_judge", "_warmed", "_real_warm", "_render_scopes", "_open_warmups", "cache")
+    }
+
+
 def test_a_size_whose_step_would_record_or_compile_is_skipped_and_smaller_sizes_race(monkeypatch):
     stored = {}
     monkeypatch.setattr(

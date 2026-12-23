@@ -126,6 +126,7 @@ from trl import SFTTrainer, SFTConfig
 from .resume import SessionEta
 from .grpo import (
     GRPOConfigError,
+    check_answers,
     build_prompt_dataset,
     drop_overlong_prompts,
     build_reward_functions,
@@ -6032,9 +6033,14 @@ class UnslothTrainer:
                 system_prompt = grpo.get("system_prompt"),
                 rewards = grpo.get("rewards") or [],
             )
+            missing = check_answers(
+                dataset, mapped, prompt_col, answer_col, grpo.get("rewards") or []
+            )
         except GRPOConfigError as exc:
             self._update_progress(error = str(exc))
             return None
+        if missing:
+            self._record_warning(missing)
         if self.should_stop:
             return None
         skipped = len(dataset) - len(mapped)
@@ -6045,7 +6051,7 @@ class UnslothTrainer:
         eval_mapped = None
         if eval_dataset is not None:
             try:
-                eval_mapped, _, _ = build_prompt_dataset(
+                eval_mapped, _, eval_answer_col = build_prompt_dataset(
                     eval_dataset,
                     prompt_column = prompt_col,
                     # answer_col == prompt_col means the answer is the last assistant turn, not a column.
@@ -6058,6 +6064,17 @@ class UnslothTrainer:
                     self._record_warning(
                         f"Skipped {skipped:,} of {len(eval_dataset):,} eval rows: the prompt is empty."
                     )
+                # Such rows only lower the eval score, so an eval split warns and stays.
+                missing = check_answers(
+                    eval_dataset,
+                    eval_mapped,
+                    prompt_col,
+                    eval_answer_col,
+                    grpo.get("rewards") or [],
+                    most = 1,
+                )
+                if missing:
+                    self._record_warning(f"Eval dataset: {missing}")
             except GRPOConfigError as exc:
                 self._record_warning(
                     f"The eval dataset cannot be used for GRPO, so this run has no evaluation: {exc}"
