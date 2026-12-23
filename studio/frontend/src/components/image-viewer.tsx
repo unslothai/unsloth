@@ -397,6 +397,7 @@ function ViewerBody() {
 export function ImageViewer() {
   const open = useImageViewerStore((state) => state.open);
   const openerRef = useRef<HTMLElement | null>(null);
+  const openerRingRef = useRef(false);
   return (
     <DialogPrimitive.Root
       open={open}
@@ -409,12 +410,17 @@ export function ImageViewer() {
           className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150"
           onOpenAutoFocus={() => {
             openerRef.current = document.activeElement as HTMLElement | null;
+            openerRingRef.current = openerRef.current?.matches(":focus-visible") ?? false;
           }}
           // Radix returns focus only to a Dialog.Trigger, and the viewer has none. A toast's action may have moved it already.
+          // Escape would ring the clicked image's whole message, so the ring shows only if it did before.
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             if (document.activeElement === document.body)
-              openerRef.current?.focus({ preventScroll: true });
+              openerRef.current?.focus({
+                preventScroll: true,
+                focusVisible: openerRingRef.current,
+              } as FocusOptions);
             openerRef.current = null;
           }}
           onInteractOutside={(event) => {

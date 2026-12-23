@@ -63,9 +63,13 @@ function loadViewer() {
   return viewer;
 }
 
-function closeWith(activeAfterClose: "body" | "composer"): string[] {
+function closeWith(activeAfterClose: "body" | "composer", ring = false): string[] {
   const focused: string[] = [];
-  const el = (name: string) => ({ focus: () => focused.push(name) });
+  const el = (name: string) => ({
+    focus: (options: { focusVisible: boolean }) =>
+      focused.push(options.focusVisible ? `${name} with ring` : name),
+    matches: () => ring,
+  });
   const body = el("body");
   const doc = { body, activeElement: el("opener") as object };
   const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
@@ -91,6 +95,7 @@ function closeWith(activeAfterClose: "body" | "composer"): string[] {
 
 test("closing the viewer returns focus to the element that opened it", () => {
   assert.deepEqual(closeWith("body"), ["opener"]);
+  assert.deepEqual(closeWith("body", true), ["opener with ring"]);
 });
 
 test("closing the viewer leaves focus where a toast's action already moved it", () => {
