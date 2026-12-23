@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A spilled Qwen4 on one 12 GB CUDA card gets 128K whose KV cache starts at 20480 cells (LLAMA_KV_LEND) and grows when a
-chat needs it."""
-
 from __future__ import annotations
 
 import sys
@@ -59,7 +56,7 @@ def _cmd(
     ]  # fmt: skip
 
 
-CARD12 = (12288, 12282)  # RTX 3060, RTX 4070
+CARD12 = (12288, 12282)
 
 
 def _plan(
@@ -89,7 +86,6 @@ Q8 = ("--cache-type-k", "q8_0", "--cache-type-v", "q8_0")
 def test_12gb_auto_gets_128k_from_20k_cells(total, more):
     assert _plan(_cmd(32768, *more), total = total) == (131072, 20480)
     assert _plan(_cmd(49152, *more), total = total) == (131072, 20480)
-    # A plan that already reaches it stays.
     assert _plan(_cmd(131072, *more), total = total) is None
 
 
@@ -116,7 +112,7 @@ def test_unmeasured_cards_keep_their_plan(total):
 @pytest.mark.parametrize(
     "cmd, env",
     [
-        (_cmd(65536, np = 2), {}),  # slots with a KV cache each
+        (_cmd(65536, np = 2), {}),
         (_cmd(16384), {}),
         (_cmd(32768, "--kv-resident", "16384"), {}),
         (_cmd(32768), {"LLAMA_ARG_KV_RESIDENT": "8192"}),
@@ -138,7 +134,6 @@ def test_a_card_other_programs_fill_keeps_its_plan():
 
 
 def test_a_failed_launch_starts_again_without_lending(tmp_path):
-    """The first child exits at startup; the next one is the plan Studio has without lending, expert cache included."""
     profiles = {
         "lend_auto": {"pin_oi_lib": True},
         "lend_picked": {"pin_oi_lib": True, "ctx": 131072},
@@ -188,17 +183,15 @@ def test_only_builds_with_the_growth_fix_lend(tmp_path, monkeypatch):
         monkeypatch.setenv(switch, "0")
         assert not lc._qwen4_lends(binary, 12288, Q4)
         monkeypatch.delenv(switch)
-    # A user's own lending or window wins.
     for name in ("LLAMA_KV_LEND", "LLAMA_KV_RESIDENT", "LLAMA_ARG_KV_RESIDENT"):
         monkeypatch.setenv(name, "0")
         assert not lc._qwen4_lends(binary, 12288, Q4)
         monkeypatch.delenv(name)
     assert lc._qwen4_lends(binary, 12288, Q4) and not lc._qwen4_lends(None, 12288, Q4)
-    # llama.cpp does not lend with shared compute buffers, so the resident window stays.
+    # llama.cpp does not lend with shared compute buffers.
     monkeypatch.setenv("LLAMA_SHARE_COMPUTE_BUFFERS", "1")
     assert not lc._qwen4_lends(binary, 12288, Q4)
     monkeypatch.delenv("LLAMA_SHARE_COMPUTE_BUFFERS")
-    # Other files, other cards and Windows keep the plan they have.
     assert not lc._qwen4_lends(binary, 12288, Q4.replace("Q4_K_XL", "IQ3_XXS"))
     assert not lc._qwen4_lends(binary, 12288, None)
     assert not any(

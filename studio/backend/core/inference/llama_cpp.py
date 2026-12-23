@@ -14437,19 +14437,14 @@ def _qwen4_plain_window_ok(
     )
 
 
-# More context for a spilled Qwen4 at the same speed: the KV cache starts small and llama.cpp takes the rest from the expert
-# cache only when a chat gets there (LLAMA_KV_LEND, unslothai/llama.cpp#796). It needs no host memory, so it also replaces the
-# resident window below. "0": the plan's own context and the window.
+# KV lend (LLAMA_KV_LEND, unslothai/llama.cpp#796): the KV cache starts small and takes more from the expert cache as needed.
 _QWEN4_LONG_CTX_ENV = "UNSLOTH_QWEN4_LONG_CONTEXT"
-# Card size in MiB -> (Auto context, cells at the start). Only measured cards:
-# 12 GB (RTX 3060, RTX 4070): the 48K plan of UD-Q4_K_XL becomes 128K. Smaller cards cannot hold the old and the new KV cache at a growth.
+# (min MiB, max MiB, Auto context, start cells) of the measured 12 GB card. Smaller cards cannot hold old and new KV cache.
 _QWEN4_LONG_CTX_CARDS = ((11 * 1024, 12 * 1024 + 512, 131072, 20480),)
-# A context the user picked keeps its size and starts small too, up to this.
 _QWEN4_LONG_CTX_PICKED = 131072
-# Saved prompts grow with the context: after a 120K chat llama-server held 31.5 GB instead of 27.0 GB (RTX 3060, 64 GB plan),
-# and 26.8 instead of 25.3 GB with the plan of a 32 GB PC, which has no room for that. Same limit as the 48K plan.
+# Saved prompts grow with the context: a 120K chat held 31.5 GB, not 27.0 GB (64 GB PC); 32 GB PCs have no room.
 _QWEN4_LONG_CTX_MIN_RAM_MIB = 48 * 1024
-# Measured down to 10,800 MiB free. A nearly full card has no expert cache left for the KV cache to grow into.
+# Measured down to 10,800 MiB free; a fuller card has no expert cache left for the KV cache to grow into.
 _QWEN4_LONG_CTX_MIN_FREE_MIB = 10 * 1024
 
 
@@ -14460,7 +14455,6 @@ def _qwen4_lend_card(total_mib: Optional[int]) -> Optional[tuple]:
 def _qwen4_lends(
     binary: Optional[str], total_mib: Optional[int], model_path: Optional[str]
 ) -> bool:
-    """Whether this build can start a Qwen4 KV cache small and grow it on this card, and no switch keeps it from that."""
     if not binary or not sys.platform.startswith("linux") or _qwen4_lend_card(total_mib) is None:
         return False
     # Only the benchmarked quant, as for the 48K plan.
