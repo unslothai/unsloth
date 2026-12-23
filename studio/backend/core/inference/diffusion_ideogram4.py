@@ -590,16 +590,34 @@ def load_ideogram4_transformer(
     )
 
     # Check every shard header so a dense-first multi-shard fp8 export still dequantizes.
-    is_fp8 = False
+    is_fp8 = vendor_nf4 = False
     for path in shard_paths:
         check_cancelled()
         with safetensors.safe_open(path, "pt") as handle:
-            if any(key.endswith("_scale") for key in handle.keys()):
-                is_fp8 = True
-                break
+            keys = list(handle.keys())
+        if any(key.endswith("_scale") for key in keys):
+            is_fp8 = True
+            break
+        vendor_nf4 = vendor_nf4 or any(k.endswith(".attention.qkv.weight.quant_map") for k in keys)
     check_cancelled()
+    if not is_fp8 and vendor_nf4:
+        # Ideogram's own -nf4 export: from_pretrained reads its quantization_config but finds no split to_q/to_k/to_v.
+        from .diffusion_ideogram4_6 import _load_nf4_transformer
+
+        model = _load_nf4_transformer(
+            repo_id,
+            dtype,
+            token,
+            check_cancelled,
+            local_files_only = local_files_only,
+            subfolder = subfolder,
+            model_class = model_class,
+        )
+        # Rounded as in Ideogram's own loader (and the fp8 path below): the exact table draws the refusal card instead.
+        model.rotary_emb.inv_freq = model.rotary_emb.inv_freq.to(dtype)
+        return model
     if not is_fp8:
-        # Already the diffusers split layout (-nf4): let from_pretrained re-apply its quantization_config.
+        # Already the diffusers split layout (-nf4-diffusers): let from_pretrained re-apply its quantization_config.
         model_kwargs: dict[str, Any] = {
             "subfolder": subfolder,
             "torch_dtype": dtype,
