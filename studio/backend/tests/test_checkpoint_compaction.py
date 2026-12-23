@@ -1000,7 +1000,12 @@ def test_a_second_reset_merges_into_one_block_instead_of_stacking_another():
 
 
 def test_every_carried_line_says_who_wrote_it_and_is_read_back_without_it():
-    items = ["Use EUR.", "She said \u201cno\u201d", "first\n- second\n\nlast"]
+    items = [
+        "Use EUR.",
+        "She said \u201cno\u201d",
+        "first\n- second\n\nlast",
+        "one\u2028two\rthree\x0cfour\r\nfive",
+    ]
     block = checkpoint.render_checkpoint(items)
 
     assert "\n- The user wrote: \u201cUse EUR.\u201d\n" in block

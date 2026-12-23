@@ -385,7 +385,8 @@ def _block_items(text: str) -> list[str]:
     items: list[str] = []
     for body in _BLOCK.findall(text):
         current: Optional[list[str]] = None
-        for line in body.splitlines():
+        # Not splitlines: only a newline is indented, and pasted text can hold other line breaks.
+        for line in body.split("\n"):
             if line.startswith("- "):
                 if current:
                     items.append("\n".join(current))
