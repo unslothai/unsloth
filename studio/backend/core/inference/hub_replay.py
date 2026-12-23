@@ -27,6 +27,8 @@ logger = get_logger(__name__)
 ENV = "UNSLOTH_STUDIO_HUB_REPLAY"
 CHECK_DELAY_SECONDS = 20.0
 _CHECK_TIMEOUT_SECONDS = 10.0
+# A repo found unchanged and readable is not asked about again for this long, by the plan or by any other load.
+_CHECK_HOLDS_SECONDS = 300.0
 _FORMAT = 3
 _MAX_RECORDS = 200
 _MAX_BODY_BYTES = 16 << 20
@@ -47,6 +49,10 @@ _active: Optional["_Session"] = None
 # Set to None, not left unset, when there is no session: that stops the _active fallback.
 _mine: contextvars.ContextVar[Optional["_Session"]] = contextvars.ContextVar("hub_replay_session")
 _bypass = threading.local()
+# (endpoint, credential, repo, revision) -> (when, commit) of the last check that found the repo readable.
+_checked: dict[tuple[str, str, str, str], tuple[float, str]] = {}
+# One check at a time, so the plan's finds what the load's has just asked.
+_checking = threading.Lock()
 
 
 class _Session:
@@ -468,29 +474,12 @@ def _check_later(session: _Session) -> None:
 
 
 def check_for_updates(session: _Session) -> None:
-    from huggingface_hub import HfApi, constants
-    from huggingface_hub.errors import HfHubHTTPError
-    from hub.utils.hf_tokens import _probe_repo_access
-
-    api = HfApi(token = session.token or False)
-    with always_live():
+    with _checking, always_live():
         for (repo, revision), commit in _recorded_commits(session.answers).items():
-            branch = None if _FIXED_REVISION.fullmatch(revision) else revision
-            try:
-                current = api.model_info(repo, revision = branch, timeout = _CHECK_TIMEOUT_SECONDS).sha
-            except HfHubHTTPError as exc:
-                if getattr(exc.response, "status_code", None) not in (401, 403, 404):
-                    raise
-                readable = False
-            else:
-                # A gated repo keeps answering model_info after its access is withdrawn.
-                readable = (
-                    _probe_repo_access(
-                        repo, session.token, "model", endpoint = str(constants.ENDPOINT)
-                    )
-                    is not False
-                )
-            if not readable:
+            # A commit asked for by name never moves; only the access to its repo can.
+            branch = "main" if _FIXED_REVISION.fullmatch(revision) else revision
+            current = _current_commit(repo, branch, commit, session.token)
+            if current is None:
                 logger.info("diffusion.hub_replay: %s can no longer be read", repo)
                 return _forget(session.key)
             if commit and current != commit:
@@ -498,3 +487,39 @@ def check_for_updates(session: _Session) -> None:
                     "diffusion.hub_replay: %s has an update; the next load fetches it", repo
                 )
                 return _forget(session.key)
+
+
+def _current_commit(
+    repo: str, branch: str, commit: Optional[str], token: Optional[str]
+) -> Optional[str]:
+    """The Hub's commit of ``branch``, None when the repo can no longer be read. Only a recent answer that confirms
+    ``commit`` is reused: an update or a refusal is asked about again by every record it concerns."""
+    from huggingface_hub import HfApi, constants
+    from huggingface_hub.errors import HfHubHTTPError
+    from hub.utils.hf_tokens import _probe_repo_access
+
+    who = hashlib.sha256(token.encode()).hexdigest() if token else "-"
+    key = (_endpoint().geturl(), who, repo, branch)
+    # The wall clock also counts the hours a laptop sleeps.
+    now = time.time()
+    when, current = _checked.pop(key, (0.0, ""))
+    if 0 <= now - when < _CHECK_HOLDS_SECONDS and commit in (None, current):
+        _checked[key] = (when, current)
+        return current
+    try:
+        info = HfApi(token = token or False).model_info(
+            repo, revision = branch, timeout = _CHECK_TIMEOUT_SECONDS
+        )
+    except HfHubHTTPError as exc:
+        if getattr(exc.response, "status_code", None) not in (401, 403, 404):
+            raise
+        return None
+    # Only a gated repo keeps answering model_info after its access is withdrawn.
+    access = info.gated is False or _probe_repo_access(
+        repo, token, "model", endpoint = str(constants.ENDPOINT)
+    )
+    if access is False:
+        return None
+    if access and commit in (None, info.sha):
+        _checked[key] = (now, info.sha)
+    return info.sha
