@@ -2171,10 +2171,50 @@ def test_gemma4_padded_batches_carry_segments_at_every_length(monkeypatch):
     for used in (padded, rebuilt(6)):
         for allowed in (True, False, True):
             monkeypatch.setattr(M, "_segments_supported", lambda *args: allowed)
+            torch.backends.cuda.enable_flash_sdp(allowed)
             layer.__dict__[M._SEGMENTS_SEEN] = True
             assert (M._segment_mask(layer, hidden, used) is not used) is allowed
     attn.is_sliding = False
     assert M._segment_mask(layer, hidden, padded) is padded
+
+
+def test_gemma4_segments_are_checked_again_after_every_sdpa_setting(monkeypatch):
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    M = _load()
+    layer, _ = _sliding_layer(window = 8, head_dim = 16)
+    checks = []
+    monkeypatch.setattr(M, "_segments_supported", lambda *args: checks.append(1) or True)
+    monkeypatch.delenv("UNSLOTH_BLOCK_SLIDING_KERNEL", raising = False)
+    hidden = torch.zeros(2, 20, 4, dtype = torch.bfloat16)
+    kwargs = _tagged(M, _window_mask(20, 8, (0, 20), (0, 9)))
+
+    def new_checks():
+        checks.clear()
+        for _ in range(3):
+            M._segment_mask(layer, hidden, kwargs)
+        return len(checks)
+
+    assert new_checks() == 1 and new_checks() == 0
+    for backend in (
+        SDPBackend.MATH,
+        SDPBackend.EFFICIENT_ATTENTION,
+        SDPBackend.FLASH_ATTENTION,
+        SDPBackend.CUDNN_ATTENTION,
+    ):
+        with sdpa_kernel(backend):
+            assert new_checks() == 1
+        new_checks()
+        assert new_checks() == 0
+    deterministic = torch.are_deterministic_algorithms_enabled()
+    torch.use_deterministic_algorithms(not deterministic)
+    try:
+        assert new_checks() == 1
+    finally:
+        torch.use_deterministic_algorithms(deterministic)
+    new_checks()
+    monkeypatch.setenv("UNSLOTH_BLOCK_SLIDING_KERNEL", "0")
+    assert new_checks() == 1
 
 
 def test_gemma4_segments_only_on_measured_cards(monkeypatch):

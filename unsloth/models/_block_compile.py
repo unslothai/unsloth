@@ -5231,6 +5231,20 @@ def _padded_segments(
         return torch.tensor(sorted(cuts | {batch * length}), dtype = torch.int32, device = mask.device)
 
 
+def _sdpa_state():
+    # What a caller can switch between two calls: read in every layer, so only cheap reads.
+    cuda = torch.backends.cuda
+    return (
+        os.environ.get(_BAND_KERNEL_ENV, ""),
+        torch.are_deterministic_algorithms_enabled(),
+        cuda.flash_sdp_enabled(),
+        cuda.cudnn_sdp_enabled(),
+        cuda.mem_efficient_sdp_enabled(),
+        cuda.math_sdp_enabled(),
+        tuple(getattr(torch._C, "_get_sdp_priority_order", tuple)()),
+    )
+
+
 def _segments_supported(attn, mask, window, dtype):
     forced = os.environ.get(_BAND_KERNEL_ENV, "")
     device = mask.device
@@ -5289,21 +5303,21 @@ def _segment_mask(layer, hidden_states, kwargs):
         and mask.shape[-1] <= window
     ):
         return kwargs
-    segments = None
-    # Checked every call: the mask can outlive an SDPA policy change; only its scan is cached.
-    if _segments_supported(attn, mask, window, hidden_states.dtype):
-        key = (mask._version, window)
-        cached = getattr(mask, _SEGMENTS_CACHE, None)
-        if cached is None or cached[0] != key:
+    # The layers of a step share the mask, so they share its one scan and check, until the SDPA policy changes.
+    key = (mask._version, window, hidden_states.dtype, attn.head_dim, _sdpa_state())
+    cached = getattr(mask, _SEGMENTS_CACHE, None)
+    if cached is None or cached[0] != key:
+        segments = None
+        if _segments_supported(attn, mask, window, hidden_states.dtype):
             try:
-                scanned = _padded_segments(mask, window)
+                segments = _padded_segments(mask, window)
             except torch.OutOfMemoryError:
                 return kwargs
-            if scanned is not None:
-                torch._dynamo.maybe_mark_dynamic(scanned, 0)
-            cached = (key, scanned)
-            setattr(mask, _SEGMENTS_CACHE, cached)
-        segments = cached[1]
+        if segments is not None:
+            torch._dynamo.maybe_mark_dynamic(segments, 0)
+        cached = (key, segments)
+        setattr(mask, _SEGMENTS_CACHE, cached)
+    segments = cached[1]
     if not materialised:
         layer.__dict__[_SEGMENTS_SEEN] = segments is not None
     if segments is None:
