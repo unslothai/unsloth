@@ -171,22 +171,17 @@ def progress(record, prompt):
     return next(line for line in shown(record, prompt)[0].split("\n") if line.startswith("1. "))
 
 
-def test_progress_names_the_range_read_and_leaves_reading_on_to_the_newest_read():
-    record, prompts, _ = loop("What is the harbour fee?", reads(8))
-
-    line = progress(record, prompts[-1])
-    assert f"web_search {URL}: already read characters 0-" in line and "of 90000" in line
-    assert "the next read is below" in line and '"start"' not in line
-
-
-def test_a_skipped_part_of_a_page_is_reported_as_not_read():
+def test_progress_names_what_was_read_what_was_skipped_and_the_newest_read():
     parts = reads(8)
     width = json.loads(parts[1][0]["tool_calls"][0]["function"]["arguments"])["start"]
     del parts[2]
 
     record, prompts, _ = loop("What is the harbour fee?", parts)
 
-    assert f"not read: {2 * width}-{3 * width}" in progress(record, prompts[-1])
+    line = progress(record, prompts[-1])
+    assert f"web_search {URL}: already read characters 0-{2 * width}, " in line
+    assert f" of 90000; not read: {2 * width}-{3 * width}; the next read is below" in line
+    assert '"start"' not in line
 
 
 def test_a_page_whose_reads_were_all_dropped_says_where_to_read_on():
@@ -311,14 +306,6 @@ def test_page_text_stays_quoted_tool_output():
     assert holders == ["tool"]
     text = shown(record, prompts[-1])[0]
     assert text.index("Exact quotes from the removed results") < text.index(attack)
-
-
-def test_the_models_own_notes_are_marked_as_its_own():
-    noted = call(100, body = "z" * 1500, note = "So far the harbour fee looks like 412.", query = "fees")
-
-    record, prompts, _ = loop("What is the harbour fee?", [noted, *reads(8)])
-
-    assert "You wrote:\nSo far the harbour fee looks like 412." in shown(record, prompts[-1])[0]
 
 
 def test_a_record_that_cannot_be_counted_is_left_out(monkeypatch):
@@ -531,18 +518,19 @@ def test_a_cut_failure_keeps_its_end():
     assert part.cut and part.text.endswith("AssertionError: 3 != 4")
 
 
-def test_a_result_quotes_before_the_models_own_note_about_it():
+def test_the_models_own_note_is_marked_and_comes_after_the_result_it_is_about():
     noted = call(
         100,
         body = "Harbour fee: 412 euros\n\n" + "z" * 1500,
-        note = "The harbour fee may be about 400 euros.",
+        note = "The harbour fee may be about 400 euros, the ferry fare 88.",
         query = "fees",
     )
 
-    record, prompts, _ = loop("What is the harbour fee?", [noted, *reads(8)])
+    record, prompts, _ = loop("What are the harbour fee and the ferry fare?", [noted, *reads(8)])
 
     text = shown(record, prompts[-1])[0]
     assert "Harbour fee: 412 euros" in text
+    assert "You wrote:\nThe harbour fee may be about 400 euros, the ferry fare 88." in text
     ranked, _ = turn_record._ranked(
         turn_record._units(
             turn_record._exchanges(noted), [0], turn_record._features("the harbour fee")
