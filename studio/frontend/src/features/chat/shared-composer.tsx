@@ -61,7 +61,7 @@ import {
   usePlusCloseOnNoResults,
   usePlusSearchLabel,
 } from "@/components/assistant-ui/plus-menu-parts";
-import { PlusMcpSubmenu, PlusSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
+import { PlusAppsSkillsSubmenu } from "@/features/chat/plus-menu-submenus";
 import { HolidayComposerFrost } from "@/features/holiday";
 
 const NEEDS_TOOL_MODEL = "Needs a model with tool calling";
@@ -201,9 +201,9 @@ import {
 } from "./api/prompts-api";
 import { PromptCountBadge } from "./prompt-storage/prompt-count-badge";
 import { insertSavedPrompt } from "./prompt-storage/insert-prompt";
-import { McpComposerButton, useMcpMenu } from "./mcp-composer-button";
-import { ChatSkillsDialog } from "./components/chat-skills-dialog";
-import { SkillsComposerButton, useSkillsSwitch } from "./skills-composer-button";
+import { openAppsPage } from "@/features/connectors";
+import { AppsSkillsComposerButton, useMcpMenu } from "./mcp-composer-button";
+import { useSkillsSwitch } from "./skills-menu-rows";
 import { PermissionModeComposerPill } from "./permission-mode-select";
 import { reasoningCapsFromLoad } from "./lib/apply-inference-status-to-store";
 import {
@@ -811,7 +811,6 @@ export function SharedComposer({
   const [overBox, setOverBox] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
-  const [skillsOn, setSkillsOn] = useSkillsSwitch();
   const [promptStorageOpen, setPromptStorageOpen] = useState(false);
   const [recentPrompts, setRecentPrompts] = useState<PromptEntry[]>([]);
   const [recentLists, setRecentLists] = useState<PromptListEntry[]>([]);
@@ -2536,11 +2535,8 @@ export function SharedComposer({
     () => setPlusMenuOpen(true),
   );
   const searchOn = (on: boolean) => search.query !== "" || !on;
-  // Outside the panel, so the MCP and Skills dialogs survive it closing.
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
   const connectorsShown = supportsTools;
-  const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
-  const [skillsDialogNew, setSkillsDialogNew] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) {
@@ -2673,14 +2669,13 @@ export function SharedComposer({
       </DropdownMenuItem>
     ),
     mcp: (
-      <PlusMcpSubmenu
+      <PlusAppsSkillsSubmenu
         mcp={mcpMenu}
         onClose={() => setPlusMenuOpen(false)}
         disabled={!supportsTools}
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
-    skills: <PlusSkillsSubmenu onManage={() => afterPlusPanelCloses(() => setSkillsDialogOpen(true))} />,
     // Two chats at once, so this is the account-wide switch only.
     memory: <MemoryMenuItem />,
     savedPrompts: (
@@ -2898,16 +2893,17 @@ export function SharedComposer({
     ...Object.keys(contextualRows).filter((key) => contextualRows[key].after === id),
   ];
   const connectors =
-    connectorsShown ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
+    connectorsShown && !search.pasting ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
   const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
     query,
     // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
     skillsSwitchOn && (supportsTools || !modelLoaded),
     supportsTools || !modelLoaded,
+    search.pasting,
   );
-  const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
+  const addSkillShown = !search.pasting && matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
   const groups = plusMenuGroups(plusOrder, { projectsLast: true })
-    .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter(rowShown) }))
+    .map((group) => ({ heading: group.heading, rows: group.items.flatMap(withContextual).filter((key) => search.pasting ? key === "skillList" && skillMatches.length > 0 : rowShown(key)) }))
     .filter((group) => group.rows.length > 0);
   const sectionNode = (key: string) =>
     key === "connectedApps" ? (
@@ -2915,9 +2911,9 @@ export function SharedComposer({
     ) : (
       <>
         {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
-        <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} />
+        <PlusSkillRows skills={skillMatches} inputRef={textareaRef} setText={setCurrentText} pasting={search.pasting} />
         {addSkillShown ? (
-          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => { setSkillsDialogNew(true); setSkillsDialogOpen(true); })} />
+          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => openAppsPage({ add: true, tab: "skills" }))} />
         ) : null}
       </>
     );
@@ -3056,14 +3052,6 @@ export function SharedComposer({
               onOpenChange={setNewProjectOpen}
             />
             {mcpMenu.dialogs}
-            <ChatSkillsDialog
-        open={skillsDialogOpen}
-        onOpenChange={(open) => {
-          setSkillsDialogOpen(open);
-          if (!open) setSkillsDialogNew(false);
-        }}
-        startNew={skillsDialogNew}
-      />
             {/* Same + menu as single-chat (ComposerToolsMenu), wired to the compare composer's own file/audio
                 inputs and tools. */}
             <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen} modal={false}>
@@ -3224,8 +3212,7 @@ export function SharedComposer({
                 <span>{t("chatComposer.fetchPill")}</span>
               </button>
             )}
-            {mcpEnabledForChat ? <McpComposerButton side="top" /> : null}
-            <SkillsComposerButton side="top" />
+            <AppsSkillsComposerButton side="top" />
           </div>
           <div
             ref={editorRef}

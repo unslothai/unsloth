@@ -22,6 +22,7 @@ export const LAZY_SURFACES: Readonly<Record<string, readonly string[]>> = {
     "chatExtras.projectSwitcher.loadFailed",
     "chatExtras.projectSwitcher.loadingRow",
   ],
+  folderBrowser: [],
   messageActions: [],
   notifications: [],
   permissionMenu: [],

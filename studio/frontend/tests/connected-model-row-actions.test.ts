@@ -169,7 +169,7 @@ test("the deep link waits for the provider and fires once", () => {
   assert.match(providersDialog, /if \(!providersReady\) return;/);
   assert.match(
     providersDialog,
-    /toast\.error\(`Failed to load connections: \$\{message\}`\);\s*\}\s*(\/\/[^\n]*\n\s*)*if \(isMounted\) setProvidersReady\(true\);/,
+    /toast\.error\(`Failed to load providers: \$\{message\}`\);\s*\}\s*(\/\/[^\n]*\n\s*)*if \(isMounted\) setProvidersReady\(true\);/,
   );
   assert.match(providersDialog, /\[\s*openProviderId,\s*providers,\s*providersReady,\s*onOpenProviderConsumed,\s*registry,?\s*\]/);
   assert.match(providersDialog, /if \(!provider\) return;/);
@@ -195,7 +195,7 @@ test("the row menu carries the connected actions", () => {
   assert.doesNotMatch(pickers, /navigator\.clipboard\s*\n?\s*\.?writeText/);
   assert.doesNotMatch(pickers, /Use by default in new chats/);
   assert.doesNotMatch(pickers, /Hide from this list/);
-  assert.doesNotMatch(pickers, /label: "Connection settings",/);
+  assert.doesNotMatch(pickers, /label: "Provider settings",/);
   assert.doesNotMatch(
     pickers,
     /onSelect: \(\) => onConfigureConnection\(model\.providerId\),/,
@@ -227,7 +227,7 @@ test("the connection's own settings hang off the group heading", () => {
   );
   assert.match(
     pickers,
-    /aria-label=\{configureLabel \?\? "Connection settings"\}/,
+    /aria-label=\{configureLabel \?\? "Provider settings"\}/,
   );
   assert.match(
     pickers,
@@ -235,7 +235,7 @@ test("the connection's own settings hang off the group heading", () => {
   );
   assert.match(
     pickers,
-    /configureLabel=\{`\$\{group\.providerName\} connection settings`\}/,
+    /configureLabel=\{`\$\{group\.providerName\} provider settings`\}/,
   );
   assert.match(
     pickers,

@@ -24,7 +24,7 @@ import sqlite3
 import stat
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,11 +45,12 @@ from utils.paths import (
 from utils.paths.external_media import is_linux_run_media_path, is_local_filesystem_root
 from utils.paths import path_utils as _path_utils
 from utils.paths.path_utils import macos_volume_ignores_case
-from utils.paths.project_folder_identity import project_working_folder_stable_identity
-from utils.paths.scan_folder_health import is_readable_dir
-from utils.paths.sensitive import (
-    contains_sensitive_path_component as _shared_contains_sensitive_path_component,
+from utils.paths.project_folder_identity import (
+    project_working_folder_stable_identity,
+    same_working_folder,
 )
+from utils.paths.scan_folder_health import is_readable_dir
+from utils.paths.sensitive import contains_sensitive_path_component
 from utils.training_runs import extract_project_name
 
 
@@ -90,52 +91,73 @@ def _denied_path_prefixes() -> list[str]:
 _WSL_WINDOWS_SYSTEM_DIRS = ("windows", "program files", "program files (x86)")
 
 
-def _is_wsl_windows_system_path(path: str) -> bool:
+def _wsl_windows_system_dir(path: str) -> str | None:
     """``/mnt/<drive>/Windows`` and ``Program Files`` under WSL: the native-Windows denylist, case-folded like DrvFs."""
     root = _path_utils._WSL_AUTOMOUNT_ROOT
     if not _path_utils._IS_WSL or not path.startswith(root):
-        return False
+        return None
     parts = path[len(root) :].split("/")
-    return (
+    if (
         len(parts) >= 2
         and len(parts[0]) == 1
         and parts[0].isalpha()
         and parts[1].casefold() in _WSL_WINDOWS_SYSTEM_DIRS
-    )
+    ):
+        return f"{root}{parts[0]}/{parts[1]}"
+    return None
+
+
+# Longest first: \\?\UNC\server\share is the share \\server\share. After normcase, so lower case.
+_EXTENDED_PREFIXES = (
+    ("\\\\?\\unc\\", "\\\\"),
+    ("\\\\.\\unc\\", "\\\\"),
+    ("\\\\?\\", ""),
+    ("\\\\.\\", ""),
+)
+
+
+def _comparable_path(path: str, fold: bool) -> str:
+    """Case-folded on Windows and when ``fold`` is set, with extended-length prefixes removed."""
+    if platform.system() == "Windows":
+        # realpath() keeps the extended-length prefix.
+        check = os.path.normcase(path)
+        for extended, plain in _EXTENDED_PREFIXES:
+            if check.startswith(extended):
+                return plain + check[len(extended) :]
+        return check
+    return path.casefold() if fold else path
+
+
+def _containing_prefix(path: str, prefixes) -> str | None:
+    # APFS and HFS+ ignore case unless formatted case-sensitive: /LIBRARY is /Library.
+    fold = platform.system() == "Darwin" and macos_volume_ignores_case(path)
+    check = _comparable_path(path, fold)
+    for prefix in map(str, prefixes):
+        base = _comparable_path(prefix, fold).rstrip(os.sep) + os.sep
+        if check.startswith(base) or check + os.sep == base:
+            return prefix
+    return None
+
+
+def is_within_any(path: str, prefixes) -> bool:
+    """True if resolved ``path`` is, or is inside, one of ``prefixes``, compared the way the
+    filesystem holding ``path`` compares names."""
+    return _containing_prefix(path, prefixes) is not None
+
+
+def _denied_prefix(path: str) -> str | None:
+    denied = _containing_prefix(path, _denied_path_prefixes())
+    # /run is carved out so Linux removable media stays usable.
+    if denied == "/run" and is_linux_run_media_path(path):
+        denied = None
+    if denied is None and platform.system() == "Linux":
+        return _wsl_windows_system_dir(path)
+    return denied
 
 
 def is_denied_system_path(path: str) -> bool:
-    """Expects a realpath-resolved path, so a symlink cannot escape a denied system subtree; /run is carved out so Linux removable media stays browseable."""
-    system = platform.system()
-    fold = system == "Darwin" and macos_volume_ignores_case(path)
-    if system == "Windows":
-        check = os.path.normcase(path)
-        # realpath() keeps the extended-length prefix. Self-contained: tests lift this function out.
-        for extended, plain in (("\\\\?\\unc\\", "\\\\"), ("\\\\?\\", "")):
-            if check.startswith(extended):
-                check = plain + check[len(extended) :]
-                break
-    elif fold:
-        # APFS and HFS+ ignore case unless formatted case-sensitive: /LIBRARY is /Library.
-        check = path.casefold()
-    else:
-        check = path
-    for prefix in _denied_path_prefixes():
-        if fold:
-            prefix = prefix.casefold()
-        if check == prefix or check.startswith(prefix + os.sep):
-            if prefix == "/run" and is_linux_run_media_path(check):
-                continue
-            return True
-    return system == "Linux" and _is_wsl_windows_system_path(path)
-
-
-def _contains_sensitive_path_component(path: str) -> bool:
-    return _shared_contains_sensitive_path_component(path)
-
-
-def contains_sensitive_path_component(path: str) -> bool:
-    return _contains_sensitive_path_component(path)
+    """Expects a realpath-resolved path, so a symlink cannot escape into a denied system subtree."""
+    return _denied_prefix(path) is not None
 
 
 _schema_lock = threading.Lock()
@@ -189,6 +211,15 @@ class ProjectWorkspaceUnavailableError(ProjectWorkspaceError):
         return (
             f"The project folder {self.path} is unavailable. Reconnect its drive if it is offline, "
             "or restore this folder if it was moved or deleted, then try again."
+        )
+
+
+class ProjectWorkingFolderMissingError(ProjectWorkspaceUnavailableError):
+    def __str__(self) -> str:
+        return (
+            f"The project's folder {self.path} was not found, or another folder took its place. "
+            "Reconnect its drive, put the folder back, or choose the folder again in the project's "
+            "settings, then try again."
         )
 
 
@@ -314,18 +345,13 @@ def _delete_project_workspace(project: dict) -> None:
             root_resolved,
         )
         return
-    check = (
-        os.path.normcase(str(root_resolved))
-        if platform.system() == "Windows"
-        else str(root_resolved)
-    )
-    for prefix in _denied_path_prefixes():
-        if check == prefix or check.startswith(prefix + os.sep):
-            logger.warning(
-                "Skipping project workspace delete under denied path %s",
-                root_resolved,
-            )
-            return
+    # Every prefix, without the /run/media exception: this deletes a whole tree.
+    if is_within_any(str(root_resolved), _denied_path_prefixes()):
+        logger.warning(
+            "Skipping project workspace delete under denied path %s",
+            root_resolved,
+        )
+        return
     if not root_resolved.exists():
         return
     if root_resolved.is_symlink() or not root_resolved.is_dir():
@@ -2472,20 +2498,33 @@ def list_scan_folders() -> list[dict]:
     return [{**dict(row), "recursive": bool(row["recursive"])} for row in rows]
 
 
+def _find_scan_folder(conn: sqlite3.Connection, path: str) -> sqlite3.Row | None:
+    """The row for ``path``, whatever case it was typed in on Windows and case-insensitive macOS volumes."""
+    system = platform.system()
+    collation = "COLLATE NOCASE" if system == "Windows" else ""
+    columns = "SELECT id, path, created_at, recursive FROM scan_folders"
+    row = conn.execute(f"{columns} WHERE path = ? {collation}", (path,)).fetchone()
+    if row is None and system == "Darwin" and macos_volume_ignores_case(path):
+        # realpath keeps the typed case, so ~/Models and ~/models would be two rows scanning one folder.
+        folded = path.casefold()
+        return next((r for r in conn.execute(columns) if str(r["path"]).casefold() == folded), None)
+    return row
+
+
 def add_scan_folder_with_status(path: str, recursive: bool | None = None) -> tuple[dict, bool]:
+    """Add a readable scan folder and return its row plus whether it was inserted or changed."""
     if not path or not path.strip():
         raise ValueError("Path cannot be empty")
-    normalized = os.path.realpath(os.path.expanduser(path.strip()))
+    normalized = os.path.realpath(os.path.expanduser(_path_utils.host_normalize_path(path.strip())))
 
     if not os.path.exists(normalized):
         raise ValueError("Path does not exist")
     if not os.path.isdir(normalized):
         raise ValueError("Path must be a directory, not a file")
     # Reject a local filesystem root (it would seed the browse allowlist); UNC share roots are fine.
-    # Mirrors scan_folders.py.
     if is_local_filesystem_root(normalized):
         raise ValueError("The filesystem root cannot be registered")
-    if _contains_sensitive_path_component(normalized):
+    if contains_sensitive_path_component(normalized):
         raise ValueError("Credential or configuration directories are not allowed")
     # The folder joins the browse allowlist and model index, so it must be the account's own.
     from utils.paths.storage_roots import within_account
@@ -2493,14 +2532,12 @@ def add_scan_folder_with_status(path: str, recursive: bool | None = None) -> tup
     if not within_account(Path(normalized)):
         raise ValueError("Path is outside this account's workspace")
 
-    # Windows: normcase for the denylist check but store original casing (e.g. C:\Models).
-    is_win = platform.system() == "Windows"
-    check = os.path.normcase(normalized) if is_win else normalized
-    for prefix in _denied_path_prefixes():
-        if check == prefix or check.startswith(prefix + os.sep):
-            if prefix == "/run" and is_linux_run_media_path(check):
-                continue
-            raise ValueError(f"Path under {prefix} is not allowed")
+    denied = _denied_prefix(normalized)
+    if denied is not None:
+        # A folder added before its location was denied can still change its sub-folders setting.
+        with closing(get_connection()) as conn:
+            if _find_scan_folder(conn, normalized) is None:
+                raise ValueError(f"Path under {denied} is not allowed")
 
     # Last, so a denied path is never opened; os.access misses macOS TCC and Windows ACLs.
     if not is_readable_dir(normalized):
@@ -2509,17 +2546,7 @@ def add_scan_folder_with_status(path: str, recursive: bool | None = None) -> tup
     conn = get_connection()
     try:
         now = datetime.now(timezone.utc).isoformat()
-        # Windows: case-insensitive lookup so C:\Models and c:\models dedup.
-        if is_win:
-            existing = conn.execute(
-                "SELECT id, path, created_at, recursive FROM scan_folders WHERE path = ? COLLATE NOCASE",
-                (normalized,),
-            ).fetchone()
-        else:
-            existing = conn.execute(
-                "SELECT id, path, created_at, recursive FROM scan_folders WHERE path = ?",
-                (normalized,),
-            ).fetchone()
+        existing = _find_scan_folder(conn, normalized)
         if existing is not None:
             # None keeps the stored flag, so a re-add from export registration never resets it.
             if recursive is None or bool(existing["recursive"]) == recursive:
@@ -2529,7 +2556,7 @@ def add_scan_folder_with_status(path: str, recursive: bool | None = None) -> tup
                 (int(recursive), existing["id"]),
             )
             conn.commit()
-            return {**dict(existing), "recursive": int(recursive)}, True
+            return {**dict(existing), "recursive": recursive}, True
         inserted = False
         try:
             conn.execute(
@@ -2539,14 +2566,8 @@ def add_scan_folder_with_status(path: str, recursive: bool | None = None) -> tup
             conn.commit()
             inserted = True
         except sqlite3.IntegrityError:
-            pass  # duplicate; fall through to SELECT
-        # Same collation as the pre-check to catch concurrent writes (Windows).
-        fallback_sql = (
-            "SELECT id, path, created_at, recursive FROM scan_folders WHERE path = ? COLLATE NOCASE"
-            if is_win
-            else "SELECT id, path, created_at, recursive FROM scan_folders WHERE path = ?"
-        )
-        row = conn.execute(fallback_sql, (normalized,)).fetchone()
+            pass  # duplicate from a concurrent add; fall through to the lookup
+        row = _find_scan_folder(conn, normalized)
         if row is None:
             raise ValueError("Folder was concurrently removed")
         return dict(row), inserted
@@ -2555,6 +2576,7 @@ def add_scan_folder_with_status(path: str, recursive: bool | None = None) -> tup
 
 
 def add_scan_folder(path: str, recursive: bool | None = None) -> dict:
+    """Add a readable directory for the local OS user; not a multi-user sandbox."""
     row, _ = add_scan_folder_with_status(path, recursive)
     return row
 
@@ -2733,13 +2755,22 @@ def chat_thread_upsert_is_noop(thread: dict, stored: dict) -> bool:
 
 
 def upsert_chat_thread(
-    thread: dict, *, external_import_session: Optional[tuple[str, str]] = None
+    thread: dict,
+    *,
+    external_import_session: Optional[tuple[str, str]] = None,
+    check_settings = None,
 ) -> dict:
     conn = get_connection(_CONTENDED_BUSY_TIMEOUT_SECONDS)
     try:
         conn.execute("BEGIN IMMEDIATE")
         _probe_chat_revisions(conn, thread["id"], end = False)
         _raise_if_chat_thread_deleted(conn, thread["id"])
+        if check_settings is not None and thread.get("settings") is not None:
+            row = conn.execute(
+                "SELECT settings_json FROM chat_threads WHERE id = ?", (thread["id"],)
+            ).fetchone()
+            stored = _json_loads(row["settings_json"], None) if row is not None else None
+            check_settings(conn, stored if isinstance(stored, dict) else {}, thread["settings"])
         if external_import_session is not None:
             conn.execute(
                 "DELETE FROM external_import_sessions WHERE source = ? AND session_id = ? "
@@ -2940,6 +2971,7 @@ def _write_chat_thread_settings_in_conn(
     seq: Optional[int] = None,
     writer: Optional[str] = None,
     keep_unreadable = None,
+    check_settings = None,
 ) -> Optional[bool]:
     """None if the row is missing, False if an older same-writer write is refused; never roll back metadata on False, or a rename already acknowledged is lost."""
     row = conn.execute(
@@ -2963,16 +2995,18 @@ def _write_chat_thread_settings_in_conn(
             seqs.pop(next(iter(seqs)))
     stored = _json_loads(row["settings_json"], None)
     stored = stored if isinstance(stored, dict) else {}
-    if clear:
-        settings_json = None
-    else:
+    settings = None
+    if not clear:
         if merge is not None:
             base = {**(defaults or {}), **stored}
             changes = merge
         else:
             base = keep_unreadable(stored) if keep_unreadable else {}
             changes = replace or {}
-        settings_json = json.dumps({**base, **changes})
+        settings = {**base, **changes}
+    if check_settings is not None:
+        check_settings(conn, stored, settings or {})
+    settings_json = None if settings is None else json.dumps(settings)
     conn.execute(
         "UPDATE chat_threads SET settings_json = ?, settings_seqs = ? WHERE id = ?",
         (settings_json, json.dumps(seqs) if seqs else None, id),
@@ -4124,17 +4158,19 @@ def _working_folder_state(project: Optional[dict]) -> tuple[Optional[str], Optio
         path, (st.st_dev, st.st_ino)
     )
     if current:
-        if current != stable_identity:
+        if not same_working_folder(stable_identity, current):
             return "replaced", None
+        if current != stable_identity:
+            _save_stable_identity(project, path, (st.st_dev, st.st_ino))
     elif identity and identity != f"{st.st_dev}:{st.st_ino}":
         return "replaced", None
     elif identity and not stable_identity:
-        _backfill_stable_identity(project, path, (st.st_dev, st.st_ino))
+        _save_stable_identity(project, path, (st.st_dev, st.st_ino))
     return "ok", real
 
 
-def _backfill_stable_identity(project: dict, path: str, device_inode: tuple[int, int]) -> None:
-    """Folders picked before the stable identity existed gain it while device:inode still matches."""
+def _save_stable_identity(project: dict, path: str, device_inode: tuple[int, int]) -> None:
+    """For a folder that just passed the check: picked before this identity existed, or renumbered."""
     identity, stable_identity = _working_folder_identities(path, device_inode)
     if not stable_identity or not project.get("id"):
         return
@@ -4142,9 +4178,16 @@ def _backfill_stable_identity(project: dict, path: str, device_inode: tuple[int,
         conn = get_connection()
         try:
             conn.execute(
-                "UPDATE chat_projects SET working_folder_stable_identity = ? "
+                "UPDATE chat_projects SET working_folder_identity = ?, "
+                "working_folder_stable_identity = ? "
                 "WHERE id = ? AND working_folder = ? AND working_folder_identity = ?",
-                (stable_identity, project["id"], path, identity),
+                (
+                    identity,
+                    stable_identity,
+                    project["id"],
+                    path,
+                    project.get("workingFolderIdentity"),
+                ),
             )
             conn.commit()
         finally:
@@ -4163,6 +4206,19 @@ def available_project_working_folder(project: Optional[dict]) -> Optional[str]:
     if api_full_access_refused():
         return None
     return _working_folder_state(project)[1]
+
+
+def require_project_working_folder(project: Optional[dict]) -> Optional[str]:
+    """None without a chosen folder, or for a caller who may not use it."""
+    folder = available_project_working_folder(project)
+    if folder or not (project or {}).get("workingFolder") or not is_owner_context():
+        return folder
+    from auth.policy import api_full_access_refused
+
+    if api_full_access_refused():
+        return None
+    path = project["workingFolder"]
+    raise ProjectWorkingFolderMissingError(path, FileNotFoundError(path))
 
 
 def project_working_folder_status(project: Optional[dict]) -> Optional[str]:
@@ -7165,14 +7221,15 @@ def _record_chat_pin_change(
     )
 
 
+def chat_settings_in_conn(conn) -> dict[str, Any]:
+    rows = conn.execute("SELECT key, value_json FROM chat_settings ORDER BY key").fetchall()
+    return {row["key"]: _json_loads(row["value_json"], None) for row in rows}
+
+
 def list_chat_settings() -> dict[str, Any]:
     conn = get_connection()
     try:
-        rows = conn.execute("SELECT key, value_json FROM chat_settings ORDER BY key").fetchall()
-        settings: dict[str, Any] = {}
-        for row in rows:
-            settings[row["key"]] = _json_loads(row["value_json"], None)
-        return settings
+        return chat_settings_in_conn(conn)
     finally:
         conn.close()
 
@@ -7266,7 +7323,7 @@ def _merge_settings_updates(current: dict[str, Any], updates: dict[str, Any]) ->
     return merged
 
 
-def upsert_chat_settings_merge(updates: dict[str, Any]) -> dict[str, Any]:
+def upsert_chat_settings_merge(updates: dict[str, Any], check_settings = None) -> dict[str, Any]:
     """Atomic read-merge-write under BEGIN IMMEDIATE so concurrent writers
     cannot drop each other's updates."""
     if not updates:
@@ -7296,6 +7353,8 @@ def upsert_chat_settings_merge(updates: dict[str, Any]) -> dict[str, Any]:
             }
             _record_chat_pin_change(conn, current.get(_CHAT_PINS_KEY), updates[_CHAT_PINS_KEY])
         merged = _merge_settings_updates(current, updates)
+        if check_settings is not None:
+            check_settings(conn, current, merged)
         now = datetime.now(timezone.utc).isoformat()
         conn.executemany(
             """
@@ -7348,6 +7407,7 @@ def upsert_chat_settings_merge_if_current(
     operation_id: Optional[str] = None,
     unpinned_chat_ids: Iterable[str] = (),
     cancelled_operation_ids: Iterable[str] = (),
+    check_settings = None,
 ) -> tuple[dict[str, Any], bool]:
     """Atomically merge ``updates`` only if ``expected`` still matches. Expected is a recursive subset
     so legacy keys omitted by the current client do not prevent a guarded migration. Any field the
@@ -7421,6 +7481,8 @@ def upsert_chat_settings_merge_if_current(
                 conn, current.get(_CHAT_PINS_KEY), updates[_CHAT_PINS_KEY], unpinned_chat_ids
             )
         merged = _merge_settings_updates(current, updates)
+        if check_settings is not None:
+            check_settings(conn, current, merged)
         now = datetime.now(timezone.utc).isoformat()
         conn.executemany(
             """

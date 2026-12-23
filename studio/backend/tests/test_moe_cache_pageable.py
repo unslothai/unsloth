@@ -333,6 +333,155 @@ def test_the_prompt_cache_gives_way_to_the_rocm_copy(tmp_path, _rocm_cache_env, 
     assert backend._sized_cache_ram_flags == ["--cache-ram", lowered]
 
 
+@pytest.fixture
+def _cuda_cache_env(_moe_cache_host, monkeypatch):
+    for name in (*lc._MOE_CACHE_MAPPING_ENVS, lc._MOE_CACHE_COPY_RAM_ENV):
+        monkeypatch.delenv(name, raising = False)
+    _refuse_pin(monkeypatch)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda *a: frozenset({"cuda"}))
+    )
+    monkeypatch.setattr(lc, "_ggml_cuda_toolkit", lambda *a, **k: (13, 0))
+    _reuse_build(monkeypatch, True)
+    return _child_env(monkeypatch)
+
+
+def test_cuda_lowers_the_prompt_cache_so_ram_holds_the_expert_copy(
+    tmp_path, _cuda_cache_env, monkeypatch
+):
+    avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
+    _cuda_cache_env.clear()
+    backend, cmd, lowered = _planned(tmp_path, "tight", avail_mib = avail_mib)
+    _copy_kept_within(backend, cmd, _cuda_cache_env, avail_mib)
+    assert full_mib // 2 - 64 <= int(lowered) <= full_mib // 2, (full_mib, lowered)
+
+
+@pytest.mark.parametrize("switch", [None, "off"])
+def test_cuda_skips_the_copy_when_no_prompt_cache_makes_room(
+    tmp_path, _cuda_cache_env, monkeypatch, switch
+):
+    if switch:
+        monkeypatch.setenv(lc._MOE_CACHE_COPY_RAM_ENV, switch)
+    else:
+        monkeypatch.setattr(LlamaCppBackend, "_rocm_copy_cache_cap", lambda self, *a, **k: None)
+        _copy_fits(monkeypatch, False)
+    _backend, cmd, kept = _planned(tmp_path, "short")
+    assert placement._has_moe_cache(cmd) and int(kept) > 0, cmd
+    assert _cuda_cache_env.get(lc._MOE_CACHE_DEVICE_ENV) == (None if switch else "0")
+    assert lc._MOE_CACHE_MATERIALIZE_ENV not in _cuda_cache_env
+
+
+@pytest.mark.parametrize("fits", [False, True])
+def test_cuda_drops_the_cache_when_an_older_build_would_reupload_the_experts(
+    tmp_path, _cuda_cache_env, monkeypatch, fits
+):
+    _reuse_build(monkeypatch, False)
+    _copy_fits(monkeypatch, fits)
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert placement._has_moe_cache(cmd) is fits, cmd
+    assert not set(lc._MOE_CACHE_MAPPING_ENVS) & set(_cuda_cache_env)
+
+
+@pytest.mark.parametrize(
+    ("windows", "total_gib", "user", "expected"),
+    [
+        (True, 16, None, None),
+        (True, 128, None, "0"),
+        (True, 128, "1", "1"),
+        (False, 128, None, None),
+    ],
+)
+def test_windows_cuda_drops_the_pin_only_where_it_would_fill_the_ram(
+    tmp_path, _cuda_cache_env, monkeypatch, windows, total_gib, user, expected
+):
+    # RTX 5090, Windows, b13559: LLAMA_MOE_CACHE_DEVICE=0 alone still pinned every mapped expert.
+    if user:
+        monkeypatch.setenv(lc._CUDA_REGISTER_HOST_ENV, user)
+    else:
+        monkeypatch.delenv(lc._CUDA_REGISTER_HOST_ENV, raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_host_memory_capacity_mib", staticmethod(lambda: total_gib * 1024)
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_copy_cache_cap", lambda self, *a, **k: None)
+    monkeypatch.setattr(lc, "_cuda_pins_mapped_experts", lambda: windows)
+    _planned(tmp_path, "pin", avail_mib = 30 * 1024)
+    assert _cuda_cache_env.get(lc._MOE_CACHE_DEVICE_ENV) == "0"
+    assert _cuda_cache_env.get(lc._CUDA_REGISTER_HOST_ENV) == expected
+
+
+@pytest.mark.parametrize(
+    ("experts", "total", "avail", "pinned"),
+    [(20, 32, 23, 12), (20, 64, 23, 19), (20, 128, 60, 20), (20, 32, 3, 0), (20, None, 23, 19)],
+)
+def test_the_pin_estimate_follows_llama_cpps_budget(experts, total, avail, pinned):
+    total_mib = None if total is None else total * 1024
+    assert lc._cuda_expert_pin_bytes(experts * GIB, total_mib, avail * 1024) == pinned * GIB
+
+
+def test_cuda_with_room_for_the_copy_keeps_its_plan(tmp_path, _cuda_cache_env, monkeypatch):
+    _backend, _cmd, on = _planned(tmp_path, "on")
+    assert not set(lc._MOE_CACHE_MAPPING_ENVS) & set(_cuda_cache_env)
+    monkeypatch.setenv(lc._MOE_CACHE_COPY_RAM_ENV, "off")
+    _backend, _cmd, off = _planned(tmp_path, "off")
+    assert on == off
+
+
+@pytest.mark.parametrize("name", lc._MOE_CACHE_MAPPING_ENVS)
+def test_cuda_keeps_the_users_own_copy_setting(tmp_path, _cuda_cache_env, monkeypatch, name):
+    monkeypatch.setenv(name, "1")
+    _reuse_build(monkeypatch, False)
+    _copy_fits(monkeypatch, False)
+    _backend, cmd, _cache = _planned(tmp_path, "user")
+    assert placement._has_moe_cache(cmd), cmd
+    assert {
+        k: _cuda_cache_env.get(k) for k in lc._MOE_CACHE_MAPPING_ENVS if k in _cuda_cache_env
+    } == {name: "1"}
+
+
+def test_cuda_keeps_room_for_one_saved_chat_or_skips_the_copy(monkeypatch):
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    floor = lc._MOE_CACHE_COPY_MIN_CACHE_RAM_MIB
+    room = {"mib": floor}
+    monkeypatch.setattr(LlamaCppBackend, "_llama_server_growth_bytes", staticmethod(lambda b, s: b))
+    monkeypatch.setattr(LlamaCppBackend, "_rocm_copy_peak_bytes", lambda *a, **k: 0)
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_rocm_expert_copy_fits",
+        staticmethod(lambda peak, experts, avail, commit, growth: growth <= room["mib"] * MIB),
+    )
+    cap = lambda **kwargs: backend._rocm_copy_cache_cap(  # noqa: E731
+        {}, 8192, 0, GIB, locked = False, avail_mib = 1, **kwargs
+    )
+    assert cap(min_mib = floor) == floor
+    room["mib"] = floor - 1
+    assert cap(min_mib = floor) is None
+    assert cap() == floor - 1
+
+
+@pytest.mark.parametrize(
+    ("arch", "rocm", "backends", "expected"),
+    [
+        ("qwen4", False, {"cuda"}, True),
+        ("nemochonk", False, {"cuda"}, True),
+        ("qwen4", True, {"cuda"}, False),
+        ("qwen4", False, {"vulkan"}, False),
+        ("gemma4", False, {"cuda"}, False),
+        ("inkling2", False, {"cuda"}, False),
+        ("inkling2_loop", False, {"cuda"}, False),
+    ],
+)
+def test_only_cuda_models_with_device_lookups_are_priced_for_the_copy(
+    monkeypatch, arch, rocm, backends, expected
+):
+    monkeypatch.delenv(lc._MOE_CACHE_COPY_RAM_ENV, raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda *a: frozenset(backends))
+    )
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._architecture = arch
+    assert backend._cuda_copies_mapped_experts("llama-server", rocm) is expected
+
+
 def test_linux_keeps_the_planned_prompt_cache(tmp_path, _rocm_cache_env, monkeypatch):
     _windows_hip(monkeypatch, refuses = False)
     avail_mib, full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
@@ -770,19 +919,19 @@ def test_tensor_spill_omits_the_cache_and_its_copy_from_the_peak(
 @pytest.mark.parametrize(
     "planner_rocm, gpus, expected",
     [
-        (True, ("ROCm0",), "0"),
-        # A CUDA server the planner misreads as ROCm (a ROCm torch beside it) keeps its copy.
+        (True, ("ROCm0",), lc._MOE_CACHE_MATERIALIZE_ENV),
         (True, ("CUDA0",), None),
         (True, ("CUDA0", "ROCm0"), None),
         (True, (None,), None),
-        (False, ("CUDA0",), None),
+        (False, ("CUDA0",), lc._MOE_CACHE_DEVICE_ENV),
     ],
-    ids = ["rocm", "cuda_misread", "mixed", "probe_failed", "read_as_cuda"],
+    ids = ["rocm", "cuda_misread", "mixed", "probe_failed", "cuda"],
 )
-def test_only_a_confirmed_rocm_launch_skips_the_copy(
+def test_a_launch_without_room_skips_the_copy_unless_its_backend_is_misread(
     tmp_path, _moe_cache_host, monkeypatch, planner_rocm, gpus, expected
 ):
-    monkeypatch.delenv(lc._MOE_CACHE_MATERIALIZE_ENV, raising = False)
+    for name in lc._MOE_CACHE_MAPPING_ENVS:
+        monkeypatch.delenv(name, raising = False)
     _refuse_pin(monkeypatch)
     _rocm_without_torch(monkeypatch, "cuda_lib")
     _reuse_build(monkeypatch, True)
@@ -795,9 +944,8 @@ def test_only_a_confirmed_rocm_launch_skips_the_copy(
     env = _child_env(monkeypatch)
     _backend, cmd = _spilled_qwen4(tmp_path)
     assert placement._has_moe_cache(cmd), cmd
-    assert env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == expected, env.get(
-        lc._MOE_CACHE_MATERIALIZE_ENV
-    )
+    sent = {k: env[k] for k in lc._MOE_CACHE_MAPPING_ENVS if k in env}
+    assert sent == ({expected: "0"} if expected else {})
 
 
 @pytest.mark.parametrize("case", ["user_value", "rocm_pinned", "user_cache"])
@@ -826,23 +974,26 @@ def test_the_experts_copy_is_left_alone_outside_studios_rocm_mapped_cache(
 
 
 def test_the_pageable_guard_truth_table():
-    guard = lc._skip_rocm_mapped_experts_copy
+    guard = lc._skip_mapped_experts_copy
     cache = ["llama-server", "--moe-cache-mib", "auto"]
-    env = {}
-    assert guard(cache, env, True) and env == {lc._MOE_CACHE_MATERIALIZE_ENV: "0"}
-    env = {}
-    assert guard(["x", "--moe-cache-mib=auto"], env, True)
-    assert env[lc._MOE_CACHE_MATERIALIZE_ENV] == "0"
-    for args, planned, env in (
-        (cache, False, {}),
-        # A retry without the cache sets nothing; a value an earlier attempt left is inert there.
-        (["llama-server"], True, {}),
-        (cache, True, {lc._MOE_CACHE_MATERIALIZE_ENV: "1"}),
-        # Any value the user set is theirs, an empty one included.
-        (cache, True, {lc._MOE_CACHE_MATERIALIZE_ENV: ""}),
+    copy, lookup = lc._MOE_CACHE_MATERIALIZE_ENV, lc._MOE_CACHE_DEVICE_ENV
+    for name in (copy, lookup):
+        env = {}
+        assert guard(cache, env, name) and env == {name: "0"}
+        env = {}
+        assert guard(["x", "--moe-cache-mib=auto"], env, name)
+        assert env == {name: "0"}
+    for args, name, env in (
+        (cache, None, {}),
+        (["llama-server"], copy, {}),
+        (cache, copy, {copy: "1"}),
+        (cache, lookup, {copy: "1"}),
+        (cache, lookup, {lookup: "1"}),
+        (cache, copy, {copy: ""}),
+        (cache, lookup, {lookup: ""}),
     ):
         before = dict(env)
-        assert not guard(args, env, planned)
+        assert not guard(args, env, name)
         assert env == before
 
 

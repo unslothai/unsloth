@@ -176,6 +176,10 @@ import {
   SaveTemporaryChatMenu,
   TemporaryChatSaveBridge,
 } from "./components/temporary-chat-save";
+import {
+  ActivitySidebar,
+  useActivityDocked,
+} from "./components/activity-sidebar";
 import { ChatFilesBridge, ChatFilesMenu } from "./components/chat-files-menu";
 import { SideChatHost } from "./components/side-chat";
 import { translate, useT } from "@/i18n";
@@ -216,7 +220,7 @@ import {
   newChatsStartTemporary,
 } from "./utils/temporary-chat-default";
 import { isKnownTextOnlySelection } from "./utils/model-vision-capability";
-import { McpServersDialogMount } from "./mcp-composer-button";
+import { AppsPageShortcut } from "./mcp-composer-button";
 import { connectionModelLabel, useClaudeAgentModelNames } from "./claude-agent";
 import { ChatSettingsPanel } from "./chat-settings-sheet";
 import {
@@ -382,6 +386,7 @@ import {
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
+import { settleCarriedDraft } from "./utils/draft-project-pick";
 import {
   heldPickAfterDelete,
   hubAutoLoadChatKey,
@@ -2228,7 +2233,7 @@ function ProjectLanding({
   projectName: string;
   items: SidebarItem[];
   newThreadNonce: string;
-  rotateNewThreadNonce: () => void;
+  rotateNewThreadNonce: () => string;
   dataLoaded: boolean;
   // The provider is hoisted above the view switch, so its owner reports reload readiness down.
   runtimeReady: boolean;
@@ -2306,7 +2311,7 @@ function ProjectLanding({
     useChatRuntimeStore.getState().setActiveThreadId(null);
     useChatRuntimeStore.getState().setContextUsage(null);
     setPendingNewThreadId(null);
-    rotateNewThreadNonce();
+    settleCarriedDraft(projectId, rotateNewThreadNonce());
     setRenamingId(null);
     setPendingRename(null);
   }, [projectId, rotateNewThreadNonce]);
@@ -3954,7 +3959,9 @@ export function ChatPage({
     createThreadNonce(),
   );
   const rotateProjectNewThreadNonce = useCallback(() => {
-    setProjectNewThreadNonce(createThreadNonce());
+    const nonce = createThreadNonce();
+    setProjectNewThreadNonce(nonce);
+    return nonce;
   }, []);
 
   useEffect(() => {
@@ -5642,6 +5649,12 @@ export function ChatPage({
       />
     ) : null;
   const settingsDockTaken = useRunSettingsDock((state) => state.slot !== null);
+  const activityDocked = useActivityDocked() && active && hasConversationLayout;
+  const showContextMeter =
+    showContextWindowUsage &&
+    (view.mode === "single" ||
+      (view.mode === "project" && activeThreadId != null)) &&
+    Boolean(contextUsage || contextWindowKnown);
   const panelToggleInSettings = runSettingsOpen && !isCompactLayout && !settingsDockTaken;
 
   const modelInfoRepoId =
@@ -5662,8 +5675,7 @@ export function ChatPage({
       {/* One app-level mount driven by global state, or Compare's composers each render a copy. */}
       {active && <BypassPermissionsConfirmDialog />}
       {active && <RootSandboxSetupDialog />}
-      {/* Mounted always: its chord must work before MCP is on, and it closes itself on route change. */}
-      <McpServersDialogMount />
+      <AppsPageShortcut />
       <div
         ref={trackThreadScroll}
         data-thread-scroll-host=""
@@ -5689,11 +5701,12 @@ export function ChatPage({
                 : isTauri
                   ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
                   : "pl-[calc(0.5rem*var(--ui-space-scale,1)+max(0px,var(--studio-mac-traffic-light-inset,0px)-var(--sidebar-width-icon,3rem)))]",
+            activityDocked && "bg-transparent",
             view.mode === "compare" &&
               "right-[var(--thread-scrollbar-gutter,10px)] left-auto w-auto bg-transparent pl-0 pr-[calc(0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]",
           )}
         >
-          <div data-wallpaper-chrome-controls="" data-chat-model-controls="" className="group/chat-model-controls pointer-events-auto flex min-w-0 items-center gap-1">
+          <div data-wallpaper-chrome-controls="" data-chat-model-controls="" className={cn("group/chat-model-controls pointer-events-auto flex min-w-0 items-center gap-1", activityDocked && "max-w-[45%]")}>
             {isTauri && !isMobile && !pinned && view.mode !== "compare" && (
               <Button
                 type="button"
@@ -5813,10 +5826,7 @@ export function ChatPage({
             ) : null}
           </div>
           <div data-wallpaper-chrome-controls="" data-chat-header-actions="" className="pointer-events-auto ml-auto flex min-w-min max-w-max grow basis-0 items-center gap-1 *:shrink-0">
-            {showContextWindowUsage &&
-            (view.mode === "single" ||
-              (view.mode === "project" && activeThreadId != null)) &&
-            (contextUsage || contextWindowKnown) ? (
+            {showContextMeter && !activityDocked ? (
               <div ref={setContextMeterHost} className="contents" />
             ) : null}
             {view.mode === "single" && incognito ? (
@@ -5917,10 +5927,18 @@ export function ChatPage({
             className={
               baseBackgrounded
                 ? "hidden"
-                : "flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden"
+                : "flex min-h-0 min-w-0 flex-1 basis-0 overflow-hidden"
             }
             inert={baseBackgrounded || undefined}
           >
+            <div className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden">
+            {activityDocked ? (
+              <div className="absolute inset-x-0 top-[var(--studio-content-top-inset,0px)] z-20 flex h-[var(--studio-chat-header-height,48px)] items-start justify-end bg-background pe-4 pt-[var(--studio-chat-header-padding-top,11px)]">
+                {showContextMeter ? (
+                  <div ref={setContextMeterHost} className="contents" />
+                ) : null}
+              </div>
+            ) : null}
             <BrowserOverlaidContext.Provider value={baseBackgrounded}>
             <ChatActiveContext.Provider value={active && !baseBackgrounded}>
               <ChatRuntimeProvider
@@ -6048,6 +6066,8 @@ export function ChatPage({
               </ChatRuntimeProvider>
             </ChatActiveContext.Provider>
             </BrowserOverlaidContext.Provider>
+            </div>
+            {activityDocked ? <ActivitySidebar /> : null}
           </div>
         ) : null}
         {view.mode === "compare" ? (

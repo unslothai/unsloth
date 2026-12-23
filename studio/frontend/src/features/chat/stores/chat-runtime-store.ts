@@ -18,6 +18,7 @@ import {
 } from "../utils/chat-full-access.ts";
 import { forgetThreadReads } from "../api/thread-read-cache.ts";
 import type { ImageDisclosure } from "../api/mcp-image";
+import { onMcpDataCleared } from "../api/mcp-server-mutation-tracker";
 import type { SandboxPaths } from "../utils/sandbox-paths";
 import type { ComputerUseAsk } from "../../computer-use/summary";
 import {
@@ -486,6 +487,8 @@ export type LoadedPlacement = {
   overflowLayers: number | null;
   gpuWeightsMib: number | null;
   hostWeightsMib: number | null;
+  /** Part of hostWeightsMib: a lookup table read from disk row by row. */
+  diskTableMib?: number | null;
   /** Set when every routed expert is in RAM with a GPU cache of the busiest (--moe-cache-mib auto). */
   expertCacheMib: number | null;
 };
@@ -3569,6 +3572,7 @@ type ChatRuntimeStore = {
   setSandboxLevel: (level: SandboxLevel) => void;
   setBypassConfirmOpen: (open: boolean) => void;
   allowToolAlways: (sessionId: string, toolName: string, connection?: string) => void;
+  forgetToolsAllowed: (toolPrefix: string) => void;
   setToolConfirmation: (
     toolCallId: string,
     approvalId: string,
@@ -7387,6 +7391,15 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       next.set(sessionId, new Map(current ?? []).set(toolName, connection));
       return { alwaysAllowToolsBySession: next };
     }),
+  forgetToolsAllowed: (toolPrefix) =>
+    set((state) => ({
+      alwaysAllowToolsBySession: new Map(
+        [...state.alwaysAllowToolsBySession].map(([session, tools]) => [
+          session,
+          new Map([...tools].filter(([tool]) => !tool.startsWith(toolPrefix))),
+        ]),
+      ),
+    })),
   setToolConfirmation: (
     toolCallId,
     approvalId,
@@ -8723,3 +8736,5 @@ export function clearDeletedProviderSelection(providerId: string): void {
     runtime.clearCheckpoint({ persist: false, preserveChatRuns: true });
   }
 }
+
+onMcpDataCleared((toolPrefix) => useChatRuntimeStore.getState().forgetToolsAllowed(toolPrefix));
