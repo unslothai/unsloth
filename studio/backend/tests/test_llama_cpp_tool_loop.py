@@ -4106,7 +4106,11 @@ def _page_reads(rounds):
     ]
 
 
-def test_each_reset_of_a_long_request_replaces_what_the_last_one_recalled(monkeypatch):
+@pytest.mark.parametrize("record_share", [0.125, 0])
+def test_each_reset_of_a_long_request_replaces_what_the_last_one_recalled(
+    monkeypatch, record_share
+):
+    monkeypatch.setattr("core.inference.turn_record.MAX_FRACTION", record_share)
     streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
 
     events, payloads, recalls, _ = _recalling_loop(monkeypatch, streams)
