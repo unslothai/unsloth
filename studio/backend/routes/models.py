@@ -2015,17 +2015,17 @@ async def scan_model_remote_code(
     )
 
 
-def _named_code_sources(sources: list, *, show_host_paths: bool) -> list:
-    """The scanned files by source. An API key caller gets a local folder's name, not its path."""
-    if show_host_paths:
-        return sources
-    return [
+def _shorten_local_sources(payload: dict) -> None:
+    """An API key caller gets a local folder's name, not its path."""
+    for entry in payload["code_sources"]:
+        source = entry["source"]
+        if not is_local_path(source):
+            continue
         # Normalized first: on POSIX, Path.name keeps a Windows path whole.
-        {**entry, "source": Path(normalize_path(entry["source"])).name}
-        if is_local_path(entry["source"])
-        else entry
-        for entry in sources
-    ]
+        entry["source"] = name = Path(normalize_path(source)).name
+        for finding in payload["findings"]:
+            if finding["file"].startswith(f"{source}/"):
+                finding["file"] = name + finding["file"][len(source) :]
 
 
 _remote_code_scan_pool = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "remote-code-scan")
@@ -2242,9 +2242,9 @@ def _scan_model_remote_code_sync(
             else []
         )
         payload["model_name"] = exact_snapshot_repo_id if exact_snapshot_path else model_name
-        payload["code_sources"] = _named_code_sources(
-            getattr(decision, "code_sources", []), show_host_paths = show_host_paths
-        )
+        payload["code_sources"] = getattr(decision, "code_sources", [])
+        if not show_host_paths:
+            _shorten_local_sources(payload)
         payload["requires_trust_remote_code"] = decision.has_remote_code
         # Prior approval lets the dialog be skipped; the scan still ran, so this is a real match.
         payload["already_approved"] = (

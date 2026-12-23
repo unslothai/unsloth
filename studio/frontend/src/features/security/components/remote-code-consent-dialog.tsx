@@ -316,7 +316,8 @@ export function RemoteCodeConsentDialog() {
                 </div>
               ) : null}
 
-              {!blocked && findings.length === 0 ? (
+              {/* No sources means the scan failed, so nothing was checked. */}
+              {!blocked && codeSources.length > 0 && findings.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
                   {t("remoteCode.nothingFlagged")}
                 </p>

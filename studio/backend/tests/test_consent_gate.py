@@ -248,17 +248,29 @@ class TestConsentGate:
 
     def test_api_key_callers_get_the_folder_name_only(self, monkeypatch, tmp_path):
         models_route = _load_models_route(monkeypatch)
-        sources = [
-            {"source": str(tmp_path / "my-model"), "files": ["a.py"]},
-            {"source": "org/base", "files": ["b.py"]},
-            {"source": "C:\\Users\\me\\models\\win-model", "files": ["c.py"]},
+        local, windows = str(tmp_path / "my-model"), "C:\\Users\\me\\models\\win-model"
+        payload = {
+            "code_sources": [
+                {"source": local, "files": ["a.py"]},
+                {"source": "org/base", "files": ["b.py"]},
+                {"source": windows, "files": ["c.py"]},
+            ],
+            "findings": [
+                {"file": f"{local}/a.py"},
+                {"file": "org/base/b.py"},
+                {"file": f"{windows}/c.py"},
+            ],
+        }
+        models_route._shorten_local_sources(payload)
+        assert [entry["source"] for entry in payload["code_sources"]] == [
+            "my-model",
+            "org/base",
+            "win-model",
         ]
-        named = models_route._named_code_sources
-        assert named(sources, show_host_paths = True) == sources
-        assert named(sources, show_host_paths = False) == [
-            {"source": "my-model", "files": ["a.py"]},
-            {"source": "org/base", "files": ["b.py"]},
-            {"source": "win-model", "files": ["c.py"]},
+        assert [finding["file"] for finding in payload["findings"]] == [
+            "my-model/a.py",
+            "org/base/b.py",
+            "win-model/c.py",
         ]
 
     def test_high_third_party_blocked(self):
