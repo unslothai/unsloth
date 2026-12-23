@@ -9,9 +9,10 @@ import { isExternalModelId } from "@/features/chat/external-providers";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { COMPOSER_INPUT_SELECTOR, triggerShortcut } from "@/features/settings/hooks/use-shortcut";
 import { useT } from "@/i18n";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { ArrowDown01Icon, ArrowDataTransferHorizontalIcon, BubbleChatQuestionIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { ArrowDataTransferHorizontalIcon, BubbleChatQuestionIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { chatModelIsResident, chatModelLoadedTarget } from "@/features/chat/components/chat-model-notice-switch";
 import { modelLabel } from "../assistant-model";
 import { speakerModelOf } from "../speaker-model";
@@ -246,7 +247,7 @@ function AssistantStarters({
             <button type="button" className={cn(CHIP, "px-3")}>
               <HugeiconsIcon icon={BubbleChatQuestionIcon} strokeWidth={1.8} className="size-3.5 text-muted-foreground" />
               {t("characters.assistants.starters")}
-              <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={1.8} className="size-3.5 text-muted-foreground" />
+              <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={1.8} className="size-3.5 text-muted-foreground" />
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" side="top" className="w-80 max-w-[calc(100vw-2rem)]">

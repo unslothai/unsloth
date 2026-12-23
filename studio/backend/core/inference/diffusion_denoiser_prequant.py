@@ -104,6 +104,7 @@ def denoiser_prequant_pipe_kwargs(
     cache_dir: Optional[str] = None,
     logger: Any = None,
     placement_device: Optional[str] = None,
+    host_copy_follows: bool = False,
 ) -> dict[str, Any]:
     """``_denoiser_prequant_pipe_kwargs`` with the native ROCm ConvRot read scoped to a ROCm int8 seed."""
     from .diffusion_rocm_hosted_int8 import rocm_native_read_scope
@@ -122,6 +123,7 @@ def denoiser_prequant_pipe_kwargs(
             cache_dir = cache_dir,
             logger = logger,
             placement_device = placement_device,
+            host_copy_follows = host_copy_follows,
         )
 
 
@@ -140,6 +142,7 @@ def _denoiser_prequant_pipe_kwargs(
     cache_dir: Optional[str] = None,
     logger: Any = None,
     placement_device: Optional[str] = None,
+    host_copy_follows: bool = False,
 ) -> dict[str, Any]:
     """``{"transformer": module}`` for pipeline assembly, or ``{}`` when it cannot be seeded, which
     obliges the caller to re-plan at bf16 and restore the dropped shards. ``placement_device``: where the
@@ -230,6 +233,7 @@ def _denoiser_prequant_pipe_kwargs(
             local_files_only = local_files_only,
             logger = logger,
             placement_device = placement_device,
+            host_copy_follows = host_copy_follows,
             family = getattr(fam, "name", None),
         )
         if module is None:

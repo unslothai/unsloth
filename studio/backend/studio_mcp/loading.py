@@ -356,6 +356,10 @@ def _llm_poll(caller: Caller, model: str) -> Callable[[], Awaitable[Progress]]:
         if isinstance(loading, dict) and loading.get("phase") == "fit":
             return 0.0, "Finding a GPU layer split that fits in memory"
         fraction = number(loading.get("fraction")) if isinstance(loading, dict) else None
+        if isinstance(loading, dict) and loading.get("phase") == "downloading":
+            file = opt_text(loading.get("file"))
+            if file or fraction:
+                return min(fraction or 0.0, 1.0), f"Downloading {file or 'the model'}"
         if fraction and opt_text(loading.get("phase")):
             return min(fraction, 1.0), f"Loading into memory ({loading['phase']})"
         if model_identity.is_local(model):
