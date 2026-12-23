@@ -15277,7 +15277,6 @@ class DiffusionBackend:
                     split_refine = _SplitPreviewRefine()
                     split_expected = _layer_split_expected(pipe, plan, split_refine)
                     # A torchao (or torchao-free resident) int8 DiT must be compiled: eager is ~30x slower, losing to GGUF.
-                    # The hosted int8 denoiser arrives quantized, like a ComfyUI file.
                     if (comfy_compile or pipeline_seed_scheme is not None) and _has_active_lora(
                         loras
                     ):
