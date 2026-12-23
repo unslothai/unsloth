@@ -72,6 +72,18 @@ def _glimmer_load(
         "_get_gpu_free_memory",
         staticmethod(lambda _binary = None, **_kw: [(0, free_mib)]),
     )
+    if backend_kind == "metal":
+        # A Mac enumerates no GPU; the budget is what the fit has.
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_get_gpu_free_memory",
+            staticmethod(lambda _binary = None, **_kw: []),
+        )
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_apple_metal_memory_budget_bytes",
+            staticmethod(lambda: free_mib * 1024 * 1024),
+        )
     monkeypatch.setattr(
         LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, _binary = None: backend_kind
     )
@@ -131,7 +143,9 @@ def test_the_default_ships_on_for_muse_glimmer_only():
         (18_900, "rocm", None, True, False),
         (32_000, "rocm", "0", True, False),
         (32_000, "vulkan", None, True, False),
-        (32_000, "metal", None, True, False),
+        (32_000, "metal", None, True, True),
+        (18_900, "metal", None, True, False),
+        (32_000, "metal", "0", True, False),
         (32_000, "unified", None, True, False),
     ],
     ids = [
@@ -150,6 +164,8 @@ def test_the_default_ships_on_for_muse_glimmer_only():
         "rocm_env_off",
         "vulkan",
         "metal",
+        "metal_edge_out",
+        "metal_env_off",
         "unified",
     ],
 )
