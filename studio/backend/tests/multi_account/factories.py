@@ -136,6 +136,16 @@ def seed_mcp(account) -> dict[str, str]:
     return {"server_id": SERVER_ID}
 
 
+@seeder("mcp-app-data")
+def seed_mcp_app_data(account) -> dict[str, str]:
+    from storage import mcp_servers_db
+
+    params = seed_mcp(account)
+    remembered = {"tool_permissions_json": json.dumps({"send": "allow"})}
+    run_as(account, mcp_servers_db.update_server, SERVER_ID, remembered)
+    return params
+
+
 SKILL_NAME = "matrix-skill"
 
 
@@ -159,6 +169,17 @@ def seed_skill(account) -> dict[str, str]:
     _invalidate_agent_skills_cache()
     return {"name": SKILL_NAME}
 
+
+# An absent name: opening the seeded skill would put a window on a developer's desktop.
+_SKILL_ON_DESKTOP = Factory(
+    "skill",
+    absent = SENTINEL,
+    right = (403,),
+    wrong = (403,),
+    self_expected = (404,),
+    reason = "owner-only route: a managed account gets 403 before any skill is looked up",
+    extra_params = {"name": "matrix-absent"},
+)
 
 CORE_FACTORIES = {
     "routes.settings:DELETE:/translate-history/{entry_id}": Factory(
@@ -224,6 +245,7 @@ CORE_FACTORIES = {
         "mcp", {"display_name": EDITED}, fragment = EDITED
     ),
     "routes.mcp_servers:DELETE:/{server_id}": Factory("mcp", success = 204),
+    "routes.mcp_servers:POST:/{server_id}/clear-data": Factory("mcp-app-data", success = 204),
     "routes.mcp_servers:GET:/{server_id}/ui-resource": Factory(
         "mcp", success = 400, query = {"uri": "ui://matrix/app.html"}
     ),
@@ -235,6 +257,15 @@ CORE_FACTORIES = {
         "skill", {"enabled": False}, fragment = SKILL_NAME, absent = SENTINEL
     ),
     "routes.skills:GET:/{name}": Factory("skill", fragment = SENTINEL, absent = SENTINEL),
+    "routes.skills:GET:/{name}/source": Factory("skill", fragment = SENTINEL, absent = SENTINEL),
+    "routes.skills:PUT:/{name}/source": Factory(
+        "skill",
+        {"content": f"---\nname: {SKILL_NAME}\ndescription: {EDITED}\n---\nInstructions\n"},
+        fragment = EDITED,
+        absent = SENTINEL,
+    ),
+    "routes.skills:POST:/{name}/open": _SKILL_ON_DESKTOP,
+    "routes.skills:POST:/{name}/reveal": _SKILL_ON_DESKTOP,
     "routes.skills:GET:/{name}/export": Factory("skill", fragment = SKILL_NAME),
     "routes.skills:PUT:/{name}": Factory(
         "skill",
