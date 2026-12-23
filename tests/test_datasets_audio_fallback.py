@@ -402,7 +402,32 @@ def test_the_library_and_studio_decoders_do_not_drift(library, studio):
     # Studio's API process never imports unsloth, so it carries its own copy of the decoder.
     if not _STUDIO_SHIM.exists():
         pytest.skip("no studio checkout")
-    rename = {"_audio_decode_with_av": "_decode_with_av", "_audio_av_open": "_av_open"}
+    rename = {
+        "_audio_decode_with_av": "_decode_with_av",
+        "_audio_av_open": "_av_open",
+        "_AudioResampler": "AudioResampler",
+    }
     assert _normalized(_REPO / "unsloth" / "import_fixes.py", library, rename) == _normalized(
         _STUDIO_SHIM, studio, {}
     )
+
+
+def test_a_decoded_row_leaves_no_ffmpeg_threads_behind(monkeypatch):
+    # PyAV 18.1.1 resampler graphs are reference cycles: with gc off, the wrapper must free them.
+    import gc
+    import sys
+
+    av = pytest.importorskip("av")
+    import av.filter
+
+    row = _m4a_bytes()
+    monkeypatch.setitem(sys.modules, "librosa", None)  # resample through PyAV
+    gc.collect()
+    gc.disable()
+    try:
+        for _ in range(3):
+            array, rate = import_fixes._audio_decode_with_av(io.BytesIO(row))
+            assert len(import_fixes._audio_resample(array, rate, 16000)) > 15000
+        assert not [o for o in gc.get_objects() if isinstance(o, av.filter.Graph)]
+    finally:
+        gc.enable()

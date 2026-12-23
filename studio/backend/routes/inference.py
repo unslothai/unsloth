@@ -32188,6 +32188,7 @@ def _decode_audio_mono_with_av(
     import numpy as np
 
     from core.inference.audio_inputs import default_audio_stream
+    from utils.audio_resampler import AudioResampler
 
     # Write blocks into one buffer: collecting then joining kept two copies resident.
     joined = None
@@ -32228,7 +32229,8 @@ def _decode_audio_mono_with_av(
                     for resampled in resampler.resample(None):
                         append_resampled(resampled)
                 source = (frame.format.name, frame.layout.name, frame.sample_rate)
-                resampler = av.AudioResampler(
+                resampler = AudioResampler(
+                    av,
                     format = "flt",
                     layout = "mono",
                     rate = sample_rate,
@@ -63040,6 +63042,7 @@ async def _coalesced_image_generate(
     from core.inference.diffusion_cuda_graph import batch_rows
     from core.inference.diffusion_families import detect_family
     from core.inference.diffusion_flux3 import is_window_key as flux3_window_key
+    from core.inference.diffusion_multigpu import is_flux2_pair_key
     from core.inference.diffusion_zimage_cfg_split import is_pair_key as zimage_pair_key
     from core.inference.generation_ticket import (
         GenerationTicket,
@@ -63095,7 +63098,9 @@ async def _coalesced_image_generate(
         prompt_key, private = decided
     else:
         prompt_key, private = (), bool(loras)
-    rows_one_per_card = flux3_window_key(prompt_key) or zimage_pair_key(prompt_key)
+    rows_one_per_card = (
+        flux3_window_key(prompt_key) or zimage_pair_key(prompt_key) or is_flux2_pair_key(prompt_key)
+    )
 
     ticket = GenerationTicket()
     stopped = TicketStopEvent(ticket)
@@ -63132,7 +63137,7 @@ async def _coalesced_image_generate(
         except Exception:  # noqa: BLE001 -- no busy signal; render individually
             return False
         if current is None:
-            # A FLUX.3 pair member left out of the call that just fired rejoins before that call takes the slot:
+            # A two-card pair member left out of the call that just fired rejoins before that call takes the slot:
             # its reserved turn still holds the slot, so wait to pair behind it rather than render alone.
             queued = getattr(backend, "slot_turns_queued", None)
             return bool(rejoined and rows_one_per_card and callable(queued) and queued())
