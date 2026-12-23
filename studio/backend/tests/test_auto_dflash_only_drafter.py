@@ -193,6 +193,7 @@ def test_auto_fetches_and_uses_dflash_only_where_it_is_resident(
 
 
 IGPU = ("AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", True, 15_824)
+BIG_IGPU = ("AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", True, 60_000)
 UHD = ("Intel(R) UHD Graphics 770 (ADL-S GT1)", True, 30_000)
 R9700 = ("AMD Radeon AI PRO R9700 (RADV GFX1201)", False, 32_566)
 RX9060 = ("AMD Radeon RX 9060 XT (RADV GFX1200)", False, 16_200)
@@ -206,7 +207,13 @@ def _desktop(
     kind = "vulkan",
 ):
     """A PC that lists ``devices`` (name, is the CPU's graphics, free MiB) in this order."""
-    for name in ("LLAMA_ARG_DEVICE", "GGML_VK_VISIBLE_DEVICES"):
+    for name in (
+        "LLAMA_ARG_DEVICE",
+        "GGML_VK_VISIBLE_DEVICES",
+        "HIP_VISIBLE_DEVICES",
+        "ROCR_VISIBLE_DEVICES",
+        "CUDA_VISIBLE_DEVICES",
+    ):
         monkeypatch.delenv(name, raising = False)
     probe = [
         {"index": i, "name": name, "is_igpu": igpu, "type_known": True}
@@ -249,6 +256,11 @@ def _desktop(
         ("rocm", (RX9060, IGPU), {}, False),
         ("rocm", (IGPU, RX9060), {}, False),
         ("rocm", (RX9060, RX9060), {}, True),
+        ("rocm", (R9700, BIG_IGPU), {"gpu_ids": [0]}, True),
+        ("rocm", (R9700, BIG_IGPU), {"extra_args": ["--device", "ROCm0"]}, True),
+        ("rocm", (R9700, BIG_IGPU), {"gpu_ids": [1]}, False),
+        ("rocm", (R9700, BIG_IGPU), {"extra_args": ["--device", "ROCm1"]}, False),
+        ("rocm", (R9700, BIG_IGPU), {"extra_args": ["--device", "none"]}, False),
     ],
 )
 def test_the_cpu_graphics_neither_blocks_nor_pays_for_the_drafter(
@@ -260,16 +272,26 @@ def test_the_cpu_graphics_neither_blocks_nor_pays_for_the_drafter(
 
 
 @pytest.mark.parametrize("kind", ["vulkan", "rocm"])
-@pytest.mark.parametrize("devices", [(RX7900,), (RX7900, IGPU), (IGPU, RX7900)])
+@pytest.mark.parametrize(
+    "devices, options, expected",
+    [
+        ((RX7900,), {}, True),
+        ((RX7900, IGPU), {}, True),
+        ((IGPU, RX7900), {}, True),
+        ((RX7900, BIG_IGPU), {"gpu_ids": [1]}, False),
+        ((RX7900, BIG_IGPU), {"extra_args": ["--device", "GPU1"]}, False),
+        ((RX7900, BIG_IGPU), {"extra_args": ["--device", "GPU0"]}, True),
+    ],
+)
 def test_the_cpu_graphics_does_not_pay_for_the_vision_projector(
-    monkeypatch, tmp_path, kind, devices
+    monkeypatch, tmp_path, kind, devices, options, expected
 ):
     backend = _desktop(monkeypatch, devices, kind)
     projector = tmp_path / "mmproj.gguf"
     with open(projector, "wb") as f:
         f.truncate(3 << 30)
     model = _glimmer_files(tmp_path)["model"]
-    assert backend._mmproj_vram_tight(model, mmproj_path = str(projector)) is True
+    assert backend._mmproj_vram_tight(model, mmproj_path = str(projector), **options) is expected
 
 
 @pytest.mark.parametrize(
