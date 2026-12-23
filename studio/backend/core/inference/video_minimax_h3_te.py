@@ -14,6 +14,7 @@ from functools import lru_cache
 from typing import Any, Optional
 
 # ConvRot primitives shared with the denoiser's hosted INT8 checkpoint; re-exported here.
+from .diffusion_batched import HostMemoryLoadError, host_memory_load_error, is_host_memory_error
 from .diffusion_convrot import (  # noqa: F401  (re-export: callers and tests name them here)
     build_convrot_hadamard,
     rotate_convrot_activation,
@@ -476,18 +477,8 @@ def _validate_comfy_quant(blob: Any, name: str) -> None:
         )
 
 
-class H3HostMemoryError(RuntimeError):
-    """An int8 MiniMax-H3 part ran out of system memory: raised instead of None, since the 16-bit fallback needs more."""
-
-
-def h3_host_memory_error(part: str, dense_gb: float, exc: BaseException) -> H3HostMemoryError:
-    from utils.native_path_leases import redact_native_paths
-    return H3HostMemoryError(
-        f"MiniMax-H3 was not loaded: system memory (RAM plus page file) ran out while reading the quantized {part} "
-        f"({redact_native_paths(str(exc)) or type(exc).__name__}). The 16-bit {part} ({dense_gb:.0f} GB) needs even "
-        "more memory, so it was not downloaded. Close other programs or, on Windows, enlarge the page file, then "
-        "load the model again."
-    )
+def h3_host_memory_error(part: str, dense_gb: float, exc: BaseException) -> HostMemoryLoadError:
+    return host_memory_load_error("MiniMax-H3", part, exc, dense_gb)
 
 
 def load_h3_quantized_text_encoder(
@@ -685,8 +676,6 @@ def load_h3_quantized_text_encoder(
             isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
         ):
             raise
-        from .diffusion_batched import is_host_memory_error
-
         if is_host_memory_error(exc):
             from .video_minimax_h3 import H3_TEXT_ENCODER_BF16_GB
             raise h3_host_memory_error("text encoder", H3_TEXT_ENCODER_BF16_GB, exc) from exc

@@ -1237,6 +1237,53 @@ def test_a_spoken_reply_refuses_tool_turns_after_the_question(monkeypatch, trail
         assert seen.get("speak") is True
 
 
+def _wav(samples):
+    import base64
+    import io
+    import wave
+
+    out = io.BytesIO()
+    with wave.open(out, "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(16000)
+        audio.writeframes(b"\x00\x10" * samples)
+    return base64.b64encode(out.getvalue()).decode()
+
+
+@pytest.mark.parametrize("samples", [0, 1, 320])
+def test_a_clip_with_nothing_to_hear_is_a_client_error(monkeypatch, samples):
+    import sys
+    from types import SimpleNamespace
+
+    pytest.importorskip("torch")
+    pytest.importorskip("soundfile")
+    seen = []
+    backend = SimpleNamespace(
+        active_model_name = "m",
+        generate_audio_input_response = lambda **kw: seen.append(kw["audio_array"]) or iter(("ok",)),
+    )
+    backend.models = {"m": {"is_mlx": True, "has_audio_input": True}}
+    idle = SimpleNamespace(is_loaded = False)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_audio_decoder_is_available", lambda: True)
+    monkeypatch.setitem(sys.modules, "torchaudio", SimpleNamespace())
+    question = {"role": "user", "content": "hi"}
+    body = {"model": "m", "messages": [question], "audio_base64": _wav(samples)}
+    with _route_client() as client:
+        response = client.post("/chat/completions", json = body)
+    switch = inference_route._preflight_audio_for_switch({"clips": [_wav(samples)]}, False)
+    if samples == 320:
+        asyncio.run(switch)
+        assert response.status_code == 200 and len(seen[0]) == 320
+        return
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(switch)
+    assert (response.status_code, refused.value.status_code, seen) == (400, 400, [])
+    assert "too short" in response.text and "too short" in str(refused.value.detail)
+
+
 def _replay_request(replay_on_latest = False):
     audio = _audio_message(text = "listen")
     audio["content"][1]["studio_replay"] = True

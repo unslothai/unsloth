@@ -5818,7 +5818,9 @@ def load_hosted_prequant_transformer(
     The checkpoint is Studio's prequant container over the diffusers-layout model INCLUDING ``pdd_proj_out.*``, with a
     curve-form or table-form AdaLN that ``h3_image_prepare_prequant_model`` installs on the skeleton before the state
     dict is assigned. Out of system memory it raises unless ``dense_cached`` (shards on disk, never downloaded for that)."""
-    from .video_minimax_h3_te import H3HostMemoryError, h3_host_memory_error
+    from .diffusion_batched import HostMemoryLoadError
+    from .video_minimax_h3_te import h3_host_memory_error
+
     try:
         from .diffusion_families import (
             detect_family,
@@ -5877,7 +5879,7 @@ def load_hosted_prequant_transformer(
     except Exception as exc:  # noqa: BLE001 - a hosted artifact is an optimisation: quantize on the fly instead
         if _is_download_cancelled(exc, cancel_event):
             raise
-        if isinstance(exc, H3HostMemoryError):
+        if isinstance(exc, HostMemoryLoadError):
             raise
         logger.warning(
             "diffusion.minimax_h3_image: hosted %s DiT unusable (%s); quantizing on the fly",
@@ -7752,7 +7754,6 @@ def stage_minimax_h3_image_downloads(
     reclaimable_host_gb: float = 0.0,
     listings: Optional[dict[str, dict[str, Any]]] = None,
     on_dit_source: Optional[Callable[[Optional[str]], None]] = None,
-    on_te_source: Optional[Callable[[str], None]] = None,
 ) -> Optional[Path]:
     import threading as _threading
     from fnmatch import fnmatch
@@ -7938,9 +7939,8 @@ def stage_minimax_h3_image_downloads(
     te_primary: list[tuple[str, str]] = []
     te_aux: list[tuple[str, str]] = []
     if include_te:
-        if not plan.te_kept_on_host:
-            _announce(on_te_source, "deferred")
-        elif te_scheme == "int8":
+        # also where RAM is short and each prompt loads the encoder: its first image must not download 27 GB
+        if te_scheme == "int8":
             int8_te_repo = h3_te_quant_source("int8")
             int8_te_file = h3_te_quant_filename("int8")
             if int8_te_repo and int8_te_file:
@@ -8172,7 +8172,6 @@ def load_minimax_h3_image_pipeline(
             include_te = text_encoder is None,
             include_dit = transformer is None,
             on_dit_source = on_dit_source,
-            on_te_source = on_te_source,
         )
     vram, host = device_budgets(device)
     patterns = list(H3_IMAGE_BASE_PATTERNS)

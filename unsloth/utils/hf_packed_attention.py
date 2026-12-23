@@ -45,8 +45,10 @@ HF_PACKED_ATTENTION_STATS = {
 BLOCK_VARLEN_KWARG = "_unsloth_block_varlen"
 # Bucketed packed rows laid out statically (document count padded to its bucket, max_seqlen = total), so a
 # block CUDA graph recorded once per bucket serves every layout. On by default for flex blocks (Gemma 3, measured);
-# sdpa blocks only with UNSLOTH_HF_PACKED_STATIC=1. UNSLOTH_HF_PACKED_STATIC=0 turns both off.
+# and MoE blocks (UNSLOTH_BLOCK_CUDAGRAPHS_MOE_PACKED=0 turns them off); other sdpa blocks need UNSLOTH_HF_PACKED_STATIC=1.
 _STATIC_ENV = "UNSLOTH_HF_PACKED_STATIC"
+_MOE_STATIC_ENV = "UNSLOTH_BLOCK_CUDAGRAPHS_MOE_PACKED"
+_MOE_ATTENTION = "_unsloth_moe_block_attention"
 _STATIC_ROWS = []
 # BLOCK_VARLEN_KWARG value for rows the eager wrapper must split under the int32 limit.
 _LEAVE_BLOCK = "leave"
@@ -1124,6 +1126,7 @@ def _block_varlen_prepare(
 ):
     config = getattr(attention, "config", None)
     impl = getattr(config, "_attn_implementation", None)
+    _moe_block_static(layer, attention)
     if (
         _disabled()
         or (
@@ -1378,10 +1381,30 @@ def _enable_flex_packed_varlen(attention_functions) -> None:
     attention_functions["flex_attention"] = _flex_packed_varlen
 
 
-def _static_enabled(impl = "flex_attention") -> bool:
+def _moe_block_static(layer, attention) -> bool:
+    """Whether this attention's layer belongs to a MoE model; cached on the attention module."""
+    if not isinstance(layer, torch.nn.Module) or not isinstance(attention, torch.nn.Module):
+        return False
+    moe = attention.__dict__.get(_MOE_ATTENTION)
+    if moe is None:
+        in_moe_model = getattr(
+            sys.modules.get("unsloth.models._block_compile"), "in_moe_model", lambda layer: False
+        )
+        moe = any("experts" in m._modules for m in layer.modules()) or in_moe_model(layer)
+        attention.__dict__[_MOE_ATTENTION] = moe
+    return moe
+
+
+def _static_enabled(impl = "flex_attention", moe = False) -> bool:
     value = os.environ.get(_STATIC_ENV, "").lower()
     if value in ("0", "false", "no", "off"):
         return False
+    if moe and os.environ.get(_MOE_STATIC_ENV, "1").lower() not in ("0", "false", "no", "off"):
+        allowed = getattr(
+            sys.modules.get("unsloth.models._block_compile"), "moe_packed_layout_ok", None
+        )
+        if allowed is None or allowed():
+            return True
     return impl == "flex_attention" or value in ("1", "true", "yes", "on")
 
 
@@ -1405,7 +1428,7 @@ def _static_row_ok(attention, kwargs, hidden_states, dtype, head_dim, n_heads, n
     attn_impl = getattr(getattr(attention, "config", None), "_attn_implementation", None)
     if (
         torch.version.hip is not None
-        or not _static_enabled(attn_impl)
+        or not _static_enabled(attn_impl, getattr(attention, _MOE_ATTENTION, False))
         or dtype not in (torch.float16, torch.bfloat16)
         or head_dim > 256
         or _eager_varlen_rejects(attention, kwargs, head_dim)

@@ -80,7 +80,7 @@ from .diffusion_flow_shift import (
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard
 from .diffusion_component_sizes import video_family_has_no_text_encoder
-from . import hub_reachability, hub_replay, numpy_huge_pages
+from . import diffusion_memory, hub_reachability, hub_replay, numpy_huge_pages
 from .diffusion_comfy_quant import (
     comfy_fp8_backend,
     comfy_int8_backend,
@@ -303,7 +303,11 @@ from .diffusion_native_quant import (
     native_quant_reason,
     quantise_host_linears_on,
 )
-from .diffusion_batched import is_oom_error
+from .diffusion_batched import (
+    host_memory_load_error,
+    is_oom_error,
+    raise_if_host_memory_error,
+)
 from .diffusion_block_graph import compile_pipe_below_offload_hooks
 from .diffusion_offload_prefetch import (
     cross_forward_render,
@@ -594,7 +598,10 @@ def settle_video_te_quant(
     dropped = False
     if auto:
         from . import diffusion_precision as _precision
-        dropped = not _precision.te_quant_supported(target, scheme)
+        from .diffusion_te_prequant import fp8_te_runs_without_bf16
+        dropped = not _precision.te_quant_supported(target, scheme) and not (
+            scheme == _precision.TE_QUANT_FP8 and fp8_te_runs_without_bf16(fam, target)
+        )
     return scheme, auto, dropped
 
 
@@ -883,6 +890,7 @@ def assert_video_precision_available(
             memory_mode = memory_mode,
             checkpoint_filename = checkpoint_filename,
             checkpoint_repo = checkpoint_repo,
+            base_repo = base_repo,
         )
 
 
@@ -1904,6 +1912,7 @@ def _assert_video_precision_for_target(
     memory_mode: Optional[str] = None,
     checkpoint_filename: Optional[str] = None,
     checkpoint_repo: Optional[str] = None,
+    base_repo: Optional[str] = None,
 ) -> None:
     """The body of ``assert_video_precision_available``, run with the selected card current."""
     pinned = normalize_transformer_quant(transformer_quant)
@@ -2004,6 +2013,7 @@ def _assert_video_precision_for_target(
         explicit_int8_unavailable_reason,
         family_te_int8_convrot,
         int8_convrot_te_runs_on,
+        te_prequant_sources_for_base,
     )
 
     if (
@@ -2033,7 +2043,21 @@ def _assert_video_precision_for_target(
             "torchao is not importable on this install, and these encoder modes are torchao "
             "quantisations"
         )
-    elif te_effective is not None and not te_quant_supported(target, te_effective):
+    elif (
+        te_effective is not None
+        and not te_quant_supported(target, te_effective)
+        # Without bf16 only the hosted file runs as fp8: the load must take it for this request and base.
+        and not (
+            te_mode == "fp8"
+            and te_prequant_sources_for_base(
+                fam,
+                (checkpoint_repo if model_kind == "pipeline" else None)
+                or resolve_video_base_repo(fam, base_repo, checkpoint_repo),
+                te_quant_mode = te_mode,
+                target = target,
+            )
+        )
+    ):
         te_reason = te_quant_unsupported_reason(te_effective)
         if normalize_te_quant(te_mode) == "int8" and te_effective != "int8":
             from .diffusion_te_prequant import explicit_int8_fp8_fallback_reason
@@ -6005,7 +6029,8 @@ def _read_native_quant_from_cache(
     config_kwargs: dict,
     cancel_check: Any = None,
 ) -> dict[str, Any]:
-    """``{component: module}`` for EVERY denoiser from the native cache, or ``{}`` (all or nothing). Never raises."""
+    """``{component: module}`` for EVERY denoiser from the native cache, or ``{}`` (all or nothing).
+    Raises only ``HostMemoryLoadError``: every later source needs at least as much system memory."""
     if spec is None:
         return {}
     try:
@@ -6042,6 +6067,7 @@ def _read_native_quant_from_cache(
                 config_kwargs = config_kwargs,
                 logger = logger,
                 cancel_check = cancel_check,
+                on_host_memory_error = functools.partial(host_memory_load_error, fam, "denoiser"),
             )
             if module is None:
                 return {}
@@ -6055,6 +6081,7 @@ def _read_native_quant_from_cache(
         )
         return out
     except Exception as exc:  # noqa: BLE001 - a cache problem is a miss
+        raise_if_host_memory_error(exc, fam, "denoiser")
         logger.warning("diffusion.prequant_cache: native read skipped (%s)", exc)
         return {}
 
@@ -6072,7 +6099,7 @@ def _read_native_quant_from_hosted(
 ) -> dict[str, Any]:
     """``{component: module}`` for EVERY denoiser read from the hosted int8 file as native Linears, or ``{}`` (all or
     nothing; the dense shards then load as before). ``compute_dtype``: float16 on an fp16-only card
-    (``_video_fp16_card_hosted_int8``), else None (bf16). Never raises."""
+    (``_video_fp16_card_hosted_int8``), else None (bf16). Raises only ``HostMemoryLoadError`` (the dense shards need more)."""
     if spec is None:
         return {}
     try:
@@ -6121,6 +6148,7 @@ def _read_native_quant_from_hosted(
             out[component] = module
         return out
     except Exception as exc:  # noqa: BLE001 - a hosted problem keeps the dense build
+        raise_if_host_memory_error(exc, fam, "denoiser")
         logger.warning("video.native_hosted: hosted read skipped (%s)", exc)
         return {}
 
@@ -6460,7 +6488,9 @@ def _video_seed_plan(
     )
     vae_scale = 1.0 if getattr(fam, "vae_force_fp32", False) else dtype_scale
     mib_per_gb = 1000.0**3 / (1024.0 * 1024.0)
-    text_encoder_gb = components[1] * te_scale * dtype_scale
+    # As the load's own plan: a hosted file keeps its stored size in a float32 family.
+    te_as_stored = te_scale != 1.0 and getattr(fam, "name", None) != "ltx-2.5"
+    text_encoder_gb = components[1] * te_scale * (1.0 if te_as_stored else dtype_scale)
     companions_gb = text_encoder_gb + components[2] * vae_scale
     if getattr(fam, "name", None) == "ltx-2.5":
         from .video_ltx25 import LTX25_WORKER_RESIDENT_GB
@@ -9096,6 +9126,7 @@ class VideoBackend:
     @vram_budget_scope("video", load = True)
     @preraced_video_load_scope
     def _run_load(self, **kwargs: Any) -> None:
+        diffusion_memory.wsl2_pins_for(video = True)
         token = kwargs.get("_load_token")
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
         cancel_event = kwargs.pop("_cancel_event", None) or self._cancel_event
@@ -9810,7 +9841,11 @@ class VideoBackend:
             # Token-scoped: a newer LTX-2.5 load may already hold the slot with its own worker.
             self._close_pending_ltx25_encoder(token)
             if self._load_token != token:
-                return
+                return  # stopped: _leave_load_assembly frees it once these frames are gone
+            # The error's frames hold the half-loaded pipeline, which clear_gpu_cache() below must free.
+            from .diffusion_failed_load_cleanup import forget_exception_frames
+
+            forget_exception_frames(exc)
             try:
                 logger.error("video.load_failed: %s", exc)
             except Exception:  # noqa: BLE001 - an unencodable console must not lose the error the client polls for
@@ -12953,6 +12988,7 @@ class VideoBackend:
         install_diffusers_pickle_guard(logger)
         kind = resolve_video_model_kind(gguf_filename, model_kind)
         refuse_without_guardrail_access(fam, kind, repo_id, hf_token, local_files_only)
+        diffusion_memory.wsl2_pins_for(video = True)
         lora_specs = video_lora.active_specs(loras)
         baked_loras: tuple = ()
         if lora_specs:
@@ -13066,6 +13102,12 @@ class VideoBackend:
         )
         if text_encoder_quant_auto:
             if te_auto_dropped:
+                logger.info(
+                    "video.text_encoder_quant: the automatic '%s' for %s is not used, the full text encoder loads: %s",
+                    text_encoder_quant,
+                    fam.name,
+                    te_quant_unsupported_reason(str(text_encoder_quant)),
+                )
                 text_encoder_quant = None
             elif not te_auto_unavailable:
                 logger.info(*auto_te_outcome_log(text_encoder_quant, fam.name, None, True))
@@ -13405,7 +13447,9 @@ class VideoBackend:
                 worker_gb = LTX25_WORKER_RESIDENT_GB
                 vae_gb += worker_gb
             vae_scale = 1.0 if getattr(fam, "vae_force_fp32", False) else dtype_scale
-            scaled_te_gb = text_encoder_gb * dtype_scale
+            # A hosted file keeps its stored size in a float32 family (LTX-2.5's encoder worker prices its own).
+            te_as_stored = scale != 1.0 and fam.name != "ltx-2.5"
+            scaled_te_gb = text_encoder_gb * (1.0 if te_as_stored else dtype_scale)
             scaled_vae_gb = vae_gb * vae_scale
             worker_mib = int(worker_gb * vae_scale * mib_per_gb)
             scaled_companions_gb = scaled_te_gb + scaled_vae_gb if components is not None else 0.0
@@ -13867,6 +13911,7 @@ class VideoBackend:
             hf_token = hf_token,
             logger = logger,
             local_files_only = local_files_only,
+            on_host_memory_error = functools.partial(host_memory_load_error, fam, "text encoder"),
         )
         pipe_kwargs.update(te_injected)
         if te_auto_retry:

@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 const MARKDOWN_TEXT_PATH = fileURLToPath(
   new URL("../src/components/assistant-ui/markdown-text.tsx", import.meta.url),
