@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma 3 generate(): prefill stays on flex, one-token decode steps run the non-flex path."""
+"""Gemma 3 generate(): a long prompt stays on flex, short prompts and one-token decode steps run the non-flex path."""
 
 import ast
 import inspect
@@ -19,6 +19,8 @@ from unsloth.models.vision import _NonFlexGenerate, _flex_generate_configs
 @pytest.fixture(autouse = True)
 def _no_opt_out(monkeypatch):
     monkeypatch.delenv("UNSLOTH_FLEX_ATTENTION_GENERATE", raising = False)
+    # The prompts here are tiny: count them as long, except where a test sets the limit itself.
+    monkeypatch.setattr(vision, "_SHORT_PROMPT_TOKENS", 0)
 
 
 def _text_model(model_type = "gemma3_text", attn = "flex_attention"):
@@ -336,6 +338,30 @@ def test_real_generate_prefills_on_flex_and_decodes_off_flex():
         out = model.generate(**kw)
     assert seen[0] == ("flex_attention", 20, "BlockMask")
     assert seen[1:] == [("eager", 1, "Tensor")] * 4
+    assert model.config._attn_implementation == "flex_attention"
+    model.config._attn_implementation = "sdpa"
+    assert torch.equal(out, model.generate(**kw))
+
+
+@pytest.mark.parametrize("prompt_len, expected", [(20, "eager"), (21, "flex_attention")])
+def test_short_prompt_skips_flex(monkeypatch, prompt_len, expected):
+    monkeypatch.setattr(vision, "_SHORT_PROMPT_TOKENS", 40)  # two rows
+    model = _text_model()
+    with _NonFlexGenerate(model):
+        _steps(model, prompt_len = prompt_len)
+    assert model.seen == [expected, "eager", "eager"]
+    assert model.config._attn_implementation == "flex_attention"
+
+
+@pytest.mark.parametrize("cache", ["static", "dynamic"])
+def test_real_generate_with_a_short_prompt_past_the_window(monkeypatch, cache):
+    monkeypatch.setattr(vision, "_SHORT_PROMPT_TOKENS", 4096)
+    model = _tiny_gemma3()
+    kw = dict(_generate_kwargs(), cache_implementation = cache)
+    seen = _record_paths(model, model.model.layers[0])
+    with _NonFlexGenerate(model):
+        out = model.generate(**kw)
+    assert seen == [("eager", 20, "Tensor")] + [("eager", 1, "Tensor")] * 4
     assert model.config._attn_implementation == "flex_attention"
     model.config._attn_implementation = "sdpa"
     assert torch.equal(out, model.generate(**kw))

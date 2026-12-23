@@ -1999,8 +1999,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
                 _generic_decode_graphs.end(self.model, keep = keep)
 
 
-# One-token decode on stock flex is slower than SDPA, but prefill must stay on flex (its block mask skips tiles a
-# dense mask computes). StaticCache decode steps use _flex_decode where supported, else the non-flex path.
+# One-token decode on stock flex is slower than SDPA, but a long prompt must stay on flex (its block mask skips tiles
+# a dense mask computes). StaticCache decode steps use _flex_decode where supported, else the non-flex path.
 _FLEX_GENERATE_ENV_VAR = "UNSLOTH_FLEX_ATTENTION_GENERATE"
 _FLEX_GENERATE_LOCK = threading.Lock()
 
@@ -2037,6 +2037,9 @@ class _ModelMap:
 _FLEX_GENERATE_SERIAL = _ModelMap()
 _FLEX_GENERATE_ROUTING = _ModelMap()
 _NON_FLEX_DECODE = "eager"
+# Prompt tokens of a batch that run on the decode path: flex would first compile for seconds, again per prompt size.
+# RTX 3060, Gemma 3 1B: up to 2000 tokens as fast as flex or faster, 4 x 900 tokens 10% slower.
+_SHORT_PROMPT_TOKENS = 2048
 
 
 def _flex_generate_configs(model):
@@ -2132,12 +2135,19 @@ class _NonFlexGenerate:
         decode,
         static = False,
         batch = None,
+        prompt = None,
     ):
         state = self.model.__dict__
         if state.get("_unsloth_non_flex_generate_pinned", False):
             decode = True
         for c, prefill, decode_impl in state.get("_unsloth_non_flex_generate_configs", ()):
             value = decode_impl if decode else prefill
+            if (
+                value == "flex_attention"
+                and prompt is not None
+                and prompt * (batch or 1) <= _SHORT_PROMPT_TOKENS
+            ):
+                value = _NON_FLEX_DECODE
             # Needs fixed shapes (StaticCache); pays off only under CUDA graphs.
             if value == _flex_decode.ATTN_KEY and not (
                 static
@@ -2162,11 +2172,16 @@ class _NonFlexGenerate:
             static = _static_cache(get_cache_kwarg(kwargs))
             ids = args[0] if args else kwargs.get("input_ids")
             batch = ids.shape[0] if isinstance(ids, torch.Tensor) and ids.dim() >= 1 else None
-            scope._set(decode, static, batch)
+            embeds = kwargs.get("inputs_embeds")
+            prompt = next(
+                (x.shape[1] for x in (embeds, ids) if isinstance(x, torch.Tensor) and x.dim() >= 2),
+                None,
+            )
+            scope._set(decode, static, batch, prompt)
             model_inputs = prepare(*args, **kwargs)
             q_len = _step_query_length(model_inputs)
             if q_len is not None and (q_len == 1) != decode:
-                scope._set(q_len == 1, static, batch)
+                scope._set(q_len == 1, static, batch, q_len)
                 model_inputs = prepare(*args, **kwargs)
             return model_inputs
 
