@@ -55,7 +55,7 @@ def linux_rocm(monkeypatch):
         monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda *a: kfd)
 
         def properties(d = 0):
-            # torch.device(<int>) raises on a CPU-only torch, which would read as a card of unknown architecture.
+            # torch.device(<int>) raises on a CPU-only torch; ints must not go through it.
             index = d if isinstance(d, int) else torch.device(d).index
             return types.SimpleNamespace(gcnArchName = archs[index])
 
