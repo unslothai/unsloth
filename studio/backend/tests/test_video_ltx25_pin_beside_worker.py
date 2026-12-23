@@ -84,9 +84,8 @@ def load(fake_runtime, monkeypatch):  # noqa: F811
     monkeypatch.delenv(SWITCH, raising = False)
     monkeypatch.setattr(diffusion_memory, "_pin_budget_mib", lambda: 64 << 10)
     _stub_apply_memory_plan(monkeypatch, video_mod, policy = "group")
-    monkeypatch.setenv(
-        "UNSLOTH_DIFFUSION_SDPA_PIN", "0"
-    )  # asks torch.compiler, which the stand-in torch lacks
+    # The pin asks torch.compiler, which the stand-in torch lacks.
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
     placed = video_mod.apply_memory_plan
 
     def run(
@@ -177,6 +176,8 @@ def _threaded_load(
 ):
     """The load as the server runs it: ``begin_load`` and its thread. Returns the backend, the events and the copies."""
     _stub_apply_memory_plan(monkeypatch, video_mod, policy = "group")
+    # The pin asks torch.compiler, which the stand-in torch lacks.
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
     monkeypatch.setattr(diffusion_memory, "_pin_budget_mib", lambda: 64 << 10)
     monkeypatch.delenv(SWITCH, raising = False)
     placed = video_mod.apply_memory_plan
