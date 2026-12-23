@@ -53987,7 +53987,8 @@ class LlamaCppBackend:
                         if _win_full_cache_ram:
                             self._sized_cache_ram_flags = list(_cache_flags_emitted)
                             # Idle chats stay on the card, as with 0: only a displaced one is copied to RAM.
-                            if n_parallel > 1 and server_caps.get("supports_cache_idle_slots"):
+                            _slots = _extra_args_n_parallel(extra_args, {}) or n_parallel
+                            if _slots > 1 and server_caps.get("supports_cache_idle_slots"):
                                 _idle_slot_flags = ["--no-cache-idle-slots"]
                     else:
                         unsupported_cache_flags.append("--cache-ram")

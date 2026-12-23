@@ -125,6 +125,11 @@ def test_more_slots_keep_idle_chats_on_the_card(launch, supported):
     assert IDLE not in launch(n_parallel = 2, caps = {"supports_cache_idle_slots": True})
 
 
+def test_slots_from_custom_arguments_keep_idle_chats_on_the_card(launch):
+    assert IDLE in win(launch, extra_args = ["--parallel", "3"])
+    assert IDLE not in win(launch, n_parallel = 2, extra_args = ["--parallel", "1"])
+
+
 @pytest.mark.parametrize("value", ["0", "off", "false"])
 def test_the_switch_restores_the_zero(launch, monkeypatch, value):
     monkeypatch.setenv(SWITCH, value)
