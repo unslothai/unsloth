@@ -372,9 +372,8 @@ def load_gguf_tokenizer_if_missing(
     hub_kwargs = {k: v for k, v in hub_kwargs.items() if v is not None}
     if local_files_only:
         hub_kwargs["local_files_only"] = True
-    tokenizer_scope = _gguf_tokenizer_scope(model_name)
     try:
-        with tokenizer_scope:
+        with _gguf_tokenizer_scope():
             tokenizer = AutoTokenizer.from_pretrained(
                 model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
             )
@@ -387,7 +386,7 @@ def load_gguf_tokenizer_if_missing(
         if scope is None:
             raise
         try:
-            with scope, _gguf_tokenizer_scope(model_name):
+            with scope, _gguf_tokenizer_scope():
                 tokenizer = AutoTokenizer.from_pretrained(
                     model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
                 )
@@ -395,24 +394,31 @@ def load_gguf_tokenizer_if_missing(
             if packed_only:
                 raise
         else:
-            return _drop_tokens_outside_the_gguf(tokenizer)
+            return _finish_gguf_tokenizer(tokenizer, model_name, gguf_file, hub_kwargs)
         # Bare raise keeps the first error's cause chain (offline detection walks it).
         raise
-    return _drop_tokens_outside_the_gguf(tokenizer)
+    return _finish_gguf_tokenizer(tokenizer, model_name, gguf_file, hub_kwargs)
 
 
-def _gguf_tokenizer_scope(repo):
-    """Scope in which transformers builds a GGUF's tokenizer with Unsloth's splits and keeps what an export needs."""
+def _gguf_tokenizer_scope():
+    """Scope in which transformers builds a GGUF's tokenizer with Unsloth's splits and keeps its pre-tokenizer name."""
     import contextlib
+    try:
+        return _gguf_packed()._extra_gguf_tokenizer_overrides()
+    except Exception:
+        return contextlib.nullcontext()
 
-    scope = contextlib.ExitStack()
+
+def _finish_gguf_tokenizer(tokenizer, model_name, gguf_file, hub_kwargs):
+    tokenizer = _drop_tokens_outside_the_gguf(tokenizer)
     try:
         gguf_packed = _gguf_packed()
-        scope.enter_context(gguf_packed._gguf_tokenizer_repo(repo))
-        scope.enter_context(gguf_packed._extra_gguf_tokenizer_overrides())
+        options = {**hub_kwargs, "local_files_only": True}
+        path = gguf_packed._gguf_model_paths(model_name, gguf_file, options)[0]
+        gguf_packed._set_gguf_sentencepiece_source(tokenizer, path)
     except Exception:
         pass
-    return scope
+    return tokenizer
 
 
 def _gguf_packed():
