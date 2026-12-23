@@ -20,7 +20,7 @@ import core.inference.diffusion_native_quant as nq
 import core.inference.diffusion_transformer_quant as tq
 import core.inference.rocm_bf16 as rocm_bf16
 
-NEW = ("flux.3-klein", "z-image")
+NEW = ("flux.3-klein", "moss-image", "moss-image-base", "z-image")
 # families whose AUTO answer must not move anywhere
 UNCHANGED_NONE = (
     "flux.3-klein-base",
@@ -60,8 +60,10 @@ def test_gfx1151_auto_picks_w8a8_for_klein(monkeypatch, platform, family):
     _rocm(monkeypatch, platform = platform)
     reason = tq.rdna_auto_w8a8_reason(_target(), family)
     assert reason is not None and "gfx1151" in reason
-    # the same build an explicit int8 request takes there (W8A8, compiled tier)
-    assert tq.rdna_explicit_w8a8_reason(_target(), family) is not None
+    # Auto = the explicit int8 build (W8A8, compiled); MOSS-Image has no explicit row, its hosted file reads through it.
+    assert (tq.rdna_explicit_w8a8_reason(_target(), family) is not None) == (
+        not family.startswith("moss-image")
+    )
 
 
 @pytest.mark.parametrize("family", NEW)
@@ -170,6 +172,8 @@ def test_auto_table_is_the_measured_set():
         "qwen-image",
         "qwen-image-2.1",
         "flux.3-klein",
+        "moss-image",
+        "moss-image-base",
         "z-image",
         "krea-2",
     }

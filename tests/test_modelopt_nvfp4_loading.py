@@ -303,6 +303,28 @@ def test_merged_save_is_refused(ckpt):
         zoo_saving.determine_base_model_source(path, None, "merged_16bit")
 
 
+def test_merged_save_is_refused_when_vllm_reads_the_weights(ckpt, monkeypatch):
+    path, _ = ckpt
+    import unsloth_zoo.saving_utils as zoo_saving
+    from transformers import AutoConfig
+    from unsloth.models.loader_utils import check_and_disable_bitsandbytes_loading
+
+    determine = zoo_saving.determine_base_model_source
+    monkeypatch.setattr(
+        zoo_saving,
+        "determine_base_model_source",
+        getattr(determine, "__wrapped__", determine),
+    )
+    check_and_disable_bitsandbytes_loading(
+        AutoConfig.from_pretrained(path),
+        load_in_4bit = False,
+        verbose = False,
+        rewrite_modelopt = False,
+    )
+    with pytest.raises(RuntimeError, match = "ModelOpt NVFP4"):
+        zoo_saving.determine_base_model_source(path, None, "merged_16bit")
+
+
 @fused
 def test_save_pretrained_writes_a_reloadable_checkpoint(ckpt, tmp_path):
     path, _ = ckpt
