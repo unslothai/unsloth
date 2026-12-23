@@ -293,6 +293,9 @@ PROFILES = {
     # compute buffer between prompts), and on r14.2, which leaves that buffer empty.
     "ink_r15": {"ink_banded_lib": "r15", "disable_vision": True},
     "ink_r142": {"ink_banded_lib": "r142", "disable_vision": True},
+    # The server can read a lookup table on disk in the background; "off" is the same build with the switch off.
+    "lazyrd": {"lazyrd_lib": True},
+    "lazyrd_off": {"lazyrd_lib": True, "env": {"UNSLOTH_LOOKUP_TABLE_READ_AHEAD": "off"}},
     "rows_txt16_f11931": {
         "cpus": 16,
         "phys": 16,
@@ -744,6 +747,12 @@ def cells(full = None):
             for vram in (24, 32):
                 for profile in ("bigub", "bigub_rows", "bigub_off"):
                     add(group, model, vram, 4, 32, profile)
+    # The table stays on disk at 32 GB of RAM and in RAM at 128 GB, where the switch must change nothing.
+    for group in ("cuda-linux", "cuda-win", "rocm-linux", "vulkan-linux"):
+        for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
+            for ram in (32, 128):
+                add(group, model, 16, 4, ram, "lazyrd")
+            add(group, model, 16, 4, 32, "lazyrd_off")
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for vram in (8, 10):
             for ram in (64, 128):
@@ -2045,6 +2054,12 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             setattr(L, _probe, lambda *a, **k: True)
         L._moe_cache_borrows_compute = lambda *a, **k: prof["ink_banded_lib"] == "r15"
         B._installed_llama_cuda_sms = staticmethod(lambda *a, **k: frozenset({75, 80, 86, 89, 120}))
+    if prof.get("lazyrd_lib"):
+        _lazyrd_reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in (
+            "LLAMA_LAZY_LOOKAHEAD",
+            "LLAMA_LAZY_READ_ONCE",
+        ) or _lazyrd_reads(d, g, name, *a, **k)
     if prof.get("pin_oi_lib"):
         _oi_reads = L._lib_reads_env
         _oi_names = frozenset(row.env for row in L._PIN_OPT_INS)
