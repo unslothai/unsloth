@@ -4927,6 +4927,17 @@ def _gguf_model_paths(model_name, gguf_file, hub_kwargs):
         return _gguf_local_paths(base, gguf_file, {**hub_kwargs, "revision": None})
 
 
+def _gguf_first_shard(model_name, gguf_file, hub_kwargs):
+    """The file with the metadata, in `_gguf_local_paths`' order. Fetches no other shard: a tokenizer needs none."""
+    from transformers.utils import cached_file
+
+    options = {k: v for k, v in hub_kwargs.items() if v is not None}
+    gguf_file, folder = os.fspath(gguf_file), options.get("subfolder") or ""
+    local = os.path.join(os.fspath(model_name), folder, gguf_file)
+    found = next(filter(os.path.isfile, (gguf_file, local)), None)
+    return found or cached_file(model_name, gguf_file, **options)
+
+
 def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
     """Every shard of `gguf_file`, resolved in transformers' order: the path itself, the model folder, the Hub."""
     import re

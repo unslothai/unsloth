@@ -414,7 +414,7 @@ def _finish_gguf_tokenizer(tokenizer, model_name, gguf_file, hub_kwargs):
     try:
         gguf_packed = _gguf_packed()
         options = {**hub_kwargs, "local_files_only": True}
-        path = gguf_packed._gguf_model_paths(model_name, gguf_file, options)[0]
+        path = gguf_packed._gguf_first_shard(model_name, gguf_file, options)
         gguf_packed._set_gguf_sentencepiece_source(tokenizer, path)
     except Exception:
         pass
