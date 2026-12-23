@@ -1532,8 +1532,10 @@ def _maskless_causal_sdpa_forward(module, query, key, value, args, kwargs):
 
 
 # ROCm: Triton builds a new flex kernel for every row length, which takes seconds. Up to this many tokens SDPA
-# trains head_dim 256 faster even when flex has already run that length (gfx1151, Linux and Windows).
+# trains head_dim 256 about as fast as a flex kernel that is already built (gfx1151, Linux and Windows).
 _ROCM_SHORT_ROW_TOKENS = 512
+# Whole flex blocks stay on flex: it has a faster kernel for them, and only four such lengths to build.
+_ROCM_FLEX_BLOCK_TOKENS = 128
 _ROCM_SHORT_ROW_ENV_VAR = "UNSLOTH_ROCM_SHORT_ROW_SDPA"
 
 
@@ -1575,11 +1577,14 @@ def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
         return None
     if any(kwargs.get(name) is not None for name in ("softcap", "s_aux", "position_bias")):
         return None
-    if query.shape[2] != key.shape[2] or query.shape[2] > _ROCM_SHORT_ROW_TOKENS:
+    tokens = query.shape[2]
+    if tokens != key.shape[2] or tokens > _ROCM_SHORT_ROW_TOKENS:
+        return None
+    if tokens % _ROCM_FLEX_BLOCK_TOKENS == 0:
         return None
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
-    mask = _dense_block_mask(block_mask, query.shape[0], query.shape[2], key.shape[2], query.device)
+    mask = _dense_block_mask(block_mask, query.shape[0], tokens, tokens, query.device)
     return ALL_ATTENTION_FUNCTIONS["sdpa"](
         module,
         query,

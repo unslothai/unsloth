@@ -87,16 +87,21 @@ def test_only_short_training_rows_leave_flex(rocm, monkeypatch):
     rocm()
     wrapped, calls = _count_flex(monkeypatch)
     limit = u._ROCM_SHORT_ROW_TOKENS
-    wrapped(_Module(), *_inputs(limit), _mask("sliding", limit), scaling = 0.05)
+    wrapped(_Module(), *_inputs(limit - 1), _mask("sliding", limit - 1), scaling = 0.05)
     assert calls == []
-    wrapped(_Module(), *_inputs(limit + 1), _mask("sliding", limit + 1), scaling = 0.05)
-    assert calls == [limit + 1]
+    for length in (
+        limit + 1,
+        limit,
+        128,
+    ):  # too long, and whole blocks, which have a faster flex kernel
+        wrapped(_Module(), *_inputs(length), _mask("sliding", length), scaling = 0.05)
+    assert calls == [limit + 1, limit, 128]
     wrapped(_Module(), *_inputs(150, 64), _mask("sliding", 150), scaling = 0.05)  # flash-sized head
     wrapped(_Module(), *_inputs(150), _mask("sliding", 150), softcap = 30.0)
     wrapped(_Module(), *_inputs(150), _mask("sliding", 150), kernel_options = {"num_warps": 8})
     monkeypatch.setattr(u, "_flex_call_needs_backward", lambda *a: False)
     wrapped(_Module(), *_inputs(150), _mask("sliding", 150), scaling = 0.05)
-    assert calls == [limit + 1] + [150] * 4
+    assert calls == [limit + 1, limit, 128] + [150] * 4
 
 
 @pytest.mark.parametrize("case", ["nvidia", "refused card", "switched off", "flex forced"])
