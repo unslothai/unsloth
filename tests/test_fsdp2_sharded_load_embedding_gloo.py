@@ -43,18 +43,26 @@ def _tokenizer(tokens, pad):
     )
 
 
-def _config(tied, pad):
+PATCHERS = {
+    "qwen3": ("llama", "FastLlamaModel"),
+    "gemma": ("gemma", "FastGemmaModel"),
+    "gemma2": ("gemma2", "FastGemma2Model"),
+}
+
+
+def _config(kind, tied, pad):
     import transformers
-    return transformers.Qwen3Config(
-        vocab_size = VOCAB, hidden_size = 32, intermediate_size = 64, num_hidden_layers = 2, num_attention_heads = 2,
+    return transformers.AutoConfig.for_model(
+        kind, vocab_size = VOCAB, hidden_size = 32, intermediate_size = 64, num_hidden_layers = 2, num_attention_heads = 2,
         num_key_value_heads = 2, head_dim = 16, tie_word_embeddings = tied, pad_token_id = pad, eos_token_id = 1,
     )  # fmt: skip
 
 
 def _load(folder, tokenizer):
     """What FastLanguageModel.from_pretrained runs on the weights: transformers' load, then its own steps on the table."""
+    import importlib
+
     import transformers
-    from unsloth.models.llama import FastLlamaModel
     from unsloth.tokenizer_utils import (
         _sync_pad_token_id,
         check_tokenizer,
@@ -66,13 +74,35 @@ def _load(folder, tokenizer):
         p.data = (
             p.data.clone()
         )  # a GPU load copies the rows out of the file, so they can be resized
-    model, _ = FastLlamaModel.post_patch(model, tokenizer, correct_dtype = torch.float32)
+    module, patcher = PATCHERS[model.config.model_type]
+    patcher = getattr(importlib.import_module(f"unsloth.models.{module}"), patcher)
+    model, _ = patcher.post_patch(model, tokenizer, correct_dtype = torch.float32)
     check_tokenizer(model, tokenizer, model_name = folder)
     model.config.pad_token_id = None
     _sync_pad_token_id(model, tokenizer)
     assert model.config.pad_token_id == tokenizer.pad_token_id
     zero_pad_embedding_rows(model, tokenizer)
     return model
+
+
+def _check_the_table_is_left_alone(model, tokens, pad):
+    """Adding tokens is refused, and the untrained token fix does not take this rank's rows for the first token ids."""
+    from datasets import Dataset
+    from unsloth.tokenizer_utils import add_new_tokens, fix_untrained_tokens
+
+    table = model.get_input_embeddings().weight
+    before = table.detach().clone()
+    assert model.resize_token_embeddings(VOCAB) is model.get_input_embeddings()
+    for resize in (
+        lambda: model.resize_token_embeddings(VOCAB + 1),
+        lambda: model.resize_token_embeddings(pad_to_multiple_of = 64),
+        lambda: add_new_tokens(model, _tokenizer(tokens, pad), ["new"]),
+    ):
+        with pytest.raises(RuntimeError, match = "UNSLOTH_FSDP2_SHARDED_LOAD=0"):
+            resize()
+    rows = Dataset.from_dict({"input_ids": [list(range(tokens))]})
+    fix_untrained_tokens(model, _tokenizer(tokens, pad), rows, [], eps = 1e9)
+    assert model.get_input_embeddings().weight is table and torch.equal(table, before)
 
 
 def _rank(rank, port, folder, tokens, pad, full_finetuning):
@@ -94,6 +124,7 @@ def _rank(rank, port, folder, tokens, pad, full_finetuning):
                 torch.save(str(error), f"{folder}/rank{rank}.pt")
                 return
         assert state["models"]
+        _check_the_table_is_left_alone(model, tokens, pad)
         held = model.get_input_embeddings().weight.shape[0]
         devices = [layer.__dict__.get("_per_layer_device") for layer in model.model.layers]
         for name, p in model.named_parameters():
@@ -110,6 +141,7 @@ def _rank(rank, port, folder, tokens, pad, full_finetuning):
 
 def _run(
     tmp_path,
+    kind = "qwen3",
     tied = False,
     tokens = TOKENS,
     pad = 2,
@@ -118,7 +150,8 @@ def _run(
     import transformers
 
     torch.manual_seed(0)
-    transformers.Qwen3ForCausalLM(_config(tied, pad)).save_pretrained(tmp_path)
+    config = _config(kind, tied, pad)
+    transformers.AutoModelForCausalLM.from_config(config).save_pretrained(tmp_path)
     ctx, port = multiprocessing.get_context("spawn"), _free_port()
     ranks = [
         ctx.Process(target = _rank, args = (r, port, str(tmp_path), tokens, pad, full_finetuning))
@@ -135,11 +168,17 @@ def _run(
 @keeps_tables_whole
 # The padding row belongs to the first rank (2) or to the second.
 @pytest.mark.parametrize(
-    "tied,pad,full_finetuning",
-    [(False, 2, False), (False, VOCAB // WORLD + 2, True), (True, VOCAB // WORLD + 2, False)],
+    "kind,tied,pad,full_finetuning",
+    [
+        ("qwen3", False, 2, False),
+        ("qwen3", False, VOCAB // WORLD + 2, True),
+        ("qwen3", True, VOCAB // WORLD + 2, False),
+        ("gemma", True, 2, False),
+        ("gemma2", True, 2, False),
+    ],
 )
-def test_sharded_load_gives_the_outputs_of_a_full_load(tmp_path, tied, pad, full_finetuning):
-    ranks = _run(tmp_path, tied = tied, pad = pad, full_finetuning = full_finetuning)
+def test_sharded_load_gives_the_outputs_of_a_full_load(tmp_path, kind, tied, pad, full_finetuning):
+    ranks = _run(tmp_path, kind = kind, tied = tied, pad = pad, full_finetuning = full_finetuning)
     model = _load(str(tmp_path), _tokenizer(TOKENS, pad))
     with torch.no_grad():
         expected = model(input_ids = torch.arange(TOKENS)[None]).logits

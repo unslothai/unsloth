@@ -217,6 +217,7 @@ def _materialize(model, name, kwargs, mesh, plan, device):
     model.__dict__[_STATS] = stats
     if owners and world > 1:
         _guard_dora_init()
+        _guard_resize()
     if experts:
         _guard_expert_lora_shape()
     return stats
@@ -619,6 +620,7 @@ def _load_quantizing(
     }
     if live and world > 1:
         _guard_dora_init()
+        _guard_resize()
     state["models"].append(model)
     return loaded
 
@@ -744,6 +746,7 @@ def _load_gguf_chunks(original, cls, name, args, kwargs, mesh, state):
     model.__dict__[_STATS] = {"world": world, "rank": rank, "gguf_packed": True, **counts}
     if live and world > 1:
         _guard_dora_init()
+        _guard_resize()
     if live and experts[0]:
         _guard_expert_lora_shape()
     if scaled[0] and (not torch.distributed.is_initialized() or torch.distributed.get_rank() == 0):
@@ -894,42 +897,93 @@ def has_preloaded_shards(model):
     return any(_preload(p) is not None for p in model.parameters())
 
 
-def keep_sharded_embedding(model, tokenizer):
-    """True when the input embedding holds only this rank's rows. The loader must then leave it alone: it compares
-    the tokenizer's length with the rows it sees, and would grow the chunk with uninitialized rows and rebuild it
-    without its tag, so every rank looked tokens up in the wrong rows."""
+def _io_weights(model):
+    weights = []
+    for getter in ("get_input_embeddings", "get_output_embeddings"):
+        try:
+            weights.append(getattr(getattr(model, getter)(), "_parameters", {}).get("weight"))
+        except Exception:
+            continue
+    return weights
+
+
+def has_sharded_vocab(model):
+    """True when this rank holds only its rows of the input embedding or of the output head."""
+    return any(_sharded_chunk(weight) for weight in _io_weights(model))
+
+
+def _keep_sharded_embedding(model, tokenizer):
+    """True when the input embedding holds only this rank's rows: the loader must not rebuild it, which would compare
+    the tokenizer's length with those rows, grow them with uninitialized memory and drop the chunk's tag."""
     embedding = model.get_input_embeddings()
     weight = getattr(embedding, "weight", None)
     if not _sharded_chunk(weight):
         return False
     tokens, rows = len(getattr(tokenizer, "tokenizer", tokenizer) or ()), table_rows(weight)
     if tokens > rows:
-        refuse_new_rows(model, tokens)
+        refuse_resize(model, tokens)
     # As the loader sets it on the embedding it rebuilds.
     pad = getattr(model.config, "pad_token_id", None)
     embedding.padding_idx = pad if isinstance(pad, int) and 0 <= pad < rows else None
     return True
 
 
-def publish_layer_devices(model):
-    """patch_model_and_tokenizer records each decoder layer's device in the part that rebuilds the embedding, which a
-    sharded load skips. Without it every rank but the first read its RoPE tables from cuda:0."""
-    from unsloth_zoo.patching_utils import get_model, verify_and_set_device
+def patch_loaded_model(model, tokenizer, **kwargs):
+    """patch_model_and_tokenizer, leaving a sharded load's embedding alone."""
+    from unsloth_zoo.patching_utils import (
+        get_model,
+        patch_model_and_tokenizer,
+        verify_and_set_device,
+    )
 
-    inner, found = get_model(model)
-    for layer in inner.layers if found else ():
-        verify_and_set_device(layer)
+    sharded = _keep_sharded_embedding(model, tokenizer)
+    model, tokenizer = patch_model_and_tokenizer(
+        model, tokenizer, fix_embeddings = not sharded, **kwargs
+    )
+    if sharded:
+        # The skipped part also records each layer's device; without it every rank reads cuda:0's RoPE tables.
+        inner, found = get_model(model)
+        for layer in inner.layers if found else ():
+            verify_and_set_device(layer)
+    return model, tokenizer
 
 
-def refuse_new_rows(model, rows):
-    """Rows cannot be added to a table of which this rank holds only a part."""
-    weight = getattr(model.get_input_embeddings(), "weight", None)
-    if _sharded_chunk(weight):
-        raise RuntimeError(
-            f"Unsloth: the vocabulary has to grow to {rows} rows, but the checkpoint's embedding has "
-            f"{table_rows(weight)} and native FSDP2 sharded loading gave this rank only a part of them. Set "
-            "UNSLOTH_FSDP2_SHARDED_LOAD=0 to load the whole model on every rank first."
-        )
+def refuse_resize(model, rows):
+    """A table of which this rank holds only a part cannot be resized."""
+    for weight in _io_weights(model):
+        if _sharded_chunk(weight) and table_rows(weight) != rows:
+            raise RuntimeError(
+                f"Unsloth: the vocabulary has to be resized to {rows} rows, but the checkpoint has {table_rows(weight)} "
+                "and native FSDP2 sharded loading gave this rank only a part of them. Set "
+                "UNSLOTH_FSDP2_SHARDED_LOAD=0 to load the whole model on every rank first."
+            )
+
+
+def _guard_resize():
+    """add_new_tokens and user code call resize_token_embeddings directly: refuse it on a chunk."""
+    from transformers import PreTrainedModel
+
+    resize = PreTrainedModel.resize_token_embeddings
+    if getattr(resize, _GUARD, False):
+        return
+
+    @functools.wraps(resize)
+    def resize_token_embeddings(
+        self,
+        new_num_tokens = None,
+        pad_to_multiple_of = None,
+        *args,
+        **kwargs,
+    ):
+        if has_sharded_vocab(self):
+            rows = new_num_tokens or table_rows(self.get_input_embeddings().weight)
+            multiple = pad_to_multiple_of or 1
+            refuse_resize(self, math.ceil(rows / multiple) * multiple)
+            return self.get_input_embeddings()
+        return resize(self, new_num_tokens, pad_to_multiple_of, *args, **kwargs)
+
+    setattr(resize_token_embeddings, _GUARD, True)
+    PreTrainedModel.resize_token_embeddings = resize_token_embeddings
 
 
 def _refuse_weight_dependent_lora_init(model):

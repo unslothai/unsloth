@@ -45,7 +45,7 @@ from .inkling2_default_load import (
     inkling2_resolver_target,
 )
 from .onthefly_quant import onthefly_fp4_active, onthefly_lowbit_load
-from .fsdp2_load import refuse_new_rows, table_rows
+from .fsdp2_load import refuse_resize, table_rows
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
 from .float8_training import (
     convert_model_to_float8_training,
@@ -745,7 +745,7 @@ def _output_vocab_rows(output):
 
 
 def _resize_vocab(model, new_size):
-    refuse_new_rows(model, new_size)
+    refuse_resize(model, new_size)
     try:
         getter = getattr(model, "get_output_embeddings", None)
         output = getter() if callable(getter) else None

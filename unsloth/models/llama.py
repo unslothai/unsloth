@@ -5442,19 +5442,8 @@ class FastLlamaModel:
             cast_host_read_tables(model, False, correct_dtype)
         except Exception:
             pass
-        from .fsdp2_load import keep_sharded_embedding, publish_layer_devices
-
-        sharded = keep_sharded_embedding(model, tokenizer)
-        model, tokenizer = patch_model_and_tokenizer(
-            model,
-            tokenizer,
-            downcast_rope = True,
-            fix_embeddings = not sharded,
-            correct_dtype = correct_dtype,
-        )
-        if sharded:
-            publish_layer_devices(model)
-        return model, tokenizer
+        from .fsdp2_load import patch_loaded_model
+        return patch_loaded_model(model, tokenizer, downcast_rope = True, correct_dtype = correct_dtype)
 
     @staticmethod
     @seed_default_lora_init

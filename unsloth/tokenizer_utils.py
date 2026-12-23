@@ -34,7 +34,7 @@ import psutil
 from unsloth_zoo.tokenizer_utils import (
     mean_of_trained_tokens,
     add_new_tokens,
-    fix_untrained_tokens,
+    fix_untrained_tokens as _fix_untrained_tokens,
 )
 from unsloth_zoo.training_utils import (
     fix_zero_training_loss,
@@ -171,6 +171,18 @@ def _as_id_set(ids):
     if isinstance(ids, int):
         return {ids}
     return {i for i in ids if isinstance(i, int)}
+
+
+def fix_untrained_tokens(model, *args, **kwargs):
+    """unsloth_zoo's, except on a sharded load: there each rank would take its own rows for the first token ids."""
+    from .models.fsdp2_load import has_sharded_vocab
+
+    if has_sharded_vocab(model):
+        logger.warning(
+            "Unsloth: Skipping the untrained token fix: each rank holds only its rows of the embedding / lm_head."
+        )
+        return
+    return _fix_untrained_tokens(model, *args, **kwargs)
 
 
 def zero_pad_embedding_rows(model, tokenizer):
