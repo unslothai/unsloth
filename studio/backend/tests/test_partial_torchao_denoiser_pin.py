@@ -5,6 +5,7 @@
 not the ones the card holds. Pricing the whole denoiser sent these PCs to the released bf16 shards (twice the download,
 twice the bytes per step)."""
 
+import functools
 import inspect
 import types
 
@@ -205,6 +206,7 @@ def test_a_denoiser_ram_cannot_pin_streams_and_pins_late(host, monkeypatch, tier
     for name, value in {
         "_apply_group_offloading_packed": lambda _apply, m, kw, _log: applied.append((m, kw)),
         "_defer_pinning": lambda _p, m, *_a, **kw: deferred.append((m, kw)) or True,
+        "_module_weight_mib": lambda _m: 7_000,
         "_module_pin_mib": lambda m: 7_000 if m is dit else 100,
         "_encoder_background_pin_wanted": lambda *_a, **_k: False,
         "install_group_pin_wait": lambda: True,
@@ -261,3 +263,86 @@ def test_the_reserve_holds_through_the_first_picture(host, monkeypatch):
     assert before - dm._late_image_encoder_pin_cap(pipe, module)() == 2_560 << 20
     host["available"] = 5_000
     assert dm._late_image_encoder_pin_cap(pipe, module)() == 0
+
+
+def _late_marked(
+    monkeypatch,
+    host,
+    resident_mib,
+    available = 12_000,
+):
+    host.update(available = available, total = 32_000)
+    model, pipe = _int8_blocks(), types.SimpleNamespace()
+    monkeypatch.setattr(dm, "_module_pin_mib", lambda _m: 13_120)
+    monkeypatch.setattr(dm, "_module_weight_mib", lambda _m: 13_019)
+    return model, pipe, dm._mark_partial_denoiser_pins(pipe, [model], None, resident_mib)
+
+
+@needs_torchao
+@pytest.mark.parametrize("resident_mib", [None, 0, 13_019, 20_000])
+def test_a_denoiser_with_nothing_to_pin_or_no_known_split_loads_as_before(
+    host, monkeypatch, resident_mib
+):
+    model, pipe, marked = _late_marked(monkeypatch, host, resident_mib)
+    assert marked is False and dm._PARTIAL_PIN_ATTR not in model.__dict__
+    assert dm._first_render_reserve_mib(pipe) == 0
+
+
+@needs_torchao
+def test_the_retry_after_an_oom_starts_without_the_mark(host, monkeypatch):
+    model, pipe, marked = _late_marked(monkeypatch, host, 10_277)
+    assert marked is True and dm._first_render_reserve_mib(pipe) == 2_560
+    # the retry keeps nothing on the card: the whole model streams and does not fit
+    assert dm._mark_partial_denoiser_pins(pipe, [model], None, None) is False
+    assert dm._PARTIAL_PIN_ATTR not in model.__dict__
+    assert dm._first_render_reserve_mib(pipe) == 0
+
+
+@needs_torchao
+@pytest.mark.parametrize("available, whole", [(9_300, False), (12_500, True)])
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+def test_an_encoder_pinned_whole_leaves_the_first_picture_its_ram(
+    host, monkeypatch, tier, available, whole
+):
+    """9300 MiB free: 4500 to pin. Blocks (2000) and encoder (2400) fit, not the 2560 for the first picture."""
+    pytest.importorskip("diffusers")
+    deferred = {}
+    dit, te = _int8_blocks(), torch.nn.Sequential(_NoMove(4, 4))
+    te.to = lambda *_a, **_k: te
+    for name, value in {
+        "_module_pin_mib": lambda m: 9_000 if m is dit else 2_400,
+        "_module_weight_mib": lambda _m: 9_000,
+        "_module_registered_mib": lambda _m: 2_400,
+        "_encoder_background_pin_wanted": lambda *_a: True,
+        "_apply_group_offloading_packed": lambda *_a, **_k: None,
+        "_pin_top_level_group": lambda *_a, **_k: True,
+        "install_group_prefetch": lambda *_a, **_k: 0,
+        "install_group_pin_wait": lambda: True,
+        "_keep_groups_resident": lambda *_a, **_k: 0,
+        "_keep_token_table_on_host": lambda *_a, **_k: None,
+        "_defer_pinning": lambda _p, m, *_a, **k: deferred.update({id(m): k}) or True,
+    }.items():
+        monkeypatch.setattr(dm, name, value)
+    import diffusers.hooks
+
+    from core.inference import diffusion_offload_prefetch as prefetch
+
+    real = diffusers.hooks.apply_group_offloading
+    monkeypatch.setattr(prefetch, "install_group_prefetch", lambda *_a, **_k: 0)
+    monkeypatch.setattr(
+        diffusers.hooks,
+        "apply_group_offloading",
+        functools.wraps(real)(lambda *_a, **_k: None),
+    )
+    host.update(available = available, total = 32_000)
+    pipe = types.SimpleNamespace(transformer = dit, text_encoder = te, vae = _NoMove(4, 4))
+    pipe.components = {"transformer": dit, "text_encoder": te, "vae": pipe.vae}
+    if tier == "group":
+        assert dm._apply_group_offload(
+            pipe, "cuda", None, stream_text_encoders = True, resident_transformer_mib = 7_000
+        )
+    else:
+        dm._apply_streaming_offload(pipe, "cuda", None, resident_transformer_mib = 7_000)
+    assert dm._first_render_reserve_mib(pipe) == 2_560
+    assert callable(deferred[id(dit)]["byte_cap"])
+    assert (deferred[id(te)]["byte_cap"] is None) is whole

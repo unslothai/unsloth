@@ -2726,10 +2726,15 @@ def _mark_partial_denoiser_pins(
 ) -> bool:
     """Mark torchao denoisers that host RAM cannot pin whole by now for a late pin of their streamed groups. The plan
     may have promised a whole pin: int8 weights built during the load then hold RAM themselves. RAM must then pin
-    the part beyond ``resident_mib``. Decided once per apply: the unstreamed fallback of
+    the part beyond ``resident_mib``, and there must be one. Decided once per apply: the unstreamed fallback of
     ``_torchao_group_offload_kwargs`` took about twice as long per picture (Qwen-Image, 16 GB card)."""
     modules = list(modules)
     planned = getattr(pipe, _PARTIAL_PIN_ATTR, False)
+    # the retry after an out-of-memory error applies again with other sizes
+    for module in modules:
+        module.__dict__.pop(_PARTIAL_PIN_ATTR, None)
+    if getattr(pipe, _LATE_PARTIAL_PIN_ATTR, False):
+        setattr(pipe, _LATE_PARTIAL_PIN_ATTR, False)
     if (
         not modules
         or not (_partial_denoiser_pin_supported(device) or torchao_stream_unpinned(device))
@@ -2744,13 +2749,20 @@ def _mark_partial_denoiser_pins(
     budget = _pin_budget_mib()
     if budget is None or sum(_module_pin_mib(m) for m in modules) <= budget:
         return False
-    if not planned and _partial_pin_share_mib(modules, resident_mib) > budget:
+    if not planned and (
+        _partial_pin_share_mib(modules, resident_mib) > budget
+        or int(resident_mib or 0) >= sum(_module_weight_mib(m) for m in modules)
+    ):
         return False
     for module in modules:
         module.__dict__[_PARTIAL_PIN_ATTR] = True
     if not planned:
         setattr(pipe, _LATE_PARTIAL_PIN_ATTR, True)
     return True
+
+
+def _module_weight_mib(module: Any) -> int:
+    return sum(n for t in _unique_tensors(module) for n in _storage_nbytes(t)) >> 20
 
 
 def _partial_pin_share_mib(modules: Iterable[Any], resident_mib: Optional[int]) -> int:
@@ -12476,7 +12488,9 @@ def _apply_group_offload(
                 device = onload,
             )
             if partial_dits:
-                pin_streamed = (False, pin_streamed[1])
+                # an encoder pinned whole has no cap: without room for the first picture too it pins a capped prefix
+                room = pin_streamed[0] or not _first_render_reserve_mib(pipe)
+                pin_streamed = (False, pin_streamed[1] and room)
             gkwargs["low_cpu_mem_usage"] = not pin_streamed[0]
         small_host = bool(getattr(pipe, "_unsloth_small_host", None))
         if small_host and "low_cpu_mem_usage" in _params:
@@ -12572,6 +12586,7 @@ def _apply_group_offload(
             if stream_text_encoders and pin_streamed[1]
             else encoder_cap_mib
         ]
+        pinned_mib[0] += _first_render_reserve_mib(pipe)
         defer_dit_pin = False
         for module in streamed.values():
             # torchao weights need their up-front pin (lazy pinning refuses them), so they never defer.
@@ -13548,6 +13563,8 @@ def _apply_streaming_offload(
         # image loads: a plan-time miss re-reads the budget at pin start; denoiser prefix first, then encoders
         late_dits = prefetch and not defer and (not pin_dits or partial_dits)
         if partial_dits:
+            # an encoder pinned whole has no cap: without room for the first picture too it pins a capped prefix
+            pin_encoders = pin_encoders and (pin_dits or not _first_render_reserve_mib(pipe))
             pin_dits = False  # the streamed groups pin once the resident ones are on the card
         late_image = False
         if encoders_defer and not pin_encoders:
@@ -13574,6 +13591,7 @@ def _apply_streaming_offload(
             pinned_mib[0] = leaf_mib
         else:
             pinned_mib[0] = encoder_left_mib
+        pinned_mib[0] += _first_render_reserve_mib(pipe)
 
         for comp_name, (module, offload_type) in streamed.items():
             kwargs: dict[str, Any] = {
