@@ -14318,9 +14318,8 @@ def _hip_hc_prompt_fuse_env(
     return {**env, _HIP_HC_PROMPT_FUSE_ENV: "1"}
 
 
-# ROCm waits for the GPU by polling, which takes a full CPU core per decoding server. Under a CPU quota (container, cgroup)
-# the polling thread gets throttled and submits the next step late; blocking waits decode faster there and cost a little
-# speed once the quota covers the poller, so an uncapped host keeps the library default.
+# ROCm polls for the GPU with a full CPU core; a smaller cgroup CPU quota throttles that thread, so blocking waits decode
+# faster there. They cost a little speed once the quota covers the poller.
 _CUDA_HOST_SYNC_ENV = "GGML_CUDA_HOST_SYNC"
 _HIP_HOST_SYNC_MAX_CPUS = 1.2
 
@@ -14331,9 +14330,8 @@ def _hip_host_sync_env(
     lib_dir: Optional[Path] = None,
     cpu_quota: Union[Optional[float], Callable[[], Optional[float]]] = None,
 ) -> Optional[dict]:
-    """``env`` plus GGML_CUDA_HOST_SYNC=block when the HIP library reads it and the cgroup CPU quota is below
-    ``_HIP_HOST_SYNC_MAX_CPUS``, else None. A value the user set is left alone ("default" keeps polling); a callable
-    ``cpu_quota`` is only asked once the library qualifies."""
+    """``env`` plus GGML_CUDA_HOST_SYNC=block when the HIP library reads it and the CPU quota is below
+    ``_HIP_HOST_SYNC_MAX_CPUS``, else None (also when the user set it: "default" keeps polling)."""
     if _CUDA_HOST_SYNC_ENV in env or not _lib_reads_env(
         lib_dir, _GGML_GPU_LIB_GLOBS["hip"], _CUDA_HOST_SYNC_ENV
     ):
