@@ -70,8 +70,8 @@ Each app has a permission, used in chats set to **Approve for me**:
 
 A single tool can be set to **Allow**, **Ask** or **Off**. **Always allow** on an approval
 card saves the same choice for that tool. A tool counts as changing something by its name
-(`send_`, `create_`, `delete_` and so on) or when the server marks it destructive. A server's
-own read-only mark never overrides the name. Moving an app to another address drops
+(`send_`, `create_`, `delete_` and so on) or when the server marks it destructive or
+not read-only. A server's own read-only mark never overrides the name. Moving an app to another address drops
 **Always allow**, and API keys cannot change permissions. Unsloth's own tools, the
 editors below and Google Workspace keep the approvals they already had.
 
