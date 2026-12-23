@@ -5976,6 +5976,7 @@ export function createOpenAIStreamAdapter(
       ) || providerModelReplaysReasoning(
         externalProvider?.providerType,
         externalSelection?.modelId,
+        externalProvider?.baseUrl,
       );
       const survivingMessages = pruneOutboundHistory(messages, replayReasoning);
       const omittedImages = dropEarlierImages && omitEarlierImages(survivingMessages);
