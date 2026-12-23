@@ -296,6 +296,7 @@ class FileHistory:
             and self._db.execute("SELECT 1 FROM workdirs WHERE workdir=?", (workdir,)).fetchone()
             is None
         )
+        # Per sync, not only the baseline: one call writing thousands of large files must not copy them all.
         budget = budget or [BASELINE_BUDGET_BYTES if first else CALL_BUDGET_BYTES]
         changes: dict = {}
         names = snap.keys() if first or paths is None else paths
@@ -631,9 +632,11 @@ class FileHistory:
             )
 
     def _others_edits(self, chat_id, workdir, first) -> dict:
+        """rel -> [(before, after)]: this chat's next change starts from something it did not leave there."""
         theirs: dict = {}
         left: dict = {}
         steps = self._db.execute(
+            # An ambiguous call is either chat's; untracked versions all look alike. Both count as theirs.
             "SELECT c.id, c.ambiguous OR c.chat_id IS NOT ?, fv.rel_path,"
             " fv.before_kind, fv.before_blob, fv.before_mode, fv.after_kind, fv.after_blob, fv.after_mode"
             " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.workdir=? AND c.id>=?"
@@ -652,6 +655,7 @@ class FileHistory:
         return theirs
 
     def _plan(self, target, theirs, now, last_after) -> dict:
+        """rel -> version to leave there. No file loses the last copy of a line this chat did not write."""
         goal = {
             rel: version
             if now[rel] == last_after.get(rel) and version[0] != "untracked"
@@ -677,6 +681,7 @@ class FileHistory:
         displaced = {rel for rel in target if goal[rel] != target[rel]}
         for rel in displaced:
             others.update(self._line_counts(target[rel]) or ())
+        # Keeping a file can leave its original text nowhere else, so repeat until nothing changes.
         settled = not displaced
         while not settled:
             settled = True
