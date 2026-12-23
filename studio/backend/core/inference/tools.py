@@ -8699,6 +8699,48 @@ def _segment_has_flag(
     return False
 
 
+_PS_BSD_VALUE_LETTERS = frozenset("OUkopqt")
+_PS_DASHED_VALUE_LETTERS = frozenset("CGOUgnopqstu")
+_PS_LONG_VALUE_FLAGS = frozenset(
+    "--cols --columns --format --group --Group --lines --pid --ppid --quick-pid --rows --sid "
+    "--sort --tty --user --User --width".split()
+)
+
+
+def _ps_shows_environment(tokens: "list[str]", start: int) -> bool:
+    words: "list[str]" = []
+    skip_value = False
+    for token in tokens[start + 1 :]:
+        if token in _SHELL_SEPARATORS or not set(token) - set(";&|()"):
+            break
+        if skip_value:
+            skip_value = False
+        elif redirection := _REDIRECTION_RE.match(token):
+            skip_value = redirection.end() == len(token)
+        else:
+            words.append(token)
+    # procps rereads every dashed word as BSD options when one of them holds an `x`.
+    all_bsd = any(re.match(r"-[a-zA-Z]*x", word) for word in words)
+    for word in words:
+        if skip_value:
+            skip_value = False
+            continue
+        if word.startswith("--"):
+            skip_value = word in _PS_LONG_VALUE_FLAGS
+            continue
+        dashed = word.startswith("-") and not all_bsd
+        letters = word.lstrip("-")
+        for i, letter in enumerate(letters):
+            if letter == ("E" if dashed else "e"):
+                return True
+            if letter in (_PS_DASHED_VALUE_LETTERS if dashed else _PS_BSD_VALUE_LETTERS):
+                skip_value = i == len(letters) - 1
+                break
+            if not letter.isalpha():
+                break
+    return False
+
+
 def _segment_is_recursive(tokens: list, start: int) -> bool:
     """Whether a recursive flag (-R / --recursive / an -rf style cluster) belongs to the command
     starting at ``start``: scan only up to the next separator, so `grep -R x . && chmod +x f`
@@ -9232,6 +9274,8 @@ def _terminal_is_high_risk(command: str, _depth: int = 0) -> bool:
                 # Resolved binary name covers wrapped and absolute forms (env uvicorn app:api, /usr/bin/uvicorn).
                 if base in _LISTENER_BINARIES:
                     return True
+                if base == "ps" and _ps_shows_environment(tokens, _tok_idx):
+                    return True
                 if base in _HIGH_RISK_RECURSIVE_COMMANDS and _segment_is_recursive(
                     tokens, _tok_idx
                 ):
@@ -9520,6 +9564,23 @@ def _python_is_high_risk(code: str) -> bool:
         if _is_os_module_ref(value):
             return True
         return isinstance(value, ast.Name) and value.id in _PY_DESTRUCTIVE_FS_MODULES
+
+    def _reads_process_environment(node) -> bool:
+        if isinstance(node, ast.Constant):
+            return node.value == "environ"
+        if isinstance(node, ast.Attribute):
+            return node.attr == "environ" and not _is_os_module_ref(node.value)
+        # as_dict() without a list of names returns the environment too.
+        return (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "as_dict"
+            and not node.args
+            and all(keyword.arg != "attrs" for keyword in node.keywords)
+        )
+
+    if "psutil" in psutil_names and any(map(_reads_process_environment, _tree_nodes(tree))):
+        return True
 
     def _is_process_kill(node) -> bool:
         # Keyed on the psutil import: psutil.Process(pid).kill()/.terminate(), even via a bound name.
