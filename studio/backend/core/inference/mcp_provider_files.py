@@ -112,20 +112,23 @@ def _office_text(archive):
                 yield f"{cell.get('r')} {value}"
 
 
-def _pdf_text(data, end):
+def _pdf_text(data, end, stopped):
     """Text up to at least one character past `end`, or all of it if shorter."""
     from core.rag.parsers import parse_pdf_bytes
 
     key = hashlib.sha256(data).digest()
-    while True:
+    batch = _PDF_BATCH
+    while not stopped.is_set():
         with _PDFS_LOCK:
             text, start, more = _PDFS.pop(key, ("", 0, True))
             if more and len(text) <= end:
-                pages, total = parse_pdf_bytes(data, first_page = start, max_pages = _PDF_BATCH)
+                pages, total = parse_pdf_bytes(data, first_page = start, max_pages = batch)
                 parts = [text] if text else []
                 parts += [f"## Page {p.page_number}\n\n{t}" for p in pages if (t := p.text.strip())]
-                text, start = "\n\n".join(parts), start + _PDF_BATCH
+                text, start = "\n\n".join(parts), start + batch
                 more = start < total
+                # Every parse scans the whole PDF for headings, so fixed batches would be quadratic.
+                batch *= 2
                 if len(text) > _MAX_CHARS:
                     marker = f"\n\n... (PDF extraction text limited to {_MAX_CHARS:,} characters)"
                     text, more = text[: _MAX_CHARS - len(marker)].rstrip() + marker, False
@@ -134,11 +137,12 @@ def _pdf_text(data, end):
                 _PDFS.popitem(last = False)
         if not more or len(text) > end:
             return text or "(PDF contains no extractable text)"
+    return ""
 
 
-def _text(data, end = _MAX_CHARS):
+def _text(data, end, stopped):
     if data.startswith(b"%PDF-"):
-        return _pdf_text(data, end)
+        return _pdf_text(data, end, stopped)
     if data.startswith(b"PK\x03\x04"):
         result = io.StringIO()
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -157,10 +161,14 @@ async def extract(data: bytes, offset: int):
     if offset < 0:
         raise ValueError("Offset must be non-negative.")
     end = offset + 16000
+    stopped = threading.Event()
     try:
-        text = await asyncio.to_thread(_text, data, end)
+        text = await asyncio.to_thread(_text, data, end, stopped)
     except Exception:
         raise ValueError(
             "Could not read the file. Use UTF-8 text, PDF, DOCX or a small XLSX workbook."
         ) from None
+    finally:
+        # Cancelling the await does not stop the thread.
+        stopped.set()
     return {"text": text[offset:end], "next_offset": end if end < len(text) else None}

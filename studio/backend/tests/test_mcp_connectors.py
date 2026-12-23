@@ -2351,6 +2351,45 @@ def test_provider_pdf_reads_pages_past_the_web_fetch_cap(monkeypatch):
     }
 
 
+def test_provider_pdf_without_text_parses_few_batches_and_stops(monkeypatch):
+    import threading
+    from core.inference.mcp_provider_files import extract
+    from core.rag import parsers
+
+    batches = []
+
+    def blank(data, *, first_page, max_pages):
+        batches.append((first_page, max_pages))
+        return [], 5000
+
+    monkeypatch.setattr(parsers, "parse_pdf_bytes", blank)
+    asyncio.run(extract(b"%PDF-blank", 0))
+    assert len(batches) < 10
+    assert all(a + n == b for (a, n), (b, _) in zip(batches, batches[1:]))
+    assert sum(batches[-1]) >= 5000
+
+    started, release, parses = threading.Event(), threading.Event(), []
+
+    def slow(data, *, first_page, max_pages):
+        parses.append(first_page)
+        started.set()
+        release.wait(10)
+        return [], 5000
+
+    monkeypatch.setattr(parsers, "parse_pdf_bytes", slow)
+
+    async def stop():
+        task = asyncio.create_task(extract(b"%PDF-stopped", 0))
+        await asyncio.to_thread(started.wait, 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+
+    asyncio.run(stop())
+    assert parses == [0]
+
+
 @pytest.mark.parametrize("managed", [False, True])
 def test_dropbox_no_redirect_pkce_and_refresh(provider_api, monkeypatch, managed):
     import base64
