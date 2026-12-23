@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Ideogram 4 assembled per component for transformers 4.x; -fp8 DiTs need fp8 dequant and qkv
-split, gated on weight_scale (-nf4 keeps stock path); create_causal_mask kwarg patch self-
+split, gated on weight_scale (-nf4 qkv split: diffusion_ideogram4_6); create_causal_mask kwarg patch self-
 disables where supported."""
 
 from __future__ import annotations
@@ -476,6 +476,22 @@ def ideogram4_repo_is_fp8(
 _VENDOR_NF4_KEY = ".attention.qkv.weight.quant_map"
 
 
+def _towers_and_encoder_share_host(plan: Any) -> bool:
+    """False when the text encoder stays on the card, or moves to the host only after both denoisers left it."""
+    if getattr(plan, "offload_policy", "none") != "group":
+        return True
+    if not getattr(plan, "stream_transformer", True):
+        return False
+    if getattr(plan, "stream_text_encoders", False):
+        return True
+    if getattr(plan, "requested_mode", None) != "balanced":
+        return False
+    # balanced is fit-checked after the load (refine_balanced_plan_for_components), which can offload the encoder too
+    estimates = getattr(plan, "estimates", None) or {}
+    floor, budget = estimates.get("group_floor_mib"), estimates.get("safe_device_budget_mib")
+    return floor is None or budget is None or floor > budget
+
+
 def vendor_nf4_host_refusal(
     repo_id: str,
     plan: Any,
@@ -483,13 +499,11 @@ def vendor_nf4_host_refusal(
     text_encoder_ready: bool,
     host_total_mib: Optional[int],
     host_available_mib: Optional[int],
-    hf_token: Optional[str] = None,
-    local_files_only: bool = False,
 ) -> Optional[str]:
-    """Why this host cannot hold Ideogram's -nf4 export while the plan offloads it, else None.
+    """Why this host cannot hold Ideogram's -nf4 export while the plan offloads it, else None. Reads cached files only.
 
-    An offloaded load keeps both towers and the text encoder in host RAM (15 GiB): on a 12.7 GB host the server was
-    killed seconds after the load."""
+    Both towers are read into host RAM, and most plans keep the text encoder there too (15 GiB): on a 12.7 GB host
+    the server was killed seconds after the load."""
     from .diffusion_small_host import _refusal, host_ram_check_disabled, host_reserve_mib
 
     if host_available_mib is None or host_ram_check_disabled():
@@ -499,27 +513,19 @@ def vendor_nf4_host_refusal(
     try:
         import safetensors
 
-        def shards(subfolder: str) -> list:
-            return _transformer_shard_paths(
-                repo_id, subfolder, hf_token or None, local_files_only = local_files_only
-            )
-
-        paths = shards("transformer")
+        paths = _transformer_shard_paths(repo_id, "transformer", None, local_files_only = True)
         with safetensors.safe_open(paths[0], "pt") as handle:
             if not any(key.endswith(_VENDOR_NF4_KEY) for key in handle.keys()):
                 return None
-        paths += shards("unconditional_transformer")
-        stored = sum(os.path.getsize(p) for p in paths)
-        if not text_encoder_ready:
-            stored += sum(
-                os.path.getsize(p)
-                for p in _text_encoder_shard_paths(
-                    repo_id, hf_token or None, local_files_only = local_files_only
-                )
-            )
+        paths += _transformer_shard_paths(
+            repo_id, "unconditional_transformer", None, local_files_only = True
+        )
+        if not text_encoder_ready and _towers_and_encoder_share_host(plan):
+            paths += _text_encoder_shard_paths(repo_id, None, local_files_only = True)
+        need = sum(os.path.getsize(p) for p in paths) >> 20
     except Exception:  # noqa: BLE001 - unreadable sizes: let the load decide
         return None
-    need, reserve = stored >> 20, host_reserve_mib(host_total_mib)
+    reserve = host_reserve_mib(host_total_mib)
     if need + reserve <= host_available_mib:
         return None
     return _refusal(need, reserve, host_available_mib, "offloading its 4-bit parts to system RAM")
@@ -615,7 +621,8 @@ def load_ideogram4_transformer(
     model_class: Any = None,
     local_files_only: bool = False,
 ):
-    """Vendor fp8 shards are dequantised and renamed; bnb -nf4 repos load via stock from_pretrained.
+    """Vendor fp8 shards are dequantised and renamed; the vendor -nf4 layout is split unrequantised; other repos load via
+    stock from_pretrained.
 
     ``model_class``: the DiT class to build (Ideogram 4.6's single DiT shares this fp8 layout); None is
     ``diffusers.Ideogram4Transformer2DModel``.

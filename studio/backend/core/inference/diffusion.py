@@ -13602,8 +13602,6 @@ class DiffusionBackend:
                                         text_encoder_ready = ideogram_te is not None,
                                         host_total_mib = _host_total,
                                         host_available_mib = _host_available,
-                                        hf_token = hf_token,
-                                        local_files_only = local_files_only,
                                     )
                                     if _refuse:
                                         raise RuntimeError(_refuse)

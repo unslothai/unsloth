@@ -45,7 +45,7 @@ QUANTIZATION = {
 
 def _reference(seed: int):
     if not hasattr(diffusers, "Ideogram4Transformer2DModel"):
-        pytest.skip("diffusers lacks Ideogram4Transformer2DModel")
+        pytest.skip(reason = "this diffusers release has no Ideogram4Transformer2DModel")
     torch.manual_seed(seed)
     return diffusers.Ideogram4Transformer2DModel(
         **{k: v for k, v in CONFIG.items() if k != "_class_name"}
@@ -122,10 +122,11 @@ def test_an_offloaded_load_that_host_ram_cannot_hold_is_refused(tmp_path, monkey
         policy = "group",
         source = tmp_path,
         ready = False,
+        **plan,
     ):
         return ide4.vendor_nf4_host_refusal(
             str(source),
-            SimpleNamespace(offload_policy = policy),
+            SimpleNamespace(offload_policy = policy, **{"stream_text_encoders": True, **plan}),
             text_encoder_ready = ready,
             host_total_mib = 12978,
             host_available_mib = available,
@@ -136,6 +137,20 @@ def test_an_offloaded_load_that_host_ram_cannot_hold_is_refused(tmp_path, monkey
     assert refusal(15200 + 3072) is None
     assert refusal(10000 + 3072, ready = True) is None
     assert refusal(10240, policy = "none") is None  # stays on the card
+    assert refusal(10000 + 3072, policy = "model") is not None
+
+    # the encoder stays on the card, or both denoisers leave host RAM before it arrives
+    towers_only = [{"stream_text_encoders": False}, {"stream_transformer": False}]
+    budget = {"requested_mode": "balanced", "stream_text_encoders": False}
+    fits = {"group_floor_mib": 15000, "safe_device_budget_mib": 20000}
+    towers_only.append({**budget, "estimates": fits})
+    for plan in towers_only:
+        assert refusal(10000 + 3072, **plan) is None
+        assert "needs about 12.8 GB" in refusal(10240, **plan)
+    # balanced on a card too small for the encoder: the post-load fit check offloads it too
+    tight = {**budget, "estimates": {**fits, "safe_device_budget_mib": 13000}}
+    assert "needs about 17.8 GB" in refusal(10240, **tight)
+
     assert refusal(None) is None
     assert refusal(10240, source = tmp_path / "missing") is None
     monkeypatch.setenv("UNSLOTH_DIFFUSION_HOST_RAM_CHECK", "0")

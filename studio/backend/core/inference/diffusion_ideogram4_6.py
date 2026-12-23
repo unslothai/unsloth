@@ -348,8 +348,8 @@ def _load_nf4_transformer(
     subfolder: str = "transformer",
     model_class: Any = None,
 ) -> Any:
-    """A vendor-layout -nf4 DiT (Ideogram 4.6, or either Ideogram 4 tower via ``model_class``) as bitsandbytes ``Linear4bit`` layers built from the stored NF4 states (the official loader's
-    ``swap_linears_to_bnb4bit`` + ``Params4bit.from_prequantized``), on the diffusers module layout."""
+    """A vendor-layout -nf4 DiT (Ideogram 4.6, or either Ideogram 4 tower via ``model_class``) as bitsandbytes
+    ``Linear4bit`` layers built from the stored NF4 states (the official loader's ``swap_linears_to_bnb4bit`` + ``Params4bit.from_prequantized``), on the diffusers module layout."""
     import bitsandbytes as bnb
     import torch
 
