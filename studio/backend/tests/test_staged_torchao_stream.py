@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A PC whose RAM cannot pin the int8 denoiser still loads it: the blocks stream from the mapped file through the
-prefetcher's bounded pinned window. Refusing it loaded the released bf16 shards, twice the bytes over that same stream,
-on every Windows PC with 16 GB of RAM."""
+"""Refusing the int8 denoiser on a 16 GB Windows PC loaded the bf16 shards, twice the bytes; it must stream instead."""
 
 from __future__ import annotations
 
@@ -40,7 +38,6 @@ KREA = "krea/Krea-2-Turbo"
 
 @pytest.fixture
 def host(monkeypatch):
-    """A Windows PC with 16 GB of RAM and an NVIDIA card; ``available`` is its free RAM in MiB."""
     state = {"available": 8_500, "total": 15_900, "platform": "win32", "capped": False}
     for name in (
         SWITCH,
@@ -73,7 +70,6 @@ def host(monkeypatch):
 
 
 def _fake_card(monkeypatch, repo, card_mib):
-    """Only the card and the Hub are faked: the plan, the prices and the pin rules are Studio's own."""
     fam = detect_family_for_pick(repo, None, None)
     target = DiffusionDeviceTarget(
         device = "cuda",
@@ -148,7 +144,6 @@ hub = loads.hub
 
 @pytest.mark.parametrize("staged", [True, False])
 def test_the_load_leaves_the_released_shards_out_of_the_download(host, hub, monkeypatch, staged):
-    """The load entry point on that PC: the int8 file is fetched instead of the bf16 denoiser shards."""
     monkeypatch.setenv(SWITCH, "1" if staged else "0")
     planner = DiffusionBackend._pipeline_planned_denoiser_scheme
     backend, seen, fetched = loads._run_load_backend(monkeypatch, planned = "int8")
@@ -203,7 +198,6 @@ def test_only_a_discrete_nvidia_card_stages(host, memory):
 
 
 def test_a_build_quantised_at_load_still_has_to_pin(host):
-    # its weights are not a file mapping: a caller that does not read a hosted file keeps the old rule
     plan = types.SimpleNamespace(
         offload_policy = "streaming",
         estimates = {"model_dense_mib": 25_472, "companion_dense_mib": 18_024},
@@ -212,7 +206,6 @@ def test_a_build_quantised_at_load_still_has_to_pin(host):
 
 
 def test_low_vram_keeps_its_whole_module_tier(host, monkeypatch):
-    # one upload per image, not one per step, when the int8 denoiser fits the card on its own
     plan = types.SimpleNamespace(
         offload_policy = "streaming",
         estimates = {"model_dense_mib": 25_472, "companion_dense_mib": 18_024},
@@ -238,7 +231,6 @@ def test_a_host_with_room_plans_as_before(host):
 def test_group_offload_pins_no_more_than_the_host_holds(
     host, monkeypatch, te_streams, available, pageable
 ):
-    """Krea-2 on a 24 GB card keeps its encoders resident: that placement page-locked all 13.8 GB whatever the RAM."""
     hooks = pytest.importorskip("diffusers.hooks")
     host.update(available = available, total = 64_000 if available > 16_000 else 15_900)
     net, te, asked = _int8_net(), _NoMove(4, 4), {}
@@ -303,14 +295,12 @@ class _Event:
 
 
 class _NoMove(torch.nn.Linear):
-    def to(self, *args, **kwargs):  # the CPU test host has no card to place the VAE on
+    def to(self, *args, **kwargs):
         return self
 
 
 @needs_torchao
 def test_unpinned_int8_blocks_stream_through_the_window(host, monkeypatch):
-    """Studio's streaming offload over real torchao weights and diffusers hooks, the card faked on the CPU: every step
-    copies each block through the bounded window, the output is the unhooked one, the host copy is the loaded one."""
     hooks = pytest.importorskip("diffusers.hooks")
     net = _int8_net()
     x = torch.randn(2, 64, dtype = torch.bfloat16)
@@ -375,9 +365,7 @@ def test_unpinned_int8_blocks_stream_through_the_window(host, monkeypatch):
     dm.install_group_offload_buffer_restore()
     dm._apply_streaming_offload(pipe, "cuda", None)
 
-    assert (
-        asked["use_stream"] and asked["low_cpu_mem_usage"]
-    )  # not the unstreamed fallback, nothing pinned up front
+    assert asked["use_stream"] and asked["low_cpu_mem_usage"]
     pf = op.module_prefetcher(net)
     assert pf is not None and len(pf.groups) >= 4
     pf.device = cpu

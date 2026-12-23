@@ -2515,8 +2515,7 @@ def torchao_offload_plan(
     """Placement a torchao ``scheme`` denoiser survives under ``plan``, or None (sequential offload: never measured).
     ``reclaimable_host_mib``: host RAM the outgoing pipeline frees before this one pins. ``streamed_mib``: what of the
     denoiser streams (``streamed_denoiser_mib``), so a host too small to pin it whole pins that part only. ``staged``:
-    the caller reads the denoiser from its hosted file, so it also takes a stream with no up-front pin where
-    ``torchao_stream_staged`` (WSL2) or ``torchao_stream_unpinned`` (native) runs one."""
+    a caller that reads the hosted file also takes a stream with no up-front pin."""
     if plan_keeps_transformer_resident(plan):
         return plan
     policy = getattr(plan, "offload_policy", OFFLOAD_NONE)
@@ -2543,7 +2542,6 @@ def torchao_offload_plan(
     return torchao_streaming_plan(plan)
 
 
-# "0": a torchao denoiser streams only from pinned blocks; a host that cannot pin them loads the released bf16 shards.
 STAGED_TORCHAO_STREAM_ENV = "UNSLOTH_DIFFUSION_STAGED_TORCHAO_STREAM"
 
 
@@ -2564,8 +2562,6 @@ def torchao_stream_staged() -> bool:
 
 
 def torchao_stream_unpinned(device: Any = None) -> bool:
-    """``torchao_stream_staged`` for native Windows and Linux with an NVIDIA card: blocks that fit host RAM pin as
-    before, only the ones that do not stream from the mapped file."""
     if (
         _is_wsl2()
         or _env_off(STAGED_TORCHAO_STREAM_ENV)
