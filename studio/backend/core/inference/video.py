@@ -17020,15 +17020,18 @@ class VideoBackend:
                 int8_auto
                 and _enabled(STRIDED_ATTN_ENV)
                 and h3_int8_gate.exact_steps >= 2
-                and denoiser_pinned
-                and not denoiser_streamed
                 and denoiser_component == "transformer"
                 and attention_engaged in (None, "native", "flash")
                 and hasattr(getattr(pipe, "scheduler", None), "_step_index")
             ):
                 from .video_minimax_h3_attn import install_gfx1151_video_auto
                 h3_int8_modules = install_gfx1151_video_auto(
-                    h3_denoiser, h3_torch_device, dtype, h3_policy, logger
+                    h3_denoiser,
+                    h3_torch_device,
+                    dtype,
+                    h3_policy,
+                    logger,
+                    resident = bool(denoiser_pinned) and not denoiser_streamed,
                 )
                 if h3_int8_modules:
                     h3_attn_levers += ("h3_strided_attn",)
@@ -17069,7 +17072,7 @@ class VideoBackend:
                 "engaged" if h3_int8_modules else "not engaged",
                 int8_mode,
                 h3_policy.source,
-                "forced" if int8_forced else "raced" if int8_auto else "not eligible",
+                "forced" if int8_forced else "eligible" if int8_auto else "not eligible",
                 h3_int8_modules,
             )
             stop_check()
