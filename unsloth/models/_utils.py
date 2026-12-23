@@ -13280,7 +13280,7 @@ def auto_plan_depth(prefetch_depth):
 
 
 def planned_prefetch_depth(device_map_planner_kwargs, auto_depth = None):
-    # The depth "auto" sized the slot pool with (`auto_depth` where it fell back); the swapper must allocate the same.
+    # Must equal the depth "auto" sized the slot pool with (auto_depth where it fell back).
     depth = (device_map_planner_kwargs or {}).get("prefetch_depth", auto_depth or 2)
     return depth if depth == "auto" else int(depth)
 

@@ -705,7 +705,6 @@ def test_load_time_swappers_allocate_the_planned_prefetch_depth():
         _Headless(), types.SimpleNamespace(layers = _Layers([]), indices = [0]), depth
     )
     assert built == [1] and ns["planned_prefetch_depth"](None) == 2
-    # "auto" fell back to one layer ahead; a depth of the caller still wins.
     assert ns["planned_prefetch_depth"](None, 1) == 1
     assert ns["planned_prefetch_depth"]({"prefetch_depth": 3}, 1) == 3
     for path, call in (

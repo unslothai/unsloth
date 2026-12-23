@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""offload_layers = "auto" on a card where no layer count fits with two layers fetched ahead: plan with one."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -23,7 +21,6 @@ def one_card(monkeypatch):
 
 
 def _resolve(monkeypatch, fits_at, **kwargs):
-    """The planner's calls and the result, for a card where a plan exists only up to `fits_at` layers ahead."""
     import unsloth_zoo.device_map_planner as planner
 
     asked = []
@@ -58,7 +55,6 @@ def _resolve(monkeypatch, fits_at, **kwargs):
 def test_a_load_that_would_be_refused_is_planned_one_layer_ahead(one_card, monkeypatch, capsys):
     asked, result = _resolve(monkeypatch, fits_at = 1)
     assert asked == [2, 1] and result == (39, {"": 0}, True)
-    # The loaders build the swapper with the pool the plan paid for.
     assert lu.auto_block_swap_last_depth() == 1
     assert "one layer is fetched ahead instead of two" in capsys.readouterr().out
 

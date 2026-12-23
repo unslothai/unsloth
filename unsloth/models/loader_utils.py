@@ -1310,13 +1310,11 @@ def auto_block_swap_last_plan():
 
 
 def auto_block_swap_last_depth():
-    """The prefetch depth the last "auto" plan fell back to, None for the default."""
     return _LAST_AUTO_PLAN["prefetch_depth"]
 
 
 def _plan_with_fewest_slots(plan_block_swap, *args, **kwargs):
-    """(plan, 1 or None): where not even one resident layer fits, plan again with one layer fetched ahead instead of
-    two. That is one GPU slot per layer layout less, and slower steps, so only a load that would be refused gets it."""
+    """Retry with one layer fetched ahead only when the default depth is refused: one slot less, but slower steps."""
     try:
         return plan_block_swap(*args, **kwargs), None
     except Exception as error:
