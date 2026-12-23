@@ -29,6 +29,7 @@ const { useClawStore, refreshClawStatus } = loadWithStubs<Store>(
       CLAW_API: "/api/claw",
       getClawStatus: () => new Promise((resolve) => (answer = resolve)),
     },
+    "./event-share": { createEventCursor: () => null, createEventShare: () => null },
     "./events": { MAX_CARDS: 20, applyClawEvent: () => ({}), resolvePendingSend: () => [] },
   },
 );
@@ -49,4 +50,12 @@ test("a sign-out drops the owner's claw state, and a status answered after it is
   answer(ownerStatus);
   assert.equal(await late, null);
   assert.equal(useClawStore.getState().status, null);
+});
+
+test("a phone's summary starts closed whatever a desktop saved", async () => {
+  const read = refreshClawStatus();
+  answer({ running: true, events_seq: 3, approvals: [], summary_open: true });
+  await read;
+  const { panelOpen, phonePanelOpen } = useClawStore.getState();
+  assert.deepEqual([panelOpen, phonePanelOpen], [true, false]);
 });

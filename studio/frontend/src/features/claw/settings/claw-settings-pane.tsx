@@ -349,31 +349,33 @@ function CustomPermissionRows({ settings, save }: { settings: ClawSettings; save
   const full = settings.access === "full";
   return (
     <>
-      <ChoiceRow
-        name="mode"
-        label={t("claw.settings.approvals.mode")}
-        value={settings.approvals.mode}
-        recommendedLabel={recommended}
-        onChange={(mode) => void save({ approvals: { mode } })}
-        options={[
-          {
-            value: "risky",
-            label: t("claw.settings.approvals.modeRisky"),
-            description: full ? undefined : t("claw.settings.approvals.modeRiskyHint"),
-            recommended: true,
-          },
-          {
-            value: "all",
-            label: t("claw.settings.approvals.modeAll"),
-            description: t("claw.settings.approvals.modeAllHint"),
-          },
-          {
-            value: "never",
-            label: t("claw.settings.approvals.modeNever"),
-            description: t(full ? "permissionMenu.descriptions.full" : "claw.settings.approvals.modeNeverHint"),
-          },
-        ]}
-      />
+      {/* The list above already sets this, except with full access. */}
+      {full ? (
+        <ChoiceRow
+          name="mode"
+          label={t("claw.settings.approvals.mode")}
+          value={settings.approvals.mode}
+          recommendedLabel={recommended}
+          onChange={(mode) => void save({ approvals: { mode } })}
+          options={[
+            {
+              value: "risky",
+              label: t("claw.settings.approvals.modeRisky"),
+              recommended: true,
+            },
+            {
+              value: "all",
+              label: t("claw.settings.approvals.modeAll"),
+              description: t("claw.settings.approvals.modeAllHint"),
+            },
+            {
+              value: "never",
+              label: t("claw.settings.approvals.modeNever"),
+              description: t("permissionMenu.descriptions.full"),
+            },
+          ]}
+        />
+      ) : null}
       <ChoiceRow
         name="jobs"
         label={t("claw.settings.approvals.jobs")}

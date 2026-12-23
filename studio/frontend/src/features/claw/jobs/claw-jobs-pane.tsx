@@ -43,8 +43,7 @@ export function ClawJobsPane(): ReactElement {
   }, []);
   useEffect(() => {
     load();
-    const timer = window.setInterval(load, 15_000);
-    const off = onClawEffect((effect) => {
+    return onClawEffect((effect) => {
       if (
         effect.kind === "jobsChanged" ||
         effect.kind === "settingsChanged" ||
@@ -52,10 +51,6 @@ export function ClawJobsPane(): ReactElement {
       )
         load();
     });
-    return () => {
-      window.clearInterval(timer);
-      off();
-    };
   }, [load]);
   if (!data) {
     return (

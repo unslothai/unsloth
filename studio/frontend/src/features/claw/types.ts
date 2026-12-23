@@ -82,7 +82,8 @@ export interface ClawStatus {
   timezone: string;
   model: {
     id: string | null;
-    state?: "ready" | "loading" | "idle" | "none";
+    state?: "ready" | "loading" | "idle" | "none" | "unavailable";
+    problem?: string | null;
     name?: string | null;
     context?: number | null;
     variant?: string | null;
@@ -160,6 +161,7 @@ export interface ClawRun {
   error: string | null;
   error_code: string | null;
   delivered: boolean;
+  model?: string | null;
   retry_at: number | null;
 }
 

@@ -43,7 +43,7 @@ import { useClawView } from "./use-claw-view";
 
 export function ClawHeader({
   browserToggle,
-}: { showMeter: boolean; browserToggle: ReactNode }): ReactElement {
+}: { browserToggle: ReactNode }): ReactElement {
   const t = useT();
   const status = useClawStore((state) => state.status);
   const { conversation, openConversation } = useClawView();

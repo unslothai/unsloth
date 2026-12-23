@@ -9,7 +9,6 @@ import {
   isClawCommand,
   isHelpCommand,
   isSkillsCommand,
-  matchingCommands,
 } from "../src/features/claw/commands.ts";
 import { clawDay, clawTime, firstStartZone } from "../src/features/claw/time-zone.ts";
 import { readText } from "./helpers/kit.ts";
@@ -33,11 +32,7 @@ test("an approval names its action and where it came from, not the tool's intern
   assert.equal(origin("chat").id, "chat");
 });
 
-test("typing / lists the commands, and slash text without files is one", () => {
-  const matching = (text: string) => matchingCommands(text).map((item) => item.command);
-  assert.equal(matching("/").length, CLAW_COMMANDS.length);
-  assert.deepEqual(matching("/r"), ["/run", "/resume", "/research", "/retry"]);
-  for (const text of ["/run gguf", "hello /run", "/zzz"]) assert.deepEqual(matching(text), []);
+test("slash text without files is a command", () => {
   for (const [check, yes, no] of [
     [isHelpCommand, " /help ", "/helpme"],
     [isSkillsCommand, " /Skills ", "/skills weekly"],

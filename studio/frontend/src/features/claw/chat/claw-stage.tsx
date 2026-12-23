@@ -23,7 +23,7 @@ import { ClawBrowserHost } from "../browser/claw-browser-host";
 import { showClawThread } from "../claw-attachments";
 import { type ClawThread, ClawThreadContext } from "../claw-thread-context";
 import { markClawIntroSeen } from "../api";
-import { refreshClawStatus, useClawStore } from "../store";
+import { refreshClawStatus, useClawStore, usesClawEvents } from "../store";
 import { ClawStoppedStand } from "./claw-composer";
 import { ClawGreeting } from "./claw-greeting";
 import { useClawAnswering } from "./claw-queue";
@@ -55,6 +55,10 @@ export function ClawStage({
   const skillKey = useClawStore((state) => state.skillKey);
   const panelAvailable = useBrowserPanelAvailable();
   useEffect(() => (threadId ? showClawThread(threadId) : undefined), [threadId]);
+  // Started from a terminal while no stream was open.
+  useEffect(() => {
+    if (!usesClawEvents(useClawStore.getState().status)) void refreshClawStatus();
+  }, []);
   const chatColumn = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     syncShownThreadScroll(chatColumn.current);

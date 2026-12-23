@@ -11,3 +11,4 @@ export { leaveAgent, reopenAgent, returnToAgent } from "./agent-reopened";
 export { ClawEventsMount } from "./claw-events-mount";
 export { ClawNotifier } from "./claw-notifier";
 export { type ClawSearch, validateClawSearch } from "./claw-search";
+export { preloadClawWindow } from "./chat/window-parts";

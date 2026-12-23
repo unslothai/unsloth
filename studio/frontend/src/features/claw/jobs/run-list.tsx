@@ -30,6 +30,7 @@ import { useClawStore } from "../store";
 import { clawClock, clawDay } from "../time-zone";
 import type { ClawRun } from "../types";
 import { MENU } from "./job-item";
+import { useModelName } from "../pickers";
 import { failureReason, outcomeLabel, useWhen, verdictDot } from "./run-labels";
 
 type OpenRun = (threadId: string, name: string) => void;
@@ -168,6 +169,7 @@ function RunRow({ run, onOpen }: { run: ClawRun; onOpen: () => void }): ReactEle
   const zone = useClawStore((state) => state.status?.timezone) || undefined;
   const failed = run.status === "failed";
   const note = failed ? failureReason(run, t) : run.message;
+  const model = useModelName(run.model);
   return (
     <li>
       <button
@@ -191,6 +193,7 @@ function RunRow({ run, onOpen }: { run: ClawRun; onOpen: () => void }): ReactEle
           {note ? (
             <span className="line-clamp-3 text-ui-13 leading-snug text-muted-foreground">{note}</span>
           ) : null}
+          {model ? <span className="truncate text-ui-12 text-muted-foreground">{model}</span> : null}
         </span>
       </button>
     </li>

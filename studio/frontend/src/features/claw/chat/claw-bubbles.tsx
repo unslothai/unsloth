@@ -26,9 +26,10 @@ import { messageTimestamp } from "@/lib/message-timestamp";
 import { useTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { approvalAction } from "../approval-text";
-import { useClawBubbles, useClawThread } from "../claw-thread-context";
+import { useClawThread } from "../claw-thread-context";
 import { jobTitle } from "../jobs/job-name";
 import { useClawStore } from "../store";
+import { CLAW_BUBBLE, CLAW_BUBBLE_MAX, CLAW_FIRST_GAP, CLAW_GAP } from "./bubble-classes";
 import { ApprovalIcon } from "./claw-approval-item";
 import { useClawReplyDue } from "./claw-queue";
 import { type JobNotice, isJobNotice, jobNotice, shownBefore } from "./job-notice";
@@ -36,14 +37,6 @@ import { useClawView } from "./use-claw-view";
 import { madeMedia, replyWork, sameWork, startsNewTime } from "./reply-steps";
 import { StepIcon, stepLabel } from "./step-icon";
 
-export const CLAW_BUBBLE =
-  "claw-bubble wrap-break-word w-fit min-w-0 max-w-full rounded-[calc(23px*var(--ui-space-scale,1))] px-4 py-3 leading-normal";
-export const CLAW_BUBBLE_MAX = "max-w-[min(100%,max(85%,20rem))]!";
-export const CLAW_GAP = "h-4 shrink-0";
-export const CLAW_FIRST_GAP = "h-6 shrink-0";
-export const CLAW_THREAD_TOP =
-  "[--thread-top-inset:calc(var(--thread-header-offset)+var(--claw-identity-overhang))] pt-[var(--thread-top-inset)]";
-export const CLAW_USER_FILL = "bg-(--claw-user) text-[#0f1114] dark:text-foreground";
 export const CLAW_AGENT_FILL = "bg-[var(--claw-bubble,var(--muted))]";
 
 export function ClawBubbleActions({ side, children }: { side: "start" | "end"; children: ReactNode }): ReactElement {
@@ -142,11 +135,6 @@ export const ClawJobNotice: FC = () => {
     </div>
   );
 };
-
-export function useIsClawJobNotice(): boolean {
-  const bubbles = useClawBubbles();
-  return useAuiState(({ message }) => bubbles && isJobNotice(message));
-}
 
 const Dots = (): ReactElement => (
   <span className="claw-dots" aria-hidden={true}>

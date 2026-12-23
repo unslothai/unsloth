@@ -9,9 +9,10 @@ import {
   settleBrowserQuestion,
   unregisterBrowserHost,
 } from "../api";
-import { onClawEffect } from "../store";
+import { onClawEffect, useClawStore } from "../store";
 
-const HEARTBEAT_MS = 10_000;
+// The lease lasts 180 s.
+const HEARTBEAT_MS = 60_000;
 
 type Question = { id: number; ask: string; host: string; name: string; detail: string };
 
@@ -53,6 +54,10 @@ export function ClawBrowserHost(): null {
     };
     register();
     const timer = window.setInterval(register, HEARTBEAT_MS);
+    // A restarted Studio has forgotten this host.
+    const offConnection = useClawStore.subscribe((state, before) => {
+      if (state.connection === "open" && before.connection === "lost") register();
+    });
     const onPageHide = () => void unregisterBrowserHost(hostId, true);
     window.addEventListener("pagehide", onPageHide);
 
@@ -156,6 +161,7 @@ export function ClawBrowserHost(): null {
       live = false;
       window.clearInterval(timer);
       window.removeEventListener("pagehide", onPageHide);
+      offConnection();
       off();
       unsubscribe?.();
       for (const set of running.values()) for (const controller of set) controller.abort();

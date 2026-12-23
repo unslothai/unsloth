@@ -5,7 +5,8 @@ import { useEffect } from "react";
 import { requestChatHistoryPoll } from "@/lib/chat-history-poll";
 import { followClawEvents, onClawEffect, refreshClawStatus, useClawStore } from "./store";
 
-const RUNNING_REFRESH_MS = 30_000;
+// What no event reports, such as the context in use.
+const PAGE_REFRESH_MS = 30_000;
 let refetching = false;
 
 function titleConversation(threadId: string): void {
@@ -41,8 +42,8 @@ export function ClawEventsMount(): null {
       }
     });
     const timer = window.setInterval(() => {
-      if (useClawStore.getState().status?.running) void refreshClawStatus();
-    }, RUNNING_REFRESH_MS);
+      if (window.location.pathname === "/agent" && document.visibilityState === "visible") void refreshClawStatus();
+    }, PAGE_REFRESH_MS);
     return () => {
       offStatus();
       off();

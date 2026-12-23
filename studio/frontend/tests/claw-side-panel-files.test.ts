@@ -21,5 +21,7 @@ test("beside the side panel the summary is a popup and the saved choice is left 
   assert.match(panel, /pops \? popupOpen : panelOpen \|\| pane !== "chat"/);
   assert.match(panel, /if \(pops\) useClawStore\.setState\(\{ summaryPopup: false \}\);\s*else setClawPanelOpen\(false\);/);
   assert.match(panel, /if \(!useClawStore\.getState\(\)\.summaryPopup\) setClawPanelOpen\(true\);/);
+  assert.match(panel, /mobile \? state\.phonePanelOpen : state\.panelOpen/);
+  assert.match(panel, /if \(isMobileViewport\(\)\) \{\s*useClawStore\.setState\(\{ phonePanelOpen: open \}\);\s*return;/);
   assert.match(read("chat/claw-header.tsx"), /\{shown && !popup \? null : <SummaryToggle \/>\}/);
 });

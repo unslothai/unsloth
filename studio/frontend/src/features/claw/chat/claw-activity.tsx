@@ -214,7 +214,7 @@ export function ClawActivityPane({ filter }: { filter: TaskFilter }): ReactEleme
     return <Spinner className="mx-auto my-10 size-4" />;
   }
   const morePages = more && !failed && (filter.status === null || filter.status === "completed");
-  const { active, completed } = buildTasks({
+  const { attention, working, recent, completed } = buildTasks({
     chats: items ?? [],
     jobs: jobs ? allJobs(jobs) : [],
     moreChats: morePages,
@@ -222,8 +222,8 @@ export function ClawActivityPane({ filter }: { filter: TaskFilter }): ReactEleme
     live,
   });
   const meta = (task: Task): string => {
-    const attention = task.state === "attention" && t("claw.panel.needsAttention");
-    const parts = (...rest: (string | false | null | undefined)[]) => [attention, ...rest].filter(Boolean).join(" · ");
+    const parts = (...rest: (string | false | null | undefined)[]) =>
+      rest.filter(Boolean).join(" · ");
     if (task.chat) {
       if (task.state === "working") return t("claw.status.workingShort");
       return parts(when(task.at), oneLine(task.chat.reply));
@@ -279,16 +279,17 @@ export function ClawActivityPane({ filter }: { filter: TaskFilter }): ReactEleme
     );
   };
   const none = jobs?.jobs.length === 0;
+  const shown = attention.length + working.length + recent.length + completed.length;
   return (
     <>
       <div className="flex flex-col gap-5 pb-6" data-claw-activity="">
+        {attention.length > 0 ? <Section title={t("claw.panel.needsAttention")}>{attention.map(row)}</Section> : null}
+        {working.length > 0 ? <Section title={t("claw.panel.inProgress")}>{working.map(row)}</Section> : null}
         <div>
-          {active.length > 0 ? (
-            <Section title={t(filter.status === "attention" ? "claw.panel.needsAttention" : "claw.panel.inProgress")}>
-              {(all ? active : active.slice(0, SHOWN)).map(row)}
-            </Section>
+          {recent.length > 0 ? (
+            <Section title={t("shell.search.recents")}>{(all ? recent : recent.slice(0, SHOWN)).map(row)}</Section>
           ) : null}
-          {!all && active.length > SHOWN ? <More onClick={() => setAll(true)}>{t("shell.navigation.showMore")}</More> : null}
+          {!all && recent.length > SHOWN ? <More onClick={() => setAll(true)}>{t("shell.navigation.showMore")}</More> : null}
           {jobs && !filter.hideScheduled && filter.status === null ? (
             <div className="flex justify-center px-5 pt-1.5">
               <Button
@@ -308,7 +309,7 @@ export function ClawActivityPane({ filter }: { filter: TaskFilter }): ReactEleme
         {completed.length > 0 ? <Section title={t("claw.panel.completed")}>{completed.map(row)}</Section> : null}
         {failed ? (
           <Empty>{t("claw.conversations.loadFailed")}</Empty>
-        ) : active.length + completed.length === 0 && !morePages ? (
+        ) : shown === 0 && !morePages ? (
           <Empty>{t("claw.panel.empty")}</Empty>
         ) : null}
       </div>

@@ -5,7 +5,13 @@ import "@/i18n/en/surfaces";
 import { type ComponentProps, type ReactElement, Suspense, lazy, useEffect, useRef } from "react";
 import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useChatRuntimeStore } from "@/features/chat";
+import {
+  connectionModelLabel,
+  isExternalModelId,
+  parseExternalModelId,
+  useChatRuntimeStore,
+  useExternalProvidersStore,
+} from "@/features/chat";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { modelLabel } from "./chat/claw-state";
@@ -56,6 +62,17 @@ export function ClawModelPicker(props: ComponentProps<typeof LazyModelPicker>): 
   );
 }
 
+/** The name the owner knows, with the connection it comes through. */
+export function useModelName(model: string | null | undefined): string {
+  const providers = useExternalProvidersStore((state) => state.providers);
+  if (!model) return "";
+  const parsed = parseExternalModelId(model);
+  if (!parsed) return modelLabel(model);
+  const provider = providers.find((item) => item.id === parsed.providerId);
+  const name = provider ? connectionModelLabel(provider.providerType, parsed.modelId) : parsed.modelId;
+  return provider ? `${name} (${provider.name})` : name;
+}
+
 export function ClawZonePicker(props: ComponentProps<typeof LazyZonePicker>): ReactElement {
   return (
     <Suspense fallback={<Skeleton className="h-9 w-32 rounded-full" />}>
@@ -77,7 +94,7 @@ export function ClawModelRow({
   return (
     <SettingsRow
       label={t("claw.settings.model.label")}
-      description={t("claw.settings.model.hint", { name })}
+      description={isExternalModelId(value) ? undefined : t("claw.settings.model.hint", { name })}
       field={true}
     >
       <div className={cn("flex min-w-0 max-w-full items-center [&>*]:min-w-0 [&>*]:flex-1", FILLED_CHIP)}>

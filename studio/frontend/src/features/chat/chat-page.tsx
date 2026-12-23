@@ -254,8 +254,10 @@ import {
   type ChatSurface,
   type ClawSearch,
   useChatSurface,
+  preloadClawWindow,
   showAgentRunSettings,
   useClawStore,
+  usesClawEvents,
 } from "@/features/claw";
 import { EditProjectDialog } from "./components/lazy-project-dialogs";
 import { ProjectFolderChip } from "./components/project-folder-chip";
@@ -790,6 +792,8 @@ const SingleContent = memo(function SingleContent({
   const closeBrowser = useBrowserStore((state) => state.closePanel);
   // Load the pane's module at idle (about 25 ms once) so its first open mounts with the click.
   useEffect(() => preloadWhenIdle(BrowserPanel.preload), []);
+  const agentSetUp = useClawStore((state) => usesClawEvents(state.status));
+  useEffect(() => (agentSetUp ? preloadWhenIdle(preloadClawWindow) : undefined), [agentSetUp]);
   useBrowserChatHost(chatActive);
   useStagedFixPrompt(pendingFixPrompt, chatActive);
   const openResearchRunId = useResearchRunStore((state) => state.openRunId);
@@ -5782,7 +5786,6 @@ export function ChatPage({
         >
           {claw ? (
             <ClawHeader
-              showMeter={showContextWindowUsage}
               browserToggle={isMobile ? null : panelToggle}
             />
           ) : (

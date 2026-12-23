@@ -9,8 +9,8 @@ import { notifyNative } from "@/lib/native-notifications";
 import { toast } from "@/lib/toast";
 import { approvalAction } from "./approval-text";
 import { onClawEffect, useClawStore } from "./store";
-
-const announced = new Set<string>();
+import { createTellOnce } from "./tell-once";
+import type { ClawEvent } from "./types";
 
 function inBackground(): boolean {
   return (
@@ -37,6 +37,10 @@ function notifyDesktop(key: string, title: string, body: string, onClick: () => 
   }
 }
 
+const eventKey = (event: ClawEvent | null): string => `${event?.seq ?? ""}:${event?.time ?? Date.now()}`;
+
+let once: ReturnType<typeof createTellOnce> | null = null;
+
 function clawName(): string {
   return useClawStore.getState().status?.name || "Slothy";
 }
@@ -51,39 +55,52 @@ export function ClawNotifier(): null {
 
   useEffect(() => {
     const open = () => void navigate({ to: "/agent" });
-    return onClawEffect((effect) => {
-      const hidden = inBackground();
+    once ??= createTellOnce();
+    const { tell, settle } = once;
+    return onClawEffect((effect, event) => {
       if (effect.kind === "approval") {
         const { approval } = effect;
-        if (approval.outcome !== null || announced.has(approval.key)) return;
-        announced.add(approval.key);
-        const title = translate("claw.notify.approvalTitle", { name: clawName() });
-        const action = approvalAction(approval);
-        const body = `${translate(`claw.approvals.action.${action.id}`, action.values)}: ${approval.summary}`;
-        if (!onClaw.current || hidden) {
-          toast(title, {
-            id: `claw-approval-${approval.key}`,
-            description: body,
-            duration: 15_000,
-            action: { label: translate("claw.notify.approvalOpen"), onClick: open },
-          });
-        }
-        if (hidden) notifyDesktop(`claw-approval:${approval.key}`, title, body, open);
+        if (approval.outcome !== null) return;
+        const id = `claw-approval:${approval.key}`;
+        tell(id, () => {
+          const hidden = inBackground();
+          const title = translate("claw.notify.approvalTitle", { name: clawName() });
+          const action = approvalAction(approval);
+          const body = `${translate(`claw.approvals.action.${action.id}`, action.values)}: ${approval.summary}`;
+          if (!onClaw.current || hidden) {
+            toast(title, {
+              id: `claw-approval-${approval.key}`,
+              description: body,
+              duration: 15_000,
+              action: { label: translate("claw.notify.approvalOpen"), onClick: open },
+            });
+          }
+          if (hidden) notifyDesktop(id, title, body, open);
+        });
       } else if (effect.kind === "approvalSettled") {
+        settle(`claw-approval:${effect.key}`);
         toast.dismiss(`claw-approval-${effect.key}`);
       } else if (effect.kind === "delivery") {
-        if (!hidden || effect.telegram) return;
+        if (effect.telegram) return;
         const { source } = effect;
-        const title =
-          source === "training" || source === "research"
-            ? clawName()
-            : effect.job && source !== "heartbeat"
-              ? translate("claw.notify.deliveryTitle", { name: clawName(), job: effect.job })
-              : translate("claw.notify.heartbeatTitle", { name: clawName() });
-        notifyDesktop(`claw-delivery:${Date.now()}`, title, effect.text.slice(0, 300), open);
-      } else if (effect.kind === "turnFinished" && effect.status === "failed" && hidden) {
-        const title = translate("claw.notify.turnFailedTitle", { name: clawName() });
-        notifyDesktop(`claw-failed:${Date.now()}`, title, translate("claw.notify.turnFailedBody"), open);
+        const id = `claw-delivery:${eventKey(event)}`;
+        tell(id, () => {
+          if (!inBackground()) return;
+          const title =
+            source === "training" || source === "research"
+              ? clawName()
+              : effect.job && source !== "heartbeat"
+                ? translate("claw.notify.deliveryTitle", { name: clawName(), job: effect.job })
+                : translate("claw.notify.heartbeatTitle", { name: clawName() });
+          notifyDesktop(id, title, effect.text.slice(0, 300), open);
+        });
+      } else if (effect.kind === "turnFinished" && effect.status === "failed") {
+        const id = `claw-failed:${eventKey(event)}`;
+        tell(id, () => {
+          if (!inBackground()) return;
+          const title = translate("claw.notify.turnFailedTitle", { name: clawName() });
+          notifyDesktop(id, title, translate("claw.notify.turnFailedBody"), open);
+        });
       }
     });
   }, [navigate]);

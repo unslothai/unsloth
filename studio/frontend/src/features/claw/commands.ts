@@ -30,13 +30,6 @@ export const CLAW_COMMANDS: readonly ClawCommand[] = [
   { command: "/new", key: "new" },
 ];
 
-export function matchingCommands(text: string): readonly ClawCommand[] {
-  const match = /^\/([a-z]*)$/i.exec(text);
-  if (!match) return [];
-  const word = `/${match[1].toLowerCase()}`;
-  return CLAW_COMMANDS.filter((item) => item.command.startsWith(word));
-}
-
 export function isSkillsCommand(text: string): boolean {
   return /^\/skills\s*$/i.test(text.trim());
 }

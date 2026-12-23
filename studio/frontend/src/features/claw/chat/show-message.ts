@@ -26,7 +26,7 @@ function flash(message: HTMLElement): void {
 }
 
 export function uncoverChat(): void {
-  if (isMobileViewport()) useClawStore.setState({ panelOpen: false });
+  if (isMobileViewport()) useClawStore.setState({ phonePanelOpen: false });
 }
 
 export function showMessage(id: string): void {

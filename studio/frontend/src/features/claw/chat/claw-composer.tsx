@@ -15,13 +15,13 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { clawJobAction, dismissClawNotice, retryClaw } from "../api";
+import { clawJobAction, dismissClawNotice, retryClaw, patchClawSettings } from "../api";
 import { useClawThread } from "../claw-thread-context";
 import { CLAW_COMMANDS } from "../commands";
 import { useJobActions } from "../jobs/job-item";
 import { ClawAvatarImage } from "./claw-avatar";
 import { ClawCommandList } from "./claw-command-list";
-import { answeringInstead, elapsedLabel } from "./claw-state";
+import { answeringInstead, elapsedLabel, modelLabel } from "./claw-state";
 import { useNow } from "../use-now";
 import { openApprovals } from "../events";
 import { useClawStore } from "../store";
@@ -166,7 +166,15 @@ export function ClawComposerTop(): ReactElement | null {
           className="mx-auto max-w-full rounded-2xl bg-muted px-3 py-1 text-center text-ui-12 text-pretty wrap-anywhere text-foreground/80"
           data-claw-model-instead=""
         >
-          {t("claw.status.modelInstead", { model: answering })}
+          {t("claw.status.modelInstead", { model: answering })}{" "}
+          <button
+            type="button"
+            onClick={() => void patchClawSettings({ model: status?.model.id ?? null }).catch(() => undefined)}
+            className="cursor-pointer font-medium text-foreground underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+            data-claw-use-chosen=""
+          >
+            {t("claw.composer.useChosen", { model: modelLabel(status?.model.id) })}
+          </button>
         </p>
       ) : null}
     </div>

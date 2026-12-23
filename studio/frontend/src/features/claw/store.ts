@@ -15,6 +15,7 @@ import {
   type PendingSend,
   resolvePendingSend,
 } from "./events";
+import { createEventCursor, createEventShare } from "./event-share";
 import type { ClawEvent, ClawStatus } from "./types";
 
 const CLAW_PANEL_KEY = "unsloth_claw_panel";
@@ -47,6 +48,7 @@ interface ClawStore extends ClawEventState {
   memoryFile: string | null;
   panelOpen: boolean;
   panelChosen: boolean;
+  phonePanelOpen: boolean;
   replyQuote: string | null;
   settingsSection: ClawSettingsSection | null;
   skillsOpen: boolean;
@@ -73,18 +75,20 @@ interface ClawStore extends ClawEventState {
   clearUnseen: () => void;
 }
 
-const listeners = new Set<(effect: ClawEffect) => void>();
+type ClawEffectListener = (effect: ClawEffect, event: ClawEvent | null) => void;
 
-export function onClawEffect(listener: (effect: ClawEffect) => void): () => void {
+const listeners = new Set<ClawEffectListener>();
+
+export function onClawEffect(listener: ClawEffectListener): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-function dispatch(effects: ClawEffect[]): void {
+function dispatch(effects: ClawEffect[], event: ClawEvent | null = null): void {
   for (const effect of effects) {
     for (const listener of listeners) {
       try {
-        listener(effect);
+        listener(effect, event);
       } catch (error) {
         console.error("claw effect failed", error);
       }
@@ -125,6 +129,7 @@ const INITIAL = {
   memoryFile: null,
   panelOpen: readPanelOpen(),
   panelChosen: false,
+  phonePanelOpen: false,
   replyQuote: null,
   settingsSection: null,
   skillsOpen: false,
@@ -166,7 +171,7 @@ export const useClawStore = create<ClawStore>()((set, get) => ({
       lastSeq: state.lastSeq,
       savedIds: state.savedIds,
     });
-    dispatch(effects);
+    dispatch(effects, event);
     for (const effect of effects) {
       if (effect.kind === "approvalSettled") dropSettledApprovalLater(effect.key);
     }
@@ -231,48 +236,130 @@ function expectWindowThread(status: ClawStatus): void {
 const SILENCE_MS = 45_000;
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
 
+/** Nothing happens in an agent that was never started, so it needs no stream. */
+export function usesClawEvents(status: ClawStatus | null): boolean {
+  return Boolean(status && (status.configured || status.running || status.starting));
+}
+
+function whenSetUp(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (!signal.aborted && !usesClawEvents(useClawStore.getState().status)) return;
+      stop();
+      signal.removeEventListener("abort", check);
+      resolve();
+    };
+    const stop = useClawStore.subscribe(check);
+    signal.addEventListener("abort", check);
+    check();
+  });
+}
+
+function reread(): void {
+  void refreshClawStatus();
+  dispatch([{ kind: "historyUpdated" }, { kind: "jobsChanged" }, { kind: "settingsChanged" }]);
+}
+
+const FRESH_MS = 1000;
+
 export async function followClawEvents(signal: AbortSignal): Promise<void> {
   const store = useClawStore;
   const epoch = getAuthSessionEpoch();
-  let attempt = 0;
-  let first = true;
-  while (!signal.aborted && getAuthSessionEpoch() === epoch) {
-    store.setState({ connection: attempt === 0 ? "connecting" : "lost" });
-    const status = await refreshClawStatus();
-    if (signal.aborted) return;
-    if (first && status !== null) {
-      expectWindowThread(status);
-      first = false;
-    }
-    if (status === null) {
-      await wait(BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)], signal);
-      attempt += 1;
-      continue;
-    }
+  const live = () => !signal.aborted && getAuthSessionEpoch() === epoch;
+  const cursor = createEventCursor();
+  const take = (event: ClawEvent) => {
+    const place = cursor.take(event);
+    if (place === "seen") return;
     try {
-      const after = store.getState().lastSeq;
-      const response = await authFetch(`${CLAW_API}/events?after=${after}`, {
-        headers: { Accept: "text/event-stream" },
-        signal,
-      });
-      if (!response.ok || !response.body) throw new Error(`events ${response.status}`);
-      store.setState({ connection: "open" });
-      attempt = 0;
-      for await (const event of readSseJsonEvents<ClawEvent>(response.body, SILENCE_MS)) {
-        if (getAuthSessionEpoch() !== epoch) return;
-        try {
-          store.getState().apply(event);
-        } catch (error) {
-          console.error("claw event", error);
-        }
-      }
-    } catch {
+      store.getState().apply(event);
+    } catch (error) {
+      console.error("claw event", error);
     }
-    if (signal.aborted) return;
-    store.setState({ connection: "lost" });
-    await wait(BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)], signal);
-    attempt += 1;
+    if (place === "missed") reread();
+  };
+  const share = createEventShare((message) => {
+    if (!live()) return;
+    if (message.kind === "event") return take(message.event);
+    if (message.kind === "lost") return store.setState({ connection: "lost" });
+    store.setState({ connection: "open" });
+    if (message.kind !== "opened") return;
+    const behind = cursor.align(message.seq);
+    if (behind || message.again || !usesClawEvents(store.getState().status)) reread();
+  });
+  signal.addEventListener("abort", share.close, { once: true });
+
+  store.setState({ connection: "connecting" });
+  let status = await refreshClawStatus();
+  for (let attempt = 0; live() && status === null; attempt += 1) {
+    store.setState({ connection: attempt === 0 ? "connecting" : "lost" });
+    await backoff(attempt, signal);
+    if (live()) status = await refreshClawStatus();
   }
+  if (!live() || status === null) return;
+  expectWindowThread(status);
+  if (cursor.align(status.events_seq)) reread();
+  const readAt = performance.now();
+
+  const stream = async (stop: AbortSignal) => {
+    let attempt = 0;
+    let again = false;
+    let fresh = performance.now() - readAt < FRESH_MS;
+    while (!stop.aborted && live()) {
+      store.setState({ connection: attempt === 0 ? "connecting" : "lost" });
+      const now = fresh ? status : await refreshClawStatus();
+      if (stop.aborted) return;
+      if (now === null) {
+        await backoff(attempt, stop);
+        attempt += 1;
+        continue;
+      }
+      // Events may have come in since a status read earlier: its number says nothing about a restart.
+      if (!fresh) again = cursor.align(now.events_seq) || again;
+      fresh = false;
+      try {
+        const response = await authFetch(`${CLAW_API}/events?after=${cursor.seq}`, {
+          headers: { Accept: "text/event-stream" },
+          signal: stop,
+        });
+        if (!response.ok || !response.body) throw new Error(`events ${response.status}`);
+        store.setState({ connection: "open" });
+        share.post({ kind: "opened", seq: Math.max(now.events_seq, cursor.seq), again });
+        if (again) dispatch([{ kind: "jobsChanged" }, { kind: "settingsChanged" }]);
+        again = true;
+        attempt = 0;
+        for await (const event of readSseJsonEvents<ClawEvent>(response.body, SILENCE_MS)) {
+          if (stop.aborted || !live()) return;
+          share.post({ kind: "event", event });
+          take(event);
+        }
+      } catch {
+      }
+      if (stop.aborted) return;
+      store.setState({ connection: "lost" });
+      share.post({ kind: "lost" });
+      await backoff(attempt, stop);
+      attempt += 1;
+    }
+  };
+
+  while (live()) {
+    if (!usesClawEvents(store.getState().status)) store.setState({ connection: "idle" });
+    await whenSetUp(signal);
+    if (!live()) return;
+    const holding = new AbortController();
+    const stop = () => holding.abort();
+    signal.addEventListener("abort", stop, { once: true });
+    const off = store.subscribe((state) => {
+      if (!usesClawEvents(state.status)) stop();
+    });
+    await share.hold(holding.signal, () => stream(holding.signal));
+    off();
+    signal.removeEventListener("abort", stop);
+  }
+}
+
+function backoff(attempt: number, signal: AbortSignal): Promise<void> {
+  return wait(BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)], signal);
 }
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {

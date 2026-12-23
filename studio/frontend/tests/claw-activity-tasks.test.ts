@@ -18,7 +18,7 @@ const job = (slug: string, last: ClawRun | null, rest: Partial<ClawJob> = {}) =>
 const failed = job("bad", run("b", 4, { status: "failed" }));
 const jobs = [job("news", run("n", 6)), failed, job("busy", run("r", 2), { running: { thread_id: "t-r", run_id: null } }), job("over", run("o", 3), { enabled: false, completed: true })];
 const build = (rest: Partial<Parameters<typeof buildTasks>[0]> = {}) => {
-  const { active, completed } = buildTasks({
+  const groups = buildTasks({
     chats: [chat("now", 9, { done: false }), chat("b", 5), chat("c", 4)],
     jobs,
     moreChats: false,
@@ -26,27 +26,30 @@ const build = (rest: Partial<Parameters<typeof buildTasks>[0]> = {}) => {
     live: { working: new Set(), waiting: new Set() },
     ...rest,
   });
-  const keys = (list: typeof active) => list.map((task) => `${task.key} ${task.state}`);
-  return [keys(active), keys(completed)];
+  return Object.fromEntries(Object.entries(groups).map(([name, list]) => [name, list.map(({ key }) => key)]));
 };
 
-test("what needs you comes first, then what is working, and completed is on its own", () => {
-  assert.deepEqual(build(), [
-    ["job:bad attention", "job:busy working", "chat:now open", "job:news open"],
-    ["chat:b done", "chat:c done", "job:over done"],
-  ]);
+test("only what works now is in progress; what replied or ran is recent until it is marked", () => {
+  assert.deepEqual(build(), {
+    attention: ["job:bad"],
+    working: ["job:busy"],
+    recent: ["chat:now", "job:news"],
+    completed: ["chat:b", "chat:c", "job:over"],
+  });
   const live = { working: new Set(["now"]), waiting: new Set(["t-n"]) };
-  assert.deepEqual(build({ live })[0].slice(0, 2), ["job:news attention", "job:bad attention"]);
-  assert.deepEqual(build({ moreChats: true })[1], ["chat:b done", "chat:c done"], "waits for older chats");
+  const { attention, working, recent } = build({ live });
+  assert.deepEqual([attention, working, recent], [["job:news", "job:bad"], ["chat:now", "job:busy"], []]);
+  assert.deepEqual(build({ moreChats: true }).completed, ["chat:b", "chat:c"], "waits for older chats");
 });
 
 test("the filter keeps one status, and a chat nobody wrote in is not a task", () => {
   const only = (status: "progress" | "attention" | "completed", hideScheduled = false) =>
-    build({ filter: { status, hideScheduled } }).flat();
-  assert.deepEqual(only("progress"), ["job:busy working", "chat:now open", "job:news open"]);
-  assert.deepEqual(only("attention"), ["job:bad attention"]);
-  assert.deepEqual(only("completed", true), ["chat:b done", "chat:c done"]);
-  assert.deepEqual(build({ jobs: [], chats: [chat("new", 9, { done: false, opening: null, titled: false })] }), [[], []]);
+    Object.values(build({ filter: { status, hideScheduled } })).flat();
+  assert.deepEqual(only("progress"), ["job:busy"]);
+  assert.deepEqual(only("attention"), ["job:bad"]);
+  assert.deepEqual(only("completed", true), ["chat:now", "chat:b", "chat:c"]);
+  const unwritten = build({ jobs: [], chats: [chat("new", 9, { done: false, opening: null, titled: false })] });
+  assert.deepEqual(Object.values(unwritten).flat(), []);
 });
 
 test("the heartbeat is a job, and is left out until it is turned on or has run", () => {

@@ -26,7 +26,8 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { getClawSettings, patchClawSettings } from "../api";
-import { CLAW_AGENT_FILL, CLAW_BUBBLE } from "./claw-bubbles";
+import { CLAW_BUBBLE } from "./bubble-classes";
+import { CLAW_AGENT_FILL } from "./claw-bubbles";
 import { useLibraryHost } from "../settings/library-host";
 import { useClawStore } from "../store";
 import { useClawView } from "./use-claw-view";

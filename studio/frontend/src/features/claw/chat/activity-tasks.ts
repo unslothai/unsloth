@@ -15,6 +15,7 @@ export interface LiveThreads {
   waiting: ReadonlySet<string>;
 }
 
+/** Open: it replied or ran, and nobody marked it as complete. */
 export type TaskState = "attention" | "working" | "open" | "done";
 
 export type Task = { key: string; at: number; state: TaskState } & (
@@ -82,7 +83,7 @@ export function buildTasks({
   moreChats: boolean;
   filter: TaskFilter;
   live: LiveThreads;
-}): { active: Task[]; completed: Task[] } {
+}): Record<"attention" | "working" | "recent" | "completed", Task[]> {
   const tasks: Task[] = [];
   for (const chat of chats) {
     const state = chatState(chat, live);
@@ -99,10 +100,12 @@ export function buildTasks({
     tasks.push({ key: jobKey(job.slug), at, state, job });
   }
   tasks.sort((a, b) => URGENCY[a.state] - URGENCY[b.state] || b.at - a.at);
-  const wanted = (state: TaskState) =>
-    status === null || (state === "attention") === (status === "attention");
+  const group = (state: TaskState, shown: TaskFilterStatus) =>
+    status === null || status === shown ? tasks.filter((task) => task.state === state) : [];
   return {
-    active: status === "completed" ? [] : tasks.filter(({ state }) => state !== "done" && wanted(state)),
-    completed: status === null || status === "completed" ? tasks.filter(({ state }) => state === "done") : [],
+    attention: group("attention", "attention"),
+    working: group("working", "progress"),
+    recent: group("open", "completed"),
+    completed: group("done", "completed"),
   };
 }

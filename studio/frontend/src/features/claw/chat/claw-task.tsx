@@ -4,7 +4,7 @@
 import "@/i18n/en/surfaces";
 import { Edit03Icon, MoreHorizontalIcon, ViewIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ReactElement, type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactElement, type ReactNode, Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -17,7 +17,6 @@ import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import { clawJobAction, clawSentFileUrl, deleteClawConversation, deleteClawJob, getClawConversationProgress, getClawJobRuns } from "../api";
 import { openClawFile } from "../file-download";
-import { ClawJobDialog } from "../jobs/claw-job-dialog";
 import { MENU, MenuRow, useJobActions } from "../jobs/job-item";
 import { jobTitle } from "../jobs/job-name";
 import { failureReason, outcomeLabel, useJobSchedule, useWhen } from "../jobs/run-labels";
@@ -33,6 +32,10 @@ import { headline, oneLine, runSteps, shorten } from "./task-steps";
 import { TopicIcon } from "./topic-icon";
 import { useClawView } from "./use-claw-view";
 import { canReopen, showTask, useCompleteTask, useJobName, useJobs, useLiveThreads } from "./use-tasks";
+
+const ClawJobDialog = lazy(() =>
+  import("../jobs/claw-job-dialog").then((module) => ({ default: module.ClawJobDialog })),
+);
 
 interface Step {
   key: string;
@@ -201,7 +204,16 @@ function Page({
 
 type PageProps = { toggle: ReactNode; notice: ReactNode };
 
-function useFresh<T>(load: () => Promise<T>): { data: T | null; failed: boolean; reload: () => void } {
+type Due = Parameters<typeof onClawEffect>[0] extends (...args: infer Args) => void ? (...args: Args) => boolean : never;
+
+const runsChanged: Due = (effect) => effect.kind === "jobsChanged";
+// A turn says the history changed on each of its steps; only a saved message shows here.
+const chatChanged: Due = (effect, event) =>
+  effect.kind === "turnFinished" ||
+  effect.kind === "delivery" ||
+  (effect.kind === "historyUpdated" && (!event || event.type === "inbound_saved"));
+
+function useFresh<T>(load: () => Promise<T>, due: Due): { data: T | null; failed: boolean; reload: () => void } {
   const [data, setData] = useState<T | null>(null);
   const [failed, setFailed] = useState(false);
   const reload = useCallback(() => {
@@ -215,10 +227,10 @@ function useFresh<T>(load: () => Promise<T>): { data: T | null; failed: boolean;
   }, [load]);
   useEffect(() => {
     reload();
-    return onClawEffect((effect) => {
-      if (effect.kind === "turnFinished" || effect.kind === "jobsChanged" || effect.kind === "historyUpdated") reload();
+    return onClawEffect((effect, event) => {
+      if (due(effect, event)) reload();
     });
-  }, [reload]);
+  }, [reload, due]);
   return { data, failed, reload };
 }
 
@@ -230,7 +242,7 @@ function JobPage({ slug, toggle, notice }: PageProps & { slug: string }): ReactE
   const { setPane, conversation } = useClawView();
   const { jobs, settled, reload: reloadJobs } = useJobs();
   const load = useCallback(() => getClawJobRuns(slug), [slug]);
-  const { data, failed, reload: reloadRuns } = useFresh(load);
+  const { data, failed, reload: reloadRuns } = useFresh(load, runsChanged);
   const reload = () => {
     reloadJobs();
     reloadRuns();
@@ -327,7 +339,11 @@ function JobPage({ slug, toggle, notice }: PageProps & { slug: string }): ReactE
       >
         <Steps first={created} steps={runSteps(runs).map(step)} />
       </Page>
-      {editing ? <ClawJobDialog job={job as ClawJob} onClose={() => setEditing(false)} onSaved={reload} onRetry={run} /> : null}
+      {editing ? (
+        <Suspense fallback={null}>
+          <ClawJobDialog job={job as ClawJob} onClose={() => setEditing(false)} onSaved={reload} onRetry={run} />
+        </Suspense>
+      ) : null}
       <ConfirmDestructiveDialog
         open={deleting}
         onOpenChange={setDeleting}
@@ -347,7 +363,7 @@ function ChatPage({ threadId, toggle, notice }: PageProps & { threadId: string }
   const { openConversation } = useClawView();
   const current = useClawStore((state) => state.status?.thread_id ?? null) === threadId;
   const load = useCallback(() => getClawConversationProgress(threadId), [threadId]);
-  const { data, failed, reload } = useFresh(load);
+  const { data, failed, reload } = useFresh(load, chatChanged);
   const { act } = useJobActions(() => {
     showTask(null);
     openConversation(null);

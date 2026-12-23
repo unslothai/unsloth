@@ -1,11 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-export { ClawStage } from "./chat/claw-stage";
-export { ClawHeader } from "./chat/claw-header";
+// The page itself is in window.ts, loaded on use: exporting it here would put it in Chat's chunk.
+export {
+  ClawAskBubble,
+  ClawBubble,
+  ClawBubbleActions,
+  ClawChannelBadge,
+  ClawComposerModel,
+  ClawComposerSlot,
+  ClawComposerTop,
+  ClawDeliveryHeader,
+  ClawHeader,
+  ClawJobNotice,
+  ClawMadeMedia,
+  ClawMenuGroups,
+  ClawMenuSettingsButton,
+  ClawMessageFiles,
+  ClawMessageGap,
+  ClawReplyWork,
+  ClawSentFiles,
+  ClawStage,
+  ClawTyping,
+  ClawUserBubble,
+  preloadClawWindow,
+} from "./chat/window-parts";
 export { showAgentRunSettings } from "./chat/panel-room";
-export { ClawComposerSlot, ClawComposerTop } from "./chat/claw-composer";
-export { ClawComposerModel } from "./chat/claw-composer-model";
 export { ClawReplyButton, ClawReplyChip, useHasClawReply } from "./chat/claw-reply";
 export {
   type ClawPromptQueue,
@@ -23,9 +43,7 @@ export {
 } from "./claw-thread-context";
 export { type ClawSearch, type ClawTab, validateClawSearch } from "./claw-search";
 export { ChatThreadMemory } from "./chat-thread-memory";
-export { ClawEventsMount } from "./claw-events-mount";
-export { ClawNotifier } from "./claw-notifier";
-export { useClawStore } from "./store";
+export { useClawStore, usesClawEvents } from "./store";
 export { ClawAwareAttachmentAdapter, isShownClawThread } from "./claw-attachments";
 export {
   useClawComposerPlaceholder,
@@ -33,29 +51,14 @@ export {
   useClawTurnActive,
 } from "./composer-submit";
 export {
-  ClawChannelBadge,
-  ClawDeliveryHeader,
-  ClawMessageFiles,
-  ClawSentFiles,
-  ClawUserBubble,
-} from "./chat/message-parts";
-export {
   CLAW_BUBBLE,
   CLAW_BUBBLE_MAX,
   CLAW_FIRST_GAP,
   CLAW_GAP,
   CLAW_THREAD_TOP,
   CLAW_USER_FILL,
-  ClawAskBubble,
-  ClawBubble,
-  ClawBubbleActions,
-  ClawJobNotice,
-  ClawMadeMedia,
-  ClawMessageGap,
-  ClawReplyWork,
-  ClawTyping,
-  useIsClawJobNotice,
-} from "./chat/claw-bubbles";
+} from "./chat/bubble-classes";
+export { useIsClawJobNotice } from "./chat/use-job-notice";
 export { lastTextPart } from "./chat/reply-steps";
 export { stopClawTurn } from "./api";
 export {
@@ -76,5 +79,4 @@ export async function loadAgentSettings() {
   const { AgentSettingsTab } = await import("./settings/agent-settings-tab");
   return { default: AgentSettingsTab };
 }
-export { ClawMenuGroups, ClawMenuSettingsButton } from "./chat/claw-menu-tools";
 export { useClawImagePick } from "./chat/use-claw-image-pick";

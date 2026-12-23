@@ -23,6 +23,7 @@ import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button
 import { Spinner } from "@/components/ui/spinner";
 import { CLAW_PANEL_WIDTH_MIN, clampClawPanelWidth, useClawPanelWidth } from "@/hooks/use-claw-panel-width";
 import { formatTokenCount, formatTokenCountFull, useChatPreferencesStore } from "@/features/chat";
+import { isMobileViewport, useIsMobile } from "@/hooks/use-mobile";
 import { type TranslationKey, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { CARD_FILL } from "../settings/settings-ui";
@@ -32,7 +33,6 @@ import { keepPanelOpen, useClawStore } from "../store";
 import { ClawActivityPane } from "./claw-activity";
 import { ApprovalItem } from "./claw-approval-item";
 import { clawRunState, modelLabel } from "./claw-state";
-import { useClawLifecycle } from "./use-claw-lifecycle";
 import { ClawAvatarEditor, ClawAvatarImage, ClawNameField } from "./claw-avatar";
 import { ClockOffIcon, FilterLinesIcon, SummaryIcon } from "./summary-icon";
 import type { TaskFilter, TaskFilterStatus } from "./activity-tasks";
@@ -65,6 +65,11 @@ const DOT: Record<string, string> = {
 };
 
 export function setClawPanelOpen(open: boolean): void {
+  // On a phone it covers the chat: closed until asked for, and not the choice kept for a desktop.
+  if (isMobileViewport()) {
+    useClawStore.setState({ phonePanelOpen: open });
+    return;
+  }
   const changed = useClawStore.getState().panelOpen !== open;
   useClawStore.setState({ panelOpen: open, panelChosen: true });
   if (changed) void saveClawSummaryOpen(open).catch(() => undefined);
@@ -73,8 +78,7 @@ export function setClawPanelOpen(open: boolean): void {
 
 export function ClawAvatar({ size, badge = true }: { size: "sm" | "lg"; badge?: boolean }): ReactElement {
   const status = useClawStore((state) => state.status);
-  const { busy } = useClawLifecycle();
-  const state = clawRunState(status, busy);
+  const state = clawRunState(status, null);
   const waiting = (status?.approvals ?? []).filter((approval) => approval.outcome === null).length;
   return (
     <span className={cn("relative block shrink-0", size === "sm" ? "size-12" : "size-16")}>
@@ -236,7 +240,8 @@ function NeedsYou(): ReactElement | null {
 }
 
 export function useTogglePanel(): { shown: boolean; popup: boolean; toggle: () => void } {
-  const panelOpen = useClawStore((state) => state.panelOpen);
+  const mobile = useIsMobile();
+  const panelOpen = useClawStore((state) => (mobile ? state.phonePanelOpen : state.panelOpen));
   const { pane, setPane } = useClawView();
   const covered = useSummaryCovered();
   const pops = useSummaryPops();
@@ -430,9 +435,8 @@ function ClawIdentity({ showMeter }: { showMeter: boolean }): ReactElement {
   const [editingName, setEditingName] = useState(false);
   const status = useClawStore((state) => state.status);
   const connection = useClawStore((state) => state.connection);
-  const { busy } = useClawLifecycle();
   const { openSettings } = useClawView();
-  const state = clawRunState(status, busy);
+  const state = clawRunState(status, null);
   const name = status?.name || t("claw.defaultName");
   const model = status?.model;
   const facts: ReactNode[] = [

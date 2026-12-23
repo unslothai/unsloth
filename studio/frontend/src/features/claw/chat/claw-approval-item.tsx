@@ -140,11 +140,11 @@ export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactEle
       ) : null}
       {settled ? null : (
         <div className="grid grid-cols-2 gap-2">
-          <Button size="sm" variant="muted" className="rounded-full border-border dark:border-transparent" disabled={sending} onClick={() => void decide("deny")}>
-            {t("claw.approvals.deny")}
-          </Button>
           <Button size="sm" variant="dark" className="rounded-full" disabled={sending} onClick={() => void decide("allow")}>
             {t("claw.approvals.allow")}
+          </Button>
+          <Button size="sm" variant="muted" className="rounded-full border-border dark:border-transparent" disabled={sending} onClick={() => void decide("deny")}>
+            {t("claw.approvals.deny")}
           </Button>
         </div>
       )}
