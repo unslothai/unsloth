@@ -90,6 +90,16 @@ test("the reading leaves out reasoning, tool output and code", async () => {
   assert.deepEqual(said, ["lfm3: The result is 42.\nAnything else?"]);
 });
 
+test("the reading keeps inline code, which is part of the sentence", async () => {
+  const said = async (text: string) => (await read([{ type: "text", text }])).said;
+  assert.deepEqual(await said("The result is `42`."), ["lfm3: The result is 42."]);
+  assert.deepEqual(await said("`42`"), ["lfm3: 42"]);
+  assert.deepEqual(await said("Use ```x``` or ``a`b``."), ["lfm3: Use x or a`b."]);
+  assert.deepEqual(await said("Run `ls`:\n\n- first\n\n  ```sh\n  ls\n  ```\n\n~~~\nout\n~~~\n\nDone `ok`."), [
+    "lfm3: Run ls:\nfirst.\nDone ok.",
+  ]);
+});
+
 test("a character's reading drops its name and follows the narration setting", async () => {
   narration = "dialogue";
   const { said } = await read([{ type: "text", text: 'Leo: *waves* "Good morning."' }], LEO);

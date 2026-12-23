@@ -28,6 +28,9 @@ function withoutCodeBlocks(text: string): string {
   let kept = "";
   let at = 0;
   for (const [start, end] of findCodeBlockRegions(text)) {
+    // Inline code is part of the sentence ("The result is `42`"); only a fence opens with a line of its own.
+    const [, ticks, line] = /^(`*)([^\r\n]*)/.exec(text.slice(start, end)) ?? [];
+    if (ticks && (ticks.length < 3 || line?.includes("`"))) continue;
     kept += text.slice(at, start);
     at = end;
   }
