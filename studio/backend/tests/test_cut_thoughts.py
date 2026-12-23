@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from core.inference import llama_cpp
+from core.inference import cut_thought, llama_cpp, tools
 from core.inference.cut_thought import NOTES_TOKENS
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -268,7 +268,6 @@ def test_the_callers_output_limit_still_ends_it(monkeypatch, tmp_path):
 
 def _final_pass(monkeypatch, tmp_path, streams, **kwargs):
     """No tool call left: the reply that has to be the answer."""
-    monkeypatch.setattr(llama_cpp, "_MAX_CUT_CALLS_IN_A_ROW", 0)
     return _run(monkeypatch, tmp_path, streams, offered = (), **kwargs)
 
 

@@ -14,7 +14,6 @@ from core.inference import cut_calls, tools
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_cut_thoughts import _ANSWER, _QUESTION, _count, _reply, _run
-from test_length_truncated_reasoning_continuation import _done, _finish, _make_backend, _sse, _usage
 
 _BODY = "".join(f'<p>row {n} \u2600 "quoted" \\ done</p>\n' for n in range(120))
 _COMMAND = "cat > page.html <<'EOF'\n" + _BODY

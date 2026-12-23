@@ -2819,7 +2819,7 @@ def _archive_and_recall(
             before, fitted = turn_record.originals(before), turn_record.originals(conversation)
         # A refit can evict a turn still carrying a kept block: archive the client's wording.
         prefixes = _stored_recall_prefixes(thread_id)
-        # A call whose arguments were elided is archived as the model wrote it.
+        # A message shown in short is archived as the model wrote it.
         gone = [
             _without_recall(source_of(message), prefixes)
             for message in evicted_messages(before, fitted)
