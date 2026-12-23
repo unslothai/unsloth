@@ -256,9 +256,7 @@ def test_real_overlay_keeps_the_folder_when_its_inode_changes(env, repo_parent):
         inode = _identity(repo)[1]
         for folder in (repo, image):
             project = {"id": folder.name, "name": folder.name, "createdAt": 1, "updatedAt": 1}
-            studio_db.upsert_chat_project(
-                project, working_folder = (str(folder), _identity(folder))
-            )
+            studio_db.upsert_chat_project(project, working_folder = (str(folder), _identity(folder)))
 
         def status(id):
             return studio_db.project_working_folder_status(studio_db.get_chat_project(id))
