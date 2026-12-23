@@ -61,13 +61,11 @@ def _completion_text(completion: Any) -> str:
 
 
 class _AutoReference(str):
-    """An automatic `ground_truth` column: only a cell with one answer counts, as in reward_model."""
+    pass
 
 
 def _single_answer(value: Any) -> Any:
-    """A scalar answer, also as the only item of a list or of {"target": ...}; None for several or none."""
     if isinstance(value, dict):
-        # Arrow fills the fields a row does not have with null.
         fields = {key: field for key, field in value.items() if field is not None}
         value = fields["target"] if list(fields) == ["target"] else None
     if isinstance(value, (list, tuple)):
@@ -78,7 +76,6 @@ def _single_answer(value: Any) -> Any:
 
 
 def _nested_answer(value: Any) -> Any:
-    """The answer inside a dict cell such as verl's {"style": "rule", "ground_truth": "4"}, or None."""
     for key in ("ground_truth", "answer", "target") if isinstance(value, dict) else ():
         answer = value.get(key)
         if answer is not None and str(answer).strip():
@@ -92,7 +89,7 @@ def _holds_json_dicts(answer: Any) -> bool:
         return False
     try:
         cases = json.loads(answer)
-    except (ValueError, RecursionError):  # LaTeX, an interval, ...
+    except (ValueError, RecursionError):
         return False
     return isinstance(cases, dict) or any(isinstance(case, dict) for case in cases)
 
@@ -959,7 +956,6 @@ def build_prompt_dataset(
     prompt_col, answer_col = resolve_columns(
         columns, pair[1] if pair else prompt_column, answer_column, rewards, first_row
     )
-    # The chat column picked for both means the same as leaving the answer on auto.
     if answer_col == prompt_col and _final_assistant((first_row or {}).get(prompt_col)) is not None:
         answer_col = None
     if not prompt_column:
@@ -1030,8 +1026,6 @@ def check_answers(
     rewards: Iterable[dict],
     most: float = 0.5,
 ) -> Optional[str]:
-    """A warning when some rows of build_prompt_dataset's result have no answer to score against; raises when more
-    than the share `most` has none, as the answer rewards would then be 0 whatever the model writes."""
     import pyarrow.compute as pc
 
     kinds = {r["type"] for r in rewards if float(r.get("weight", 1.0))} & ANSWER_REWARDS

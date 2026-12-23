@@ -1722,7 +1722,6 @@ def test_verl_ground_truth_is_the_last_choice():
         mapped, _, column = build(rows, rewards = GSM8K_REWARDS)
         assert (column, list(mapped["answer"])) == (name, rows[name][:])
         rows = rows if name == "ground_truth" else rows.remove_columns(name)
-    # Without a reward that needs an answer, the prompt stays as it was.
     row = {"context": "c", "question": "q", "ground_truth": "4"}
     rows = _dataset([{**row, "reward_model": {"ground_truth": "4"}}])
     mapped, _, column = build(rows, rewards = [{"type": "xml_format"}])
@@ -1806,7 +1805,6 @@ def test_a_ground_truth_column_without_one_answer_is_not_picked():
         rows = _dataset([{"question": "q", "ground_truth": cell}])
         with pytest.raises(grpo.GRPOConfigError, match = "none was found"):
             grpo.build_prompt_dataset(rows, rewards = GSM8K_REWARDS)
-    # A column picked by hand keeps the first of several answers, as before.
     rows = _dataset([{"question": "q", "ground_truth": ["4", "four"]}])
     mapped, _, _ = grpo.build_prompt_dataset(rows, answer_column = "ground_truth")
     assert mapped[0]["answer"] == "4"
