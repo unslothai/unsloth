@@ -365,6 +365,8 @@ class ChatProject(BaseModel):
     workingFolderDisplay: Optional[str] = None
     workingFolderBranch: Optional[str] = None
     sandboxWorkingFolder: bool = False
+    # Optional accent colour (#rrggbb); None renders the neutral row.
+    color: Optional[str] = Field(default = None, pattern = r"^#[0-9a-fA-F]{6}$")
     # Default: personal and project facts; project_only: this project's facts only; off: none.
     memoryMode: ProjectMemoryMode = "default"
     archived: bool = False
@@ -462,6 +464,8 @@ class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
+    # Null (explicitly set) clears the accent; absent leaves it unchanged.
+    color: Optional[str] = Field(default = None, pattern = r"^#[0-9a-fA-F]{6}$")
     sandboxWorkingFolder: Optional[bool] = None
     memoryMode: Optional[ProjectMemoryMode] = None
     archived: Optional[bool] = None

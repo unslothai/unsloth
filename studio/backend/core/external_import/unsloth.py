@@ -6,6 +6,7 @@ its owner's chats and projects, merged in under fresh ids so a re-import only ad
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 from typing import Optional
@@ -79,15 +80,23 @@ def _db(home: Path) -> Path:
     return db
 
 
+_HEX6 = re.compile(r"\A#[0-9a-fA-F]{6}\Z")
+
+
+def _source_color(value: object) -> Optional[str]:
+    """A stored accent is user data from another install: only a plain #rrggbb survives."""
+    return value.lower() if isinstance(value, str) and _HEX6.match(value) else None
+
+
 def list_projects(home: Path) -> list[SourceProject]:
     db = _db(home)
     with read_only_db(db) as conn:
         if not _TABLES <= table_names(conn):
             return []
-        # Older installs have no memory_mode column; their projects use the default.
-        has_mode = any(
-            row[1] == "memory_mode" for row in conn.execute("PRAGMA table_info(chat_projects)")
-        )
+        # Older installs may lack either column; read each only where it exists.
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(chat_projects)")}
+        has_color = "color" in columns
+        has_mode = "memory_mode" in columns
         mode_column = "memory_mode" if has_mode else "'default' AS memory_mode"
         projects = {
             row["id"]: SourceProject(
@@ -96,12 +105,15 @@ def list_projects(home: Path) -> list[SourceProject]:
                 [],
                 instructions = row["instructions"] or "",
                 archived = bool(row["archived"]),
+                color = _source_color(row["color"]) if has_color else None,
                 memory_mode = row["memory_mode"]
                 if row["memory_mode"] in ("project_only", "off")
                 else "default",
             )
             for row in conn.execute(
-                f"SELECT id, name, instructions, archived, {mode_column} FROM chat_projects"
+                "SELECT id, name, instructions, archived"
+                + (", color" if has_color else "")
+                + f", {mode_column} FROM chat_projects"
             )
         }
         recents = SourceProject(None, "", [])

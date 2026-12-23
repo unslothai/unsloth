@@ -7,6 +7,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
 import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
+import { normalizeProjectColor } from "../utils/project-colors";
 
 export const FOLDER_NAME_MAX = 60;
 
@@ -15,6 +16,8 @@ export interface ProjectFolder {
   projectId: string;
   parentId: string | null;
   name: string;
+  /** Optional #rrggbb accent; unset renders the neutral folder row. */
+  color?: string | null;
   createdAt?: number;
   modifiedAt?: number;
 }
@@ -28,6 +31,7 @@ export interface ProjectFoldersState {
     name: string,
   ) => string | null;
   renameFolder: (folderId: string, name: string) => void;
+  setFolderColor: (folderId: string, color: string | null) => void;
   deleteFolder: (folderId: string) => void;
   setChatFolder: (chatId: string, folderId: string | null) => void;
 }
@@ -138,6 +142,7 @@ function parsePersistedFolder(
     projectId: entry.projectId,
     parentId: typeof entry.parentId === "string" ? entry.parentId : null,
     name,
+    color: normalizeProjectColor(entry.color),
     ...(readTime(entry.createdAt) ? { createdAt: entry.createdAt } : {}),
     ...(readTime(entry.modifiedAt) ? { modifiedAt: entry.modifiedAt } : {}),
   };
@@ -228,6 +233,16 @@ export const useProjectFoldersStore = create<ProjectFoldersState>()(
           };
         });
         return created ? id : null;
+      },
+      setFolderColor: (folderId, color) => {
+        const clean = normalizeProjectColor(color);
+        set((state) => ({
+          folders: state.folders.map((folder) =>
+            folder.id === folderId && (folder.color ?? null) !== clean
+              ? { ...folder, color: clean, modifiedAt: Date.now() }
+              : folder,
+          ),
+        }));
       },
       renameFolder: (folderId, name) => {
         const clean = normalizeFolderName(name);

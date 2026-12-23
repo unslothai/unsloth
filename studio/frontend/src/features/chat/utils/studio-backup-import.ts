@@ -9,6 +9,7 @@ import type {
   ThreadRecord,
 } from "../types";
 import { compareStoredMessages } from "./message-order";
+import { normalizeProjectColor } from "./project-colors";
 
 type Dict = Record<string, unknown>;
 
@@ -120,6 +121,8 @@ export function studioBackupProjects(backup: Dict): ProjectRecord[] {
         ? { memoryMode }
         : {}),
       archived: project.archived === true,
+      // Accent survives a backup round-trip; invalid values read as none.
+      color: normalizeProjectColor(project.color),
       createdAt,
       updatedAt: num(project.updatedAt) ?? createdAt,
     });

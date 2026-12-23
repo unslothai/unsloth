@@ -32,12 +32,15 @@ import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
+import { ProjectColorPicker } from "./project-color-picker";
+import { normalizeProjectColor } from "../utils/project-colors";
 
 import {
   getChatProject,
   notifyChatProjectsUpdated,
   setChatProjectWorkingFolder,
   setChatProjectWorkingFolderPath,
+  updateChatProject,
 } from "../api/chat-api";
 import { createChatProject } from "../hooks/use-chat-projects";
 import { updateStoredChatProject } from "../utils/chat-history-storage";
@@ -74,6 +77,7 @@ export function NewProjectDialog({
   const t = useT();
   const navigate = useNavigate();
   const [name, setName] = useState("");
+  const [color, setColor] = useState<string | null>(null);
   const [staged, setStaged] = useState<StagedSource[]>([]);
   const [folders, setFolders] = useState<StagedFolder[]>([]);
   const [busy, setBusy] = useState(false);
@@ -137,6 +141,7 @@ export function NewProjectDialog({
 
   function reset() {
     setName("");
+    setColor(null);
     setStaged([]);
     setFolders([]);
     setStagingDrop(false);
@@ -192,6 +197,12 @@ export function NewProjectDialog({
       } else if (!token && project.workingFolder) {
         project = await setChatProjectWorkingFolder(project.id, null);
         appliedLease.current = null;
+        setCreatedProject(project);
+      }
+      // Compare even when the draft is null: after a partial first attempt the
+      // saved project may carry an accent the retry explicitly cleared.
+      if (normalizeProjectColor(project.color) !== color) {
+        project = await updateChatProject(project.id, { color });
         setCreatedProject(project);
       }
       // Create sets the mode on insert only, so a retried or recovered draft keeps the first one.
@@ -299,6 +310,16 @@ export function NewProjectDialog({
             placeholder={t("projectDialog.create.projectName")}
             aria-label={t("projectDialog.create.projectName")}
             className="min-w-0 flex-1 bg-transparent py-4 pr-4 pl-3.5 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-ui-15 font-medium text-foreground">Colour</span>
+          <ProjectColorPicker
+            value={color}
+            onChange={setColor}
+            label="Project colour"
+            noneLabel="No colour"
+            disabled={busy}
           />
         </div>
         <WorkingFolderPicker
