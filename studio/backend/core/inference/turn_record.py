@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What a checkpoint reset leaves of the tool results it drops from the turn in progress.
-
-A long request resets many times and each reset drops the oldest results, so what they said and
-which parts were read used to be gone. The last dropped call stays in place and its result becomes
-a record: every dropped call with the ranges it read, then exact quotes that match the request.
-
-Rebuilt from the original results at every reset, never from the last record: a summary of a
-summary loses a little more each time.
-"""
+"""What a reset leaves of the dropped tool results. Rebuilt from the originals, never a summary of one."""
 
 from __future__ import annotations
 
@@ -25,17 +17,13 @@ from typing import NamedTuple, Optional
 from core.inference.context_window import _reply_shows_execution, compact_completed_tool_arguments
 
 MAX_TOKENS = int(os.environ.get("UNSLOTH_TURN_RECORD_MAX_TOKENS", "8192"))
-# Share of the prompt budget each reset keeps free for the record; 0 turns it off.
 MAX_FRACTION = float(os.environ.get("UNSLOTH_TURN_RECORD_MAX_FRACTION", "0.125"))
 _MIN_TOKENS = 48
-# A small window may spend room the reset left free beyond its share, up to this many tokens.
 _FREE_TOKENS = 1024
-# Shares of the record for the newest calls with what came of them, and for older ones by name only.
 _CALLS_SHARE = 0.3
 _NAMES_SHARE = 0.1
 # Those shares again, smaller, where the list would take the room of a quote the request needs.
 _LIST_PARTS = (1, 0.5, 0.25)
-# Shares of the text room: quotes that match the request, and the newest removed results.
 _QUOTES_SHARE = 0.4
 _RECENT_SHARE = float(os.environ.get("UNSLOTH_TURN_RECORD_RECENT_SHARE", "0.4"))
 _RECENT_MIN_CHARS = 240
@@ -61,11 +49,9 @@ _CJK_RUN = re.compile(rf"[{_CJK}]+")
 _BLOCK = re.compile(r"(?:[^\n]*\S[^\n]*(?:\n|\Z))+")
 _SENTENCE = re.compile(r".+?(?:[.!?。！？](?=\s|$)|$)", re.DOTALL)
 _OWN = "You wrote:"
-# What separates the things one request asks for.
 _SENTENCES = re.compile(r"[;\n；]|[.?!。？！](?=\s|$)")
 _ITEMS = re.compile(r"[,、，]|\b(?:and|or|then)\b", re.IGNORECASE)
 _EXIT = re.compile(r"\AExit code (-?\d+):")
-# How Studio ends an output it cut; the model's window is what it says, not what the command wrote.
 _CUT_NOTICE = re.compile(
     r"\n\n\.\.\. \((?:truncated to \d|tool result truncated to |\d+ chars total\. )"
 )
@@ -73,7 +59,6 @@ _CUT_LINES = re.compile(r"showing lines 1-(\d+) of (\d+)")
 _CUT_FILE = re.compile(r"[Ff]ull output saved to (\S+?\.txt)")
 _CUT_NOTICE_CHARS = 2000
 _DIGITS = re.compile(r"\d+")
-# This many lines in a row that differ only in their numbers are folded in a result that must be cut.
 _ALIKE_RUN = 5
 _RARE_ENOUGH = 0.25
 # A word this many passages use, or this share of them, does not tell one passage from the others.
@@ -102,7 +87,7 @@ class _Unit(NamedTuple):
     text: str
     features: frozenset
     own: bool = False
-    # From 1 down to near 0 the more passages are worded like this one: a log line, a progress line.
+    # 1 when no other passage is worded like this one; near 0 when many are.
     rare: float = 1.0
 
 
@@ -117,8 +102,7 @@ def token_budget(prompt_target: int) -> int:
 
 
 def room_for(prompt_target: int, *, left: int, free: int) -> int:
-    """Tokens the record may take: its share of the ``left`` tokens the prompt can still grow by, and
-    more only from the ``free`` ones under the headroom line."""
+    """Its share of ``left``, plus ``free`` room under the headroom line."""
     share = token_budget(prompt_target)
     return min(max(min(share, left), free), max(share, min(MAX_TOKENS, _FREE_TOKENS)))
 
@@ -148,8 +132,7 @@ def _arguments(call: dict) -> dict:
 
 
 def _exchanges(turn: list[dict]) -> list[_Exchange]:
-    """The turn's own calls with their results, oldest first. A rewritten copy of a message (fed-back
-    note, compacted arguments) replaces the one it was made from."""
+    """The turn's calls and results, oldest first; a rewritten copy replaces its original."""
     calls: dict[str, tuple[dict, str]] = {}
     found: list[_Exchange] = []
     at: dict[tuple[str, str], int] = {}
@@ -195,7 +178,6 @@ def _shown(messages: list[dict]) -> set[tuple[str, str]]:
 
 
 def _page_read(exchange: _Exchange) -> Optional[tuple[int, Optional[int], Optional[int], str]]:
-    """(start, end, page length, text) of a page read; end and length are None once it hit the end."""
     from core.inference.tool_loop_controller import is_tool_error
     from core.inference.tools import _STALE_READ_ON_RE
 
@@ -216,7 +198,6 @@ def _page_read(exchange: _Exchange) -> Optional[tuple[int, Optional[int], Option
 
 
 def _uncut(body: str) -> tuple[str, str]:
-    """The output without the notice Studio ends a cut one with, and what that notice says."""
     notice = None
     for notice in _CUT_NOTICE.finditer(body, max(0, len(body) - _CUT_NOTICE_CHARS)):
         pass
@@ -266,8 +247,6 @@ def _span_text(spans: list[list]) -> str:
 
 
 class _Line(NamedTuple):
-    """What the record says of a call: in full, by name only, or with its output quoted below."""
-
     text: str
     brief: str
     above: str = ""
@@ -276,7 +255,6 @@ class _Line(NamedTuple):
 
 
 def _progress(dropped: list[_Exchange], live: list[_Exchange]) -> tuple[list[_Line], list[int]]:
-    """One line per page or call, and the line each dropped exchange belongs to."""
     lines: list[_Line] = []
     source_of: list[int] = []
     pages: dict[str, int] = {}
@@ -361,7 +339,6 @@ def _features(text: str, wanted: Optional[frozenset] = None) -> frozenset:
 
 
 def _blocks(body: str):
-    """(offset, heading, text) of each passage: a short paragraph whole, a long one line by line."""
     heading = ""
     for match in _BLOCK.finditer(body):
         block = match.group().rstrip("\n")
@@ -437,7 +414,6 @@ def _units(
 
 
 def _lines(texts) -> frozenset:
-    """The lines of ``texts`` long enough to tell where they came from."""
     return frozenset(
         line.strip() for text in texts for line in text.split("\n") if len(line.strip()) >= 12
     )
@@ -446,15 +422,13 @@ def _lines(texts) -> frozenset:
 def _recent(
     dropped: list[_Exchange], source_of: list[int], chars: float, focus: frozenset, seen: frozenset
 ) -> list[_Recent]:
-    """The newest dropped results as they were, newest first, until ``chars`` are used. The next step
-    of a run mostly needs what the last few showed. A result that is mostly ``seen`` is passed over."""
+    """Newest dropped results as they were, since a run's next step needs the last few."""
     found: list[_Recent] = []
     for exchange, source in reversed(list(zip(dropped, source_of))):
         chars -= 24
         if chars < _RECENT_MIN_CHARS:
             break
         body = _uncut(exchange.body)[0].strip("\n")
-        # A page is quoted instead: what was read last is no more useful than the rest of it.
         if not body.strip() or _page_read(exchange) or not _reply_shows_execution(body):
             continue
         own = _lines([body])
@@ -469,8 +443,6 @@ def _recent(
 
 
 def _folded(body: str, focus: frozenset) -> str:
-    """``body`` with each long run of lines that differ only in their numbers cut to its ends and to
-    the lines that alone say something about ``focus``."""
     lines = body.split("\n")
     # A bare number of the request ("logs 0 to 19") is somewhere in every log.
     telling = frozenset(f for f in focus if type(f) is tuple or not f.isdecimal())
@@ -500,7 +472,6 @@ def _folded(body: str, focus: frozenset) -> str:
 
 
 def _window(body: str, size: int, focus: frozenset, *, last: bool) -> str:
-    """The run of whole lines, at most ``size`` characters, that says most about ``focus``."""
     if len(body) <= size:
         return body
     lines = body.splitlines(keepends = True)
@@ -520,7 +491,6 @@ def _window(body: str, size: int, focus: frozenset, *, last: bool) -> str:
         while end < len(lines) and offsets[end + 1] - offsets[start] <= size:
             total += values[end]
             end += 1
-        # The first of equal windows, or for a failed command the last.
         if total > best[0] + 1e-9 or (last and total >= best[0] - 1e-9):
             best = (total, start, end)
         if end == len(lines):
@@ -585,7 +555,6 @@ def _ranked(units: list[_Unit], items: list[frozenset]) -> tuple[list[_Unit], in
             shared = item & unit.features
             value = sum(weight[feature] for feature in shared)
             if value and value >= whole * 0.5 and unit.rare >= _RARE_ENOUGH:
-                # Of two passages naming the item, the one that adds fewer words of its own.
                 extra = _extra_words(unit.text, item)
                 scored.append((unit.own, -value, extra, unit.order, unit))
         best = [row[4] for row in sorted(scored, key = lambda row: row[:4])[:8]]
@@ -600,7 +569,6 @@ def _ranked(units: list[_Unit], items: list[frozenset]) -> tuple[list[_Unit], in
 
 
 def _extra_words(text: str, item: frozenset) -> int:
-    """Content words around the item on the line that names most of it."""
     best = max(text.split("\n"), key = lambda line: len(_features(line, item)))
     return sum(type(feature) is str for feature in _features(best) - item)
 
@@ -645,8 +613,7 @@ def _standing_out(units: list[_Unit]) -> list[_Unit]:
 
 
 def _covering(units: list[_Unit], weight: dict) -> list[_Unit]:
-    """Each pick counts mostly for what no earlier pick covered, so a question about several things
-    gets several passages rather than several versions of the best match."""
+    """What earlier picks did not cover counts most, so each thing asked gets its own passage."""
     covered: set = set()
     by_source: set = set()
     left = [unit for unit in units if unit.features]
@@ -654,7 +621,6 @@ def _covering(units: list[_Unit], weight: dict) -> list[_Unit]:
     floor = 0.0
 
     def gain(unit: _Unit) -> float:
-        # What a result says counts for more than what the model said about it.
         return (
             (0.5 if unit.own else 1.0)
             * unit.rare
@@ -719,9 +685,7 @@ def _fill(
     lines: list[_Line],
     listed: dict[int, str],
 ) -> tuple[list[_Unit], float]:
-    """The best passages that fit in ``chars``, and what they cost. The best one for each thing asked
-    (the first ``leads``) and the first from each result may take up to ``more``: another near miss
-    from the same page is worth less than the room it takes from the next result."""
+    """Passages that fit ``chars``; the first ``leads`` and each result's first may use ``more``."""
     picked: list[_Unit] = []
     named, quoted, used = set(listed), set(), 0
     for index, unit in enumerate(ranked):
@@ -800,8 +764,6 @@ def _render(
 
 
 class TurnRecord:
-    """The record of one request. ``branch`` returns the request's whole branch, originals only."""
-
     def __init__(self, branch: Callable[[], list[dict]]):
         self._branch = branch
         self._made: dict[int, dict] = {}
@@ -820,7 +782,6 @@ class TurnRecord:
         return [message for message in messages if id(message) not in self._made]
 
     def shown_in(self, messages: list[dict]) -> bool:
-        """Whether the newest record is in ``messages``."""
         return bool(self._current) and any(message is self._current[1] for message in messages)
 
     def open(self, messages: list[dict], source: Optional[list[dict]]) -> Optional["_Draft"]:
@@ -894,8 +855,7 @@ class _Draft:
         return min(share, self._most)
 
     def _position(self, kept: list[dict], projected: list[dict]) -> Optional[int]:
-        """Right after the last of the turn's own messages dropped, where the stand-in's call was.
-        Recalled passages do not count: they were added after results that are still shown."""
+        """Just after the turn's last dropped message; recalled passages do not count, they came later."""
         from core.inference.checkpoint import _followup_index
 
         question = _followup_index(self._messages, self._source)
@@ -963,7 +923,6 @@ class _Draft:
             shown = visible | _lines(unit.text for unit in picked)
             recent = _recent(dropped, source_of, spare - used - 40, focus, shown)
             if recent:
-                # What those leave goes back to quotes they do not hold already.
                 most = spare - 40 - sum(len(part.text) + 24 for part in recent)
                 held = _lines(part.text for part in recent)
                 rest = [u for u in ranked if u in picked or not _lines([u.text]) <= held]
@@ -1005,7 +964,6 @@ class _Draft:
                 continue
             if best is not None or chars < _RECENT_MIN_CHARS:
                 break
-            # What this one measured, not a guess, says how much shorter the next must be.
             chars = min(chars, len(content)) * min(0.9, 0.95 * room / max(1, cost - tokens))
         if best is None:
             return projected, tokens

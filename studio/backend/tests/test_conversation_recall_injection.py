@@ -1313,7 +1313,6 @@ def test_tool_recall_anchors_the_synthetic_exchange(archived, monkeypatch):
 
 @pytest.mark.parametrize("style", ["tool", "inline"])
 def test_a_recalled_page_read_does_not_say_where_to_read_on(archived, monkeypatch, style):
-    """Later reads have passed that position; following it reads the same part of the page again."""
     page = "Winner: Amber Birch" + tools_mod._PAGE_READ_ON_NOTICE.format(30244, 10728)
     sources = [{"text": page}]
     monkeypatch.setattr(
