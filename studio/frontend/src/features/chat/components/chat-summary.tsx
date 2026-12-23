@@ -401,13 +401,13 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
   const progress = plan ? taskProgress(plan) : null;
   const open = () => afterClose(onClose, () => useBrowserStore.getState().openSurface({ surface: "activity" }));
   return (
-    <SummarySection id="activity" label={t("chatFiles.summary.activity")}>
+    <SummarySection id="activity" label={t("browser.surfaces.activity")}>
       {progress ? (
         <SummaryRow
           data="plan"
           icon={summaryGlyph(CheckListIcon)}
-          label={t("chatFiles.summary.plan")}
-          meta={t("chatFiles.summary.planProgress", { done: progress.done, total: progress.total })}
+          label={t("browser.surfaces.plan")}
+          meta={t("browser.surfaces.tasksProgress", { done: progress.done, total: progress.total })}
           onClick={open}
         />
       ) : null}
@@ -415,7 +415,7 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
         <SummaryRow
           data="running"
           icon={summaryGlyph(Activity01Icon)}
-          label={t("chatFiles.summary.running")}
+          label={t("browser.surfaces.activityRunning")}
           meta={running}
           onClick={open}
         />
@@ -424,7 +424,7 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
         <SummaryRow
           data="edits"
           icon={summaryGlyph(PlusMinusSquare01Icon)}
-          label={t("browser.surfaces.edits")}
+          label={t("browser.file.changes")}
           meta={
             <Counts
               added={edits.reduce((sum, file) => sum + file.added, 0)}

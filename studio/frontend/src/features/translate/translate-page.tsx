@@ -208,7 +208,7 @@ const AUTO_TRANSLATE_DELAY_MS = 800;
 const TEXT_FILE_EXTENSIONS =
   ".txt,.md,.markdown,.srt,.vtt,.csv,.tsv,.json,.html,.xml,.yaml,.yml,.log,.tex,.rst";
 const SERVER_FILE_EXTENSIONS = [
-  ".pdf,.docx,.xlsx,.pptx,.odt,.ods,.rtf,.eml",
+  ".pdf,.docx,.xlsx,.pptx,.odt,.ods,.rtf",
   SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS,
   ".png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff",
 ].join(",");

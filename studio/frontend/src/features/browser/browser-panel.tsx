@@ -52,6 +52,7 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import { startLibraryChat } from "@/features/library";
+import { libraryFileType } from "@/features/library/file-name";
 import {
   useSettingsDialogStore,
   useShortcut,
@@ -99,6 +100,7 @@ import {
   PlusSignIcon,
   SmartPhone01Icon,
   StarIcon,
+  TextAlignLeft01Icon,
   Tablet01Icon,
   ThreeDViewIcon,
   UndoIcon,
@@ -145,6 +147,7 @@ import { ClearBrowsingDataDialog } from "./clear-data-dialog";
 import { SiteFavicon } from "./site-favicon";
 import { useBrowserHistoryStore } from "./history-store";
 import { AnnotateLayer, WebAnnotateLayer } from "./annotate-layer";
+import { markCount, useAnnotateMarks } from "./annotate-marks";
 import { type AddressSuggestion, addressSuggestions, splitMatches, untypedSuggestions } from "./address-suggestions";
 import { BookmarkStar, BookmarksBar } from "./bookmarks";
 import { useBookmarkFor, useBrowserBookmarksStore } from "./bookmarks-store";
@@ -258,6 +261,7 @@ type ButtonProps = {
   className?: string;
   children?: ReactNode;
   tooltip?: boolean;
+  pressed?: boolean;
 };
 
 function IconButton({
@@ -269,11 +273,13 @@ function IconButton({
   className,
   children,
   tooltip = true,
+  pressed,
 }: ButtonProps) {
   const button = (
     <button
       type="button"
       aria-label={label}
+      aria-pressed={pressed}
       onClick={onClick}
       disabled={disabled}
       className={cn(
@@ -330,22 +336,25 @@ const DOCUMENT_KINDS = new Set(["pdf", "word", "spreadsheet", "presentation"]);
 function KindIcon({
   name,
   contentType,
+  pasted = false,
   className,
   mono = false,
 }: {
   name: string;
   contentType?: string;
+  pasted?: boolean;
   className?: string;
   mono?: boolean;
 }) {
   const kind = attachmentFileKind(name, contentType);
   return (
     <HugeiconsIcon
-      icon={ATTACHMENT_KIND_ICONS[kind]}
+      icon={pasted ? TextAlignLeft01Icon : ATTACHMENT_KIND_ICONS[kind]}
       strokeWidth={1.75}
       className={cn(
         "size-4 shrink-0",
-        !mono && ATTACHMENT_KIND_ICON_CLASS[kind],
+        pasted && !mono && "text-muted-foreground",
+        !mono && !pasted && ATTACHMENT_KIND_ICON_CLASS[kind],
         className,
       )}
     />
@@ -364,7 +373,7 @@ function TabIcon({ tab }: { tab: BrowserTab }) {
   const entry = currentEntry(tab);
   if (tab.loading) return <Spinner className="size-4 shrink-0" />;
   if (entry.kind === "file")
-    return <KindIcon name={entry.name} contentType={entry.contentType} />;
+    return <KindIcon name={entry.name} contentType={entry.contentType} pasted={Boolean(entry.pasteTitle)} />;
   if (entry.kind === "surface") return <SurfaceTabIcon surface={entry.surface} />;
   if (entry.kind === "internal") {
     const icon = INTERNAL_PAGE_ICONS[entry.page];
@@ -441,7 +450,7 @@ function NewTabContextMenu({ children }: { children: ReactNode }) {
         {canReopen ? (
           <ContextMenuItem onSelect={reopenClosedTab}>
             <HugeiconsIcon icon={UndoIcon} strokeWidth={1.75} className="size-icon" />
-            {t("browser.tabMenu.reopenClosed")}
+            {t("settings.keyboardShortcuts.actions.reopenBrowserTab.label")}
             {isTauri && reopenShortcut ? <ContextMenuShortcut className="text-ui-11">{reopenShortcut}</ContextMenuShortcut> : null}
           </ContextMenuItem>
         ) : null}
@@ -1395,6 +1404,9 @@ function ZoomBadge({ tab }: { tab: BrowserTab | undefined }) {
   );
 }
 
+const fileOf = (download: BrowserDownload | undefined): File | undefined =>
+  download?.blob && new File([download.blob], download.name, { type: libraryFileType(download.name, download.contentType ?? "") });
+
 function tabDownload(tab: BrowserTab | undefined): BrowserDownload | undefined {
   if (!tab) return undefined;
   const entry = currentEntry(tab);
@@ -1756,6 +1768,14 @@ function nativePage(tab: BrowserTab | undefined): boolean {
   return Boolean(tab && currentEntry(tab).kind === "web" && hasNativeView(tab.id));
 }
 
+function UnsentDot({ tab, annotating }: { tab: BrowserTab; annotating: boolean }) {
+  const t = useT();
+  const count = useAnnotateMarks((state) => (annotating ? 0 : markCount(tab, state.documents)));
+  if (count === 0) return null;
+  const label = t(count === 1 ? "browser.annotate.countOne" : "browser.annotate.countMany", { count });
+  return <span role="img" aria-label={label} title={label} className="absolute top-0 right-0 size-2 rounded-full bg-primary ring-2 ring-background" />;
+}
+
 /** How a tab is annotated: a framed page, a native view, or Studio's own markup (new tab,
  *  internal pages, documents, errors). Null while loading. Files use Request edits. */
 function annotateMode(tab: BrowserTab | undefined, native: boolean): "frame" | "native" | "dom" | null {
@@ -1777,15 +1797,18 @@ function AnnotatePageButton({ tab }: { tab: BrowserTab | undefined }) {
   return (
     <IconButton
       label={t("browser.annotate.page")}
+      pressed={annotating}
       disabled={annotateMode(tab, native) === null}
       onClick={() => tab && useBrowserStore.getState().setAnnotating(annotating ? null : tab.id)}
       className={cn(
+        "relative",
         ANNOTATE_BUTTON,
         annotating &&
           "bg-wash-12 text-foreground hover:bg-wash-18 hover:text-foreground dark:bg-wash-20 dark:hover:bg-wash-25",
       )}
     >
       <HugeiconsIcon icon={SquareDashedMousePointerIcon} strokeWidth={1.75} className={ANNOTATE_GLYPH} />
+      {tab ? <UnsentDot tab={tab} annotating={annotating} /> : null}
     </IconButton>
   );
 }
@@ -2179,13 +2202,15 @@ function BrowserFileToolbar({
       <div className="flex shrink-0 items-center gap-0.5">
         <IconButton
           label={t("browser.file.requestEdits")}
+          pressed={canAnnotate ? annotating : undefined}
           // Without a chat to send marks to, stages a prompt naming the file.
           onClick={() =>
             canAnnotate
               ? toggleAnnotating()
-              : (requestEdits ?? stageEditsPrompt)(t("browser.file.requestEditsPrompt", { name: entry.name }))
+              : (requestEdits ?? stageEditsPrompt)(t("browser.file.requestEditsPrompt", { name: entry.name }), fileOf(download))
           }
           className={cn(
+            "relative",
             ANNOTATE_BUTTON,
             annotating &&
               "bg-wash-12 text-foreground hover:bg-wash-18 hover:text-foreground dark:bg-wash-20 dark:hover:bg-wash-25",
@@ -2196,6 +2221,7 @@ function BrowserFileToolbar({
             strokeWidth={1.75}
             className={ANNOTATE_GLYPH}
           />
+          <UnsentDot tab={tab} annotating={annotating} />
         </IconButton>
         {kind === "html" ? (
           <Tooltip>
@@ -2332,10 +2358,11 @@ function FloatingFileToolbar({
       <KindIcon
         name={entry.name}
         contentType={entry.contentType}
+        pasted={Boolean(entry.pasteTitle)}
         className="size-4.5"
         mono={true}
       />
-      <span className="min-w-0 truncate">{fileTitle(entry.name)}</span>
+      <span className="min-w-0 truncate">{entry.pasteTitle ?? fileTitle(entry.name)}</span>
     </>
   );
   return (
@@ -2367,10 +2394,11 @@ function FloatingFileToolbar({
             <KindIcon
               name={entry.name}
               contentType={entry.contentType}
+              pasted={Boolean(entry.pasteTitle)}
               className="mt-0.5 size-4.5"
               mono={true}
             />
-            <span className="min-w-0 break-words">{entry.name}</span>
+            <span className="min-w-0 break-words">{entry.pasteTitle ?? entry.name}</span>
           </div>
           <DropdownMenuSeparator />
           <DropdownMenuItem disabled={!blob} onSelect={copyContents}>
@@ -2416,17 +2444,19 @@ function FloatingFileToolbar({
       {timed ? null : (
         <IconButton
           label={t("browser.file.requestEdits")}
+          pressed={canAnnotate ? annotating : undefined}
           // Without a chat to send marks to, stages a prompt naming the file.
           onClick={() =>
             canAnnotate
               ? toggleAnnotating()
               : (requestEdits ?? stageEditsPrompt)(
                   t("browser.file.requestEditsPrompt", { name: entry.name }),
+                  fileOf(download),
                 )
           }
           className={cn(
             PILL,
-            "size-8 rounded-full p-0 text-foreground",
+            "relative size-8 rounded-full p-0 text-foreground",
             annotating && "text-primary hover:text-primary",
           )}
         >
@@ -2435,6 +2465,7 @@ function FloatingFileToolbar({
             strokeWidth={1.75}
             className={ANNOTATE_GLYPH}
           />
+          <UnsentDot tab={tab} annotating={annotating} />
         </IconButton>
       )}
       <span
@@ -2880,7 +2911,7 @@ export const BrowserPanel = memo(function BrowserPanel({
   // Studio's find bar searches the page while focus is in here, or when switched to it.
   useEffect(() => {
     if (!active) return;
-    return registerBrowserFind((node) => sectionRef.current?.contains(node) ?? false);
+    return registerBrowserFind(() => sectionRef.current);
   }, [active]);
   const native = useNativeBrowser((state) => state.enabled);
   useEffect(() => (native ? startNativeViews() : undefined), [native]);
@@ -3049,28 +3080,26 @@ export const BrowserPanel = memo(function BrowserPanel({
           activeEntry?.kind === "file" &&
           annotateTabId === activeTab.id &&
           pageElement ? (
-            // Refreshed bytes are a new document: the marks were on the old one.
             htmlAnnotating ? (
               <WebAnnotateLayer
                 key={`${activeTab.id}:${activeEntry.fileId}:${activeTab.reloadKey}`}
-                tabId={activeTab.id}
+                tab={activeTab}
                 title={activeEntry.name}
                 page={pageElement}
               />
             ) : (
               <AnnotateLayer
                 key={`${activeTab.id}:${activeEntry.fileId}`}
+                tab={activeTab}
                 page={pageElement}
                 fileName={activeEntry.name}
-                zoom={activeTab.zoom}
               />
             )
           ) : null}
           {activeTab && activeEntry && (pageAnnotating === "frame" || pageAnnotating === "native") ? (
-            // A new page, a reload or a replacement starts over: its marks were the last page's.
             <WebAnnotateLayer
               key={`${activeTab.id}:${entryKey(activeEntry)}:${activeTab.reloadKey}:${pageAnnotating}`}
-              tabId={activeTab.id}
+              tab={activeTab}
               title={activeTab.title}
               url={webAddress(activeTab) ?? ""}
               page={pageElement}
@@ -3080,10 +3109,10 @@ export const BrowserPanel = memo(function BrowserPanel({
           {activeTab && activeEntry && pageAnnotating === "dom" && pageElement ? (
             <AnnotateLayer
               key={`${activeTab.id}:${entryKey(activeEntry)}:${activeTab.reloadKey}`}
+              tab={activeTab}
               page={pageElement}
               fileName={tabTitle(activeTab, activeEntry)}
               url={webAddress(activeTab) ?? undefined}
-              zoom={activeTab.zoom}
             />
           ) : null}
         </div>
