@@ -5482,6 +5482,13 @@ export const fa = {
       targetFormat: "قالب هدف",
       targetFormatTooltip:
         "قالب دادهٔ آموزشی شما. تشخیص خودکار برای بیشتر مجموعه‌داده‌ها کار می‌کند.",
+      chatTemplate: "قالب گفتگو",
+      chatTemplateTooltip:
+        "قالب Jinja اختیاری برای آموزش با قالب گفتگو. برای استفاده از پیش‌فرض مدل یا مجموعه داده خالی بگذارید.",
+      chatTemplateEdit: "ویرایش قالب",
+      chatTemplateCustom: "قالب سفارشی",
+      chatTemplateEditorDescription:
+        "قالب گفتگوی استفاده‌شده برای قالب‌بندی این اجرای آموزش را جایگزین می‌کند. ذخیره یک قالب خالی یا یکسان با پیش‌فرض مدل، جایگزینی را پاک می‌کند.",
       streamingInfoAriaLabel: "اطلاعات جریان‌دهی مجموعه‌داده",
       streaming: {
         label: "فعال کردن جریان‌دهی",

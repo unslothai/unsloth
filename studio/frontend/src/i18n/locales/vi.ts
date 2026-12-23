@@ -5497,6 +5497,13 @@ export const vi = {
       targetFormat: "Định dạng đích",
       targetFormatTooltip:
         "Định dạng dữ liệu huấn luyện của bạn. Tự động phát hiện phù hợp với hầu hết các tập dữ liệu.",
+      chatTemplate: "Mẫu trò chuyện",
+      chatTemplateTooltip:
+        "Mẫu Jinja tùy chọn cho huấn luyện định dạng trò chuyện. Để trống để dùng mặc định của mô hình hoặc bộ dữ liệu.",
+      chatTemplateEdit: "Chỉnh sửa mẫu",
+      chatTemplateCustom: "Mẫu tùy chỉnh",
+      chatTemplateEditorDescription:
+        "Ghi đè mẫu trò chuyện dùng để định dạng lần huấn luyện này. Lưu mẫu trống hoặc giống mặc định của mô hình sẽ xóa ghi đè.",
       streamingInfoAriaLabel: "Thông tin truyền trực tuyến tập dữ liệu",
       streaming: {
         label: "Bật truyền trực tuyến",

@@ -5199,6 +5199,13 @@ export const ar = {
       targetFormat: "التنسيق المستهدف",
       targetFormatTooltip:
         "تنسيق بيانات التدريب الخاصة بك. يعمل الاكتشاف التلقائي مع معظم مجموعات البيانات.",
+      chatTemplate: "قالب المحادثة",
+      chatTemplateTooltip:
+        "قالب Jinja اختياري للتدريب بتنسيق المحادثة. اتركه فارغًا لاستخدام الإعداد الافتراضي للنموذج أو مجموعة البيانات.",
+      chatTemplateEdit: "تعديل القالب",
+      chatTemplateCustom: "قالب مخصص",
+      chatTemplateEditorDescription:
+        "تجاوز قالب المحادثة المستخدم لتنسيق تشغيل التدريب هذا. يؤدي حفظ قالب فارغ أو مطابق للإعداد الافتراضي للنموذج إلى مسح التجاوز.",
       streamingInfoAriaLabel: "معلومات بث مجموعة البيانات",
       streaming: {
         label: "تفعيل البث",

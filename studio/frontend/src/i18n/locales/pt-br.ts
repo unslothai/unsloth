@@ -5224,6 +5224,13 @@ export const ptBR = {
       targetFormat: "Formato de Destino",
       targetFormatTooltip:
         "Formato dos seus dados de treinamento. A detecção automática funciona para a maioria dos datasets.",
+      chatTemplate: "Modelo de chat",
+      chatTemplateTooltip:
+        "Modelo Jinja opcional para treinamento em formato de chat. Deixe vazio para usar o padrão do modelo ou do conjunto de dados.",
+      chatTemplateEdit: "Editar modelo",
+      chatTemplateCustom: "Modelo personalizado",
+      chatTemplateEditorDescription:
+        "Substitui o modelo de chat usado para formatar esta execução de treinamento. Salvar um modelo vazio ou igual ao padrão do modelo limpa a substituição.",
       streamingInfoAriaLabel: "Informações sobre o streaming do dataset",
       streaming: {
         label: "Ativar streaming",

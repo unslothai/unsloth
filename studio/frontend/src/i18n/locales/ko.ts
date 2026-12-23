@@ -5170,6 +5170,13 @@ export const ko = {
       targetFormat: "대상 형식",
       targetFormatTooltip:
         "학습 데이터의 형식입니다. 자동 감지는 대부분의 데이터셋에서 작동합니다.",
+      chatTemplate: "채팅 템플릿",
+      chatTemplateTooltip:
+        "채팅 형식 학습을 위한 선택적 Jinja 템플릿입니다. 비워 두면 모델 또는 데이터셋 기본값을 사용합니다.",
+      chatTemplateEdit: "템플릿 편집",
+      chatTemplateCustom: "사용자 지정 템플릿",
+      chatTemplateEditorDescription:
+        "이 학습 실행의 서식에 사용할 채팅 템플릿을 재정의합니다. 빈 템플릿이나 모델 기본값과 동일한 템플릿을 저장하면 재정의가 해제됩니다.",
       streamingInfoAriaLabel: "데이터셋 스트리밍 정보",
       streaming: {
         label: "스트리밍 활성화",

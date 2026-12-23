@@ -5496,6 +5496,13 @@ export const id = {
       targetFormat: "Format Target",
       targetFormatTooltip:
         "Format data pelatihan Anda. Deteksi otomatis berfungsi untuk sebagian besar dataset.",
+      chatTemplate: "Templat chat",
+      chatTemplateTooltip:
+        "Templat Jinja opsional untuk pelatihan format chat. Biarkan kosong untuk menggunakan bawaan model atau dataset.",
+      chatTemplateEdit: "Edit templat",
+      chatTemplateCustom: "Templat kustom",
+      chatTemplateEditorDescription:
+        "Timpa templat chat yang digunakan untuk memformat sesi pelatihan ini. Menyimpan templat kosong atau yang sama dengan bawaan model akan menghapus penimpaan.",
       streamingInfoAriaLabel: "Informasi streaming dataset",
       streaming: {
         label: "Aktifkan streaming",

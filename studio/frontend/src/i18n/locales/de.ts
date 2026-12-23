@@ -5262,6 +5262,13 @@ export const de = {
       targetFormat: "Zielformat",
       targetFormatTooltip:
         "Format Ihrer Trainingsdaten. Die automatische Erkennung funktioniert bei den meisten Datensätzen.",
+      chatTemplate: "Chat-Vorlage",
+      chatTemplateTooltip:
+        "Optionale Jinja-Vorlage für das Training im Chat-Format. Leer lassen, um den Standard des Modells oder Datensatzes zu verwenden.",
+      chatTemplateEdit: "Vorlage bearbeiten",
+      chatTemplateCustom: "Benutzerdefinierte Vorlage",
+      chatTemplateEditorDescription:
+        "Überschreibt die Chat-Vorlage für diesen Trainingslauf. Das Speichern einer leeren Vorlage oder der Modell-Standardvorlage hebt die Überschreibung auf.",
       streamingInfoAriaLabel: "Informationen zum Datensatz-Streaming",
       streaming: {
         label: "Streaming aktivieren",

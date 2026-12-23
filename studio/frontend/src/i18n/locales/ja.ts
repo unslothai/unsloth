@@ -5151,6 +5151,13 @@ export const ja = {
       advanced: "高度な設定",
       targetFormat: "ターゲットフォーマット",
       targetFormatTooltip: "トレーニングデータのフォーマット。ほとんどのデータセットで自動検出が機能します。",
+      chatTemplate: "チャットテンプレート",
+      chatTemplateTooltip:
+        "チャット形式の学習用オプションJinjaテンプレート。空のままにするとモデルまたはデータセットのデフォルトが使用されます。",
+      chatTemplateEdit: "テンプレートを編集",
+      chatTemplateCustom: "カスタムテンプレート",
+      chatTemplateEditorDescription:
+        "この学習実行のフォーマットに使用するチャットテンプレートを上書きします。空またはモデルのデフォルトと同じテンプレートを保存すると上書きが解除されます。",
       streamingInfoAriaLabel: "データセットストリーミングの情報",
       streaming: {
         label: "ストリーミングを有効化",
