@@ -580,11 +580,11 @@ class FileHistory:
         if back and swapped:
             # A file and a folder of one name swapped places: no order of writes is safe for the text.
             goal, back = now, set()
-        # After a failed write, the text it held may survive in another file: existing files are left alone.
+        # After a failed write, its text may survive in another file: existing files are left alone.
         stuck = False
 
         def turn(rel):
-            # Two spellings can be one file (macOS, Windows): the old one goes before the new one comes.
+            # The old spelling goes before the new one comes: they can be one file.
             respelled = goal[rel][0] == "absent" and spelled[rel.casefold()] > 1
             if swapped:
                 return not respelled, rel
@@ -634,7 +634,6 @@ class FileHistory:
             )
 
     def _others_edits(self, chat_id, workdir, first) -> dict:
-        """rel -> [(before, after)]: this chat's next change starts from something it did not leave there."""
         theirs: dict = {}
         left: dict = {}
         steps = self._db.execute(
