@@ -1181,7 +1181,10 @@ def restore(repo: Repo, saved: str) -> dict:
     status = _status(repo)
     gone = _by_folded(path for path, meta in changed.items() if meta[4] == "D")
     moved = _raw_changes(repo, "diff-tree", "-r", f"{saved}^", "HEAD")
-    since = []
+    staged = {}
+    if _ref_exists(repo, f"{saved}^2"):
+        staged = _raw_changes(repo, "diff-tree", "-r", f"{saved}^", f"{saved}^2")
+    since = [path for path in staged if path in moved and path not in changed]
     for path, meta in list(changed.items()):
         if path not in status.files and path not in moved:
             # An ignored file is not in the status.
@@ -1209,10 +1212,9 @@ def restore(repo: Repo, saved: str) -> dict:
             stream.write(data)
         if mode == "100755":
             os.chmod(target, os.stat(target).st_mode | 0o111)
-    if _ref_exists(repo, f"{saved}^2"):
-        now = _staged(repo)
-        staged = _raw_changes(repo, "diff-tree", "-r", f"{saved}^", f"{saved}^2")
-        entries = [f"{m[1]} {m[3]}\t{path}" for path, m in staged.items() if path not in now]
+    if staged:
+        kept = {*_staged(repo), *moved}
+        entries = [f"{m[1]} {m[3]}\t{path}" for path, m in staged.items() if path not in kept]
         if entries:
             _set_entries(repo, entries)
     return {"files": len(changed)}

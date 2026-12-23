@@ -522,6 +522,13 @@ def test_a_discard_leaves_what_stands_in_a_files_way(repo):
 def test_undoing_a_discard_only_changes_files_that_have_not_moved_on(repo):
     repo.git("switch", "-qc", "topic")
     repo.save("Topic", a_txt = "topic\n", t_txt = "1\n")
+    repo.write({"a.txt": "staged\n"})
+    repo.git("add", "a.txt")
+    repo.write({"a.txt": "topic\n"})
+    saved = repo.discard()["saved"]
+    repo.switch("main")
+    assert refused("changed", repo.restore, saved) == ["a.txt"] and repo.dirty == ""
+    repo.switch("topic")
     repo.write({"a.txt": "edited\n", "t.txt": "edited\n"})
     saved = repo.discard()["saved"]
     repo.switch("main")
