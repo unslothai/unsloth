@@ -636,6 +636,8 @@ function loadFraction(p: VideoLoadProgress): number | null {
   return Math.min(1, p.downloaded_bytes / p.expected_bytes);
 }
 
+const LOAD_BUTTON_CLASS = "!h-[calc(34px*var(--ui-space-scale,1))] rounded-full text-xs";
+
 function loadStatus(p: VideoLoadProgress) {
   if (p.phase === "saving_chat_context") {
     return {
@@ -4214,6 +4216,7 @@ function VideoGenerator({
     if (request) handleDeployVideoAdapter(request);
   }, [active, deployRequest, handleDeployVideoAdapter]);
 
+  const [stoppingLoad, setStoppingLoad] = useState(false);
   // True only when the backend accepted the unload.
   const handleUnload = useCallback((): Promise<boolean> => {
     if (pendingUnload.current) return pendingUnload.current;
@@ -4244,6 +4247,7 @@ function VideoGenerator({
     };
     pendingUnload.current = unload().finally(() => {
       pendingUnload.current = null;
+      setStoppingLoad(false);
       // A restore during the wait set "loading" deliberately; keep its Cancel controls.
       setBusy((prev) => (prev === "unloading" ? null : prev));
     });
@@ -4253,14 +4257,11 @@ function VideoGenerator({
   const ejecting = useRef(false);
   const handleEject = useCallback(() => ejectWithToast(ejecting, handleUnload), [handleUnload]);
 
-  const [stoppingLoad, setStoppingLoad] = useState(false);
   // Cancelling a load IS the unload; only cache remains, so reloading resumes.
   const handleCancelLoad = useCallback(async () => {
     const wasLoading = busy === "loading";
     setStoppingLoad(true);
-    const stopped = await handleUnload();
-    setStoppingLoad(false);
-    if (stopped) {
+    if (await handleUnload()) {
       toast.info("Stopped loading the model", {
         description: "Anything already downloaded stays cached, so loading it again resumes.",
       });
@@ -4827,7 +4828,7 @@ function VideoGenerator({
                 variant="outline"
                 size="sm"
                 disabled={true}
-                className="!h-[calc(34px*var(--ui-space-scale,1))] rounded-full text-xs"
+                className={LOAD_BUTTON_CLASS}
               >
                 Stopping load…
               </Button>
@@ -4840,7 +4841,7 @@ function VideoGenerator({
                     variant="outline"
                     size="sm"
                     aria-label="Cancel load"
-                    className="!h-[calc(34px*var(--ui-space-scale,1))] rounded-full text-xs"
+                    className={LOAD_BUTTON_CLASS}
                     onClick={() => void handleCancelLoad()}
                   >
                     Cancel load
