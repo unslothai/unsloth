@@ -30,7 +30,6 @@ from core.inference.video_families import _FAMILIES  # noqa: E402
 GB = 1_000_000_000
 GIB = 1024
 H3 = {"model_path": "MiniMaxAI/MiniMax-H3", "model_kind": "pipeline"}
-H3_FAMILY = next(f for f in _FAMILIES if f.name == "minimax-h3")
 HOSTED_INT8 = next(f for f in _FAMILIES if getattr(f, "native_offload_from_hosted_int8", False))
 HUNYUAN = next(f for f in _FAMILIES if f.name == "hunyuanvideo-1.5")
 CARD = DiffusionDeviceTarget(
@@ -64,12 +63,10 @@ def pc(monkeypatch):
     from utils import host_memory
 
     state = types.SimpleNamespace(
-        free = 19.0, mode = "off", private = {}, chat = None, image = None, video = None, locked = 0, idle = 0
+        free = 19.0, mode = "off", private = {}, chat = None, image = None, video = None, idle = 0
     )
     state.evicted = []
     for name in ("UNSLOTH_H3_PRELOAD_HOST_RAM_CHECK", "UNSLOTH_H3_HOST_RELEASED_FLOOR"):
-        monkeypatch.delenv(name, raising = False)
-    for name in ("PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF"):
         monkeypatch.delenv(name, raising = False)
     patch = monkeypatch.setattr
     memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", 23 * GIB, 24 * GIB)
@@ -88,11 +85,7 @@ def pc(monkeypatch):
     patch(psutil, "virtual_memory", ram)
     patch(vmh3, "_proc_status_kb", lambda _f: {"RssAnon": 500_000, "RssShmem": 0})
     patch(dm, "_torch_is_rocm", lambda _t: False)
-    patch(dm, "_is_wsl2", lambda: False)
     patch(dm, "_idle_pinned_pool_mib", lambda: state.idle * GIB)
-    patch(torch.cuda, "is_initialized", lambda: True)
-    stats = lambda: {"allocated_bytes.current": state.locked << 30}
-    patch(torch.cuda, "host_memory_stats", stats, raising = False)
 
     def engine(owner):
         pipe = state.image if owner == arb.DIFFUSION else state.video
@@ -238,33 +231,13 @@ def test_another_accounts_generation_is_never_cut_off(pc, client, monkeypatch):
     assert status == 409 and not pc.evicted
 
 
-def test_page_locked_ram_counts_once_and_never_beside_an_image_model_that_may_stay(pc, monkeypatch):
-    back = residency.outgoing_unlisted_host_bytes
-    pc.locked, pc.idle = 9, 1
-    assert back() == (0, 0)  # nothing loaded: nobody's to give back
-    _image(pc, _pipe(8))  # 8 GiB of weights and the 1 GiB pool
-    assert back() == (0, 9 << 30)
-    v.assert_video_precision_available(H3_FAMILY, model_kind = "pipeline")
-    pc.locked = 3  # the other 6 are ordinary RAM of this process, already in its RSS
-    assert back() == (0, 3 << 30)
-    pc.locked = 40  # more than the image model holds: not its own
-    assert back() == (0, 9 << 30)
-    arb._residents[arb.VIDEO] = None
-    pc.video = _pipe(2)
-    assert back() == (0, 11 << 30)  # the shared pool once
-    pc.mode = "fit"
-    assert back() == (0, 0)
-    arb._residents.pop(arb.DIFFUSION)
-    arb._owner = arb.VIDEO
-    assert back() == (0, 3 << 30)  # only the video model is sure to go
-    monkeypatch.setenv("PYTORCH_CUDA_ALLOC_CONF", "pinned_use_cuda_host_register:True")
-    assert back() == (0, 0)
-    monkeypatch.delenv("PYTORCH_CUDA_ALLOC_CONF")
-    monkeypatch.setattr(dm, "_is_wsl2", lambda: True)
-    assert back() == (0, 0)
+def test_an_image_models_own_ram_is_not_counted_twice(pc):
+    # Page-locked or not, it is in this process's RSS, which the check adds anyway.
+    _image(pc, _pipe(8))
+    assert residency.outgoing_server_host_bytes() == 0
 
 
-def test_a_container_limit_is_not_promised_page_locked_ram(pc, monkeypatch):
+def test_a_container_limit_caps_what_comes_back(pc, monkeypatch):
     from utils import host_memory
 
     monkeypatch.setattr(host_memory, "cgroup_headroom_mib", lambda _b: 10 * GIB)
@@ -272,8 +245,8 @@ def test_a_container_limit_is_not_promised_page_locked_ram(pc, monkeypatch):
     pc.free = 60.0
     own = 500_000 * 1024
     assert vmh3.h3_host_capacity_bytes() == (10 << 30) + own
-    assert vmh3.h3_host_capacity_bytes((4 << 30, 9 << 30)) == (14 << 30) + own
-    assert vmh3.h3_host_capacity_bytes((90 << 30, 0)) == 30 << 30
+    assert vmh3.h3_host_capacity_bytes(4 << 30) == (14 << 30) + own
+    assert vmh3.h3_host_capacity_bytes(90 << 30) == 30 << 30
 
 
 def test_every_server_that_ends_counts_once(pc):
@@ -282,9 +255,9 @@ def test_every_server_that_ends_counts_once(pc):
     model_slots.slots.append(types.SimpleNamespace(llama = _server(78), orchestrator = _server(77)))
     pc.video = _pipe(0, _unsloth_ltx25_encoder = _server(79))
     vmh3._LIVE_SLOTS.append(types.SimpleNamespace(_server = _server(80)))
-    assert residency.outgoing_unlisted_host_bytes()[0] == 14 << 30
+    assert residency.outgoing_server_host_bytes() == 14 << 30
     pc.mode = "fit"
-    assert residency.outgoing_unlisted_host_bytes()[0] == 9 << 30
+    assert residency.outgoing_server_host_bytes() == 9 << 30
 
 
 def _planned(monkeypatch, fam, *, quant, scheme):

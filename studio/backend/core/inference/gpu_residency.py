@@ -178,20 +178,16 @@ def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> in
         return 0
 
 
-def outgoing_unlisted_host_bytes() -> tuple[int, int]:
-    """(server processes', page-locked) bytes a video load gives back first and this process's RSS does not show.
-    Several models at a time: only the loaded video model is sure to go. Never raises."""
+def outgoing_server_host_bytes() -> int:
+    """Bytes a video load gives back first that this process's RSS does not show: its server processes'. Several models
+    at a time: only the loaded video model is sure to go. Never raises. Page-locked RAM of an image model is not
+    added: it is in this process's RSS (RssShmem, measured on an RTX 3090) already."""
     alone = current_policy() == "off"
     try:
-        held = arb.residents()
-        servers = server_host_mib({arb.VIDEO, *(held if alone else ())})
-        # One count for all of torch's page-locked RAM: nothing of it is promised while an image model may stay.
-        going = MEDIA_OWNERS if alone or arb.DIFFUSION not in held else ()
-        locked = _page_locked_mib([_media_pipe(kind) for kind in going if kind in held])
-        return servers << 20, locked << 20
+        return server_host_mib({arb.VIDEO, *(arb.residents() if alone else ())}) << 20
     except Exception as exc:  # noqa: BLE001 - unsized: judge with what is free now, as before
         logger.debug("gpu_residency: could not size the outgoing models' RAM: %s", exc)
-        return 0, 0
+        return 0
 
 
 def _media_pipe(owner: str) -> Any:
@@ -217,32 +213,6 @@ def server_host_mib(owners: Iterable[str], *, idle_h3: bool = False) -> int:
         for slot in list(getattr(slots, "slots", ())):
             servers += [slot.llama, slot.orchestrator]
     return sum(map(_private_host_mib, {_server_pid(s) or 0: s for s in servers}.values()))
-
-
-def _page_locked_mib(pipes: Iterable[Any]) -> int:
-    """MiB of driver RAM (``cudaHostAlloc``: in no process's RSS) the ``pipes`` hold, by torch's own count."""
-    torch = sys.modules.get("torch")
-    pipes = [pipe for pipe in pipes if pipe is not None]
-    if not pipes or torch is None or not sys.platform.startswith("linux"):
-        return 0
-    from core.inference.diffusion_memory import (
-        _idle_pinned_pool_mib,
-        _is_wsl2,
-        pipeline_host_mib,
-    )
-
-    alloc_conf = "".join(os.environ.get(f"PYTORCH_{k}ALLOC_CONF", "") for k in ("", "CUDA_"))
-    # Both keep the pages in this process's RSS, or may: counted there already.
-    if "pinned_use_cuda_host_register:true" in alloc_conf.lower().replace(" ", "") or _is_wsl2():
-        return 0
-    if not torch.cuda.is_initialized():
-        return 0
-    try:
-        locked = int(torch.cuda.host_memory_stats()["allocated_bytes.current"]) >> 20
-    except Exception:  # noqa: BLE001 - a torch without these stats
-        return 0
-    idle = _idle_pinned_pool_mib()
-    return min(locked, idle + sum(pipeline_host_mib(pipe) - idle for pipe in pipes))
 
 
 def _server_pid(server: Any) -> Optional[int]:

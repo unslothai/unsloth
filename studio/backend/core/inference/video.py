@@ -843,9 +843,9 @@ def assert_video_precision_available(
                 if _h3_unified_pool_holds_whole_set(fam, target, **request):
                     shortfall = _h3_preload_host_shortfall(target, whole_set_resident = True)
                 elif released_gb := _h3_load_released_gb(fam, target, **request):
-                    from .gpu_residency import outgoing_unlisted_host_bytes
+                    from .gpu_residency import outgoing_server_host_bytes
                     shortfall = _h3_preload_host_shortfall(
-                        target, released_gb = released_gb, outgoing = outgoing_unlisted_host_bytes()
+                        target, released_gb = released_gb, outgoing_bytes = outgoing_server_host_bytes()
                     )
         if shortfall is not None:
             logger.error("video.h3_host_ram: refusing load: %s", shortfall)
