@@ -156,6 +156,7 @@ def _hosted_dit():
     with torch.no_grad():
         for param in model.parameters():
             param.normal_(0, 0.05)
+        model.time_embedder.table.normal_(0, 0.05)  # a buffer the hosted file fills
         for name, module in model.named_modules():
             if (
                 not isinstance(module, torch.nn.Linear)
@@ -280,3 +281,52 @@ def test_the_download_plan_prices_what_the_load_fetches(
     if not downloaded:
         monkeypatch.setattr(huggingface_hub.HfApi, "parse_safetensors_file_metadata", offline)
         assert plan(fam, "int8", [("me/style", 0.8)], "tok") is None
+
+
+@needs_torchao
+def test_a_lora_renders_the_same_with_the_text_encoder_on_a_second_card(
+    tmp_path, tmp_path_factory, monkeypatch
+):
+    """The LoRA is in the DiT's weights before anything is placed, so the encoder's card does not matter to it."""
+    import test_h3_image_encoder_card as cards
+
+    rel, te = cards.release.__wrapped__(tmp_path_factory)
+    path = _studio(tmp_path / "x.safetensors")
+
+    def hosted(*_a, **_k):
+        dit, _dense = _hosted_dit()  # seeded: the same weights for every load
+        with torch.no_grad():
+            for (
+                param
+            ) in dit.parameters():  # as the hosted loader leaves the layers it does not quantize
+                if type(param.data) is torch.Tensor:
+                    param.data = param.data.to(torch.bfloat16)
+        return dit
+
+    real_load, real_files = h3i.load_minimax_h3_image_pipeline, h3i._hub_files
+    monkeypatch.setenv(h3i.ALLOW_ANY_DEVICE_ENV, "1")
+    monkeypatch.setenv(h3i.H3_IMAGE_PRELOCK_STAGE_ENV, "0")
+    monkeypatch.setattr(h3i, "resolve_dit_scheme", lambda *_a, **_k: ("int8", "auto: int8"))
+    monkeypatch.setattr(h3i, "_hub_files", lambda _r, p, **kw: real_files(str(rel), p, **kw))
+    monkeypatch.setattr(h3i, "load_hosted_prequant_transformer", hosted)
+
+    def latents(card, loras):
+        with monkeypatch.context() as m:
+            m.setattr(
+                h3i,
+                "load_minimax_h3_image_pipeline",
+                lambda _rel, **kw: real_load(
+                    h3i.H3_IMAGE_BASE_REPO, dtype = torch.bfloat16, loras = loras, **kw
+                ),
+            )
+            pipe, built = cards._load((rel, te.to(torch.bfloat16)), m, card = card)
+            assert pipe._unsloth_h3_plan.te_card == (1 if card else None)
+            assert pipe._unsloth_h3_lora_layers == (4 if loras else 0)
+            out = [cards._latents(pipe, p) for p in ("a red bicycle", "two cats")]
+            assert len(built) == (1 if card else 2)
+            pipe.release()
+        return out
+
+    one, two = latents(False, [(path, 0.5)]), latents(True, [(path, 0.5)])
+    assert all(torch.isfinite(a).all() and torch.equal(a, b) for a, b in zip(one, two))
+    assert not torch.equal(two[0], latents(True, [])[0])
