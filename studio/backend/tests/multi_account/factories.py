@@ -81,10 +81,14 @@ def seed_project_files(account) -> dict[str, str]:
     # Only this repository's own settings, whatever Git setup the machine has.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL = os.devnull, GIT_CONFIG_NOSYSTEM = "1")
-    identity = ["-c", "user.name=matrix", "-c", "user.email=matrix@example.invalid"]
+    # A commit otherwise starts maintenance in the background, whose lock file races the snapshots.
+    config = ["-c", "maintenance.auto=false", "-c", "user.name=matrix"]
+    config += ["-c", "user.email=matrix@example.invalid"]
     notes.write_text("before\n", encoding = "utf-8")
-    for args in (["init", "-q"], ["add", "notes.txt"], [*identity, "commit", "-q", "-m", "seed"]):
-        subprocess.run(["git", *args], cwd = sandbox, env = env, check = True, capture_output = True)
+    for args in (["init", "-q"], ["add", "notes.txt"], ["commit", "-q", "-m", "seed"]):
+        subprocess.run(
+            ["git", *config, *args], cwd = sandbox, env = env, check = True, capture_output = True
+        )
     notes.write_text(f"{SENTINEL}\n", encoding = "utf-8")
     return params
 
