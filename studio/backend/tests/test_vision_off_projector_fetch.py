@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vision off fetches no image projector on a Hub load, and a companion fetch shows its progress (#25055).
-
-The real companion lookups run on a fake Hub cache; only the listing, the header range read, the
-transfer and the llama-server spawn are stand-ins."""
+"""#25055, on a fake Hub cache: only the listing, header read, transfer and llama-server spawn are stand-ins."""
 
 from __future__ import annotations
 
@@ -113,8 +110,6 @@ def _load(
 
 @pytest.mark.parametrize("before", [None, "vision on, roomy", "vision off"])
 def test_cached_projector_vision_off_fetches_no_smaller_one(tmp_path, monkeypatch, before):
-    """The report: a cached F16, a card near its limit, Vision off. First load, a reload after the
-    switch, and a second load of the same intent."""
     backend, model, transferred, _ = _hub(tmp_path, monkeypatch, declares = IMAGE, cached = True)
     if before:
         tight = backend._get_gpu_free_memory
@@ -133,7 +128,6 @@ def test_cached_projector_vision_off_fetches_no_smaller_one(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("declares", [IMAGE, BOTH])
 def test_uncached_image_projector_is_not_fetched_with_vision_off(tmp_path, monkeypatch, declares):
-    """Nothing cached (an API load of a plain quant): the header decides, not a 1 GB transfer."""
     backend, model, transferred, probed = _hub(
         tmp_path, monkeypatch, declares = declares, cached = False, memory = ROOMY
     )
@@ -142,13 +136,11 @@ def test_uncached_image_projector_is_not_fetched_with_vision_off(tmp_path, monke
 
     assert (transferred, probed) == ([], [F16])
     assert "--mmproj" not in cmd
-    # The model still has a projector, so the UI keeps pointing at the Vision switch.
     assert backend._vision_disabled_by_user is True
 
 
 @pytest.mark.parametrize("declares,header", [(AUDIO, True), (AUDIO, False), (IMAGE, False)])
 def test_audio_or_unreadable_projector_is_still_fetched(tmp_path, monkeypatch, declares, header):
-    """An audio encoder keeps working with Vision off; a failed probe never costs it."""
     backend, model, transferred, _ = _hub(
         tmp_path, monkeypatch, declares = declares, cached = False, memory = ROOMY, header = header
     )
@@ -175,8 +167,6 @@ def test_vision_on_is_unchanged(tmp_path, monkeypatch):
 
 
 def test_load_progress_reports_a_companion_download(tmp_path, monkeypatch):
-    """Vision on and a smaller projector needed: the load shows the transfer, also while the
-    previous model is still up and healthy."""
     backend, model, _, _ = _hub(tmp_path, monkeypatch, declares = IMAGE, cached = True)
     key, size, seen = "b" * 64, 1_000_000, []
     blobs = model.parents[2] / "blobs"
@@ -211,7 +201,6 @@ def test_load_progress_reports_a_companion_download(tmp_path, monkeypatch):
             "file": Q4,
         }
     ]
-    # A failed fetch does not leave the bar up.
     assert (backend.load_progress() or {}).get("phase") != "downloading"
 
 

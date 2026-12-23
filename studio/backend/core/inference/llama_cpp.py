@@ -17095,8 +17095,7 @@ def _companion_repo_files(hf_repo: str, hf_token: Optional[str]) -> list[str]:
 
 
 def _remote_mmproj_is_image(hf_repo: str, filename: str, hf_token: Optional[str]) -> bool:
-    """Whether a projector not on disk declares an image encoder, from one header range read.
-    False when the header cannot be read, so an audio encoder is never lost to a failed probe."""
+    """Read from the remote header; an unreadable one is False, so a failed probe never costs an audio encoder."""
     try:
         from core.inference.diffusion_compat import _read_gguf_header
         from utils.models.gguf_metadata import read_mmproj_vision_capability
@@ -17115,8 +17114,6 @@ def _remote_mmproj_is_image(hf_repo: str, filename: str, hf_token: Optional[str]
 
 
 class _CompanionDownload:
-    """Byte progress of one companion fetch, for ``load_progress``; best-effort throughout."""
-
     def __init__(
         self, hf_repo: str, names: list[str], hf_token: Optional[str], cache_dir: str
     ) -> None:
@@ -18822,7 +18819,7 @@ class LlamaCppBackend:
                 "fraction": float,     # bytes_loaded / bytes_total, 0..1
             }
         """
-        # First: a companion is fetched before the launch, while the previous model may still be up.
+        # First: the previous model may still be up while a companion downloads.
         fetching = getattr(self, "_companion_download", None)
         if fetching is not None:
             return fetching.progress()
@@ -40391,8 +40388,7 @@ class LlamaCppBackend:
                                 near_path = model_path,
                             )
                             self._launch_ple = (model_path, engram_path)
-                        # Vision off skips only a projector that declares an image encoder: an mmproj
-                        # may be an audio encoder instead.
+                        # Vision off still fetches an audio-only mmproj.
                         if (
                             is_vision
                             and not mmproj_path
@@ -40465,7 +40461,6 @@ class LlamaCppBackend:
                                     near_path = model_path,
                                     binary = binary,
                                 )
-                        # Skip variants the Vision switch would drop, but keep audio-only encoders.
                         _can_fetch_mmproj_sibling = bool(
                             is_vision
                             and mmproj_path
@@ -40514,7 +40509,6 @@ class LlamaCppBackend:
                             except Exception as exc:  # noqa: BLE001 - optional companion
                                 logger.debug("Smaller projector fetch failed: %s", exc)
                                 _mmproj_small_fetched = None
-                        # Q8_0 projector for the drafter-floor plan.
                         if (
                             _can_fetch_mmproj_sibling
                             and _mm_drafter_floor_fetch

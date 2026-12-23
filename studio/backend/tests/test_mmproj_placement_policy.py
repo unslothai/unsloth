@@ -219,7 +219,6 @@ def test_vision_switched_off_loads_no_projector_anywhere(tmp_path, monkeypatch):
     ],
 )
 def test_hub_projector_prefetch(tmp_path, monkeypatch, vision_off, capabilities, drafter, expected):
-    """Only fetch smaller variants of a projector the Vision switch will keep."""
     monkeypatch.setenv("UNSLOTH_MMPROJ_SMALL_SIBLING", "1")
     monkeypatch.setenv("UNSLOTH_MMPROJ_DRAFTER_FLOOR", "q8")
     monkeypatch.setattr(_meta, "mmproj_capabilities", lambda _path: capabilities)

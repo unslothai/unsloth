@@ -3527,7 +3527,6 @@ export function useChatModelRuntime() {
           prog: Awaited<ReturnType<typeof getLoadProgress>>,
         ): boolean => {
           if (prog.phase !== "downloading") return false;
-          // A projector or drafter this load fetches itself: shown even when its size is unknown.
           const file = prog.file || null;
           if (prog.bytes_total <= 0 && !file) return false;
           hasShownProgress = true;
@@ -3603,7 +3602,7 @@ export function useChatModelRuntime() {
           try {
             const prog = await getLoadProgress();
             if (abortCtrl.signal.aborted || !loadingModelRef.current) return;
-            // The launch is planned next, with nothing to report: do not leave the download bar up.
+            // Planning the launch reports nothing, so the download bar would stay up.
             if (shownDownloadFile && prog?.phase !== "downloading") {
               shownDownloadFile = null;
               showStarting("Download complete. Loading the model into memory.");
@@ -3614,7 +3613,7 @@ export function useChatModelRuntime() {
               showLoadWarning(prog.warning, "Loading with a warning");
             }
             if (!prog || prog.phase == null) return;
-            // Keep polling: on a reload this can be the previous model, still up while the load downloads.
+            // On a reload this can be the previous model: keep polling.
             if (prog.phase === "ready") return;
             if (showEngineDownload(prog)) return;
             if ((managedLoad || engineSwitched || engineLoad) && prog.bytes_total <= 0) {
