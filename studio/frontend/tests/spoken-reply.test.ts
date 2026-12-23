@@ -41,13 +41,19 @@ async function read(content: { type: string; text?: string }[], speaker?: never)
   return { player, said };
 }
 
-test("where chat hears clips, only a turn with no tools, image, video or stop strings is spoken directly", () => {
+test("where chat hears clips, only a turn with one clip and no tools, image, video or stop strings is spoken directly", () => {
   const turn = { model: "lfm3", messages: [], stream: true, audio_base64: "UklGRg==" } as never as Parameters<
     typeof canSpeakReplyDirectly
   >[0];
   assert.equal(canSpeakReplyDirectly(turn, true), true);
   assert.equal(canSpeakReplyDirectly({ ...turn, enable_tools: false, stop: [] }, true), true);
-  for (const extra of [{ enable_tools: true }, { stop: ["\nUser:"] }, { image_base64: "x" }, { video_base64: "x" }]) {
+  for (const extra of [
+    { enable_tools: true },
+    { stop: ["\nUser:"] },
+    { extra_audio_base64: ["x"] },
+    { image_base64: "x" },
+    { video_base64: "x" },
+  ]) {
     assert.equal(canSpeakReplyDirectly({ ...turn, ...extra }, true), false, JSON.stringify(extra));
   }
 });
