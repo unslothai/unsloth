@@ -2611,6 +2611,11 @@ export const pl = {
         audioUploadFailed: "Nie udało się przetranskrybować nagrania.",
         audioUploadCancel: "Anuluj transkrypcję",
         audioUploadTranscribing: "Transkrybowanie dźwięku…",
+        recordingTranscribe: "Transkrybuj nagranie",
+        recordingDescription: "{file} zostanie zamieniony na tekst na Twoim serwerze Unsloth i dołączony do wiadomości. Długie nagrania mogą zająć kilka minut. Transkrypcja zostanie też zapisana na stronie Audio.",
+        recordingPercent: "Transkrypcja {percent}%",
+        recordingPercentLeft: "Transkrypcja {percent}%, pozostało około {minutes} min",
+        recordingStopped: "Transkrypcja została zatrzymana, ponieważ zmieniono czat.",
         sectionTitle: "Dyktowanie",
         micTargetLabel: "Przycisk mikrofonu",
         micTargetAsr: "Transkrybuj za pomocą ASR",
@@ -4168,9 +4173,11 @@ export const pl = {
         description:
           "Używaj załadowanego modelu w aplikacji Claude Desktop. Połączenie uruchamia Claude ponownie.",
         disconnect: "Rozłącz",
+        open: "Otwórz",
         quitBody:
           "Aby przełączyć, musi zostać zamknięty. Wszystko, czego nie wysłano, zostanie utracone.",
         quitTitle: "Claude Desktop jest otwarty",
+        stateChanged: "Połączenie się zmieniło. Spróbuj ponownie.",
       },
       dryRun: {
         title: "Podgląd bez uruchamiania",
@@ -4344,6 +4351,10 @@ export const pl = {
       turnNavigationDescription: "Pokazuje Twoje wiadomości jako pasek przy lewej krawędzi długich czatów. Najedź, aby zobaczyć podgląd tury, kliknij, aby do niej przejść, i dodaj zakładkę, aby łatwo ją znaleźć.",
       composerPosition: "Położenie pola wiadomości",
       composerPositionDescription: "Gdzie znajduje się pole wiadomości po rozpoczęciu nowego czatu, od góry strony aż do dołu.",
+      temporaryByDefault: "Rozpoczynaj nowe czaty jako tymczasowe",
+      temporaryByDefaultDescription: "Nowe czaty nie trafiają do historii, dopóki ich nie zapiszesz.",
+      temporaryByDefaultHint:
+        "Dotyczy opcji Nowy czat i otwarcia Unsloth. Czaty w projekcie lub sekcji paska bocznego oraz czaty z postacią nadal są zapisywane. Dla jednego czatu wyłączysz to przyciskiem czatu tymczasowego u góry.",
       projectAttachments: "Udostępniaj pliki w całym projekcie",
       projectAttachmentsDescription:
         "Udostępniaj nowe załączniki czatu wszystkim czatom w projekcie.",
@@ -4805,6 +4816,10 @@ export const pl = {
       accessFullHint: "Może korzystać z całego API Unsloth, w tym wczytywać, pobierać i usuwać modele",
       accessInferenceHint: "Może rozmawiać z wczytanymi modelami i je wyświetlać, ale nie może wczytywać, zwalniać ani pobierać modeli ani zmieniać ustawień",
       accessInferenceBadge: "Inferencja",
+      accessSwitchAllow: "Zezwól na przełączanie modeli",
+      accessSwitchHint: "Może też wczytać inny pobrany model, gdy żądanie go wskaże, o ile opcja „Przełączaj model według żądania” jest włączona",
+      accessSwitchStop: "Zablokuj przełączanie modeli",
+      accessSwitchBadge: "Inferencja + przełączanie",
       accessError: "Nie udało się zmienić dostępu tego klucza",
       createTokenHint: "Utwórz token o nazwie „{name}”",
       defaultTokenName: "Nowy token {n}",

@@ -2410,6 +2410,11 @@ export const zhCN = {
         audioUploadFailed: "无法转写该录音。",
         audioUploadCancel: "取消转录",
         audioUploadTranscribing: "正在转录音频…",
+        recordingTranscribe: "转录录音",
+        recordingDescription: "{file} 将在您的 Unsloth 服务器上转换为文本并附加到消息中。较长的录音可能需要几分钟。转录文本也会保存在音频页面。",
+        recordingPercent: "正在转录 {percent}%",
+        recordingPercentLeft: "正在转录 {percent}%，约剩 {minutes} 分钟",
+        recordingStopped: "由于您切换了聊天，转录已停止。",
         sectionTitle: "语音输入",
         micTargetLabel: "麦克风按钮",
         micTargetAsr: "使用 ASR 转写",
@@ -3843,9 +3848,11 @@ export const zhCN = {
         description:
           "在 Claude Desktop 应用中使用已加载的模型。连接时会重启 Claude。",
         disconnect: "断开连接",
+        open: "打开",
         quitBody:
           "切换前需要退出它。尚未发送的内容将会丢失。",
         quitTitle: "Claude Desktop 已打开",
+        stateChanged: "连接状态已更改。请重试。",
       },
       dryRun: {
         title: "仅预览，不启动",
@@ -4000,6 +4007,10 @@ export const zhCN = {
       turnNavigationDescription: "在长对话的左边缘以导轨形式显示你的消息。悬停可预览某一轮，点击可跳转，并可加书签以便再次找到。",
       composerPosition: "输入框位置",
       composerPositionDescription: "新聊天时输入框的位置，可从页面顶部调到底部。",
+      temporaryByDefault: "新聊天默认为临时聊天",
+      temporaryByDefaultDescription: "新聊天在你保存之前不会进入历史记录。",
+      temporaryByDefaultHint:
+        "适用于“新聊天”以及打开 Unsloth 时。项目或侧边栏分组中的聊天，以及与角色的聊天，仍会保存。可用顶部的临时聊天按钮为单个聊天关闭。",
       projectAttachments: "在项目内共享文件",
       projectAttachmentsDescription:
         "让项目内的所有聊天都能使用新添加的聊天附件。",
@@ -4494,6 +4505,10 @@ export const zhCN = {
       accessFullHint: "可以使用整个 Unsloth API，包括加载、下载和删除模型",
       accessInferenceHint: "可以与已加载的模型对话并列出它们，但不能加载、卸载或下载模型，也不能更改设置",
       accessInferenceBadge: "推理",
+      accessSwitchAllow: "允许切换模型",
+      accessSwitchHint: "开启“按请求切换模型”时，还可以加载请求中指定的其他已下载模型",
+      accessSwitchStop: "停止切换模型",
+      accessSwitchBadge: "推理 + 切换",
       accessError: "无法更改此密钥的访问权限",
       createTokenHint: "创建名为“{name}”的 Token",
       defaultTokenName: "新 token {n}",
