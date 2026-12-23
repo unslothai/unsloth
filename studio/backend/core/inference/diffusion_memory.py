@@ -2670,7 +2670,8 @@ def _idle_pinned_pool_mib() -> int:
 
         if not torch.cuda.is_initialized():
             return 0
-        stats = torch.cuda.host_memory_stats()  # torch 2.9+
+        # exact on torch 2.13+; 2.10 to 2.12 leave released blocks in active_bytes (credits less), older has no such key
+        stats = torch.cuda.host_memory_stats()
         idle = int(stats["allocated_bytes.current"]) - int(stats["active_bytes.current"])
         return max(0, idle) >> 20
     except Exception:  # noqa: BLE001 - unreadable: credit nothing
