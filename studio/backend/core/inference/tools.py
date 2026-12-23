@@ -24374,7 +24374,7 @@ def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
     return candidate + envelope, True
 
 
-# Parsing this much takes a few milliseconds.
+# Parsing this much takes about 50 ms, an ordinary file one or two.
 _SYNTAX_CHECK_MAX_BYTES = 256 * 1024
 _MAX_SYNTAX_CHECKS = 3
 
@@ -24384,7 +24384,7 @@ def _with_syntax_error(result: str, name: str, source: "str | bytes") -> str:
     if not name.endswith(".py") or len(source) > _SYNTAX_CHECK_MAX_BYTES:
         return result
     try:
-        ast.parse(source)
+        ast.parse(source, name)
         return result
     except SyntaxError as exc:
         note = f"{name} has a syntax error now and will not run: line {exc.lineno}: {exc.msg}"
