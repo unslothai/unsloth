@@ -5700,7 +5700,10 @@ _SPILL_EDGE_RESERVE_MIB = 128
 
 
 def _spill_edge_keeps_context(early: _one_card.Plan, plan: _one_card.Plan) -> bool:
-    """Whether ``early`` keeps ``plan``'s context; a drafter only ``early`` has may take _MTP_SLOT_CTX_TRIM of it."""
+    """Whether ``early`` keeps ``plan``'s context; a drafter only ``early`` has may take _MTP_SLOT_CTX_TRIM of it.
+    ``plan`` never costs a slot: on two cards that context also moved experts off the GPUs, with no expert cache."""
+    if plan.slots < early.slots:
+        return True
     trim = _MTP_SLOT_CTX_TRIM if early.drafter and not plan.drafter else 0.0
     return early.ctx >= plan.ctx * (1 - trim)
 

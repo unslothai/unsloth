@@ -118,6 +118,16 @@ def test_only_a_new_drafter_may_take_context(early, plan, keeps):
     assert lc._spill_edge_keeps_context(early, plan) is keeps
 
 
+def test_the_older_plan_never_costs_a_slot(tmp_path):
+    """Two cards: main holds the model on the GPUs in 2 slots, the older plan spilled it for 2,048 more tokens."""
+    cid = f"cuda-linux|{_IQ3}|v24|g4|r64|two"
+    second = "NVIDIA GeForce RTX 3060|12288|300|8.6"
+    profiles = {"two": {"free_mib": 17600, "total_mib": 24564, "second_gpu": second}}
+    (got,) = H.plan_variants(tmp_path, [([cid], {})], profiles = profiles)
+    argv = got[cid][2]
+    assert (H.flag(argv, "--parallel", "-np"), H.flag(argv, "--fit")) == ("2", "off")
+
+
 def _backend():
     return SimpleNamespace(_serial_load_lock = threading.RLock(), _cancel_event = threading.Event())
 
