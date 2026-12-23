@@ -316,6 +316,14 @@ class FileHistory:
                     (old.mtime_ns, old.digest, old.mode, workdir, rel),
                 )
                 continue
+            if (
+                new.kind == "untracked"
+                and key[2] is None
+                and old is not None
+                and key[:2] == (old.mtime_ns, old.size)
+            ):
+                # A probe hashes nothing, and the budget ran out before a look inside: no sign of a change.
+                continue
             changes[rel] = (old, new)
         gone = (paths or set()) if paths is not None else (state.keys() if complete else ())
         for rel in [r for r in gone if r in state and r not in snap]:
@@ -654,20 +662,24 @@ class FileHistory:
         for rel, edits in theirs.items():
             current = state.get(rel)
             now = ("absent", None) if current is None else (current.kind, current.blob)
+            last = edits[-1][2]
+            can_go_back = now == last_after.get(rel) and last[0] == "blob" and last[:2] != now
             held = self._line_counts(now)
-            typed = []
+            given_back = self._line_counts(last) if can_go_back else held
+            still_there, missing = True, None
+            # One edit at a time: the lines of every version of a large file do not fit in memory.
             for at, old, new in edits:
                 old, new = self._line_counts(old), self._line_counts(new)
-                typed.append((at, None if old is None or new is None else new - old))
-            if held is not None and all(lines and not lines - held for _, lines in typed):
-                continue  # still there
-            last = edits[-1][2]
-            if now == last_after.get(rel) and last[0] == "blob" and last[:2] != now:
+                typed = None if old is None or new is None else new - old
+                still_there = still_there and bool(typed) and held is not None and not typed - held
+                if missing is None and (typed is None or given_back is None or typed - given_back):
+                    missing = at
+            if still_there:
+                continue
+            if can_go_back:
                 back[rel] = last
-                held = self._line_counts(last)
-            for at, lines in typed:
-                if held is None or lines is None or lines - held:
-                    cutoff = min(at, cutoff or at)
+            if missing is not None:
+                cutoff = min(missing, cutoff or missing)
         # Text that no version can give back may be in anything this chat wrote since.
         skip = {rel for rel, at in wrote.items() if cutoff is not None and at >= cutoff}
         return back, (skip | theirs.keys()) - back.keys()

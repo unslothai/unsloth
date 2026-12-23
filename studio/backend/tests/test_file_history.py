@@ -584,6 +584,19 @@ def test_a_probe_of_a_missed_file_keeps_its_content_digest(chat):
     assert history._load_state(os.path.realpath(str(workdir)))["keep.txt"].digest == "d1"
 
 
+def test_a_probe_past_the_budget_does_not_mark_an_unchanged_file(chat, monkeypatch):
+    workdir, history = chat
+    root = os.path.realpath(str(workdir))
+    (workdir / "keep.txt").write_text("same\n", encoding = "utf-8")
+    info = (workdir / "keep.txt").stat()
+    history._walk_sync(
+        root, lambda wd: ({"keep.txt": (info.st_mtime_ns, info.st_size, "d1")}, True)
+    )
+    monkeypatch.setattr(file_history, "CALL_BUDGET_BYTES", 1)
+    assert history._sync(root, {}, complete = False) == {}
+    assert history._load_state(root)["keep.txt"].kind == "blob"
+
+
 def _write_as(author, path, text):
     if author == "user":
         path.write_text(text, encoding = "utf-8")
