@@ -7,6 +7,7 @@ import asyncio
 import functools
 import hashlib
 import re
+import sys
 import threading
 import time
 from contextvars import ContextVar
@@ -1066,6 +1067,8 @@ class VramBudgetResponse(BaseModel):
     max_fraction: float = VRAM_FRACTION_MAX
     # Read when a load sizes itself, so a change cannot reach a running child.
     reload_required: bool
+    # MiB a MoE load keeps free on a 16 GB or larger card at any budget (Windows CUDA); None elsewhere.
+    moe_reserve_mib: Optional[int] = None
 
 
 class HuggingFaceCachePayload(BaseModel):
@@ -1554,12 +1557,28 @@ def _vram_budget_reload_required(fraction: float) -> bool:
         return False
 
 
+def _vram_budget_moe_reserve_mib() -> Optional[int]:
+    """The margin the slider cannot undercut for a MoE model, where the loader applies one."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from core.inference import llama_cpp as lc
+
+        if not lc.LlamaCppBackend._sysmem_fallback_risk():
+            return None
+        mib = lc._windows_sysmem_fit_margin_mib(lc._WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB)
+        return int(mib) if mib > lc._LLAMA_FIT_TARGET_DEFAULT_MIB else None
+    except Exception:
+        return None
+
+
 def _vram_budget_response() -> VramBudgetResponse:
     fraction, is_stored = get_vram_budget_state()
     return VramBudgetResponse(
         fraction = fraction,
         is_stored = is_stored,
         reload_required = _vram_budget_reload_required(fraction),
+        moe_reserve_mib = _vram_budget_moe_reserve_mib(),
     )
 
 

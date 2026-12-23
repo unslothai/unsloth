@@ -8885,6 +8885,7 @@ export const pl = {
       resetFailed: "Nie udało się zresetować budżetu VRAM",
       infoShared: "Wspólny dla wszystkich modeli. Zmiany obowiązują od następnego wczytania modelu. Domyślnie {percent}%.",
       infoGpu: "Określa, ile pamięci GPU może używać Unsloth. Każdy silnik rezerwuje też pamięć na uruchomienie modelu, więc 100% nie gwarantuje, że cały model pozostanie na GPU.",
+      infoWindowsMoe: "W systemie Windows modele MoE zostawiają co najmniej {size} GB wolnego na karcie z 16 GB lub więcej, więc górny zakres tego suwaka nic dla nich nie zmienia.",
       imageNote: "Wspólny dla wszystkich modeli. Obowiązuje od następnego wczytania lub po Zastosuj ponownie. Modele obrazów zachowują dodatkowy zapas pamięci.",
       above: "Powyżej domyślnego: może zabraknąć pamięci.",
       below: "Poniżej domyślnego: może działać wolniej.",

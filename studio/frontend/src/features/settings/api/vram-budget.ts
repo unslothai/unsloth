@@ -17,6 +17,8 @@ export type VramBudgetSettings = {
   minFraction: number;
   maxFraction: number;
   reloadRequired: boolean;
+  /** MiB a MoE model keeps free on a 16 GB or larger card at any budget (Windows with NVIDIA), else null. */
+  moeReserveMib: number | null;
 };
 
 type ApiVramBudgetSettings = {
@@ -31,6 +33,8 @@ type ApiVramBudgetSettings = {
   max_fraction: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   reload_required: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  moe_reserve_mib?: number | null;
 };
 
 let inFlightVramBudget: Promise<VramBudgetSettings> | null = null;
@@ -114,6 +118,7 @@ function fromApi(settings: ApiVramBudgetSettings): VramBudgetSettings {
     minFraction: settings.min_fraction,
     maxFraction: settings.max_fraction,
     reloadRequired: settings.reload_required,
+    moeReserveMib: settings.moe_reserve_mib ?? null,
   };
 }
 

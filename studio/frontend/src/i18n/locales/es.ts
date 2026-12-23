@@ -8503,6 +8503,7 @@ export const es = {
       resetFailed: "No se pudo restablecer el presupuesto de VRAM",
       infoShared: "Compartido entre modelos. Los cambios se aplican en la próxima carga de un modelo. Predeterminado: {percent} %.",
       infoGpu: "Define cuánta memoria de GPU puede usar Unsloth. Cada motor también reserva memoria para ejecutar el modelo, así que el 100 % no garantiza que el modelo quepa entero en la GPU.",
+      infoWindowsMoe: "En Windows, los modelos MoE dejan libres al menos {size} GB en tarjetas de 16 GB o más, así que el tramo final de este control no cambia nada para ellos.",
       imageNote: "Compartido entre modelos. Se aplica en la próxima carga o al pulsar Volver a aplicar. Los modelos de imagen conservan un margen de memoria adicional.",
       above: "Por encima del predeterminado: puede quedarse sin memoria.",
       below: "Por debajo del predeterminado: puede ir más lento.",

@@ -8832,6 +8832,7 @@ export const id = {
       resetFailed: "Gagal menyetel ulang anggaran VRAM",
       infoShared: "Dibagikan di semua model. Perubahan berlaku pada pemuatan model berikutnya. Default {percent}%.",
       infoGpu: "Mengatur seberapa banyak memori GPU yang boleh digunakan Unsloth. Setiap engine juga mencadangkan memori untuk menjalankan model, sehingga 100% tidak menjamin model sepenuhnya berada di GPU.",
+      infoWindowsMoe: "Di Windows, model MoE menyisakan setidaknya {size} GB kosong pada kartu 16 GB atau lebih, jadi bagian atas penggeser ini tidak mengubah apa pun untuk model tersebut.",
       imageNote: "Dibagikan di semua model. Berlaku pada pemuatan berikutnya atau saat Terapkan ulang. Model gambar menyisakan ruang memori tambahan.",
       above: "Di atas default: memori mungkin habis.",
       below: "Di bawah default: mungkin berjalan lebih lambat.",

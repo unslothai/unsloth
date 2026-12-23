@@ -8477,6 +8477,7 @@ export const en = {
       resetFailed: "Failed to reset VRAM budget",
       infoShared: "Shared across models. Changes apply on the next model load. Default {percent}%.",
       infoGpu: "Sets how much GPU memory Unsloth may use. Each engine also reserves memory for running the model, so 100% does not guarantee full GPU residency.",
+      infoWindowsMoe: "On Windows, MoE models keep at least {size} GB free on a card with 16 GB or more, so the top of this slider changes nothing for them.",
       imageNote: "Shared across models. Applies on the next load or Reapply. Image models keep additional memory headroom.",
       above: "Above default: may run out of memory.",
       below: "Below default: may run slower.",

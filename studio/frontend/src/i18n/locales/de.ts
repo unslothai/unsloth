@@ -8523,6 +8523,7 @@ export const de = {
       resetFailed: "VRAM-Budget konnte nicht zurückgesetzt werden",
       infoShared: "Gilt für alle Modelle. Änderungen werden beim nächsten Laden eines Modells wirksam. Standard {percent} %.",
       infoGpu: "Legt fest, wie viel GPU-Speicher Unsloth nutzen darf. Jede Engine reserviert zusätzlich Speicher für die Ausführung des Modells, daher garantieren 100 % nicht, dass es vollständig auf der GPU liegt.",
+      infoWindowsMoe: "Unter Windows lassen MoE-Modelle auf Karten mit 16 GB oder mehr mindestens {size} GB frei, daher ändert der obere Bereich dieses Reglers für sie nichts.",
       imageNote: "Gilt für alle Modelle. Wird beim nächsten Laden oder bei „Erneut anwenden“ wirksam. Bildmodelle behalten zusätzlichen Speicherpuffer.",
       above: "Über dem Standard: Speicher kann knapp werden.",
       below: "Unter dem Standard: kann langsamer laufen.",
