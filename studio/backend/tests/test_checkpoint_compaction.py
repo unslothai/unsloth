@@ -3550,6 +3550,24 @@ def test_adding_one_change_does_not_push_out_another(carried, budget, long):
             assert fact not in items or change in items
 
 
+@pytest.mark.parametrize("carried", [0, 2])
+@pytest.mark.parametrize("asked", range(5))
+def test_a_question_about_a_fact_does_not_hide_its_change(carried, asked):
+    facts = ["Remember that my boat is called Marigold.", "Remember that my cat is called Alice."]
+    changes = ["The cat has a new name: Bob.", "The boat has a new name: Clementine."]
+    talk = _SMALL_TALK[:5]
+    talk[asked] = "What is the boat's current name?"
+    said = [*facts, *changes, *talk]
+
+    if carried:
+        items = checkpoint._recap(said, max_tokens = 1024, max_items = 8, carried = carried)
+    else:
+        items = carried_forward_items(_user_turns(*said))
+
+    assert facts[0] not in items or changes[1] in items
+    assert facts[1] not in items or changes[0] in items
+
+
 def test_a_repeated_question_does_not_push_out_a_carried_change():
     change = "The boat has a new name: Clementine."
     carried = ["Remember that my boat is called Marigold.", _SMALL_TALK[10], change]

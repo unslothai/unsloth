@@ -90,6 +90,7 @@ _TASK_UPDATE = re.compile(
     re.IGNORECASE,
 )
 _WORD = re.compile(r"[^\W\d_]+")
+_ASKS = re.compile("[?？؟]")
 _NO_SPACES = re.compile(r"[\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
@@ -162,20 +163,25 @@ def _subjects(text: str) -> list[str]:
     return found
 
 
-def _later_about(reserved: dict[int, str], later: dict[int, str]) -> dict[int, int]:
-    """The newest later request on each reserved request's subject; ``later`` must be newest first."""
+def _later_about(reserved: dict[int, str], later: dict[int, str]) -> dict[int, list[int]]:
+    """The newest later request on each reserved request's subject; ``later`` must be newest first.
+    A question may only ask about it, so the newest one that is not a question counts too."""
     subjects = {index: _subjects(text) for index, text in later.items()}
     about = {index: _subjects(text) for index, text in reserved.items()}
     uses = Counter(word for words in (*about.values(), *subjects.values()) for word in set(words))
     most = max(3, (len(about) + len(subjects)) // 4)
-    found: dict[int, int] = {}
+    found: dict[int, list[int]] = {}
     for request, words in about.items():
         for index, others in subjects.items():
+            asks = _ASKS.search(later[index])
+            if asks and request in found:
+                continue
             shared = {word for word in set(words) & set(others) if uses[word] <= most}
             # Two requests that only begin alike, "Add music" and "Add a menu", stand on their own.
             if shared.difference(words[:1] if words[:1] == others[:1] else ()):
-                found[request] = index
-                break
+                found.setdefault(request, []).append(index)
+                if not asks:
+                    break
     return found
 
 
@@ -320,8 +326,11 @@ def _pick(
         order = _after(unit[0])
         chosen = _walk(order)
     later = _later_about({i: entries[i][0] for i in unit}, {i: entries[i][0] for i in recent})
-    needs = {i: [newer] for i, newer in later.items() if entries[i][0] != entries[newer][0]}
-    owed = [newer for i, (newer,) in needs.items() if _item(i)[0] in chosen]
+    needs = {
+        i: [newer for newer in mentions if entries[newer][0] != entries[i][0]]
+        for i, mentions in later.items()
+    }
+    owed = [newer for i in needs if _item(i)[0] in chosen for newer in needs[i]]
     if all(_item(i)[0] in chosen for i in owed):
         return chosen
     order = recent[:1] + owed + order
