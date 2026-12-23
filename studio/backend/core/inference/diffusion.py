@@ -2500,13 +2500,10 @@ def _release_render_on_unload(method):
         try:
             return method(self, *args, **kwargs)
         except BaseException as exc:
-            _clear_exception_frames(exc)
-            if (
-                isinstance(exc, StopRequested)
-                or self._load_token != token
-                or self._teardown_epoch != teardowns
-            ):
-                failed_load_cleanup.drop_tracebacks(exc)
+            if isinstance(exc, StopRequested) or str(exc) == DIFFUSION_CANCELLED_MSG:
+                failed_load_cleanup.forget_exception_frames(exc)
+            else:  # a real failure keeps its traceback for the route's log
+                _clear_exception_frames(exc)
             raise
         finally:
             # Epoch too: a replacing load bumps the token before this render starts, then tears down.
@@ -9331,6 +9328,7 @@ class DiffusionBackend:
                     restore_media_need(DIFFUSION)
                     restore_resident_metadata(DIFFUSION)
                 if not release_after:
+                    failed_load_cleanup.forget_exception_frames(exc)
                     try:
                         clear_gpu_cache()
                     except Exception:  # noqa: BLE001
@@ -9355,7 +9353,7 @@ class DiffusionBackend:
                         self._loading.error_code = unified_memory_refusal_code(exc)
             finally:
                 if release_after:
-                    _clear_exception_frames(exc)
+                    failed_load_cleanup.forget_exception_frames(exc)
                     failed_load_cleanup.release(clear_gpu_cache, logger)
         finally:
             failed_load_cleanup.reset(release_token)

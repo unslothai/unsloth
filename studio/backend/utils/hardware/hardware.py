@@ -2433,18 +2433,24 @@ def _video_capability_verdict() -> dict:
 
 
 _COLLECT_LOCK = threading.RLock()
+_COLLECT_WAIT_S = 5.0
 
 
 def _collect_garbage() -> None:
     """One full collection. CPython skips the call while another thread collects, and what this thread just let go of
-    then stayed (an unload beside the picture it stopped): such a call waits and runs its own."""
-    with _COLLECT_LOCK:
+    then stayed: such a call waits and runs its own. Bounded, as that collection may run finalizers that need a lock
+    this thread holds."""
+    locked = _COLLECT_LOCK.acquire(timeout = _COLLECT_WAIT_S)
+    try:
         for _ in range(400):
             before = gc.get_stats()[2]["collections"]
             gc.collect()
             if gc.get_stats()[2]["collections"] != before:
                 return
             time.sleep(0.005)
+    finally:
+        if locked:
+            _COLLECT_LOCK.release()
 
 
 def clear_gpu_cache():

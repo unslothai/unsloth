@@ -9809,12 +9809,10 @@ class VideoBackend:
             self._close_pending_ltx25_encoder(token)
             if self._load_token != token:
                 return  # stopped: _leave_load_assembly frees it once these frames are gone
-            # The error's frames hold the half-loaded pipeline: the collection in clear_gpu_cache() below freed nothing
-            # of it, so its weights stayed in RAM and on the card until some later one.
-            from .diffusion_failed_load_cleanup import clear_exception_frames, drop_tracebacks
+            # The error's frames hold the half-loaded pipeline, which clear_gpu_cache() below must free.
+            from .diffusion_failed_load_cleanup import forget_exception_frames
 
-            clear_exception_frames(exc)
-            drop_tracebacks(exc)
+            forget_exception_frames(exc)
             try:
                 logger.error("video.load_failed: %s", exc)
             except Exception:  # noqa: BLE001 - an unencodable console must not lose the error the client polls for

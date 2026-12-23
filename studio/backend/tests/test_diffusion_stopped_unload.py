@@ -13,7 +13,7 @@ import pytest
 import torch
 
 from core.inference import diffusion as dmod
-from core.inference.diffusion_failed_load_cleanup import clear_exception_frames, drop_tracebacks
+from core.inference.diffusion_failed_load_cleanup import forget_exception_frames
 
 
 class _Encoder(torch.nn.Module):
@@ -46,7 +46,7 @@ def _classes():
         names = ("QwenImage21Pipeline", "QwenImage21Transformer2DModel", "AutoencoderKLQwenImage21")
         found = [getattr(diffusers, name, None) for name in names]
         if None in found:
-            pytest.skip("this diffusers has no Qwen-Image-2.1")
+            pytest.skip(reason = "this diffusers release has no Qwen-Image-2.1 classes")
         return *found, diffusers.FlowMatchEulerDiscreteScheduler
 
 
@@ -186,16 +186,36 @@ def test_a_dropped_traceback_frees_what_inner_functions_captured(no_collection):
     try:
         _stopped_call(refs)
     except RuntimeError as exc:
-        clear_exception_frames(exc)
         try:
             raise ValueError("reported") from exc
         except ValueError as outer:
-            drop_tracebacks(outer)
+            forget_exception_frames(outer)
         gc.collect()
         assert refs[0]() is None
         assert str(exc) == "stopped"
     else:
         raise AssertionError("did not stop")
+
+
+def test_a_failed_image_load_frees_what_inner_functions_captured(no_collection, monkeypatch):
+    backend, refs, freed = dmod.DiffusionBackend(), [], []
+    monkeypatch.setattr(dmod, "_resolve_base_repo", lambda *_a, **_k: "Tongyi-MAI/Z-Image-Turbo")
+    monkeypatch.setattr(backend, "_te_prequant_plan_files", lambda *_a, **_k: {})
+    monkeypatch.setattr(backend, "_prefetch_files", lambda *_a, **_k: None)
+    monkeypatch.setattr(backend, "_estimate_download_bytes", lambda *_a, **_k: (0, []))
+    monkeypatch.setattr(backend, "load_pipeline", lambda **_kw: _stopped_call(refs))
+    monkeypatch.setattr(
+        dmod, "clear_gpu_cache", lambda: (gc.collect(), freed.append(refs[0]() is None))
+    )
+    backend._loading = dmod._LoadingState(repo_id = "unsloth/Z-Image-Turbo-GGUF", base_repo = None)
+    backend._run_load(
+        _load_token = backend._load_token,
+        repo_id = "unsloth/Z-Image-Turbo-GGUF",
+        gguf_filename = "z-image-turbo-Q8_0.gguf",
+        model_kind = "gguf",
+    )
+    assert backend._loading.error == "stopped"
+    assert freed == [True]
 
 
 def test_a_collection_skipped_beside_another_threads_runs_after_it(no_collection, monkeypatch):
@@ -221,6 +241,28 @@ def test_a_collection_skipped_beside_another_threads_runs_after_it(no_collection
     clear.join(30)
     assert not other.is_alive() and not clear.is_alive()
     assert seen() is None and late() is None
+
+
+def test_a_finalizer_that_needs_the_callers_lock_does_not_deadlock(no_collection, monkeypatch):
+    from utils.hardware import hardware as hw
+
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
+    monkeypatch.setattr(hw, "_COLLECT_WAIT_S", 0.1)
+    monkeypatch.setattr(hw.time, "sleep", lambda _s: None)
+    held_by_caller, collecting = threading.Lock(), threading.Event()
+    got = []
+    dying = _Weights()
+    seen = weakref.ref(
+        dying, lambda _r: (collecting.set(), got.append(held_by_caller.acquire(timeout = 30)))
+    )
+    del dying
+    other = threading.Thread(target = hw.clear_gpu_cache)
+    with held_by_caller:
+        other.start()
+        assert collecting.wait(30)
+        hw.clear_gpu_cache()
+    other.join(30)
+    assert got == [True] and seen() is None
 
 
 def test_one_call_collects_once(monkeypatch):
