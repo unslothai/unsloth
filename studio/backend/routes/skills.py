@@ -108,7 +108,6 @@ class SkillImportResult(BaseModel):
 
     imported: list[SkillRecord] = []
     failed: list[SkillImportFailure] = []
-    # Filled instead of the lists above when only a preview was asked for.
     found: list[SkillPreview] = []
 
 
@@ -240,7 +239,9 @@ def get_skill_source(
 
 @router.put("/{name}/source", response_model = SkillRecord)
 def update_skill_source(
-    name: str, payload: SkillSourceUpdate, current_subject: str = Depends(get_current_subject)
+    name: str,
+    payload: SkillSourceUpdate,
+    current_subject: str = Depends(get_current_subject),
 ) -> dict[str, Any]:
     try:
         record = save_skill_source(name, payload.content)
@@ -290,7 +291,9 @@ def update_skill_route(
 
 @router.delete("/{name}", status_code = 204, response_class = Response)
 def delete_skill_route(
-    name: str, broken: bool = False, current_subject: str = Depends(get_current_subject)
+    name: str,
+    broken: bool = False,
+    current_subject: str = Depends(get_current_subject),
 ) -> Response:
     try:
         (delete_broken_skill if broken else delete_skill)(name)

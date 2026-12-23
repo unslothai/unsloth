@@ -6059,7 +6059,9 @@ def _connection_entry(base: str, key: str, model: Optional[str]) -> Optional[dic
         provider_id = model[len(_CONNECTION_MODEL_PREFIX) :].partition("::")[0]
         matches = [p for p in enabled if p.get("id") == provider_id]
         if not matches:
-            _fail(f"No enabled Connection {provider_id!r} on {base}. Check Settings → Connections.")
+            _fail(
+                f"No enabled Connection {provider_id!r} on {base}. Check Settings → Model providers."
+            )
     else:
         matches = [p for p in enabled if model in (p.get("models") or [])]
         if not matches:

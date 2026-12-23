@@ -102,7 +102,6 @@ class ParsedMcpEntry:
     oauth_resource: Optional[str] = None
     allowed_tools: Optional[list[str]] = None
     disabled_tools: Optional[list[str]] = None
-    # Header or variable names whose value the config left for the person to type.
     missing: Optional[list[str]] = None
 
 
@@ -111,7 +110,6 @@ def _coerce_str_dict(value: dict) -> dict[str, str]:
 
 
 def _take_inputs(spec: dict) -> tuple[dict, list[str]]:
-    """Empties ${input:...} values in env and headers, naming them."""
     missing: list[str] = []
     spec = dict(spec)
     for field in ("env", "headers"):

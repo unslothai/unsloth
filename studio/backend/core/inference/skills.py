@@ -1122,7 +1122,9 @@ def _read_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo, label: str, li
     return content
 
 
-def _archive_members(archive: zipfile.ZipFile, within: str) -> dict[str, list[tuple[str, zipfile.ZipInfo]]]:
+def _archive_members(
+    archive: zipfile.ZipFile, within: str
+) -> dict[str, list[tuple[str, zipfile.ZipInfo]]]:
     """Files per skill folder, as (path inside the folder, member). ``within`` keeps one subfolder."""
     members = {}
     for info in archive.infolist():
@@ -1177,9 +1179,12 @@ def _bundle_metadata(manifest: bytes, folder: str) -> dict:
 
 
 def preview_skill_archive(
-    data: bytes, *, within: str = "", limit: Optional[int] = None, home: Optional[Path] = None
+    data: bytes,
+    *,
+    within: str = "",
+    limit: Optional[int] = None,
+    home: Optional[Path] = None,
 ) -> list[dict]:
-    """What an import would add, without writing anything."""
     mine = {r["name"] for r in list_skills(home = home) if r["source"] == "agents"}
     found: dict[str, dict] = {}
     with _open_skill_archive(data, limit) as archive:
@@ -1345,8 +1350,12 @@ def read_skill_source(folder: str, *, home: Optional[Path] = None) -> dict:
         }
 
 
-def save_skill_source(folder: str, content: str, *, home: Optional[Path] = None) -> dict:
-    """Saves the whole SKILL.md, only once it loads."""
+def save_skill_source(
+    folder: str,
+    content: str,
+    *,
+    home: Optional[Path] = None,
+) -> dict:
     if not isinstance(content, str):
         raise SkillError("SKILL.md must be text.")
     try:
@@ -1611,7 +1620,9 @@ def enabled_skill_folders() -> tuple[str, ...]:
 
 # Placeholders Claude Code and OpenClaw fill with the skill's own folder.
 _SKILL_FOLDER_PLACEHOLDER = re.compile(r"\$\{CLAUDE_SKILL_DIR\}|\{baseDir\}")
-_CODE_SPAN = re.compile(r"^(?P<fence>`{3,}|~{3,})[^\n]*\n.*?^(?P=fence)[ \t]*$|`[^`\n]+`", re.M | re.S)
+_CODE_SPAN = re.compile(
+    r"^(?P<fence>`{3,}|~{3,})[^\n]*\n.*?^(?P=fence)[ \t]*$|`[^`\n]+`", re.M | re.S
+)
 
 
 def _with_skill_folder(content: str, skill_dir: Path, identity) -> str:

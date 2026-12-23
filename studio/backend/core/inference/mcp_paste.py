@@ -58,6 +58,8 @@ def _load_toml(text: str) -> Optional[dict]:
 
 def _name_from_url(url: str) -> str:
     host = urlsplit(url).hostname or "App"
+    if ":" in host or re.fullmatch(r"[\d.]+", host):
+        return host
     labels = [label for label in host.split(".") if label not in _NOT_A_NAME]
     if len(labels) > 1:
         labels = labels[:-1]
@@ -120,13 +122,15 @@ def _from_cli(argv: list[str]) -> Optional[tuple[Optional[str], list[str], dict,
     return (positional[0] if positional else None), positional[1:], env, headers
 
 
-def program(entry: ParsedMcpEntry) -> str:
-    if not entry.is_stdio:
-        return urlsplit(entry.url).hostname or entry.url
+def program(url: str, local: bool) -> str:
+    """What to call it on screen: the host, or the package a command runs, never its arguments."""
+    if not local:
+        return urlsplit(url).hostname or url
     try:
-        return PureWindowsPath(parse_stdio_command(entry.url)[0]).name
+        argv = parse_stdio_command(url)
+        return " ".join(dict.fromkeys((PureWindowsPath(argv[0]).name, _name_from_command(argv))))
     except (ValueError, IndexError):
-        return entry.url
+        return ""
 
 
 def _parse_line(text: str) -> Optional[ParsedMcpEntry]:
@@ -182,7 +186,6 @@ def parse_paste(
         if any(isinstance(config.get(key), str) for key in ("url", "serverUrl", "httpUrl")) or (
             isinstance(config.get("command"), (str, list))
         ):
-            # One server without its name.
             entries, errors = parse_mcp_config({"mcpServers": {"App": config}}, env)
             for entry in entries:
                 entry.display_name = (

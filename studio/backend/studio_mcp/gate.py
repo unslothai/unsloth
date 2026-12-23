@@ -26,7 +26,6 @@ HF_TOKEN_HEADER = b"x-unsloth-hf-token"
 HF_TOKEN_MAX_LENGTH = 512
 
 NEED_KEY = "Unsloth Studio MCP needs an Unsloth Studio API key (sk-unsloth-…). Create one in Settings > API."
-# An unset variable reaches Studio as the text of the snippet.
 UNSET_KEY = (
     "The Authorization header holds the text {token}, not a key: UNSLOTH_API_KEY is not set where "
     "this agent runs. Set it to an Unsloth Studio API key and restart the agent."

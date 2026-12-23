@@ -1180,7 +1180,7 @@ class McpSignInRequired(RuntimeError):
     def __init__(self, message: str = ""):
         super().__init__(
             message
-            or "Sign in to this app first: open Settings > Connected apps and choose Sign in."
+            or "Sign in to this app first: open Settings > Apps & skills and choose Sign in."
         )
 
 
@@ -3160,7 +3160,6 @@ def needs_discovery(server_id: str) -> bool:
     )
 
 
-# Endpoint -> when an open session last said its tools changed.
 _tools_changed_at: dict[str, float] = {}
 
 

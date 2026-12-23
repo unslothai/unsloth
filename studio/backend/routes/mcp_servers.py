@@ -379,6 +379,7 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
             else None
         ),
         disabled_tools = sorted(disabled_tool_names(row)),
+        program = mcp_paste.program(row["url"], True) if is_stdio(row["url"]) else None,
         tool_permissions = saved_permissions(row),
         all_chat_tools_off = _all_chat_tools_off(row),
         probe_error = probe_problem(row["id"]),
@@ -1639,7 +1640,7 @@ def parse_pasted_text(
                 name = draft.display_name,
                 url = draft.url,
                 local = draft.is_stdio,
-                program = mcp_paste.program(draft),
+                program = mcp_paste.program(draft.url, draft.is_stdio),
                 headers = draft.headers or {},
                 missing = draft.missing or [],
                 use_oauth = draft.use_oauth,

@@ -98,6 +98,8 @@ class McpServerResponse(BaseModel):
     oauth_flow: OAuthFlow = None
     slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: list[str] = Field(default_factory = list)
+    # The program and package a local server runs, without its arguments; None for a remote one.
+    program: Optional[str] = None
     # Tool name, or "*" for the whole app, to "allow" or "ask"; anything else asks before changes.
     tool_permissions: dict[str, Literal["allow", "ask", "changes"]] = Field(default_factory = dict)
     all_chat_tools_off: bool = False
@@ -229,7 +231,6 @@ class McpPasteServer(BaseModel):
     name: str
     url: str
     local: bool
-    # The command or host to show; never its arguments or keys.
     program: str
     headers: dict[str, str] = Field(default_factory = dict)
     missing: list[str] = Field(default_factory = list)
@@ -246,7 +247,6 @@ class McpPasteResult(BaseModel):
 class McpServerImportRequest(BaseModel):
     # A standard mcpServers JSON config (Claude Desktop / Cursor / Cline / VS Code).
     config: dict
-    # Take the config's key for a server already saved under this name and address.
     replace: bool = False
 
 

@@ -8,7 +8,7 @@ with other Studio accounts.
 
 ## Connect in Studio
 
-1. Open **Settings → Connections → GitHub Copilot** and choose **Connect in browser**.
+1. Open **Settings → Model providers → GitHub Copilot** and choose **Connect in browser**.
 2. Studio copies the sign-in code and opens GitHub. Paste the code there, approve
    access, and return to Studio. The sign-in card also has **Copy code** and
    **Open GitHub** buttons.

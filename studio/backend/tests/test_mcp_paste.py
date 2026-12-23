@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from core.inference.mcp_paste import parse_paste, program
+from core.inference.mcp_paste import _name_from_url, parse_paste, program
 
 _POSIX = pytest.mark.skipif(sys.platform == "win32", reason = "POSIX shell quoting")
 
@@ -74,7 +74,7 @@ def test_what_guides_offer_becomes_a_server(text, name, url):
 def test_variables_in_front_of_a_command_are_kept():
     entry = _one("API_KEY=abc DEBUG=1 npx -y thing")
     assert entry.headers == {"API_KEY": "abc", "DEBUG": "1"} and entry.url == "npx -y thing"
-    assert program(entry) == "npx"
+    assert program(entry.url, True).startswith("npx ")
 
 
 @pytest.mark.parametrize("value", ["<your-token>", "YOUR_API_KEY", "${API_KEY}", "xxxx", "", "..."])
@@ -106,3 +106,8 @@ def test_unreadable_text_is_never_taken_for_a_command(text, error):
     entries, errors = parse_paste(text)
     assert entries == [] and error in errors[0]
     assert parse_paste("  ") == ([], [])
+
+
+def test_an_address_without_a_name_keeps_its_host():
+    assert _name_from_url("http://127.0.0.1:59442/mcp") == "127.0.0.1"
+    assert _name_from_url("https://mcp.notion.com/mcp") == "Notion"

@@ -15874,7 +15874,6 @@ async def _wait_for_local_starts(servers: list[dict]) -> None:
 
 
 async def _discover_and_keep(server: dict, scheduled: bool = False) -> None:
-    """Lists one server's tools into the cache, or records why it has none."""
     stderr = StdioStderr()
     payload = error = None
     try:
