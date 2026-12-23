@@ -1863,6 +1863,17 @@ def test_a_chat_column_picked_as_prompt_and_answer_gives_its_last_reply(role, te
     assert "1 of 3 rows" in host.progress[0]["warning"] and "row 3: " in host.progress[0]["warning"]
 
 
+def test_eval_answers_are_checked_in_the_column_the_eval_split_uses():
+    chat = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "4"}]
+    rows = _dataset([{"messages": chat}] * 2)
+    host = _prepare_harness()
+    eval_rows = rows.add_column("answer", ["4", ""])
+    _, held = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = eval_rows)
+    assert list(held["answer"]) == ["4", ""]
+    (warning,) = [p["warning"] for p in host.progress if "warning" in p]
+    assert "1 of 2 rows have no answer in column 'answer'" in warning and "row 2: ''" in warning
+
+
 def _choice_rows(
     choices,
     answers,

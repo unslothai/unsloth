@@ -6051,7 +6051,7 @@ class UnslothTrainer:
         eval_mapped = None
         if eval_dataset is not None:
             try:
-                eval_mapped, _, _ = build_prompt_dataset(
+                eval_mapped, _, eval_answer_col = build_prompt_dataset(
                     eval_dataset,
                     prompt_column = prompt_col,
                     # answer_col == prompt_col means the answer is the last assistant turn, not a column.
@@ -6069,7 +6069,7 @@ class UnslothTrainer:
                     eval_dataset,
                     eval_mapped,
                     prompt_col,
-                    answer_col,
+                    eval_answer_col,
                     grpo.get("rewards") or [],
                     most = 1,
                 )
