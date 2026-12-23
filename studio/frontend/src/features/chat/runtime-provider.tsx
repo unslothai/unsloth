@@ -47,6 +47,7 @@ import {
   useRef,
 } from "react";
 import { toast } from "sonner";
+import { characterModelAnswers } from "@/features/characters/answering-model";
 import { useBrowserAgentStore } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { StudioDictationAdapter } from "./adapters/studio-dictation-adapter";
@@ -507,7 +508,7 @@ class VisionImageAdapter implements AttachmentAdapter {
       modelLoading: state.modelLoading,
       isExternalModel,
       residentCheckpoint: state.residentCheckpoint,
-    });
+    }) && !characterModelAnswers(state);
     let externalSupportsVision: boolean | null = null;
     let externalModelLabel: string | null = null;
     if (externalSelection !== null) {
@@ -4676,6 +4677,16 @@ function ThreadBackendAutosave({
     );
     return checkpointsRef.current;
   }, []);
+
+  useEffect(
+    () =>
+      ThreadAutosaveHandle.registerReplySave((threadId) =>
+        isRunActiveRef.current(threadId)
+          ? queueSaveRef.current(threadId, true)
+          : undefined,
+      ),
+    [],
+  );
 
   useEffect(() => {
     // Hidden renderers may never fire the next timer, so checkpoint on the way out.

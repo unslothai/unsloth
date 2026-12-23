@@ -209,6 +209,7 @@ from unsloth_zoo.patching_utils import (
     patch_compiled_autograd,
 )
 from ._uma_safetensors import is_integrated_unified_memory_gpu
+from ..rocm_build import is_rocm_torch
 
 try:
     from unsloth_zoo.block_swap import BlockSwap, find_decoder_layers
@@ -1224,6 +1225,16 @@ _FLEX_TUNED_BWD_KERNEL_OPTIONS = {
     "bwd_num_stages": 1,
     "bwd_num_warps": 4,
 }
+# ROCm: Inductor's 64 x 64 backward tile spills registers at head_dim 256. On gfx1151 (torch 2.11, ROCm 7.13)
+# Gemma 3 4B then got NaN gradients and an illegal memory access. 16 x 16 gives the SDPA gradients.
+_FLEX_ROCM_BWD_KERNEL_OPTIONS = {
+    "bwd_BLOCK_M1": 16,
+    "bwd_BLOCK_N1": 16,
+    "bwd_BLOCK_M2": 16,
+    "bwd_BLOCK_N2": 16,
+    "bwd_num_stages": 1,
+    "bwd_num_warps": 4,
+}
 _FLEX_TUNED_BWD_ENV_VAR = "UNSLOTH_FLEX_TUNED_BACKWARD"
 # The flex templates read "bwd_"-prefixed kernel_options from torch 2.10 on; older releases have no
 # per-direction keys, so the override is never passed there.
@@ -1231,7 +1242,7 @@ _FLEX_TUNED_BWD_MIN_TORCH = "2.10"
 
 
 def _flex_tuned_bwd_device_ok():
-    """True when every visible CUDA device has a capability the tuned backward was measured on.
+    """True on ROCm, or when every visible CUDA device has a capability the tuned backward was measured on.
 
     Read once when the flex forward is wrapped, at `import unsloth` (set the env var before it), never
     inside a compiled region.
@@ -1240,11 +1251,11 @@ def _flex_tuned_bwd_device_ok():
     if override == "0":
         return False
     try:
-        if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
+        if not torch.cuda.is_available():
             return False
         if Version(torch.__version__.split("+")[0]) < Version(_FLEX_TUNED_BWD_MIN_TORCH):
             return False
-        if override == "1":
+        if override == "1" or getattr(torch.version, "hip", None):
             return True
         return all(
             tuple(torch.cuda.get_device_capability(index)) in _FLEX_TUNED_BWD_CAPABILITIES
@@ -1254,12 +1265,18 @@ def _flex_tuned_bwd_device_ok():
         return False
 
 
+def _flex_tuned_bwd_tiles():
+    if getattr(torch.version, "hip", None):
+        return _FLEX_ROCM_BWD_KERNEL_OPTIONS
+    return _FLEX_TUNED_BWD_KERNEL_OPTIONS
+
+
 def _flex_tuned_bwd_kernel_options(head_dim, device_ok):
     """bwd_* kernel_options for this head dim on a measured device, else None."""
     low, high = _FLEX_TUNED_BWD_HEAD_DIM_RANGE
     if not device_ok or not isinstance(head_dim, int) or not (low < head_dim <= high):
         return None
-    return dict(_FLEX_TUNED_BWD_KERNEL_OPTIONS)
+    return dict(_flex_tuned_bwd_tiles())
 
 
 def _flex_tuned_bwd_fits(
@@ -1272,7 +1289,7 @@ def _flex_tuned_bwd_fits(
     its own tiles (a partial set merged with ours can break bwd_BLOCK_N1 % bwd_BLOCK_M1 == 0), nor when
     the block mask's sparse blocks are not multiples of our tiles (Inductor's defaults shrink to fit)."""
     if options is None:
-        options = _FLEX_TUNED_BWD_KERNEL_OPTIONS
+        options = _flex_tuned_bwd_tiles()
     requested = kwargs.get("kernel_options") or {}
     if any(k.startswith(caller_prefixes) for k in requested):
         return False
@@ -5133,6 +5150,8 @@ def _trainer_marking_wrapper(original, when):
             _mark_trainer_models(self)
         elif when == "result" and isinstance(output, torch.nn.Module):
             _mark_unsloth_model(output)
+            from .loader_utils import refuse_training_all_cpu_load
+            refuse_training_all_cpu_load(output, getattr(self, "args", None))
         return output
 
     wrapper._unsloth_marks_models = True
@@ -5563,6 +5582,9 @@ def _broken_xformers_notice(
         return ""
     if own_guard:
         return text
+    # Plain `pip install` gets xformers 0.0.36+ with no kernels and an empty mslk: nothing is broken.
+    if isinstance(error, AttributeError) and "memory_efficient_attention" in text:
+        return ""
     return (
         f"Unsloth: xformers does not load with torch {torch_version}, using {fallback} "
         "(UNSLOTH_ENABLE_LOGGING=1 for the fix)."
@@ -12807,8 +12829,9 @@ def _prepare_model_for_qat(
     _reregister_unowned_require_grads_hooks(model, all_embeddings, unowned_require_grads)
     _patch_microscaling_qat_forwards(model)
     # fp8 fake quant backward: torchao rounds the gradient to float8 (zero / NaN); see _qat_fp8_ste.py.
-    from ._qat_fp8_ste import install_float8_fake_quant_ste
+    from ._qat_fp8_ste import install_float8_fake_quant_ste, keep_qat_dtype_tables_traceable
 
+    keep_qat_dtype_tables_traceable()
     install_float8_fake_quant_ste(model)
     # torchao swaps only Linear / Embedding: packed 3-D MoE expert stacks get their own weight fake quant.
     from .qat_expert_stacks import prepare_expert_stacks_for_qat
@@ -13617,10 +13640,19 @@ def _foreign_cuda_bytes(device):
 
 
 def _shares_host_memory(device):
-    """ROCm integrated GPU whose device memory is host RAM, so any program's allocations lower free memory."""
+    """Integrated GPU (AMD APU, or NVIDIA DGX Spark / Jetson on Linux) whose device memory is host RAM, so any
+    program's allocations lower free memory. An APU with a large BIOS carve-out has memory of its own."""
+    import platform, sys
     try:
-        if not getattr(torch.version, "hip", None) or device.type != "cuda":
+        if device.type != "cuda":
             return False
+        if not getattr(torch.version, "hip", None):
+            # RTX Spark on Windows: half the RAM is set aside for the GPU, and host programs do not lower CUDA's free
+            # memory (measured: 109.5 of 109.7 GiB free with 13 GiB of host RAM in use).
+            if sys.platform == "win32" or "microsoft" in platform.release().lower():
+                return False
+            if is_rocm_torch(torch):
+                return False  # a ROCm build that hides its version: its carve-out would not be read
         from unsloth_zoo.integrated_device import device_shares_host_memory
 
         index = torch.cuda.current_device() if device.index is None else device.index
@@ -15533,6 +15565,15 @@ def _memory_fraction(device):
         return 1.0
 
 
+def _host_embedding_saves_nothing(model, device, need):
+    """Whether host RAM is no better place for an embedding while `need` bytes are not free: on a GPU that shares its
+    memory with the CPU the copy takes the same RAM. It still helps under a max_memory or memory fraction cap."""
+    if not _shares_host_memory(device) or _offload_device_caps(model):
+        return False
+    free = torch.cuda.mem_get_info(device)[0] + torch.cuda.memory_reserved(device)
+    return free - torch.cuda.memory_allocated(device) < need
+
+
 def offload_embedding_if_tight(
     model,
     seq_len = None,
@@ -15554,6 +15595,8 @@ def offload_embedding_if_tight(
     reserve, _ = _training_reserve_bytes(model, seq_len, trainable = not at_load)
     if _offload_free_bytes(model, [weight.device])[weight.device] >= reserve:
         return False
+    if _host_embedding_saves_nothing(model, weight.device, reserve):
+        return False
     return _offload_embedding_for_room(model, require_frozen = not at_load)
 
 
@@ -15568,7 +15611,10 @@ def embedding_tight_at_load(
         return None
     try:
         reserve, _ = _training_reserve_bytes(model, seq_len, trainable = False)
-        return usable_cuda_bytes(device) - nbytes < reserve
+        usable = usable_cuda_bytes(device)
+        if _host_embedding_saves_nothing(model, device, reserve + nbytes):
+            return usable < nbytes  # the move holds both copies for a moment
+        return usable - nbytes < reserve
     except Exception:
         return None
 

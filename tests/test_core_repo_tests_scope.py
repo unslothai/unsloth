@@ -15,7 +15,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO / ".github" / "workflows" / "core-repo-tests-ci.yml"
-SHARDS = ("gguf", "rest", "rest-2", "rest-3", "rest-4")
+SHARDS = ("saving", "rest", "rest-2", "rest-3", "rest-4")
 
 # Reads studio/, and another workflow runs it when only studio/ changes.
 RUN_ELSEWHERE = {
@@ -93,6 +93,7 @@ def _core_files() -> list:
     guard = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(guard)
     shards = guard._shards()
+    assert set(SHARDS) <= set(shards), "a shard was renamed; its tests would not be checked"
     return [f for f in guard._test_files() if set(guard._claiming_shards(f, shards)) & set(SHARDS)]
 
 

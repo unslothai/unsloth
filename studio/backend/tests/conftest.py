@@ -64,6 +64,9 @@ from torch_config_guard import install_monkeypatch_fix  # noqa: E402
 
 install_monkeypatch_fix()
 
+if os.environ.get("UNSLOTH_BACKEND_READS"):
+    pytest_plugins = ("backend_reads",)
+
 # Let the diffusion patch backend lazily import unsloth_zoo on a CPU-only test host: unsloth_zoo runs accelerator
 # detection at import and raises without a GPU unless this is set. setdefault so an explicit override wins.
 os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
@@ -1053,7 +1056,7 @@ def _no_live_metal_wired_ceiling(monkeypatch):
     # written against a CPU or CUDA host expect to be silent. Tests of the budget itself,
     # or of the Metal path, set it explicitly or ask for real_apple_metal_budget.
     monkeypatch.setattr(
-        LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0)
+        LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda **_kw: 0)
     )
 
 

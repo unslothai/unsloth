@@ -132,6 +132,9 @@ def _load(config: dict) -> tuple[Any, Any]:
     import torch
     import transformers
 
+    from utils.torch_native_fallback import install as _keep_torch_bmm_working
+
+    _keep_torch_bmm_working()
     minimum = config.get("min_transformers") or "5.10.1"
     if _version_tuple(transformers.__version__) < _version_tuple(minimum):
         raise RuntimeError(
@@ -991,8 +994,10 @@ def _pin_host_copy(model: Any, config: dict) -> int:
             _exact_pin_supported,
             _named_buffers,
             _pin_host_weights,
+            wsl2_pins_for,
         )
 
+        wsl2_pins_for(video = True)  # the server's switch does not reach this process
         if not _exact_pin_supported(device):
             return 0
         from core.inference.diffusion_te_embed_host import is_host_embedding

@@ -116,6 +116,18 @@ def test_torch_2_15_reuse_stays_inside_the_measured_cells(overrides):
     assert wheel_utils.unsloth_prebuilt_wheel_url(filename_prefix = "flash_attn", env = e) is None
 
 
+def test_torch_2_16_reuse_is_linux_only():
+    e = {"torch_mm": "2.16", "torch_version": "2.16.0+cu132", "cuda_version": "13.2"}
+    for platform_tag in ("linux_x86_64", "linux_aarch64"):
+        suffix = f"+cu13torch2.14cxx11abiTRUE-cp313-cp313-{platform_tag}.whl"
+        linux = env(platform_tag = platform_tag, **e)
+        assert wheel_utils.flash_attn_wheel_url(linux) == f"{OURS}flash_attn-2.8.4{suffix}"
+        assert kernel_install.CAUSAL_CONV1D.wheel_url(linux) == f"{OURS}causal_conv1d-1.7.0{suffix}"
+        assert kernel_install.MAMBA_SSM.wheel_url(linux) == f"{OURS}mamba_ssm-2.3.2.post1{suffix}"
+    # Not measured on a Windows GPU yet.
+    assert kernel_install.CAUSAL_CONV1D.wheel_url(env(platform_tag = "win_amd64", **e)) is None
+
+
 def test_win_arm64_torch_2_15_keeps_its_own_cells():
     e = env(
         platform_tag = "win_arm64", torch_mm = "2.15", torch_version = "2.15.0+cu135", cuda_version = "13.5"
