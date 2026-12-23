@@ -3443,6 +3443,16 @@ def test_mcp_tool_search_keeps_github_tools_first_for_github_requests(tmp_path, 
     assert _names(search({"query": "merge pull request"}))[0] == "mcp__srv1__merge_pull_request"
 
 
+@pytest.mark.parametrize("name", ["create_issue", "delete_file", "createJiraIssue", "getJiraIssue"])
+@pytest.mark.parametrize("query", ["`{}`", "{}.", '"{}"', "{}()", "Use `{}` for this", "**{}**"])
+def test_mcp_tool_search_puts_a_quoted_full_name_first(tmp_path, monkeypatch, query, name):
+    from core.inference import tools as tools_mod
+
+    _cache_github_and_atlassian(tmp_path, monkeypatch)
+    found = _names(tools_mod.mcp_tool_search_specs({"query": query.format(name)}))
+    assert found[0].endswith(f"__{name}")
+
+
 def test_mcp_listing_preloads_the_camel_case_tool_the_message_asks_for(
     tmp_path, monkeypatch, searching
 ):

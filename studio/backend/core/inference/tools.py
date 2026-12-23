@@ -15255,8 +15255,7 @@ def _mcp_search_text(spec: dict) -> tuple[str, str, str]:
         f"{key} {value.get('description') or ''}" if isinstance(value, dict) else str(key)
         for key, value in props.items()
     )
-    # Names are word-split so notion-create-pages and createJiraIssue match "create pages" and "create issue".
-    # The unsplit words stay together, as a quoted or punctuated full name is matched as one phrase.
+    # Word-split so createJiraIssue matches "create issue"; unsplit words stay adjacent for full-name phrases.
     words = [word for word in re.split(r"[_\-.]+", function["name"]) if word]
     split = [parts for word in words if (parts := _MCP_NAME_CASE_RE.sub(" ", word)) != word]
     return " ".join([*words, *split]), function.get("description") or "", param_text
@@ -15346,6 +15345,9 @@ def _mcp_ranked(specs: list[dict], query) -> tuple[list[int], int]:
         name = spec["function"]["name"]
         for key in dict.fromkeys((name.casefold(), _mcp_raw_tool_name(name).casefold())):
             by_name.setdefault(key, []).append(i)
+    # "Use `create_issue`." names the tool too.
+    words = [w if w in by_name else w.strip("`'\"*.:;!?()[]{}<>") for w in words]
+    words = [w for w in words if w]
     # A raw name two servers share ("search") is both of their tools.
     exact = list(dict.fromkeys(i for w in words for i in by_name.get(w, ())))
     if exact and all(w in by_name for w in words):
