@@ -75,9 +75,12 @@ def test_only_plain_files_inside_the_workdir_are_read(tmp_path):
     os.symlink(outside / "a.py", inside / "a.py")
     os.symlink(outside, inside / "sub")
     os.mkfifo(inside / "pipe.py")
+    pipe = os.open(inside / "pipe.py", os.O_RDWR)
+    os.write(pipe, b"private (")
     for name in ("a.py", "sub/a.py", "pipe.py", "gone.py"):
         envelope = f'\n__FILES__:[{{"name": "{name}", "size": 9}}]'
         assert tools._with_changed_files("ok", envelope, str(inside)) == "ok" + envelope
+    os.close(pipe)
 
 
 @pytest.mark.parametrize(
