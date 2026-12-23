@@ -1192,8 +1192,9 @@ _SOURCE_MAP_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
 _WORKSPACE_TOOLS = _SANDBOX_TOOLS | {"edit_file", "view_image", "background_task"}
 
 _WAITED_S = 5.0
-# A run goes on as long as it likes, but not on a call that failed the same way this many times more
-# with nothing new in between: by then the model has long been told that repeating it does not help.
+# A run goes on as long as it likes, but not on a call that failed the same way this many times more,
+# or on as many searches noted as finding nothing new, with nothing new in between: by then the model
+# has long been told that repeating it does not help.
 _SAME_FAILURES = 10
 
 
@@ -1489,7 +1490,8 @@ class ToolLoopController:
         self._batch_start: int | None = None
         self._force_final_answer = False
         # What each call has brought so far, and how many calls in a row only failed as before.
-        self._outcomes: set[tuple[str, str]] = set()
+        # Hashed: a result can hold images.
+        self._outcomes: set[tuple[str, int]] = set()
         self._failed_again = 0
         self._awaiting_user = False
         self._asked_user = False
@@ -1795,11 +1797,15 @@ class ToolLoopController:
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
         self._awaiting_user = self._awaiting_user or awaits_user(result_text)
         result_text = self._cap_result(result_text, decision.tool_name)
-        outcome = (decision.key, result_text)
-        if outcome not in self._outcomes:
+        outcome = (decision.key, hash(result_text))
+        # A reworded search is another call each time, so only the note on its result tells.
+        stale_search = decision.tool_name in RAG_SEARCH_TOOLS and strip_result_for_model(
+            result_text, decision.tool_name
+        ).endswith(RAG_STALE_SEARCH_NUDGE)
+        if not stale_search and outcome not in self._outcomes:
             self._outcomes.add(outcome)
             self._failed_again = 0
-        elif failed and not decision.waited():
+        elif stale_search or (failed and not decision.waited()):
             self._failed_again += 1
             self._force_final_answer = (
                 self._force_final_answer or self._failed_again >= _SAME_FAILURES

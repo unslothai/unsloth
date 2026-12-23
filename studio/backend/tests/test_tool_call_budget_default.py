@@ -9,10 +9,15 @@ from pathlib import Path
 
 import pytest
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
-from core.inference.tool_loop_controller import ToolCallDecision
+from core.inference.tool_loop_controller import (
+    RagSearchProgress,
+    ToolCallDecision,
+    ToolLoopController,
+)
 from models.inference import ChatCompletionRequest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_rag_search_budget as rag  # noqa: E402
 from test_length_truncated_reasoning_continuation import (  # noqa: E402
     _WEB_SEARCH_TOOL,
     _done,
@@ -125,3 +130,33 @@ def test_failures_that_differ_and_polls_that_wait_do_not_end_a_run(monkeypatch):
     monkeypatch.setattr(ToolCallDecision, "waited", lambda self: True)
     payloads, _ = _run_with_the_default(monkeypatch, [7] * 120, "Error: no connection for {}")
     assert len(payloads) == 121
+
+
+@pytest.mark.parametrize("run", [rag._gguf, rag._safetensors])
+@pytest.mark.parametrize(
+    "first_chunk, searches",
+    [
+        (lambda n: n * 5, 20),
+        (lambda n: n // 9 * 5, 20),
+        (lambda n: 0, 13),
+        (lambda n: None, 12),
+    ],
+    ids = ["all new", "new now and then", "the same passages", "no passage"],
+)
+def test_a_run_that_only_rewords_a_search_still_ends(monkeypatch, run, first_chunk, searches):
+    monkeypatch.setattr(rag, "WANTED", 20)
+    # A slow search is not a poll.
+    monkeypatch.setattr(ToolCallDecision, "waited", lambda self: True)
+    ran, _, _ = rag._search(monkeypatch, run, first_chunk)
+    assert len(ran) == searches
+
+
+def test_other_work_between_searches_that_find_nothing_keeps_a_run_going():
+    progress, controller = RagSearchProgress(), ToolLoopController(tools = None)
+    for i in range(40):
+        name, result = (
+            ("terminal", f"built {i}") if i % 8 == 7 else (rag.SEARCH, "No matching chunks.")
+        )
+        call = {"id": f"c{i}", "function": {"name": name, "arguments": {"query": f"q {i}"}}}
+        controller.record_result(controller.prepare_call(call), progress.annotate(name, result))
+    assert not controller.force_final_answer
