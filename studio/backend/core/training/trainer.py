@@ -1936,6 +1936,15 @@ class UnslothTrainer:
                         return False
 
             device_map = get_device_map(gpu_ids)
+            if (
+                device_map == "sequential"
+                and not self._offload_layers
+                and torch.cuda.is_available()
+                and torch.cuda.device_count() == 1
+            ):
+                # The same placement on one card, but a named "sequential" stops Core from keeping the per-layer table
+                # of Gemma 3n / 4 E models in host RAM when the card has no room for it.
+                device_map = "unsloth"
             logger.info(
                 f"Using device_map='{device_map}' ({get_visible_gpu_count()} GPU(s) visible)"
             )

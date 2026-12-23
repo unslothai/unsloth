@@ -2080,8 +2080,11 @@ def _device_budget_gb(
 
 
 def _offload_plan_shape(config: dict) -> dict:
-    """The per-device batch and LoRA rank an Auto offload plan sizes its training reserve for."""
-    return {"batch_size": config.get("batch_size"), "lora_rank": config.get("lora_r")}
+    """The rows per forward and LoRA rank an Auto offload plan sizes its training reserve for."""
+    rows = config.get("batch_size")
+    if rows and config.get("rl_method") in ("dpo", "orpo"):
+        rows *= 2  # chosen and rejected run in one forward
+    return {"batch_size": rows, "lora_rank": config.get("lora_r")}
 
 
 def _visible_gpu_count() -> int:
@@ -5442,9 +5445,6 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         if is_preference
         else None
     )
-    if is_preference:
-        # Not planned for paired forwards yet; the route refuses it, this keeps a stale config safe.
-        config["offload_layers"] = 0
     if is_grpo:
         # Layer offload is not planned for generation, and vLLM must be loaded with the model.
         config["offload_layers"] = 0
