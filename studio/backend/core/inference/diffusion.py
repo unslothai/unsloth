@@ -378,7 +378,7 @@ from .diffusion_hires import HiresPass, with_hires
 from .image_orientation import exif_upright
 from .mcp_images import flattened_rgb
 from .media_decode_phase import decode_phase, denoise_phase
-from .stop_pacing import image_stop_scope
+from .stop_pacing import image_stop_scope, paced_check
 from .diffusion_speed import (
     SPEED_DEFAULT,
     SPEED_EAGER,
@@ -22667,6 +22667,11 @@ class DiffusionBackend:
             return None
         if self._generate_lock.locked() or self._loading is not None or self._teardown_waiters:
             return False
+        from core.rag.conversation_archive import inference_holders
+
+        # a chat run goes on after its request ended, so ``work_in_flight`` misses it
+        if inference_holders():
+            return False
         # a timed kernel check beside a render would measure the render
         if int8_defer.pending() or int8_defer.held() or int8_defer.status().get("running"):
             return False
@@ -22678,6 +22683,7 @@ class DiffusionBackend:
 
         One step does all one-time work of a model that does not compile, a compile needs two. A request stops it
         between two blocks: what was compiled until then is kept, so its image does not compile it again."""
+        from core.rag.conversation_archive import inference_holders
         from .diffusion_batch_race import RACE_PROMPTS
         from .diffusion_block_graph import repeated_blocks
 
@@ -22692,10 +22698,24 @@ class DiffusionBackend:
             if stopped is None:
                 return False
 
+            yielded = [False]
+
+            def asked() -> bool:
+                # this render holds one itself
+                yielded[0] = yielded[0] or stopped() or inference_holders() > 1
+                return yielded[0]
+
+            def check() -> None:
+                if asked():
+                    raise batch_idle_race.Preempted()
+
+            # Queued blocks cannot be stopped: unpaced, a request waited for up to two steps of them.
+            paced = paced_check(check)
+
             # The request that stops this render may start its own before the hooks are gone: they are this thread's only.
             def halt(*_args: Any) -> None:
-                if batch_idle_race.racing() and stopped():
-                    raise batch_idle_race.Preempted()
+                if batch_idle_race.racing():
+                    paced()
 
             blocks = repeated_blocks(transformer) or [transformer]
             if compiles:
@@ -22722,7 +22742,7 @@ class DiffusionBackend:
                 complete = True  # a model of one or two steps ran to its end
             except Exception as exc:  # noqa: BLE001 - stopped on purpose, or this load cannot be prepared
                 complete = left[0] <= 0
-                if not complete and not stopped():
+                if not complete and not asked():
                     raise RuntimeError(
                         f"the pass after the load failed: {type(exc).__name__}: {exc}"
                     ) from exc

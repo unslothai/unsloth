@@ -583,6 +583,79 @@ def test_it_waits_for_renders_loads_and_kernel_checks(engine, monkeypatch):
     assert b.after_load_ready(state) is None
 
 
+@pytest.mark.parametrize("after_load", ["compile", "warm"])
+def test_the_pass_never_queues_more_than_one_block_ahead_of_the_card(
+    engine, compiles, monkeypatch, after_load
+):
+    """Queued work cannot be stopped: a click near the end of an unpaced pass waited for up to two steps of it."""
+    from core.inference import stop_pacing
+
+    b, state = engine.b, engine.state
+    state.after_load = after_load
+    if after_load == "compile":
+        for block in engine.dit.blocks:
+            block.compile(backend = compiles[1], dynamic = False)
+    finished, behind = [0], []
+
+    class Event:
+        def __init__(self):
+            self.at = engine.dit.ran
+
+        def query(self):
+            behind.append(engine.dit.ran - finished[0])
+            finished[0] = max(finished[0], self.at)  # the card gets here only once somebody waits
+            return True
+
+    monkeypatch.setattr(stop_pacing, "record_device_event", Event)
+    assert b.after_load_pass(state) is True
+    assert engine.dit.ran == (8 if after_load == "compile" else 4)
+    assert max(behind) <= 2 and engine.dit.ran - finished[0] <= 2
+
+
+def test_a_request_ends_the_wait_for_the_card(engine, monkeypatch):
+    from core.inference import stop_pacing
+
+    class Stuck:
+        def query(self):
+            return False
+
+    monkeypatch.setattr(stop_pacing, "record_device_event", Stuck)
+    timer = threading.Timer(0.2, idle.activity)
+    timer.start()
+    t0 = time.monotonic()
+    assert engine.b.after_load_pass(engine.state) is False
+    assert time.monotonic() - t0 < 5 and engine.dit.ran == 0
+
+
+def test_a_chat_that_outlived_its_request_keeps_the_card(engine):
+    """Such a run is no open request any more. The pass neither starts beside it nor goes on once it begins."""
+    from core.rag import conversation_archive as archive
+
+    b, state = engine.b, engine.state
+    release = archive.hold_inference()
+    assert b.after_load_ready(state) is False
+    release()
+    assert b.after_load_ready(state) is True
+
+    render, held = b.generate, []
+
+    def generate(**kw):
+        with archive.inference_running():  # as the real one, see ``holds_inference``
+            return render(**kw)
+
+    b.generate = generate
+    handle = engine.dit.blocks[2].register_forward_pre_hook(
+        lambda *_a: held or held.append(archive.hold_inference()), prepend = True
+    )
+    try:
+        assert b.after_load_pass(state) is False
+        assert engine.dit.ran == 2
+    finally:
+        handle.remove()
+        held.pop()()
+    assert b.after_load_pass(state) is True  # a later idle spell
+
+
 def test_a_users_image_makes_the_pass_needless(engine):
     engine.state.generation_count = 1
     assert engine.b.after_load_ready(engine.state) is None
