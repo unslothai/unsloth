@@ -1740,10 +1740,6 @@ def _install_packed_forward_no_cache(model) -> None:
 
 
 def _raise_packed_neftune_alpha(module, args, kwargs):
-    # Set only when the last forward raised before it reached the embeddings.
-    unfinished = vars(module).get("_unsloth_neftune_restore")
-    if unfinished is not None:
-        unfinished()
     # NEFTune divides its noise by sqrt(row length), and a packed row is as long as all its documents. Raise alpha so
     # they get the noise of a padded batch, whose rows are as long as the longest document.
     lengths, input_ids = kwargs.get("packed_seq_lengths"), kwargs.get("input_ids")
@@ -1760,21 +1756,17 @@ def _raise_packed_neftune_alpha(module, args, kwargs):
     if blocks is not None and lengths in blocks.ROWS_LONGEST_IS_PADDING:
         longest = max(lengths[:-1])
 
-    raised = alpha * math.sqrt(input_ids.shape[1] / longest)
-
     def restore(*_):
-        handle.remove()
-        # A trainer built after a failed forward has set or deleted alpha itself.
-        if getattr(embeddings, "neftune_noise_alpha", None) == raised:
-            embeddings.neftune_noise_alpha = alpha
-        del embeddings._unsloth_neftune_raised, module._unsloth_neftune_restore
+        for handle in handles:
+            handle.remove()
+        embeddings.neftune_noise_alpha = alpha
+        del embeddings._unsloth_neftune_raised
 
     embeddings._unsloth_neftune_raised = True
-    embeddings.neftune_noise_alpha = raised
+    embeddings.neftune_noise_alpha = alpha * math.sqrt(input_ids.shape[1] / longest)
     # Registered last, so it runs after the noise is added, and before the decoder layers: a layer-major window starts
-    # its next micro-batch there.
-    handle = embeddings.register_forward_hook(restore, always_call = True)
-    module._unsloth_neftune_restore = restore
+    # its next micro-batch there. The hook on the module is for a forward that fails before the embeddings.
+    handles = [m.register_forward_hook(restore, always_call = True) for m in (embeddings, module)]
 
 
 def install_packed_neftune_alpha(model) -> None:

@@ -218,6 +218,8 @@ def test_neftune_alpha_survives_a_failed_packed_forward(fails_in, retry_alpha):
     with pytest.raises(RuntimeError, match = "boom"):
         model(**inputs, use_cache = False)
     failing.remove()
+    assert embed.neftune_noise_alpha == 5.0
+    assert not model._forward_hooks
 
     if retry_alpha is not None:
         embed.neftune_noise_alpha = retry_alpha
