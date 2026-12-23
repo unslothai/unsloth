@@ -1494,6 +1494,19 @@ def test_prompts_are_counted_with_the_tokenizer_inside_a_processor():
     assert dropped == 1 and kept[0]["prompt"] == chat
 
 
+def test_a_template_without_a_tool_role_is_named_in_the_error():
+    class NoTools(_WordTokenizer):
+        def apply_chat_template(self, messages, **kwargs):
+            raise ValueError("Conversation roles must alternate")
+
+    count = _grpo_module().prompt_token_count
+    chat = [{"role": "user", "content": "a"}, {"role": "tool", "content": "3"}]
+    with pytest.raises(_grpo_module().GRPOConfigError, match = "cannot show tool results.*alternate"):
+        count(NoTools(), chat)
+    with pytest.raises(ValueError, match = "^Conversation roles must alternate$"):
+        count(NoTools(), chat[:1])
+
+
 def test_a_batched_tokenizer_result_counts_its_tokens_not_its_rows():
     class Batched(_WordTokenizer):
         def __call__(

@@ -1091,7 +1091,15 @@ def grpo_config_kwargs(settings: dict, max_seq_length: int) -> dict:
 
 def prompt_token_count(tokenizer, messages: list) -> int:
     """Tokens of one prompt as GRPO generates from it (chat template plus generation prompt)."""
-    text = tokenizer.apply_chat_template(messages, tokenize = False, add_generation_prompt = True)
+    try:
+        text = tokenizer.apply_chat_template(messages, tokenize = False, add_generation_prompt = True)
+    except Exception as exc:
+        if not any(m.get("role") == "tool" for m in messages):
+            raise
+        raise GRPOConfigError(
+            "This model's chat template cannot show tool results, which this dataset's prompts hold "
+            f"({exc}). Pick a model with tool calling, or a dataset without tool turns."
+        ) from exc
     # A vision model's processor reads its first argument as images: count with the tokenizer inside it.
     inner = getattr(tokenizer, "tokenizer", None)
     ids = (inner if callable(inner) else tokenizer)(text, add_special_tokens = False)["input_ids"]
