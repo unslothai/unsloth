@@ -55,13 +55,20 @@ def fits_in_memory(size: int) -> bool:
     return usable is None or 4 * size < usable * 1024**2
 
 
+def _rows_fit(dataset) -> bool:
+    # A media row can be just a file name here, so its decoded size is unknown.
+    if any(kind in repr(dataset.features) for kind in ("Audio(", "Image(", "Video(")):
+        return False
+    return fits_in_memory(dataset.data.nbytes)
+
+
 def _with_fallback(method):
     @functools.wraps(method)
     def run(self, *args, **kwargs):
         try:
             return method(self, *args, **kwargs)
         except OSError as error:
-            if not _cache_refused(self, error) or not fits_in_memory(self.data.nbytes):
+            if not _cache_refused(self, error) or not _rows_fit(self):
                 raise
             logger.warning("Could not save prepared rows (%s); keeping them in memory", error)
             return method(_in_memory(self), *args, **kwargs)

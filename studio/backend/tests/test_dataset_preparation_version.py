@@ -226,6 +226,19 @@ def test_a_full_disk_still_prepares_the_rows(monkeypatch, load, route):
             _train_rows(dataset)
 
 
+@pytest.mark.parametrize("kind", ["Audio", "Image"])
+def test_media_rows_are_not_moved_to_memory(monkeypatch, load, kind):
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    dataset = load("file")
+    dataset = dataset.add_column("clips", [["clip"]])
+    dataset.info.features["clips"] = [getattr(datasets, kind)()]
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", full)
+    with pytest.raises(OSError, match = "No space left"):
+        dataset.map(lambda row: {"n": 1}, input_columns = "text")
+
+
 def test_a_saved_folder_loads_without_any_writable_cache(monkeypatch, load):
     def refuse(
         *args,
