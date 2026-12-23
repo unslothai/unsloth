@@ -307,6 +307,7 @@ def _launch(
 ):
     if switch is not None:
         monkeypatch.setenv(SWITCH, switch)
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
     backend, gguf = h.cuda_backend(tmp_path, memory = memory, vulkan = vulkan, draft_key = "dflash")
     backend.probe_server_capabilities = lambda _binary = None: dict(h.CAPS, supports_ngram_mod = True)
     draft = h.sidecar(tmp_path, "dflash")
