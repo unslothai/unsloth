@@ -26,6 +26,7 @@ export {
   fetchOrphanCompanions,
   invalidateGgufVariantsCache,
   listGgufVariants,
+  listLocalGgufVariants,
   listLocalDatasets,
   listLocalModels,
   listScanFolders,
