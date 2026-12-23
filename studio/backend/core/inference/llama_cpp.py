@@ -12693,6 +12693,14 @@ _MOE_CACHE_HOST_LOOKUP_ARCHS = frozenset({"gemma4", "inkling2", "inkling2_loop"}
 # llama-server's host RAM, checkpoints included, beside experts, projector and prompt cache: measured 1.1-3.1 GB.
 _MOE_CACHE_COPY_SERVER_MIB = 3072
 _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB = 512
+# HIP on Linux registers the mapped experts. Short of RAM the kernel driver evicts them and stops the GPU until every
+# page is back. "0" sizes the prompt cache without them again.
+_ROCM_REGISTERED_RAM_ENV = "UNSLOTH_ROCM_REGISTERED_RAM"
+# RAM kept free beside the registered experts, the server (_MOE_CACHE_COPY_SERVER_MIB) and its prompt cache. R9700 at
+# 16 GB, Qwen4-35B-A3B Q4, 28 GB available: turns stalled once less than about 1.3 GB stayed free.
+_ROCM_REGISTERED_FREE_MIB = 2048
+# At least what the fixed expert cache leaves the prompt cache at slightly less RAM, so more RAM never shrinks it.
+_ROCM_REGISTERED_MIN_CACHE_RAM_MIB = 2240
 # "on" prices the rollback copies for a dense / hybrid in-file MTP head again.
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
 _MTP_SLOTS_CTX_FIRST_ENV = "UNSLOTH_MTP_SLOTS_CTX_FIRST"
@@ -31653,6 +31661,30 @@ class LlamaCppBackend:
             return "cuda" in LlamaCppBackend._installed_ggml_backends(binary)
         except Exception:  # noqa: BLE001
             return False
+
+    def _rocm_registered_cache_cap(
+        self, cache_mib: int, expert_bytes: int, avail_mib: Optional[int], env: Mapping[str, str]
+    ) -> int:
+        """The prompt cache (MiB) that leaves RAM free beside the experts HIP registers on Linux.
+        The lookup table stays out: it is read from the file and its pages can go."""
+        lookups = env.get(_MOE_CACHE_DEVICE_ENV)
+        if (
+            not sys.platform.startswith("linux")
+            or avail_mib is None
+            or expert_bytes <= 0
+            or _moe_switch(_ROCM_REGISTERED_RAM_ENV) == "off"
+            or getattr(self, "_architecture", None) in _MOE_CACHE_HOST_LOOKUP_ARCHS
+            # llama.cpp's atoi: lookups on the CPU register nothing.
+            or (lookups is not None and not re.match(r"\s*[+-]?0*[1-9]", lookups, re.ASCII))
+        ):
+            return cache_mib
+        room = (
+            int(avail_mib)
+            - -(-int(expert_bytes) // (1024 * 1024))
+            - _MOE_CACHE_COPY_SERVER_MIB
+            - _ROCM_REGISTERED_FREE_MIB
+        )
+        return min(cache_mib, max(_ROCM_REGISTERED_MIN_CACHE_RAM_MIB, room))
 
     def _moe_pins_for_cache(self, model_path: Optional[str]) -> bool:
         """Whether a spilled load gets the expert cache where a plain pin is refused (pinned only
@@ -53894,6 +53926,49 @@ class LlamaCppBackend:
                         ):
                             # Pinned uploads are faster, so the pin goes only where RAM is too short.
                             env.setdefault(_CUDA_REGISTER_HOST_ENV, "0")
+                    _sized_cache = list(self._sized_cache_ram_flags or ())
+                    if (
+                        _moe_cache_on_mmap_rocm
+                        # A fixed cache leaves RAM free: Studio picks it where RAM cannot hold every expert.
+                        and _moe_cache_fixed_mib is None
+                        and _rocm_cache_fit is not None
+                        and len(_sized_cache) == 2
+                        and _sized_cache[1].isdigit()
+                        and _sized_cache[0] in cmd
+                    ):
+                        _sized_mib = int(_sized_cache[1])
+                        _cache_mib = self._rocm_registered_cache_cap(
+                            _sized_mib, _moe_expert_bytes, self._host_ram_budget_mib(), env
+                        )
+                        if _cache_mib < _sized_mib:
+                            _at = len(cmd) - 1 - cmd[::-1].index(_sized_cache[0])
+                            cmd[_at + 1] = str(_cache_mib)
+                            self._sized_cache_ram_flags = cmd[_at : _at + 2]
+                            _restored = max(
+                                _cache_mib, min(_sized_mib, _LLAMA_CACHE_RAM_DEFAULT_MIB)
+                            )
+                            if _restored != _cache_mib:
+                                self._moe_cache_cache_ram_swap = (str(_cache_mib), str(_restored))
+                            _growth = self._llama_server_growth_bytes(
+                                _cache_mib * 1024 * 1024, _rocm_cache_state
+                            )
+                            _mapped_peak = self._host_peak_bytes(_rocm_cache_fit, _growth)
+                            self._host_peak_estimate_bytes = _mapped_peak
+                            _copy_peak = self._rocm_copy_peak_bytes(
+                                _rocm_cache_fit,
+                                _growth,
+                                _moe_copied_bytes,
+                                locked = _argv_locks_pages(cmd),
+                            )
+                            logger.info(
+                                "Prompt cache: --cache-ram %d -> %d MiB so RAM stays free beside the "
+                                "%.1f GB of experts the GPU driver registers (%s=0 keeps %d).",
+                                _sized_mib,
+                                _cache_mib,
+                                _moe_expert_bytes / (1024**3),
+                                _ROCM_REGISTERED_RAM_ENV,
+                                _sized_mib,
+                            )
                     if _copy_allowed and _copy_peak is not None:
                         self._host_peak_estimate_bytes = _copy_peak
                         logger.info(
