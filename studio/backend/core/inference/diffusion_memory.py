@@ -484,8 +484,17 @@ def _pin_host_weights_exact(
         if target is not None and target.type == "cuda" and target.index is not None
         else contextlib.nullcontext()
     )
-    with scope:
-        return _fill_exact_chunks(module, host, logger, buffer_host, layout, params, slots, chunks)
+    from .pinned_file_read import pinned_file_reader
+
+    reader = pinned_file_reader(src for _name, _p, _attr, src in params)
+    try:
+        with scope:
+            return _fill_exact_chunks(
+                module, host, logger, buffer_host, layout, params, slots, chunks, reader
+            )
+    finally:
+        if reader is not None:
+            reader.close()
 
 
 def _fill_exact_chunks(
@@ -497,6 +506,7 @@ def _fill_exact_chunks(
     params: list,
     slots: list,
     chunks: list,
+    reader: Any = None,
 ) -> int:
     import numpy as np
     import torch
@@ -519,7 +529,8 @@ def _fill_exact_chunks(
                     if src.is_contiguous()
                     else view.as_strided(src.shape, src.stride())
                 )
-                view.copy_(src)
+                if reader is None or not reader.fill(view, src):
+                    view.copy_(src)
                 placed.append((item, start, view))
             holder.register()
         except Exception:
@@ -11134,14 +11145,15 @@ def registered_pinned_empty(
     return buf
 
 
-def registered_host_copy(src: Any) -> Any:
-    """A contiguous copy of host tensor ``src`` in CUDA-registered (pinned) memory."""
+def registered_host_copy(src: Any, reader: Any = None) -> Any:
+    """Pinned copy of host tensor ``src``; ``reader`` (``PinnedFileReader``) reads a cold mapped source from its file."""
     import numpy as np
     import torch
 
     holder = _RegisteredHostBuffer(src.numel() * src.element_size())
     out = torch.from_numpy(np.asarray(holder)).view(src.dtype).view(src.shape)
-    out.copy_(src)
+    if reader is None or not reader.fill(out, src):
+        out.copy_(src)
     holder.register()
     return out
 
@@ -11169,22 +11181,27 @@ def _reads_host_copy(tensor: Any, src: Any) -> bool:
     )
 
 
-def _registered_pin(src: Any, device: Any = None) -> Any:
+def _registered_pin(
+    src: Any,
+    device: Any = None,
+    reader: Any = None,
+) -> Any:
     """``src.pin_memory()`` in registered host memory where the type allows (GGUF re-wrapped, avoiding pow2 rounding)."""
     import torch
 
     if not host_pinning_allowed(device):
         return src  # integrated GPU: a pinned copy only takes RAM from the card
+    read = {} if reader is None else {"reader": reader}
     if type(src) is torch.Tensor:
-        return registered_host_copy(src)
+        return registered_host_copy(src, **read)
     if _packed_wrapper(src):
         # a torchao int8 / fp8 weight: its packed inner tensors pin, the wrapper is rebuilt around them
         names, ctx = src.__tensor_flatten__()
-        inner = {name: _registered_pin(getattr(src, name), device) for name in names}
+        inner = {name: _registered_pin(getattr(src, name), device, **read) for name in names}
         return type(src).__tensor_unflatten__(inner, ctx, src.size(), src.stride())
     gguf = _gguf_parameter_class()
     if gguf is not None and type(src) is gguf and _exact_pin_supported(device):
-        pinned = registered_host_copy(src.as_tensor())
+        pinned = registered_host_copy(src.as_tensor(), **read)
         return gguf(pinned, requires_grad = False, quant_type = src.quant_type)
     return src.pin_memory()
 
@@ -11310,6 +11327,8 @@ class _GroupPinner:
         self.dropped = 0
         self.arena = None
         self.gguf_arena = None
+        self.reader = None
+        self._read: dict = {}
         self.waited_s = 0.0
         self._done = {id(g): threading.Event() for g in groups}
         self._stop = threading.Event()
@@ -11425,7 +11444,7 @@ class _GroupPinner:
         ]
 
     def _submit(self, pool: Any, src: Any) -> Any:
-        future = pool.submit(_registered_pin, src, self.device)
+        future = pool.submit(_registered_pin, src, self.device, **self._read)
         future.add_done_callback(functools.partial(self._count_copy, sum(_storage_nbytes(src))))
         return future
 
@@ -11610,6 +11629,13 @@ class _GroupPinner:
             if self.fast:
                 from concurrent.futures import ThreadPoolExecutor
 
+                from .pinned_file_read import pinned_file_reader
+
+                self.reader = pinned_file_reader(
+                    src for group in self.groups for _t, src in self._unpinned(group)
+                )
+                self._read = {} if self.reader is None else {"reader": self.reader}
+
                 # Queued in group order, so the first group is ready first.
                 pool = ThreadPoolExecutor(
                     max_workers = _FAST_PIN_THREADS,
@@ -11680,6 +11706,8 @@ class _GroupPinner:
                 dropper.close()
             if pool is not None:
                 pool.shutdown(wait = True, cancel_futures = True)
+            if self.reader is not None:
+                self.reader.close()
             for event in self._done.values():
                 event.set()
             if failed is not None:
@@ -11706,6 +11734,11 @@ class _GroupPinner:
                 if self.dropped:
                     how += ", %.1f GiB of copied checkpoint pages advised out of the page cache" % (
                         self.dropped / 2**30
+                    )
+                if self.reader is not None and self.reader.read_bytes:
+                    how += ", %.1f GiB read from the file (%s)" % (
+                        self.reader.read_bytes / 2**30,
+                        self.reader.pace,
                     )
                 self.logger.info(
                     "diffusion.memory: pinned %.1f GiB of %s host weights in the background in %.1f s "
