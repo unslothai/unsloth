@@ -2080,11 +2080,8 @@ def _device_budget_gb(
 
 
 def _offload_plan_shape(config: dict) -> dict:
-    """The rows per forward and LoRA rank an Auto offload plan sizes its training reserve for."""
-    rows = config.get("batch_size")
-    if rows and config.get("rl_method") in ("dpo", "orpo"):
-        rows *= 2  # chosen and rejected run in one forward
-    return {"batch_size": rows, "lora_rank": config.get("lora_r")}
+    """The per-device batch and LoRA rank an Auto offload plan sizes its training reserve for."""
+    return {"batch_size": config.get("batch_size"), "lora_rank": config.get("lora_r")}
 
 
 def _visible_gpu_count() -> int:

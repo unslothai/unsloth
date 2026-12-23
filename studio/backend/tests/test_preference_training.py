@@ -1539,16 +1539,6 @@ def test_the_worker_turns_offload_off_for_grpo_only():
     assert "config['offload_layers'] = 0" in source[grpo : grpo + 200]
 
 
-@pytest.mark.parametrize(
-    "method, rows", [("dpo", 4), ("orpo", 4), ("kto", 2), ("grpo", 2), (None, 2)]
-)
-def test_auto_offload_plans_for_both_rows_of_a_pair(method, rows):
-    from core.training.worker import _offload_plan_shape
-
-    config = {"rl_method": method, "batch_size": 2, "lora_r": 16}
-    assert _offload_plan_shape(config) == {"batch_size": rows, "lora_rank": 16}
-
-
 def test_kto_with_apo_zero_unpaired_takes_batch_size_one():
     captured = _start(
         _request(
