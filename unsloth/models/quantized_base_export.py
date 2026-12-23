@@ -23,6 +23,9 @@ _COMPANIONS = (
     "input_global_scale", "input_scale", "input_scale_ub", "input_zero_point", "output_scale", "output_zero_point",
     "activation_scale",
 )  # fmt: skip
+_EXPERT_STACKS = ("experts.gate_up_proj", "experts.down_proj")
+# transformers 5.14 to 5.20 call the compressed-tensors decode DecompressExperts; its reverse_op does nothing.
+_DECODE_OPS = ("Dequantize", "DecompressExperts")
 _KV_CACHE_SCALE = re.compile(r"\.[qkv]_(?:scale|zero_point)$")
 
 
@@ -161,16 +164,17 @@ def write_base_checkpoint_16bit(
 
 class _Tensors:
     def __init__(self, tensors):
-        self.get_tensor = tensors.__getitem__
+        self.get_tensor = lambda key: tensors[key].cpu()
 
 
 def _dense_state_dict(state_dict, quant, dtype):
     from unsloth_zoo import saving_utils
+    from unsloth_zoo.packed_experts import is_packed_expert_param
 
     if not isinstance(quant, dict):
         quant = quant.to_dict()
     block_size = saving_utils._fp8_block_size_of(quant)
-    out = {}
+    out, scales = {}, []
     for key, value in state_dict.items():
         base, _, leaf = key.rpartition(".")
         quantized = base + ".weight" in state_dict or base + _PACKED in state_dict
@@ -196,17 +200,17 @@ def _dense_state_dict(state_dict, quant, dtype):
                 base + ".weight",
                 saving_utils._nvfp4_dequantize(value.cpu(), *parts).to(dtype),
             )
+        elif is_packed_expert_param(value):
+            value = value.dequantize(dtype = dtype).cpu()
         elif value.dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
-            tensors = {
-                k: state_dict[k].cpu()
-                for k in (key, *(f"{base}.{s}" for s in _COMPANIONS))
-                if k in state_dict
-            }
-            value, _ = saving_utils._fp8_dequantize_weight(
-                _Tensors(tensors), tensors, key, block_size
+            value, companions = saving_utils._fp8_dequantize_weight(
+                _Tensors(state_dict), state_dict, key, block_size
             )
+            scales.extend(companions)
             value = value.to(dtype)
         out[key] = value
+    for key in scales:
+        out.pop(key, None)
     return out
 
 
@@ -220,20 +224,75 @@ def dense_state_dict(
     return _dense_state_dict(state_dict, _quantization_config(model), dtype)
 
 
-@contextlib.contextmanager
-def saved_as_dense(model):
-    from ..save import _detach_hf_quantizers
+def _release_conversions(model):
+    """The load's weight conversions without the quantizer's decode step, which save_pretrained cannot undo, and with
+    the expert merge packed_expert_loader took out: experts are written one by one, as the checkpoint stores them."""
+    conversions = vars(model).get("_weight_conversions")
 
-    detached = _detach_hf_quantizers(model)
-    popped = []
-    for config in (model.config, getattr(model.config, "text_config", None)):
-        # transformers 4 drops the dtype, which is not JSON, only beside a quantization_config.
-        for name in ("quantization_config", "_pre_quantization_dtype"):
-            if config is not None and name in vars(config):
-                popped.append((config, name, vars(config).pop(name)))
+    def targets(conversion):
+        patterns = getattr(conversion, "_original_target_patterns", None)
+        patterns = patterns or getattr(conversion, "target_patterns", None)
+        return tuple(str(p).rstrip("$") for p in patterns or ())
+
+    def decodes(conversion):
+        ops = getattr(conversion, "operations", None) or ()
+        return any(type(op).__name__.endswith(_DECODE_OPS) for op in ops)
+
+    wanted = {targets(c) for c in conversions or () if decodes(c)}
+    per_expert = getattr(model, "_unsloth_per_expert_checkpoint", False)
+    if not wanted and not per_expert:
+        return conversions
+    from transformers.conversion_mapping import get_model_conversion_mapping
+
+    kept = [c for c in conversions or () if not decodes(c)]
+    present = {targets(c) for c in kept}
+    for conversion in get_model_conversion_mapping(model, None, None):
+        names = targets(conversion)
+        merges = per_expert and any(n.endswith(_EXPERT_STACKS) for n in names)
+        if names and names not in present and (merges or names in wanted):
+            kept.append(conversion)
+    return kept
+
+
+@contextlib.contextmanager
+def saved_as_dense(
+    model,
+    state_dict = None,
+    save_directory = None,
+):
+    """state_dict: what dense_state_dict decoded, so unsloth_zoo's save does not decode the packed experts again."""
+    from unsloth_zoo.packed_experts import is_packed_expert_param
+
+    from ..save import _detach_hf_quantizers
+    from .modelopt_nvfp4 import FP8_TABLES_SAVED_ATTR
+
+    conversions = vars(model).get("_weight_conversions")
+    release = _release_conversions(model) if conversions is not None else None
+    detached, popped, swapped = [], [], []
     try:
+        detached = _detach_hf_quantizers(model)
+        for config in (model.config, getattr(model.config, "text_config", None)):
+            for name in ("quantization_config", "_pre_quantization_dtype", FP8_TABLES_SAVED_ATTR):
+                if config is not None and name in vars(config):
+                    popped.append((config, name, vars(config).pop(name)))
+        for name, param in model.named_parameters() if state_dict is not None else ():
+            if is_packed_expert_param(param) and name in state_dict:
+                owner, _, leaf = name.rpartition(".")
+                swapped.append((model.get_submodule(owner), leaf, param, state_dict[name]))
+        if release is not None:
+            model._weight_conversions = release
+        for owner, leaf, _, dense in swapped:
+            owner._parameters[leaf] = torch.nn.Parameter(dense, requires_grad = False)
         yield
+        if save_directory is not None:
+            # An earlier quantized export's: it would mark the 16-bit weights as FP8 / NVFP4.
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(save_directory, "hf_quant_config.json"))
     finally:
+        for owner, leaf, param, _ in swapped:
+            owner._parameters[leaf] = param
+        if conversions is not None:
+            model._weight_conversions = conversions
         for config, name, value in popped:
             setattr(config, name, value)
         for owner, quantizer in detached:

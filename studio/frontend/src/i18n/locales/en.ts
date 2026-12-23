@@ -9491,6 +9491,7 @@ export const en = {
       codexFastHint: "Fast mode uses more of your subscription limit",
       fastMode: "Fast mode",
       effort: "Effort",
+      inklingTools: "Inkling 2 may still think briefly when tools are on.",
     },
     toasts: {
       notAudioModel: "{model} is not an audio model Unsloth can run yet. The Audio page lists the families it supports.",

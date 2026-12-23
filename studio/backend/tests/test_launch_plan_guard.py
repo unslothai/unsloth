@@ -325,6 +325,46 @@ def test_hip_hc_prompt_fuse_without_rocm_torch(plan):
             assert 0 < _int(_flag(res[cid]["argv"], "-c", "--ctx-size"), 0) <= 262144, cid
 
 
+def test_rdna4_prompt_kernels_keep_the_context(plan):
+    """On Linux a build with the RDNA4 prompt kernels reads Qwen4 prompts at 2048 on a 32 GB card at the context it has
+    today; Windows, a split model and the kill switch keep today's launch."""
+    res = plan["results"]
+
+    def ctx(cid):
+        return _flag(res[cid]["argv"], "-c", "--ctx-size")
+
+    def added(cid):
+        return set(res[cid].get("env_added") or {})
+
+    kernels = {
+        "GGML_HIP_MOE_FFN_WMMA",
+        "GGML_HIP_GDN_CHUNK16",
+        "GGML_HIP_LI_WMMA",
+        "GGML_HIP_MM_F32_WMMA",
+        "GGML_HIP_HC_UPMIX",
+        "GGML_HIP_FA_256_GROUP",
+        "LLAMA_QSA_BIT_MASK",
+        "LLAMA_QSA_COMPACT_INDEXER",
+    }
+    for group in ("rocm-linux", "rocm-win"):
+        linux = group == "rocm-linux"
+        cell = f"{group}|qwen4_35b_a3b_q4kxl|v32|g4|r64|"
+        for name in ("r9700_hip", "r9700_hip_torch", "r9700_hip_igpu", "r9700_hip_mask"):
+            old, new = cell + name, cell + name + "_pk"
+            assert _flag(res[old]["argv"], "--ubatch-size") is None
+            assert _flag(res[new]["argv"], "--ubatch-size") == ("2048" if linux else None)
+            assert _flag(res[new]["argv"], "--spec-draft-n-ubatch") == ("512" if linux else None)
+            assert ctx(new) == ctx(old)
+            assert added(new) - added(old) == (kernels if linux else set())
+        off = cell + "r9700_hip_pk_off"
+        assert added(off) - {"UNSLOTH_HIP_PROMPT_KERNELS"} == added(cell + "r9700_hip")
+        assert ctx(off) == ctx(cell + "r9700_hip")
+        assert _flag(res[off]["argv"], "--ubatch-size") is None
+        assert not kernels & added(f"{group}|qwen4_35b_a3b_q4kxl|v16|g4|r64|r9700_hip_torch_pk")
+        gemma = added(f"{group}|gemma4_26b_a4b_q4kxl|v32|g4|r64|r9700_hip_pk")
+        assert ("GGML_HIP_FA_512_GROUP" in gemma) == linux and not kernels & gemma
+
+
 def test_golden_launch_table(plan):
     if os.environ.get("LAUNCH_PLAN_FILTER") or os.environ.get("LAUNCH_PLAN_FULL") == "1":
         pytest.skip("the golden table covers the whole CI matrix only")
