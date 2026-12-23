@@ -25,6 +25,7 @@ if entry.default is not False:
     print("SKIP"); sys.exit()
 premade = config.patch(nested_graph_breaks = True)
 premade_off = config.patch(nested_graph_breaks = False)
+premade_alias = config.patch(cache_size_limit = 77)  # an alias of recompile_limit
 # Only this function, so the test needs no GPU.
 path = sys.argv[1] + "/unsloth/import_fixes.py"
 tree = ast.parse(open(path).read())
@@ -71,6 +72,16 @@ def test_premade_patch_objects_stay_on_their_thread():
                 assert elsewhere("nested_graph_breaks") is False
             assert config.nested_graph_breaks is False and entry.default is False
             assert elsewhere("nested_graph_breaks") is False
+    """)
+
+
+def test_premade_patch_of_an_alias_stays_on_its_thread():
+    _run("""
+        before = config.recompile_limit
+        with premade_alias:
+            assert config.recompile_limit == 77
+            assert elsewhere("recompile_limit") == before
+        assert config.recompile_limit == before and elsewhere("recompile_limit") == before
     """)
 
 

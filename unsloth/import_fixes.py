@@ -9286,7 +9286,10 @@ def fix_dynamo_config_thread_visibility():
     _scoped_callers = ("__enter__", "__exit__", "load_config")
 
     def _from_scoped_caller(frame):
-        while frame is not None and frame.f_code.co_filename == _config_file:
+        # An alias re-enters through _patched_setattr, so that frame does not end the walk.
+        while frame is not None and (
+            frame.f_code.co_filename == _config_file or frame.f_code is _patched_setattr_code
+        ):
             if frame.f_code.co_name in _scoped_callers:
                 return True
             frame = frame.f_back
@@ -9312,6 +9315,7 @@ def fix_dynamo_config_thread_visibility():
             except Exception:
                 pass
 
+    _patched_setattr_code = _patched_setattr.__code__
     _patched_setattr.__unsloth_patched__ = True
     ConfigModule.__setattr__ = _patched_setattr
 
