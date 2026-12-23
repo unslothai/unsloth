@@ -577,11 +577,12 @@ def _cpu_requested_float32(args, kwargs):
 def _register_cpu_glm5_next(name, adapter_base, where):
     # transformers has no causal LM class for the text-only folder a merged GLM-5.3-Flash GGUF saves.
     from transformers import PretrainedConfig
-    from unsloth_zoo.cpu.loader import _adapter_base_model
-    from unsloth_zoo.vision_utils import _is_network_share
 
     where = {k: v for k, v in where.items() if v is not None}
     try:
+        from unsloth_zoo.cpu.loader import _adapter_base_model
+        from unsloth_zoo.vision_utils import _is_network_share
+
         name = os.fspath(name)
         if adapter_base is None and os.path.isdir(name):
             adapter_base = _adapter_base_model(name, None, None, subfolder = where.get("subfolder"))
