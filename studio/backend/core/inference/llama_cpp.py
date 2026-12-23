@@ -5662,12 +5662,14 @@ class _SpillEdgePlan(Exception):
         self,
         plan: _one_card.Plan,
         cache_ctx: Callable[[], int] = lambda: 0,
+        kv_type: Optional[str] = None,
     ) -> None:
-        """``cache_ctx``: the longest context up to ``plan``'s that leaves the expert cache llama.cpp's minimum."""
+        """``cache_ctx``: the longest context up to ``plan``'s that leaves the expert cache llama.cpp's minimum.
+        ``kv_type``: what ``plan`` stepped its KV cache to; a step either plan took leaves the cache more room."""
         if self.settled:
             return
         again = functools.partial(
-            _SpillEdgePlan, self.early, ubatch = self.ubatch, kv_type = self.kv_type
+            _SpillEdgePlan, self.early, ubatch = self.ubatch, kv_type = self.kv_type or kv_type
         )
         if self.asked:
             held = min(plan.ctx, cache_ctx()) if plan.keeps(self.asked) else 0
@@ -5682,7 +5684,7 @@ class _SpillEdgePlan(Exception):
                 plan.ctx,
                 max(plan.slots, self.early.slots),
                 True,
-                self.early.full_kv,
+                self.early.full_kv and plan.full_kv,
                 self.early.gpu_projector and plan.gpu_projector,
             )
             raise again(plan, asked)
@@ -8316,7 +8318,7 @@ _INKLING_ONE_SLOT_FIT_ENV = "UNSLOTH_INKLING_ONE_SLOT_FIT"
 # At 128 an RTX 3060 Ti and an RTX 3060 had 247 MiB free at the lowest (-ub 2048).
 _INKLING_ONE_SLOT_REGROWTH_MIB = 160
 # Over llama.cpp's minimum cache, for Studio's estimate of the buffers beside it.
-_INKLING_CACHE_MIN_MARGIN = 1.05
+_INKLING_CACHE_MIN_MARGIN = 1.1
 # Largest card class measured with that reserve (12 GB), in free MiB.
 _INKLING_ONE_SLOT_FREE_MIB = 13 * 1024
 _MOE_CACHE_BORROW_RE = re.compile(rb"moved %zu layers \(%s\) to the compute buffer")
@@ -32234,16 +32236,20 @@ class LlamaCppBackend:
     def _moe_cache_min_bytes(self, model_path: Optional[str]) -> int:
         """Smallest expert cache llama.cpp's --moe-cache-mib auto starts (llama_model_moe_cache_min_size, twice): each group
         of layers with equal expert tensors needs a token's experts and one more slot, and the cache is split by group
-        size. b13559 counts looped layers once per pass, which only raises it. 0 when unpriced."""
+        size. Looped layers count once per pass, as b13559 counts them. 0 when unpriced."""
         n_experts = getattr(self, "_n_experts", None) or 0
         n_used = getattr(self, "_expert_used_count", None) or 0
         table = self._gguf_tensor_table(model_path)
         if n_experts <= 1 or n_used <= 0 or not table:
             return 0
+        # The embedded MTP blocks come last, and llama.cpp gives the target's cache none of their experts.
+        first_mtp = (getattr(self, "_n_layers", None) or 0) - (
+            getattr(self, "_nextn_predict_layers", None) or 0
+        )
         layers: dict[int, list[tuple[str, int]]] = {}
         for name, size in table.items():
             match = re.fullmatch(r"blk\.(\d+)\.(ffn_\w+_exps\.weight)", name)
-            if match:
+            if match and int(match.group(1)) < first_mtp:
                 layers.setdefault(int(match.group(1)), []).append((match.group(2), size))
         start, end = getattr(self, "_loop_start", None), getattr(self, "_loop_end", None)
         count = getattr(self, "_loop_count", None) or 1
@@ -53241,7 +53247,7 @@ class LlamaCppBackend:
                                 effective_ctx, lambda c: _full - _held(c) >= _short
                             )
 
-                        _spill_edge_plan.settle(_this_plan, _spill_edge_cache_ctx)
+                        _spill_edge_plan.settle(_this_plan, _spill_edge_cache_ctx, _kv_step_chosen)
                     elif _spill_edge_hits:
                         raise _SpillEdgePlan(
                             _this_plan, ubatch = n_ubatch or 0, kv_type = _kv_step_chosen

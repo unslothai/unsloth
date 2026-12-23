@@ -165,6 +165,15 @@ def test_the_drafter_joins_the_longer_context():
     assert got == _plan(65536, 2)
 
 
+def test_a_stepped_kv_cache_of_either_plan_is_kept():
+    for early_kv, plain_kv in ((None, "q8_0"), ("q8_0", None), ("q8_0", "q8_0"), (None, None)):
+        edge = lc._SpillEdgePlan(_plan(60000, full_kv = not early_kv), kv_type = early_kv)
+        with pytest.raises(lc._SpillEdgePlan) as again:
+            edge.settle(_plan(100000, 4, False, not plain_kv), kv_type = plain_kv)
+        assert again.value.kv_type == (early_kv or plain_kv)
+        assert again.value.asked == _plan(100000, 4, True, not (early_kv or plain_kv))
+
+
 def test_an_early_plan_with_the_context_stays():
     got, passes = _load(_plan(150000), _plan(131072, 4), lambda p: pytest.fail("asked"))
     assert got == _plan(150000) and passes == ["early", "plain", "early"]
