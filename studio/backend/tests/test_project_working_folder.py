@@ -1200,6 +1200,36 @@ def test_the_route_reads_the_folder_from_the_requests_session(env):
         assert not asyncio.run(_tools_run_in_user_folder(project, web))
 
 
+@pytest.mark.parametrize(
+    "module, route, gallery, owned",
+    [
+        ("inference", "add_gallery_image_to_project", "image_gallery", "owned_image_path"),
+        ("inference", "add_gallery_audio_to_project", "audio_gallery", "owned_audio_path"),
+        ("video", "add_gallery_video_to_project", "video_gallery", "owned_video_path"),
+    ],
+)
+def test_add_to_project_says_the_chosen_folder_is_gone(
+    env, tmp_path, monkeypatch, module, route, gallery, owned
+):
+    import asyncio
+    import importlib
+
+    from models.inference import GalleryProjectRequest
+
+    routes = importlib.import_module(f"routes.{module}")
+    source = tmp_path / "made.bin"
+    source.write_bytes(b"x")
+    monkeypatch.setattr(
+        importlib.import_module(f"core.inference.{gallery}"), owned, lambda _id: source
+    )
+    _use_repo(env)
+    env.repo.rename(env.repo.with_name("repo-moved"))
+    body = GalleryProjectRequest(project_id = "p1")
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(getattr(routes, route)("made", body, "u"))
+    assert caught.value.status_code == 503 and "choose the folder again" in caught.value.detail
+
+
 def test_add_to_project_lands_where_the_tools_run(env, tmp_path):
     from core.inference import gallery_projects
 
