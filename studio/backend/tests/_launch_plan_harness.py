@@ -449,6 +449,10 @@ PROFILES["r9700_hip_igpu"] = {"hc_lib": True, "second_gpu": "AMD Radeon Graphics
 _TORCH_IGPU = {**PROFILES["r9700_hip_igpu"], "rocm_torch": "gfx1201", "rocm_igpu": "gfx1036"}
 PROFILES["r9700_hip_torch_igpu"] = _TORCH_IGPU
 PROFILES["pin_oi_lib_torch_igpu"] = {**PROFILES["pin_oi_lib"], **_TORCH_IGPU}
+# The same desktops on a Vulkan build: the CPU graphics is listed before the card or after it (measured rows of an
+# R9700 and an RX 9060 XT host).
+PROFILES["vk_igpu_first"] = {"vk_igpu": (0, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 15824)}
+PROFILES["vk_igpu_last"] = {"vk_igpu": (1, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 21205)}
 PROFILES["r9700_hip_mask"] = {"hc_lib": True, "env": {"HIP_VISIBLE_DEVICES": "0"}}
 # 12 GB card on the 29 GB Ryzen 9700X host (AMD Strata study): experts spill, so Auto leaves the child unpinned.
 _POD_9700X = {"hc_lib": True, "ram_mib": 30680, "avail_mib": 28596}
@@ -777,6 +781,10 @@ def cells(full = None):
         add("cuda-linux", "muse_glimmer_q4kxl", 110, 4, 128, profile)
     for vram in (16, 24, 32, 48):
         add("vulkan-linux", "muse_glimmer_q4kxl", vram, 4, 64)
+    # A Radeon beside the CPU's graphics: the plan of the card alone.
+    for vram, profile in ((16, "vk_igpu_last"), (24, "vk_igpu_last"), (32, "vk_igpu_first")):
+        add("vulkan-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
+    add("vulkan-win", "muse_glimmer_q4kxl", 32, 4, 64, "vk_igpu_first")
     # Inkling-2-Mini DSpark on a 24 GB card with 512 MiB in use: the projector moves to the CPU (no Q8_0
     # file) so DSpark stays; the kill switch keeps the projector on the GPU and drops DSpark.
     for group in ("cuda-linux", "cuda-win"):
@@ -1832,6 +1840,12 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 pci_id = "",
             )
         ]
+        if PROFILES[cell["profile"]].get("vk_igpu"):
+            _at, _name, _free = PROFILES[cell["profile"]]["vk_igpu"]
+            rows.insert(
+                _at, dict(rows[0], is_igpu = True, name = _name, free_mib = _free, total_mib = _free)
+            )
+            rows = [dict(row, index = i) for i, row in enumerate(rows)]
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [dict(r) for r in rows])
     else:
         B._run_vulkan_probe = staticmethod(lambda *x, **k: [])
