@@ -258,6 +258,8 @@ class ServerToolCallStripper:
 
     def end_turn(self) -> None:
         """Clears the withheld flag so next turn's finish reasons are kept; the debt stays."""
+        if self._pending_call:
+            self._text_break.round_ended()
         self._pending_call = False
 
     def strip(self, line: str) -> str | None:
@@ -277,7 +279,7 @@ class ServerToolCallStripper:
         self._remember_payload_envelope(payload)
         if out is not None:
             out = self._separate_text(out, payload)
-        if offers_call:
+        if offers_call or (pending and ends_turn):
             self._text_break.round_ended()
         return out
 

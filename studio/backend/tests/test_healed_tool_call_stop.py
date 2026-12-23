@@ -343,3 +343,18 @@ def test_a_round_break_counts_the_newlines_already_sent(before, after, expected)
     ]
 
     assert _text([out for line in lines if (out := stripper.strip(line))]) == expected
+
+
+@pytest.mark.parametrize("done_only", [False, True])
+def test_text_after_the_call_in_its_turn_does_not_use_up_the_break(done_only):
+    stripper = ServerToolCallStripper()
+    out = [
+        stripper.strip(_sse({"content": "a"})),
+        stripper.strip(_sse({"tool_calls": [{"index": 0, "id": "c1"}]})),
+        stripper.strip(_sse({"content": "b"})),
+        None if done_only else stripper.strip(_sse(finish = "tool_calls")),
+    ]
+    stripper.end_turn()
+    out += [stripper.strip(_sse({"content": text})) for text in ("c", "d")]
+
+    assert _text([line for line in out if line]) == "a\n\nb\n\ncd"
