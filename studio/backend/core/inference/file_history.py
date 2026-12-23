@@ -571,7 +571,7 @@ class FileHistory:
             }
             state = dict(self._load_state(workdir))
             theirs, wrote = self._others_edits(chat_id, workdir, first)
-        back, skip = self._keep_others_text(theirs, wrote, state, last_after)
+        back, skip = self._keep_others_text(theirs, wrote, state, last_after, target)
         if back and any(str(up) in target for rel in target for up in PurePosixPath(rel).parents):
             # A file and a folder of one name swapped places: no order of writes is safe for the text.
             back, skip = {}, set(target)
@@ -665,12 +665,19 @@ class FileHistory:
             left[rel], wrote[rel] = after, checkpoint
         return theirs, wrote
 
-    def _keep_others_text(self, theirs, wrote, state, last_after) -> tuple[dict, set]:
+    def _keep_others_text(self, theirs, wrote, state, last_after, target) -> tuple[dict, set]:
         """The version to put back for each file that lost someone else's text to a write of this
         chat, and the files to leave alone."""
         back: dict = {}
         as_it_is: dict = {}  # rel -> what stays lost if a file in ``back`` is left alone after all
         cutoff, missing, unsure = None, Counter(), False
+        displaced = Counter()  # lines from before the rewound turns that do not come back either
+
+        def displace(rel, kept):
+            if self._version_now(state, rel) == last_after.get(rel):
+                return (self._line_counts(target[rel]) or Counter()) - (kept or Counter())
+            return Counter()
+
         for rel, edits in theirs.items():
             now = self._version_now(state, rel)
             last = edits[-1][2]
@@ -700,6 +707,7 @@ class FileHistory:
                 if lines := typed - given_back:
                     gone_back = at
                     lost_back |= lines
+            displaced |= displace(rel, held if still_there or not can_go_back else given_back)
             if still_there:
                 continue
             if can_go_back:
@@ -709,18 +717,28 @@ class FileHistory:
                 cutoff = min(gone_now, cutoff or gone_now)
                 missing |= lost_now
         # A file may now hold what another one lost: then it is left alone, which can lose more.
-        settled = cutoff is None
+        settled = not back
         while not settled:
             settled = True
-            for rel in [rel for rel in back if wrote[rel] >= cutoff]:
+            for rel, version in list(back.items()):
                 held = self._line_counts(self._version_now(state, rel)) or Counter()
-                if unsure or missing & (held - self._line_counts(back[rel])):
+                going = held - self._line_counts(version)
+                if displaced & going or (
+                    cutoff is not None and wrote[rel] >= cutoff and (unsure or missing & going)
+                ):
                     del back[rel]
+                    settled = False
+                    displaced |= displace(rel, held)
                     at, lines = as_it_is[rel]
-                    cutoff, settled = min(cutoff, at or cutoff), False
-                    missing |= lines
+                    if at:
+                        cutoff = min(at, cutoff or at)
+                        missing |= lines
         # Text that no version can give back may be in anything this chat wrote since.
         skip = {rel for rel, at in wrote.items() if cutoff is not None and at >= cutoff}
+        for rel in target.keys() - skip if displaced else ():
+            going = self._line_counts(self._version_now(state, rel)) or Counter()
+            if displaced & (going - (self._line_counts(target[rel]) or Counter())):
+                skip.add(rel)
         return back, (skip | theirs.keys()) - back.keys()
 
     @staticmethod

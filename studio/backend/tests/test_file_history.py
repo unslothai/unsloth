@@ -988,6 +988,44 @@ def test_a_note_its_author_took_out_again_does_not_keep_other_files(chat):
     assert notes.read_text(encoding = "utf-8") == "two\n"
 
 
+def test_the_original_text_is_kept_when_a_newer_one_goes_back_in_its_place(chat):
+    workdir, history = chat
+    draft = workdir / "draft.md"
+    draft.write_text("first note\n", encoding = "utf-8")
+    move = lambda to: execute_tool(
+        "python", {"code": f"import os; os.rename('draft.md', {to!r})"}, session_id = "s"
+    )
+    file_history.set_turn("chat-1", "u1")
+    move("first.md")
+    _edit("other.md", "", "x\n")
+    draft.write_text("second note\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    move("second.md")
+
+    report = _rewind(history, ["u1", "u2"])
+    assert report.recreated == ["draft.md"] and report.deleted == ["other.md", "second.md"]
+    assert report.conflicts == ["first.md"]
+    assert draft.read_text(encoding = "utf-8") == "second note\n"
+    assert (workdir / "first.md").read_text(encoding = "utf-8") == "first note\n"
+
+
+def test_an_original_line_moved_out_of_a_skipped_file_is_kept(chat):
+    workdir, history = chat
+    notes = workdir / "notes.md"
+    notes.write_text("original\nkeep\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("notes.md", "keep", "kept")
+    notes.write_text("original\nkept\nby hand\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _edit("moved.md", "", "original\n")
+    _edit("other.md", "", "x\n")
+    _edit("notes.md", "original\n", "")
+
+    report = _rewind(history, ["u1", "u2"])
+    assert report.conflicts == ["moved.md", "notes.md"] and report.deleted == ["other.md"]
+    assert (workdir / "moved.md").read_text(encoding = "utf-8") == "original\n"
+
+
 @pytest.mark.parametrize("old, new", [("Readme.md", "README.md"), ("README.md", "Readme.md")])
 def test_a_respelled_name_is_removed_before_the_old_one_comes_back(chat, monkeypatch, old, new):
     workdir, history = chat
