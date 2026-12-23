@@ -1957,6 +1957,25 @@ def _rdna_explicit_w8a8_arch_measured(target: Any) -> bool:
         return False
 
 
+# Cards where an int8 model compiles right after the load instead of inside its first image. Widen per measurement.
+RDNA_COMPILE_AFTER_LOAD_ARCHS = frozenset({"gfx1151"})
+
+
+def rdna_compiles_after_load(target: Any, engaged: Optional[str]) -> bool:
+    """An int8 denoiser on a ROCm card of ``RDNA_COMPILE_AFTER_LOAD_ARCHS``. Never raises."""
+    if engaged != TQ_INT8 or not _rocm_cuda(target):
+        return False
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+
+        arch = _device_gfx_arch(torch, getattr(target, "ordinal", None))
+        return arch in RDNA_COMPILE_AFTER_LOAD_ARCHS
+    except Exception:  # noqa: BLE001 - the first image compiles, as before
+        return False
+
+
 def rdna_explicit_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
     """Measured reason an explicit int8 request runs W8A8 for ``family`` on ROCm RDNA, else None (weight-only).
     Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``)."""
