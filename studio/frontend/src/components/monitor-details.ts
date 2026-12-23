@@ -198,3 +198,19 @@ export function formatPower(drawW: number, limitW: number | null): string {
     ? `${watts(drawW)} / ${Math.round(limitW)} W`
     : `${watts(drawW)} W`;
 }
+
+/** Both the monitor page and the chat panel use the overview card. */
+export function cpuSensorLabel(
+  temperature: number | null | undefined,
+  power: number | null | undefined,
+  unit: TemperatureUnit,
+): string {
+  return [
+    temperature != null && Number.isFinite(temperature)
+      ? formatTemperature(temperature, unit)
+      : null,
+    power != null && Number.isFinite(power) && power >= 0
+      ? formatPower(power, null)
+      : null,
+  ].filter(Boolean).join(" · ");
+}
