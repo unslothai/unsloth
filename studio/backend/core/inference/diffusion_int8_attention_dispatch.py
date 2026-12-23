@@ -97,6 +97,7 @@ AUTO_CUDA_ONLY = frozenset(
 # 15% faster per warm image (15.6 -> 13.2 s, LPIPS 0.002 against flash), first image no slower. Z-Image-Turbo stays off
 # there (11% faster but LPIPS 0.025 mean, 0.057 max). UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN=0 keeps Klein
 # on flash on these two cards.
+# gfx1151, MOSS-Image on its hosted int8 file, against torch SDPA: 15 to 18% faster on Linux, 2.7% on Windows.
 _ROCM_CONSUMER_ARCHS = frozenset({"gfx1100", "gfx1200"})
 _ROCM_CONSUMER_KLEIN = "Flux3Transformer2DModel"
 ROCM_CONSUMER_KLEIN_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN"
