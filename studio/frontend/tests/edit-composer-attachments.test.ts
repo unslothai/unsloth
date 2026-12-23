@@ -61,16 +61,7 @@ test("Send is disabled once the edit leaves nothing to send", () => {
   assert.match(editComposer, /disabled=\{researchActive \|\| editEmpty\}/);
 });
 
-test("a pasted-text chip without its File previews instead of inlining", () => {
-  const chip = block(attachment, "const PastedTextAttachmentUI: FC<{");
-  assert.match(
-    chip,
-    /const canInline = isComposer && attachment\.file !== undefined;/,
-  );
-  assert.match(chip, /onClick=\{canInline \? showInTextField : undefined\}/);
-  assert.match(
-    chip,
-    /\{canInline \? \(\s*chip\s*\) : \(\s*<PastedTextPreviewDialog/,
-  );
-  assert.match(chip, /\{isComposer && <AttachmentCardRemove \/>\}/);
+test("a paste opens like any attachment, and can go back in the box even once sent", () => {
+  assert.match(attachment, /<AttachmentPreviewDialog redactFromReload=\{isComposer\}>\{chip\}</);
+  assert.match(attachment, /pastedTextOf\(file\) \?\? pastedTextContentBody\(sentText \?\? ""\)/);
 });

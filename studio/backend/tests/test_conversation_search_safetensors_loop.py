@@ -10,7 +10,6 @@ import threading
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.inference.safetensors_agentic import run_safetensors_tool_loop  # noqa: E402
-from core.inference.tool_call_parser import RAG_MAX_SEARCHES_PER_TURN  # noqa: E402
 
 MESSAGES = [
     {"role": "user", "content": "what was the code from earlier"},
@@ -68,17 +67,16 @@ def test_the_loop_hands_its_search_the_active_branch():
     assert branch[: len(MESSAGES)] == MESSAGES and len(branch) == len(MESSAGES) + 1
 
 
-def test_conversation_searches_share_the_per_turn_cap():
-    """Paraphrased re-searches slip past the duplicate guard, so one per-turn cap is shared by all."""
+def test_conversation_searches_run_for_as_long_as_the_tool_budget_lasts():
     executed = []
 
     def execute_tool(name, arguments, **kwargs):
         executed.append(arguments.get("query"))
         return "an earlier turn"
 
-    _run(RAG_MAX_SEARCHES_PER_TURN + 2, execute_tool)
+    _run(8, execute_tool)
 
-    assert len(executed) == RAG_MAX_SEARCHES_PER_TURN
+    assert len(executed) == 8
 
 
 def test_the_budget_charges_token_dense_text_at_its_real_rate():

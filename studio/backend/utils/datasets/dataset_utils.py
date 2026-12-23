@@ -28,6 +28,7 @@ from .format_conversion import (
     convert_video_to_vlm_format,
     own_message_videos,
     require_own_message_images,
+    name_vision_turns,
     normalize_chatml_roles,
 )
 from .chat_templates import (
@@ -1407,7 +1408,7 @@ def format_and_template_dataset(
             }
 
         return {
-            "dataset": dataset,
+            "dataset": name_vision_turns(dataset),
             "detected_format": vlm_structure["format"],
             "final_format": "vlm_messages",
             "chat_column": "messages",

@@ -241,43 +241,79 @@ def _chatml_role(role):
     return _CHATML_ROLES.get(_normalize_role_alias(role), role)
 
 
+_INPUT_OUTPUT_ROLES = {"input": "user", "output": "assistant"}
+
+
+def _may_rename_turns(dataset, chat_column) -> bool:
+    """False only when the column's role names show that every turn keeps its name."""
+    try:
+        import pyarrow.compute as pc
+        roles = pc.unique(
+            pc.struct_field(pc.list_flatten(dataset.data.column(chat_column)), "role")
+        ).to_pylist()
+    except Exception:
+        return True
+    return any(
+        _chatml_role(role) != role or _normalize_role_alias(role) in _INPUT_OUTPUT_ROLES
+        for role in roles
+    )
+
+
+def _rename_turns(convo):
+    """One conversation under the role names templates match. "input" beside a user turn and "output"
+    beside an assistant turn can be a tool's, so those keep their name."""
+    if not isinstance(convo, list):
+        return convo
+    roles = [_chatml_role(turn.get("role")) if isinstance(turn, dict) else None for turn in convo]
+
+    def _rename(turn, role):
+        other = _INPUT_OUTPUT_ROLES.get(_normalize_role_alias(role))
+        if other is not None and other not in roles:
+            role = other
+        if not isinstance(turn, dict) or turn.get("role") == role:
+            return turn
+        return {**turn, "role": role}
+
+    return [_rename(turn, role) for turn, role in zip(convo, roles)]
+
+
 def normalize_chatml_roles(
     dataset,
     chat_column,
     batch_size = 1000,
 ):
-    def _fold_message(message):
-        if not isinstance(message, dict):
-            return message
-        role = _chatml_role(message.get("role"))
-        if message.get("role") != role:
-            return {**message, "role": role}
-        return message
-
-    try:
-        import pyarrow.compute as pc
-        roles = pc.unique(
-            pc.struct_field(pc.list_flatten(dataset.data.column(chat_column)), "role")
-        )
-        if not any(_chatml_role(r) != r for r in roles.to_pylist()):
-            return dataset
-    except Exception:
-        pass
-
-    def _fold(examples):
-        return {
-            chat_column: [
-                [_fold_message(message) for message in convo] if isinstance(convo, list) else convo
-                for convo in examples[chat_column]
-            ]
-        }
-
+    if not _may_rename_turns(dataset, chat_column):
+        return dataset
     return dataset.map(
-        _fold,
+        lambda examples: {chat_column: [_rename_turns(convo) for convo in examples[chat_column]]},
         batched = True,
         batch_size = batch_size,
         features = getattr(dataset, "features", None),
     )
+
+
+def _rename_vision_batch(column, batch):
+    return {**batch, column: [_rename_turns(convo) for convo in batch[column]]}
+
+
+def name_vision_turns(rows):
+    """Vision rows, whatever their shape, with the role names chat templates know."""
+    first = next(iter(rows), None) or {}
+    # The vision collator reads the same two columns in this order.
+    column = next((name for name in ("messages", "conversations") if name in first), None)
+    if column is None or not _may_rename_turns(rows, column):
+        return rows
+    if isinstance(rows, list):
+        return [{**row, column: _rename_turns(row.get(column))} for row in rows]
+    if is_streaming_dataset(rows):
+        return rows.map(
+            lambda row: {column: _rename_turns(row.get(column))},
+            features = getattr(rows, "features", None),
+        )
+    # Renamed as rows are read: a list would hold every image, and map would encode them again.
+    # Only the columns already shown: a saved dataset can hide some.
+    rename = functools.partial(_rename_vision_batch, column)
+    return rows.with_transform(rename, columns = list(first))
 
 
 _SOURCE_COLUMN = "__unsloth_source_row"
