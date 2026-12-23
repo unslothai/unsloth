@@ -51,6 +51,7 @@ class _Server:
         redirect_to = None,
         connection_bps = None,
         first_head_bps = None,
+        first_wait = 0,
     ):
         self.payload = payload
         self.honour_range = honour_range
@@ -58,6 +59,7 @@ class _Server:
         self.redirect_to = redirect_to
         self.connection_bps = connection_bps
         self.first_head_bps = first_head_bps
+        self.first_wait = first_wait
         self.events: list[tuple[str, int]] = []
         self.requests: list[tuple[str, str, object, bool]] = []
         self.lock = threading.Lock()
@@ -96,6 +98,12 @@ class _Server:
                     return
                 if outer.slow_chunk_start is not None and start == outer.slow_chunk_start:
                     time.sleep(1.5)
+                if outer.first_wait:
+                    first = ("start", start) not in outer.events
+                    outer.events.append(("start", start))
+                    if first:
+                        time.sleep(outer.first_wait)
+                        outer.events.append(("end", start))
                 if outer.connection_bps:
                     bps = outer.connection_bps
                     if outer.first_head_bps and ("start", start) not in outer.events and not start:
@@ -207,6 +215,17 @@ def test_evenly_slow_chunks_are_fetched_once_and_a_stuck_one_is_raced(patched, m
     starts = [start for start, _ in server.ranges()]
     repeated = {start for start in starts if starts.count(start) > 1}
     assert repeated == ({stuck} if stuck else set())
+
+
+def test_the_first_chunk_is_raced_when_every_connection_stalls(patched):
+    server = _Server(first_wait = 2)
+    try:
+        data = _download(patched, server.url)
+    finally:
+        server.close()
+    assert data == _PAYLOAD
+    before_any_answer = server.events[: [event for event, _ in server.events].index("end")]
+    assert before_any_answer.count(("start", 0)) > 1
 
 
 def test_a_tiny_last_chunk_does_not_hide_a_slow_first_one(patched, monkeypatch):

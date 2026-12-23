@@ -353,7 +353,8 @@ def _parallel(
             for k, count in inflight.items()
             if count and k != j
         ]
-        return statistics.median(peers) if peers else HEDGE_BPS / HEDGE_SHARE
+        # Nothing arriving anywhere says nothing about the line, so the head is raced as before.
+        return (statistics.median(peers) if peers else 0) or HEDGE_BPS / HEDGE_SHARE
 
     def lagging(j, now):
         if j in done or inflight.get(j, 0) >= MAX_HEAD_FETCHERS:
