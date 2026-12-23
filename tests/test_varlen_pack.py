@@ -493,6 +493,35 @@ def test_rows_stay_padded_only_while_padded_rows_alone_can_get_graphs(
     want = _padded_hidden(lm.model.params, ids, am)
     keep = am.bool()
     torch.testing.assert_close(got[keep], want[keep], rtol = 1e-10, atol = 1e-12)
-    assert bc.packed_row_bucket(31) == (
+    assert bc.packed_row_bucket()(31) == (
         bc.graph_bucket_length(31) if graphs_possible and varlen else 31
     )
+
+
+def test_policy_and_reference_take_the_same_path_when_graphs_switch_off_in_between(monkeypatch):
+    # Automatic CUDA graphs settle after a few passes, possibly between the two forwards of one loss. A padded
+    # policy against a packed reference is not the same rounding: the first DPO loss would miss log(2).
+    from importlib import import_module
+
+    bc = import_module("_varlen_test_pkg.models._block_compile")
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "0")
+    graphs_possible = [True]
+    monkeypatch.setattr(bc, "graph_buckets_wanted", lambda: graphs_possible[0])
+    monkeypatch.setattr(bc, "_packed_rows_graphable_here", lambda: False)
+    lm = _CausalLM().eval()
+    backbone, handles = _hook(lm)
+    ids, am = _batch([9, 4, 12, 6], 12)
+    with torch.no_grad():
+        backbone(input_ids = ids, attention_mask = am, use_cache = False)
+        graphs_possible[0] = False
+        backbone(input_ids = ids, attention_mask = am, use_cache = False)
+    assert backbone.calls == ["padded", "padded"]
+    # The next loss sets its hooks anew and packs both.
+    for handle in handles:
+        handle.remove()
+    _hook(lm)
+    with torch.no_grad():
+        backbone(input_ids = ids, attention_mask = am, use_cache = False)
+        graphs_possible[0] = True
+        backbone(input_ids = ids, attention_mask = am, use_cache = False)
+    assert backbone.calls == ["padded", "padded", "packed", "packed"]

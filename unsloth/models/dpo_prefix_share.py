@@ -547,6 +547,9 @@ class _HookState:
         self.count_padding = count_padding
         self.pair_share = pair_share
         self.varlen = varlen
+        # Decided once per loss: automatic CUDA graphs may switch off between the policy and the reference
+        # forward, and a padded and a packed forward of the same rows round differently.
+        self.bucket = _packed_bucket() if varlen else None
         self.pending = []
 
 
@@ -670,19 +673,28 @@ def _pre_hook(module, args, kwargs):
     return (), new_kwargs
 
 
-def _varlen_pre(module, state, kwargs):
-    """The padding-free forward for a batch the shared forward did not take, or None (padded)."""
-    if not state.varlen or getattr(module, _varlen_pack._UNSAFE, False):
-        return None
+def _packed_bucket():
+    """The length rule of packed rows for one loss, or None to keep its batches padded."""
     try:
         from . import _block_compile
-        if _block_compile.packed_rows_lose_graphs():
-            return None
+        return (
+            None if _block_compile.packed_rows_lose_graphs() else _block_compile.packed_row_bucket()
+        )
+    except Exception as exc:
+        _log(f"varlen check failed ({exc!r}); padded forward")
+        return None
+
+
+def _varlen_pre(module, state, kwargs):
+    """The padding-free forward for a batch the shared forward did not take, or None (padded)."""
+    if state.bucket is None or getattr(module, _varlen_pack._UNSAFE, False):
+        return None
+    try:
         layout = _varlen_pack.build_varlen_layout(
             kwargs["input_ids"],
             kwargs["attention_mask"],
             max_row_length = _segment_cap(state.causal_lm),
-            bucket = _block_compile.packed_row_bucket,
+            bucket = state.bucket,
         )
     except Exception as exc:
         _log(f"varlen layout failed ({exc!r}); padded forward")

@@ -703,13 +703,14 @@ def packed_rows_lose_graphs():
     return graph_buckets_wanted() and not _packed_rows_graphable_here()
 
 
-def packed_row_bucket(total):
-    """Length to extend one packed row of `total` tokens to (as bucket_training_inputs does), or `total`."""
+def packed_row_bucket():
+    """The function that gives the length to extend one packed row to: graph buckets, as bucket_training_inputs
+    does, while CUDA graphs may turn on; else the length itself."""
     if not (_PACKED_GRAPHS and graph_buckets_wanted() and _packed_rows_graphable_here()):
-        return total
+        return int
     if _CUDAGRAPH_MODE == "auto" and _auto_world() > 1:
-        return total
-    return graph_bucket_length(total)
+        return int
+    return graph_bucket_length
 
 
 def graph_doc_bucket(count):
