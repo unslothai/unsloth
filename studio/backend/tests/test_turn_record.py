@@ -708,8 +708,25 @@ def test_a_long_walk_keeps_what_it_met(asks, searched):
         [*(search if searched else []), *walk(44)],
     )
 
-    assert resets >= 4
-    text = json.dumps(prompts[-1])
+    assert resets >= 3
+    # With fewer results than this there is nothing to tell what stands out.
+    for read, prompt in list(enumerate(prompts, 0 if searched else 1))[24:]:
+        text = json.dumps(prompt)
+        met = [f"N{index}, the {who}" for index, who in _MET.items() if index < read]
+        assert [name for name in met if name not in text] == []
+
+
+@pytest.mark.parametrize("room, most", [(384, 512), (512, 640)])
+def test_naming_every_page_does_not_cost_what_they_said(room, most):
+    request = [{"role": "user", "content": "Follow the trail, then do what the last page asks."}]
+    newest = call(99, body = "The trail ends here.", url = "https://example.org/trail/page-99")
+    branch = [*request, *(message for page in walk(40) for message in page), *newest]
+    kept = [*request, *newest]
+    draft = TurnRecord(lambda: branch).open(branch, request)
+    prompt, _ = draft.attach(
+        kept, kept, count(kept), room = room, most = most, count_tokens = count, searchable = True
+    )
+    text = json.dumps(prompt)
     assert [who for index, who in _MET.items() if f"N{index}, the {who}" not in text] == []
 
 
@@ -751,16 +768,18 @@ def test_pages_read_to_the_end_share_a_line():
     text = left(record, prompts[-1])
     (line,) = [line for line in text.splitlines() if "all read to the end" in line]
     first, last = map(int, line.split(".")[0].split("-"))
-    assert line.count("https://") == last - first + 1 > 4
+    # The folder they are all in is named once.
+    assert line.count("https://") == 1
+    assert line.count(", …/page-") == last - first > 4
 
 
 def test_long_addresses_on_a_shared_line_stay_whole():
-    long = "https://example.org/" + "archive/" * 20
-    pages = [call(i, body = f"Entry {i} is short.", url = f"{long}{i}") for i in range(4)]
+    urls = [f"https://example.org/{i}/{'archive/' * 20}{i}" for i in range(4)]
+    pages = [call(i, body = f"Entry {i} is short.", url = url) for i, url in enumerate(urls)]
     exchanges = turn_record._exchanges([message for pair in pages for message in pair])
     lines, _ = turn_record._progress(exchanges, [])
     (line,) = turn_record._call_lines(lines, {i: lines[i].text for i in range(4)})
-    assert all(f"{long}{i}" in line for i in range(4))
+    assert all(url in line for url in urls)
 
 
 def test_long_addresses_do_not_cost_the_record():

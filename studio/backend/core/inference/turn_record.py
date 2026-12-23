@@ -138,8 +138,10 @@ class _Line(NamedTuple):
     # One line of what the call printed, and what a short mention of the call adds of it.
     printed: str = ""
     said: str = ""
-    # The whole address of a page that was read to its end in one go.
+    # The whole address of a page that was read to its end in one go, and as it stands on a line it
+    # shares with the page read before it.
     page: str = ""
+    shared: str = ""
 
     @property
     def above(self) -> str:
@@ -154,9 +156,12 @@ class _Line(NamedTuple):
         return self.brief + self.said
 
     @property
+    def cost(self) -> int:
+        return len(self.shared or self.page or self.text) + 6
+
+    @property
     def short_cost(self) -> int:
-        # Pages on a shared line are named by their whole address.
-        return max(len(self.short), len(self.page)) + 6
+        return len(self.shared or max(self.short, self.page, key = len)) + 6
 
 
 def token_budget(prompt_target: int) -> int:
@@ -331,6 +336,10 @@ def _progress(dropped: list[_Exchange], live: list[_Exchange]) -> tuple[list[_Li
         else _call_line(group[0])
         for key, group in groups.items()
     ]
+    for index, (before, line) in enumerate(zip(lines, lines[1:]), 1):
+        folder, _, name = line.page.rpartition("/")
+        if before.page and "://" in folder and before.page.startswith(f"{folder}/"):
+            lines[index] = line._replace(shared = f"…/{name}")
     at = {key: line for line, key in enumerate(groups)}
     return lines, [at[exchange.url or index] for index, exchange in enumerate(dropped)]
 
@@ -651,9 +660,8 @@ def _listed(lines: list[_Line], chars: float) -> dict[int, str]:
     listed: dict[int, str] = {}
     full, names = chars * _CALLS_SHARE, chars * _NAMES_SHARE
     for index in range(len(lines) - 1, -1, -1):
-        cost = len(lines[index].page or lines[index].text) + 6
-        if cost <= full:
-            full -= cost
+        if lines[index].cost <= full:
+            full -= lines[index].cost
             listed[index] = lines[index].text
             continue
         names, full = names + full, 0
@@ -720,7 +728,9 @@ def _call_lines(lines: list[_Line], listed: dict[int, str]) -> list[str]:
     for (_, pages), run in groupby(range(len(order)), key = key):
         calls = [order[place] for place in run]
         if pages and len(calls) > 1:
-            urls = ", ".join(lines[index].page for index in calls)
+            urls = ", ".join(
+                [lines[calls[0]].page, *(lines[i].shared or lines[i].page for i in calls[1:])]
+            )
             out.append(f"{calls[0] + 1}-{calls[-1] + 1}. web_search, all read to the end: {urls}")
         else:
             out += [f"{index + 1}. {listed[index]}" for index in calls]
@@ -1024,14 +1034,16 @@ class _Draft:
         )
         focus = self.wanted | _features(doing[:8000])
 
-        def compose(chars: float, brief: bool) -> tuple[list[str], bool]:
+        def compose(chars: float, brief: bool) -> tuple[list[str], bool, int]:
             for part in _LIST_PARTS:
-                texts, every, missing = compose_with(chars, chars * part, brief)
+                texts, every, missing, quotes = compose_with(chars, chars * part, brief)
                 if not missing or brief:
                     break
-            return texts, every
+            return texts, every, quotes
 
-        def compose_with(chars: float, calls: float, brief: bool) -> tuple[list[str], bool, bool]:
+        def compose_with(
+            chars: float, calls: float, brief: bool
+        ) -> tuple[list[str], bool, bool, int]:
             older = lines[: notes.last]
             listed = notes.listed(calls)
             if brief:
@@ -1074,15 +1086,16 @@ class _Draft:
                 parts[2] = _overview(units, picked, left)
             left = chars - _size(notes.texts(listed, *parts))
             listed = _more_listed(older, listed, left)
-            return notes.texts(listed, *parts), len(listed) == len(older), missing
+            every = len(listed) == len(older)
+            return notes.texts(listed, *parts), every, missing, len(picked) + len(others)
 
         def fit(
             room: int, brief: bool = False
-        ) -> Optional[tuple[list[dict], list[dict], int, bool]]:
+        ) -> Optional[tuple[list[dict], list[dict], int, bool, int]]:
             chars = room * _CHARS_PER_TOKEN
             best, longest = None, 0
             for _ in range(6):
-                texts, every = compose(chars, brief)
+                texts, every, quotes = compose(chars, brief)
                 made = notes.messages(texts)
                 candidate = [*projected[:at], *made, *projected[at:]]
                 try:
@@ -1093,7 +1106,7 @@ class _Draft:
                 if 0 < cost <= tokens + room:
                     grown = best is not None
                     if size > longest:
-                        best, longest = (made, candidate, cost, every), size
+                        best, longest = (made, candidate, cost, every, quotes), size
                     if grown or brief or size < 0.8 * chars or used > 0.85 * room:
                         break
                     chars *= 0.95 * room / used
@@ -1104,12 +1117,14 @@ class _Draft:
             return best
 
         best = fit(room)
-        if most > room and not (best and best[-1]):
+        if most > room and not (best and best[3]):
             fuller = fit(most, brief = True)
-            best = fuller if fuller and fuller[-1] else best
+            # The name of each call is not worth a quote.
+            if fuller and fuller[3] and (not best or fuller[4] >= best[4]):
+                best = fuller
         if best is None:
             return projected, tokens
-        made, candidate, cost, _ = best
+        made, candidate, cost, *_ = best
         self.record._keep(made)
         return candidate, cost
 
