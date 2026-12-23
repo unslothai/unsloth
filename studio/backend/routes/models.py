@@ -1782,7 +1782,7 @@ async def get_model_config(
             offline_copy = False
             if inspection_target == model_name and hf_env_offline():
                 # Only the copy Unsloth loads for this name is downloaded: describe the model from that one.
-                inspection_target = _offline_metadata_repo(model_name)
+                inspection_target = _offline_metadata_repo(model_name, hf_token)
                 offline_copy = inspection_target != model_name
             config_dict = load_model_defaults(model_name)
             training_gguf_file, training_gguf_quant = _training_gguf_choice(
@@ -1838,7 +1838,9 @@ async def get_model_config(
             except Exception:
                 pass
 
-            selected_snapshot = prefer_local_cache and inspection_target != model_name
+            selected_snapshot = (
+                prefer_local_cache and inspection_target != model_name and not offline_copy
+            )
             bnb_4bit = False
             config_read = False
             num_params = None

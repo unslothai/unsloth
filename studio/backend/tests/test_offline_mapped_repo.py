@@ -120,6 +120,17 @@ def test_leftover_metadata_of_the_picked_repo_does_not_hide_the_download(tmp_pat
     assert result.cached_model_pin == (BNB, snapshot)
 
 
+def test_an_interrupted_update_does_not_hide_the_complete_revision(tmp_path):
+    route = _load_route_module("training_route_offline_mapped_interrupted")
+    snapshot = _cache(tmp_path, BNB)
+    newer = Path(snapshot).parent / "newer"
+    newer.mkdir()
+    (newer / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
+    (Path(snapshot).parents[1] / "refs" / "main").write_text("newer")
+    result = _preflight(route, model_name = PLAIN, load_in_4bit = True)
+    assert result.cached_model_pin == (BNB, snapshot)
+
+
 def test_the_picked_repo_wins_when_it_is_downloaded_itself(tmp_path):
     route = _load_route_module("training_route_offline_mapped_picked")
     snapshot = _cache(tmp_path, PLAIN)
@@ -265,6 +276,31 @@ def test_a_vision_model_is_seen_as_one_from_its_copy(tmp_path):
         assert model_config._offline_metadata_repo(VLM) == VLM_BNB
         _cache(tmp_path, VLM, config = vlm)
         assert model_config._offline_metadata_repo(VLM) == VLM
+
+
+@pytest.mark.parametrize("why", ["no access to the copy", "internet"])
+def test_a_copy_is_not_read_without_access_or_with_internet(monkeypatch, tmp_path, why):
+    from utils.models import model_config
+
+    _cache(tmp_path, VLM_BNB, config = {"model_type": "qwen2_5_vl", "vision_config": {"depth": 2}})
+    if why == "internet":
+        monkeypatch.delenv("HF_HUB_OFFLINE")
+    monkeypatch.setattr(model_config, "_vision_detection_cache", {})
+    read = []
+
+    def allowed(_token, *, repo_id, **_kw):
+        return why == "internet" or repo_id != VLM_BNB
+
+    with (
+        patch.object(model_config, "cache_reads_authorized", side_effect = allowed),
+        patch.object(
+            model_config,
+            "_is_vision_model_uncached",
+            side_effect = lambda name, *a, **k: read.append(name) or False,
+        ),
+    ):
+        assert model_config.is_vision_model(VLM, local_files_only = True) is False
+    assert read == [VLM]
 
 
 def test_the_model_page_describes_a_vision_model_and_names_its_copies(monkeypatch, tmp_path):

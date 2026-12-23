@@ -140,13 +140,25 @@ def cached_mirror_snapshot(
 
     if should_use_mlx_training_backend():
         return None
-    from hub.utils.hf_cache_state import iter_repo_cache_dirs, latest_snapshot_from_cache_path
+    from hub.utils.hf_cache_state import (
+        iter_repo_cache_dirs,
+        latest_snapshot_from_cache_path,
+        snapshot_selection_key,
+    )
     from utils.utils import snapshot_is_loadable
 
     for repo_dir in iter_repo_cache_dirs("model", mirror):
-        snapshot = latest_snapshot_from_cache_path(
-            str(repo_dir), "model", mirror, metadata_filenames = ("config.json",)
-        )
-        if snapshot and snapshot_is_loadable(Path(snapshot), mirror):
-            return mirror, snapshot
+        try:
+            siblings = sorted(
+                (repo_dir / "snapshots").iterdir(), key = snapshot_selection_key, reverse = True
+            )
+        except OSError:
+            continue
+        # An interrupted update leaves the current revision partial beside a complete older one.
+        for path in (repo_dir, *siblings):
+            snapshot = latest_snapshot_from_cache_path(
+                str(path), "model", mirror, metadata_filenames = ("config.json",)
+            )
+            if snapshot and snapshot_is_loadable(Path(snapshot), mirror):
+                return mirror, snapshot
     return None
