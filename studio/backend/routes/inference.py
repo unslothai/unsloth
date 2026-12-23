@@ -1214,6 +1214,26 @@ def _parse_overflow_counts(err_text: str):
     return None
 
 
+def _overflow_message_tokens(message: dict) -> int:
+    """Clips count by their token price: their base64 would evict the whole history."""
+    content = message.get("content")
+    if not isinstance(content, list):
+        return _estimate_message_tokens(message)
+    clips, rest = [], []
+    for part in content:
+        is_clip = isinstance(part, dict) and part.get("type") == "input_video"
+        (clips if is_clip else rest).append(part)
+    if not clips:
+        return _estimate_message_tokens(message)
+    return _estimate_message_tokens({**message, "content": rest}) + sum(
+        clip.get("studio_video_tokens", 0) for clip in clips
+    )
+
+
+def _overflow_messages_tokens(messages: list) -> int:
+    return sum(_overflow_message_tokens(message) for message in messages)
+
+
 def _truncate_middle_messages(messages: list, keep_ratio: float):
     """Drop whole turn groups from the middle, never system messages, the first group or trailing groups; tool calls stay paired with results."""
     if not messages or keep_ratio >= 1.0:
@@ -1240,7 +1260,7 @@ def _truncate_middle_messages(messages: list, keep_ratio: float):
     if len(groups) <= 1 + protected_tail:
         return messages, 0
 
-    estimates = {id(msg): _estimate_message_tokens(msg) for msg in messages}
+    estimates = {id(msg): _overflow_message_tokens(msg) for msg in messages}
     total_est = sum(estimates[id(msg)] for msg in messages)
     target_est = int(total_est * keep_ratio)
 
@@ -1305,7 +1325,7 @@ def _clip_long_contents(messages: list, target_est: int) -> int:
     clipped = 0
     for keep in _CLIP_KEEP_CHARS:
         for msg in _candidates():
-            if _estimate_messages_tokens(messages) <= target_est:
+            if _overflow_messages_tokens(messages) <= target_est:
                 return clipped
             content = msg.get("content")
             if not isinstance(content, str) or len(content) <= 2 * keep + len(_CLIP_MARKER):
@@ -1325,9 +1345,9 @@ def _apply_overflow_truncation(
     to the generation headroom. Returns False when nothing could shrink."""
     counts = _parse_overflow_counts(err_text)
     messages = body.get("messages") or []
-    pre_clip_est = _estimate_messages_tokens(messages)
+    pre_clip_est = _overflow_messages_tokens(messages)
     clipped = 0 if policy == "truncate_oldest" else _clip_reasoning_contents(messages)
-    total_est = _estimate_messages_tokens(messages)
+    total_est = _overflow_messages_tokens(messages)
     if counts:
         n_prompt, n_ctx = counts
         prompt_target = _OVERFLOW_PROMPT_TARGET_FRACTION * n_ctx
@@ -1344,15 +1364,17 @@ def _apply_overflow_truncation(
     # Scale the server-token target into char-estimate units.
     target_est = int(total_est * keep_ratio)
 
-    truncate = (
-        _truncate_oldest_messages if policy == "truncate_oldest" else _truncate_middle_messages
-    )
-    new_messages, dropped = truncate(messages, keep_ratio)
+    if policy == "truncate_oldest":
+        new_messages, dropped = _truncate_oldest_messages(
+            messages, keep_ratio, estimate_message = _overflow_message_tokens
+        )
+    else:
+        new_messages, dropped = _truncate_middle_messages(messages, keep_ratio)
     if dropped:
         body["messages"] = new_messages
     if (
         policy != "truncate_oldest"
-        and _estimate_messages_tokens(body.get("messages") or []) > target_est
+        and _overflow_messages_tokens(body.get("messages") or []) > target_est
     ):
         clipped += _clip_long_contents(body.get("messages") or [], target_est)
     if not dropped and not clipped:
@@ -4041,6 +4063,7 @@ from models.inference import (
     UnknownContentPart,
     ImageUrl,
     VideoContentPart,
+    VideoUrl,
     ResponsesRequest,
     ResponsesInputTextPart,
     ResponsesInputImagePart,
@@ -32765,6 +32788,18 @@ def _request_video_rejection(payload) -> Optional[tuple[int, str]]:
     return None
 
 
+def _gguf_video_refusal(payload, llama_backend) -> Optional[tuple[int, str]]:
+    if not getattr(llama_backend, "_has_video_input", False):
+        if getattr(llama_backend, "_video_needs_ffmpeg", False):
+            return (400, _VIDEO_NEEDS_FFMPEG_DETAIL)
+        return (
+            400,
+            "Video provided but the current GGUF model cannot take video input. "
+            "It needs an mmproj with video support, and ffmpeg/ffprobe installed.",
+        )
+    return _request_video_rejection(payload)
+
+
 async def _shrink_clip_for_llama(video_b64: str, llama_backend) -> str:
     """Transcodes before llama-server samples frames, so the explicit rate must reach the transcode."""
     process_env = getattr(llama_backend, "_process_env", None)
@@ -32824,6 +32859,33 @@ async def _shrink_video_parts(messages: list[dict], llama_backend) -> None:
             part["video_url"] = {"url": await _shrink_clip_for_llama(clip, llama_backend)}
 
 
+async def _prepare_passthrough_video(payload, llama_backend) -> None:
+    """Shrinks every clip in the payload, since the passthrough body may be rebuilt from it."""
+    if payload.video_base64:
+        part = VideoContentPart(type = "video_url", video_url = VideoUrl(url = payload.video_base64))
+        for msg in reversed(payload.messages):
+            if msg.role == "user":
+                if isinstance(msg.content, list):
+                    msg.content = [*msg.content, part]
+                else:
+                    msg.content = [TextContentPart(type = "text", text = msg.content or ""), part]
+                break
+        payload.video_base64 = None
+    total = 0
+    for msg in payload.messages:
+        for part in msg.content if isinstance(msg.content, list) else ():
+            if not isinstance(part, VideoContentPart):
+                continue
+            clip, rejection = _video_b64_rejection(part.video_url.url)
+            if rejection is not None:
+                raise HTTPException(status_code = rejection[0], detail = rejection[1])
+            clip = await _shrink_clip_for_llama(clip, llama_backend)
+            part.video_url = VideoUrl(url = clip)
+            total += len(clip)
+    if total > _LLAMA_VIDEO_FORWARD_B64_CHARS:
+        raise HTTPException(status_code = 413, detail = _VIDEO_OVER_FORWARD_BUDGET)
+
+
 _VIDEO_URL_PROVIDER_TYPES = frozenset({"custom", "vllm", "llama_cpp", "ollama"})
 
 
@@ -32876,10 +32938,15 @@ def _translate_video_parts(messages: list[dict]) -> None:
             )
 
 
-async def _price_video_parts(messages: list[dict], llama_backend) -> None:
+async def _price_video_parts(
+    messages: list[dict],
+    llama_backend,
+    *,
+    for_thought_budget: bool = False,
+) -> None:
     config = _llama_admission_config_for(llama_backend)
-    if not (config.enabled and config.kv_budget):
-        return  # Only the KV budget reads the price, and counting decodes the whole clip.
+    if not (for_thought_budget or (config.enabled and config.kv_budget)):
+        return  # Counting decodes the whole clip.
     for msg in messages:
         content = msg.get("content")
         if not isinstance(content, list):
@@ -39728,11 +39795,13 @@ async def produce_openai_chat_completions(
                 "Audio input is not supported together with guided decoding or client-supplied tools yet.",
             )
         if _request_has_video(payload):
-            # _build_openai_passthrough_body forwards a fixed field list, so the clip would be dropped.
-            raise _reject(
-                400,
-                "Video input is not supported together with guided decoding or client-supplied tools yet.",
-            )
+            video_refusal = _gguf_video_refusal(payload, llama_backend)
+            if video_refusal is not None:
+                raise _reject(*video_refusal)
+            try:
+                await _prepare_passthrough_video(payload, llama_backend)
+            except HTTPException as e:
+                raise _reject(e.status_code, e.detail) from None
 
         # Text-only GGUFs get a clear 400 instead of an opaque llama-server error.
         if not llama_backend.is_vision and (
@@ -39900,17 +39969,9 @@ async def produce_openai_chat_completions(
         # llama-server samples frames but encodes each at the clip's resolution.
         video_b64 = None
         if _request_has_video(payload):
-            if not getattr(llama_backend, "_has_video_input", False):
-                if getattr(llama_backend, "_video_needs_ffmpeg", False):
-                    raise _reject(400, _VIDEO_NEEDS_FFMPEG_DETAIL)
-                raise _reject(
-                    400,
-                    "Video provided but the current GGUF model cannot take video input. "
-                    "It needs an mmproj with video support, and ffmpeg/ffprobe installed.",
-                )
-            video_rejection = _request_video_rejection(payload)
-            if video_rejection is not None:
-                raise _reject(*video_rejection)
+            video_refusal = _gguf_video_refusal(payload, llama_backend)
+            if video_refusal is not None:
+                raise _reject(*video_refusal)
             if payload.video_base64:
                 video_b64, _ = _video_b64_rejection(payload.video_base64)
                 try:
@@ -56753,6 +56814,7 @@ def _build_openai_passthrough_body(
     messages = _openai_messages_for_passthrough(
         payload, vision = bool(getattr(llama_backend, "is_vision", False))
     )
+    _translate_video_parts(messages)
     system_prompt, _, _ = _extract_content_parts(payload.messages)
     keep_late = _late_system_lead(payload.messages, llama_backend)
     if keep_late is not None:
@@ -56813,6 +56875,15 @@ def _build_openai_passthrough_body(
     return body
 
 
+def _thought_budget_applies(body: dict, llama_backend) -> bool:
+    # A raw grammar can block the forced close tag.
+    return bool(
+        getattr(llama_backend, "supports_reasoning", False)
+        and not ("grammar" in body or "json_schema" in body)
+        and _resolved_kwargs_think(llama_backend, body.get("chat_template_kwargs") or {})
+    )
+
+
 async def _resize_thought_budget(
     body: dict,
     llama_backend,
@@ -56822,14 +56893,8 @@ async def _resize_thought_budget(
     request = None,
     cancel_event = None,
 ) -> Optional[int]:
-    kwargs = body.get("chat_template_kwargs")
     resumed = bool(body.get("continue_final_message"))
-    # A raw grammar can block the forced close tag.
-    thinks = (
-        getattr(llama_backend, "supports_reasoning", False)
-        and not ("grammar" in body or "json_schema" in body)
-        and _resolved_kwargs_think(llama_backend, kwargs or {})
-    )
+    thinks = _thought_budget_applies(body, llama_backend)
     if llama_backend is None or not (thinks or resumed):
         return
 
@@ -56890,6 +56955,19 @@ async def _build_openai_passthrough_body_async(
     backend_ctx = None,
     llama_backend = None,
 ) -> dict:
+    if _request_has_video(payload):
+        body = await asyncio.to_thread(
+            _build_openai_passthrough_body,
+            payload,
+            backend_ctx = backend_ctx,
+            llama_backend = llama_backend,
+        )
+        await _price_video_parts(
+            body["messages"],
+            llama_backend,
+            for_thought_budget = _thought_budget_applies(body, llama_backend),
+        )
+        return body
     if (
         _request_has_image(payload)
         or _preserve_probe_pending(llama_backend)

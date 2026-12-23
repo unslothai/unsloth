@@ -428,7 +428,7 @@ def test_the_h3_video_load_stops_with_the_reason_instead_of_the_bf16_denoiser(
     )
     backend = VideoBackend()
     backend._load_token = 7
-    with pytest.raises(RuntimeError, match = "16-bit denoiser .66 GB. needs even more memory"):
+    with pytest.raises(RuntimeError, match = "full-size denoiser .66 GB. needs even more memory"):
         _load_h3(backend, transformer_quant = "int8")
 
 

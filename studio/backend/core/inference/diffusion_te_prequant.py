@@ -33,6 +33,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Iterable, Optional
 
 # Reuse the DiT module's operator allowlist for local paths: one env var, one policy.
+from .diffusion_batched import HostMemoryLoadError, is_host_memory_error
 from .diffusion_prequant import (
     ALLOW_LOCAL_PREQUANT_PATH_ENV,
     _local_prequant_path_allowed,
@@ -1615,6 +1616,7 @@ def load_prequant_text_encoder(
     failures: Optional[list] = None,
     config_source: Optional[str] = None,
     drop_vision: bool = False,
+    on_host_memory_error: Optional[Any] = None,
 ) -> Optional[Any]:
     """Load the pre-cast text encoder described by ``source`` (on CPU, for pipeline
     assembly to place), with the layerwise upcast hooks already installed.
@@ -1633,7 +1635,8 @@ def load_prequant_text_encoder(
     ``config_source`` is where the encoder config is read when it is not ``base``: the staged directory the
     pipeline itself assembles from, which a cache-only load may have resolved under another cache root. ``base``
     stays the canonical id the checkpoint is validated against. ``drop_vision`` builds the encoder without its vision
-    tower and never reads the tower's tensors (``diffusion_te_vision``), for a family that never runs it."""
+    tower and never reads the tower's tensors (``diffusion_te_vision``), for a family that never runs it.
+    ``on_host_memory_error(exc)``: raised instead on system-memory exhaustion (the dense encoder needs more)."""
     import functools
 
     # The same read without the load-time tail skip, for a probe that does not confirm it (diffusion_te_preload).
@@ -1848,6 +1851,8 @@ def load_prequant_text_encoder(
         return encoder
     except Exception as exc:  # noqa: BLE001 - fall back to the dense download + cast
         _warn(logger, f"{scheme}:{component}:{source.kind}", exc)
+        if on_host_memory_error is not None and is_host_memory_error(exc):
+            raise on_host_memory_error(exc) from exc
         if failures is not None:
             # text only: the exception's traceback would pin this frame's checkpoint through the fp8 retry
             failures.append(str(exc))
@@ -1904,6 +1909,7 @@ def te_prequant_pipe_kwargs(
     dense_source: Optional[str] = None,
     config_source: Optional[str] = None,
     dense_twins: bool = False,
+    on_host_memory_error: Optional[Any] = None,
 ) -> dict[str, Any]:
     supplied = supplied_component_pipe_kwargs(
         base,
@@ -1926,6 +1932,7 @@ def te_prequant_pipe_kwargs(
         dense_source = dense_source,
         config_source = config_source,
         dense_twins = dense_twins,
+        on_host_memory_error = on_host_memory_error,
     )
     injected.update(supplied)
     return injected
@@ -1949,6 +1956,7 @@ def _te_prequant_pipe_kwargs(
     dense_source: Optional[str] = None,
     config_source: Optional[str] = None,
     dense_twins: bool = False,
+    on_host_memory_error: Optional[Any] = None,
 ) -> dict[str, Any]:
     """Gated like the runtime cast, so injection never engages where quantize_text_encoders would not."""
     unavailable: list[str] = []
@@ -1996,6 +2004,7 @@ def _te_prequant_pipe_kwargs(
                 failures = failures,
                 config_source = config_source,
                 drop_vision = drop_vision,
+                on_host_memory_error = on_host_memory_error,
             )
             fp8_names = tuple(
                 n for n in te_candidate_filenames(source) if n != getattr(source, "filename", None)
@@ -2027,6 +2036,7 @@ def _te_prequant_pipe_kwargs(
                     failures = failures,
                     config_source = config_source,
                     drop_vision = drop_vision,
+                    on_host_memory_error = on_host_memory_error,
                 )
             if encoder is None and getattr(source, "cached_bytes", 0):
                 # The staged file disappeared or failed to build. Never start a second download.
@@ -2136,7 +2146,7 @@ def _te_prequant_pipe_kwargs(
                     cause,
                 )
             return injected
-    except _CachedEncoderUnavailable:
+    except (_CachedEncoderUnavailable, HostMemoryLoadError):
         raise
     except Exception as exc:  # noqa: BLE001 - injection is an optimisation, never a blocker
         _warn(logger, "pipe_kwargs", exc)
