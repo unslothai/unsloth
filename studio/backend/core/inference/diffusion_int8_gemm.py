@@ -15,11 +15,13 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import os
+import sys
 import threading
 import types
 from functools import lru_cache, partial
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_triton_build import launcher
 from .triton_closure_globals import publishes_closure_globals
 from .diffusion_compiling import is_compiling as _thread_compiling
 
@@ -495,7 +497,7 @@ def _launch(
         sgb = gate.stride(0) if gate.shape[0] > 1 else 0
         sgt = gate.stride(1) if gate.shape[1] > 1 else 0
     with torch.cuda.device(a.device):
-        k.i8mm_dq[grid](
+        launcher(k.i8mm_dq, grid)(
             a,
             w,
             xs,
@@ -588,7 +590,7 @@ def _launch_tma(
         sgb = gate.stride(0) if gate.shape[0] > 1 else 0
         sgt = gate.stride(1) if gate.shape[1] > 1 else 0
     with torch.cuda.device(a.device):
-        k.i8mm_dq_tma[grid](
+        launcher(k.i8mm_dq_tma, grid)(
             desc.from_tensor(a, [bm, bk]),
             desc.from_tensor(w, [bn, bk]),
             xs,
@@ -5417,6 +5419,9 @@ def _start_rdna_parity_prewarm(index: int) -> bool:
 
 def join_early_probe_prewarm(index: Optional[int] = None) -> None:
     """Wait for card ``index``'s early warm-up (all when None). No-op under tracing / graph capture. Never raises."""
+    native = sys.modules.get(f"{__package__}.diffusion_native_w8a8_cuda")
+    if native is not None:
+        native.join_prebuild(index)
     with _EARLY_LOCK:
         if not _EARLY_PREWARM:
             return  # nothing started: no torch import, no CUDA query
