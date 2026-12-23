@@ -5631,28 +5631,30 @@ def _plan_again_on_one_card(load: Callable):
         intent: GgufLoadIntent,
         load_cancel_event: Optional[threading.Event] = None,
     ):
-        try:
-            while True:
-                try:
-                    return load(self, intent, load_cancel_event = load_cancel_event)
-                except Exception as exc:
-                    plan = getattr(_ONE_CARD_PLAN, "plan", None)
-                    if isinstance(exc, _OneCardPlan):
-                        plan = exc
-                    elif plan is None or plan.settled:
-                        raise
-                    else:
-                        # Refused on this card before its plan was complete.
-                        logger.info("GPU %s cannot hold this launch alone: %s", plan.card, exc)
-                        plan = plan.fallback()
-                    if self._cancel_event.is_set() or (
-                        load_cancel_event is not None and load_cancel_event.is_set()
-                    ):
-                        logger.info("Load cancelled while Auto planned one card")
-                        return False
-                    _ONE_CARD_PLAN.plan = plan
-        finally:
-            _ONE_CARD_PLAN.plan = None
+        # Held across the passes: no reload of another model lands between them.
+        with self._serial_load_lock:
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except Exception as exc:
+                        plan = getattr(_ONE_CARD_PLAN, "plan", None)
+                        if isinstance(exc, _OneCardPlan):
+                            plan = exc
+                        elif plan is None or plan.settled:
+                            raise
+                        else:
+                            # Refused on this card before its plan was complete.
+                            logger.info("GPU %s cannot hold this launch alone: %s", plan.card, exc)
+                            plan = plan.fallback()
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info("Load cancelled while Auto planned one card")
+                            return False
+                        _ONE_CARD_PLAN.plan = plan
+            finally:
+                _ONE_CARD_PLAN.plan = None
 
     return wrapped
 
@@ -39911,7 +39913,9 @@ class LlamaCppBackend:
                 return True
 
             # Stays armed until spawn: a reload prompt beats sizing against a replaced budget.
-            self._cancel_event.clear()
+            _one_card_plan = getattr(_ONE_CARD_PLAN, "plan", None)
+            if _one_card_plan is None:  # else set since the first pass, for this load
+                self._cancel_event.clear()
             # Per attempt: a guard before the first health wait would see the old cancellation.
             self._health_wait_cancelled = False
             if _load_cancelled():
@@ -40177,7 +40181,6 @@ class LlamaCppBackend:
 
             _auto_dflash_spill_verdict: list = []
             # Set on the second pass: the card the first pass put the whole model on (_plan_again_on_one_card).
-            _one_card_plan = getattr(_ONE_CARD_PLAN, "plan", None)
             _lone_card = None if _one_card_plan is None else _one_card_plan.card
 
             def _auto_dflash_wanted() -> bool:
@@ -41181,7 +41184,15 @@ class LlamaCppBackend:
                     )
                 # Seed before the try (except falls through to the launch; the probe may throw first). Capture before manual empties gpus so defaults stay GPU-aware.
                 _detected_gpus: list[tuple[int, int]] = []
-                _auto_lone_card = False
+                # Every card of a launch planned on one of them; a failed start may use them all.
+                _auto_pool: list[tuple[int, int]] = []
+
+                def _use_gpus(rows: list[tuple[int, int]]) -> None:
+                    nonlocal gpus, _detected_gpus
+                    gpus, _detected_gpus = list(rows), list(rows)
+                    self._detected_gpu_count = len(rows)
+                    self._detected_gpu_free_mib = tuple(int(free) for _idx, free in rows)
+
                 self._detected_gpu_count = 0
                 self._detected_gpu_free_mib = None
                 _shared_gpu_ids: set[int] = set()
@@ -41497,12 +41508,9 @@ class LlamaCppBackend:
                         and not tensor_parallel
                         and any(i == _lone_card for i, _free in gpus)
                     ):
-                        # Planned and pinned as a pick of that card; the request stays Auto.
-                        gpu_ids, _auto_lone_card = [_lone_card], True
-                        gpus = [g for g in gpus if g[0] == _lone_card]
-                        _detected_gpus = list(gpus)
-                        self._detected_gpu_count = len(_detected_gpus)
-                        self._detected_gpu_free_mib = tuple(int(f) for _i, f in _detected_gpus)
+                        # Planned as a pick of that card; the request stays Auto.
+                        gpu_ids, _auto_pool = [_lone_card], list(gpus)
+                        _use_gpus([g for g in gpus if g[0] == _lone_card])
                     _single_slot_card_mib = self._small_card_overflow_total_mib(
                         gpus,
                         total_by_idx,
@@ -50470,7 +50478,7 @@ class LlamaCppBackend:
                     gpu_indices = sorted(idx for idx, _free in _detected_gpus)
 
                 # Reload dedupe compares requested_gpu_ids; a forced-CPU launch pins no GPU.
-                if gpu_ids and not _auto_lone_card and not _paravirtual_cpu_forced:
+                if gpu_ids and not _auto_pool and not _paravirtual_cpu_forced:
                     effective_pin = gpu_indices if gpu_indices is not None else gpu_ids
                     # Survivor order, not sorted: _runtime_matches_intent compares positionally.
                     self._gpu_ids = [int(idx) for idx in effective_pin]
@@ -51423,6 +51431,8 @@ class LlamaCppBackend:
                     )
                     if _one_card_plan is not None:
                         _one_card_plan.settle(None if use_fit else _this_plan)
+                        if _auto_pool:
+                            gpu_ids = None  # launched and recovered as Auto's choice
                     elif not use_fit and len(gpu_indices or ()) == 1 and len(_detected_gpus) > 1:
                         _chosen = int(gpu_indices[0])
                         _lone = self._one_card_for_whole_model(
@@ -52237,7 +52247,7 @@ class LlamaCppBackend:
                     self._gpu_ids = (
                         [int(x) for x in _vulkan_pin_ids] if (gpu_ids and _vulkan_pin_ids) else None
                     )
-                elif gpu_ids and not _auto_lone_card:
+                elif gpu_ids:
                     # Classify on the same stripped view the launch uses; a gpu_ids pin drops the device flags.
                     _effective_pin_ids = (
                         [int(x) for x in gpu_indices]
@@ -52252,9 +52262,7 @@ class LlamaCppBackend:
                     self._gpu_ids = None
 
                 # Raw requested pin for load dedupe; /status echoes the effective one.
-                self._requested_gpu_ids = (
-                    [int(x) for x in gpu_ids] if gpu_ids and not _auto_lone_card else None
-                )
+                self._requested_gpu_ids = [int(x) for x in gpu_ids] if gpu_ids else None
 
                 if is_vulkan_backend and _vulkan_pin_ids is not None:
                     cmd += LlamaCppBackend._vulkan_pin_args(_vulkan_pin_ids)
@@ -53508,7 +53516,7 @@ class LlamaCppBackend:
                     else:
                         self._emit_child_gpu_visibility(env, _child_mask, prefer_rocr = True)
                         # Only Auto's own narrowing; manual and companion masks are the user's.
-                        _pool_ids = sorted({int(i) for i, _free in _detected_gpus})
+                        _pool_ids = sorted({int(i) for i, _free in _auto_pool or _detected_gpus})
                         if (
                             gpu_memory_mode != "manual"
                             and not _companion_widen
@@ -53943,7 +53951,10 @@ class LlamaCppBackend:
                         _child_gpu_physical_ids,
                         self._gpu_ids,
                         self._pending_plan_mib,
+                        _planned_gpus,
                     ) = _fit_retry_restore
+                    if _auto_pool:
+                        _use_gpus(_planned_gpus)
                     for name, value in _saved_env.items():
                         if value is None:
                             env.pop(name, None)
@@ -53979,7 +53990,10 @@ class LlamaCppBackend:
                         _child_gpu_physical_ids,
                         self._gpu_ids,
                         self._pending_plan_mib,
+                        _detected_gpus,
                     )
+                    if _auto_pool:
+                        _use_gpus(_auto_pool)
                     self._emit_child_gpu_visibility(env, _wide_mask, prefer_rocr = True)
                     # Studio enables peer copies only on a confirmed NVLink set; a user's value stands.
                     if (
@@ -56052,6 +56066,8 @@ class LlamaCppBackend:
                     and not is_vulkan_backend
                     and self._kernel_image_invalid(_arch_crash_tail)
                 ):
+                    if _auto_pool:
+                        _use_gpus(_auto_pool)
                     # Use _detected_gpus, not gpus: manual mode empties gpus to skip planning.
                     _enumerated = [i for i, _free in _detected_gpus]
                     if gpu_indices:

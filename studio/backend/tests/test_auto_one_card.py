@@ -209,7 +209,7 @@ def _owner_and_calls(steps):
             raise RuntimeError("no server")
         return step
 
-    owner = SimpleNamespace(_cancel_event = threading.Event())
+    owner = SimpleNamespace(_cancel_event = threading.Event(), _serial_load_lock = threading.RLock())
     return owner, calls, L._plan_again_on_one_card(load)
 
 
@@ -232,6 +232,22 @@ def test_other_errors_are_not_swallowed():
         load(owner, None)
     assert calls == [None, 0]
     assert L._ONE_CARD_PLAN.plan is None
+
+
+def test_no_other_load_starts_between_the_passes():
+    owner, calls, load = _owner_and_calls([L._OneCardPlan(0, 1, TODAY), True])
+    free = []
+
+    class Lock:
+        def __enter__(self):
+            free.append(len(calls))
+
+        def __exit__(self, *_exc):
+            free.append(len(calls))
+
+    owner._serial_load_lock = Lock()
+    assert load(owner, None) is True
+    assert calls == [None, 0] and free == [0, 2]
 
 
 def test_a_cancelled_load_is_not_planned_again():
@@ -265,8 +281,11 @@ AUTO = dict(
         {"gpu_ids": [0]},
         {"extra_args": ["-ts", "1,0"]},
         {"extra_args": ["-ot", "exps=CPU"]},
+        {"extra_args": ["-devd", "CUDA1"]},
+        {"extra_args": ["--mmproj-device=CUDA1"]},
         {"env": {"CUDA_VISIBLE_DEVICES": "1,0"}},
         {"env": {"LLAMA_ARG_MAIN_GPU": "1"}},
+        {"env": {"MTMD_BACKEND_DEVICE": "CUDA1"}},
         {"gpus": ROWS[:1]},
         {"total_by_idx": {0: 12288, 1: 0}},
         {"busy": {1: 4000}},

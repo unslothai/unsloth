@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Iterable, Mapping, NamedTuple, Optional, Sequence
 
 from core.inference.auto_tensor_split import _USER_PLACEMENT_ENV, _extras_place
+from core.inference.llama_server_args import _flag_name
 
 AUTO_ONE_CARD_ENV = "UNSLOTH_AUTO_ONE_CARD"
 _OFF = frozenset({"0", "off", "false", "no", "disable", "disabled"})
@@ -17,8 +18,12 @@ _FASTER = 1.25
 _IDLE_FREE_SHARE = 0.8
 # A faster card is tried when it has this share of the other one's memory free.
 _KEEP_ROOM = 0.8
-# A one-card plan has to reach this share of the context planned from every card's memory.
-_KEEP_CTX = 1.0
+# These name a card for the drafter or the projector.
+_COMPANION_FLAGS = frozenset(
+    "--mmproj-device -mmdev --spec-draft-device --device-draft -devd "
+    "--spec-draft-override-tensor --override-tensor-draft -otd".split()
+)
+_PLACEMENT_ENV = (*_USER_PLACEMENT_ENV, "MTMD_BACKEND_DEVICE")
 
 
 class Plan(NamedTuple):
@@ -30,9 +35,7 @@ class Plan(NamedTuple):
 
     def keeps(self, today: Plan) -> bool:
         """Nothing a user would miss is smaller, slower or gone."""
-        return self.ctx >= _KEEP_CTX * today.ctx and all(
-            a >= b for a, b in zip(self[1:], today[1:])
-        )
+        return all(a >= b for a, b in zip(self, today))
 
 
 def enabled(env: Mapping[str, str]) -> bool:
@@ -60,7 +63,9 @@ def auto_places_cards(
         return False
     if gpu_memory_mode == "manual" or tensor_parallel or tensor_split or gpu_ids:
         return False
-    if _extras_place(extra_args) or any(env.get(name) for name in _USER_PLACEMENT_ENV):
+    if _extras_place(extra_args) or any(env.get(name) for name in _PLACEMENT_ENV):
+        return False
+    if any(_flag_name(str(arg)) in _COMPANION_FLAGS for arg in extra_args or ()):
         return False
     # Another loaded model holds a card: the shared-card rules decide.
     return not set(busy or ())
