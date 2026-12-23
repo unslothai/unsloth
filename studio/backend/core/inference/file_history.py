@@ -572,15 +572,13 @@ class FileHistory:
             state = dict(self._load_state(workdir))
             theirs, wrote = self._others_edits(chat_id, workdir, first)
         back, skip = self._keep_others_text(theirs, wrote, state, last_after)
-        # Someone's text goes back first: while it cannot (a file open elsewhere), copies of it stay.
+        if back and any(str(up) in target for rel in target for up in PurePosixPath(rel).parents):
+            # A file and a folder of one name swapped places: no order of writes is safe for the text.
+            back, skip = {}, set(target)
+        # What takes nothing away goes first. Once a write fails (a file open elsewhere), the text it
+        # held may only be left in another file, so nothing more is overwritten or deleted.
         stuck = False
-        ups = {rel: {str(up) for up in PurePosixPath(rel).parents} for rel in target}
-        # Where a file and a folder of one name swap places, what is in the way goes before either.
-        first_out = set().union(*(ups[rel] for rel in back))
-        first_out |= {
-            rel for rel in target if any(target.get(up, "a")[0] == "blob" for up in ups[rel])
-        }
-        for rel in sorted(target, key = lambda rel: (rel not in first_out, rel not in back, rel)):
+        for rel in sorted(target, key = lambda rel: (rel in state, rel not in back, rel)):
             kind, blob, mode = target[rel] if force else back.get(rel, target[rel])
             current = state.get(rel)
             now = self._version_now(state, rel)
@@ -589,7 +587,8 @@ class FileHistory:
                 continue
             if now == (kind, blob):
                 continue
-            if (now != last_after.get(rel) or rel in skip or stuck) and not force:
+            blocked = rel in skip or (stuck and current is not None)
+            if (now != last_after.get(rel) or blocked) and not force:
                 report.conflicts.append(rel)
                 continue
             bucket = (
@@ -606,13 +605,11 @@ class FileHistory:
                 if kind == "absent":
                     _safe_unlink(workdir, rel)
                 else:
-                    if first_out:
-                        _remove_empty_folder(workdir, rel)
                     _safe_write(workdir, rel, self._get_blob(blob), mode)
                 bucket.append(rel)
             except OSError as exc:
                 report.errors.append(f"{rel}: {exc}")
-                stuck = stuck or rel in back
+                stuck = stuck or kind != "absent"
         for listed in (report.restored, report.deleted, report.recreated, report.conflicts):
             listed.sort()
         if dry_run:
@@ -897,16 +894,6 @@ def _open_parent(workdir: str, rel: str, create_dirs: bool) -> "tuple[Optional[i
         parts[-1],
         os.path.join(workdir, *parts),
     )
-
-
-def _remove_empty_folder(workdir: str, rel: str) -> None:
-    path = os.path.join(os.path.realpath(workdir), *rel.split("/"))
-    if os.path.realpath(path) != path or not os.path.isdir(path):
-        return  # never through a link
-    folders = list(os.walk(path, topdown = False))
-    if not any(files for _, _, files in folders):
-        for folder, _, _ in folders:
-            os.rmdir(folder)
 
 
 def _safe_write(workdir: str, rel: str, data: bytes, mode: Optional[int]) -> None:

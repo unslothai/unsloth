@@ -983,37 +983,23 @@ def test_a_note_its_author_took_out_again_does_not_keep_other_files(chat):
     assert report.conflicts == ["notes.md"] and report.deleted == ["unrelated.md"]
 
 
-def test_text_goes_back_into_a_folder_the_chat_replaced_with_a_file(chat):
+def test_nothing_is_touched_when_a_file_and_a_folder_swapped_places(chat):
     workdir, history = chat
-    (workdir / "folder").mkdir()
+    (workdir / "a.md").write_text("my note\n", encoding = "utf-8")
+    (workdir / "c").write_text("c\n", encoding = "utf-8")
+    run = lambda code: execute_tool("python", {"code": f"import os; {code}"}, session_id = "s")
     file_history.set_turn("chat-1", "u1")
-    _edit("folder/notes.md", "", "one\n")
-    (workdir / "folder" / "notes.md").write_text("one\nby hand\n", encoding = "utf-8")
-    replace = "import os; os.rename('folder/notes.md', 'copy.md'); os.rmdir('folder'); open('folder', 'w').write('x')"
-    execute_tool("python", {"code": replace}, session_id = "s")
-    assert (workdir / "folder").is_file()
+    _edit("c", "c", "one")
+    (workdir / "c").write_text("one\nby hand\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    run("os.remove('c'); os.mkdir('c'); open('c/child.md', 'w').write('two\\n')")
+    (workdir / "c" / "child.md").write_text("two\nby hand\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u3")
+    run("os.remove('c/child.md'); os.rmdir('c'); os.rename('a.md', 'c')")
 
-    report = _rewind(history, ["u1"])
-    assert report.errors == [] and report.deleted == ["copy.md", "folder"]
-    assert (workdir / "folder" / "notes.md").read_text(encoding = "utf-8") == "one\nby hand\n"
-
-    undo = _rewind(history, [report.undo_turn_id])
-    assert undo.errors == [] and (workdir / "folder").read_text(encoding = "utf-8") == "x"
-    assert (workdir / "copy.md").read_text(encoding = "utf-8") == "one\nby hand\n"
-
-
-@pytest.mark.skipif(os.name != "posix", reason = "uses symlinks")
-def test_only_an_empty_folder_of_the_workspace_makes_way_for_a_file(chat):
-    workdir, _history = chat
-    outside = workdir.parent / "outside"
-    for folder in (outside / "empty", workdir / "used" / "empty", workdir / "bare" / "empty"):
-        folder.mkdir(parents = True)
-    (workdir / "used" / "mine.txt").write_text("mine\n", encoding = "utf-8")
-    (workdir / "link").symlink_to(outside)
-    for rel in ("link", "link/empty", "used", "bare"):
-        file_history._remove_empty_folder(str(workdir), rel)
-    assert (outside / "empty").is_dir() and (workdir / "used" / "empty").is_dir()
-    assert not (workdir / "bare").exists()
+    report = _rewind(history, ["u1", "u2", "u3"])
+    assert report.conflicts == ["a.md", "c"] and not (report.errors or report.undo_turn_id)
+    assert (workdir / "c").read_text(encoding = "utf-8") == "my note\n"
 
 
 def test_a_file_deleted_by_hand_and_made_again_is_left_alone(chat):
