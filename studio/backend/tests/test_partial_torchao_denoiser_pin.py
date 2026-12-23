@@ -252,7 +252,7 @@ def test_a_denoiser_ram_cannot_pin_streams_and_pins_late(host, monkeypatch, tier
 
 
 def test_the_reserve_holds_through_the_first_picture(host, monkeypatch):
-    """Compiling took 2.2 GiB beside the loaded model: 3.15 GiB were left of the 4.7 GiB the pins keep free."""
+    """The first pictures took 2.2 GiB beside the loaded model: 3.15 GiB were left of the 4.7 GiB the pins keep free."""
     monkeypatch.setattr(dm, "trim_host_heap_after_load", lambda *_a: None)
     module, pipe = torch.nn.Linear(2, 2), types.SimpleNamespace()
     before = dm._late_image_encoder_pin_cap(pipe, module)()

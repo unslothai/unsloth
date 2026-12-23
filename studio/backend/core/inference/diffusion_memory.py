@@ -2689,7 +2689,7 @@ def _streamed_part_pinnable(streamed_mib: Optional[int], reclaimable_host_mib: i
 LATE_PARTIAL_PIN_ENV = "UNSLOTH_DIFFUSION_LATE_PARTIAL_DENOISER_PIN"
 
 
-# What the first picture takes on top of the loaded model while its kernels compile (2.2 GiB, Qwen-Image int8).
+# What the first pictures take on top of the loaded model (about 2 GiB, Qwen-Image int8).
 _FIRST_RENDER_HOST_MIB = 2560
 _LATE_PARTIAL_PIN_ATTR = "_unsloth_late_partial_denoiser_pin"
 
