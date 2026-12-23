@@ -264,7 +264,7 @@ def test_a_refused_band_load_keeps_its_plan_when_ram_cannot_hold_the_expert_copy
     assert (_flag(cmd, "--load-mode") == "none") is not room, cmd
 
 
-def test_the_expert_copy_needs_available_ram_not_installed_ram(monkeypatch):
+def test_the_expert_copy_needs_available_ram_and_commit(monkeypatch):
     # NemoChonk UD-Q4_K_XL, two slots, 64 GB of RAM: 55.9 GiB available holds the copy, 55.8 does not.
     mib = 1024**2
     monkeypatch.setattr(LlamaCppBackend, "_cuda_copies_mapped_experts", lambda *a: True)
@@ -272,20 +272,29 @@ def test_the_expert_copy_needs_available_ram_not_installed_ram(monkeypatch):
     backend._architecture = "nemochonk"
     fit = {"host_only_bytes": (816 + 3251) * mib, "mmproj_pinned_bytes": 3184 * mib}
     env = {}
-    toolkit = None
+    toolkit = commit = None
+    pagefile = lc._WindowsPagefile("custom", 4096)
+    monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: commit)
+    monkeypatch.setattr(lc, "_windows_pagefile_state", lambda: pagefile)
     monkeypatch.setattr(lc, "_llama_lib_dir", lambda *a: None)
     monkeypatch.setattr(lc, "_ggml_cuda_toolkit", lambda *a: toolkit)
 
     def has_room(avail_mib, named = 0):
         monkeypatch.setattr(LlamaCppBackend, "_host_ram_budget_mib", lambda self: avail_mib)
         return backend._mapped_expert_copy_has_room(
-            None, False, fit, 45_696 * mib, 3251 * mib, named * mib, env
+            None, False, fit, 45_696 * mib, 3251 * mib, named * mib, 30_000, env
         )
 
     assert has_room(int(55.9 * 1024))
     assert not has_room(int(55.8 * 1024))
     assert not has_room(None)
     assert has_room(int(59.4 * 1024), 4096) and not has_room(int(59.3 * 1024), 4096)
+    # Windows with a small page file: the commit also has to hold the 30,000 MiB of GPU memory.
+    commit = 86_000
+    assert has_room(64 * 1024)
+    commit = 76_000
+    assert not has_room(64 * 1024)
+    commit = None
     env = {lc._MOE_CACHE_DEVICE_ENV: "0"}
     assert not has_room(64 * 1024)
     env, toolkit = {}, (12, 6)

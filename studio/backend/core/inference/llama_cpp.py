@@ -29333,6 +29333,14 @@ class LlamaCppBackend:
             avail -= self._other_sized_cache_mib()
         return avail
 
+    def _host_commit_free_mib(self) -> Optional[int]:
+        headroom = _windows_host_commit_headroom_mib()
+        if headroom is None:
+            return None
+        pagefile = _windows_pagefile_state()
+        growth = pagefile.growth_mib if pagefile is not None else 0
+        return int(headroom) + int(growth) - self._other_sized_cache_mib()
+
     def _host_commit_budget_mib(
         self,
         cmd: Sequence[str],
@@ -29348,12 +29356,9 @@ class LlamaCppBackend:
     ) -> Optional[int]:
         """Windows commit room for the copy (None off Windows or unread); an unpriced launch (APU,
         unified memory) charges nothing, as the Windows commit pre-checks do."""
-        headroom = _windows_host_commit_headroom_mib()
-        if headroom is None:
+        budget = self._host_commit_free_mib()
+        if budget is None:
             return None
-        pagefile = _windows_pagefile_state()
-        growth = pagefile.growth_mib if pagefile is not None else 0
-        budget = int(headroom) + int(growth) - self._other_sized_cache_mib()
         # Context checkpoints are private host memory the launch pricing leaves out.
         budget -= (max(0, int(checkpoint_bytes)) + max(0, int(draft_bytes))) // (1024 * 1024)
         try:
@@ -31506,11 +31511,12 @@ class LlamaCppBackend:
         expert_bytes: int,
         ckpt_bytes: int,
         named_cache_bytes: int = 0,
+        gpu_free_mib: int = 0,
         env: Optional[Mapping[str, str]] = None,
     ) -> bool:
         """Whether llama.cpp copies the mapped experts at all (toolkit, mapping switches) and the RAM
-        available now holds them beside the server and the user's or the smallest prompt cache. Without
-        the copy the cache was never measured against the launch a band load has without it."""
+        available now (on Windows also the commit, which GPU memory uses too) holds them beside the
+        server and the user's or the smallest prompt cache. Without the copy the cache was never measured against the launch a band load has without it."""
         if LlamaCppBackend._cuda_mapped_experts_stay_pageable(binary, 0, None, env):
             return False
         if not self._cuda_copies_mapped_experts(binary, rocm):
@@ -31521,15 +31527,26 @@ class LlamaCppBackend:
         extra_mib = _MOE_CACHE_COPY_SERVER_EXTRA_MIB.get(
             getattr(self, "_architecture", None) or "", 0
         )
+        cache = max(named_cache_bytes, _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB * 1024**2)
+        pinned = max(0, int(fit_kwargs.get("mmproj_pinned_bytes") or 0))
         need = (
             expert_bytes
             + max(0, int(fit_kwargs.get("host_only_bytes") or 0) - ckpt_bytes)
-            + max(0, int(fit_kwargs.get("mmproj_pinned_bytes") or 0))
+            + pinned
             + server
-            + max(named_cache_bytes, _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB * 1024**2)
+            + cache
             + extra_mib * 1024**2
         )
-        return self._rocm_expert_copy_fits(need, expert_bytes, self._host_ram_budget_mib())
+        commit_mib = self._host_commit_free_mib()
+        if commit_mib is not None:
+            commit_mib -= gpu_free_mib + (ckpt_bytes + pinned) // 1024**2
+        return self._rocm_expert_copy_fits(
+            need,
+            expert_bytes,
+            self._host_ram_budget_mib(),
+            commit_mib,
+            self._llama_server_growth_bytes(cache, 0),
+        )
 
     def _moe_pins_for_cache(self, model_path: Optional[str]) -> bool:
         """Whether a spilled load gets the expert cache where a plain pin is refused (pinned only
@@ -50334,6 +50351,11 @@ class LlamaCppBackend:
                                 _moe_expert_bytes,
                                 _ckpt_host_bytes,
                                 _named_prompt_cache or 0,
+                                sum(
+                                    int(g[1])
+                                    for g in gpus or ()
+                                    if gpu_indices is None or g[0] in gpu_indices
+                                ),
                                 _fit_env,
                             )
                         ):
