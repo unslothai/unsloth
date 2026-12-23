@@ -184,6 +184,8 @@ export interface DiffusionGenerateProgress {
   preview_seq?: number;
   // "connection" while the run is on a saved image connection: the Stop target for a resumed run.
   target?: "connection" | null;
+  // Gallery ids of the images the running batch has finished, oldest first. Absent on an older backend.
+  finished?: string[];
 }
 
 export interface DiffusionLoadProgress {

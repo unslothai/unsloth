@@ -613,6 +613,9 @@ def _refusal_cases():
     def moe_config(m):
         m.base_model.model.config.num_experts = 4
 
+    def lifted_layers(m):
+        m.get_base_model().model.layers._unsloth_block_swap = types.SimpleNamespace(lifted = True)
+
     def mixed_hooks(m):
         from functools import partial
         from peft.tuners.lora.model import _adapter_names_pre_forward_hook
@@ -643,6 +646,7 @@ def _refusal_cases():
         ("lora_bias", {}, None, adapter_bias),
         ("quantized", {}, None, adapter_param_subclass),
         ("moe", {}, None, moe_config),
+        ("offload_layers", {}, None, lifted_layers),
     ]
 
 

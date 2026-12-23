@@ -125,3 +125,40 @@ def unsloth_public_mirror(model_name: Optional[str], load_in_4bit: bool = True) 
     if not isinstance(mirror, str) or mirror.lower() == lower:
         return None
     return mirror
+
+
+def cached_mirror_snapshot(
+    model_name: Optional[str], load_in_4bit: bool = True
+) -> Optional[tuple[str, str]]:
+    """``(repo, snapshot folder)`` of the repo Unsloth loads in place of ``model_name`` when all of it is on disk.
+
+    Reads the disk only, never the Hub. None on Apple Silicon, where MLX loads the picked name itself."""
+    mirror = unsloth_public_mirror(model_name, load_in_4bit)
+    if mirror is None:
+        return None
+    from core.training.training import should_use_mlx_training_backend
+
+    if should_use_mlx_training_backend():
+        return None
+    from hub.utils.hf_cache_state import (
+        iter_repo_cache_dirs,
+        latest_snapshot_from_cache_path,
+        snapshot_selection_key,
+    )
+    from utils.utils import snapshot_is_loadable
+
+    for repo_dir in iter_repo_cache_dirs("model", mirror):
+        try:
+            siblings = sorted(
+                (repo_dir / "snapshots").iterdir(), key = snapshot_selection_key, reverse = True
+            )
+        except OSError:
+            continue
+        # An interrupted update leaves the current revision partial beside a complete older one.
+        for path in (repo_dir, *siblings):
+            snapshot = latest_snapshot_from_cache_path(
+                str(path), "model", mirror, metadata_filenames = ("config.json",)
+            )
+            if snapshot and snapshot_is_loadable(Path(snapshot), mirror):
+                return mirror, snapshot
+    return None

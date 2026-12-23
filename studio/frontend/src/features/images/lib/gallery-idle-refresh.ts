@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+/** Calls `show(first)` once per newly finished image of a running batch, so each appears while the rest renders. */
+export function createFinishedImageWatch(show: (first: string) => void) {
+  const seen = new Set<string>();
+  return (finished: string[] = []) => {
+    const before = seen.size;
+    for (const id of finished) seen.add(id);
+    if (seen.size > before) show(finished[0]);
+  };
+}
+
 // The server can finish saving before the direct POST reaches the page. Refresh on
 // the falling edge only. Idle alone cannot tell us which request finished, so the
 // POST still owns selection, errors and advancing to the next run.

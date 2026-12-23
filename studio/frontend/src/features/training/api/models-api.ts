@@ -115,6 +115,8 @@ export interface ModelConfigResponse {
   max_position_embeddings?: number | null;
   model_size_bytes?: number | null;
   bnb_4bit?: boolean;
+  load_repo_4bit?: string | null;
+  load_repo_16bit?: string | null;
   training_gguf_file?: string | null;
   training_gguf_quant?: string | null;
 }
