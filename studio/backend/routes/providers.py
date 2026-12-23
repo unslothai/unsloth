@@ -1693,6 +1693,8 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
         timeout = 15.0,
     )
     try:
+        if payload.provider_type == "llama_cpp":
+            return await client.served_model_capabilities()
         models = await client.list_models()
     except Exception as exc:
         raise log_and_http_error(
