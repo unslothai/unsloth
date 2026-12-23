@@ -451,6 +451,51 @@ def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
     assert not waiting.is_alive() and len(built) == 2
 
 
+def test_int8_never_switches_on_under_a_request_of_several_images(monkeypatch):
+    """The request is in flight from its first byte to its last picture, so also between two of them."""
+    import threading
+    import time
+
+    from core.inference import diffusion_cuda_graph
+    from core.inference import diffusion_gc_settle as settle
+    from core.inference import diffusion_native_w8a8_cuda as native
+
+    began, engaged = threading.Event(), []
+
+    def convert(linears, index):
+        if not began.is_set():  # it arrives after the last kernel, right before the switch
+            settle._work_begin()
+            began.set()
+
+    monkeypatch.setattr(gi8, "_CHECKED", set())
+    monkeypatch.setattr(gi8, "IDLE_CHECK_S", 0.3)
+    monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
+    monkeypatch.setattr(w8, "_multiply_refusal", lambda index: None)
+    monkeypatch.setattr(native, "_prebuild", lambda *a: None)
+    monkeypatch.setattr(native, "eager_route_ready", lambda i: True)
+    monkeypatch.setattr(rotq, "start_builds", lambda *a: None)
+    monkeypatch.setattr(rotq, "prepare", convert)
+    monkeypatch.setattr(
+        diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(True)
+    )
+    lock, pipe, linear = threading.Lock(), torch.nn.Identity(), torch.nn.Linear(4, 4)
+    pipe.__dict__[gi8._HELD_ATTR] = [(linear, 1)]
+    thread = gi8.check_on_idle(
+        pipe, None, lock, renders = lambda: 1, engaged = lambda: engaged.append(1)
+    )
+    try:
+        assert began.wait(10)
+        for _picture in range(3):  # the lock is free between two pictures of the request
+            time.sleep(0.4)
+            assert lock.acquire(timeout = 1)
+            assert not getattr(linear, w8._MARK, 0) and not engaged
+            lock.release()
+    finally:
+        settle._work_end()
+    thread.join(10)
+    assert not thread.is_alive() and getattr(linear, w8._MARK) == 1 and engaged == [1]
+
+
 def test_a_stopped_check_leaves_the_card_undecided(monkeypatch):
     from core.inference import diffusion_native_w8a8_cuda as native
     from core.inference.diffusion_triton_build import CheckStopped, stop_point

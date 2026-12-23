@@ -774,7 +774,11 @@ def _tile_probe_jobs(index: int) -> dict:
         return {}
     bf16, f16, f32 = torch.bfloat16, torch.float16, torch.float32
     jobs: dict = {}
-    for probe in g8._gemm_probe_jobs(index):
+    probes = list(g8._gemm_probe_jobs(index))
+    cap = tuple(torch.cuda.get_device_capability(index))
+    if g8.unlisted_arch(cap) and index not in g8._UNLISTED_CARDS:
+        probes = g8._unlisted_probe_jobs(index, cap, settled = False)
+    for probe in probes:
         tile, tma = probe.args[1], bool(probe.keywords.get("tma"))
         for _m, _n, k, bias, xs32 in g8._PROBE_SHAPES:
             dt = f32 if xs32 else bf16

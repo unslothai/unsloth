@@ -5267,11 +5267,16 @@ def _stored_verdict(index: int, slot: str) -> Any:
         return None
 
 
-def _unlisted_probe_jobs(index: int, cap: tuple) -> list:
+def _unlisted_probe_jobs(
+    index: int,
+    cap: tuple,
+    settled: bool = True,
+) -> list:
     """``unlisted_config``'s cold-card compiles as warm-up jobs: the fallback's probe and each race tile's probe (or the
     stored winner's). Without these an unlisted card (RTX 3090 / 3060 / A10 ...) compiled each one serially on the load
     thread. The race and the latency check launch the variant ``_PROBE_SHAPES[0]`` compiles (M is not specialized; N, K
-    on the 16 grid, K a multiple of every BLOCK_K, no bias, bf16 scales), so they need no job of their own."""
+    on the 16 grid, K a multiple of every BLOCK_K, no bias, bf16 scales), so they need no job of their own. ``settled`` False: ``native_config``'s, which race on a card
+    whose compiled layers take a settled CUTLASS tile too."""
     from functools import partial
 
     mode = unlisted_mode()
@@ -5283,7 +5288,9 @@ def _unlisted_probe_jobs(index: int, cap: tuple) -> list:
     jobs: list = []
     if not isinstance(fallback, bool):
         jobs.append(partial(_probe, index, _FALLBACK_CONFIG))
-    if mode == "force" or not race_enabled() or _cutlass_settled(index, probe = False):
+    if mode == "force" or not race_enabled():
+        return jobs
+    if settled and _cutlass_settled(index, probe = False):
         return jobs
     cached = _race_cache_load(_race_key(index))
     if cached is None:

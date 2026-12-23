@@ -238,7 +238,7 @@ def _check(
     from . import diffusion_gguf_w8a8 as w8a8
     from . import diffusion_native_w8a8_cuda as cuda_rotq
     from .diffusion_cuda_graph import hold_device_off_capture
-    from .diffusion_triton_build import CheckStopped
+    from .diffusion_triton_build import CheckStopped, stop_point
 
     start, index, longest = time.perf_counter(), w8a8._card_index(target), [0.0]
     marks = getattr(held(), "__dict__", {}).get(_HELD_ATTR) or []
@@ -262,6 +262,7 @@ def _check(
         if why is None and linears:
             gguf_rotq.prepare(linears, index)
         _note_checked(index)
+        stop_point()  # a request that came meanwhile renders all its pictures the way it found the model
         pipe = held()
         if pipe is not None:
             pipe.__dict__.pop(_HELD_ATTR, None)
