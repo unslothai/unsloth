@@ -15313,7 +15313,7 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
-    # Gemma 4 on 16 GB lends only if growth keeps the MoE cache (emptying it cost 1.4-3.8 s on a 32K prompt); kept at 8,192 cells, that prompt is 9% faster.
+    # Gemma 4 on 16 GB lends only if growth keeps the MoE cache: emptying it cost 1.4-3.8 s on a 32K prompt.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
@@ -15600,7 +15600,7 @@ def _pin_opt_in_env(
             and row.free_mib[0] < gpu_free_mib[0] <= row.free_mib[1]
         )
 
-    # =on lifts the card-class gate, so among one env's rows the one measured on this card goes first.
+    # =on lifts the card-class gate, so within one env the row measured on this card goes first.
     first = {}
     for i, row in enumerate(rows):
         first.setdefault(row.env, i)
