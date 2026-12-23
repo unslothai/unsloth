@@ -7219,6 +7219,7 @@ export function createOpenAIStreamAdapter(
               externalProvider.providerType,
               externalSelection.modelId,
               {
+                id: externalProvider.id,
                 isReasoningProvider: externalProvider.isReasoningModel === true,
                 baseUrl: externalProvider.baseUrl ?? null,
                 apiType: externalProvider.apiType,
@@ -7248,6 +7249,7 @@ export function createOpenAIStreamAdapter(
         clampReasoningEffortToLevels(
           reasoningEffort,
           externalReasoningCaps.reasoningEffortLevels,
+          externalReasoningCaps.fallbackEffort,
         ) as RequestReasoningEffort;
       // Clamp stale values to supported levels (gpt-oss low|medium|high, GLM high|max).
       const localReasoningEffort = clampReasoningEffortToLevels(

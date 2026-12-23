@@ -80,7 +80,7 @@ from .diffusion_flow_shift import (
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard
 from .diffusion_component_sizes import video_family_has_no_text_encoder
-from . import hub_reachability
+from . import hub_reachability, numpy_huge_pages
 from .diffusion_comfy_quant import (
     comfy_fp8_backend,
     comfy_int8_backend,
@@ -4971,10 +4971,12 @@ def _h3_resident_pin_deferral(
     te_scheme: Optional[str],
     pipe: Any = None,
 ) -> Optional[int]:
-    """Denoiser bytes if the initial fit is predicted to hold it whole (so pins can be deferred), else None."""
+    """Denoiser bytes the initial fit is predicted to hold (all of it, or the block prefix ``h3_deferred_prefix``
+    accepts), whose pins can be deferred; else None."""
     try:
         from .video_minimax_h3_residency import (
             h3_defer_resident_pin_enabled,
+            h3_deferred_prefix,
             h3_dit_resident_enabled,
             h3_resident_unpin_enabled,
         )
@@ -4991,9 +4993,12 @@ def _h3_resident_pin_deferral(
 
         from .diffusion_prequant import tensor_payload_bytes
 
-        total = sum(
-            tensor_payload_bytes(t) for t in chain(denoiser.parameters(), denoiser.buffers())
-        )
+        def payload(module: Any) -> int:
+            return sum(
+                tensor_payload_bytes(t) for t in chain(module.parameters(), module.buffers())
+            )
+
+        total = payload(denoiser)
         big_w, big_h = max(fam.resolution_presets, key = lambda wh: wh[0] * wh[1])
         budget = _h3_residency_budget_bytes(
             types.SimpleNamespace(resident_bytes = lambda: 0),
@@ -5005,7 +5010,11 @@ def _h3_resident_pin_deferral(
             te_scheme = te_scheme,
             pipe = pipe,
         )
-        return int(total) if 0 < total <= budget else None
+        if 0 < total <= budget:
+            return int(total)
+        block_bytes = [payload(b) for b in getattr(denoiser, "transformer_blocks", None) or ()]
+        prefix = h3_deferred_prefix(total - sum(block_bytes), block_bytes, budget)
+        return prefix[1] if prefix is not None else None
     except Exception:  # noqa: BLE001 -- unpredictable: pin up front
         return None
 
@@ -8973,7 +8982,8 @@ class VideoBackend:
         local_files_only = bool(kwargs.get("local_files_only"))
         # Before any download: unsloth_zoo enters the dynamo cycle from the inductor side, racing the warm.
         try:
-            from utils.torch_warmup import gate_torch_stack_import
+            from utils.torch_warmup import gate_torch_stack_import, hand_media_imports_to_load
+            hand_media_imports_to_load("video load", logger)
             gate_torch_stack_import("video load", logger)
         except Exception as exc:  # noqa: BLE001 - a safety net, never a new failure
             logger.debug("dynamo import gate skipped: %r", exc)
@@ -16405,9 +16415,11 @@ class VideoBackend:
                         from .video_minimax_h3_residency import (
                             H3Residency,
                             h3_dit_resident_enabled,
+                            h3_initial_fit_budget,
                         )
 
                         pin_deferred = False
+                        pin_deferred_whole = False
                         pin_deferred_budget = 0
 
                         if denoiser_streamed in ("stream", "stream_lazy"):
@@ -16444,22 +16456,29 @@ class VideoBackend:
                                 except Exception as exc:  # noqa: BLE001 -- pin as the lazy path does
                                     logger.warning("video.h3_block_pin: %s", exc)
                                     pin_deferred = False
-                                if pin_deferred:
+                                if not pin_deferred:
+                                    residency = None
+                                elif not any(g.low_cpu_mem_usage for g in residency.blocks):
                                     # every block is promoted and released by the fit below
+                                    pin_deferred_whole = True
                                     denoiser_streamed = "stream"
                                     denoiser_single_host_copy = True
-                                else:
-                                    residency = None
                             if denoiser_streamed == "stream_lazy":
                                 from .video_minimax_h3_residency import (
                                     defer_streamed_block_pins,
                                     pin_streamed_block_groups,
+                                    streamed_rest_pins_up_front,
                                 )
                                 try:
-                                    # the 9-12 s slab copy, off the load path
-                                    block_pinner = defer_streamed_block_pins(
-                                        pipe, denoiser, device, logger = logger
-                                    )
+                                    # the 9-12 s slab copy, off the load path (a partial deferral's rest pins here
+                                    # when the host has the room, as the whole denoiser did)
+                                    if not (
+                                        pin_deferred
+                                        and streamed_rest_pins_up_front(residency, logger = logger)
+                                    ):
+                                        block_pinner = defer_streamed_block_pins(
+                                            pipe, denoiser, device, logger = logger
+                                        )
                                 except Exception as exc:  # noqa: BLE001 -- pin up front instead
                                     logger.warning("video.h3_block_pin: %s", exc)
                                 if block_pinner is not None:
@@ -16522,17 +16541,19 @@ class VideoBackend:
                                         fam.resolution_presets, key = lambda wh: wh[0] * wh[1]
                                     )
                                     residency.fit(
-                                        pin_deferred_budget
-                                        if pin_deferred
-                                        else _h3_residency_budget_bytes(
-                                            residency,
-                                            device,
-                                            width = big_w,
-                                            height = big_h,
-                                            frames = fam.default_num_frames,
-                                            te_streamed = bool(te_streamed),
-                                            te_scheme = text_encoder_quant_engaged,
-                                            pipe = pipe,
+                                        h3_initial_fit_budget(
+                                            pin_deferred_budget if pin_deferred else None,
+                                            pin_deferred_whole,
+                                            lambda: _h3_residency_budget_bytes(
+                                                residency,
+                                                device,
+                                                width = big_w,
+                                                height = big_h,
+                                                frames = fam.default_num_frames,
+                                                te_streamed = bool(te_streamed),
+                                                te_scheme = text_encoder_quant_engaged,
+                                                pipe = pipe,
+                                            ),
                                         ),
                                         initial = True,
                                     )
@@ -18747,6 +18768,7 @@ class VideoBackend:
                 waited = finish_background_pins(
                     getattr(state, "pipe", None), cancel, include_late = False
                 )
+                numpy_huge_pages.refresh()  # after the pins: they take the RAM
                 if cancel.is_set():
                     raise RuntimeError(VIDEO_CANCELLED_MSG)
                 if waited >= 1.0:
@@ -21274,6 +21296,7 @@ class VideoBackend:
                 # finally: a sticky CUDA fault must not keep the pinned chunks locked.
                 release_pinned_host_memory()
             reclaim_host_memory(logger = logger)
+            numpy_huge_pages.refresh()
 
     @_invalidates_gpu_memory("video unload")
     def unload(

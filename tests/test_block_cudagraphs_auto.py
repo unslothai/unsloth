@@ -43,6 +43,7 @@ def _block_env(monkeypatch):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 0.0)
 
 
 @pytest.mark.parametrize(

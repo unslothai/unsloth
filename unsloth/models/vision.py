@@ -337,6 +337,8 @@ from .loader_utils import (
     planner_quantization_kwargs,
     raise_if_bnb_cpu_spill,
     requested_device_map,
+    load_may_need_host_tables,
+    load_needs_host_tables,
     resolve_auto_block_swap,
     auto_block_swap_last_plan,
     auto_block_swap_spans_gpus,
@@ -1003,6 +1005,14 @@ def _install_offload_embedding_hooks(embed_tokens, output_embeddings, return_dev
             return weight.device
         return return_device
 
+    def _row_dtype(module):
+        # A table memory-mapped in its saved dtype (_keep_mapped_dtype) hands out rows in the model's dtype.
+        if not getattr(module, "_unsloth_mapped_table", False):
+            return None
+        weight = _head_weight_no_decode(output_embeddings)
+        dtype = getattr(weight, "dtype", None)
+        return dtype if dtype in (torch.float16, torch.bfloat16, torch.float32) else None
+
     def _unsloth_offload_pre_hook(module, args):
         if not args:
             return args
@@ -1018,7 +1028,10 @@ def _install_offload_embedding_hooks(embed_tokens, output_embeddings, return_dev
     def _unsloth_offload_post_hook(module, args, output):
         target = _decoder_device()
         if target is not None and hasattr(output, "device") and output.device != target:
-            return output.to(target)
+            output = output.to(target)
+        dtype = _row_dtype(module)
+        if dtype is not None and output.dtype != dtype:
+            output = output.to(dtype)
         return output
 
     # Host lookups and cross-device copies cannot be traced: a compiled caller breaks around them.
@@ -1122,9 +1135,11 @@ def _install_offload_embedding_hooks(embed_tokens, output_embeddings, return_dev
 
         def _unsloth_offload_forward(self, *args, **kwargs):
             if len(args) == 1 and not kwargs and _use_op(self, args[0]):
-                return op(
+                out = op(
                     args[0], self.weight, self.padding_idx, self.embed_scale if scaled else None
                 )
+                dtype = _row_dtype(self)
+                return out if dtype is None or out.dtype == dtype else out.to(dtype)
             if (
                 len(args) == 1
                 and not kwargs
@@ -1336,9 +1351,19 @@ def _input_side_embeddings(model):
     out_embed = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
     head = _head_weight_no_decode(out_embed)
     found = [main]
+    # trainable_token_indices reads its table past the offload hooks, so it stays on the card.
+    trained_tables = [
+        module.token_adapter.base_layer
+        for module in model.modules()
+        if "token_adapter" in module._modules
+    ]
     for module in model.modules():
         # Embeddings only: `weight` on a packed Linear decodes it.
-        if module is main or not isinstance(module, torch.nn.Embedding):
+        if (
+            module is main
+            or not isinstance(module, torch.nn.Embedding)
+            or any(module is table for table in trained_tables)
+        ):
             continue
         weight = getattr(module, "weight", None)
         if (
@@ -1358,6 +1383,57 @@ def _accelerator_device(model):
     )
 
 
+def _keep_mapped_dtype(embedding):
+    """A table the load read straight into host RAM is a memory map of the checkpoint: the system can drop its pages
+    when it needs RAM. Casting it (fp16 on a card without bf16) would make a full private copy, 5.25 GiB for Gemma 4
+    E4B, so pin its dtype for the loader's cast; the lookup hook casts the rows instead."""
+    if embedding.weight.is_floating_point() and not hasattr(embedding, "_pre_set_compute_dtype"):
+        embedding._pre_set_compute_dtype = embedding.weight.dtype
+        embedding._unsloth_mapped_table = True
+
+
+def refuse_training_host_tables(
+    model,
+    modules_to_save,
+    target_modules,
+    trainable_token_indices = None,
+):
+    """A per-layer embedding table kept in host RAM is frozen: training it would copy it whole, optimizer state too."""
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    try:
+        main = base.get_input_embeddings()
+    except Exception:
+        return
+    tables = [
+        name
+        for name, module in base.named_modules()
+        if module is not main
+        and isinstance(module, torch.nn.Embedding)
+        and getattr(module, "_unsloth_offload_hooks_installed", False)
+        and module.weight.device.type == "cpu"
+    ]
+    if not tables:
+        return
+    asked = []
+    for names in (modules_to_save, target_modules, trainable_token_indices):
+        if isinstance(names, str) and names != "all-linear":
+            names = [names]
+        if isinstance(names, (list, tuple, set, dict)):
+            asked += [str(name) for name in names]
+    # PEFT matches a string target_modules against the whole module name as a regex.
+    pattern = target_modules if isinstance(target_modules, str) else None
+    for table in tables:
+        if pattern not in (None, "all-linear") and re.fullmatch(pattern, table):
+            asked.append(table)
+        for name in asked:
+            if table == name or table.endswith("." + name):
+                raise ValueError(
+                    f"Unsloth: `{name}` cannot be trained: it is kept in host RAM because the model does not fit this "
+                    "GPU with it. Leave it out of modules_to_save / target_modules / trainable_token_indices, or load "
+                    "with offload_embedding = False on a GPU with room for it."
+                )
+
+
 def offload_input_embedding(model, embeddings = None):
     """Move the input embeddings to host RAM: lookups run there and only the looked-up rows go back
     to the decoder's card. Returns the bytes moved."""
@@ -1375,6 +1451,7 @@ def offload_input_embedding(model, embeddings = None):
             _embed_device = head.device if head is not None else _accelerator_device(model)
             if _embed_device is None:
                 _embed_device = torch.device("cpu")
+            _keep_mapped_dtype(embedding)
             embedding.to("cpu")
         else:
             _embed_device = weight.device  # decoder device, before offload
@@ -1470,6 +1547,16 @@ def offload_spare_embeddings(model, require_frozen = True):
     return offload_input_embedding(model, candidates) if candidates else 0
 
 
+def restore_embedding_for_trained_tokens(model):
+    """PEFT's trainable_token_indices looks rows up in the table itself, past the offload hooks: it must be on the card.
+    Call it once PEFT has wrapped the model: the wrapper tells whether it is the input embedding that has trained rows."""
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    if not getattr(base, "_unsloth_embedding_offloaded", False):
+        return
+    if "token_adapter" in model.get_input_embeddings()._modules and restore_input_embedding(model):
+        print("Unsloth: Moved the offloaded input embedding back to the GPU to train its tokens.")
+
+
 def restore_input_embedding(model):
     """Undo `offload_input_embedding` for the input embedding (training it needs it on the card).
     Frozen extra tables stay on the host. The hooks stay and become no-ops."""
@@ -1479,11 +1566,12 @@ def restore_input_embedding(model):
     embedding = model.get_input_embeddings()
     out_embed = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
     weight = _head_weight_no_decode(out_embed)
-    if weight is None or weight.device.type == "cpu":
+    device = _accelerator_device(base) if weight is None else weight.device
+    if device is None or device.type == "cpu":
         return False
     if embedding.weight.device.type != "cpu":
         return False
-    embedding.to(weight.device)
+    embedding.to(device)
     base._unsloth_embedding_offloaded = any(
         e.weight.device.type == "cpu" for e in _input_side_embeddings(model)[0]
     )
@@ -5560,6 +5648,12 @@ class FastBaseModel:
                 ),
             )
 
+        # Before the default map loses its marker: a Gemma 3n / 4 E model may fit only with its per-layer table in RAM.
+        _host_tables = (
+            not (_offload_layers or fast_inference or full_finetuning or _gguf_packed_load)
+            and user_quantization_config is None
+            and load_may_need_host_tables(auto_config, torch_dtype, device_map, offload_embedding)
+        )
         if not _auto_offload_multi_gpu:
             device_map = _resolve_device_map(device_map)
 
@@ -5576,6 +5670,44 @@ class FastBaseModel:
                 _offload_layers,
                 "needs every layer on one GPU; pass offload_layers to get_peft_model instead.",
             )
+
+        def _auto_plan_kwargs(hybrid_skip, gguf_kwargs, gguf_skip):
+            return dict(
+                max_seq_length = max_seq_length,
+                offload_embedding = bool(offload_embedding),
+                planner_kwargs = planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
+                placement = "spread",
+                skip_reason = gguf_skip
+                or _planner_skip_reason
+                or (
+                    "the planner cannot rebuild this checkpoint's prepared config"
+                    if _planner_config is not None and not gguf_kwargs
+                    else None
+                ),
+                **planner_config_overrides(kwargs),
+                token = token,
+                trust_remote_code = trust_remote_code,
+                **planner_hub_kwargs(kwargs),
+                revision = _revision,
+                **add_dtype_kwargs(torch_dtype),
+                **planner_quantization_kwargs(
+                    **compressed_tensors_planner_quantization(
+                        auto_config, load_in_4bit, load_in_8bit, user_quantization_config
+                    ),
+                    rewritten_quantization_config = modelopt_planner_quantization_config(
+                        auto_config, dequantize = load_in_16bit
+                    )
+                    if _modelopt_rewritten
+                    else fp8_to_nf4_planner_quantization_config(
+                        auto_config,
+                        SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
+                    ),
+                    extra_skip_modules = (_architecture_skip_modules(model_types) + hybrid_skip)
+                    or None,
+                ),
+                **gguf_kwargs,
+            )
+
         _embedding_needed = None
         _ddp_auto_swap = False
         _expert_lora_note = None
@@ -5598,39 +5730,7 @@ class FastBaseModel:
             _offload_layers, device_map, _embedding_needed = resolve_auto_block_swap(
                 requested_device_map(device_map),
                 model_name,
-                max_seq_length = max_seq_length,
-                offload_embedding = bool(offload_embedding),
-                planner_kwargs = planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
-                placement = "spread",
-                skip_reason = _gguf_plan_skip
-                or _planner_skip_reason
-                or (
-                    "the planner cannot rebuild this checkpoint's prepared config"
-                    if _planner_config is not None and not _gguf_plan_kwargs
-                    else None
-                ),
-                **planner_config_overrides(kwargs),
-                token = token,
-                trust_remote_code = trust_remote_code,
-                **planner_hub_kwargs(kwargs),
-                revision = _revision,
-                **add_dtype_kwargs(torch_dtype),
-                **planner_quantization_kwargs(
-                    **compressed_tensors_planner_quantization(
-                        auto_config, load_in_4bit, load_in_8bit, user_quantization_config
-                    ),
-                    rewritten_quantization_config = modelopt_planner_quantization_config(
-                        auto_config, dequantize = load_in_16bit
-                    )
-                    if _modelopt_rewritten
-                    else fp8_to_nf4_planner_quantization_config(
-                        auto_config,
-                        SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
-                    ),
-                    extra_skip_modules = (_architecture_skip_modules(model_types) + _nf4_hybrid_skip)
-                    or None,
-                ),
-                **_gguf_plan_kwargs,
+                **_auto_plan_kwargs(_nf4_hybrid_skip, _gguf_plan_kwargs, _gguf_plan_skip),
             )
             _nf4_hybrid_skip = _nf4_hybrid_after_auto_plan(
                 _nf4_hybrid_wanted, _offload_layers, device_map, _embedding_needed
@@ -5645,6 +5745,10 @@ class FastBaseModel:
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = False
+        if _host_tables:
+            _embedding_needed = load_needs_host_tables(
+                device_map, model_name, **_auto_plan_kwargs(_nf4_hybrid_skip, {}, None)
+            )
         _block_swap_device = block_swap_load_device(device_map)
         if (_offload_layers or _embedding_needed) and _block_swap_device is not None:
             # A placement strategy would spill the host-bound weights to the CPU, which 4-bit loads refuse.
@@ -7154,6 +7258,9 @@ class FastBaseModel:
             )
         modules_to_save = _scope_modules_to_save_to_core(model, modules_to_save)
         _raise_if_fast_inference_modules_to_save(model, modules_to_save)
+        refuse_training_host_tables(
+            model, modules_to_save, target_modules, kwargs.get("trainable_token_indices")
+        )
         if any(str(m).split(".")[-1] == "embed_tokens" for m in (modules_to_save or ())):
             if restore_input_embedding(model):
                 print("Unsloth: Moved the offloaded input embedding back to the GPU to train it.")
@@ -7472,6 +7579,7 @@ class FastBaseModel:
             except torch.OutOfMemoryError as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
+        restore_embedding_for_trained_tokens(model)
         from ._utils import record_added_rows
 
         record_added_rows(model, getattr(lora_config, "trainable_token_indices", None))

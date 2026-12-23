@@ -43,9 +43,9 @@ def strided_processor_class() -> Any:
     import torch
     import torch.nn.functional as F
     from diffusers.models.transformers import transformer_flux3 as tf3
-    from torch.nn.attention import SDPBackend, sdpa_kernel
 
     from .diffusion_flux3_qk_rope import qk_norm_rope
+    from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
 
     class UnslothFlux3StridedAttnProcessor(tf3.Flux3AttnProcessor):
         # set by install_int8_attention: unmasked calls of at least this many tokens run the INT8 kernel
@@ -114,17 +114,12 @@ def strided_processor_class() -> Any:
                 hidden_states = out.flatten(2, 3)
             else:
                 if cudnn:
-                    with sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
-                        out = F.scaled_dot_product_attention(
-                            query.permute(0, 2, 1, 3),
-                            key.permute(0, 2, 1, 3),
-                            value.permute(0, 2, 1, 3),
-                            attn_mask = None,
-                            dropout_p = 0.0,
-                            is_causal = False,
-                            scale = None,
-                            enable_gqa = False,
-                        )
+                    out = pinned_sdpa(
+                        CUDNN,
+                        query.permute(0, 2, 1, 3),
+                        key.permute(0, 2, 1, 3),
+                        value.permute(0, 2, 1, 3),
+                    )
                 else:
                     out = F.scaled_dot_product_attention(
                         query.permute(0, 2, 1, 3),
@@ -257,8 +252,7 @@ def _device(target: Any) -> Any:
 def strided_matches(device: Any, dtype: Any, heads: int, head_dim: int) -> bool:
     """Cached per (card, dtype, heads, head_dim); False on any error."""
     import torch
-    import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
 
     key = (device.index, dtype, int(heads), int(head_dim))
     if key in _PROBED:
@@ -272,13 +266,13 @@ def strided_matches(device: Any, dtype: Any, heads: int, head_dim: int) -> bool:
             ).to(dtype)
             for _ in range(3)
         )
-        with torch.no_grad(), sdpa_kernel(SDPBackend.CUDNN_ATTENTION):
-            ref = F.scaled_dot_product_attention(
-                *(x.permute(0, 2, 1, 3).contiguous() for x in (q, k, v))
+        with torch.no_grad():
+            ref = pinned_sdpa(
+                CUDNN, *(x.permute(0, 2, 1, 3).contiguous() for x in (q, k, v))
             ).permute(0, 2, 1, 3)
-            got = F.scaled_dot_product_attention(
-                *(x.permute(0, 2, 1, 3) for x in (q, k, v))
-            ).permute(0, 2, 1, 3)
+            got = pinned_sdpa(CUDNN, *(x.permute(0, 2, 1, 3) for x in (q, k, v))).permute(
+                0, 2, 1, 3
+            )
         ok = bool(torch.equal(ref, got)) and bool(torch.isfinite(ref.float()).all())
     except Exception:  # noqa: BLE001 - an unprobeable card keeps diffusers' contiguous call
         ok = False

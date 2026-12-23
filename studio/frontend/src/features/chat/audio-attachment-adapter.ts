@@ -6,6 +6,8 @@ import {
   AUDIO_ATTACHMENT_ACCEPT,
   fileToBase64,
   getAudioAddError,
+  getAudioLengthError,
+  getAudioSizeError,
   maxAudioFilesFor,
 } from "@/lib/audio-utils";
 import type {
@@ -14,10 +16,12 @@ import type {
   CompleteAttachment,
   PendingAttachment,
 } from "@assistant-ui/react";
+import { translate } from "@/i18n";
 import { toast } from "sonner";
 import { micClipRecording } from "./adapters/mic-clip-state";
 import { externalModelLabel } from "./lib/external-model-label";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { recordingTranscriptTarget } from "./utils/recording-transcript";
 
 // crypto.randomUUID is undefined in non-secure contexts (HTTP over a LAN IP).
 export function newAttachmentId(): string {
@@ -28,6 +32,21 @@ export function newAttachmentId(): string {
 }
 
 const AUDIO_ADD_TOAST_ID = "audio-attachment-limit";
+
+function refuseWithTranscript(reason: string, file: File): never {
+  const open = recordingTranscriptTarget();
+  toast.error(reason, {
+    id: AUDIO_ADD_TOAST_ID,
+    ...(open && {
+      duration: 15_000,
+      action: {
+        label: translate("settings.voice.dictation.recordingTranscribe"),
+        onClick: () => open(file),
+      },
+    }),
+  });
+  throw new Error(reason);
+}
 
 // A loaded model without audio rejects at add(); with none loaded, the send path checks it later.
 export class AudioAttachmentAdapter implements AttachmentAdapter {
@@ -52,8 +71,7 @@ export class AudioAttachmentAdapter implements AttachmentAdapter {
       unavailableReason = `${label} cannot accept audio. Load an audio-input model before attaching audio files.`;
     }
     if (unavailableReason) {
-      toast.error(unavailableReason, { id: AUDIO_ADD_TOAST_ID });
-      throw new Error(unavailableReason);
+      refuseWithTranscript(unavailableReason, file);
     }
     // A staged store clip would be dropped if sent alongside attachments.
     if (state.pendingAudioBase64) {
@@ -75,6 +93,9 @@ export class AudioAttachmentAdapter implements AttachmentAdapter {
       file.size,
       maxAudioFilesFor(modelLoaded ? activeModel : undefined),
     );
+    if (addReason && addReason === getAudioSizeError(file.size)) {
+      refuseWithTranscript(addReason, file);
+    }
     if (addReason) {
       // Shared id so a large batch toasts once.
       toast.error(addReason, { id: AUDIO_ADD_TOAST_ID });
@@ -82,7 +103,13 @@ export class AudioAttachmentAdapter implements AttachmentAdapter {
     }
 
     const id = newAttachmentId();
+    // Counted before the probe, so clips added together still share one limit.
     this.attachmentSizes.set(id, file.size);
+    const lengthReason = await getAudioLengthError(file);
+    if (lengthReason) {
+      this.attachmentSizes.delete(id);
+      refuseWithTranscript(lengthReason, file);
+    }
     return {
       id,
       type: "file",
