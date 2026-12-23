@@ -102,10 +102,9 @@ def _split_key(key: str) -> tuple[str, str]:
 
 
 def _session_here() -> Optional[_Session]:
-    from hub.services.models import account_access
-    from utils.account_context import context_is_bound
+    from utils.account_context import context_is_bound, is_owner_context
 
-    if getattr(_bypass, "on", False) or account_access.managed_account():
+    if getattr(_bypass, "on", False) or not is_owner_context():
         return None
     session = _mine.get(None if context_is_bound() else _active)
     # A task the request left behind keeps its context.
@@ -356,9 +355,9 @@ def replays_plan(
 def _open(kind: str, request: Any) -> Optional[_Session]:
     try:
         from . import hub_reachability
-        from hub.services.models import account_access
+        from utils.account_context import is_owner_context
 
-        if not enabled() or hub_reachability.offline_mode() or account_access.managed_account():
+        if not enabled() or hub_reachability.offline_mode() or not is_owner_context():
             return None
         from huggingface_hub import get_token
 

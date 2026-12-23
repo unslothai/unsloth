@@ -233,9 +233,7 @@ def test_the_switch_and_a_managed_account_always_ask(hub, monkeypatch):
     monkeypatch.setenv(hub_replay.ENV, "0")
     assert _load(hub)[1] == 2
     monkeypatch.delenv(hub_replay.ENV)
-    from hub.services.models import account_access
-
-    monkeypatch.setattr(account_access, "managed_account", lambda: object())
+    monkeypatch.setattr("utils.account_context.is_owner_context", lambda: False)
     assert _load(hub)[1] == 2
 
 
