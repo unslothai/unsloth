@@ -3,12 +3,14 @@
 
 """Leave an unread vision tower out of a text encoder.
 
-FLUX.3 and Krea-2 encode their prompt through Qwen3-VL's language model only: no FLUX.3 mode (text-to-image, a
-single reference or several) and no Krea-2 mode ever hands the encoder ``pixel_values``, since FLUX.3 routes its
-reference images through its own VAE. Qwen3-VL-4B's vision tower is still ~0.42 B bf16 parameters (0.83 GB, 315
-tensors, in the dense and the int8 ConvRot files alike), which every load reads, holds in host RAM and places or
-streams with the encoder. ``vision_tower_skipped`` builds the encoder with an empty stand-in for the tower so its
-checkpoint tensors are never read; ``drop_vision_tower`` frees a tower that was already built.
+FLUX.3 and Krea-2 encode their prompt through Qwen3-VL's language model only, and Qwen-Image, Qwen-Image-Layered
+and HunyuanImage-2.1 encode theirs through Qwen2.5-VL's language model only: none of their pipelines (text-to-image,
+img2img, inpaint, ControlNet, FLUX.3 reference or Layered decomposition) ever hands the encoder ``pixel_values``,
+since images enter through the VAE. Qwen3-VL-4B's vision tower is ~0.42 B bf16 parameters (0.83 GB, 315 tensors)
+and Qwen2.5-VL-7B's is ~0.68 B bf16 parameters (1.35 GB / 1,290 MiB, 390 tensors, in the dense and the shared
+Qwen-Image int8 ConvRot files alike), which every load otherwise reads, holds in host RAM and places or streams with
+the encoder. ``vision_tower_skipped`` builds the encoder with an empty stand-in for the tower so its checkpoint
+tensors are never read; ``drop_vision_tower`` frees a tower that was already built.
 
 Families whose edit modes run the tower (Qwen-Image edit, Qwen-Image-2.1, MiniMax-H3 reference) are not listed and
 keep it. ``UNSLOTH_DIFFUSION_TE_DROP_VISION=0`` keeps it everywhere.
@@ -16,6 +18,7 @@ keep it. ``UNSLOTH_DIFFUSION_TE_DROP_VISION=0`` keeps it everywhere.
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 import re
@@ -24,8 +27,18 @@ from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
 DROP_VISION_ENV = "UNSLOTH_DIFFUSION_TE_DROP_VISION"
+VISION_DROPPED_ATTR = "_unsloth_vision_dropped"
 # Families whose text encoder never runs its vision tower.
-TEXT_ONLY_VISION_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base", "krea-2"})
+TEXT_ONLY_VISION_FAMILIES = frozenset(
+    {
+        "flux.3-klein",
+        "flux.3-klein-base",
+        "hunyuanimage-2.1",
+        "krea-2",
+        "qwen-image",
+        "qwen-image-layered",
+    }
+)
 # Checkpoint prefixes of the tower: ``visual.`` on a bare Qwen3VLModel, ``model.visual.`` under the conditional
 # generation class (and its 4.x checkpoint name, ``visual.`` at the root).
 VISION_TOWER_PREFIXES = ("visual.", "model.visual.")
@@ -79,7 +92,29 @@ def drop_vision_tower(text_encoder: Any) -> bool:
         owner.visual = None
     except Exception:  # noqa: BLE001 - a frozen module keeps its tower
         return False
+    for holder in (text_encoder, owner):
+        try:
+            setattr(holder, VISION_DROPPED_ATTR, True)
+        except Exception:  # noqa: BLE001
+            pass
     return True
+
+
+def drop_pipeline_vision_tower(pipe: Any, family: Optional[str]) -> bool:
+    """Drop ``pipe.text_encoder``'s vision tower when ``family`` never runs it."""
+    if pipe is None or not family_drops_vision_tower(family):
+        return False
+    return drop_vision_tower(getattr(pipe, "text_encoder", None))
+
+
+def vision_dropped(module: Any) -> bool:
+    """Whether ``drop_vision_tower`` cleared ``module``'s vision tower."""
+    if module is None:
+        return False
+    return bool(
+        getattr(module, VISION_DROPPED_ATTR, False)
+        or getattr(getattr(module, "model", None), VISION_DROPPED_ATTR, False)
+    )
 
 
 def has_vision_tower(text_encoder: Any) -> bool:
@@ -113,22 +148,33 @@ _PATCH_LOCK = threading.Lock()
 _PATCHED: set = set()
 
 
+_VISION_SPECS = (
+    ("transformers.models.qwen3_vl.modeling_qwen3_vl", "Qwen3VLVisionModel"),
+    (
+        "transformers.models.qwen2_5_vl.modeling_qwen2_5_vl",
+        "Qwen2_5_VisionTransformerPretrainedModel",
+    ),
+)
+
+
 def _vision_classes() -> list:
     classes = []
-    try:
-        from transformers.models.qwen3_vl import modeling_qwen3_vl
-    except Exception:  # noqa: BLE001 - no Qwen3-VL in this transformers: nothing to skip
-        return classes
-    cls = getattr(modeling_qwen3_vl, "Qwen3VLVisionModel", None)
-    if isinstance(cls, type):
-        classes.append(cls)
+    for mod_name, attr in _VISION_SPECS:
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:  # noqa: BLE001 - model absent in this transformers: nothing to skip
+            continue
+        cls = getattr(mod, attr, None)
+        if isinstance(cls, type):
+            classes.append(cls)
     return classes
 
 
 def _install() -> bool:
-    """Route ``Qwen3VLVisionModel._from_config`` (4.57 builds the tower through it; 5.x through
-    ``AutoModel.from_config``, which calls it) to the stand-in while this thread is inside the scope. Installed once;
-    outside a scope it is the inherited classmethod."""
+    """Route the vision tower classes' ``_from_config`` (4.57 builds Qwen3-VL's and Qwen2.5-VL's towers through it;
+    5.x builds Qwen3-VL's through ``AutoModel.from_config`` and Qwen2.5-VL's directly, both calling ``_from_config``)
+    to the stand-in while this thread is inside the scope. Installed once; outside a scope it is the inherited
+    classmethod."""
     classes = _vision_classes()
     if not classes:
         return False
@@ -182,9 +228,9 @@ _FILTER = _UnusedVisualKeysFilter()
 
 @contextmanager
 def vision_tower_skipped(enabled: bool = True) -> Iterator[None]:
-    """Inside, a Qwen3-VL ``from_pretrained`` builds no vision tower and reads none of its tensors; call
-    ``drop_vision_tower`` on the result to clear the stand-in. Per thread, so a concurrent load of a family that runs
-    the tower is unaffected."""
+    """Inside, a Qwen3-VL or Qwen2.5-VL ``from_pretrained`` builds no vision tower and reads none of its tensors;
+    call ``drop_vision_tower`` on the result to clear the stand-in. Per thread, so a concurrent load of a family that
+    runs the tower is unaffected."""
     if not enabled or not _install():
         yield
         return
