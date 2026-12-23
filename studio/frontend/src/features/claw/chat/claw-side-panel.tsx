@@ -172,9 +172,9 @@ function ActivityFilterMenu({
   const t = useT();
   const { status, hideScheduled } = value;
   const statuses: [TaskFilterStatus, TranslationKey][] = [
-    ["progress", "claw.panel.inProgress"],
     ["attention", "claw.panel.needsAttention"],
-    ["completed", "claw.panel.completed"],
+    ["current", "claw.panel.current"],
+    ["earlier", "claw.panel.earlier"],
   ];
   return (
     <FilterMenu id="activity" active={status !== null || hideScheduled}>

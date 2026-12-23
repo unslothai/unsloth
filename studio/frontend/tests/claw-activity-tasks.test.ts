@@ -20,6 +20,7 @@ const jobs = [job("news", run("n", 6)), failed, job("busy", run("r", 2), { runni
 const build = (rest: Partial<Parameters<typeof buildTasks>[0]> = {}) => {
   const groups = buildTasks({
     chats: [chat("now", 9, { done: false }), chat("b", 5), chat("c", 4)],
+    current: "now",
     jobs,
     moreChats: false,
     filter: { status: null, hideScheduled: false },
@@ -29,26 +30,32 @@ const build = (rest: Partial<Parameters<typeof buildTasks>[0]> = {}) => {
   return Object.fromEntries(Object.entries(groups).map(([name, list]) => [name, list.map(({ key }) => key)]));
 };
 
-test("only what works now is in progress; what replied or ran is recent until it is marked", () => {
-  assert.deepEqual(build(), {
-    attention: ["job:bad"],
-    working: ["job:busy"],
-    recent: ["chat:now", "job:news"],
-    completed: ["chat:b", "chat:c", "job:over"],
-  });
-  const live = { working: new Set(["now"]), waiting: new Set(["t-n"]) };
-  const { attention, working, recent } = build({ live });
-  assert.deepEqual([attention, working, recent], [["job:news", "job:bad"], ["chat:now", "job:busy"], []]);
-  assert.deepEqual(build({ moreChats: true }).completed, ["chat:b", "chat:c"], "waits for older chats");
+test("the current chat and the jobs still set up are current, the rest is earlier", () => {
+  const idle = { attention: ["job:bad"], current: ["chat:now", "job:busy", "job:news"], earlier: ["chat:b", "chat:c", "job:over"] };
+  assert.deepEqual(build(), idle);
+  assert.deepEqual(build({ moreChats: true }).earlier, ["chat:b", "chat:c"], "waits for older chats");
+  const marked = build({ chats: [chat("now", 9), chat("b", 5)] });
+  assert.deepEqual([marked.current, marked.earlier], [["job:busy", "job:news"], ["chat:now", "chat:b", "job:over"]]);
 });
 
-test("the filter keeps one status, and a chat nobody wrote in is not a task", () => {
-  const only = (status: "progress" | "attention" | "completed", hideScheduled = false) =>
-    Object.values(build({ filter: { status, hideScheduled } })).flat();
-  assert.deepEqual(only("progress"), ["job:busy"]);
+test("the current chat keeps its place while it replies, waits for an approval and ends", () => {
+  const live = (working: string[], waiting: string[] = []) => ({ working: new Set(working), waiting: new Set(waiting) });
+  const old = { chats: [chat("now", 1, { done: false }), chat("b", 0)] };
+  const idle = build(old);
+  assert.equal(idle.current[0], "chat:now", "above jobs that ran after it");
+  assert.deepEqual(build({ ...old, live: live(["now"]) }), idle);
+  assert.deepEqual(build({ ...old, live: live(["now"], ["now"]) }), idle);
+  assert.deepEqual(build({ live: live([], ["t-n"]) }).attention, ["job:news", "job:bad"], "a job that waits does move");
+});
+
+test("the filter keeps one group, and a chat nobody wrote in is not a task", () => {
+  const only = (status: "attention" | "current" | "earlier", rest: Parameters<typeof build>[0] = {}, hideScheduled = false) =>
+    Object.values(build({ filter: { status, hideScheduled }, ...rest })).flat();
   assert.deepEqual(only("attention"), ["job:bad"]);
-  assert.deepEqual(only("completed", true), ["chat:now", "chat:b", "chat:c"]);
-  const unwritten = build({ jobs: [], chats: [chat("new", 9, { done: false, opening: null, titled: false })] });
+  assert.deepEqual(only("attention", { live: { working: new Set(["now"]), waiting: new Set(["now"]) } }), ["chat:now", "job:bad"]);
+  assert.deepEqual(only("current"), ["chat:now", "job:busy", "job:news"]);
+  assert.deepEqual(only("earlier", {}, true), ["chat:b", "chat:c"]);
+  const unwritten = build({ jobs: [], chats: [chat("now", 9, { done: false, opening: null, titled: false })] });
   assert.deepEqual(Object.values(unwritten).flat(), []);
 });
 
