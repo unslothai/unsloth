@@ -23,7 +23,9 @@ ONE_DAY = "public, max-age=86400"
 
 _INDEX = """<!doctype html><html><head>
 <link rel="icon" type="image/png" href="/favicon.png" />
-<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+<link rel="stylesheet" crossorigin="anonymous" href="/assets/index-abc123.css" />
+<link rel="modulepreload" crossorigin="use-credentials" href="/assets/vendor-abc123.js" />
 <title>shell</title>
 <script src="/theme-boot.js"></script>
 <script src="/missing-boot.js"></script>
@@ -82,9 +84,13 @@ def test_index_versions_only_existing_build_root_scripts(tmp_path, main_module):
         '<script src="/../outside.js">',
         '<script type="module" src="/assets/index-abc123.js">',  # crossorigin still stripped
         'href="/favicon.png"',
-        'href="/manifest.webmanifest"',
+        # The manifest keeps its credentials for auth proxies (#25401); other links lose crossorigin.
+        '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />',
+        '<link rel="stylesheet" href="/assets/index-abc123.css" />',
+        '<link rel="modulepreload" href="/assets/vendor-abc123.js" />',
     ):
         assert untouched in html, untouched
+    assert html.count("crossorigin") == 1
 
 
 def test_versioned_boot_script_is_immutable_and_unversioned_revalidates(tmp_path, main_module):
