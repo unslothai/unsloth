@@ -4028,13 +4028,19 @@ def _stream_companion_unpinned(
     return True
 
 
+# Set on a weight that is widened on the card for its call: the bytes it takes there, which every fit check prices.
+CARD_BYTES_ATTR = "_unsloth_card_bytes"
+
+
 def _module_storage_bytes(module: Any, seen: set[int]) -> int:
     storage_bytes = 0
     for tensor in list(module.parameters(recurse = True)) + list(module.buffers(recurse = True)):
         if id(tensor) in seen:
             continue
         seen.add(id(tensor))
-        storage_bytes += int(tensor.numel()) * int(tensor.element_size())
+        storage_bytes += int(
+            getattr(tensor, CARD_BYTES_ATTR, 0) or tensor.numel() * tensor.element_size()
+        )
     return storage_bytes
 
 
@@ -4968,8 +4974,8 @@ def _quant_variant_tag(dits: list) -> str:
 
 
 def _loaded_component_mib(pipe: Any) -> Optional[dict[str, tuple[int, str]]]:
-    """name -> (MiB, role in 'dit' / 'text_encoder' / 'other') from storage bytes (a torchao int8 weight counts its
-    int8 data + scales); None when unreadable."""
+    """name -> (MiB, role in 'dit' / 'text_encoder' / 'other') from the bytes on the card (a torchao int8 weight
+    counts its int8 data + scales); None when unreadable."""
     try:
         import torch
 
@@ -4983,7 +4989,7 @@ def _loaded_component_mib(pipe: Any) -> Optional[dict[str, tuple[int, str]]]:
                 if id(tensor) in seen:
                     continue
                 seen.add(id(tensor))
-                nbytes += sum(_storage_nbytes(tensor))
+                nbytes += getattr(tensor, CARD_BYTES_ATTR, 0) or sum(_storage_nbytes(tensor))
             name = str(name)
             role = (
                 "dit"

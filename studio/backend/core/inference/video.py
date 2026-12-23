@@ -7114,11 +7114,10 @@ def _video_offload_vram_floor_mib(
         sizes: dict[str, int] = {}
         modules: dict[str, Any] = {}
         seen: set[int] = set()
+        from .diffusion_memory import CARD_BYTES_ATTR
         from .video_ltx2 import ltx2_vae_encoder_parks
-        from .video_ltx25_lowram import CARD_BYTES_ATTR
 
         def _bytes(tensor: Any) -> int:
-            # a text connector weight kept at bf16 in RAM is float32 on the card
             return int(getattr(tensor, CARD_BYTES_ATTR, 0) or tensor_payload_bytes(tensor))
 
         vae = components.get("vae")
@@ -7423,6 +7422,7 @@ def _video_split_card_floors(pipe: Any) -> Optional[tuple]:
 
         import torch
 
+        from .diffusion_memory import CARD_BYTES_ATTR
         from .diffusion_prequant import tensor_payload_bytes
 
         components = getattr(pipe, "components", None) or {}
@@ -7442,7 +7442,7 @@ def _video_split_card_floors(pipe: Any) -> Optional[tuple]:
                 if id(tensor) in seen or getattr(tensor, "is_meta", False):
                     continue
                 seen.add(id(tensor))
-                card[0] += tensor_payload_bytes(tensor)
+                card[0] += getattr(tensor, CARD_BYTES_ATTR, 0) or tensor_payload_bytes(tensor)
             card[1] = card[1] or str(name) == "vae"
         if len(cards) < 2:
             return None
@@ -14972,11 +14972,15 @@ class VideoBackend:
                 "video.ltx25_lowram: float32 compute, bf16 weights cast per layer (MiB kept at bf16: %s)",
                 ", ".join(f"{name} {mib}" for name, mib in kept.items()),
             )
-        elif dtype is torch.float32 and getattr(target, "device", None) == "cuda":
+        elif (
+            dtype is torch.float32
+            and getattr(target, "device", None) == "cuda"
+            and getattr(target, "backend", None) != "rocm"
+        ):
             try:
                 from .video_ltx25_lowram import keep_connectors_bf16_
 
-                # Before placement, which prices the connectors by their stored size.
+                # Before placement, which pins by the stored size.
                 started = time.monotonic()
                 connectors_mib = keep_connectors_bf16_(pipe)
                 if connectors_mib:

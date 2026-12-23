@@ -212,3 +212,103 @@ def test_a_weight_a_lora_changed_keeps_its_offload():
     assert lr.widen_from_host_(pipe) == 1
     assert "onload_" not in vars(_group(pipe.connectors.out))
     assert torch.equal(pipe.connectors(x), want)
+
+
+def test_every_fit_check_prices_the_connectors_as_before(monkeypatch):
+    import core.inference.video as video
+    from core.inference.diffusion_multistage import module_bytes
+
+    pipe = _pipe()
+    pipe.connectors.proj = torch.nn.Linear(2048, 1024, bias = False)
+    pipe.connectors.proj.weight.data = pipe.connectors.proj.weight.data.to(torch.bfloat16).float()
+    pipe.transformer = torch.nn.Linear(2048, 2048, bias = False)
+    pipe.components = {"transformer": pipe.transformer, "connectors": pipe.connectors}
+    memory = types.SimpleNamespace(is_unified = False)
+    # room for the connectors at bf16 only: they have to stream
+    plan = dm.MemoryPlan(
+        device_memory = memory,
+        requested_mode = "auto",
+        offload_policy = dm.OFFLOAD_MODEL,
+        vae_tiling = True,
+        vae_slicing = True,
+        estimates = {"safe_device_budget_mib": 7},
+        reasons = (),
+    )
+    monkeypatch.setattr(video, "multigpu_is_split", lambda p: True)
+    monkeypatch.setattr(
+        video,
+        "multigpu_placement_status",
+        lambda p: {"placement": {"transformer": "cuda:0", "connectors": "cuda:1"}},
+    )
+
+    def read():
+        refined = dm.refine_memory_plan_for_components(pipe, plan)
+        return (
+            dm._loaded_component_mib(pipe)["connectors"],
+            module_bytes(pipe.connectors),
+            refined.offload_policy,
+            dm.streams_companions_unpinned(refined),
+            video._video_split_card_floors(pipe),
+        )
+
+    before = read()
+    assert before[2:4] == (dm.OFFLOAD_STREAMING, True) and before[4][1][1] == 8
+    assert lr.keep_connectors_bf16_(pipe) == 4
+    assert read() == before
+
+
+def test_a_layer_waits_for_its_background_pin():
+    pipe = _pipe()
+    lr.keep_connectors_bf16_(pipe)
+    assert dm._stream_companion_unpinned(pipe.connectors, "cpu")
+    group = _group(pipe.connectors.proj)
+    waited = []
+    setattr(group, dm._BG_PIN_ATTR, types.SimpleNamespace(wait = waited.append))
+    assert lr.widen_from_host_(pipe) == 2
+    pipe.connectors(torch.randn(3, 16))
+    assert waited == [group]
+
+
+@pytest.mark.parametrize("per_modality", [False, True], ids = ["ltx-2", "ltx-2.3"])
+def test_the_diffusers_connectors_give_the_same_embeddings(per_modality):
+    from diffusers.pipelines.ltx2.connectors import LTX2TextConnectors as Real
+
+    kwargs = dict(
+        caption_channels = 16,
+        text_proj_in_factor = 3,
+        video_connector_num_attention_heads = 2,
+        video_connector_attention_head_dim = 8,
+        video_connector_num_layers = 1,
+        video_connector_num_learnable_registers = 8,
+        audio_connector_num_attention_heads = 2,
+        audio_connector_attention_head_dim = 8,
+        audio_connector_num_layers = 1,
+        audio_connector_num_learnable_registers = 8,
+        connector_rope_base_seq_len = 64,
+        rope_theta = 10000.0,
+        rope_double_precision = False,
+        causal_temporal_positioning = False,
+    )
+    if per_modality:
+        kwargs.update(
+            per_modality_projections = True,
+            video_hidden_dim = 16,
+            audio_hidden_dim = 16,
+            proj_bias = True,
+        )
+    torch.manual_seed(0)
+    module = Real(**kwargs).to(torch.bfloat16).to(torch.float32).eval()
+    pipe = types.SimpleNamespace(connectors = module, components = {"connectors": module})
+    hidden, mask = torch.randn(2, 8, 16, 3), torch.ones(2, 8, dtype = torch.int64)
+    mask[1, :3] = 0
+    with torch.no_grad():
+        want = module(hidden, mask)
+        lr.keep_connectors_bf16_(pipe)
+        assert module.dtype == torch.float32
+        linears = [m for m in module.modules() if isinstance(m, torch.nn.Linear)]
+        assert {m.weight.dtype for m in linears} == {torch.bfloat16}
+        assert all(map(torch.equal, module(hidden, mask), want))
+        assert dm._stream_companion_unpinned(module, "cpu")
+        assert lr.widen_from_host_(pipe) == len(linears)
+        for _ in range(2):
+            assert all(map(torch.equal, module(hidden, mask), want))

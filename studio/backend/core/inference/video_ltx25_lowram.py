@@ -274,7 +274,7 @@ _WIDEN_SLICE_BYTES = 64 << 20
 
 
 def _widened_on(card: Any, data: Any, dtype: Any) -> Any:
-    """Host ``data`` on ``card`` at ``dtype``, a slice of rows at a time: never whole on the card in both widths."""
+    """``data`` on ``card`` at ``dtype``, in slices: never whole on the card in both widths."""
     import torch
 
     if data.ndim < 2:
@@ -291,7 +291,7 @@ def _storage_cast_hook_class():
     from diffusers.hooks.layerwise_casting import LayerwiseCastingHook
 
     class StorageCastHook(LayerwiseCastingHook):
-        # set where the weights wait in host RAM until the call itself brings them over (``widen_from_host_``)
+        # set by ``widen_from_host_``: the call itself brings the weights over from host RAM
         card = None
 
         def initialize_hook(self, module: Any) -> Any:
@@ -367,15 +367,12 @@ def upcast_compute_(pipe: Any, compute_dtype: Any) -> dict[str, int]:
     return out
 
 
-# "0" keeps the text connectors at float32 in host RAM on a card without native bfloat16.
+# "0" keeps the text connectors at float32 in host RAM.
 CONNECTORS_BF16_ENV = "UNSLOTH_LTX2_CONNECTORS_BF16"
-# The bytes a narrowed weight takes on the card during its call: what the placement check has to price.
-CARD_BYTES_ATTR = "_unsloth_card_bytes"
 
 
 def _exact_bf16(tensor: Any) -> Optional[Any]:
-    """``tensor`` (float32, host) as bfloat16 when every value has one, else None: a widened bf16 weight's low 16 bits
-    are zero. Reads and copies the halves, so nothing is rounded."""
+    """Float32 ``tensor`` as bfloat16, or None when a value would round (its low 16 bits are not zero)."""
     import sys
 
     import torch
@@ -389,8 +386,8 @@ def _exact_bf16(tensor: Any) -> Optional[Any]:
 
 
 def keep_connectors_bf16_(pipe: Any) -> int:
-    """The float32 load's text connectors back at the bf16 their file stores: each layer is widened on the card as it
-    runs, as on the low-RAM route, with the same values. Weights a LoRA changed stay float32. MiB kept at bf16."""
+    """Store the float32 load's text connectors at bf16 and widen each layer as it runs. Weights a LoRA changed stay
+    float32. Returns the MiB kept at bf16."""
     import os
 
     import torch
@@ -401,6 +398,8 @@ def keep_connectors_bf16_(pipe: Any) -> int:
     if type(connectors).__name__ != "LTX2TextConnectors":
         return 0
     from diffusers.hooks import HookRegistry
+
+    from .diffusion_memory import CARD_BYTES_ATTR
 
     hook_cls = _storage_cast_hook_class()
     kept = 0
@@ -416,8 +415,7 @@ def keep_connectors_bf16_(pipe: Any) -> int:
         and weight.dtype == torch.float32
         and weight.device.type == "cpu"
     ]
-    # One at a time, each float32 copy freed at once, the smallest first: they free more RAM than the largest
-    # layer's second copy (1.4 GiB) takes, so the load does not peak higher than before.
+    # Smallest first: what they free covers the largest layer's second copy, so the load's RAM peak does not rise.
     layers.sort(key = lambda pair: pair[1].numel())
     with torch.no_grad():
         for sub, weight in layers:
@@ -434,12 +432,11 @@ def keep_connectors_bf16_(pipe: Any) -> int:
 
 
 def widen_from_host_(pipe: Any) -> int:
-    """After placement: the narrow connector layers of a group offload stay in RAM, and their call widens them on the
-    card. The offload would hold a layer there in both widths, the next one beside it, and without a stream (RAM too
-    short to pin) copy each back into new RAM after its use. Resident connectors are left alone. Layers changed."""
+    """After placement: group-offloaded bf16 connector layers stay in RAM and their call widens them on the card. The
+    stock offload holds a layer there in both widths and, unpinned, copies it back into new RAM. Returns the count."""
     import torch
 
-    from .diffusion_memory import _offload_groups
+    from .diffusion_memory import _BG_PIN_ATTR, _offload_groups
 
     connectors = getattr(pipe, "connectors", None)
     if type(connectors).__name__ != "LTX2TextConnectors":
@@ -458,14 +455,17 @@ def widen_from_host_(pipe: Any) -> int:
         hook = modules[0]._diffusers_hook.get_hook(_CAST_HOOK)
         if hook is None:
             continue
-        stream = getattr(group, "stream", None)
 
         def onload_(
             *args: Any,
-            _stream: Any = stream,
+            _group: Any = group,
+            _stream: Any = getattr(group, "stream", None),
             **kwargs: Any,
         ) -> None:
-            # the layer before this one relies on this onload to wait for its own copy
+            pinner = getattr(_group, _BG_PIN_ATTR, None)
+            if pinner is not None:
+                pinner.wait(_group)
+            # the layer before relies on this wait for its own copy
             if _stream is not None:
                 _stream.synchronize()
 
