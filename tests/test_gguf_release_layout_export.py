@@ -123,7 +123,7 @@ def test_lfm2_moe_lora_merge_reloads(tmp_path, monkeypatch):
     out = tmp_path / "out"
     unsloth_generic_save(lora, None, str(out), save_method = "merged_16bit", dtype = torch.float32)
     saved = _saved(out)
-    # What llama.cpp's LFM2-MoE converter collects per layer: 3 weights of every expert.
+    # llama.cpp's LFM2-MoE converter collects these 3 weights of every expert.
     for expert in range(config.num_experts):
         for leaf in ("w1", "w2", "w3"):
             assert f"model.layers.1.feed_forward.experts.{expert}.{leaf}.weight" in saved
@@ -171,7 +171,7 @@ def test_dense_moe_load_without_an_adapter_saves_the_release(tmp_path, monkeypat
 
     from unsloth.save import unsloth_generic_save
 
-    # transformers' own reader ignores the GGUF's expert width: use its Qwen3MoeConfig default.
+    # transformers' reader ignores the GGUF's expert width: use its Qwen3MoeConfig default.
     monkeypatch.setitem(qwen._C, "expert_ffn", 768)
     (tmp_path / "src").mkdir()
     qwen._write_gguf(qwen._hf_model(), tmp_path / "src" / "tiny.gguf")

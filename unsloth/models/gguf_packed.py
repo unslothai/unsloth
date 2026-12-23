@@ -6518,7 +6518,7 @@ def _ngram_table_shards(name, value, parts):
         yield f"{prefix}shard_{i}.weight", chunk.to("cpu", copy = True)
 
 
-# Per-expert release names (gate, up, down) that llama.cpp and transformers 4 read; unlisted types are released stacked.
+# Per-expert release names (gate, up, down) that llama.cpp and transformers 4 read.
 _PER_EXPERT_RELEASES = {
     "qwen2_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),

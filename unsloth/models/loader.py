@@ -3813,7 +3813,7 @@ class FastModel(FastBaseModel):
         if getattr(_model_type_config, "model_type", None) == "glm5_next_text" or (
             peft_config is not None and "glm5_next" in model_types
         ):
-            # A merged save of a GLM-5.3-Flash GGUF is text only, and transformers has no causal LM class for it.
+            # transformers has no causal LM class for a text-only merged GLM-5.3-Flash GGUF save.
             from .gguf_packed_archs import glm5_next_causal_lm
             glm5_next_causal_lm()
         _maybe_advise_fla_install(model_types)

@@ -575,7 +575,6 @@ def _cpu_requested_float32(args, kwargs):
 
 
 def _register_cpu_glm5_next(name, adapter_base, where):
-    # transformers has no causal LM class for the text-only folder a merged GLM-5.3-Flash GGUF saves.
     from transformers import PretrainedConfig
 
     where = {k: v for k, v in where.items() if v is not None}

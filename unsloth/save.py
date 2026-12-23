@@ -974,7 +974,7 @@ def _gguf_dense_load_saveable(model):
         return
     from unsloth.models.quantized_base_export import saved_as_dense
 
-    # The load leaves [], "nothing to undo"; None lets save_pretrained write a MoE's experts as they are released.
+    # [] means nothing to undo; None lets save_pretrained write MoE experts as they are released.
     no_conversions = vars(model).get("_weight_conversions") == []
     if no_conversions:
         model._weight_conversions = None

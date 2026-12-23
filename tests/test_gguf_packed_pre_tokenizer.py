@@ -142,7 +142,7 @@ def test_smollm_gguf_tokenizer_splits_digits_like_llama_cpp(tmp_path):
 
 @pytest.mark.parametrize("pre", ["lfm2", "llama-bpe"])
 def test_gguf_tokenizer_keeps_vocabulary_words_whole(tmp_path, pre):
-    # LFM2 and Llama 3 set ignore_merges, as llama.cpp does: a vocabulary word is one token even when the merges stop short of it.
+    # LFM2 and Llama 3 set ignore_merges, as llama.cpp does: vocabulary words stay whole even when merges don't reach them.
     if gp.gguf_packed_supported() is not None:
         pytest.skip("packed GGUF loading needs a newer transformers")
     pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
