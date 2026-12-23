@@ -152,7 +152,6 @@ def test_an_inconclusive_vision_probe_keeps_the_default_load(load):
 def test_one_card_leaves_the_placement_to_core(
     load, monkeypatch, device_map, cards, layers, expected
 ):
-    # Core keeps the per-layer table of Gemma 3n / 4 E models in host RAM only when no placement was named.
     monkeypatch.setattr(trainer_mod, "get_device_map", lambda gpu_ids: device_map)
     monkeypatch.setattr(trainer_mod.torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(trainer_mod.torch.cuda, "device_count", lambda: cards)
