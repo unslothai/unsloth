@@ -249,7 +249,8 @@ import { contextUsageRows } from "./lib/context-usage-bar-state";
 import { ModelLoadInlineStatus } from "./components/model-load-status";
 import { ProjectSwitcher } from "./components/project-switcher";
 import { CastChip, CharacterStage, ChatViewMenu, requestCastReveal } from "@/features/characters";
-import { EditProjectDialog } from "./components/lazy-project-dialogs";
+import { Spinner } from "@/components/ui/spinner";
+import { openProjectSettings } from "./stores/project-settings-dialog-store";
 import { ProjectFolderChip } from "./components/project-folder-chip";
 import {
   buildExternalModelId,
@@ -609,6 +610,12 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
 const ProjectSourcesPanel = lazy(() =>
   import("@/features/rag/components/project-sources-panel").then((module) => ({
     default: module.ProjectSourcesPanel,
+  })),
+);
+
+const ProjectSettingsPanel = lazy(() =>
+  import("@/features/chat/components/project-settings-panel").then((module) => ({
+    default: module.ProjectSettingsPanel,
   })),
 );
 
@@ -2248,7 +2255,7 @@ function ProjectLanding({
   const [initialActiveThreadId] = useState(
     () => useChatRuntimeStore.getState().activeThreadId,
   );
-  const [projectTab, setProjectTab] = useState<"chats" | "sources" | "files">(() =>
+  const [projectTab, setProjectTab] = useState<"chats" | "sources" | "files" | "settings">(() =>
     hasProjectSourcesPending(projectId) ? "sources" : "chats",
   );
   // Drop the marker once committed: React may replay the initializer above.
@@ -2278,7 +2285,6 @@ function ProjectLanding({
     title: string;
   } | null>(null);
 
-  const [editingProject, setEditingProject] = useState(false);
   const [deletingProject, setDeletingProject] = useState(false);
   const createCustomSection = useSidebarOrganizationStore((s) => s.createCustomSection);
   const fileProjectInSection = useFileProjectInSection();
@@ -2604,7 +2610,7 @@ function ProjectLanding({
                   <div className="-ml-2.5 flex max-w-full min-w-0">
                     <ProjectFolderChip
                       project={currentProject}
-                      onChange={() => setEditingProject(true)}
+                      onChange={() => openProjectSettings(projectId, true)}
                     />
                   </div>
                 )}
@@ -2628,7 +2634,7 @@ function ProjectLanding({
                 <ProjectMenuItems
                   project={{ id: projectId, name: projectName }}
                   chatCount={items.length}
-                  onEdit={() => setEditingProject(true)}
+                  onEdit={() => openProjectSettings(projectId)}
                   onDelete={() => openProjectDelete()}
                   onNewSection={() => setCreatingSection(true)}
                   subClassName="unsloth-plus-menu"
@@ -2641,12 +2647,12 @@ function ProjectLanding({
               placeholder={t("chatPage.project.newChatIn", { name: projectName })}
             />
 
-            <div className="mt-9 flex items-center gap-2">
+            <div className="mt-9 flex flex-wrap items-center gap-2 max-sm:gap-1">
               <button
                 type="button"
                 onClick={() => setProjectTab("chats")}
                 data-active={projectTab === "chats"}
-                className="h-10 rounded-full px-5 text-ui-14 font-semibold transition-colors data-[active=true]:bg-muted data-[active=true]:text-foreground data-[active=false]:text-muted-foreground data-[active=false]:hover:bg-nav-surface-hover"
+                className="h-10 rounded-full px-5 max-sm:px-4 text-ui-14 font-semibold transition-colors data-[active=true]:bg-muted data-[active=true]:text-foreground data-[active=false]:text-muted-foreground data-[active=false]:hover:bg-nav-surface-hover"
               >
                 {t("chatPage.project.chats")}
               </button>
@@ -2654,7 +2660,7 @@ function ProjectLanding({
                 type="button"
                 onClick={() => setProjectTab("sources")}
                 data-active={projectTab === "sources"}
-                className="h-10 rounded-full px-5 text-ui-14 font-semibold transition-colors data-[active=true]:bg-muted data-[active=true]:text-foreground data-[active=false]:text-muted-foreground data-[active=false]:hover:bg-nav-surface-hover"
+                className="h-10 rounded-full px-5 max-sm:px-4 text-ui-14 font-semibold transition-colors data-[active=true]:bg-muted data-[active=true]:text-foreground data-[active=false]:text-muted-foreground data-[active=false]:hover:bg-nav-surface-hover"
               >
                 {t("chatPage.project.sources")}
               </button>
@@ -2662,9 +2668,17 @@ function ProjectLanding({
                 type="button"
                 onClick={() => setProjectTab("files")}
                 data-active={projectTab === "files"}
-                className="h-10 rounded-full px-5 text-ui-14 font-semibold transition-colors data-[active=true]:bg-muted data-[active=true]:text-foreground data-[active=false]:text-muted-foreground data-[active=false]:hover:bg-nav-surface-hover"
+                className="h-10 rounded-full px-5 max-sm:px-4 text-ui-14 font-semibold transition-colors data-[active=true]:bg-muted data-[active=true]:text-foreground data-[active=false]:text-muted-foreground data-[active=false]:hover:bg-nav-surface-hover"
               >
                 {t("chatPage.project.files")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setProjectTab("settings")}
+                data-active={projectTab === "settings"}
+                className="h-10 rounded-full px-5 max-sm:px-4 text-ui-14 font-semibold transition-colors data-[active=true]:bg-muted data-[active=true]:text-foreground data-[active=false]:text-muted-foreground data-[active=false]:hover:bg-nav-surface-hover"
+              >
+                {t("shell.navigation.settings")}
               </button>
             </div>
 
@@ -2690,6 +2704,22 @@ function ProjectLanding({
                   key={`${currentProject?.workingFolder ?? ""}|${currentProject?.workingFolderStatus ?? ""}`}
                   projectId={projectId}
                 />
+              </Suspense>
+            ) : projectTab === "settings" ? (
+              <Suspense
+                fallback={
+                  <div className="mt-8 flex justify-center rounded-2xl bg-muted/30 px-6 py-10">
+                    <Spinner className="size-4" />
+                  </div>
+                }
+              >
+                {currentProject && (
+                  <ProjectSettingsPanel
+                    project={currentProject}
+                    className="mt-8 pb-16"
+                    onDelete={openProjectDelete}
+                  />
+                )}
               </Suspense>
             ) : (
               <div className="mt-8 flex flex-col gap-1">
@@ -2961,16 +2991,6 @@ function ProjectLanding({
           if (sectionId) {
             fileProjectInSection({ id: projectId, name: projectName }, sectionId, normalizeSectionName(name));
           }
-        }}
-      />
-      <EditProjectDialog
-        project={active && editingProject ? (currentProject ?? null) : null}
-        onOpenChange={(open) => {
-          if (!open) setEditingProject(false);
-        }}
-        onDelete={() => {
-          setEditingProject(false);
-          openProjectDelete();
         }}
       />
       <AlertDialog
