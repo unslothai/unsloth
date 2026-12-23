@@ -553,6 +553,33 @@ _TORCH_FLAVOR_REPAIR_PKG_SPEC: tuple[str, str, str] = (
 _CU130_PRESERVE_TORCH_CEILING_MINOR = 15
 _CU130_FIRST_TORCH_MINOR = 9  # download.pytorch.org/whl/cu130 starts at torch 2.9.0
 
+# Mirrors install.sh's _KEPT_TORCH_CEILING: torch 2.15 / 2.16 are kept where they are, never picked.
+_KEPT_TORCH_CEILING_MINOR = 17
+# CUDA 13 indexes with nothing below torch 2.12 -> (first minor, specs when nothing resident can be kept).
+_NEWER_CUDA_INDEXES: dict[str, tuple[int, tuple[str, str, str]]] = {
+    "cu132": (12, ("torch>=2.14.1,<2.15.0", "torchvision>=0.29.0,<0.30.0", "torchaudio==2.11.*")),
+    "cu134": (15, ("torch>=2.15.0,<2.17.0", "torchvision>=0.29.2,<0.30.0", "torchaudio==2.11.*")),
+}
+
+
+def _torchvision_spec_for(minor: int) -> str:
+    """torchvision 0.29.2 is the build for every torch from 2.15 on; there is no 0.30."""
+    return "torchvision>=0.29.2,<0.30.0" if minor >= 15 else f"torchvision==0.{minor + 15}.*"
+
+
+def _keeps_newer_cuda13_torch(version: str, expected: str) -> bool:
+    """Whether torch ``version`` is a 2.15 / 2.16 CUDA 13 build this host's cu13x answer must not replace.
+
+    cu130, the leaf of every CUDA 13 driver, stops at torch 2.14, so "repairing" such a build downgrades it.
+    An index named for this run still decides."""
+    match = re.fullmatch(r"2\.(\d+)\.\d+\+cu13\d", version)
+    return (
+        match is not None
+        and 15 <= int(match[1]) < _KEPT_TORCH_CEILING_MINOR
+        and re.fullmatch(r"cu13\d", expected) is not None
+        and _explicit_torch_index_family() is None
+    )
+
 
 def _cu130_first_torch_minor() -> int:
     """cu130 has no aarch64 torchvision 0.24 / torchaudio 2.9, so aarch64 starts at 2.10."""
@@ -595,10 +622,18 @@ def _cuda_repair_torch_specs(
     index_url: str | None, default: tuple[str, str, str]
 ) -> tuple[str, str, str]:
     """Returns default, except the cu130 torch 2.13 route keeps a resident release it serves; never
-    installs 2.13 itself (install.sh's PyPI decision)."""
+    installs 2.13 itself (install.sh's PyPI decision). The newer CUDA 13 indexes have no torch in the
+    default range, so they name their own."""
+    release = _resident_torch_release()
+    newer = _NEWER_CUDA_INDEXES.get(_torch_index_leaf(index_url)) if index_url else None
+    if newer is not None and _is_cu130_route_machine():
+        first, specs = newer
+        minor = int(release.split(".")[1]) if release else 0
+        if first <= minor < _KEPT_TORCH_CEILING_MINOR:
+            return (f"torch=={release}", _torchvision_spec_for(minor), "torchaudio==2.11.*")
+        return specs
     if not _is_cu130_torch213_route(index_url):
         return default
-    release = _resident_torch_release()
     if release is not None:
         minor = int(release.split(".")[1])
         if _cu130_first_torch_minor() <= minor < _CU130_PRESERVE_TORCH_CEILING_MINOR:
@@ -606,7 +641,7 @@ def _cuda_repair_torch_specs(
             audio_minor = min(minor, 11)
             return (
                 f"torch=={release}",
-                f"torchvision==0.{minor + 15}.*",
+                _torchvision_spec_for(minor),
                 f"torchaudio==2.{audio_minor}.*",
             )
     return default
@@ -5400,7 +5435,7 @@ def _ensure_expected_torch_flavor(expected: "str | None" = None) -> bool:
     # Untagged reads as "cpu", so a private untagged CUDA build compares equal under a /cpu pin.
     if expected == "cpu" and installed == "cpu" and (_hip or _cuda or _TORCH_RUNTIME_XPU):
         installed = _gpu_family_from_runtime_markers(_hip, _cuda)
-    if installed == expected:
+    if installed == expected or _keeps_newer_cuda13_torch(str(installed_version), expected):
         return True
 
     # install.ps1's line, word for word.
