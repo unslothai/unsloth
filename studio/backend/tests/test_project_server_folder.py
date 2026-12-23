@@ -159,3 +159,19 @@ def test_server_path_protects_saved_project_homes_and_live_or_orphaned_roots(
         assert caught.value.status_code == 400
         assert "Unsloth's own" in caught.value.detail
     assert studio_db.get_chat_project("p1")["workingFolder"] is None
+
+
+def test_a_ds_store_beside_the_kept_folder_records_does_not_block_a_new_home(saved_project_home):
+    from core.inference import tools
+
+    kept = saved_project_home / "kept"
+    kept.mkdir()
+    tools.record_orphaned_project("kept", str(kept))
+    (Path(tools._orphan_records_dir()) / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1\x80")
+    home = saved_project_home.parent / "new-projects"
+    home.mkdir()
+
+    status = project_workspace_settings.set_projects_home(str(home))
+
+    assert status["projects_home"] == str(home)
+    assert [record_id for record_id, *_ in tools.list_orphaned_projects()] == ["kept"]
