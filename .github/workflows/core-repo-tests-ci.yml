@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# The part of Repo tests (CPU) that covers unsloth itself, split out of studio-backend-ci.yml: about 100 runner
-# minutes that also ran for every Studio-only change, which is 7 of 10 commits. The root tests that read studio/
-# or scan the whole repository stay in Backend CI's `studio` shard (tests/test_core_repo_tests_scope.py checks
-# that no file here does). unsloth_zoo comes from git main, so the nightly run catches drift no path can see.
+# The Repo tests (CPU) shards for unsloth itself. Root tests that read studio/ or scan the whole repository belong
+# in Backend CI (tests/test_core_repo_tests_scope.py). The nightly run catches unsloth_zoo drift no path can see.
 
 name: Core repo tests CI
 
@@ -149,7 +147,6 @@ jobs:
               --ignore=tests/test_runtime_text_encoding.py
               --ignore=tests/test_version_single_source.py
               --ignore=tests/test_xdist_group_check.py
-          # Split from rest at its 2100 s cap.
           - shard: rest-3
             selection: >-
               tests/diffusion
@@ -174,9 +171,7 @@ jobs:
               --deselect tests/test_windows_no_sentencepiece.py
           # Gloo files starting with d, i, m, s or u run here, in rest-3 or (test_mu*) rest-4, not in distributed-cpu-ci.yml;
           # tests/test_ci_repo_cpu_shards.py checks each file has exactly one shard.
-          # Collection order is the order xdist hands tests out. The multi-process gloo files (Muon
-          # DDP / FSDP2, Ulysses, DDP) go first, so the light files fill the other workers while they
-          # run; listed last they ran nearly alone for 7-11 minutes and pushed the shard past 2100 s.
+          # The slow multi-process gloo files go first, so the light files fill the other workers meanwhile.
           - shard: rest-2
             selection: >-
               tests/test_[iu]*.py
@@ -201,12 +196,8 @@ jobs:
               --deselect tests/test_studio_root_resilience.py
               --deselect tests/test_studio_shutdown_thread_wait.py
               --deselect tests/test_unsloth_home_root_agreement.py
-          # Split from rest and rest-2 (2026-12-10): rest reached 1941 s and rest-2 1810 s of the 2100 s
-          # cap, and a slower runner timed rest-2 out at 94%. Measured on 4 workers, test_mu* was 1095
-          # of rest-2's 2682 test-seconds, and these rest globs 1557 of rest's 4761. File roots only:
-          # pytest merges a file root into an overlapping directory root, where --ignore-glob drops it.
-          # So each glob here is free of *gloo* files (those are distributed-cpu-ci.yml's), and the
-          # test_lor*[!o] skips the test_lor*_gloo.py files, which distributed-cpu-ci.yml's test_lo*gloo* runs.
+          # File roots only: pytest merges a file root into an overlapping directory root, where --ignore-glob
+          # drops it. test_lor*[!o] skips the test_lor*_gloo.py files, which distributed-cpu-ci.yml runs.
           - shard: rest-4
             selection: >-
               tests/test_mu*.py
@@ -237,10 +228,7 @@ jobs:
 
       - name: Install deps (shared shape with backend pytest job)
         env:
-          # uv installs exactly what pip installed here (same packages and versions, checked by
-          # comparing pip freeze): unsafe-best-match picks across both indexes the way pip's
-          # --extra-index-url does, and bytecode is compiled like pip's. uv's cache stays in the
-          # runner's temp dir: it is never saved, so the pip cache family keeps what it held.
+          # unsafe-best-match picks across both indexes the way pip's --extra-index-url does.
           UV_INDEX_STRATEGY: unsafe-best-match
           UV_COMPILE_BYTECODE: '1'
           UV_LINK_MODE: copy
