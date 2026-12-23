@@ -604,6 +604,8 @@ class FileHistory:
             except OSError as exc:
                 report.errors.append(f"{rel}: {exc}")
                 stuck = stuck or rel in back
+        for listed in (report.restored, report.deleted, report.recreated, report.conflicts):
+            listed.sort()
         if dry_run:
             return
         with self._lock:
