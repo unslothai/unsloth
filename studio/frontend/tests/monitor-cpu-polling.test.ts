@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
-import { windowCpuWh } from "../src/features/monitor/live-history.ts";
+import { windowCpuWh, windowEnergy } from "../src/features/monitor/live-history.ts";
 
 test("polling drops late results and never bridges failures or hidden time", async (t) => {
   let cleanup: () => void;
@@ -13,17 +13,21 @@ test("polling drops late results and never bridges failures or hidden time", asy
   let fail = false;
   let countersFail = false;
   const doc = Object.assign(new EventTarget(), { hidden: false });
+  let requested = false;
   const fixtures = {
     useEffect(effect: () => () => void) { cleanup = effect(); },
-    async fetchSystemInfo() {
+    async fetchSystemInfo(opts: { powerHistory?: boolean }) {
+      requested = opts.powerHistory === true;
       if (fail) throw Error("offline");
-      return { cpu: { temperature_c: 41, power_draw_w: 100 } };
+      return { cpu: { temperature_c: 41, power_draw_w: 100 },
+        gpu: {available:true,devices:[{index:0,power_draw_w:40}]},
+        gpu_power_history:Array.from({length:10},(_,i)=>[now+60000-3600+400*i,200]) };
     },
     async authFetch() {
       if (fail || countersFail) throw Error("offline");
       return { ok: true, json: () => ({ cpu: { temperature_c: 39 } }) };
     },
-    async getApiMonitor() { return null; },
+    async getApiMonitor() { return fail ? null : {entries:[],server_time:(now+60000)/1000}; },
   };
   Object.assign(globalThis, {
     document: doc, fixtures,
@@ -95,4 +99,6 @@ test("polling drops late results and never bridges failures or hidden time", asy
   cleanup!();
   await flush();
   assert.equal(state().samples.length, 5);
+  assert.ok(requested);
+  assert.ok(Math.abs(windowEnergy(state().samples, 0).energyTotals["0"]-0.2)<1e-10);
 });

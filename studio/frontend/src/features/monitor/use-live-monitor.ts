@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { sensorClock } from "./sensor-energy";
+import { sensorClock, translateGpuTrace } from "./sensor-energy";
 import { authFetch } from "@/features/auth";
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import type { ApiMonitorResponse } from "@/features/chat/types/api";
@@ -106,13 +106,18 @@ function settled<T>(result: PromiseSettledResult<T | null>): T | null {
 
 async function poll(intervalMs: number, active: () => boolean, continuous: boolean): Promise<void> {
   let measured = Date.now();
+  const started = measured;
+  let apiReceived = started;
   const [systemResult, countersResult, apiResult] = await Promise.allSettled([
-    fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs }).then(info => {
+    fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs, powerHistory: true }).then(info => {
       measured = Date.now();
       return info;
     }),
     fetchCounters(),
-    withTimeout(getApiMonitor(), REQUEST_TIMEOUT_MS),
+    withTimeout(getApiMonitor(), REQUEST_TIMEOUT_MS).then(info => {
+      apiReceived = Date.now();
+      return info;
+    }),
   ]);
   if (!active()) return;
   const system = settled(systemResult);
@@ -128,7 +133,13 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
     const age = system?.cpu?.sample_age_ms ?? 0;
     const reset = !previous || measured - previous.t > 15000 || !system;
     const clock = sensorClock(measured, stamp, age, reset ? undefined : previous?.cpuOffset);
+    // The request monitor supplies server time even when logging is disabled.
+    const offset = api?.server_time ? (started + apiReceived) / 2 - api.server_time * 1000 : undefined;
+    const priorOffset = reset ? undefined : previous?.gpuOffset;
+    const jump = offset != null && priorOffset != null && Math.abs(offset - priorOffset) > 2000;
+    const gpuOffset = jump ? offset : priorOffset ?? offset;
     const sample: MonitorSample = {
+      gpuOffset,
       t: measured,
       cpuTime: clock.time,
       cpuOffset: clock.offset,
@@ -154,6 +165,8 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
         state.samples,
         sample,
         retainWindowMs(useMonitorWindowStore.getState().customMinutes) + 15000,
+        !jump && !reset && sample.gpus.length === 1
+          ? translateGpuTrace(system?.gpu_power_history, gpuOffset) : undefined,
       ),
       system,
       counters,

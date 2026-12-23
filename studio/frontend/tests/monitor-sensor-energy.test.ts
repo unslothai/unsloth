@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { gpuInterval, integral, translateGpuTrace } from "../src/features/monitor/sensor-energy.ts";
+
+test("translate a server clock exactly once and reject invalid GPU readings", () => {
+  assert.deepEqual(translateGpuTrace([[200, 300], [400, 0]], -100), [[100, 300], [300, 0]]);
+  for (const bad of [undefined, [], [[1]], [[0, -1]], [["1", 10]], [[0, Infinity]], Array(513).fill([0, 10])]) {
+    assert.equal(translateGpuTrace(bad, 0), undefined);
+  }
+  assert.equal(translateGpuTrace([[100, 1]], NaN), undefined);
+});
+
+test("one GPU curve splits exactly at request and window boundaries", () => {
+  const seg = gpuInterval([{t: 0, gpu: 40}, {t: 1000, gpu: 40,
+    gpuTrace: [[0,40], [250,340], [750,340], [1000,40]]}], 0);
+  assert.equal(seg.through, 1000);
+  assert.ok(Math.abs(integral(seg.points, 0, 1000)! * 3600 - 265) < 1e-10);
+  assert.ok(Math.abs(integral(seg.points, 125, 875)! * 3600 - 236.25) < 1e-10);
+  assert.equal(integral(seg.points, -1, 1000), null);
+});
+
+test("a missing or invalid trace uses both measured endpoints without a partial splice", () => {
+  for (const trace of [undefined, [[0, 100], [501, 390], [1000, 40]], [[0, 100], [100, 300]]]) {
+    const seg = gpuInterval([{t: 0, gpu: 20}, {t: 1000, gpu: 60, gpuTrace: trace as [number,number][]}], 0);
+    assert.equal(seg.through, 1000);
+    assert.equal(integral(seg.points, 0, 1000), 40/3600);
+  }
+});

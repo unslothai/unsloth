@@ -3,7 +3,7 @@
 
 // Pure, so it runs under `node --test`, which cannot resolve the "@/" alias.
 
-import { clippedWh } from "./sensor-energy.ts";
+import { clippedWh, gpuInterval, integral, tail, type Point } from "./sensor-energy.ts";
 import type { ApiMonitorEntry, ApiMonitorResponse } from "../chat/types/api.ts";
 
 export interface LiveCounters {
@@ -59,7 +59,18 @@ export interface GpuSample {
   powerW: number | null;
 }
 
+interface GpuEnergy {
+  key: string;
+  previous: number;
+  from: number;
+  through: number;
+  wh: number;
+  points: Point[];
+}
+
 export interface MonitorSample {
+  gpuEnergy?: GpuEnergy;
+  gpuOffset?: number;
   t: number;
   cpu: number | null;
   cpuTempC: number | null;
@@ -92,13 +103,36 @@ export function appendSample(
   samples: readonly MonitorSample[],
   sample: MonitorSample,
   retainMs: number = RETAIN_MS,
+  trace?: [number, number][],
 ): MonitorSample[] {
   const cutoff = sample.t - retainMs;
   const end = samples.length && samples[samples.length-1].t >= sample.t
     ? firstIndex(samples, sample.t) : samples.length;
   const kept = samples.slice(firstIndex(samples, cutoff), end);
-  kept.push(sample);
+  const previous = kept.at(-1);
+  const energy = previous && measureGpu(previous, sample, trace);
+  kept.push(energy ? { ...sample, gpuEnergy: energy } : sample);
   return kept;
+}
+
+// Cache only this interval, never the overlapping eight-second driver buffer.
+// A rolling window needs to re-integrate just its clipped leading interval.
+function measureGpu(a: MonitorSample, b: MonitorSample, trace?: [number, number][]): GpuEnergy | null {
+  if (b.breakBefore || b.t <= a.t || b.t - a.t > 15000 ||
+      a.gpus.length !== 1 || b.gpus.length !== 1) return null;
+  const x = a.gpus[0], y = b.gpus[0];
+  if (x.key !== y.key || x.powerW == null || y.powerW == null ||
+      !Number.isFinite(x.powerW) || !Number.isFinite(y.powerW) || x.powerW < 0 || y.powerW < 0) return null;
+  const prev = a.gpuEnergy;
+  const pending = prev && prev.through < a.t ? prev : undefined;
+  if (!trace && !pending) return null;
+  const from = pending?.through ?? a.t;
+  const { points, through } = gpuInterval([
+    { t: a.t, gpu: x.powerW },
+    { t: b.t, gpu: y.powerW, gpuTrace: trace },
+  ], from, pending && tail(pending.points, from));
+  const wh = integral(points, from, through);
+  return wh == null ? null : { key: y.key, previous: a.t, from, through, wh, points };
 }
 
 export function samplesInWindow(
@@ -660,7 +694,11 @@ export function windowEnergy(raw: readonly MonitorSample[], start: number) {
       const gpu = b.gpus[j], same = a.gpus[j]?.key === gpu.key;
       if (!same && !index) index = new Map(a.gpus.map(g => [g.key, g.powerW]));
       const watts = same ? a.gpus[j].powerW : index?.get(gpu.key);
-      const wh = clippedWh(a.t, b.t, watts, gpu.powerW, start);
+      const segment = b.gpuEnergy;
+      const wh = segment?.key === gpu.key && segment.previous === a.t
+        ? start <= segment.from ? segment.wh : start >= segment.through ? null
+          : integral(segment.points, start, segment.through)
+        : clippedWh(a.t, b.t, watts, gpu.powerW, start);
       if (wh != null) energyTotals[gpu.key] = (energyTotals[gpu.key] ?? 0) + wh;
     }
   }

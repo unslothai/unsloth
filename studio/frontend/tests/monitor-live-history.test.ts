@@ -623,3 +623,41 @@ test("a delayed first observation and faster replies do not lose package energy"
   assert.equal(sensorClock(10000,undefined,300,offset).time,9700);
   assert.equal(sensorClock(10000,5,300,undefined).time,9700);
 });
+
+test("dashboard counts a sub-poll GPU pulse once, clips the window and defers the tail", () => {
+  const first: [number,number][] = [[0,40],[250,340],[750,340],[950.8,40]];
+  const more: [number,number][] = [...first,[1250,40],[1750,40],[2000,40]];
+  let rows = appendSample([sample(0,40)], sample(1000,40), 60000, first);
+  const close = (x: number, y: number) => assert.ok(Math.abs(x*3600-y)<1e-9, String(x));
+  const full = 2*40 + 300*(0.125+0.5+0.1004);
+  close(windowEnergy(rows,0).energyTotals["0"],full-40*1.05-300*0.0008**2/(2*0.2008));
+  rows = appendSample(rows, sample(2000,40), 60000, more);
+  close(windowEnergy(rows,0).energyTotals["0"], full);
+  close(windowEnergy(rows,500).energyTotals["0"], full-40*.5-300*.375);
+  close(windowEnergy(rows,975).energyTotals["0"], 41);
+  close(windowEnergy(rows,1500).energyTotals["0"], 20);
+  assert.equal(rows[1].gpus[0].powerW,40);
+  assert.equal(windowEnergy(rows,2000).energyTotals["0"], undefined);
+});
+
+test("dashboard never assigns a trace across a pause, failed poll or changed GPU", () => {
+  const trace: [number,number][] = [[0,400],[500,400],[1000,400]];
+  const a = sample(0,40);
+  const two = sample(1000,40);
+  two.gpus.push({...two.gpus[0],key:"1"});
+  for (const b of [{...sample(1000,40),breakBefore:true},sample(1000),sample(16000,40)]) {
+    assert.deepEqual(windowEnergy(appendSample([a],b,60000,trace),0).energyTotals,{});
+  }
+  const changed = sample(1000,40);
+  changed.gpus[0].key = "1";
+  assert.deepEqual(windowEnergy(appendSample([a],changed,60000,trace),0).energyTotals,{});
+  for (const b of [two, sample(1000,40)]) {
+    assert.equal(windowEnergy(appendSample([a],b,60000,b===two?trace:undefined),0).energyTotals["0"],40/3600);
+  }
+});
+
+test("an unavailable driver settles the previous GPU tail with the same fallback as the meter", () => {
+  let rows = appendSample([sample(0,40)],sample(1000,40),60000,[[0,100],[500,100],[900,100]]);
+  rows = appendSample(rows,sample(2000,40));
+  assert.ok(Math.abs(windowEnergy(rows,0).energyTotals["0"]*3600-137)<1e-10);
+});
