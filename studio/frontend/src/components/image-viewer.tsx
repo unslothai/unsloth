@@ -112,7 +112,12 @@ function RoundButton({
           <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-5" />
         </button>
       </TooltipTrigger>
-      <TooltipContent side="bottom" className="tooltip-compact">
+      {/* The viewer opens with its focused button's tooltip showing; the top layer, that tooltip gets Escape, not the dialog. */}
+      <TooltipContent
+        side="bottom"
+        className="tooltip-compact"
+        onEscapeKeyDown={() => useImageViewerStore.getState().close()}
+      >
         {label}
       </TooltipContent>
     </Tooltip>
@@ -381,6 +386,7 @@ function ViewerBody() {
 
 export function ImageViewer() {
   const open = useImageViewerStore((state) => state.open);
+  const openerRef = useRef<HTMLElement | null>(null);
   return (
     <DialogPrimitive.Root
       open={open}
@@ -389,7 +395,18 @@ export function ImageViewer() {
       <DialogPrimitive.Portal>
         {/* No backdrop blur: it would redraw with the streaming chat. */}
         <DialogPrimitive.Overlay className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 bg-black/80 duration-150" />
-        <DialogPrimitive.Content className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150">
+        <DialogPrimitive.Content
+          onOpenAutoFocus={() => {
+            openerRef.current = document.activeElement as HTMLElement | null;
+          }}
+          // Radix returns focus only to a Dialog.Trigger, and the viewer has none.
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            openerRef.current?.focus({ preventScroll: true });
+            openerRef.current = null;
+          }}
+          className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150"
+        >
           {open ? <ViewerBody /> : null}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
