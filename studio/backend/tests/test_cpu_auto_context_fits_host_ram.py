@@ -284,8 +284,9 @@ def test_only_a_build_that_lists_no_gpu_is_planned_for_the_cpu(
         assert len(asked) == probes  # remembered
 
 
+@pytest.mark.parametrize("cards", [(GTX_970,), ((0, 15000, 16384), (1, 11000, 12288))])
 def test_a_gpu_backend_that_finds_no_device_is_planned_again_for_the_cpu(
-    tmp_path, monkeypatch, fresh_verdicts
+    tmp_path, monkeypatch, fresh_verdicts, cards
 ):
     """Missing CUDA DLLs or an old driver show only once the server runs; the plan follows."""
     monkeypatch.setattr("core.inference.llama_cpp._metal_capable_host", lambda: False)
@@ -308,7 +309,7 @@ def test_a_gpu_backend_that_finds_no_device_is_planned_again_for_the_cpu(
         return real(self, intent, *a, **k)
 
     monkeypatch.setattr(LlamaCppBackend, "load_model", counted)
-    load = {"available_mib": 4 * 1024, "n_ctx": 0, "cards": (GTX_970,), "cpu_only_build": False}
+    load = {"available_mib": 4 * 1024, "n_ctx": 0, "cards": cards, "cpu_only_build": False}
     backend, ctx = _cpu_load(tmp_path, monkeypatch, **load)
     # Once more, planned for the CPU, and not a third time.
     assert plans == [False, True]

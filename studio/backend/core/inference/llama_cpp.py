@@ -57908,7 +57908,7 @@ class LlamaCppBackend:
                     self._gpu_backend_unavailable
                     and _detected_gpus
                     and binary
-                    and not gpu_ids
+                    and (not gpu_ids or _auto_pool)  # Auto may have named one of two cards itself
                     and gpu_memory_mode != "manual"
                     and not _deliberate_cpu_only
                     and not _device_selection_is_cpu(extra_args, env)
@@ -58010,13 +58010,15 @@ class LlamaCppBackend:
 
             if not self._healthy:
                 return False
+            # Asked before the cancel check: the load it starts would clear a cancel that lands here.
+            _replan_for_cpu = _replan_for_cpu and self._build_cannot_use_gpu(binary)
             if _load_cancelled():
                 # Publishing after a cancel would leave the child resident, visible as loaded.
                 _cleanup_cancelled_load(
                     "Load cancelled after llama-server became healthy; unwinding"
                 )
                 return False
-            if _replan_for_cpu and self._build_cannot_use_gpu(binary):
+            if _replan_for_cpu:
                 logger.warning(
                     "llama.cpp found no usable GPU, so the GPU plan of this load does not hold. "
                     "Loading once more, planned for the CPU and system RAM."
