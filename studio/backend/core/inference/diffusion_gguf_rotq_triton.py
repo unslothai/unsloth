@@ -395,8 +395,7 @@ def start_builds(
     threads: int = 8,
 ) -> Any:
     """Compile the kernels ``prepare`` will check, several at a time and outside the GIL, while the caller goes on. No
-    launch: nothing else on the card is disturbed. ``stopped()`` true skips what has not started. Returns the pool to
-    hand to ``prepare``, or None."""
+    launch. ``stopped()`` true skips what has not started; the pool goes to ``prepare``, or None."""
     from concurrent.futures import ThreadPoolExecutor
 
     import torch

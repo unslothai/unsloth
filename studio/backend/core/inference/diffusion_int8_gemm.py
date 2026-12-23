@@ -3539,8 +3539,6 @@ def _unlisted_race(index: int, cfgs: tuple) -> dict:
 
 
 def random_int8(rows: int, cols: int, g: Any) -> Any:
-    """``torch.randint(-127, 128, (rows, cols))`` of CPU generator ``g``, the same values, with a ``stop_point`` every
-    8 M of them: 50 M take a quarter of a second."""
     import torch
 
     from .diffusion_triton_build import stop_point
@@ -5291,8 +5289,8 @@ def _unlisted_probe_jobs(
     """``unlisted_config``'s cold-card compiles as warm-up jobs: the fallback's probe and each race tile's probe (or the
     stored winner's). Without these an unlisted card (RTX 3090 / 3060 / A10 ...) compiled each one serially on the load
     thread. The race and the latency check launch the variant ``_PROBE_SHAPES[0]`` compiles (M is not specialized; N, K
-    on the 16 grid, K a multiple of every BLOCK_K, no bias, bf16 scales), so they need no job of their own. ``settled`` False: ``native_config``'s, which race on a card
-    whose compiled layers take a settled CUTLASS tile too."""
+    on the 16 grid, K a multiple of every BLOCK_K, no bias, bf16 scales), so they need no job of their own.
+    ``settled`` False: ``native_config``'s race, which also runs where a settled CUTLASS tile is taken."""
     from functools import partial
 
     mode = unlisted_mode()

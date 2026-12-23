@@ -393,8 +393,7 @@ def test_a_quick_unit_gives_way_inside_the_first_tile_probe(monkeypatch):
 
 @pytest.mark.parametrize("known", [None, (1,)])
 def test_the_idle_check_gives_way_between_cutlass_tiles(monkeypatch, known):
-    """RTX 3060, new install: every tile in one go took 1.4 s, and Generate waited for it. The check on idle time now
-    stops between tiles, keeps them, and ``probed_tiles`` runs none of them again."""
+    """The idle check stops between CUTLASS tiles and keeps them; ``probed_tiles`` runs none of them again."""
     from core.inference import diffusion_native_w8a8_cuda as native
     from core.inference.diffusion_triton_build import CheckStopped, stoppable
 
@@ -410,13 +409,11 @@ def test_the_idle_check_gives_way_between_cutlass_tiles(monkeypatch, known):
     cut._PROBED.pop(9, None)
     cut._PROBE_PARTIAL.pop(9, None)
     try:
-        native._probe_cutlass_tiles(
-            9
-        )  # outside the idle check: ``probed_tiles`` does it in one go, as before
+        native._probe_cutlass_tiles(9)
         assert not probed
         fire = iter([False, False, True])
         with stoppable(lambda: next(fire, True)):
-            if known is not None:  # a returning card has nothing to check
+            if known is not None:
                 native._probe_cutlass_tiles(9)
                 assert not probed and cut.probed_tiles(9) == known
                 return

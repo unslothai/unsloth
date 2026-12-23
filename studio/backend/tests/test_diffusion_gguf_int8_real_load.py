@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tiny real Z-Image GGUF through the real load and render on the CPU, its packed weights turned into INT8 at every
-multiply: LoRAs need no reload, and the first load of an install checks the kernels on idle time."""
+"""A tiny real Z-Image GGUF loaded and rendered on the CPU, its packed weights multiplied as INT8."""
 
 import contextlib
 import dataclasses
@@ -171,7 +170,6 @@ def _stand_in_for_the_card(monkeypatch, tmp_path):
 
 
 def _stand_in_for_the_kernels(monkeypatch):
-    # The maths is the kernels' reference; only the card questions are answered for the CPU.
     monkeypatch.setattr(gc, "_guard", lambda compiled, eager, logger: eager)
     gc.uninstall_all()
     speed = lambda *a, **k: {"compiled_dequant": k["is_gguf"] and gc.install_compiled_dequant()}  # noqa: E731
@@ -228,7 +226,7 @@ def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_pa
         assert np.abs(with_lora.astype(int) - stored_lora.astype(int)).mean() < 8
         assert np.array_equal(picture()[0], plain)
 
-        # picked before the load: the stored file from the start, no bake on the full model
+        # picked before the load: the stored file, no bake on the full model
         backend.load_pipeline(str(picks), loras = [("style", 1.0)], **load)
         assert backend.status()["transformer_quant"] is None
         assert np.array_equal(picture(loras = [("style", 1.0)])[0], with_lora)
@@ -342,7 +340,7 @@ def test_the_first_load_of_an_install_starts_as_stored_and_checks_after_a_pictur
         assert calls > 0 and 0 < np.abs(second.astype(int) - stored.astype(int)).mean() < 8
         if not lora:
             backend.load_pipeline(str(picks), **load)
-            assert w8.SPEED_OPTIM in backend.status()["speed_optims"]  # from its first picture on
+            assert w8.SPEED_OPTIM in backend.status()["speed_optims"]
     finally:
         gc.uninstall_all()
 
@@ -358,7 +356,7 @@ def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
     def kernels(index):
         for kernel in "abc":
             if kernel in passed:
-                continue  # stored
+                continue
             stop_point()
             assert lock.locked()
             passed.append(kernel)
@@ -390,7 +388,7 @@ def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
     assert waiting.is_alive() and not built  # no picture yet
     renders[0] = 1
     assert slow.wait(10) and lock.locked()
-    busy[0] = True  # Generate is clicked inside the first kernel's check
+    busy[0] = True
     assert lock.acquire(timeout = 2)
     assert passed == ["a"] and not gi8.checked(None)
     lock.release()
@@ -399,7 +397,7 @@ def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
     busy[0] = False
     waiting.join(10)
     assert passed == ["a", "b", "c"] and not lock.locked() and gi8.checked(None)
-    assert built == [False, False] and warmed == [False, False]  # without the render lock
+    assert built == [False, False] and warmed == [False, False]
 
     renders[0] = 0
     waiting = start()
@@ -458,7 +456,7 @@ def test_int8_never_switches_on_under_a_request_of_several_images(monkeypatch):
     began, engaged = threading.Event(), []
 
     def convert(linears, index):
-        if not began.is_set():  # it arrives after the last kernel, right before the switch
+        if not began.is_set():
             settle._work_begin()
             began.set()
 
@@ -481,7 +479,7 @@ def test_int8_never_switches_on_under_a_request_of_several_images(monkeypatch):
     )
     try:
         assert began.wait(10)
-        for _picture in range(3):  # the lock is free between two pictures of the request
+        for _picture in range(3):
             time.sleep(0.4)
             assert lock.acquire(timeout = 1)
             assert not getattr(linear, w8._MARK, 0) and not engaged
@@ -511,14 +509,14 @@ def test_a_stopped_check_leaves_the_card_undecided(monkeypatch):
     try:
         assert native.eager_check(91, lambda: stop[0], check)[0] == "done"
         stop[0] = True
-        with pytest.raises(CheckStopped):  # armed before: stays armed
+        with pytest.raises(CheckStopped):
             native.eager_check(91, lambda: stop[0], check)
         assert native._STATE["gemm"][91] is True
     finally:
         for state in native._STATE.values():
             if isinstance(state, dict):
                 state.pop(91, None)
-    stop_point()  # outside a check: nothing
+    stop_point()
 
 
 def test_kernels_a_check_needs_next_compile_without_the_render_lock(monkeypatch):
@@ -590,7 +588,7 @@ def test_the_first_checks_run_once_without_the_lock_and_give_way(monkeypatch, ou
         for _ in range(2):
             stop_point()
             ran.append("product")
-            busy[0] = ran.count("product") == 1  # Generate is clicked inside the slow first one
+            busy[0] = ran.count("product") == 1
         return outcome == "exact"
 
     before = {k: dict(v) for k, v in native._STATE.items() if isinstance(v, dict)}
@@ -613,7 +611,7 @@ def test_the_first_checks_run_once_without_the_lock_and_give_way(monkeypatch, ou
         first()
     assert ran == ["rotation", "product"] and not lines
     busy[0] = False
-    assert first() and first()  # the next idle time, then never again
+    assert first() and first()
     assert ran == ["rotation", "product"] + ["rotation", "product", "product"]
     assert [level for level, _ in lines] == ["info" if outcome == "exact" else "warning"]
     assert {k: dict(v) for k, v in native._STATE.items() if isinstance(v, dict)} == before

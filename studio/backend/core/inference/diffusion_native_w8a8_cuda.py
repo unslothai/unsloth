@@ -245,8 +245,7 @@ def eager_gemm_tile(index: int) -> tuple:
 
 
 def eager_check(index: int, stopped: Any, check: Any) -> Any:
-    """``check()``, which arms card ``index`` through this module and ends early once ``stopped()``: ``CheckStopped``.
-    What it had stored by then is read back by the next check; what it had only begun is forgotten."""
+    """``check()`` raises ``CheckStopped`` once ``stopped()``: what it had stored stays; what it had only begun is forgotten."""
     from .diffusion_triton_build import CheckStopped, stoppable
 
     armed = index in _STATE["devices"] and index in _STATE["gemm"]
@@ -267,10 +266,8 @@ _WARM: set = set()
 
 
 def first_checks(index: int, stopped: Any) -> bool:
-    """The exactness checks an idle check starts with, once without the render lock: on small tensors of their own, on
-    the stream the check under the lock uses, deciding nothing. In a running Studio the first one takes up to a second;
-    under the lock they are warm then, and a click waits for no more than one short step. False while card ``index``
-    records a CUDA graph."""
+    """Warms the first exactness checks without the render lock, so a click waits one short step at most.
+    On the stream the locked check uses; decides nothing. False while card ``index`` records a CUDA graph."""
     if index in _WARM:
         return True
     import torch
@@ -321,7 +318,6 @@ def build_first(
     stopped: Any,
     threads: Optional[int] = None,
 ) -> None:
-    """Compile the ``jobs`` of a ``KernelsFirst``; no launch. One that does not build here is left to its check."""
     _build(index, jobs, stopped, threads)
     if not stopped():
         _BUILT.setdefault(index, set()).update(jobs)
@@ -332,7 +328,6 @@ def build_eager_tile(
     stopped: Any,
     threads: Optional[int] = None,
 ) -> None:
-    """Compile what ``eager_gemm_tile`` launches first on card ``index``, after its race; no launch. Never raises."""
     try:
         import torch
 
@@ -351,8 +346,7 @@ def build_eager_tile(
 
 
 def _eager_gemm_probe(index: int, tile: tuple) -> int:
-    """0: ``tile`` with the native epilogue differs from ``reference_gemm``; 1: equal bit for bit; 2: its GELU too
-    (``bf16_close``)."""
+    """0: the native epilogue differs from ``reference_gemm``; 1: equal bit for bit; 2: GELU too (``bf16_close``)."""
     import torch
 
     from . import diffusion_int8_gemm as g8
@@ -861,10 +855,9 @@ def _build(
     stopped: Any = None,
     threads: Optional[int] = None,
 ) -> None:
-    """Compile ``jobs`` this process has not built yet on several threads; the checks' launches then find them in
-    Triton's cache. Runs no kernel and decides nothing: one that does not build here is built, and judged, by its check.
-    ``stopped()`` true skips what has not started. Inside a check that gives way to requests it compiles nothing and
-    raises ``KernelsFirst``: that check holds the render lock. Never raises otherwise."""
+    """Compile ``jobs`` not built yet on several threads, for the checks' launches to find in Triton's cache.
+    A kernel that does not build here is left to its check. Inside a check that gives way to requests it compiles
+    nothing and raises ``KernelsFirst``: that check holds the render lock."""
     try:
         import time
         from concurrent.futures import ThreadPoolExecutor
@@ -1392,8 +1385,8 @@ def _gemm_res_op() -> Any:
 
 
 def _probe_cutlass_tiles(index: int) -> None:
-    """The CUTLASS tile checks ``g8.native_config`` needs on a new install, one ``stop_point`` per tile: all of them in
-    one go took 1.4 s on an RTX 3060, and a request waited for it. ``probed_tiles`` takes over the tiles found here."""
+    """New-install CUTLASS tile checks, one ``stop_point`` per tile: all at once took 1.4 s on an RTX 3060.
+    ``probed_tiles`` takes over the tiles found here."""
     import torch
 
     from . import diffusion_int8_cutlass as cut

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compile Triton kernels ahead of their first launch, on several threads (Triton compiles outside the GIL), and let a
-kernel check that runs on idle time give way to a request (``stoppable`` / ``stop_point``)."""
+"""Compile Triton kernels ahead of their first launch, on threads: Triton compiles outside the GIL."""
 
 from __future__ import annotations
 
@@ -17,11 +16,11 @@ _LOCAL = threading.local()
 
 
 class CheckStopped(BaseException):
-    """A request came: the check ends at a ``stop_point``. No ``Exception``, which the checks read as a failed kernel."""
+    """Raised at a ``stop_point`` for a request. Not an ``Exception``: the checks read that as a failed kernel."""
 
 
 class KernelsFirst(CheckStopped):
-    """The check now knows which kernels it launches next: ``jobs``, to compile without the render lock before it goes on."""
+    """Carries ``jobs``, the kernels the check launches next, to compile without the render lock."""
 
     def __init__(self, jobs: dict) -> None:
         super().__init__()
@@ -30,8 +29,7 @@ class KernelsFirst(CheckStopped):
 
 @contextlib.contextmanager
 def stoppable(stopped: Callable[[], bool]):
-    """The checks of this thread raise ``CheckStopped`` at their next ``stop_point`` once ``stopped()``. Yields a dict
-    whose ``longest`` is the longest time between two of them."""
+    """Once ``stopped()``, this thread's checks raise ``CheckStopped`` at a ``stop_point``; yields the longest gap."""
     _LOCAL.stopped, seen = stopped, {"longest": 0.0}
     _LOCAL.seen, _LOCAL.last = seen, time.perf_counter()
     try:
@@ -46,7 +44,7 @@ def current_stop() -> Optional[Callable[[], bool]]:
 
 
 def stop_point() -> None:
-    """Between two kernels of a check, never inside a CUDA graph capture. Nothing outside ``stoppable``."""
+    """Between two kernels of a check, never inside a CUDA graph capture."""
     stopped = current_stop()
     if stopped is None:
         return

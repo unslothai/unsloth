@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto runs a 4-bit (or narrower) GGUF image denoiser through the INT8 ConvRot kernels on an NVIDIA bf16 card when the
-hosted INT8 file is not on disk: every multiply turns its packed weight into rotated INT8 rows (``diffusion_gguf_w8a8``).
-The packed weights stay the only stored copy, so memory, streaming and LoRAs work as before.
-
-The kernels are checked once per card, driver and PyTorch. No load or render waits for that: the first load of an
-install runs the file as stored and ``check_on_idle`` follows. UNSLOTH_DIFFUSION_GGUF_INT8=0 turns it off."""
+"""Auto runs 4-bit or narrower GGUF image denoisers as INT8 on NVIDIA bf16 cards when the hosted INT8 file is not
+on disk. The packed weights stay the only stored copy."""
 
 from __future__ import annotations
 
@@ -17,10 +13,10 @@ import weakref
 from typing import Any, Callable, Optional
 
 GGUF_INT8_ENV = "UNSLOTH_DIFFUSION_GGUF_INT8"
-# Output error of one FLUX.3 klein Linear against its bf16 weight, GGUF -> the same GGUF through INT8: Q3_K 0.153 -> 0.154,
-# Q4_K 0.076 -> 0.077, Q5_K 0.037 -> 0.039, Q6_K 0.019 -> 0.022.
+# Output error of one FLUX.3 klein Linear vs bf16, GGUF -> INT8: Q3_K 0.153 -> 0.154, Q4_K 0.076 -> 0.077,
+# Q5_K 0.037 -> 0.039, Q6_K 0.019 -> 0.022.
 MAX_GGUF_BITS = 4
-# Pictures compared with the bf16 model on 8 prompts, at most 0.015 LPIPS behind the stored GGUF. Add a family after that.
+# Compared with bf16 on 8 prompts: at most 0.015 LPIPS behind the stored GGUF. Add a family only after that.
 FAMILIES = frozenset({"flux.3-klein", "z-image"})
 STORED_FOR_LORA_REASON = "a LoRA is on, so the GGUF file runs as stored"
 FIRST_START_REASON = (
@@ -57,7 +53,7 @@ def takes(fam: Any, target: Any, gguf_filename: Optional[str], base_repo: Option
         and getattr(target, "dtype", None) == torch.bfloat16
         and not getattr(fam, "single_file_is_pipeline", False)
         and family in FAMILIES
-        # Z-Image: the undistilled base is another model than Turbo, and its pictures were not compared
+        # Z-Image: only Turbo; the undistilled base was not compared
         and family_prequant_repo(fam, TQ_INT8, base_repo) is not None
         # unrotated INT8 costs accuracy, so only the families with a rotated table
         and int8_convrot_enabled(family)
@@ -76,11 +72,10 @@ def reason(gguf_filename: Optional[str]) -> str:
 
 
 def allow(pipe: Any) -> None:
-    """This load may turn its packed weights into INT8 at every multiply (``multiply_in_int8``)."""
     pipe.__dict__[ALLOWED_ATTR] = True
 
 
-_CHECKED: set = set()  # card indexes whose per-multiply kernels were checked in this process
+_CHECKED: set = set()
 _SOURCES = (
     "diffusion_gguf_w8a8.py",
     "diffusion_gguf_rotq_triton.py",
@@ -96,8 +91,8 @@ def _store() -> Any:
 
 
 def checked(target: Any) -> bool:
-    """Whether this install checked the INT8 kernels on this card (same driver, PyTorch and switches). The first load
-    does not: the check takes 5 to 21 s there, so that load runs the file as stored and ``check_on_idle`` follows."""
+    """Whether this install checked the INT8 kernels on this card, driver and PyTorch.
+    The first load skips that: 5 to 21 s."""
     from . import diffusion_gguf_w8a8 as w8a8
     try:
         index = w8a8._card_index(target)
@@ -118,8 +113,6 @@ def multiply_in_int8(
     speed_applied: dict,
     logger: Any = None,
 ) -> bool:
-    """After a speed layer: marks the packed Linears of an ``allow``ed pipe once the compiled dequant is in. On a
-    card this install has not checked, the marks wait on the pipe for ``check_on_idle`` and this load starts as stored."""
     if not getattr(pipe, "__dict__", {}).get(ALLOWED_ATTR) or not speed_applied.get(
         "compiled_dequant"
     ):
@@ -157,7 +150,7 @@ def waits_for_check(pipe: Any) -> bool:
 
 
 IDLE_CHECK_S = 3.0
-# A kernel that is compiling when Generate is clicked compiles to its end beside the picture: few at a time.
+# A kernel compiling when Generate is clicked finishes beside the picture, so few at a time.
 IDLE_BUILD_THREADS = 2
 
 
@@ -170,10 +163,7 @@ def check_on_idle(
     engaged: Callable[[], None],
     logger: Any = None,
 ) -> Any:
-    """Checks the per-multiply kernels once Studio had nothing to do for ``IDLE_CHECK_S`` after the first picture. They
-    compile without the render ``lock``; the short checks hold it, end between two kernels when a request comes, and go
-    on at the next idle time. A pipe that waits for them multiplies in INT8 from then on (``engaged``). Returns the thread.
-    """
+    """Runs the kernel checks on a thread once idle: builds run without the render lock, the checks hold it."""
     from .diffusion_vae_fold_race import _last_request, _lower_thread_priority, studio_busy
 
     held = weakref.ref(pipe)
@@ -218,7 +208,6 @@ def _check(
     spent: list,
     logger: Any,
 ) -> bool:
-    """One idle spell of the check; False when a request ended it. What passed is kept (on disk or in this process)."""
     from . import diffusion_gguf_rotq_triton as gguf_rotq
     from . import diffusion_gguf_w8a8 as w8a8
     from . import diffusion_native_w8a8_cuda as cuda_rotq
@@ -257,7 +246,7 @@ def _check(
         if why is None:
             gguf_rotq.prepare(linears, index)
         _note_checked(index)
-        stop_point()  # a request that came meanwhile renders all its pictures the way it found the model
+        stop_point()  # a request that came meanwhile renders all its pictures on the model as found
         pipe = held()
         if pipe is not None:
             pipe.__dict__.pop(_HELD_ATTR, None)
@@ -268,7 +257,6 @@ def _check(
         return why
 
     try:
-        # compiled beside whatever comes, on their own threads: a request only keeps the rest from starting
         cuda_rotq._prebuild(index, stopped, IDLE_BUILD_THREADS)
         builds = gguf_rotq.start_builds(linears, index, stopped, IDLE_BUILD_THREADS)
         if builds is not None:

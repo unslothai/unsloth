@@ -6783,7 +6783,7 @@ class DiffusionBackend:
         """A generation or load is running, queued, or about to launch."""
         from .diffusion_triton_build import current_stop
 
-        # a kernel check on idle time holds the render lock itself, and asks whether anything else is waiting
+        # a render lock held by an idle kernel check is not a request
         if (
             (self._generate_lock.locked() and current_stop() is None)
             or self._loading is not None
@@ -12836,7 +12836,7 @@ class DiffusionBackend:
                     and gguf_int8.takes(fam, target, gguf_filename, base)
                 )
                 if lora_on_stored_gguf:
-                    # The render brings the adapters; the stored file takes them at once, never the full model.
+                    # the render brings the adapters; the stored file takes them, no full-model bake
                     loras = None
                 # Named scheme must fail closed; normalized so FP8 and fp8 refuse identically.
                 transformer_quant_pinned = (
@@ -20391,7 +20391,6 @@ class DiffusionBackend:
             return None
 
     def _check_gguf_int8_on_idle(self, state: Any, target: Any) -> None:
-        """After a commit: the per-multiply kernels are checked between pictures, not under a load or a LoRA."""
         held = weakref.ref(state.pipe)
 
         def current() -> Any:
@@ -20402,7 +20401,7 @@ class DiffusionBackend:
             now = current()
             if now is None:
                 return
-            # the recorded steps replay the bf16 multiply
+            # the recorded CUDA graphs replay the bf16 multiply
             cuda_graph.reset_all(getattr(now, "cuda_graphs", ()))
             object.__setattr__(now, "speed_optims", (*now.speed_optims, gguf_int8.speed_optim()))
             entry = (now.resolved or {}).get("transformer_quant")
