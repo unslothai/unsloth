@@ -63664,7 +63664,8 @@ class LlamaCppBackend:
                 trims_reply = True,
                 keeps_boundary = _keeps_compaction_boundary(thread_id),
                 context_length = window,
-                max_tokens = _reply_floor(window),
+                # Room to write on for a while, not for the few lines that would just fit.
+                max_tokens = window // 4,
                 count_tokens = _count,
                 estimate_message = self._estimate_countable_message,
             )
