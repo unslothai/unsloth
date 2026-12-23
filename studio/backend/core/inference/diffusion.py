@@ -415,6 +415,7 @@ from .diffusion_vae_fp16 import enable_fp16_vae_decode
 from .diffusion_vae_finite import install_finite_decode, prefers_fp32_decode
 from .diffusion_vae_upcast import pipeline_upcasts_keep_storage
 from .diffusion_vae_tiling import install as install_wide_vae_tiles
+from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
 from .diffusion_gguf_exact import install_exact_dequant
 from .diffusion_gguf_lowbit import install_lowbit_iq
 from .diffusion_gguf_mmap import install_gguf_mmap
@@ -21991,6 +21992,7 @@ class DiffusionBackend:
                         upscale = upscale if workflow == "upscale" else None,
                     ),
                 )
+                log_h3_qknorm_choice(logger)
                 return result
             finally:
                 if restore_scheduler is not None:
