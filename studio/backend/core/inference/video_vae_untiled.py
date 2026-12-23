@@ -70,10 +70,19 @@ def untiled_decode_bytes(
     return int(coef * itemsize / 2 * batch * height * width + output)
 
 
-def _uses_measured_margin(family: str, itemsize: int, device: Any) -> bool:
-    """Whether the family's measured allowance holds here: a 16-bit decoder on an NVIDIA RTX 30 or newer, not on
-    Windows or WSL2, where a decode that just misses spills into system RAM instead of failing."""
-    if family not in _MEASURED_MARGIN or itemsize != 2 or sys.platform == "win32":
+def _uses_measured_margin(family: str, shape: tuple, itemsize: int, device: Any) -> bool:
+    """Whether the family's measured allowance holds here: a clip no larger or longer than the measured ones, a 16-bit
+    decoder on an NVIDIA RTX 30 or newer, not on Windows or WSL2, where a decode that just misses spills into system RAM instead of failing."""
+    if (
+        family not in _MEASURED_MARGIN
+        or len(shape) != 5
+        or itemsize != 2
+        or sys.platform == "win32"
+    ):
+        return False
+    batch, _, frames, height, width = (int(x) for x in shape)
+    max_frames, max_pixels = _UNTILED[family].measured_up_to
+    if frames > max_frames or batch * height * width > max_pixels:
         return False
     from .diffusion_memory import _is_wsl2  # noqa: PLC0415
 
@@ -84,9 +93,9 @@ def _uses_measured_margin(family: str, itemsize: int, device: Any) -> bool:
     return _nvidia_sm80(device)
 
 
-def _needed_bytes(family: str, need: int, itemsize: int, device: Any) -> int:
+def _needed_bytes(family: str, need: int, shape: tuple, itemsize: int, device: Any) -> int:
     """Free bytes an untiled decode estimated at ``need`` asks for."""
-    if _uses_measured_margin(family, itemsize, device):
+    if _uses_measured_margin(family, shape, itemsize, device):
         factor, mib = _MEASURED_MARGIN[family]
         return int(need * factor) + mib * 2**20
     return int(need * _MARGIN + _MARGIN_BYTES)
@@ -768,7 +777,7 @@ def install_untiled_decode(
         fits = (
             need is not None
             and budget is not None
-            and _needed_bytes(family, need, itemsize, device) <= budget
+            and _needed_bytes(family, need, shape, itemsize, device) <= budget
             and not (oom_need and need >= oom_need[0])
         )
         pairable = _can_pair(shape, device)
@@ -813,7 +822,7 @@ def install_untiled_decode(
         # A card the generic allowance already decodes untiled on keeps its earlier free-memory check.
         strict = (
             need is not None
-            and _uses_measured_margin(family, itemsize, device)
+            and _uses_measured_margin(family, shape, itemsize, device)
             and (card_budget is None or need * _MARGIN + _MARGIN_BYTES > card_budget)
         )
         return _plan_usable(
@@ -834,7 +843,7 @@ def install_untiled_decode(
             )
             if plan[0] == "wide"
             else None,
-            _needed_bytes(family, need, itemsize, device) if strict else None,
+            _needed_bytes(family, need, shape, itemsize, device) if strict else None,
         )
 
     def gated(z: Any, *args: Any, **kwargs: Any) -> Any:
@@ -850,7 +859,7 @@ def install_untiled_decode(
         card_budget = None
         if key is not None:
             key = f"{key}|{_plan_policy(latching)}"
-            if _uses_measured_margin(family, itemsize, device):
+            if _uses_measured_margin(family, shape, itemsize, device):
                 key = (
                     f"{key}|measured"  # a plan kept under the generic allowance is picked anew once
                 )
@@ -952,7 +961,7 @@ def install_untiled_decode(
                     (
                         (need + extra) * _MARGIN + _MARGIN_BYTES
                         if pair and extra
-                        else _needed_bytes(family, need, itemsize, device)
+                        else _needed_bytes(family, need, shape, itemsize, device)
                     )
                     / 2**20
                 ),
@@ -1083,7 +1092,7 @@ def install_untiled_decode(
             logger.warning("video.vae_untiled: untiled decode ran out of memory; decoding tiled")
         shape, itemsize = tuple(z.shape), _decoder_itemsize(vae)
         device = _decode_device(vae, z)
-        if _uses_measured_margin(family, itemsize, device):
+        if _uses_measured_margin(family, shape, itemsize, device):
             # the wide tiles this card decoded in before the measured allowance, not the small stock ones
             plan, _ = _natural(shape, itemsize, device, need, _free_bytes(device))
             if plan[0] == "wide":

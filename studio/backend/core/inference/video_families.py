@@ -786,6 +786,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
                 bytes_per_latent_pixel = 2.5 * 2**20,
                 output_scale = (16, 4),
                 measured_margin = (1.16, 512),
+                measured_up_to = (31, 44 * 80),
             ),
             preview_factors = "wan22_5b",
             auto_static_skip = (

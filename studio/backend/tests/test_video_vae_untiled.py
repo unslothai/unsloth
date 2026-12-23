@@ -402,7 +402,7 @@ def test_wan22_5b_asks_for_its_measured_peak_on_an_rtx_card(monkeypatch):
     # RTX 5060 Ti 16 GB, 1280x704x121: 11630 MiB reserved; 13808 MiB are free on an RTX 4070 Ti Super.
     _measured_room(monkeypatch)
     need = U.untiled_decode_bytes(WAN, tuple(Z.shape))
-    asked = U._needed_bytes(WAN, need, 2, CUDA) >> 20
+    asked = U._needed_bytes(WAN, need, tuple(Z.shape), 2, CUDA) >> 20
     assert 11630 + 512 <= asked <= 13151  # what a 16 GB card with only the VAE on it has left
     assert int(need * U._MARGIN + U._MARGIN_BYTES) >> 20 > 13808
 
@@ -422,7 +422,27 @@ def test_unmeasured_setups_keep_the_generic_allowance(monkeypatch, kw, itemsize,
     _measured_room(monkeypatch, **kw)
     if env is not None:
         monkeypatch.setenv(U.MEASURED_MARGIN_ENV, env)
-    assert U._needed_bytes(WAN, 2**30, itemsize, CUDA) == int(2**30 * U._MARGIN + U._MARGIN_BYTES)
+    assert U._needed_bytes(WAN, 2**30, tuple(Z.shape), itemsize, CUDA) == int(
+        2**30 * U._MARGIN + U._MARGIN_BYTES
+    )
+
+
+@pytest.mark.parametrize(
+    "shape,measured",
+    [
+        ((1, 48, 31, 44, 80), True),
+        ((1, 48, 31, 80, 44), True),
+        ((1, 48, 11, 30, 52), True),
+        ((1, 48, 32, 44, 80), False),
+        ((1, 48, 61, 30, 52), False),
+        ((1, 48, 31, 46, 80), False),
+        ((2, 48, 31, 44, 80), False),
+    ],
+)
+def test_a_clip_past_the_measured_ones_keeps_the_generic_allowance(monkeypatch, shape, measured):
+    _measured_room(monkeypatch)
+    generic = int(2**30 * U._MARGIN + U._MARGIN_BYTES)
+    assert (U._needed_bytes(WAN, 2**30, shape, 2, CUDA) < generic) is measured
 
 
 def test_only_wan22_5b_has_a_measured_allowance(monkeypatch):
@@ -469,7 +489,9 @@ def test_the_measured_need_is_checked_against_the_memory_free_at_decode_time(mon
     monkeypatch.setattr(U, "_decode_device", lambda vae, z: CUDA)
     monkeypatch.setattr(U, "_plan_key", lambda *a: "card|shape")
     monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 13151 * 2**20)
-    asked = U._needed_bytes(WAN, U.untiled_decode_bytes(WAN, tuple(Z.shape)), 2, CUDA)
+    asked = U._needed_bytes(
+        WAN, U.untiled_decode_bytes(WAN, tuple(Z.shape)), tuple(Z.shape), 2, CUDA
+    )
     free = [asked]
     monkeypatch.setattr(U, "_free_bytes", lambda device: free[0])
     vae = FakeVAE()
@@ -491,7 +513,7 @@ def test_a_card_that_already_decoded_whole_keeps_its_free_memory_check(monkeypat
     need = U.untiled_decode_bytes(WAN, tuple(Z.shape))
     monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 20 * 2**30)
     monkeypatch.setattr(U, "_free_bytes", lambda device: need + 2**20)
-    assert need + 2**20 < U._needed_bytes(WAN, need, 2, CUDA)
+    assert need + 2**20 < U._needed_bytes(WAN, need, tuple(Z.shape), 2, CUDA)
     for env in ("0", "1"):
         monkeypatch.setenv(U.MEASURED_MARGIN_ENV, env)
         vae = FakeVAE()
@@ -515,7 +537,7 @@ def test_a_whole_decode_that_runs_out_midway_gives_the_tiled_frames(monkeypatch,
     z = torch.randn(1, 4, 5, 24, 40, generator = torch.Generator().manual_seed(1))
     need = U.untiled_decode_bytes(WAN, tuple(z.shape), itemsize = 2)
     generic = int(need * U._MARGIN + U._MARGIN_BYTES)
-    assert U._needed_bytes(WAN, need, 2, CUDA) < generic
+    assert U._needed_bytes(WAN, need, tuple(Z.shape), 2, CUDA) < generic
     monkeypatch.setattr(U, "_free_bytes", lambda device: generic - 2**20)
 
     def decode(fail_at = None):
