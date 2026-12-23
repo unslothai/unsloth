@@ -8,7 +8,9 @@ The same load later gets those answers back, byte for byte, as long as every rep
 cache is still there: it takes the same decisions without waiting for a name lookup or a slow connection. A check on a
 side thread afterwards compares the revisions and forgets the record of a changed or no longer readable repo, so the
 next load goes online and fetches the update. Other settings, another token, cache folder or Studio version, a deleted
-file and an update from the Hub page all go online as before. ``UNSLOTH_STUDIO_HUB_REPLAY=0`` turns it off.
+file and an update from the Hub page all go online as before. An answer is only given to a request with the credential
+it was recorded with, and never to another request of the page or to a managed account.
+``UNSLOTH_STUDIO_HUB_REPLAY=0`` turns it off.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, Optional
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from loggers import get_logger
 
@@ -36,25 +38,23 @@ ENV = "UNSLOTH_STUDIO_HUB_REPLAY"
 # After the load, so the check shares nothing with it.
 CHECK_DELAY_SECONDS = 20.0
 _CHECK_TIMEOUT_SECONDS = 10.0
-_FORMAT = 1
+_FORMAT = 2
 _MAX_RECORDS = 200
 _MAX_BODY_BYTES = 16 << 20
-# A session no load thread ever finished (another engine took the pick) stops answering.
-_SESSION_SECONDS = 3600.0
 _AGENT_PATH = "/api/agent-harnesses"
 _LISTING = re.compile(r"^/api/models/([^/]+/[^/]+)$")
 _RESOLVE = re.compile(r"^/([^/]+/[^/]+)/resolve/[^/]+/.+$")
 _RESOLVE_CACHE = re.compile(r"^/api/resolve-cache/models/([^/]+/[^/]+)/([0-9a-f]{40})/.+$")
+_FIXED_REVISION = re.compile(r"/(?:resolve|resolve-cache/models/[^/]+/[^/]+)/[0-9a-f]{40}/")
 # The body is stored decoded; the rest names a connection or a session.
 _DROPPED_HEADERS = frozenset(
     ("content-encoding", "transfer-encoding", "connection", "set-cookie", "authorization")
 )
 
-# The load in progress: its requests come from several threads. A download plan has its own session, seen by its request only.
+# The load in progress, for the loaders' own pool threads: they carry no context.
 _active: Optional["_Session"] = None
-_plan: contextvars.ContextVar[Optional["_Session"]] = contextvars.ContextVar(
-    "hub_replay_plan", default = None
-)
+# The session of this request or load thread; None once set means it has none.
+_mine: contextvars.ContextVar[Optional["_Session"]] = contextvars.ContextVar("hub_replay_session")
 _bypass = threading.local()
 
 
@@ -64,7 +64,8 @@ class _Session:
         self.replaying = record is not None
         self.answers: dict[str, dict] = dict(record["answers"]) if record else {}
         self.asked = 0
-        self.started = time.monotonic()
+        self.handed_over = False
+        self.ended = False
         self.lock = threading.Lock()
 
     def note(self, key: str, answer: Optional[dict]) -> None:
@@ -98,7 +99,36 @@ def _request_key(request: Any) -> Optional[str]:
         return None
     if _repo_of(request.method, url.path) is None:
         return None
-    return f"{request.method} {request.url}"
+    sent = request.headers.get("authorization") or ""
+    who = hashlib.sha256(sent.encode()).hexdigest() if sent else "-"
+    return f"{request.method} {request.url} {who}"
+
+
+def _split_key(key: str) -> tuple[str, str]:
+    method, url, _who = key.split(" ")
+    return method, url
+
+
+def _session_here() -> Optional[_Session]:
+    from hub.services.models import account_access
+    from utils.account_context import context_is_bound
+
+    if getattr(_bypass, "on", False) or account_access.managed_account():
+        return None
+    session = _mine.get(None if context_is_bound() else _active)
+    # A task the request left behind keeps its context.
+    return None if session is None or session.ended else session
+
+
+@contextlib.contextmanager
+def always_live() -> Iterator[None]:
+    """For a request whose answer decides who may read a repo."""
+    before = getattr(_bypass, "on", False)
+    _bypass.on = True
+    try:
+        yield
+    finally:
+        _bypass.on = before
 
 
 def _pack(response: Any) -> Optional[dict]:
@@ -108,12 +138,23 @@ def _pack(response: Any) -> Optional[dict]:
     if len(body) > _MAX_BODY_BYTES:
         return None
     drop = _DROPPED_HEADERS | ({"content-length"} if body else set())
-    headers = [(k, v) for k, v in response.headers.items() if k.lower() not in drop]
+    headers = [
+        (k, _unsigned(v, str(response.url)) if k.lower() == "location" else v)
+        for k, v in response.headers.items()
+        if k.lower() not in drop
+    ]
     return {
         "status": response.status_code,
         "headers": headers,
         "body": base64.b64encode(body).decode("ascii"),
     }
+
+
+def _unsigned(location: str, asked: str) -> str:
+    """A CDN address without its signature, which lets anyone read the file while it lasts."""
+    if urlsplit(urljoin(asked, location)).netloc == _endpoint_host():
+        return location
+    return location.split("?", 1)[0]
 
 
 def _install() -> bool:
@@ -132,13 +173,8 @@ def _install() -> bool:
     send = client.send
 
     def replayed(request: Any, **kwargs: Any) -> Any:
-        session = _plan.get() or _active
-        if (
-            session is None
-            or kwargs.get("stream")
-            or getattr(_bypass, "on", False)
-            or time.monotonic() - session.started > _SESSION_SECONDS
-        ):
+        session = None if kwargs.get("stream") else _session_here()
+        if session is None:
             return send(request, **kwargs)
         if session.replaying and request.url.path == _AGENT_PATH:
             # huggingface_hub's own daily telemetry refresh; it falls back to its cached copy.
@@ -252,7 +288,7 @@ def _write(session: _Session) -> None:
     answers = dict(session.answers)
     repos = {}
     for key in answers:
-        method, url = key.split(" ", 1)
+        method, url = _split_key(key)
         repo = _repo_of(method, urlsplit(url).path)
         if repo and repo not in repos:
             repos[repo] = _repo_state(repo)
@@ -268,8 +304,11 @@ def _write(session: _Session) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
-    kept = sorted(folder.glob("*.json"), key = lambda p: p.stat().st_mtime, reverse = True)
-    for old in kept[_MAX_RECORDS:]:
+    ages = []
+    for path in folder.glob("*.json"):
+        with contextlib.suppress(OSError):  # another server may have removed it
+            ages.append((path.stat().st_mtime, path))
+    for _age, old in sorted(ages, reverse = True)[_MAX_RECORDS:]:
         with contextlib.suppress(OSError):
             old.unlink()
 
@@ -277,16 +316,24 @@ def _write(session: _Session) -> None:
 # -------------------------------------------------------------------------------------------------------------- load
 @contextlib.contextmanager
 def load_request(kind: str, request: Any) -> Iterator[None]:
-    """Around the route of a load the user started; the load thread ends the session (``ends_with_load``)."""
+    """Around the route of a load the user started; the load thread ends the session (``carry``)."""
     global _active
     session = _active = _open(kind, request)
+    token = _mine.set(session)
     try:
         yield
+        if session is not None and session is _active and not session.handed_over:
+            session.ended = True
+            _active = None  # already loaded, or another engine took the pick
     except BaseException:
+        if session is not None:
+            session.ended = True
         if session is not None and session is _active:
             _active = None
             _settle(session, False)
         raise
+    finally:
+        _mine.reset(token)
 
 
 def replays_plan(
@@ -298,15 +345,16 @@ def replays_plan(
         @functools.wraps(route)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             session = _open(f"{kind}-plan", kwargs.get("request"))
-            token = _plan.set(session)
+            token = _mine.set(session)
             ready = False
             try:
                 plan = await route(*args, **kwargs)
                 ready = not (plan.entries or plan.plan_failed or plan.incompatible_reason)
                 return plan
             finally:
-                _plan.reset(token)
+                _mine.reset(token)
                 if session is not None:
+                    session.ended = True
                     _settle(session, ready)
 
         return wrapper
@@ -345,7 +393,10 @@ def _settle(session: _Session, complete: bool) -> None:
                 _forget(session.key)
             return
         if session.answers and (session.asked or not session.replaying):
-            _write(session)
+            try:
+                _write(session)
+            except OSError as exc:  # full disk, or Windows while another server reads the file
+                logger.debug("diffusion.hub_replay: not recorded (%r)", exc)
         if session.replaying:
             logger.info(
                 "diffusion.hub_replay: every file is on disk; the Hub was asked %d time(s)",
@@ -358,35 +409,46 @@ def _settle(session: _Session, complete: bool) -> None:
         logger.debug("diffusion.hub_replay: not recorded (%r)", exc)
 
 
-def ends_with_load(run: Callable[..., None]) -> Callable[..., None]:
-    """The backend's load thread body: its end is the end of the session its request opened."""
+def carry(run: Callable[..., None]) -> Callable[..., None]:
+    """The load thread's body (a backend method) with the session of the request that starts it: its end ends both."""
+    session = _mine.get(None)
+    if session is None:
+        return run
+    session.handed_over = True
+    backend = run.__self__
 
     @functools.wraps(run)
-    def wrapper(self: Any, **kwargs: Any) -> None:
+    def wrapper(*args: Any, **kwargs: Any) -> None:
         global _active
-        session = _active
+        token = _mine.set(session)
         try:
-            return run(self, **kwargs)
+            return run(*args, **kwargs)
         finally:
-            if session is not None and session is _active:
+            _mine.reset(token)
+            session.ended = True
+            if session is _active:
                 _active = None
-                _settle(session, self._loading is None and self._state is not None)
+                _settle(session, backend._loading is None and backend._state is not None)
 
     return wrapper
 
 
 # ------------------------------------------------------------------------------------------------------ update check
-def _recorded_commits(session: _Session) -> dict[str, str]:
-    commits: dict[str, str] = {}
+def _recorded_commits(session: _Session) -> dict[str, Optional[str]]:
+    """The main revision each repo was recorded at; None when only fixed revisions of it were read."""
+    commits: dict[str, Optional[str]] = {}
     for key, answer in session.answers.items():
-        method, url = key.split(" ", 1)
-        repo = _repo_of(method, urlsplit(url).path)
+        method, url = _split_key(key)
+        path = urlsplit(url).path
+        repo = _repo_of(method, path)
+        if not repo:
+            continue
         if method == "GET":
-            commit = json.loads(base64.b64decode(answer["body"])).get("sha")
-        else:
-            commit = dict(answer["headers"]).get("x-repo-commit")
-        if repo and commit and (method == "GET" or repo not in commits):
-            commits[repo] = commit
+            commits[repo] = json.loads(base64.b64decode(answer["body"])).get("sha")
+        elif _FIXED_REVISION.search(path):
+            commits.setdefault(repo, None)
+        elif commits.get(repo) is None:
+            commits[repo] = dict(answer["headers"]).get("x-repo-commit")
     return commits
 
 
@@ -400,24 +462,32 @@ def _check_later(session: _Session) -> None:
 
 def check_for_updates(session: _Session) -> None:
     """Forget the record when a repo moved on or can no longer be read, so the next load goes online."""
-    from huggingface_hub import HfApi
+    from huggingface_hub import HfApi, constants
     from huggingface_hub.errors import HfHubHTTPError
+    from hub.utils.hf_tokens import _probe_repo_access
 
     api = HfApi(token = session.token or False)
-    _bypass.on = True
-    try:
+    with always_live():
         for repo, commit in _recorded_commits(session).items():
             try:
                 current = api.model_info(repo, timeout = _CHECK_TIMEOUT_SECONDS).sha
             except HfHubHTTPError as exc:
-                if getattr(exc.response, "status_code", None) in (401, 403, 404):
-                    logger.info("diffusion.hub_replay: %s can no longer be read", repo)
-                    return _forget(session.key)
-                raise
-            if current != commit:
+                if getattr(exc.response, "status_code", None) not in (401, 403, 404):
+                    raise
+                readable = False
+            else:
+                # A gated repo keeps answering model_info after its access is withdrawn.
+                readable = (
+                    _probe_repo_access(
+                        repo, session.token, "model", endpoint = str(constants.ENDPOINT)
+                    )
+                    is not False
+                )
+            if not readable:
+                logger.info("diffusion.hub_replay: %s can no longer be read", repo)
+                return _forget(session.key)
+            if commit and current != commit:
                 logger.info(
                     "diffusion.hub_replay: %s has an update; the next load fetches it", repo
                 )
                 return _forget(session.key)
-    finally:
-        _bypass.on = False

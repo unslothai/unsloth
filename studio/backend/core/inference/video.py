@@ -8934,7 +8934,7 @@ class VideoBackend:
             )
 
         account_thread(
-            target = carry_load_budget(self._run_load),
+            target = carry_load_budget(hub_replay.carry(self._run_load)),
             kwargs = dict(
                 repo_id = repo_id,
                 display_repo_id = display_repo_id,
@@ -8967,7 +8967,6 @@ class VideoBackend:
         return self.status()
 
     # Outermost, so the resolved record reports the NVFP4 ask it replaced.
-    @hub_replay.ends_with_load
     @with_route_scope
     @scoped_allow_oversized_load
     # The multi-GPU selection (begin_load's ``_gpu_ordinals``) is visible to this load's planner and placement only.

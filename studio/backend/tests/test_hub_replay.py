@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import types
 
@@ -13,12 +14,13 @@ import pytest
 
 huggingface_hub = pytest.importorskip("huggingface_hub")
 if getattr(huggingface_hub, "set_client_factory", None) is None:  # pragma: no cover
-    pytest.skip("needs huggingface_hub's httpx client", allow_module_level = True)
+    pytest.skip(reason = "needs huggingface_hub's httpx client", allow_module_level = True)
 from huggingface_hub import HfApi, hf_hub_download  # noqa: E402
 from huggingface_hub.utils import _http as _hub_http  # noqa: E402
 
 from core.inference import hub_reachability, hub_replay  # noqa: E402
 from models.inference import DiffusionLoadRequest  # noqa: E402
+from utils.account_context import OWNER, AccountContext, account_thread, run_as  # noqa: E402
 
 httpx = getattr(_hub_http, "httpx2", None) or getattr(_hub_http, "httpx")
 
@@ -30,7 +32,13 @@ OLD, NEW = "a" * 40, "b" * 40
 def hub(monkeypatch, tmp_path):
     """A Hub with one repo, a cache that holds its one file, and a log of what was asked."""
     state = types.SimpleNamespace(
-        sha = OLD, etag = "e" * 64, status = 200, down = False, seen = [], cache = tmp_path / "hub"
+        sha = OLD,
+        etag = "e" * 64,
+        status = 200,
+        access = 200,
+        down = False,
+        seen = [],
+        cache = tmp_path / "hub",
     )
 
     def handler(request):
@@ -39,6 +47,8 @@ def hub(monkeypatch, tmp_path):
             raise httpx.ConnectError("name lookup failed", request = request)
         if state.status != 200:
             return httpx.Response(state.status, json = {}, request = request)
+        if request.url.path.endswith("/auth-check"):
+            return httpx.Response(state.access, json = {}, request = request)
         if request.method == "HEAD":
             headers = {
                 "x-repo-commit": state.sha,
@@ -96,7 +106,11 @@ class _Backend:
         self._loading, self._state = object(), None
         self.cache, self.fails, self.listing, self.path = cache, fails, None, None
 
-    @hub_replay.ends_with_load
+    def begin_load(self):
+        worker = account_thread(target = hub_replay.carry(self._run_load))
+        worker.start()
+        worker.join()
+
     def _run_load(self, **kwargs):
         self.listing = hub_reachability.model_info(HfApi(), REPO, files_metadata = True, token = None)
         self.path = hf_hub_download(REPO, FILE, cache_dir = str(self.cache))
@@ -114,7 +128,7 @@ def _load(
     backend = _Backend(hub.cache, fails)
     hub.seen.clear()
     with hub_replay.load_request("image", request):
-        backend._run_load()
+        backend.begin_load()
     assert hub_replay._active is None
     return backend, len(hub.seen)
 
@@ -196,17 +210,27 @@ def test_requests_outside_a_load_are_never_replayed(hub):
 
 
 @pytest.mark.parametrize(
-    "sha, status, kept", [(OLD, 200, True), (NEW, 200, False), (OLD, 404, False), (OLD, 500, True)]
+    "sha, status, access, kept",
+    [
+        (OLD, 200, 200, True),
+        (NEW, 200, 200, False),
+        (OLD, 404, 200, False),
+        (OLD, 500, 200, True),
+        (OLD, 200, 403, False),  # a gated repo whose access was withdrawn still answers model_info
+        (OLD, 200, 500, True),
+    ],
 )
-def test_the_check_after_a_load_forgets_a_changed_or_unreadable_repo(hub, sha, status, kept):
+def test_the_check_after_a_load_forgets_a_changed_or_unreadable_repo(
+    hub, sha, status, access, kept
+):
     _load(hub)
     _load(hub)
-    hub.sha, hub.status = sha, status
+    hub.sha, hub.status, hub.access = sha, status, access
     try:
         hub_replay.check_for_updates(hub.checks[-1])
     except Exception:  # noqa: BLE001 -- a server error is no answer; the thread body logs it
         assert status == 500
-    hub.sha, hub.status = OLD, 200
+    hub.sha, hub.status, hub.access = OLD, 200, 200
     assert (_load(hub)[1] == 0) is kept
 
 
@@ -220,6 +244,102 @@ def test_a_record_holds_no_token_and_is_private(hub):
 
     if os.name == "posix":
         assert record.stat().st_mode & 0o077 == 0
+
+
+def _in_a_replayed_load(hub, ask):
+    _load(hub)
+    request = DiffusionLoadRequest(model_path = REPO, model_kind = "pipeline")
+    with hub_replay.load_request("image", request):
+        assert hub_replay._active.replaying
+        hub.seen.clear()
+        ask()
+        return len(hub.seen)
+
+
+def _on_a_plain_thread(work):
+    import threading
+
+    worker = threading.Thread(target = work)
+    worker.start()
+    worker.join()
+
+
+def test_only_the_load_and_its_pool_threads_get_the_kept_answers(hub):
+    def ask():
+        HfApi().model_info(REPO, files_metadata = True, token = False, timeout = 10)
+
+    alice = AccountContext("alice-id", "alice", "user")
+    assert _in_a_replayed_load(hub, ask) == 0
+    assert _in_a_replayed_load(hub, lambda: _on_a_plain_thread(ask)) == 0
+    other_request = lambda: contextvars.Context().run(run_as, OWNER, ask)  # noqa: E731
+    assert _in_a_replayed_load(hub, other_request) == 1
+    assert _in_a_replayed_load(hub, lambda: contextvars.Context().run(run_as, alice, ask)) == 1
+
+
+def test_another_credential_never_gets_a_kept_answer(hub):
+    def ask():
+        HfApi().model_info(REPO, files_metadata = True, token = "hf_someoneelse")
+
+    assert _in_a_replayed_load(hub, lambda: _on_a_plain_thread(ask)) == 1
+
+
+def test_whether_a_repo_is_public_is_always_asked(hub):
+    from hub.services.models import account_access
+    ask = lambda: account_access._hub_public_answer(REPO, "model")  # noqa: E731
+    assert _in_a_replayed_load(hub, ask) == 1
+
+
+def test_a_load_that_starts_no_thread_ends_its_session_with_the_request(hub):
+    _load(hub)
+    request = DiffusionLoadRequest(model_path = REPO, model_kind = "pipeline")
+    with hub_replay.load_request("image", request):
+        assert hub_replay._active is not None
+        left_behind = contextvars.copy_context()
+    assert hub_replay._active is None
+    hub.seen.clear()
+    left_behind.run(HfApi().model_info, REPO, files_metadata = True, token = False, timeout = 10)
+    assert len(hub.seen) == 1
+    assert _load(hub)[1] == 0  # the record stays
+
+
+def test_a_signed_download_address_is_not_kept(hub):
+    signed = "https://cdn.example/blob?X-Amz-Signature=abc"
+    request = httpx.Request("HEAD", f"https://huggingface.co/{REPO}/resolve/main/{FILE}")
+    response = httpx.Response(302, headers = {"location": signed}, request = request)
+    assert dict(hub_replay._pack(response)["headers"])["location"] == "https://cdn.example/blob"
+    response = httpx.Response(307, headers = {"location": "/api/x?a=1"}, request = request)
+    assert dict(hub_replay._pack(response)["headers"])["location"] == "/api/x?a=1"
+
+
+def test_two_servers_writing_the_same_record_leave_a_whole_one(hub, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    _load(hub)
+    (record,) = (hub.cache.parent / "records").glob("*.json")
+    monkeypatch.setattr(hub_replay, "_MAX_RECORDS", 1)
+    answers = json.loads(record.read_text())["answers"]
+
+    def write(n):
+        key = record.stem if n % 2 else f"other{n}"
+        session = hub_replay._Session(key, None, None)
+        session.answers = answers
+        hub_replay._write(session)
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(write, range(80)))
+    left = list(record.parent.iterdir())
+    assert left and all(json.loads(p.read_text())["answers"] == answers for p in left)
+
+
+def test_a_first_load_without_a_connection_keeps_nothing(hub):
+    hub.down = True
+    request = DiffusionLoadRequest(model_path = REPO, model_kind = "pipeline")
+    with pytest.raises(Exception):
+        with hub_replay.load_request("image", request):
+            HfApi().model_info(REPO)
+    assert hub_replay._active is None and not (hub.cache.parent / "records").exists()
+    hub.down = False
+    assert _load(hub)[1] == 2
 
 
 def _plan(hub, entries = ()):
@@ -253,12 +373,12 @@ def test_a_plan_beside_a_load_leaves_the_load_alone(hub):
         _plan(hub)
         assert hub_replay._active is session
         hub.seen.clear()
-        backend._run_load()
+        backend.begin_load()
     assert hub.seen == []
 
 
 def test_the_real_loads_and_routes_are_covered():
-    """Both load threads end a session and all four routes open one."""
+    """Both load threads carry a session and all four routes open one."""
     import inspect
 
     from core.inference.diffusion import DiffusionBackend
@@ -266,7 +386,7 @@ def test_the_real_loads_and_routes_are_covered():
     from routes import inference, video
 
     for backend in (DiffusionBackend, VideoBackend):
-        assert backend._run_load.__globals__["__name__"] == hub_replay.__name__
+        assert "hub_replay.carry(self._run_load)" in inspect.getsource(backend)
     for route in (inference.diffusion_download_plan, video.video_download_plan):
         assert route.__globals__["__name__"] == hub_replay.__name__
     for route in (inference.load_diffusion_model, video.load_video_model):
