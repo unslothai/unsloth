@@ -140,9 +140,8 @@ def test_routes_that_hand_a_hub_id_to_transformers_check_the_raw_config():
     for c in calls:
         assert "revision = _resolved_revision(model_name, base_revision," in source[c : c + 300]
     st = LOADER.with_name("sentence_transformer.py").read_text(encoding = "utf-8")
-    checks = [
-        i for i in range(len(st)) if st.startswith("_refuse_network_share_raw_adapter_base(\n", i)
-    ]
+    check = "_refuse_network_share_raw_adapter_base(model_name, **_adapter_kwargs)"
+    checks = [i for i in range(len(st)) if st.startswith(check, i)]
     # The third SentenceTransformer(...) is built from already loaded modules, not from a repo id.
     loads = [
         i
@@ -151,7 +150,7 @@ def test_routes_that_hand_a_hub_id_to_transformers_check_the_raw_config():
     ]
     assert len(checks) == 2 and len(loads) == 2
     for c in checks:
-        assert "SENTENCE_TRANSFORMERS_HOME" in st[c : st.index("SentenceTransformer(", c)]
+        assert "SENTENCE_TRANSFORMERS_HOME" in st[st.rindex("_adapter_kwargs = {", 0, c) : c]
     assert all(c < l for c, l in zip(checks, loads))
 
 

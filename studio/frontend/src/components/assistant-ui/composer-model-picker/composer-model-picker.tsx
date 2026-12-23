@@ -7037,6 +7037,11 @@ export function ComposerModelPicker({
                 />
               </div>
             ) : null}
+            {ownsReasoning && reasoning.thinksWithTools ? (
+              <p className="px-3 pb-1.5 text-ui-12 text-muted-foreground">
+                {t("composerModelPicker.foot.inklingTools")}
+              </p>
+            ) : null}
           </div>
         ) : null}
         {open && tagUpdateInfo && !tagUpdateInfo.disabled ? (

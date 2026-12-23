@@ -195,6 +195,7 @@ def _backend_parallel() -> list[str]:
 
 BACKEND_TESTS = Path(__file__).resolve().parents[2] / "studio" / "backend" / "tests"
 _CLOCKS = ("monotonic", "perf_counter", "process_time", "time")
+_CLOCK_CALL = re.compile(rf"\.\s*(?:{'|'.join(_CLOCKS)})\s*\(")
 
 
 # Scan hits a human has read and found benign: sandwiches (`before <= t <= after`), poll
@@ -310,6 +311,9 @@ _FRAGILE_CACHE: dict = {}
 def _fragile_timing_asserts(path: Path) -> list:
     """Scheduler-sensitive: absolute bounds at or below TIGHT_BOUND_S, or one duration vs another."""
     source = path.read_text(encoding = "utf-8", errors = "replace")
+    # A finding needs a clock call somewhere in the file, and most files have none.
+    if not _CLOCK_CALL.search(source):
+        return []
     key = (str(path.resolve()), source)
     cached = _FRAGILE_CACHE.get(key)
     if cached is not None:

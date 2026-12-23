@@ -9132,6 +9132,7 @@ export const he = {
       codexFastHint: "מצב מהיר מנצל חלק גדול יותר ממכסת המינוי שלך",
       fastMode: "מצב מהיר",
       effort: "מאמץ",
+      inklingTools: "כשהכלים מופעלים, Inkling 2 עשוי עדיין לחשוב לזמן קצר.",
     },
     toasts: {
       notAudioModel: "{model} אינו מודל אודיו ש-Unsloth יכול להריץ כרגע. דף האודיו מציג את המשפחות הנתמכות.",
