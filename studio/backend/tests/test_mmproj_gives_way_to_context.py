@@ -37,8 +37,14 @@ def test_projector_placement_over_free_vram(tmp_path):
     profiles["kept"] = {**CARD, "free_mib": 23900, "extra_args": ["--mmproj-offload"]}
     profiles["gb10"] = {**H.PROFILES["gb10_linux"], "free_mib": 27600, "avail_mib": 27600}
     q36 = [Q36 + p for p in ("f23860", "f23900", "f24160", "f24560", "ctx", "kept")]
-    (got,) = H.plan_variants(tmp_path, [([*q36, MUSE + "f21500", GB10], {})], profiles = profiles)
-    below, at, headless, full, user_ctx, user_kept = (_plan(got[c]) for c in q36)
+    # The kept projector leaves a short context on the card; without the edge rule that plan stays there.
+    got, resident = H.plan_variants(
+        tmp_path,
+        [([*q36, MUSE + "f21500", GB10], {}), (q36[-1:], {"UNSLOTH_MOE_EDGE_CTX": "0"})],
+        profiles = profiles,
+    )
+    below, at, headless, full, user_ctx, edge_kept = (_plan(got[c]) for c in q36)
+    user_kept = _plan(resident[q36[-1]])
     # On the GPU these three would leave under 65,536 tokens, so the projector moves to the CPU.
     for p in (below, at, headless):
         assert p["cpu"] and p["ctx"] >= 65536, p
@@ -46,6 +52,7 @@ def test_projector_placement_over_free_vram(tmp_path):
     assert not full["cpu"] and full["ctx"] >= 65536, full
     assert not user_ctx["cpu"] and user_ctx["ctx"] == 8192, user_ctx
     assert not user_kept["cpu"] and user_kept["ctx"] < 65536, user_kept
+    assert not edge_kept["cpu"] and edge_kept["ctx"] >= 65536, edge_kept
     # A smaller projector file goes first: it keeps pictures on the GPU.
     muse = _plan(got[MUSE + "f21500"])
     assert not muse["cpu"] and muse["ctx"] >= 65536 and "BF16" not in muse["mmproj"], muse
