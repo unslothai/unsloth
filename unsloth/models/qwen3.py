@@ -147,7 +147,9 @@ def Qwen3Attention_fast_forward(
     past_key_value = (K, V) if use_cache else None
 
     use_varlen = seq_info is not None and not had_cache
-    backend = SDPA if attention_mask is not None else select_attention_backend(use_varlen)
+    backend = (
+        SDPA if attention_mask is not None or Q.is_cpu else select_attention_backend(use_varlen)
+    )
     attention_config = AttentionConfig(
         backend = backend,
         n_kv_heads = n_kv_heads,
