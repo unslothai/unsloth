@@ -558,6 +558,48 @@ def test_wsl2_pins_within_its_share_of_the_vm(monkeypatch, total, free, want):
     assert dm._pin_budget_mib(pageable = True) == native
 
 
+def test_wsl2_share_counts_what_is_already_locked(monkeypatch):
+    """The denoiser pins, then the text encoder reads the budget again: both together stay within the share."""
+    total, free = 62_600, [60_000]
+    monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: total)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: free[0])
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+    monkeypatch.setattr(dm, "_REGISTERED_HOST_BYTES", {})
+    torch_pinned = [0]
+    monkeypatch.setattr(
+        torch.cuda,
+        "host_memory_stats",
+        lambda: {"allocated_bytes.current": torch_pinned[0] << 20},
+        raising = False,
+    )
+    _kernel(monkeypatch, WSL2)
+    assert dm._pin_budget_mib() == 25_040
+    dm._REGISTERED_HOST_BYTES[1] = 15_000 << 20
+    torch_pinned[0] = 5_000
+    free[0] -= 20_000
+    assert dm._pin_budget_mib() == 5_040
+    dm._REGISTERED_HOST_BYTES[2] = 9_000 << 20
+    assert dm._pin_budget_mib() == 0
+    _kernel(monkeypatch, NATIVE)
+    assert dm._pin_budget_mib() == 40_000 - 9_390
+    _kernel(monkeypatch, WSL2)
+    monkeypatch.setattr(dm, "is_rocm_torch", lambda torch: True)
+    assert dm._pin_budget_mib() == 40_000 - 9_390
+
+
+def test_a_registered_buffer_is_counted_until_it_is_released(monkeypatch):
+    cudart = types.SimpleNamespace(cudaHostRegister = lambda *a: 0, cudaHostUnregister = lambda *a: 0)
+    monkeypatch.setattr(torch.cuda, "cudart", lambda: cudart)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device = None: None)
+    monkeypatch.setattr(dm, "_REGISTERED_HOST_BYTES", {})
+    copied = dm.registered_host_copy(torch.zeros(3 << 20, dtype = torch.uint8))
+    assert sum(dm._REGISTERED_HOST_BYTES.values()) == 3 << 20
+    del copied
+    gc.collect()
+    assert not dm._REGISTERED_HOST_BYTES
+
+
 def test_a_refused_pin_keeps_the_weight_pageable_on_wsl2_only(monkeypatch):
     """WSL2 answers "out of memory" long before RAM is full on some PCs: the load goes on with a pageable copy."""
     hooks = pytest.importorskip("diffusers.hooks")

@@ -2555,10 +2555,7 @@ def torchao_stream_staged() -> bool:
         return False
     from .diffusion_offload_prefetch import async_prefetch_enabled
 
-    torch = sys.modules.get("torch")
-    return (
-        async_prefetch_enabled() and _is_wsl2() and not (torch is not None and is_rocm_torch(torch))
-    )
+    return async_prefetch_enabled() and _is_wsl2_nvidia()
 
 
 def _torchao_stream_pinnable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
@@ -9750,9 +9747,10 @@ def _pin_budget_mib(pageable: bool = False) -> Optional[int]:
         if headroom is None:
             return None
         available = min(available, int(headroom))
-    elif not pageable and _is_wsl2() and not _WSL2_VIDEO_LOAD.is_set():
+    elif not pageable and _is_wsl2_nvidia() and not _WSL2_VIDEO_LOAD.is_set():
         reserve = max(reserve, int(int(total) * _WSL2_PIN_FREE_SHARE))
-        available = min(available, reserve + int(int(total) * _WSL2_PIN_SHARE))
+        share = int(int(total) * _WSL2_PIN_SHARE) - _locked_host_mib()
+        available = min(available, reserve + max(0, share))
     return max(0, available - reserve)
 
 
@@ -9837,6 +9835,11 @@ def _is_wsl2() -> bool:
             return "microsoft" in f.read().lower()
     except Exception:  # noqa: BLE001 - not Linux, or unreadable: not WSL
         return False
+
+
+def _is_wsl2_nvidia() -> bool:
+    torch = sys.modules.get("torch")
+    return _is_wsl2() and not (torch is not None and is_rocm_torch(torch))
 
 
 def wsl2_pin_refused(exc: BaseException, logger: Any = None) -> bool:
@@ -10932,6 +10935,21 @@ def _fast_pin_supported(device: Any = None) -> bool:
         return False
 
 
+# address -> bytes; a dict because ``__del__`` can run inside any other update of a counter
+_REGISTERED_HOST_BYTES: dict[int, int] = {}
+
+
+def _locked_host_mib() -> int:
+    """Host MiB this process holds page-locked: registered buffers and torch's pinned allocator, its cache included."""
+    held = sum(list(_REGISTERED_HOST_BYTES.values()))
+    try:
+        import torch
+        held += int(torch.cuda.host_memory_stats().get("allocated_bytes.current", 0))
+    except Exception:  # noqa: BLE001 - no CUDA, or a torch without these stats
+        pass
+    return held >> 20
+
+
 class _RegisteredHostBuffer:
     """Anonymous mapping page-locked with ``cudaHostRegister``; tensor views keep it alive, the last one unregisters it.
 
@@ -10968,6 +10986,7 @@ class _RegisteredHostBuffer:
         # A bare synchronize() on another thread would wait on (and open a context on) device 0.
         self._device = torch.cuda.current_device()
         self._registered = True
+        _REGISTERED_HOST_BYTES[self.ptr] = self._size
 
     def __del__(self) -> None:
         try:
@@ -10983,6 +11002,7 @@ class _RegisteredHostBuffer:
         except Exception:  # noqa: BLE001 - interpreter teardown
             pass
         try:
+            _REGISTERED_HOST_BYTES.pop(self.ptr, None)
             del self._anchor
             self._map.close()
         except Exception:  # noqa: BLE001
