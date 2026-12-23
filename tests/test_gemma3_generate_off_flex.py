@@ -367,6 +367,36 @@ def test_real_generate_with_a_short_prompt_past_the_window(monkeypatch, cache):
     assert torch.equal(out, model.generate(**kw))
 
 
+def test_a_short_prompt_with_images_answers_as_on_flex(monkeypatch):
+    from transformers import Gemma3Config, Gemma3ForConditionalGeneration
+
+    torch.manual_seed(0)
+    text = _tiny_gemma3().config.to_dict()
+    config = Gemma3Config(
+        text_config = {**text, "vocab_size": 300},
+        vision_config = dict(
+            hidden_size = 32, intermediate_size = 32, num_hidden_layers = 1, num_attention_heads = 2,
+            image_size = 56, patch_size = 14,
+        ),
+        mm_tokens_per_image = 4, image_token_index = 299, boi_token_index = 297, eoi_token_index = 298,
+    )  # fmt: skip
+    config._attn_implementation = "flex_attention"
+    model = Gemma3ForConditionalGeneration(config).eval()
+    kw = _generate_kwargs()
+    kw["input_ids"][:, 5:9] = kw["input_ids"][:, 12:16] = 299
+    kw.update(
+        token_type_ids = (kw["input_ids"] == 299).long(), pixel_values = torch.randn(4, 3, 56, 56)
+    )
+    kw.update(output_logits = True, return_dict_in_generate = True)
+    _skip_without_flex_prefill(model, kw)
+    logits = []
+    for limit in (0, 2048):
+        monkeypatch.setattr(vision, "_SHORT_PROMPT_TOKENS", limit)
+        with _NonFlexGenerate(model):
+            logits.append(torch.stack(model.generate(**kw).logits))
+    assert torch.allclose(*logits, atol = 1e-5)
+
+
 @pytest.mark.parametrize("base_patched", [False, True], ids = ["peft-only", "peft-and-base"])
 def test_lora_generate_routes_each_step(base_patched):
     peft = pytest.importorskip("peft")
