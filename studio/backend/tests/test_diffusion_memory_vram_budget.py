@@ -471,16 +471,10 @@ def test_every_video_request_guard_reads_through_the_reserve():
         == {"free_bytes", "reserved_bytes"}
     ]
     assert raw == []
-    generate = next(
-        n
-        for n in ast.walk(tree)
-        if isinstance(n, ast.FunctionDef)
-        and "MiniMax-H3 needs about" in ast.get_source_segment(inspect.getsource(vid), n)
-        and n.name != "_request_available_bytes"
-    )
+    # The whole module, not one function found by its message: another guard can use the same words.
     calls = [
         n
-        for n in ast.walk(generate)
+        for n in ast.walk(tree)
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_request_available_bytes"
     ]
     assert len(calls) == 3

@@ -207,6 +207,7 @@ def test_every_4bit_route_runs_on_the_cpu(tmp_path, switch):
 
 FSDP_SCRIPT = r"""
 import os, sys
+from unittest import mock
 sys.path[:0] = [sys.argv[2], os.path.dirname(sys.argv[2])]
 import _zoo_aggressive_cuda_spoof as spoof
 spoof.apply()
@@ -219,7 +220,10 @@ from unsloth.models._decode_promote import _runs_on_host
 dist.init_process_group("gloo", init_method = "file://" + sys.argv[1], rank = 0, world_size = 1)
 model = torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.Linear(8, 8))
 assert _runs_on_host(model)
-fully_shard(model, mesh = init_device_mesh("cpu", (1,)), offload_policy = CPUOffloadPolicy(pin_memory = False))
+# torch 2.6 gives the mesh an NCCL group when it sees a GPU, and a CPU build has no NCCL.
+with mock.patch.object(torch.cuda, "is_available", return_value = False):
+    mesh = init_device_mesh("cpu", (1,))
+fully_shard(model, mesh = mesh, offload_policy = CPUOffloadPolicy(pin_memory = False))
 assert next(model.parameters()).device.type == "cpu"
 assert not _runs_on_host(model)
 """

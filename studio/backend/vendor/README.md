@@ -161,8 +161,10 @@ diffusers 0.42 Ideogram 4 text path) and taps the same pre-norm outputs that tra
 (`CpuOffload.pre_forward`), which a direct submodule call would skip, and computes on a resident encoder's own card
 (multi-GPU placement), returning the taps to the caller's device. On a tiny random config it matches diffusers `main` bit for bit on CPU, with
 transformers 5.5.4 (fallback) and 5.27.1 (upstream path). All four files also gain
-`from __future__ import annotations`, so their PEP 604 annotations are not evaluated on Python 3.9. Nothing else
-differs; the upstream hashes are under `patches` in the manifest.
+`from __future__ import annotations`, so their PEP 604 annotations are not evaluated on Python 3.9.
+`transformer_ideogram4_6.py` also accepts `segment_ids=None` (every row is one unpadded segment) and then builds no
+attention mask; `_unsloth_optional_segment_ids` marks the class. Nothing else differs; the upstream
+hashes are under `patches` in the manifest.
 
 ### How it is imported
 
