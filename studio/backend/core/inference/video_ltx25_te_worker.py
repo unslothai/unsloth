@@ -1815,10 +1815,28 @@ def _encode_on(
     return embeds_host, mask_host, device
 
 
+# "0": the worker keeps its cached Metal memory between prompts, as before.
+MPS_EMPTY_CACHE_ENV = "UNSLOTH_LTX25_TE_MPS_EMPTY_CACHE"
+
+
 def _empty_accelerator_cache(device: Any) -> None:
     import torch
 
     kind = str(device).split(":", 1)[0]
+    if kind == "mps":
+        # Only this process can hand back its Metal heaps: the server's denoise and decode never reuse them.
+        if (os.environ.get(MPS_EMPTY_CACHE_ENV) or "").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return
+        from core.inference.diffusion_device import mps_synchronize
+
+        mps_synchronize()
+        torch.mps.empty_cache()
+        return
     accel = getattr(torch, kind, None) if kind in ("cuda", "xpu") else None
     if accel is not None and accel.is_available():
         accel.empty_cache()
