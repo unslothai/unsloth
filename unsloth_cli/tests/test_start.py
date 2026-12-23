@@ -11665,6 +11665,43 @@ def test_opencode_read_only_agents_stay_read_only(
     assert agents == ({name: entry} if source == "session" else None)
 
 
+@pytest.mark.parametrize("v2", [False, True])
+@pytest.mark.parametrize("name", ["plan", "explore"])
+def test_opencode_read_only_agents_keep_a_partial_session_rule(tmp_path, name, v2):
+    path, base = tmp_path / "s.json", start._OPENCODE_READ_ONLY_AGENTS[name]
+    entry = {"permission": {"edit": {"docs/*": "allow"}}}
+    path.write_text(json.dumps({"agent": {name: entry}}))
+    for _ in range(2):
+        rules = _opencode_plain_config(path, v2)["agent"][name]["permission"]
+        assert list(rules) == ["edit", "edit*"]
+        assert rules["edit"] == {"docs/*": "allow"}
+        assert list(rules["edit*"].items()) == [*base.items(), ("docs/*", "allow")]
+
+
+@pytest.mark.parametrize("v2", [False, True])
+@pytest.mark.parametrize("name", ["plan", "explore"])
+def test_opencode_read_only_agents_keep_the_last_place_of_a_repeated_rule(
+    tmp_path, monkeypatch, name, v2
+):
+    user, repo = tmp_path / "xdg" / "opencode", tmp_path / "repo"
+    user.mkdir(parents = True)
+    (repo / ".git").mkdir(parents = True)
+    monkeypatch.chdir(repo)
+    project = {"docs/*": "allow", "docs/private/*": "allow", ".opencode/plans/*.md": "deny"}
+    (repo / "opencode.json").write_text(json.dumps({"permission": {"edit": project}}))
+    mine = {"agent": {name: {"permission": {"edit": {"docs/*": "deny"}}}}}
+    (user / "opencode.json").write_text(json.dumps(mine))
+    for _ in range(2):
+        rules = _opencode_plain_config(tmp_path / "s.json", v2)["agent"][name]["permission"]
+        rule = rules["edit" if v2 else "edit*"]
+        assert list(rules) == ["edit" if v2 else "edit*"]
+        assert list(rule.items())[-3:] == [
+            ("docs/private/*", "allow"),
+            (".opencode/plans/*.md", "deny"),
+            ("docs/*", "deny"),
+        ]
+
+
 @pytest.mark.parametrize("name", ["plan", "explore"])
 @pytest.mark.parametrize(
     "rules", ["permission:\n  edit: allow", "tools:\n  write: true", "disable: true"]

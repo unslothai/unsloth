@@ -7494,7 +7494,8 @@ def _set_opencode_asks(config: dict, ask: bool, v2: bool) -> None:
             continue
         rules = entry.get("permission")
         for key in ("edit", "edit*"):
-            if isinstance(rules, dict) and list(rules.get(key) or ())[: len(base)] == list(base):
+            ours = list(rules.get(key) or ()) if isinstance(rules, dict) else []
+            if ours[:1] == list(base)[:1] and base.keys() <= set(ours):
                 del rules[key]
                 if not rules:
                     del entry["permission"]
@@ -7505,16 +7506,22 @@ def _set_opencode_asks(config: dict, ask: bool, v2: bool) -> None:
         for c in user:
             entries += [_subdict(dict(c), key).get(name) for key in ("agent", "agents", "mode")]
         entries = [e for e in entries if isinstance(e, dict)]
-        granular = _opencode_rules([*project, *entries], "edit", v2)
+        granular = _opencode_rules([*project, *entries, entry], "edit", v2)
         if (
             not asks_edit
-            or _opencode_rules([entry], "edit", v2)
             or any(not pattern.strip("*") for pattern, _ in granular)
             # V2 would bring a disabled agent back.
             or (v2 and any(e.get("disable") or e.get("disabled") for e in entries))
         ):
             continue
-        _subdict(entry, "permission")["edit" if v2 else "edit*"] = {**base, **dict(granular)}
+        rule = dict(base)
+        for pattern, effect in granular:
+            # The last match wins, so a repeated pattern moves to its last place.
+            rule.pop(pattern, None)
+            rule[pattern] = effect
+        rules = _subdict(entry, "permission")
+        keys = ("edit", "edit*") if v2 else ("edit*", "edit")
+        rules[next((key for key in keys if key not in rules), keys[0])] = rule
         agents[name] = entry
     if not agents:
         del config["agent"]
