@@ -728,6 +728,30 @@ def test_gguf_converter_takes_the_newest_release_of_a_build_by_date(monkeypatch)
     assert len(urls) == 2
 
 
+def test_gguf_converter_keeps_the_found_release_when_the_next_page_fails(monkeypatch):
+    from utils import llama_cpp_source
+
+    def fetch(first_page):
+        def fetch_json(url):
+            if url.endswith("&page=1"):
+                return first_page
+            raise OSError("HTTP Error 403: rate limit exceeded")
+
+        return fetch_json
+
+    others = [{"tag_name": f"b{13300 - i}-mix-x"} for i in range(99)]
+    found = {"tag_name": "b13171-mix-036ab38", "published_at": "2026-12-19T10:21:24Z"}
+    monkeypatch.setattr(llama_cpp_source, "_fetch_json", fetch([*others, found]))
+    assert llama_cpp_source._matching_fork_tag("b13171") == "b13171-mix-036ab38"
+
+    # Nothing found yet: the failure must still surface.
+    monkeypatch.setattr(
+        llama_cpp_source, "_fetch_json", fetch([*others, {"tag_name": "b13180-mix-x"}])
+    )
+    with pytest.raises(OSError):
+        llama_cpp_source._matching_fork_tag("b13171")
+
+
 def test_gguf_converter_offline_without_revision_reuses_newest_fork_tree(monkeypatch, tmp_path):
     import os
     import sys

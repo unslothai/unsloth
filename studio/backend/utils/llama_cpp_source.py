@@ -56,9 +56,14 @@ def _matching_fork_tag(upstream_tag: str) -> Optional[str]:
     prefix = f"{upstream_tag}-mix-"
     newest: Optional[dict] = None
     for page in range(1, 21):
-        releases = _fetch_json(
-            f"https://api.github.com/repos/{FORK_REPO}/releases?per_page=100&page={page}"
-        )
+        try:
+            releases = _fetch_json(
+                f"https://api.github.com/repos/{FORK_REPO}/releases?per_page=100&page={page}"
+            )
+        except Exception:
+            if newest is None:
+                raise
+            break  # keep the release an earlier page already gave
         if not isinstance(releases, list) or not releases:
             break
         # By date: GitHub does not list releases of one base build in the order they were published.
