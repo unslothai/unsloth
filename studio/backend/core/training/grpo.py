@@ -61,10 +61,11 @@ def _completion_text(completion: Any) -> str:
 
 
 class _AutoReference(str):
-    """A `ground_truth` column picked by auto: only a cell with one answer counts."""
+    """An automatic `ground_truth` column: only a cell with one answer counts, as in reward_model."""
 
 
 def _single_answer(value: Any) -> Any:
+    """A scalar answer, also as the only item of a list or of {"target": ...}; None for several or none."""
     if isinstance(value, dict):
         # Arrow fills the fields a row does not have with null.
         fields = {key: field for key, field in value.items() if field is not None}
@@ -77,6 +78,7 @@ def _single_answer(value: Any) -> Any:
 
 
 def _nested_answer(value: Any) -> Any:
+    """The answer inside a dict cell such as verl's {"style": "rule", "ground_truth": "4"}, or None."""
     for key in ("ground_truth", "answer", "target") if isinstance(value, dict) else ():
         answer = value.get(key)
         if answer is not None and str(answer).strip():
@@ -1027,6 +1029,8 @@ def check_answers(
     rewards: Iterable[dict],
     most: float = 0.5,
 ) -> Optional[str]:
+    """A warning when some rows of build_prompt_dataset's result have no answer to score against; raises when more
+    than the share `most` has none, as the answer rewards would then be 0 whatever the model writes."""
     import pyarrow.compute as pc
 
     kinds = {r["type"] for r in rewards if float(r.get("weight", 1.0))} & ANSWER_REWARDS
