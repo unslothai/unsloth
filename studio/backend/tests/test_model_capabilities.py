@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``capabilities`` on ``GET /v1/models`` rows, for loaded models and GGUFs still on disk."""
-
 import asyncio
 from types import SimpleNamespace
 
@@ -45,7 +43,6 @@ def _gguf(
 
 @pytest.fixture
 def catalog(monkeypatch, tmp_path):
-    """List one on-disk repo, with nothing loaded."""
     snapshot = tmp_path / "models--org--Chat-GGUF" / "snapshots" / ("a" * 40)
     snapshot.mkdir(parents = True)
 
@@ -194,7 +191,7 @@ def test_files_only_in_the_cloud_are_never_opened(pins, monkeypatch, cloud_only)
     found = _scan_chat_capabilities(info, entry)
     assert opened and not [path for path in opened if path.endswith(cloud_only)]
     if cloud_only == projector:
-        assert found == {}  # Whether it takes images is unknown, so nothing is claimed.
+        assert found == {}
     else:
         assert found == {"Q4_K_M": {"vision": True, "tools": True, "reasoning": False}}
 

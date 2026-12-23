@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The ``capabilities`` object ``GET /v1/models`` reports for a chat model."""
-
 from __future__ import annotations
 
 import os
@@ -19,7 +17,6 @@ _REASONING_FIELDS = (
 
 
 def describe_capabilities(flags: dict, *, vision: bool) -> dict[str, Any]:
-    """*flags* as ``detect_reasoning_flags`` returns them; the reasoning details only when it reasons."""
     capabilities: dict[str, Any] = {
         "vision": bool(vision),
         "tools": bool(flags.get("supports_tools")),
@@ -31,7 +28,6 @@ def describe_capabilities(flags: dict, *, vision: bool) -> dict[str, Any]:
             details["reasoning_style"] == "reasoning_effort"
             and not details["reasoning_effort_levels"]
         ):
-            # A template that names no levels takes the standard ones, as the chat page offers.
             details["reasoning_effort_levels"] = ["low", "medium", "high"]
         capabilities.update(
             (field, list(value) if isinstance(value, (list, tuple)) else value)
@@ -41,7 +37,6 @@ def describe_capabilities(flags: dict, *, vision: bool) -> dict[str, Any]:
     return capabilities
 
 
-# Listings repeat the same few templates, and the tool check parses each one.
 @lru_cache(maxsize = 256)
 def _template_flags(template: Optional[str], model_identifier: Optional[str]) -> dict:
     from core.inference.llama_cpp import detect_reasoning_flags
@@ -49,9 +44,7 @@ def _template_flags(template: Optional[str], model_identifier: Optional[str]) ->
 
 
 def _name_without_quant(path: str) -> str:
-    """Equal for the quants and shards of one model."""
     from utils.gguf_names import GGUF_QUANT_RE
-
     stem = re.sub(r"-\d{5}-of-\d{5}$", "", os.path.basename(path)[: -len(".gguf")])
     return GGUF_QUANT_RE.sub("", stem).lower()
 
@@ -63,7 +56,6 @@ def unloaded_gguf_capabilities(
     load_path: str,
     companion_roots: tuple[str, ...] = (),
 ) -> Optional[dict[str, Any]]:
-    """What a default load of this GGUF would report, read from local headers; None when unknown."""
     from core.inference.chat_templates import resolve_effective_chat_template_override
     from utils.models.gguf_metadata import (
         mmproj_accepts_image,
@@ -77,7 +69,6 @@ def unloaded_gguf_capabilities(
     if not file_contents_available_locally(gguf_file) or read_gguf_architecture(gguf_file) is None:
         return None
     if (read_gguf_general_metadata(gguf_file) or {}).get("general.type", "").lower() == "adapter":
-        # A LoRA runs on its base's template and projector, and finding the base can hash whole files.
         return None
     maybe_cloud_only_projector = False
 

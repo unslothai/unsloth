@@ -44600,8 +44600,6 @@ def _serves_gguf_speech(llama_backend) -> bool:
 
 
 def _loaded_gguf_capabilities(llama_backend) -> Optional[dict]:
-    """Read from the running server, so a load without vision or with another template says so.
-    None for a speech model."""
     if _serves_gguf_speech(llama_backend):
         return None
     flags = {
@@ -44614,7 +44612,6 @@ def _loaded_gguf_capabilities(llama_backend) -> Optional[dict]:
             "reasoning_effort_default",
         )
     }
-    # An API client brings its own tools, which a diffusion model also takes.
     flags["supports_tools"] = getattr(
         llama_backend, "supports_tool_passthrough", getattr(llama_backend, "supports_tools", False)
     )
@@ -45383,10 +45380,8 @@ async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
                 # No running window before load, only its ceiling; clients such as Hermes read max_context_length (#23596).
                 obj["native_context_length"] = obj["max_context_length"] = native
         if is_gguf and loaded:
-            # Listed under another id than the running model: still that load, not the file's defaults.
             capabilities = _loaded_gguf_capabilities(get_llama_cpp_backend())
         else:
-            # None for weights whose capabilities are only known once loaded.
             capabilities = getattr(info, "_scan_chat_capabilities", {}).get(
                 quants[0] if quants else None
             )
@@ -45546,7 +45541,6 @@ def _pinned_quant_row(model_id: str, objects: list[dict]) -> Optional[dict]:
 
 
 def _scanned_capabilities(model_id: str, variant: str) -> Optional[dict]:
-    """What the last catalog scan read from that quant's own file."""
     for info in _account_catalog_cache()["models"] or ():
         found = getattr(info, "_scan_chat_capabilities", None)
         if (

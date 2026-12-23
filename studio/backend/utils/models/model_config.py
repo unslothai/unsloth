@@ -1402,7 +1402,6 @@ def local_gguf_projector(
     companion_roots: Optional[Tuple[str, ...]] = None,
     accept: Optional[Callable[[str], bool]] = None,
 ) -> Optional[str]:
-    """The projector a load of *gguf_file* pairs with it; no file *accept* refuses is opened."""
     roots = companion_roots or (_local_gguf_companion_search_root(selected_path, gguf_file),)
     for root in roots:
         found = detect_mmproj_file(

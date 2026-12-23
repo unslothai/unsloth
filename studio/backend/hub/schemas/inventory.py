@@ -234,7 +234,6 @@ class LocalModelInfo(BaseModel):
     _scan_root: Optional[str] = PrivateAttr(None)
     _scan_model_id: Optional[str] = PrivateAttr(None)
     _scan_native_context_length: Optional[int] = PrivateAttr(None)
-    # {quant: capabilities}, keyed None for a standalone file
     _scan_chat_capabilities: dict[Optional[str], dict] = PrivateAttr(default_factory = dict)
 
     id: str = Field(..., description = "Identifier to use for loading/training")

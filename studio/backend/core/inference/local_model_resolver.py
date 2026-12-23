@@ -38,7 +38,7 @@ class _LocalGgufEntry:
     build_aliases: tuple[tuple[str, str], ...] = ()  # see _build_family_aliases
     exact_builds: bool = False  # custom folder: a build-shaped suffix names one file, never a tag
     preferred_file: Optional[str] = None  # first shard of the quant the bare id selects
-    variant_files: tuple[tuple[str, str], ...] = ()  # (quant, first shard), for every variant
+    variant_files: tuple[tuple[str, str], ...] = ()
 
 
 _CACHE_TTL_S = 5.0
@@ -819,7 +819,6 @@ def local_servable_model(info) -> Optional[tuple[bool, tuple[str, ...]]]:
 
 
 def _scan_chat_capabilities(info, entry: _LocalGgufEntry) -> dict[Optional[str], dict]:
-    """Per quant, since each file has its own template and may pair with its own projector."""
     from core.inference.model_capabilities import unloaded_gguf_capabilities
 
     files = entry.variant_files or ((None, entry.preferred_file),)
