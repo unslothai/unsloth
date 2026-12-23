@@ -38,6 +38,8 @@ _OPENING_CHARS = 40
 _UNIT_CHARS = 320
 _SCAN_CHARS = 2_000_000
 _CHARS_PER_TOKEN = 3.2
+_BRIEF_LINE_CHARS = 40
+_SHELLS = ("terminal", "python", "background_task")
 _SUBJECT_KEYS = ("url", "query", "command", "path", "file_path", "code")
 
 _HEADER = (
@@ -108,6 +110,12 @@ class _Line(NamedTuple):
     text: str
     brief: str
     above: str = ""
+    # One line of what a short mention of the call adds to ``brief``.
+    said: str = ""
+
+    @property
+    def short(self) -> str:
+        return self.brief + self.said
 
 
 def token_budget(prompt_target: int) -> int:
@@ -124,7 +132,7 @@ def room_for(prompt_target: int, *, tokens: int, left: int, free: int) -> int:
     all of ``left``; a short record then goes into what the prompt of ``tokens`` has beyond it, or
     nothing tells the model what it did before."""
     share = token_budget(prompt_target)
-    room = max(min(share, left), free, min(share // 2, prompt_target - tokens))
+    room = max(min(share, left), free, min(share, prompt_target - tokens))
     return min(room, max(share, min(MAX_TOKENS, _FREE_TOKENS)))
 
 
@@ -202,9 +210,17 @@ def _status(exchange: _Exchange) -> str:
         return f"{state}: {last[:120]}" + (f" ({cut})" if cut else "")
     if cut:
         return f"finished, {cut}"
-    if exchange.name in ("terminal", "python", "background_task"):
-        return f"finished, last line: {last[:120]}" if last else "finished, no output"
+    if exchange.name in _SHELLS:
+        return "finished" if last else "finished, no output"
     return f"finished, {len(body)} characters"
+
+
+def _telling(exchange: _Exchange, status: str) -> tuple[str, str]:
+    """One line of what a command printed: the last, or the first when the end was cut off."""
+    lines = [line.strip() for line in exchange.text.splitlines() if line.strip()]
+    if not lines or exchange.name not in _SHELLS or not status.startswith("finished"):
+        return "", ""
+    return ("first line: ", lines[0]) if exchange.cut else ("last line: ", lines[-1])
 
 
 def _spans(reads: list[_Exchange]) -> list[list[float]]:
@@ -227,11 +243,14 @@ def _call_line(exchange: _Exchange) -> _Line:
     )
     subject = " ".join(subject.split())
     status = _status(exchange)
+    which, line = _telling(exchange, status)
     name, brief = (f"{exchange.name} {subject[:size]}".rstrip() for size in (120, 60))
     if not status.startswith("finished"):
         brief += ": " + re.split("[:,]", status)[0]
-    above = "finished" if status.startswith("finished, last line: ") else status
-    return _Line(f"{name}: {status}", brief, f"{name}: {above}")
+    above = f"{name}: {status}"
+    if not line:
+        return _Line(above, brief, above)
+    return _Line(f"{above}, {which}{line[:120]}", brief, above, f": {line[:_BRIEF_LINE_CHARS]}")
 
 
 def _page_line(url: str, reads: list[_Exchange], live: list[_Exchange]) -> _Line:
@@ -509,11 +528,22 @@ def _listed(lines: list[_Line], chars: float) -> dict[int, str]:
             listed[index] = lines[index].text
             continue
         names, full = names + full, 0
-        names -= len(lines[index].brief) + 6
+        names -= len(lines[index].short) + 6
         if names < 0:
             break
-        listed[index] = lines[index].brief
+        listed[index] = lines[index].short
     return listed
+
+
+def _more_listed(lines: list[_Line], listed: dict[int, str], left: float) -> dict[int, str]:
+    """Older calls by name in room that nothing else took: a call the model does not see, it makes again."""
+    more = dict(listed)
+    for index in range(min(listed, default = len(lines)) - 1, -1, -1):
+        left -= len(lines[index].short) + 6
+        if left < 0:
+            break
+        more[index] = lines[index].short
+    return more
 
 
 def _label(unit: _Unit, lines: list[_Line], named: set[int]) -> str:
@@ -772,11 +802,12 @@ class _Draft:
                 again = _fill(rest, share, most, leads, lines, listed)[0]
                 picked = max(picked, again, key = len)
             text = _render(len(dropped), lines, listed, picked, recent, searchable)
-            left = chars - len(text) - len(_OVERVIEW) - 1
-            if recent or left < _RECENT_MIN_CHARS:
-                return text
-            overview = _overview(units, picked, left)
-            return _render(len(dropped), lines, listed, picked, recent, searchable, overview)
+            left, overview = chars - len(text) - len(_OVERVIEW) - 1, []
+            if not recent and left >= _RECENT_MIN_CHARS:
+                overview = _overview(units, picked, left)
+                text = _render(len(dropped), lines, listed, picked, recent, searchable, overview)
+            more = _more_listed(lines, listed, chars - len(text))
+            return _render(len(dropped), lines, more, picked, recent, searchable, overview)
 
         chars = room * _CHARS_PER_TOKEN
         for _ in range(6):

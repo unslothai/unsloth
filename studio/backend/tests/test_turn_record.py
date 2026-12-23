@@ -489,7 +489,7 @@ def test_a_large_window_lists_far_more_calls_than_a_small_one():
         listed[window] = shown(record, prompts[-1])[0].count("cat src/part_")
         budget = turn_record.token_budget(checkpoint.prompt_budget(window, None))
         assert len(shown(record, prompts[-1])[0]) // 4 <= max(budget, turn_record._FREE_TOKENS)
-    assert listed[8192] <= 25 and listed[65_536] >= 80
+    assert listed[8192] <= 35 and listed[65_536] >= 80
 
 
 def test_a_large_window_gives_up_no_history_for_a_record_that_would_be_short():
@@ -643,6 +643,48 @@ def test_a_list_of_calls_too_long_for_the_room_is_shortened_not_the_whole_record
 
     text = shown(record, prompts[-1])[0]
     assert "make status-25" in text and "older calls are not listed" in text
+
+
+CUT = (
+    "... (truncated to 1400 chars for the model; showing lines 1-261 of 702, 3500 chars total. "
+    "Full output saved to .unsloth_tool_output/{0}.txt, and any files the code wrote persist in "
+    "the working directory -- continue with:\n  sed -n '262,522p' .unsloth_tool_output/{0}.txt)"
+)
+
+
+def test_every_command_keeps_the_line_that_says_most_about_it():
+    codes = [f"{(i + 3) * 987_643:06x}" for i in range(6)]
+    record, prompts, resets = loop(
+        "Run these six commands one after the other. The first line of each is a code. Then list them in order.",
+        [
+            call(
+                i,
+                "terminal",
+                "\n".join([code, *map(str, range(i * 1000, i * 1000 + 1200))])
+                + f"\n\n{CUT.format(i)}",
+                command = f"seq {i * 1000} {i * 1000 + 700} | sha1sum | cut -c1-6; seq {i * 1000} {i * 1000 + 700}",
+            )
+            for i, code in enumerate(codes)
+        ],
+        context_length = 4096,
+        system = "Be helpful. " * 200,  # as long as a few tool descriptions
+    )
+
+    assert resets >= 4
+    everything = "\n".join(str(message["content"]) for message in prompts[-1])
+    assert [code for code in codes if code not in everything] == []
+    assert "not listed" not in everything
+
+
+def test_a_finished_command_is_known_by_its_last_line_a_cut_one_by_its_first():
+    whole, cut = turn_record._exchanges(
+        call(1, "terminal", "collected 9 items\n9 passed in 2.1s", command = "pytest")
+        + call(2, "terminal", f"build 41\nstep 1\n\n{CUT.format(2)}", command = "make")
+    )
+
+    assert turn_record._call_line(whole).short == "terminal pytest: 9 passed in 2.1s"
+    assert turn_record._call_line(cut).short == "terminal make: build 41"
+    assert turn_record._call_line(cut).text.endswith(", first line: build 41")
 
 
 def test_a_cut_output_says_which_lines_were_shown_and_where_the_rest_is():
