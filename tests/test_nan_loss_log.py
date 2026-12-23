@@ -10,7 +10,13 @@ import torch
 
 import unsloth  # noqa: F401
 import trl
-from transformers import PretrainedConfig, PreTrainedModel, Trainer, TrainingArguments
+from transformers import (
+    PretrainedConfig,
+    PreTrainedModel,
+    Trainer,
+    TrainerState,
+    TrainingArguments,
+)
 
 from unsloth.models import rl
 
@@ -58,7 +64,7 @@ def _train(
             _maybe_log_save_evaluate = trl.SFTTrainer._maybe_log_save_evaluate
 
     rows = [
-        {"x": torch.full((2,), float("nan") if i == bad else 1.0)} for i in range(6 * accumulation)
+        {"x": torch.full((2,), float("nan") if i in bad else 1.0)} for i in range(6 * accumulation)
     ]
     args = TrainingArguments(
         output_dir = str(tmp_path),
@@ -87,16 +93,47 @@ def _train(
 
 
 @pytest.mark.parametrize("accumulation, logging_steps", [(1, 1), (2, 1), (1, 2)])
-def test_later_log_lines_are_finite_again(tmp_path, accumulation, logging_steps):
-    losses, train_loss = _train(tmp_path, True, 2 * accumulation, accumulation, logging_steps)
-    bad = 2 // logging_steps
-    assert math.isnan(losses[bad])  # the line of the bad step still says so
-    assert all(math.isfinite(x) for i, x in enumerate(losses) if i != bad)
-    assert math.isfinite(train_loss)
+@pytest.mark.parametrize("step", [0, 2])
+def test_later_log_lines_are_finite_again(tmp_path, step, accumulation, logging_steps):
+    bad = {step * accumulation}
+    losses, train_loss = _train(tmp_path, True, bad, accumulation, logging_steps)
+    line = step // logging_steps
+    assert math.isnan(losses[line])  # the line of the bad step still says so
+    assert [x for i, x in enumerate(losses) if i != line] == [1.0] * (len(losses) - 1)
+    assert train_loss == pytest.approx(1.0)  # the mean of the finite windows
+
+
+@pytest.mark.parametrize("bad", [range(6), range(2, 6)])
+def test_a_run_that_stays_nan_reports_a_nan_train_loss(tmp_path, bad):
+    losses, train_loss = _train(tmp_path, True, bad)
+    assert [math.isnan(x) for x in losses] == [i in bad for i in range(6)]
+    assert math.isnan(train_loss)
 
 
 def test_finite_runs_log_the_same(tmp_path):
-    assert _train(tmp_path / "a", True, -1) == _train(tmp_path / "b", False, -1)
+    assert _train(tmp_path / "a", True, ()) == _train(tmp_path / "b", False, ())
+
+
+def test_trainer_that_keeps_its_own_running_loss():
+    """TRL's IterativeSFTTrainer calls _maybe_log_save_evaluate() with no argument."""
+
+    class _Iterative:
+        def __init__(self):
+            self.state, self.tr_loss, self.lines = TrainerState(), torch.tensor(0.0), []
+            self._globalstep_last_logged = 0
+
+        def _maybe_log_save_evaluate(self):
+            self.lines.append(self.tr_loss.item())
+            self.tr_loss -= self.tr_loss
+            self._globalstep_last_logged = self.state.global_step
+
+    rl._wrap_nonfinite_loss_log(_Iterative)
+    trainer = _Iterative()
+    for loss in (1.0, float("nan"), 2.0):
+        trainer.state.global_step += 1
+        trainer.tr_loss += loss
+        trainer._maybe_log_save_evaluate()
+    assert trainer.lines[::2] == [1.0, 2.0] and math.isnan(trainer.lines[1])
 
 
 def test_generated_trainers_are_wrapped():
