@@ -532,9 +532,7 @@ def _fit_with_instruction_pins(
         continue_final_message
         and (trims_reply or kwargs.get("keeps_boundary"))
         and not kwargs.get("replay_only")
-        and truncation
-        and not truncation.get("fits")
-        and truncation["prompt_tokens_after"] > window - _reply_floor(window)
+        and _window_exhausted(truncation, window - _reply_floor(window) if trims_reply else window)
     ):
         return _fit_visible_replay(fitted, truncation, anchor_ids, kwargs["count_tokens"])
     return fitted, truncation
@@ -67422,7 +67420,7 @@ class LlamaCppBackend:
                     turn_record = _turn_record,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
-                    trims_reply = _length_continuations + _final_length_continuations > 0,
+                    trims_reply = _length_continuations > 0,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                     can_reset = _final_can_reset,
                     reserve_tokens = _conversation_recall_reserve(thread_id),
