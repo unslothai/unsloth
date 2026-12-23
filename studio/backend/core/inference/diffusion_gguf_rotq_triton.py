@@ -21,7 +21,7 @@ _BF16 = 0
 _FORMATS = {"Q2_K": (2, 84), "Q3_K": (3, 110), "Q4_K": (4, 144), "Q5_K": (5, 176), "Q6_K": (6, 210), "Q8_0": (8, 272)}
 # byte offsets of the fp16 block scales, for the check
 _SCALE_BYTES = {"Q2_K": (80, 82), "Q3_K": (108,), "Q4_K": (0, 2), "Q5_K": (0, 2), "Q6_K": (208,), "Q8_0": (0,)}
-_READY: dict = {}  # card index -> the format names whose kernel passed there
+_READY: dict = {}  # card index -> the (format name, row width) pairs whose kernel passed there
 
 
 @lru_cache(maxsize = 1)
@@ -141,30 +141,38 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         q_ptr,
         s_ptr,
         N,
-        NG: tl.constexpr,  # 256-groups per row
-        ROWS: tl.constexpr,  # rows per program
+        NG: tl.constexpr,  # 256-groups per row, any count
+        CG: tl.constexpr,  # groups per chunk, a power of two; a row's last chunk may be partly empty
+        ROWS: tl.constexpr,  # rows per program, a power of two
         PASSES: tl.constexpr,  # chunks per row: 1 keeps the whole rows in registers, else scale first, codes second
         TY: tl.constexpr,  # source format
         NB: tl.constexpr,  # bytes per group
     ):
-        CG: tl.constexpr = NG // PASSES
         SB: tl.constexpr = ROWS * CG
         pid = tl.program_id(0)
         t = tl.arange(0, SB)
         row = pid * ROWS + t // CG
-        live = row < N
+        part = t % CG
         amax = tl.zeros((ROWS,), tl.float32)
-        for c in tl.static_range(PASSES):
-            g = tl.where(live, row * NG + c * CG + t % CG, 0)
+        if PASSES == 1:
+            live = (row < N) & (part < NG)
+            g = tl.where(live, row * NG + part, 0)
             z = _rotated(p8, p16, p32, g, live, SB, TY, NB)
-            amax = tl.maximum(amax, tl.max(tl.reshape(tl.abs(z), (ROWS, CG * 256)), axis = 1))
+            amax = tl.max(tl.reshape(tl.abs(z), (ROWS, CG * 256)), axis = 1)
+        else:
+            for c in range(PASSES):
+                live = (row < N) & (c * CG + part < NG)
+                g = tl.where(live, row * NG + c * CG + part, 0)
+                z = _rotated(p8, p16, p32, g, live, SB, TY, NB)
+                amax = tl.maximum(amax, tl.max(tl.reshape(tl.abs(z), (ROWS, CG * 256)), axis = 1))
         s = tl.maximum(amax, 1e-12) * 0.007874015718698502
         inv = 1.0 / s
         if PASSES == 1:
             _store_codes(z, inv, q_ptr, g, live, SB, ROWS)
         else:
             for c in range(PASSES):
-                g = tl.where(live, row * NG + c * CG + t % CG, 0)
+                live = (row < N) & (c * CG + part < NG)
+                g = tl.where(live, row * NG + c * CG + part, 0)
                 z = _rotated(p8, p16, p32, g, live, SB, TY, NB)
                 _store_codes(z, inv, q_ptr, g, live, SB, ROWS)
         out = pid * ROWS + tl.arange(0, ROWS)
@@ -173,16 +181,18 @@ def _kernels() -> Optional[types.SimpleNamespace]:
     return types.SimpleNamespace(gguf_rotq_i8 = gguf_rotq_i8, triton = triton)
 
 
+# (groups in registers at a time, warps) by the most 256-groups a row may have; the last entry serves wider rows too
+_TILES = ((16, 16, 8), (128, 16, 8))
+
+
 def _plan(k: int) -> tuple:
-    """(rows per program, passes, warps) for rows of ``k`` values."""
+    """(groups per chunk, rows per program, passes, warps) for rows of ``k`` values, any multiple of 256."""
     groups = k // _GROUP
-    if groups <= 16:
-        return max(1, 16 // groups), 1, 8
-    # about 16 groups in registers at a time
-    passes = 1
-    while groups // passes > 16 and groups % (2 * passes) == 0:
-        passes *= 2
-    return 1, passes, 8
+    held, warps = next(((h, w) for most, h, w in _TILES if groups <= most), _TILES[-1][1:])
+    if groups > held:
+        return held, 1, -(-groups // held), warps
+    chunk = 1 << (groups - 1).bit_length()
+    return chunk, held // chunk, 1, warps
 
 
 def _arguments(raw: Any, fmt: int, nbytes: int, k: int, out: tuple) -> tuple:
@@ -190,12 +200,13 @@ def _arguments(raw: Any, fmt: int, nbytes: int, k: int, out: tuple) -> tuple:
 
     half = raw if fmt == _BF16 else raw.view(torch.float16)
     word = raw.view(torch.int32) if nbytes % 4 == 0 and fmt != _BF16 else half
-    rows, passes, warps = _plan(k)
+    chunk, rows, passes, warps = _plan(k)
     n = int(raw.shape[0])
     kern = _kernels()
     args = (raw, half, word, *out, n)
     options = dict(
         NG = k // _GROUP,
+        CG = chunk,
         ROWS = rows,
         PASSES = passes,
         TY = fmt,
@@ -228,20 +239,21 @@ def _format(quant_type: Any) -> Optional[str]:
 def convert(raw: Any, quant_type: Any) -> Optional[tuple]:
     """(int8 [out, in], fp32 [out]) of a packed [out, bytes] weight, or None: no kernel for it on this card."""
     name = _format(quant_type)
-    if name is None or name not in _READY.get(raw.device.index, ()) or not raw.is_contiguous():
+    if name is None or raw.dim() != 2 or not raw.is_contiguous():
         return None
     fmt, nbytes = _FORMATS[name]
     groups, rest = divmod(int(raw.shape[1]), nbytes)
-    if rest or raw.data_ptr() % 4:
+    k = groups * _GROUP
+    if rest or raw.data_ptr() % 4 or (name, k) not in _READY.get(raw.device.index, ()):
         return None
-    return _launch(raw, fmt, nbytes, groups * _GROUP)
+    return _launch(raw, fmt, nbytes, k)
 
 
 def convert_rows(x: Any) -> tuple:
     """(int8 [rows, k], fp32 [rows, 1]) of bf16 rows, as ``diffusion_native_w8a8_cuda._launch`` returns them."""
     from . import diffusion_native_w8a8_cuda as cuda_rotq
 
-    if "bf16" not in _READY.get(x.device.index, ()):
+    if ("bf16", int(x.shape[1])) not in _READY.get(x.device.index, ()):
         return cuda_rotq._launch(x, _GROUP)
     x = x if x.is_contiguous() else x.contiguous()
     codes, scale = _launch(x, _BF16, 2 * _GROUP, int(x.shape[1]))
@@ -298,7 +310,7 @@ def _matches(name: str, k: int, device: Any) -> bool:
 
 def prepare(linears: list, index: int) -> tuple:
     """Compile (several at a time, outside the GIL) and check the kernels these ``GGUFLinear`` weights need on card
-    ``index``; the format names that passed. A format that fails is unpacked first, as before."""
+    ``index``; the format names that passed at one width or more. A pair that fails is unpacked first, as before."""
     from concurrent.futures import ThreadPoolExecutor
 
     import torch
@@ -317,9 +329,11 @@ def prepare(linears: list, index: int) -> tuple:
         except Exception:  # noqa: BLE001 - no verdict: this load unpacks that format first
             return False
 
-    workers = max(1, min(8, os.cpu_count() or 1, len(jobs)))
-    with ThreadPoolExecutor(max_workers = workers, thread_name_prefix = "unsloth-gguf-rotq") as pool:
-        passed = dict(zip(jobs, pool.map(check, jobs)))
-    ready = {n for n, _ in jobs if all(ok for (m, _), ok in passed.items() if m == n)}
-    _READY[index] = frozenset(ready)
-    return tuple(sorted(ready - {"bf16"}))
+    jobs = [j for j in jobs if j not in _READY.get(index, ())]
+    if jobs:
+        workers = max(1, min(8, os.cpu_count() or 1, len(jobs)))
+        with ThreadPoolExecutor(max_workers = workers, thread_name_prefix = "unsloth-gguf-rotq") as pool:
+            passed = {job for job, ok in zip(jobs, pool.map(check, jobs)) if ok}
+        _READY[index] = frozenset(_READY.get(index, frozenset()) | passed)
+    ready = _READY.get(index, ())
+    return tuple(sorted({n for n, k in names if n and (n, k) in ready}))

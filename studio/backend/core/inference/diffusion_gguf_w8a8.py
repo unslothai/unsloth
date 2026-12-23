@@ -17,12 +17,12 @@ from typing import Any, Optional
 
 GGUF_W8A8_ENV = "UNSLOTH_DIFFUSION_GGUF_W8A8"
 SPEED_OPTIM = "gguf_int8_matmul"
-# Families whose rotated INT8 denoiser was measured against bf16 with every quantised Linear rotated (group 256).
+# Families that take it by default: the whole renders were measured against bf16. A caller may pass its own set.
 FAMILIES = frozenset({"ltx-2.5"})
 _GROUP = 256
 # Fewer rows than this cost as much in the conversions as the INT8 multiply saves.
 MIN_ROWS = 256
-_MARK = "_unsloth_gguf_w8a8"
+_MARK = "_unsloth_gguf_w8a8"  # the fewest input rows this Linear takes the INT8 multiply for (0 / absent: never)
 _KEEP = "_unsloth_gguf_w8a8_keep"  # another Linear reads this one's input next (Q / K / V)
 _GELU = "_unsloth_gguf_w8a8_gelu"  # set around one call: put the tanh GELU in the multiply; "done" once it is
 _STATE: dict = {"calls": 0, "shared": 0, "gelu": 0}
@@ -73,16 +73,20 @@ def install(
     target: Any,
     *,
     requested: Optional[str] = None,
+    families: Any = FAMILIES,
+    types: Any = None,
+    min_rows: int = MIN_ROWS,
     logger: Any = None,
 ) -> int:
-    """Marks the Linears to multiply in INT8 and returns their count (0: the load runs as before). Never raises."""
+    """Marks the Linears to multiply in INT8 and returns their count (0: the load runs as before). Never raises.
+    ``types``: GGUF type names to take (None: every block-quantised one). ``min_rows``: fewer input rows stay bf16."""
     name = getattr(family, "name", None)
-    if transformer is None or name not in FAMILIES:
+    if transformer is None or name not in families:
         return 0
     direct: tuple = ()
     try:
         why = _refusal(family, target, requested)
-        marked = 0 if why else mark(transformer, name)
+        marked = 0 if why else mark(transformer, name, types = types, min_rows = min_rows)
         if marked:
             from .diffusion_gguf_rotq_triton import prepare
             direct = prepare(_marked(transformer), _card_index(target))
@@ -103,39 +107,53 @@ def install(
 
 
 def _marked(transformer: Any) -> list:
-    return [m for m in transformer.modules() if getattr(m, _MARK, False)]
+    return [m for m in transformer.modules() if getattr(m, _MARK, 0)]
 
 
 def unmark(transformer: Any) -> None:
     for module in _marked(transformer):
-        setattr(module, _MARK, False)
+        setattr(module, _MARK, 0)
 
 
-def mark(transformer: Any, family: str) -> int:
+def mark(
+    transformer: Any,
+    family: str,
+    *,
+    types: Any = None,
+    min_rows: int = MIN_ROWS,
+) -> int:
+    """The Linears the family's rotated INT8 build quantises, where they are packed and the kernels take their shape."""
     from diffusers.quantizers.gguf.utils import GGUFLinear
 
     from . import diffusion_native_w8a8_cuda as cuda_rotq
     from .diffusion_transformer_quant import (
         DEFAULT_MIN_LINEAR_FEATURES,
         TQ_INT8,
+        convrot_fqns,
+        convrot_spec_for_scheme,
         exclude_tokens_for_scheme,
         make_filter_fn,
     )
 
+    group, suffixes = convrot_spec_for_scheme(TQ_INT8, family)
+    if group not in (0, _GROUP):
+        return 0
     wanted = make_filter_fn(
         DEFAULT_MIN_LINEAR_FEATURES, exclude_tokens_for_scheme(TQ_INT8, family)
     )
     count = 0
+    # a family without a table entry (LTX-2.5) has every quantised Linear rotated
+    listed = set(convrot_fqns(transformer, wanted, group, suffixes)) if group else None
     for fqn, module in transformer.named_modules():
         on = (
             isinstance(module, GGUFLinear)
-            and _packed(module)
-            and wanted(module, fqn)
+            and (wanted(module, fqn) if listed is None else fqn in listed)
+            and _packed(module, types)
             and cuda_rotq.shape_ok(module.in_features, _GROUP)
             and cuda_rotq.gemm_shape_ok(module.in_features, module.out_features)
         )
         if on:
-            setattr(module, _MARK, True)
+            setattr(module, _MARK, max(1, int(min_rows)))
             count += 1
     for module in transformer.modules():
         _mark_shared(module)
@@ -143,16 +161,16 @@ def mark(transformer: Any, family: str) -> int:
     return count
 
 
-def _packed(module: Any) -> bool:
+def _packed(module: Any, types: Any) -> bool:
     """Block-quantised weights only: a BF16 / F16 GGUF was picked for its precision."""
     name = getattr(getattr(module.weight, "quant_type", None), "name", "")
-    return name.startswith(("Q", "IQ", "TQ"))
+    return name in types if types is not None else name.startswith(("Q", "IQ", "TQ"))
 
 
 def _mark_shared(attn: Any) -> None:
     """Q, K and V of one attention read one tensor: all but the last one called keep its INT8 rows for the next."""
     qkv = [getattr(attn, n, None) for n in ("to_q", "to_k", "to_v")]
-    if not all(getattr(m, _MARK, False) for m in qkv):
+    if not all(getattr(m, _MARK, 0) for m in qkv):
         return
     # the perturbed-attention processors call V first, K last
     last = 1 if "Perturbed" in type(getattr(attn, "processor", None)).__name__ else 2
@@ -169,7 +187,7 @@ def _gelu_class() -> Any:
 
         def forward(self, hidden_states: Any) -> Any:
             proj = self.proj
-            if not getattr(proj, _MARK, False):
+            if not getattr(proj, _MARK, 0):
                 return super().forward(hidden_states)
             setattr(proj, _GELU, True)
             try:
@@ -187,7 +205,7 @@ def _fold_gelu(module: Any) -> None:
     if (
         type(module) is cls.__base__
         and module.approximate == "tanh"
-        and getattr(module.proj, _MARK, False)
+        and getattr(module.proj, _MARK, 0)
     ):
         module.__class__ = cls
 
@@ -203,7 +221,8 @@ def _card_ready(device: Any, shape: tuple) -> bool:
 
 
 def takes(module: Any, inputs: Any) -> bool:
-    if not getattr(module, _MARK, False):
+    least = getattr(module, _MARK, 0)
+    if not least:
         return False
     import torch
 
@@ -214,7 +233,7 @@ def takes(module: Any, inputs: Any) -> bool:
     # raw launches carry no autograd edge, no autocast dtype, and tracers miss them
     return not (
         inputs.dtype != torch.bfloat16
-        or rows < MIN_ROWS
+        or rows < least
         or (torch.is_grad_enabled() and inputs.requires_grad)
         or _autocast_on(inputs)
         or cuda_rotq.eager_traced()

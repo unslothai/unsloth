@@ -73,7 +73,7 @@ def test_the_forward_equals_the_int8_linear_of_the_unpacked_weight(w8, bias):
     with torch.no_grad():
         stock = lin(x)
         assert w8.call_count() == 0
-        setattr(lin, w8._MARK, True)
+        setattr(lin, w8._MARK, w8.MIN_ROWS)
         out = lin(x)
     assert w8.call_count() == 1
     wq, ws = reference(dense, 256)
@@ -86,7 +86,7 @@ def test_the_forward_equals_the_int8_linear_of_the_unpacked_weight(w8, bias):
 
 def test_calls_the_kernels_cannot_take_keep_the_bf16_multiply(w8, monkeypatch):
     lin, dense = _packed(1024, 512)
-    setattr(lin, w8._MARK, True)
+    setattr(lin, w8._MARK, w8.MIN_ROWS)
     short = _x(w8.MIN_ROWS - 1, 512)
     with torch.no_grad():
         want = torch.nn.functional.linear(short, dense, lin.bias.to(torch.bfloat16))
@@ -128,6 +128,9 @@ def test_the_real_ltx25_denoiser_marks_the_480_linears_of_the_hosted_int8_file(w
         gguf_utils._replace_with_gguf_linear(
             dit, torch.bfloat16, {f"{n}.weight": packed for n in linears}
         )
+    for module in dit.modules():  # what the load then stores
+        if isinstance(module, gguf_utils.GGUFLinear):
+            module.weight = gguf_utils.GGUFParameter(torch.empty(1), quant_type = T.Q4_K)
     assert w8.mark(dit, "ltx-2.5") == 480
     names = {n.split(".", 2)[2] for n, m in dit.named_modules() if getattr(m, w8._MARK, False)}
     qkvo = ("to_q", "to_k", "to_v", "to_out.0")
@@ -152,7 +155,7 @@ def _attention(processor = "LTX2AudioVideoAttnProcessor"):
 def test_q_k_v_round_one_input_once_and_let_it_go(w8, processor, order):
     attn = _attention(processor)
     for name in order:
-        setattr(getattr(attn, name), w8._MARK, True)
+        setattr(getattr(attn, name), w8._MARK, w8.MIN_ROWS)
     x, other = _x(1100, 512), _x(1100, 512) * 2
     with torch.no_grad():
         alone = [getattr(attn, n)(x) for n in order]
@@ -177,7 +180,7 @@ def test_the_gelu_moves_into_the_multiply_only_when_the_card_does_it(w8, monkeyp
     def layer(approximate = "tanh"):
         act = GELU(8, 8, approximate = approximate)
         act.proj = _packed(1024, 512)[0]
-        setattr(act.proj, w8._MARK, True)
+        setattr(act.proj, w8._MARK, w8.MIN_ROWS)
         return act
 
     act, x = layer(), _x(1100, 512)
@@ -276,7 +279,7 @@ libdevice.rint = lambda x: tl.floor(x + 0.5)
 from core.inference import diffusion_gguf_rotq_triton as rq
 torch.cuda.device = lambda *_a: __import__("contextlib").nullcontext()
 for name in ("bf16", *rq._FORMATS):
-    for k in (512, 8192):
+    for k in (512, 3840, 8192, 12032):
         assert rq._matches(name, k, torch.device("cpu")), (name, k)
 print("ALL MATCH")
 """
@@ -296,6 +299,25 @@ def test_the_kernel_equals_the_rotation_of_the_unpacked_weight_in_every_format()
         [sys.executable, "-c", _INTERPRETED], env = env, capture_output = True, text = True, timeout = 600
     )
     assert "ALL MATCH" in run.stdout, run.stderr[-3000:]
+
+
+def test_other_families_take_their_own_table_types_and_rows(w8, monkeypatch):
+    """Nothing here belongs to LTX-2.5: a caller names the family, the GGUF types and the row floor."""
+    from core.inference import diffusion_transformer_quant as tq
+
+    monkeypatch.setitem(tq._INT8_FAMILY_CONVROT, "some-image", (256, ("to_q", "to_out")))
+    dit = torch.nn.Module()
+    dit.blocks = torch.nn.ModuleList([torch.nn.Module()])
+    for name in ("to_q", "to_out", "proj"):
+        dit.blocks[0].add_module(name, _packed(512, 512)[0])
+    assert w8.mark(dit, "some-image", types = ("Q4_K",)) == 0
+    assert w8.mark(dit, "some-image", types = ("Q8_0",), min_rows = 40) == 2
+    assert not getattr(dit.blocks[0].proj, w8._MARK, 0)  # not rotated in that family's INT8 build
+    with torch.no_grad():
+        dit.blocks[0].to_out(_x(39, 512))
+        assert w8.call_count() == 0
+        dit.blocks[0].to_out(_x(40, 512))
+    assert w8.call_count() == 1
 
 
 def _install(w8, monkeypatch, *, cap = (8, 6), requested = None, ready = True, dit = None, **target):
