@@ -5234,6 +5234,7 @@ def _segments_supported(attn, mask, window, dtype):
     device = mask.device
     if forced == "0" or not mask.is_cuda or is_rocm_torch(torch):
         return False
+    # sm8x / sm12x: masked head_dim 256 runs the slow memory-efficient kernel; sm90 / sm100 may use cuDNN, untimed.
     if forced != "1" and torch.cuda.get_device_capability(device)[0] not in (8, 12):
         return False
     try:
