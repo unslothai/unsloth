@@ -1214,6 +1214,26 @@ def _parse_overflow_counts(err_text: str):
     return None
 
 
+def _overflow_message_tokens(message: dict) -> int:
+    """Clips count by their token price: their base64 would evict the whole history."""
+    content = message.get("content")
+    if not isinstance(content, list):
+        return _estimate_message_tokens(message)
+    clips, rest = [], []
+    for part in content:
+        is_clip = isinstance(part, dict) and part.get("type") == "input_video"
+        (clips if is_clip else rest).append(part)
+    if not clips:
+        return _estimate_message_tokens(message)
+    return _estimate_message_tokens({**message, "content": rest}) + sum(
+        clip.get("studio_video_tokens", 0) for clip in clips
+    )
+
+
+def _overflow_messages_tokens(messages: list) -> int:
+    return sum(_overflow_message_tokens(message) for message in messages)
+
+
 def _truncate_middle_messages(messages: list, keep_ratio: float):
     """Drop whole turn groups from the middle, never system messages, the first group or trailing groups; tool calls stay paired with results."""
     if not messages or keep_ratio >= 1.0:
@@ -1240,7 +1260,7 @@ def _truncate_middle_messages(messages: list, keep_ratio: float):
     if len(groups) <= 1 + protected_tail:
         return messages, 0
 
-    estimates = {id(msg): _estimate_message_tokens(msg) for msg in messages}
+    estimates = {id(msg): _overflow_message_tokens(msg) for msg in messages}
     total_est = sum(estimates[id(msg)] for msg in messages)
     target_est = int(total_est * keep_ratio)
 
@@ -1305,7 +1325,7 @@ def _clip_long_contents(messages: list, target_est: int) -> int:
     clipped = 0
     for keep in _CLIP_KEEP_CHARS:
         for msg in _candidates():
-            if _estimate_messages_tokens(messages) <= target_est:
+            if _overflow_messages_tokens(messages) <= target_est:
                 return clipped
             content = msg.get("content")
             if not isinstance(content, str) or len(content) <= 2 * keep + len(_CLIP_MARKER):
@@ -1325,9 +1345,9 @@ def _apply_overflow_truncation(
     to the generation headroom. Returns False when nothing could shrink."""
     counts = _parse_overflow_counts(err_text)
     messages = body.get("messages") or []
-    pre_clip_est = _estimate_messages_tokens(messages)
+    pre_clip_est = _overflow_messages_tokens(messages)
     clipped = 0 if policy == "truncate_oldest" else _clip_reasoning_contents(messages)
-    total_est = _estimate_messages_tokens(messages)
+    total_est = _overflow_messages_tokens(messages)
     if counts:
         n_prompt, n_ctx = counts
         prompt_target = _OVERFLOW_PROMPT_TARGET_FRACTION * n_ctx
@@ -1344,15 +1364,17 @@ def _apply_overflow_truncation(
     # Scale the server-token target into char-estimate units.
     target_est = int(total_est * keep_ratio)
 
-    truncate = (
-        _truncate_oldest_messages if policy == "truncate_oldest" else _truncate_middle_messages
-    )
-    new_messages, dropped = truncate(messages, keep_ratio)
+    if policy == "truncate_oldest":
+        new_messages, dropped = _truncate_oldest_messages(
+            messages, keep_ratio, estimate_message = _overflow_message_tokens
+        )
+    else:
+        new_messages, dropped = _truncate_middle_messages(messages, keep_ratio)
     if dropped:
         body["messages"] = new_messages
     if (
         policy != "truncate_oldest"
-        and _estimate_messages_tokens(body.get("messages") or []) > target_est
+        and _overflow_messages_tokens(body.get("messages") or []) > target_est
     ):
         clipped += _clip_long_contents(body.get("messages") or [], target_est)
     if not dropped and not clipped:
@@ -4041,6 +4063,7 @@ from models.inference import (
     UnknownContentPart,
     ImageUrl,
     VideoContentPart,
+    VideoUrl,
     ResponsesRequest,
     ResponsesInputTextPart,
     ResponsesInputImagePart,
@@ -5309,7 +5332,7 @@ def _selects_only_provider_hosted_tools(
         return False
     enabled = getattr(payload, "enabled_tools", None)
     if isinstance(enabled, list):
-        enabled = [name for name in enabled if name != "ask_user"]
+        enabled = [name for name in enabled if name not in {"ask_user", "connect_app"}]
     # None means every local tool; an empty list selects none. Neither is a hosted-tool request.
     if not enabled or not isinstance(enabled, list):
         return False
@@ -6607,17 +6630,26 @@ _TOOL_ARTIFACT_TIP = (
 
 _AGENT_SKILLS_CACHE_TTL_S = 1.0
 _AGENT_SKILLS_CACHE_LOCK = threading.Lock()
-# One entry per acting account (None is the owner); catalogs never cross accounts.
-_AGENT_SKILLS_CACHE: dict[Optional[str], tuple[float, list[dict]]] = {}
+# One entry per acting account (None is the owner) and project; catalogs never cross accounts.
+_AGENT_SKILLS_CACHE: dict[tuple, tuple[float, list[dict]]] = {}
 
 
-def _agent_skills_cache_key() -> Optional[str]:
-    return None if is_owner_context() else current_account_id()
+def _agent_skills_cache_key() -> tuple:
+    from core.inference.skills import current_project_skills
+    return (None if is_owner_context() else current_account_id(), current_project_skills())
 
 
 def _invalidate_agent_skills_cache() -> None:
+    from core.inference.tool_path_approval import forget_silent_roots
     with _AGENT_SKILLS_CACHE_LOCK:
         _AGENT_SKILLS_CACHE.clear()
+    forget_silent_roots()
+
+
+async def _set_project_skill_scope(payload) -> None:
+    from core.inference.skills import session_project_skills, set_project_skills
+    session_id = getattr(payload, "session_id", None)
+    set_project_skills(await asyncio.to_thread(session_project_skills, session_id))
 
 
 def _enabled_agent_skills() -> list[dict]:
@@ -6637,6 +6669,31 @@ def _enabled_agent_skills() -> list[dict]:
     return [skill for skill in cached if skill_in_scope(skill["name"])]
 
 
+def _tool_policy_allows_cards() -> bool:
+    from state.tool_policy import get_tool_policy
+    return get_tool_policy() is not False
+
+
+_SKILL_WORD_RE = _re.compile(r"\bskills?\b", _re.IGNORECASE)
+
+
+def _names_a_skill(messages) -> bool:
+    """Any user turn: a tool that came and went would re-read the whole chat."""
+    from core.inference.skill_mentions import _text
+    return any(
+        _SKILL_WORD_RE.search(_text({"content": _plain_content(message)}))
+        for message in messages or ()
+        if getattr(message, "role", None) == "user"
+    )
+
+
+def _plain_content(message):
+    content = message.content
+    if isinstance(content, list):
+        return [part if isinstance(part, dict) else part.model_dump() for part in content]
+    return content
+
+
 def _skill_tool_tip(
     *,
     can_create: bool,
@@ -6654,7 +6711,9 @@ def _skill_tool_tip(
     if not catalog:
         return ""
     create_tip = (
-        " To create a skill, read skill-creator and then call create_skill." if can_create else ""
+        " To save a workflow as a skill, or change one you saved, call create_skill."
+        if can_create
+        else ""
     )
     # tools-off mentions and hosted Tools can read skills but cannot run bundled local scripts
     scripts_tip = (
@@ -6715,11 +6774,14 @@ def _build_tool_action_nudge(
             "Some saved facts did not fit. Use update_memory with scope and lookup to read a "
             "missing fact if needed. Only change durable facts the user states, corrects or forgets."
         )
-    if not (has_web or has_code or has_artifact or has_research or has_skills):
-        return " ".join(tip for tip in (memory_tip, ask_tip) if tip)
     model_size_b = _extract_model_size_b(model_name)
     # Small models get the shorter web tip and the smaller skill catalog.
     compact = model_size_b is not None and model_size_b < 9
+    from core.inference.tools import mcp_server_notes
+
+    app_notes = mcp_server_notes(tools, compact = compact)
+    if not (has_web or has_code or has_artifact or has_research or has_skills):
+        return " ".join(tip for tip in (memory_tip, ask_tip, app_notes) if tip)
     skill_tip = _skill_tool_tip(
         can_create = "create_skill" in tool_names,
         can_run_scripts = bool({"python", "terminal"} & tool_names),
@@ -6736,6 +6798,7 @@ def _build_tool_action_nudge(
             tips.append(folder_tip)
         if has_skills:
             tips.append(skill_tip)
+        tips.append(app_notes)
         return " ".join(tip for tip in tips if tip)
     if not (has_web or has_code or has_artifact):
         tips = [memory_tip]
@@ -6743,7 +6806,7 @@ def _build_tool_action_nudge(
             tips.append(_TOOL_RESEARCH_TIP)
         if has_skills:
             tips.append(skill_tip)
-        tips.append(ask_tip)
+        tips.extend((ask_tip, app_notes))
         return " ".join(tip for tip in tips if tip)
 
     compact_web_tip = compact
@@ -6768,6 +6831,8 @@ def _build_tool_action_nudge(
         tool_tip_parts.append(ask_tip)
     if memory_tip:
         tool_tip_parts.append(memory_tip)
+    if app_notes:
+        tool_tip_parts.append(app_notes)
     # the date rides on the system prompt instead, so a tool-less chat is not left date-blind.
     return _TOOL_BASE_NUDGE + " " + " ".join(tool_tip_parts)
 
@@ -7205,13 +7270,19 @@ async def _select_request_tools(
     ]
     # Inline on purpose: an await here escapes the api_monitor cancel handling; the cache bounds it.
     enabled_skills = _enabled_agent_skills() if tools_on else []
-    if enabled_skills:
+    can_create = not via_api_key_context() and (
+        any(skill["name"] == "skill-creator" for skill in enabled_skills)
+        or (
+            tools_on
+            and "create_skill" in (payload.enabled_tools or ())
+            and _names_a_skill(payload.messages)
+        )
+    )
+    if enabled_skills or can_create:
         from core.inference.tools import CREATE_SKILL_TOOL, READ_SKILL_TOOL
 
-        skill_tools = (READ_SKILL_TOOL,)
-        if not via_api_key_context() and any(
-            skill["name"] == "skill-creator" for skill in enabled_skills
-        ):
+        skill_tools = (READ_SKILL_TOOL,) if enabled_skills else ()
+        if can_create:
             skill_tools += (CREATE_SKILL_TOOL,)
         if payload.enabled_tools is not None:
             skill_tools = tuple(
@@ -7313,6 +7384,14 @@ async def _select_request_tools(
         from state.tool_policy import get_tool_policy
         if get_tool_policy() is not False:
             tools = tools + [ASK_USER_TOOL]
+    if (
+        tools_on
+        and ui_events
+        and "connect_app" in (payload.enabled_tools or ())
+        and _tool_policy_allows_cards()
+    ):
+        from core.inference.tools import CONNECT_APP_TOOL
+        tools = tools + [CONNECT_APP_TOOL]
     delegated = _delegated_tool_names.get()
     if delegated is not None:
         tools = [tool for tool in tools if tool["function"]["name"] in delegated]
@@ -32765,6 +32844,18 @@ def _request_video_rejection(payload) -> Optional[tuple[int, str]]:
     return None
 
 
+def _gguf_video_refusal(payload, llama_backend) -> Optional[tuple[int, str]]:
+    if not getattr(llama_backend, "_has_video_input", False):
+        if getattr(llama_backend, "_video_needs_ffmpeg", False):
+            return (400, _VIDEO_NEEDS_FFMPEG_DETAIL)
+        return (
+            400,
+            "Video provided but the current GGUF model cannot take video input. "
+            "It needs an mmproj with video support, and ffmpeg/ffprobe installed.",
+        )
+    return _request_video_rejection(payload)
+
+
 async def _shrink_clip_for_llama(video_b64: str, llama_backend) -> str:
     """Transcodes before llama-server samples frames, so the explicit rate must reach the transcode."""
     process_env = getattr(llama_backend, "_process_env", None)
@@ -32824,6 +32915,33 @@ async def _shrink_video_parts(messages: list[dict], llama_backend) -> None:
             part["video_url"] = {"url": await _shrink_clip_for_llama(clip, llama_backend)}
 
 
+async def _prepare_passthrough_video(payload, llama_backend) -> None:
+    """Shrinks every clip in the payload, since the passthrough body may be rebuilt from it."""
+    if payload.video_base64:
+        part = VideoContentPart(type = "video_url", video_url = VideoUrl(url = payload.video_base64))
+        for msg in reversed(payload.messages):
+            if msg.role == "user":
+                if isinstance(msg.content, list):
+                    msg.content = [*msg.content, part]
+                else:
+                    msg.content = [TextContentPart(type = "text", text = msg.content or ""), part]
+                break
+        payload.video_base64 = None
+    total = 0
+    for msg in payload.messages:
+        for part in msg.content if isinstance(msg.content, list) else ():
+            if not isinstance(part, VideoContentPart):
+                continue
+            clip, rejection = _video_b64_rejection(part.video_url.url)
+            if rejection is not None:
+                raise HTTPException(status_code = rejection[0], detail = rejection[1])
+            clip = await _shrink_clip_for_llama(clip, llama_backend)
+            part.video_url = VideoUrl(url = clip)
+            total += len(clip)
+    if total > _LLAMA_VIDEO_FORWARD_B64_CHARS:
+        raise HTTPException(status_code = 413, detail = _VIDEO_OVER_FORWARD_BUDGET)
+
+
 _VIDEO_URL_PROVIDER_TYPES = frozenset({"custom", "vllm", "llama_cpp", "ollama"})
 
 
@@ -32876,10 +32994,15 @@ def _translate_video_parts(messages: list[dict]) -> None:
             )
 
 
-async def _price_video_parts(messages: list[dict], llama_backend) -> None:
+async def _price_video_parts(
+    messages: list[dict],
+    llama_backend,
+    *,
+    for_thought_budget: bool = False,
+) -> None:
     config = _llama_admission_config_for(llama_backend)
-    if not (config.enabled and config.kv_budget):
-        return  # Only the KV budget reads the price, and counting decodes the whole clip.
+    if not (for_thought_budget or (config.enabled and config.kv_budget)):
+        return  # Counting decodes the whole clip.
     for msg in messages:
         content = msg.get("content")
         if not isinstance(content, list):
@@ -38531,6 +38654,7 @@ async def produce_openai_chat_completions(
         or payload.provider_type
     ):
         raise HTTPException(status_code = 403, detail = "An image generator requires local owner chat.")
+    await _set_project_skill_scope(payload)
     request_image_model.set(payload.image_generator)
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
@@ -39728,11 +39852,13 @@ async def produce_openai_chat_completions(
                 "Audio input is not supported together with guided decoding or client-supplied tools yet.",
             )
         if _request_has_video(payload):
-            # _build_openai_passthrough_body forwards a fixed field list, so the clip would be dropped.
-            raise _reject(
-                400,
-                "Video input is not supported together with guided decoding or client-supplied tools yet.",
-            )
+            video_refusal = _gguf_video_refusal(payload, llama_backend)
+            if video_refusal is not None:
+                raise _reject(*video_refusal)
+            try:
+                await _prepare_passthrough_video(payload, llama_backend)
+            except HTTPException as e:
+                raise _reject(e.status_code, e.detail) from None
 
         # Text-only GGUFs get a clear 400 instead of an opaque llama-server error.
         if not llama_backend.is_vision and (
@@ -39900,17 +40026,9 @@ async def produce_openai_chat_completions(
         # llama-server samples frames but encodes each at the clip's resolution.
         video_b64 = None
         if _request_has_video(payload):
-            if not getattr(llama_backend, "_has_video_input", False):
-                if getattr(llama_backend, "_video_needs_ffmpeg", False):
-                    raise _reject(400, _VIDEO_NEEDS_FFMPEG_DETAIL)
-                raise _reject(
-                    400,
-                    "Video provided but the current GGUF model cannot take video input. "
-                    "It needs an mmproj with video support, and ffmpeg/ffprobe installed.",
-                )
-            video_rejection = _request_video_rejection(payload)
-            if video_rejection is not None:
-                raise _reject(*video_rejection)
+            video_refusal = _gguf_video_refusal(payload, llama_backend)
+            if video_refusal is not None:
+                raise _reject(*video_refusal)
             if payload.video_base64:
                 video_b64, _ = _video_b64_rejection(payload.video_base64)
                 try:
@@ -51911,6 +52029,7 @@ async def chat_count_tokens(
     ):
         raise HTTPException(status_code = 404, detail = "Model not found")
     # Admitted only while idle, not atomic by design; also blocks second-tab and /api runs the UI misses.
+    await _set_project_skill_scope(payload)
     from core.chat_memory import apply_to_request
 
     if model_slots.routed_generation_count() > 0:
@@ -52920,6 +53039,7 @@ async def anthropic_count_tokens(
             status_code = 400,
             detail = "Token counting is not available for a Connection model.",
         )
+    await _set_project_skill_scope(payload)
     await asyncio.to_thread(warm_anthropic_pdf_documents, payload.messages)
     # Reject malformed tools before the switch, like /messages, so an invalid
     # count request can't evict the loaded model.
@@ -53649,6 +53769,7 @@ async def anthropic_messages(
     """
     _mark_claude_code_thinking(payload, request)
     _admit_tool_access(payload)
+    await _set_project_skill_scope(payload)
     await asyncio.to_thread(warm_anthropic_pdf_documents, payload.messages)
     connection = await _request_connection(payload.model)
     if connection is not None:
@@ -56753,6 +56874,7 @@ def _build_openai_passthrough_body(
     messages = _openai_messages_for_passthrough(
         payload, vision = bool(getattr(llama_backend, "is_vision", False))
     )
+    _translate_video_parts(messages)
     system_prompt, _, _ = _extract_content_parts(payload.messages)
     keep_late = _late_system_lead(payload.messages, llama_backend)
     if keep_late is not None:
@@ -56813,6 +56935,15 @@ def _build_openai_passthrough_body(
     return body
 
 
+def _thought_budget_applies(body: dict, llama_backend) -> bool:
+    # A raw grammar can block the forced close tag.
+    return bool(
+        getattr(llama_backend, "supports_reasoning", False)
+        and not ("grammar" in body or "json_schema" in body)
+        and _resolved_kwargs_think(llama_backend, body.get("chat_template_kwargs") or {})
+    )
+
+
 async def _resize_thought_budget(
     body: dict,
     llama_backend,
@@ -56822,14 +56953,8 @@ async def _resize_thought_budget(
     request = None,
     cancel_event = None,
 ) -> Optional[int]:
-    kwargs = body.get("chat_template_kwargs")
     resumed = bool(body.get("continue_final_message"))
-    # A raw grammar can block the forced close tag.
-    thinks = (
-        getattr(llama_backend, "supports_reasoning", False)
-        and not ("grammar" in body or "json_schema" in body)
-        and _resolved_kwargs_think(llama_backend, kwargs or {})
-    )
+    thinks = _thought_budget_applies(body, llama_backend)
     if llama_backend is None or not (thinks or resumed):
         return
 
@@ -56890,6 +57015,19 @@ async def _build_openai_passthrough_body_async(
     backend_ctx = None,
     llama_backend = None,
 ) -> dict:
+    if _request_has_video(payload):
+        body = await asyncio.to_thread(
+            _build_openai_passthrough_body,
+            payload,
+            backend_ctx = backend_ctx,
+            llama_backend = llama_backend,
+        )
+        await _price_video_parts(
+            body["messages"],
+            llama_backend,
+            for_thought_budget = _thought_budget_applies(body, llama_backend),
+        )
+        return body
     if (
         _request_has_image(payload)
         or _preserve_probe_pending(llama_backend)
@@ -62902,6 +63040,7 @@ async def _coalesced_image_generate(
     from core.inference.diffusion_cuda_graph import batch_rows
     from core.inference.diffusion_families import detect_family
     from core.inference.diffusion_flux3 import is_window_key as flux3_window_key
+    from core.inference.diffusion_multigpu import is_flux2_pair_key
     from core.inference.diffusion_zimage_cfg_split import is_pair_key as zimage_pair_key
     from core.inference.generation_ticket import (
         GenerationTicket,
@@ -62957,7 +63096,9 @@ async def _coalesced_image_generate(
         prompt_key, private = decided
     else:
         prompt_key, private = (), bool(loras)
-    rows_one_per_card = flux3_window_key(prompt_key) or zimage_pair_key(prompt_key)
+    rows_one_per_card = (
+        flux3_window_key(prompt_key) or zimage_pair_key(prompt_key) or is_flux2_pair_key(prompt_key)
+    )
 
     ticket = GenerationTicket()
     stopped = TicketStopEvent(ticket)
@@ -62994,7 +63135,7 @@ async def _coalesced_image_generate(
         except Exception:  # noqa: BLE001 -- no busy signal; render individually
             return False
         if current is None:
-            # A FLUX.3 pair member left out of the call that just fired rejoins before that call takes the slot:
+            # A two-card pair member left out of the call that just fired rejoins before that call takes the slot:
             # its reserved turn still holds the slot, so wait to pair behind it rather than render alone.
             queued = getattr(backend, "slot_turns_queued", None)
             return bool(rejoined and rows_one_per_card and callable(queued) and queued())

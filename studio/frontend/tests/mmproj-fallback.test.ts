@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { registerBundlerResolver } from "./helpers/kit.ts";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
@@ -109,8 +109,9 @@ test("attachment and send gates forward projector fallback state", () => {
     "useChatRuntimeStore.setState({",
     "activeNativePathToken: null,",
   );
+  assert.match(compareLoadState, /\.\.\.loadedModelState\(resp\),/);
   assert.match(
-    compareLoadState,
+    readSrc("features/chat/lib/apply-inference-status-to-store.ts"),
     /mmprojFallbackReason:\s*resp\.mmproj_fallback_reason\s*\?\?\s*null/,
   );
 

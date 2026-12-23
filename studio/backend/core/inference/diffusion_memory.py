@@ -2510,10 +2510,12 @@ def torchao_offload_plan(
     torchao_version: Any = _UNSET,
     reclaimable_host_mib: int = 0,
     streamed_mib: Optional[int] = None,
+    staged: bool = False,
 ) -> Optional[Any]:
     """Placement a torchao ``scheme`` denoiser survives under ``plan``, or None (sequential offload: never measured).
     ``reclaimable_host_mib``: host RAM the outgoing pipeline frees before this one pins. ``streamed_mib``: what of the
-    denoiser streams (``streamed_denoiser_mib``), so a host too small to pin it whole pins that part only."""
+    denoiser streams (``streamed_denoiser_mib``), so a host too small to pin it whole pins that part only. ``staged``:
+    the caller also takes a stream with no up-front pin where ``torchao_stream_staged`` runs one (WSL2)."""
     if plan_keeps_transformer_resident(plan):
         return plan
     policy = getattr(plan, "offload_policy", OFFLOAD_NONE)
@@ -2525,13 +2527,35 @@ def torchao_offload_plan(
     whole_pin = streams and _torchao_stream_pinnable(plan, reclaimable_host_mib)
     if streams and not whole_pin and _streamed_part_pinnable(streamed_mib, reclaimable_host_mib):
         return _partial_pin_plan(plan if policy != OFFLOAD_MODEL else torchao_streaming_plan(plan))
-    if not whole_pin:
+    if not whole_pin and not (
+        streams and staged and _torchao_stream_stageable(plan, reclaimable_host_mib)
+    ):
         # low_vram streams by default; a scheme that cannot stream keeps the whole-module tier it had before.
         whole = _low_vram_whole_module(plan)
         return whole if whole is not None and _model_offload_fits_quantised(whole) else None
     if policy != OFFLOAD_MODEL:
         return plan
     return torchao_streaming_plan(plan)
+
+
+# "0": a torchao denoiser streams only from an up-front pinned copy, on WSL2 too.
+STAGED_TORCHAO_STREAM_ENV = "UNSLOTH_DIFFUSION_STAGED_TORCHAO_STREAM"
+
+
+def torchao_stream_staged() -> bool:
+    """Whether torchao denoiser blocks may stream from pageable host memory: the block prefetcher copies each one
+    through its bounded pinned window (``GroupPrefetcher._bound_staging``), as it does for the bf16 blocks loaded
+    otherwise, which are twice the bytes. Only on WSL2 with an NVIDIA card, for what it does not let Studio pin."""
+    if (
+        _env_off(STAGED_TORCHAO_STREAM_ENV)
+        or _env_off(GROUP_OFFLOAD_PIN_ENV)
+        or not _streaming_prefetch_enabled()
+        or not host_pinning_allowed()
+    ):
+        return False
+    from .diffusion_offload_prefetch import async_prefetch_enabled
+
+    return async_prefetch_enabled() and _is_wsl2_nvidia()
 
 
 def _torchao_stream_pinnable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
@@ -2549,6 +2573,19 @@ def _torchao_stream_pinnable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
     except Exception:  # noqa: BLE001 - an unsized plan cannot prove the pin fits
         return False
     budget = _pin_budget_mib()
+    return budget is not None and 0 <= denoiser <= budget + max(0, int(reclaimable_host_mib))
+
+
+def _torchao_stream_stageable(plan: Any, reclaimable_host_mib: int = 0) -> bool:
+    """``torchao_stream_staged``, and the pageable host copy fits the same share of free host RAM a pin has to fit."""
+    if not torchao_stream_staged():
+        return False
+    try:
+        est = plan.estimates
+        denoiser = int(est["model_dense_mib"]) - int(est["companion_dense_mib"])
+    except Exception:  # noqa: BLE001 - an unsized plan cannot prove the copy fits
+        return False
+    budget = _pin_budget_mib(pageable = True)
     return budget is not None and 0 <= denoiser <= budget + max(0, int(reclaimable_host_mib))
 
 
@@ -2603,12 +2640,14 @@ def streamed_denoiser_mib(
 
 def _partial_denoiser_pin_supported(device: Any = None) -> bool:
     """Linux only (``_fast_pin_supported``): there the resident blocks' host copy is the checkpoint's file mapping,
-    which the kernel drops under pressure; elsewhere it would be a second copy in RAM."""
+    which the kernel drops under pressure; elsewhere it would be a second copy in RAM. Not WSL2: what it cannot pin
+    streams pageable (``torchao_stream_staged``)."""
     return (
         not _env_off(PARTIAL_DENOISER_PIN_ENV)
         and not _env_off(LATE_DENOISER_PIN_ENV)
         and not _env_off(PARTIAL_ENCODER_PIN_ENV)
         and not (os.environ.get(GROUP_OFFLOAD_PIN_ENV) or "").strip()
+        and not _is_wsl2()
         and _fast_pin_supported(device)
     )
 
@@ -2719,6 +2758,7 @@ def torchao_survives_plan(
     torchao_version: Any = _UNSET,
     reclaimable_host_mib: int = 0,
     streamed_mib: Optional[int] = None,
+    staged: bool = False,
 ) -> bool:
     return (
         torchao_offload_plan(
@@ -2727,6 +2767,7 @@ def torchao_survives_plan(
             torchao_version = torchao_version,
             reclaimable_host_mib = reclaimable_host_mib,
             streamed_mib = streamed_mib,
+            staged = staged,
         )
         is not None
     )
@@ -2773,9 +2814,11 @@ def _torchao_group_offload_kwargs(
     module: Any,
     kwargs: dict[str, Any],
     pinned_mib: Optional[list] = None,
+    pin_later: bool = False,
 ) -> dict[str, Any]:
     """Group-offload kwargs a torchao ``module`` survives. Frozen first (swap_tensors on a requires_grad torchao weight
-    hits an unimplemented ``aten.view``); the stream needs an up-front pin within ``pinned_mib``, a shared running total."""
+    hits an unimplemented ``aten.view``); the stream needs an up-front pin within ``pinned_mib``, a shared running total,
+    or ``torchao_stream_staged``. ``pin_later``: the caller pins the groups that move once it knows them."""
     classes = _torchao_weight_classes(module)
     if not classes:
         return kwargs
@@ -2792,6 +2835,8 @@ def _torchao_group_offload_kwargs(
         forced = str(os.environ.get(GROUP_OFFLOAD_PIN_ENV, "")).strip().lower()
         if forced in ("1", "on", "true", "yes"):
             return {**kwargs, "low_cpu_mem_usage": False}
+        if pin_later:
+            return kwargs
         budget = (
             None
             if forced in ("0", "off", "false", "no") or _pinned_memory_capped()
@@ -2803,6 +2848,13 @@ def _torchao_group_offload_kwargs(
             if pinned_mib is not None:
                 pinned_mib[0] = already + need
             return {**kwargs, "low_cpu_mem_usage": False}
+        # Denoiser blocks only: the prefetcher that bounds the staging never drives a leaf-level encoder.
+        if (
+            kwargs.get("offload_type") == "block_level"
+            and not _WSL2_VIDEO_LOAD.is_set()
+            and torchao_stream_staged()
+        ):
+            return kwargs
     safe = {
         k: v
         for k, v in kwargs.items()
@@ -7948,6 +8000,8 @@ def _is_text_encoder_module(pipe: Any, module: Any) -> bool:
 
 # "0": pin the denoiser back after every text encoder instead of once per encode_prompt call.
 ENCODE_RELEASE_ONCE_ENV = "UNSLOTH_DIFFUSION_ENCODE_RELEASE_ONCE"
+# MiB of resident denoiser groups each prompt encode streams at most.
+_ENCODE_SURPLUS_ATTR = "_unsloth_encode_surplus_mib"
 # "0": the prompt encode always streams the whole surplus, even when free memory holds the encoder's need.
 ENCODE_SHORTFALL_ENV = "UNSLOTH_DIFFUSION_ENCODE_SHORTFALL"
 _ENCODE_SLACK_MIB = 512
@@ -8185,6 +8239,8 @@ def install_encode_release(
                 pipe.encode_prompt = encode_prompt
             except Exception:  # noqa: BLE001 - a read-only attribute keeps the per-encoder pin-back
                 pass
+        if hooked:
+            setattr(pipe, _ENCODE_SURPLUS_ATTR, int(surplus))
         if hooked and logger is not None:
             logger.info(
                 "diffusion.memory: the prompt encode streams %d MiB of the resident transformer (%d MiB stay), "
@@ -8807,6 +8863,7 @@ def apply_memory_plan(
         if not tiling_engaged:
             tiling_engaged = _enable_vae_saver(pipe, "enable_vae_tiling", "enable_tiling", logger)
 
+    _WSL2_PIN_REFUSED.clear()  # an earlier load may have held what WSL2 refused then
     policy = plan.offload_policy
     from .diffusion_tp2 import PlacementError as _TPPlacementError
     from .diffusion_tp2 import is_installed as _tp_installed
@@ -9671,20 +9728,29 @@ def _storage_nbytes(tensor: Any, depth: int = 0) -> list[int]:
     return [int(tensor.numel()) * int(tensor.element_size())]
 
 
-def _pin_budget_mib() -> Optional[int]:
-    """Pinnable host MiB leaving ``max(4 GiB, 15%)`` of the cgroup-capped total free, or None if unreadable."""
+def _pin_reserve_mib(total_mib: int) -> int:
+    return max(_PIN_RESERVE_MIN_MIB, int(total_mib * _PIN_RESERVE_FRACTION))
+
+
+def _pin_budget_mib(pageable: bool = False) -> Optional[int]:
+    """Pinnable host MiB leaving ``max(4 GiB, 15%)`` of the cgroup-capped total free, or None if unreadable.
+    ``pageable``: the same share for a copy that is not pinned (WSL2 bounds the pinned one further)."""
     total = _host_ram_capacity_mib()
     available = _available_system_memory_mib()
     if total is None or available is None:
         return None
     available = _pin_available_mib(int(available))
+    reserve = _pin_reserve_mib(int(total))
     if sys.platform == "win32":
         # page-locked pages are charged to the commit limit; physical availability alone does not see it (#13432)
         headroom = _windows_commit_headroom_mib()
         if headroom is None:
             return None
         available = min(available, int(headroom))
-    reserve = max(_PIN_RESERVE_MIN_MIB, int(int(total) * _PIN_RESERVE_FRACTION))
+    elif not pageable and _is_wsl2_nvidia() and not _WSL2_VIDEO_LOAD.is_set():
+        reserve = max(reserve, int(int(total) * _WSL2_PIN_FREE_SHARE))
+        share = int(int(total) * _WSL2_PIN_SHARE) - _locked_host_mib()
+        available = min(available, reserve + max(0, share))
     return max(0, available - reserve)
 
 
@@ -9745,17 +9811,91 @@ def _remove_group_offload_hooks(module: Any) -> None:
 WINDOWS_PIN_STREAMED_ENV = "UNSLOTH_WINDOWS_PIN_STREAMED"
 
 
-def _pinned_memory_capped() -> bool:
-    """WSL2 caps pinned host memory near 1 GiB (NVIDIA CUDA on WSL known limitation). Native Windows CUDA does not
-    (31.5 GiB pinned on an RTX 5090): it pins within ``_pin_budget_mib``. Windows ROCm stays capped (unmeasured)."""
+# "0" treats WSL2 as capped again (streamed weights stay pageable).
+WSL2_PIN_STREAMED_ENV = "UNSLOTH_WSL2_PIN_STREAMED"
+# Windows page-locks about 44% of the PC's RAM at the lowest reported, and the VM can be configured up to all of it.
+_WSL2_PIN_SHARE = 0.40
+# Below about 35% available RAM, NumPy's large arrays get several times slower next to pinned pages (#25106).
+_WSL2_PIN_FREE_SHARE = 0.35
+_WSL2_PIN_REFUSED = threading.Event()
+_WSL2_VIDEO_LOAD = threading.Event()
+
+
+def wsl2_pins_for(video: bool) -> None:
+    """Called when an image or video load starts. Video models keep WSL2's pageable streaming: their encoders fill the
+    RAM after the denoiser pinned, which left 22% to 25% of a 62.6 GiB VM free (``_WSL2_PIN_FREE_SHARE``)."""
+    (_WSL2_VIDEO_LOAD.set if video else _WSL2_VIDEO_LOAD.clear)()
+
+
+def _is_wsl2() -> bool:
     if sys.platform == "win32":
-        torch = sys.modules.get("torch")
-        return _env_off(WINDOWS_PIN_STREAMED_ENV) or (torch is not None and is_rocm_torch(torch))
+        return False
     try:
         with open("/proc/version", "r", encoding = "utf-8") as f:
             return "microsoft" in f.read().lower()
     except Exception:  # noqa: BLE001 - not Linux, or unreadable: not WSL
         return False
+
+
+def _is_wsl2_nvidia() -> bool:
+    torch = sys.modules.get("torch")
+    return _is_wsl2() and not (torch is not None and is_rocm_torch(torch))
+
+
+def wsl2_pin_refused(exc: BaseException, logger: Any = None) -> bool:
+    """Whether ``exc`` is WSL2 refusing to page-lock more RAM. The caller then keeps that weight pageable, and nothing
+    more pins until the next load (``apply_memory_plan``). False anywhere else: the error is the caller's."""
+    if not isinstance(exc, RuntimeError) or not _is_wsl2():
+        return False
+    if not _WSL2_PIN_REFUSED.is_set():
+        import logging
+
+        _WSL2_PIN_REFUSED.set()
+        _host_empty_cache()  # torch keeps freed pinned blocks: give them back
+        (logger or logging.getLogger(__name__)).warning(
+            "diffusion.memory: WSL2 refused to pin more host RAM (%s); the remaining streamed weights stay pageable",
+            str(
+                exc
+            ),  # a kept log record would hold the exception, its frames and their pinned tensors
+        )
+    return True
+
+
+# Small staging buffers (block prefetch, uploads, previews) must still pin after the weights hit WSL2's limit.
+_WSL2_PIN_HEADROOM_BYTES = 512 << 20
+
+
+@contextlib.contextmanager
+def wsl2_pin_headroom() -> Iterator[None]:
+    """Hold some pinned memory while weights pin, and free it after: that much can still be pinned then. WSL2 only."""
+    held = None
+    if _is_wsl2() and not _pinned_memory_capped():
+        import torch
+        try:
+            held = torch.empty(_WSL2_PIN_HEADROOM_BYTES, dtype = torch.uint8, pin_memory = True)
+        except RuntimeError as exc:
+            wsl2_pin_refused(exc)
+    try:
+        yield
+    finally:
+        if held is not None:
+            del held
+            _host_empty_cache()
+
+
+def _pinned_memory_capped() -> bool:
+    """Whether streamed weights must stay pageable. Native Windows CUDA pins them (31.5 GiB on an RTX 5090), and so does
+    WSL2 (52.5 GiB of a 62.6 GiB VM on driver 616.56, never refused) until it refuses once (``wsl2_pin_refused``).
+    ROCm on either stays capped (unmeasured)."""
+    windows = sys.platform == "win32"
+    if not windows and not _is_wsl2():
+        return False
+    torch = sys.modules.get("torch")
+    return (
+        _env_off(WINDOWS_PIN_STREAMED_ENV if windows else WSL2_PIN_STREAMED_ENV)
+        or (not windows and (_WSL2_PIN_REFUSED.is_set() or _WSL2_VIDEO_LOAD.is_set()))
+        or (torch is not None and is_rocm_torch(torch))
+    )
 
 
 def _streamed_pin_plan(
@@ -10596,8 +10736,24 @@ def _late_denoiser_pin_enabled(
         bool(use_stream)
         and not _env_off(LATE_DENOISER_PIN_ENV)
         and not _env_off(PARTIAL_ENCODER_PIN_ENV)
-        and (getattr(module, _PARTIAL_PIN_ATTR, False) or not _torchao_weight_classes(module))
+        and (
+            not _torchao_weight_classes(module)
+            or getattr(module, _PARTIAL_PIN_ATTR, False)
+            or _pins_int8_later(module)
+        )
         and _fast_pin_supported(device)
+    )
+
+
+def _pins_int8_later(module: Any) -> bool:
+    """WSL2: a torchao denoiser whose blocks can stream pageable (``torchao_stream_staged``), so nothing has to pin
+    before the placement says which of them leave the card. Pinning the rest costs RAM and load time for no speed."""
+    classes = _torchao_weight_classes(module)
+    return (
+        bool(classes)
+        and classes <= _TORCHAO_STREAM_SAFE_CLASSES
+        and not _WSL2_VIDEO_LOAD.is_set()
+        and torchao_stream_staged()
     )
 
 
@@ -10612,6 +10768,9 @@ def _defer_late_denoiser_pin(pipe: Any, module: Any, device: Any, logger: Any) -
                 fast = True,
                 byte_cap = _late_image_encoder_pin_cap(pipe, module, device),
                 skip_resident = True,
+                evicted_mib = (lambda: getattr(pipe, _ENCODE_SURPLUS_ATTR, 0))
+                if _pins_int8_later(module)
+                else None,
             )
         )
     except Exception as exc:  # noqa: BLE001 - the denoiser streams unpinned, as before
@@ -10776,6 +10935,21 @@ def _fast_pin_supported(device: Any = None) -> bool:
         return False
 
 
+# address -> bytes; a dict because ``__del__`` can run inside any other update of a counter
+_REGISTERED_HOST_BYTES: dict[int, int] = {}
+
+
+def _locked_host_mib() -> int:
+    """Host MiB this process holds page-locked: registered buffers and torch's pinned allocator, its cache included."""
+    held = sum(list(_REGISTERED_HOST_BYTES.values()))
+    try:
+        import torch
+        held += int(torch.cuda.host_memory_stats().get("allocated_bytes.current", 0))
+    except Exception:  # noqa: BLE001 - no CUDA, or a torch without these stats
+        pass
+    return held >> 20
+
+
 class _RegisteredHostBuffer:
     """Anonymous mapping page-locked with ``cudaHostRegister``; tensor views keep it alive, the last one unregisters it.
 
@@ -10812,6 +10986,7 @@ class _RegisteredHostBuffer:
         # A bare synchronize() on another thread would wait on (and open a context on) device 0.
         self._device = torch.cuda.current_device()
         self._registered = True
+        _REGISTERED_HOST_BYTES[self.ptr] = self._size
 
     def __del__(self) -> None:
         try:
@@ -10827,6 +11002,7 @@ class _RegisteredHostBuffer:
         except Exception:  # noqa: BLE001 - interpreter teardown
             pass
         try:
+            _REGISTERED_HOST_BYTES.pop(self.ptr, None)
             del self._anchor
             self._map.close()
         except Exception:  # noqa: BLE001
@@ -11051,6 +11227,9 @@ class _GroupPinner:
         self.lazy_resident = False
         # groups resident when the pin starts keep their host copy unpinned and spend none of the cap
         self.skip_resident = False
+        # with ``skip_resident``: MiB of resident groups every prompt encode sends off the card; those pin too, and
+        # torchao weights with them (WSL2, ``_pins_int8_later``)
+        self.evicted_mib: Optional[Callable[[], int]] = None
         # torchao int8 / fp8 weights pin here too (a partial denoiser pin); elsewhere they are pinned up front
         self.packed = bool(getattr(module, _PARTIAL_PIN_ATTR, False))
         self._thread = threading.Thread(target = self._entry, name = "unsloth-offload-pin", daemon = True)
@@ -11090,7 +11269,8 @@ class _GroupPinner:
             for event in self._done.values():
                 event.set()
             return
-        self._run()
+        with wsl2_pin_headroom():
+            self._run()
 
     def wait(self, group: Any) -> None:
         import threading
@@ -11120,6 +11300,19 @@ class _GroupPinner:
         if self._started:
             self._thread.join(timeout)
 
+    def _movable_groups(self) -> list:
+        """The groups whose host copy is read again: the streamed ones, then the resident ones a prompt encode
+        releases (``release_resident_groups``: from the last)."""
+        moving = [g for g in self.groups if not getattr(g, "_unsloth_resident", False)]
+        left = int(self.evicted_mib() or 0) << 20 if self.evicted_mib is not None else 0
+        for group in reversed(self.groups):
+            if left <= 0:
+                break
+            if getattr(group, "_unsloth_resident", False):
+                moving.append(group)
+                left -= int(getattr(group, "_unsloth_resident_bytes", 0))
+        return moving
+
     def _unpinned(self, group: Any) -> list:
         import torch
 
@@ -11131,7 +11324,7 @@ class _GroupPinner:
             if (
                 type(src) is torch.Tensor
                 or (gguf is not None and type(src) is gguf)
-                or (self.packed and _packed_wrapper(src))
+                or ((self.packed or self.evicted_mib is not None) and _packed_wrapper(src))
             )
             and src.device.type == "cpu"
             and src.numel() > 0
@@ -11140,7 +11333,7 @@ class _GroupPinner:
 
     def _submit(self, pool: Any, src: Any) -> Any:
         future = pool.submit(_registered_pin, src, self.device)
-        future.add_done_callback(functools.partial(self._count_copy, int(src.nbytes)))
+        future.add_done_callback(functools.partial(self._count_copy, sum(_storage_nbytes(src))))
         return future
 
     def _count_copy(self, nbytes: int, future: Any) -> None:
@@ -11159,8 +11352,7 @@ class _GroupPinner:
         try:
             need = sum(
                 _pin_page_bytes(src)
-                for group in self.groups
-                if not (self.skip_resident and getattr(group, "_unsloth_resident", False))
+                for group in (self._movable_groups() if self.skip_resident else self.groups)
                 for _t, src in self._unpinned(group)
             )
         except Exception:  # noqa: BLE001 - unreadable: owes nothing
@@ -11228,7 +11420,9 @@ class _GroupPinner:
             from .diffusion_offload_prefetch import pin_drop_pages_wanted, source_page_dropper
 
             need = sum(
-                int(src.nbytes) for group in self.groups for _t, src in self._unpinned(group)
+                sum(_storage_nbytes(src))
+                for group in self.groups
+                for _t, src in self._unpinned(group)
             )
             budget = None if _pinned_memory_capped() else _pin_budget_mib()
             if not pin_drop_pages_wanted(need, budget):
@@ -11255,7 +11449,7 @@ class _GroupPinner:
 
         import torch
 
-        from .diffusion_pinned_arena import _repoint
+        from .diffusion_pinned_arena import _plain_leaves, _repoint
 
         start = time.perf_counter()
         failed = None
@@ -11275,7 +11469,7 @@ class _GroupPinner:
                         self._done[id(group)].set()
                 self.groups = kept
             if self.skip_resident:
-                kept = [g for g in self.groups if not getattr(g, "_unsloth_resident", False)]
+                kept = self._movable_groups()
                 kept_ids = {id(g) for g in kept}
                 for group in self.groups:
                     if id(group) not in kept_ids:
@@ -11367,6 +11561,8 @@ class _GroupPinner:
                     if cpu.get(tensor) is src:
                         cpu[tensor] = pinned
                         if _packed_wrapper(src):
+                            if self.evicted_mib is not None and pinned is not src:
+                                copied.extend(_plain_leaves(src))
                             if _reads_host_copy(tensor, src):
                                 _repoint(tensor, pinned)
                             self.pinned += sum(_storage_nbytes(src))
@@ -11551,6 +11747,7 @@ def _defer_pinning(
     byte_cap: Optional[int] = None,
     lazy_resident: bool = False,
     skip_resident: bool = False,
+    evicted_mib: Optional[Callable[[], int]] = None,
 ) -> bool:
     groups = _offload_groups(module)
     if not groups:
@@ -11561,6 +11758,7 @@ def _defer_pinning(
     pinner = _GroupPinner(module, groups, device, logger, fast = fast, byte_cap = byte_cap)
     pinner.lazy_resident = bool(lazy_resident)
     pinner.skip_resident = bool(skip_resident)
+    pinner.evicted_mib = evicted_mib
     pending = getattr(pipe, _PENDING_PINS_ATTR, None)
     if pending is None:
         pending = []
@@ -11681,6 +11879,15 @@ def install_group_offload_buffer_restore() -> bool:
 
     _offload_to_memory._unsloth_buffer_restore = True
     group_cls._offload_to_memory = _offload_to_memory
+    if hasattr(group_cls, "_pinned_memory_tensors"):
+        from .diffusion_offload_prefetch import _pin_or_pageable
+
+        @contextlib.contextmanager
+        def _pinned_memory_tensors(self) -> Iterator[dict]:
+            # diffusers' own (each onload of an unpinned group), minus the failure where WSL2 refuses a pin
+            yield {param: _pin_or_pageable(cpu) for param, cpu in self.cpu_param_dict.items()}
+
+        group_cls._pinned_memory_tensors = _pinned_memory_tensors
     return True
 
 
@@ -11777,13 +11984,14 @@ def _pin_top_level_group(
             for t in tensors
         }
         device = group.onload_device
+        from .diffusion_offload_prefetch import _pin_or_pageable
 
         def onload_() -> None:
             for tensor, pinned in list(host.items()):
                 current = tensor.data
                 if current.device.type == "cpu" and current.data_ptr() != pinned.data_ptr():
                     # replaced while offloaded (a .to() conversion, an adapter fused on the host): re-pin what is there now
-                    pinned = current if current.is_pinned() else current.pin_memory()
+                    pinned = _pin_or_pageable(current)
                     host[tensor] = pinned
                 tensor.data = pinned.to(device, non_blocking = True)
 
@@ -13133,7 +13341,17 @@ def _apply_streaming_offload(
                 return _module_registered_mib(module)
             return pin_mib(module)
 
-        dit_pin_mib = sum(pin_mib(m) for m, t in streamed.values() if t == "block_level")
+        # WSL2 image loads: int8 blocks stay pageable, then only the ones that leave the card pin (_movable_groups)
+        int8_later = {
+            name
+            for name, (module, kind) in streamed.items()
+            if kind == "block_level" and prefetch and not defer and _pins_int8_later(module)
+        }
+        dit_pin_mib = sum(
+            pin_mib(m)
+            for n, (m, t) in streamed.items()
+            if t == "block_level" and n not in int8_later
+        )
         leaf_mib = 0
         if prefetch:
             leaf_mib = sum(
@@ -13229,13 +13447,14 @@ def _apply_streaming_offload(
                 kwargs["non_blocking"] = True
             if use_stream and "record_stream" in params:
                 kwargs["record_stream"] = prefetch
-            pin = pin_dits if offload_type == "block_level" else pin_encoders
+            later = comp_name in int8_later
+            pin = (pin_dits and not later) if offload_type == "block_level" else pin_encoders
             enc_defer = _encoder_defers(comp_name, module, offload_type) and (
                 pin or late_image or encoder_left_mib > 0
             )
             if use_stream and "low_cpu_mem_usage" in params:
                 kwargs["low_cpu_mem_usage"] = not (pin and not defer and not enc_defer)
-            kwargs = _torchao_group_offload_kwargs(module, kwargs, pinned_mib)
+            kwargs = _torchao_group_offload_kwargs(module, kwargs, pinned_mib, pin_later = later)
             _apply_group_offloading_packed(apply_group_offloading, module, kwargs, logger)
             if offload_type == "leaf_level" and str(comp_name).startswith("text_encoder"):
                 _keep_token_table_on_host(module, logger)
@@ -13269,7 +13488,7 @@ def _apply_streaming_offload(
                 if not pin:
                     encoder_left_mib = max(0, encoder_left_mib - _module_registered_mib(module))
             elif (
-                late_dits
+                (late_dits or later)
                 and offload_type == "block_level"
                 and kwargs.get("use_stream")
                 and kwargs.get("low_cpu_mem_usage")

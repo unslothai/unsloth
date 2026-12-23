@@ -132,6 +132,9 @@ def _load(config: dict) -> tuple[Any, Any]:
     import torch
     import transformers
 
+    from utils.torch_native_fallback import install as _keep_torch_bmm_working
+
+    _keep_torch_bmm_working()
     minimum = config.get("min_transformers") or "5.10.1"
     if _version_tuple(transformers.__version__) < _version_tuple(minimum):
         raise RuntimeError(
@@ -182,6 +185,9 @@ def _load(config: dict) -> tuple[Any, Any]:
                 model = _load_hosted(config, model_cls, dtype, common)
                 config["_te_source"] = "hosted"
             except Exception as exc:  # noqa: BLE001 -- the dense encoder quantized at load is the same build
+                from core.inference.diffusion_batched import raise_if_host_memory_error
+
+                raise_if_host_memory_error(exc, "LTX-2.5", "text encoder")
                 _require_room_for_dense(config, exc)
                 print(
                     f"video.ltx25_te: hosted int8 ConvRot encoder unavailable ({exc}); quantizing the dense "
@@ -271,8 +277,9 @@ def _load_dense(config: dict, model_cls: Any, dtype: Any, common: dict) -> Any:
         return model_cls.from_pretrained(
             repo, subfolder = "text_encoder", torch_dtype = dtype, **common
         )
-    except Exception:
-        if not hub_repo or hub_repo == repo:
+    except Exception as exc:
+        from core.inference.diffusion_batched import is_host_memory_error
+        if not hub_repo or hub_repo == repo or is_host_memory_error(exc):
             raise
     return model_cls.from_pretrained(
         hub_repo, subfolder = "text_encoder", torch_dtype = dtype, **common
@@ -987,8 +994,10 @@ def _pin_host_copy(model: Any, config: dict) -> int:
             _exact_pin_supported,
             _named_buffers,
             _pin_host_weights,
+            wsl2_pins_for,
         )
 
+        wsl2_pins_for(video = True)  # the server's switch does not reach this process
         if not _exact_pin_supported(device):
             return 0
         from core.inference.diffusion_te_embed_host import is_host_embedding

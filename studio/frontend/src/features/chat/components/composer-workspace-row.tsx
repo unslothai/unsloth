@@ -2,19 +2,16 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
 import {
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
-import { isImeComposing } from "@/features/settings";
+import { useIsAccountOwner } from "@/features/auth";
 import { useT } from "@/i18n";
 import { ProjectIcon } from "@/lib/project-icon";
-import { MenuTickIcon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import {
@@ -23,68 +20,48 @@ import {
   LaptopIcon,
   FolderSearchIcon,
   PlusSignIcon,
-  Search01Icon,
 } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { GitBranchIcon } from "lucide-react";
 import { useRouterState } from "@tanstack/react-router";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import {
-  type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
   type RefObject,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
-import {
-  type StudioDevice,
-  getStudioDevice,
-} from "../api/chat-api";
 import { useChatProjectScope } from "../chat-project-scope";
 import { useChatProjects } from "../hooks/use-chat-projects";
+import { useStudioDevice } from "../hooks/use-studio-device";
 import { useInDetachedChat } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ProjectRecord } from "../types";
+import { BranchMenu } from "./branch-menu";
 import { openProjectFolderFiles } from "./chat-files-menu";
 import { NewProjectDialog } from "./lazy-project-dialogs";
 import { projectForFolder, useStartInProject } from "./folder-chooser";
 import { useCanChooseFolder, useFolderChoice } from "./working-folder-picker";
+import {
+  MenuSearch,
+  Note,
+  PILL,
+  PickerIcon,
+  PickerList,
+  PickerMenu,
+  type Placement,
+  ROW_BUTTON,
+  ROW_ICON,
+  Tick,
+  placeMenu,
+} from "./workspace-picker";
 
-const ROW_BUTTON =
-  "flex h-[calc(24px*var(--ui-space-scale,1))] min-w-0 cursor-pointer select-none items-center gap-1.5 rounded-full px-2.5 font-medium transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
 const ROW_LABEL =
   "flex h-[calc(24px*var(--ui-space-scale,1))] min-w-0 items-center gap-1.5 px-1.5";
-const PICKER = "unsloth-plus-menu workspace-picker-menu";
-const PICKER_ICON = "workspace-picker-icon";
 const SEARCH_FROM = 6;
-const ROW_ICON = "size-[calc(14px*var(--ui-space-scale,1))] shrink-0";
 const DEVICE_NAME =
   "min-w-0 max-w-[calc(150px*var(--ui-space-scale,1))] truncate";
-
-let deviceRequest: Promise<StudioDevice> | null = null;
-
-function useStudioDevice(): StudioDevice | null {
-  const [device, setDevice] = useState<StudioDevice | null>(null);
-  useEffect(() => {
-    let live = true;
-    deviceRequest ??= getStudioDevice().catch((error) => {
-      deviceRequest = null;
-      throw error;
-    });
-    deviceRequest.then(
-      (value) => {
-        if (live) setDevice(value);
-      },
-      () => undefined,
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
-  return device;
-}
 
 const HALF_STROKE = 0.5;
 
@@ -117,16 +94,6 @@ function useAlignWithPlus(rowRef: RefObject<HTMLDivElement | null>): void {
   });
 }
 
-function Tick() {
-  return (
-    <HugeiconsIcon
-      icon={MenuTickIcon}
-      strokeWidth={2}
-      className="ml-auto size-4 shrink-0"
-    />
-  );
-}
-
 function folderLabel(project: ProjectRecord, managed: string): string {
   return project.workingFolderDisplay ?? project.workingFolder ?? managed;
 }
@@ -137,167 +104,6 @@ const folderGone = (project: ProjectRecord): boolean =>
 
 const matches = (text: string, query: string) =>
   text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
-
-const menuRows = (from: Element): HTMLElement[] =>
-  Array.from(
-    from
-      .closest('[role="menu"]')
-      ?.querySelectorAll<HTMLElement>(
-        '[role="menuitem"]:not([data-disabled])',
-      ) ?? [],
-  );
-
-function MenuSearch({
-  value,
-  onChange,
-  placeholder,
-}: { value: string; onChange: (value: string) => void; placeholder: string }) {
-  const input = useRef<HTMLInputElement | null>(null);
-  useEffect(() => {
-    if (!window.matchMedia("(hover: hover)").matches) return;
-    const frame = requestAnimationFrame(() => input.current?.focus());
-    return () => cancelAnimationFrame(frame);
-  }, []);
-  return (
-    <div className="workspace-picker-search">
-      <HugeiconsIcon
-        icon={Search01Icon}
-        strokeWidth={1.75}
-        className={cn(PICKER_ICON, "text-muted-foreground")}
-      />
-      <input
-        ref={input}
-        data-menu-search=""
-        type="text"
-        value={value}
-        aria-label={placeholder}
-        placeholder={placeholder}
-        autoComplete="off"
-        spellCheck={false}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (["Escape", "Tab"].includes(event.key)) return;
-          event.stopPropagation();
-          if (isImeComposing(event.nativeEvent)) return;
-          const rows = menuRows(event.currentTarget);
-          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-            event.preventDefault();
-            rows.at(event.key === "ArrowDown" ? 0 : -1)?.focus();
-          } else if (event.key === "Enter" && value.trim()) {
-            event.preventDefault();
-            rows.find((row) => row.closest(".workspace-picker-list"))?.click();
-          }
-        }}
-        className="h-full min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
-      />
-    </div>
-  );
-}
-
-function Note({ children }: { children: ReactNode }) {
-  return (
-    <p className="workspace-picker-note text-muted-foreground">{children}</p>
-  );
-}
-
-function PickerIcon({ icon }: { icon: IconSvgElement }) {
-  return (
-    <HugeiconsIcon icon={icon} strokeWidth={1.75} className={PICKER_ICON} />
-  );
-}
-
-const MIN_MENU_ROOM = 260;
-
-type Placement = { side: "top" | "bottom"; alignOffset: number };
-const MENU_WIDTH = 272;
-const EDGE = 8;
-
-function placeMenu(trigger: HTMLElement | null): Placement {
-  const rect = trigger?.getBoundingClientRect();
-  if (!rect) return { side: "bottom", alignOffset: 0 };
-  const below = window.innerHeight - rect.bottom;
-  const scale =
-    Number.parseFloat(
-      getComputedStyle(document.documentElement).getPropertyValue(
-        "--ui-space-scale",
-      ),
-    ) || 1;
-  const past = rect.left + MENU_WIDTH * scale + EDGE - window.innerWidth;
-  return {
-    side: below < MIN_MENU_ROOM && rect.top > below ? "top" : "bottom",
-    alignOffset: -Math.max(0, Math.min(past, rect.left - EDGE)),
-  };
-}
-
-function returnToSearch(event: ReactKeyboardEvent<HTMLDivElement>): void {
-  const target = event.target as HTMLElement;
-  if (target.matches("[data-menu-search]")) return;
-  const types =
-    event.key.length === 1 &&
-    event.key !== " " &&
-    !event.ctrlKey &&
-    !event.metaKey &&
-    !event.altKey;
-  const leaves =
-    event.key === "ArrowUp" && menuRows(event.currentTarget)[0] === target;
-  if (!types && !leaves && event.key !== "Backspace") return;
-  const input =
-    event.currentTarget.querySelector<HTMLInputElement>("[data-menu-search]");
-  if (!input) return;
-  event.stopPropagation();
-  if (leaves) event.preventDefault();
-  input.focus();
-}
-
-function PickerMenu({
-  trigger,
-  placement,
-  onClosed,
-  children,
-}: {
-  trigger: RefObject<HTMLButtonElement | null>;
-  placement: Placement;
-  onClosed?: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <DropdownMenuContent
-      side={placement.side}
-      alignOffset={placement.alignOffset}
-      align="start"
-      sideOffset={6}
-      onKeyDownCapture={returnToSearch}
-      avoidCollisions={false}
-      collisionPadding={8}
-      className={cn(PICKER, "w-[calc(272px*var(--ui-space-scale,1))]")}
-      onCloseAutoFocus={(event) => {
-        onClosed?.();
-        // Without this the browser treats focus returning from the search box as keyboard focus.
-        event.preventDefault();
-        trigger.current?.focus({
-          preventScroll: true,
-          focusVisible: false,
-        } as FocusOptions);
-      }}
-    >
-      {children}
-    </DropdownMenuContent>
-  );
-}
-
-function PickerList({ children }: { children: ReactNode }) {
-  const list = useRef<HTMLDivElement | null>(null);
-  return (
-    <div className="workspace-picker-scroll">
-      <div ref={list} className="workspace-picker-list">
-        {children}
-      </div>
-      <ListScrollbar target={list} edge={true} />
-    </div>
-  );
-}
-
-const PILL = `${ROW_BUTTON} data-[state=open]:bg-accent data-[state=open]:text-foreground`;
 
 export function ComposerWorkspaceRow() {
   const t = useT();
@@ -316,6 +122,7 @@ export function ComposerWorkspaceRow() {
   const incognito = useChatRuntimeStore((state) => state.incognito);
   const { projects } = useChatProjects();
   const canChoose = useCanChooseFolder();
+  const isOwner = useIsAccountOwner();
   const device = useStudioDevice();
   const [projectQuery, setProjectQuery] = useState("");
   const [newProjectOpen, setNewProjectOpen] = useState(false);
@@ -574,7 +381,9 @@ export function ComposerWorkspaceRow() {
           </span>
         </span>
       ) : null}
-      {branch ? (
+      {project && branch && isOwner ? (
+        <BranchMenu projectId={project.id} branch={branch} />
+      ) : branch ? (
         <span className={ROW_LABEL} title={branch}>
           <GitBranchIcon strokeWidth={1.75} className={ROW_ICON} aria-hidden={true} />
           <span className="truncate">{branch}</span>
