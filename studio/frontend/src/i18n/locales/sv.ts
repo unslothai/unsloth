@@ -3480,6 +3480,7 @@ export const sv = {
         },
         reset: "Återställ",
         resetAll: "Återställ anpassning",
+        resetDone: "Anpassningen har återställts",
         preferencesTitle: "Inställningar",
         colors: {
           accent: "Accentfärg",

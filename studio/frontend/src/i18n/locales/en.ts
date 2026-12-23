@@ -3372,6 +3372,7 @@ export const en = {
         },
         reset: "Reset",
         resetAll: "Reset customization",
+        resetDone: "Customization reset",
         preferencesTitle: "Preferences",
         colors: {
           accent: "Accent",

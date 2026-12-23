@@ -3586,6 +3586,7 @@ export const es419 = {
         },
         reset: "Restablecer",
         resetAll: "Restablecer la personalización",
+        resetDone: "Personalización restablecida",
         preferencesTitle: "Preferencias",
         colors: {
           accent: "Acento",

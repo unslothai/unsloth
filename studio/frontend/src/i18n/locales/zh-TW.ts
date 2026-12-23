@@ -3415,6 +3415,7 @@ export const zhTW = {
         },
         reset: "重設",
         resetAll: "重設自訂項目",
+        resetDone: "已重設自訂項目",
         preferencesTitle: "偏好設定",
         colors: {
           accent: "強調色",

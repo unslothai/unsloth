@@ -3565,6 +3565,7 @@ export const cs = {
         },
         reset: "Obnovit výchozí",
         resetAll: "Obnovit výchozí přizpůsobení",
+        resetDone: "Přizpůsobení bylo obnoveno na výchozí",
         preferencesTitle: "Předvolby",
         colors: {
           accent: "Zvýraznění",

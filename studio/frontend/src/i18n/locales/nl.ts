@@ -3586,6 +3586,7 @@ export const nl = {
         },
         reset: "Opnieuw instellen",
         resetAll: "Aanpassingen opnieuw instellen",
+        resetDone: "Aanpassingen opnieuw ingesteld",
         preferencesTitle: "Voorkeuren",
         colors: {
           accent: "Accent",

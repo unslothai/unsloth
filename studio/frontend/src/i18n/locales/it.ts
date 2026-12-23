@@ -3139,6 +3139,7 @@ export const it = {
         },
         reset: "Ripristina",
         resetAll: "Ripristina la personalizzazione",
+        resetDone: "Personalizzazione ripristinata",
         preferencesTitle: "Preferenze",
         colors: {
           accent: "Accento",

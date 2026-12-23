@@ -3400,6 +3400,7 @@ export const he = {
         },
         reset: "איפוס",
         resetAll: "אפס התאמה אישית",
+        resetDone: "ההתאמה האישית אופסה",
         preferencesTitle: "העדפות",
         colors: {
           accent: "צבע הדגשה",
