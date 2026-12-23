@@ -245,12 +245,21 @@ def test_spawn_env_without_the_marker_is_none(tmp_path):
 
 
 def test_row_reads_the_switch_in_libllama():
-    row = next(r for r in lc._PIN_OPT_INS if r.env == ENV)
-    assert row.globs == lc._LLAMA_LIB_GLOBS and row.value == "20480" and row.switch == SWITCH
-    assert int(row.value) == lc._KV_LEND_CELLS
+    kept, row = [r for r in lc._PIN_OPT_INS if r.env == ENV][:2]
+    for r, cells in ((kept, "8192"), (row, "20480")):
+        assert r.globs == lc._LLAMA_LIB_GLOBS and r.value == cells and r.switch == SWITCH
+    assert int(row.value) == lc._KV_LEND_CELLS and int(kept.value) == lc._KV_LEND_KEEP_CELLS
 
 
 SHARE = "LLAMA_SHARE_COMPUTE_BUFFERS"
+KEPT_SET = {
+    ENV: "8192",
+    SHARE: "0",
+    f"{ENV}_KEEP": "2",
+    f"{ENV}_SHRINK": "1",
+    f"{ENV}_SHRINK_FIRST": "1",
+    f"{ENV}_STEP": "8192",
+}
 
 
 def test_lending_launch_turns_studios_shared_compute_buffers_off(tmp_path, monkeypatch):
@@ -317,9 +326,9 @@ def test_spawn_env_drops_shared_buffers_on_a_copy(tmp_path, monkeypatch):
 
 
 def test_row_drops_only_the_shared_buffers_switch():
-    row = next(r for r in lc._PIN_OPT_INS if r.env == ENV)
-    assert row.drops == ((SHARE, "1"),) and lc._SHARE_COMPUTE_BUFFERS_ENV == SHARE
-    assert row.sets == ((SHARE, "0"),)
+    kept, row = [r for r in lc._PIN_OPT_INS if r.env == ENV][:2]
+    assert row.drops == kept.drops == ((SHARE, "1"),) and lc._SHARE_COMPUTE_BUFFERS_ENV == SHARE
+    assert row.sets == ((SHARE, "0"),) and {ENV: kept.value, **dict(kept.sets)} == KEPT_SET
     assert all(r.drops == r.sets == () for r in lc._PIN_OPT_INS if r.env != ENV)
 
 
@@ -362,13 +371,7 @@ def test_gemma_lends_on_16gb_cuda_not_rocm(tmp_path, free, on):
     done, env = _run(binary, G16, free = free)
     assert done == [ENV] * on
     if on:
-        assert env == {
-            ENV: "8192",
-            SHARE: "0",
-            f"{ENV}_KEEP": "2",
-            f"{ENV}_SHRINK": "1",
-            f"{ENV}_STEP": "8192",
-        }
+        assert env == KEPT_SET
     # RX 9060 XT: the prompt that crosses 20480 cells took 3.2 s longer, 23 replies to earn back.
     assert _run(binary, G16, backend = "rocm", free = free) == ([], {})
 
@@ -385,7 +388,19 @@ def test_gemma_does_not_lend_on_16gb_when_a_growth_empties_the_cache(tmp_path):
 @pytest.mark.parametrize("value", ["0", " 0 ", ""])
 def test_a_user_who_turns_keep_off_does_not_lend_on_16gb_gemma(tmp_path, value):
     off = {f"{ENV}_KEEP": value}
-    assert _run(_build(tmp_path, kept = True), G16, env = dict(off), free = FREE16) == ([], off)
+    binary = _build(tmp_path, kept = True)
+    assert _run(binary, G16, env = dict(off), free = FREE16) == ([], off)
+    # 12 GB goes back to the lending of older builds.
+    assert _run(binary, G12, env = dict(off)) == ([ENV], {**off, ENV: "20480", SHARE: "0"})
+
+
+@pytest.mark.parametrize(
+    "free, on", [((10240,), 0), ((10241,), 1), (FREE12, 1), ((13312,), 1), ((13313,), 0)]
+)
+def test_gemma_on_12gb_keeps_the_cache_when_the_build_can(tmp_path, free, on):
+    binary = _build(tmp_path, kept = True)
+    assert _run(binary, G12, free = free) == ([ENV] * on, KEPT_SET if on else {})
+    assert _run(binary, G12, backend = "rocm", free = free) == ([], {})
 
 
 def test_rocm_16gb_gemma_keeps_sharing_compute_buffers(tmp_path, monkeypatch):
@@ -425,15 +440,16 @@ def test_every_lend_row_keeps_the_shared_conditions():
     rows = [r for r in lc._PIN_OPT_INS if r.env == ENV]
     assert [(r.archs, r.backends, r.free_mib) for r in rows] == [
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (10240, 13312)),
+        (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (10240, 13312)),
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
     ]
-    kept = rows.pop(1)
-    assert kept.when is lc._kv_lend_keep_launch and kept.value == "8192"
-    assert kept.switch == SWITCH and kept.single_gpu and kept.drops == ((SHARE, "1"),)
-    assert kept.markers == (lc._KV_LEND_FREE_KEEP_MARKER, lc._KV_LEND_KEEP_MARKER)
+    for kept in (rows.pop(2), rows.pop(0)):
+        assert kept.when is lc._kv_lend_keep_launch and kept.value == "8192"
+        assert kept.switch == SWITCH and kept.single_gpu and kept.drops == ((SHARE, "1"),)
+        assert kept.markers == (lc._KV_LEND_FREE_KEEP_MARKER, lc._KV_LEND_KEEP_MARKER)
     for r in rows:
         assert r.switch == SWITCH and r.value == "20480" and r.single_gpu
         q4 = r.archs == lc._QWEN4_ARCHS
@@ -475,7 +491,6 @@ def test_forced_lending_prefers_the_row_measured_on_this_card(tmp_path, monkeypa
     old.mkdir()
     new.mkdir()
     old, new = _build(old), _build(new, kept = True)
-    for free, cells in ((FREE16, "8192"), (FREE12, "20480"), (FREE24, "20480")):
-        env = _run(new, G16, free = free)[1]
-        assert (env[ENV], f"{ENV}_KEEP" in env) == (cells, cells == "8192")
+    for free in (FREE16, FREE12, FREE24):
+        assert _run(new, G16, free = free)[1] == KEPT_SET
         assert _run(old, G16, free = free)[1] == {ENV: "20480", SHARE: "0"}
