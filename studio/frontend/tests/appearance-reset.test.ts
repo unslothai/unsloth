@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
-import { installLocalStorageFake } from "./helpers/kit.ts";
+import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 register("./helpers/tauri-webview-resolver.mjs", import.meta.url);
@@ -226,4 +226,25 @@ test("undo reports a background image it could not store, and can leave the imag
   assert.equal(backgroundWrites.length, 0);
   imageStores = true;
   background = null;
+});
+
+test("the button checks the whole look, and its toast offers an Undo that restores it", () => {
+  const controls = readSrc(
+    "features/settings/components/appearance-custom-controls.tsx",
+  );
+  const reset = controls.slice(
+    controls.indexOf("export function ResetCustomizationButton"),
+  );
+  assert.match(
+    reset,
+    /isDefaultLook\(\{ palette, customization, glass: \{ material \} \}\) &&/,
+  );
+  assert.match(
+    reset,
+    /void restore\(before, before\.background !== null && !imageKept\)/,
+  );
+  assert.match(
+    reset,
+    /toast\.success\(t\("settings\.appearance\.custom\.resetDone"\), \{ action \}\)/,
+  );
 });
