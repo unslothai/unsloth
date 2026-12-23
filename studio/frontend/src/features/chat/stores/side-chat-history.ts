@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import Dexie, { type EntityTable } from "dexie";
 import { create } from "zustand";
 import {
-  type StateStorage,
-  createJSONStorage,
-  persist,
-} from "zustand/middleware";
+  SIDE_CHATS_DATABASE,
+  accountTransitionPending,
+} from "../../../lib/account-transition.ts";
+import { sideChatFileSessions } from "../lib/side-chat.ts";
 
 export type SideChatSession = {
   id: string;
@@ -14,17 +15,21 @@ export type SideChatSession = {
   title: string;
   customTitle?: string | null;
   updatedAt: number;
-  repo: unknown;
+  /** Missing until `loadSideChat` reads it: photos make it large. */
+  repo?: unknown;
+  fileSessions?: string[];
   temporary?: boolean;
 };
 
 type State = {
   sessions: SideChatSession[];
   open: Record<string, string>;
+  ready: boolean;
 };
 
 const MAX_PER_CHAT = 10;
 const MAX_SESSIONS = 200;
+// localStorage only: about 5 million characters for the whole app.
 const MAX_SAVED_CHARS = 1_000_000;
 const MAX_TOTAL_CHARS = 2_000_000;
 
@@ -35,7 +40,7 @@ export function storedSideChats(
   return {
     sessions: state.sessions.filter((session) => {
       if (session.temporary) return false;
-      const size = JSON.stringify(session.repo).length;
+      const size = JSON.stringify(session.repo ?? null).length;
       if (size > Math.min(left, MAX_SAVED_CHARS)) return false;
       left -= size;
       return true;
@@ -72,41 +77,316 @@ function readOpen(): Record<string, string> {
 }
 
 const HISTORY_KEY = "unsloth_side_chat_history";
+const OPEN_DATABASE_TURNS = 20;
 
-const historyStorage: StateStorage = {
-  getItem: (key) => localStorage.getItem(key),
-  removeItem: (key) => localStorage.removeItem(key),
-  setItem: (key, value) => {
+export const useSideChatHistory = create<State>()(() => ({
+  sessions: [],
+  open: readOpen(),
+  ready: false,
+}));
+
+type Database = Dexie & {
+  sessions: EntityTable<Omit<SideChatSession, "repo">, "id">;
+  repos: EntityTable<{ id: string; repo: string }, "id">;
+};
+const database = new Dexie(SIDE_CHATS_DATABASE) as Database;
+database.version(1).stores({ sessions: "id", repos: "id" });
+
+const channel =
+  typeof BroadcastChannel === "undefined"
+    ? null
+    : new BroadcastChannel(SIDE_CHATS_DATABASE);
+// Node's holds the event loop open and hangs a test run.
+(channel as { unref?: () => void } | null)?.unref?.();
+
+const inDatabase = new Map<string, SideChatSession>();
+let connected = false;
+let leaving = false;
+let received: SideChatSession[] | undefined;
+let keptLocally: string | null = null;
+
+function readLocal(): string | null {
+  try {
+    return localStorage.getItem(HISTORY_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function parseLocal(raw: string | null): {
+  sessions: SideChatSession[];
+  gone?: string[];
+} {
+  try {
+    return { sessions: [], ...JSON.parse(raw ?? "null")?.state };
+  } catch {
+    return { sessions: [] };
+  }
+}
+
+function unsavedSideChats(): SideChatSession[] {
+  return useSideChatHistory
+    .getState()
+    .sessions.filter(
+      (session) => !session.temporary && inDatabase.get(session.id) !== session,
+    );
+}
+
+function deletedSideChats(): string[] {
+  const kept = new Set(
+    useSideChatHistory
+      .getState()
+      .sessions.flatMap(({ id, temporary }) => (temporary ? [] : [id])),
+  );
+  return [...inDatabase.keys()].filter((id) => !kept.has(id));
+}
+
+type Message = { id: string };
+type Repo = { messages: { message: Message | string }[] };
+
+const isWhole = ({ repo }: SideChatSession) =>
+  !(repo as Partial<Repo> | undefined)?.messages?.some(
+    ({ message }) => typeof message === "string",
+  );
+
+// Photos do not fit in localStorage, so a message the database has goes there as its id.
+function withoutSaved(session: SideChatSession): SideChatSession {
+  const repo = session.repo as Repo | undefined;
+  const there = inDatabase.get(session.id)?.repo as Repo | undefined;
+  if (!repo || !there) return session;
+  const known = new Set(there.messages.map(({ message }) => message));
+  const messages = repo.messages.map((item) =>
+    known.has(item.message)
+      ? { ...item, message: (item.message as Message).id }
+      : item,
+  );
+  return { ...session, repo: { ...repo, messages } };
+}
+
+async function withSaved(session: SideChatSession): Promise<SideChatSession> {
+  if (isWhole(session)) return session;
+  const repo = session.repo as Repo;
+  const found = await database.repos.get(session.id);
+  const there: Repo = JSON.parse(found?.repo ?? '{"messages":[]}');
+  const known = new Map(
+    there.messages.map(({ message }) => [(message as Message).id, message]),
+  );
+  const messages = repo.messages.map((item) => ({
+    ...item,
+    message: known.get(item.message as string) ?? item.message,
+  }));
+  return { ...session, repo: { ...repo, messages } };
+}
+
+// What the database could not take, or not in time, goes where the next page load picks it up.
+function keepLocally(): void {
+  const { sessions } = storedSideChats({
+    sessions: unsavedSideChats().map(withoutSaved),
+  });
+  const gone = deletedSideChats();
+  try {
+    if (sessions.length + gone.length > 0) {
+      const value = JSON.stringify({ state: { sessions, gone }, version: 0 });
+      localStorage.setItem(HISTORY_KEY, value);
+      keptLocally = value;
+    } else if (keptLocally !== null) {
+      if (readLocal() === keptLocally) localStorage.removeItem(HISTORY_KEY);
+      keptLocally = null;
+    }
+  } catch {
+    // Storage full: these last this page, and the next save tries again.
+  }
+}
+
+function newestFirst(sessions: SideChatSession[]): SideChatSession[] {
+  const ids = new Set<string>();
+  return sessions
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .filter(({ id }) => !ids.has(id) && ids.add(id));
+}
+
+function receive(sessions: SideChatSession[]): void {
+  received = sessions;
+  useSideChatHistory.setState({ sessions, ready: true });
+}
+
+function receiveSaved(rows: SideChatSession[], ids: string[]): void {
+  const given = new Set(ids);
+  const others = useSideChatHistory
+    .getState()
+    .sessions.filter(
+      (session) => !given.has(session.id) || inDatabase.get(session.id) !== session,
+    );
+  for (const id of ids) inDatabase.delete(id);
+  for (const row of rows) inDatabase.set(row.id, row);
+  receive(newestFirst([...rows, ...others]));
+}
+
+function receiveLocal(): void {
+  keptLocally = readLocal();
+  const here = parseLocal(keptLocally).sessions.filter(isWhole);
+  const { sessions } = useSideChatHistory.getState();
+  receive(newestFirst([...sessions, ...here]));
+}
+
+async function readSaved(ids?: string[]): Promise<SideChatSession[]> {
+  const rows = ids
+    ? (await database.sessions.bulkGet(ids)).filter((row) => row !== undefined)
+    : await database.sessions.toArray();
+  const { open, sessions } = useSideChatHistory.getState();
+  const wanted = new Set(Object.values(open));
+  for (const { id, repo } of sessions) if (repo !== undefined) wanted.add(id);
+  const repos = new Map(
+    (
+      await database.repos
+        .bulkGet(rows.flatMap(({ id }) => (wanted.has(id) ? [id] : [])))
+        .catch(() => [])
+    ).map((found) => [found?.id, found?.repo]),
+  );
+  return rows.map((row) => {
+    const repo = repos.get(row.id);
+    return repo === undefined ? row : { ...row, repo: JSON.parse(repo) };
+  });
+}
+
+const change = (run: () => Promise<void>) =>
+  database.transaction("rw", database.sessions, database.repos, run);
+
+const put = (session: SideChatSession) =>
+  change(async () => {
+    const { repo, ...row } = session;
+    if (repo !== undefined) {
+      row.fileSessions = sideChatFileSessions(repo);
+      if (repo !== inDatabase.get(session.id)?.repo)
+        await database.repos.put({
+          id: session.id,
+          repo: JSON.stringify(repo),
+        });
+    }
+    await database.sessions.put(row);
+  });
+
+const remove = (ids: string[]) =>
+  change(async () => {
+    await database.sessions.bulkDelete(ids);
+    await database.repos.bulkDelete(ids);
+  });
+
+async function moveIn(): Promise<string[]> {
+  const raw = readLocal();
+  const { sessions, gone = [] } = parseLocal(raw);
+  if (sessions.length + gone.length > 0)
+    await change(async () => {
+      await remove(gone);
+      for (const session of sessions) {
+        const there = await database.sessions.get(session.id);
+        if (there && there.updatedAt > session.updatedAt) continue;
+        const whole = await withSaved(session);
+        if (isWhole(whole)) await put(whole);
+      }
+    });
+  if (raw !== null && readLocal() === raw) localStorage.removeItem(HISTORY_KEY);
+  return [...gone, ...sessions.map(({ id }) => id)];
+}
+
+async function save(): Promise<void> {
+  const changed: string[] = [];
+  const gone = deletedSideChats();
+  try {
+    if (gone.length > 0) await remove(gone);
+    for (const id of gone) inDatabase.delete(id);
+    changed.push(...gone);
+  } catch {
+    // Tried again with the next save.
+  }
+  for (const session of unsavedSideChats()) {
     try {
-      localStorage.setItem(key, value);
+      await put(session);
+      inDatabase.set(session.id, session);
+      changed.push(session.id);
     } catch {
       // Storage full: these last this page, and the next save tries again.
     }
-  },
-};
+  }
+  if (changed.length > 0) channel?.postMessage(changed);
+  keepLocally();
+}
 
-export const useSideChatHistory = create<State>()(
-  persist((): State => ({ sessions: [], open: readOpen() }), {
-    name: HISTORY_KEY,
-    storage: createJSONStorage(() => historyStorage),
-    partialize: storedSideChats,
-    merge: (persisted, current) => ({
-      ...current,
-      sessions: mergeSideChats(
-        (persisted as Partial<State> | undefined)?.sessions ?? [],
-        current.sessions,
-      ),
-    }),
-  }),
-);
+async function load(): Promise<void> {
+  // In turns, not one timeout: a busy page is late to hear the database's answer.
+  let turns = OPEN_DATABASE_TURNS;
+  const late = setInterval(() => {
+    if (--turns === 0) receiveLocal();
+  }, 500);
+  try {
+    await moveIn().catch(() => []);
+    const rows = await readSaved();
+    receiveSaved(
+      rows,
+      rows.map(({ id }) => id),
+    );
+    connected = true;
+  } catch {
+    // No database here: side chats stay in localStorage.
+  } finally {
+    clearInterval(late);
+    receiveLocal();
+  }
+}
+
+let loading: Promise<void> | null = load().then(() => {
+  loading = null;
+  if (connected) return save();
+});
+let writes: Promise<unknown> = loading;
+
+function afterWrites(run: () => Promise<void>): void {
+  writes = writes.then(run).catch(() => undefined);
+}
+
+useSideChatHistory.subscribe((state, previous) => {
+  if (state.sessions === previous.sessions || state.sessions === received)
+    return;
+  if (!state.ready || accountTransitionPending()) return;
+  if (!connected || leaving) keepLocally();
+  if (connected) afterWrites(save);
+});
+
+if (channel)
+  channel.onmessage = ({ data }: MessageEvent<string[]>) =>
+    afterWrites(async () => {
+      if (connected) receiveSaved(await readSaved(data), data);
+    });
 
 // A stale list would erase another window's side chats.
 globalThis.addEventListener?.("storage", (event) => {
-  if (event.key === HISTORY_KEY) void useSideChatHistory.persist.rehydrate();
+  const { sessions, ready } = useSideChatHistory.getState();
+  if (event.key !== HISTORY_KEY || !ready) return;
+  if (!connected) {
+    keptLocally = readLocal();
+    receive(mergeSideChats(parseLocal(keptLocally).sessions, sessions));
+    return;
+  }
+  afterWrites(async () => {
+    const ids = await moveIn();
+    if (ids.length === 0) return;
+    channel?.postMessage(ids);
+    receiveSaved(await readSaved(ids), ids);
+  });
+});
+
+// Closing the page can cut a database write short.
+globalThis.addEventListener?.("pagehide", () => {
+  leaving = true;
+  if (connected) keepLocally();
+});
+globalThis.addEventListener?.("pageshow", () => {
+  leaving = false;
 });
 
 useSideChatHistory.subscribe((state, previous) => {
-  if (state.open === previous.open) return;
+  // Safari still unmounts the page it leaves, which would let go of its tabs.
+  if (state.open === previous.open || leaving) return;
   try {
     globalThis.sessionStorage?.setItem(OPEN_KEY, JSON.stringify(state.open));
   } catch {
@@ -171,40 +451,79 @@ export function closedSideChats(state: State, chat: string): SideChatSession[] {
   );
 }
 
+async function readRepo(id: string): Promise<unknown> {
+  const found = await database.repos.get(id).catch(() => undefined);
+  return found && JSON.parse(found.repo);
+}
+
+export async function loadSideChat(
+  id: string,
+): Promise<SideChatSession | undefined> {
+  const find = () =>
+    useSideChatHistory.getState().sessions.find((entry) => entry.id === id);
+  if (find()?.repo !== undefined) return find();
+  const repo = await readRepo(id);
+  const session = find();
+  if (!repo || !session || session.repo !== undefined) return session;
+  const loaded = { ...session, repo };
+  if (inDatabase.get(id) === session) inDatabase.set(id, loaded);
+  useSideChatHistory.setState(({ sessions }) => ({
+    sessions: sessions.map((entry) => (entry === session ? loaded : entry)),
+  }));
+  return loaded;
+}
+
+function updateAll(
+  update: (sessions: SideChatSession[]) => SideChatSession[],
+): void {
+  const run = () =>
+    useSideChatHistory.setState(({ sessions }) => ({
+      sessions: update(sessions),
+    }));
+  run();
+  // Again for the ones still being read.
+  void loading?.then(run);
+}
+
 export function adoptSideChats(from: string, to: string): void {
   if (from === to) return;
-  useSideChatHistory.setState((state) => ({
-    sessions: state.sessions.map((session) =>
+  updateAll((sessions) =>
+    sessions.map((session) =>
       session.chat === from ? { ...session, chat: to } : session,
     ),
-  }));
+  );
 }
 
 export function deleteSideChat(id: string): () => void {
   const gone = useSideChatHistory
     .getState()
     .sessions.find((session) => session.id === id);
+  let repo = gone?.repo;
+  // Queued ahead of the delete, so Undo has all of it to put back.
+  if (gone && repo === undefined)
+    afterWrites(async () => {
+      repo = await readRepo(id);
+    });
   useSideChatHistory.setState((state) => ({
     sessions: state.sessions.filter((session) => session.id !== id),
   }));
-  return () => {
+  const undo = async () => {
     if (!gone) return;
     useSideChatHistory.setState((state) =>
       state.sessions.some((session) => session.id === id)
         ? state
         : {
-            sessions: [...state.sessions, gone].sort(
+            sessions: [...state.sessions, { ...gone, repo }].sort(
               (a, b) => b.updatedAt - a.updatedAt,
             ),
           },
     );
   };
+  return () => void (repo === undefined ? afterWrites(undo) : undo());
 }
 
 export function forgetSideChats(chat: string): void {
-  useSideChatHistory.setState((state) => ({
-    sessions: state.sessions.filter((session) => session.chat !== chat),
-  }));
+  updateAll((sessions) => sessions.filter((session) => session.chat !== chat));
 }
 
 export function sideChatTitle(

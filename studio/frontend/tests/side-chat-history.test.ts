@@ -3,8 +3,13 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as zustand from "zustand";
+import * as middleware from "zustand/middleware";
 
+import * as sideChat from "../src/features/chat/lib/side-chat.ts";
 import * as history from "../src/features/chat/stores/side-chat-history.ts";
+import { ACCOUNT_DATABASES } from "../src/lib/account-transition.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { bindSideChatTab: bind, releaseSideChatTab: release, restoreSideChatTab: restore, useSideChatHistory: store } = history;
 const save = (id: string, chat: string, extra = {}) => history.saveSideChat({ id, chat, title: id, updatedAt: 1, repo: { messages: [] }, ...extra });
@@ -57,4 +62,237 @@ test("a deleted side chat leaves storage, and Undo puts it back in place", () =>
   assert.deepEqual(ids(stored().sessions), ["new", "old"]);
   undo();
   assert.deepEqual(closed("single:a"), ["new", "mid", "old"]);
+});
+
+type Session = history.SideChatSession;
+type Row = { id: string };
+const KEY = "unsloth_side_chat_history";
+const SIDE_CHATS_DATABASE = "unsloth-side-chats";
+const photo = (text: string, chars = 3_400_000) => ({ messages: [{ message: { id: text, content: [{ type: "text", text }, { type: "image", image: "x".repeat(chars) }] } }] });
+const settle = async () => {
+  for (let turn = 0; turn < 50; turn++) await new Promise(setImmediate);
+};
+
+function browser() {
+  const disk = { sessions: new Map<string, Row>(), repos: new Map<string, Row>() };
+  const local = new Map<string, string>();
+  const state = { database: "works" as "works" | "missing" | "stuck" | "full", switching: false };
+  const channels = new Set<{ onmessage?: (event: { data: unknown }) => void }>();
+  const answer = async <T>(read: () => T, writes = false): Promise<T> => {
+    if (state.database === "stuck") return new Promise<never>(() => {});
+    if (state.database === "missing" || (writes && state.database === "full")) throw new Error(state.database);
+    return structuredClone(read());
+  };
+  const table = (rows: Map<string, Row>) => ({
+    toArray: () => answer(() => [...rows.values()]),
+    get: (id: string) => answer(() => rows.get(id)),
+    bulkGet: (ids: string[]) => answer(() => ids.map((id) => rows.get(id))),
+    put: (row: Row) => answer(() => void rows.set(row.id, row), true),
+    bulkDelete: (ids: string[]) => answer(() => ids.forEach((id) => rows.delete(id))),
+  });
+  class Dexie {
+    sessions = table(disk.sessions);
+    repos = table(disk.repos);
+    version = () => ({ stores() {} });
+    transaction = (_mode: string, _one: unknown, _two: unknown, run: () => unknown) => run();
+  }
+  class Channel {
+    onmessage?: (event: { data: unknown }) => void;
+    constructor() {
+      channels.add(this);
+    }
+    postMessage(data: unknown) {
+      for (const other of channels) if (other !== this) setImmediate(() => other.onmessage?.({ data }));
+    }
+  }
+  const storage = (rows: Map<string, string>) => ({
+    getItem: (key: string) => rows.get(key) ?? null,
+    setItem: (key: string, value: string) => void rows.set(key, value),
+    removeItem: (key: string) => void rows.delete(key),
+  });
+  const open = (tabs = new Map<string, string>()) => {
+    const listeners = new Map<string, ((event: unknown) => void)[]>();
+    Object.assign(globalThis, {
+      localStorage: storage(local),
+      sessionStorage: storage(tabs),
+      BroadcastChannel: Channel,
+      addEventListener: (type: string, run: (event: unknown) => void) => listeners.set(type, [...(listeners.get(type) ?? []), run]),
+    });
+    const page = loadWithStubs<typeof history>(new URL("../src/features/chat/stores/side-chat-history.ts", import.meta.url), {
+      dexie: { default: Dexie },
+      zustand,
+      "zustand/middleware": middleware,
+      "../../../lib/account-transition.ts": { SIDE_CHATS_DATABASE, accountTransitionPending: () => state.switching },
+      "../lib/side-chat.ts": sideChat,
+    });
+    return {
+      ...page,
+      add: (id: string, extra: Partial<Session> = {}) => page.saveSideChat({ id, chat: "single:a", title: id, updatedAt: 1, repo: { messages: [] }, ...extra }),
+      ids: () => ids(page.useSideChatHistory.getState().sessions),
+      fire: (type: string, event = {}) => listeners.get(type)?.forEach((run) => run(event)),
+      close: () => channels.clear(),
+    };
+  };
+  const start = async (tabs?: Map<string, string>) => {
+    const page = open(tabs);
+    await settle();
+    return page;
+  };
+  return { disk, local, state, open, start };
+}
+
+const globals = ["localStorage", "sessionStorage", "BroadcastChannel", "addEventListener"].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+test.afterEach(() => {
+  for (const [name, before] of globals) {
+    if (before) Object.defineProperty(globalThis, name, before);
+    else delete (globalThis as Record<string, unknown>)[name];
+  }
+});
+
+test("side chats with photos are all there after a reload, with what was already saved", async () => {
+  const { start } = browser();
+  const page = await start();
+  page.add("photo", { repo: { messages: [] }, updatedAt: 1 });
+  await settle();
+  page.add("photo", { repo: photo("what is this"), updatedAt: 9 });
+  for (let index = 0; index < 5; index++) page.add(`shot${index}`, { chat: "single:b", repo: photo("shot", 515_000), updatedAt: index });
+  await settle();
+  const again = await start();
+  assert.deepEqual(again.ids(), ["photo", "shot4", "shot3", "shot2", "shot1", "shot0"]);
+  assert.equal(again.useSideChatHistory.getState().sessions[0]?.repo, undefined, "read when it is opened");
+  assert.deepEqual((await again.loadSideChat("photo"))?.repo, photo("what is this"));
+});
+
+test("side chats saved by an earlier version move over once, newer ones win, and a deleted one comes back only with Undo", async () => {
+  const { disk, local, state, start } = browser();
+  const old = (id: string, updatedAt: number, text: string) => ({ id, chat: "single:a", title: id, updatedAt, repo: { messages: [{ message: { content: [{ type: "text", text }] } }] } });
+  const sessions = [old("a", 3, "a"), old("b", 2, "b")];
+  local.set(KEY, JSON.stringify({ state: { sessions }, version: 0 }));
+  state.database = "full";
+  const stopped = await start();
+  assert.deepEqual([stopped.ids(), JSON.parse(local.get(KEY)!).state.sessions], [["a", "b"], sessions], "nothing is lost when they cannot move");
+  state.database = "works";
+  disk.sessions.set("b", { ...old("b", 1, "older"), repo: undefined } as Row);
+  const page = await start();
+  assert.deepEqual([page.ids(), local.has(KEY)], [["a", "b"], false]);
+  assert.deepEqual((await page.loadSideChat("b"))?.repo, old("b", 2, "b").repo);
+  const undo = page.deleteSideChat("a");
+  await settle();
+  assert.deepEqual((await start()).ids(), ["b"]);
+  undo();
+  await settle();
+  const again = await start();
+  assert.deepEqual([again.ids(), (await again.loadSideChat("a"))?.repo], [["a", "b"], old("a", 3, "a").repo]);
+});
+
+test("without a database, side chats stay in localStorage as before", async (t) => {
+  const { local, state, open, start } = browser();
+  state.database = "missing";
+  const [page, other] = [await start(), await start()];
+  page.add("one");
+  page.add("big", { repo: photo("too big for localStorage") });
+  other.fire("storage", { key: KEY });
+  assert.deepEqual([page.ids(), other.ids()], [["big", "one"], ["one"]]);
+  assert.deepEqual((await start()).ids(), ["one"]);
+  page.forgetSideChats("single:a");
+  other.fire("storage", { key: KEY });
+  assert.deepEqual([local.has(KEY), other.ids()], [false, []]);
+
+  other.add("two");
+  state.database = "stuck";
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const waiting = open();
+  assert.equal(waiting.useSideChatHistory.getState().ready, false);
+  t.mock.timers.tick(10_000);
+  assert.deepEqual([waiting.useSideChatHistory.getState().ready, waiting.ids()], [true, ["two"]]);
+});
+
+test("two windows keep each other's side chats and follow each other's changes", async () => {
+  const { start } = browser();
+  const [one, two] = [await start(), await start()];
+  one.add("mine", { updatedAt: 1 });
+  two.add("theirs", { updatedAt: 2, repo: photo("theirs") });
+  two.add("temp", { chat: "single:t", temporary: true, updatedAt: 3 });
+  await settle();
+  assert.deepEqual([one.ids(), two.ids()], [["theirs", "mine"], ["temp", "theirs", "mine"]]);
+  one.deleteSideChat("mine");
+  one.adoptSideChats("single:a", "single:b");
+  await settle();
+  assert.deepEqual(two.useSideChatHistory.getState().sessions.map(({ id, chat }) => [id, chat]), [["temp", "single:t"], ["theirs", "single:b"]]);
+  const later = await start();
+  assert.deepEqual(later.ids(), ["theirs"], "a temporary side chat is never written");
+  assert.deepEqual((await later.loadSideChat("theirs"))?.repo, photo("theirs"));
+});
+
+test("a chat deleted while its side chats are still being read takes them with it, and the others stay", async () => {
+  const { open, start } = browser();
+  const page = await start();
+  page.add("gone", { chat: "single:gone" });
+  page.add("kept", { chat: "single:kept" });
+  await settle();
+  const early = open();
+  early.forgetSideChats("single:gone");
+  await settle();
+  assert.deepEqual([early.ids(), (await start()).ids()], [["kept"], ["kept"]]);
+});
+
+test("closing the page keeps what the database had no time for, also beside a photo", async () => {
+  const { disk, local, state, start } = browser();
+  const [asked] = photo("what is this").messages;
+  const question = { ...asked, message: { ...asked.message, id: "q" } };
+  const answer = { message: { id: "a", content: [{ type: "text", text: "It is a" }] } };
+  const page = await start();
+  page.add("photo", { repo: { messages: [question] } });
+  page.add("deleted");
+  await settle();
+  const leave = async (updatedAt: number) => {
+    state.database = "stuck";
+    page.deleteSideChat("deleted");
+    page.fire("pagehide");
+    page.add("photo", { repo: { messages: [question, answer] }, updatedAt });
+    page.add("half", { updatedAt: updatedAt + 1 });
+    await settle();
+    page.close();
+    state.database = "works";
+    const next = await start();
+    assert.equal(local.has(KEY), false);
+    return next;
+  };
+  const next = await leave(2);
+  assert.deepEqual(next.ids(), ["half", "photo"]);
+  assert.deepEqual((await next.loadSideChat("photo"))?.repo, { messages: [question, answer] });
+
+  disk.repos.clear();
+  disk.sessions.clear();
+  assert.deepEqual((await leave(3)).ids(), ["half"], "one deleted in another window stays deleted");
+});
+
+test("a reloaded tab shows its side chat, whatever the page it left still did", async () => {
+  const { start } = browser();
+  const tabs = new Map<string, string>();
+  const page = await start(tabs);
+  page.add("photo", { repo: photo("mine") });
+  page.bindSideChatTab("tab", "photo");
+  await settle();
+  page.fire("pagehide");
+  page.releaseSideChatTab("tab");
+  const { open, sessions } = (await start(tabs)).useSideChatHistory.getState();
+  assert.deepEqual([open, sessions[0]?.repo], [{ tab: "photo" }, photo("mine")]);
+});
+
+test("a full database keeps the version it had, and the next account gets no side chats", async () => {
+  const { disk, state, start } = browser();
+  const page = await start();
+  page.add("photo", { repo: { messages: [] } });
+  await settle();
+  state.database = "full";
+  page.add("photo", { repo: photo("no room"), updatedAt: 2 });
+  await settle();
+  assert.deepEqual([page.ids(), (await start()).ids()], [["photo"], ["photo"]]);
+  state.database = "works";
+  state.switching = true;
+  page.add("late", { updatedAt: 3 });
+  await settle();
+  assert.deepEqual([...disk.sessions.keys()], ["photo"]);
+  assert.ok((ACCOUNT_DATABASES as readonly string[]).includes(SIDE_CHATS_DATABASE));
 });
