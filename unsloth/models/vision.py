@@ -1351,9 +1351,19 @@ def _input_side_embeddings(model):
     out_embed = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
     head = _head_weight_no_decode(out_embed)
     found = [main]
+    # trainable_token_indices reads its table past the offload hooks, so it stays on the card.
+    trained_tables = [
+        module.token_adapter.base_layer
+        for module in model.modules()
+        if "token_adapter" in module._modules
+    ]
     for module in model.modules():
         # Embeddings only: `weight` on a packed Linear decodes it.
-        if module is main or not isinstance(module, torch.nn.Embedding):
+        if (
+            module is main
+            or not isinstance(module, torch.nn.Embedding)
+            or any(module is table for table in trained_tables)
+        ):
             continue
         weight = getattr(module, "weight", None)
         if (
@@ -1537,6 +1547,16 @@ def offload_spare_embeddings(model, require_frozen = True):
     return offload_input_embedding(model, candidates) if candidates else 0
 
 
+def restore_embedding_for_trained_tokens(model):
+    """PEFT's trainable_token_indices looks rows up in the table itself, past the offload hooks: it must be on the card.
+    Call it once PEFT has wrapped the model: the wrapper tells whether it is the input embedding that has trained rows."""
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    if not getattr(base, "_unsloth_embedding_offloaded", False):
+        return
+    if "token_adapter" in model.get_input_embeddings()._modules and restore_input_embedding(model):
+        print("Unsloth: Moved the offloaded input embedding back to the GPU to train its tokens.")
+
+
 def restore_input_embedding(model):
     """Undo `offload_input_embedding` for the input embedding (training it needs it on the card).
     Frozen extra tables stay on the host. The hooks stay and become no-ops."""
@@ -1546,11 +1566,12 @@ def restore_input_embedding(model):
     embedding = model.get_input_embeddings()
     out_embed = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
     weight = _head_weight_no_decode(out_embed)
-    if weight is None or weight.device.type == "cpu":
+    device = _accelerator_device(base) if weight is None else weight.device
+    if device is None or device.type == "cpu":
         return False
     if embedding.weight.device.type != "cpu":
         return False
-    embedding.to(weight.device)
+    embedding.to(device)
     base._unsloth_embedding_offloaded = any(
         e.weight.device.type == "cpu" for e in _input_side_embeddings(model)[0]
     )
@@ -7560,6 +7581,7 @@ class FastBaseModel:
             except torch.OutOfMemoryError as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
+        restore_embedding_for_trained_tokens(model)
         from ._utils import record_added_rows
 
         record_added_rows(model, getattr(lora_config, "trainable_token_indices", None))

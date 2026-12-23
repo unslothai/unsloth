@@ -2993,6 +2993,7 @@ class FastLanguageModel(FastLlamaModel):
                     trust_remote_code = trust_remote_code,
                     **peft_load_kwargs,
                 )
+            restore_embedding_for_trained_tokens(model)
             if fast_pissa:
                 record_fast_pissa(model)
             _reattach_saved_mtp_head(
@@ -3046,7 +3047,12 @@ from ..kernels import (
     patch_loss_functions,
     post_patch_loss_function,
 )
-from .vision import FastBaseModel, _is_text_seq2seq_config, _audio_lm_class
+from .vision import (
+    FastBaseModel,
+    _audio_lm_class,
+    _is_text_seq2seq_config,
+    restore_embedding_for_trained_tokens,
+)
 from .diffusion import FastDiffusionModel, is_diffusion_model_type
 from .diffusion_profiles import resolve_diffusion_profile
 from transformers import (
@@ -4796,6 +4802,7 @@ class FastModel(FastBaseModel):
                 if _clippable_linear_cls is not None:
                     _LoraModel._create_and_replace = _original_car
 
+            restore_embedding_for_trained_tokens(model)
             model = FastBaseModel.post_patch_model(
                 model, use_gradient_checkpointing, trust_remote_code = trust_remote_code
             )
