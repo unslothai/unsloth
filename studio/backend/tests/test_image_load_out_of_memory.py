@@ -203,3 +203,48 @@ def test_the_piece_by_piece_build_does_not_go_on_to_the_whole_denoiser(monkeypat
             build()
     else:
         assert build() is None
+
+
+@pytest.mark.parametrize("at", ["digest", "read"])
+@pytest.mark.parametrize("exc, kept", [(PAGE_FILE, True), (MemoryError(), True), (CARD, False)])
+def test_a_shortage_does_not_condemn_the_saved_torchao_copy(monkeypatch, tmp_path, at, exc, kept):
+    """The full-size files it was built from are on disk, so the load goes on with them and the copy stays."""
+    import hashlib
+    import json
+
+    import core.inference.diffusion_prequant_cache as cache
+
+    monkeypatch.setenv(cache.ENV_DIR, str(tmp_path))
+    entry = tmp_path / ("d" * 32)
+    entry.mkdir()
+    path = entry / cache.FILE_NAME
+    path.write_bytes(b"x")
+    digest = hashlib.sha256(b"x").hexdigest()
+    (entry / cache.MANIFEST_NAME).write_text(json.dumps({"sha256": digest}))
+    if at == "digest":
+        monkeypatch.setattr(cache.hashlib, "sha256", _raises(exc))
+    else:
+        monkeypatch.setattr(prequant, "_read_prequant_for", _raises(exc))
+    rejected = []
+    monkeypatch.setattr(cache, "note_rejected", lambda *a: rejected.append(a))
+    source = prequant.PrequantSource(kind = "path", location = str(path), filename = None)
+    out = prequant.load_prequantized_transformer(
+        object, "org/x", source, device = "cpu", dtype = None, scheme = "int8"
+    )
+    assert out is None
+    assert bool(rejected) is not kept
+
+
+def test_a_full_page_file_does_not_hide_a_quantized_files_header(monkeypatch, tmp_path):
+    """Hidden, a saved copy was thrown away and a cached text encoder counted as unusable."""
+    from core.inference.prequant_safetensors import (
+        UNSLOTH_FORMAT_KEY,
+        UNSLOTH_METADATA_KEY,
+        read_prequant_header,
+    )
+
+    metadata = {UNSLOTH_FORMAT_KEY: "f", UNSLOTH_METADATA_KEY: '{"scheme": "int8"}'}
+    path = _native_file(monkeypatch, tmp_path, PAGE_FILE, metadata)
+    assert read_prequant_header(path) == {"format": "f", "metadata": {"scheme": "int8"}}
+    _native_file(monkeypatch, tmp_path, RuntimeError("damaged"), metadata)
+    assert read_prequant_header(path) is None
