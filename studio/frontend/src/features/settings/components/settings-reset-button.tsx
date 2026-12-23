@@ -10,6 +10,7 @@ export function SettingsResetButton({
   onReset,
   label,
   size,
+  variant = "outline",
   className,
 }: {
   pristine: boolean;
@@ -17,13 +18,14 @@ export function SettingsResetButton({
   label: string;
   /** "sm" beside a section heading; the default beside a page title. */
   size?: "sm";
+  variant?: "outline" | "ghost";
   className?: string;
 }) {
   if (pristine) return null;
   return (
     <Button
       type="button"
-      variant="outline"
+      variant={variant}
       size={size}
       onClick={onReset}
       className={cn("shrink-0 rounded-xl", className)}
