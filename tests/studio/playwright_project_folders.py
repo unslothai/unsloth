@@ -257,7 +257,6 @@ async def scene(
                         en_string("projectDialog.workingFolder.description"), exact = True
                     )
                 ).to_be_visible()
-                # Only globally enabled servers are offered, on until the project turns one off.
                 review = settings.get_by_role("switch", name = "Review server", exact = True)
                 await expect(review).to_be_checked()
                 await expect(settings.get_by_text("Off server", exact = True)).to_have_count(0)
