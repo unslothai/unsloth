@@ -2054,6 +2054,8 @@ def test_train_preference_hands_kto_the_tokenizer_inside_a_processor(monkeypatch
     # DPO and ORPO take the processor apart themselves; the saved files still come from the processor.
     assert used is (processor.tokenizer if method == "kto" else processor)
     assert used.chat_template == processor.chat_template and host.tokenizer is processor
+    if method == "kto":
+        assert host.trainer.processing_class is processor  # what each checkpoint saves
 
 
 def test_train_preference_reports_a_missing_chat_template(monkeypatch, tmp_path):

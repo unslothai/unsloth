@@ -6396,6 +6396,10 @@ class UnslothTrainer:
                 trainer_kwargs["ref_model"] = None
             with tool_call_rendering(tokenizer, train_dataset):
                 self.trainer = trainer_cls(**trainer_kwargs)
+            if tokenizer is not self.tokenizer:
+                self.trainer.processing_class = (
+                    self.tokenizer
+                )  # checkpoints keep the processor files
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)
 
