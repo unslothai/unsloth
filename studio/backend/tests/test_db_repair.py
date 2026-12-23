@@ -3,6 +3,8 @@
 
 import os
 import sqlite3
+import subprocess
+import sys
 import time
 
 import psutil
@@ -299,13 +301,32 @@ def test_a_file_in_use_waits_for_a_later_start(chats, monkeypatch):
     monkeypatch.setattr(
         db_repair.sqlite_gate, "connect", lambda path, **kw: connect(path, **{**kw, "timeout": 0.1})
     )
-    writer = sqlite3.connect(chats, isolation_level = None)
-    writer.execute("BEGIN IMMEDIATE")
+    other = sqlite3.connect(chats)
+    other.execute("SELECT * FROM chat_threads").fetchall()
     assert db_repair.repair_if_damaged(chats) is None
-    writer.execute("ROLLBACK")
-    writer.close()
+    other.close()
     assert not list(chats.parent.glob("*.damaged-*"))
     assert db_repair.repair_if_damaged(chats)
+
+
+def test_nothing_else_writes_while_a_repair_runs(chats, monkeypatch):
+    _zero(chats, [_leaves(chats, "chat_messages")[0][3]], 4096)
+    # A process of its own: SQLite's POSIX locks do not hold within one.
+    write = (
+        "import sqlite3, sys; c = sqlite3.connect(sys.argv[1], timeout=0.1);"
+        "c.execute(\"UPDATE chat_threads SET title='late'\"); c.commit()"
+    )
+    outcomes = []
+    restore = db_repair._restore_references
+
+    def restore_while_another_writes(*args):
+        done = subprocess.run([sys.executable, "-c", write, str(chats)], capture_output = True)
+        outcomes.append(b"database is locked" in done.stderr)
+        restore(*args)
+
+    monkeypatch.setattr(db_repair, "_restore_references", restore_while_another_writes)
+    assert db_repair.repair_if_damaged(chats)
+    assert outcomes == [True]
 
 
 def test_a_request_that_meets_damage_says_so_and_books_a_check(chats):

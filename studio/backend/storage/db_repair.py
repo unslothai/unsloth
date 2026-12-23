@@ -93,27 +93,44 @@ def _is_sound(conn: sqlite3.Connection) -> bool:
 
 
 def _check_and_repair(db_path: Path) -> Optional[Path]:
-    with closing(sqlite_gate.connect(db_path, timeout = 5.0, isolation_level = None)) as conn:
+    with closing(sqlite_gate.connect(db_path, isolation_level = None)) as conn:
         if _is_sound(conn):
             return None
-        logger.error("%s is damaged, most likely by a power cut; repairing it", db_path)
-        conn.execute("BEGIN IMMEDIATE")
+    logger.error("%s is damaged, most likely by a power cut; repairing it", db_path)
+    kept = _keep_copy(db_path)
+    try:
+        # POSIX drops SQLite's locks when any handle on the file closes, so this one outlives them.
+        with open(db_path, "rb", buffering = 0) as file, closing(_lock_out_others(db_path)) as conn:
+            if not _reindex(conn):
+                _rebuild(conn, db_path, file)
+    except BaseException:
+        _remove_copy(kept)
+        raise
+    logger.warning("Repaired %s; the damaged file is kept as %s", db_path, kept)
+    return kept
+
+
+def _lock_out_others(db_path: Path) -> sqlite3.Connection:
+    """Fails while anything else has the database open, which leaves the repair to a later start."""
+    conn = sqlite_gate.connect(db_path, timeout = 5.0, isolation_level = None)
+    try:
+        conn.execute("PRAGMA locking_mode=EXCLUSIVE").fetchall()
+        # The mode keeps the lock after the transaction ends.
+        conn.execute("BEGIN EXCLUSIVE")
         conn.execute("ROLLBACK")
-        kept = _keep_copy(db_path)
-        try:
-            conn.execute("REINDEX")
-            if _is_sound(conn):
-                logger.warning("Repaired %s without losing rows; the old file is %s", db_path, kept)
-                return kept
-        except sqlite3.DatabaseError as exc:
-            logger.info("Rebuilding the indexes was not enough: %s", exc)
-        try:
-            _rebuild(conn, db_path)
-        except BaseException:
-            _remove_copy(kept)
-            raise
-        logger.warning("Repaired %s from its readable rows; the old file is %s", db_path, kept)
-        return kept
+        return conn
+    except BaseException:
+        conn.close()
+        raise
+
+
+def _reindex(conn: sqlite3.Connection) -> bool:
+    try:
+        conn.execute("REINDEX")
+        return _is_sound(conn)
+    except sqlite3.DatabaseError as exc:
+        logger.info("Rebuilding the indexes was not enough: %s", exc)
+        return False
 
 
 def _keep_copy(db_path: Path) -> Path:
@@ -140,7 +157,7 @@ def _remove_copy(kept: Path) -> None:
         _sibling(kept, suffix).unlink(missing_ok = True)
 
 
-def _rebuild(damaged: sqlite3.Connection, db_path: Path) -> None:
+def _rebuild(damaged: sqlite3.Connection, db_path: Path, file: BinaryIO) -> None:
     fresh_path = _sibling(db_path, ".repairing")
     fresh_path.unlink(missing_ok = True)
     os.close(os.open(fresh_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
@@ -163,7 +180,7 @@ def _rebuild(damaged: sqlite3.Connection, db_path: Path) -> None:
                 if kind == "table":
                     fresh.execute(sql)
             for table in tables:
-                _copy_table(damaged, fresh, table, db_path)
+                _copy_table(damaged, fresh, table, file)
             _restore_references(fresh, tables)
             # Last, so no trigger fires on the copy and a lost page cannot trip a half-built index.
             for kind, _, sql in schema:
@@ -183,7 +200,7 @@ def _quoted(name: str) -> str:
 
 
 def _copy_table(
-    damaged: sqlite3.Connection, fresh: sqlite3.Connection, table: str, db_path: Path
+    damaged: sqlite3.Connection, fresh: sqlite3.Connection, table: str, file: BinaryIO
 ) -> None:
     # hidden: 2 and 3 are generated columns, which take no value.
     info = [
@@ -201,7 +218,7 @@ def _copy_table(
     marks = ", ".join("?" * (len(info) + (key == ["rowid"])))
     insert = f"INSERT OR IGNORE INTO {_quoted(table)} ({names}) VALUES ({marks})"
     batch = []
-    for row in _readable_rows(damaged, table, names, key, db_path):
+    for row in _readable_rows(damaged, table, names, key, file):
         batch.append(tuple(row))
         if len(batch) >= _BATCH_ROWS:
             fresh.executemany(insert, batch)
@@ -210,7 +227,7 @@ def _copy_table(
 
 
 def _readable_rows(
-    conn: sqlite3.Connection, table: str, names: str, key: list[str], db_path: Path
+    conn: sqlite3.Connection, table: str, names: str, key: list[str], file: BinaryIO
 ) -> Iterator[tuple]:
     """Read one leaf page's range at a time, so a dead page costs only its own rows. Every key falls
     in some range whatever the bounds are, so a misread bound cannot lose a row."""
@@ -223,16 +240,15 @@ def _readable_rows(
     source = f"FROM {_quoted(table)} NOT INDEXED"
     lower: Optional[tuple] = None
     skipped = False
-    with open(db_path, "rb") as file:
-        for upper in chain(_leaf_bounds(file, page_size, root, len(key)), (None,)):
-            wheres = [after] * (lower is not None)
-            wheres += [f"({columns}) <= ({marks})"] * (upper is not None)
-            where = f"WHERE {' AND '.join(wheres)}" if wheres else ""
-            query = f"{source} {where} ORDER BY {columns}"
-            skipped |= yield from _readable_range(
-                conn, names, columns, query, (*(lower or ()), *(upper or ()))
-            )
-            lower = upper
+    for upper in chain(_leaf_bounds(file, page_size, root, len(key)), (None,)):
+        wheres = [after] * (lower is not None)
+        wheres += [f"({columns}) <= ({marks})"] * (upper is not None)
+        where = f"WHERE {' AND '.join(wheres)}" if wheres else ""
+        query = f"{source} {where} ORDER BY {columns}"
+        skipped |= yield from _readable_range(
+            conn, names, columns, query, (*(lower or ()), *(upper or ()))
+        )
+        lower = upper
     if skipped:
         logger.warning("Skipped unreadable rows of %s", table)
         # A seek fails on a broken row in its way, which a scan from either end walks past.
