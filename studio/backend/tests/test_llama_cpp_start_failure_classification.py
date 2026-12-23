@@ -2228,12 +2228,6 @@ class TestWindowsVirtualMemory:
     @pytest.fixture(autouse = True)
     def _windows(self, monkeypatch):
         monkeypatch.setattr(llama_cpp.sys, "platform", "win32")
-        self.growth(monkeypatch, 0)
-
-    @staticmethod
-    def growth(monkeypatch, mib):
-        state = llama_cpp._WindowsPagefile("system", mib)
-        monkeypatch.setattr(llama_cpp, "_windows_pagefile_state", lambda: state)
 
     @staticmethod
     def summary(
@@ -2274,10 +2268,6 @@ class TestWindowsVirtualMemory:
     def test_a_full_card_with_free_commit_keeps_its_message(self, low):
         assert self.summary(self._GPU, 1, low).startswith("Couldn't allocate memory.")
 
-    def test_page_file_growth_counts_as_room(self, monkeypatch):
-        self.growth(monkeypatch, 40_000)
-        assert self.summary(self._GPU, 1, 9_000).startswith("Couldn't allocate memory.")
-
     @pytest.mark.parametrize("output", [_BAD_ALLOC, _HOST])
     def test_a_refused_allocation_with_ample_commit_still_points_at_the_file(self, output):
         assert "Check that the GGUF file is valid" in self.summary(output, 1, 60_000)
@@ -2301,11 +2291,34 @@ class TestWindowsVirtualMemory:
         monkeypatch.setattr(llama_cpp.sys, "platform", "linux")
         assert "virtual memory" not in self.summary(output, 1, 16)
 
-    def test_the_lowest_commit_of_a_load_is_kept(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("readings", "low"),
+        [
+            ([(53_619, 0), (587, 0), (None, 0), (60_000, 0)], 587),
+            # An automatic page file that grows during the load never ran short.
+            ([(20_000, 40_000), (600, 40_000), (8_000, 30_000)], 38_000),
+            ([(9_000, None)], 9_000),
+            ([(None, 40_000)], None),
+        ],
+    )
+    def test_the_lowest_commit_room_of_a_load_is_kept(self, monkeypatch, readings, low):
         backend = LlamaCppBackend.__new__(LlamaCppBackend)
-        for free in (53_619, 587, None, 60_000):
+        for free, growth in readings:
+            state = None if growth is None else llama_cpp._WindowsPagefile("system", growth)
             monkeypatch.setattr(
                 llama_cpp, "_windows_host_commit_headroom_mib", lambda free = free: free
             )
+            monkeypatch.setattr(llama_cpp, "_windows_pagefile_state", lambda state = state: state)
             backend._note_load_commit()
-        assert backend._load_commit_low_mib == 587
+        assert backend._load_commit_low_mib == low
+
+    @pytest.mark.skipif(sys.platform != "win32", reason = "reads the real Windows commit")
+    def test_the_real_commit_is_read(self, monkeypatch):
+        from core.inference.diffusion_memory import _windows_commit_headroom_mib
+
+        monkeypatch.setattr(
+            llama_cpp, "_windows_host_commit_headroom_mib", _windows_commit_headroom_mib
+        )
+        backend = LlamaCppBackend.__new__(LlamaCppBackend)
+        backend._note_load_commit()
+        assert backend._load_commit_low_mib > 0

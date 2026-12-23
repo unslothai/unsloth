@@ -6302,8 +6302,7 @@ _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB = 2048
 # Commit a discrete GPU load leaves free on Windows: Auto sizes to it, and the notices warn under it.
 _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB = 1024
 _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB = _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
-# A load that ends without an error text counts as short of commit below this. Studio reads commit
-# about twice a second, and a load took 6.6 GB of it per second on an RTX 5090.
+# Two reads a second against a load that took 6.6 GB of commit per second on an RTX 5090.
 _WINDOWS_LOAD_COMMIT_LOW_MIB = 4096
 # STATUS_NO_MEMORY, STATUS_COMMITMENT_LIMIT, STATUS_INSUFFICIENT_RESOURCES.
 _WINDOWS_NO_MEMORY_EXIT_CODES = frozenset({0xC0000017, 0xC000012D, 0xC000009A})
@@ -38355,32 +38354,24 @@ class LlamaCppBackend:
         output: str, returncode: Optional[int], commit_low_mib: Optional[int]
     ) -> bool:
         """Whether a failed load on Windows shows that commit (RAM plus page file) ran out.
-        ``commit_low_mib``: the lowest free commit Studio read during the load, None when unread."""
+        ``commit_low_mib``: the lowest commit room (page file growth included) read during the load."""
         if sys.platform != "win32":
             return False
         if returncode is not None and returncode & 0xFFFFFFFF in _WINDOWS_NO_MEMORY_EXIT_CODES:
             return True
         if _WINDOWS_COMMIT_TEXT_RE.search(output):
             return True
-        room = commit_low_mib
-        if room is not None:
-            pagefile = _windows_pagefile_state()
-            room += pagefile.growth_mib if pagefile is not None else 0
         # Host memory is refused only for lack of commit; a damaged file can also ask for too much.
-        if _HOST_ALLOC_FAILURE_RE.search(output):
-            return room is None or room < max(
+        if _HOST_ALLOC_FAILURE_RE.search(output) or _CPP_BAD_ALLOC_RE.search(output):
+            return commit_low_mib is None or commit_low_mib < max(
                 _WINDOWS_LOAD_COMMIT_LOW_MIB, _failed_alloc_mib(output)
             )
-        if _CPP_BAD_ALLOC_RE.search(output):
-            return commit_low_mib is None or commit_low_mib < _WINDOWS_LOAD_COMMIT_LOW_MIB
         # WDDM charges GPU memory to commit too, but a card can also simply be full.
         return (
             commit_low_mib is not None
             and LlamaCppBackend._is_gpu_memory_start_failure(output)
-            and (
-                commit_low_mib < _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
-                or room < _failed_alloc_mib(output)
-            )
+            and commit_low_mib
+            < max(_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB, _failed_alloc_mib(output))
         )
 
     @staticmethod
@@ -59986,9 +59977,14 @@ class LlamaCppBackend:
                                             "Load cancelled during the CPU replay health wait"
                                         ):
                                             return False
-                                        _raise_terminal_load_failure(
-                                            self._gpu_init_crash_message(binary)
-                                        )
+                                        if not self._windows_ran_out_of_commit(
+                                            self._start_failure_output(),
+                                            _retry_rc,
+                                            self._load_commit_low_mib,
+                                        ):
+                                            _raise_terminal_load_failure(
+                                                self._gpu_init_crash_message(binary)
+                                            )
                                 if not healthy:
                                     _retry_detail = self._classify_llama_start_failure(
                                         self._start_failure_output(),
@@ -63570,19 +63566,21 @@ class LlamaCppBackend:
             )
         )
 
-    # Lowest free Windows commit (MiB) read while the current load waited; None elsewhere.
+    # Lowest free Windows commit plus page file growth (MiB) while the current load waited.
     _load_commit_low_mib: Optional[int] = None
 
     def _note_load_commit(self) -> None:
         if sys.platform != "win32":
             return
         try:
-            free = _windows_host_commit_headroom_mib()
+            room = _windows_host_commit_headroom_mib()
+            pagefile = _windows_pagefile_state()
         except Exception:  # noqa: BLE001 -- an unread commit must not end the wait
             return
-        if free is not None:
+        if room is not None:
+            room += pagefile.growth_mib if pagefile is not None else 0
             low = self._load_commit_low_mib
-            self._load_commit_low_mib = free if low is None else min(low, free)
+            self._load_commit_low_mib = room if low is None else min(low, room)
 
     def _wait_for_health(
         self,
