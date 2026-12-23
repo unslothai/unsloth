@@ -14,6 +14,7 @@ import {
 import { isNpuModelId } from "@/features/npu";
 import {
   currentRuntimePerModelConfig,
+  resolvePickConfig,
   resolveResidentInitialConfig,
 } from "@/features/model-picker";
 import { useCallback, useEffect, useState } from "react";
@@ -128,16 +129,18 @@ export function useApiModelReload({
 
   const load = useCallback(
     async (target: ReloadSelection) => {
-      const resolved = resolveResidentInitialConfig(
-        target.id,
-        target.ggufVariant,
-      );
-      const config = resolved.remembered ? resolved.config : null;
+      const readLocal = () => {
+        const resolved = resolveResidentInitialConfig(
+          target.id,
+          target.ggufVariant,
+        );
+        return resolved.remembered ? resolved.config : null;
+      };
       // As the picker does: /validate cannot resolve an NPU id, so these skip selectModel.
       if (isNpuModelId(target.id)) {
         await loadNpuModel(target.id, {
           forceReload: true,
-          config: config ?? undefined,
+          config: readLocal() ?? undefined,
         });
         return;
       }
@@ -148,8 +151,15 @@ export function useApiModelReload({
         loadId: target.loadId,
         nativePathToken: target.nativePathToken,
         nativePathExpiresAtMs: target.nativePathExpiresAtMs,
-        config: config ?? undefined,
-        keepSpeculative: config != null,
+        loadConfig: async () =>
+          target.nativePathToken
+            ? readLocal()
+            : resolvePickConfig(
+                target.loadId ?? target.id,
+                target.id,
+                target.ggufVariant,
+                readLocal,
+              ),
         forceReload: true,
         isDownloaded: true,
         previousConfig: currentRuntimePerModelConfig({

@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import os
+import sys
 import threading
 import types
 from functools import lru_cache, partial
@@ -4457,6 +4458,8 @@ def _rdna_shared(x: Any, linears: tuple) -> Optional[list]:
         d = m.__dict__
         if "_diffusers_hook" in d or "_hf_hook" in d:
             return None
+        if m.weight_q.device != x.device:
+            return None
     from . import diffusion_native_w8a8_rdna as rdna
 
     # [..., K] in, [..., N] out: no reshape around the ops (a compiled reshape fed them an unbound size symbol)
@@ -5450,6 +5453,9 @@ def stop_early_probe_prewarm() -> None:
 
 def join_early_probe_prewarm(index: Optional[int] = None) -> None:
     """Wait for card ``index``'s early warm-up (all when None). No-op under tracing / graph capture. Never raises."""
+    native = sys.modules.get(f"{__package__}.diffusion_native_w8a8_cuda")
+    if native is not None:
+        native.join_prebuild(index)
     with _EARLY_LOCK:
         if not _EARLY_PREWARM:
             return  # nothing started: no torch import, no CUDA query

@@ -1064,6 +1064,8 @@ def _worker(rank, world, port, case, tmp, env, kwargs):
         os.environ.pop(key, None)
     os.environ.update(env)
     torch.set_num_threads(1)
+    import datetime
+
     import torch.distributed as dist
 
     try:
@@ -1075,6 +1077,12 @@ def _worker(rank, world, port, case, tmp, env, kwargs):
         torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
     finally:
         if dist.is_initialized():
+            try:
+                # A refused case never talks: a rank that leaves first can cut off a joining peer. Bounded, as after
+                # an error on one rank the other may never come.
+                dist.monitored_barrier(timeout = datetime.timedelta(seconds = 60))
+            except Exception:
+                pass
             try:
                 dist.destroy_process_group()
             except Exception:

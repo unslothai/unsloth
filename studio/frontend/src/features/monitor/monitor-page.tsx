@@ -16,16 +16,16 @@ import type {
 } from "@/features/chat/types/api";
 import { useMonitorOverlayStore } from "@/features/settings/stores/monitor-overlay-store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import type { GpuDevice, SystemInfoResponse } from "@/hooks/use-system";
 import { useT } from "@/i18n";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { PauseIcon } from "@/lib/media-control-icons";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import {
-  ArrowRight01Icon,
   Copy01Icon,
   CpuIcon,
   Edit03Icon,
@@ -1220,7 +1220,7 @@ function RequestsCard({
           >
             Open API monitor
             <HugeiconsIcon
-              icon={ArrowRight01Icon}
+              icon={ChevronRightStandardIcon}
               strokeWidth={1.75}
               className="size-3.5 transition-transform group-hover/link:translate-x-0.5"
             />
@@ -1412,20 +1412,12 @@ export function IconButton({
 }
 
 function CopySummaryButton({ build }: { build: () => string }): ReactElement {
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback();
   return (
     <IconButton
       label={copied ? "Copied" : "Copy summary"}
       icon={copied ? Tick02Icon : Copy01Icon}
-      onClick={() => {
-        void copyToClipboard(build()).then((ok) => {
-          if (!ok) {
-            return;
-          }
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1500);
-        });
-      }}
+      onClick={() => void copy(build())}
     />
   );
 }

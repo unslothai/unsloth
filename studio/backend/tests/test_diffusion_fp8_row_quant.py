@@ -466,6 +466,7 @@ def test_a_compile_on_another_thread_keeps_this_threads_fast_path(frq, monkeypat
     monkeypatch.setattr(
         diffusion_compiling, "_OPEN", [1]
     )  # a counted session open on another thread
+    monkeypatch.setitem(diffusion_compiling._STATE, "per_thread", False)  # torch before 2.16
     assert not diffusion_compiling.thread_compiling()
     assert lin(x) != "stock" and len(fake.quant) == 1
     monkeypatch.setattr(diffusion_compiling._TLS, "depth", 1, raising = False)  # this thread compiles

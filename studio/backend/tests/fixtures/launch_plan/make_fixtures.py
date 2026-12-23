@@ -95,6 +95,11 @@ MODELS = {
             "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf",
         ],
     ),
+    "qwen38_flash_next_q4kxl": (
+        "unsloth/Qwen3.8-Flash-Next-GGUF",
+        "f5d175de",
+        [f"UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-0000{i}-of-00004.gguf" for i in (1, 2, 3, 4)],
+    ),
 }
 COMPANION_PREFIXES = (
     "mmproj-F16.gguf",

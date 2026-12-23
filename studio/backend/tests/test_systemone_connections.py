@@ -347,7 +347,7 @@ def test_a_disabled_connection_is_not_called(upstream):
     providers_db.update_provider("deciders", is_enabled = False)
     response = _post(client)
     assert response.status_code == 503
-    assert "disabled" in response.json()["detail"]["message"]
+    assert "turned off" in response.json()["detail"]["message"]
     assert upstream.calls == []
 
 

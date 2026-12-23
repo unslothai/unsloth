@@ -334,6 +334,21 @@ def _state_dir_name_keys(directory: Path) -> Optional[frozenset[str]]:
         return None
 
 
+def _state_json_names(directory: Path) -> tuple[tuple[str, str], ...]:
+    """``(name, lowercased stem)`` of a state dir's .json entries, listed once per scan."""
+
+    def _list() -> tuple[tuple[str, str], ...]:
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            return ()
+        return tuple(
+            (name, name[: -len(".json")].lower()) for name in names if name.endswith(".json")
+        )
+
+    return memoized(("hub_state_json_names", os.fspath(directory)), _list)
+
+
 def _state_file_may_exist(path: Path) -> bool:
     """False only when this scan's one listing of the state dir lacks the name; else probe as before."""
     if not scan_memo_active():
@@ -1581,20 +1596,12 @@ def _iter_variant_state_files(
     for directory, legacy in (*((path, False) for path in scoped_dirs), (parent, True)):
         if legacy and directory in scoped_dirs:
             continue
-        try:
-            entries = list(directory.iterdir())
-        except OSError:
-            continue
-        for entry in entries:
-            if not entry.name.endswith(".json"):
+        for name, lower_stem in _state_json_names(directory):
+            if not lower_stem.startswith(prefixes):
                 continue
-            stem = entry.name[: -len(".json")]
-            prefix = next(
-                (candidate for candidate in prefixes if stem.lower().startswith(candidate)),
-                None,
-            )
-            if prefix is None:
-                continue
+            prefix = next(candidate for candidate in prefixes if lower_stem.startswith(candidate))
+            stem = name[: -len(".json")]
+            entry = directory / name
             try:
                 if not entry.is_file():
                     continue

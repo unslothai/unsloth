@@ -1718,6 +1718,22 @@ def test_an_upload_is_copied_into_a_project_under_its_own_name(client, project, 
     assert Path(result["path"]).read_text() == "x"
 
 
+def test_a_project_whose_folder_is_gone_is_named_when_adding_to_it(
+    client, project, tmp_path, monkeypatch
+):
+    import storage.studio_db as studio_db
+
+    record = {
+        **studio_db.ensure_chat_project_workspace("p1"),
+        "workingFolder": str(tmp_path / "gone"),
+    }
+    monkeypatch.setattr(studio_db, "ensure_chat_project_workspace", lambda _pid: record)
+    [note] = _upload(client, ("plan.md", b"# plan", "text/markdown"))
+    response = _post(client, "items/project", id = note, projectId = "p1")
+    assert response.status_code == 503 and "choose the folder again" in response.text
+    assert not list(project.iterdir())
+
+
 def test_a_chat_image_is_copied_out_of_its_message_into_a_project(client, project, monkeypatch):
     import base64
 

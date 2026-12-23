@@ -4,7 +4,6 @@
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 
@@ -133,12 +132,12 @@ def _run(
     world = 1,
     **env,
 ):
+    from tests._rendezvous_port import free_port
+
     base = {k: v for k, v in os.environ.items() if not _LAUNCH_ENV.match(k)}
     count, mask = torch.cuda.device_count(), os.environ.get("CUDA_VISIBLE_DEVICES")
     cards = mask.split(",")[:count] if mask else [str(i) for i in range(count)]
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     out.mkdir()
     procs = []
     for rank in range(world):
