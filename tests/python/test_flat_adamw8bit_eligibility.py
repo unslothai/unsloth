@@ -63,6 +63,10 @@ def cpu(monkeypatch):
     monkeypatch.setenv("UNSLOTH_FLAT_ADAMW8BIT_CHUNK", "12288")
     monkeypatch.setenv("UNSLOTH_FLAT_ADAMW8BIT", "1")
     monkeypatch.delenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE", raising = False)
+    # An override another test registered stays for the process, and the fused step leaves those to stock.
+    manager = bnb.optim.GlobalOptimManager.get_instance()
+    monkeypatch.setattr(manager, "pid2config", {})
+    monkeypatch.setattr(manager, "index2config", {})
     for env in ("ACCELERATE_USE_FSDP", "ACCELERATE_USE_DEEPSPEED"):
         monkeypatch.delenv(env, raising = False)
 
