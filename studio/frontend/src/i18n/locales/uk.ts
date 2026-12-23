@@ -9767,6 +9767,8 @@ export const uk = {
       signIn: "Увійти в GitHub",
       signedIn: "Вхід у GitHub виконано",
       signInFailed: "Вхід не завершено.",
+      signInCancelled: "Ви скасували вхід на GitHub.",
+      signInExpired: "Термін дії коду минув. Увійдіть ще раз, щоб отримати новий.",
       signInHints: {
         signIn: "Git ще не ввійшов у GitHub.",
         refused: "GitHub відхилив вхід. Увійдіть ще раз або використайте інший обліковий запис.",

@@ -9779,6 +9779,8 @@ export const pl = {
       signIn: "Zaloguj się do GitHuba",
       signedIn: "Zalogowano do GitHuba",
       signInFailed: "Logowanie nie zostało ukończone.",
+      signInCancelled: "Anulowano na GitHubie.",
+      signInExpired: "Kod wygasł. Zaloguj się ponownie, aby otrzymać nowy.",
       signInHints: {
         signIn: "Git nie jest jeszcze zalogowany do GitHuba.",
         refused: "GitHub odrzucił logowanie. Zaloguj się ponownie lub użyj innego konta.",

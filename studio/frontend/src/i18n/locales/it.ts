@@ -9404,6 +9404,8 @@ export const it = {
       signIn: "Accedi a GitHub",
       signedIn: "Accesso a GitHub effettuato",
       signInFailed: "L'accesso non è stato completato.",
+      signInCancelled: "Hai annullato su GitHub.",
+      signInExpired: "Il codice è scaduto. Accedi di nuovo per ottenerne uno nuovo.",
       signInHints: {
         signIn: "Git non ha ancora effettuato l'accesso a GitHub.",
         refused: "GitHub ha rifiutato l'accesso. Accedi di nuovo o usa un altro account.",

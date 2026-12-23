@@ -9400,6 +9400,8 @@ export const es = {
       signIn: "Iniciar sesión en GitHub",
       signedIn: "Sesión iniciada en GitHub",
       signInFailed: "El inicio de sesión no se completó.",
+      signInCancelled: "Has cancelado en GitHub.",
+      signInExpired: "El código ha caducado. Vuelve a iniciar sesión para obtener uno nuevo.",
       signInHints: {
         signIn: "Git aún no ha iniciado sesión en GitHub.",
         refused: "GitHub ha rechazado tu inicio de sesión. Vuelve a iniciar sesión o usa otra cuenta.",

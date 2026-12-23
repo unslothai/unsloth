@@ -9358,6 +9358,8 @@ export const ptBR = {
       signIn: "Entrar no GitHub",
       signedIn: "Você entrou no GitHub",
       signInFailed: "O login não foi concluído.",
+      signInCancelled: "Você cancelou no GitHub.",
+      signInExpired: "O código expirou. Entre de novo para receber um novo.",
       signInHints: {
         signIn: "O Git ainda não entrou no GitHub.",
         refused: "O GitHub recusou seu acesso. Entre de novo ou use outra conta.",

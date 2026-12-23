@@ -9259,6 +9259,8 @@ export const ko = {
       signIn: "GitHub에 로그인",
       signedIn: "GitHub에 로그인했습니다",
       signInFailed: "로그인이 완료되지 않았습니다.",
+      signInCancelled: "GitHub에서 취소했습니다.",
+      signInExpired: "코드가 만료되었습니다. 다시 로그인하면 새 코드를 받을 수 있습니다.",
       signInHints: {
         signIn: "Git이 아직 GitHub에 로그인되어 있지 않습니다.",
         refused: "GitHub에서 로그인을 거부했습니다. 다시 로그인하거나 다른 계정을 사용하세요.",

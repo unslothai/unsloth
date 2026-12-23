@@ -9157,6 +9157,8 @@ export const zhCN = {
       signIn: "登录 GitHub",
       signedIn: "已登录 GitHub",
       signInFailed: "登录未完成。",
+      signInCancelled: "你在 GitHub 上取消了登录。",
+      signInExpired: "代码已过期。请重新登录以获取新代码。",
       signInHints: {
         signIn: "Git 尚未登录 GitHub。",
         refused: "GitHub 拒绝了你的登录。请重新登录，或使用其他账户。",

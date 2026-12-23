@@ -9220,6 +9220,8 @@ export const ja = {
       signIn: "GitHub にサインイン",
       signedIn: "GitHub にサインインしました",
       signInFailed: "サインインが完了しませんでした。",
+      signInCancelled: "GitHub でキャンセルしました。",
+      signInExpired: "コードの有効期限が切れました。もう一度サインインすると、新しいコードが表示されます。",
       signInHints: {
         signIn: "Git はまだ GitHub にサインインしていません。",
         refused: "GitHub にサインインを拒否されました。もう一度サインインするか、別のアカウントを使ってください。",

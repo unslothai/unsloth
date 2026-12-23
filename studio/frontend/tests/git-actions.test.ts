@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { GithubAccount, GitState } from "../src/features/chat/api/project-git-api.ts";
-import { commitBlock, commitChoice, draftedMessage, gitErrorText, pullRequestUrl, signInStep, syncStep } from "../src/features/chat/lib/git-actions.ts";
+import { commitBlock, commitChoice, draftedMessage, gitErrorText, pullRequestUrl, signInErrorText, signInStep, syncStep } from "../src/features/chat/lib/git-actions.ts";
 
 type Over = Partial<GitState>;
 const state = (over: Over = {}) =>
@@ -51,6 +51,17 @@ test("the panel asks for a GitHub sign-in only when Git needs one", () => {
     [{ code: "AB12-CD34" }, true, "code"],
   ] as [Partial<GithubAccount>, boolean, unknown][])
     assert.equal(signInStep({ github: true, ...account }, refused), step, JSON.stringify(account));
+});
+
+test("a sign-in that didn't finish says why in plain words", () => {
+  const via = "failed to authenticate via web browser: ";
+  for (const [said, text] of [
+    [`${via}The authorization request was denied. (access_denied)`, "signInCancelled"],
+    [`${via}The device code has expired. (expired_token)`, "signInExpired"],
+    [`${via}context deadline exceeded`, "signInExpired"],
+    ["no keyring", "signInFailed no keyring"],
+  ])
+    assert.equal(signInErrorText(said, t), text);
 });
 
 test("a commit says what it waits for", () => {

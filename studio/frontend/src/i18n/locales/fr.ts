@@ -9428,6 +9428,8 @@ export const fr = {
       signIn: "Se connecter à GitHub",
       signedIn: "Connecté à GitHub",
       signInFailed: "La connexion n'a pas abouti.",
+      signInCancelled: "Vous avez annulé sur GitHub.",
+      signInExpired: "Le code a expiré. Reconnectez-vous pour en obtenir un nouveau.",
       signInHints: {
         signIn: "Git n'est pas encore connecté à GitHub.",
         refused: "GitHub a refusé votre connexion. Reconnectez-vous ou utilisez un autre compte.",

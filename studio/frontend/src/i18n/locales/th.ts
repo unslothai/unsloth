@@ -9425,6 +9425,8 @@ export const th = {
       signIn: "ลงชื่อเข้าใช้ GitHub",
       signedIn: "ลงชื่อเข้าใช้ GitHub แล้ว",
       signInFailed: "การลงชื่อเข้าใช้ไม่เสร็จสมบูรณ์",
+      signInCancelled: "คุณยกเลิกบน GitHub",
+      signInExpired: "รหัสหมดอายุแล้ว ลงชื่อเข้าใช้อีกครั้งเพื่อรับรหัสใหม่",
       signInHints: {
         signIn: "Git ยังไม่ได้ลงชื่อเข้าใช้ GitHub",
         refused: "GitHub ปฏิเสธการลงชื่อเข้าใช้ของคุณ ลงชื่อเข้าใช้อีกครั้งหรือใช้บัญชีอื่น",

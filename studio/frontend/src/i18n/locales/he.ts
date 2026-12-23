@@ -9391,6 +9391,8 @@ export const he = {
       signIn: "התחברות ל-GitHub",
       signedIn: "התחברתם ל-GitHub",
       signInFailed: "ההתחברות לא הושלמה.",
+      signInCancelled: "ביטלתם ב-GitHub.",
+      signInExpired: "תוקף הקוד פג. התחברו שוב כדי לקבל קוד חדש.",
       signInHints: {
         signIn: "Git עדיין לא מחובר ל-GitHub.",
         refused: "GitHub דחה את ההתחברות שלכם. התחברו שוב או השתמשו בחשבון אחר.",

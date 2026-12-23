@@ -9566,6 +9566,8 @@ export const sv = {
       signIn: "Logga in på GitHub",
       signedIn: "Inloggad på GitHub",
       signInFailed: "Inloggningen slutfördes inte.",
+      signInCancelled: "Du avbröt på GitHub.",
+      signInExpired: "Koden har gått ut. Logga in igen för att få en ny.",
       signInHints: {
         signIn: "Git är inte inloggat på GitHub än.",
         refused: "GitHub nekade din inloggning. Logga in igen eller använd ett annat konto.",

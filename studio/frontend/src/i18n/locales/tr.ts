@@ -9716,6 +9716,8 @@ export const tr = {
       signIn: "GitHub'da oturum aç",
       signedIn: "GitHub'da oturum açıldı",
       signInFailed: "Oturum açma tamamlanmadı.",
+      signInCancelled: "GitHub'da iptal ettiniz.",
+      signInExpired: "Kodun süresi doldu. Yeni bir kod almak için yeniden oturum açın.",
       signInHints: {
         signIn: "Git henüz GitHub'da oturum açmadı.",
         refused: "GitHub oturumunuzu reddetti. Yeniden oturum açın veya başka bir hesap kullanın.",

@@ -8970,6 +8970,8 @@ export const en = {
       signIn: "Sign in to GitHub",
       signedIn: "Signed in to GitHub",
       signInFailed: "The sign-in didn't finish.",
+      signInCancelled: "You cancelled on GitHub.",
+      signInExpired: "The code expired. Sign in again to get a new one.",
       signInHints: {
         signIn: "Git isn't signed in to GitHub yet.",
         refused: "GitHub refused your sign-in. Sign in again, or use another account.",

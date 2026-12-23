@@ -9725,6 +9725,8 @@ export const id = {
       signIn: "Masuk ke GitHub",
       signedIn: "Sudah masuk ke GitHub",
       signInFailed: "Proses masuk tidak selesai.",
+      signInCancelled: "Anda membatalkannya di GitHub.",
+      signInExpired: "Kode sudah kedaluwarsa. Masuk lagi untuk mendapatkan kode baru.",
       signInHints: {
         signIn: "Git belum masuk ke GitHub.",
         refused: "GitHub menolak login Anda. Masuk lagi atau gunakan akun lain.",

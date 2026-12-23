@@ -9688,6 +9688,8 @@ export const fa = {
       signIn: "ورود به GitHub",
       signedIn: "وارد GitHub شدید",
       signInFailed: "ورود کامل نشد.",
+      signInCancelled: "در GitHub لغو کردید.",
+      signInExpired: "کد منقضی شد. برای دریافت کد جدید دوباره وارد شوید.",
       signInHints: {
         signIn: "Git هنوز وارد GitHub نشده است.",
         refused: "GitHub ورود شما را نپذیرفت. دوباره وارد شوید یا از حساب دیگری استفاده کنید.",

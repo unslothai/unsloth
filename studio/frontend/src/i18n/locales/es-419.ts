@@ -9821,6 +9821,8 @@ export const es419 = {
       signIn: "Iniciar sesión en GitHub",
       signedIn: "Sesión iniciada en GitHub",
       signInFailed: "El inicio de sesión no se completó.",
+      signInCancelled: "Cancelaste en GitHub.",
+      signInExpired: "El código venció. Vuelve a iniciar sesión para obtener uno nuevo.",
       signInHints: {
         signIn: "Git aún no inició sesión en GitHub.",
         refused: "GitHub rechazó tu inicio de sesión. Vuelve a iniciar sesión o usa otra cuenta.",

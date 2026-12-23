@@ -9794,6 +9794,8 @@ export const nl = {
       signIn: "Aanmelden bij GitHub",
       signedIn: "Aangemeld bij GitHub",
       signInFailed: "Het aanmelden is niet voltooid.",
+      signInCancelled: "Je hebt geannuleerd op GitHub.",
+      signInExpired: "De code is verlopen. Meld je opnieuw aan voor een nieuwe.",
       signInHints: {
         signIn: "Git is nog niet aangemeld bij GitHub.",
         refused: "GitHub heeft je aanmelding geweigerd. Meld je opnieuw aan of gebruik een ander account.",

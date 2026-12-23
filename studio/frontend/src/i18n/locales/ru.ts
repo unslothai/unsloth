@@ -9353,6 +9353,8 @@ export const ru = {
       signIn: "Войти в GitHub",
       signedIn: "Вход в GitHub выполнен",
       signInFailed: "Вход не завершён.",
+      signInCancelled: "Вы отменили вход на GitHub.",
+      signInExpired: "Срок действия кода истёк. Войдите ещё раз, чтобы получить новый.",
       signInHints: {
         signIn: "Git ещё не вошёл в GitHub.",
         refused: "GitHub отклонил вход. Войдите ещё раз или используйте другой аккаунт.",

@@ -9739,6 +9739,8 @@ export const cs = {
       signIn: "Přihlásit se ke GitHubu",
       signedIn: "Přihlášeno ke GitHubu",
       signInFailed: "Přihlášení se nedokončilo.",
+      signInCancelled: "Zrušili jste to na GitHubu.",
+      signInExpired: "Platnost kódu vypršela. Přihlaste se znovu a získáte nový.",
       signInHints: {
         signIn: "Git ještě není přihlášený ke GitHubu.",
         refused: "GitHub odmítl vaše přihlášení. Přihlaste se znovu, nebo použijte jiný účet.",

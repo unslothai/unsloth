@@ -9331,6 +9331,8 @@ export const zhTW = {
       signIn: "登入 GitHub",
       signedIn: "已登入 GitHub",
       signInFailed: "登入未完成。",
+      signInCancelled: "您在 GitHub 上取消了登入。",
+      signInExpired: "代碼已過期。請重新登入以取得新代碼。",
       signInHints: {
         signIn: "Git 尚未登入 GitHub。",
         refused: "GitHub 拒絕了您的登入。請重新登入，或使用其他帳號。",

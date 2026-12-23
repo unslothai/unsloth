@@ -9419,6 +9419,8 @@ export const de = {
       signIn: "Bei GitHub anmelden",
       signedIn: "Bei GitHub angemeldet",
       signInFailed: "Die Anmeldung wurde nicht abgeschlossen.",
+      signInCancelled: "Du hast auf GitHub abgebrochen.",
+      signInExpired: "Der Code ist abgelaufen. Melde dich erneut an, um einen neuen zu erhalten.",
       signInHints: {
         signIn: "Git ist noch nicht bei GitHub angemeldet.",
         refused: "GitHub hat deine Anmeldung abgelehnt. Melde dich erneut an oder verwende ein anderes Konto.",

@@ -9328,6 +9328,8 @@ export const hi = {
       signIn: "GitHub में साइन इन करें",
       signedIn: "GitHub में साइन इन हो गया",
       signInFailed: "साइन इन पूरा नहीं हुआ।",
+      signInCancelled: "आपने GitHub पर रद्द कर दिया।",
+      signInExpired: "कोड की समय सीमा खत्म हो गई। नया कोड पाने के लिए दोबारा साइन इन करें।",
       signInHints: {
         signIn: "Git ने अभी GitHub में साइन इन नहीं किया है।",
         refused: "GitHub ने आपका साइन इन अस्वीकार कर दिया। दोबारा साइन इन करें या कोई दूसरा अकाउंट इस्तेमाल करें।",

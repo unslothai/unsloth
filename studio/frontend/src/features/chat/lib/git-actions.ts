@@ -54,6 +54,18 @@ export function signInStep(
   return account.signedIn ? "refused" : "signIn";
 }
 
+export function signInErrorText(said: string, t: Translate): string {
+  if (said.includes("access_denied"))
+    return t("chatExtras.git.signInCancelled");
+  if (
+    /expired_token|browser: (authentication timed out|context deadline exceeded)$/.test(
+      said,
+    )
+  )
+    return t("chatExtras.git.signInExpired");
+  return `${t("chatExtras.git.signInFailed")} ${said}`;
+}
+
 export function commitChoice<File extends { path: string; oldPath?: string }>(
   state: GitState,
   files: readonly File[],

@@ -9721,6 +9721,8 @@ export const vi = {
       signIn: "Đăng nhập vào GitHub",
       signedIn: "Đã đăng nhập vào GitHub",
       signInFailed: "Chưa đăng nhập xong.",
+      signInCancelled: "Bạn đã hủy trên GitHub.",
+      signInExpired: "Mã đã hết hạn. Hãy đăng nhập lại để nhận mã mới.",
       signInHints: {
         signIn: "Git chưa đăng nhập vào GitHub.",
         refused: "GitHub từ chối thông tin đăng nhập của bạn. Hãy đăng nhập lại hoặc dùng tài khoản khác.",

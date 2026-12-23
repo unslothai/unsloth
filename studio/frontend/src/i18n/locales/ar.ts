@@ -9307,6 +9307,8 @@ export const ar = {
       signIn: "تسجيل الدخول إلى GitHub",
       signedIn: "تم تسجيل الدخول إلى GitHub",
       signInFailed: "لم يكتمل تسجيل الدخول.",
+      signInCancelled: "لقد ألغيت العملية على GitHub.",
+      signInExpired: "انتهت صلاحية الرمز. سجّل الدخول مرة أخرى للحصول على رمز جديد.",
       signInHints: {
         signIn: "لم يسجّل Git الدخول إلى GitHub بعد.",
         refused: "رفض GitHub تسجيل دخولك. سجّل الدخول مرة أخرى أو استخدم حسابًا آخر.",

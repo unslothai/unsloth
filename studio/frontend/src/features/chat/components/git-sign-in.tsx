@@ -17,7 +17,7 @@ import {
   gitCancelSignIn,
   gitSignIn,
 } from "../api/project-git-api";
-import { signInStep } from "../lib/git-actions";
+import { signInErrorText, signInStep } from "../lib/git-actions";
 import { RowAction } from "./edits";
 import { useGitAction, useSignInRefused } from "./git-common";
 
@@ -103,7 +103,7 @@ export function GitSignIn({
           <p>{t(`chatExtras.git.signInHints.${step}`)}</p>
           {error && !code ? (
             <p title={error} className="mt-1 line-clamp-3 break-words">
-              {t("chatExtras.git.signInFailed")} {error}
+              {signInErrorText(error, t)}
             </p>
           ) : null}
         </div>
