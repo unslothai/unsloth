@@ -1427,6 +1427,39 @@ def _as_chat_tools_key(account, fn, *args, **kwargs):
     return run_as(key, fn, *args, **kwargs)
 
 
+@pytest.mark.parametrize(
+    "opted_in, enabled, downloaded, status, loads",
+    [
+        (True, True, True, None, 1),
+        (True, False, True, 404, 0),
+        (True, True, False, 404, 0),  # switching never starts a download
+        (False, True, True, 403, 0),
+    ],
+)
+def test_an_inference_key_switches_only_when_opted_in(
+    monkeypatch, opted_in, enabled, downloaded, status, loads
+):
+    b = ("unsloth/B-GGUF", "Q4_K_M", "unsloth/B-GGUF") if downloaded else None
+    _, rec = _wired(monkeypatch, _FakeBackend("unsloth/A-GGUF"), b, enabled = enabled)
+    downloads = []
+
+    async def download(*args, **_kw):
+        downloads.append(args)
+
+    monkeypatch.setattr(inference_route, "_maybe_auto_download_model", download)
+    key = replace(OWNER, via_api_key = True, load_policy = "never", model_switch = opted_in)
+    error = None
+    try:
+        run_as(key, _run_hook, "unsloth/B-GGUF:Q4_K_M")
+    except HTTPException as exc:
+        error = exc
+    assert (error and error.status_code) == status
+    assert len(rec.calls) == loads and downloads == []
+    if status == 403:
+        assert "allow model switching for this key in Settings > API" in str(error.detail)
+        assert "Always" not in str(error.detail)
+
+
 def test_a_chat_tools_key_never_replaces_the_loaded_model(monkeypatch):
     monkeypatch.setattr("utils.multi_model_settings.get_multi_model_enabled", lambda: False)
     b = ("unsloth/B-GGUF", "Q4_K_M", "unsloth/B-GGUF")

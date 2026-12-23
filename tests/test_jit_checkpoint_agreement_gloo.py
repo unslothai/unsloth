@@ -98,6 +98,7 @@ def _worker(rank, world, port, out, agree):
         out.put(
             (rank, _drive(callback, flip_at = 4 + rank))
         )  # rank 1 hears the signal one check later
+        dist.barrier()  # a rank that leaves first can close the group while its peer is still joining
     finally:
         dist.destroy_process_group()
 

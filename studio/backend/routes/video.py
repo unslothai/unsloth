@@ -460,9 +460,11 @@ async def load_video_model_gated(
     from core.inference.video import (
         assert_video_precision_available,
         get_video_backend,
+        h3_gguf_host_shortfall,
         refuse_without_guardrail_access,
         resolve_video_model_kind,
     )
+    from core.inference.video_minimax_h3 import is_h3_native
     from utils.native_path_leases import redact_native_paths
 
     from core.inference import media_load_ids
@@ -535,6 +537,19 @@ async def load_video_model_gated(
             loras_active = _loras_active(request.loras),
             base_repo = request.base_repo,
         )
+        if is_h3_native(fam, kind):
+            # The loader refuses a host short of RAM too, but after the eviction, the sd-cli install and ~34 GB.
+            shortfall = await asyncio.to_thread(
+                h3_gguf_host_shortfall,
+                request.model_path,
+                request.gguf_filename,
+                memory_mode = request.memory_mode,
+                gpu_ordinal = gpu_ordinal,
+                hf_token = request.hf_token,
+                local_files_only = not user_initiated,
+            )
+            if shortfall:
+                raise RuntimeError(shortfall)
         # Speech GGUF check here, since the backend's runs after acquire_for evicts chat.
         from core.inference.diffusion_compat import assert_pick_is_not_speech
 
@@ -616,7 +631,6 @@ async def load_video_model_gated(
         # begin_load signals whatever generation is running, so guard on every device.
         require_no_foreign_generations()
         from core.inference.sd_cpp_args import forces_cpu_backend
-        from core.inference.video_minimax_h3 import is_h3_native
         from utils.multi_model_settings import get_multi_model_mode
 
         multi_model_mode = await asyncio.to_thread(get_multi_model_mode)
@@ -1412,6 +1426,9 @@ async def list_gallery_videos(
 
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
+    if not archived and offset == 0:  # the Video page opened
+        from utils.torch_warmup import warm_media_imports_on_page_open
+        warm_media_imports_on_page_open()
 
     # Validate inside the pager so offset / limit / has_more count over valid records.
     def _valid_gallery_video(record: dict) -> bool:

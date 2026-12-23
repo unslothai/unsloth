@@ -90,6 +90,11 @@ test("a scanned page that cannot be read is named in a warning", async () => {
   assert.deepEqual(recordedToasts, [{ kind: "warning", message: warning, description: undefined }]);
 });
 
+test("the model is told which scanned pages are missing from the text", async () => {
+  serve({ text: "Terms", truncated: false, warning: "Page 2 was not read.", unread_pages: [2] });
+  assert.equal(await extractPdfAttachmentText(contract()), "Terms\n\n[Scanned pages that could not be read, so their text is missing here: 2.]");
+});
+
 test("a typed pdf is read in the browser without a server round trip", async () => {
   const requests = serve({ text: "unused", truncated: false });
   const typed = new File(
@@ -236,7 +241,12 @@ test("a blank page with no image stays in the browser", async () => {
 
 test("a pdf the server cannot read keeps the text the browser found", async () => {
   serve({ detail: "contract.pdf could not be read: no OCR" }, 422);
-  assert.equal(await extractPdfAttachmentText(contract()), "Contract terms");
+  const reasons: string[] = [];
+  assert.equal(
+    await extractPdfAttachmentText(contract(), { onUnread: (reason) => reasons.push(reason) }),
+    "Contract terms\n\n[Some scanned pages could not be read, so their text is missing here.]",
+  );
+  assert.deepEqual(reasons, ["contract.pdf could not be read: no OCR"]);
 });
 
 test("a scan whose footer is set in two pieces is sent to the server without reading every page's drawing", async (t) => {

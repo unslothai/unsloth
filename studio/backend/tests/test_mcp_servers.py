@@ -2,9 +2,11 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import json
+import logging
 from collections import OrderedDict
 
 import pytest
+import structlog
 from fastapi import HTTPException
 from pydantic import ValidationError
 
@@ -14,6 +16,25 @@ from storage import mcp_servers_db
 def _reset_db(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(mcp_servers_db, "_schema_ready", set())
+
+
+@pytest.fixture
+def mcp_logs(monkeypatch):
+    """Everything the MCP modules log, debug included. structlog's capture_logs misses records once
+    another test has configured logging: the level filter drops them, or a cached logger does."""
+    from core.inference import mcp_client, mcp_connectors, mcp_images, tools
+    from routes import mcp_servers as routes
+
+    capture = structlog.testing.LogCapture()
+    logger = structlog.wrap_logger(
+        structlog.PrintLogger(),
+        processors = [capture],
+        wrapper_class = structlog.make_filtering_bound_logger(logging.DEBUG),
+        cache_logger_on_first_use = False,
+    )
+    for module in (mcp_client, mcp_connectors, mcp_images, tools, routes):
+        monkeypatch.setattr(module, "logger", logger)
+    return capture.entries
 
 
 def test_create_and_get_server(tmp_path, monkeypatch):
@@ -1402,10 +1423,11 @@ def test_get_enabled_mcp_tools_does_not_cache_failures(tmp_path, monkeypatch):
         "'npx some-server --api-key SECRET'",
     ],
 )
-def test_failed_discovery_keeps_the_server_address_out_of_the_log(url, tmp_path, monkeypatch):
+def test_failed_discovery_keeps_the_server_address_out_of_the_log(
+    url, tmp_path, monkeypatch, mcp_logs
+):
     from core.inference import mcp_client
     from core.inference import tools as tools_mod
-    from structlog.testing import capture_logs
     import asyncio
 
     _reset_db(tmp_path, monkeypatch)
@@ -1415,21 +1437,19 @@ def test_failed_discovery_keeps_the_server_address_out_of_the_log(url, tmp_path,
     monkeypatch.setattr(tools_mod, "stdio_mcp_enabled", lambda: True)
     mcp_servers_db.create_server(id = "s1", display_name = "Search", url = url, is_enabled = True)
 
-    with capture_logs() as logs:
-        assert asyncio.run(tools_mod.get_enabled_mcp_tools()) == []
-    assert any("discovery failed" in entry["event"] for entry in logs)
-    assert "SECRET" not in repr(logs)
+    assert asyncio.run(tools_mod.get_enabled_mcp_tools()) == []
+    assert any("discovery failed" in entry["event"] for entry in mcp_logs)
+    assert "SECRET" not in repr(mcp_logs)
 
 
 @pytest.mark.parametrize("path", ["/mcp?key=SECRET", "/s/SECRET/mcp"])
 @pytest.mark.parametrize("status", [302, 500])
 def test_an_http_refusal_never_repeats_the_server_address(
-    path, status, tmp_path, monkeypatch, caplog
+    path, status, tmp_path, monkeypatch, caplog, mcp_logs
 ):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from core.inference import mcp_client
     from core.inference import tools as tools_mod
-    from structlog.testing import capture_logs
     import asyncio
     import threading
 
@@ -1453,12 +1473,11 @@ def test_an_http_refusal_never_repeats_the_server_address(
         threading.Thread(target = server.serve_forever, daemon = True).start()
         url = f"http://127.0.0.1:{server.server_port}{path}"
         mcp_servers_db.create_server(id = "s1", display_name = "Search", url = url, is_enabled = True)
-        with capture_logs() as logs:
-            assert asyncio.run(tools_mod.get_enabled_mcp_tools()) == []
-            result = mcp_client.call_tool_sync(url, None, "search", {}, timeout = 10)
+        assert asyncio.run(tools_mod.get_enabled_mcp_tools()) == []
+        result = mcp_client.call_tool_sync(url, None, "search", {}, timeout = 10)
         server.shutdown()
     assert result.startswith("Error: ")
-    shown = repr(logs) + caplog.text + result
+    shown = repr(mcp_logs) + caplog.text + result
     assert "discovery failed" in shown and "SECRET" not in shown
 
 
@@ -1508,22 +1527,20 @@ def test_a_redirect_without_a_key_still_says_what_to_use(new):
     assert new in str(error)
 
 
-def test_a_failed_resource_listing_keeps_the_server_address_out_of_the_log():
+def test_a_failed_resource_listing_keeps_the_server_address_out_of_the_log(mcp_logs):
     from core.inference import mcp_client
-    from structlog.testing import capture_logs
     import asyncio
 
     class _Client:
         async def list_resources_mcp(self, cursor):
             raise RuntimeError("Redirect to https://app.test/s/SECRET not followed")
 
-    with capture_logs() as logs:
-        asyncio.run(
-            mcp_client._list_resources(
-                _Client(), mcp_client.McpToolList(), "https://app.test/s/SECRET/mcp"
-            )
+    asyncio.run(
+        mcp_client._list_resources(
+            _Client(), mcp_client.McpToolList(), "https://app.test/s/SECRET/mcp"
         )
-    assert "resources/list failed" in repr(logs) and "SECRET" not in repr(logs)
+    )
+    assert "resources/list failed" in repr(mcp_logs) and "SECRET" not in repr(mcp_logs)
 
 
 @pytest.mark.parametrize(
@@ -1651,10 +1668,9 @@ def test_what_a_server_sends_for_the_log_hides_the_key(tmp_path, monkeypatch, ca
     assert "rejected ... at /mcp/..." in caplog.text and "SECRET1" not in caplog.text
 
 
-def test_what_a_command_prints_as_it_fails_hides_the_key(tmp_path, monkeypatch, capsys):
+def test_what_a_command_prints_as_it_fails_hides_the_key(tmp_path, monkeypatch, capsys, mcp_logs):
     from core.inference import mcp_client
     from routes import mcp_servers as routes
-    from structlog.testing import capture_logs
     import asyncio
     import sys
 
@@ -1666,9 +1682,8 @@ def test_what_a_command_prints_as_it_fails_hides_the_key(tmp_path, monkeypatch, 
     )
     monkeypatch.setattr(mcp_client, "stdio_mcp_enabled", lambda: True)
     command = mcp_client.join_stdio_command([sys.executable, str(script), "--api-key", "SECRET1"])
-    with capture_logs() as logs:
-        result = asyncio.run(routes._test_server(command, None, False, {}))
-    for text in (result.error, repr(logs), capsys.readouterr().err):
+    result = asyncio.run(routes._test_server(command, None, False, {}))
+    for text in (result.error, repr(mcp_logs), capsys.readouterr().err):
         assert "invalid key ..." in text and "unrecognized arguments: --api-key ..." in text
         assert "SECRET1" not in text and "ET1" not in text
 
@@ -1708,19 +1723,17 @@ def test_opening_a_sign_in_page_keeps_the_server_address_out_of_the_log(monkeypa
     assert "https://login.test/..." in caplog.text and "SECRET" not in caplog.text
 
 
-def test_failed_oauth_token_clear_keeps_the_server_address_out_of_the_log(monkeypatch):
+def test_failed_oauth_token_clear_keeps_the_server_address_out_of_the_log(monkeypatch, mcp_logs):
     from core.inference import mcp_client
-    from structlog.testing import capture_logs
     import asyncio
 
     def broken_store(*args, **kwargs):
         raise RuntimeError("store unavailable")
 
     monkeypatch.setattr(mcp_client, "_oauth", broken_store)
-    with capture_logs() as logs:
-        asyncio.run(mcp_client.clear_oauth_tokens_async("https://x/mcp?exaApiKey=exa-SECRET"))
-    assert any("Failed to clear OAuth tokens" in entry["event"] for entry in logs)
-    assert "SECRET" not in repr(logs)
+    asyncio.run(mcp_client.clear_oauth_tokens_async("https://x/mcp?exaApiKey=exa-SECRET"))
+    assert any("Failed to clear OAuth tokens" in entry["event"] for entry in mcp_logs)
+    assert "SECRET" not in repr(mcp_logs)
 
 
 def test_refresh_warms_tool_cache(tmp_path, monkeypatch):
