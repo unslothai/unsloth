@@ -14582,6 +14582,10 @@ _QWEN4_LONG_CTX_ENV = "UNSLOTH_QWEN4_LONG_CONTEXT"
 # (min MiB, max MiB, Auto context, start cells) of the measured 12 GB card. Smaller cards cannot hold old and new KV cache.
 _QWEN4_LONG_CTX_CARDS = ((11 * 1024, 12 * 1024 + 512, 131072, 20480),)
 _QWEN4_LONG_CTX_PICKED = 131072
+# Only the benchmarked files.
+_QWEN4_LONG_CTX_QUANTS = ("qwen4-35b-a3b-ud-q4_k_xl", "qwen4-35b-a3b-ud-iq3_xxs")
+# At 48, UD-IQ3_XXS fell to 243 MiB free on a 12 GB card that started with 10,800.
+_QWEN4_LONG_CTX_IQ3_RESERVE_MIB = 80
 # Saved prompts grow with the context: a 120K chat held 31.5 GB, not 27.0 GB (64 GB PC); 32 GB PCs have no room.
 _QWEN4_LONG_CTX_MIN_RAM_MIB = 48 * 1024
 # Measured down to 10,800 MiB free; a fuller card has no expert cache left for the KV cache to grow into.
@@ -14597,8 +14601,7 @@ def _qwen4_lends(
 ) -> bool:
     if not binary or not sys.platform.startswith("linux") or _qwen4_lend_card(total_mib) is None:
         return False
-    # Only the benchmarked quant, as for the 48K plan.
-    if not os.path.basename(model_path or "").lower().startswith("qwen4-35b-a3b-ud-q4_k_xl"):
+    if not os.path.basename(model_path or "").lower().startswith(_QWEN4_LONG_CTX_QUANTS):
         return False
     if any(_moe_switch(name) == "off" for name in (_QWEN4_LONG_CTX_ENV, "UNSLOTH_KV_LEND")):
         return False
@@ -15089,7 +15092,11 @@ def _cache_fit_target_argv(
         return None
     out = list(cmd)
     at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
-    out[at] = str(int(_LLAMA_FIT_TARGET_DEFAULT_MIB))
+    want = int(_LLAMA_FIT_TARGET_DEFAULT_MIB)
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    if "LLAMA_KV_LEND" in env and model.startswith(_QWEN4_LONG_CTX_QUANTS[1]):
+        want += _QWEN4_LONG_CTX_IQ3_RESERVE_MIB
+    out[at] = str(want)
     return out
 
 
@@ -15924,6 +15931,17 @@ _PIN_OPT_INS = (
             ("gate", frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K})),
             ("down", frozenset({_GGML_TYPE_Q5_K, _GGML_TYPE_Q6_K})),
         ),
+    ),
+    # Out of memory: free the idle work buffers of the other contexts on the card and try once more. After a long prompt the
+    # text model keeps its own, and the first picture stopped the server (RX 7900 XTX, Qwen3.8-27B). No effect otherwise.
+    _PinOptIn(
+        "GGML_CUDA_POOL_CROSS_FLUSH",
+        "UNSLOTH_POOL_CROSS_FLUSH",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        None,
+        backends = frozenset({"rocm"}),
+        single_gpu = False,
+        when = _argv_keeps_projector_on_gpu,
     ),
     # MULTI measured no gain on gfx1200 or gfx1151, so only gfx1201 takes it.
     _PinOptIn(
@@ -22181,8 +22199,11 @@ class LlamaCppBackend:
             if loaded:
                 own = getattr(self, "_planned_vram_mib", None) or {}
                 free = [(i, f + int(own.get(i, 0))) for i, f in free]
-            if gpu_ids is not None:
-                wanted = {int(i) for i in gpu_ids}
+            cards = self._cards_beside_igpu(binary) if len(free) > 1 else None
+            wanted = self._wanted_gpus(binary, cards, gpu_ids, extra_args)
+            if cards and not wanted <= cards:
+                return False  # the user's pick is the CPU's graphics, where nobody measured the drafter
+            if wanted:
                 free = [g for g in free if g[0] in wanted] or free
             free_bytes = sum(max(0, int(f)) for _i, f in free) * 1024 * 1024
             if not free:
@@ -22237,8 +22258,9 @@ class LlamaCppBackend:
             if callable(poll) and poll() is None:
                 own = getattr(self, "_planned_vram_mib", None) or {}
                 free = [(i, f + int(own.get(i, 0))) for i, f in free]
-            if gpu_ids is not None:
-                wanted = {int(i) for i in gpu_ids}
+            cards = self._cards_beside_igpu(binary) if len(free) > 1 else None
+            wanted = self._wanted_gpus(binary, cards, gpu_ids, extra_args)
+            if wanted:
                 free = [g for g in free if g[0] in wanted] or free
             free_bytes = sum(max(0, int(f)) for _i, f in free) * 1024 * 1024
             if free_bytes <= 0:
@@ -22268,11 +22290,38 @@ class LlamaCppBackend:
             logger.debug("Projector VRAM prediction failed: %s", exc)
             return False
 
+    def _cards_beside_igpu(self, binary: Optional[str]) -> Optional[set[int]]:
+        """The graphics cards of a PC whose CPU graphics is listed too: Auto launches on the cards, and the
+        other's memory is system RAM. None without such a mix."""
+        if self._is_vulkan_backend(binary):
+            rows = {r["index"]: not r.get("is_igpu") for r in self._run_vulkan_probe(binary)}
+        else:  # a shared pool has a total of 0
+            memory = self._get_gpu_memory(binary, for_llama_server = True)
+            rows = {idx: total > 0 for idx, _free, total in memory}
+        cards = {idx for idx, card in rows.items() if card}
+        return cards if cards and len(cards) < len(rows) else None
+
+    def _wanted_gpus(
+        self,
+        binary: Optional[str],
+        cards: Optional[set[int]],
+        gpu_ids: Optional[Iterable[int]],
+        extra_args: Optional[list[str]],
+    ) -> set[Optional[int]]:
+        """The user's pick, else ``cards``. Beside CPU graphics ``--device`` counts too; its "none" is a None."""
+        picked = {int(i) for i in gpu_ids or ()}
+        if not cards:
+            return picked
+        devices = self._effective_device_ids(extra_args, os.environ) or ()
+        ordinals = [self._device_ordinal(d) for d in devices]
+        named = self._physical_ordinals(ordinals, os.environ, self._is_vulkan_backend(binary))
+        return set(named) or picked or cards
+
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
         kind = self._mtp_draft_gpu_backend(binary)
         if kind == "vulkan" and (
             self._vulkan_targets_are_amd_igpus(binary)
-            or self._vulkan_targets_are_amd_discrete(binary)
+            or self._vulkan_targets_are_amd_discrete(binary, self._cards_beside_igpu(binary))
         ):
             return "amd-vulkan"
         return "apu" if kind == "unified" and self._amd_apu_wants_unified_memory() else kind

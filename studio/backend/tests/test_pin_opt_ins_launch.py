@@ -26,6 +26,7 @@ CELLS = {
     "g12_off": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_off",
     "g24": "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|pin_oi_lib",
     "g16_rocm": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "q38_rocm24": "rocm-linux|qwen38_27b_q4kxl|v24|g4|r64|pin_oi_lib",
     "g16_rocm_hip": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|hip_auto_pin_oi",
     "g16_rocm_hip_stock": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|hip_auto_lib",
     "q4_rocm16": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
@@ -63,6 +64,7 @@ TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
 KV_LEND_KEEPS = tuple(f"{KV_LEND}_{n}" for n in ("KEEP", "SHRINK", "SHRINK_FIRST", "STEP"))
+POOL_FLUSH = "GGML_CUDA_POOL_CROSS_FLUSH"
 HIP_DOWN_DMA = "LLAMA_HIP_PROMPT_DOWN_DMA"
 HIP_MULTI = "GGML_HIP_MMVQ_MULTI"
 HIP_UNROLL = "GGML_HIP_MMVQ_DENSE_UNROLL"
@@ -135,6 +137,16 @@ def test_resident_gemma_skips_the_cache_row(plans):
 
 def test_rocm_gets_only_the_host_side_rows(plans):
     assert _pins(plans["g16_rocm"]) == {"LLAMA_GRAMMAR_INDEX", "LLAMA_GRAMMAR_TILES"}
+
+
+def test_rocm_frees_idle_buffers_for_the_picture_encoder(plans):
+    for name, on_card in (("q38_rocm24", True), ("q4_rocm16", False), ("g16_rocm", False)):
+        row = plans[name]
+        assert "--mmproj" in row["argv"]
+        assert ("--no-mmproj-offload" not in row["argv"]) is on_card
+        assert (row["env_added"].get(POOL_FLUSH) == "1") is on_card
+    for name in ("g24", "q4", "g_cpu"):
+        assert POOL_FLUSH not in plans[name]["env_added"]
 
 
 def test_qwen4_gets_the_grammar_rows(plans):
