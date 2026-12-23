@@ -342,7 +342,6 @@ def test_continuation_is_capped(monkeypatch, window):
 
     _run(backend)
 
-    # Two are only a few thousand tokens in a small window, so it gets as many tokens instead.
     more = max(_MAX_LENGTH_CONTINUATIONS, _CUT_REPLY_TOKENS // window)
     assert len(payloads) == more + 1
 

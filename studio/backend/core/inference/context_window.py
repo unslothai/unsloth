@@ -244,8 +244,6 @@ def is_users_turn(group: list[dict]) -> bool:
 
 
 def window_groups(messages: list[dict]) -> list[list[dict]]:
-    """``group_turns`` with the notes of a cut thought and the message that goes on from them as one
-    group: no turn of the user's, and no part of the call or the question before them."""
     groups: list[list[dict]] = []
     for group in group_turns(messages):
         notes = groups[-1][-1] if groups else {}
@@ -309,7 +307,7 @@ def truncate_oldest_messages(
         (index for index in range(len(groups) - 1, -1, -1) if is_users_turn(groups[index])),
         None,
     )
-    # The only copy of a thought, and what the model wrote of it last holds the notes before it.
+    # The newest notes are the only copy of a cut thought: each set is made from the ones before.
     newest_notes = max(
         (
             index

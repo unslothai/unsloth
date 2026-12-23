@@ -190,6 +190,12 @@ def test_a_failed_launch_drops_the_plan_and_falls_back(monkeypatch):
 _WON = {m: 2 for m in cut._NATIVE_RACE_M}
 
 
+@pytest.fixture(autouse = True)
+def raced(monkeypatch):
+    """The path of a card whose fixed tiles are not usable (test_diffusion_int8_cutlass_native_settled has the other)."""
+    monkeypatch.setenv(cut.NATIVE_SETTLED_ENV, "0")
+
+
 @pytest.fixture
 def card(monkeypatch):
     state = {

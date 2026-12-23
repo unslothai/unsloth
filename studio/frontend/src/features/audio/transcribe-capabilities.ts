@@ -174,12 +174,12 @@ export function connectionTranscribeSwitches(
       : {
           checked: prefs.timestamps,
           disabled: false,
-          hint: "Asks the connection for the time of each line. Not every model returns them.",
+          hint: "Asks the provider for the time of each line. Not every model returns them.",
         },
     speakers: {
       checked: false,
       disabled: true,
-      hint: "A connection returns no speaker labels.",
+      hint: "A provider returns no speaker labels.",
     },
     accent,
     notice: null,

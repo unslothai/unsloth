@@ -448,8 +448,7 @@ def _append_to_system(messages: list[dict], block: str) -> list[dict]:
 
 def _live_turn_groups(messages: list[dict]) -> list[list[dict]]:
     """The tool exchanges of the turn in progress, oldest first: the groups after the newest user
-    message, minus the last group, which `truncate_oldest_messages` always keeps. Notes of a cut
-    thought go with the call after them, whose place in the turn record names them."""
+    message, minus the last group, which `truncate_oldest_messages` always keeps."""
     groups = window_groups(messages)
     newest = next(
         (index for index in range(len(groups) - 1, -1, -1) if is_users_turn(groups[index])),
@@ -1068,8 +1067,7 @@ def fit_checkpoint_context(
         )
         measured = projected
     if current_tokens > prompt_target and not (
-        # The newest exchange of a tool turn can be over the line by itself. Dropping the older ones
-        # still leaves the reply more room than sending them all.
+        # The newest exchange alone can be over the line; dropping older ones still gives the reply room.
         turn_record is not None
         and live
         and is_new_epoch
@@ -1095,7 +1093,7 @@ def fit_checkpoint_context(
     if is_new_epoch:
         receipt_limit = hold_target if ratio is not None else prompt_target - prompt_target // 16
         if draft is not None:
-            from core.inference.turn_record import room_for
+            from core.inference.turn_record import room_for, room_for_every_call
             projected, current_tokens = draft.attach(
                 fitted,
                 projected,
@@ -1103,12 +1101,12 @@ def fit_checkpoint_context(
                 room = room_for(
                     prompt_target,
                     tokens = current_tokens,
-                    # Over the line by the newest exchange alone: a quarter of what the reply gets.
                     left = receipt_limit - current_tokens
                     if current_tokens <= prompt_target
                     else (context_length - current_tokens) // 4,
                     free = hold_target - current_tokens,
                 ),
+                most = room_for_every_call(prompt_target, current_tokens),
                 count_tokens = count_tokens,
                 searchable = _resolved(searchable),
             )

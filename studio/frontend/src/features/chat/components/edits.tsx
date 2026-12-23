@@ -2,12 +2,19 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
+import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { type FoundEdit, editsByFile, foundEdits } from "../lib/chat-edits";
 import { stableList } from "../lib/stable-list";
 import { useChatActive } from "../runtime-provider";
@@ -62,11 +69,13 @@ export function RowAction({
   icon,
   label,
   pressed,
+  busy,
   onClick,
 }: {
   icon: IconSvgElement;
   label: string;
   pressed?: boolean;
+  busy?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -76,15 +85,63 @@ export function RowAction({
           type="button"
           aria-label={label}
           aria-pressed={pressed}
+          aria-busy={busy}
           onClick={onClick}
-          className={CHAT_FILE_ICON_BUTTON}
+          className={cn(
+            CHAT_FILE_ICON_BUTTON,
+            "aria-pressed:bg-accent aria-pressed:text-foreground",
+          )}
         >
-          <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
+          <HugeiconsIcon
+            icon={icon}
+            strokeWidth={1.75}
+            className={cn("size-4", busy && "animate-spin")}
+          />
         </button>
       </TooltipPrimitive.Trigger>
       <TooltipContent side="bottom" sideOffset={6} className="tooltip-compact">
         {label}
       </TooltipContent>
     </Tooltip>
+  );
+}
+
+export function MenuIcon({ icon }: { icon: IconSvgElement }) {
+  return <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />;
+}
+
+export function MoreMenu({
+  children,
+  className,
+  onOpenChange,
+}: {
+  children: ReactNode;
+  className?: string;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const t = useT();
+  return (
+    <DropdownMenu onOpenChange={onOpenChange}>
+      <DropdownMenuTrigger asChild={true}>
+        <button
+          type="button"
+          aria-label={t("browser.more")}
+          className={cn(CHAT_FILE_ICON_BUTTON, className)}
+        >
+          <HugeiconsIcon
+            icon={MoreHorizontalIcon}
+            strokeWidth={1.75}
+            className="size-4"
+          />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        sideOffset={4}
+        className="browser-menu library-actions-menu w-56"
+      >
+        {children}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

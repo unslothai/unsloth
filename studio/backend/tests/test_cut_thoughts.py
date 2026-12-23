@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A thought the window cut off: the model writes down where it is, and goes on from that and the
-last part of its reasoning. Nothing forces the thought shut."""
+"""A thought the window cut off: the model writes down where it is and goes on. Nothing forces it shut."""
 
 import json
 import sys
@@ -69,12 +68,12 @@ def _run(
     backend._effective_context_length = window
     monkeypatch.setattr(backend, "count_chat_tokens", _count)
     kwargs.setdefault("messages", [dict(_QUESTION)])
+    kwargs.setdefault("max_tool_iterations", 8)
     events = list(
         backend.generate_chat_completion_with_tools(
             tools = list(offered),
             context_overflow = "truncate_oldest",
             session_id = "cut",
-            max_tool_iterations = 8,
             permission_mode = "off",
             sandbox_level = "low",
             **kwargs,
@@ -93,7 +92,6 @@ def _cut(
     tokens = None,
     notes = True,
 ):
-    """A cut thought, and the notes the model makes of it when asked."""
     thought = _thought(name, steps)
     usage = _usage(tokens or len(thought) // 4)
     cut = [_sse({"reasoning_content": thought}), _finish("length"), usage, _done()]
@@ -116,7 +114,6 @@ def _asks_for_notes(payload):
 
 
 def _replies(payloads):
-    """The requests for the reply itself, and those for the notes."""
     return (
         [payload for payload in payloads if not _asks_for_notes(payload)],
         [payload for payload in payloads if _asks_for_notes(payload)],
@@ -149,7 +146,6 @@ def test_the_model_writes_down_where_it_is_and_goes_on(monkeypatch, tmp_path, sa
         monkeypatch, tmp_path, [*_cut("one", 260, 3900), _ANSWER], thread_id = "t" if saved else None
     )
     first, asked, second = payloads
-    # At the end of its own reply, so no message stands between the thought and the notes.
     own = asked["messages"][-1]
     assert own["role"] == "assistant" and asked["continue_final_message"] is True
     assert _thought("one", 260).strip().endswith(own["reasoning_content"])
@@ -198,13 +194,11 @@ def test_it_goes_on_through_many_cuts_in_a_small_window(monkeypatch, tmp_path):
     replies, asked = _replies(payloads)
     assert len(replies) == cuts + 1 and len(asked) == cuts
     for n, payload in enumerate(replies[1:]):
-        # Only the newest notes, and room left to go on in.
         _goes_on(payload, f"p{n}")
         assert payload["messages"][:-2] == replies[0]["messages"]
         assert _count(payload["messages"], None, payload["tools"]) < 4096 * 3 // 4
         assert "thinking_budget_tokens" not in payload
     for before, payload in zip(replies, asked):
-        # They are made from the notes before them too.
         assert payload["messages"][:-1] == before["messages"]
         assert _count(payload["messages"], None, payload["tools"]) + payload["max_tokens"] <= 4096
     assert events[-1]["finish_reason"] == "stop"
@@ -241,6 +235,14 @@ def test_a_call_after_it_runs_and_the_notes_stay(monkeypatch, tmp_path):
     assert turn["reasoning_content"] == rest
 
 
+def test_cut_thoughts_leave_the_calls_the_user_allows(monkeypatch, tmp_path):
+    cuts = [stream for n in range(9) for stream in _cut(f"p{n}")]
+    call, ran = _reply("terminal", '{"command":"ls"}', "tool_calls", tokens = 40), []
+    streams = [*cuts, call, _ANSWER]
+    _run(monkeypatch, tmp_path, streams, ran = ran, max_tool_iterations = 1)
+    assert ran == [{"command": "ls"}]
+
+
 def test_older_results_make_room_for_it(monkeypatch, tmp_path):
     outputs = iter([" ".join(f"{name}{n}" for n in range(420)) for name in ("red", "blue")])
     monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: True)
@@ -267,7 +269,6 @@ def test_the_callers_output_limit_still_ends_it(monkeypatch, tmp_path):
 
 
 def _final_pass(monkeypatch, tmp_path, streams, **kwargs):
-    """No tool call left: the reply that has to be the answer."""
     return _run(monkeypatch, tmp_path, streams, offered = (), **kwargs)
 
 
@@ -301,7 +302,6 @@ def _plain(
     window = 4096,
     **kwargs,
 ):
-    """A chat without tools."""
     payloads = []
     backend = _make_backend(monkeypatch, streams, payloads)
     backend._effective_context_length = window
@@ -320,7 +320,6 @@ def test_without_tools_the_reader_sees_one_thought(monkeypatch):
     assert len(replies) == 7 and len(asked) == 6
     whole = "\n\n".join(_thought(f"p{n}", 220) for n in range(6))
     assert texts[-1] == f"<think>{whole}</think>Finished."
-    # Each step only adds to the one before it, which is how a caller finds what is new.
     assert all(later.startswith(earlier) for earlier, later in zip(texts, texts[1:]))
     for n, payload in enumerate(replies[1:]):
         _goes_on(payload, f"p{n}")
@@ -331,9 +330,11 @@ def test_without_tools_the_reader_sees_one_thought(monkeypatch):
     assert meta["usage"]["completion_tokens"] == 6 * (2500 + 9) + 5
 
 
-def test_without_tools_a_thought_without_end_is_closed_once(monkeypatch):
+@pytest.mark.parametrize("saved", [False, True], ids = ["temporary", "saved"])
+def test_without_tools_a_thought_without_end_is_closed_once(monkeypatch, saved):
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: saved)
     streams = [stream for n in range(40) for stream in _cut(f"p{n}", 220, 3500)]
-    payloads, texts, meta = _plain(monkeypatch, streams)
+    payloads, texts, meta = _plain(monkeypatch, streams, thread_id = "t" if saved else None)
     replies, asked = _replies(payloads)
     budgets = [payload.get("thinking_budget_tokens") for payload in replies]
     assert budgets[-1] and not any(budgets[:-1])
@@ -384,7 +385,6 @@ def test_without_tools_a_long_answer_is_finished(monkeypatch, thinks):
         assert last["content"].startswith("In part p0, line 0") and last["content"].endswith(
             text[-1000:]
         )
-        # The notes of a thought before it stay whole.
         assert _count(payload["messages"]) <= 4096 - 4096 // 4 * (1 - thinks) - 256 * thinks
     assert meta["finish_reason"] == "stop"
     assert meta["usage"]["completion_tokens"] == 7 * 2500 + thinks * (_count_of_cut() + 9)
@@ -416,6 +416,30 @@ def test_without_tools_the_callers_output_limit_still_ends_it(monkeypatch, cap, 
     assert caps == [cap, cap - 2500 - 9][: len(caps)]
 
 
+@pytest.mark.parametrize("path", ["loop", "final", "plain"])
+def test_the_notes_leave_half_of_what_the_callers_limit_has_left(monkeypatch, tmp_path, path):
+    streams, cap = [*_cut("one", 220, 2500), _ANSWER], {"max_tokens": 2600}
+    if path == "plain":
+        payloads = _plain(monkeypatch, streams, **cap)[0]
+    else:
+        run = _run if path == "loop" else _final_pass
+        payloads = run(monkeypatch, tmp_path, streams, **cap)[0]
+    assert [payload["max_tokens"] for payload in payloads] == [2600, 50, 100 - 9]
+
+
+@pytest.mark.parametrize("cut", ["thought", "answer"])
+def test_without_tools_a_refused_request_leaves_the_reply_as_it_was(monkeypatch, cut):
+    class Refused:
+        def __iter__(self):
+            raise RuntimeError("llama-server returned 400: exceed_context_size_error")
+
+    text, told = _told("p0")
+    begun = _cut("one") if cut == "thought" else [told]
+    shown = _thought("one", 220) if cut == "thought" else text
+    _, texts, meta = _plain(monkeypatch, [*begun, Refused()])
+    assert shown in texts[-1] and meta["finish_reason"] == "length"
+
+
 def test_the_thought_the_user_continues_is_part_of_it(monkeypatch):
     begun = _thought("begun", 60)
     messages = [dict(_QUESTION), {"role": "assistant", "content": "", "reasoning_content": begun}]
@@ -439,7 +463,6 @@ def _asks_and_calls(
     output = None,
     **kwargs,
 ):
-    """A question of about 1,500 tokens, tools, and what each call returns."""
     monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: True)
     from core.inference import tools
     from core.rag import conversation_archive
@@ -485,7 +508,6 @@ def test_it_stays_while_the_window_has_room(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("saved", [False, True], ids = ["temporary", "saved"])
 def test_a_later_cut_thought_goes_on_in_a_prompt_that_was_full(monkeypatch, tmp_path, saved):
-    """Newer notes take the place of older ones, and the calls between make room like any other."""
     result = "\n".join(f"line {n} of the listing" for n in range(60))
     streams = [*_cut("one", 230)]
     for n in range(3):

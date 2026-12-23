@@ -125,6 +125,11 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
 
+from .import_fixes import fix_transformers_torchao_buffer_init
+
+fix_transformers_torchao_buffer_init()
+del fix_transformers_torchao_buffer_init
+
 from .import_fixes import patch_peft_lora_only_bias
 
 patch_peft_lora_only_bias()

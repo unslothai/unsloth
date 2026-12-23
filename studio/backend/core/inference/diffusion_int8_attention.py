@@ -2144,6 +2144,76 @@ def _long_check(device: Any, dtype: Any, head_dim: int, impl: str) -> Optional[d
     return found
 
 
+def _prebuild(
+    device: Any,
+    dtype: Any,
+    heads: int,
+    head_dim: int,
+    timed: bool,
+    stop: Any = None,
+) -> None:
+    """Compile the Triton kernels ``_check`` is about to launch on several threads (Triton compiles outside the GIL),
+    ROCm only. Never raises: a kernel that does not build here is built, and judged, by the check."""
+    from .diffusion_native_w8a8_rdna import parallel_build_workers
+
+    if not _is_rocm() or parallel_build_workers() < 2:
+        return
+    try:
+        import torch
+        from concurrent.futures import ThreadPoolExecutor
+        from . import diffusion_int8_attention_triton as triton_kernel
+
+        config = device_config(_device_index(torch.device(device)), head_dim, "triton")
+        short = select_config(config, 0)
+        jobs = [(1000, 1000, min(int(heads), 4), short)]
+        jobs += [(tokens, tokens, int(heads), short) for tokens in RACE_TOKENS if timed]
+        if config.get("long_keys"):
+            lengths = int(config["long_keys"]) + LONG_PROBE_EXTRA, _long_aligned_keys(config)
+            layouts = [config]
+            if config.get("long_vblk_heads") and vblk_enabled():
+                layouts.append({**config, "vblk": 1})
+            jobs += [
+                (LONG_PROBE_QUERIES, keys, LONG_PROBE_HEADS, c) for keys in lengths for c in layouts
+            ]
+
+        seen: dict = {}
+
+        def build(job: tuple) -> None:
+            if stop is not None and stop.is_set():
+                return
+            queries, keys, n, cfg = job
+            triton_kernel.BUILD.on, triton_kernel.BUILD.seen = True, seen
+            try:
+                x = torch.empty((1, keys, n, head_dim), device = device, dtype = dtype)
+                _run(x[:, :queries], x, x, "triton", config = cfg)
+            except Exception:  # noqa: BLE001 - the check launches it again and reports
+                pass
+            finally:
+                triton_kernel.BUILD.on, triton_kernel.BUILD.seen = False, None
+
+        with ThreadPoolExecutor(min(parallel_build_workers(), len(jobs))) as pool:
+            list(pool.map(build, jobs))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def prebuild_check_kernels(
+    index: int,
+    heads: int,
+    head_dim: int,
+    stop: Any = None,
+) -> None:
+    """``_prebuild`` ahead of the load that will run the check (bf16, timed); ``stop`` (an Event) skips what is left.
+    Never raises."""
+    try:
+        import torch
+        if implementation(index, head_dim) == "triton":
+            with torch.cuda.device(index):
+                _prebuild(torch.device("cuda", index), torch.bfloat16, heads, head_dim, True, stop)
+    except Exception:  # noqa: BLE001 - the check builds them
+        pass
+
+
 def _check(
     device: Any,
     dtype: Any,
@@ -2159,6 +2229,8 @@ def _check(
     import torch
 
     out: dict = {"ok": False, "ms": {}, "min_tokens": None, "impl": impl}
+    if impl == "triton":
+        _prebuild(device, dtype, heads, head_dim, timed)
     try:
         with torch.no_grad():
             q, k, v = probe_inputs(device, dtype, 1000, min(int(heads), 4), head_dim)
