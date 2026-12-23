@@ -647,7 +647,6 @@ def without_reset(
 
 
 def test_without_a_reset_only_as_much_as_needed_is_dropped():
-    """A chat that is not saved cannot be searched later, so earlier turns stay while they fit."""
     chat = [
         {"role": role, "content": f"{role} {index} " + "y" * 800}
         for index in range(8)
@@ -663,7 +662,6 @@ def test_without_a_reset_only_as_much_as_needed_is_dropped():
     assert report["fits"] and "checkpoint" not in report
     kept = [message for message in fitted if message in chat]
     assert 0 < len(kept) < len(chat) and kept == chat[-len(kept) :]
-    # The only result is still there, so there is nothing to record.
     assert fee[1] in fitted and not record.shown_in(fitted)
 
 

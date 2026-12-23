@@ -1414,8 +1414,7 @@ async def generate_answer(
                     "stream": True,
                     "stream_options": {"include_usage": True},
                     "cancel_id": run["id"],
-                    # History is budgeted in characters, so a small window must drop turns, not fail; a
-                    # long run on a local model makes room for its next tool result the same way.
+                    # Overflow drops the oldest turns rather than failing the run.
                     **(
                         {"context_overflow": "truncate_oldest"}
                         if history or provider is None

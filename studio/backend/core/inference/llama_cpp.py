@@ -66852,8 +66852,7 @@ class LlamaCppBackend:
                                     or not _request_uses_checkpoint(context_policy)
                                     or _archive_is_degraded()
                                 ):
-                                    # Nothing here may reset, so the next fit drops the oldest results
-                                    # instead of this one being cut to the room they leave.
+                                    # Nothing may reset: drop the oldest results, not cut this one.
                                     fitted = _fit_without_reset(
                                         pending,
                                         _turn_record.preview(),
@@ -66874,7 +66873,6 @@ class LlamaCppBackend:
                                         room < _MIN_USEFUL_RESULT_TOKENS
                                         or decision.tool_name == "search_conversation"
                                     ):
-                                        # The turn's first call after a long chat: old turns make the room.
                                         kept, dropped = truncate_oldest_messages(
                                             pending,
                                             0.0,
@@ -67374,7 +67372,6 @@ class LlamaCppBackend:
                                             _iteration_max_tokens,
                                             min(_spent, _price) + _pending_args,
                                         )
-                                        # A result the prompt still holds as it is makes no fit drop anything.
                                         if _spent + _pending_args + _freed > prompt_budget(
                                             self._effective_context_length,
                                             _iteration_max_tokens,

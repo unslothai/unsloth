@@ -840,9 +840,7 @@ def fit_without_reset(
     force: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
 ) -> Optional[tuple[list[dict], Optional[dict]]]:
-    """The rolling fit for a request whose own tool results fill the window, as in a chat that is not
-    saved and so may not reset: only as many of the oldest messages go as must, and the record takes
-    the place of the results among them. None when it has no such results or cannot fit them."""
+    """Fit without a reset, for a chat that cannot reset; None without results or when it cannot fit."""
     from core.inference import context_window
 
     prompt_target = context_window.prompt_budget(context_length, max_tokens)
@@ -869,7 +867,6 @@ def fit_without_reset(
         tokens = count_tokens(kept)
         return kept, tokens, tokens <= hold_target - draft.reserve(kept, prompt_target)
 
-    # The fewest messages that make the room; when none do, all that may go.
     low, high = max(1, sticky_dropped), len(base)
     kept, tokens, roomy = cut(high)
     while roomy and low < high:

@@ -4132,8 +4132,7 @@ def test_a_rolling_request_still_recalls_once(monkeypatch):
 def test_a_long_run_with_no_saved_chat_makes_room_and_keeps_what_it_read(
     monkeypatch, context_policy
 ):
-    """Nothing here may reset (a temporary chat, a scheduled task), so nothing was ever dropped: each
-    result was cut to the room the ones before it left, down to nothing."""
+    """Nothing here may reset (a temporary chat, a scheduled task), so the next fit drops the oldest results."""
     pages = iter(["Harbour fee: 412 euros\n\n" + "R" * 5000])
     budgets: list[int] = []
     payloads: list[dict] = []
@@ -6800,7 +6799,6 @@ def test_the_exact_recall_budget_is_recomputed_after_an_intervening_tool(monkeyp
         return "x" * 12000
 
     monkeypatch.setattr("core.inference.tools.execute_tool", execute_tool)
-    # Dropping the terminal's result would make room again; this is about the count before that.
     monkeypatch.setattr(llama_cpp, "_fit_without_reset", lambda *_args, **_kwargs: None)
 
     list(
