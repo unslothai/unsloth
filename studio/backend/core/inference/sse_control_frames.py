@@ -206,13 +206,21 @@ def _payload_offers_tool_call(payload: dict[str, Any] | None) -> bool:
     return False
 
 
+def _first_delta(payload: dict[str, Any] | None) -> dict[str, Any]:
+    try:
+        delta = payload["choices"][0]["delta"]
+    except (KeyError, IndexError, TypeError):
+        return {}
+    return delta if isinstance(delta, dict) else {}
+
+
 class ToolRoundTextBreak:
     """A blank line between the text of two tool rounds, for clients that get no tool cards."""
 
     def __init__(self, enabled: bool = True) -> None:
         self._enabled = enabled
         self._shown = self._due = False
-        self._gap = ""
+        self._gap = self._held = ""
 
     def round_ended(self) -> None:
         self._due = self._enabled and self._shown
@@ -220,12 +228,17 @@ class ToolRoundTextBreak:
     def before(self, text: str) -> str:
         if not self._enabled:
             return text
+        text, self._held = self._held + text, ""
         body = text.lstrip()
-        gap = self._gap + text[: len(text) - len(body)]
         if not body:
-            self._gap = gap
+            if self._due:
+                # The break goes before this whitespace: it may be the next line's indentation.
+                self._held = text
+                return ""
+            self._gap += text
             return text
         if self._due:
+            gap = self._gap + text[: len(text) - len(body)]
             text = "\n" * (2 - gap.count("\n")) + text
         self._shown, self._due = True, False
         self._gap = body[len(body.rstrip()) :]
@@ -249,23 +262,31 @@ class ServerToolCallStripper:
         self._owes_finish = False
         self._last_envelope: dict[str, Any] | None = None
         self._text_break = ToolRoundTextBreak()
+        self._turn_called = False
 
     def arm(self) -> None:
         """Withholds the turn-ending reason for a text-healed tool call; the loop must call this before releasing the chunk that closes that turn."""
-        self._text_break.round_ended()
+        self._note_call()
         self._pending_call = True
         self._owes_finish = True
 
     def end_turn(self) -> None:
         """Clears the withheld flag so next turn's finish reasons are kept; the debt stays."""
-        if self._pending_call:
-            self._text_break.round_ended()
+        self._close_round()
         self._pending_call = False
+
+    def _note_call(self) -> None:
+        self._turn_called = True
+        self._text_break.round_ended()
+
+    def _close_round(self) -> None:
+        if self._turn_called:
+            self._text_break.round_ended()
+        self._turn_called = False
 
     def strip(self, line: str) -> str | None:
         payload = _sse_payload(line)
-        offers_call = _payload_offers_tool_call(payload)
-        pending = self._pending_call or offers_call
+        pending = self._pending_call or _payload_offers_tool_call(payload)
         out = _strip_payload_tool_call(line, payload, pending)
         ends_turn = _payload_ends_turn(payload)
         out_ends_turn = ends_turn if out is line else (out is not None and _line_ends_turn(out))
@@ -279,16 +300,16 @@ class ServerToolCallStripper:
         self._remember_payload_envelope(payload)
         if out is not None:
             out = self._separate_text(out, payload)
-        if offers_call or (pending and ends_turn):
-            self._text_break.round_ended()
+        # Not the strip's key test: a provider may send an empty tool_calls beside ordinary text.
+        if _first_delta(payload).get("tool_calls"):
+            self._note_call()
+        if ends_turn:
+            self._close_round()
         return out
 
     def _separate_text(self, line: str, payload: dict[str, Any] | None) -> str:
         """The strip never edits text, so the undecoded ``line`` is rewritten only where a break is due."""
-        try:
-            content = payload["choices"][0]["delta"]["content"]
-        except (KeyError, IndexError, TypeError):
-            return line
+        content = _first_delta(payload).get("content")
         if not isinstance(content, str):
             return line
         text = self._text_break.before(content)

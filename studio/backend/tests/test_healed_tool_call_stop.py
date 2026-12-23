@@ -328,6 +328,8 @@ def test_text_after_a_tool_round_starts_its_own_paragraph(loop_env, turn):
         (["a\n\n"], ["b"], "a\n\nb"),
         (["a\n"], ["\n", "b"], "a\n\nb"),
         (["a"], ["\n\n", "- b"], "a\n\n- b"),
+        (["a"], ["    ", "b"], "a\n\n    b"),
+        (["a\n"], ["  ", "  ", "b"], "a\n\n    b"),
         (["\n\n"], ["b"], "\n\nb"),
         ([], ["b"], "b"),
     ],
@@ -358,3 +360,14 @@ def test_text_after_the_call_in_its_turn_does_not_use_up_the_break(done_only):
     out += [stripper.strip(_sse({"content": text})) for text in ("c", "d")]
 
     assert _text([line for line in out if line]) == "a\n\nb\n\ncd"
+
+
+@pytest.mark.parametrize("empty", [None, []])
+def test_an_empty_tool_calls_field_is_not_a_round(loop_env, empty):
+    pieces = ["Hel", "lo", " world"]
+    cut = [_sse({"content": text, "tool_calls": empty}) for text in pieces]
+    assert _text(_relay([[*cut, _sse(finish = "stop"), _DONE]], ui_events = False)) == "Hello world"
+
+    stripper = ServerToolCallStripper()
+    lines = [*cut, _sse(finish = "length"), _sse({"content": ", again"})]
+    assert _text([out for line in lines if (out := stripper.strip(line))]) == "Hello world, again"
