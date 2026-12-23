@@ -19,7 +19,7 @@ from core.inference import video_minimax_h3 as vmh3  # noqa: E402
 from core.inference import video_minimax_h3_residency as residency_mod  # noqa: E402
 from core.inference.diffusion_memory import DeviceMemory  # noqa: E402
 from test_h3_video_carve_out_host_ram import _Admitted, _cuda_torch  # noqa: E402
-from test_h3_video_preload_host_ram import GB, H3, host  # noqa: E402,F401
+from test_h3_video_preload_host_ram import GB, H3, _target, host  # noqa: E402,F401
 from test_video_backend import (  # noqa: E402,F401
     _FakeModularPipeline,
     _load_h3_modular,
@@ -91,8 +91,32 @@ def test_every_other_small_host_is_refused_as_before(
         monkeypatch.setenv(ENV, "0")
     monkeypatch.setattr(diffusion_memory, "_torch_is_rocm", lambda torch: system == "AMD")
     monkeypatch.setattr(platform, "system", lambda: "Windows" if system == "Windows" else "Linux")
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match = "about 40 GB of system RAM.*GGUF"):
         _gate(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "free_gb, quantised, kwargs, needs",
+    [
+        (24.8, True, {}, None),  # the RTX 3090's log
+        # another program holds part of the card
+        (14.0, True, {}, "36 GB of free system RAM with the 14 GB free"),
+        (24.8, False, {}, "40 GB of free system RAM"),  # a hosted component fell back to bf16
+        (None, True, {}, None),
+        (14.0, True, {"total_gb": 67.4}, None),
+    ],
+)
+def test_the_load_is_judged_again_on_the_vram_that_is_free(
+    host, monkeypatch, free_gb, quantised, kwargs, needs
+):
+    host(**{"total_gb": 32.0, "available_gb": 27.0, **kwargs})
+    monkeypatch.setattr(diffusion_memory, "cuda_reusable_cache_bytes", lambda *a, **k: 0)
+    free = None if free_gb is None else int(free_gb * GB)
+    if needs is None:
+        v._h3_refuse_unreleased_load(_target(), quantised, free)
+        return
+    with pytest.raises(RuntimeError, match = needs):
+        v._h3_refuse_unreleased_load(_target(), quantised, free)
 
 
 class _Residency(residency_mod.H3Residency):
@@ -126,8 +150,9 @@ def _render(
     width = 864,
     height = 480,
     frames = 124,
+    usable_gb = 24.8,
 ):
-    """``VideoBackend.generate`` up to its host-RAM check behind the fit, with 24.8 GB of the card usable."""
+    """``VideoBackend.generate`` up to its host-RAM check behind the fit, with ``usable_gb`` of the card usable."""
     check = vmh3.h3_host_ram_shortfall
 
     def checked(*args, **kwargs):
@@ -137,7 +162,7 @@ def _render(
         return message
 
     def free(*_a, **_k):
-        return int(24.8 * GB) - residency.resident_bytes()
+        return int(usable_gb * GB) - residency.resident_bytes()
 
     monkeypatch.setattr(vmh3, "h3_host_ram_shortfall", checked)
     _cuda_torch()
@@ -186,6 +211,14 @@ def test_a_clip_that_needs_blocks_back_in_ram_is_refused_before_they_move(
     _small_host(host)
     with pytest.raises(RuntimeError, match = "needs about 36 GB available system RAM"):
         _render(monkeypatch, residency, 1344, 768, 345)
+    assert residency.moves == []
+
+
+def test_a_clip_the_card_cannot_hold_is_refused_before_blocks_move(host, fake_runtime, monkeypatch):
+    _small_host(host)
+    residency = _Residency(on_card = 30)
+    with pytest.raises(RuntimeError, match = "available VRAM for 1344x768"):
+        _render(monkeypatch, residency, 1344, 768, 345, usable_gb = 18.0)
     assert residency.moves == []
 
 

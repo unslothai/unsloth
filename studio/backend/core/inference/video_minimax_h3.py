@@ -464,7 +464,7 @@ def h3_diffusers_preload_host_shortfall(
         return None
     if max(total_gb, capacity_gb) + 0.5 >= floor_gb:
         return None
-    if released_gb > 0 and total_gb + 0.5 >= H3_RELEASED_LOAD_HOST_GB:
+    if released_gb > 0 and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, floor_gb - released_gb):
         if capacity_gb + 0.5 >= floor_gb - released_gb:
             return None
         return (

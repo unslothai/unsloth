@@ -1539,13 +1539,20 @@ def _h3_released_floor_applies() -> bool:
 
     from .diffusion_memory import _torch_is_rocm
     from .video_minimax_h3 import h3_host_released_floor_enabled
+    from .video_minimax_h3_residency import h3_dit_resident_enabled, h3_resident_unpin_enabled
 
-    return h3_host_released_floor_enabled() and not _torch_is_rocm(torch)
+    return (
+        h3_host_released_floor_enabled()
+        and h3_dit_resident_enabled()
+        and h3_resident_unpin_enabled()
+        and not _torch_is_rocm(torch)
+    )
 
 
 def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> float:
     """``h3_predicted_released_gb`` when the load will stream the int8 pair on a discrete card, else 0.0: the whole
-    floor. Reads the card's total, since the model loaded now is evicted first."""
+    floor. Reads the card's total, since the model loaded now is evicted first; ``_h3_refuse_unreleased_load``
+    re-checks at placement."""
     try:
         from .diffusion_memory import snapshot_device_memory
         from .video_minimax_h3 import h3_predicted_released_gb
@@ -1641,6 +1648,33 @@ def _h3_refuse_parked_unified_load(
         f"MiniMax-H3 does not fit in the {room} free on this GPU{need}, and keeping part of it in system RAM needs "
         f"about {h3_diffusers_min_host_ram_gb():.0f} GB of system RAM, more than this machine has. Close other "
         "programs that use the GPU and load it again."
+    )
+    logger.error("video.h3_host_ram: refusing load: %s", message)
+    raise RuntimeError(message)
+
+
+def _h3_refuse_unreleased_load(target: Any, quantised: bool, free: Optional[int]) -> None:
+    """``_h3_refuse_parked_unified_load`` for a discrete card: the load gate read the card's total, but another process
+    holds part of it or a hosted component fell back to bf16, so fewer host copies are given back."""
+    if free is None or not _h3_released_floor_applies():
+        return
+    from .diffusion_memory import cuda_reusable_cache_bytes
+    from .video_minimax_h3 import (
+        H3_RELEASED_CARD_OTHER_GB,
+        h3_diffusers_min_host_ram_gb,
+        h3_predicted_released_gb,
+    )
+
+    free_gb = (free + cuda_reusable_cache_bytes(target.device)) / 1e9
+    released_gb = (
+        h3_predicted_released_gb(free_gb + H3_RELEASED_CARD_OTHER_GB) if quantised else 0.0
+    )
+    if _h3_preload_host_shortfall(target, released_gb = released_gb) is None:
+        return
+    message = (
+        f"MiniMax-H3 needs about {h3_diffusers_min_host_ram_gb() - released_gb:.0f} GB of free system RAM with the "
+        f"{free_gb:.0f} GB free on this GPU, more than this machine has. Close other programs that use the GPU or "
+        "system RAM and load it again."
     )
     logger.error("video.h3_host_ram: refusing load: %s", message)
     raise RuntimeError(message)
@@ -16596,6 +16630,12 @@ class VideoBackend:
                 _h3_refuse_parked_unified_load(
                     umem_target, preseed_memory.memory_kind, whole_set_sizes, free_before_placement
                 )
+                if preseed_memory.memory_kind == "discrete_vram":
+                    _h3_refuse_unreleased_load(
+                        umem_target,
+                        bool(transformer_quant_engaged and text_encoder_quant_engaged),
+                        free_before_placement,
+                    )
                 manager.enable_auto_cpu_offload(
                     # Measured H3 activations exceed the official 12 GB example; 40 GB keeps big GPUs from OOMing.
                     device = device,
@@ -19298,14 +19338,12 @@ class VideoBackend:
                                 0,
                                 _h3_residency_budget_bytes(residency, state.device, **fit_kwargs),
                             )
-                            planned = residency.planned_release_bytes(budget)
-                            if (
-                                planned < residency.released_bytes
-                                and available_vram_gb + 0.25 >= required_vram_gb
-                            ):
-                                # The fit copies blocks that leave the card back into host RAM: refuse before that.
-                                check_host_ram(planned)
-                            residency.fit(budget)
+                            # The fit copies blocks that leave the card back into host RAM: refuse before that.
+                            if available_vram_gb + 0.25 >= required_vram_gb:
+                                planned = residency.planned_release_bytes(budget)
+                                if planned < residency.released_bytes:
+                                    check_host_ram(planned)
+                                residency.fit(budget)
                         if (
                             available_vram_gb + 0.25 < required_vram_gb
                             and getattr(state, "denoiser_pinned", False)
