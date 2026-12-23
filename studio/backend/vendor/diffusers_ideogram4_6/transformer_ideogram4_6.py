@@ -322,6 +322,7 @@ class Ideogram46Transformer2DModel(ModelMixin, ConfigMixin, AttentionMixin, Peft
             Epsilon used by the RMSNorm modules inside the transformer blocks.
     """
 
+    _unsloth_optional_segment_ids = True  # Unsloth patch: forward accepts segment_ids=None
     _supports_gradient_checkpointing = True
     _no_split_modules = ["Ideogram46TransformerBlock"]
     _repeated_blocks = ["Ideogram46TransformerBlock"]
@@ -400,7 +401,7 @@ class Ideogram46Transformer2DModel(ModelMixin, ConfigMixin, AttentionMixin, Peft
         timestep: torch.Tensor,
         encoder_hidden_states: torch.Tensor,
         position_ids: torch.Tensor,
-        segment_ids: torch.Tensor,
+        segment_ids: torch.Tensor | None,
         indicator: torch.Tensor,
         reference_hidden_states: torch.Tensor | None = None,
         attention_kwargs: dict | None = None,
@@ -485,7 +486,10 @@ class Ideogram46Transformer2DModel(ModelMixin, ConfigMixin, AttentionMixin, Peft
         image_rotary_emb = (cos, sin)
 
         # Block-diagonal mask from segment ids: tokens only attend within their segment. Shared by every block.
-        attention_mask = (segment_ids.unsqueeze(2) == segment_ids.unsqueeze(1)).unsqueeze(1)
+        # Unsloth patch: no segment ids means one unpadded segment per row, whose mask would be all True.
+        attention_mask = None
+        if segment_ids is not None:
+            attention_mask = (segment_ids.unsqueeze(2) == segment_ids.unsqueeze(1)).unsqueeze(1)
 
         for block in self.layers:
             if torch.is_grad_enabled() and self.gradient_checkpointing:

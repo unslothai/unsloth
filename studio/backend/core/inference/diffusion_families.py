@@ -235,6 +235,9 @@ class DiffusionFamily:
     filter_reduction_configs: bool = False
     # Eligible for the opt-in fp32 encode (diffusion_te_fp32, UNSLOTH_DIFFUSION_TE_FP32=1).
     te_fp32_compute: bool = False
+    # Encoders (by hidden size) whose dense weights are held as fp16 between fp32 kernels (diffusion_te_fp32): only those
+    # with measured pictures and activation range.
+    te_fp16_weights: tuple[int, ...] = ()
     filter_reduction_configs_archs: tuple[Union[tuple[int, int], str], ...] = field(
         default_factory = tuple
     )
@@ -412,7 +415,8 @@ _ZIMAGE_RDNA_AUTO_W8A8 = (
     "compiled int8 W8A8 ConvRot g256 (hosted file) measured 16.97 vs 17.30 s/image (Linux) and 17.91 vs 18.61 "
     "(Windows) against compiled bf16 on gfx1151 (1024^2, 8 steps), peak VRAM 6-10 GiB lower"
 )
-# rdna_auto_w8a8 for FLUX.3 Klein: gfx1151 and gfx1200 (ROCM_HOSTED_INT8_EXTRA_ARCHS).
+# rdna_auto_w8a8 for FLUX.3 Klein: gfx1151, gfx1200 (ROCM_HOSTED_INT8_EXTRA_ARCHS), 16 GB gfx1201
+# (ROCM_HOSTED_INT8_SMALL_CARD_ARCHS).
 # gfx1151, ROCm 7.13, 1024^2 edit, compiled,
 # AMD CI Dec 13 (runs 49145791700 Linux, 49145796052 Windows): AUTO reads the hosted INT8-ConvRot file, and cold start
 # (load + first image) is no slower than bf16 AUTO (Linux median 82.8 vs 86.1 s, Windows 95.9 vs 97.5 s), LPIPS 0.005.
@@ -568,6 +572,7 @@ ANIMA_FAMILY_NAME = "anima"
 ANIMA_TURBO_KEY = "anima-turbo"
 # MOSS-Image keep-list: text_embedder, timestep MLP, AdaLN stay bf16 (LPIPS 0.058 vs 0.077 generic).
 _MOSS_IMAGE_QUANT_KEEP: tuple[str, ...] = ("text_embedder", "time_embedding", "modulation")
+_MOSS_IMAGE_RDNA_AUTO_W8A8 = "compiled int8 W8A8 ConvRot g256 (hosted file) against compiled bf16 on gfx1151 (1024^2, 25 steps)"
 _MOSS_IMAGE_CONVROT_SUFFIXES = (
     "proj.q",
     "proj.k",
@@ -729,6 +734,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         filter_reduction_configs = True,
         # Qwen3 hidden states 9 / 18 / 27 carry ~16k outlier channels: a bf16 encode moves the render off the reference.
         te_fp32_compute = True,
+        te_fp16_weights = (2560,),  # 4B; the 9B's encoder passed only the range check
         # FLUX.2-dev VAE; cudnn.benchmark's per-process conv pick split decodes, so it is off.
         cudnn_benchmark = False,
         uses_negative_prompt = False,
@@ -1686,6 +1692,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
                 default_on = True,
             ),
             quant_names = ("moss-image-base",),
+            rdna_auto_w8a8 = _MOSS_IMAGE_RDNA_AUTO_W8A8,
             # fp8 scored LPIPS 0.163 (int8 ConvRot 0.058): explicit picks only.
             auto_scheme_skip = frozenset({"fp8", "mxfp8"}),
             # fp8 trails int8 at inference, so it is no training base.

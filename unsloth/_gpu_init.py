@@ -110,6 +110,11 @@ check_transformers_dependency_versions()
 check_triton_py_ssize_t_clean()
 # Before triton's driver first compiles and caches cuda_utils (#2760).
 fix_triton_module_cache_python_key()
+# Before unsloth_zoo and every kernel module ask whether Triton is there.
+from ._triton_off import switch_off as _triton_switch_off
+
+_TRITON_OFF = _triton_switch_off()
+del _triton_switch_off
 check_fbgemm_gpu_version()
 torchvision_compatibility_check()
 # Before `import unsloth_zoo`: its patches import torchaudio via transformers, and a broken
@@ -510,6 +515,7 @@ from .import_fixes import (
     fix_transformers5_remote_code_legacy_defaults,
     fix_transformers_config_only_remote_code,
     fix_transformers_remote_rope_scaling_none,
+    fix_torch_jit_script_removed,
     fix_transformers_is_torch_fx_available,
     fix_transformers5_remote_code_model_api,
     fix_xformers_performance_issue,
@@ -606,6 +612,7 @@ fix_transformers_config_only_remote_code()
 fix_transformers_longcat_lsa_config()
 # Remote code written for 4.x reads plain RoPE as rope_scaling None and imports is_torch_fx_available.
 fix_transformers_remote_rope_scaling_none()
+fix_torch_jit_script_removed()
 fix_transformers_is_torch_fx_available()
 # Probe-gated and lazy: only wraps get_class_in_module.
 fix_transformers5_image_processing_reexports()
@@ -699,6 +706,7 @@ del fix_transformers_quantizer_unquantized_converters
 del fix_transformers_validate_rope_ignore_keys
 del fix_transformers_longcat_lsa_config
 del fix_transformers_remote_rope_scaling_none
+del fix_torch_jit_script_removed
 del fix_transformers_is_torch_fx_available
 del fix_transformers5_remote_code_model_api
 del fix_xformers_performance_issue
@@ -834,7 +842,7 @@ else:
     TRITON_IMPORT_ERROR = None
     _TRITON_MISSING = False
 
-if TRITON_IMPORT_ERROR is not None:
+if TRITON_IMPORT_ERROR is not None and not _TRITON_OFF:  # _triton_off has said why
     if DEVICE_TYPE in ("cuda", "hip") and torch.cuda.is_available():
         # A real accelerator with no Triton: the fused kernels are gone, so say so loudly.
         warnings.warn(
@@ -1004,6 +1012,11 @@ def _define_kernels_against_triton_stub():
             return self.fn(*args, **kwargs)
 
         def __getitem__(self, grid):
+            if _TRITON_OFF:
+                raise RuntimeError(
+                    f"Unsloth: the Triton kernel `{getattr(self.fn, '__name__', self.fn)}` has no PyTorch version, and "
+                    "Triton cannot build its C helper here. The warning at `import unsloth` says what to install."
+                )
             package = "triton-windows" if sys.platform == "win32" else "triton"
             raise RuntimeError(
                 f"Unsloth: the Triton kernel `{getattr(self.fn, '__name__', self.fn)}` cannot run because "
