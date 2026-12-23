@@ -416,6 +416,46 @@ test("a ruled right-to-left table reads as the plain line join", async () => {
   assert.equal(await read(pdf(placed, ruled(RULES, 3), { font: [HEBREW] })), "גבא הד או\nדגב וה\nהדג בא");
 });
 
+type Word = [x: number, text: string, font?: "F2"];
+/** One line of words in the order they are drawn: Hebrew ones in F1, the others in F2. */
+const readLine = (words: Word[], other = HELVETICA[1]!) =>
+  read(pdf(words.map(([x, text, font]): Placed => (font ? [x, 330, text, font] : [x, 330, text])), "", { font: [HEBREW, other] }));
+
+test("a right-to-left line drawn from left to right is read from its right end", async () => {
+  const line: Word[] = [
+    [40, ".1956", "F2"],
+    [72, "DC"],
+    [90, "1,250", "F2"],
+    [122, "FE"],
+    [140, "Foo", "F2"],
+    [164, "bar", "F2"],
+    [186, "FE"],
+    [204, "(", "F2"],
+    [208, "DC"],
+    [220, ")", "F2"],
+    [230, "BA"],
+  ];
+  assert.equal(await readLine(line), "אב (גד) הו Foo bar הו 1,250 גד 1956.");
+});
+
+test("a right-to-left line drawn from right to left keeps its order", async () => {
+  assert.equal(await readLine([[104, "BA"], [84, "DC"], [66, "12", "F2"], [46, "FE"]]), "אבגד12הו");
+});
+
+test("a bracket listed as it was typed is not turned around", async () => {
+  assert.equal(await readLine([[40, "DC"], [58, ")", "F2"], [62, "BA"], [74, "(", "F2"]]), "(אב) גד");
+});
+
+test("a vowel mark drawn before its letter is read after it", async () => {
+  const point = HEBREW.replace("/Helvetica", "/Courier").replace("[600 ", "[0 ").replace("/afii57664", "/afii57799");
+  assert.equal(await readLine([[40, "DC"], [58, "B"], [68, "A", "F2"], [64, "A"]], point), "א\u05b0ב גד");
+});
+
+test("right-to-left words in a left-to-right line are put in order where they stand", async () => {
+  const line: Word[] = [[40, "See", "F2"], [66, "FE"], [84, "12", "F2"], [102, "BA"], [120, "here (or there)", "F2"]];
+  assert.equal(await readLine(line), "See אב 12 הו here (or there)");
+});
+
 test("a ruled table in a file with a NUL character outside it reads as the plain line join", async () => {
   // The row marker is a NUL, so one of the file's own would misplace the rows.
   const placed: Placed[] = [[90, 330, "QuarterlyG sales"], ...grid(RULES, FIRST)];

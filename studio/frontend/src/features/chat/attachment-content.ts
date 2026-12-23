@@ -2079,6 +2079,116 @@ function pdfRules(OPS: Record<string, number>, fnArray: number[], argsArray: unk
 
 type PdfTextItem = { str: string; x: number; y: number; width: number; height: number; dir: string; hasEOL: boolean; forward: boolean };
 
+// The letters and vowel marks of right-to-left scripts.
+const RTL_TEXT = /(?=[\p{L}\p{M}])[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/gu;
+const LETTER = /\p{L}/gu;
+const NUMBER = /[-+#$€£₪]?\p{N}+(?:[-+.,:/°′\u00a0\u066b\u066c]+\p{N}+)*[%٪‰°′″]*/u;
+const NUMBER_OR_CHAR = new RegExp(`${NUMBER.source}|[^]`, "gu");
+const BRACKETS = "()[]{}<>«»‹›";
+
+type PdfPiece = PdfTextItem & { kind: "rtl" | "ltr" | "number" | "mark" | "other" };
+
+function pdfPiece(item: PdfTextItem): PdfPiece {
+  const has = (pattern: RegExp) => item.str.search(pattern) >= 0;
+  const kind = has(/^\s*[\p{M}\0]+\s*$/u) ? "mark" : has(RTL_TEXT) ? "rtl" : has(LETTER) ? "ltr" : has(NUMBER) ? "number" : "other";
+  return { ...item, kind, hasEOL: false };
+}
+
+/** Whether `next` is drawn after `piece`, on its line and to its right, but not a table column away. */
+function drawnAfter(piece: PdfPiece, next: PdfPiece): boolean {
+  const em = Math.max(piece.height, next.height);
+  const gap = next.x - piece.x - piece.width;
+  const rise = Math.abs(next.y - piece.y);
+  if (!next.forward || gap > em * 4) return false;
+  // A vowel mark has no width: it hangs over its letter, which is drawn after it.
+  return piece.width && next.width ? next.x > piece.x && rise < em * 0.7 : gap > -em && rise < em;
+}
+
+/** Pieces that stand from left to right, in the order a right-to-left line is read. A left-to-right phrase and a
+ *  number in it keep their own order. `turn`: a bracket is listed as it looks, which faces the other way. */
+function rightToLeft(pieces: PdfPiece[], turn: boolean): PdfPiece[] {
+  const is = (index: number, ...kinds: PdfPiece["kind"][]) => index < pieces.length && kinds.includes(pieces[index]!.kind);
+  const words: PdfPiece[][] = [];
+  // Where the next right-to-left piece stands, and whether a left-to-right word comes before it.
+  let stop = 0;
+  let phrase = false;
+  for (let start = 0, end = 0; start < pieces.length; start = end) {
+    if (start >= stop) {
+      phrase = false;
+      for (stop = start; is(stop, "ltr", "number", "other"); stop++) phrase ||= is(stop, "ltr");
+    }
+    const piece = pieces[start]!;
+    end = start + 1;
+    if (phrase && !is(start, "other")) for (end = stop; is(end - 1, "other"); ) end--;
+    else if (is(start, "number")) {
+      // One number can be drawn in several pieces.
+      for (let next = end; next < stop; end = ++next) {
+        if (/^[.,:/\u066b\u066c]$/.test(pieces[next]!.str)) next++;
+        if (!is(next, "number")) break;
+      }
+    }
+    if (is(start, "other") || (is(start, "number") && piece.dir === "ltr" && end === start + 1)) {
+      const parts = piece.str.match(NUMBER_OR_CHAR) ?? [];
+      const str = parts.map((part) => (turn && BRACKETS[BRACKETS.indexOf(part) ^ 1]) || part).reverse().join("");
+      words.push([{ ...piece, str }]);
+    } else words.push(pieces.slice(start, end));
+  }
+  return words.reverse().flat();
+}
+
+/** Chrome, InDesign and others draw a right-to-left line from left to right, piece by piece. pdf.js turns the
+ *  letters inside each piece around but lists the pieces as they are drawn. */
+function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
+  const all = page.map(({ str }) => str).join("");
+  const letters = all.match(RTL_TEXT)?.length ?? 0;
+  if (!letters) return page;
+  const rtlPage = letters * 2 > (all.match(LETTER)?.length ?? 0);
+  // Runs drawn from left to right, each from its first word to its last, and between them the gaps and line ends.
+  const runs: PdfPiece[][] = [];
+  let last: PdfPiece | undefined;
+  let gap: PdfPiece[] = [];
+  for (const item of page) {
+    const piece = pdfPiece(item);
+    if (item.str.trim()) {
+      const run = last && drawnAfter(last, piece) ? runs.at(-1)! : [];
+      const mark = run.at(-1);
+      if (!run.length) runs.push(gap, run);
+      else if (mark?.kind !== "mark" || piece.kind === "mark") run.push(...gap);
+      // A gap between a mark and its letter is a space only if the mark is listed with one. It comes before both.
+      else if (mark.str !== mark.str.trim()) run.splice(-1, 1, ...gap, { ...mark, str: mark.str.trim() });
+      run.push(piece);
+      gap = [];
+      if (piece.kind !== "mark" || !last || last.kind === "mark") last = piece;
+    } else gap.push(piece);
+    if (item.hasEOL) {
+      gap.push({ ...piece, str: "", hasEOL: true });
+      last = undefined;
+    }
+  }
+  runs.push(gap);
+  const read = (turn: boolean) =>
+    runs.flatMap((run) => {
+      const whole = rtlPage || run.every((piece) => piece.kind !== "ltr");
+      const pieces: PdfPiece[] = [];
+      for (let start = 0, end = 0; start < run.length; start = end) {
+        end = whole ? run.length : start + 1;
+        for (let i = end; run[start]!.kind === "rtl" && i < run.length && run[i]!.kind !== "ltr"; i++) {
+          if (run[i]!.kind === "rtl") end = i + 1;
+        }
+        const part = run.slice(start, end);
+        const words = part.filter(({ str, kind }) => str.trim() && kind !== "mark");
+        const turned = words.length > 1 && words.some(({ kind }) => kind === "rtl");
+        pieces.push(...(turned ? rightToLeft(part, turn) : part));
+      }
+      return pieces;
+    });
+  // Some files list a bracket as it looks on the page, others as it was typed. Right-to-left text shows which.
+  const plain = read(false);
+  const text = plain.map(({ str, hasEOL }) => str + (hasEOL ? "\n" : "")).join("");
+  const around = (pair: RegExp) => (text.match(pair) ?? []).filter((words) => words.search(RTL_TEXT) >= 0).length;
+  return around(/\([^()\n]*\)/g) > around(/\)[^()\n]*\(/g) ? plain : read(true);
+}
+
 /** A printed line as a row of a ruled table: each piece of its text in the cell whose four rules enclose it.
  *  Null unless every piece sits in such a cell and the cells share one rule above and one below. */
 function pdfTableRow(line: PdfTextItem[], { upright, flat }: PdfRules): Omit<PdfRow, "line"> | null {
@@ -2227,11 +2337,11 @@ export async function extractPdfAttachmentText(
     const items = await Promise.all(Array.from({ length: pdf.numPages }, async (_, index) => {
       const page = await pdf.getPage(index + 1);
       const content = await page.getTextContent();
-      return content.items.flatMap((item): PdfTextItem[] => {
+      return pdfReadingOrder(content.items.flatMap((item): PdfTextItem[] => {
         if (!("str" in item)) return [];
         const { str, width, height, dir, hasEOL, transform } = item;
         return [{ str, width, height, dir, hasEOL, x: transform[4]!, y: transform[5]!, forward: transform[0]! > 0 }];
-      });
+      }));
     }));
     const text = items.map((page) =>
       page.map(({ str, hasEOL }) => str + (hasEOL ? "\n" : "")).join(""),
