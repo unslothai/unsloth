@@ -5215,6 +5215,19 @@ def _memory_request_forces_offload(memory_mode: Optional[str], cpu_offload: bool
     return mode is None and bool(cpu_offload)
 
 
+# "0": Memory = Balanced builds int8 from the full-size denoiser, or streams that one where RAM cannot pin the build.
+BALANCED_HOSTED_INT8_ENV = "UNSLOTH_DIFFUSION_BALANCED_HOSTED_INT8"
+
+
+def balanced_hosted_int8_enabled() -> bool:
+    return (os.environ.get(BALANCED_HOSTED_INT8_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
 # VRAM the desktop and other programs may hold at the load; the plan reads the card as empty.
 _PLAN_VRAM_MARGIN_MIB = 1024
 
@@ -10085,17 +10098,18 @@ class DiffusionBackend:
             lora = _has_active_lora(loras)
             if lora and not hosted_int8_takes_loras(fam):
                 return None
-            # 'balanced' group-offload hooks refuse torchao weights. low_vram / cpu_offload (whole-module) seed on the
-            # host when the weights survive, only the winning rung (a lower one would change the runtime's scheme),
-            # and never a pinned scheme the loader serves torchao-free (native int8).
-            if normalize_memory_mode(memory_mode) == MEMORY_MODE_BALANCED:
+            # low_vram / cpu_offload (whole-module) seed on the host when the weights survive, only the winning rung (a
+            # lower one would change the runtime's scheme), and never a pinned scheme the loader serves torchao-free
+            # (native int8). An automatic precision under 'balanced' streams the hosted int8 file as auto memory does.
+            balanced = normalize_memory_mode(memory_mode) == MEMORY_MODE_BALANCED
+            if balanced and not (auto and balanced_hosted_int8_enabled()):
                 return None
             forced_offload = _memory_request_forces_offload(memory_mode, cpu_offload)
             # SCOPED, not pinned: the pooled asyncio.to_thread thread must not be handed back set to this card.
             with diffusion_device_scope(gpu_ordinal):
                 target = self._target_for_ordinal(fam, gpu_ordinal)
                 if not dense_transformer_supported(target):
-                    if lora:
+                    if lora or balanced:
                         return None
                     # ROCm seeds no torchao checkpoint; an explicit int8 RDNA pick still reads the hosted int8 file.
                     return self._rocm_hosted_int8_seed(
@@ -10156,18 +10170,7 @@ class DiffusionBackend:
                             is not None
                             and not (
                                 local_files_only
-                                and not any(
-                                    self._released_transformer_cached(candidate)
-                                    for candidate in dict.fromkeys(
-                                        (
-                                            fetch_base,
-                                            base,
-                                            repo_id,
-                                            prefer_ungated_mirror(base or repo_id or ""),
-                                        )
-                                    )
-                                    if candidate
-                                )
+                                and not self._released_denoiser_on_disk(fetch_base, base, repo_id)
                             )
                         ):
                             return None
@@ -10273,6 +10276,15 @@ class DiffusionBackend:
                         ),
                         device_memory_override = replace(memory, free_mib = memory.total_mib),
                     )
+                    # The full-size denoiser is on disk and RAM can pin its int8 build: no second download.
+                    if (
+                        balanced
+                        and torchao_survives_plan(
+                            planned, rung, reclaimable_host_mib = reclaimable_host_mib
+                        )
+                        and self._released_denoiser_on_disk(fetch_base, base, repo_id)
+                    ):
+                        return None
                     if not torchao_survives_plan(
                         planned,
                         rung,
@@ -18147,6 +18159,12 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 -- sizing aid only; decide on the plan as built
             return plan
         return plan if repriced is None else repriced
+
+    def _released_denoiser_on_disk(
+        self, fetch_base: Optional[str], base: Optional[str], repo_id: Optional[str]
+    ) -> bool:
+        names = (fetch_base, base, repo_id, prefer_ungated_mirror(base or repo_id or ""))
+        return any(self._released_transformer_cached(name) for name in dict.fromkeys(names) if name)
 
     @staticmethod
     def _released_transformer_cached(base: Optional[str]) -> bool:

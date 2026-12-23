@@ -432,9 +432,70 @@ def test_a_lora_load_keeps_the_dense_path_where_adapters_cannot_attach(monkeypat
     assert _settle(backend, loras = LORA) is None
 
 
-def test_balanced_keeps_the_released_weights(monkeypatch):
-    """balanced streams through group-offload hooks the preflight refuses torchao weights under."""
-    assert _settle(_settle_backend(monkeypatch), memory_mode = "balanced") is None
+def _balanced_backend(
+    monkeypatch,
+    *,
+    ram_pins_it,
+    on_disk = False,
+    scheme = "int8",
+):
+    """Balanced streams the denoiser. ``ram_pins_it``: RAM can page-lock an int8 copy of it whole."""
+    backend = _settle_backend(monkeypatch, scheme = scheme, offload = "group")
+    monkeypatch.setattr(
+        dmod,
+        "torchao_survives_plan",
+        lambda *_a, staged = False, **_k: scheme == "int8" and (staged or ram_pins_it),
+    )
+    monkeypatch.setattr(dmod, "plan_keeps_transformer_resident", lambda _plan: False)
+    monkeypatch.setattr(dmod, "native_quant_scheme", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        DiffusionBackend, "_released_transformer_cached", staticmethod(lambda _base: on_disk)
+    )
+    return backend
+
+
+@pytest.mark.parametrize(
+    "ram_pins_it, on_disk, expected",
+    [
+        (False, False, "int8"),
+        # too little RAM for the int8 build: the full-size denoiser would stream at twice the bytes
+        (False, True, "int8"),
+        (True, False, "int8"),
+        # the int8 build from the files on disk works: nothing more is downloaded
+        (True, True, None),
+    ],
+)
+def test_balanced_streams_the_hosted_int8_denoiser(monkeypatch, ram_pins_it, on_disk, expected):
+    backend = _balanced_backend(monkeypatch, ram_pins_it = ram_pins_it, on_disk = on_disk)
+    assert _settle(backend, memory_mode = "balanced") == expected
+
+
+def test_balanced_ignores_the_disk_for_other_memory_modes(monkeypatch):
+    backend = _balanced_backend(monkeypatch, ram_pins_it = True, on_disk = True)
+    assert _settle(backend, memory_mode = "auto") == "int8"
+
+
+@pytest.mark.parametrize("why", ["switch", "precision off", "explicit int8", "speed off", "rocm"])
+def test_balanced_keeps_the_released_weights(monkeypatch, why):
+    backend = _balanced_backend(monkeypatch, ram_pins_it = False)
+    kwargs = {"memory_mode": "balanced"}
+    if why == "switch":
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_BALANCED_HOSTED_INT8", "0")
+    elif why == "precision off":
+        kwargs["transformer_quant"] = "none"
+    elif why == "explicit int8":
+        kwargs["transformer_quant"] = "int8"
+    elif why == "speed off":
+        kwargs["speed_mode"] = "off"
+    else:
+        monkeypatch.setattr(dmod, "dense_transformer_supported", lambda _t: False)
+        monkeypatch.setattr(DiffusionBackend, "_rocm_hosted_int8_seed", lambda *_a, **_k: "int8")
+    assert _settle(backend, **kwargs) is None
+
+
+def test_balanced_leaves_a_scheme_that_cannot_stream(monkeypatch):
+    backend = _balanced_backend(monkeypatch, ram_pins_it = False, scheme = "fp8")
+    assert _settle(backend, memory_mode = "balanced") in (None, denoiser_mod.PIPELINE_SEED_DECLINED)
 
 
 def _forced_offload_backend(
