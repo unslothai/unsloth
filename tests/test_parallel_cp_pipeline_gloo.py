@@ -104,7 +104,7 @@ def test_cpu_pipeline_eval_matches_one_process(monkeypatch, arch, aux):
     for res in [ref, *results]:
         assert "error" not in res, res
         assert res["cpu_compute_loss"]
-        assert res["cpu_chunked_ce"] is (arch == "llama")
+        assert res["cpu_chunked_ce"]
         assert res["rows_read"] == ref["rows_read"]
         assert res["eval_loss"] == pytest.approx(ref["eval_loss"], rel = 1e-5)
 

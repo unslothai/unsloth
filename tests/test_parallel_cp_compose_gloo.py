@@ -1104,8 +1104,11 @@ def _spawn(
     port = _free_port()
     with tempfile.TemporaryDirectory() as tmp:
         kwargs["ckpt"] = _checkpoint(tmp, kwargs.get("arch", "llama"))
+        env = dict(env or {})
+        if kwargs.get("compile"):
+            env.setdefault("UNSLOTH_COMPILE_DISABLE", "0")  # CI sets 1 for the whole run
         procs = [
-            ctx.Process(target = _worker, args = (r, world, port, case, tmp, env or {}, kwargs))
+            ctx.Process(target = _worker, args = (r, world, port, case, tmp, env, kwargs))
             for r in range(world)
         ]
         for p in procs:
