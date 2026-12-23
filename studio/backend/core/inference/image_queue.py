@@ -63,10 +63,11 @@ class ImageGenerationQueue:
     def __init__(
         self,
         runner: Callable[[ImageJob], Awaitable[list[str]]],
-        wait_idle: Optional[Callable[[], Awaitable[None]]] = None,
+        wait_idle: Optional[Callable[[], Awaitable[bool]]] = None,
         pairs: Optional[Callable[[ImageJob, ImageJob], Awaitable[Any]]] = None,
     ) -> None:
-        """``pairs(first, second)`` returns the pair both jobs share when they may render at once, else None."""
+        """``wait_idle`` answers whether another render had to end first. ``pairs(first, second)`` returns the pair both
+        jobs share when they may render at once, else None."""
         self._runner = runner
         self._wait_idle = wait_idle
         self._pairs = pairs
@@ -181,14 +182,16 @@ class ImageGenerationQueue:
             self._worker = self.loop.create_task(self._drain())
 
     async def _drain(self) -> None:
+        # A picture of a pair takes longer than one alone: nobody waits longer for the first picture on an idle engine.
+        first = True
         while True:
             if self._next() is None:
                 return
-            if self._wait_idle is not None:
-                await self._wait_idle()
+            if self._wait_idle is not None and await self._wait_idle():
+                first = False
             # Re-read: the head may have been cancelled or reordered while a direct run finished.
             heads = self._next_two()
-            if self._pairs is not None and len(heads) == 2:
+            if self._pairs is not None and len(heads) == 2 and not first:
                 try:
                     pair = await self._pairs(*heads)
                 except Exception as exc:  # noqa: BLE001 -- no answer: one at a time
@@ -204,6 +207,7 @@ class ImageGenerationQueue:
                     continue
             if not heads:
                 return
+            first = False
             self._start(heads[0])
             await self._run(heads[0])
 

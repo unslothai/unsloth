@@ -224,7 +224,9 @@ def test_everything_else_stays_one_at_a_time(monkeypatch, studio, case):  # noqa
         ("captions turned off", True),
         ("other prompt length", False),
         ("model swapped in between", False),
-        ("another account's adapter", False),
+        ("another account's job", False),
+        ("another account has Studio open", False),
+        ("another account left", True),
     ],
 )
 def test_two_klein_jobs_pair_only_when_they_can_share_a_call(monkeypatch, case, pairs):
@@ -235,7 +237,7 @@ def test_two_klein_jobs_pair_only_when_they_can_share_a_call(monkeypatch, case, 
     backend = types.SimpleNamespace(
         coalesce_plan = lambda prompt, loras: (
             ("flux3 window", 160 if case == "other prompt length" and prompt == "b" else 80),
-            case == "another account's adapter",
+            False,
         ),
         coalesce_batch_sizes = lambda width, height, guidance = None, steps = None: frozenset({2}),
     )
@@ -258,9 +260,15 @@ def test_two_klein_jobs_pair_only_when_they_can_share_a_call(monkeypatch, case, 
 
     second = job(
         "b",
-        account = "other" if case == "another account's adapter" else "owner",
+        account = "other" if case == "another account's job" else "owner",
         repo = "r/other" if case == "model swapped in between" else "r/k",
     )
+
+    here = {"another account has Studio open": 60, "another account left": 3600}
+    seen = {"owner": time.monotonic()}
+    if case in here:
+        seen["other"] = time.monotonic() - here[case]
+    monkeypatch.setattr(inference_routes, "_image_accounts_seen", seen)
 
     async def ask():
         return await inference_routes._pair_queued_image_jobs(job("a"), second)
@@ -269,6 +277,37 @@ def test_two_klein_jobs_pair_only_when_they_can_share_a_call(monkeypatch, case, 
 
 
 OWNER = types.SimpleNamespace(account_id = "owner")
+
+
+async def _behind_a_run():
+    return True
+
+
+@pytest.mark.parametrize("behind", [False, True])
+def test_the_first_picture_on_an_idle_engine_is_never_part_of_a_pair(behind):
+    async def scenario():
+        ran = []
+
+        async def runner(job):
+            ran.append((job.request.prompt, job.pair))
+            return []
+
+        async def wait_idle():
+            return behind and not ran
+
+        async def pairs(first, second):
+            return "pair"
+
+        queue = image_queue.ImageGenerationQueue(runner, wait_idle, pairs)
+        for prompt in "abcd":  # all four wait before the first one starts
+            queue.enqueue(OWNER, types.SimpleNamespace(prompt = prompt))
+        await queue._worker
+        assert [pair for _, pair in ran] == (
+            ["pair"] * 4 if behind else [None, "pair", "pair", None]
+        )
+        assert [prompt for prompt, _ in ran] == list("abcd")
+
+    asyncio.run(scenario())
 
 
 def test_a_job_stopped_or_moved_during_the_pair_check_is_asked_again():
@@ -286,7 +325,7 @@ def test_a_job_stopped_or_moved_during_the_pair_check_is_asked_again():
                 queue.cancel("owner", first.id)
             return "pair"
 
-        queue = image_queue.ImageGenerationQueue(runner, pairs = pairs)
+        queue = image_queue.ImageGenerationQueue(runner, _behind_a_run, pairs)
         for prompt in "abc":
             queue.enqueue(OWNER, types.SimpleNamespace(prompt = prompt))
         await queue._worker
@@ -308,7 +347,7 @@ def test_a_failed_pair_check_and_a_failed_job_do_not_stop_the_queue():
                 raise RuntimeError("no answer")
             return "pair"
 
-        queue = image_queue.ImageGenerationQueue(runner, pairs = pairs)
+        queue = image_queue.ImageGenerationQueue(runner, _behind_a_run, pairs)
         for prompt in "abc":
             queue.enqueue(OWNER, types.SimpleNamespace(prompt = prompt))
         await queue._worker

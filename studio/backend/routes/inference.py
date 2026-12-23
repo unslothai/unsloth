@@ -60174,6 +60174,7 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
             )
     global _direct_image_runs, _direct_image_last_end
     _direct_image_runs += 1
+    _image_accounts_seen[current_account_id()] = time.monotonic()
     headers = http_request.headers if http_request is not None else {}
     more = headers.get("x-unsloth-more-runs") == "1"
     sequence = (current_account_id(), headers.get("x-unsloth-run-sequence") or "")
@@ -61791,6 +61792,7 @@ async def diffusion_status(
     via_api_key: bool = Depends(authenticated_via_api_key),
     explicit_image: bool = False,
 ):
+    _image_accounts_seen[current_account_id()] = time.monotonic()
     if account_access.resident_hidden("diffusion"):
         return account_access.hidden_resident_response()
     from core.inference import media_load_ids
@@ -62151,7 +62153,9 @@ def _sequence_held() -> bool:
     return bool(_direct_sequences)
 
 
-async def _wait_for_direct_image_runs() -> None:
+async def _wait_for_direct_image_runs() -> bool:
+    """Whether there was one to wait for."""
+    waited = False
     while (
         _direct_image_runs > 0
         or _diffusion_persist_active > 0
@@ -62159,7 +62163,23 @@ async def _wait_for_direct_image_runs() -> None:
         or _sequence_held()
         or _engine_rendering()
     ):
+        waited = True
         await asyncio.sleep(0.25)
+    return waited
+
+
+# When each account last asked for the image model's state: an open Studio page does.
+_IMAGE_ACCOUNT_SEEN_S = 600.0
+_image_accounts_seen: dict[str, float] = {}
+
+
+def _another_account_present(account_id: str) -> bool:
+    now = time.monotonic()
+    return any(
+        now - seen < _IMAGE_ACCOUNT_SEEN_S
+        for other, seen in list(_image_accounts_seen.items())
+        if other != account_id
+    )
 
 
 async def _run_queued_image_job(job) -> list[str]:
@@ -62227,7 +62247,8 @@ async def _run_queued_image_job(job) -> list[str]:
 
 async def _pair_queued_image_jobs(first, second) -> Any:
     """The pair two queued jobs share when this load renders one whole picture per card, as it does for two users'
-    requests; None = one at a time. ``UNSLOTH_IMAGE_QUEUE_PAIRS=0`` turns it off."""
+    requests; None = one at a time, also while another account has Studio open: its request would wait for a whole
+    pair. ``UNSLOTH_IMAGE_QUEUE_PAIRS=0`` turns it off."""
     from core.inference import flux3_prompt_upsampler as pup
     from core.inference.diffusion_engine_router import (
         ENGINE_DIFFUSERS,
@@ -62239,6 +62260,8 @@ async def _pair_queued_image_jobs(first, second) -> Any:
     if os.environ.get("UNSLOTH_IMAGE_QUEUE_PAIRS", "1") == "0" or first.load != second.load:
         return None
     if active_engine_name() != ENGINE_DIFFUSERS:
+        return None
+    if first.account_id != second.account_id or _another_account_present(first.account_id):
         return None
     a, b = first.request, second.request
     family = getattr(first.load[0], "family", None)
@@ -62268,8 +62291,6 @@ async def _pair_queued_image_jobs(first, second) -> Any:
         plans = [plan(request.prompt, bool(request.loras)) for request in (a, b)]
         if None in plans or plans[0] != plans[1] or not _one_row_per_card(plans[0][0]):
             return False
-        if plans[0][1] and first.account_id != second.account_id:
-            return False  # adapters stay with their account
         shape = {k: asked(k) for k in ("guidance", "steps") if _callable_takes(sizes, k)}
         return 2 in (sizes(a.width, a.height, **shape) or ())
 
@@ -62376,6 +62397,7 @@ async def enqueue_diffusion_image(
     load = _resident_load(status)
     if load is None:
         raise HTTPException(status_code = 409, detail = DIFFUSION_NOT_LOADED_MSG)
+    _image_accounts_seen[current_account_id()] = time.monotonic()
     queue = _get_image_queue()
     try:
         job = queue.enqueue(current_account(), request, load)
