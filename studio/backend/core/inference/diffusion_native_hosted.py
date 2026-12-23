@@ -324,8 +324,8 @@ _HOST_ALLOC_FAILURE = ("can't allocate memory", "cannot allocate memory", "defau
 
 def is_allocation_failure(exc: BaseException) -> bool:
     """Whether ``exc`` (or anything in its cause chain) is an allocation failure: host ``MemoryError``, torch
-    ``OutOfMemoryError`` (CUDA or host), or the CPU allocator's errno-12 ``RuntimeError``."""
-    from .diffusion_batched import is_oom_error
+    ``OutOfMemoryError`` (CUDA or host), the CPU allocator's errno-12 ``RuntimeError``, or a full Windows page file."""
+    from .diffusion_batched import is_host_memory_error, is_oom_error
 
     seen = set()
     cur: Optional[BaseException] = exc
@@ -337,7 +337,7 @@ def is_allocation_failure(exc: BaseException) -> bool:
         if any(marker in text for marker in _HOST_ALLOC_FAILURE):
             return True
         cur = cur.__cause__ or cur.__context__
-    return is_oom_error(exc)
+    return is_oom_error(exc) or is_host_memory_error(exc)
 
 
 def raise_if_allocation_failure(exc: BaseException) -> None:

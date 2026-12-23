@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from .diffusion_batched import host_memory_load_error, raise_if_host_memory_error
+
 MOE_SECOND_DENOISER = "transformer_2"
 
 
@@ -116,9 +118,11 @@ def denoiser_prequant_pipe_kwargs(
     placement_device: Optional[str] = None,
 ) -> dict[str, Any]:
     """Component overrides for pipeline assembly, or ``{}`` (not seeded whole: re-plan memory at bf16).
+    Raises only ``HostMemoryLoadError``: the dense denoiser needs more system memory than the checkpoint that ran out.
     ``placement_device`` (default ``device``): where the modules are materialised; a streamed seed stays on the host
     (``prequant_seed_device``), as the offload hooks move it block by block."""
     try:
+        import functools
         import gc
 
         sources = denoiser_prequant_sources(fam, scheme, base_repo, hf_token = hf_token)
@@ -161,6 +165,7 @@ def denoiser_prequant_pipe_kwargs(
                 cache_dir = cache_dir,
                 local_files_only = local_files_only,
                 logger = logger,
+                on_host_memory_error = functools.partial(host_memory_load_error, fam, "denoiser"),
             )
             if module is None:
                 seeded.clear()
@@ -189,6 +194,7 @@ def denoiser_prequant_pipe_kwargs(
             )
         return seeded
     except Exception as exc:  # noqa: BLE001 -- seeding is an optimisation, never a blocker
+        raise_if_host_memory_error(exc, fam, "denoiser")
         _warn(logger, "pipe_kwargs", exc)
         return {}
 
