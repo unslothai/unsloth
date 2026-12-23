@@ -3060,7 +3060,7 @@ def test_rocm_check_builds_exactly_the_kernels_it_launches(monkeypatch):
 def test_a_build_thread_compiles_and_never_launches():
     from core.inference import diffusion_int8_attention_triton as kernel
 
-    calls = []
+    calls, x = [], torch.empty(1)
 
     class Kernel:
         def warmup(self, *args, grid, **meta):
@@ -3072,8 +3072,26 @@ def test_a_build_thread_compiles_and_never_launches():
             Kernel(),
             {"attn_grid": (2, 3), "attn_args": (7,), "attn_meta": {"D": 128}},
             "attn",
-            ("t",),
+            (x,),
         )
+        assert calls == [((x, 7), (2, 3), {"D": 128})]
+        # one binary per dtype, option and int specialisation (1, a multiple of 16, other), whatever the shape
+        calls.clear()
+        kernel.BUILD.seen = {}
+        for args, meta in (
+            ((7,), 128),
+            ((9,), 128),
+            ((16,), 128),
+            ((32,), 128),
+            ((1,), 128),
+            ((9,), 64),
+        ):
+            kernel._launch(
+                Kernel(),
+                {"attn_grid": (1,), "attn_args": args, "attn_meta": {"D": meta}},
+                "attn",
+                (x,),
+            )
+        assert [(a[1], m["D"]) for a, _, m in calls] == [(7, 128), (16, 128), (1, 128), (9, 64)]
     finally:
-        kernel.BUILD.on = False
-    assert calls == [(("t", 7), (2, 3), {"D": 128})]
+        kernel.BUILD.on, kernel.BUILD.seen = False, None

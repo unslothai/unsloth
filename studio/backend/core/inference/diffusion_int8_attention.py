@@ -2176,18 +2176,20 @@ def _prebuild(
                 (LONG_PROBE_QUERIES, keys, LONG_PROBE_HEADS, c) for keys in lengths for c in layouts
             ]
 
+        seen: dict = {}
+
         def build(job: tuple) -> None:
             if stop is not None and stop.is_set():
                 return
             queries, keys, n, cfg = job
-            triton_kernel.BUILD.on = True
+            triton_kernel.BUILD.on, triton_kernel.BUILD.seen = True, seen
             try:
                 x = torch.empty((1, keys, n, head_dim), device = device, dtype = dtype)
                 _run(x[:, :queries], x, x, "triton", config = cfg)
             except Exception:  # noqa: BLE001 - the check launches it again and reports
                 pass
             finally:
-                triton_kernel.BUILD.on = False
+                triton_kernel.BUILD.on, triton_kernel.BUILD.seen = False, None
 
         with ThreadPoolExecutor(min(parallel_build_workers(), len(jobs))) as pool:
             list(pool.map(build, jobs))
