@@ -101,7 +101,6 @@ def _tool_running(root: str) -> bool:
 
 
 def _replying(project_id: str) -> list[str]:
-    """The project's chats with a reply under way, in any window."""
     from state import active_generations
     from storage import studio_db
 
@@ -121,7 +120,7 @@ def _refusals():
 
 
 def _owner_only() -> None:
-    # Sandboxed code can reach this server as a keyless caller; it must not commit or push.
+    # Sandboxed code can call this server without a key.
     if not _may_write():
         raise HTTPException(
             status_code = 403, detail = "Only the owner can change a repository, from the Unsloth UI."
@@ -130,7 +129,6 @@ def _owner_only() -> None:
 
 @contextmanager
 def _writing(project_id: str, files: bool = True):
-    """`files`: changes the folder or its branch, which a reply may be working on."""
     _owner_only()
     if files and _replying(project_id):
         detail = {"code": "replying", "message": "replying", "paths": []}

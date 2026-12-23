@@ -1184,7 +1184,6 @@ export function ChatSettingsPanel({
   useEffect(() => {
     if (!instructionsAsked) return;
     useInstructionsRequest.setState({ asked: false });
-    // On a small screen the editor lives inside the settings sheet.
     if (isCompact) onOpenChange?.(true);
     openSystemPromptEditor();
   }, [instructionsAsked]);

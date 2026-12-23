@@ -56,7 +56,6 @@ export function commitChoice<File extends { path: string; oldPath?: string }>(
   const leftOut = new Set([...state.large, ...state.secret]);
   const isTicked = ({ path }: File) => ticked[path] ?? !leftOut.has(path);
   const chosen = files.filter(isTicked);
-  // Untouched ticks also cover the files past the end of the list.
   const everything =
     truncated &&
     files.every((file) => isTicked(file) !== leftOut.has(file.path));

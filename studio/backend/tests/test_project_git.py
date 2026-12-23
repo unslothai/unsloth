@@ -89,7 +89,6 @@ class Checkout:
         return self.do("discard", list(paths) or None, self.head)
 
     def round_trip(self, *paths, clean):
-        """Discards, looks at what is left, then undoes it."""
         before = self.dirty
         done = self.discard(*paths)
         assert done["failed"] == [] and self.dirty == "" and clean()
@@ -197,7 +196,7 @@ def test_a_commit_does_not_read_unchanged_files_again(repo):
     repo.git("status")
     with project_git._own_index(open_repo(repo.path), repo.head) as (_, env):
         assert "mtime: 1000000000:" in repo.git("ls-files", "--debug", "b.txt", **env)
-    for text in "345":  # The same size within the same second.
+    for text in "345":
         repo.write({"a.txt": text})
         repo.commit()
         assert repo.git("show", "HEAD:a.txt") == text
@@ -362,7 +361,6 @@ def test_push_publishes_a_branch_as_itself_and_never_forces(repo, remote):
     assert remote.git("tag") == ""
     repo.git("commit", "-q", "--amend", "--allow-empty", "-m", "Rewritten")
     refused("rejected", repo.push, "topic")
-    # A fork's address, as `gh pr checkout` leaves it.
     repo.git("config", "branch.topic.pushRemote", "https://x.test/fork")
     assert repo.state["remote"] is None
     refused("no_remote", repo.do, "push", "topic", repo.head, "")
@@ -383,7 +381,6 @@ def test_a_clone_of_one_branch_knows_what_it_pushed(repo, remote):
 
 def test_pull_only_moves_forward(repo, clone):
     clone.publish("Theirs", a_txt = "theirs\n", config_json = "theirs\n")
-    # Autostash would leave conflict markers and call it done.
     repo.git("config", "--global", "merge.autoStash", "true")
     repo.git("config", "branch.main.mergeOptions", "--autostash")
     repo.write({".git/info/exclude": "config.json\n"})
@@ -480,7 +477,6 @@ def test_a_fetch_forgets_branches_the_remote_no_longer_has(repo, remote):
     repo.fetch()
     names = [entry["name"] for entry in project_git.branches(repo.path)["branches"]]
     assert sorted(names) == ["main", "mine", "origin/fix/one"]
-    # A mirror's own branches are not copies of the remote's.
     repo.git("config", "remote.origin.fetch", "+refs/heads/fix/*:refs/heads/fix/*")
     repo.git("branch", "fix/local")
     repo.fetch()
@@ -633,7 +629,6 @@ def test_branches_are_listed_made_and_switched(repo, remote):
     for name in ("-f", "a b", "HEAD", "@{-1}", "x..y"):
         refused("branch_name", repo.switch, name, create = True)
     refused("changed", repo.switch, "missing")
-    # Git overwrites an ignored file without a word.
     repo.write({".git/info/exclude": "config.json\n", "config.json": "mine\n"})
     refused("overwrite", repo.switch, "topic")
     assert repo.read("config.json") == ["mine"]
@@ -686,7 +681,6 @@ def test_history_labels_searches_and_pages(repo, clone, monkeypatch):
     assert (top["refs"], top["local"]) == ([{"kind": "head", "name": "topic"}], True)
     assert (last["sha"], last["local"]) == (first, False)
     assert last["refs"] == [{"kind": "branch", "name": "main"}, {"kind": "tag", "name": "v1"}]
-    # Ada's own commits lend their picture to the one made with another address.
     face = "https://avatars.githubusercontent.com/u/7?s=48"
     assert {c["avatar"] for c in found["commits"]} == {face}
     assert found["github"] is None and top["pull"] is None
@@ -747,7 +741,6 @@ def test_a_worktree_is_made_beside_the_repository_and_removed_when_clean(repo, c
 
 @pytest.fixture
 def project(env, repo):  # noqa: F811
-    """`env`'s project, working in a repository of its own."""
     found = repo.at(env.repo)
     found.git("init", "-q")
     found.save("First")

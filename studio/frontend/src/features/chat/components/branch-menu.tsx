@@ -208,7 +208,6 @@ export function BranchMenu({
     side: "bottom",
     alignOffset: 0,
   });
-  // Held here: the menu's own rows unmount as it closes.
   const { busy, act } = useGitAction();
   const label = branch ?? t("chatExtras.git.noBranch");
   return (

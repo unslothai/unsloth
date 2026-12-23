@@ -63,7 +63,6 @@ export function useGitState(
   return found;
 }
 
-/** This chat's own reply is known here, without asking the server. */
 export function useReplyElsewhere(replying: string[] | undefined): boolean {
   const active = useChatRuntimeStore((state) => state.activeThreadId);
   return Boolean(replying?.some((id) => id !== active));

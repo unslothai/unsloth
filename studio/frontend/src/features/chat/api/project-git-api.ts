@@ -16,10 +16,8 @@ export type GitState = {
   /** Commits only the pushed copy of this branch has. */
   incoming: number;
   canUpdate: boolean;
-  /** The remote dropped commits this branch still has. */
   rewritten: boolean;
   mainBranch: boolean;
-  /** The project's chats with a reply under way. */
   replying: string[];
   operation: string | null;
   conflicts: number;
@@ -104,7 +102,6 @@ async function request<T>(
   throw new GitError("failed", typeof detail === "string" ? detail : "");
 }
 
-/** Null when this person cannot change the repository from here. */
 export async function getGitState(
   projectId: string,
   signal?: AbortSignal,
