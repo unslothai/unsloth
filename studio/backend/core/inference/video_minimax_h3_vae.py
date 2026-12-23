@@ -1444,8 +1444,7 @@ def _install_tile_batch(vae: Any) -> bool:
 
 
 def _install_canvas(vae: Any) -> bool:
-    """The tile loop for its canvas alone (Mac, CPU, no Triton): one tile per decoder call, the overlaps blended as on
-    CUDA. Only over diffusers' own tiling."""
+    """The canvas alone (Mac, CPU, no Triton): one tile per decoder call."""
     from .diffusion_vae_canvas import canvas_enabled, stock_tiling
 
     if not (canvas_enabled() and stock_tiling(vae) and _install_tile_batch(vae)):
@@ -2055,7 +2054,7 @@ def apply_h3_vae_speedups(
         try:
             if planned and _install_canvas(vae):
                 engaged.append(LEVER_CANVAS)
-        except Exception as exc:  # noqa: BLE001 - the stock stitch still decodes
+        except Exception as exc:  # noqa: BLE001
             if logger is not None:
                 logger.warning(
                     "video.h3_vae_fast: canvas failed, keeping the stock stitch: %s", exc

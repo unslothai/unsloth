@@ -537,7 +537,7 @@ def test_h3_480p_composites_the_intersecting_ramps(monkeypatch, shape, route):
     if route == "cuda":
         assert H._install_tile_batch(vae)
         monkeypatch.setenv(H.H3_VAE_TILE_BATCH_ENV, "1")
-    else:  # Mac, CPU or no Triton: the load takes the canvas alone
+    else:
         monkeypatch.setattr(H, "cuda_fast_path_available", lambda *_a: False)
         assert H.LEVER_CANVAS in H.apply_h3_vae_speedups(vae, speed_mode = "default")
     z = torch.randn(1, 8, 3, *shape, generator = torch.Generator().manual_seed(5))
@@ -548,7 +548,7 @@ def test_h3_480p_composites_the_intersecting_ramps(monkeypatch, shape, route):
         got = vae._decode_clip(z)
         monkeypatch.setenv(C.CANVAS_ENV, "0")
         stock = vae._decode_clip(z)
-    # Independent full-row reference. Blend down from the completed previous row before blending across.
+
     expected = got.new_zeros(got.shape)
     for i, row in enumerate(tiles):
         y0 = y[0][i]

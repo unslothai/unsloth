@@ -9,8 +9,7 @@ The stock stitch blends every tile with its RAW upper and left neighbours, so wh
 are overwritten (a constant 0 / 1 / 2 / 3 grid reads 2.0 at an interior corner pixel that belongs to tile 0). Here
 every tile is added into one preallocated output with the separable stock ramps (same formula, same dtype as
 ``_blend``): a normalised overlap-add. Outside the four-tile corners that is bit-identical to the stock stitch; in
-them it is the overlap-add the ramps describe. Where three tiles overlap on one axis (480 px), blend in
-scan order so the next tile sees the full contribution of its predecessors.
+them it is the overlap-add the ramps describe.
 
 Levers, each with its own switch (``0`` turns it off):
 - canvas: ``UNSLOTH_DIFFUSION_VAE_CANVAS`` (off = the stock stitch);
@@ -172,7 +171,7 @@ def axis_ramps(lengths: list, overlaps: list, dtype: Any, device: Any) -> list:
 
 
 class Canvas:
-    """One preallocated output. Add tiles in row-major order, left to right within each row."""
+    """Add tiles in row-major order."""
 
     __slots__ = ("out", "ys", "xs", "wy", "wx", "_w", "ylen", "xlen", "ordered", "left")
 
@@ -189,7 +188,6 @@ class Canvas:
         )
         shape = (*like.shape[:-2], height, width)
         if self.ordered:
-            # At 480 px the middle 256 px tile has two 144 px ramps. They intersect for 32 px.
             self.out = like.new_empty(shape)
             self.left = None
             self.wy = [
@@ -215,8 +213,7 @@ class Canvas:
             view.add_(tile * self.weight(i, j))
             return
 
-        # The canvas still holds the previous row up to this column's right edge. Commit only
-        # the finished columns, carrying the blended tail to the next tile. Never edit decoder output.
+        # The top blend reads the previous row already in the canvas; never edit decoder output.
         if i or j:
             tile = tile.clone()
         if i:
