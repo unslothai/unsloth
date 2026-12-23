@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""merged_16bit and GGUF exports without a LoRA adapter write real 16-bit weights for an NVFP4 / FP8 base."""
 
 from __future__ import annotations
 
@@ -27,7 +26,6 @@ _E2M1 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
 
 @pytest.fixture(autouse = True)
 def _no_card(monkeypatch):
-    # UNSLOTH_ALLOW_CPU keeps the device type "cuda" on a runner without one.
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: "NoGPU")
     monkeypatch.setattr(zoo_saving, "_active_merge_device", lambda: "cpu")
 
@@ -89,7 +87,6 @@ def _model_on_checkpoint(
     kind,
     dense_in_memory = False,
 ):
-    """(model as a load leaves it, {key: decoded bf16 tensor}); the checkpoint it came from is `folder`."""
     config = transformers.LlamaConfig(
         hidden_size = 32, intermediate_size = 64, num_hidden_layers = 2, num_attention_heads = 4,
         num_key_value_heads = 2, vocab_size = 96, max_position_embeddings = 64, tie_word_embeddings = False,
@@ -167,7 +164,6 @@ def test_merged_16bit_without_an_adapter_is_16bit(kind, trained_in_place, tmp_pa
 
 @pytest.mark.parametrize("kind", ["nvfp4", "fp8"])
 def test_full_finetuned_weights_are_not_scaled_again(kind, tmp_path):
-    # Full finetuning trains the decompressed weights; the old scales are still registered beside them.
     model, decoded = _model_on_checkpoint(str(tmp_path / "base"), kind, dense_in_memory = True)
     weight = model.model.layers[1].self_attn.q_proj.weight
     weight.data += 1

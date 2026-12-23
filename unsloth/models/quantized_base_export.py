@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""16-bit exports of a model without a LoRA adapter whose base is an NVFP4 / FP8 checkpoint.
-
-`save_pretrained` keeps such a base quantized: packed layers stay packed, and a dense layer (full finetuning, or an
-FP8 base decompressed at load) is written beside its old `weight_scale` under a config that still says quantized.
-"""
+"""16-bit export of an NVFP4 / FP8 base without a LoRA adapter; save_pretrained would otherwise keep it quantized."""
 
 import contextlib
 import inspect
@@ -53,7 +49,6 @@ def _method(quant):
 
 
 def quantized_base_format(model):
-    """`"fp8"` or the compressed-tensors format of a base that a 16-bit export has to decode, else None."""
     quant = _quantization_config(model)
     if quant is None:
         return None
@@ -81,8 +76,6 @@ def refuse_merged_4bit(model):
 
 
 def _unchanged_checkpoint_folder(model, token = None):
-    """Local folder with the loaded checkpoint's config.json, or None if the export would not read the model's own
-    weights from it: trained in place, merged, pruned, resized, or loaded from another revision, subfolder or variant."""
     from ..save import _attached_mtp_head, _vocab_resized_since_load
 
     if getattr(model, "_unsloth_full_finetuning", False) or getattr(
@@ -117,7 +110,6 @@ def _unchanged_checkpoint_folder(model, token = None):
 
 
 def _zoo_decodes(folder):
-    """False if unsloth_zoo refuses this checkpoint's layout; the weights in memory may still be dense."""
     from unsloth_zoo import saving_utils
 
     fmt = saving_utils._compressed_packed_format(folder)
@@ -139,8 +131,6 @@ def write_base_checkpoint_16bit(
     token = None,
     dtype = None,
 ):
-    """Stream the loaded checkpoint to 16-bit shard by shard, as a LoRA merge does. False if this model or the
-    installed unsloth_zoo cannot: the caller then writes the weights held in memory."""
     if dtype is not None:
         return False
     from unsloth_zoo.saving_utils import merge_and_overwrite_lora
@@ -170,8 +160,6 @@ def write_base_checkpoint_16bit(
 
 
 class _Tensors:
-    """The two reads unsloth_zoo's FP8 decoder makes of a safetensors file, over a state dict."""
-
     def __init__(self, tensors):
         self.get_tensor = tensors.__getitem__
 
@@ -227,7 +215,6 @@ def dense_state_dict(
     state_dict = None,
     dtype = None,
 ):
-    """`state_dict` (default: the model's own) with NVFP4 / FP8 weights decoded on the CPU and their scales dropped."""
     dtype = dtype or _export_dtype(model)
     state_dict = model.state_dict() if state_dict is None else state_dict
     return _dense_state_dict(state_dict, _quantization_config(model), dtype)
@@ -235,7 +222,6 @@ def dense_state_dict(
 
 @contextlib.contextmanager
 def saved_as_dense(model):
-    """Inside, save_pretrained writes `model` as an unquantized one."""
     from ..save import _detach_hf_quantizers
 
     detached = _detach_hf_quantizers(model)

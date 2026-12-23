@@ -186,7 +186,6 @@ def saving(monkeypatch, tmp_path):
         _untied_trained_vocab = lambda model: None,
         # A merged save moves an earlier adapter out of its destination (#23847).
         _move_aside_lora_adapter = _no_adapter_to_move_aside,
-        # merged_4bit is refused on an FP8 / NVFP4 checkpoint; no fixture is one.
         _refuse_merged_4bit_on_quantized_base = lambda model: None,
         raise_if_merging_mistral_format_view = lambda model, save_method: None,
         raise_if_merging_inkling2 = lambda model, save_method: None,

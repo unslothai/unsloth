@@ -8992,7 +8992,6 @@ def unsloth_generic_save(
             write_base_checkpoint_16bit,
         )
 
-        # save_pretrained would keep an NVFP4 / FP8 base quantized: write its 16-bit weights.
         _dense_base = "16bit" in save_method and quantized_base_format(model) is not None
         if (
             _dense_base
