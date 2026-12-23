@@ -1393,6 +1393,34 @@ def _gemm_res_op() -> Any:
     return getattr(getattr(torch.ops, _NS), _GEMM_RES_OP)
 
 
+def _probe_cutlass_tiles(index: int) -> None:
+    """The CUTLASS tile checks ``g8.native_config`` needs on a new install, one ``stop_point`` per tile: all of them in
+    one go took 1.4 s on an RTX 3060, and a request waited for it. ``probed_tiles`` takes over the tiles found here."""
+    import torch
+
+    from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_gemm as g8
+    from .diffusion_triton_build import current_stop, stop_point
+
+    if (
+        current_stop() is None
+        or index in cut._PROBED
+        or g8._cutlass_settled(index, probe = False) is None
+    ):
+        return
+    fam = cut.family(tuple(torch.cuda.get_device_capability(index)))
+    if cut._stored_tiles(index, fam) is not None:
+        return
+    if index not in cut._PROBE_PARTIAL:
+        cut._PROBE_PARTIAL[index] = ({}, cut._alloc_failures(index), cut._PROBE_OOMS[0])
+    part, pairs = cut._PROBE_PARTIAL[index][0], cut._scale_dtypes(fam)
+    for t in range(len(cut.tiles(fam))):
+        if t not in part:
+            stop_point()
+            part[t] = cut._probe_tile(index, fam, t, pairs)
+    stop_point()
+
+
 def _gemm_probe(index: int) -> Optional[str]:
     """None when the native-epilogue tiles this card would run equal ``reference_gemm`` bit for bit, else why not. The
     torchao route's tiles when its own probe armed the card; else the arch tile (``arch_config``: off where that route
@@ -1405,6 +1433,7 @@ def _gemm_probe(index: int) -> Optional[str]:
     cfg = None
     try:
         if g8._kernels() is not None and g8._triton_version_ok():
+            _probe_cutlass_tiles(index)
             cfg = g8.native_config(index)
             if cfg is None:
                 cfg = g8.arch_config(tuple(torch.cuda.get_device_capability(index)))
