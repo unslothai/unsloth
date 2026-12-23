@@ -1233,6 +1233,130 @@ def test_capitalized_roles_are_read_like_lowercase_ones():
     assert mapped[0]["rejected"] == [{"role": "assistant", "content": "go away"}]
 
 
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+def test_input_output_conversation_pairs_normalize_and_preserve_tool_output(method):
+    pref = _pref()
+    ds = _dataset(
+        [
+            {
+                "chosen": [
+                    {"role": "input", "content": "hi"},
+                    {"role": "output", "content": "hello!", "reasoning_content": "greet"},
+                ],
+                "rejected": [
+                    {"role": "input", "content": "hi"},
+                    {"role": "output", "content": "go away"},
+                ],
+            },
+            {
+                "chosen": [
+                    {"from": "Input", "value": "sum"},
+                    {"from": "Output", "value": "4"},
+                ],
+                "rejected": [
+                    {"from": "Input", "value": "sum"},
+                    {"from": "Output", "value": "5"},
+                ],
+            },
+            {
+                "chosen": [
+                    {"role": "user", "content": "calc"},
+                    {"role": "assistant", "content": "call", "tool_calls": [_call("f", {"x": 1})]},
+                    {"role": "output", "content": "42"},
+                    {"role": "assistant", "content": "42"},
+                ],
+                "rejected": [
+                    {"role": "user", "content": "calc"},
+                    {"role": "assistant", "content": "call", "tool_calls": [_call("f", {"x": 1})]},
+                    {"role": "output", "content": "42"},
+                    {"role": "assistant", "content": "0"},
+                ],
+            },
+        ]
+    )
+    mapped, _ = pref.build_preference_dataset(ds, method)
+    if method == "kto":
+        assert mapped[0]["prompt"] == [
+            {
+                "role": "user",
+                "content": "hi",
+                "reasoning_content": None,
+                "thinking": None,
+                "tool_calls": None,
+            }
+        ]
+        assert mapped[0]["completion"][0]["role"] == "assistant"
+        assert mapped[0]["completion"][0]["reasoning_content"] == "greet"
+        assert mapped[0]["label"] is True
+        assert mapped[1]["completion"][0]["role"] == "assistant"
+        assert mapped[1]["label"] is False
+        assert mapped[2]["completion"][0]["role"] == "assistant"
+        assert [m["role"] for m in mapped[4]["prompt"]] == ["user", "assistant", "output"]
+    else:
+        assert [m["role"] for m in mapped[0]["prompt"]] == ["user"]
+        assert mapped[0]["chosen"][0]["role"] == "assistant"
+        assert mapped[0]["chosen"][0]["reasoning_content"] == "greet"
+        assert mapped[0]["rejected"][0]["role"] == "assistant"
+        assert [m["role"] for m in mapped[1]["prompt"]] == ["user"]
+        assert mapped[1]["chosen"][0]["role"] == "assistant"
+        assert mapped[1]["rejected"][0]["role"] == "assistant"
+        assert [m["role"] for m in mapped[2]["prompt"]] == ["user", "assistant", "output"]
+        assert mapped[2]["chosen"][0]["role"] == "assistant"
+
+
+def test_split_prompt_and_kto_completion_normalize_input_output_turns():
+    pref = _pref()
+    paired = _dataset(
+        [
+            {
+                "prompt": [{"role": "input", "content": "q"}],
+                "chosen": [{"role": "output", "content": "good"}],
+                "rejected": [{"role": "output", "content": "bad"}],
+            },
+            {
+                "prompt": [{"role": "user", "content": "q2"}],
+                "chosen": [{"role": "assistant", "content": "ok"}],
+                "rejected": [{"role": "assistant", "content": "no"}],
+            },
+        ]
+    )
+    mapped_dpo, _ = pref.build_preference_dataset(paired, "dpo")
+    assert mapped_dpo[0] == {
+        "prompt": [{"role": "user", "content": "q"}],
+        "chosen": [{"role": "assistant", "content": "good"}],
+        "rejected": [{"role": "assistant", "content": "bad"}],
+    }
+    assert mapped_dpo[1] == {
+        "prompt": [{"role": "user", "content": "q2"}],
+        "chosen": [{"role": "assistant", "content": "ok"}],
+        "rejected": [{"role": "assistant", "content": "no"}],
+    }
+    kto_ds = _dataset(
+        [
+            {
+                "completion": [
+                    {"role": "input", "content": "q"},
+                    {"role": "output", "content": "good"},
+                ],
+                "label": True,
+            },
+            {
+                "completion": [
+                    {"role": "input", "content": "q"},
+                    {"role": "output", "content": "bad"},
+                ],
+                "label": False,
+            },
+        ]
+    )
+    mapped_kto, _ = pref.build_preference_dataset(kto_ds, "kto")
+    assert mapped_kto[0]["prompt"] == [{"role": "user", "content": "q"}]
+    assert mapped_kto[0]["completion"] == [{"role": "assistant", "content": "good"}]
+    assert mapped_kto[0]["label"] is True
+    assert mapped_kto[1]["completion"] == [{"role": "assistant", "content": "bad"}]
+    assert mapped_kto[1]["label"] is False
+
+
 def test_kto_completion_and_label_columns():
     pref = _pref()
     ds = _dataset(
