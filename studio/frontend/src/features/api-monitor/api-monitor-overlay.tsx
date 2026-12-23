@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useImageViewerStore } from "@/components/image-viewer";
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { modelIdsMatch, publicModelId } from "@/features/hub/lib/model-identity";
@@ -347,7 +346,6 @@ function ApiMonitorPanel({
   const openApiPage = (requestId?: string): void => {
     if (requestId) focusRequest(requestId);
     close();
-    useImageViewerStore.getState().close();
     void navigate({ to: "/api-monitor" });
   };
   const isPresent = useIsPresent();

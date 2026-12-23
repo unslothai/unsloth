@@ -23,6 +23,7 @@ import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { useRouterState } from "@tanstack/react-router";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { create } from "zustand";
@@ -203,6 +204,13 @@ function ViewerBody() {
   const fitted = Boolean(zoom?.fit && image && zoom.key === image.key);
   const closesOnClick = fitted && image?.closeOnClick === true;
   // biome-ignore lint/correctness/useExhaustiveDependencies: refit only when fit mode or the image's size changes
+  // Anything above the viewer can open another page; the viewer would cover it.
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const [openedOn] = useState(pathname);
+  useEffect(() => {
+    if (pathname !== openedOn) close();
+  }, [pathname, openedOn, close]);
+
   useEffect(() => {
     const stage = stageRef.current;
     if (!fitted || !stage) return;
@@ -393,7 +401,7 @@ export function ImageViewer() {
           className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150"
           onInteractOutside={(event) => {
             // As in DialogContent: these render above the viewer, so using one must not close it.
-            // A toast's action can open another page, which the viewer would cover.
+            // A toast's action can open another chat, which the viewer would cover.
             const target = event.target as Element | null;
             if (
               target?.closest?.("[data-window-chrome], [data-sonner-toaster], [data-overlay-rail], [data-floating-panel]") &&
