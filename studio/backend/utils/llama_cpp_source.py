@@ -54,21 +54,31 @@ def _fetch_json(url: str):
 def _matching_fork_tag(upstream_tag: str) -> Optional[str]:
     """Newest non-draft fork release built on ``upstream_tag`` (tags are ``<upstream>-mix-<sha>``)."""
     prefix = f"{upstream_tag}-mix-"
+    newest: Optional[dict] = None
     for page in range(1, 21):
         releases = _fetch_json(
             f"https://api.github.com/repos/{FORK_REPO}/releases?per_page=100&page={page}"
         )
         if not isinstance(releases, list) or not releases:
-            return None
+            break
+        # By date: GitHub does not list releases of one base build in the order they were published.
         for release in releases:
-            tag = release.get("tag_name") or ""
             if (
                 not release.get("draft")
                 and not release.get("prerelease")
-                and tag.startswith(prefix)
+                and (release.get("tag_name") or "").startswith(prefix)
+                and (
+                    newest is None
+                    or (release.get("published_at") or "") > (newest.get("published_at") or "")
+                )
             ):
-                return tag
-    return None
+                newest = release
+        # Releases of one build sit together, so only a full page that ends inside them can continue.
+        if newest and (
+            len(releases) < 100 or not (releases[-1].get("tag_name") or "").startswith(prefix)
+        ):
+            break
+    return newest["tag_name"] if newest else None
 
 
 def resolve_fork_release(repo: Optional[str], tag: Optional[str]) -> tuple[str, dict]:

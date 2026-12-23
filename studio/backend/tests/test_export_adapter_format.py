@@ -699,6 +699,36 @@ def test_gguf_converter_skips_prerelease_when_mapping_upstream_tag(monkeypatch):
     assert llama_cpp_source._matching_fork_tag("b9000") == "b9000-mix-rel"
 
 
+def test_gguf_converter_takes_the_newest_release_of_a_build_by_date(monkeypatch):
+    from utils import llama_cpp_source
+
+    def release(tag, published_at):
+        return {
+            "tag_name": tag,
+            "draft": False,
+            "prerelease": False,
+            "published_at": published_at,
+        }
+
+    # The order GitHub returned on 2026-12-22, split over two pages.
+    urls = _fake_github(
+        monkeypatch,
+        {
+            "&page=1": [
+                *(release(f"b{13300 - i}-mix-x", "2026-12-20T00:00:00Z") for i in range(99)),
+                release("b13171-mix-ed41b12", "2026-12-19T03:07:07Z"),
+            ],
+            "&page=2": [
+                release("b13171-mix-036ab38", "2026-12-19T10:21:24Z"),
+                release("b13171-mix-8dc11a8", "2026-12-18T12:33:00Z"),
+                release("b13146-mix-b2e591c", "2026-12-11T11:24:58Z"),
+            ],
+        },
+    )
+    assert llama_cpp_source._matching_fork_tag("b13171") == "b13171-mix-036ab38"
+    assert len(urls) == 2
+
+
 def test_gguf_converter_offline_without_revision_reuses_newest_fork_tree(monkeypatch, tmp_path):
     import os
     import sys
