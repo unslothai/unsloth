@@ -11779,10 +11779,13 @@ def _unsloth_stock_logps_hook(
     body would call the override (or it reads the full logits the chunked path replaces with stand-ins)."""
 
     def own(klass, name):
-        # The shared-prefix wrapper (dpo_prefix_share.py) only scopes the call; read through it.
+        # Read through Unsloth's own wrappers (prefix sharing, a sharded reference): they only scope the call.
         function = vars(klass).get(name)
-        if getattr(function, "_unsloth_dpo_prefix_share", False):
-            function = getattr(function, "__wrapped__", function)
+        while hasattr(function, "__wrapped__") and (
+            getattr(function, "_unsloth_dpo_prefix_share", False)
+            or str(getattr(function, "__globals__", {}).get("__name__")).startswith("unsloth.")
+        ):
+            function = function.__wrapped__
         return function
 
     owner = None
@@ -11798,16 +11801,9 @@ def _unsloth_stock_logps_hook(
     if owner is None:
         return True
     for name in hooks:
-        hook = next(
-            (
-                klass
-                for klass in type(self).__mro__
-                if name in vars(klass)
-                and not getattr(vars(klass)[name], "_unsloth_dpo_prefix_share", False)
-            ),
-            None,
-        )
-        if hook is not None and hook not in owner.__mro__:
+        hook = next((own(k, name) for k in type(self).__mro__ if name in vars(k)), None)
+        stock = next((own(k, name) for k in owner.__mro__ if name in vars(k)), None)
+        if hook is not stock:
             return False
     return True
 

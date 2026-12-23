@@ -844,6 +844,50 @@ def test_stock_logps_hook_detects_overrides():
     assert hook(Patched(), "concatenated_forward", stand_ins)
 
 
+def test_stock_logps_hook_reads_through_the_sharded_reference_wrapper():
+    """Every generated trainer gets this wrapper on its loss methods. Taken for a user's override, it sent KTO back to
+    full fp32 logits: 1 GiB for 2 rows of 900 tokens at Qwen3's vocabulary."""
+    import functools
+
+    path = REPO / "unsloth" / "models" / "fsdp2_native.py"
+    tree = ast.parse(path.read_text(encoding = "utf-8"))
+    ns = {"__name__": "unsloth.models.fsdp2_native", "functools": functools}
+    nodes = [n for n in tree.body if getattr(n, "name", None) == "_hold_reference_root"]
+    exec(compile(ast.Module(body = nodes, type_ignores = []), str(path), "exec"), ns)
+    wrap = ns["_hold_reference_root"]
+    hook = _helpers()["_unsloth_stock_logps_hook"]
+    hooks = ("get_batch_logps", "get_batch_loss_metrics", "forward")
+
+    class Patched:
+        def get_batch_logps(self):
+            pass
+
+        def get_batch_loss_metrics(self):
+            return self.forward()
+
+        def forward(self):
+            return _unsloth_dpo_chunked_head(self)  # noqa: F821
+
+    class Generated(Patched):
+        pass
+
+    for name in ("get_batch_loss_metrics", "forward"):
+        setattr(Generated, name, wrap(getattr(Patched, name)))
+        assert hook(Generated(), "forward", hooks), name
+
+    class User(Generated):
+        @functools.wraps(Generated.get_batch_loss_metrics)
+        def get_batch_loss_metrics(self):
+            return super().get_batch_loss_metrics()
+
+    class WrappedUser(User):
+        pass
+
+    WrappedUser.get_batch_loss_metrics = wrap(User.get_batch_loss_metrics)
+    assert not hook(User(), "forward", hooks)
+    assert not hook(WrappedUser(), "forward", hooks)
+
+
 def test_stock_logps_hook_reads_through_the_prefix_share_wrapper():
     # The prefix-share scoping wrapper must not count as a user override (ORPO / CPO keep the chunked head).
     import functools
