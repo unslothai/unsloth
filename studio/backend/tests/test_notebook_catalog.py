@@ -116,7 +116,9 @@ def test_every_studio_model_has_its_own_defaults():
 
     from utils.models.model_config import load_model_defaults
 
-    default = yaml.safe_load((catalog._CONFIG_DIR / "model_defaults" / "default.yaml").read_text())
+    default = yaml.safe_load(
+        (catalog._CONFIG_DIR / "model_defaults" / "default.yaml").read_text(encoding = "utf-8")
+    )
     models = {
         name: fields["studio_model"]
         for name, fields in catalog._load_overrides().items()
