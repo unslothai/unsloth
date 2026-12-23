@@ -28,6 +28,7 @@ def _load():
 
 
 bc = _load()
+_platform_reason = bc._auto_platform_reason
 
 
 class _Layer(torch.nn.Module):
@@ -45,6 +46,7 @@ def _block_env(monkeypatch):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 0.0)
     monkeypatch.setattr(bc, "_auto_platform_reason", lambda: None)
     monkeypatch.setattr(bc, "_BUCKETS_PER_OCTAVE", 4)
     monkeypatch.setattr(bc, "_PACKED_GRAPHS", True)
@@ -112,6 +114,43 @@ def test_auto_mode_never_pads_where_graphs_cannot_turn_on(monkeypatch, why):
     assert bc.BUCKET_STATS["padded"] == 0 and bc.BUCKET_STATS["extra_tokens"] == 0
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
     assert bc.graph_buckets_wanted()
+
+
+def test_auto_mode_never_pads_without_a_cuda_device(monkeypatch):
+    monkeypatch.setattr(bc, "_auto_platform_reason", _platform_reason)
+    monkeypatch.setattr(bc, "is_rocm_torch", lambda _torch: False)
+    monkeypatch.setattr(bc, "_AUTO_MIN_TORCH", "2.0")
+    monkeypatch.setattr(bc.torch.cuda, "is_available", lambda: False)
+    out = bc.bucket_training_inputs(_Model().train(), _packed())
+    assert out["input_ids"].shape == (1, 100) and bc.BUCKET_STATS["extra_tokens"] == 0
+    monkeypatch.setattr(bc.torch.cuda, "is_available", lambda: True)
+    assert bc.graph_buckets_wanted()
+
+
+def test_auto_mode_never_pads_under_context_parallel(monkeypatch):
+    """Context parallel turns auto graphs off at the first probed block: the batches before it stay unpadded too."""
+    manager = types.ModuleType("unsloth.context_parallel")
+    manager.get_cp_manager = lambda: object()
+    monkeypatch.setitem(sys.modules, "unsloth.context_parallel", manager)
+    assert bc._CUDAGRAPH_STATE["auto"]["phase"] != "off"
+    out = bc.bucket_training_inputs(_Model().train(), _packed())
+    assert out["input_ids"].shape == (1, 100) and out["packed_seq_lengths"].tolist() == [60, 40]
+    ids = torch.randint(10, 50, (2, 100))
+    padded = {"input_ids": ids, "attention_mask": torch.ones_like(ids), "labels": ids.clone()}
+    assert bc.bucket_training_inputs(_Model().train(), padded)["input_ids"].shape == (2, 100)
+    assert bc.BUCKET_STATS["extra_tokens"] == 0
+
+
+def test_auto_mode_pads_only_padded_rows_on_several_ranks(monkeypatch):
+    """Auto mode never graphs packed rows under DDP / FSDP2; padded rows still use buckets there."""
+    monkeypatch.setattr(bc, "_auto_world", lambda: 2)
+    out = bc.bucket_training_inputs(_Model().train(), _packed())
+    assert out["input_ids"].shape == (1, 100) and out["packed_seq_lengths"].tolist() == [60, 40]
+    ids = torch.randint(10, 50, (2, 100))
+    padded = {"input_ids": ids, "attention_mask": torch.ones_like(ids), "labels": ids.clone()}
+    assert bc.bucket_training_inputs(_Model().train(), padded)["input_ids"].shape == (2, 112)
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
+    assert bc.bucket_training_inputs(_Model().train(), _packed())["input_ids"].shape == (1, 112)
 
 
 def test_packed_row_flash_kwargs_follow_the_pad_document():
@@ -284,7 +323,7 @@ def test_new_graph_shape_needs_free_memory(monkeypatch):
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
     layers, calls = _harness(monkeypatch, forced = True)
     room = [True]
-    monkeypatch.setattr(bc, "_graph_memory_ok", lambda device: room[0])
+    monkeypatch.setattr(bc, "_graph_memory_ok", lambda device, growth = 0: room[0])
     assert _step(layers, calls, marked, 128, 4) == ["graphs", "graphs"]
     room[0] = False
     assert _step(layers, calls, marked, 128, 4) == ["graphs", "graphs"]

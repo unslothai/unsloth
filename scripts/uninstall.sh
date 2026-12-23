@@ -1066,6 +1066,8 @@ _unsloth_uninstall_main() {
             _remove_path "$(_xdg_dir "${XDG_CACHE_HOME:-}" "$HOME/.cache")/$_bid"
             _remove_path "$(_xdg_dir "${XDG_CONFIG_HOME:-}" "$HOME/.config")/$_bid"
             _remove_path "$(_xdg_dir "${XDG_STATE_HOME:-}" "$HOME/.local/state")/$_bid"
+            # The desktop app's driver rule (nvidia_video_memory.rs); it covers every WebKitGTK app.
+            _remove_path "$HOME/.nv/nvidia-application-profiles-rc.d/unsloth-studio"
             echo "Removing Linux .desktop entry..."
             _remove_path "$HOME/.local/share/applications/unsloth-studio.desktop"
             # tauri-plugin-deep-link rewrites this on every launch and honours XDG_DATA_HOME.

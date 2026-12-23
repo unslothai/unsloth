@@ -134,6 +134,7 @@ import {
 } from "@/components/assistant-ui/tool-ui-image-generation";
 import { KnowledgeBaseToolUI } from "@/components/assistant-ui/tool-ui-knowledge-base";
 import { ReadSkillToolUI } from "@/components/assistant-ui/tool-ui-read-skill";
+import { PlusFileRows, pickProjectFile, usePlusProjectFiles } from "@/components/assistant-ui/plus-menu-files";
 import { PlusAddSkillRow, PlusSkillRows, usePlusSkillMatches } from "@/components/assistant-ui/plus-menu-skills";
 import {
   ChatSkillsDialog,
@@ -169,7 +170,9 @@ import {
   type ComposerSubmitIntent,
   type ComposerFollowUpBehavior,
   type ContextTruncation,
+  attachmentFailure,
   attachmentsPastedText,
+  firstFailedFile,
   hasPendingPromptQueueStart,
   isCompactCommand,
   isThreadIncognito,
@@ -193,6 +196,8 @@ import {
   micRecordsForModel,
   notifyStudioDictationUnavailable,
   setMicAudioClipTarget,
+  setRecordingTranscriptTarget,
+  type RecordingProgress,
   YoutubeTranscriptPrompt,
   stripSearchImageTokens,
   ChatComposerFocusableContext,
@@ -516,6 +521,7 @@ import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
 import { SideChatOriginContext, sendToMainChat } from "@/features/chat/side-chat-return";
+import { useBrowserStore } from "@/features/browser";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { CreateImageMenuItem, CreateImagePill } from "@/features/chat/create-image-toggle";
 import { CreateImageModelPicker } from "@/features/chat/create-image-model-picker";
@@ -615,7 +621,13 @@ import {
   clearTemporaryQueryDraft,
   temporaryQueryDraft,
 } from "@/features/chat/query-draft";
-import { isQueryDraftId } from "@/features/chat/utils/composer-draft";
+import { composerDraftClosed, isQueryDraftId } from "@/features/chat/utils/composer-draft";
+import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
+import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
+import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
+import { draftPasteOf } from "@/features/chat/utils/pasted-text";
+import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
+import { draftFiles, keepDraftFiles } from "@/features/chat/utils/draft-files";
 import {
   ArrowUpIcon,
   Loader2Icon,
@@ -2789,6 +2801,9 @@ export const Thread: FC<{
     const files = Array.from(e.dataTransfer.files);
     if (files.length === 0) return;
     e.preventDefault();
+    attachDropped(files);
+  };
+  const attachDropped = (files: File[]) => {
     for (const file of files) {
       aui
         .composer()
@@ -2798,6 +2813,13 @@ export const Thread: FC<{
         });
     }
   };
+  const detached = useInDetachedChat();
+  const chatActive = useChatActive();
+  const windowDragging = useWindowFileDrop(
+    chatActive && !hideComposer && !detached,
+    () => isSurfaceInForeground(COMPOSER_INPUT_SELECTOR),
+    attachDropped,
+  );
 
   const watchWidthSteps = useCallback(
     (root: HTMLDivElement | null) =>
@@ -2807,7 +2829,7 @@ export const Thread: FC<{
 
   return (
     <GeneratedImageOverlayProvider key={runtimeThreadId} threadId={threadId}>
-      <PageDragContext.Provider value={pageDragging}>
+      <PageDragContext.Provider value={pageDragging || windowDragging}>
       <IntentAwareScrollProvider value={autoScrollContext}>
         <ThreadPrimitive.Viewport
           autoScroll={false}
@@ -3556,6 +3578,8 @@ function claimPortaledDrop(event: ReactDragEvent): void {
 // Never a thread id, so entering or leaving a temporary chat counts as a chat switch.
 const INCOGNITO_DRAFT_SCOPE = "\u0000incognito";
 
+const MAX_RICH_PASTE_CHARS = 4 * 1024 * 1024;
+
 const Composer: FC<{
   disabled?: boolean;
   placeholder?: string;
@@ -3663,11 +3687,13 @@ const Composer: FC<{
   // Read by both writers that could put sent text back; armed by every path that clears the composer.
   const justSentRef = useRef<SentTextGuard | null>(null);
   const draftKeyRef = useRef<string | null>(null);
+  const recallMessageKey = useMessageRecall(!overlay);
   const { inputProps, isComposing, isComposingRef, imeSessionOpenRef } =
     useImeComposerInputHandlers({
       submitOnEnter: true,
       sendShortcut,
       onSubmitKey: submitOnKey,
+      onOtherKey: recallMessageKey,
       justSentRef,
       draftKeyRef,
     });
@@ -3711,6 +3737,15 @@ const Composer: FC<{
         if (composer.getState().text !== value) return;
         composer.setText(value.slice(0, selectionStart) + value.slice(selectionEnd));
       };
+      let converted: string | null | undefined;
+      const asMarkdown = () => {
+        if (converted === undefined) {
+          const wanted = richTextPaste && !plainPaste &&
+            (event.clipboardData?.getData("text/html").length ?? 0) <= MAX_RICH_PASTE_CHARS;
+          converted = wanted ? richPasteMarkdown(event.clipboardData) : null;
+        }
+        return converted;
+      };
       const attachedPastedText =
         !overlay &&
         !plainPaste &&
@@ -3727,6 +3762,7 @@ const Composer: FC<{
             description: translate("chatComposer.toast.pastedTextAttachFailedDescription"),
           }),
         pastedTextMinChars,
+        asMarkdown,
       );
       if (attachedPastedText) return;
       pasteClipboardFiles(
@@ -3742,8 +3778,7 @@ const Composer: FC<{
           }),
       );
       if (event.defaultPrevented) return;
-      const markdown =
-        richTextPaste && !plainPaste ? richPasteMarkdown(event.clipboardData) : null;
+      const markdown = asMarkdown();
       if (markdown !== null) {
         event.preventDefault();
         if (pastedYoutubeUrl) setYoutubeLink(pastedYoutubeUrl);
@@ -3898,6 +3933,7 @@ const Composer: FC<{
   const hasAttachments = useAuiState(
     ({ composer }) => composer.attachments.length > 0,
   );
+  const failedFile = useAuiState(({ composer }) => firstFailedFile(composer.attachments));
   const failedImageId = useAuiState(({ composer }) =>
     composer.attachments.find(
       (attachment) =>
@@ -3906,12 +3942,17 @@ const Composer: FC<{
         attachment.status.reason === "error",
     )?.id,
   );
+  const [draftFilesRestoring, setDraftFilesRestoring] = useState(false);
+  const browserChat = useBrowserStore((state) => state.chat);
+  const projectFilesLoading = useProjectFilesLoading((state) => projectFilesOf(state, browserChat).loading > 0);
+  const projectFilesFailed = useProjectFilesLoading((state) => projectFilesOf(state, browserChat).failed);
   const hasRunningAttachments = useAuiState(({ composer }) =>
     composer.attachments.some(
       (attachment) => attachment.status.type === "running",
     ),
-  );
-  const hasPendingAttachments = hasRunningAttachments || failedImageId !== undefined;
+  ) || projectFilesLoading || draftFilesRestoring;
+  const hasPendingAttachments =
+    hasRunningAttachments || failedImageId !== undefined || failedFile !== undefined;
   const attachmentsAreQueueableText = useAuiState(
     ({ composer }) =>
       composer.attachments.length > 0 &&
@@ -4606,6 +4647,10 @@ const Composer: FC<{
   // Not referenceThreadId: it moves null -> remote id on first persist of the same composer.
   const composerIdentity = threadListItemId ?? "";
   composerIdentityRef.current = composerIdentity;
+  const stillOnScreen = useCallback(
+    (identity: string) => (aui.threadListItem().getState().id ?? "") === identity,
+    [aui],
+  );
   const chatActive = useChatActive();
   // assistant-ui's Escape cancels the run and prevents the key, which would block declining a tool request.
   // Only when decline would take that Escape: its card is keyboard-ready on this screen (not parked in a
@@ -4638,6 +4683,10 @@ const Composer: FC<{
   const focusAudioUploadDraft = useCallback(() => {
     inputRef.current?.focus({ preventScroll: true });
   }, []);
+  const attachRecordingTranscript = useCallback(
+    (file: File) => aui.composer().addAttachment(file),
+    [aui],
+  );
   const dictationEntryDisabled = !chatActive;
   const audioUpload = useChatAudioUpload({
     owner: composerIdentity,
@@ -4646,8 +4695,14 @@ const Composer: FC<{
     readDraft: readAudioUploadDraft,
     writeDraft: writeAudioUploadDraft,
     focusDraft: focusAudioUploadDraft,
+    attachTranscript: attachRecordingTranscript,
   });
-  const cancelAudioUpload = audioUpload.cancel;
+  const cancelAudioUpload = audioUpload.cancelForSend;
+  const openRecording = audioUpload.openRecording;
+  const canOpenRecording = !(dictationEntryDisabled || audioUpload.busy);
+  useEffect(() => {
+    if (canOpenRecording) return setRecordingTranscriptTarget(openRecording);
+  }, [canOpenRecording, openRecording]);
   // Read at Send time so a send materializing after a project switch is filed where made.
   const projectScope = useChatProjectScope();
   // One array per set of ids, not per render: the queue callbacks and the context they feed are
@@ -4798,6 +4853,7 @@ const Composer: FC<{
       }
       writeComposerDraft(previousKey, "");
       writePasteDraft(previousPasteKey, []);
+      void keepDraftFiles(previousKey, []);
     }
     if (draftScope === INCOGNITO_DRAFT_SCOPE) {
       if (!detached) composer.setText(temporaryQueryDraft(draftKey));
@@ -4860,11 +4916,13 @@ const Composer: FC<{
     if (!composer.getState().isEditing) return;
     if (restoredPasteScopeRef.current === draftScope) return;
     if (pasteKeyShownRef.current !== (incognito ? null : draftKey)) {
+      const leftTemporary = pasteKeyShownRef.current === null;
       const pasted = composer
         .getState()
         .attachments.filter(
           (attachment) =>
-            pastedTextOf((attachment as { file?: File }).file) !== undefined,
+            leftTemporary ||
+            draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId)) !== undefined,
         );
       if (pasted.length > 0) {
         // Removing them changes the attachments, which runs this again.
@@ -4884,7 +4942,7 @@ const Composer: FC<{
     const shown = composer
       .getState()
       .attachments.flatMap((attachment) => {
-        const text = pastedTextOf((attachment as { file?: File }).file);
+        const text = draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId));
         return text === undefined ? [] : [text];
       });
     const missing = latestPasteDraft(pasteDraftKey).filter((text) => {
@@ -4934,11 +4992,12 @@ const Composer: FC<{
       .composer()
       .getState()
       .attachments.flatMap((attachment) => {
-        const text = pastedTextOf((attachment as { file?: File }).file);
+        const text = draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId));
         return text === undefined ? [] : [text];
       });
     writePasteDraft(pasteDraftKey, pastes);
   }, [composerAttachmentSignature, draftScope, pasteDraftKey, aui]);
+  useDraftFiles(incognito || draftQueryId || composerDraftClosed(draftThreadId) ? null : draftKey, draftScope, composerAttachmentSignature, setDraftFilesRestoring);
   useEffect(() => {
     const choice = submittedChoice.current;
     if (choice && composerText === aui.composer().getState().text) {
@@ -5023,6 +5082,7 @@ const Composer: FC<{
     if (shareDraftRef.current) publishDraft("", draftSource);
     if (draftKeyRef.current) writeComposerDraft(draftKeyRef.current, "");
     writePasteDraft(pasteDraftKeyRef.current, []);
+    if (draftKeyRef.current) void keepDraftFiles(draftKeyRef.current, []);
   }, [draftSource]);
   // react-textarea-autosize re-measures only on value change or window resize,
   // not on the width swap from expanding, so it keeps the taller height and
@@ -5857,9 +5917,21 @@ const Composer: FC<{
     void composer.attachment({ id: failedImageId }).remove();
   }, [aui, cancelQueuedSend, failedImageId]);
 
+  useEffect(() => {
+    if (failedFile && (pendingSendRef.current || sendAfterDictationRef.current)) cancelQueuedSend();
+  }, [cancelQueuedSend, failedFile]);
+  const failuresSeenRef = useRef({ chat: browserChat, failed: projectFilesFailed });
+  useEffect(() => {
+    const seen = failuresSeenRef.current;
+    failuresSeenRef.current = { chat: browserChat, failed: projectFilesFailed };
+    if (seen.chat !== browserChat || seen.failed === projectFilesFailed) return;
+    if (pendingSendRef.current || sendAfterDictationRef.current) cancelQueuedSend();
+  }, [cancelQueuedSend, browserChat, projectFilesFailed]);
+
   const enqueueSend = useCallback(
     (
       waitingOn:
+        | "files"
         | "indexing"
         | "images"
         | "audio"
@@ -5873,6 +5945,8 @@ const Composer: FC<{
       const title =
         waitingOn === "running"
           ? translate("chatComposer.toast.waitingForResponse")
+          : waitingOn === "files"
+            ? translate("chatComposer.waitingForDocuments")
           : waitingOn === "images"
             ? translate("chatComposer.toast.waitingForImages")
             : waitingOn === "audio"
@@ -5911,17 +5985,38 @@ const Composer: FC<{
     [aui, preStreamThreadIds],
   );
 
-  // A materializing image or clip parks the send; both gates share this to agree.
+  const sendWithoutFailedFiles = useCallback(async () => {
+    const sameChat = () => stillOnScreen(composerIdentity);
+    if (!sameChat()) return;
+    const composer = aui.composer();
+    const failed = composer.getState().attachments.filter((attachment) => attachmentFailure(attachment));
+    await Promise.all(failed.map(({ id }) => composer.attachment({ id }).remove()));
+    setTimeout(() => sameChat() && formRef.current?.requestSubmit());
+  }, [aui, composerIdentity, stillOnScreen]);
+
   const parkIfWaitingOnAttachments = useCallback(() => {
+    if (disabled || overlay || !hasSendableContent || isComposingRef.current) return;
+    if (failedFile) {
+      const reason = attachmentFailure(failedFile)?.message;
+      toast.error(reason || translate("chatComposer.attachment.unreadable", { name: failedFile.name }), {
+        id: "composer-failed-file",
+        description: translate("chatComposer.toast.removeOrRetryFile"),
+        action: {
+          label: translate("chatComposer.toast.sendWithoutFile"),
+          onClick: () => void sendWithoutFailedFiles(),
+        },
+      });
+      return;
+    }
+    if (hasRunningAttachments) {
+      enqueueSend("files");
+      return;
+    }
     if (
-      disabled ||
-      overlay ||
+      hasPendingAttachments ||
       (!hasMaterializingImageAttachments &&
         !hasMaterializingAudioAttachments &&
-        !hasMaterializingVideoAttachments) ||
-      !hasSendableContent ||
-      isComposingRef.current ||
-      hasPendingAttachments
+        !hasMaterializingVideoAttachments)
     ) {
       return;
     }
@@ -5941,6 +6036,9 @@ const Composer: FC<{
     hasMaterializingVideoAttachments,
     hasSendableContent,
     hasPendingAttachments,
+    hasRunningAttachments,
+    failedFile,
+    sendWithoutFailedFiles,
     isComposingRef,
     enqueueSend,
   ]);
@@ -5968,7 +6066,31 @@ const Composer: FC<{
     const assistantRuntime =
       aui.threads().__internal_getAssistantRuntime?.();
     let reservationToken: symbol | null = null;
+    const { text: unsentText, attachments: unsentFiles } = aui.composer().getState();
+    const unsentFrom = {
+      composer: composerIdentity,
+      draftKey: draftKeyRef.current,
+      temporary: draftScopeRef.current === INCOGNITO_DRAFT_SCOPE,
+    };
+    const aboveTyped = (text: string) =>
+      [unsentText, text === unsentText ? "" : text].filter((part) => part.trim()).join("\n\n");
     reservationToken = reservePreStreamRun(preStreamThreadIds, {
+      failed: () => {
+        justSentRef.current = null;
+        if (!stillOnScreen(unsentFrom.composer)) {
+          const { draftKey } = unsentFrom;
+          if (!draftKey || unsentFrom.temporary) return;
+          writeComposerDraft(draftKey, aboveTyped(latestDraft(draftKey)));
+          const files = unsentFiles.flatMap(({ file }) => (file && pastedTextOf(file) === undefined ? [file] : []));
+          if (files.length > 0) void draftFiles(draftKey).then((kept) => keepDraftFiles(draftKey, [...files, ...kept]));
+          return;
+        }
+        const composer = aui.composer();
+        composer.setText(aboveTyped(composer.getState().text));
+        for (const { file } of unsentFiles) {
+          if (file) void composer.addAttachment(file).catch(() => undefined);
+        }
+      },
       usesLocalModel:
         parseExternalModelId(
           useChatRuntimeStore.getState().params.checkpoint,
@@ -6029,9 +6151,11 @@ const Composer: FC<{
     aui,
     armJustSent,
     cancelAudioUpload,
+    composerIdentity,
     preStreamThreadIds,
     projectScope,
     referenceThreadId,
+    stillOnScreen,
     threadListItemId,
   ]);
 
@@ -6328,10 +6452,7 @@ const Composer: FC<{
         return;
       }
       if (!temporary) {
-        leaveDictation(session, {
-          composerId: composerIdentity,
-          draftKey: draftKeyLeft,
-        });
+        leaveDictation(composerIdentity, draftKeyLeft);
       }
       if (phase !== "recording") return;
       session.pause?.();
@@ -6988,7 +7109,6 @@ const Composer: FC<{
     disabled ||
     !hasSendableContent ||
     isComposing ||
-    hasPendingAttachments ||
     enhanceRunning;
   // disableQueue makes running threads show Stop instead of Queue.
   const rightControlsQueueDisabled =
@@ -7012,7 +7132,8 @@ const Composer: FC<{
         onResumeClick={resumeQueue}
         onDictateClick={onRightControlsDictate}
         audioUploadBusy={audioUploadBusy}
-        onAudioUploadCancel={cancelAudioUpload}
+        audioUploadProgress={audioUpload.progress}
+        onAudioUploadCancel={audioUpload.cancel}
         pendingSend={pendingSend}
         menuSide={effectiveMenuSide}
         queueThreadIds={promptQueueThreadIds}
@@ -7028,7 +7149,8 @@ const Composer: FC<{
       resumeQueue,
       onRightControlsDictate,
       audioUploadBusy,
-      cancelAudioUpload,
+      audioUpload.progress,
+      audioUpload.cancel,
       pendingSend,
       effectiveMenuSide,
       promptQueueThreadIds,
@@ -7146,7 +7268,7 @@ const Composer: FC<{
                   aria-expanded={isWritingExpanded}
                   aria-controls={inputId}
                   disabled={disabled}
-                  className="unsloth-composer-expand absolute -right-1 top-0 size-8 rounded-full bg-transparent text-muted-foreground hover:bg-transparent hover:text-muted-foreground dark:hover:bg-transparent aria-expanded:bg-transparent aria-expanded:text-muted-foreground"
+                  className="unsloth-composer-expand absolute right-1.5 top-0 size-8 rounded-full bg-transparent text-muted-foreground hover:bg-transparent hover:text-muted-foreground dark:hover:bg-transparent aria-expanded:bg-transparent aria-expanded:text-muted-foreground"
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={toggleWritingExpanded}
                 >
@@ -7296,6 +7418,7 @@ function useImeComposerInputHandlers({
   submitOnEnter = false,
   skipEnterRef,
   onSubmitKey,
+  onOtherKey,
   sendShortcut = "enter",
   justSentRef,
   draftKeyRef,
@@ -7307,6 +7430,7 @@ function useImeComposerInputHandlers({
     event: KeyboardEvent<HTMLTextAreaElement>,
     intent: ComposerSubmitIntent,
   ) => void;
+  onOtherKey?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   sendShortcut?: ComposerSendShortcut;
   // Guard armed by the last send or queue. See setComposerText below.
   justSentRef?: RefObject<SentTextGuard | null>;
@@ -7472,11 +7596,14 @@ function useImeComposerInputHandlers({
           e.preventDefault();
           if (onSubmitKey) onSubmitKey(e, intent);
           else e.currentTarget.form?.requestSubmit();
+          return;
         }
       }
+      if (!imeKey) onOtherKey?.(e);
     },
     [
       justSentRef,
+      onOtherKey,
       onSubmitKey,
       sendShortcut,
       refreshStuckTimer,
@@ -8372,6 +8499,21 @@ const ComposerToolsMenu: FC<{
     skillsSwitchOn && (supportsTools || !modelLoaded),
     supportsTools || !modelLoaded,
   );
+  const projectFiles = usePlusProjectFiles(search);
+  const projectFileRows =
+    projectFiles.files.length > 0 ? (
+      <PlusMenuGroup>
+        {query ? null : <PlusMenuSection>{t("chatComposer.projectFiles")}</PlusMenuSection>}
+        <PlusFileRows
+          files={projectFiles.files}
+          onPick={(path) => {
+            const chat = aui.threadListItem().getState().id;
+            const attach = (file: File) => aui.composer().addAttachment(file).then(() => true, () => false);
+            void pickProjectFile(path, inputRef, setPlusText, attach, () => aui.threadListItem().getState().id === chat);
+          }}
+        />
+      </PlusMenuGroup>
+    ) : null;
   const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
   const groups = plusMenuGroups(plusOrder, { projectsLast: !isNewChat })
     .map((group) => ({
@@ -8391,7 +8533,7 @@ const ComposerToolsMenu: FC<{
         ) : null}
       </>
     );
-  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen && !connectors && !addSkillShown;
+  const noResults = !!query && groups.length === 0 && skillMatches.length === 0 && !skillsPending && !imagePickerOpen && !connectors && !addSkillShown && !projectFileRows && !projectFiles.pending;
   usePlusCloseOnNoResults(noResults, () => setPlusMenuOpen(false));
   const flatMenu = !groups[0]?.heading;
   return (
@@ -8461,6 +8603,7 @@ const ComposerToolsMenu: FC<{
       >
         {imagePickerOpen ? <CreateImageModelPicker onClose={() => setPlusMenuOpen(false)} /> : (
         <PlusMenuQueryContext.Provider value={query}>
+        {projectFiles.first ? projectFileRows : null}
         {groups.map((group, index) => {
           const segments = plusRowSegments(group.rows);
           const headingAt = segments.findIndex((segment) => !segment.section);
@@ -8485,6 +8628,7 @@ const ComposerToolsMenu: FC<{
             </Fragment>
           );
         })}
+        {projectFiles.first ? null : projectFileRows}
         </PlusMenuQueryContext.Provider>
         )}
         {imagePickerOpen ? null : <PlusMenuFooter />}
@@ -8549,6 +8693,7 @@ const ComposerRightControls: FC<{
   onResumeClick?: () => void;
   onDictateClick?: () => void;
   audioUploadBusy: boolean;
+  audioUploadProgress: RecordingProgress | null;
   onAudioUploadCancel: () => void;
   pendingSend?: boolean;
   menuSide?: "top" | "bottom";
@@ -8563,6 +8708,7 @@ const ComposerRightControls: FC<{
   onResumeClick,
   onDictateClick,
   audioUploadBusy,
+  audioUploadProgress,
   onAudioUploadCancel,
   pendingSend,
   menuSide,
@@ -8707,7 +8853,18 @@ const ComposerRightControls: FC<{
             onClick={onAudioUploadCancel}
           >
             <Spinner className="size-4" />
-            <span>{t("settings.voice.dictation.audioUploadTranscribing")}</span>
+            <span>
+              {audioUploadProgress === null
+                ? t("settings.voice.dictation.audioUploadTranscribing")
+                : audioUploadProgress.minutesLeft === null
+                  ? t("settings.voice.dictation.recordingPercent", {
+                      percent: audioUploadProgress.percent,
+                    })
+                  : t("settings.voice.dictation.recordingPercentLeft", {
+                      percent: audioUploadProgress.percent,
+                      minutes: audioUploadProgress.minutesLeft,
+                    })}
+            </span>
             <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" aria-hidden="true" />
           </Button>
         ) : (

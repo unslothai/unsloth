@@ -137,13 +137,12 @@ BUDGET_EXHAUSTED_NUDGE = (
     "any more tools."
 )
 
-# Searches in a row that find no passage the run has not already read. The exact-args dup guard misses
-# a search that is only worded differently.
-RAG_MAX_IDLE_SEARCHES = 2
 RAG_SEARCH_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
-RAG_SEARCH_CAP_NUDGE = (
-    "This search did not run: the last ones only found passages you have already read. Go on with "
-    "those; if they do not contain the answer, say so plainly."
+# Exact-args dedup misses paraphrased re-searches; count consecutive searches that find nothing new.
+RAG_STALE_SEARCH_LIMIT = 3
+RAG_STALE_SEARCH_NUDGE = (
+    "\n\nYour last few searches found no new passages. Answer the question using "
+    "the passages you have; if they do not contain the answer, say so plainly."
 )
 
 

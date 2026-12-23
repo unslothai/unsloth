@@ -297,6 +297,26 @@ def idle_grace_seconds() -> float:
     return max(0.0, min(_IDLE_GRACE_MAX_S, value))
 
 
+STARVED_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_STARVED_S"
+# Limit ~ compile seconds / saved share of a render: denoiser 8-16 s (4-7 s warm) for 21-26%, SDXL per block 74-136 s.
+_STARVED_S = 40.0
+_STARVED_WARM_S = 25.0
+_STARVED_BLOCKS_S = 1000.0
+
+
+def starved_limit_seconds(per_block: bool = False, warm: bool = False) -> float:
+    raw = (os.environ.get(STARVED_ENV) or "").strip()
+    try:
+        value = float(raw) if raw else None
+    except ValueError:
+        value = None
+    if value is None or value != value:
+        if per_block:
+            return _STARVED_BLOCKS_S
+        return _STARVED_WARM_S if warm else _STARVED_S
+    return value if value > 0 else float("inf")
+
+
 # Mid-trace freeze via sys.monitoring PY_START (3.12+): park only the compile thread, only inside torch's compile,
 # never with a lock-taking module frame (or a Studio frame inside a lock block) on its stack.
 _FREEZE_TOOL_IDS = (4, 3)
@@ -1301,6 +1321,10 @@ class BackgroundCompile:
         self.idle = idle_only_enabled()
         self._idle_grace_s = idle_grace_seconds()
         self._release_at = 0.0
+        self.held_s = 0.0
+        self._held_from: Optional[float] = None
+        # A render starting later than this left the compile idle time: not back to back.
+        self._gap_at = float("inf")
         self._tid: Optional[int] = None
         self._freeze_ok = False
         self._frozen = False
@@ -1385,6 +1409,9 @@ class BackgroundCompile:
                 self._freezes_at_pause = self.freezes
                 self._refusals = {}
                 self._pause_t0 = t0
+                if t0 >= self._gap_at:
+                    self.held_s = 0.0
+                self._held_from = t0 if self._parked else None
                 self._stopped_after = None
                 if self._freeze_ok and not self._parked:
                     _FREEZE_TARGET[0] = self
@@ -1415,8 +1442,9 @@ class BackgroundCompile:
             if not self._pause_depth:
                 self._release_epoch += 1
                 if self.idle:
+                    self._count_held(time.perf_counter())
                     self._frame_memo = {}
-                    self._release_at = time.perf_counter() + self._idle_grace_s
+                    self._release_at = self._gap_at = time.perf_counter() + self._idle_grace_s
                     if (
                         self._freeze_ok
                         and self.freezes == self._freezes_at_pause
@@ -1446,6 +1474,29 @@ class BackgroundCompile:
                     # the next pause() waits for a fresh park, after the block graph this release owes
                     self._parked = False
             self._cv.notify_all()
+
+    def starved(self, warm: bool = False) -> bool:
+        if not self.idle or self.held_s < starved_limit_seconds(self.yields(), warm):
+            return False
+        # Under a held pause or stance the compile cannot run: waiting for it could hang.
+        return (
+            time.perf_counter() < self._gap_at and not self._pause_depth and not _stance_mark()[1]
+        )
+
+    def finish(self, cancel: Any = None) -> float:
+        with self._cv:
+            if not self._pause_depth:
+                self._release_at = 0.0
+            self._cv.notify_all()
+        waited = self.wait(cancel)
+        # A cancelled wait is no idle time: the next back-to-back render waits for the rest.
+        self._gap_at = time.perf_counter() + self._idle_grace_s
+        return waited
+
+    def _count_held(self, now: float) -> None:
+        if self._held_from is not None:
+            self.held_s += now - self._held_from
+            self._held_from = None
 
     def _log_unfrozen(self) -> None:
         if self.logger is None:
@@ -1528,6 +1579,8 @@ class BackgroundCompile:
                 _FROZEN_JOB[0] = self
                 self._disarm_freeze()
             self._parked = True
+            if self._pause_depth and self._held_from is None:
+                self._held_from = now
             if self._pause_depth and self._stopped_after is None:
                 self._stopped_after = now - self._pause_t0
                 self._stopped_how = "frozen" if frozen else "block boundary"
@@ -1549,6 +1602,7 @@ class BackgroundCompile:
                 if not frozen:
                     self._thaw = False
                 end = time.perf_counter()
+                self._count_held(end)  # a thaw or close under a held pause
                 self.paused_s += end - now
                 self._last_yield = end
 
@@ -1919,6 +1973,7 @@ class BackgroundCompile:
             "paused_s": round(self.paused_s, 2),
             "float_seeds": self.float_seeds,
             "idle_only": self.idle,
+            "held_s": round(self.held_s, 3),
             "freezes": self.freezes,
             "thaws": self.thaws,
             "pause_wait_s": round(self.pause_wait_s, 3),

@@ -1104,29 +1104,6 @@ def test_the_conversation_tool_survives_studios_explicit_allowlist(monkeypatch):
     assert "search_conversation" not in [t["function"]["name"] for t in tools]
 
 
-def test_searches_are_limited_by_what_they_find():
-    from core.inference.tool_loop_controller import SearchLimit
-
-    def passages(*texts):
-        return "\n\n".join(
-            f'<chunk id="{i}" source="a.pdf">\n{text}\n</chunk>' for i, text in enumerate(texts, 1)
-        )
-
-    kb, chat, limit = "search_knowledge_base", "search_conversation", SearchLimit()
-    for i in range(20):
-        limit.ran(kb, passages(f"fact {i}", "known"))
-        assert not limit.reached(kb)
-    # The same passages in another order, then nothing at all.
-    limit.ran(kb, passages("known", "fact 3"))
-    limit.ran(chat, passages("fact 4"))
-    assert limit.reached(kb) and limit.reached(chat) and not limit.reached("terminal")
-    limit.ran("terminal", "ok")
-    assert not limit.reached(kb)
-    for _ in range(3):
-        limit.ran(kb, "No matching chunks were found in the knowledge base.")
-    assert limit.reached(kb)
-
-
 def test_an_omitted_top_k_falls_through_to_the_configured_default(archived, monkeypatch):
     """An omitted top_k uses the configured default, not the ceiling, since eight turns fill the window."""
     seen = {}

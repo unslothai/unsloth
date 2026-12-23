@@ -34,8 +34,9 @@ MCP_TOOL_PREFIX = "mcp__"
 # tools.MCP_TOOL_SEARCH_NAME; tools imports this module.
 MCP_TOOL_SEARCH_NAME = "mcp_tool_search"
 from core.inference.tool_call_parser import (
-    RAG_MAX_IDLE_SEARCHES,
     RAG_SEARCH_TOOLS,
+    RAG_STALE_SEARCH_LIMIT,
+    RAG_STALE_SEARCH_NUDGE,
     TOOL_ERROR_NUDGE,
     TOOL_ERROR_PREFIXES,
 )
@@ -1242,6 +1243,44 @@ def strip_result_for_model(
     return redact_studio_credentials(result) if redact else result
 
 
+class RagSearchProgress:
+    __slots__ = ("_seen", "_stale")
+
+    def __init__(self) -> None:
+        self._seen: set = set()
+        self._stale = 0
+
+    def annotate(self, tool_name: str, result: Any) -> Any:
+        if tool_name not in RAG_SEARCH_TOOLS or not isinstance(result, str):
+            return result
+        from core.inference.tools import RAG_SOURCES_SENTINEL, _split_frontend_suffix
+
+        body, suffix = _split_frontend_suffix(result, tool_name)
+        _, found, payload = suffix.partition(RAG_SOURCES_SENTINEL)
+        # A quoted chat message can end in text that only looks like a source map.
+        try:
+            sources = json.loads(payload) if found else []
+        except ValueError:
+            sources = []
+        # A result cut to the room left can list passages the model never received.
+        shown = {
+            source["chunkId"]
+            for source in sources
+            if isinstance(source, dict)
+            and isinstance(source.get("chunkId"), str)
+            and isinstance(source.get("text"), str)
+            and source["text"] in body
+        }
+        if shown - self._seen:
+            self._seen |= shown
+            self._stale = 0
+        elif shown or body.startswith("No "):
+            self._stale += 1
+            if self._stale >= RAG_STALE_SEARCH_LIMIT:
+                return body + RAG_STALE_SEARCH_NUDGE + suffix
+        return result
+
+
 def deferred_nudge_text(msgs: Sequence[dict]) -> str:
     """Body text without the role=user wrapper, so the in-exchange and user-message forms stay in sync."""
     return "\n\n".join(dict.fromkeys(msg["content"] for msg in msgs))
@@ -1251,29 +1290,6 @@ def append_deferred_nudges(conversation: list, msgs: Sequence[dict]) -> None:
     """Appended after the tool results, so a nudge never splits tool_calls from their role=tool replies."""
     if msgs:
         conversation.append({"role": "user", "content": deferred_nudge_text(msgs)})
-
-
-_PASSAGE = re.compile(r"^<chunk [^\n]*>\n(.*?)\n</chunk>$", re.DOTALL | re.MULTILINE)
-
-
-class SearchLimit:
-    """Searches of the user's documents and of this chat, limited by what they find, not by their
-    number: a long task may need many, while the same passages again and again lead nowhere."""
-
-    def __init__(self) -> None:
-        self._read: set[str] = set()
-        self._idle = 0
-
-    def reached(self, tool_name: str) -> bool:
-        return tool_name in RAG_SEARCH_TOOLS and self._idle >= RAG_MAX_IDLE_SEARCHES
-
-    def ran(self, tool_name: str, result: str) -> None:
-        if tool_name not in RAG_SEARCH_TOOLS:
-            self._idle = 0
-            return
-        found = _PASSAGE.findall(result) or [result.strip()]
-        self._idle = self._idle + 1 if self._read.issuperset(found) else 0
-        self._read.update(found)
 
 
 def tool_call_limit_nudge(

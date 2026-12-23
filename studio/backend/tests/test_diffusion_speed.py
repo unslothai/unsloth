@@ -3433,7 +3433,8 @@ def test_the_load_races_int8_attention_by_the_unset_speed_rule():
     ]
     assert loads == ["int8_attention_speed_active(speed_mode, effective_speed, speed_deferred)"]
     unset = [ast.unparse(k.value) for c in calls for k in c.keywords if k.arg == "speed_unset_only"]
-    assert unset == ["effective_speed == SPEED_OFF"]
+    # taken before an int8 load on a T4 may turn the unset speed into `eager` (test_diffusion_fp16_card_auto_eager)
+    assert unset == ["unset_speed_only"]
 
 
 class WanRMS_norm:

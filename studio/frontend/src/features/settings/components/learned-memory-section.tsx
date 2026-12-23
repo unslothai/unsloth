@@ -46,6 +46,11 @@ function newMemoryDraft(): MemoryDraft {
     value: "",
   };
 }
+
+function formatKb(bytes: number): string {
+  return (bytes / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 });
+}
+
 export function LearnedMemorySection() {
   const ref = useRef<HTMLDivElement>(null);
   const scrollTarget = useSettingsDialogStore((state) => state.scrollTarget);
@@ -338,7 +343,7 @@ function MemoryEditor({
           <span className="text-xs tabular-nums text-muted-foreground">
             {count} {count === 1 ? "memory" : "memories"}
             {memory && count > 0
-              ? ` · ${Math.round((memory.used_bytes / memory.max_bytes) * 100)}% full`
+              ? ` · ${formatKb(memory.used_bytes)} / ${formatKb(memory.max_bytes)} KB used`
               : ""}
           </span>
           <div className="ml-auto flex items-center gap-2">

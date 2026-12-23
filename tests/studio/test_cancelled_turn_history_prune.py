@@ -124,6 +124,7 @@ def _send_path_slice() -> str:
         "  const previousAudioTurn = (..._: any[]): any => undefined;\n"
         # The provider-dependent flag is covered by external-preserve-thinking.test.ts.
         + "  const replayReasoning = !isExternalRequest;\n"
+        + "  const sideContext: any[] = [];\n"
         # Every case is text only, so the earlier-image gate (#24062) never fires.
         + "  const dropEarlierImages = false;\n"
     )
