@@ -60,8 +60,19 @@ def _legs(job: dict) -> list[dict]:
     for key, values in matrix.items():
         if key not in ("include", "exclude") and isinstance(values, list):
             legs = [{**leg, key: value} for leg in legs for value in values]
-    include = [entry for entry in matrix.get("include") or [] if isinstance(entry, dict)]
-    return include if include and legs == [{}] else legs
+    lists = set(legs[0])
+    extra = []
+    for entry in matrix.get("include") or []:
+        if not isinstance(entry, dict):  # `include: ${{ fromJSON(...) }}`
+            continue
+        # GitHub extends the combinations an entry fits, and adds a leg for one that fits none.
+        fits = [leg for leg in legs if all(leg[k] == entry.get(k, leg[k]) for k in lists)]
+        if lists and fits:
+            for leg in fits:
+                leg.update(entry)
+        else:
+            extra.append(dict(entry))
+    return (legs if lists else []) + extra or [{}]
 
 
 def _step_runs(condition, leg: dict, os_name: str) -> bool:
@@ -184,12 +195,17 @@ def test_a_second_copy_would_be_seen(tmp_path, monkeypatch):
         (tmp_path / path.name).write_bytes(path.read_bytes())
     (tmp_path / "copy.yml").write_text(
         "jobs:\n  again:\n    runs-on: ${{ matrix.os }}\n    strategy:\n      matrix:\n"
-        "        os: [ubuntu-latest, macos-latest]\n    steps:\n"
+        "        os: [ubuntu-latest, macos-latest]\n        include:\n"
+        "          - os: windows-latest\n          - os: macos-latest\n            slow: true\n    steps:\n"
         "      - run: python tests/studio/playwright_long_thread_gate.py\n",
         encoding = "utf-8",
     )
     before = len(_runs_of("playwright_long_thread_gate.py"))
     monkeypatch.setitem(globals(), "WORKFLOWS", tmp_path)
     after = _runs_of("playwright_long_thread_gate.py")
-    assert len(after) == before + 2
-    assert ("macOS", "copy.yml", "again") in after
+    assert len(after) == before + 3
+    assert {os_name for os_name, name, _ in after if name == "copy.yml"} == {
+        "Linux",
+        "macOS",
+        "Windows",
+    }
