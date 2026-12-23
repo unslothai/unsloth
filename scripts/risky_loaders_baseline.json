@@ -627,6 +627,14 @@
       "reason": "import_pinned_module: the source is fetched at a pinned revision and sha256-verified before import."
     },
     {
+      "file": "studio/backend/utils/torch_native_fallback.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "ec45cbbaaab60043",
+      "count": 1,
+      "reason": "Loads torch_native_fallback.py from the installed unsloth package, located via find_spec."
+    },
+    {
       "file": "studio/backend/utils/torch_warmup.py",
       "rule": "dynamic-import",
       "sink": "import_module",
