@@ -58,6 +58,7 @@ test("a side chat reads only its own chat, once, and is never saved or published
   assert.ok(snapshot > 0 && snapshot < run.indexOf("await "));
   assert.match(panel, /\.chat === chatRef\.current\s*\? sideChatHistory\(mainThreadMessages\(\)\)\s*: \[\]/);
   assert.match(panel, /detached=\{true\}\s+side=\{side\}\s+syncActiveThreadId=\{false\}\s+listThreads=\{false\}/);
+  assert.match(panel, /if \(tab\) titled = tab\.customTitle;/);
   assert.match(provider, /const incognitoAtInit =\s*detached \|\|/);
   assert.match(provider, /const incognito = this\.alwaysTemporary \|\|/);
 });

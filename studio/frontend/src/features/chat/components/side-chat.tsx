@@ -180,8 +180,13 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
     name();
     let last = "";
     let askedSaved = false;
-    const tabTitle = () =>
-      useBrowserStore.getState().tabs.find((tab) => tab.id === tabId)?.customTitle ?? null;
+    let titled: string | null = null;
+    // A closed tab leaves the store before the last save.
+    const tabTitle = () => {
+      const tab = useBrowserStore.getState().tabs.find(({ id }) => id === tabId);
+      if (tab) titled = tab.customTitle;
+      return titled;
+    };
     const save = (leaving = false) => {
       const thread = aui.thread().getState();
       if (switchingTabs.has(tabId) || thread.messages.length === 0) return;
@@ -220,11 +225,10 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       name();
       save();
     });
-    let titled = tabTitle();
+    tabTitle();
     const stopTitle = useBrowserStore.subscribe(() => {
-      if (tabTitle() === titled) return;
-      titled = tabTitle();
-      save();
+      const before = titled;
+      if (tabTitle() !== before) save();
     });
     const leave = () => save(true);
     window.addEventListener("pagehide", leave);
