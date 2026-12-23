@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chat export to PDF with PyMuPDF. Run as `python -m core.chat_pdf` (JSON {title, html} on stdin, PDF on stdout):
+"""Chat export to PDF with PyMuPDF. Run as `python -m core.chat_pdf` (JSON {title, html, model, branding} on stdin, PDF on stdout):
 PyMuPDF is not thread safe, so the server renders each export in a child process, never a thread."""
 
 from __future__ import annotations
@@ -118,6 +118,7 @@ def render_chat_pdf(
     title: str,
     body_html: str,
     model: str | None = None,
+    branding: bool = True,
 ) -> bytes:
     """The archive contains only bundled fonts; no filesystem directory is exposed."""
     import pymupdf
@@ -125,11 +126,13 @@ def render_chat_pdf(
     heading = html.escape(" ".join(title.split()) or "Conversation")
     model_label = f"Model: {html.escape(model)}" if model else ""
     body_html = _WEBP_IMAGE_SRC.sub(_webp_to_supported, body_html)
-    document = (
-        '<table class="masthead"><tr><td class="brand">&#160;</td>'
-        f'<td class="masthead-model">{model_label}</td></tr></table>'
-        f"<h1>{heading}</h1>{body_html}"
+    brand_cell = '<td class="brand">&#160;</td>' if branding else ""
+    masthead = (
+        f'<table class="masthead"><tr>{brand_cell}<td class="masthead-model">{model_label}</td></tr></table>'
+        if branding or model_label
+        else ""
     )
+    document = f"{masthead}<h1>{heading}</h1>{body_html}"
     archive = pymupdf.Archive()
     font_dir = Path(__file__).resolve().parents[1] / "assets/pdf"
     for name in ("Hellix-Regular.ttf", "Hellix-SemiBold.ttf", "FiraCode-Regular.ttf"):
@@ -275,10 +278,11 @@ def render_chat_pdf(
                 shape.finish(color = None, fill = (0.93, 0.934, 0.94))
         for shape in shapes.values():
             shape.commit(overlay = False)
-        wordmark = pymupdf.Rect(
-            where.x0, where.y0, where.x0 + 74 * first_page_scale, where.y0 + 23 * first_page_scale
-        )
-        pdf[0].insert_image(wordmark, filename = str(font_dir / "wordmark.png"))
+        if branding:
+            wordmark = pymupdf.Rect(
+                where.x0, where.y0, where.x0 + 74 * first_page_scale, where.y0 + 23 * first_page_scale
+            )
+            pdf[0].insert_image(wordmark, filename = str(font_dir / "wordmark.png"))
         if len(pdf) > 1:
             for number, page in enumerate(pdf, start = 1):
                 page.insert_textbox(
@@ -289,7 +293,8 @@ def render_chat_pdf(
                     fontsize = 8,
                     color = (0.38, 0.39, 0.4),
                 )
-        pdf.set_metadata({"title": " ".join(title.split()), "creator": "Unsloth"})
+        metadata = {"title": " ".join(title.split()), "creator": "Unsloth" if branding else ""}
+        pdf.set_metadata(metadata)
         for number, group in itertools.groupby(links, key = lambda link: link[0]):
             page = pdf[number]
             for _, uri, rect in group:
@@ -305,7 +310,10 @@ def main() -> int:
     request = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     try:
         pdf = render_chat_pdf(
-            str(request.get("title") or ""), str(request["html"]), request.get("model")
+            str(request.get("title") or ""),
+            str(request["html"]),
+            request.get("model"),
+            request.get("branding", True) is not False,
         )
     except ChatPdfTooLong as error:
         print(error, file = sys.stderr)

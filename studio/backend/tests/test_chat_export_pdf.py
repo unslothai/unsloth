@@ -398,3 +398,43 @@ def test_pdf_fonts_keep_valid_directories_and_shaping_features():
                     assert not after.Feature.LookupListIndex
                 else:
                     assert after.Feature.LookupListIndex == before.Feature.LookupListIndex
+
+
+def _images_on_first_page(pdf: bytes) -> int:
+    with pymupdf.open("pdf", pdf) as document:
+        return len(document[0].get_images())
+
+
+def test_branding_is_on_by_default_and_can_be_turned_off():
+    body = "<section class='message user'><div class='content'>Hi</div></section>"
+    branded = _client().post(
+        "/api/chat-export/pdf", json = {"title": "Chat", "html": body, "model": "Qwen3-0.6B"}
+    )
+    plain = _client().post(
+        "/api/chat-export/pdf",
+        json = {"title": "Chat", "html": body, "model": "Qwen3-0.6B", "branding": False},
+    )
+    assert branded.status_code == plain.status_code == 200
+    assert _images_on_first_page(branded.content) == 1
+    assert _images_on_first_page(plain.content) == 0
+    with pymupdf.open("pdf", branded.content) as document:
+        assert document.metadata["creator"] == "Unsloth"
+    with pymupdf.open("pdf", plain.content) as document:
+        assert "unsloth" not in str(document.metadata).lower()
+    # The model line is the frontend's call; branding off keeps it.
+    assert "Model: Qwen3-0.6B" in _text(plain.content)
+
+
+def test_unbranded_export_without_a_model_has_no_empty_header_rule():
+    body = "<p>Hi</p>"
+    response = _client().post(
+        "/api/chat-export/pdf", json = {"title": "Chat", "html": body, "branding": False}
+    )
+    assert response.status_code == 200
+    with pymupdf.open("pdf", response.content) as document:
+        assert not document[0].get_drawings()
+        title = next(
+            block for block in document[0].get_text("dict")["blocks"] if "Chat" in str(block)
+        )
+    # Without the masthead the title starts at the top margin, not under a blank header row.
+    assert title["bbox"][1] < 100

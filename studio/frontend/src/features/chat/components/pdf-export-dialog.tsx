@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { cn } from "@/lib/utils";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { usePdfExportDialogStore } from "../stores/pdf-export-dialog-store";
+import {
+  type PdfExportPrefs,
+  type PdfMessageScope,
+  pdfMessageKept,
+  togglePickedRange,
+} from "../utils/pdf-export-options";
+
+const SCOPE_LABELS: Record<PdfMessageScope, string> = {
+  all: "All messages",
+  questions: "Only my messages",
+  answers: "Only the replies",
+  custom: "Choose messages",
+};
+
+const ROLE_LABELS: Record<string, string> = {
+  user: "You",
+  assistant: "Reply",
+  system: "Instructions",
+  tool: "Tool",
+};
+
+function OptionRow({
+  checked,
+  disabled,
+  onChange,
+  title,
+  detail,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+  title: string;
+  detail: ReactNode;
+}) {
+  return (
+    <label
+      className={cn(
+        "flex cursor-pointer items-start gap-3 px-3.5 py-2.5",
+        disabled && "cursor-default opacity-50",
+      )}
+    >
+      <Checkbox
+        className="mt-0.5"
+        checked={checked && !disabled}
+        disabled={disabled}
+        onCheckedChange={(next) => onChange(next === true)}
+      />
+      <span className="min-w-0">
+        <span className="block text-ui-13 font-medium text-foreground">{title}</span>
+        <span className="block text-ui-12 text-muted-foreground">{detail}</span>
+      </span>
+    </label>
+  );
+}
+
+/** Options for one chat's PDF; the last choice is remembered, except which messages were picked. */
+export function PdfExportDialog() {
+  const open = usePdfExportDialogStore((s) => s.open);
+  const saved = usePdfExportDialogStore((s) => s.prefs);
+  const rows = usePdfExportDialogStore((s) => s.rows);
+  const hasThinking = usePdfExportDialogStore((s) => s.hasThinking);
+  const hasModel = usePdfExportDialogStore((s) => s.hasModel);
+  const resolve = usePdfExportDialogStore((s) => s.resolve);
+  const scopeId = useId();
+  const [prefs, setPrefs] = useState<PdfExportPrefs>(saved);
+  const [picked, setPicked] = useState<number[]>([]);
+  const [anchor, setAnchor] = useState<number | null>(null);
+  const order = useMemo(() => rows.map((row) => row.index), [rows]);
+
+  useEffect(() => {
+    if (!open) return;
+    setPrefs(saved);
+    setPicked(order);
+    setAnchor(null);
+    // Reset only when a new request opens the dialog.
+  }, [open]);
+
+  const set = <K extends keyof PdfExportPrefs>(key: K, value: PdfExportPrefs[K]) =>
+    setPrefs((prev) => ({ ...prev, [key]: value }));
+  const kept = rows.filter((row) => pdfMessageKept(row.role, row.index, { ...prefs, picked }));
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        // Escape and the overlay must resolve, or the export's await hangs.
+        if (!next) resolve(null);
+      }}
+    >
+      <DialogContent className="gap-5 p-7 sm:max-w-[calc(520px*var(--ui-space-scale,1))]">
+        <DialogHeader>
+          <DialogTitle>Export PDF</DialogTitle>
+          <DialogDescription>Choose what goes into the PDF.</DialogDescription>
+        </DialogHeader>
+        <div className="divide-y divide-border/60 rounded-xl bg-muted/50 py-1">
+          <OptionRow
+            checked={prefs.branding}
+            onChange={(on) => set("branding", on)}
+            title="Unsloth logo"
+            detail="The wordmark at the top of the first page and Unsloth as the file's creator."
+          />
+          <OptionRow
+            checked={prefs.modelName}
+            disabled={!hasModel}
+            onChange={(on) => set("modelName", on)}
+            title="Model name"
+            detail={hasModel ? "In the header, or above each reply when the chat switched models." : "This chat doesn't name a model."}
+          />
+          <OptionRow
+            checked={prefs.thinking}
+            disabled={!hasThinking}
+            onChange={(on) => set("thinking", on)}
+            title="Thinking"
+            detail={hasThinking ? "The model's reasoning before each reply." : "This chat has no thinking to include."}
+          />
+        </div>
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-3">
+            <label htmlFor={scopeId} className="text-ui-13 font-medium">
+              Messages
+            </label>
+            <Select value={prefs.scope} onValueChange={(value) => set("scope", value as PdfMessageScope)}>
+              <SelectTrigger id={scopeId} className="w-48">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {(Object.keys(SCOPE_LABELS) as PdfMessageScope[]).map((scope) => (
+                  <SelectItem key={scope} value={scope}>
+                    {SCOPE_LABELS[scope]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {prefs.scope === "custom" && (
+            <>
+              <div className="flex items-center justify-between text-ui-12 text-muted-foreground">
+                <span>
+                  {picked.length} of {rows.length} picked. Shift-click to pick a range.
+                </span>
+                <span className="flex gap-3">
+                  <button type="button" className="hover:text-foreground" onClick={() => setPicked(order)}>
+                    All
+                  </button>
+                  <button type="button" className="hover:text-foreground" onClick={() => setPicked([])}>
+                    None
+                  </button>
+                </span>
+              </div>
+              <ul className="max-h-[38vh] overflow-y-auto scroll-rounded rounded-xl bg-muted/50 py-1">
+                {rows.map((row) => (
+                  <li key={row.index}>
+                    <label
+                      className="flex cursor-pointer items-start gap-3 px-3.5 py-2"
+                      onClick={(event) => {
+                        // Handled here so shift is readable; the checkbox itself is display only.
+                        event.preventDefault();
+                        const on = !picked.includes(row.index);
+                        setPicked(
+                          togglePickedRange(picked, order, row.index, event.shiftKey ? anchor : null, on),
+                        );
+                        setAnchor(row.index);
+                      }}
+                    >
+                      <Checkbox className="mt-0.5" checked={picked.includes(row.index)} tabIndex={-1} />
+                      <span className="min-w-0">
+                        <span className="block text-ui-11 font-medium text-muted-foreground">
+                          {ROLE_LABELS[row.role] ?? row.role}
+                        </span>
+                        <span className="block truncate text-ui-13">{row.preview || "(picture)"}</span>
+                      </span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => resolve(null)}>
+            Cancel
+          </Button>
+          <Button
+            disabled={kept.length === 0}
+            onClick={() => resolve({ ...prefs, picked: prefs.scope === "custom" ? picked : undefined })}
+          >
+            Export {kept.length === rows.length ? "PDF" : `${kept.length} of ${rows.length}`}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
