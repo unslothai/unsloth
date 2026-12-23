@@ -141,7 +141,6 @@ PLAIN_HELPERS = {
     "_MarkovTreeDrafter": type(
         "_MarkovTreeDrafter", (), {"__init__": lambda self, *_args, **_kwargs: None}
     ),
-    # unsloth_zoo #4092: speculative.py catches it to go on without an attention tree. The stub never raises it.
     "_AttentionTreeUnavailable": type("_AttentionTreeUnavailable", (RuntimeError,), {}),
     "_VERIFY_GDN_MAX_ROWS": 16,
     "_FIRST_USE_WORK": [0],
@@ -228,7 +227,6 @@ NEUTRAL_PLAIN_HELPERS = {
     "_fast_verify_held": lambda *_args, **_kwargs: False,
     # unsloth_zoo #4095: the switch _fast_verify_held rests on, so it has the same answer.
     "_fast_verify_decision": lambda *_args, **_kwargs: False,
-    # unsloth_zoo #4092: tree attention needs Metal, so no model fits and no width is left.
     "attention_tree_fits": lambda *_args, **_kwargs: False,
     "split_tree_widths": lambda *_args, **_kwargs: (),
     "_normalized_tree_argmax": _no_replay,
