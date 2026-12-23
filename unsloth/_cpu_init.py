@@ -1571,6 +1571,22 @@ def _cpu_router_collate(collator, examples):
     return batch
 
 
+def _cpu_pack_short_convs(args, kwargs):
+    # LFM2 before unsloth_zoo probes the model: its stock torch conv mixes packed examples, which turns packing off.
+    model = kwargs.get("model", args[0] if args else None)
+    config = kwargs.get("args", args[1] if len(args) > 1 else None)
+    if not (getattr(config, "packing", False) or getattr(config, "padding_free", False)):
+        return
+    if not isinstance(model, torch.nn.Module) or not any(
+        "ShortConv" in type(m).__name__ for m in model.modules()
+    ):
+        return
+    from .utils.packing import _iter_stateful_mixers, patch_hybrid_linear_attention_varlen
+
+    if all(kind == "short_conv" for _, kind in _iter_stateful_mixers(model)):
+        patch_hybrid_linear_attention_varlen(model)
+
+
 def _install_cpu_context_parallel():
     # context_parallel loads the GPU model stack, so load it lazily on the first trainer requesting CP;
     # that trainer gets CP or an error before __init__, never silent plain DDP.
@@ -1695,6 +1711,8 @@ def _install_cpu_context_parallel():
         if init is None:
             # context_parallel_size = 1 / None opts out, but stock TRL still rejects the keyword.
             init = cp_fields_into_config if any(key in kwargs for key in cp_keys) else original_init
+        if not requested:
+            _cpu_pack_short_convs(args, kwargs)
         init(self, *args, **kwargs)
         manager = getattr(self, "_context_parallel_manager", None)
         ulysses = manager is not None and manager.backend == "ulysses"
