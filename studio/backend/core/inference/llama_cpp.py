@@ -5599,7 +5599,7 @@ def _retry_failed_auto_tensor_split(load: Callable):
 
 
 class _OneCardPlan(Exception):
-    """Plan again on ``card`` alone (None: today's plan)."""
+    """Plan again on ``card`` alone (None: today's plan); a plan keeping less than ``today`` is dropped."""
 
     def __init__(self, card: Optional[int], chosen: int, today: _one_card.Plan):
         super().__init__(card)
