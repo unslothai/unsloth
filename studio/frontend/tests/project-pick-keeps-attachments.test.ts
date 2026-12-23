@@ -43,6 +43,7 @@ function chat(search: Search) {
     "requestTemporaryPromptQueueStop",
     "isChatThreadDeleted",
     "takeCarriedDraft",
+    "openTemporaryCharacterChat",
     `${ts.transpileModule(switchSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText}; return ThreadNewChatSwitch;`,
   )(
     () => aui,
@@ -52,6 +53,7 @@ function chat(search: Search) {
     () => {},
     () => false,
     draftPick.takeCarriedDraft,
+    async () => {},
   );
   const state = {
     current: {
