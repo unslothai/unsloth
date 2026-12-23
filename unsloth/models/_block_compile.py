@@ -4140,61 +4140,55 @@ def _route_fla_callers(gc):
             fn = getattr(module, "chunk_gated_delta_rule", None)
             if callable(fn) and fn not in kernels:
                 kernels.append(fn)
+    if not kernels:
+        return 0
+    # One pass over the heap for every closure: a get_referrers call per cell and closure tuple walked the
+    # whole heap 110 times (5 s of every Qwen3.5 start on an i9-11900K).
+    closers = {}
+    for fn in gc.get_objects():
+        if type(fn) is not types.FunctionType or not fn.__closure__:
+            continue
+        for cell in fn.__closure__:
+            try:
+                closers.setdefault(id(cell.cell_contents), []).append((fn, cell))
+            except ValueError:  # an empty cell
+                pass
     callers, frontier = list(kernels), list(kernels)
     for _ in range(4):
         found = []
         for inner in frontier:
-            for cell in gc.get_referrers(inner):
-                if type(cell).__name__ != "cell":
-                    continue
-                for closure in gc.get_referrers(cell):
-                    if not isinstance(closure, tuple):
-                        continue
-                    for fn in gc.get_referrers(closure):
-                        if (
-                            isinstance(fn, types.FunctionType)
-                            and fn.__closure__ is closure
-                            and fn not in callers
-                            and not getattr(fn, "_unsloth_block_adapter", False)
-                        ):
-                            callers.append(fn)
-                            found.append(fn)
+            for fn, _cell in closers.get(id(inner), ()):
+                if fn not in callers and not getattr(fn, "_unsloth_block_adapter", False):
+                    callers.append(fn)
+                    found.append(fn)
         frontier = found
         if not frontier:
             break
     routed = 0
+    adapters = {}
     for caller in callers:
         if getattr(caller, "_unsloth_block_adapter", False) or _hub_func_cell(caller) is not None:
             continue
         adapter = _gdn_chunk_adapter(caller)
-        # transformers 5.25 + kernels: the hub wrapper lives only in a closure cell; find it via gc.
-        for cell in gc.get_referrers(caller):
-            if type(cell).__name__ != "cell":
+        adapters[id(caller)] = (caller, adapter)
+        # transformers 5.25 + kernels: the hub wrapper lives only in a closure cell.
+        for fn, cell in closers.get(id(caller), ()):
+            if _hub_func_cell(fn) is cell and cell.cell_contents is caller:
+                cell.cell_contents = adapter
+                routed += 1
+    for space in gc.get_referrers(*(caller for caller, _ in adapters.values())):
+        if not isinstance(space, dict):
+            continue
+        for key, value in list(space.items()):
+            caller, adapter = adapters.get(id(value), (None, None))
+            if caller is None or not isinstance(key, str):
                 continue
-            for closure in gc.get_referrers(cell):
-                if not isinstance(closure, tuple):
-                    continue
-                for fn in gc.get_referrers(closure):
-                    if (
-                        isinstance(fn, types.FunctionType)
-                        and fn.__closure__ is closure
-                        and _hub_func_cell(fn) is cell
-                        and cell.cell_contents is caller
-                    ):
-                        cell.cell_contents = adapter
-                        routed += 1
-        for space in gc.get_referrers(caller):
-            if not isinstance(space, dict) or space is adapter.__dict__:
-                continue
-            for key, value in list(space.items()):
-                if value is not caller or not isinstance(key, str):
-                    continue
-                # A packing varlen probe keeps the kernel as its `_fn` keyword default; route under it.
-                if key.endswith("chunk_gated_delta_rule") or (
-                    key == "_fn" and str(space.get("_name", "")).endswith("chunk_gated_delta_rule")
-                ):
-                    space[key] = adapter
-                    routed += 1
+            # A packing varlen probe keeps the kernel as its `_fn` keyword default; route under it.
+            if key.endswith("chunk_gated_delta_rule") or (
+                key == "_fn" and str(space.get("_name", "")).endswith("chunk_gated_delta_rule")
+            ):
+                space[key] = adapter
+                routed += 1
     return routed
 
 
