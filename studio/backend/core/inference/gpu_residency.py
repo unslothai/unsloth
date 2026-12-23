@@ -169,9 +169,10 @@ def outgoing_host_mib(own_pipe: Any = None, *, owner: str = arb.DIFFUSION) -> in
             total += pipeline_host_mib(_media_pipe(other))
             if own_pipe is not None:
                 total = max(0, total - _idle_pinned_pool_mib())
-        # An idle H3 server ends as well when an image model loads.
-        kinds = {*held, *MEDIA_OWNERS} if owner == arb.DIFFUSION else {*held} - {owner}
-        return total + server_host_mib(kinds)
+        if owner == arb.DIFFUSION:
+            # An idle H3 server ends as well when an image model loads.
+            return total + server_host_mib({*held, owner}, idle_h3 = True)
+        return total + server_host_mib({*held} - {owner})
     except Exception as exc:  # noqa: BLE001 - unsized: plan with what is free now, as before
         logger.debug("gpu_residency: could not size the outgoing models' RAM: %s", exc)
         return 0
@@ -197,7 +198,7 @@ def _media_pipe(owner: str) -> Any:
     return getattr(getattr(_media_engine(owner), "_state", None), "pipe", None)
 
 
-def server_host_mib(owners: Iterable[str]) -> int:
+def server_host_mib(owners: Iterable[str], *, idle_h3: bool = False) -> int:
     """Private RAM of the server processes that end with the ``owners``' loaded models, each process once."""
     servers = []
     if arb.DIFFUSION in owners:
@@ -206,6 +207,7 @@ def server_host_mib(owners: Iterable[str]) -> int:
         )
     if arb.VIDEO in owners:
         servers.append(getattr(_media_pipe(arb.VIDEO), "_unsloth_ltx25_encoder", None))
+    if arb.VIDEO in owners or idle_h3:
         h3 = sys.modules.get("core.inference.video_minimax_h3")
         servers += [slot._server for slot in list(getattr(h3, "_LIVE_SLOTS", ()))]
     routes = sys.modules.get("routes.inference")

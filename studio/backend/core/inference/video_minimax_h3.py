@@ -481,9 +481,12 @@ def h3_diffusers_preload_host_shortfall(
             return None
         state, advice = "is free", "Close other programs or unload other models and load it again."
         if any(outgoing):
-            # Without the tolerance: the check after the unload must not refuse what this one let through.
+            from .gpu_arbiter import VIDEO, residents
+
+            # No tolerance until the other models are gone: the check after the unload must not refuse what passed here.
+            slack_gb = 0.0 if {*residents()} - {VIDEO} else 0.5
             capacity_gb = min(total_gb, h3_host_capacity_bytes(outgoing) / 1_000_000_000)
-            if capacity_gb >= floor_gb - released_gb:
+            if capacity_gb + slack_gb >= floor_gb - released_gb:
                 return None
             state = "would be free once Studio unloads the model it has loaded"
             advice = "Close other programs and load it again."

@@ -186,6 +186,33 @@ def test_a_refused_load_leaves_the_chat_model_loaded(pc, client):
     assert not pc.evicted and pc.chat is not None
 
 
+def test_a_little_less_ram_after_the_unload_does_not_refuse_the_load(pc, client, monkeypatch):
+    """Chat and video both loaded (the setting was changed to Off since): the video model still counts afterwards."""
+    pc.free, pc.private[79] = 18.2, 3
+    pc.video = _pipe(0, _unsloth_ltx25_encoder = _server(79))
+    arb._residents[arb.VIDEO] = None
+    _chat(pc, 4)
+    evict = arb._EVICTORS[arb.CHAT]
+
+    def evict_while_another_program_grows():
+        evict()
+        pc.free -= 0.3
+
+    monkeypatch.setitem(arb._EVICTORS, arb.CHAT, evict_while_another_program_grows)
+    status, why = _ask(client, "load")
+    assert status == 200 and pc.evicted == ["chat"], (why, pc.evicted)
+
+
+def test_an_image_load_is_not_promised_the_encoder_of_a_video_model_it_keeps(pc):
+    pc.private.update({79: 4, 80: 5})
+    pc.video = _pipe(0, _unsloth_ltx25_encoder = _server(79))
+    vmh3._LIVE_SLOTS.append(types.SimpleNamespace(_server = _server(80)))
+    assert residency.outgoing_host_mib() == 5 * GIB
+    arb._residents[arb.VIDEO] = None
+    arb._owner = arb.VIDEO
+    assert residency.outgoing_host_mib() == 9 * GIB
+
+
 @pytest.mark.parametrize("mode", ["fit", "always"])
 def test_a_chat_model_that_may_stay_loaded_is_not_counted(pc, client, mode):
     _chat(pc, 12)
