@@ -11,7 +11,6 @@ without a lock: in about 2% of processes one of two threads then ran a low accur
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 
 
@@ -24,7 +23,7 @@ def settle(torch) -> None:
 
 
 class _AfterTorch:
-    """Finds torch once through the other finders, and calls ``settle`` when its import has finished."""
+    """Calls ``settle`` once torch's import has finished. Stays until then: transformers first only looks torch up."""
 
     def find_spec(
         self,
@@ -32,16 +31,21 @@ class _AfterTorch:
         path = None,
         target = None,
     ):
-        if name != "torch":
+        if name != "torch" or self not in sys.meta_path:
             return None
-        if self in sys.meta_path:
-            sys.meta_path.remove(self)
-        spec = importlib.util.find_spec(name)
-        if spec is not None and hasattr(spec.loader, "exec_module"):
+        spec = None
+        for finder in sys.meta_path[sys.meta_path.index(self) + 1 :]:
+            find = getattr(finder, "find_spec", None)
+            spec = None if find is None else find(name, path, target)
+            if spec is not None:
+                break
+        if hasattr(getattr(spec, "loader", None), "exec_module"):
             run = spec.loader.exec_module
 
             def exec_module(module):
                 run(module)
+                if self in sys.meta_path:
+                    sys.meta_path.remove(self)
                 settle(module)
 
             spec.loader.exec_module = exec_module
