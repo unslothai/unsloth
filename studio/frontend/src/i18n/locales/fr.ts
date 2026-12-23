@@ -1148,6 +1148,9 @@ export const fr = {
   picker: {
     unifiedTightFit: "Juste",
     unifiedTightFitHint: "Peut se charger avec un contexte plus court ou être plus lent sur cet ordinateur.",
+    unifiedTooLarge: "Trop volumineux pour cet ordinateur",
+    unifiedTooLargeHint:
+      "Demande plus de mémoire que cet ordinateur n'en a. Une partie serait lue depuis le SSD, donc les réponses seraient lentes. Choisissez une version plus petite.",
     residentToRun: "pour l'exécution",
     residentToRunHint: "Mémoire GPU que la vérification de chargement exige pendant l'exécution",
     onDevice: "Sur l'appareil",

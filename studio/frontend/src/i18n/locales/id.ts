@@ -1244,6 +1244,9 @@ export const id = {
     unifiedTightFit: "Pas-pasan",
     unifiedTightFitHint:
       "Mungkin dimuat dengan konteks lebih pendek atau berjalan lebih lambat di komputer ini.",
+    unifiedTooLarge: "Terlalu besar untuk komputer ini",
+    unifiedTooLargeHint:
+      "Membutuhkan memori lebih besar daripada yang dimiliki komputer ini. Sebagian akan dibaca dari SSD, sehingga balasan akan lambat. Pilih versi yang lebih kecil.",
     residentToRun: "untuk menjalankan",
     residentToRunHint:
       "Memori GPU yang dibutuhkan pemeriksaan pemuatan saat berjalan",

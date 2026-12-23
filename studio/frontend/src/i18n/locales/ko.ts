@@ -1144,6 +1144,9 @@ export const ko = {
   picker: {
     unifiedTightFit: "빠듯함",
     unifiedTightFitHint: "이 컴퓨터에서는 더 짧은 컨텍스트로 로드되거나 느리게 실행될 수 있습니다.",
+    unifiedTooLarge: "이 컴퓨터에는 너무 큽니다",
+    unifiedTooLargeHint:
+      "이 컴퓨터의 메모리보다 더 많은 메모리가 필요합니다. 일부를 SSD에서 읽게 되어 응답이 느려집니다. 더 작은 버전을 선택하세요.",
     residentToRun: "실행에 필요",
     residentToRunHint: "실행 중 로드 검사가 요구하는 GPU 메모리",
     onDevice: "기기",
