@@ -73,7 +73,7 @@ _MAX_REQUEST_LORAS = 8
 _MAX_LISTED_LORAS = 24
 _LORA_TRIGGER_CHARS = 80
 _LORA_MAX_WEIGHT = 2.0
-# Must mirror diffusion._apply_loras's load-time bake (skipped on a TP load, status ``tp_lora``).
+# Must mirror diffusion._apply_loras's load-time bake (skipped on a TP load, status ``tp_lora``, and a GGUF run as INT8, ``gguf_int8``).
 _BAKING_SCHEMES = frozenset({"int8", "fp8", "nvfp4", "mxfp8"})
 _MERGES_LORAS_AT_LOAD = frozenset({"minimax-h3-image"})
 
@@ -153,7 +153,7 @@ def chat_loras(status: Optional[dict]) -> list[_ChatLora]:
     baked = _load_specs(status, "baked_lora_specs")
     quant = str(status.get("transformer_quant") or "").strip().lower()
     tp = status.get("tp_lora") is True
-    if baked or (quant in _BAKING_SCHEMES and not tp):
+    if baked or (quant in _BAKING_SCHEMES and not tp and status.get("gguf_int8") is not True):
         known = {entry.id: entry for entry in entries}
         return [
             _ChatLora(i, known[i].display_name, w or 1.0, _trigger_of(known[i]))

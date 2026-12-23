@@ -38,6 +38,8 @@ export interface LoraBakeStatus {
   baked_lora_specs?: Array<{ id: string; weight: number }> | null;
   /** Tensor-parallel shards run adapters per request: nothing is baked at load. */
   tp_lora?: boolean;
+  /** A GGUF file run as INT8: the backend loads it as stored by itself when a request brings a LoRA. */
+  gguf_int8?: boolean;
 }
 
 export interface LoraPick {
@@ -52,7 +54,7 @@ function bakeScheme(status: LoraBakeStatus): string | null {
 }
 
 export function bakesLorasAtLoad(status: LoraBakeStatus | null | undefined): boolean {
-  if (!status?.loaded || status.tp_lora) return false;
+  if (!status?.loaded || status.tp_lora || status.gguf_int8) return false;
   return bakeScheme(status) !== null || (status.family ?? "").trim().toLowerCase() === H3_IMAGE_FAMILY;
 }
 

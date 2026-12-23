@@ -2833,6 +2833,48 @@ def make_filter_fn(
     return filter_fn
 
 
+def _quantize_gguf_linears(
+    transformer: Any,
+    scheme: str,
+    family: Optional[str],
+    filter_fn: Any,
+    target: Any,
+    fast_accum: Optional[bool],
+    cancel_check: Optional[Callable[[], None]],
+    logger: Any,
+) -> tuple[str, ...]:
+    from .diffusion_convrot import CONVROT_ATTR, CONVROT_KIND, warm_rotation_cache
+    from .diffusion_gguf_int8 import quantize_linears
+
+    group, suffixes = convrot_spec_for_scheme(scheme, family)
+    device = getattr(target, "torch_device", None) or target.device
+    rotated = quantize_linears(
+        transformer,
+        _make_quant_config(scheme, fast_accum = fast_accum),
+        filter_fn,
+        group = group,
+        suffixes = suffixes,
+        device = device,
+        dtype = target.dtype,
+        cancel_check = cancel_check,
+    )
+    warm_rotation_cache(transformer, device, target.dtype)
+    setattr(
+        transformer,
+        CONVROT_ATTR,
+        {"kind": CONVROT_KIND, "group": group, "linears": len(rotated)},
+    )
+    if logger is not None:
+        logger.info(
+            "diffusion.transformer_quant: %d GGUF linears rotated (ConvRot group %d) and requantised to %s (%s)",
+            len(rotated),
+            group,
+            scheme,
+            family,
+        )
+    return rotated
+
+
 def quantize_transformer(
     pipe: Any,
     target: Any,
@@ -2845,8 +2887,11 @@ def quantize_transformer(
     logger: Any = None,
     offload: bool = False,
     act_int8: Optional[bool] = None,
+    from_gguf: bool = False,
+    cancel_check: Optional[Callable[[], None]] = None,
 ) -> Optional[str]:
-    """Quantise ``pipe.transformer`` in place, returning the scheme or None (GGUF); ``base_repo`` picks the NVFP4 policy."""
+    """Quantise ``pipe.transformer`` in place, returning the scheme or None (GGUF); ``base_repo`` picks the NVFP4 policy.
+    ``from_gguf``: its Linears hold packed GGUF weights (``diffusion_gguf_int8``)."""
     native = native_quant_scheme(target, mode, family = family, offload = offload)
     fp16_card_scheme = fp16_card_native_scheme(target, mode, family) if native is None else None
     fp16_card = fp16_card_scheme is not None
@@ -2910,14 +2955,19 @@ def quantize_transformer(
             require_bf16 = scheme in _REQUIRE_BF16_SCHEMES,
             require_divisible = divisible,
         )
-        rotated = apply_runtime_convrot(
-            transformer, scheme, family, filter_fn, target = target, logger = logger
-        )
-        quantize_(
-            transformer,
-            _make_quant_config(scheme, fast_accum = fast_accum),
-            filter_fn = filter_fn,
-        )
+        if from_gguf:
+            rotated = _quantize_gguf_linears(
+                transformer, scheme, family, filter_fn, target, fast_accum, cancel_check, logger
+            )
+        else:
+            rotated = apply_runtime_convrot(
+                transformer, scheme, family, filter_fn, target = target, logger = logger
+            )
+            quantize_(
+                transformer,
+                _make_quant_config(scheme, fast_accum = fast_accum),
+                filter_fn = filter_fn,
+            )
         weight_only = quantize_streamed_weight_only(
             transformer, scheme, family, min_features = min_features, logger = logger
         )
@@ -2938,6 +2988,8 @@ def quantize_transformer(
                 "convrot_group": convrot_spec_for_scheme(scheme, family)[0] if rotated else None,
                 "convrot_fqns": list(rotated or ()),
                 "dtype": str(getattr(target, "dtype", None) or _first_weight_dtype(transformer)),
+                # never cached: the cache is keyed on the base repo's weights, not on this file's
+                "from_gguf": from_gguf,
             }
             if weight_only:
                 transformer._unsloth_runtime_quant_info.update(

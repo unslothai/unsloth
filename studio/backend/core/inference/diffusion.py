@@ -32,6 +32,7 @@ import sys
 import threading
 import weakref
 import time
+import types
 import traceback
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -364,6 +365,7 @@ from .diffusion_memory import (
     torchao_offload_plan,
     torchao_scheme_streams,
     torchao_streaming_plan,
+    whole_load_stays_resident,
     torchao_survives_plan,
     unified_memory_shortfall_message,
     vae_tile_side,
@@ -414,6 +416,7 @@ from .diffusion_vae_finite import install_finite_decode, prefers_fp32_decode
 from .diffusion_vae_upcast import pipeline_upcasts_keep_storage
 from .diffusion_vae_tiling import install as install_wide_vae_tiles
 from .diffusion_gguf_exact import install_exact_dequant
+from . import diffusion_gguf_int8 as gguf_int8
 from .diffusion_gguf_lowbit import install_lowbit_iq
 from .diffusion_gguf_mmap import install_gguf_mmap
 from .diffusion_attention import (
@@ -6371,6 +6374,7 @@ class DiffusionBackend:
         self._unload_waiters = 0
         # _generate_lock serialises generations and is the ONLY lock the denoise holds.
         self._generate_lock = threading.Lock()
+        self._stored_gguf_lock = threading.Lock()
         self._card_replicas_lock = threading.Lock()
         self._card_replicas_next: Any = None
         self._card_replica_pool: Any = None
@@ -12085,6 +12089,7 @@ class DiffusionBackend:
 
         return DiffusionBackend._union_over_cached_revs(base, _params, staged_dir) * 2
 
+    @gguf_int8.remember_load_call
     @_invalidates_gpu_memory("diffusion load")
     @scoped_allow_oversized_load
     @rocm_probe_load_scoped
@@ -12143,6 +12148,8 @@ class DiffusionBackend:
         _hosted_vae_planned: bool = False,
         # begin_load's ``normalize_token`` of the request token: False stays the anonymous sentinel.
         _hub_token: Any = None,
+        # A GGUF that ran as INT8 is read again for a LoRA (_load_stored_gguf_for_loras).
+        _gguf_as_stored: bool = False,
     ) -> dict[str, Any]:
         with self._load_cancel_lock:
             if _load_token is None:
@@ -12329,7 +12336,8 @@ class DiffusionBackend:
         with self._lock:
             self._raise_if_load_cancelled(_load_token)
             with self._generation_cancel_lock:
-                if self._active_generate_cancel is not None:
+                # the reload a queued LoRA render asks for waits for the render before it
+                if self._active_generate_cancel is not None and not _gguf_as_stored:
                     self._active_generate_cancel.set()
             self._reserve_teardown_locked()
         with self._model_transition_slot():
@@ -12862,9 +12870,14 @@ class DiffusionBackend:
                 gguf_offload_swap = False
                 # Auto on GGUF: a hosted pre-quant is free only if cached, else a second multi-GB denoiser the GGUF never uses; LoRA bakes and explicit schemes are exempt.
                 baking_loras = _has_active_lora(loras)
+                gguf_build_missing = False
+                if _gguf_as_stored:
+                    dense_declined = True
+                    transformer_quant_decline = gguf_int8.STORED_FOR_LORA_REASON
                 # Only while a scheme is enabled: Speed=off GGUF is deliberate, not a decline.
                 if (
                     kind == "gguf"
+                    and not _gguf_as_stored
                     and transformer_quant_auto
                     and not baking_loras
                     and normalize_transformer_quant(transformer_quant) is not None
@@ -12886,7 +12899,7 @@ class DiffusionBackend:
                             "GGUF pick); loading the GGUF",
                             uncached_prequant,
                         )
-                        dense_declined = True
+                        dense_declined = gguf_build_missing = True
                         transformer_quant_decline = (
                             f"the hosted pre-quant checkpoint in {uncached_prequant} is not "
                             "cached, and an auto quant never downloads a second transformer for "
@@ -12934,11 +12947,39 @@ class DiffusionBackend:
                             "GGUF pick); loading the GGUF",
                             base,
                         )
-                        dense_declined = True
+                        dense_declined = gguf_build_missing = True
                         transformer_quant_decline = (
                             f"{base} transformer/ shards are not staged, and an auto quant never "
                             "downloads a second transformer for a GGUF pick"
                         )
+                # Set when the picked GGUF itself runs on the INT8 kernels (diffusion_gguf_int8).
+                gguf_int8_plan: Optional[Any] = None
+                if gguf_build_missing:
+                    gguf_int8_plan = self._gguf_int8_plan(
+                        fam,
+                        target,
+                        transformer_quant,
+                        gguf_filename,
+                        base = base,
+                        prequant_path = transformer_prequant_path,
+                        speed_mode = speed_mode,
+                        plan_for = lambda sized: self._plan_memory(
+                            target,
+                            single_file_path,
+                            base,
+                            fam,
+                            memory_mode,
+                            cpu_offload,
+                            kind = kind,
+                            repo_id = repo_id,
+                            fetch_base = fetch_base,
+                            transformer_resident_override_mib = sized.transient_transformer_mib,
+                            **self._candidate_companion_overrides(
+                                sized, fam, base, target, text_encoder_quant
+                            ),
+                            text_encoder_quant = text_encoder_quant,
+                        ),
+                    )
                 if (
                     kind == "gguf"
                     and normalize_transformer_quant(transformer_quant) is not None
@@ -14555,6 +14596,33 @@ class DiffusionBackend:
                                     )
                                 if kind == "gguf":
                                     _dequantize_gguf_outside_linears(transformer, dtype, logger)
+                                if gguf_int8_plan is not None:
+                                    self._raise_if_load_cancelled(_load_token)
+                                    transformer_quant_engaged = quantize_transformer(
+                                        types.SimpleNamespace(transformer = transformer),
+                                        target,
+                                        mode = TQ_INT8,
+                                        family = fam.name,
+                                        base_repo = base,
+                                        fast_accum = transformer_quant_fast_accum,
+                                        logger = logger,
+                                        from_gguf = True,
+                                        cancel_check = lambda: self._raise_if_load_cancelled(
+                                            _load_token
+                                        ),
+                                    )
+                                    self._raise_if_load_cancelled(_load_token)
+                                    if transformer_quant_engaged is not None:
+                                        plan = gguf_int8_plan
+                                        transformer_quant_decline = None
+                                    else:
+                                        # partly converted: read the file again and run it as stored
+                                        gguf_int8_plan = transformer = None
+                                        clear_gpu_cache()
+                                        transformer = transformer_cls.from_single_file(
+                                            single_file_path, **sf_kwargs
+                                        )
+                                        _dequantize_gguf_outside_linears(transformer, dtype, logger)
                             self._raise_if_load_cancelled(_load_token)
 
                             if is_flux3_family(fam):
@@ -16088,6 +16156,8 @@ class DiffusionBackend:
                                 else f"seeded from the hosted checkpoint "
                                 f"{transformer_quant_artifact.split(':', 1)[1]}"
                                 if transformer_quant_artifact is not None
+                                else gguf_int8.reason(gguf_filename)
+                                if gguf_int8_plan is not None
                                 else "re-planned resident for the quantised artifact"
                                 if quant_plan is not None
                                 else _dense_fast_path_reason(
@@ -16250,6 +16320,8 @@ class DiffusionBackend:
                     if te_releaser is None:
                         # re-decided per render: the encoders stay on the card only while the whole render fits
                         te_residency.maybe_install(pipe, plan, logger = logger)
+                    if gguf_int8_plan is not None:
+                        gguf_int8.mark(pipe)
                     state = _LoadState(
                         pipe = pipe,
                         family = family_for_checkpoint(
@@ -16838,6 +16910,51 @@ class DiffusionBackend:
                 },
             )
         except Exception:  # noqa: BLE001 - a planning aid: the file-size estimate stands
+            return None
+
+    @staticmethod
+    def _gguf_int8_plan(
+        fam: Any,
+        target: Any,
+        requested: Optional[str],
+        gguf_filename: Optional[str],
+        *,
+        base: Optional[str],
+        prequant_path: Optional[str],
+        speed_mode: Optional[str],
+        plan_for: Callable[[Any], Any],
+    ) -> Optional[Any]:
+        """The placement of this GGUF's denoiser as INT8, or None: not taken (``diffusion_gguf_int8.takes``), or the
+        larger weights would not stay on the card beside the text encoder. Never raises."""
+        try:
+            from .diffusion_auto_policy import estimate_dense_quant
+
+            scheme = _planned_quant_scheme(
+                fam, target, requested, base_repo = base, prequant_path = prequant_path
+            )
+            if not gguf_int8.takes(fam, scheme, target, gguf_filename):
+                return None
+            # a card whose INT8 was measured slower than bf16 (B200)
+            if auto_bf16_when_resident_cap_reason(fam.name, _auto_bf16_capability(target)):
+                return None
+            sized = estimate_dense_quant(fam, scheme, base_repo = base, prequant_available = True)
+            plan = plan_for(sized) if sized is not None else None
+            if (
+                plan is None
+                or not plan_keeps_transformer_resident(plan)
+                # the text encoder too: INT8 is about 2 GiB larger, and moving the encoder per prompt eats the gain
+                or not whole_load_stays_resident(plan, getattr(fam, "name", None), speed_mode)
+                or unified_memory_shortfall_message(plan, family = getattr(fam, "name", None))
+                is not None
+            ):
+                logger.info(
+                    "diffusion.transformer_quant: the GGUF runs as stored: its INT8 form and the text encoder do not "
+                    "both stay on the card"
+                )
+                return None
+            return plan
+        except Exception as exc:  # noqa: BLE001 - a faster route only: the GGUF loads as before
+            logger.info("diffusion.transformer_quant: INT8 route for the GGUF skipped (%s)", exc)
             return None
 
     @staticmethod
@@ -19878,6 +19995,33 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 - no seeds, main's compile
             return None
 
+    def _load_stored_gguf_for_loras(self, loras: Any) -> None:
+        """A LoRA on a GGUF that runs as INT8: load the same file as stored, which takes adapters at once. From disk,
+        never the full model."""
+        if not _has_active_lora(loras) or self._stored_gguf_call() is None:
+            return
+        with self._stored_gguf_lock:
+            state, call = self._state, self._stored_gguf_call()
+            if state is None or call is None:
+                return  # another request did it
+            # a missing or wrong adapter fails here, with the model still loaded
+            self._resolve_lora_set(
+                [(i, w) for (i, w) in loras if w != 0],
+                family = getattr(state.family, "name", None),
+                hf_token = state.hf_token,
+            )
+            logger.info(
+                "diffusion.transformer_quant: loading %s as stored for a LoRA (INT8 weights take none after the load)",
+                getattr(state, "gguf_filename", None),
+            )
+            args, kwargs = call
+            state = None
+            self.load_pipeline(*args, **kwargs)
+
+    def _stored_gguf_call(self) -> Optional[tuple]:
+        return gguf_int8.stored_load_call(getattr(self._state, "pipe", None))
+
+    @gguf_int8.lora_runs_on_the_stored_file
     @_card_replica_dispatch
     @_release_render_on_unload
     @keeps_system_awake
@@ -22928,6 +23072,7 @@ class DiffusionBackend:
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
             "tp_lora": _tp2_carries_loras_on(state.pipe),
+            "gguf_int8": gguf_int8.runs_as_int8(state.pipe),
             # Only Speed=Auto's 3rd-image compile blocks LoRA: a reload stays eager until then.
             "lora_after_reload": lora_load_ok
             and compiled

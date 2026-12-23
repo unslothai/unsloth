@@ -4838,6 +4838,19 @@ def _resident_dit_fits(memory: Any, dit_mib: int, headroom_mib: int, other_mib: 
     ) <= int(free)
 
 
+def whole_load_stays_resident(plan: Any, family: Optional[str], speed_mode: Optional[str]) -> bool:
+    """Whether denoiser, text encoders and VAE stay on the card together through a render: ``plan`` says so, or its
+    weights fit beside the family's measured peak (the plan's flat estimate streams the encoders far earlier)."""
+    if getattr(plan, "offload_policy", None) == OFFLOAD_NONE:
+        return True
+    try:
+        weights = int(plan.estimates["model_dense_mib"])
+        headroom = measured_image_runtime_mib(family, speed_mode or "default", phase_seeds = True)
+        return headroom is not None and _resident_dit_fits(plan.device_memory, weights, headroom, 0)
+    except Exception:  # noqa: BLE001 - unsized: not proven to fit
+        return False
+
+
 STREAMED_RESIDENCY_ENV = "UNSLOTH_DIFFUSION_STREAMED_RESIDENCY"
 
 # "0": encoders beside a whole-resident transformer keep only the flat room (none on the streaming tier).

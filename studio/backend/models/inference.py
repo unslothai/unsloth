@@ -7137,6 +7137,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "Whether the tensor-parallel denoiser runs LoRA adapters as side branches on its shards: "
         "adapters apply per request (no load-time bake), whatever the transformer quantization.",
     )
+    gguf_int8: bool = Field(
+        False,
+        description = "Whether the loaded GGUF file runs as INT8. A request with a LoRA loads the same file as stored "
+        "first, then applies the adapters: nothing to reload by hand.",
+    )
     supports_controlnet: bool = Field(
         False,
         description = "Whether the loaded model can apply a ControlNet (drives the ControlNet "
