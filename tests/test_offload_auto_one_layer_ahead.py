@@ -58,8 +58,8 @@ def _resolve(monkeypatch, fits_at, **kwargs):
 def test_a_load_that_would_be_refused_is_planned_one_layer_ahead(one_card, monkeypatch, capsys):
     asked, result = _resolve(monkeypatch, fits_at = 1)
     assert asked == [2, 1] and result == (39, {"": 0}, True)
-    # The swapper must be built with the pool the plan paid for.
-    assert utils_mod.planned_prefetch_depth(None, True) == 1
+    # The loaders build the swapper with the pool the plan paid for.
+    assert lu.auto_block_swap_last_depth() == 1
     assert "one layer is fetched ahead instead of two" in capsys.readouterr().out
 
 
@@ -67,16 +67,8 @@ def test_a_card_with_room_keeps_two_layers_ahead(one_card, monkeypatch, capsys):
     _resolve(monkeypatch, fits_at = 1)
     capsys.readouterr()
     asked, _ = _resolve(monkeypatch, fits_at = 2)
-    assert asked == [2] and utils_mod.planned_prefetch_depth(None, True) == 2
+    assert asked == [2] and lu.auto_block_swap_last_depth() is None
     assert "fetched ahead" not in capsys.readouterr().out
-
-
-def test_a_count_of_the_caller_does_not_take_over_the_depth_of_an_earlier_plan(
-    one_card, monkeypatch
-):
-    _resolve(monkeypatch, fits_at = 1)
-    assert utils_mod.planned_prefetch_depth(None) == 2
-    assert utils_mod.planned_prefetch_depth({"prefetch_depth": 3}, True) == 3
 
 
 def test_a_depth_of_the_caller_is_not_changed(one_card, monkeypatch):

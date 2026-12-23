@@ -106,6 +106,7 @@ from .loader_utils import (
     requested_device_map,
     resolve_unsloth_device_map,
     resolve_auto_block_swap,
+    auto_block_swap_last_depth,
     auto_plan_expert_lora_note,
     auto_plan_expert_lora_rank,
     ddp_auto_block_swap_launch,
@@ -4673,6 +4674,7 @@ class FastLlamaModel:
         _ddp_auto_swap = False
         _expert_lora_note = None
         _expert_lora_rank = None
+        _auto_depth = None
         # Capture "auto" before resolve_auto_block_swap below rewrites offload_layers into a count.
         _offload_layers_auto = offload_layers == "auto"
         if offload_layers == "auto":
@@ -4709,6 +4711,7 @@ class FastLlamaModel:
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
             _expert_lora_rank = auto_plan_expert_lora_rank() or 0
+            _auto_depth = auto_block_swap_last_depth()
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = _offload_embedding_mode = False
@@ -5161,7 +5164,7 @@ class FastLlamaModel:
             load_in_4bit,
             # The load's own skip list: Falcon-H1 adds out_proj, which its mamba kernels need unquantized.
             skip_modules = llm_int8_skip_modules if load_in_4bit else SKIP_QUANTIZATION_MODULES,
-            prefetch_depth = planned_prefetch_depth(device_map_planner_kwargs, _offload_layers_auto),
+            prefetch_depth = planned_prefetch_depth(device_map_planner_kwargs, _auto_depth),
             auto = _offload_layers_auto,
             token = token,
             revision = revision,
@@ -5180,7 +5183,7 @@ class FastLlamaModel:
             # "auto" planned no layer; the trainer still re-plans for its real batch (get_peft_model drops this
             # mark when gradient checkpointing is off).
             model._unsloth_offload_layers_auto = planned_prefetch_depth(
-                device_map_planner_kwargs, _offload_layers_auto
+                device_map_planner_kwargs, _auto_depth
             )
         # "auto" moves it only when memory is tight (block swap plan or free VRAM vs the step reserve); True always does.
         model._unsloth_offload_embedding_mode = (
