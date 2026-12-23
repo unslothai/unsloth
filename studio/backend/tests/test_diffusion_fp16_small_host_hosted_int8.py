@@ -146,7 +146,9 @@ def test_a_small_host_keeps_its_route_over_the_turing_default(host, monkeypatch,
     monkeypatch.setattr(FH, "fp16_card_hosted_int8_cached", lambda *a, **k: cached)
     assert tq.turing_auto_int8_reason(T4, "qwen-image-2.1", base = base) is not None
     assert FH.small_host_route_first(_fam(), T4, base = base)
-    assert not FH.small_host_route_first(_fam(), T4, base = base, has_lora = True)
+    assert not FH.small_host_route_first(_fam(), L4, base = base)
+    monkeypatch.setenv(FH.FP16_CARD_HOSTED_INT8_ENV, "0")
+    assert FH.small_host_route_first(_fam(), T4, base = base)
     host["now"] = HIGH_RAM
     assert not FH.small_host_route_first(_fam(), T4, base = base)
 
@@ -173,14 +175,16 @@ def _auto_pick(**names):
 
 
 @pytest.mark.parametrize(
-    "ram,cached,picked",
+    "ram,cached,loras,picked",
     [
-        (STANDARD, "/hub/x.safetensors", "small_host"),
-        (STANDARD, None, None),
-        (HIGH_RAM, "/hub/x.safetensors", "turing"),
+        (STANDARD, "/hub/x.safetensors", None, "small_host"),
+        (STANDARD, None, None, None),
+        (STANDARD, "/hub/x.safetensors", [("a/b", 1.0)], None),
+        (HIGH_RAM, "/hub/x.safetensors", None, "turing"),
+        (HIGH_RAM, "/hub/x.safetensors", [("a/b", 1.0)], "turing"),
     ],
 )
-def test_the_loader_places_a_small_host_as_before(host, monkeypatch, ram, cached, picked):
+def test_the_loader_places_a_small_host_as_before(host, monkeypatch, ram, cached, loras, picked):
     host["now"] = ram
     monkeypatch.setattr(FH, "fp16_card_hosted_int8_cached", lambda *a, **k: cached)
     turing, small = _auto_pick(
@@ -191,7 +195,7 @@ def test_the_loader_places_a_small_host_as_before(host, monkeypatch, ram, cached
         kind = "pipeline",
         memory_mode = None,
         cpu_offload = False,
-        loras = None,
+        loras = loras,
         hub_cache_dir = lambda: None,
     )
     assert (turing is not None) == (picked == "turing")

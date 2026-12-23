@@ -327,18 +327,23 @@ def small_host_route_first(
     *,
     base: Optional[str],
     cache_dir: Optional[str] = None,
-    has_lora: bool = False,
 ) -> bool:
+    """Whether the dense DiT does not fit host RAM, so AUTO keeps the small-host placement over the Turing default,
+    with or without a LoRA or the hosted file. Never raises."""
     try:
         from .diffusion_families import canonical_base
-        if canonical_base(str(base or "").strip()).lower() not in SMALL_HOST_FIRST_BASES:
+        from .diffusion_small_host import small_host_disabled
+        from .diffusion_transformer_quant import TQ_INT8, fp16_card_int8_scheme
+
+        if (
+            canonical_base(base).lower() not in SMALL_HOST_FIRST_BASES
+            or small_host_disabled()
+            or fp16_card_int8_scheme(target, TQ_INT8, getattr(fam, "name", None)) != TQ_INT8
+        ):
             return False
-    except Exception:  # noqa: BLE001
+        return _dense_dit_fits_host(fam, base, cache_dir)[0] is False
+    except Exception:  # noqa: BLE001 - unanswerable keeps the Turing default
         return False
-    reason = small_host_hosted_int8_reason(
-        fam, target, base = base, cache_dir = cache_dir, has_lora = has_lora
-    )
-    return reason is not None
 
 
 def fp16_card_hosted_int8_planned_scheme(

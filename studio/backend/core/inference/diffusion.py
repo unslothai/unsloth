@@ -12555,11 +12555,7 @@ class DiffusionBackend:
                     and kind == "pipeline"
                     and not _memory_request_forces_offload(memory_mode, cpu_offload)
                     and not small_host_route_first(
-                        fam,
-                        target,
-                        base = base,
-                        cache_dir = hub_cache_dir(),
-                        has_lora = _has_active_lora(loras),
+                        fam, target, base = base, cache_dir = hub_cache_dir()
                     )
                     else None
                 )

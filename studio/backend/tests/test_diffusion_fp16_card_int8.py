@@ -447,7 +447,17 @@ def test_the_qwen_image_base_and_turbo_report_their_own_measurement(nvidia, monk
     assert base and turbo and base != turbo
 
 
-@pytest.mark.parametrize("base", [None, "", "someone/finetune", "someone/Qwen-Image-2.1-anime"])
+@pytest.mark.parametrize(
+    "base",
+    [
+        None,
+        "",
+        "someone/finetune",
+        "someone/Qwen-Image-2.1-anime",
+        "someone/Qwen-Image-2.1",
+        "/models/Qwen-Image-2.1",
+    ],
+)
 def test_turing_auto_int8_keeps_the_other_qwen_image_bases_on_fp16(nvidia, monkeypatch, base):
     _cap(monkeypatch, (7, 5))
     assert tq.turing_auto_int8_reason(_target(torch.float16), "qwen-image-2.1", base = base) is None
