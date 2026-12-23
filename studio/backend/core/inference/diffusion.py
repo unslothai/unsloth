@@ -10170,17 +10170,8 @@ class DiffusionBackend:
                             is not None
                             and not (
                                 local_files_only
-                                and not any(
-                                    self._released_transformer_cached(candidate)
-                                    for candidate in dict.fromkeys(
-                                        (
-                                            fetch_base,
-                                            base,
-                                            repo_id,
-                                            prefer_ungated_mirror(base or repo_id or ""),
-                                        )
-                                    )
-                                    if candidate
+                                and not self._released_transformer_on_disk(
+                                    fetch_base, base, repo_id
                                 )
                             )
                         ):
@@ -10287,6 +10278,19 @@ class DiffusionBackend:
                         ),
                         device_memory_override = replace(memory, free_mib = memory.total_mib),
                     )
+                    # An install that has the full-size weights is not made to download the int8 file as well.
+                    if (
+                        balanced
+                        and self._released_transformer_on_disk(fetch_base, base, repo_id)
+                        and not denoiser_prequant_cached(
+                            fam,
+                            rung,
+                            base_repo = base,
+                            path_override = transformer_prequant_path,
+                            cache_dir = hub_cache_dir(),
+                        )
+                    ):
+                        return None
                     # RAM can pin the int8 build of the full-size denoiser: that streams more layers as int8.
                     if balanced and self._inplace_int8_streams(
                         target,
@@ -18200,6 +18204,11 @@ class DiffusionBackend:
             **kwargs,
         )
         return torchao_survives_plan(plan, TQ_INT8, reclaimable_host_mib = reclaimable_host_mib)
+
+    def _released_transformer_on_disk(self, fetch_base: Any, base: Any, repo_id: Any) -> bool:
+        """``_released_transformer_cached`` for any repo this load may read the full-size transformer from."""
+        repos = (fetch_base, base, repo_id, prefer_ungated_mirror(base or repo_id or ""))
+        return any(self._released_transformer_cached(repo) for repo in dict.fromkeys(repos) if repo)
 
     @staticmethod
     def _released_transformer_cached(base: Optional[str]) -> bool:

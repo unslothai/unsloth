@@ -436,7 +436,8 @@ def _balanced_backend(
     monkeypatch,
     *,
     ram_pins_it,
-    on_disk = False,
+    full_size_on_disk = False,
+    int8_on_disk = False,
     scheme = "int8",
 ):
     """Balanced streams the denoiser. ``ram_pins_it``: RAM can page-lock an int8 copy of it whole."""
@@ -449,7 +450,23 @@ def _balanced_backend(
     monkeypatch.setattr(dmod, "plan_keeps_transformer_resident", lambda _plan: False)
     monkeypatch.setattr(dmod, "native_quant_scheme", lambda *_a, **_k: None)
     monkeypatch.setattr(dmod, "estimate_dense_quant", lambda *_a, **_k: _estimate())
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_released_transformer_cached",
+        staticmethod(lambda _repo: full_size_on_disk),
+    )
+    monkeypatch.setattr(dmod, "denoiser_prequant_cached", lambda *_a, **_k: int8_on_disk)
     return backend
+
+
+@pytest.mark.parametrize("full_size, int8, expected", [(True, False, None), (True, True, "int8")])
+def test_balanced_downloads_no_int8_file_beside_full_size_weights(
+    monkeypatch, full_size, int8, expected
+):
+    backend = _balanced_backend(
+        monkeypatch, ram_pins_it = False, full_size_on_disk = full_size, int8_on_disk = int8
+    )
+    assert _settle(backend, memory_mode = "balanced") == expected
 
 
 @pytest.mark.parametrize("ram_pins_it, expected", [(False, "int8"), (True, None)])
