@@ -251,7 +251,6 @@ export const ko = {
       planEmpty: "이 채팅에 아직 작업 목록이 없습니다",
       tasksProgress: "{total}개 중 {done}개 완료",
       planCopy: "Markdown으로 복사",
-      planCopied: "복사됨",
       planSave: "Markdown으로 저장",
       planSaveFailed: "할 일을 저장할 수 없습니다",
       openResearch: "여기에서 리서치 열기",
@@ -268,7 +267,6 @@ export const ko = {
       activityFailed: "{count}개 실패",
       activityFinished: "{count}개 완료",
       activityClear: "완료 항목 지우기",
-      edits: "변경 사항",
       editsDescription: "이 채팅이 프로젝트에서 변경한 파일",
       editsEmpty: "이 채팅에는 아직 변경 사항이 없습니다",
       editsOpenFailed: "{name}을(를) 열 수 없습니다",
@@ -313,7 +311,6 @@ export const ko = {
       unmute: "탭 음소거 해제",
       close: "닫기",
       closeRight: "오른쪽 탭 닫기",
-      reopenClosed: "닫은 탭 다시 열기",
       pageOptions: "페이지 옵션",
     },
     siteInfo: {
@@ -1032,10 +1029,6 @@ export const ko = {
   },
   chatFiles: {
     summary: {
-      activity: "활동",
-      plan: "할 일",
-      planProgress: "{total}개 중 {done}개 완료",
-      running: "실행 중",
       memoryFailed: "메모리를 변경할 수 없습니다",
       back: "요약으로 돌아가기",
       title: "요약",

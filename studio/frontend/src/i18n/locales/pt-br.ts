@@ -251,7 +251,6 @@ export const ptBR = {
       planEmpty: "Ainda não há lista de tarefas neste chat",
       tasksProgress: "{done} de {total} concluídas",
       planCopy: "Copiar como Markdown",
-      planCopied: "Copiado",
       planSave: "Salvar como Markdown",
       planSaveFailed: "Não foi possível salvar as tarefas",
       openResearch: "Abrir a pesquisa aqui",
@@ -268,7 +267,6 @@ export const ptBR = {
       activityFailed: "{count} com falha",
       activityFinished: "{count} concluídas",
       activityClear: "Limpar concluídas",
-      edits: "Alterações",
       editsDescription: "Arquivos que este chat alterou no projeto",
       editsEmpty: "Nenhuma alteração neste chat ainda",
       editsOpenFailed: "Não foi possível abrir {name}",
@@ -313,7 +311,6 @@ export const ptBR = {
       unmute: "Reativar som da aba",
       close: "Fechar",
       closeRight: "Fechar abas à direita",
-      reopenClosed: "Reabrir aba fechada",
       pageOptions: "Opções da página",
     },
     siteInfo: {
@@ -1034,10 +1031,6 @@ export const ptBR = {
   },
   chatFiles: {
     summary: {
-      activity: "Atividade",
-      plan: "Tarefas",
-      planProgress: "{done} de {total} concluídos",
-      running: "Em execução",
       memoryFailed: "Não foi possível alterar a memória",
       back: "Voltar ao resumo",
       title: "Resumo",
