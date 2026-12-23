@@ -865,14 +865,17 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent.parent.parent)
 
 
 _VISION_FIELDS = ("vision_config", "img_processor", "image_token_index", "projector_config")
+# Empty vision fields mean no vision only for the suffixes below; Qwen3-Omni and Molmo2 ship them too.
+_NO_VISION_ARCH_SUFFIXES = ("ForCausalLM", "AudioForConditionalGeneration")
 
 
 def _has_explicit_vision(config) -> bool:
-    """Same rule as _raw_config_has_vision_config: on a causal LM an empty field (None / {}) is text only."""
     architectures = getattr(config, "architectures", None) or []
-    causal_lm = any(isinstance(x, str) and x.endswith("ForCausalLM") for x in architectures)
+    no_vision = any(
+        isinstance(x, str) and x.endswith(_NO_VISION_ARCH_SUFFIXES) for x in architectures
+    )
     return any(
-        getattr(config, key) not in (None, {}) or not causal_lm
+        getattr(config, key) not in (None, {}) or not no_vision
         for key in _VISION_FIELDS
         if hasattr(config, key)
     )
@@ -1001,10 +1004,11 @@ def _raw_config_has_vision_config(
             return None
         architectures = config.get("architectures") or []
         model_type = config.get("model_type")
-        # Empty modality fields mean text only on a causal LM (LFM3); Qwen3-Omni and Molmo2 VLMs ship them too.
-        causal_lm = any(isinstance(x, str) and x.endswith("ForCausalLM") for x in architectures)
+        no_vision = any(
+            isinstance(x, str) and x.endswith(_NO_VISION_ARCH_SUFFIXES) for x in architectures
+        )
         explicit_vision = any(
-            config[key] not in (None, {}) or not causal_lm
+            config[key] not in (None, {}) or not no_vision
             for key in _VISION_FIELDS
             if key in config
         )
@@ -1061,9 +1065,11 @@ def _build_vision_check_inline_helpers() -> str:
         "def _is_vlm(config):\n"
         "    architectures = getattr(config, 'architectures', None) or []\n"
         "    model_type = getattr(config, 'model_type', None)\n"
-        "    causal_lm = any(isinstance(x, str) and x.endswith('ForCausalLM') for x in architectures)\n"
+        "    no_vision = any(isinstance(x, str) and x.endswith("
+        + repr(_NO_VISION_ARCH_SUFFIXES)
+        + ") for x in architectures)\n"
         "    explicit_vision = any(\n"
-        "        getattr(config, key) not in (None, {}) or not causal_lm\n"
+        "        getattr(config, key) not in (None, {}) or not no_vision\n"
         "        for key in " + repr(_VISION_FIELDS) + "\n"
         "        if hasattr(config, key)\n"
         "    )\n"

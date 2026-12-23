@@ -17,7 +17,6 @@ export type PlusMenuItemId =
   | "browserUse"
   | "computerUse"
   | "mcp"
-  | "skills"
   | "memory"
   | "enhancePrompt"
   | "savedPrompts"
@@ -49,7 +48,7 @@ export function plusHeadingLabel(id: PlusMenuHeadingId, labels: Record<string, s
 }
 
 const LEGACY_ORDER: PlusMenuItemId[] = [
-  "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
+  "createImage", "chatWithFiles", "browserUse", "mcp", "deepResearch", "computerUse", "memory",
   "projects", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters", "assistants",
 ];
 
@@ -64,7 +63,6 @@ export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
   "webSearch",
   "tools",
   "chatWithFiles",
-  "skills",
   "browserUse",
   "mcp",
   "createImage",
@@ -85,7 +83,7 @@ export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
 // A menu still on the first headed default moves to the current one.
 const HEADED_V1_ORDER: PlusMenuEntry[] = [
   "heading:add", "addFiles", "library", "projects",
-  "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp",
+  "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "browserUse", "mcp",
   "deepResearch", "computerUse", "memory",
   "heading:chat", "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "characters", "assistants",
 ];
@@ -103,7 +101,6 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   browserUse: true,
   computerUse: true,
   mcp: true,
-  skills: true,
   memory: true,
   projects: true,
   enhancePrompt: true,
@@ -138,17 +135,17 @@ export function plusMenuAtDefaults(
 export const PLUS_MENU_PINS_STORAGE_KEY = "unsloth_plus_menu_pins";
 
 // The v1 defaults: a menu still exactly on them moves to the current ones, a customized one stays.
-const V1_ORDER: PlusMenuItemId[] = [
+const V1_ORDER: readonly string[] = [
   "deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory",
   "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters",
 ];
-const V1_PINS: Partial<Record<PlusMenuItemId, boolean>> = {
+const V1_PINS: Record<string, boolean> = {
   deepResearch: true, chatWithFiles: true, browserUse: true, computerUse: true, mcp: false, skills: true,
   memory: false, projects: false, enhancePrompt: false, savedPrompts: false, compareChat: false,
   exportChat: false, characters: false,
 };
 
-const V2_ORDER: PlusMenuItemId[] = [
+const V2_ORDER: readonly string[] = [
   "deepResearch", "chatWithFiles", "browserUse", "mcp", "computerUse", "skills", "memory",
   "enhancePrompt", "savedPrompts", "compareChat", "projects", "characters", "exportChat",
 ];
@@ -179,7 +176,7 @@ export function migrateV3Pins<T extends { pins?: Partial<Record<string, boolean>
 
 const V4_ORDER: PlusMenuEntry[] = [
   "heading:add", "addFiles", "library", "projects",
-  "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp",
+  "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "browserUse", "mcp",
   "deepResearch", "computerUse",
   "heading:chat", "enhancePrompt", "savedPrompts", "memory", "characters", "assistants", "compareChat", "exportChat",
   "connectedApps", "skillList",

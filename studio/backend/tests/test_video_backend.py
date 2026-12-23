@@ -2131,6 +2131,27 @@ def test_video_dense_speed_defaults_to_compile_profile(fake_runtime):
     assert status_off["resolved"]["speed_mode"]["source"] == "explicit"
 
 
+@pytest.mark.parametrize("auto", [True, False])
+def test_video_int8_that_auto_picked_keeps_the_auto_badge(fake_runtime, monkeypatch, auto):
+    import core.inference.video as video_mod
+
+    monkeypatch.setattr(video_mod, "dense_transformer_supported", lambda target: True)
+    monkeypatch.setattr(video_mod, "quantize_transformer", lambda view, target, **kw: "int8")
+    backend = VideoBackend()
+    status = backend.load_pipeline(
+        "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+        model_kind = "pipeline",
+        transformer_quant = "int8",
+        _int8_auto = auto,
+    )
+    resolved = status["resolved"]["transformer_quant"]
+    assert resolved["value"] == "int8"
+    assert (resolved["source"], resolved["requested"]) == (
+        ("auto", None) if auto else ("explicit", "int8")
+    )
+    backend.unload()
+
+
 def test_video_speed_off_suppresses_auto_dtype_quant(fake_runtime, monkeypatch):
     # An explicit Speed="off" load with Precision on auto must NOT promote to auto-quant, which would break the bit-exact request.
     import core.inference.video as video_mod
