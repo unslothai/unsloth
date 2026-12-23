@@ -16210,6 +16210,9 @@ class VideoBackend:
             install_vae_sync(pipe, target, logger = logger)
             # Before compile / graph capture, so activations map expandable segments.
             _engage_video_expandable(target)
+            from .diffusion_fp8_unit_scale import shift_weights_for_short_sums
+
+            shift_weights_for_short_sums(pipe, logger)
             if _video_denoiser_hooked(pipe):
                 # Below the offload hooks (as the image backend), whether the speed layer planned the offload or a split
                 # fell back to a hooked placement: compiled through them, each block splits at the hook's
@@ -18132,6 +18135,9 @@ class VideoBackend:
         stop_check()
         # Must precede the first forward and any graph capture.
         _engage_video_expandable(target)
+        from .diffusion_fp8_unit_scale import shift_weights_for_short_sums
+
+        shift_weights_for_short_sums(pipe, logger)
         # H3 declines graphs; this only acts when a family override forces them.
         graph_applied = arm_graphs_after_placement(
             speed_view, {"cuda_graph": "cuda_graph" in speed_optims}, logger

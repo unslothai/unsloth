@@ -16359,6 +16359,9 @@ class DiffusionBackend:
                     # streams the whole-resident denoiser back to the flat room while the encoders run
                     install_encode_release(pipe, plan, logger)
                     _engage_streamed_expandable(pipe)
+                    from .diffusion_fp8_unit_scale import shift_weights_for_short_sums
+
+                    shift_weights_for_short_sums(pipe, logger)
                     # Placed, not yet compiled or captured: a later LoRA weight / subset change then writes in place.
                     pinned_scales = _pin_baked_lora_scales(pipe, target.device)
                     if pinned_scales:
