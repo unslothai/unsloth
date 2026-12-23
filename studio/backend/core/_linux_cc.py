@@ -134,10 +134,34 @@ MISSING_PYTHON_HEADERS_HINT = (
 )
 
 
-def python_headers_present() -> bool:
+def _installer_python_headers() -> str:
+    """Where install_python_stack._ensure_python_headers puts them when this Python has none."""
+    return os.path.join(
+        sys.prefix, "include", f"unsloth-python{sys.version_info[0]}.{sys.version_info[1]}"
+    )
+
+
+def python_include_dir() -> str:
     import sysconfig  # noqa: PLC0415
-    include = sysconfig.get_paths().get("include") or ""
-    return os.path.isfile(os.path.join(include, "Python.h"))
+
+    own = sysconfig.get_paths().get("include") or ""
+    added = _installer_python_headers()
+    if not os.path.isfile(os.path.join(own, "Python.h")) and os.path.isfile(
+        os.path.join(added, "Python.h")
+    ):
+        return added
+    return own
+
+
+def python_headers_present() -> bool:
+    return os.path.isfile(os.path.join(python_include_dir(), "Python.h"))
+
+
+def _use_installer_python_headers() -> None:
+    # Triton (3.2 and newer) only uses this variable as one more include folder for its C helper.
+    include = python_include_dir()
+    if include == _installer_python_headers():
+        os.environ.setdefault("TRITON_CUDART_PATH", include)
 
 
 def _clear_triton_compiler_cache() -> None:
@@ -151,10 +175,12 @@ def _clear_triton_compiler_cache() -> None:
             clear()
 
 
-def ensure_linux_c_compiler(log: logging.Logger | None = None) -> str | None:
+def ensure_linux_c_compiler(log: logging.Logger | None = None, warn: bool = True) -> str | None:
+    """``warn = False``: the caller reports a missing compiler or header itself."""
     log = log or logger
     if not sys.platform.startswith("linux"):
         return None
+    _use_installer_python_headers()
     found = system_c_compiler()
     if found:
         return found
@@ -173,11 +199,12 @@ def ensure_linux_c_compiler(log: logging.Logger | None = None) -> str | None:
             os.environ["CC"] = shim
             _clear_triton_compiler_cache()
             log.info("No system C compiler; Triton will build with the user-level zig cc (%s)", zig)
-            if not python_headers_present():
+            if warn and not python_headers_present():
                 import sysconfig  # noqa: PLC0415
                 log.warning(MISSING_PYTHON_HEADERS_HINT, sysconfig.get_paths().get("include"))
             return shim
-    log.warning(MISSING_COMPILER_HINT)
+    if warn:
+        log.warning(MISSING_COMPILER_HINT)
     return None
 
 

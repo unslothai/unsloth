@@ -51,7 +51,7 @@ from core.inference.diffusion_families import (
     resolve_local_gguf_child,
     supported_family_names,
 )
-from core.inference import hub_reachability, mlx_diffusion_convert as convert
+from core.inference import hub_reachability, hub_replay, mlx_diffusion_convert as convert
 from core.inference.mlx_diffusion_routing import mlx_capabilities
 from core.inference.diffusion_batched import SEED_MASK
 from loggers import get_logger
@@ -1624,7 +1624,7 @@ class MlxDiffusionBackend:
                 repo_id = repo_id, base_repo = base, fetch_repo = _companion_mirror(base)
             )
             worker = account_thread(
-                target = self._run_load,
+                target = hub_replay.carry(self._run_load),
                 kwargs = dict(
                     repo_id = repo_id,
                     display_repo_id = display_repo_id,
@@ -1679,6 +1679,9 @@ class MlxDiffusionBackend:
         model = state = displaced = None
         building = published = False
         try:
+            from utils.torch_warmup import hand_media_imports_to_load
+
+            hand_media_imports_to_load("image load", logger)
             if not explicit_base:
                 # The repo's base_model card tag can name the undistilled base: resolve it the way the
                 # diffusers loader and the delegated download plan do, before picking the mflux config.
@@ -1997,12 +2000,15 @@ class MlxDiffusionBackend:
             check_output_size(family, w, h)
 
         cancel = threading.Event()
-        from core.inference.generation_ticket import bind_generation_cancel
+        from core.inference.generation_ticket import (
+            bind_generation_cancel,
+            generation_lock,
+        )
 
         bind_generation_cancel(cancel)
         from hub.services.models.account_access import media_generation_slot
 
-        with self._generate_lock, media_generation_slot("diffusion"):
+        with generation_lock(self._generate_lock), media_generation_slot("diffusion"):
             with self._lock:
                 state = self._state
                 if state is None:

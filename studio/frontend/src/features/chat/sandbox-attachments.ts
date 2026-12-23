@@ -40,6 +40,14 @@ const MAX_SANDBOX_ATTACHMENTS = 64;
 
 type Attachment = { name?: string; type?: string; content?: readonly unknown[] };
 
+export function toolOnlyPlaceholder(name: string): string {
+  return `[${name}: only the python tool can read this file]`;
+}
+
+function isToolOnlyPlaceholder(content: readonly unknown[], name: string): boolean {
+  return content.some((part) => (part as { text?: unknown } | null)?.text === toolOnlyPlaceholder(name));
+}
+
 // attachmentContentText's wrapper, which the server-document adapter sends.
 function hasInlineText(content: readonly unknown[]): boolean {
   return content.some((part) => {
@@ -87,7 +95,11 @@ export function withSandboxAttachmentPaths<
       const reader = image ? "PIL.Image.open(path)" : sandboxReader(copy.path);
       const path = JSON.stringify(copy.path);
       // By content, not name: an .epub sent before its text was inlined still holds only a placeholder.
-      const note = image || (isToolOnlyAttachmentName(name) && !hasInlineText(content))
+      const textless =
+        image ||
+        isToolOnlyPlaceholder(content, name) ||
+        (isToolOnlyAttachmentName(name) && !hasInlineText(content));
+      const note = textless
         ? `[${name} is saved at ${copy.path} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${path}` : ""}${image && canViewImages ? ". To catch small details or take a closer look, you can crop it and *view* the crops" : ""}]`
         : `[${name}: its text is below, so answer from it. For calculations, the python tool has the file at path = ${path}${reader ? `; ${reader}` : ""}]`;
       return {

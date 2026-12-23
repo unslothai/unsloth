@@ -492,7 +492,22 @@ register(
         takes_id = False,
     )
 )
-register(Kind("load", read = _read_load, poll_after_s = 10))
+
+
+async def _cancel_load(caller: Caller, job_id: Optional[str], _save: bool) -> Stop:
+    stopped, message = await loading.cancel_load(caller, job_id or "")
+    return Stop(stopped, message, job_id)
+
+
+register(
+    Kind(
+        "load",
+        read = _read_load,
+        cancel = _cancel_load,
+        poll_after_s = 10,
+        needs_id = "the job_id load_model returned",
+    )
+)
 register(
     Kind(
         "download",

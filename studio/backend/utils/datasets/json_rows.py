@@ -104,12 +104,16 @@ def _rows(files):
 def json_rows_dataset(files, cache_dir = None):
     """Every row of ``files`` as parsed by ``json``, so strings stay strings; None if no schema fits."""
     from datasets import Dataset
+    from utils.datasets.cache_safe import PREPARATION_VERSION
 
     features = json_rows_features(files)
     if features is None:
         return None
-    # Size and mtime key the cache, so an edited file is reread.
-    stats = [(str(path), os.stat(path).st_size, os.stat(path).st_mtime_ns) for path in files]
+    # These key the cache, so an edited file or a raised version is reread.
+    stats = [
+        (str(path), os.stat(path).st_size, os.stat(path).st_mtime_ns, PREPARATION_VERSION)
+        for path in files
+    ]
     return Dataset.from_generator(
         _rows,
         features = features,
@@ -117,4 +121,22 @@ def json_rows_dataset(files, cache_dir = None):
         gen_kwargs = {"files": stats},
         # Long-context rows: a 1000-row writer batch held ~0.5 GB where the json loader held none.
         writer_batch_size = 100,
+    )
+
+
+def json_rows_in_memory(files):
+    """``json_rows_dataset`` without a cache file; None if no schema fits."""
+    from datasets import Dataset, concatenate_datasets
+
+    features = json_rows_features(files)
+    if features is None:
+        return None
+    chunks = (rows for path in files for rows in _row_chunks(path))
+    return concatenate_datasets(
+        [
+            Dataset.from_dict(
+                {name: [row.get(name) for row in rows] for name in features}, features = features
+            )
+            for rows in chunks
+        ]
     )

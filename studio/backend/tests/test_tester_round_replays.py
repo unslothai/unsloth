@@ -877,6 +877,10 @@ def test_batching_race_keeps_serial_on_a_drooping_card(tau, monkeypatch):
 # per-arch on / off list lives in one of these; a new one, or a card added to / dropped from one, fails until it is
 # listed here with its measurement.
 CAPABILITY_TABLES = {
+    "diffusion_int8_cutlass.py:_SETTLED": (
+        [(8, 6)],
+        "one CUTLASS tile per row range instead of three races, every candidate timed back to back per weight shape, output step included: RTX 3060 170 W, 3070 240 W, 3090 320 W, tile 5 best or within 2% from 4096 rows; MiniMax-H3-Image 2048x2048 on the 3090 9.31 s vs 9.60 s raced",
+    ),
     "video_batch.py:WAN_AUTO_CAPABILITIES": (
         [(8, 0)],
         "Wan 2.2 TI2V-5B Low VRAM batched on Auto: A100 1.54x by 2, 1.71x by 4, byte-identical to solo; L4 1.01-1.04x and batched clips drift from solo, so serial (#20249)",
@@ -932,6 +936,10 @@ CAPABILITY_TABLES = {
     "diffusion_families.py:_QWEN_REDUCTION_RACE_ARCHS": (
         [(8, 0), (8, 9), (10, 0), (12, 0)],
         "determinism: Qwen-Image B200 26 dB apart; 6/6 bitwise with the filter",
+    ),
+    "diffusion_flux3_step_kernels.py:ARCH": (
+        [(8, 9)],
+        "FLUX.3 klein INT8 1024^2, 16 steps on an RTX 4090: 1.949 -> 1.793 s with wheel 1.0.2; off with older wheels",
     ),
     "diffusion_fp8_unit_scale.py:_ADA_CAPS": (
         [(8, 9)],

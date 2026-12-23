@@ -64,22 +64,35 @@ def _encode(
 ) -> None:
     import av
 
+    from .video_encode import (
+        _tag_bt709,
+        bt709_export_enabled,
+        write_audio,
+        x264_frame,
+        x264_reformatter,
+    )
+
+    color = bt709_export_enabled()
+    reformatter = x264_reformatter(av, reference = color)
     stream = container.add_stream(CODEC, rate = int(fps), options = {**NVENC_OPTIONS, "gpu": str(gpu)})
     stream.width = int(frames.shape[2])
     stream.height = int(frames.shape[1])
     stream.pix_fmt = "yuv420p"
+    if color:
+        _tag_bt709(stream.codec_context)
     audio_stream = None
     if audio is not None:
         from diffusers.utils.export_utils import _prepare_audio_stream
         audio_stream = _prepare_audio_stream(container, audio_sample_rate)
     for frame in frames:
-        for packet in stream.encode(av.VideoFrame.from_ndarray(frame, format = "rgb24")):
+        for packet in stream.encode(
+            x264_frame(av, frame, reference = color, reformatter = reformatter)
+        ):
             container.mux(packet)
     for packet in stream.encode():
         container.mux(packet)
     if audio_stream is not None:
-        from diffusers.utils.export_utils import _write_audio
-        _write_audio(container, audio_stream, audio, audio_sample_rate, av)
+        write_audio(container, audio_stream, audio, audio_sample_rate, av)
 
 
 def _probe(gpu: int) -> bool:

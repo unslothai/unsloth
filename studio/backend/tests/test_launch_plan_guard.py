@@ -94,7 +94,8 @@ def _launches(plan):
 
 
 def _spilled(plan, cell):
-    if not cell["vram_gb"]:
+    # A "-cpubuild" / "-static" group is a build that cannot use its card: nothing to spill from.
+    if not cell["vram_gb"] or cell["group"].count("-") > 1:
         return False
     return plan["facts"][cell["model"]]["weight_bytes"] > cell["vram_gb"] * GIB
 
@@ -315,6 +316,10 @@ def test_hip_hc_prompt_fuse_without_rocm_torch(plan):
     }
     got = {cid: (res[cid].get("env_added") or {}).get("GGML_HIP_HC_PROMPT_FUSE") for cid in want}
     assert got == want
+    grid = {
+        cid for cid in want if "GGML_CUDA_MOE_REDUCE_COL_GRID" in (res[cid].get("env_added") or {})
+    }
+    assert grid == {"rocm-win|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_hip"}
     for cid in res:
         if "gfx1151_hip" in cid:
             assert 0 < _int(_flag(res[cid]["argv"], "-c", "--ctx-size"), 0) <= 262144, cid
