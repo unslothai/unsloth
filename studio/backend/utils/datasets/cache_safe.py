@@ -13,6 +13,22 @@ logger = logging.getLogger(__name__)
 
 _WINDOWS_SYMLINK_PRIVILEGE_ERROR = 1314
 
+# Raise this in any change that prepares the same training data into different rows. datasets hashes a map
+# function but not the helpers it imports, so it would keep serving the rows the old code prepared.
+PREPARATION_VERSION = 3
+
+
+def with_preparation_version(dataset):
+    """Every map and filter result is cached under a name derived from this key. Apply once per load."""
+    fingerprint = getattr(dataset, "_fingerprint", None)
+    if isinstance(fingerprint, str):
+        from datasets.fingerprint import Hasher
+        from utils.datasets import memory_fallback
+
+        memory_fallback.install()
+        dataset._fingerprint = Hasher.hash((fingerprint, "studio_preparation", PREPARATION_VERSION))
+    return dataset
+
 
 def _is_native_windows() -> bool:
     return os.name == "nt"
@@ -69,6 +85,10 @@ def studio_datasets_cache() -> str:
 
 def load_dataset_cache_safe(*args, **kwargs):
     """Load a dataset with narrow retries for known cache permission and JSON schema failures."""
+    return with_preparation_version(_load_dataset(*args, **kwargs))
+
+
+def _load_dataset(*args, **kwargs):
     from datasets import load_dataset
 
     # datasets is in sys.modules exactly now.
@@ -125,10 +145,19 @@ def _json_rows_rebuild(files, kwargs):
     """Rows as ``json`` parses them: one schema across rows, and date strings kept as written."""
     from functools import partial
 
-    from utils.datasets.json_rows import json_rows_dataset
+    from datasets.exceptions import DatasetGenerationError
+    from utils.datasets.json_rows import json_rows_dataset, json_rows_in_memory
+    from utils.datasets.memory_fallback import fits_in_memory, is_disk_full, is_read_only
 
     rebuild = partial(json_rows_dataset, files)
-    return _load_with_cache_retries(rebuild, (), {"cache_dir": kwargs.get("cache_dir")})
+    try:
+        return _load_with_cache_retries(rebuild, (), {"cache_dir": kwargs.get("cache_dir")})
+    except (OSError, DatasetGenerationError) as error:
+        refused = any(is_disk_full(e) or is_read_only(e) for e in (error, error.__cause__))
+        if not refused or not fits_in_memory(sum(os.path.getsize(path) for path in files)):
+            raise
+        logger.warning("Could not save prepared rows (%s); keeping them in memory", error)
+        return json_rows_in_memory(files)
 
 
 def _load_with_cache_retries(load_dataset, args, kwargs):

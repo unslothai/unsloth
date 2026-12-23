@@ -17,6 +17,7 @@ from .llama import (
     _rope_scaling_as_dict,
 )
 from .._gc_passes import collect_garbage
+from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
 from ._utils import move_to_device, per_layer_device, embedding_applies_scale
 from ._utils import refresh_moved_layer_devices
@@ -191,6 +192,7 @@ def GemmaModel_fast_forward_inference(
         DEVICE_COUNT,
         # Shape only: under FSDP2 block streaming this is still a DTensor; empty_like would copy that.
         lambda device: torch.empty(norm_weight.shape, dtype = torch.float32, device = device),
+        self.model.layers,
     )
     input_ids = input_ids[:, : self.max_seq_length]
     hidden_states = self.model.embed_tokens(input_ids)
@@ -222,6 +224,7 @@ def GemmaModel_fast_forward_inference(
     for idx, decoder_layer in enumerate(self.model.layers):
         if block_swap is not None:
             block_swap.enter(idx)
+        onloaded = onload_offloaded(decoder_layer)
         layer_device, device_index = per_layer_device(decoder_layer)
         hidden_states, position_ids = move_to_device(layer_device, hidden_states, position_ids)
         if attention_mask is not None:
@@ -251,6 +254,7 @@ def GemmaModel_fast_forward_inference(
         hidden_states = fast_geglu_inference(decoder_layer.mlp, hidden_states)
         hidden_states += residual
 
+        release_offloaded(onloaded)
         if block_swap is not None:
             block_swap.leave(idx)
         next_decoder_cache.append(present_key_value)
@@ -308,8 +312,8 @@ class GemmaFixedRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         self.base = base
         # Dynamic RoPE starts at a max of 4 * 8192 tokens and grows iteratively in increments of 8192.
         self.current_rope_size = min(4 * 8192, self.max_position_embeddings)
-        self.multi_gpu_cos_cached = [None] * DEVICE_COUNT
-        self.multi_gpu_sin_cached = [None] * DEVICE_COUNT
+        self.multi_gpu_cos_cached = [None] * (DEVICE_COUNT + 1)
+        self.multi_gpu_sin_cached = [None] * (DEVICE_COUNT + 1)
         # Built per device on first use, not for every visible GPU here.
         self._init_rope_cache_state(torch.get_default_dtype())
 
@@ -337,8 +341,8 @@ class GemmaFixedRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         # RoPE must be done in float32.
         cos = emb.cos().to(device = device, non_blocking = True)
         sin = emb.sin().to(device = device, non_blocking = True)
-        self.multi_gpu_cos_cached[device.index] = cos
-        self.multi_gpu_sin_cached[device.index] = sin
+        self.multi_gpu_cos_cached[self._rope_slot(device)] = cos
+        self.multi_gpu_sin_cached[self._rope_slot(device)] = sin
         return cos, sin
 
 
@@ -398,7 +402,9 @@ class FastGemmaModel(FastLlamaModel):
         tokenizer,
         correct_dtype = None,
     ):
-        model, tokenizer = patch_model_and_tokenizer(
+        from .fsdp2_load import patch_loaded_model
+
+        model, tokenizer = patch_loaded_model(
             model, tokenizer, downcast_rope = False, correct_dtype = correct_dtype
         )
 

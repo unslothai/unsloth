@@ -726,6 +726,9 @@ def _batchable(request: TrainingStartRequest) -> bool:
             or request.nvtx_ranges
             or request.fp8_experts_keep_sm80
         )
+        # The shared multi-LoRA trainer has no label smoothing, NEFTune or CUDA graph switch.
+        and not (request.label_smoothing_factor or request.neftune_noise_alpha)
+        and request.block_cuda_graphs == "auto"
         and not (
             request.is_dataset_image
             or request.is_dataset_audio

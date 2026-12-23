@@ -534,8 +534,22 @@ def test_a_flood_before_readiness_keeps_the_startup_head():
 
 def test_the_offload_report_covers_metal_and_env_pinned_layers():
     src = inspect.getsource(LlamaCppBackend.load_model)
-    assert "(_detected_gpus or _metal_capable_host())" in src
-    assert "_offload_counts[0] <= 0" in src
+    tree = ast.parse(textwrap.dedent(src))
+    reports = [
+        node.test
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and "_offload_counts[0] <= 0" in ast.unparse(node.test)
+    ]
+    assert reports, "load_model no longer decides whether a count of 0 GPU layers is reported"
+    for test in reports:
+        devices = [
+            {ast.unparse(value) for value in node.values}
+            for node in ast.walk(test)
+            if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or)
+        ]
+        assert any(
+            {"_detected_gpus", "_metal_capable_host()"} <= group for group in devices
+        ), devices
     start = src.index("self._offload_overridden = ")
     assignment = src[start : src.index("\n                if ", start)]
     assert "self._strip_device_extra_args(extra_args)" in assignment

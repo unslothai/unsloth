@@ -99,7 +99,7 @@ from utils.models.unsloth_mirror import unsloth_public_mirror
 from utils.utils import hf_env_offline
 from utils.datasets import format_and_template_dataset
 from utils.datasets.cells import cell_text, csv_as_text_kwargs
-from utils.datasets.chat_templates import get_training_chat_template
+from utils.datasets.chat_templates import allow_null_thinking, get_training_chat_template
 from utils.datasets.completion_masking import (
     apply_completion_masking,
     count_truncated_drops,
@@ -120,13 +120,13 @@ from utils.paths import (
     ensure_dir,
     resolve_dataset_path,
     resolve_output_dir,
-    resolve_tensorboard_dir,
 )
 from trl import SFTTrainer, SFTConfig
 
 from .resume import SessionEta
 from .grpo import (
     GRPOConfigError,
+    check_answers,
     build_prompt_dataset,
     drop_overlong_prompts,
     build_reward_functions,
@@ -135,9 +135,23 @@ from .grpo import (
     GRPO_EVAL_MAX_PROMPTS,
     total_grpo_steps,
 )
+from .preference import (
+    PreferenceConfigError,
+    build_preference_dataset,
+    is_preference_log,
+    method_label,
+    preference_config_kwargs,
+    preference_metrics_from_logs,
+    skipped_rows,
+    text_tokenizer,
+    tool_call_rendering,
+    total_preference_steps,
+)
 from .training import (
     TrainingProgress,
     _optimizer_overrides,
+    _regularization_overrides,
+    _tensorboard_overrides,
     apply_save_strategy,
     create_mlx_trainer_adapter,
     should_use_mlx_training_backend,
@@ -703,6 +717,28 @@ def _load_adapter_aware_tokenizer(lookup_name, hf_token, **kwargs):
         kwargs.pop("revision", None)
         kwargs.pop("subfolder", None)
         return _load_root_or_compat_tokenizer(base, hf_token, **kwargs)
+
+
+def _preference_trainer_classes(method: str):
+    """(Config, Trainer) for DPO / ORPO / KTO, Unsloth-patched on import. TRL 0.29+ keeps ORPO (and from
+    some versions KTO) only under trl.experimental."""
+    names = {
+        "dpo": ("DPOConfig", "DPOTrainer"),
+        "orpo": ("ORPOConfig", "ORPOTrainer"),
+        "kto": ("KTOConfig", "KTOTrainer"),
+    }
+    if method not in names:
+        raise ValueError(f"Unknown preference method {method!r}.")
+    config_name, trainer_name = names[method]
+    import importlib
+
+    for module_name in ("trl", f"trl.experimental.{method}"):
+        try:
+            module = importlib.import_module(module_name)
+            return getattr(module, config_name), getattr(module, trainer_name)
+        except (ImportError, AttributeError):
+            continue
+    raise ImportError(f"The installed TRL has no {trainer_name}.")
 
 
 class UnslothTrainer:
@@ -1438,6 +1474,9 @@ class UnslothTrainer:
 
                 num_tokens = getattr(state, "num_input_tokens_seen", None)
                 rl_metrics = merged_rl_metrics(logs)
+                if is_preference_log(logs):
+                    # DPO / ORPO / KTO log rewards/chosen and friends, not GRPO's reward.
+                    rl_metrics = preference_metrics_from_logs(logs)
 
                 trainer_ref._update_progress(
                     step = current_step,
@@ -1562,10 +1601,7 @@ class UnslothTrainer:
             "disable_tqdm": _hf_stdout_progress_disabled(),
         }
 
-        if training_args.get("enable_tensorboard", False):
-            config["logging_dir"] = str(
-                resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
-            )
+        config.update(_tensorboard_overrides(training_args))
 
         # transformers 5.2+ has no warmup_ratio and reads warmup_steps < 1 as a ratio; 5.x reads a ratio of
         # 1.0 as one step, so full warmup is sent just under 1.
@@ -1587,6 +1623,7 @@ class UnslothTrainer:
             config, training_args.get("save_steps", 0), training_args.get("save_total_limit", 2)
         )
         config.update(_optimizer_overrides(training_args))
+        config.update(_regularization_overrides(training_args))
         if extra_args:
             config.update(extra_args)
 
@@ -1902,6 +1939,14 @@ class UnslothTrainer:
                         return False
 
             device_map = get_device_map(gpu_ids)
+            if (
+                device_map == "sequential"
+                and not self._offload_layers
+                and torch.cuda.is_available()
+                and torch.cuda.device_count() == 1
+            ):
+                # Same placement on one card, but a named "sequential" stops Core keeping Gemma 3n / 4 E's per-layer table in host RAM when the card is full.
+                device_map = "unsloth"
             logger.info(
                 f"Using device_map='{device_map}' ({get_visible_gpu_count()} GPU(s) visible)"
             )
@@ -3788,6 +3833,7 @@ class UnslothTrainer:
         max_train_rows_seed: int = 3407,
         prefer_native_alpaca: bool = False,
         grpo: Optional[dict] = None,
+        preference: Optional[dict] = None,
     ) -> Optional[tuple]:
         """hf_token must reach every load_dataset call; otherwise gated datasets read the ambient
         HF_TOKEN."""
@@ -4367,6 +4413,8 @@ class UnslothTrainer:
                     and not has_separate_eval_source
                     and not dataset_streaming,
                 )
+            if preference is not None:
+                return self._prepare_preference_dataset(dataset, preference)
 
             if raw_text_mode:
                 # Name the env var: a stale world size from mpirun/HPC images is otherwise invisible.
@@ -4951,12 +4999,16 @@ class UnslothTrainer:
         self,
         dataset: Dataset | dict,
         grpo: dict | None = None,
+        preference: dict | None = None,
         **training_args,
     ):
         """Streaming datasets always arrive wrapped in the dict, never as a bare IterableDataset.
-        A GRPO run (grpo settings set) trains through _train_grpo instead."""
+        A GRPO run (grpo settings set) trains through _train_grpo, a DPO / ORPO / KTO run
+        (preference settings set) through _train_preference."""
         if grpo is not None:
             return self._train_grpo(dataset, grpo = grpo, **training_args)
+        if preference is not None:
+            return self._train_preference(dataset, preference = preference, **training_args)
         try:
             # On spawn, compiled-cache dirs go on sys.path/PYTHONPATH before dataset.map() so workers can import.
             if sys.platform in ("win32", "darwin"):
@@ -4999,6 +5051,11 @@ class UnslothTrainer:
                         **eval_args,
                     },
                 )
+                if config.pop("label_smoothing_factor", None):
+                    # The smoother pops labels, which the forward needs for the depth decoder loss.
+                    logger.warning(
+                        "CSM: label smoothing does not apply to its two-part loss; ignored\n"
+                    )
                 trainer_kwargs = {
                     "model": self.model,
                     "train_dataset": dataset,
@@ -5112,6 +5169,8 @@ class UnslothTrainer:
                         decoder_start_token_id = getattr(
                             self.model.config, "decoder_start_token_id", None
                         ),
+                        decoder_inputs_from_labels = bool(config.get("label_smoothing_factor")),
+                        pad_token_id = getattr(self.model.config, "pad_token_id", None),
                     ),
                     "processing_class": self.tokenizer.feature_extractor,
                     "args": build_training_args(Seq2SeqTrainingArguments, **config),
@@ -5402,10 +5461,7 @@ class UnslothTrainer:
             }
             if training_args.get("loraplus_lr_ratio") is not None:
                 config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
-            if training_args.get("enable_tensorboard", False):
-                config_args["logging_dir"] = str(
-                    resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
-                )
+            config_args.update(_tensorboard_overrides(training_args))
             logger.info(
                 f"[DEBUG] dataset_num_proc={config_args['dataset_num_proc']} (is_audio={self.is_audio}, is_audio_vlm={self.is_audio_vlm}, _cuda_audio_used={self._cuda_audio_used})"
             )
@@ -5525,6 +5581,7 @@ class UnslothTrainer:
                     )
 
             config_args.update(_optimizer_overrides(training_args))
+            config_args.update(_regularization_overrides(training_args))
 
             # Audio codec overrides - BiCodec/DAC use the text SFTTrainer path
             if self._audio_type == "bicodec":
@@ -5656,6 +5713,10 @@ class UnslothTrainer:
                     DiffusionConfig = require_diffusion_api("DiffusionConfig")
                     fields = getattr(DiffusionConfig, "__dataclass_fields__", {})
                     diffusion_args = {k: v for k, v in config_args.items() if k in fields}
+                    if diffusion_args.pop("label_smoothing_factor", None):
+                        logger.warning(
+                            "Text-diffusion model: label smoothing does not apply; ignored\n"
+                        )
                     if (
                         "max_seq_length" in config_args
                         and "max_seq_length" not in fields
@@ -5981,15 +6042,25 @@ class UnslothTrainer:
                 system_prompt = grpo.get("system_prompt"),
                 rewards = grpo.get("rewards") or [],
             )
+            missing = check_answers(
+                dataset, mapped, prompt_col, answer_col, grpo.get("rewards") or []
+            )
         except GRPOConfigError as exc:
             self._update_progress(error = str(exc))
             return None
+        if missing:
+            self._record_warning(missing)
         if self.should_stop:
             return None
+        skipped = len(dataset) - len(mapped)
+        if skipped:
+            self._record_warning(
+                f"Skipped {skipped:,} of {len(dataset):,} rows: the prompt is empty."
+            )
         eval_mapped = None
         if eval_dataset is not None:
             try:
-                eval_mapped, _, _ = build_prompt_dataset(
+                eval_mapped, _, eval_answer_col = build_prompt_dataset(
                     eval_dataset,
                     prompt_column = prompt_col,
                     # answer_col == prompt_col means the answer is the last assistant turn, not a column.
@@ -5997,6 +6068,22 @@ class UnslothTrainer:
                     system_prompt = grpo.get("system_prompt"),
                     rewards = grpo.get("rewards") or [],
                 )
+                skipped = len(eval_dataset) - len(eval_mapped)
+                if skipped:
+                    self._record_warning(
+                        f"Skipped {skipped:,} of {len(eval_dataset):,} eval rows: the prompt is empty."
+                    )
+                # Such rows only lower the eval score, so an eval split warns and stays.
+                missing = check_answers(
+                    eval_dataset,
+                    eval_mapped,
+                    prompt_col,
+                    eval_answer_col,
+                    grpo.get("rewards") or [],
+                    most = 1,
+                )
+                if missing:
+                    self._record_warning(f"Eval dataset: {missing}")
             except GRPOConfigError as exc:
                 self._record_warning(
                     f"The eval dataset cannot be used for GRPO, so this run has no evaluation: {exc}"
@@ -6012,7 +6099,8 @@ class UnslothTrainer:
             )
             eval_mapped = eval_mapped.select(range(GRPO_EVAL_MAX_PROMPTS))
         n = len(mapped)
-        detail = f"prompt column '{prompt_col}'" + (
+        prompt_label = " + ".join(prompt_col) if isinstance(prompt_col, tuple) else prompt_col
+        detail = f"prompt column '{prompt_label}'" + (
             f", answer column '{answer_col}'" if answer_col else ", no answer column"
         )
         if eval_mapped is not None:
@@ -6059,6 +6147,7 @@ class UnslothTrainer:
                 raise ValueError(
                     "GRPO renders prompts with the model's chat template, and this tokenizer has none."
                 )
+            allow_null_thinking(self.tokenizer)
             reward_funcs, reward_weights = build_reward_functions(grpo.get("rewards") or [])
             config_args = {
                 "per_device_train_batch_size": self.batch_size,
@@ -6080,10 +6169,7 @@ class UnslothTrainer:
             }
             if training_args.get("loraplus_lr_ratio") is not None:
                 config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
-            if training_args.get("enable_tensorboard", False):
-                config_args["logging_dir"] = str(
-                    resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
-                )
+            config_args.update(_tensorboard_overrides(training_args))
             if training_args.get("warmup_ratio") is not None:
                 config_args["warmup_ratio"] = training_args["warmup_ratio"]
             elif training_args.get("warmup_steps") is not None:
@@ -6100,83 +6186,252 @@ class UnslothTrainer:
                 config_args["max_steps"] = max_steps
             self._apply_muon_ddp_optim_args(config_args)
             logger.info(f"GRPO configuration: {config_args}\n")
-            train_dataset, dropped = drop_overlong_prompts(
-                train_dataset, self.tokenizer, config_args["max_prompt_length"]
-            )
-            if dropped:
-                message = (
-                    f"Dropped {dropped:,} prompts over max_prompt_length "
-                    f"({config_args['max_prompt_length']} tokens); {len(train_dataset):,} remain"
+            with tool_call_rendering(
+                self.tokenizer, train_dataset, training_args.get("eval_dataset")
+            ):
+                train_dataset, dropped = drop_overlong_prompts(
+                    train_dataset, self.tokenizer, config_args["max_prompt_length"]
                 )
-                logger.info(message + "\n")
-                self._update_progress(status_message = message)
-
-            eval_dataset = None
-            eval_steps = training_args.get("eval_steps", 0)
-            if training_args.get("eval_dataset") is not None and evaluation_enabled(eval_steps):
-                eval_source = training_args["eval_dataset"]
-                if len(eval_source):
-                    try:
-                        eval_dataset, eval_dropped = drop_overlong_prompts(
-                            eval_source, self.tokenizer, config_args["max_prompt_length"]
-                        )
-                    except GRPOConfigError:
-                        eval_dataset, eval_dropped = None, len(eval_source)
-                    if eval_dropped:
-                        logger.info(
-                            f"Dropped {eval_dropped:,} eval prompts over max_prompt_length\n"
-                        )
-                if eval_dataset is None:
-                    self._record_warning(
-                        "Every GRPO eval prompt is empty or longer than max_prompt_length, so this run "
-                        "has no evaluation."
+                if dropped:
+                    message = (
+                        f"Dropped {dropped:,} prompts over max_prompt_length "
+                        f"({config_args['max_prompt_length']} tokens); {len(train_dataset):,} remain"
                     )
-            if eval_dataset is not None:
-                # One eval batch generates as many completions as one training generation round
-                # (batch_size * gradient_accumulation_steps, whole num_generations groups by validation).
-                config_args["eval_strategy"] = "steps"
-                config_args["eval_steps"] = float(eval_steps)
-                config_args["per_device_eval_batch_size"] = max(
-                    config_args["num_generations"],
-                    self.batch_size * self.gradient_accumulation_steps,
-                )
-                logger.info(
-                    f"GRPO evaluation enabled: eval_steps={eval_steps}, {len(eval_dataset):,} eval prompts\n"
-                )
+                    logger.info(message + "\n")
+                    self._update_progress(status_message = message)
 
-            self.trainer = GRPOTrainer(
-                model = self.model,
-                processing_class = self.tokenizer,
-                reward_funcs = reward_funcs,
-                args = build_training_args(GRPOConfig, **config_args),
-                train_dataset = train_dataset,
-                eval_dataset = eval_dataset,
+                eval_dataset = None
+                eval_steps = training_args.get("eval_steps", 0)
+                if training_args.get("eval_dataset") is not None and evaluation_enabled(eval_steps):
+                    eval_source = training_args["eval_dataset"]
+                    if len(eval_source):
+                        try:
+                            eval_dataset, eval_dropped = drop_overlong_prompts(
+                                eval_source, self.tokenizer, config_args["max_prompt_length"]
+                            )
+                        except GRPOConfigError:
+                            eval_dataset, eval_dropped = None, len(eval_source)
+                        if eval_dropped:
+                            logger.info(
+                                f"Dropped {eval_dropped:,} eval prompts over max_prompt_length\n"
+                            )
+                    if eval_dataset is None:
+                        self._record_warning(
+                            "Every GRPO eval prompt is empty or longer than max_prompt_length, so this run "
+                            "has no evaluation."
+                        )
+                if eval_dataset is not None:
+                    # One eval batch generates as many completions as one training generation round
+                    # (batch_size * gradient_accumulation_steps, whole num_generations groups by validation).
+                    config_args["eval_strategy"] = "steps"
+                    config_args["eval_steps"] = float(eval_steps)
+                    config_args["per_device_eval_batch_size"] = max(
+                        config_args["num_generations"],
+                        self.batch_size * self.gradient_accumulation_steps,
+                    )
+                    logger.info(
+                        f"GRPO evaluation enabled: eval_steps={eval_steps}, {len(eval_dataset):,} eval prompts\n"
+                    )
+
+                self.trainer = GRPOTrainer(
+                    model = self.model,
+                    processing_class = self.tokenizer,
+                    reward_funcs = reward_funcs,
+                    args = build_training_args(GRPOConfig, **config_args),
+                    train_dataset = train_dataset,
+                    eval_dataset = eval_dataset,
+                )
+                self.trainer.add_callback(self._create_progress_callback())
+                _drop_hf_stdout_callbacks(self.trainer)
+
+                # Unsloth may raise the batch size, so count steps from the trainer's effective args.
+                run_args = self.trainer.args
+                total_steps = total_grpo_steps(
+                    len(train_dataset),
+                    run_args.num_generations,
+                    run_args.per_device_train_batch_size,
+                    run_args.gradient_accumulation_steps,
+                    training_args.get("num_epochs", 1),
+                    max_steps,
+                )
+                self._update_progress(
+                    total_steps = total_steps, status_message = "Starting GRPO training..."
+                )
+                logger.info("Starting GRPO training...\n")
+                self.trainer.train(
+                    resume_from_checkpoint = checked_resume_checkpoint(
+                        training_args.get("resume_from_checkpoint")
+                    )
+                )
+            self._finalize_training(output_dir, "GRPO")
+        except Exception as e:
+            import traceback
+
+            logger.error(f"GRPO training error: {e}")
+            logger.error(f"Full traceback:\n{traceback.format_exc()}")
+            self._update_progress(is_training = False, error = str(e))
+        finally:
+            self.is_training = False
+
+    def _prepare_preference_dataset(self, dataset, preference: dict) -> Optional[tuple]:
+        """DPO / ORPO rows (prompt, chosen, rejected) or KTO rows (prompt, completion, label) as chat
+        messages, which TRL renders with the chat template; no eval split."""
+        _raise_if_empty_train_split(dataset, "")
+        method = preference.get("method")
+        label = method_label(method)
+        if detect_streaming_dataset(dataset):
+            raise ValueError(
+                f"{label} needs the whole preference dataset; turn off dataset streaming."
             )
+        try:
+            mapped, columns = build_preference_dataset(dataset, method, preference)
+        except PreferenceConfigError as exc:
+            self._update_progress(error = str(exc))
+            return None
+        if self.should_stop:
+            return None
+        skipped = skipped_rows(dataset, mapped, method, columns)
+        if skipped:
+            self._record_warning(
+                f"Skipped {skipped:,} of {len(dataset):,} rows: the prompt or a response is empty."
+            )
+        n = len(mapped)
+        detail = ", ".join(f"{role} column '{col}'" for role, col in columns.items() if col)
+        logger.info(f"{label} dataset ready: {n:,} rows ({detail})\n")
+        self._update_progress(status_message = f"Dataset ready ({n:,} rows, {detail})")
+        return (
+            {
+                "dataset": mapped,
+                "detected_format": f"{method}_preference",
+                "final_format": f"{method}_preference",
+                "success": True,
+            },
+            None,
+        )
+
+    def _train_preference(self, dataset: Dataset | dict, preference: dict, **training_args):
+        """DPO / ORPO / KTO on the prepared LoRA model with Unsloth's patched TRL trainers. ref_model stays
+        None, so DPO and KTO score the reference with the adapter turned off (no second model copy)."""
+        method = preference.get("method")
+        label = method_label(method)
+        try:
+            import dataclasses
+
+            from unsloth.optimizers.muon import build_training_args
+
+            config_cls, trainer_cls = _preference_trainer_classes(method)
+            self.batch_size = training_args.get("batch_size", 2)
+            self.max_seq_length = training_args.get("max_seq_length", 2048)
+            self.gradient_accumulation_steps = training_args.get("gradient_accumulation_steps", 4)
+            self.training_start_time = time.time()
+            self._update_progress(is_training = True, error = None)
+            if (
+                training_args.get("enable_wandb", False)
+                and training_args.get("wandb_token")
+                and _parallel_launch.is_main_rank()
+            ):
+                os.environ["WANDB_API_KEY"] = training_args["wandb_token"]
+                import wandb
+                wandb.init(project = training_args.get("wandb_project", "unsloth-training"))
+
+            output_dir = training_args.get("output_dir")
+            train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset
+            # The same template the SFT path renders chat rows with; TRL applies it to each row.
+            self.tokenizer = get_training_chat_template(
+                self.tokenizer, self.model_name, "chatml_messages"
+            )
+            if not getattr(self.tokenizer, "chat_template", None):
+                raise ValueError(
+                    f"{label} renders the pairs with the model's chat template, and this tokenizer has none."
+                )
+            allow_null_thinking(self.tokenizer)
+            if getattr(self.tokenizer, "pad_token", None) is None and getattr(
+                self.tokenizer, "eos_token", None
+            ):
+                self.tokenizer.pad_token = self.tokenizer.eos_token
+            config_fields = (
+                {f.name for f in dataclasses.fields(config_cls)}
+                if dataclasses.is_dataclass(config_cls)
+                else set()
+            )
+            config_args = {
+                "per_device_train_batch_size": self.batch_size,
+                "gradient_accumulation_steps": self.gradient_accumulation_steps,
+                "num_train_epochs": training_args.get("num_epochs", 1),
+                "learning_rate": training_args.get("learning_rate", 5e-6),
+                "fp16": not is_bfloat16_supported(),
+                "bf16": is_bfloat16_supported(),
+                "logging_steps": 1,
+                "weight_decay": training_args.get("weight_decay", 0.0),
+                "seed": training_args.get("random_seed", 3407),
+                "output_dir": output_dir,
+                "report_to": _build_report_targets(training_args),
+                "disable_tqdm": _hf_stdout_progress_disabled(),
+                "optim": training_args.get("optim", "adamw_8bit"),
+                "lr_scheduler_type": training_args.get("lr_scheduler_type", "linear"),
+                **preference_config_kwargs(method, preference, self.max_seq_length, config_fields),
+            }
+            if training_args.get("loraplus_lr_ratio") is not None:
+                config_args["loraplus_lr_ratio"] = float(training_args["loraplus_lr_ratio"])
+            config_args.update(_tensorboard_overrides(training_args))
+            if training_args.get("warmup_ratio") is not None:
+                config_args["warmup_ratio"] = training_args["warmup_ratio"]
+            elif training_args.get("warmup_steps") is not None:
+                config_args["warmup_steps"] = training_args["warmup_steps"]
+            apply_save_strategy(
+                config_args,
+                training_args.get("save_steps", 0),
+                training_args.get("save_total_limit", 2),
+            )
+            config_args.update(_optimizer_overrides(training_args))
+            max_steps = int(training_args.get("max_steps") or 0)
+            if max_steps > 0:
+                del config_args["num_train_epochs"]
+                config_args["max_steps"] = max_steps
+            self._apply_muon_ddp_optim_args(config_args)
+            logger.info(f"{label} configuration: {config_args}\n")
+
+            # TRL's KTO tokenizes with positional text, which a vision model's processor reads as images.
+            tokenizer = text_tokenizer(self.tokenizer) if method == "kto" else self.tokenizer
+            trainer_kwargs = {
+                "model": self.model,
+                "args": build_training_args(config_cls, **config_args),
+                "train_dataset": train_dataset,
+                "processing_class": tokenizer,
+            }
+            if method in ("dpo", "kto"):
+                # None = the LoRA base with the adapter disabled is the reference.
+                trainer_kwargs["ref_model"] = None
+            with tool_call_rendering(tokenizer, train_dataset):
+                self.trainer = trainer_cls(**trainer_kwargs)
+            if tokenizer is not self.tokenizer:
+                self.trainer.processing_class = (
+                    self.tokenizer
+                )  # checkpoints keep the processor files
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)
 
-            total_steps = total_grpo_steps(
+            total_steps = total_preference_steps(
                 len(train_dataset),
-                config_args["num_generations"],
                 self.batch_size,
                 self.gradient_accumulation_steps,
                 training_args.get("num_epochs", 1),
                 max_steps,
             )
             self._update_progress(
-                total_steps = total_steps, status_message = "Starting GRPO training..."
+                total_steps = total_steps, status_message = f"Starting {label} training..."
             )
-            logger.info("Starting GRPO training...\n")
+            logger.info(f"Starting {label} training...\n")
             self.trainer.train(
                 resume_from_checkpoint = checked_resume_checkpoint(
                     training_args.get("resume_from_checkpoint")
                 )
             )
-            self._finalize_training(output_dir, "GRPO")
+            self._finalize_training(output_dir, label)
         except Exception as e:
             import traceback
 
-            logger.error(f"GRPO training error: {e}")
+            logger.error(f"{label} training error: {e}")
             logger.error(f"Full traceback:\n{traceback.format_exc()}")
             self._update_progress(is_training = False, error = str(e))
         finally:

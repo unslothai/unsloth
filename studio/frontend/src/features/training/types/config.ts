@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { GrpoConfig } from "@/config/training";
+import type { GrpoConfig, PreferenceConfig } from "@/config/training";
 import type { ModelInventoryFormat } from "@/features/hub";
 import type {
   DatasetFormat,
@@ -147,6 +147,7 @@ export interface TrainingConfigState {
   drafterLearningRate: number | null;
   drafterDraftSteps: number;
   grpo: GrpoConfig;
+  preference: PreferenceConfig;
   /** Last /api/train/drafter-capability answer (its `model_name` says which model it is for). */
   drafterCapability: DrafterCapability | null;
   packing: boolean;
@@ -316,6 +317,7 @@ export interface TrainingConfigActions {
   setDrafterLearningRate: (value: number | null) => void;
   setDrafterDraftSteps: (value: number) => void;
   setGrpo: (patch: Partial<GrpoConfig>) => void;
+  setPreference: (patch: Partial<PreferenceConfig>) => void;
   setDrafterCapability: (value: DrafterCapability | null) => void;
   setPacking: (value: boolean) => void;
   setTrainOnCompletions: (value: boolean) => void;

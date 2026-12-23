@@ -370,6 +370,10 @@ def torch_compile_runtime_available() -> bool:
     """Triton has no Windows wheel; TORCHDYNAMO_DISABLE is honored on every platform."""
     if os.environ.get("TORCHDYNAMO_DISABLE", "").strip() not in ("", "0"):
         return False
+    from .._triton_guard import triton_off_reason
+
+    if triton_off_reason() is not None:
+        return False
     if sys.platform != "win32":
         return True
     try:
@@ -478,6 +482,26 @@ def unset_speed_on_rocm(
     ):
         return SPEED_EAGER
     return effective_speed
+
+
+FP16_CARD_AUTO_EAGER_ENV = "UNSLOTH_DIFFUSION_FP16_CARD_AUTO_EAGER"
+
+
+def unset_speed_on_fp16_card(
+    speed_mode: Optional[str], effective_speed: str, *, deferred: bool, reason: Optional[str]
+) -> str:
+    """Unset `off` with no deferred compile becomes `eager` for the int8 loads measured to gain by it
+    (``reason``: ``diffusion_transformer_quant.turing_int8_auto_eager_reason``)."""
+    if speed_mode is not None or effective_speed != SPEED_OFF or deferred or reason is None:
+        return effective_speed
+    if (os.environ.get(FP16_CARD_AUTO_EAGER_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return effective_speed
+    return SPEED_EAGER
 
 
 def family_compiles_regionally(family: Any) -> bool:
@@ -639,6 +663,8 @@ def apply_speed_optims(
                 rocm_miopen_db.uninstall(pipe)
             else:
                 rocm_miopen_db.install_for_pipe(pipe, getattr(target, "device", None), logger)
+            # Windows: the first conv's MIOpen library load runs on a background thread during the load
+            rocm_miopen_db.start_conv_warmup(getattr(target, "device", None), logger)
         except Exception as exc:  # noqa: BLE001 - keep MIOpen's own solver pick
             _warn(logger, "rocm miopen db", exc)
     # TF32 (max) and cudnn.benchmark (any non-off CUDA load) are process-global; the caller restores them so a later
@@ -2058,12 +2084,13 @@ def _rocm_fused_vae_planned(pipe: Any) -> bool:
 
 def _vae_decode_compile_allowed(pipe: Any, speed_mode: str) -> bool:
     """U-Nets always; DiTs only in max mode or when the env forces it; never for a VAE with an attention head wider
-    than 256 on Windows ROCm, where compiled decode skips the routing that keeps it off the broken fused kernels."""
+    than 256 where ROCm computes it wrong: compiled decode skips the routing that keeps it off those fused kernels."""
     if _fused_vae_planned(pipe) or _rocm_fused_vae_planned(pipe):
         return False
-    from .diffusion_vae_attn_chunked import vae_has_untrusted_head, windows_rocm
+    from .diffusion_vae_attn_chunked import rocm_wide_heads_untrusted, vae_has_untrusted_head
 
-    if windows_rocm() and vae_has_untrusted_head(getattr(pipe, "vae", None)):
+    vae = getattr(pipe, "vae", None)
+    if rocm_wide_heads_untrusted(getattr(vae, "device", None)) and vae_has_untrusted_head(vae):
         return False
     if _denoiser_unet(pipe) is not None:
         return True

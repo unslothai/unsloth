@@ -88,6 +88,7 @@ export interface CachedModelRepo {
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
+  audio_workflows?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -127,6 +128,7 @@ export interface LocalModelInfo {
   pipeline_tag?: string | null;
   task?: string | null;
   audio_type?: string | null;
+  audio_workflows?: string[] | null;
   tags?: string[];
   library_name?: string | null;
   quant_method?: string | null;
@@ -314,6 +316,21 @@ export async function listCachedGguf(
   return (await fetchCachedGgufInventory(hfToken)).cached;
 }
 
+export interface CachedLoraAdapter {
+  repo_id: string;
+  filename: string;
+  /** Path on the server, as llama-server's --lora takes it. */
+  path: string;
+}
+
+export async function listCachedLoraAdapters(): Promise<CachedLoraAdapter[]> {
+  const response = await withHubTimeout(INVENTORY_TIMEOUT_MS, (signal) =>
+    authFetch("/api/hub/cached-lora-adapters", { signal }),
+  );
+  return (await parseJsonOrThrow<{ adapters: CachedLoraAdapter[] }>(response))
+    .adapters;
+}
+
 export async function fetchCachedModelsInventory(
   hfToken?: string | null,
 ): Promise<CachedInventoryResponse<CachedModelRepo>> {
@@ -373,6 +390,13 @@ export interface CompanionAssetInfo {
   needed_by: string[];
 }
 
+export interface CachedCopyInfo {
+  repo_id: string;
+  size_bytes: number;
+  cache_path?: string | null;
+  cache_ref?: string | null;
+}
+
 export interface DeleteImpact {
   cache_path?: string | null;
   repo_id: string;
@@ -381,6 +405,8 @@ export interface DeleteImpact {
   retained_companions: CompanionAssetInfo[];
   freeable_companions: CompanionAssetInfo[];
   blocked_by: string[];
+  /** Installed copies that must go with this one, in the order the server deletes them. */
+  delete_with?: CachedCopyInfo[];
 }
 
 /** return the delete preview or `null` so confirmation still opens when unavailable. */
@@ -407,19 +433,13 @@ export async function fetchDeleteImpact(
   }
 }
 
-export interface OrphanCompanion {
-  repo_id: string;
-  size_bytes: number;
-  cache_path?: string | null;
-}
-
 export async function fetchOrphanCompanions(): Promise<{
-  companions: OrphanCompanion[];
+  companions: CachedCopyInfo[];
   total_bytes: number;
 }> {
   const response = await authFetch("/api/hub/orphan-companions");
   return await parseJsonOrThrow<{
-    companions: OrphanCompanion[];
+    companions: CachedCopyInfo[];
     total_bytes: number;
   }>(response);
 }
@@ -430,8 +450,9 @@ export async function deleteCachedModel(
   hfToken?: string | null,
   cachePath?: string | null,
   onlyIfOrphan?: boolean,
+  together: CachedCopyInfo[] = [],
 ): Promise<void> {
-  const payload: Record<string, string | boolean> = { repo_id: repoId };
+  const payload: Record<string, unknown> = { repo_id: repoId };
   if (variant) {
     payload.variant = variant;
   }
@@ -441,6 +462,12 @@ export async function deleteCachedModel(
   // The server re-checks the orphan condition before unlinking and 409s if it changed.
   if (onlyIfOrphan) {
     payload.only_if_orphan = true;
+  }
+  if (together.length > 0) {
+    payload.delete_with = together.map((copy) => ({
+      repo_id: copy.repo_id,
+      cache_path: copy.cache_ref ?? copy.cache_path,
+    }));
   }
   const response = await authFetch("/api/hub/delete-cached", {
     method: "DELETE",
@@ -452,8 +479,17 @@ export async function deleteCachedModel(
     discardDeletedModelInventoryHints(repoId, variant);
     bumpInventoryVersion();
     notifyModelDeleted(repoId);
+    for (const copy of together) {
+      discardDeletedModelInventoryHints(copy.repo_id);
+      notifyModelDeleted(copy.repo_id);
+    }
+  } catch (error) {
+    // A group delete that stops midway has already removed some copies.
+    if (together.length > 0) bumpInventoryVersion();
+    throw error;
   } finally {
     invalidateGgufVariantsCache(repoId);
+    for (const copy of together) invalidateGgufVariantsCache(copy.repo_id);
   }
 }
 
@@ -588,6 +624,16 @@ function ggufVariantsTtlMs(
   return GGUF_VARIANTS_TTL_MS;
 }
 
+function ggufVariantsCacheKey(
+  repoId: string,
+  hfToken: string | undefined,
+  mode: "offline" | "local" | "remote",
+  localPath: string | null,
+  includeCacheLocations: boolean,
+): string {
+  return `${repoId}::${fingerprintToken(hfToken)}::${mode}::${localPathCacheKey(localPath)}::${includeCacheLocations}`;
+}
+
 export async function listGgufVariants(
   repoId: string,
   hfToken?: string,
@@ -603,9 +649,13 @@ export async function listGgufVariants(
   const localPath = options?.localPath?.trim() || null;
   const preferLocalCache = !!options?.preferLocalCache || offline;
   const signal = options?.signal;
-  const key = `${repoId}::${fingerprintToken(hfToken)}::${
-    offline ? "offline" : preferLocalCache ? "local" : "remote"
-  }::${localPathCacheKey(localPath)}::${!!options?.includeCacheLocations}`;
+  const key = ggufVariantsCacheKey(
+    repoId,
+    hfToken,
+    offline ? "offline" : preferLocalCache ? "local" : "remote",
+    localPath,
+    !!options?.includeCacheLocations,
+  );
   const now = Date.now();
   const hit = ggufVariantsCache.get(key);
   if (hit && now < hit.expiresAt) {
@@ -658,6 +708,45 @@ export async function listGgufVariants(
     }
   });
   return withAbort(promise, signal);
+}
+
+/** Reads the on-disk listings of many models in one request; null where a model has no answer.
+ *  Older cached listings are dropped, so a single listing asked for afterwards reads the disk too. */
+export async function listLocalGgufVariants(
+  targets: { id: string; localPath: string | null }[],
+  hfToken?: string,
+): Promise<(GgufVariantsResponse | null)[]> {
+  for (const { id, localPath } of targets) {
+    ggufVariantsCache.delete(
+      ggufVariantsCacheKey(id, hfToken, "offline", localPath, true),
+    );
+  }
+  const results = await withHubTimeout(
+    GGUF_VARIANTS_TIMEOUT_MS,
+    async (signal) => {
+      const response = await authFetch("/api/hub/gguf-variants/local", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...hubTokenHeader(hfToken),
+        },
+        body: JSON.stringify({
+          targets: targets.map(({ id, localPath }) => ({
+            repo_id: id,
+            local_path: localPath,
+          })),
+        }),
+        signal,
+      });
+      return parseJsonOrThrow<{ results: (GgufVariantsResponse | null)[] }>(
+        response,
+      );
+    },
+  ).then(
+    (answer) => answer.results,
+    () => [],
+  );
+  return targets.map((_, i) => results[i] ?? null);
 }
 
 /** Whether a downloaded whole checkpoint (no variants) has newer weights on the Hub. */

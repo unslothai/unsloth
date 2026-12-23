@@ -398,6 +398,19 @@ def test_native_batch_persists_per_image_seed(monkeypatch):
     assert [r["seed"] for r in records] == [4242, 4243, 4244]
 
 
+def test_batch_seeds_fit_the_gallery_recipe(client, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_OPENAI_IMAGE_SEED_CHECK", raising = False)
+    request = {"prompt": "a fox", "size": "256x256", "seed": 2**53 - 2, "n": 3}
+    resp = _post(client, request)
+    assert resp.status_code == 400
+    assert resp.json()["error"]["param"] == "seed"
+    assert not client.backend.calls
+    assert _post(client, {**request, "n": 2}).status_code == 200
+    assert _post(client, {**request, "seed": -1}).status_code == 200
+    monkeypatch.setenv("UNSLOTH_OPENAI_IMAGE_SEED_CHECK", "0")
+    assert _post(client, request).status_code == 200
+
+
 def test_null_fields_coalesce_to_defaults(client):
     resp = _post(client, {"prompt": "p", "n": None, "size": None, "response_format": None})
     assert resp.status_code == 200

@@ -30,9 +30,11 @@ from utils.wheel_utils import (
     install_wheel,
     mslk_wheel_url,
     package_installs_offline_env,
+    pinned_source_build_supported,
     probe_torch_wheel_env,
     redact_url_credentials,
     url_exists,
+    xformers_requires_mslk,
     xformers_wheel_url,
 )
 
@@ -579,22 +581,7 @@ def _uninstall(distribution: str, run: Callable[..., subprocess.CompletedProcess
     return run(cmd, stdout = subprocess.DEVNULL, stderr = subprocess.DEVNULL).returncode == 0
 
 
-def _xformers_requires_mslk() -> bool:
-    """Whether the installed xformers declares mslk, which a --no-deps install leaves out."""
-    try:
-        declared = importlib.metadata.requires("xformers") or []
-    except Exception:
-        return False
-    for line in declared:
-        requirement, _, marker = line.partition(";")
-        if "extra" in marker:
-            continue
-        head = requirement.strip()
-        for stop in "<>=!~[( ":
-            head = head.split(stop, 1)[0]
-        if head.lower() == "mslk":
-            return True
-    return False
+_xformers_requires_mslk = xformers_requires_mslk
 
 
 def _install_mslk(
@@ -688,6 +675,19 @@ def install_kernel(
     torch_desc = f"torch {env.get('torch_version')}" if env else "this environment"
     # Only a 404 proves nothing is published; an unreachable check falls through to the install.
     if url is None or exists(url) is False:
+        source_built = (
+            name == "mamba_ssm"
+            and env
+            and env.get("hip_version")
+            and str(env.get("platform_tag") or "").startswith("linux")
+            and pinned_source_build_supported(env)
+        )
+        if source_built:
+            return skip(
+                f"Unsloth: no prebuilt mamba_ssm for {torch_desc}. Nemotron-H, Falcon-H1 and "
+                "Granite-4.0-H get it on first load (a source build with hipcc from the ROCm HIP "
+                "SDK, else its Triton-only wheel); other models use the torch fallback."
+            )
         return skip(f"Unsloth: no prebuilt {name} for {torch_desc}; using the torch fallback.")
     # mamba_ssm imports triton at load; on Windows that is triton-windows, which its metadata cannot name.
     if name == "mamba_ssm" and sys.platform == "win32" and not _loads("import triton", run):

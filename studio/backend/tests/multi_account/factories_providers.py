@@ -498,6 +498,9 @@ FACTORIES = {
         reason = _SPEECH_MODELS_REASON,
     ),
     "routes.providers:GET:/{provider_id}/voices": Factory("prov-provider", fragment = '"id":"alloy"'),
+    "routes.openai_codex_auth:GET:/{provider_id}/codex/usage": Factory(
+        "prov-codex-provider", fragment = '"windows":[]'
+    ),
     "routes.openai_codex_auth:GET:/{provider_id}/codex/models": Factory(
         "prov-codex-provider", fragment = '"source":"curated"'
     ),

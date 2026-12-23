@@ -513,6 +513,30 @@ def test_sample_mode_hashes_only_the_weights_it_compares(monkeypatch, tmp_path):
     assert sorted(set(hashed)) == sorted(fqn for fqn in fqns if _fingerprint_sampled(fqn))
 
 
+def test_the_native_int8_read_checks_the_older_fingerprint():
+    """Qwen-Image-2.1-Turbo and Z-Image-Turbo record only this one; the native read holds plain tensors."""
+    torch = pytest.importorskip("torch")
+    from core.inference.diffusion_prequant import (
+        HostedInt8Parts,
+        _verify_packed_fingerprint,
+        packed_weight_fingerprint,
+    )
+
+    class Int8Tensor:
+        def __init__(self, qdata, scale, zero_point):
+            self.qdata, self.scale, self.zero_point = qdata, scale, zero_point
+
+    codes = torch.arange(32, dtype = torch.int8).reshape(4, 8)
+    scale, zero = torch.ones(4, 1), torch.zeros(4, 1, dtype = torch.int8)
+    recorded = packed_weight_fingerprint({"a.weight": Int8Tensor(codes, scale, zero)})
+    meta = {"fingerprint": recorded}
+    assert recorded["count"] == 1
+    assert _verify_packed_fingerprint({"a.weight": HostedInt8Parts(codes, scale, zero)}, meta)
+    flipped = codes.clone()
+    flipped[1, 1] ^= 1
+    assert not _verify_packed_fingerprint({"a.weight": HostedInt8Parts(flipped, scale, zero)}, meta)
+
+
 def test_a_build_that_recognises_no_quantized_weight_loads_unverified(monkeypatch, tmp_path):
     ckpt = _fingerprinted_ckpt({"blocks.0.attn1.to_q.weight": b"q0"})
     ckpt["state_dict"] = {"blocks.0.attn1.to_q.weight": object()}

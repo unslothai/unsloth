@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-export type DocumentKind = "pdf" | "docx" | "sheet" | "slides";
+export type DocumentKind = "pdf" | "docx" | "sheet" | "slides" | "notebook";
 
 /** A 1-based PDF page to scroll to; each new object scrolls again. */
 export type PageTarget = { page: number };
@@ -14,6 +14,7 @@ const EXTENSION_KINDS: Record<string, DocumentKind> = {
   csv: "sheet",
   tsv: "sheet",
   pptx: "slides",
+  ipynb: "notebook",
 };
 
 const TYPE_KINDS: Record<string, DocumentKind> = {
@@ -22,6 +23,7 @@ const TYPE_KINDS: Record<string, DocumentKind> = {
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "sheet",
   "application/vnd.ms-excel.sheet.macroenabled.12": "sheet",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": "slides",
+  "application/x-ipynb+json": "notebook",
   "text/csv": "sheet",
   "text/tab-separated-values": "sheet",
 };

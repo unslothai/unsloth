@@ -160,6 +160,7 @@ def default_reference_pixels(fam: Any) -> int:
 
 def _decode_bounded(data: str, mode: str, budget: list[int], what: str) -> Any:
     from core.inference.diffusion import decode_b64_image
+    from .image_color import condition_srgb
 
     try:
         img = decode_b64_image(data, mode = mode, max_pixels = max(1, budget[0]))
@@ -171,7 +172,7 @@ def _decode_bounded(data: str, mode: str, budget: list[int], what: str) -> Any:
             ) from exc
         raise ValueError(f"{what}: {exc}") from exc
     budget[0] -= img.width * img.height
-    return img
+    return condition_srgb(img, in_place = True)
 
 
 def _to_source_geometry(img: Any, source: Any, what: str, resample: Any) -> Any:

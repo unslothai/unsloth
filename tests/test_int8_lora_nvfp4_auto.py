@@ -156,7 +156,8 @@ def test_codes_match_an_fp64_reference():
     codes = torch.stack((p & 15, p >> 4), -1).reshape(N, K).long()
     val = e2m1[codes & 7] * (1.0 - 2.0 * ((codes >> 3) & 1).double())
     g = base.weight_scale.double() / base.weight_global_scale.double().reshape(-1)[0]
-    w64 = (val * g.repeat_interleave(16, 1)).to(torch.bfloat16).double()
+    # Through float32 like the kernels: torch 2.16 rounds float64 to bfloat16 in one step, which differs near ties.
+    w64 = (val * g.repeat_interleave(16, 1)).float().to(torch.bfloat16).double()
     h = torch.ones((1, 1), dtype = torch.float64)
     while h.shape[0] < int8_lora.GROUP:
         h = torch.cat((torch.cat((h, h), 1), torch.cat((h, -h), 1)), 0)
@@ -211,3 +212,38 @@ def test_merge_dequantize_detaches_the_int8_base():
     assert type(base) is torch.nn.Linear and torch.equal(base.weight.data, dense)
     x = torch.randn(3, 256, dtype = torch.bfloat16)
     torch.testing.assert_close(base(x), x @ dense.t())
+
+
+def test_dequantize_without_scheme_decodes_even_with_compressed_tensors(monkeypatch):
+    import sys
+
+    calls = []
+
+    def decompress_module(module, format = None):
+        calls.append(module)
+        if getattr(module, "quantization_scheme", None) is None:
+            return
+        module._parameters.pop("weight_packed")
+        module.weight = torch.nn.Parameter(torch.zeros(module.out_features, module.in_features))
+
+    package = types.ModuleType("compressed_tensors")
+    compressors = types.ModuleType("compressed_tensors.compressors")
+    compressors.decompress_module = decompress_module
+    package.compressors = compressors
+    monkeypatch.setitem(sys.modules, "compressed_tensors", package)
+    monkeypatch.setitem(sys.modules, "compressed_tensors.compressors", compressors)
+
+    base, _ = _nvfp4_linear(out = 128, inp = 128)
+    dense = nvfp4_dequantize(
+        base.weight_packed, base.weight_scale, base.weight_global_scale, torch.bfloat16
+    )
+    base.dequantize_()
+    assert calls == [] and type(base) is torch.nn.Linear
+    assert torch.equal(base.weight.data, dense)
+    assert "weight_packed" not in base._parameters and "weight_scale" not in base._parameters
+
+    scheme_base, _ = _nvfp4_linear(out = 128, inp = 128, seed = 1)
+    scheme_base.quantization_scheme = object()
+    scheme_base.dequantize_()
+    assert calls == [scheme_base] and not scheme_base.weight.data.any()
+    assert "quantization_scheme" not in scheme_base.__dict__

@@ -22,6 +22,7 @@ from utils.security.remote_code_scan import (
     MEDIUM,
     RemoteCodeUnscannable,
     config_declares_auto_map,
+    dynamic_module_copies,
     hub_config_path,
     remote_code_config_paths,
     versioned_config_paths,
@@ -60,6 +61,7 @@ class RemoteCodeDecision:
     findings: list = field(default_factory = list)
     approvable: bool = True  # False for a hard block (user cannot override)
     block_cause: Optional[str] = None
+    code_sources: list = field(default_factory = list)
 
     def blocked_message(self, subject: str = "Model") -> str:
         """Only a scan that ran can have flagged anything; other blocks state their own cause."""
@@ -276,6 +278,34 @@ def _managed_refusal(primary: str) -> RemoteCodeDecision:
     )
 
 
+def _shown_source(target: str) -> str:
+    from pathlib import Path
+
+    from utils.paths import is_local_path, normalize_path
+
+    if is_local_path(target):
+        path = Path(normalize_path(target)).expanduser()
+        if path.is_file():
+            return str(path.parent)
+    return target
+
+
+def _code_sources(origins: dict) -> list:
+    grouped: dict = {}
+    for source, filename in origins.values():
+        entry = grouped.setdefault(_fingerprint_target_key(source), (source, set()))
+        entry[1].add(filename)
+    return [{"source": source, "files": sorted(names)} for source, names in grouped.values()]
+
+
+def _readable_findings(findings: list, origins: dict, *, name_source: bool) -> list:
+    for finding in findings:
+        if finding["file"] in origins:
+            source, filename = origins[finding["file"]]
+            finding["file"] = f"{source}/{filename}" if name_source else filename
+    return findings
+
+
 _MAX_ADAPTER_CHAIN = 4
 
 
@@ -391,6 +421,7 @@ def evaluate_remote_code_consent_for_targets(
 
     # Gather executable .py from every target that ships auto_map. A definitively auto_map-free target contributes nothing, an unreadable config is scanned anyway, and if ANY target's code is present but unscannable the whole load fails closed.
     combined: dict = {}
+    origins: dict = {}
     has_remote_code = False
     load_subdirs_by_target = load_subdirs_by_target or {}
     for target in _with_adapter_chains(targets, hf_token):
@@ -405,6 +436,7 @@ def evaluate_remote_code_consent_for_targets(
         try:
             files = repo_remote_code_files(target, hf_token = hf_token, **scan_kwargs)
         except RemoteCodeUnscannable:
+            from huggingface_hub import constants
             from utils.hf_probe import hub_repo_not_found
             from utils.hub_settings import MODELSCOPE, active_source
             from utils.paths import is_local_path
@@ -412,13 +444,22 @@ def evaluate_remote_code_consent_for_targets(
 
             declared = declares_code is True
             on_modelscope = active_source() == MODELSCOPE
+            remote = not is_local_path(target)
+            # The Hub client's own flag: a spelling only Unsloth Studio reads as offline leaves loads free to download.
+            offline = remote and bool(constants.HF_HUB_OFFLINE)
             missing = (
-                (on_modelscope or not declared)
-                and not is_local_path(target)
+                not offline
+                and (on_modelscope or not declared)
+                and remote
                 and hub_repo_not_found(target, hf_token)
             )
             # Hugging Face's 404 may only mean private to this caller, so only ModelScope's counts.
-            snapshot = hf_cache_snapshot_dir_for_repo(target) if missing and on_modelscope else None
+            # Offline, the load can only run the cached snapshot's code, so that is what to judge.
+            snapshot = (
+                hf_cache_snapshot_dir_for_repo(target)
+                if offline or (missing and on_modelscope)
+                else None
+            )
             if snapshot is None:
                 return _unscannable_decision(target, declared = declared, missing = missing)
             # The hub falls back to this snapshot on a 404, so judge what it holds.
@@ -426,13 +467,18 @@ def evaluate_remote_code_consent_for_targets(
                 continue
             try:
                 files = repo_remote_code_files(str(snapshot), hf_token = hf_token, **scan_kwargs)
+                for name, body in dynamic_module_copies(snapshot.name).items():
+                    files.setdefault(name, body)
             except RemoteCodeUnscannable:
                 return _unscannable_decision(target, declared = True, missing = False)
         has_remote_code = True
         # Namespace filenames by (casing-normalized) target so two repos' same-named files stay distinct.
         target_key = _fingerprint_target_key(target)
+        external = getattr(files, "external", {})
+        source = _shown_source(target)
         for filename, body in files.items():
             combined[f"{target_key}\0{filename}"] = body
+            origins[f"{target_key}\0{filename}"] = external.get(filename, (source, filename))
 
     if not has_remote_code:
         return RemoteCodeDecision(
@@ -455,6 +501,7 @@ def evaluate_remote_code_consent_for_targets(
         return _managed_refusal(primary)
 
     result = scan_remote_code_files(combined)
+    code_sources = _code_sources(origins)
     fingerprint = remote_code_fingerprint(combined)
     sev = result.max_severity
 
@@ -505,7 +552,10 @@ def evaluate_remote_code_consent_for_targets(
         sev,
         result.summary(),
         reason,
-        findings = result.findings_payload(),
+        findings = _readable_findings(
+            result.findings_payload(), origins, name_source = len(code_sources) > 1
+        ),
         approvable = approvable,
         block_cause = CRITICAL_FINDINGS if sev == CRITICAL else None,
+        code_sources = code_sources,
     )

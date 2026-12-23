@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""transformers >= 5.24 kernelizes every load by default; offline (HF_HUB_OFFLINE) with the Hub kernel not cached,
+"""transformers >= 5.25 kernelizes every load by default; offline (HF_HUB_OFFLINE) with the Hub kernel not cached,
 the kernels package raised and the whole load failed (Inkling 2 / Qwen4 GGUF runs on transformers 5.27)."""
 
 import ast
@@ -23,7 +23,13 @@ _NAMES = {
     "_HUB_KERNEL_FORWARDS",
     "_raised_in_kernels",
     "_offline_kernel_miss",
+    "_print_best_effort",
     "_set_use_kernels_or_skip",
+    "_HUB_KERNELS_ENV",
+    "_HUB_KERNELS_SAID",
+    "_HUB_SCAN_KERNELS",
+    "_needs_hub_kernels",
+    "_say_hub_kernels_on",
     "_patch_from_pretrained_offline_kernels",
 }
 _MISS = (
@@ -80,6 +86,8 @@ def _fake_pretrained_model(error):
         @classmethod
         def from_pretrained(cls, *args, **kwargs):
             use_kernels = kwargs.pop("use_kernels", None)
+            if os.environ.get("USE_HUB_KERNELS", "YES").upper() not in ("1", "YES"):
+                use_kernels = False
             model = cls()
             model.set_use_kernels(
                 True if use_kernels is None else use_kernels, kwargs.get("kernel_config")
@@ -123,7 +131,9 @@ def _fake_pretrained_model(error):
 
 @pytest.fixture
 def patched(monkeypatch):
-    """The real helpers compiled from loader.py source, installed on a fake transformers."""
+    """The real helpers compiled from loader.py source, installed on a fake transformers. Hub kernels are on by
+    USE_HUB_KERNELS unless the test takes them off."""
+    monkeypatch.setenv("USE_HUB_KERNELS", "1")
 
     def install(error):
         cls = _fake_pretrained_model(error)
@@ -154,6 +164,58 @@ def patched(monkeypatch):
         return cls
 
     return install
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"use_kernels": None}, {"kernel_config": None}])
+def test_hub_kernels_are_off_by_default(patched, monkeypatch, capsys, kwargs):
+    monkeypatch.delenv("USE_HUB_KERNELS")
+    model = patched(ValueError(_MISS)).from_pretrained("repo", **kwargs)
+    model.train()
+    model.train(False)
+    assert not model._use_kernels and model.resets == 0
+    assert model.norm.forward == "hook" and "_kernel_repo" not in vars(model.norm)
+    assert capsys.readouterr().out == ""
+
+
+def test_a_model_with_mamba_layers_keeps_hub_kernels_and_says_so(patched, monkeypatch, capsys):
+    monkeypatch.delenv("USE_HUB_KERNELS")
+    cls = patched(None)
+    scan = type("Func", (), {"kernel_layer_name": "selective_scan_fn"})()
+    init = cls.__init__
+
+    def with_scan(self):
+        init(self)
+        self.norm._kernel_funcs = {"scan": scan}
+
+    monkeypatch.setattr(cls, "__init__", with_scan)
+    assert cls.from_pretrained("repo")._use_kernels
+    assert not cls.from_pretrained("repo", use_kernels = False)._use_kernels
+    assert capsys.readouterr().out.count("Hub kernels are on") == 1
+
+
+@pytest.mark.parametrize(
+    "env, kwargs, on",
+    [
+        (None, {"use_kernels": True}, True),
+        (None, {"kernel_config": object()}, True),
+        (None, {"kernels_mode": 1}, True),
+        (None, {"use_kernels": False}, False),
+        (None, {"use_kernels": False, "kernel_config": object()}, False),
+        ("NO", {}, False),
+        ("NO", {"use_kernels": True}, False),
+        ("1", {}, True),
+        ("YES", {}, True),
+        ("1", {"use_kernels": False}, False),
+    ],
+)
+def test_the_users_choice_wins_and_is_logged_once(patched, monkeypatch, capsys, env, kwargs, on):
+    if env is None:
+        monkeypatch.delenv("USE_HUB_KERNELS")
+    else:
+        monkeypatch.setenv("USE_HUB_KERNELS", env)
+    cls = patched(None)
+    assert [cls.from_pretrained("repo", **kwargs)._use_kernels for _ in range(2)] == [on, on]
+    assert capsys.readouterr().out.count("Hub kernels are on") == int(on)
 
 
 def test_offline_kernel_miss_keeps_the_loaded_model(patched, capsys):
@@ -467,7 +529,7 @@ def test_parent_mode_switch_with_a_kernelized_child_propagates(patched):
 
 
 def test_mode_switch_keeps_an_instance_forward_set_after_the_load(patched):
-    # transformers >= 5.24 kernelizes a default load; a trainer's train() re-kernelizes and kernelize's fallback pops
+    # transformers >= 5.25 kernelizes a default load; a trainer's train() re-kernelizes and kernelize's fallback pops
     # every instance forward. One set after the load (Ulysses context parallel's Gated DeltaNet exchange) stays.
     cls = patched(None)
     model = cls.from_pretrained("repo")

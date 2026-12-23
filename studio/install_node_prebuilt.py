@@ -38,7 +38,12 @@ _STUDIO_DIR = str(Path(__file__).resolve().parent)
 if _STUDIO_DIR not in sys.path:
     sys.path.insert(0, _STUDIO_DIR)
 
-from prebuilt_core import DownloadProgress, copy_response_body, make_staging_dir  # noqa: E402
+from prebuilt_core import (  # noqa: E402
+    DownloadProgress,
+    copy_response_body,
+    make_staging_dir,
+    remove_stale_install_staging,
+)
 
 try:
     from filelock import FileLock, Timeout as FileLockTimeout
@@ -1122,6 +1127,7 @@ def install_prebuilt(install_dir: Path, *, channel: str, min_major: int, force: 
         return EXIT_SUCCESS
 
     with install_lock(install_lock_path(install_dir)):
+        remove_stale_install_staging(install_dir, INSTALL_STAGING_ROOT_NAME, log)
         # Another installer may have switched archive format while we waited.
         pin = pin_to_keep(pins, version, asset, install_dir)
         may_keep = pin is not None or allow_unverified

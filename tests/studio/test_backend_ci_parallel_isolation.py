@@ -15,6 +15,9 @@ import yaml
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "studio-backend-ci.yml"
 # The multi-rank Repo tests shards moved here; their parallel runs need the same isolation checks.
 DISTRIBUTED = WORKFLOW.with_name("distributed-cpu-ci.yml")
+# So did the shards that cover unsloth itself.
+CORE = WORKFLOW.with_name("core-repo-tests-ci.yml")
+REPO_TEST_JOBS = ("repo-cpu-tests", "distributed-cpu-tests", "core-repo-tests")
 
 # (ignored path, why it cannot share a worker)
 ISOLATED = [
@@ -28,9 +31,11 @@ ISOLATED = [
 
 def _jobs() -> dict:
     jobs = dict(yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"])
-    moved = yaml.safe_load(DISTRIBUTED.read_text(encoding = "utf-8"))["jobs"]
-    assert not set(jobs) & set(moved), f"job ids shared by both workflows: {set(jobs) & set(moved)}"
-    jobs.update(moved)
+    for workflow in (DISTRIBUTED, CORE):
+        moved = yaml.safe_load(workflow.read_text(encoding = "utf-8"))["jobs"]
+        shared = set(jobs) & set(moved)
+        assert not shared, f"job ids shared by two workflows: {shared}"
+        jobs.update(moved)
     return jobs
 
 
@@ -119,9 +124,7 @@ def _ignore_glob_hits(pattern: str, path: str) -> bool:
 
 def _over_the_repo_tests(command: str) -> bool:
     return any(
-        selection in command
-        for job_name in ("repo-cpu-tests", "distributed-cpu-tests")
-        for selection in _selections(job_name)
+        selection in command for job_name in REPO_TEST_JOBS for selection in _selections(job_name)
     )
 
 
@@ -192,6 +195,7 @@ def _backend_parallel() -> list[str]:
 
 BACKEND_TESTS = Path(__file__).resolve().parents[2] / "studio" / "backend" / "tests"
 _CLOCKS = ("monotonic", "perf_counter", "process_time", "time")
+_CLOCK_CALL = re.compile(rf"\.\s*(?:{'|'.join(_CLOCKS)})\s*\(")
 
 
 # Scan hits a human has read and found benign: sandwiches (`before <= t <= after`), poll
@@ -307,6 +311,9 @@ _FRAGILE_CACHE: dict = {}
 def _fragile_timing_asserts(path: Path) -> list:
     """Scheduler-sensitive: absolute bounds at or below TIGHT_BOUND_S, or one duration vs another."""
     source = path.read_text(encoding = "utf-8", errors = "replace")
+    # A finding needs a clock call somewhere in the file, and most files have none.
+    if not _CLOCK_CALL.search(source):
+        return []
     key = (str(path.resolve()), source)
     cached = _FRAGILE_CACHE.get(key)
     if cached is not None:
@@ -383,7 +390,7 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
     commands = _pytest_commands()
     parallel = [command for command in commands if " -n " in f" {command} "]
     # From the matrices, so a shard split needs no edit here; the scan must still find every one.
-    shards = len(_entries("repo-cpu-tests")) + len(_entries("distributed-cpu-tests"))
+    shards = sum(len(_entries(job_name)) for job_name in REPO_TEST_JOBS)
     assert shards > 2, shards
     # Backend steps outside the matrix that run their own file list under -n (the unsloth_zoo step).
     backend_steps = [command for command in _backend_parallel() if not _over_the_backend(command)]

@@ -46,6 +46,7 @@ from .._gguf_load import (
 from ..kernels import dequant_cache as _dequant_cache
 from ._transformers_minimum import raise_if_transformers_too_old_in_chain
 from ..kernels import gguf_reference as _ref
+from .packed_weight_metadata import weight_metadata
 
 __all__ = [
     "GGUF_PACKED_KWARG",
@@ -795,7 +796,12 @@ class UnslothGGUFLinear(nn.Linear):
     @property
     def weight(self):
         # A fresh decode per read, never kept: writes are lost (merges densify first).
-        if self._parameters["weight_packed"].dim() != 2:
+        packed = self._parameters["weight_packed"]
+        home = self.__dict__.get("_unsloth_gguf_packed_home")
+        metadata = weight_metadata(packed, self.shape, self.compute_dtype, home)
+        if metadata is not None:
+            return metadata
+        if packed.dim() != 2:
             return torch.empty(self.shape, dtype = self.compute_dtype, device = "meta")
         return self.dequantize_weight()
 
@@ -1067,9 +1073,9 @@ class GgufPackedState:
 
 
 # LoRA on a packed GGUF base can run the frozen base GEMMs on the rotated int8 kernels of kernels/int8_lora.py
-# (+1 byte per weight). UNSLOTH_GGUF_LORA_INT8: unset / "auto" = measured GPU classes with room to train, bases
-# under the fused LoRA kernels only; "1" = any GPU that runs the kernels, every LoRA base (the others through
-# forward); "0" = never.
+# (+1 byte per weight). UNSLOTH_GGUF_LORA_INT8: unset / "auto" = measured GPU classes with room to train, models at
+# least kernels.min_hidden wide, bases under the fused LoRA kernels only; "1" = any GPU that runs the kernels, every
+# LoRA base (the others through forward); "0" = never.
 def _gguf_int8_mode(value):
     """(may run int8, automatic); anything unrecognised is off."""
     value = (value or "auto").strip().lower()
@@ -1127,6 +1133,25 @@ def _gguf_int8_auto_class_ok(device, model = None):
         return bool(_is_geforce(index))
     except Exception:
         return False
+
+
+def _gguf_int8_auto_hidden_ok(device, model = None):
+    """Auto converts only models at least kernels.min_hidden(device) wide, as the 16-bit int8 LoRA base does: narrower
+    ones (Qwen3-0.6B, hidden 1024) gained no step time over the packed 16-bit path and add the codes' byte per weight.
+    An unknown width is not refused."""
+    try:
+        from .float8_training import _model_hidden_size
+        hidden = next(
+            (
+                h
+                for h in (_model_hidden_size(r) for r in _gguf_int8_roots(model))
+                if isinstance(h, int)
+            ),
+            None,
+        )
+        return hidden is None or hidden >= _int8_kernels().min_hidden(device)
+    except Exception:
+        return True
 
 
 def _gguf_int8_live_mode():
@@ -1624,7 +1649,8 @@ def prepare_gguf_int8(model):
     if auto:
         measured = []
         for base in bases:
-            if _gguf_int8_auto_class_ok(base._parameters["weight_packed"].device, model):
+            device = base._parameters["weight_packed"].device
+            if _gguf_int8_auto_class_ok(device, model) and _gguf_int8_auto_hidden_ok(device, model):
                 measured.append(base)
             else:
                 base.__dict__["_unsloth_gguf_int8_ok"] = False
@@ -2072,7 +2098,8 @@ def gguf_expert_param_class():
                 data = data.data
             if ggml_type is None or packed_cols is None:
                 raise ValueError(
-                    "Unsloth: a GGUF expert stack needs its ggml_type and column count"
+                    "Unsloth: a GGUF expert stack needs its ggml_type and column count. A device_map that "
+                    "offloads packed GGUF experts to disk loses them; load with offload_layers = 'auto' instead."
                 )
             if data.dtype != torch.uint8 or data.dim() != 3:
                 raise ValueError("Unsloth: a GGUF expert stack must be uint8 (E, N, row_bytes)")
@@ -2528,7 +2555,7 @@ def gguf_dense_load_goes_packed(
         hub_kwargs.update(
             {k: kwargs.get(k) for k in ("cache_dir", "subfolder", "local_files_only")}
         )
-        paths = _gguf_local_paths(model_name, gguf_file, hub_kwargs)
+        paths = _gguf_model_paths(model_name, gguf_file, hub_kwargs)
         need = _dense_gguf_host_bytes(paths)
         if need <= _DENSE_HOST_SHARE * available:
             return False
@@ -2639,7 +2666,7 @@ def gguf_packed_offload_default(
         hub_kwargs.update(
             {k: kwargs.get(k) for k in ("cache_dir", "subfolder", "local_files_only")}
         )
-        paths = _gguf_local_paths(model_name, gguf_file, hub_kwargs)
+        paths = _gguf_model_paths(model_name, gguf_file, hub_kwargs)
         need = sum(os.path.getsize(path) for path in paths)
     except Exception:
         return False
@@ -2906,6 +2933,9 @@ def _remember_gguf_load(
             # Base-relative: a `subfolder` reload kwarg would also move where PEFT reads the adapter.
             gguf_file = f"{os.fspath(subfolder).replace(os.sep, '/').strip('/')}/{gguf_file}"
         model._unsloth_gguf_load_args = {"gguf_file": gguf_file, "gguf_packed": packed}
+        from ._utils import track_added_rows
+
+        track_added_rows(model)
     except Exception:
         return
     _install_adapter_gguf_record()
@@ -3799,7 +3829,8 @@ _HF_FUSED_HALVES = {
         ("ssm_beta_alpha.weight", ("linear_attn.in_proj_b", "linear_attn.in_proj_a"), True),
     ),
 }
-_HF_FUSED_SIBLING_ARCHS = frozenset(("qwen35",))
+_HF_FUSED_HALVES["qwen35moe"] = _HF_FUSED_HALVES["qwen35"]  # fused by converters from 2026-12-17
+_HF_FUSED_SIBLING_ARCHS = frozenset(("qwen35", "qwen35moe"))
 
 
 def fused_lora_gguf_sibling(path):
@@ -4642,6 +4673,25 @@ def _host_decoded_input_embedding(model, output_embeddings):
     if isinstance(device_map, dict) and len(set(device_map.values())) > 1:
         return None
     return embedding
+
+
+def _gguf_model_paths(model_name, gguf_file, hub_kwargs):
+    try:
+        return _gguf_local_paths(model_name, gguf_file, hub_kwargs)
+    except Exception:
+        from .._gguf_load import adapter_base
+
+        base = adapter_base(
+            model_name,
+            hub_kwargs.get("token"),
+            hub_kwargs.get("revision"),
+            hub_kwargs.get("cache_dir"),
+            bool(hub_kwargs.get("local_files_only")),
+        )
+        if not base or base == model_name:
+            raise
+        # The revision named the adapter, not its base.
+        return _gguf_local_paths(base, gguf_file, {**hub_kwargs, "revision": None})
 
 
 def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
@@ -6468,6 +6518,41 @@ def _ngram_table_shards(name, value, parts):
         yield f"{prefix}shard_{i}.weight", chunk.to("cpu", copy = True)
 
 
+# Per-expert release names (gate, up, down) that llama.cpp and transformers 4 read.
+_PER_EXPERT_RELEASES = {
+    "qwen2_moe": ("gate_proj", "up_proj", "down_proj"),
+    "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
+    "glm5_next_text": ("gate_proj", "up_proj", "down_proj"),
+    "lfm2_moe": ("w1", "w3", "w2"),
+    "minimax_m2": ("w1", "w3", "w2"),
+}
+
+
+def _release_tensors(name, value, model_type):
+    experts = _PER_EXPERT_RELEASES.get(model_type)
+    if experts is None:
+        return [(name, value)]
+    if model_type == "glm5_next_text":
+        name = re.sub(r"\.(attn|ffn)_hc\.(fn|base|scale)$", r".hc_\1_\2", name)
+        name = name.replace(".self_attn.forget_gate.", ".self_attn.")
+        if name.endswith(".self_attn.conv1d.weight"):
+            prefix = name[: -len("conv1d.weight")]
+            return [(f"{prefix}{p}_conv1d.weight", v) for p, v in zip("qkv", value.chunk(3))]
+    elif model_type == "minimax_m2":
+        name = name.replace(".mlp.", ".block_sparse_moe.")
+    prefix, _, stack = name.rpartition(".")
+    if not prefix.endswith(".experts") or stack not in ("gate_up_proj", "down_proj"):
+        return [(name, value)]
+    gate, up, down = experts
+    if stack == "down_proj":
+        return [(f"{prefix}.{e}.{down}.weight", v) for e, v in enumerate(value)]
+    return [
+        (f"{prefix}.{e}.{leaf}.weight", half)
+        for e, v in enumerate(value)
+        for leaf, half in zip((gate, up), v.chunk(2))
+    ]
+
+
 def _set_ngram_parts(config, parts):
     holders = [config]
     if isinstance(config.get("text_config"), dict):
@@ -6533,6 +6618,7 @@ def write_gguf_dense_base(
     shards, shard, size, weight_map, total = [], {}, 0, {}, 0
     ngram_parts = getattr(base.config.get_text_config(), "split_ngram_parts", None) or 1
     ngram_written = None
+    model_type = getattr(base.config, "model_type", None)
 
     def flush():
         nonlocal shard, size
@@ -6559,7 +6645,8 @@ def write_gguf_dense_base(
             nbytes = value.numel() * value.element_size()
             if size and size + nbytes > max_shard_bytes:
                 flush()
-            shard[piece] = value
+            # Together in one shard: a shard holding part of a stack would keep all of it in host memory.
+            shard.update(_release_tensors(piece, value, model_type))
             size += nbytes
             total += nbytes
         del value

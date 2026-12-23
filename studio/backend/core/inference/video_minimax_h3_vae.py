@@ -51,6 +51,8 @@ H3_ROCM_SINGLE_FRAME_ENV = "UNSLOTH_H3_ROCM_SINGLE_FRAME_ENCODER"
 LEVER_MPS_SINGLE_FRAME_ENCODER = "mps_single_frame_encoder"
 H3_MPS_SINGLE_FRAME_ENV = "UNSLOTH_H3_MPS_SINGLE_FRAME_ENCODER"
 H3_VAE_LEVER_CALLS_ATTR = "_unsloth_h3_vae_lever_calls"
+LEVER_ROCM_WEIGHT_PITCH = "rocm_weight_pitch"
+H3_VAE_ROCM_PITCH_ENV = "UNSLOTH_H3_VAE_ROCM_PITCH"
 
 
 _TILE_BATCH_MAX = 4
@@ -1268,7 +1270,7 @@ def _batched_decode_clip(self: Any, z: Any) -> Any:
         for j_pos, j_len in zip(x_indices, x_lengths)
     ]
     per = z.shape[0]
-    batch = _tile_batch_size(z)
+    batch = 1 if self.__dict__.get("_unsloth_one_tile") else _tile_batch_size(z)
     cols = len(x_indices)
     stitch = None
     canvas = None
@@ -1438,6 +1440,16 @@ def _install_tile_batch(vae: Any) -> bool:
     from .diffusion_vae_canvas import stock_tiling
 
     _CANVAS_KNOWN.setdefault(type(vae), stock_tiling(vae))
+    return True
+
+
+def _install_canvas(vae: Any) -> bool:
+    """The canvas alone (Mac, CPU, no Triton): one tile per decoder call."""
+    from .diffusion_vae_canvas import canvas_enabled, stock_tiling
+
+    if not (canvas_enabled() and stock_tiling(vae) and _install_tile_batch(vae)):
+        return False
+    vae._unsloth_one_tile = True
     return True
 
 
@@ -1865,6 +1877,64 @@ def _install_rocm_single_frame_encoder(vae: Any) -> int:
     return _install_single_frame_encoder(vae)[1]
 
 
+def _rocm_pitch_decoder(vae: Any) -> Any:
+    """ViT decoder only: the Image VAE's ROCm tile graphs could capture contiguous weights.
+    Windows is opt-in: HIP stages ~4 GiB of host pages."""
+    pitch_env = _env(H3_VAE_ROCM_PITCH_ENV)
+    if pitch_env in _FALSE or not _on_rocm():
+        return None
+    if sys.platform == "win32" and pitch_env not in _TRUE:
+        return None
+    if type(vae).__name__ != "AutoencoderKLMiniMaxH3":
+        return None
+    decoder = getattr(vae, "decoder", None)
+    if decoder is None or not hasattr(decoder, "transformer_blocks"):
+        return None
+    return decoder
+
+
+def place_rocm_decoder_pitch(
+    vae: Any,
+    device: Any,
+    *,
+    speed_mode: Optional[str],
+    workflow: Optional[str] = None,
+    logger: Any = None,
+) -> int:
+    """Call before ``.to(device)``, which keeps them; re-storing on the card left old blocks reserved on gfx1151."""
+    try:
+        decoder = _rocm_pitch_decoder(vae)
+        if decoder is None or not plan_h3_vae_levers(speed_mode, workflow = workflow):
+            return 0
+        from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
+
+        if rocm_weight_pitch._env() in _FALSE:
+            return 0
+        return rocm_weight_pitch.pad_weights(
+            decoder, logger, family = "minimax-h3 vae", device = device
+        )
+    except Exception as exc:  # noqa: BLE001 - optimisation only
+        if logger is not None:
+            logger.warning("video.h3_vae_fast: decoder weight pitch not placed: %s", exc)
+        return 0
+
+
+def _install_rocm_decoder_pitch(vae: Any, logger: Any = None) -> bool:
+    """Reports whether ``place_rocm_decoder_pitch`` left padded decoder Linears; re-stores nothing."""
+    decoder = _rocm_pitch_decoder(vae)
+    if decoder is None:
+        return False
+    import torch
+
+    return any(
+        type(m) is torch.nn.Linear
+        and m.weight is not None
+        and m.weight.dim() == 2
+        and m.weight.stride(0) > m.weight.shape[1]
+        for m in decoder.modules()
+    )
+
+
 def _install_single_frame_encoder(vae: Any) -> tuple:
     """``(lever, wrapped conv count)``; ``(None, 0)`` when no single-frame lever applies."""
     lever = _single_frame_lever()
@@ -1962,6 +2032,12 @@ def apply_h3_vae_speedups(
                     "video.h3_vae_fast: single_frame_encoder failed, keeping the stock path: %s",
                     exc,
                 )
+        try:
+            if _install_rocm_decoder_pitch(vae, logger):
+                engaged.append(LEVER_ROCM_WEIGHT_PITCH)
+        except Exception as exc:  # noqa: BLE001 - optimisation only
+            if logger is not None:
+                logger.warning("video.h3_vae_fast: decoder weight pitch not reported: %s", exc)
     if not planned or not cuda_fast_path_available(vae):
         # not bitwise, so off when the plan is empty (speed_mode="off")
         try:
@@ -1974,6 +2050,14 @@ def apply_h3_vae_speedups(
                 logger.warning(
                     "video.h3_vae_fast: single_frame_encoder failed, keeping the stock path: %s",
                     exc,
+                )
+        try:
+            if planned and _install_canvas(vae):
+                engaged.append(LEVER_CANVAS)
+        except Exception as exc:  # noqa: BLE001
+            if logger is not None:
+                logger.warning(
+                    "video.h3_vae_fast: canvas failed, keeping the stock stitch: %s", exc
                 )
         try:
             vae._unsloth_h3_vae_levers = tuple(engaged)

@@ -10,6 +10,7 @@ import test from "node:test";
 
 import * as speechText from "../src/features/chat/voice/speech-text.ts";
 import * as ttsChunkPlan from "../src/features/chat/voice/tts-chunk-plan.ts";
+import * as paddedReply from "../src/lib/padded-reply.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 import * as modelCatalog from "../src/features/settings/api/openai-model-catalog.ts";
@@ -23,6 +24,7 @@ type Adapter = {
     voiceId?: string,
     speechModel?: { path: string; variant?: string; automatic: boolean },
   ) => Promise<string>;
+  requestReplySpeech: (text: string, model: string, signal: AbortSignal) => Promise<string>;
 };
 
 type Reply = { status: number; body: unknown };
@@ -59,7 +61,7 @@ function load(
     ),
     {
       "@/features/auth": {
-        authFetch: async (input: string, init?: { body?: string }) => {
+        authFetch: async (input: string, init?: { body?: string; headers?: HeadersInit }) => {
           if (!init?.body) {
             listed.push(input);
             if (input !== "/api/inference/loaded-models") {
@@ -69,21 +71,20 @@ function load(
             return { ok: true, status: 200, json: async () => models };
           }
           posted.push(JSON.parse(init?.body ?? "{}"));
-          return {
-            ok: reply.status < 400,
-            status: reply.status,
-            json: async () => reply.body,
-          };
+          assert.equal(new Headers(init.headers).get("X-Unsloth-Padded-Reply"), "1");
+          return new Response(`  ${JSON.stringify(reply.body)}`, { status: reply.status });
         },
       },
       "../../settings/api/openai-model-catalog": modelCatalog,
       "@/lib/format-fastapi-error": formatError,
+      "@/lib/padded-reply": paddedReply,
       "../search-images/search-images": {
         stripSearchImageTokens: (text: string) => text,
       },
       "../voice/speech-text": speechText,
       "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
       "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
+      "../voice/read-aloud-selection": { takeReadSelection: () => null },
       "../voice/speech-model-loader": { ensureSpeechModel: async () => builtin.loadedAs ?? "", SpeechModelNotLoadedError: class extends Error {} },
       "../voice/tts-chunk-plan": ttsChunkPlan,
       "../utils/speech-text": {
@@ -138,8 +139,37 @@ test("read aloud keeps its clip out of history and speaks in the model's voice b
   ]);
 });
 
+test("read aloud reports a failure that arrives after the padded reply started", async () => {
+  const { adapter } = load("", {
+    status: 200,
+    body: { _deferred_error: { status_code: 500, detail: "the speech engine stopped" } },
+  });
+  await assert.rejects(adapter.generateStudioTtsAudio("hello"), /the speech engine stopped/);
+});
+
+test("a chat reply is read by the model that wrote it, even with a saved voice only a cloner can use", async () => {
+  const signal = new AbortController().signal;
+  const { adapter, listed, posted } = load("8f2c", undefined, undefined, { voices: { [KOKORO.toLowerCase()]: "af_heart" } });
+  assert.equal(await adapter.requestReplySpeech("hello", KOKORO, signal), "UklGRg==");
+  assert.deepEqual(listed, []);
+  assert.deepEqual(posted, [
+    {
+      messages: [{ role: "user", content: "hello" }],
+      stream: false,
+      persist: false,
+      max_tokens: MAX_TOKENS,
+      model: KOKORO,
+      voice: "af_heart",
+    },
+  ]);
+  const refused = load("", { status: 400, body: { detail: "No model loaded." } });
+  await assert.rejects(refused.adapter.requestReplySpeech("hello", KOKORO, signal), /HTTP 400/);
+  const late = load("", { status: 200, body: { _deferred_error: { status_code: 500, detail: "stopped" } } });
+  await assert.rejects(late.adapter.requestReplySpeech("hello", KOKORO, signal), /HTTP 500/);
+});
+
 test("read aloud warns only when the speech stops before the end of the reply", async () => {
-  const spoken = async (finishReason: string) => {
+  const spoken = async (finishReason: string, automatic: boolean) => {
     const { adapter, warnings } = load("", {
       status: 200,
       body: {
@@ -147,16 +177,22 @@ test("read aloud warns only when the speech stops before the end of the reply", 
         choices: [{ finish_reason: finishReason }],
       },
     });
+    if (automatic) {
+      await adapter.requestReplySpeech("a reply", KOKORO, new AbortController().signal);
+      return warnings;
+    }
     assert.equal(
       await adapter.generateStudioTtsAudio("a reply"),
       "data:audio/wav;base64,UklGRg==",
     );
     return warnings;
   };
-  const cut = await spoken("length");
-  assert.equal(cut.length, 1);
-  assert.match(cut[0], /before the end of the reply/);
-  assert.deepEqual(await spoken("stop"), []);
+  for (const automatic of [false, true]) {
+    const cut = await spoken("length", automatic);
+    assert.equal(cut.length, 1);
+    assert.match(cut[0], /before the end of the reply/);
+    assert.deepEqual(await spoken("stop", automatic), []);
+  }
 });
 
 test("read aloud sends the saved voice chosen in Settings", async () => {

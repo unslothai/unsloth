@@ -9,6 +9,7 @@ export const TRAINING_METHOD_ORDER: readonly TrainingMethod[] = [
   "lora",
   "full",
   "cpt",
+  "preference",
   "grpo",
 ];
 
@@ -50,5 +51,11 @@ export const TRAINING_METHOD_META: Record<TrainingMethod, TrainingMethodMeta> =
       hintKey: "studio.methods.grpo.hint",
       noteKey: "studio.methods.grpo.note",
       dotClass: "bg-rose-500/70",
+    },
+    preference: {
+      labelKey: "studio.methods.preference.label",
+      hintKey: "studio.methods.preference.hint",
+      noteKey: "studio.methods.preference.note",
+      dotClass: "bg-teal-500/70",
     },
   };

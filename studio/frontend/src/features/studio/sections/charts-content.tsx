@@ -356,6 +356,22 @@ export function ChartsContent({
       })),
     [rlHistory],
   );
+  const preferenceRows = useMemo(
+    () =>
+      rlChartRows(rlHistory, (point) => ({
+        chosen_reward: point.chosen_reward,
+        rejected_reward: point.rejected_reward,
+        reward_margin: point.reward_margin,
+      })),
+    [rlHistory],
+  );
+  const accuracyRows = useMemo(
+    () =>
+      rlChartRows(rlHistory, (point) => ({
+        reward_accuracy: point.reward_accuracy,
+      })),
+    [rlHistory],
+  );
   const rewardLabel = (name: string): string => {
     const base = name.replace(DUPLICATE_SUFFIX, "");
     const key = REWARD_NAME_KEYS[base];
@@ -421,6 +437,48 @@ export function ChartsContent({
               label: rewardLabel(name),
               color: REWARD_COLORS[index % REWARD_COLORS.length],
             })),
+          ]}
+        />
+      )}
+      {preferenceRows.length > 0 && (
+        <RlMetricsChartCard
+          testId="preference-reward-chart"
+          title={t("studio.charts.preferenceRewards")}
+          data={preferenceRows}
+          visibleStepDomain={visibleStepDomain}
+          xAxisTicks={xAxisTicks}
+          lines={[
+            {
+              key: "chosen_reward",
+              label: t("studio.charts.preferenceChosen"),
+              color: "#10b981",
+            },
+            {
+              key: "rejected_reward",
+              label: t("studio.charts.preferenceRejected"),
+              color: "#ef4444",
+            },
+            {
+              key: "reward_margin",
+              label: t("studio.charts.preferenceMargin"),
+              color: "#0ea5e9",
+            },
+          ]}
+        />
+      )}
+      {accuracyRows.length > 0 && (
+        <RlMetricsChartCard
+          testId="preference-accuracy-chart"
+          title={t("studio.charts.preferenceAccuracy")}
+          data={accuracyRows}
+          visibleStepDomain={visibleStepDomain}
+          xAxisTicks={xAxisTicks}
+          lines={[
+            {
+              key: "reward_accuracy",
+              label: t("studio.charts.preferenceAccuracy"),
+              color: "#f59e0b",
+            },
           ]}
         />
       )}

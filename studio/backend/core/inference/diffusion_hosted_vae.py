@@ -90,9 +90,7 @@ def _valid_qwen21_vae(path: Any) -> Optional[str]:
 
 
 def _cached_gguf_vae(repo_id: str, filename: str, cache_dir: Optional[str]) -> Optional[str]:
-    from huggingface_hub import try_to_load_from_cache
-
-    from .diffusion_compat import _snapshot_revision
+    from .diffusion_compat import _cached_hub_snapshot_file, _snapshot_revision
     from .diffusion_te_prequant import te_prequant_mirror_path
 
     staged = _CACHED_HOSTED_VAE.get()
@@ -105,17 +103,17 @@ def _cached_gguf_vae(repo_id: str, filename: str, cache_dir: Optional[str]) -> O
             return None
 
     mirror = te_prequant_mirror_path(repo_id, filename)
+    allow_older = hosted_vae_snapshot_pin_enabled()
     for root in dict.fromkeys((cache_dir, None)):
         try:
             hit = _valid_qwen21_vae(
-                mirror or try_to_load_from_cache(repo_id, filename, cache_dir = root)
+                mirror
+                or _cached_hub_snapshot_file(
+                    repo_id, filename, root, allow_older_snapshots = allow_older
+                )
             )
             if hit is not None:
-                if (
-                    staged is not None
-                    and hosted_vae_snapshot_pin_enabled()
-                    and _snapshot_revision(hit)
-                ):
+                if staged is not None and allow_older and _snapshot_revision(hit):
                     staged[key] = hit
                 return hit
         except Exception:  # noqa: BLE001 -- unreadable or malformed cache entry: keep the base VAE
@@ -256,6 +254,15 @@ def hosted_vae_pipe_kwargs(
 
         # The plan leaves a mirrored file out of staging, so read it in place.
         path = path or te_prequant_mirror_path(repo_id, filename)
+        if path is None and local_files_only and hosted_vae_snapshot_pin_enabled():
+            from .diffusion_compat import _cached_hub_snapshot_file
+            for root in dict.fromkeys((cache_dir, None)):
+                candidate = _valid_qwen21_vae(
+                    _cached_hub_snapshot_file(repo_id, filename, root, allow_older_snapshots = True)
+                )
+                if candidate is not None:
+                    path = candidate
+                    break
         if path is None and local_files_only and cache_dir is not None:
             # Like the base prefetch, keep an offline pipeline usable after a cache-folder change.
             from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
@@ -268,11 +275,18 @@ def hosted_vae_pipe_kwargs(
                 local_files_only = True,
             )
         elif path is None:
-            from huggingface_hub import hf_hub_download
+            from huggingface_hub import hf_hub_download, try_to_load_from_cache
+
+            resolved_cache_dir = cache_dir
+            if cache_dir is not None and not isinstance(
+                try_to_load_from_cache(repo_id, filename, cache_dir = cache_dir), str
+            ):
+                if isinstance(try_to_load_from_cache(repo_id, filename, cache_dir = None), str):
+                    resolved_cache_dir = None
             path = hf_hub_download(
                 repo_id,
                 filename,
-                cache_dir = cache_dir,
+                cache_dir = resolved_cache_dir,
                 token = normalize_token(hf_token),
                 local_files_only = local_files_only,
             )

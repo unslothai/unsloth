@@ -4,7 +4,16 @@
 import { isServedByLlamaCpp } from "@/features/model-picker/model-config/per-model-config";
 import { isNpuModelId } from "@/features/npu";
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
-import { ggufCompactionRequestFields } from "./auto-compaction";
+import {
+  ggufCompactionRequestFields,
+  localAutoCompactPercent,
+} from "./auto-compaction";
+
+export {
+  chatAutoCompactPercent,
+  localAutoCompactPercent,
+  modelAutoCompactPercent,
+} from "./auto-compaction";
 
 type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
 
@@ -12,6 +21,7 @@ type ChatRuntimeState = ReturnType<typeof useChatRuntimeStore.getState>;
 export function localCompactionFields(
   state: ChatRuntimeState,
   rolling: boolean,
+  threadId: string | null | undefined = state.activeThreadId,
 ): ReturnType<typeof ggufCompactionRequestFields> {
   return ggufCompactionRequestFields({
     isGguf: isServedByLlamaCpp({
@@ -25,6 +35,7 @@ export function localCompactionFields(
     isNpu: isNpuModelId(state.params.checkpoint),
     autoCompactEnabled: state.autoCompactEnabled,
     rolling,
+    percent: localAutoCompactPercent(state, threadId),
   });
 }
 

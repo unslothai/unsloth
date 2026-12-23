@@ -71,6 +71,7 @@ def _load(*names, **env):
         "_dtensor_state_dict_outside_inference_mode": lambda model: contextlib.nullcontext(),
         # A merged save moves an earlier adapter out of its destination (#23847).
         "_move_aside_lora_adapter": _no_adapter_to_move_aside,
+        "_refuse_merged_4bit_on_quantized_base": lambda model: None,
         **env,
     }
     for name in names:
@@ -249,10 +250,12 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
         "unsloth_save_model",
         # Moves an earlier adapter out of a merged destination (#23847); _load stubs it.
         "_move_aside_lora_adapter",
+        "_refuse_merged_4bit_on_quantized_base",
         # Trained MTP head hooks: no head is attached in these fixtures.
         "_refuse_mtp_variant",
         "_attached_mtp_head",
         "_internal_mtp_save",
+        "_gguf_dense_load_saveable",
         "_stitch_mtp_head",
         "_mtp_head_tensor_names",
         "_unmerge_flags_on_error",
@@ -324,13 +327,14 @@ def _routing_environment(monkeypatch, model, **overrides):
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
         _internal_mtp_save = contextlib.nullcontext,
+        _gguf_dense_load_saveable = contextlib.nullcontext,
         _stitch_mtp_head = lambda model, directory: None,
         _mtp_head_tensor_names = lambda model: [],
         _untied_trained_vocab = lambda model: None,
         _untie_merged_checkpoint = _not_reached,
         _release_layout_for_merged_save = lambda model, directory, method: False,
         _push_lfm3_audio_release_config = lambda model, save_directory, token = None: False,
-        _left_padding_side = lambda tokenizer: contextlib.nullcontext(),
+        _left_padding_side = lambda tokenizer, model = None: contextlib.nullcontext(),
         _restamp_index_total_size = _not_reached,
         _CastShardsOnWrite = _not_reached,
         ExitStack = contextlib.ExitStack,
@@ -731,6 +735,7 @@ def _adapter_save_environment(monkeypatch):
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
         _internal_mtp_save = contextlib.nullcontext,
+        _gguf_dense_load_saveable = contextlib.nullcontext,
         _save_mtp_head_beside_saved_adapters = lambda model, directory, started: None,
         time = types.SimpleNamespace(time = lambda: 0.0),
         _stitch_mtp_head = lambda model, directory: None,

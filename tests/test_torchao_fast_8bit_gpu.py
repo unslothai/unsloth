@@ -63,7 +63,8 @@ def train(opt, params, start, steps):
         opt.step()
 
 
-# 1. bit for bit against the kernel stepping the same layout per weight (bitsandbytes' 8-bit Adam)
+# 1. bit for bit against the kernel stepping the same layout per weight (bitsandbytes' 8-bit Adam), in torchao's decay
+# order: an installed bitsandbytes <= 0.50 switches the kernels' default to decay after the step
 os.environ["UNSLOTH_TORCHAO_FAST_8BIT"] = "1"
 params = build()
 opt = make(params, True)
@@ -89,10 +90,11 @@ for s in range(40):
     for i in range(4):
         st = states[i]
         if "absmax1" not in st:
-            K.adam_32bit_step(ref[i], gs[i], st["state1"], st["state2"], s + 1, hyper[i][0], 0.9, 0.999, 1e-8, hyper[i][1])
+            K.adam_32bit_step(ref[i], gs[i], st["state1"], st["state2"], s + 1, hyper[i][0], 0.9, 0.999, 1e-8, hyper[i][1],
+                              decay_before = True)
             continue
         K.adam_8bit_blockwise_step(ref[i], gs[i], st["state1"], st["state2"], q1, q2, st["absmax1"], st["absmax2"],
-                                   s + 1, hyper[i][0], 0.9, 0.999, 1e-8, hyper[i][1])
+                                   s + 1, hyper[i][0], 0.9, 0.999, 1e-8, hyper[i][1], decay_before = True)
 bitwise = []
 for i in range(4):
     a, b = opt.state[params[i]], states[i]

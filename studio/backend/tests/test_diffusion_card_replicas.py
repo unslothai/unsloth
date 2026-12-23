@@ -1337,3 +1337,178 @@ def test_a_memory_refusal_on_a_replica_keeps_the_replica_serving(monkeypatch):
         a.join(5)
     finally:
         server.stop()
+
+
+def test_a_lora_load_pool_starts_a_replica_for_default_lora_requests(monkeypatch):
+    cr = _cr()
+    load_loras = [("tarot-lora", 0.8)]
+    rig = _Rig(cr, monkeypatch)
+    plan = cr.ReplicaLoadPlan(0, (1,), "auto", "test plan")
+    baked_state = types.SimpleNamespace(
+        pipe = types.SimpleNamespace(
+            _unsloth_loras_baked = True,
+            _unsloth_baked_lora_specs = (("tarot-lora", 0.8),),
+            _unsloth_load_lora_specs = (("tarot-lora", 0.8),),
+        ),
+        speed_optims = ("compiled",),
+    )
+    pool = cr.ImageReplicaPool(rig.primary, baked_state, plan, {**KLEIN, "loras": load_loras}, 1)
+    out: list = []
+    a = _submit(pool, out, prompt = "a", loras = [("tarot-lora", 0.8)])
+    assert _until(lambda: ("primary", "a") in rig.entered)
+    b = _submit(pool, out, prompt = "b", loras = [("tarot-lora", 0.8)])
+    try:
+        assert _until(lambda: ("replica", "b") in rig.entered, timeout = 0.4)
+        rig.gates["replica"].release()
+        b.join(5)
+        base_only = _submit(pool, out, prompt = "base", loras = None)
+        time.sleep(0.15)
+        assert ("replica", "base") not in rig.entered
+        rig.gates["primary"].release()
+        a.join(5)
+        assert _until(lambda: ("primary", "base") in rig.entered)
+        rig.gates["primary"].release()
+        base_only.join(5)
+        assert sorted(o["image_card"] for o in out) == ["cuda:0", "cuda:0", "cuda:1"]
+        assert rig.started == 1 and pool.describe()["renders"]["cuda:1"] == 1
+    finally:
+        for _ in range(4):
+            rig.gates["primary"].release()
+            rig.gates["replica"].release()
+
+
+def test_replica_serves_matches_the_loads_active_adapters(monkeypatch):
+    cr = _cr()
+    load_loras = [("tarot-lora", 0.8)]
+    spec = types.SimpleNamespace(id = "tarot-lora", weight = 0.8)
+    assert cr.replica_serves({"prompt": "a", "loras": [("tarot-lora", 0.8)]}, load_loras) is True
+    assert (
+        cr.replica_serves({"prompt": "a", "loras": [("tarot-lora", 0.8), ("off", 0.0)]}, load_loras)
+        is True
+    )
+    assert cr.replica_serves({"prompt": "a", "loras": [spec]}, load_loras) is True
+    assert cr.replica_serves({"prompt": "a"}, load_loras) is False
+    assert cr.replica_serves({"prompt": "a", "loras": []}, load_loras) is False
+    assert cr.replica_serves({"prompt": "a", "loras": [("tarot-lora", 0.0)]}, load_loras) is False
+    assert cr.replica_serves({"prompt": "a", "loras": [("tarot-lora", 0.5)]}, load_loras) is False
+    assert cr.replica_serves({"prompt": "a", "loras": [("other", 0.8)]}, load_loras) is False
+    assert (
+        cr.replica_serves(
+            {"prompt": "a", "loras": [("tarot-lora", 0.4), ("tarot-lora", 0.4)]}, load_loras
+        )
+        is False
+    )
+
+    rig = _Rig(cr, monkeypatch)
+    plan = cr.ReplicaLoadPlan(0, (1,), "auto", "test plan")
+    compiled_dense = types.SimpleNamespace(
+        pipe = types.SimpleNamespace(_unsloth_load_lora_specs = (("tarot-lora", 1.0),)),
+        speed_optims = ("compiled",),
+    )
+    dense_pool = cr.ImageReplicaPool(
+        rig.primary, compiled_dense, plan, {**KLEIN, "loras": [("tarot-lora", 1.0)]}, 2
+    )
+    assert dense_pool._served_lora_signature() == ()
+    assert dense_pool._pinned_load_lora_signature() == (("tarot-lora", 1.0),)
+
+
+def test_a_replica_refuses_a_request_pinned_to_another_lora_set():
+    from core.inference.diffusion_families import DiffusionModelReplacedError
+
+    cr = _cr()
+    pool = object.__new__(cr.ImageReplicaPool)
+    pool.state = types.SimpleNamespace(
+        repo_id = "unsloth/X",
+        base_repo = "org/X",
+        family = types.SimpleNamespace(name = "flux.3-klein"),
+        gguf_filename = None,
+        pipe = types.SimpleNamespace(_unsloth_load_lora_specs = (("tarot-lora", 0.8),)),
+    )
+    sent: list = []
+    server = types.SimpleNamespace(ordinal = 1, call = lambda kw, cancel, closed: sent.append(kw) or {})
+    lane = cr.ReplicaLaneBackend(server, lambda: False, pool.check_dispatch)
+    with pytest.raises(DiffusionModelReplacedError):
+        lane._generate_impl(prompt = "a", expected_load_loras = (("other-lora", 1.0),))
+    assert sent == []
+    lane._generate_impl(prompt = "a", expected_load_loras = (("tarot-lora", 0.8),))
+    assert len(sent) == 1
+
+
+def test_replica_child_load_binds_the_loading_account_context(monkeypatch):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_multigpu as mg
+    from core.inference import diffusion_replica_worker as worker
+    from utils.account_context import AccountContext, current_account_id, run_as
+
+    cr = _cr()
+    load_accounts: list[str] = []
+
+    class _AccountChild(_FakeChildBackend):
+        def begin_load(self, **kw):
+            load_accounts.append(current_account_id())
+            super().begin_load(**kw)
+
+    child = _AccountChild()
+    monkeypatch.setattr(d, "get_diffusion_backend", lambda: child)
+
+    class FakePopen:
+        pid = None
+        returncode = None
+
+        def __init__(
+            self,
+            args,
+            env = None,
+            **kw,
+        ):
+            for k in (cr.WORKER_ADDRESS_ENV, cr.WORKER_KEY_ENV):
+                monkeypatch.setenv(k, env[k])
+            self.thread = threading.Thread(target = self._run, daemon = True)
+            self.thread.start()
+
+        def _run(self):
+            self.returncode = worker.main()
+
+        def poll(self):
+            return None if self.thread.is_alive() else (self.returncode or 0)
+
+        def wait(self, timeout = None):
+            self.thread.join(timeout)
+            return self.returncode
+
+        def terminate(self):
+            pass
+
+        kill = terminate
+
+    monkeypatch.setattr(cr.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(mg, "automatic_selection", lambda primary: _selection())
+    monkeypatch.setattr(mg, "models_kept_loaded", lambda: False)
+    monkeypatch.setattr(mg, "same_model_secondaries", lambda s, logger = None: (1,))
+    monkeypatch.setattr(
+        d, "resolve_diffusion_device_target", lambda: types.SimpleNamespace(device = "cuda")
+    )
+    monkeypatch.setattr(cr, "_card_signature", SIG)
+    real_plan = cr.plan_for_load
+    monkeypatch.setattr(cr, "plan_for_load", lambda *a, **k: real_plan(*a, signature = SIG, **k))
+
+    b = _backend_stub()
+    verdict_key = cr.load_key({**KLEIN, "loras": [("acct-lora", 0.8)]}, SIG((0, 1)))
+    cr.write_verdict(verdict_key, cr.Verdict(True, "fits", "one_card", 9000, 14844))
+    record, _ = run_as(
+        AccountContext("acct-7", "alice"),
+        b._plan_card_replicas,
+        {**KLEIN, "loras": [("acct-lora", 0.8)]},
+        0,
+        mg.AUTOMATIC_ORDINALS,
+    )
+    assert record is not None and record.plan is not None
+    assert record.load_account is not None and record.load_account["account_id"] == "acct-7"
+
+    server = cr.ReplicaProcess(1)
+    try:
+        server.start(record.child_kwargs, lambda: False, account = record.load_account)
+        assert load_accounts == ["acct-7"]
+        assert child.loaded_with["loras"] == [("acct-lora", 0.8)]
+    finally:
+        server.stop()
