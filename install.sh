@@ -607,6 +607,8 @@ _tauri_torch_index_family() {
         */cu126) echo "cu126" ;;
         */cu128) echo "cu128" ;;
         */cu130) echo "cu130" ;;
+        */cu132) echo "cu132" ;;
+        */cu134) echo "cu134" ;;
         */cpu) echo "cpu" ;;
         */xpu) echo "xpu" ;;
         */rocm[0-9]*.[0-9]*)
@@ -4613,6 +4615,8 @@ _CU130_NEW_INSTALL_FLOOR="${_CU130_NEW_INSTALL_TORCH#torch>=}"; _CU130_NEW_INSTA
 # Apple Silicon: 2.13 is the first with fused MPS attention (mflux needs >=2.13); 2.15 lacks cp310/torchvision.
 _MACOS_TORCH_CEILING="2.15.0"
 _MACOS_NEW_INSTALL_TORCH="torch>=2.14.1,<2.15.0"
+# Never picked for a new home: a home that already runs 2.15 / 2.16 keeps it, and the cu134 index has nothing older.
+_KEPT_TORCH_CEILING="2.17.0"
 
 # ── Resolve repo root (for --local installs) ──
 _REPO_ROOT="$(cd "$(dirname "$0" 2>/dev/null || echo ".")" && pwd)"
@@ -6217,6 +6221,22 @@ _macos_torch213_platform() {
     case "$_mtr_py" in 3.10|3.11|3.12|3.13|3.14) echo "yes" ;; *) echo "no" ;; esac
 }
 
+# The index a home that runs torch 2.15 / 2.16 reinstalls it from, or "" to choose as usual. $1 its version, $2 the
+# index of this host. cu130 stops at 2.14, so a CUDA 13 build stays on its own index; every CUDA 13 driver runs it.
+_newer_torch_index() {
+    case "${1%%+*}" in 2.15.[0-9]|2.16.[0-9]) ;; *) echo ""; return ;; esac
+    _nti_base="${2%/*}"
+    case "$(_torch_index_url_leaf "$2"):$1" in
+        cu130:*+cu132) echo "$_nti_base/cu132" ;;
+        # cu135 has no torchaudio; cu134 has the same torch release.
+        cu130:*+cu134|cu130:*+cu135) echo "$_nti_base/cu134" ;;
+        cu132:*+cu13*|cu134:*+cu13*|cpu:*+cpu) echo "$2" ;;
+        cpu:*+*) echo "" ;;
+        cpu:*) [ "$OS" = "macos" ] && echo "$2" || echo "" ;;
+        *) echo "" ;;
+    esac
+}
+
 _macos_product_major() {
     _mpm=$(sw_vers -productVersion 2>/dev/null) || _mpm=""
     _mpm="${_mpm%%.*}"
@@ -6330,6 +6350,8 @@ _install_torch_default_index() {
         case "$_itdi_base" in
             2.*)
                 _itdi_tv="torchvision==0.$((_itdi_minor + 15)).*"
+                # torchvision 0.29.2 is the build for every torch from 2.15 on; there is no 0.30.
+                [ "$_itdi_minor" -lt 15 ] || _itdi_tv="torchvision>=0.29.2,<0.30.0"
                 _itdi_ta=$(_torchaudio_for_torch_minor "$_itdi_minor")
                 ;;
         esac
@@ -6337,6 +6359,7 @@ _install_torch_default_index() {
             --default-index "$TORCH_INDEX_URL" "$@"; then
             substep "[WARN] $_PREV_TORCH_PIN is not installable from $(_strip_index_url_credentials "$TORCH_INDEX_URL") -- installing the newest supported release instead" "$C_WARN"
             TORCH_CONSTRAINT="$_PREV_FALLBACK_CONSTRAINT"
+            TORCH_INDEX_URL="${_PREV_FALLBACK_INDEX_URL:-$TORCH_INDEX_URL}"
             _PREV_TORCH_PIN=""
             run_install_cmd_retry "install PyTorch" uv pip install --python "$_VENV_PY" "$(_torch_spec_with_extra "$TORCH_CONSTRAINT")" "$(_torch_spec_with_extra "$TORCHVISION_CONSTRAINT")" "$TORCHAUDIO_CONSTRAINT" \
                 --default-index "$TORCH_INDEX_URL" "$@"
@@ -7309,8 +7332,40 @@ elif [ "$SKIP_TORCH" = false ] && [ "$(_macos_torch213_platform "$TORCH_INDEX_UR
     fi
 fi
 _PREV_TORCH_PIN=""
+_PREV_FALLBACK_INDEX_URL=""
+# Two CUDA 13 indexes, which only the user can name, have nothing in the default range (<2.12).
+_newer_leaf=""
+[ "$SKIP_TORCH" = true ] || _newer_leaf=$(_torch_index_url_leaf "$TORCH_INDEX_URL")
+case "$_newer_leaf" in
+    cu132)
+        TORCH_CONSTRAINT="$_CU130_NEW_INSTALL_TORCH"
+        TORCHVISION_CONSTRAINT="$_CU130_NEW_INSTALL_VISION"
+        _PRESERVE_TORCH_CONSTRAINT="torch>=2.12.0,<${_KEPT_TORCH_CEILING}"
+        ;;
+    cu134|cu135)
+        TORCH_CONSTRAINT="torch>=2.15.0,<${_KEPT_TORCH_CEILING}"
+        TORCHVISION_CONSTRAINT="torchvision>=0.29.2,<0.30.0"
+        _PRESERVE_TORCH_CONSTRAINT="$TORCH_CONSTRAINT"
+        ;;
+esac
+[ "$_newer_leaf" != cu135 ] || substep "[WARN] PyTorch publishes no torchaudio for cu135, so this install can fail: set UNSLOTH_TORCH_INDEX_FAMILY=cu134 for the same PyTorch" "$C_WARN"
 _PREV_FALLBACK_CONSTRAINT="$TORCH_CONSTRAINT"
+_newer_index=""
 if [ "$SKIP_TORCH" = false ]; then
+    _newer_index=$(_newer_torch_index "$_PREV_TORCH_VER" "$TORCH_INDEX_URL")
+    # An index the user named is not swapped for another one.
+    if [ "${_torch_index_pinned:-false}" = true ] && [ "$_newer_index" != "$TORCH_INDEX_URL" ]; then
+        [ -z "$_newer_index" ] || substep "[WARN] torch $_PREV_TORCH_VER is not on the index you set, so the newest supported release there replaces it" "$C_WARN"
+        _newer_index=""
+    fi
+fi
+if [ -n "$_newer_index" ]; then
+    _PREV_FALLBACK_INDEX_URL="$TORCH_INDEX_URL"
+    TORCH_INDEX_URL="$_newer_index"
+    _PREV_TORCH_PIN="torch==${_PREV_TORCH_VER%%+*}"
+    TORCH_CONSTRAINT="$_PREV_TORCH_PIN"
+    substep "existing install has torch $_PREV_TORCH_VER -- keeping it (new installs use 2.14)"
+elif [ "$SKIP_TORCH" = false ]; then
     _prev_pin=$(_previous_torch_pin "$_PREV_TORCH_VER" "$_PRESERVE_TORCH_CONSTRAINT")
     if [ -z "$_prev_pin" ] && [ "${UNSLOTH_TORCH_UPGRADE:-0}" = "1" ] \
        && [ "$_CU130_NEW_INSTALL_ROUTE" = false ] && [ "$_MACOS_NEW_INSTALL_ROUTE" = false ] \
@@ -8014,8 +8069,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.14}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.11"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.15}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.12"
 
 # An index lagging PyPI (mirror, delayed feed, cutoff) may lack these floors (#14031): lower them to its newest release.
 # The marker tells Desktop preflight this older backend is the newest available, so it is not repaired forever.

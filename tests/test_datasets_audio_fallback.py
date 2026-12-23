@@ -371,3 +371,24 @@ def test_a_channel_first_array_round_trips_through_the_encoder(broken_torchcodec
     ds = Dataset.from_dict({"audio": [{"array": stereo, "sampling_rate": 16000, "path": "s.wav"}]})
     decoded = ds.cast_column("audio", Audio(sampling_rate = 16000))[0]["audio"]
     assert len(decoded["array"]) == 1600 and decoded["sampling_rate"] == 16000
+
+
+def test_a_decoded_row_leaves_no_ffmpeg_threads_behind(monkeypatch):
+    # PyAV 18.1.1 resampler graphs are reference cycles: with gc off, the wrapper must free them.
+    import gc
+    import sys
+
+    av = pytest.importorskip("av")
+    import av.filter
+
+    row = _m4a_bytes()
+    monkeypatch.setitem(sys.modules, "librosa", None)  # resample through PyAV
+    gc.collect()
+    gc.disable()
+    try:
+        for _ in range(3):
+            array, rate = import_fixes._audio_decode_with_av(io.BytesIO(row))
+            assert len(import_fixes._audio_resample(array, rate, 16000)) > 15000
+        assert not [o for o in gc.get_objects() if isinstance(o, av.filter.Graph)]
+    finally:
+        gc.enable()

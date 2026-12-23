@@ -94,6 +94,7 @@ def test_real_pyav_decodes_a_clip_and_not_the_file_a_playlist_names(tmp_path, mo
 _RENAME = {
     "_audio_decode_with_av": "_decode_with_av",
     "_audio_av_open": "_av_open",
+    "_AudioResampler": "AudioResampler",
     "_audio_head": "_head",
     "_audio_refuse_playlist": "refuse_playlist",
     "_AUDIO_HEAD_BYTES": "_HEAD_BYTES",
