@@ -8,7 +8,6 @@ with the odds of the distance, keeps all of it on average for a little more nois
 
 from __future__ import annotations
 
-import math
 import zlib
 from typing import Any
 
@@ -60,7 +59,9 @@ def round_merged(merged: Any, before: Any, dtype: Any, name: str) -> Any:
             continue
         low = want.to(dtype)
         wide = low.to(want.dtype)
-        other = torch.nextafter(low, torch.where(wide > want, -math.inf, math.inf).to(dtype))
+        # the neighbour on the other side of ``want``, one step in the bits (Half has no nextafter on every device)
+        step = (want.abs() >= wide.abs()).to(torch.int16).mul_(2).sub_(1)
+        other = step.add_(low.view(torch.int16)).view(dtype)
         odds = (want - wide) / (other.to(want.dtype) - wide)
         got.copy_(torch.where(draw < odds * 65536, other, low))
     return out.view(merged.shape)

@@ -72,14 +72,27 @@ def _video(monkeypatch, w, a, b):
     return model.q.weight
 
 
-def _fold(monkeypatch, w, a, b):
-    weight = torch.nn.Parameter(w.clone(), requires_grad = False)
-    layer = types.SimpleNamespace(merged_adapters = [])
-    monkeypatch.setattr(fold, "_plan", lambda _d: [(layer, ["x"], weight)])
+def _fold(
+    monkeypatch,
+    w,
+    a,
+    b,
+    before = 0,
+):
+    model = torch.nn.ModuleDict(
+        {f"b{i}": torch.nn.Linear(COLS, ROWS, bias = False) for i in range(before)}
+        | {"q": torch.nn.Linear(COLS, ROWS, bias = False)}
+    )
+    for layer in model.values():
+        layer.weight = torch.nn.Parameter(w.clone(), requires_grad = False)
+    monkeypatch.setattr(
+        fold, "_plan", lambda _d: [(layer, ["x"], layer.weight) for layer in model.values()]
+    )
+    weight = model["q"].weight
     monkeypatch.setattr(fold, "_delta_fp32", lambda *_a: b @ a)
     monkeypatch.setattr(fold, "_host_backup_fits", lambda _n: True)
     pipe = types.SimpleNamespace()
-    assert fold.fuse(pipe, [])
+    assert fold.fuse(pipe, [model])
     got = weight.detach().clone()
     assert fold.unfuse(pipe) and torch.equal(weight, w)
     return got
@@ -87,7 +100,7 @@ def _fold(monkeypatch, w, a, b):
 
 def _own_file(_monkeypatch, w, a, b):
     module = types.SimpleNamespace(weight = torch.nn.Parameter(w.clone(), requires_grad = False))
-    quant_merge._requant_(module, "dense", 0, w.float() + b @ a, seed = 3)
+    quant_merge._requant_(module, "dense", 0, w.float() + b @ a, seed = 3, name = "q")
     return module.weight
 
 
@@ -95,3 +108,31 @@ def _own_file(_monkeypatch, w, a, b):
 def test_every_merge_keeps_a_small_lora(monkeypatch, merge):
     w, a, b = _parts(0.001)
     assert abs(_kept(merge(monkeypatch, w, a, b), w, b @ a) - 1) < 0.05
+
+
+def test_a_folded_layer_does_not_depend_on_the_layers_before_it(monkeypatch):
+    w, a, b = _parts(0.001)
+    assert torch.equal(_fold(monkeypatch, w, a, b), _fold(monkeypatch, w, a, b, before = 2))
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_odd_values_and_shapes(dtype):
+    top, tiny = torch.finfo(dtype).max, torch.finfo(dtype).smallest_normal / 16
+    before = torch.tensor(
+        [top, -top, float("inf"), -float("inf"), 0.0, -0.0, 1.0, -1.0], dtype = dtype
+    )
+    before = before.repeat(64, 1)
+    merged = before.float()
+    merged[:, 4:6] += torch.tensor([tiny / 3, -tiny / 3])
+    merged[:, 6:] *= 1 - 1e-5
+    got = round_merged(merged, before, dtype, "x")
+    assert torch.equal(got[:, :4], before[:, :4])
+    assert torch.isfinite(got[:, 4:]).all() and (got[:, 4] >= 0).all() and (got[:, 5] <= 0).all()
+    assert (got[:, 6] <= 1).all() and (got[:, 7] >= -1).all()
+    assert (got[:, 6:].abs() > 0.99).all()
+    merged[0, 6] = float("nan")
+    got = round_merged(merged, before, dtype, "x")
+    assert got.isnan().sum() == 1 and got[0, 6].isnan()
+    for shape in ((), (0,), (0, 4), (4, 0), (1,)):
+        t = torch.full(shape, 0.1)
+        assert round_merged(t, t.to(dtype), dtype, "x").shape == t.shape

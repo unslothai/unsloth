@@ -4653,6 +4653,20 @@ def _cast(tensor: Any, key: str, dtype: Any) -> Any:
     return tensor.to(dtype)
 
 
+def _write_codes_(quantized: Any, weight: Any) -> None:
+    """Remake a torchao weight's codes from float32 ``weight`` (used up) at the per-row scale it already has."""
+    # torchao <= 0.17 nests its int8 weight: activation wrapper > affine tensor > plain layout
+    inner = getattr(quantized, "original_weight_tensor", quantized)
+    inner = getattr(inner, "tensor_impl", inner)
+    codes = inner.qdata if hasattr(inner, "qdata") else inner.int_data
+    scaled = weight.div_(inner.scale.to(weight.dtype).reshape(-1, 1))
+    if codes.dtype.is_floating_point:
+        scaled.clamp_(-448.0, 448.0)
+    else:
+        scaled.round_().clamp_(-127.0, 127.0)
+    codes.copy_(scaled)
+
+
 def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
     """Quantize the six big Linears of one block in place on ``device`` (ConvRot-rotated for int8)."""
     import torch
@@ -4668,30 +4682,27 @@ def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
     ]
     if not names:
         return 0
-    block.to(device)
-    if scheme == "int8":
-        from .diffusion_convrot import rotate_linears_
-
-        modules = dict(block.named_modules())
-        rotatable = [n for n in names if modules[n].in_features % CONVROT_GROUP == 0]
-        rotate_linears_(block, rotatable, CONVROT_GROUP)
     modules = dict(block.named_modules())
     dtype = next((p.dtype for p in block.parameters() if p.dtype != torch.float32), torch.float32)
-    exact = {}  # merged LoRAs: float32 weights, quantized as they are, on a layer that computes in ``dtype``
+    exact = {}  # merged LoRAs: the float32 weights the codes are made from, on a layer that computes in ``dtype``
     for name in names:
         weight = modules[name].weight
         if weight.dtype == torch.float32 != dtype:
-            exact[name] = weight
+            exact[name] = weight.data
             modules[name].weight = nn.Parameter(weight.to(dtype), requires_grad = False)
+    block.to(device)
+    rotatable = []
+    if scheme == "int8":
+        from .diffusion_convrot import rotate_convrot_weight_, rotate_linears_
+        rotatable = [n for n in names if modules[n].in_features % CONVROT_GROUP == 0]
+        rotate_linears_(block, rotatable, CONVROT_GROUP)
     wanted = set(names)
     quantize_(block, _make_quant_config(scheme), filter_fn = lambda module, fqn: fqn in wanted)
-    for name, weight in exact.items():
-        layer = nn.Linear(weight.shape[1], weight.shape[0], bias = False, device = "meta")
-        layer.weight = weight
-        quantize_(layer, _make_quant_config(scheme))
-        for part in ("qdata", "scale"):
-            mine, full = (getattr(m.weight, part) for m in (modules[name], layer))
-            mine.copy_(full)
+    for name in list(exact):
+        dense = types.SimpleNamespace(weight = exact.pop(name).to(device))
+        if name in rotatable:
+            rotate_convrot_weight_(dense, CONVROT_GROUP)
+        _write_codes_(modules[name].weight, dense.weight)
     wrap_row_multiple(block, names)
     return len(names)
 
@@ -6130,11 +6141,12 @@ def merge_lora_deltas_(
     deltas: dict,
     *,
     device: Any = None,
-    keep_float32: bool = False,
+    keep_float32: tuple = (),
 ) -> set:
     """Add ``scale * B @ A`` (float32, on ``device``) to every ``<module>.weight`` of ``state`` a delta names; returns the
     merged module paths. Runs on the dense weights before any quantization. A LoRA's change is often smaller than the
-    16-bit step of the weight: the sum stays float32 for a quantizer (``keep_float32``), else ``round_merged`` stores it."""
+    16-bit step of the weight: the sum stays float32 on a layer whose name ends in one of ``keep_float32`` (its weight is
+    used up in float32 later in the load), else ``round_merged`` stores it."""
     import torch
 
     from .lora_rounding import round_merged
@@ -6156,7 +6168,7 @@ def merge_lora_deltas_(
                     f"LoRA for {module} is {tuple(b.shape[:1]) + tuple(a.shape[1:])}, the layer is {tuple(w.shape)}"
                 )
             w.addmm_(b.to(dev, torch.float32), a.to(dev, torch.float32), alpha = float(scale))
-        if not keep_float32:
+        if not module.endswith(keep_float32):
             w = round_merged(w, weight, weight.dtype, module)
         state[key] = w.to(weight.device)
         merged.add(module)
@@ -6184,16 +6196,15 @@ def load_h3_image_transformer(
     check = check_cancelled or (lambda: None)
     merged_loras: set = set()
 
-    def merge(state: dict, block: bool) -> None:
+    def merge(state: dict, keep_float32: tuple = ()) -> None:
         if lora_deltas:
             merged_loras.update(
-                merge_lora_deltas_(
-                    state,
-                    lora_deltas,
-                    device = device,
-                    keep_float32 = scheme in QUANT_SCHEMES and block,
-                )
+                merge_lora_deltas_(state, lora_deltas, device = device, keep_float32 = keep_float32)
             )
+
+    block_float32 = QUANT_LINEAR_SUFFIXES if scheme in QUANT_SCHEMES else ()
+    if table:
+        block_float32 += ("adaln_proj.linear",)
 
     native = _native_layout(root, "transformer", DIFFUSERS_TRANSFORMER_SUBFOLDER)
     tdir = root / ("transformer" if native else DIFFUSERS_TRANSFORMER_SUBFOLDER)
@@ -6228,7 +6239,7 @@ def load_h3_image_transformer(
             )
             for name, t in pairs:
                 out[name] = _cast(t, name, dtype)
-        merge(out, block = True)
+        merge(out, block_float32)
         return out
 
     try:
@@ -6257,7 +6268,7 @@ def load_h3_image_transformer(
                 pdd = {k: f.get_tensor(k) for k in f.keys()}
             for name, t in split_pdd_heads(pdd, int(config["num_pdd_heads"])).items():
                 top[name] = t.to(torch.float32)
-        merge(top, block = False)
+        merge(top)
         blocks = model.transformer_blocks
         model.transformer_blocks = torch.nn.ModuleList()
         _assign(model, top, where = "transformer (top level)")
