@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { registerBundlerResolver } from "./helpers/kit.ts";
@@ -49,4 +50,12 @@ test("owner/repo is enough to import skills from GitHub", () => {
 test("a suggested config shows what it sets, not only its command", () => {
   assert.equal(suggestedConfig({ url: "npx x", headers: { NODE_OPTIONS: "--require y" } }), "npx x\nNODE_OPTIONS=--require y");
   assert.equal(suggestedConfig({ url: "https://a.example", headers: {} }), "https://a.example");
+});
+
+test("a pasted config that signs in keeps its headers, typed ones too", () => {
+  const read = (name: string) => readFileSync(new URL(`../src/features/connectors/${name}`, import.meta.url), "utf8");
+  assert.match(read("add-box.tsx"), /onSignIn\(\{ \.\.\.draft,.*headers: filledHeaders\(draft, values\)/);
+  const page = read("connectors-page.tsx");
+  assert.match(page, /const extras = \{\n\s*headers: draft\.headers,/);
+  assert.match(page, /: values\.headers;\n/);
 });

@@ -303,7 +303,7 @@ export function ConnectorsPage() {
   const [connectError, setConnectError] = useState<string | null>(null);
   const [draft, setDraft] = useState<{
     name: string; url: string; clientId: string;
-    extras: Pick<ConnectValues, "disabledTools" | "allowedTools" | "oauthScopes" | "oauthResource">;
+    extras: Pick<ConnectValues, "headers" | "disabledTools" | "allowedTools" | "oauthScopes" | "oauthResource">;
   } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<McpServerConfig | null>(null);
   const [pendingClear, setPendingClear] = useState<{ server: McpServerConfig | null } | null>(null);
@@ -927,6 +927,7 @@ export function ConnectorsPage() {
   function signInTo(draft: McpPasteServer) {
     const next: View = { kind: "connect", entryId: null };
     const extras = {
+      headers: draft.headers,
       disabledTools: draft.disabled_tools, allowedTools: draft.allowed_tools,
       oauthScopes: draft.oauth_scopes, oauthResource: draft.oauth_resource,
     };
@@ -970,8 +971,8 @@ export function ConnectorsPage() {
       auth === "token" && values.token.trim()
         ? entry
           ? tokenHeaders(entry, values.token)
-          : { [values.tokenHeader.trim() || "Authorization"]: values.token.trim() }
-        : undefined;
+          : { ...values.headers, [values.tokenHeader.trim() || "Authorization"]: values.token.trim() }
+        : values.headers;
     const clientId = values.clientId.trim() || null;
     const clientSecret = values.clientSecret || undefined;
 
