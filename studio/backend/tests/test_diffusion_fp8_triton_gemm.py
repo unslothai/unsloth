@@ -450,6 +450,13 @@ _INTERP = textwrap.dedent(
         got = tg._launch16(a16, sa, b16, sb16, None, torch.float16, tile)
         if not torch.equal(got, want):
             bad.append(("short", tile))
+        # unshifted codes past fp16's range: noticed and summed again in fp32
+        big = torch.full_like(a16, 448.0)
+        top = torch.full((5, k), 448.0).to(torch.float8_e4m3fn).t()
+        tiny = torch.full((1, 5), 2.0 ** -20)
+        got = tg._launch16(big, torch.ones_like(sa), top, tiny, None, torch.float32, tile)
+        if not torch.equal(got, torch.full_like(got, k * 448.0 * 448.0 * 2.0 ** -20)):
+            bad.append(("repeat", tile, got[0, 0].item()))
     # 2. random e4m3 operands with real scales, odd M, K and N off every block size
     g = torch.Generator().manual_seed(0)
     for m, k, n in ((1, 48, 64), (37, 112, 80), (130, 240, 272)):
@@ -1303,7 +1310,7 @@ _PTX = textwrap.dedent(
     ptrs = {"a_ptr": "*fp8e4nv", "b_ptr": "*fp8e4nv", "sa_ptr": "*fp32", "sb_ptr": "*fp32", "bias_ptr": "*bf16",
             "c_ptr": "*bf16"}
     bad = []
-    # short sums: the fp16 accumulator in every mma
+    # short sums: fp16 accumulators, and the fp32 ones of a repeated tile
     for cap, tile in ((89, None), (120, None), (120, tg._TILE16_SMALL), (120, tg._TILE16_LARGE)):
         acc16 = tile is not None
         k = tg._fp8_rowwise_gemm16_kernel if acc16 else tg._fp8_rowwise_gemm_kernel
@@ -1326,7 +1333,7 @@ _PTX = textwrap.dedent(
         ops = set(re.findall(r"\\b(?:mul|add|sub|fma)(?:\\.[a-z]+)*\\.f32\\b", ptx))
         mma = set(re.findall(r"mma\\.sync\\S*\\.(f16|f32)\\b", ptx))
         loads = "cp.async.bulk.tensor" in ptx
-        if ops != {"mul.rn.f32", "add.rn.f32"} or mma != {"f16" if acc16 else "f32"} or loads != acc16:
+        if ops != {"mul.rn.f32", "add.rn.f32"} or mma != ({"f16", "f32"} if acc16 else {"f32"}) or loads != acc16:
             bad.append((cap, tile, sorted(ops), sorted(mma), loads))
     print("BAD", bad)
     sys.exit(1 if bad else 0)
@@ -1412,27 +1419,58 @@ def test_capture_key_splits_triton_specializations():
     assert key(aligned, sa_one) == key(a, sa_one)
 
 
-def test_short_sum_range_cannot_overflow_and_keeps_the_values():
-    top = 448.0 * 2.0**-tg._ACC16_SHIFT * 448.0 * tg._ACC16_K
-    assert top < torch.finfo(torch.float16).max
-    if tg.available():
-        assert {t for m, n in ((80, 3072), (4176, 27648)) for t in [tg._tile16(m, n)]} == {
-            tg._TILE16_SMALL,
-            tg._TILE16_LARGE,
-        }
-    codes = torch.arange(256, dtype = torch.uint8).view(torch.float8_e4m3fn)[None]
-    scale = torch.tensor([[0.37]])
-    down, up = tg.acc16_weight(codes, scale)
-    assert down.dtype is torch.float8_e4m3fn
-    old, new = codes.float() * scale, down.float() * up
-    finite = torch.isfinite(old)
-    assert torch.equal(torch.isfinite(new), finite)
-    assert down.float()[finite].abs().max() == tg._ACC16_MAX
-    # exact from 2**-6 * 2**shift up, half a subnormal step below
-    big = finite & (codes.float().abs() >= 2.0 ** (tg._ACC16_SHIFT - 6))
-    assert torch.equal(new[big], old[big])
-    step = 2.0 ** (tg._ACC16_SHIFT - 9)
-    assert ((new - old)[finite].abs() <= step / 2 * 0.37 * 1.001).all()
+def test_no_activation_can_overflow_a_shifted_weight_and_its_values_stay():
+    g = torch.Generator().manual_seed(0)
+    k = 3 * tg._ACC16_K
+    w = torch.randn(7, k, generator = g)
+    w[1] = 1.0  # every code the largest
+    w[2, 5] = 400.0  # one outlier, the others tiny
+    w[3] = 0.0
+    w[4, : tg._ACC16_K] = 50.0  # one heavy run
+    s = w.abs().amax(1, keepdim = True).clamp_min(1e-12) / 448
+    codes = (w / s).to(torch.float8_e4m3fn)
+    down, up = tg.acc16_weight(codes, s)
+    runs = down.float().abs().unflatten(1, (-1, tg._ACC16_K)).sum(2)
+    assert float(runs.max()) * 448 < torch.finfo(torch.float16).max - 1000
+    assert tg._within(down) and not tg._within(codes)
+    old, new = codes.float() * s, down.float() * up
+    # exact but for codes that become subnormal: half a step of 2**-9 at most
+    assert ((new - old).abs() <= 2.0**-10 * up * 1.001).all()
+    assert (new - old).norm() / old.norm() < 1e-3
+    # a row is shifted only as far as its own sum needs, so an outlier does not cost the others their bits
+    assert float(up[2] / s[2]) < float(up[0] / s[0]) < float(up[1] / s[1]) == 512.0
+    again, same = tg.acc16_weight(down, up)
+    assert torch.equal(again.float(), down.float()) and torch.equal(same, up)
+    assert {tg._tile16(m, n) for m, n in ((80, 3072), (4176, 27648))} == {
+        tg._TILE16_SMALL,
+        tg._TILE16_LARGE,
+    }
+
+
+def test_a_lora_written_into_a_prepared_weight_is_shifted_again(monkeypatch):
+    from core.inference import diffusion_lora_quant_merge as merge
+
+    monkeypatch.setitem(tg._STATE, "shifted", {})
+    monkeypatch.setattr(tg, "_capturing", lambda device: False)
+    k = 2 * tg._ACC16_K
+    w = torch.randn(6, k, generator = torch.Generator().manual_seed(1))
+    s = w.abs().amax(1, keepdim = True) / 448
+    weight = types.SimpleNamespace(qdata = (w / s).to(torch.float8_e4m3fn), scale = s)
+    backup = {"qdata": weight.qdata.clone(), "scale": weight.scale.clone()}
+    tg._shift_(weight.qdata, weight.scale)
+    layer = types.SimpleNamespace(module = types.SimpleNamespace(weight = weight), backup = backup)
+    monkeypatch.setattr(merge, "_weight_kind", lambda weight: "fp8")
+    merge._requant_(layer.module, "fp8", 0, w * 3, seed = 0)
+    assert tg._within(weight.qdata)
+    assert ((weight.qdata.float() * weight.scale - 3 * w).norm() / (3 * w).norm()) < 0.05
+    merge._restore([layer])
+    assert tg._within(weight.qdata)
+    old = backup["qdata"].float() * backup["scale"]
+    assert ((weight.qdata.float() * weight.scale - old).norm() / old.norm()) < 1e-3
+    # a weight that was never prepared (another card, Linux) is left alone
+    tg._STATE["shifted"].clear()
+    merge._restore([layer])
+    assert torch.equal(weight.qdata.float(), backup["qdata"].float())
 
 
 @pytest.mark.parametrize(
@@ -1540,7 +1578,26 @@ def test_traced_bf16_calls_take_the_short_sums_only_where_the_check_passed(
     monkeypatch.setattr(tg, "acc16_eligible", lambda a: False)
     _call()
     assert seen == [(torch.bfloat16, want), (torch.bfloat16, False)]
-    # eager calls keep the fp32 sums
+    # eager calls (MiniMax-H3 runs uncompiled) likewise, for a weight that is prepared
     monkeypatch.setattr(us, "_traced", lambda a: False)
-    _call()
-    assert k.eager == [torch.bfloat16]
+    monkeypatch.setattr(tg, "acc16_eligible", lambda a: True)
+    kinds = []
+    monkeypatch.setattr(
+        tg,
+        "eager_gemm",
+        lambda a, sa, b, sb, bias, dt, **kw: kinds.append(kw.get("acc16", False))
+        or rf._reference(a.t, sa, b, sb, bias).to(dt),
+    )
+    for ready in (True, False):
+        monkeypatch.setattr(tg, "acc16_ready", lambda a, w, r = ready: r)
+        _call()
+    assert kinds == [want, False]
+
+
+@pytest.mark.parametrize(
+    "env,cap,want",
+    [("", (12, 0), True), ("", (12, 1), False), ("1", (12, 1), True), ("0", (12, 0), False)],
+)
+def test_unmeasured_cards_take_the_short_sums_only_when_asked(monkeypatch, env, cap, want):
+    monkeypatch.setenv(tg.ACC16_ENV, env)
+    assert tg.acc16_enabled(cap) is want

@@ -595,13 +595,13 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
             frozenset(),
             None,
         )
-    # Compiled bf16 calls on these cards sum in fp16 over short runs (tg.verify_acc16); eager calls keep fp32 sums.
+    # bf16 calls on these cards sum in fp16 over short runs (tg.verify_acc16).
     triton_acc16 = frozenset()
     if tg is not None:
         triton_acc16 = frozenset(i for i in sorted(triton_compiled) if tg.verify_acc16(i))
         if logger is not None and triton_acc16:
             logger.info(
-                "fp8: short fp16 sums in the compiled GEMM on cuda:%s (%s=0 disables)",
+                "fp8: short fp16 sums on cuda:%s (%s=0 disables)",
                 ",".join(str(i) for i in sorted(triton_acc16)),
                 tg.ACC16_ENV,
             )
@@ -708,7 +708,17 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                     and tg.accurate(index, output_dtype, use_fast_accum)
                     and tg.eligible(a_data, a_scale, b_data, b_scale, bias, output_dtype)
                 ):
-                    out = tg.eager_gemm(a_data, a_scale, b_data, b_scale, bias, output_dtype)
+                    short = (
+                        {"acc16": True}
+                        if index in triton_acc16
+                        and output_dtype == torch.bfloat16
+                        and tg.acc16_eligible(a_data)
+                        and tg.acc16_ready(a_data, b_data.t())
+                        else {}
+                    )
+                    out = tg.eager_gemm(
+                        a_data, a_scale, b_data, b_scale, bias, output_dtype, **short
+                    )
                     if out is not None:
                         _COUNTS["triton_gemm"] += 1
                         return out
@@ -789,9 +799,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
         # The request kinds traced to the kernel: graphs from installs with other verdicts must not share a cache entry.
         missing_tag += f":kinds={'+'.join(_kind_names(triton_kinds))}"
         if triton_acc16:
-            missing_tag += (
-                f":shortw={'+'.join(str(i) for i in sorted(triton_acc16))}-{tg._ACC16_SHIFT}"
-            )
+            missing_tag += f":shortw={'+'.join(str(i) for i in sorted(triton_acc16))}-{tg._ACC16_K}"
     _set_compile_cache_tag(f"{min_rows}{':force' if force else ''}{missing_tag}")
     if logger is not None:
         try:

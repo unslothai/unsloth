@@ -31,19 +31,22 @@ _SKIP_RETRY_S = 30.0
 _SKIP_RETRY_MAX_S = 960.0
 
 # fp16 sums over _ACC16_K products, added up in fp32, operands read by the card's own block loads (TMA): 60 against
-# 83 ms for the multiplies of one FLUX.3 klein step on an RTX 5090, where fp32 sums are at the card's limit. The
-# WEIGHT codes are stored _ACC16_SHIFT exponents down once per load (``shift_weights``, their scale takes it back), so
-# no partial sum can overflow: 448 * 448 / 2**9 * 128 = 50176 < 65504. Weights and not activations: an activation row
-# has values 40 to 90x its rms, and shifting those down rounds the ordinary ones away.
+# 83 ms for the multiplies of one FLUX.3 klein step on an RTX 5090, where fp32 sums are at the card's limit. Each
+# WEIGHT row is stored once per load as many exponents down as its own largest sum needs (``acc16_weight``, its scale
+# takes it back), so no activation can overflow it. Weights and not activations: an activation row has values 40 to 90x
+# its rms, and shifting those down rounds the ordinary ones away. A weight written later without that is still right:
+# an fp16 overflow is infinite or NaN to the end of the sum, and the kernel repeats such a tile with fp32 sums.
 ACC16_ENV = "UNSLOTH_DIFFUSION_FP8_SHORT_SUMS"
 _ACC16_K = 128
-_ACC16_SHIFT = 9
-_ACC16_MAX = 448.0 * 2.0**-_ACC16_SHIFT
+_ACC16_LIMIT = 64000.0  # of fp16's 65504: room for the rounding of the partial sums
 # (BLOCK_M, BLOCK_N, GROUP_M, warps, stages): the fastest tile of each size at every klein shape on the RTX 5090, for
 # one image and for four. A fixed rule: a race would store what the card's clock happened to be.
 _TILE16_SMALL = (128, 128, 8, 4, 4)
 _TILE16_LARGE = (256, 128, 8, 8, 3)
 _TILE16_ELEMS = 1 << 25  # output values from which the large tile is faster
+_ACC16_CAPS = frozenset(
+    {(12, 0)}
+)  # cards the short sums were measured faster on; ACC16_ENV=1 takes them on the others
 
 _LOCK = threading.RLock()
 _STATE: dict = {
@@ -57,7 +60,7 @@ _STATE: dict = {
     "acc16": {},
     "acc16_calls": 0,
     "acc16_unshifted": 0,
-    # weight data pointer -> its codes are within _ACC16_MAX (``shift_weights``, or checked once when first seen)
+    # weight data pointer -> no sum of its codes can overflow (``shift_weights``, or read once when first seen)
     "shifted": {},
     "accuracy": {},
     # (card, check) verdicts adopted from the on-disk cache instead of measured in this process
@@ -259,6 +262,13 @@ if triton is not None:
             a = a_desc.load([off_m, k * BLOCK_K])
             w = w_desc.load([off_n, k * BLOCK_K])
             acc += tl.dot(a, w.T, out_dtype = tl.float16).to(tl.float32)
+        # not finite: a sum passed fp16's range
+        if tl.max(tl.max(tl.where(tl.abs(acc) <= 3.0e38, 0, 1), axis = 1), axis = 0) != 0:
+            acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.float32)
+            for k in range(0, tl.cdiv(K, BLOCK_K)):
+                a = a_desc.load([off_m, k * BLOCK_K])
+                w = w_desc.load([off_n, k * BLOCK_K])
+                acc = tl.dot(a, w.T, acc)
         rm = off_m + tl.arange(0, BLOCK_M)
         rn = off_n + tl.arange(0, BLOCK_N)
         sa = tl.load(sa_ptr + rm * stride_sa, mask = rm < M, other = 0.0).to(tl.float32)
@@ -281,8 +291,10 @@ def enabled() -> bool:
     return (os.environ.get(ENV) or "").strip().lower() not in _OFF_WORDS
 
 
-def acc16_enabled() -> bool:
-    return (os.environ.get(ACC16_ENV) or "").strip().lower() not in _OFF_WORDS
+def acc16_enabled(cap: Any = None) -> bool:
+    """The switch, and with a compute capability ``cap`` also whether such a card takes the short sums unasked."""
+    word = (os.environ.get(ACC16_ENV) or "").strip().lower()
+    return word not in _OFF_WORDS and (bool(word) or cap is None or tuple(cap) in _ACC16_CAPS)
 
 
 def acc16_eligible(a: Any) -> bool:
@@ -341,37 +353,38 @@ def _launch16(
     return c
 
 
-def acc16_weight(
-    w: Any,
-    w_scale: Any,
-    shift: int = _ACC16_SHIFT,
-) -> tuple:
-    """[N, K] weight codes ``shift`` exponents down and their scale up: the same values, except that codes under
-    2**(shift - 6) (2**(shift - 6) / 448 of the row's largest) lose low bits."""
+def _largest_sum(w: Any) -> Any:
+    """[N, 1]: the largest sum of |codes| over one run of _ACC16_K, per row of [N, K] fp32 ``w``."""
+    return w.abs().unflatten(1, (-1, _ACC16_K)).sum(2).amax(1, keepdim = True)
+
+
+def acc16_weight(w: Any, w_scale: Any) -> tuple:
+    """[N, K] weight codes with every row as few exponents down as keeps ``448 * _largest_sum`` under _ACC16_LIMIT,
+    and their scale up by as much: the same values, except that a shifted code under 2**-6 loses low bits."""
     import torch
 
-    down = 2.0**-shift
-    return (w.to(torch.float32) * down).to(w.dtype), w_scale.to(torch.float32) * (1.0 / down)
+    f = w.to(torch.float32)
+    steps = torch.log2(_largest_sum(f) * (448.0 / _ACC16_LIMIT)).ceil().clamp(0, 15)
+    down = torch.exp2(-torch.nan_to_num(steps, nan = 0.0))
+    return (f * down).to(w.dtype), w_scale.to(torch.float32) / down
 
 
-def acc16_operands(
-    b: Any,
-    b_scale: Any,
-    shift: int = _ACC16_SHIFT,
-) -> tuple:
+def acc16_operands(b: Any, b_scale: Any) -> tuple:
     """``acc16_weight`` for the kernel's operands: b [K, N] column-major, b_scale [1, N]."""
-    w, s = acc16_weight(b.t().contiguous(), b_scale.t(), shift)
+    w, s = acc16_weight(b.t().contiguous(), b_scale.t())
     return w.t(), s.t().contiguous()
 
 
 def _within(w: Any) -> bool:
     import torch
-    return all(bool((part.to(torch.float32).abs() <= _ACC16_MAX).all()) for part in w.split(2048))
+    top = _ACC16_LIMIT / 448.0 * 1.01  # a row rounded up when it was shifted
+    return all(bool((_largest_sum(part.to(torch.float32)) <= top).all()) for part in w.split(2048))
 
 
 def weight_shifted(w: Any) -> bool:
-    """Whether no code of [N, K] ``w`` can overflow a short sum. A weight not seen before (a merged copy, one moved off
-    the card and back) is read once; inside a CUDA graph capture nothing may be read, so it keeps the fp32 sums."""
+    """Whether the short sums are the faster ones for [N, K] ``w``: a row that overflows costs its tiles a second pass.
+    A weight not seen before (a merged copy, one moved off the card and back) is read once; inside a CUDA graph capture
+    nothing may be read, so it keeps the fp32 sums."""
     ptr = int(w.data_ptr())
     known = _STATE["shifted"].get(ptr)
     if known is None:
@@ -379,6 +392,39 @@ def weight_shifted(w: Any) -> bool:
             return False
         known = _STATE["shifted"][ptr] = _within(w)
     return known
+
+
+def acc16_ready(a: Any, w: Any) -> bool:
+    """Whether this call of an ``acc16_eligible`` shape, [M, K] ``a`` by [N, K] ``w``, takes the short sums."""
+    ok = bool(
+        _STATE["acc16"].get(a.device.index, {}).get("ok")
+        and _rows_loadable(a)
+        and _rows_loadable(w)
+        and weight_shifted(w)
+    )
+    _STATE["acc16_unshifted"] += not ok
+    return ok
+
+
+def _shift_(w: Any, s: Any) -> None:
+    for part, scale in zip(w.split(2048), s.split(2048)):
+        codes, up = acc16_weight(part, scale)
+        part.copy_(codes)
+        scale.copy_(up)
+    _STATE["shifted"][int(w.data_ptr())] = True
+
+
+def weight_written(weight: Any) -> None:
+    """After an in-place write of new codes and scales into a prepared weight (a LoRA merged at another strength): the
+    recorded graphs keep their kernel, so the new codes are shifted too. Never raises: unshifted codes stay right."""
+    import torch
+    try:
+        w, s = getattr(weight, "qdata", None), getattr(weight, "scale", None)
+        if w is not None and s is not None and _STATE["shifted"].get(int(w.data_ptr())):
+            with torch.no_grad():
+                _shift_(w, s)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def shift_weights(modules: Any, indices: Any) -> int:
@@ -405,12 +451,7 @@ def shift_weights(modules: Any, indices: Any) -> int:
                     or int(w.data_ptr()) in _STATE["shifted"]
                 ):
                     continue
-                if not _within(w):
-                    for part, scale in zip(w.split(2048), s.split(2048)):
-                        codes, up = acc16_weight(part, scale)
-                        part.copy_(codes)
-                        scale.copy_(up)
-                _STATE["shifted"][int(w.data_ptr())] = True
+                _shift_(w, s)
                 n += 1
     return n
 
@@ -705,15 +746,7 @@ def _run_op(
 ) -> Any:
     # w is the [N, K] weight: the op takes no strided view, so Inductor has no layout to change.
     b = w.t()
-    if acc16 and not (
-        _STATE["acc16"].get(a.device.index, {}).get("ok")
-        and _rows_loadable(a)
-        and _rows_loadable(w)
-        and weight_shifted(w)
-    ):
-        _STATE["acc16_unshifted"] += 1
-        acc16 = False
-    extra = {"acc16": True} if acc16 else {}
+    extra = {"acc16": True} if acc16 and acc16_ready(a, w) else {}
     out = eager_gemm(a, a_scale, b, b_scale, bias, output_dtype, **extra)
     if out is None:
         out = _tensorwise(a, a_scale, b, b_scale, bias, output_dtype, fast_accum, acc_fp32)
@@ -1099,22 +1132,26 @@ def _acc16_close(row: dict) -> bool:
 
 
 def verify_acc16(index: int) -> bool:
-    """The short-sum kernel on this card: exact on integer operands, finite at the largest sum its range allows, and
+    """The short-sum kernel on this card: exact on integer operands, right at the largest codes with and without the shift, and
     as close to fp64 as the fp32-sum kernel (``_acc16_close``) in both tiles at every ``_ACC_SHAPES``. Cached per
     card, a pass persisted; an OOM is no verdict. Never raises."""
     import torch
 
     if index in _STATE["acc16"]:
         return bool(_STATE["acc16"][index].get("ok"))
-    if triton is None or not acc16_enabled() or not verified(index, torch.bfloat16):
+    if (
+        triton is None
+        or not acc16_enabled(torch.cuda.get_device_capability(index))
+        or not verified(index, torch.bfloat16)
+    ):
         return False
-    slot = f"acc16tma|{_ACC16_K}|{_ACC16_SHIFT}"
+    slot = f"acc16tma|{_ACC16_K}|{_ACC16_LIMIT}"
     stored = _persisted(index, slot)
     if isinstance(stored, dict) and stored.get("ok") is True:
         _STATE["acc16"][index] = stored
         _STATE["persisted"].add((index, slot))
         return True
-    info: dict = {"ok": False, "shift": _ACC16_SHIFT, "shapes": []}
+    info: dict = {"ok": False, "shapes": []}
     try:
         with _LOCK, _on_card(index):
             dev = _device(index)
@@ -1131,13 +1168,15 @@ def verify_acc16(index: int) -> bool:
             b16, sb16 = acc16_operands(b, sb)
             got = [torch.equal(o, want) for o in outputs(a, sa, b16, sb16, bias, torch.bfloat16)]
             info["exact"] = bool(got) and all(got)
-            top = torch.full_like(a, 448.0), torch.full_like(b.t(), 448.0).t()
-            one_a, one_b = torch.ones_like(sa), torch.full_like(sb, 2.0**-20)
-            b16, sb16 = acc16_operands(top[1], one_b)
+            # The largest codes there are: shifted they sum up without a repeat; as they are, the kernel must notice.
+            top_a, top_w = torch.full_like(a, 448.0), torch.full_like(b.t(), 448.0)
+            one, small = torch.ones_like(sa), torch.full_like(sb, 2.0**-20)
             most = k * 448.0 * 448.0 * 2.0**-20
+            low, up = acc16_operands(top_w.t(), small)
             info["finite"] = all(
                 bool(((o.float() - most).abs() <= most / 128).all())
-                for o in outputs(top[0], one_a, b16, sb16, None, torch.bfloat16)
+                for codes, scale in ((low, up), (top_w.t(), small))
+                for o in outputs(top_a, one, codes, scale, None, torch.bfloat16)
             )
             ok = info["exact"] and info["finite"]
             for seed, (m, k, n) in enumerate(_ACC_SHAPES):
