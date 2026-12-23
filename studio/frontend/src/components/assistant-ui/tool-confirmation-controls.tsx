@@ -11,7 +11,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { useFullAccessAllowed } from "@/features/auth/account-session";
@@ -26,6 +25,8 @@ import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { alwaysAllowComputerUseApp } from "@/features/computer-use/store";
 import { COMPUTER_USE_TOOL, alwaysAllowableApp } from "@/features/computer-use/summary";
 import { useT } from "@/i18n";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { ShieldAlertGlyph } from "@/lib/shield-alert-icon";
 import {
   COMPOSER_INPUT_SELECTOR,
   isSurfaceBackgrounded,
@@ -232,16 +233,19 @@ export function ToolConfirmationControls({
           aria-label="More ways to allow"
           disabled={pending !== null || failure === "gone"}
         >
-          <HugeiconsIcon icon={ArrowDown01Icon} />
+          <HugeiconsIcon icon={ChevronDownStandardIcon} />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-auto">
+      {/* The menu style forces --radius-lg, so the pill sets that. */}
+      <DropdownMenuContent sideOffset={4} className="w-auto min-w-0 p-0.5 [--radius-lg:9999px]">
         <DropdownMenuItem
           variant="destructive"
+          className="my-0 min-h-0 gap-1.5 rounded-full px-2.5 py-1 text-xs [&_svg:not([class*='size-'])]:size-3.5"
           disabled={pending !== null || failure === "gone"}
           onClick={() => setFullAccessOpen(true)}
         >
-          Full Access
+          <ShieldAlertGlyph />
+          <span className="cap-centered">Full Access</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -274,12 +278,12 @@ export function ToolConfirmationControls({
         <Button
           size="xs"
           variant="dark"
-          className={fullAccessMenu && !offerAlways ? "rounded-r-none pr-2" : undefined}
+          className={fullAccessMenu && !offerAlways ? "rounded-r-none" : undefined}
           aria-keyshortcuts={disclosure ? undefined : "Enter"}
           disabled={pending !== null || failure === "gone"}
           onClick={() => void resolve("allow")}
         >
-          {disclosure ? "Share image once" : "Allow"}
+          <span className="cap-centered">{disclosure ? "Share image once" : "Allow"}</span>
         </Button>
         {offerAlways ? null : fullAccessMenu}
       </div>
@@ -288,11 +292,13 @@ export function ToolConfirmationControls({
           <Button
             size="xs"
             variant="outline"
-            className={fullAccessMenu ? "rounded-r-none pr-2" : undefined}
+            className={fullAccessMenu ? "rounded-r-none" : undefined}
             disabled={pending !== null || failure === "gone"}
             onClick={() => void resolve("allow", !alwaysApp, false, alwaysApp ?? "")}
           >
-            {alwaysApp ? t("computerUse.approval.alwaysAllowApp", { app: alwaysApp }) : "Always allow"}
+            <span className="cap-centered">
+              {alwaysApp ? t("computerUse.approval.alwaysAllowApp", { app: alwaysApp }) : "Always allow"}
+            </span>
           </Button>
           {fullAccessMenu}
         </div>
@@ -305,7 +311,7 @@ export function ToolConfirmationControls({
         disabled={pending !== null || failure === "gone"}
         onClick={() => void resolve("deny")}
       >
-        Deny
+        <span className="cap-centered">Deny</span>
       </Button>
       {offerFullAccess ? (
         <AlertDialog open={fullAccessOpen} onOpenChange={setFullAccessOpen}>

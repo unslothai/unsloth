@@ -16,6 +16,10 @@ function descendants(node: unknown): Node[] {
   return [element, ...descendants(element.props.children)];
 }
 
+function label(node: Node): unknown {
+  return descendants(node).map((child) => child.props.children).find((children) => typeof children === "string");
+}
+
 function harness({ owner = true, disclosure = false, grantedThread = "", scopedFull = false, approvalFor = "", alwaysAllowed = [] as string[] } = {}) {
   const requests: unknown[][] = [], grants: ChatFullAccessGrant[] = [], alwaysApps: string[] = [];
   const values: unknown[] = [];
@@ -59,7 +63,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
       "@/components/ui/dropdown-menu": {
         DropdownMenu: "Menu", DropdownMenuContent: "MenuContent", DropdownMenuItem: "MenuItem", DropdownMenuTrigger: "MenuTrigger",
       },
-      "@hugeicons/core-free-icons": { ArrowDown01Icon: "chevron" },
+      "@/lib/chevron-icons": { ChevronDownStandardIcon: "chevron" },
       "@hugeicons/react": { HugeiconsIcon: "Icon" },
       "@/components/ui/alert-dialog": { AlertDialog: "Dialog" },
       "@/features/auth": { getAuthSessionEpoch: () => epoch },
@@ -76,6 +80,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
       "@/features/computer-use/store": {
         alwaysAllowComputerUseApp: async (app: string) => { alwaysApps.push(app); },
       },
+      "@/lib/shield-alert-icon": { ShieldAlertGlyph: "Icon" },
       "@/i18n": {
         useT: () => (key: string, values?: Record<string, string>) =>
           values ? `${key} ${Object.values(values).join(",")}` : key,
@@ -98,9 +103,9 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
     const tree = module.ToolConfirmationControls({ toolCallId: "call", toolName, result: undefined, status: { type: "running" } });
     return descendants(tree);
   };
-  const get = (nodes: Node[], type: string, label?: string) => {
-    const element = nodes.find((node) => node.type === type && (label === undefined || node.props.children === label));
-    assert.ok(element, `missing ${label ?? type}`);
+  const get = (nodes: Node[], type: string, text?: string) => {
+    const element = nodes.find((node) => node.type === type && (text === undefined || label(node) === text));
+    assert.ok(element, `missing ${text ?? type}`);
     return element;
   };
   return {
@@ -114,7 +119,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
 async function settle() { await new Promise((resolve) => setTimeout(resolve, 0)); }
 function click(node: Node, prop = "onClick") { (node.props[prop] as () => void)(); }
 function controls(nodes: Node[]) {
-  return nodes.filter((node) => node.type === "Button" || node.type === "MenuItem").map((node) => node.props["aria-label"] ?? node.props.children).join("|");
+  return nodes.filter((node) => node.type === "Button" || node.type === "MenuItem").map((node) => node.props["aria-label"] ?? label(node)).join("|");
 }
 
 test("the shortcut opens the existing warning and cancel grants nothing", async () => {
@@ -168,7 +173,7 @@ test("restricted accounts and explicit image disclosure never offer the shortcut
   for (const options of [{ owner: false }, { disclosure: true }]) {
     const h = harness(options);
     const nodes = h.render();
-    assert.ok(!nodes.some((node) => node.type === "MenuItem" && node.props.children === "Full Access"));
+    assert.ok(!nodes.some((node) => node.type === "MenuItem" && label(node) === "Full Access"));
   }
 });
 

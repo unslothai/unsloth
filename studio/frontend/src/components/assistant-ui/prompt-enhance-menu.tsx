@@ -44,10 +44,10 @@ import {
 } from "@/features/chat/utils/pasted-text";
 import { NewChatNonceContext } from "@/features/chat/query-draft";
 import { type TranslationKey, translate, useT } from "@/i18n";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
 import { useAui } from "@assistant-ui/react";
 import {
-  ArrowLeft01Icon,
   ArrowShrink02Icon,
   Delete02Icon,
   Edit03Icon,
@@ -493,7 +493,7 @@ export function PromptEnhanceSubmenu({
                 setDraft(null);
               }}
             >
-              <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} />
+              <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={2} />
               {t(
                 draft.id
                   ? "chatExtras.promptEnhance.editTitle"
