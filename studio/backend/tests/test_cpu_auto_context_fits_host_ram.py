@@ -192,6 +192,137 @@ def test_the_llama_server_probe_lists_no_card_for_a_cpu_only_build(tmp_path, mon
     assert probe(str(binary)) == [GTX_970]
 
 
+def _flag(cmd, name):
+    return cmd[cmd.index(name) + 1] if name in cmd else None
+
+
+@pytest.fixture
+def fresh_verdicts(monkeypatch):
+    monkeypatch.setattr(LlamaCppBackend, "_listed_gpu_verdicts", {})
+    monkeypatch.setattr(LlamaCppBackend, "_gpuless_loads", set())
+
+
+@pytest.mark.parametrize("cards", [(), (GTX_970,)])
+def test_a_cpu_plan_over_free_ram_drops_the_prompt_cache_and_extra_slots(
+    tmp_path, monkeypatch, fresh_verdicts, cards
+):
+    """The 8 GB default prompt cache alone is more than the reporter's free RAM (#25136)."""
+    real = LlamaCppBackend.probe_server_capabilities
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls, binary = None: {**real(binary), "supports_cache_ram": True}),
+    )
+    load = {"n_ctx": 0, "n_parallel": 4, "n_parallel_from_default": True, "cards": cards}
+    load["kv_unified"] = True  # else the double's old build cannot serve four slots
+    tight, roomy = tmp_path / "tight", tmp_path / "roomy"
+    tight.mkdir()
+    roomy.mkdir()
+    backend, ctx = _cpu_load(tight, monkeypatch, available_mib = 4 * 1024, **load)
+    cmd = backend._blind_test_last_cmd
+    assert (ctx, _flag(cmd, "--parallel"), _flag(cmd, "--cache-ram")) == (_FIT_MIN_CTX, "1", "0")
+    backend, _ctx = _cpu_load(roomy, monkeypatch, available_mib = 64 * 1024, **load)
+    cmd = backend._blind_test_last_cmd
+    assert _flag(cmd, "--parallel") == "4" and _flag(cmd, "--cache-ram") != "0"
+
+
+def test_a_slot_count_the_user_set_is_kept_on_a_cpu_build(tmp_path, monkeypatch, fresh_verdicts):
+    load = {"available_mib": 4 * 1024, "n_ctx": 0, "n_parallel": 4, "kv_unified": True}
+    backend, _ctx = _cpu_load(tmp_path, monkeypatch, **load)
+    assert _flag(backend._blind_test_last_cmd, "--parallel") == "4"
+
+
+def test_the_shortfall_message_of_a_cpu_load_names_system_ram(tmp_path, monkeypatch):
+    backend = LlamaCppBackend()
+    gguf = tmp_path / "m.gguf"
+    gguf.write_bytes(b"GGUF")
+    backend._gguf_read_bytes = lambda *_a, **_k: WEIGHTS
+    backend._lazy_read_host_bytes = lambda *_a, **_k: 0
+    argv = ["llama-server", "-m", str(gguf)]
+    say = lambda mib: backend._launch_host_shortfall_message(  # noqa: E731
+        argv, [], {}, child_has_no_gpu = True, avail_mib = mib
+    )
+    assert "llama.cpp runs it on the CPU" in say(4 * 1024) and "GPU memory" not in say(4 * 1024)
+    assert say(8 * 1024) is None
+
+
+@pytest.mark.parametrize(
+    "files, rows, cannot, probes",
+    [
+        # An ordinary GPU build is never asked.
+        (("libggml-base.so", "libggml-cpu.so", "libggml-cuda.so"), [], False, 0),
+        (("libggml-base.so.1", "libggml-cpu-zen4.so"), [], True, 1),
+        (("libggml-base.so.1", "libggml-cpu-zen4.so"), None, True, 1),
+        # A GPU backend under a name Studio does not know keeps its plan.
+        (("libggml-base.so", "libggml-cpu.so"), [("WebGPU0", "GTX")], False, 1),
+        (("libggml-base.so", "libggml-cpu.so"), [("BLAS", "OpenBLAS")], True, 1),
+        # Static builds (setup.ps1's source build): only the build itself can say.
+        ((), [], True, 1),
+        ((), [("CUDA0", "GTX")], False, 1),
+        ((), None, False, 1),
+    ],
+)
+def test_only_a_build_that_lists_no_gpu_is_planned_for_the_cpu(
+    tmp_path, monkeypatch, fresh_verdicts, files, rows, cannot, probes
+):
+    monkeypatch.setattr("core.inference.llama_cpp._metal_capable_host", lambda: False)
+    monkeypatch.setattr("core.inference.llama_cpp.sys.platform", "linux")
+    monkeypatch.delenv("GGML_BACKEND_PATH", raising = False)
+    binary = tmp_path / "llama-server"
+    for name in ("llama-server", *files):
+        (tmp_path / name).write_bytes(b"")
+    asked = []
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_run_list_device_rows",
+        staticmethod(lambda *_a, **_k: asked.append(1) or rows),
+    )
+    assert LlamaCppBackend._build_cannot_use_gpu(str(binary)) is cannot
+    assert len(asked) == probes
+    if rows is not None:
+        assert LlamaCppBackend._build_cannot_use_gpu(str(binary)) is cannot
+        assert len(asked) == probes  # remembered
+
+
+def test_a_gpu_backend_that_finds_no_device_is_planned_again_for_the_cpu(
+    tmp_path, monkeypatch, fresh_verdicts
+):
+    """Missing CUDA DLLs or an old driver show only once the server runs; the plan follows."""
+    monkeypatch.setattr("core.inference.llama_cpp._metal_capable_host", lambda: False)
+    monkeypatch.setattr("core.inference.llama_cpp.llama_saw_gpu_device", lambda _lines: False)
+    listed = []
+    monkeypatch.setattr(
+        LlamaCppBackend, "_run_list_device_rows", staticmethod(lambda *_a, **_k: list(listed))
+    )
+    monkeypatch.setattr(
+        "core.inference.llama_cpp._llama_lib_dir", lambda _binary: tmp_path / "libs"
+    )
+    (tmp_path / "libs").mkdir()
+    for name in ("libggml-base.so", "libggml-cpu.so", "libggml-cuda.so"):
+        (tmp_path / "libs" / name).write_bytes(b"")
+    plans = []
+    real = LlamaCppBackend.load_model
+
+    def counted(self, intent, *a, **k):
+        plans.append(self._build_cannot_use_gpu("/fake/llama-server"))
+        return real(self, intent, *a, **k)
+
+    monkeypatch.setattr(LlamaCppBackend, "load_model", counted)
+    load = {"available_mib": 4 * 1024, "n_ctx": 0, "cards": (GTX_970,), "cpu_only_build": False}
+    backend, ctx = _cpu_load(tmp_path, monkeypatch, **load)
+    # Once more, planned for the CPU, and not a third time.
+    assert plans == [False, True]
+    assert ctx == _FIT_MIN_CTX and backend.gpu_backend_unavailable is True
+    # The next load starts from the right plan.
+    _backend, ctx = _cpu_load(tmp_path, monkeypatch, **load)
+    assert plans[2:] == [True] and ctx == _FIT_MIN_CTX
+    # A repaired driver gets its GPU plan back once the short memo has passed.
+    listed.append(("CUDA0", "GTX"))
+    monkeypatch.setattr("core.inference.llama_cpp._NO_GPU_LISTED_TTL_S", 0.0)
+    assert LlamaCppBackend._build_cannot_use_gpu("/fake/llama-server") is False
+    assert LlamaCppBackend._gpuless_loads == set()
+
+
 def test_auto_never_grows_the_context_as_free_ram_shrinks(tmp_path, monkeypatch):
     ctxs = []
     for gib in (8, 6, 5, 4, 3):
