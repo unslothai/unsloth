@@ -21779,6 +21779,9 @@ async def load_model_gated(
         # Hold the gate so idle auto-unload can't unload mid-load; auto-switch already holds it.
         async with nullcontext() if swap_gates_held else model_load_gate():
             sink_token = eviction_sink.set(evicted_slots)
+            cancel_token = chat_swap_kv.load_cancelled.set(
+                lambda: _load_cancelled(attempt, impl_kwargs)
+            )
             replaced_token = _replaced_primary_sink.set(replaced_slots)
             # Check after waiting: another account's accepted load may now be resident.
             if request.expected_resident is not None:
@@ -22148,6 +22151,7 @@ async def load_model_gated(
     finally:
         if sink_token is not None:
             eviction_sink.reset(sink_token)
+            chat_swap_kv.load_cancelled.reset(cancel_token)
         if replaced_token is not None:
             _replaced_primary_sink.reset(replaced_token)
         try:
@@ -22314,7 +22318,7 @@ def _gate_kept_models(request: LoadRequest, cancel: bool = True) -> None:
         )
 
 
-async def _retire_kept_models(request: LoadRequest) -> None:
+async def _retire_kept_models(request: LoadRequest, cancelled = None) -> None:
     """vLLM and SGLang reserve the GPU, so a load of either takes the kept models down too: gated
     before any chat is cancelled, torn down once nothing can still reject the load."""
     from core.inference.gpu_arbiter import note_evictions
@@ -22332,7 +22336,7 @@ async def _retire_kept_models(request: LoadRequest) -> None:
     await asyncio.to_thread(
         model_slots.unload_extra_models,
         strict = True,
-        save_kv = chat_swap_kv.kept_kv_saver(current_account_id()),
+        save_kv = chat_swap_kv.kept_kv_saver(current_account_id(), cancelled),
     )
     retired = [r for slot, found in kept.items() if slot not in model_slots.slots for r in found]
     note_evictions(retired)
@@ -23828,6 +23832,14 @@ async def _load_model_impl(
         # Marker entered UNDER the arbiter lock: a chat load holds no process until its GGUF lands.
         from core.inference.llama_cpp import chat_load_in_flight, zero_vram_chat_load
 
+        from core.inference.chat_swap_kv import _unload_account
+
+        # Read before this load takes the chat claim: another account's context is not saved for this one.
+        outgoing_account = _unload_account()
+        save_scope = {
+            "owner": lambda: outgoing_account,
+            "cancelled": lambda: load_cancel_event is not None and load_cancel_event.is_set(),
+        }
         # Only take the arbiter when the load uses the GPU (gpu_layers=0 runs on CPU).
         chat_load_needs_gpu = not (
             # The non-GGUF case of the same thing: no VRAM, so no arbiter.
@@ -24028,7 +24040,7 @@ async def _load_model_impl(
             # Save slot KV before replacing llama-server, as /unload does (#9037).
             if replacing and llama_backend.is_loaded:
                 from core.inference.chat_swap_kv import save_chat_kv_before_unload
-                await save_chat_kv_before_unload(counted = current_request_counted)
+                await save_chat_kv_before_unload(counted = current_request_counted, **save_scope)
 
             # Unload any active Unsloth model only after every hub conflict check.
             if unsloth_backend.active_model_name:
@@ -24037,7 +24049,9 @@ async def _load_model_impl(
                 )
                 from core.inference.chat_swap_kv import save_chat_kv_before_unload
 
-                await save_chat_kv_before_unload(mlx = True, counted = current_request_counted)
+                await save_chat_kv_before_unload(
+                    mlx = True, counted = current_request_counted, **save_scope
+                )
                 try:
                     # Cancelled during the save: the MLX model stays loaded.
                     _raise_if_scoped_load_cancelled()
@@ -24196,7 +24210,7 @@ async def _load_model_impl(
         if serving and on_reload_confirmed is not None:
             on_reload_confirmed(cancel = True)
         if retire_kept:
-            await _retire_kept_models(request)
+            await _retire_kept_models(request, save_scope["cancelled"])
 
         # Let the cancelled generations unwind before the teardown; no check follows. Bounded like GGUF.
         if cancel_pending:
@@ -24209,7 +24223,7 @@ async def _load_model_impl(
         # Save slot KV before teardown, as /unload does (#9037).
         if replacing and llama_backend.is_loaded:
             from core.inference.chat_swap_kv import save_chat_kv_before_unload
-            await save_chat_kv_before_unload(counted = current_request_counted)
+            await save_chat_kv_before_unload(counted = current_request_counted, **save_scope)
         # Off-loop: a 600 GB teardown takes ~160s.
         try:
             # Cancelled during the save: the GGUF model stays loaded.
@@ -24259,7 +24273,11 @@ async def _load_model_impl(
 
             # Called by load_model: settings the prior MLX worker takes in place keep its cache.
             teardown_kw["before_prior_teardown"] = saved_on_loop(
-                lambda: save_chat_kv_before_unload(mlx = True, counted = current_request_counted)
+                lambda cancelled: save_chat_kv_before_unload(
+                    mlx = True,
+                    counted = current_request_counted,
+                    **{**save_scope, "cancelled": cancelled},
+                )
             )
         try:
             success = await asyncio.to_thread(

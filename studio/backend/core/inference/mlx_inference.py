@@ -27,6 +27,7 @@ from core.inference.lfm3_speech import (
 )
 from core.inference import context_refusal
 from core.inference.incremental_decode import IncrementalDecode, id_before as _id_before
+from core.inference.model_ids import hf_cache_repo_id
 from core.inference.native_tool_tokens import (
     NativeToolTokenDecoder,
     closes_an_open_envelope,
@@ -6894,6 +6895,10 @@ class MLXInferenceBackend:
                 files.append((str(path), st.st_size, st.st_mtime_ns))
         return tuple(files)
 
+    def _cache_model_name(self):
+        """/load names a cached model by repo id, a /v1 switch by snapshot path: same weights, same KV."""
+        return hf_cache_repo_id(self.active_model_name) or self.active_model_name
+
     def _resume_fingerprint(self):
         """What a restore must match: the weights this load read and every KV-affecting setting."""
         import mlx.core as mx
@@ -6905,13 +6910,12 @@ class MLXInferenceBackend:
         for module in ("mlx_lm", "mlx_vlm"):
             versions.append(getattr(sys.modules.get(module), "__version__", None))
         return (
-            self.active_model_name,
+            self._cache_model_name(),
             files,
             tuple(versions),
             self._is_vlm,
             self._kv_quant_bits(),
             bool(getattr(self, "_turboquant", False)),
-            self._kv_cache_window,
             bool(self._int8_prefill.get("active")),
             bool(self._ane_prefill.get("active")),
             bool(self._fast_verify.get("active")),
@@ -6962,10 +6966,28 @@ class MLXInferenceBackend:
                 "engine": "mlx",
                 "dir": directory,
                 "fingerprint": self._resume_fingerprint(),
+                "window": self._kv_cache_window,
                 "slots": slots,
             }
         finally:
             self._generation_lock.release()
+
+    def _rewindow(self, entries):
+        """Moves entries saved under another context length to this load's; False if they do not fit it."""
+        own = _make_kv_entries(self._model, self._is_vlm, max_kv_size = self._kv_cache_window)
+        if [type(entry) for entry in entries] != [type(entry) for entry in own]:
+            return False
+        for entry, fresh in zip(entries, own):
+            size = getattr(fresh, "max_size", None)
+            if size == getattr(entry, "max_size", None):
+                continue
+            rows = entry.offset
+            if rows > entry.max_size or rows >= size:  # wrapped, or too long for this load
+                return False
+            # Without the spare rows, which a smaller window would keep instead of real ones.
+            entry.keys, entry.values = entry.keys[..., :rows, :], entry.values[..., :rows, :]
+            entry.max_size = size
+        return True
 
     def restore_prompt_cache_for_resume(self, manifest):
         """Restores a manifest saved under this exact load; the entry count."""
@@ -6976,7 +6998,15 @@ class MLXInferenceBackend:
             return 0
         restored = 0
         with self._generation_lock:
+            # A store ever written to is newer than the save, even with its newest entry gone.
+            text, vlm = self._prompt_cache_history, self._vlm_snapshot_store
+            used = {
+                "text": text is not None and text._newest is not None,
+                "vlm": vlm is not None and vlm._newest_key is not None,
+            }
             for slot in manifest.get("slots") or ():
+                if used.get(slot.get("store")):
+                    continue
                 if slot.get("store") == "text":
                     store = self._prompt_cache()
                 elif slot.get("store") == "vlm":
@@ -6988,6 +7018,8 @@ class MLXInferenceBackend:
                 key, tokens, entries = load_resume_cache(
                     os.path.join(manifest["dir"], slot["filename"])
                 )
+                if manifest["window"] != self._kv_cache_window and not self._rewindow(entries):
+                    continue
                 if slot["store"] == "text":
                     store.insert(key, tokens, entries)
                 else:
@@ -7141,7 +7173,7 @@ class MLXInferenceBackend:
         language_model = getattr(self._model, "language_model", self._model)
         window = self._kv_cache_window
         # Base-vs-LoRA compare must not serve one side's KV to the other.
-        key = f"{self.active_model_name}|{adapter_state!r}"
+        key = f"{self._cache_model_name()}|{adapter_state!r}"
         if images:
             key += f"|{self._vlm_image_digest(images)}"
         if audios:
@@ -7244,7 +7276,7 @@ class MLXInferenceBackend:
             tokens = list(prompt) if isinstance(prompt, list) else self._encode_prompt(prompt)
             if not tokens:
                 return prompt, None, None, None, 0
-            key = f"{self.active_model_name}|{adapter_state!r}"
+            key = f"{self._cache_model_name()}|{adapter_state!r}"
             cache, rest = history.fetch(self._model, key, tokens, lend = lend)
         except Exception as exc:
             logger.debug("MLX prompt cache lookup failed: %s", exc)

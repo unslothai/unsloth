@@ -9,7 +9,7 @@ import ast
 from pathlib import Path
 
 _ROUTES = Path(__file__).resolve().parents[1] / "routes" / "inference.py"
-_SAVE = "await save_chat_kv_before_unload(counted = current_request_counted)"
+_SAVE = "await save_chat_kv_before_unload(counted = current_request_counted, **save_scope)"
 _UNLOAD_SAVE = "await save_chat_kv_before_unload()"
 _GUARD = "if replacing and llama_backend.is_loaded:"
 
@@ -26,6 +26,7 @@ def test_both_teardowns_in_the_load_route_save_the_slot_kv_first():
     assert body.count(_SAVE) == 2, "one save per teardown: the GGUF relaunch and the standard load"
     assert body.count(_GUARD) == 2, "each save is guarded by the same replacement predicate"
 
+    assert body.index("outgoing_account = _unload_account()") < body.index("**handoff_kwargs,")
     gguf = body.index(_SAVE)
     standard = body.index(_SAVE, gguf + 1)
     assert body.rindex("_set_preview_resident(None)", 0, gguf) > body.rindex(
@@ -42,10 +43,8 @@ def test_both_teardowns_in_the_load_route_save_the_slot_kv_first():
 
 def test_both_load_paths_save_an_outgoing_mlx_model_before_its_teardown():
     body = _load_model_impl_source()
-    mlx_save = "save_chat_kv_before_unload(mlx = True, counted = current_request_counted)"
-    assert body.count(mlx_save) == 2
-    gguf = body.index(mlx_save)
-    standard = body.index(mlx_save, gguf + 1)
+    gguf = body.index("mlx = True, counted = current_request_counted, **save_scope")
+    standard = body.index("lambda cancelled: save_chat_kv_before_unload(", gguf)
     cancel_check = body.index("_raise_if_scoped_load_cancelled()", gguf)
     assert gguf < cancel_check < body.index("unsloth_backend.unload_model", gguf)
     assert body.rindex("if replacing and backend.active_model_name:", 0, standard) > gguf

@@ -61,12 +61,13 @@ def _settle_calls(
     return calls
 
 
-@pytest.mark.parametrize("retuned", [True, False])
-def test_the_prior_cache_is_saved_only_before_a_teardown(monkeypatch, retuned):
+@pytest.mark.parametrize("retuned, left, saved", [(1, None, 0), (0, None, 1), (0, "new", 0)])
+def test_the_prior_cache_is_saved_only_before_a_teardown(monkeypatch, retuned, left, saved):
     saves = []
-    monkeypatch.setattr(orchestrator.InferenceOrchestrator, "_retune_in_place", lambda *_: retuned)
-    _settle_calls(monkeypatch, "mlx", before_prior_teardown = lambda: saves.append(1))
-    assert saves == ([] if retuned else [1])
+    retune = lambda self, *_: setattr(self, "_worker_load_settings", left) or retuned
+    monkeypatch.setattr(orchestrator.InferenceOrchestrator, "_retune_in_place", retune)
+    _settle_calls(monkeypatch, "mlx", before_prior_teardown = lambda _: saves.append(1))
+    assert len(saves) == saved
 
 
 @pytest.mark.parametrize(

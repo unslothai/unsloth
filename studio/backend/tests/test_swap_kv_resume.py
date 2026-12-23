@@ -989,6 +989,11 @@ def test_a_manual_unload_leaves_a_busy_or_foreign_chat_unsaved(env, monkeypatch,
     assert env.saves == []
 
 
+def test_a_load_saves_nothing_of_another_accounts_model(env):
+    asyncio.run(cs.save_chat_kv_before_unload(owner = lambda: "someone-else"))
+    assert env.saves == []
+
+
 @pytest.mark.parametrize(
     "counted, inflight, pending, unwaited, saved",
     [
@@ -1197,7 +1202,7 @@ def test_gguf_and_mlx_saves_are_restored_only_onto_their_own_model(env, mlx, mon
     _unload(monkeypatch, env)
     assert len(kw._unload_kv) == 2
 
-    _load_mlx(mlx, "unsloth/A-MLX")
+    _load_mlx(mlx, "/hub/models--unsloth--A-MLX/snapshots/1")  # as a /v1 switch names it
     assert len(mlx.restores) == 1 and env.restores == []
     mlx.active_model_name = None
     env.reload()
@@ -1244,6 +1249,9 @@ def test_a_kept_model_saves_its_chat_context_for_its_own_next_load(
     monkeypatch.setattr(kw, "_unload_kv", [])
     monkeypatch.setattr(settings, "get_auto_unload_keep_kv", lambda: bool(keep))
     kept.generations.update({object()} if busy else ())
+    called_off = cs.load_cancelled.set(lambda: True)
+    cs.kept_kv_saver()(kept)
+    cs.load_cancelled.reset(called_off)
     cs.kept_kv_saver(kept.account if account == "own" else account)(kept)
     assert len(kept.llama.saves) == saved and env.saves == []
 
@@ -1253,3 +1261,7 @@ def test_a_kept_model_saves_its_chat_context_for_its_own_next_load(
     assert kept.llama.restores == []
     kw.restore_unload_kv(kept.llama, kept.account)
     assert len(kept.llama.restores) == saved and env.restores == []
+    on = iter([True, False])  # idle unload turned off while its save runs
+    monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: next(on))
+    cs.kept_kv_saver(origin = "idle")(kept)
+    assert kw._unload_kv == []

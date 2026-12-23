@@ -5157,7 +5157,7 @@ def test_mlx_prompt_cache_covers_hybrid_recurrent_layouts(monkeypatch):
 def test_mlx_prompt_cache_resume_restores_the_newest_entries_under_the_same_load(tmp_path):
     mx = pytest.importorskip("mlx.core")
     pytest.importorskip("mlx_lm")
-    from mlx_lm.models.cache import KVCache
+    from mlx_lm.models.cache import KVCache, RotatingKVCache
 
     from core.inference.mlx_inference import (
         MLXInferenceBackend,
@@ -5172,13 +5172,14 @@ def test_mlx_prompt_cache_resume_restores_the_newest_entries_under_the_same_load
         entry.update_and_fetch(rows, rows + 1)
         return [entry]
 
-    model_dir = tmp_path / "model"
-    model_dir.mkdir()
+    model_dir = tmp_path / "models--org--m" / "snapshots" / "1"
+    model_dir.mkdir(parents = True)
     (model_dir / "model.safetensors").write_bytes(b"weights")
 
-    def backend(window = None):
+    def backend(window = None, name = str(model_dir)):
         loaded = MLXInferenceBackend()
-        loaded.active_model_name = str(model_dir)
+        loaded.active_model_name = name
+        loaded._model = SimpleNamespace(_src_path = str(model_dir), layers = [None])
         loaded._kv_cache_window = window
         loaded._prompt_cache_history = _MLXPromptCacheHistory(6, 1 << 30)
         loaded._vlm_snapshot_store = VLMPromptSnapshotStore(1 << 30)
@@ -5195,8 +5196,12 @@ def test_mlx_prompt_cache_resume_restores_the_newest_entries_under_the_same_load
     manifest = saved.save_prompt_cache_for_resume(str(out))
     assert [slot["store"] for slot in manifest["slots"]] == ["text", "vlm", "vlm"]
 
-    restored = backend()
+    restored = backend(name = "org/m")  # /load's name for what a /v1 switch loads by path
     assert restored.restore_prompt_cache_for_resume(manifest) == 3
+    restored._vlm_snapshot_store.clear()  # still in use with its newest entry gone
+    assert restored.restore_prompt_cache_for_resume(manifest) == 0
+    restored._vlm_snapshot_store = VLMPromptSnapshotStore(1 << 30)
+    assert restored.restore_prompt_cache_for_resume(manifest) == 2
     [(key, tokens, cache, _)] = restored._prompt_cache_history.resume_entries()
     assert (key, tokens) == ("k|other", list(range(12)))
     assert mx.array_equal(cache[0].state[0], newest[0].state[0]).item()
@@ -5217,6 +5222,14 @@ def test_mlx_prompt_cache_resume_restores_the_newest_entries_under_the_same_load
         assert [slot["store"] for slot in slots] == stores
 
     assert backend(window = 64).restore_prompt_cache_for_resume(manifest) == 0
+    # Rows that fit both context lengths move to the new one; too many, or wrapped, do not.
+    for was, rows, window, fits in ((64, 12, 32, 1), (8, 8, 99, 1), (64, 40, 32, 0), (8, 9, 99, 0)):
+        ring = RotatingKVCache(max_size = was, keep = 4)
+        fill = lambda x, n: [ring.update_and_fetch(r, r) for r in mx.full((n, 1, 2, 1, 4), x)]
+        fill(0.0, rows)
+        assert backend(window = window)._rewindow([ring]) == fits
+        keys = fill(1.0, window - rows)[-1][0] if fits else None
+        assert not fits or keys[0, 0, :, 0].tolist() == [0] * rows + [1] * (window - rows)
     (model_dir / "model.safetensors").write_bytes(b"rewritten weights")
     assert backend().restore_prompt_cache_for_resume(manifest) == 0
 

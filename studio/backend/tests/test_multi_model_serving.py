@@ -99,7 +99,7 @@ def backends(monkeypatch):
 def kept_saves(monkeypatch):
     saves = []
 
-    def saver(account = None):
+    def saver(account = None, _cancelled = None):
         def save(slot):
             mid = slot in model_slots.stuck and slot not in model_slots.slots and model_slots.busy()
             saves.append((slot, account, mid and not slot.generations))
@@ -1985,7 +1985,7 @@ def test_kept_models_go_only_once_nothing_can_reject_a_managed_load():
     source = inspect.getsource(inf._load_model_impl)
     gate = source.index("_gate_kept_models(request, cancel = False)")
     primary_cancel = source.index("on_reload_confirmed(cancel = True)", gate)
-    retire = source.index("await _retire_kept_models(request)", primary_cancel)
+    retire = source.index("await _retire_kept_models(request, save_scope[", primary_cancel)
     assert source.index("_reject_unsupported_managed_kind(request, config)") < gate
     assert source.index("account_access.require_idle_other_accounts()") < gate < retire
 

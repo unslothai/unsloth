@@ -28,6 +28,8 @@ logger = get_logger(__name__)
 # Keeps the load POST far below the ~100 s a quick tunnel allows a silent request.
 SWAP_KV_SAVE_BUDGET_S = 45.0
 SAVING_CHAT_CONTEXT = "saving_chat_context"
+# Whether the /load this context runs was called off, which ends the saves it makes of kept models.
+load_cancelled = contextvars.ContextVar("load_cancelled", default = lambda: False)
 
 _lock = threading.Lock()
 # {"identity", "origin": "swap", **manifest}, waiting for _evict_chat to unload that model.
@@ -259,10 +261,15 @@ async def acquire_then_close(swap: SwapSave, acquire):
     return await asyncio.shield(task)
 
 
-def _keep_kv() -> bool:
+def _keep_kv(origin: Optional[str] = None) -> bool:
     try:
-        from utils.openai_auto_switch_settings import get_auto_unload_keep_kv
-        return bool(get_auto_unload_keep_kv())
+        from utils.openai_auto_switch_settings import (
+            get_auto_unload_keep_kv,
+            idle_unload_is_configured,
+        )
+
+        # Turning idle unload off discards its saves, so one still running is not kept.
+        return bool(get_auto_unload_keep_kv() and (origin != "idle" or idle_unload_is_configured()))
     except Exception:
         return False
 
@@ -375,11 +382,13 @@ async def save_chat_kv_before_unload(
     mlx: bool = False,
     counted: bool = False,
     cancelled: Callable[[], bool] = lambda: False,
+    owner: Optional[Callable[[], Optional[str]]] = None,
 ) -> None:
     """Save the outgoing chat model's KV: llama-server's, or with ``mlx`` the MLX worker's.
 
     ``counted``: the calling request is itself tracked inference (a /v1 auto-switch).
-    ``cancelled``: the switch was called off; read before, during and after the save."""
+    ``cancelled``: the switch was called off; read before, during and after the save.
+    ``owner``: the outgoing model's account, for a load that has already taken the chat claim."""
     from core.inference.llama_keepwarm import stash_unload_kv
 
     abort = threading.Event()
@@ -390,7 +399,7 @@ async def save_chat_kv_before_unload(
         saver = _mlx_saver() if mlx else _chat_saver()
         if saver is None or (saver[0][-1] == "mlx") != mlx or not _keep_kv():
             return
-        if _unload_account() != _account_id() or _switch_busy(counted) or cancelled():
+        if (owner or _unload_account)() != _account_id() or _switch_busy(counted) or cancelled():
             return
         threading.Thread(
             target = _save_in_thread,
@@ -422,13 +431,13 @@ async def save_chat_kv_before_unload(
         logger.debug("chat KV save before unload failed: %s", exc)
 
 
-def saved_on_loop(save: Callable) -> Callable[[], None]:
+def saved_on_loop(save: Callable) -> Callable[..., None]:
     """``save``, a coroutine function, as a blocking call for a worker thread of this event loop."""
     loop = asyncio.get_running_loop()
 
-    def run() -> None:
+    def run(*args) -> None:
         try:
-            asyncio.run_coroutine_threadsafe(save(), loop).result(SWAP_KV_SAVE_BUDGET_S + 5)
+            asyncio.run_coroutine_threadsafe(save(*args), loop).result(SWAP_KV_SAVE_BUDGET_S + 5)
         except Exception as exc:  # noqa: BLE001 - the load goes ahead without it
             logger.debug("chat KV save before a load's teardown failed: %s", exc)
 
@@ -450,18 +459,23 @@ def saving_claimed_kept(free: Callable, *args, **kwargs):
             model_slots.drop(slot, saver)
 
 
-def kept_kv_saver(account: Optional[str] = None, cancelled: Callable[[], bool] = lambda: False):
+def kept_kv_saver(
+    account: Optional[str] = None,
+    cancelled: Optional[Callable[[], bool]] = None,
+    origin: Optional[str] = None,
+):
     """``model_slots.drop``'s ``save_kv`` for one teardown of kept models: they share one budget.
     A request's ``account`` must own each model it saves, as for the active one."""
     deadline = time.monotonic() + SWAP_KV_SAVE_BUDGET_S
-    return lambda slot: _save_kept_kv(slot, deadline, account, cancelled)
+    cancelled = cancelled or load_cancelled.get()
+    return lambda slot: _save_kept_kv(slot, deadline, account, cancelled, origin)
 
 
-def _save_kept_kv(slot, deadline: float, account: Optional[str], cancelled) -> None:
+def _save_kept_kv(slot, deadline: float, account: Optional[str], cancelled, origin) -> None:
     from core.inference import model_slots
     from core.inference.llama_keepwarm import stash_unload_kv
     try:
-        if slot.generations or account not in (None, slot.account) or not _keep_kv():
+        if slot.generations or account not in (None, slot.account) or not _keep_kv(origin):
             return
         if cancelled() or time.monotonic() >= deadline:
             return
@@ -496,9 +510,9 @@ def _save_kept_kv(slot, deadline: float, account: Optional[str], cancelled) -> N
         with lock:
             abort.set()
             manifest = saved[0] if saved else None
-        if manifest and _keep_kv():
+        if manifest and _keep_kv(origin):
             mlx = {"identity": identity} if identity[-1] == "mlx" else {}
-            stash_unload_kv({**mlx, **manifest, "kept": slot.account})
+            stash_unload_kv({**mlx, **manifest, "kept": slot.account, "origin": origin})
         else:
             _delete(manifest)
     except Exception as exc:  # noqa: BLE001 - the teardown goes ahead without it

@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from core.inference.model_ids import hf_cache_repo_id
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -577,7 +578,7 @@ def _loaded_key(backend, kept = None):
     if gguf:
         return ("gguf", str(gguf), kept)
     mlx = _resident_mlx(backend)
-    return ("mlx", mlx.active_model_name, kept) if mlx else None
+    return mlx and ("mlx", hf_cache_repo_id(mlx.active_model_name) or mlx.active_model_name, kept)
 
 
 def restore_unload_kv(backend, account) -> None:
@@ -693,7 +694,7 @@ def _unload_key(manifest):
     model's save the account that kept it."""
     if manifest.get("engine") == "mlx":
         identity = manifest.get("identity")
-        key = ("mlx", identity[0]) if identity else None
+        key = ("mlx", hf_cache_repo_id(identity[0]) or identity[0]) if identity else None
     else:
         key = ("gguf", str(manifest["gguf"])) if manifest.get("gguf") else None
     return key and (*key, manifest.get("kept"))
@@ -721,7 +722,7 @@ def _take_unload_kv(key):
 
 
 def purge_kv_resume(*, origin: Optional[str] = None) -> None:
-    """Drop the stash; with ``origin``, only one of that origin (an untagged stash is "idle")."""
+    """Drop the stash; with ``origin``, only one of that origin (an untagged reload stash is "idle")."""
     global _kv_resume
     with _lock:
         resume = _kv_resume
@@ -729,9 +730,8 @@ def purge_kv_resume(*, origin: Optional[str] = None) -> None:
             _kv_resume = None
         else:
             resume = None
-        unloaded = [] if origin is not None else _unload_kv[:]
-        if origin is None:
-            _unload_kv.clear()
+        unloaded = [m for m in _unload_kv if origin in (None, m.get("origin"))]
+        _unload_kv[:] = [m for m in _unload_kv if origin not in (None, m.get("origin"))]
     if resume:
         _delete_resume_files(resume)
     for manifest in unloaded:
@@ -1046,7 +1046,7 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                         model_slots.unload_extra_models,
                         _user_pinned,
                         True,
-                        save_kv = kept_kv_saver(cancelled = lambda: not _is_idle(ttl)),
+                        save_kv = kept_kv_saver(cancelled = lambda: not _is_idle(ttl), origin = "idle"),
                     ):
                         await asyncio.to_thread(release_chat_gpu_claim)
                         for slot, (identity, account) in kept.items():
