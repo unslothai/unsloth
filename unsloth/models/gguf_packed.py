@@ -28,6 +28,7 @@ import functools
 import math
 import os
 import re
+import shutil
 import sys
 import threading
 import types
@@ -2926,6 +2927,7 @@ def _remember_gguf_load(
     subfolder = None,
     name = None,
     where = None,
+    tokenizer = None,
     tokenizer_name = None,
 ):
     """Keep the `gguf_file` (and whether it loaded packed) on `model`, so adapter saves record it for the reload."""
@@ -2934,7 +2936,7 @@ def _remember_gguf_load(
         gguf_file = os.fspath(gguf_file)
         if name is not None:
             _remember_gguf_tokenizer_source(
-                model, name, gguf_file, where or {}, tokenizer_name or name
+                model, name, gguf_file, where or {}, tokenizer, tokenizer_name or name
             )
         if subfolder:
             # Base-relative: a `subfolder` reload kwarg would also move where PEFT reads the adapter.
@@ -2948,15 +2950,13 @@ def _remember_gguf_load(
     _install_adapter_gguf_record()
 
 
-def _remember_gguf_tokenizer_source(model, name, gguf_file, where, tokenizer_name):
+def _remember_gguf_tokenizer_source(model, name, gguf_file, where, tokenizer, tokenizer_name):
     try:
         path = _gguf_model_paths(name, gguf_file, {**where, "local_files_only": True})[0]
         model._unsloth_gguf_tokenizer_source = os.path.abspath(os.fspath(path))
-        # The tokenizer may come from an adapter folder saved before tokenizer.model was: its next save then writes the file.
-        _GGUF_SENTENCEPIECE_SOURCES.setdefault(
-            os.fspath(tokenizer_name), model._unsloth_gguf_tokenizer_source
-        )
-        _save_gguf_sentencepiece_models()
+        # The tokenizer may come from the base or from an adapter folder saved without tokenizer.model.
+        repos = {os.fspath(name), os.fspath(tokenizer_name)}
+        _remember_gguf_sentencepiece(tokenizer, repos, path, where)
     except Exception:
         pass
 
@@ -3111,9 +3111,9 @@ def gguf_packed_config_scope(fn):
         finally:
             scan.__exit__(None, None, None)
             _GGUF_CONFIG_SOURCE.reset(token)
-        model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
+        model, tokenizer = loaded[:2] if isinstance(loaded, tuple) else (loaded, None)
         restore_gguf_rope_freqs(model, name, gguf_file, **where)
-        _remember_gguf_load(model, gguf_file, where["subfolder"], name, where)
+        _remember_gguf_load(model, gguf_file, where["subfolder"], name, where, tokenizer)
         return loaded
 
     return wrapper
@@ -3381,40 +3381,13 @@ def _extra_gguf_tokenizer_overrides():
         restore_source_hooks()
 
 
-# What `load_gguf_tokenizer_if_missing` knows about the load: {"repo", "token", "local_files_only"}.
-_GGUF_TOKENIZER_HUB = contextvars.ContextVar("_unsloth_gguf_tokenizer_hub", default = None)
-
-
-@contextlib.contextmanager
-def _gguf_tokenizer_hub(
-    repo,
-    token = None,
-    local_files_only = False,
-):
-    reset = _GGUF_TOKENIZER_HUB.set(
-        {"repo": repo, "token": token, "local_files_only": bool(local_files_only)}
-    )
-    try:
-        yield
-    finally:
-        _GGUF_TOKENIZER_HUB.reset(reset)
-
-
 def _install_gguf_tokenizer_source_hooks(tokenizer_module):
-    """Keep what transformers drops when it builds a tokenizer from a GGUF and an export needs again: the
-    pre-tokenizer name (saved in tokenizer_config.json) and the file itself, for its sentencepiece scores. Returns the
-    restore function."""
+    """Save a GGUF's pre-tokenizer name in tokenizer_config.json: transformers drops it, an export needs it again.
+    Returns the restore function."""
     package = sys.modules.get(tokenizer_module.__name__.rpartition(".")[0])
-    read = getattr(tokenizer_module, "get_gguf_tokenizer", None)
     convert = getattr(tokenizer_module, "convert_gguf_tokenizer", None)
-    if package is None or read is None or convert is None or hasattr(convert, "_unsloth_source"):
+    if package is None or convert is None or hasattr(convert, "_unsloth_source"):
         return lambda: None
-
-    @functools.wraps(read)
-    def get_gguf_tokenizer(gguf_path, *args, **kwargs):
-        architecture, tokenizer_dict, config = read(gguf_path, *args, **kwargs)
-        tokenizer_dict["_unsloth_gguf_path"] = gguf_path
-        return architecture, tokenizer_dict, config
 
     @functools.wraps(convert)
     def convert_gguf_tokenizer(architecture, tokenizer_dict, *args, **kwargs):
@@ -3422,37 +3395,46 @@ def _install_gguf_tokenizer_source_hooks(tokenizer_module):
         pre = tokenizer_dict.get("pre_tokenizer_type")
         if pre and tokenizer_dict.get("tokenizer_type") == "gpt2":
             extra = {**(extra or {}), "unsloth_gguf_pre": pre}
-        elif tokenizer_dict.get("tokenizer_type") == "llama" and tokenizer_dict.get("scores"):
-            _remember_gguf_sentencepiece(tokenizer_dict)
         return backend, extra
 
     convert_gguf_tokenizer._unsloth_source = True
-    # transformers imports both names from the package at every load.
-    saved = [
-        (m, getattr(m, "get_gguf_tokenizer"), getattr(m, "convert_gguf_tokenizer"))
-        for m in (tokenizer_module, package)
-    ]
-    for module, _, _ in saved:
-        module.get_gguf_tokenizer = get_gguf_tokenizer
+    # transformers imports it from the package at every load.
+    saved = [(m, getattr(m, "convert_gguf_tokenizer")) for m in (tokenizer_module, package)]
+    for module, _ in saved:
         module.convert_gguf_tokenizer = convert_gguf_tokenizer
 
     def restore():
-        for module, old_read, old_convert in saved:
-            module.get_gguf_tokenizer, module.convert_gguf_tokenizer = old_read, old_convert
+        for module, original in saved:
+            module.convert_gguf_tokenizer = original
 
     return restore
 
 
-# `name_or_path` of a tokenizer built from a sentencepiece GGUF -> that GGUF.
-_GGUF_SENTENCEPIECE_SOURCES = {}
+def _set_gguf_sentencepiece_source(tokenizer, source):
+    if _gguf_tokenizer_mapping() is None:
+        return  # transformers 4 has no reader for the scores
+    tokenizer._unsloth_gguf_sentencepiece_source = os.path.abspath(os.fspath(source))
+    _save_gguf_sentencepiece_models()
 
 
-def _remember_gguf_sentencepiece(tokenizer_dict):
-    repo = (_GGUF_TOKENIZER_HUB.get() or {}).get("repo")
-    path = tokenizer_dict.get("_unsloth_gguf_path")
-    if repo and path:
-        _GGUF_SENTENCEPIECE_SOURCES[os.fspath(repo)] = os.path.abspath(os.fspath(path))
-        _save_gguf_sentencepiece_models()
+def _remember_gguf_sentencepiece(tokenizer, repos, gguf_path, where):
+    """For a tokenizer read from one of `repos`, not from its GGUF: an original tokenizer.model there wins over one
+    rebuilt from the GGUF."""
+    tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    repo = str(getattr(tokenizer, "name_or_path", ""))
+    if hasattr(tokenizer, "_unsloth_gguf_sentencepiece_source") or repo not in repos:
+        return
+    file = "/".join(filter(None, (where.get("subfolder"), "tokenizer.model")))
+    if os.path.isdir(repo):
+        own = os.path.join(repo, file)
+        _set_gguf_sentencepiece_source(tokenizer, own if os.path.isfile(own) else gguf_path)
+        return
+    from transformers.utils import has_file
+
+    options = {k: where.get(k) for k in ("revision", "token", "cache_dir")}
+    # The export downloads the original of a Hub repo.
+    if not has_file(repo, file, local_files_only = bool(where.get("local_files_only")), **options):
+        _set_gguf_sentencepiece_source(tokenizer, gguf_path)
 
 
 def _save_gguf_sentencepiece_models():
@@ -3485,9 +3467,12 @@ def write_gguf_sentencepiece_model(tokenizer, path):
     """Write the sentencepiece model a tokenizer was read from (vocabulary, scores and types of its GGUF) to `path`.
     tokenizer.json has no scores: without this file llama.cpp's converter gives every token the same one, and llama.cpp
     then cuts nearly every text in other places than the model was trained on. Returns whether it was written."""
-    source = _GGUF_SENTENCEPIECE_SOURCES.get(str(getattr(tokenizer, "name_or_path", "")))
+    source = getattr(tokenizer, "_unsloth_gguf_sentencepiece_source", None)
     if source is None or not os.path.isfile(source):
         return False
+    if os.path.basename(source) == "tokenizer.model":
+        shutil.copyfile(source, path)
+        return True
     from transformers.integrations.gguf.reader import read_gguf_metadata
 
     # The reader gives arrays of text as a count unless asked for them; numbers always come whole.
@@ -3514,9 +3499,16 @@ def write_gguf_sentencepiece_model(tokenizer, path):
     # The converter writes a user-defined token's spaces plain; the sentencepiece model holds the escaped ones.
     tokens = [t.replace(" ", "\u2581") if kind == 4 else t for t, kind in zip(tokens, kinds)]
     vocab = tokenizer.get_vocab()
+    names = {i: t for t, i in vocab.items()}
+    for i, (token, kind) in enumerate(zip(tokens, kinds)):
+        name = names.get(i, token)
+        if kind == 4:
+            name = name.replace(" ", "\u2581")
+        if name != token:
+            if kind == 1 and token in vocab:
+                return False  # another tokenizer
+            tokens[i] = name  # replaced by the user, as in an EOS remap
     if "" in tokens or len(set(tokens)) != len(tokens) or kinds.count(2) != 1:
-        return False
-    if any(vocab.get(t, i) != i for i, t in enumerate(tokens)):
         return False
     _write_sentencepiece_model(path, tokens, scores, kinds, space_prefix)
     return True

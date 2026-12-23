@@ -657,14 +657,7 @@ def _cpu_from_pretrained(
         _register_cpu_glm5_next(
             kwargs.get("model_name", args[0] if args else None), adapter_base, where
         )
-    tokenizer_hub = contextlib.nullcontext()
-    if kwargs.get("gguf_file"):
-        tokenizer_hub = _gguf_packed_module()._gguf_tokenizer_hub(
-            kwargs.get("model_name", args[0] if args else None),
-            kwargs.get("token"),
-            kwargs.get("local_files_only"),
-        )
-    with packed_load or contextlib.nullcontext(), tokenizer_overrides, tokenizer_hub, pissa_init:
+    with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if _cpu_requested_float32(args, kwargs):
         # Keep an explicit float32 request in float32; generated RL/SFT trainers would pick fp16 autocast on CPU.
@@ -676,7 +669,7 @@ def _cpu_from_pretrained(
         loaded = kwargs.get("model_name", args[0] if args else None)
         name = adapter_base[0] if adapter_base is not None else loaded
         _gguf_packed_module()._remember_gguf_load(
-            model, kwargs["gguf_file"], where["subfolder"], name, where, loaded
+            model, kwargs["gguf_file"], where["subfolder"], name, where, tokenizer, loaded
         )
     if fast_pissa:
         lora_init.record_fast_pissa(model)

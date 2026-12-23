@@ -194,7 +194,7 @@ def test_the_export_names_the_source_file(tmp_path, monkeypatch):
     _write(tmp_path / "m.gguf", {"general.architecture": "llama"})
     model = types.SimpleNamespace()
     where = {"token": None, "revision": None, "cache_dir": None, "subfolder": None}
-    gp._remember_gguf_tokenizer_source(model, str(tmp_path), "m.gguf", where, str(tmp_path))
+    gp._remember_gguf_tokenizer_source(model, str(tmp_path), "m.gguf", where, None, str(tmp_path))
     assert model._unsloth_gguf_tokenizer_source == str(tmp_path / "m.gguf")
     with gp.gguf_source_tokenizer_for_export(model):
         assert os.environ[gp.GGUF_SOURCE_TOKENIZER_ENV] == str(tmp_path / "m.gguf")
@@ -203,19 +203,76 @@ def test_the_export_names_the_source_file(tmp_path, monkeypatch):
         assert gp.GGUF_SOURCE_TOKENIZER_ENV not in os.environ
 
 
+def _reload_and_save(tmp_path, folder):
+    from transformers import AutoTokenizer
+
+    where = {"token": None, "revision": None, "cache_dir": None, "subfolder": None}
+    model, tokenizer = types.SimpleNamespace(), AutoTokenizer.from_pretrained(str(folder))
+    source = str(tmp_path / "tok.gguf")
+    gp._remember_gguf_tokenizer_source(model, str(folder), source, where, tokenizer, str(folder))
+    assert model._unsloth_gguf_tokenizer_source == source
+    tokenizer.save_pretrained(str(tmp_path / "again"))
+    return tmp_path / "again" / "tokenizer.model"
+
+
 @pytest.mark.parametrize("old_adapter", [False, True])
 def test_a_reloaded_adapter_names_the_gguf_of_its_base(tmp_path, old_adapter):
     from transformers import AutoTokenizer
 
     _, saved = _save_sentencepiece(tmp_path)
-    adapter = saved.parent
+    adapter = str(saved.parent)
     if old_adapter:
         saved.unlink()  # saved before tokenizer.model was written
     config = {"base_model_name_or_path": str(tmp_path), "peft_type": "LORA"}
-    (adapter / "adapter_config.json").write_text(json.dumps(config))
-    model = types.SimpleNamespace()
+    (saved.parent / "adapter_config.json").write_text(json.dumps(config))
+    model, tokenizer = types.SimpleNamespace(), AutoTokenizer.from_pretrained(adapter)
     where = {"token": None, "revision": None, "cache_dir": None, "subfolder": None}
-    gp._remember_gguf_tokenizer_source(model, str(adapter), "tok.gguf", where, str(adapter))
+    gp._remember_gguf_tokenizer_source(model, adapter, "tok.gguf", where, tokenizer, adapter)
     assert model._unsloth_gguf_tokenizer_source == str(tmp_path / "tok.gguf")
-    AutoTokenizer.from_pretrained(str(adapter)).save_pretrained(str(tmp_path / "again"))
+    tokenizer.save_pretrained(str(tmp_path / "again"))
     assert (tmp_path / "again" / "tokenizer.model").exists()
+
+
+def test_the_original_tokenizer_model_wins_over_a_rebuilt_one(tmp_path):
+    _, saved = _save_sentencepiece(tmp_path)
+    saved.write_bytes(b"original")
+    assert _reload_and_save(tmp_path, saved.parent).read_bytes() == b"original"
+
+
+def test_a_replaced_special_token_is_spelled_as_in_the_tokenizer(tmp_path):
+    spm = pytest.importorskip("sentencepiece")
+    _, saved = _save_sentencepiece(tmp_path)
+    for file in saved.parent.glob("*.json"):
+        text = file.read_text(encoding = "utf-8")
+        file.write_text(text.replace("</s>", "<|im_end|>"), encoding = "utf-8")
+    saved.unlink()
+    model = spm.SentencePieceProcessor(model_file = str(_reload_and_save(tmp_path, saved.parent)))
+    assert model.IdToPiece(2) == "<|im_end|>" and model.IsControl(2)
+
+
+def test_two_ggufs_of_one_folder_keep_their_own_scores(tmp_path):
+    spm = pytest.importorskip("sentencepiece")
+    _save_sentencepiece(tmp_path)
+    data = (tmp_path / "tok.gguf").read_bytes()
+    first, second = struct.pack("<f", -9.0), struct.pack("<f", -5.0)
+    assert data.count(first) == 1
+    (tmp_path / "other.gguf").write_bytes(data.replace(first, second))
+    loaded = {
+        score: _gguf_load.load_gguf_tokenizer_if_missing(str(tmp_path), name)
+        for score, name in ((-9.0, "tok.gguf"), (-5.0, "other.gguf"))
+    }
+    for score, tokenizer in loaded.items():
+        out = tmp_path / str(score)
+        tokenizer.save_pretrained(str(out))
+        model = spm.SentencePieceProcessor(model_file = str(out / "tokenizer.model"))
+        assert model.GetScore(3) == score
+
+
+def test_without_the_gguf_reader_no_save_is_hooked(tmp_path, monkeypatch):
+    _write(tmp_path / "m.gguf", {"general.architecture": "llama"})
+    monkeypatch.setattr(gp, "_gguf_tokenizer_mapping", lambda: None)
+    folder, model = str(tmp_path), types.SimpleNamespace()
+    tokenizer = types.SimpleNamespace(name_or_path = folder)
+    gp._remember_gguf_tokenizer_source(model, folder, "m.gguf", {}, tokenizer, folder)
+    assert model._unsloth_gguf_tokenizer_source == str(tmp_path / "m.gguf")
+    assert not hasattr(tokenizer, "_unsloth_gguf_sentencepiece_source")
