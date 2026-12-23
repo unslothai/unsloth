@@ -1639,16 +1639,16 @@ _FAMILY_TURING_AUTO_INT8_VARIANTS: dict[str, tuple[tuple[str, str], ...]] = _pro
 )
 
 
-_FAMILY_TURING_INT8_AUTO_EAGER: dict[str, str] = _profile_table(
+_FAMILY_TURING_INT8_AUTO_EAGER: dict[str, tuple[tuple[str, str], ...]] = _profile_table(
     "turing_int8_auto_eager", quant = True
 )
 
 
-def _turing_auto_int8_variant_reason(family_key: str, base: Optional[str]) -> Optional[str]:
+def _variant_reason(variants: tuple[tuple[str, str], ...], base: Optional[str]) -> Optional[str]:
     tail = str(base or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].strip().lower()
     if not tail:
         return None
-    for variant, reason in _FAMILY_TURING_AUTO_INT8_VARIANTS.get(family_key, ()):
+    for variant, reason in variants:
         if variant.rsplit("/", 1)[-1].strip().lower() == tail:
             return reason
     return None
@@ -1660,19 +1660,22 @@ def turing_auto_int8_reason(
     base: Optional[str] = None,
 ) -> Optional[str]:
     key = str(family or "").strip().lower()
-    reason = _FAMILY_TURING_AUTO_INT8.get(key) or _turing_auto_int8_variant_reason(key, base)
+    reason = _FAMILY_TURING_AUTO_INT8.get(key) or _variant_reason(
+        _FAMILY_TURING_AUTO_INT8_VARIANTS.get(key, ()), base
+    )
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
         return None
     return reason
 
 
 def turing_int8_auto_eager_reason(
-    target: Any, family: Optional[str], engaged: Optional[str]
+    target: Any, family: Optional[str], base: Optional[str], engaged: Optional[str]
 ) -> Optional[str]:
     """Why an int8 load whose speed is unset runs at `eager` on a Turing card, else None (it stays at `off`)."""
     if engaged != TQ_INT8 or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
         return None
-    return _FAMILY_TURING_INT8_AUTO_EAGER.get(str(family or "").strip().lower())
+    key = str(family or "").strip().lower()
+    return _variant_reason(_FAMILY_TURING_INT8_AUTO_EAGER.get(key, ()), base)
 
 
 def fp16_card_native_host(target: Any, requested: Optional[str]) -> bool:

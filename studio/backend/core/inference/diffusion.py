@@ -15289,7 +15289,7 @@ class DiffusionBackend:
                     unset_speed_only = effective_speed == SPEED_OFF
                     auto_eager_reason = None
                     fp16_eager_reason = turing_int8_auto_eager_reason(
-                        target, fam.name, transformer_quant_engaged
+                        target, fam.name, base, transformer_quant_engaged
                     )
                     promoted = unset_speed_on_fp16_card(
                         speed_mode,

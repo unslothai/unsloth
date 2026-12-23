@@ -16,7 +16,7 @@ torch = pytest.importorskip("torch")
 from core.inference import diffusion_speed as speed
 from core.inference import diffusion_transformer_quant as tq
 
-FAMILIES = ("qwen-image-2.1", "flux.3-klein")
+Q21 = "Qwen/Qwen-Image-2.1"
 
 
 @pytest.fixture
@@ -39,14 +39,20 @@ def _resolve(
     engaged = "int8",
     deferred = False,
     target = None,
+    base = Q21,
 ):
-    reason = tq.turing_int8_auto_eager_reason(target or _target(), family, engaged)
+    reason = tq.turing_int8_auto_eager_reason(target or _target(), family, base, engaged)
     return speed.unset_speed_on_fp16_card(speed_mode, effective, deferred = deferred, reason = reason)
 
 
-@pytest.mark.parametrize("family", FAMILIES)
-def test_the_measured_int8_models_run_eager(turing, family):
-    assert _resolve(family) == speed.SPEED_EAGER
+@pytest.mark.parametrize("base", [Q21, "unsloth/Qwen-Image-2.1", "/models/Qwen-Image-2.1/"])
+def test_the_measured_int8_model_runs_eager(turing, base):
+    assert _resolve(base = base) == speed.SPEED_EAGER
+
+
+@pytest.mark.parametrize("base", [None, "Qwen/Qwen-Image-2.1-Turbo", "someone/finetune"])
+def test_other_models_of_the_family_keep_off(turing, base):
+    assert _resolve(base = base) == speed.SPEED_OFF
 
 
 @pytest.mark.parametrize("asked", ["off", "eager", "default", "max"])
@@ -60,7 +66,7 @@ def test_only_int8_loads(turing, engaged):
     assert _resolve(engaged = engaged) == speed.SPEED_OFF
 
 
-@pytest.mark.parametrize("family", ["z-image", "flux.2-klein", "krea-2"])
+@pytest.mark.parametrize("family", ["z-image", "flux.2-klein", "flux.3-klein", "krea-2"])
 def test_a_model_that_does_not_gain_or_is_not_measured_keeps_off(turing, family):
     assert _resolve(family) == speed.SPEED_OFF
 
