@@ -7790,6 +7790,7 @@ export const vi = {
     trustNote: "Chỉ tiếp tục nếu bạn tin tưởng nguồn của mô hình.",
     flaggedIntro:
       "Trình quét tự động của chúng tôi đã phát hiện các vấn đề, bao gồm:",
+    filesIntro: "Các tệp Python có thể chạy trên máy tính của bạn nếu bạn tiếp tục:",
     nothingFlagged:
       "Trình quét tự động của chúng tôi không phát hiện tệp đáng lo ngại nào, nhưng vui lòng kiểm tra lại.",
     unscannedTitle: "Không thể quét các tệp mô hình",

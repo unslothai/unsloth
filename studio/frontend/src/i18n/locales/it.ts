@@ -7463,6 +7463,7 @@ export const it = {
       "Esamina la scansione di sicurezza qui sotto. Continua solo se ti fidi della fonte del modello.",
     trustNote: "Continua solo se ti fidi della fonte del modello.",
     flaggedIntro: "Il nostro scanner automatico ha segnalato problemi tra cui:",
+    filesIntro: "File Python che possono essere eseguiti sul tuo computer se continui:",
     nothingFlagged:
       "Il nostro scanner automatico non ha segnalato file preoccupanti, ma ti consigliamo di verificare comunque.",
     unscannedTitle: "Impossibile analizzare i file del modello",
