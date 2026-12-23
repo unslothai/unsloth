@@ -1121,7 +1121,8 @@ def _wrap_ppo_train(trainer_cls):
 
 
 def _wrap_nonfinite_loss_log(trainer_cls):
-    """transformers clears its running loss with `tr_loss -= tr_loss`, which keeps a NaN."""
+    """transformers clears its running loss with `tr_loss -= tr_loss`, which keeps a NaN: clear it for real, and
+    make train_loss the mean of the finite windows (NaN if the last one is not). UNSLOTH_CLEAR_NAN_LOSS=0: off."""
     original = getattr(trainer_cls, "_maybe_log_save_evaluate", None)
     if (
         original is None
@@ -1132,6 +1133,7 @@ def _wrap_nonfinite_loss_log(trainer_cls):
 
     @functools.wraps(original)
     def wrapped(self, *args, **kwargs):
+        # TRL's IterativeSFTTrainer passes nothing and keeps the running loss on itself.
         tr_loss = args[0] if args else kwargs.get("tr_loss", getattr(self, "tr_loss", None))
         logged = self._globalstep_last_logged
         total = getattr(self, "_total_loss_scalar", 0.0)
