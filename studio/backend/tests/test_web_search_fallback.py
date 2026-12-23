@@ -440,3 +440,84 @@ def test_nothing_found_is_still_recognised(empty):
     assert tools.found_nothing(empty)
     assert tools.found_nothing(empty + tools._not_opened(_PAGE, None))
     assert not tools.found_nothing("Title: a\nURL: b" + tools._not_opened(_PAGE, None))
+
+
+@pytest.fixture
+def folder(tmp_path, monkeypatch):
+    (tmp_path / "src").mkdir()
+    for name in ("words.py", "src/app.test.js", "README"):
+        (tmp_path / name).write_text("x")
+    monkeypatch.setattr(tools, "resolve_sandbox_workdir", lambda session_id = None: str(tmp_path))
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "query, name",
+    [
+        ("words.py", "words.py"),
+        ("cat ./words.py", "words.py"),
+        ('content of "words.py", slugify wrap', "words.py"),
+        ("what is in src/app.test.js?", "src/app.test.js"),
+    ],
+)
+@pytest.mark.parametrize("found", ["hits", "nothing", "failure"])
+@pytest.mark.parametrize("reader", ["python", "terminal"])
+def test_a_search_for_an_own_file_says_so(
+    provider, folder, monkeypatch, query, name, found, reader
+):
+    def respond(client, query, **kwargs):
+        if found == "failure":
+            raise RuntimeError("engine offline")
+        return PRIMARY_RESULT if found == "hits" else []
+
+    monkeypatch.setattr(tools, "_posix_tools_available", lambda: True)
+    provider.respond = respond
+    provider.wiki.return_value = []
+    result = tools.execute_tool("web_search", {"query": query}, result_reader = reader)
+    assert (
+        f"\n\n{name} is a file in your working folder, and this search did not read it." in result
+    )
+    call = json.loads(result.rsplit(f"To read it, call {reader} with ", 1)[1].rstrip("."))
+    assert call == (
+        {"command": f"cat {name}"}
+        if reader == "terminal"
+        else {"code": f"print(open('{name}').read())"}
+    )
+    if found == "nothing":
+        assert tools.found_nothing(result)
+
+
+def test_a_chat_that_cannot_read_files_is_not_told_to(provider, folder):
+    assert "working folder" not in tools.execute_tool("web_search", {"query": "words.py"})
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "python slugify",
+        "other.py",
+        "github mafm/words.py",
+        "https://example.com/words.py",
+        "words.pyc",
+        "../words.py",
+        "README",
+    ],
+)
+def test_a_search_that_names_no_own_file_is_unchanged(provider, folder, query):
+    result = tools.execute_tool("web_search", {"query": query}, result_reader = "python")
+    assert "working folder" not in result
+
+
+@pytest.mark.parametrize("url", ["words.py", "./words.py", "file:///words.py"])
+def test_an_own_file_as_address_contacts_no_host(folder, monkeypatch, url):
+    monkeypatch.setattr(tools, "_fetch_page_text", lambda *a, **kw: pytest.fail("contacted a host"))
+    result = tools.execute_tool("web_search", {"url": url}, result_reader = "python")
+    assert result.startswith("Error: words.py is a file in your working folder")
+
+
+def test_a_link_out_of_the_folder_is_no_own_file(provider, folder, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside") / "secret.txt"
+    outside.write_text("x")
+    (folder / "secret.txt").symlink_to(outside)
+    result = tools.execute_tool("web_search", {"query": "secret.txt"}, result_reader = "python")
+    assert "working folder" not in result
