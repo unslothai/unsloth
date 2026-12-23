@@ -363,6 +363,13 @@ const SETTING_FLAGS: [(keyof PerModelConfig)[], string[]][] = [
   ],
 ];
 
+// Unset values that are not null; a flag is then the only way the setting was saved.
+const SETTING_DEFAULTS: Partial<PerModelConfig> = {
+  tensorParallel: false,
+  reasoningBudget: -1,
+  reasoningBudgetMessage: "",
+};
+
 /** Mirrors strip_args_shadowed_by: a saved flag would beat the saved setting in llama-server's
  *  last-wins parse. A context flag equal to the setting stays, as it opts out of the memory fit. */
 export function dropShadowedExtraArgs(
@@ -370,7 +377,7 @@ export function dropShadowedExtraArgs(
   config: PerModelConfig,
 ): string[] {
   const shadowed = SETTING_FLAGS.filter(([fields]) =>
-    fields.some((field) => config[field] != null && config[field] !== false),
+    fields.some((field) => config[field] != null && config[field] !== SETTING_DEFAULTS[field]),
   ).flatMap(([, names]) => names);
   const context = config.customContextLength ?? config.maxSeqLength;
   const flags = tokens.map((token) => extraArgFlagName(token));

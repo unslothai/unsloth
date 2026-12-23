@@ -36,7 +36,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
 } from "react";
 import { monitorSelection } from "../use-resident-run-target";
@@ -83,10 +82,10 @@ type SelectModelInput = Parameters<
   ReturnType<typeof useChatModelRuntime>["selectModel"]
 >[0];
 
-async function localSelection(
+function localSelection(
   value: string,
   meta: ModelSelectorChangeMeta | undefined,
-): Promise<SelectModelInput> {
+): SelectModelInput {
   const readLocal = () => {
     const resolved = resolveResidentInitialConfig(
       value,
@@ -94,7 +93,7 @@ async function localSelection(
     );
     return resolved.remembered ? resolved.config : null;
   };
-  const saved = () =>
+  const saved = async () =>
     meta?.nativePathToken
       ? readLocal()
       : resolvePickConfig(
@@ -103,7 +102,6 @@ async function localSelection(
           meta?.ggufVariant,
           readLocal,
         );
-  const config = meta?.config ?? (await saved()) ?? undefined;
   return {
     id: value,
     loadId: meta?.loadId,
@@ -116,9 +114,10 @@ async function localSelection(
     isGguf: meta?.isGguf,
     isVision: meta?.isVision,
     isDiffusion: meta?.isDiffusion,
-    config,
+    config: meta?.config,
+    loadConfig: meta?.config ? undefined : saved,
     // As in Chat: a per-model config's speculative mode must not become the global preference.
-    keepSpeculative: config !== undefined,
+    keepSpeculative: meta?.config !== undefined,
     nativePathToken: meta?.nativePathToken,
     nativePathExpiresAtMs: meta?.nativePathExpiresAtMs,
     forceReload: meta?.forceReload,
@@ -284,13 +283,11 @@ export function ApiModelLoadControls({
     ];
   }, [lorasFromStore, localModelInventory.localModels.rows]);
 
-  const pickRef = useRef(0);
   const handlePick = useCallback(
     async (value: string, meta?: ModelSelectorChangeMeta) => {
       if (!value || unloading) {
         return;
       }
-      const pick = ++pickRef.current;
       setActionError(null);
       setSelectorOpen(false);
       if (meta && wantsDownloadManagerStaging({ id: value, ...meta })) {
@@ -319,9 +316,7 @@ export function ApiModelLoadControls({
         return;
       }
       try {
-        const selection = await localSelection(value, meta);
-        if (pickRef.current !== pick) return;
-        await selectModel(selection);
+        await selectModel(localSelection(value, meta));
         onLastLoadChanged?.();
         onSettled();
       } catch (err: unknown) {

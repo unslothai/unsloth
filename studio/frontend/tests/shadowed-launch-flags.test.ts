@@ -28,6 +28,10 @@ test("a saved flag stays while its setting is at the default", () => {
   const flags = "--batch-size 512 -ctk f16 -sm none -c 8192";
   assert.equal(drop(flags, {}), flags);
   assert.equal(drop("-sm none", { tensorParallel: false }), "-sm none");
+  const reasoning = "--reasoning-budget 128 --reasoning-budget-message done";
+  assert.equal(drop(reasoning, {}), reasoning);
+  assert.equal(drop(reasoning, { reasoningBudget: 0 }), "--reasoning-budget-message done");
+  assert.equal(drop(reasoning, { reasoningBudgetMessage: "stop" }), "--reasoning-budget 128");
 });
 
 test("only a context flag equal to the saved context stays", () => {

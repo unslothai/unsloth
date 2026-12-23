@@ -144,14 +144,6 @@ export function useApiModelReload({
         });
         return;
       }
-      const config = target.nativePathToken
-        ? readLocal()
-        : await resolvePickConfig(
-            target.loadId ?? target.id,
-            target.id,
-            target.ggufVariant,
-            readLocal,
-          );
       await selectModel({
         id: target.id,
         isGguf: target.kind === "gguf",
@@ -159,8 +151,15 @@ export function useApiModelReload({
         loadId: target.loadId,
         nativePathToken: target.nativePathToken,
         nativePathExpiresAtMs: target.nativePathExpiresAtMs,
-        config: config ?? undefined,
-        keepSpeculative: config != null,
+        loadConfig: async () =>
+          target.nativePathToken
+            ? readLocal()
+            : resolvePickConfig(
+                target.loadId ?? target.id,
+                target.id,
+                target.ggufVariant,
+                readLocal,
+              ),
         forceReload: true,
         isDownloaded: true,
         previousConfig: currentRuntimePerModelConfig({

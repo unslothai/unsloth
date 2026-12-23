@@ -1921,21 +1921,13 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
               ),
             isLoading: () => isLoadingPick(store().loadingModelPick, sel),
             cancelLoad: () => void cancelPaneModelLoad(),
-            load: async () => {
+            load: () => {
               const readLocal = () =>
                 sel.config ??
                 resolveResidentInitialConfig(sel.id, sel.ggufVariant ?? null)
                   .config;
-              const config =
-                sel.config && !sel.configIsSaved
-                  ? sel.config
-                  : ((await resolvePickConfig(
-                      sel.id,
-                      sel.id,
-                      sel.ggufVariant,
-                      readLocal,
-                    )) ?? readLocal());
-              await loadPaneModel({
+              const edited = sel.configIsSaved ? undefined : sel.config;
+              return loadPaneModel({
                 id: sel.id,
                 isLora: sel.isLora,
                 ggufVariant: sel.ggufVariant,
@@ -1943,7 +1935,19 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
                   ? { isGguf: true }
                   : {}),
                 isDiffusion: sel.isDiffusion,
-                config,
+                config: edited,
+                loadConfig: edited
+                  ? undefined
+                  : async () => {
+                      const config = await resolvePickConfig(
+                        sel.id,
+                        sel.id,
+                        sel.ggufVariant,
+                        readLocal,
+                      );
+                      signal.throwIfAborted();
+                      return config ?? readLocal();
+                    },
                 keepSpeculative: true,
                 throwOnError: true,
                 previousConfig: currentRuntimePerModelConfig({
