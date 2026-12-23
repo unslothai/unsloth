@@ -8109,6 +8109,30 @@ def stage_minimax_h3_image_downloads(
     return None
 
 
+def _streamed_plan_after_card_oom(plan: Any, plan_args: dict, device: Any) -> Optional[Any]:
+    """The stream tier on the memory free now, for the one retry of a hosted DiT that did not fit on the card.
+    ``plan_args`` follows it. None when the DiT was not on the card, or its placement was forced."""
+    from .diffusion_memory import CARD_OOM_REASON, card_oom_retry_enabled
+
+    if (
+        plan.placement not in (PLACE_RESIDENT, PLACE_DIT_RESIDENT)
+        or plan_args.get("forced")
+        or plan_args.get("vram_gb") is None
+        or not card_oom_retry_enabled()
+    ):
+        return None
+    gc.collect()
+    _empty_cache()
+    vram, host = device_budgets(device)
+    plan_args.update(vram_gb = vram, host_gb = host, forced = PLACE_STREAM)
+    new = plan_placement(te_gb = plan.te_gb, **plan_args)
+    new.reasons = [CARD_OOM_REASON] + [
+        r for r in new.reasons if not r.startswith("placement forced")
+    ]
+    logger.warning("diffusion.minimax_h3_image: %s", CARD_OOM_REASON)
+    return new
+
+
 def load_minimax_h3_image_pipeline(
     repo_id: str = H3_IMAGE_BASE_REPO,
     *,
@@ -8366,18 +8390,30 @@ def load_minimax_h3_image_pipeline(
 
         # No torchao means the hosted file is unreadable: skip its 33 GB fetch and refuse.
         if transformer is None and scheme in QUANT_SCHEMES and torchao_quantize_importable():
-            transformer = load_hosted_prequant_transformer(
-                scheme,
-                base = repo_id,
-                device = device,
-                dtype = dtype,
-                hf_token = hf_token,
-                cache_dir = cache_dir,
-                local_files_only = local_files_only,
-                keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
-                cancel_event = cancel_event,
-                dense_cached = _staged_base_root is not None and dense_dit_cached(root),
-            )
+            from .diffusion_prequant import take_card_oom
+
+            def _hosted_dit() -> Optional[Any]:
+                return load_hosted_prequant_transformer(
+                    scheme,
+                    base = repo_id,
+                    device = device,
+                    dtype = dtype,
+                    hf_token = hf_token,
+                    cache_dir = cache_dir,
+                    local_files_only = local_files_only,
+                    keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
+                    cancel_event = cancel_event,
+                    dense_cached = _staged_base_root is not None and dense_dit_cached(root),
+                )
+
+            take_card_oom()
+            transformer = _hosted_dit()
+            if transformer is None and take_card_oom():
+                check()
+                streamed = _streamed_plan_after_card_oom(plan, plan_args, device)
+                if streamed is not None:
+                    plan = streamed
+                    transformer = _hosted_dit()
         if transformer is not None and stats.get("layout") != "hosted_native_w8a8_rdna":
             for block in transformer.transformer_blocks:
                 wrap_row_multiple(block, QUANT_LINEAR_SUFFIXES)
