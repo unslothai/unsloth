@@ -32972,6 +32972,7 @@ class LlamaCppBackend:
             or not _argv_fully_gpu_resident(
                 ["--fit", "off", *(extra_args or ())], os.environ if env is None else env
             )
+            or self._pass_through_fit_target_needs_fitter(extra_args)
             or not _qwen4_wide_prompt_supported(binary, env)
         ):
             return 0
