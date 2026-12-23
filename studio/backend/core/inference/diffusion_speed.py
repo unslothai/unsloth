@@ -285,6 +285,12 @@ def restore_backend_flags(state: Optional[dict]) -> None:
         _set_knob(dynamo_cfg, _DYNAMO_MODULE, attr, key)
 
 
+# GGUF families that keep the default profile's dequant compile under "max". The 48 blocks of the LTX-2.5 UD-Q4_K_XL file
+# hold 48 different mixes of GGUF types, so each block compiles on its own: an RTX 5090 waited 511 s for the first step
+# and 160 s for the first one of the second stage. A compiled block also takes no INT8 multiply (diffusion_gguf_w8a8).
+_GGUF_MAX_DEQUANT_FAMILIES = frozenset({"ltx-2.5"})
+
+
 def _gguf_dequant_compilable(
     is_gguf: bool,
     on_cuda: bool,
@@ -758,8 +764,13 @@ def apply_speed_optims(
                 filter_reductions = filter_reductions,
             )
     elif mode == SPEED_MAX:
-        if compile_eligible(target, is_gguf = is_gguf, family = family) and not fp16_unet_offloaded(
-            target, pipe, offload_active = offload_active
+        dequant_only = (
+            is_gguf and getattr(family, "name", None) in _GGUF_MAX_DEQUANT_FAMILIES and on_cuda
+        )
+        if (
+            not dequant_only
+            and compile_eligible(target, is_gguf = is_gguf, family = family)
+            and not fp16_unet_offloaded(target, pipe, offload_active = offload_active)
         ):
             applied["compiled"] = _compile_repeated_blocks(
                 pipe,
@@ -774,7 +785,7 @@ def apply_speed_optims(
         if not applied["compiled"] and _gguf_dequant_compilable(
             is_gguf, on_cuda, family_allows_compile, target
         ):
-            # No block compile (ROCm, or its setup failed): keep default's dequant compile rather than run slower.
+            # No block compile (ROCm, its setup failed, or not worth it): default's dequant compile.
             applied["compiled_dequant"] = gguf_compile.install_compiled_dequant(logger)
 
     if applied["compiled"]:
