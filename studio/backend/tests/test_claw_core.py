@@ -654,3 +654,33 @@ def test_an_edit_of_the_wrong_memory_file_lands_where_the_text_is(ws, monkeypatc
     (ws / "notes.txt").write_text("nothing\n")
     assert edit("notes.txt", (new, "")).startswith("Error: ")
     assert new in (ws / "USER.md").read_text() and new in (ws / "MEMORY.md").read_text()
+
+
+def test_a_memory_edit_does_not_write_a_line_a_second_time(ws, monkeypatch):
+    from core.inference import tools as studio_tools
+
+    monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
+    memory, notes = ws / workspace.MEMORY_FILE, ws / "notes.md"
+    text = "# Memory\n\n## Inbox\n- Boat: Marigold\n- Code: 7719\n"
+
+    def edit(path, *pairs):
+        path.write_text(text)
+        edits = [{"old_string": a, "new_string": b} for a, b in zip(pairs[::2], pairs[1::2])]
+        call = {"path": path.name, "edits": edits}
+        with _claw(ws):
+            result = studio_tools.execute_tool("edit_file", call, session_id = "agent")
+        return result, path.read_text()
+
+    again = "## Inbox\n- Boat: Marigold\n- Code: 7719\n- Bike: Gazelle"
+    assert edit(memory, "## Inbox", again)[1] == text.replace(
+        "## Inbox", "## Inbox\n- Bike: Gazelle"
+    )
+    # What the edit replaces is not a second copy, and other files are the model's own.
+    assert edit(memory, "- Code: 7719", "- Code: 7719\n- Pin: 1")[1] == text + "- Pin: 1\n"
+    assert edit(memory, "- Boat: Marigold\n- Code: 7719", "- Code: 7719")[1].count("Code") == 1
+    assert edit(notes, "## Inbox", again)[1].count("Marigold") == 2
+    # Nothing new at all: said so, unless another edit of the same call has something.
+    pair = ("## Inbox", "## Inbox\n- Code: 7719")
+    assert "8824" in edit(memory, *pair, "- Code: 7719", "- Code: 8824")[1]
+    result, after = edit(memory, "## Inbox", "## Inbox\n- Code: 7719")
+    assert result.startswith("Error: ") and after == text

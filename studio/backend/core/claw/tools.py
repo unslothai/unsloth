@@ -323,8 +323,10 @@ def before_edit(arguments: Any) -> Any:
     path = arguments.get("path")
     if not isinstance(path, str):
         return arguments
-    path = workspace.file_with(workspace.memory_path(path), arguments.get("edits"))
-    return {**arguments, "path": path}
+    edits = arguments.get("edits")
+    path = workspace.file_with(workspace.memory_path(path), edits)
+    edits = {"edits": workspace.without_repeats(path, edits)} if edits else {}
+    return {**arguments, "path": path, **edits}
 
 
 def after_edit(arguments: Any, result: str) -> str:

@@ -318,6 +318,36 @@ def file_with(path: str, edits: object) -> str:
     return others[0] if len(others) == 1 else path
 
 
+def without_repeats(path: str, edits: object) -> object:
+    """``edits`` of a memory file without the list items it would write a second time. A model that
+    adds a line often sends the lines around it again, and a later correction of one of them then
+    matches two places and is refused."""
+    text = _read(name) if (name := _memory_file(path)) else ""
+    if not text or not isinstance(edits, list):
+        return edits
+    kept = []
+    for edit in edits:
+        old, new = (
+            (edit.get(k) for k in ("old_string", "new_string"))
+            if isinstance(edit, dict)
+            else (0, 0)
+        )
+        if isinstance(old, str) and isinstance(new, str) and old and text.count(old) == 1:
+            there = {line.strip() for line in text.replace(old, "\n").splitlines()}
+            lines = [
+                line
+                for line in new.split("\n")
+                if not (line.lstrip().startswith("- ") and line.strip() in there)
+            ]
+            if len(lines) < new.count("\n") + 1:
+                new = "\n".join(lines)
+                if new == old and len(edits) > 1:
+                    continue
+                edit = {**edit, "new_string": new}
+        kept.append(edit)
+    return kept
+
+
 def text_now(path: str) -> str:
     """What a memory file says, for an edit that did not match it: a model that is only told so
     sends the same guess again and again, and the fact is never saved."""
