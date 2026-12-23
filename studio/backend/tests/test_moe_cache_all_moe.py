@@ -198,8 +198,6 @@ def test_a_load_the_band_already_caches_keeps_mains_plan(tmp_path, _moe_cache_ho
 def test_a_band_load_mains_all_expert_check_refuses_falls_back_to_all_moe_mapped_cache(
     tmp_path, _moe_cache_host, monkeypatch
 ):
-    # The spill alone fits pinned, all experts do not (NemoChonk, 32 GB card, 64 GB of RAM on Windows):
-    # the load takes the memory-mapped cache instead of --load-mode none without a cache.
     fit = LlamaCppBackend._fit_derived_load_mode
     cap = 30 * GIB
 
@@ -242,7 +240,6 @@ def test_a_band_load_mains_all_expert_check_refuses_falls_back_to_all_moe_mapped
 def test_a_refused_band_load_keeps_its_plan_when_ram_cannot_hold_the_expert_copy(
     tmp_path, _moe_cache_host, monkeypatch, room
 ):
-    # Without room for llama.cpp's copy the cache would run on host lookups, which was never measured here.
     fit = LlamaCppBackend._fit_derived_load_mode
     cap = 30 * GIB
     monkeypatch.setattr(
@@ -265,7 +262,6 @@ def test_a_refused_band_load_keeps_its_plan_when_ram_cannot_hold_the_expert_copy
 
 
 def test_the_expert_copy_needs_available_ram_and_commit(monkeypatch):
-    # NemoChonk UD-Q4_K_XL, two slots, 64 GB of RAM: 55.9 GiB available holds the copy, 55.8 does not.
     mib = 1024**2
     monkeypatch.setattr(LlamaCppBackend, "_cuda_copies_mapped_experts", lambda *a: True)
     backend = LlamaCppBackend.__new__(LlamaCppBackend)

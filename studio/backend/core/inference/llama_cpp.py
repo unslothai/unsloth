@@ -16021,7 +16021,6 @@ def _drafter_alone_blocks_all_moe_cache(
 
 # Any other MoE gets the Qwen4 / gemma4 cache paths with the all_moe share gate; "off" restores main's.
 _MOE_CACHE_ALL_ENV = "UNSLOTH_MOE_CACHE_ALL"
-# A band load whose experts do not all fit in RAM takes the all-MoE plan; "off" launches it without a cache.
 _MOE_CACHE_ALL_FOLLOW_MAIN_RAM_ENV = "UNSLOTH_MOE_CACHE_ALL_FOLLOW_MAIN_RAM"
 # Below 0.80 the cache won or tied every timed case vs the --fit split (48 cases, 8-24 GB cards).
 _MOE_CACHE_ALL_MAX_RESIDENT_SHARE = 0.80
@@ -31514,10 +31513,7 @@ class LlamaCppBackend:
         gpu_free_mib: int = 0,
         env: Optional[Mapping[str, str]] = None,
     ) -> bool:
-        """Whether llama.cpp copies the mapped experts at all (toolkit, mapping switches) and they fit
-        the RAM available now (on Windows also the commit, which GPU memory uses too) beside the server
-        and the user's or the smallest prompt cache. Without the copy the cache was never measured
-        against the launch a band load has without it."""
+        # Uncopied experts in the cache were never measured against a band load's plan without it.
         if LlamaCppBackend._cuda_mapped_experts_stay_pageable(binary, 0, None, env):
             return False
         if not self._cuda_copies_mapped_experts(binary, rocm):
@@ -50260,7 +50256,6 @@ class LlamaCppBackend:
                             _fit_env,
                             supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
                         )
-                        # Studio caps only a prompt cache nobody named; a named one is priced in full.
                         _named_prompt_cache = (
                             _moe_prompt_cache_bytes
                             if (
@@ -50272,12 +50267,9 @@ class LlamaCppBackend:
                         )
 
                         def _price_moe_cache_ram():
-                            # The host pins only the experts the fit left on the CPU (its shortfall); measured families only.
                             short = None
-                            # Pin-for-cache plans (pin, host share) were measured on CUDA first; ROCm gets
-                            # the mapped cache too, on a build that reuses it from pageable experts, and the
-                            # pin only under the ROCm spilled-MoE rule (#24172: 76-84 tok/s pinned vs 13-34).
                             map_for_cache = self._moe_pins_for_cache(model_path)
+                            # ROCm pins only under its spilled-MoE rule (#24172: 76-84 tok/s pinned vs 13-34).
                             pin_for_cache = map_for_cache and not _moe_on_rocm
                             if pin_for_cache:
                                 try:
@@ -50285,7 +50277,6 @@ class LlamaCppBackend:
                                 except Exception as e:
                                     logger.debug(f"MoE cache host share unpriceable ({e})")
                             host_exp = _moe_cache_host_expert_bytes(_moe_expert_bytes, short)
-                            # An unknown size (unsized inherited projector) admits nothing.
                             ram_ok = bool(
                                 _fit_load_mode_kwargs["model_size"]
                                 and _moe_expert_bytes > 0
@@ -50329,7 +50320,6 @@ class LlamaCppBackend:
                                     )
                                     == self._FIT_LOAD_MODE
                                 )
-                                # --lazy-mode off goes only where the cache is really added below.
                                 lazy_tbl = ram_ok
                             return map_for_cache, pin_for_cache, short, host_exp, ram_ok, lazy_tbl
 
@@ -50360,8 +50350,7 @@ class LlamaCppBackend:
                                 _fit_env,
                             )
                         ):
-                            # Pinning every expert does not fit, so the band's plan has no cache at all:
-                            # price the all-MoE plan instead (pin the spill only, or a memory-mapped cache).
+                            # Pinning every expert does not fit, so the band's plan has no cache: price the all-MoE plan.
                             self._moe_cache_follow_main = False
                             (
                                 _moe_map_for_cache,
