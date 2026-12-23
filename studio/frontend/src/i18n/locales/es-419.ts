@@ -7885,6 +7885,7 @@ export const es419 = {
     trustNote: "Continúa solo si confías en el origen del modelo.",
     flaggedIntro:
       "Nuestro analizador automático detectó problemas, entre ellos:",
+    filesIntro: "Archivos de Python que pueden ejecutarse en tu computadora si continúas:",
     nothingFlagged:
       "Nuestro analizador automático no detectó archivos preocupantes, pero verifícalo tú también.",
     unscannedTitle: "No se pudieron analizar los archivos del modelo",
