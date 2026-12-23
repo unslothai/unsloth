@@ -5102,7 +5102,7 @@ class ExternalProviderClient:
                                     _google_extra = _args_google
 
                     # web_search/web_fetch builtin cards are dropped; they must never become fake functionCalls.
-                    if is_server_builtin_call(tc) and not (
+                    if is_server_builtin_call({"function": {**fn, "arguments": args}}) and not (
                         fn_name.lower() in ("code_execution", "image_generation")
                         and isinstance(_native_part, dict)
                     ):
