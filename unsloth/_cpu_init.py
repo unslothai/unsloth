@@ -368,7 +368,10 @@ def _attach_cpu_lora_gguf(model):
                 token = kwargs.get("token"),
             )
         export = merged_export if merged_func is None else types.MethodType(merged_func, self)
-        return export(save_directory, tokenizer, quantization_method = quantization_method, **kwargs)
+        with _gguf_packed_module().gguf_source_tokenizer_for_export(self):
+            return export(
+                save_directory, tokenizer, quantization_method = quantization_method, **kwargs
+            )
 
     save_pretrained_gguf._unsloth_cpu_lora_gguf = True
     model.save_pretrained_gguf = types.MethodType(save_pretrained_gguf, model)
@@ -663,7 +666,11 @@ def _cpu_from_pretrained(
         _check_cpu_gguf_packed(model)
     _restore_cpu_gguf_rope(model, args, kwargs, where)
     if kwargs.get("gguf_file"):
-        _gguf_packed_module()._remember_gguf_load(model, kwargs["gguf_file"], where["subfolder"])
+        loaded = kwargs.get("model_name", args[0] if args else None)
+        name = adapter_base[0] if adapter_base is not None else loaded
+        _gguf_packed_module()._remember_gguf_load(
+            model, kwargs["gguf_file"], where["subfolder"], name, where, tokenizer, loaded
+        )
     if fast_pissa:
         lora_init.record_fast_pissa(model)
     # As the GPU loaders: transformers v5 can replace a byte-level pre-tokenizer, dropping every space and newline.

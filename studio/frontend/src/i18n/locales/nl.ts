@@ -9535,6 +9535,7 @@ export const nl = {
       codexFastHint: "In de snelle modus bereik je de gebruikslimiet van je abonnement sneller",
       fastMode: "Snelle modus",
       effort: "Inspanning",
+      inklingTools: "Met tools ingeschakeld kan Inkling 2 nog steeds kort nadenken.",
     },
     toasts: {
       notAudioModel: "{model} is nog geen audiomodel dat Unsloth kan draaien. De pagina Audio toont de ondersteunde families.",

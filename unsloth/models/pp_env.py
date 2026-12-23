@@ -1947,7 +1947,8 @@ def _eval_items(trainer, inputs, labels):
         try:
             if flag:
                 args.average_tokens_across_devices = False
-            value = getter([inputs], args.device)
+            from ._utils import eval_count_batch
+            value = getter([eval_count_batch(trainer, inputs)], args.device)
         except Exception:
             value = None
         finally:

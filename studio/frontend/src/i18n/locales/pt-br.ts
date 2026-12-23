@@ -9099,6 +9099,7 @@ export const ptBR = {
       codexFastHint: "O modo rápido consome mais da cota da sua assinatura",
       fastMode: "Modo rápido",
       effort: "Esforço",
+      inklingTools: "Com as ferramentas ativadas, o Inkling 2 ainda pode pensar brevemente.",
     },
     toasts: {
       notAudioModel: "{model} ainda não é um modelo de áudio que o Unsloth consegue executar. A página Áudio lista as famílias compatíveis.",
