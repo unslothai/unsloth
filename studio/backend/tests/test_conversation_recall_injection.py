@@ -3,6 +3,7 @@
 
 """How recalled turns get back into a compacted request, and what must not ride along."""
 
+import json
 import os
 import sys
 
@@ -163,6 +164,31 @@ def test_archive_and_recall_skips_recall_once_already_done(archived):
     assert result["recalled"] is False
     assert result["conversation"] is after
     assert "recalled_chunks" not in result["counts"]
+
+
+def test_a_small_room_still_brings_a_turn_back_with_the_one_that_corrects_it(archived):
+    said = [
+        {"role": "user", "content": "My hotel can cost at most 300 crowns, with a pool."},
+        {"role": "assistant", "content": "At most 300 crowns for the hotel, with a pool."},
+        {"role": "user", "content": "Correction: the hotel can cost up to 450 crowns."},
+        {"role": "assistant", "content": "Noted: up to 450 crowns for the hotel."},
+    ]
+    after = [{"role": "user", "content": "Which hotel is within the crowns I told you?"}]
+
+    result = llama_cpp._archive_and_recall(
+        after,
+        [*said, *after],
+        thread_id = THREAD,
+        style = "tool",
+        recall_done = False,
+        branch_messages = [*said, *after],
+        # Less than one full chunk.
+        recall_budget_tokens = 384,
+        count_tokens = lambda messages: sum(len(json.dumps(m)) // 4 for m in messages),
+    )
+
+    text = str(result["conversation"][-1]["content"])
+    assert text.index("at most 300 crowns") < text.index("up to 450 crowns")
 
 
 @pytest.mark.parametrize("stopped", [False, True])
