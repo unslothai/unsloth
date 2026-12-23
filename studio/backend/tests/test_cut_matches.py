@@ -145,6 +145,59 @@ def test_a_page_read_again_after_a_reset_is_quoted_from_its_cut_off_part_too(mon
     assert [unit.where for unit in units if FACT in unit.text] == [at]
 
 
+SECTION = [
+    "Mars is home to the largest volcano in the solar system, Olympus Mons.",
+    "The largest volcano dwarfs Mount Everest, the highest peak on Earth.",
+    "The volcano is as tall as 25 miles and as wide as Arizona.",
+]
+ROWS = ["| Volcano | Height |", "|---|---|"] + [f"| Volcano {i} | {i} miles |" for i in range(40)]
+
+
+@pytest.mark.parametrize("gap", ["\n\n", "\n"])
+def test_a_heading_is_quoted_once_with_what_stands_under_it(gap):
+    page = f"{FILLER[:3000]}\n\n### The Largest Volcano{gap}" + "\n\n".join(SECTION)
+    page += f"\n\n### Tallest cranes\n\n{FILLER[3000:6000]}"
+    found = cut_matches.matches(page, 3000, "How tall is the largest volcano on Mars?", 2000)
+    assert [text for _, text in found] == ["### The Largest Volcano\n" + "\n\n".join(SECTION)]
+    at, text = found[0]
+    assert page[at:].startswith(SECTION[0] if gap == "\n\n" else "### The Largest Volcano")
+
+
+def test_a_heading_with_nothing_under_it_is_still_quoted():
+    page = f"{FILLER[:3000]}\n\n## The largest volcano is 25 miles tall"
+    found = cut_matches.matches(page, 3000, "How tall is the largest volcano?", 2000)
+    assert found == [(3002, "## The largest volcano is 25 miles tall")]
+
+
+def test_a_passage_between_two_quotes_keeps_them_apart():
+    page = "\n\n".join(
+        [FILLER[:3000], "### Tharsis", SECTION[0], "Dust.", SECTION[2], FILLER[:900]]
+    )
+    found = cut_matches.matches(page, 3000, "How tall is the largest volcano?", 2000)
+    assert [text for _, text in found] == [f"### Tharsis\n{SECTION[i]}" for i in (0, 2)]
+
+
+@pytest.mark.parametrize(
+    "lead, under", [("### The Largest Volcano", SECTION), (ROWS[0], ROWS[7:10] + ROWS[20:21])]
+)
+def test_the_notes_know_the_passages_of_a_quote_apart(monkeypatch, lead, under):
+    section = "\n\n".join([lead, *SECTION]) if under is SECTION else "\n".join(ROWS)
+    page = f"{FILLER[:12000]}\n\n{section}\n\n{FILLER[12000:20000]}"
+    asked = "How tall is the largest volcano on Mars?"
+    asked = asked if under is SECTION else "Heights of volcano 5, volcano 6, volcano 7, volcano 18"
+    result = _read(monkeypatch, page, request = asked)
+    call = {"id": "c1", "function": {"name": "web_search", "arguments": '{"url": "https://a.b/c"}'}}
+    turn = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "content": result},
+    ]
+    found = turn_record._further(turn_record._exchanges(turn)[0])
+    assert result.count(lead) < len(under)
+    for passage in under:
+        at = next(at for at, above, text in found if (above, text) == (lead, passage))
+        assert page[at:].startswith(passage)
+
+
 def test_the_request_is_the_last_message_that_asks_something():
     messages = [
         {"role": "user", "content": ASK},
