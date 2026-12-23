@@ -165,9 +165,19 @@ try:
 except ImportError:
     native_off = True  # older than torch 2.12: it has no such kernels
 f = torch.compile(lambda x: x + 1, backend = lambda gm, inputs: 1 / 0)
+import threading
+render = []
+def on_render_thread():
+    try:
+        render.append(torch.compile(lambda x: x + 2, backend = lambda gm, inputs: 1 / 0)(torch.zeros(1)).item())
+    except Exception as exc:
+        render.append(type(exc).__name__)
+thread = threading.Thread(target = on_render_thread)
+thread.start()
+thread.join()
 out(before = before, verdicts = verdicts, builds = len(builds), held = holder.triton is None, flag = holder._HAVE_TRITON,
     kernels = holder._kernels(), imports = [imports("triton"), imports("triton.runtime")],
-    eager = f(torch.zeros(1)).item(), native_off = native_off, warnings = records, platform = sys.platform)
+    eager = f(torch.zeros(1)).item(), render = render, native_off = native_off, warnings = records, platform = sys.platform)
 """
     )
     assert got["before"] == "kernels"
@@ -175,6 +185,7 @@ out(before = before, verdicts = verdicts, builds = len(builds), held = holder.tr
     assert got["held"] and got["flag"] is False and got["kernels"] is None
     assert got["imports"] == [False, False]
     assert got["eager"] == 1.0
+    assert got["render"] == [2.0], "a compile on the render thread would still build Triton kernels"
     assert got["native_off"] is True, "torch.bmm would import the Triton that is now off"
     assert len(got["warnings"]) == 1
     if got["platform"].startswith("linux"):

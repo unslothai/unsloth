@@ -8704,7 +8704,7 @@ class DiffusionBackend:
         failed_load_cleanup.wait_idle(logger)
         release_token = failed_load_cleanup.request()
         try:
-            # First on the GPU: a machine where Triton cannot build its C helper renders on the plain paths.
+            # Before any thread builds a kernel.
             from .._triton_guard import ensure_triton_builds
 
             ensure_triton_builds(logger)

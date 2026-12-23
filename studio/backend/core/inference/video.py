@@ -9109,7 +9109,7 @@ class VideoBackend:
         except Exception as exc:  # noqa: BLE001 - a safety net, never a new failure
             logger.debug("dynamo import gate skipped: %r", exc)
         try:
-            # First on the GPU: a machine where Triton cannot build its C helper renders on the plain paths.
+            # Before any thread builds a kernel.
             from .._triton_guard import ensure_triton_builds
 
             ensure_triton_builds(logger)

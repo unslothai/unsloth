@@ -3,9 +3,8 @@
 
 """One check per process that Triton can build its C helper here; if it cannot, every Triton path takes its plain code.
 
-No Triton kernel starts without that helper (``cuda_utils`` / ``hip_utils``, built once with the C compiler and
-Python.h, then cached on disk), so the check is work the first kernel does anyway. Without it, a machine where the
-compiler or the headers do not work failed in the middle of a picture or a clip."""
+No kernel starts without that helper (``cuda_utils`` / ``hip_utils``, built with the C compiler and Python.h, then
+cached on disk), so the check is work the first kernel does anyway."""
 
 from __future__ import annotations
 
@@ -137,12 +136,11 @@ def _explain(exc: BaseException) -> tuple[str, str]:
 def _switch_off(reason: str) -> None:
     global _OFF_REASON
     _OFF_REASON = reason
-    # ``import triton`` now raises ImportError, the case every Triton path already handles. Torch has usually imported
-    # it before the first load, so its submodules and the modules that hold it are cleared too.
+    # ``import triton`` now raises ImportError, the case every Triton path already handles.
     held = sys.modules.get("triton")
     saved = {n: m for n, m in sys.modules.items() if n == "triton" or n.startswith("triton.")}
     sys.modules.update(dict.fromkeys(("triton", *saved)))  # type: ignore[arg-type]
-    # Back at exit: Python only tears down modules it still lists, and Triton's library prints leak notices otherwise.
+    # Back at exit, or Triton's library prints leak notices.
     atexit.register(sys.modules.update, saved)
     for name, module in list(sys.modules.items()):
         if module is None or not name.startswith("core."):
@@ -156,16 +154,22 @@ def _switch_off(reason: str) -> None:
             clear = getattr(value, "cache_clear", None)
             if callable(clear) and any(part in key for part in _STALE_CACHE_NAMES):
                 clear()
-    # torch 2.12+ routes some operators to Triton kernels of its own (torch.bmm in every rotary embedding).
+    # torch 2.12+ runs some operators (torch.bmm) on Triton kernels of its own.
     try:
         from torch.backends import python_native  # noqa: PLC0415
         python_native.triton.disable()
     except Exception:  # noqa: BLE001 - an older torch, or none of those kernels
         logger.debug("torch has no Triton overrides to switch off", exc_info = True)
-    # torch.compile builds Triton kernels on these cards: run its modules eagerly.
     try:
         import torch._dynamo  # noqa: PLC0415
-        torch._dynamo.config.disable = True
+
+        config = torch._dynamo.config
+        config.disable = True
+        # torch 2.12+ keeps a set value per thread, and renders run on another one. Not TORCHDYNAMO_DISABLE: the chat
+        # and training workers would inherit it.
+        entry = getattr(config, "_config", {}).get("disable")
+        if hasattr(entry, "env_value_force"):
+            entry.env_value_force = True
     except Exception:  # noqa: BLE001
         logger.debug("torch.compile could not be switched off", exc_info = True)
 
