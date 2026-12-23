@@ -26,9 +26,9 @@ _MIN_BYTES = 256 << 20
 # Free RAM the reading leaves alone, whatever half of it would allow.
 _KEEP_FREE_MIB = 8192
 # Where the system does not say what is cached (Windows): a file whose first part comes faster than a drive delivers to
-# one reader is in RAM already, and the rest of it is left out.
+# one reader is in RAM already, and the rest of it is left out. A Samsung 990 PRO gave 2.4 to 2.6 GiB/s, RAM 7.4 to 9.1.
 _PROBE_BYTES = 512 << 20
-_RAM_BYTES_PER_S = 8 << 30
+_RAM_BYTES_PER_S = 6 << 30
 # After a load started: how long the reader waits to hear whether that load wants the same files (not Linux, where the
 # load reads ahead itself).
 _SAME_FILES_WAIT_S = 60.0
