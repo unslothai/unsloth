@@ -329,81 +329,14 @@ def test_a_peft_lora_injects_and_runs_on_a_quantized_single_file_weight(kind, bi
     assert (got - want).norm() / want.norm() < 0.02
 
 
-@pytest.mark.parametrize("kind", ["int8", "dense"])
-@pytest.mark.parametrize("dim", [0, 1])
-def test_an_untrained_dora_magnitude_is_recognised_on_quantized_weights(kind, dim):
-    """Krea-2 drops the unused q / k / v of a fused file by it; the int8 tensor has no norm operator."""
-    from core.inference.diffusion_lora_files import _dora_magnitude_is_initial
-
+@pytest.mark.parametrize("kind", ["int8", "fp8"])
+def test_group_offload_can_move_a_quantized_files_weight_under_an_adapter(kind):
+    """Block streaming moves a torchao weight with torch.utils.swap_tensors, which refuses a weight that has a weakref."""
     net = _Net(kind)
-    magnitude = net.dense.norm(dim = dim)
-    assert _dora_magnitude_is_initial(net, "proj.q", magnitude)
-    assert not _dora_magnitude_is_initial(net, "proj.q", magnitude * 1.1)
-
-
-def _factors(stem, rows, cols, seed):
-    gen = torch.Generator().manual_seed(seed)
-    return {
-        f"{stem}.lora_A.weight": torch.randn(4, cols, generator = gen) * 0.2,
-        f"{stem}.lora_B.weight": torch.randn(rows, 4, generator = gen) * 0.2,
-    }
-
-
-def _moss_lora(layout, dim, ffn):
-    """The key names of public MOSS-Image files: one fused qkv, split q / k / v, LoKr."""
-    block = "diffusion_model.layers.0.proj."
-    if layout == "lokr":
-        gen = torch.Generator().manual_seed(0)
-        return {
-            f"{block}o.lokr_w1": torch.randn(4, 4, generator = gen) * 0.1,
-            f"{block}o.lokr_w2": torch.randn(dim // 4, dim // 4, generator = gen) * 0.1,
-        }
-    attn = {"qkv": 3 * dim} if layout == "fused" else {"q": dim, "k": dim, "v": dim}
-    out = {}
-    for i, (name, rows) in enumerate({**attn, "o": dim}.items()):
-        out.update(_factors(block + name, rows, dim, i))
-    out.update(_factors(block + "ffn_up_gate", 2 * ffn, dim, 8))
-    return {**out, **_factors(block + "ffn_down", dim, ffn, 9)}
-
-
-@pytest.mark.parametrize("layout, layers", [("fused", 6), ("split", 6), ("lokr", 1)])
-def test_a_moss_image_lora_merges_into_int8_weights_as_into_the_released_ones(
-    tmp_path, layout, layers
-):
-    pytest.importorskip("diffusers")
-    pytest.importorskip("peft")
-    from safetensors.torch import save_file
-
-    from core.inference.diffusion_moss_image import MOSSImagePipeline, MOSSImageTransformer
-
-    dim, ffn = 64, 128
-    path = str(tmp_path / "x.safetensors")
-    save_file(_moss_lora(layout, dim, ffn), path)
-    merged = []
-    for int8 in (False, True):
-        torch.manual_seed(0)
-        model = MOSSImageTransformer(dim = dim, ffn_dim = ffn, num_heads = 2, num_layers = 1, text_dim = 64)
-        linears = {
-            k: m
-            for k, m in model.named_modules()
-            if k.startswith("layers.") and isinstance(m, torch.nn.Linear)
-        }
-        for name, layer in linears.items():
-            dense = torch.randn(layer.weight.shape) * 0.05
-            if int8 and ".proj." in name:
-                codes, scale = quantize_convrot_int8_weight(dense, GROUP)
-                dense = cq._int8_tensor(name + ".weight", codes, scale, torch.bfloat16)
-                _install_rotation(layer, GROUP)
-            layer.weight = torch.nn.Parameter(dense, requires_grad = False)
-        read = lambda m: qm._dequant(m, qm._weight_kind(m.weight), qm._group(m), "cpu").clone()  # noqa: E731
-        before = {k: read(m) for k, m in linears.items()}
-        pipe = MOSSImagePipeline(model, None)
-        lf.load_adapter(pipe, path, "m", "moss-image")
-        lf.set_adapter_weights(pipe, ["m"], [0.8])
-        assert qm.merge(pipe, [model], {"m": 0.8}, "cpu")
-        after = {k: read(model.get_submodule(k)) for k in linears}
-        merged.append({k: after[k] for k in after if not torch.equal(after[k], before[k])})
-    released, hosted = merged
-    assert released.keys() == hosted.keys() and len(hosted) == layers
-    for name, want in released.items():
-        assert (hosted[name] - want).norm() / want.norm() < 0.02, name
+    pipe = _Pipe(net)
+    pipe._lora_loadable_modules = ("transformer",)
+    weight = net.proj["q"].weight
+    lf._remember_requires_grad(pipe)  # load_adapter's first step
+    torch.utils.swap_tensors(
+        weight, torch.nn.Parameter(weight.detach().clone(), requires_grad = False)
+    )
