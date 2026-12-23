@@ -242,5 +242,18 @@ def test_a_denoiser_ram_cannot_pin_streams_and_pins_late(host, monkeypatch, tier
         return
     assert kw["use_stream"] is streams
     assert [m for m, _k in deferred] == ([dit] if streams else [])
+    assert bool(getattr(pipe, dm._LATE_PARTIAL_PIN_ATTR, False)) is (why == "less RAM than planned")
     if streams:
         assert kw["low_cpu_mem_usage"] and deferred[0][1]["skip_resident"]
+
+
+def test_the_reserve_holds_through_the_first_picture(host, monkeypatch):
+    """Compiling took 2.2 GiB beside the loaded model: 3.15 GiB were left of the 4.7 GiB the pins keep free."""
+    monkeypatch.setattr(dm, "trim_host_heap_after_load", lambda *_a: None)
+    module, pipe = torch.nn.Linear(2, 2), types.SimpleNamespace()
+    before = dm._late_image_encoder_pin_cap(pipe, module)()
+    assert before == dm._pin_budget_mib() << 20
+    setattr(pipe, dm._LATE_PARTIAL_PIN_ATTR, True)
+    assert before - dm._late_image_encoder_pin_cap(pipe, module)() == 2_560 << 20
+    host["available"] = 5_000
+    assert dm._late_image_encoder_pin_cap(pipe, module)() == 0

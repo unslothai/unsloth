@@ -2689,8 +2689,18 @@ def _streamed_part_pinnable(streamed_mib: Optional[int], reclaimable_host_mib: i
 LATE_PARTIAL_PIN_ENV = "UNSLOTH_DIFFUSION_LATE_PARTIAL_DENOISER_PIN"
 
 
+# What the first picture takes on top of the loaded model while its kernels compile (2.2 GiB, Qwen-Image int8).
+_FIRST_RENDER_HOST_MIB = 2560
+_LATE_PARTIAL_PIN_ATTR = "_unsloth_late_partial_denoiser_pin"
+
+
 def _late_partial_pin_enabled() -> bool:
     return not _env_off(LATE_PARTIAL_PIN_ENV)
+
+
+def _first_render_reserve_mib(pipe: Any) -> int:
+    """MiB a load that found less RAM than planned leaves unpinned beside the reserve, for its first picture."""
+    return _FIRST_RENDER_HOST_MIB if getattr(pipe, _LATE_PARTIAL_PIN_ATTR, False) else 0
 
 
 def _partial_pin_plan(plan: Any) -> Any:
@@ -2729,6 +2739,8 @@ def _mark_partial_denoiser_pins(pipe: Any, modules: Iterable[Any], device: Any) 
         return False
     for module in modules:
         module.__dict__[_PARTIAL_PIN_ATTR] = True
+    if not getattr(pipe, _PARTIAL_PIN_ATTR, False):
+        setattr(pipe, _LATE_PARTIAL_PIN_ATTR, True)
     return True
 
 
@@ -8934,6 +8946,7 @@ def apply_memory_plan(
     try:
         pipe._unsloth_applied_plan = None
         setattr(pipe, _PARTIAL_PIN_ATTR, plan_pins_streamed_part(plan))
+        setattr(pipe, _LATE_PARTIAL_PIN_ATTR, False)
     except Exception:  # noqa: BLE001
         pass
     # Before any hook keeps a host copy: ROCm turns copies from private file mappings into anonymous memory.
@@ -10818,7 +10831,7 @@ def _late_image_encoder_pin_cap(
 
     def cap() -> int:
         trim_host_heap_after_load(None)
-        return late()
+        return max(0, late() - (_first_render_reserve_mib(pipe) << 20))
 
     return cap
 
@@ -12445,6 +12458,7 @@ def _apply_group_offload(
             dit_pin_mib = sum(pin_mib(m) for m in streamed.values())
             if partial_dits:
                 dit_pin_mib = _partial_pin_share_mib(streamed.values(), resident_transformer_mib)
+                dit_pin_mib += _first_render_reserve_mib(pipe)
             pin_streamed = _streamed_pin_plan(
                 dit_pin_mib,
                 sum(enc_pin_mib(m) for m in streamed_encoders.values()),
@@ -13496,6 +13510,7 @@ def _apply_streaming_offload(
         partial_dits = prefetch and not defer and _mark_partial_denoiser_pins(pipe, dits, onload)
         if partial_dits:
             dit_pin_mib = _partial_pin_share_mib(dits, resident_transformer_mib)
+            dit_pin_mib += _first_render_reserve_mib(pipe)
         if prefetch:
             pin_dits, pin_encoders = _streamed_pin_plan(
                 dit_pin_mib, leaf_mib, logger, device = onload
