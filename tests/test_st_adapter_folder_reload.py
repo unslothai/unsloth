@@ -109,7 +109,7 @@ def test_a_saved_lora_folder_loads_again(base_dir, tmp_path, for_inference):
 
 def test_a_saved_lora_folder_loads_in_sentence_transformers(base_dir, tmp_path):
     folder, want = _saved(base_dir, tmp_path)
-    # Older Transformers needs the base config here (AutoProcessor falls back to AutoConfig).
+    # Older Transformers needs the base config (AutoProcessor falls back to AutoConfig).
     assert os.path.isfile(os.path.join(folder, "config.json")) == (not NEW)
     if Version("5.0.0") <= TRANSFORMERS < Version("5.6.0"):
         pytest.skip("this Transformers drops the weights of a PEFT adapter in AutoModel")

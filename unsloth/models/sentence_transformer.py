@@ -615,10 +615,8 @@ def _adapter_base_loader(
     trainable = False,
     **hub_kwargs,
 ):
-    """With `trainable`, yields the adapter's name for `_attach_adapter`, since AutoModel would inject it frozen."""
     from peft import PeftModel
     from transformers.utils import find_adapter_config_file
-
     with _ADAPTER_LOADER_LOCK:
         original, left_out = AutoModel.from_pretrained, []
         # These versions match no key of a PEFT adapter and leave it untrained, with only a load report.
@@ -670,7 +668,7 @@ def _adapter_base_loader(
 
 
 def _set_encoder(transformer_module, model):
-    # sentence-transformers >= 5.4: auto_model is a read-only property backed by self.model.
+    # sentence-transformers >= 5.4: auto_model is a read-only property over self.model.
     if isinstance(getattr(type(transformer_module), "auto_model", None), property):
         transformer_module.model = model
     else:
@@ -1162,7 +1160,7 @@ This sentence-transformers model was finetuned and converted to GGUF format usin
 class FastSentenceTransformer(FastModel):
     @staticmethod
     def _save_base_config_for_processor_resume(config, output_path):
-        """Transformers < 5.4 needs base config.json beside adapter_config.json for AutoProcessor; 5.4+ reads the folder as a full model."""
+        """Pre-5.4 Transformers needs base config.json beside adapter_config.json for AutoProcessor."""
         if config is None or not getattr(config, "model_type", None):
             return
         if _reads_config_as_complete_model() and _is_adapter_only_folder(output_path):
@@ -3169,7 +3167,6 @@ class FastSentenceTransformer(FastModel):
                 or os.environ.get("SENTENCE_TRANSFORMERS_HOME"),
             }
             _refuse_network_share_raw_adapter_base(model_name, **_adapter_kwargs)
-            # the delegated route has the same race and revision pin.
             with _adapter_base_loader(model_name, trainable = True, **_adapter_kwargs) as _adapter:
                 st_model = SentenceTransformer(
                     model_name,
