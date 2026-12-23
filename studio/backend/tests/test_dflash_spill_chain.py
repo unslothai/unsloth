@@ -39,7 +39,9 @@ CHAIN_CMD = ["llama-server", "--parallel", "1", "--spec-type", "ngram-mod,draft-
         (11_865, [12_227], "cuda", True),  # RTX 5070 12 GB, measured
         (7_850, [8_188], "cuda", True),  # 8 GB, measured by holding the 12 GB card to it
         (7_600, [8_188], "cuda", False),  # past the measured size range
-        (14_900, [15_360], "cuda", True),
+        (12_150, [12_282], "cuda", True),  # an idle headless 12 GB card
+        (12_300, [15_360], "cuda", False),  # nearly fits: a T4 wrote new text at 0.28-0.54x
+        (14_900, [15_360], "cuda", False),
         (15_800, [16_376], "cuda", False),  # the target fits
         (13_800, [16_376], "cuda", False),  # a busy 16 GB card
         (11_865, [24_564], "cuda", False),
@@ -53,7 +55,17 @@ CHAIN_CMD = ["llama-server", "--parallel", "1", "--spec-type", "ngram-mod,draft-
 )
 def test_size_range(free_mib, totals_mib, backend, expected):
     fits = lc._dflash_spill_chain_fits(
-        TARGET, free_mib * MIB, totals_mib = totals_mib, backend = backend
+        TARGET, free_mib * MIB, totals_mib = totals_mib, backend = backend, cores = 8
+    )
+    assert fits is expected
+
+
+@pytest.mark.parametrize(
+    "cores, expected", [(8, True), (64, True), (7, False), (2, False), (None, False)]
+)
+def test_needs_eight_physical_cores(cores, expected):
+    fits = lc._dflash_spill_chain_fits(
+        TARGET, 11_865 * MIB, totals_mib = [12_227], backend = "cuda", cores = cores
     )
     assert fits is expected
 
@@ -113,6 +125,7 @@ def test_who_takes_the_sidecar(monkeypatch, tmp_path, kwargs, ram_mib, caps, env
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(lc, "_host_pinned_input_bytes", lambda *_a, **_k: 0)
+    monkeypatch.setattr(lc, "_spilled_decode_threads", lambda *_a, **_k: 8)
     backend = lc.LlamaCppBackend()
     for name, value in (
         ("_get_gguf_size_bytes", 14_225 * MIB),
@@ -132,7 +145,7 @@ def test_who_takes_the_sidecar(monkeypatch, tmp_path, kwargs, ram_mib, caps, env
     "launch_free, total, left, launch_ram, ram, expected",
     [
         (11_865, 12_227, 509, 57_000, 46_000, True),
-        (14_900, 15_360, 509, 57_000, 50_000, True),  # 509 + 14,900 would read as "the target fits"
+        (12_100, 12_282, 509, 57_000, 46_000, True),  # 509 + 12,100 would read as "nearly fits"
         (
             7_000,
             8_188,
@@ -151,6 +164,7 @@ def test_a_reload_keeps_the_first_verdict(
     for name in (SWITCH, CHAIN_SWITCH, "UNSLOTH_AUTO_DFLASH", "UNSLOTH_AUTO_DFLASH_ONLY_DRAFTER"):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(lc, "_host_pinned_input_bytes", lambda *_a, **_k: 0)
+    monkeypatch.setattr(lc, "_spilled_decode_threads", lambda *_a, **_k: 8)
     model = _gguf_header(tmp_path / "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", "muse-glimmer", {})
     backend = lc.LlamaCppBackend()
 
@@ -194,6 +208,10 @@ CELLS = {
             "user_ngl",
             "rtx5070",
             "two_cards",
+            "few_cores",
+            "user_threads",
+            "auto_on_few_cores",
+            "auto_on_off",
         )
     },
     **{
@@ -260,7 +278,7 @@ def plans(tmp_path_factory):
     return _plan(tmp_path_factory, CELLS, {})
 
 
-@pytest.mark.parametrize("name", ["linux_v8", "linux_v12", "rtx5070", "t4", "win_v8", "win_v12"])
+@pytest.mark.parametrize("name", ["linux_v8", "linux_v12", "rtx5070", "win_v8", "win_v12"])
 def test_small_cards_draft_with_both(plans, name):
     argv, summ = plans[name]
     base_argv, base = plans[
@@ -293,10 +311,16 @@ def test_larger_cards_keep_their_plan(plans, name):
     assert plans[name] == plans[f"{name}_off"]
 
 
-@pytest.mark.parametrize("name", ["16gb_busy", "8gb_desktop", "two_cards", "nospec", "rocm"])
+@pytest.mark.parametrize("name", ["t4", "16gb_busy", "8gb_desktop", "two_cards", "nospec", "rocm"])
 def test_other_launches_do_not_chain(plans, name):
     _argv, summ = plans[name]
     assert summ["spec"] != "ngram-mod,dflash:3+md" and summ["b"] == "-"
+
+
+def test_few_cores_keep_the_plan(plans):
+    assert plans["few_cores"] == plans["linux_v12_off"]
+    assert plans["user_threads"][1]["spec"] == plans["linux_v12_off"][1]["spec"]
+    assert plans["auto_on_few_cores"] == plans["auto_on_off"]
 
 
 def test_no_dflash_alone_without_the_chain(plans):

@@ -9107,6 +9107,10 @@ _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES = 5 << 29
 # Ratio = target bytes / free VRAM: 1.30 and 1.94 there. "0" / "off" keeps ngram-mod alone.
 _DFLASH_SPILL_CHAIN_ENV = "UNSLOTH_DFLASH_SPILL_CHAIN"
 _DFLASH_SPILL_CHAIN_MAX_RATIO = 2.0
+# A T4 loses at every size on a cloud CPU (8 vCPUs: new text 0.47-0.64x; 2 vCPUs, target nearly fits: 0.28x).
+# 8 cores is the smallest CPU that won (RTX 5070 + Ryzen 7 5800XT: 1.62x); 1.25 lets a 12 GB card's 1.29 in.
+_DFLASH_SPILL_CHAIN_MIN_RATIO = 1.25
+_DFLASH_SPILL_CHAIN_MIN_CORES = 8
 # 16 GB cards hold the target without a drafter; a busy one that spills a few layers was not measured.
 _DFLASH_SPILL_CHAIN_MAX_TOTAL_MIB = 15 * 1024
 # The buffer between target and drafter holds one batch: 65 MiB instead of 260, one more layer on the card.
@@ -9389,14 +9393,23 @@ def _dflash_spill_chain_enabled(env: Optional[Mapping[str, str]] = None) -> bool
 
 
 def _dflash_spill_chain_fits(
-    target_bytes: int, free_bytes: int, *, totals_mib: Sequence[int], backend: str
+    target_bytes: int,
+    free_bytes: int,
+    *,
+    totals_mib: Sequence[int],
+    backend: str,
+    cores: Optional[int],
 ) -> bool:
-    """One CUDA card the target (no projector, no drafter) spills from, inside the measured size range."""
+    """One CUDA card the target (no projector, no drafter) spills from and a CPU, both inside the measured range."""
     return (
         backend == "cuda"
         and len(totals_mib) == 1
         and 0 < totals_mib[0] <= _DFLASH_SPILL_CHAIN_MAX_TOTAL_MIB
-        and 0 < free_bytes < target_bytes <= free_bytes * _DFLASH_SPILL_CHAIN_MAX_RATIO
+        and (cores or 0) >= _DFLASH_SPILL_CHAIN_MIN_CORES
+        and free_bytes > 0
+        and _DFLASH_SPILL_CHAIN_MIN_RATIO
+        <= target_bytes / free_bytes
+        <= _DFLASH_SPILL_CHAIN_MAX_RATIO
     )
 
 
@@ -21765,6 +21778,7 @@ class LlamaCppBackend:
         gpu_ids: Optional[Iterable[int]] = None,
         extra_args: Optional[list[str]] = None,
         fitter_places: bool = True,
+        n_threads: Optional[int] = None,
     ) -> bool:
         """Whether Auto takes the DFlash sidecar: it fits beside the target, or (``fitter_places``: --fit
         chooses the layers, not the user) the target spills from one small CUDA card anyway."""
@@ -21847,6 +21861,7 @@ class LlamaCppBackend:
                         if i == free[0][0]
                     ],
                     backend = kind,
+                    cores = _spilled_decode_threads(n_threads, extra_args),
                 )
                 # A spill RAM cannot hold costs the 32K context floor (priced later): never for the drafter.
                 and (target + _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES - spill_free) / (1024 * 1024)
@@ -21863,7 +21878,8 @@ class LlamaCppBackend:
                 if spill_chain
                 else "expected to spill, keeping ngram-mod",
             )
-            return resident or spill_chain
+            self._dflash_spill_chain_picked = bool(spill_chain)
+            return bool(resident or spill_chain)
         except Exception as exc:  # noqa: BLE001
             logger.debug("Auto DFlash residency prediction failed: %s", exc)
             return False
@@ -40557,6 +40573,7 @@ class LlamaCppBackend:
             self._dflash_ngram_chain_plan = None
             self._metal_dflash_n_max = None
             self._dflash_spill_chain_plan = False
+            self._dflash_spill_chain_picked = False
             self._dflash_ngram_chain_drops = ()
             _spec_canon = _canonicalize_spec_mode(speculative_type) or "auto"
             _spec_canon_requested = _spec_canon
@@ -40659,6 +40676,7 @@ class LlamaCppBackend:
                                 fitter_places = gpu_memory_mode != "manual"
                                 and not _placement_is_fitter_proof(extra_args, env = os.environ)
                                 and not _user_fit_disabled(extra_args),
+                                n_threads = n_threads,
                             )
                         )
                     )
@@ -44943,11 +44961,9 @@ class LlamaCppBackend:
                             not _target_fits_somewhere
                             and _mtp_effective == "dflash"
                             and _spec_canon_requested == "auto"
-                            and _dflash_spill_chain_enabled()
-                            and self._dflash_draft_gpu_backend(binary) == "cuda"
+                            and self._dflash_spill_chain_picked
                             and len(_detected_gpus or ()) == 1
                             and (explicit_ctx or self._supports_reasoning)
-                            and server_caps.get("fit_measures_borrowed_drafts")
                         ):
                             _chain_gate["spill"] = _dflash_chain_wanted_here()
                         # Measured on Inkling 2 Mini only: loop keys in either GGUF layout, Small has none.

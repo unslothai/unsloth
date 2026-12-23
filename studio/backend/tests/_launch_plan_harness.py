@@ -424,6 +424,16 @@ PROFILES["fit_draft_t4"] = {
     "free_mib": 14900,
     "total_mib": 15360,
 }
+PROFILES["fit_draft_few_cores"] = {**_FIT_DRAFT, "cpus": 8, "phys": 4}
+PROFILES["fit_draft_user_threads"] = {**_FIT_DRAFT, "extra_args": ("--threads", "4")}
+PROFILES["fit_draft_auto_on_few_cores"] = {
+    **PROFILES["fit_draft_few_cores"],
+    "env": {"UNSLOTH_AUTO_DFLASH": "1"},
+}
+PROFILES["fit_draft_auto_on_off"] = {
+    **PROFILES["fit_draft_few_cores"],
+    "env": {"UNSLOTH_AUTO_DFLASH": "1", "UNSLOTH_DFLASH_SPILL_CHAIN": "0"},
+}
 PROFILES["fit_draft_16gb_busy"] = {
     **_FIT_DRAFT,
     "cuda_card": ("NVIDIA GeForce RTX 4080", "8.9"),
