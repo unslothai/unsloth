@@ -18,6 +18,7 @@ import { useMonitorOverlayStore } from "@/features/settings/stores/monitor-overl
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import type { GpuDevice, SystemInfoResponse } from "@/hooks/use-system";
 import { useT } from "@/i18n";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { PauseIcon } from "@/lib/media-control-icons";
@@ -25,7 +26,6 @@ import { Tick02Icon } from "@/lib/tick-icon";
 import { useTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import {
-  ArrowRight01Icon,
   Copy01Icon,
   CpuIcon,
   Edit03Icon,
@@ -1220,7 +1220,7 @@ function RequestsCard({
           >
             Open API monitor
             <HugeiconsIcon
-              icon={ArrowRight01Icon}
+              icon={ChevronRightStandardIcon}
               strokeWidth={1.75}
               className="size-3.5 transition-transform group-hover/link:translate-x-0.5"
             />
