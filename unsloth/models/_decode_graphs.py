@@ -289,6 +289,15 @@ def install_rollout_stop_check():
         except TypeError:
             return False
         device = bound.get("device")
+        cache = bound.get("cache")
+        # A returned cache must roll back the extra step; transformers checks the same,
+        # but only for its own Cache classes: the fast decode path returns a tuple.
+        if (
+            cache is not None
+            and bound.get("cache_is_returned", False)
+            and not getattr(cache, "is_croppable", False)
+        ):
+            return False
         if has_compiled:
             if getattr(device, "type", None) != "cuda" or bound.get("is_compiled", False):
                 return False
@@ -298,14 +307,6 @@ def install_rollout_stop_check():
             _ROLLOUT_STOP_CHECK["deferred"] += 1
             return True
         if getattr(device, "type", None) != "cuda" or bound.get("is_assistant", False):
-            return False
-        cache = bound.get("cache")
-        # A returned cache must roll back the extra step; transformers checks the same.
-        if (
-            cache is not None
-            and bound.get("cache_is_returned", False)
-            and not getattr(cache, "is_croppable", False)
-        ):
             return False
         _ROLLOUT_STOP_CHECK["deferred"] += 1
         return True
