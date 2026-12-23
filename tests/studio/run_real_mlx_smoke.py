@@ -589,7 +589,6 @@ def _run_llama(argv: list[str], timeout: int, metrics: dict, stdin: str) -> str:
 
 
 def _llama_cli_reply(stdout: str) -> str:
-    """The model's own text: llama-cli also prints a banner, the prompt, its speed and "Exiting..."."""
     _, found, reply = stdout.rpartition(PROMPT.strip())
     if not found:
         return ""
@@ -597,8 +596,7 @@ def _llama_cli_reply(stdout: str) -> str:
 
 
 def _reload_gguf(save_dir: Path, metrics: dict) -> int:
-    # The model learned raw text, so the prompt must reach it raw: llama-cli puts it into the chat
-    # template, where the model may stop at once. It is only the last choice.
+    # llama-cli comes last: it wraps the prompt in the chat template, where a raw-trained model may stop at once.
     names = ("llama-server", "llama-completion", "llama-cli")
     tool = next(
         ((name, binary) for name in names if (binary := _find_llama_binary(name)) is not None), None
@@ -641,7 +639,6 @@ def _reload_gguf(save_dir: Path, metrics: dict) -> int:
         elif name == "llama-completion":
             argv = [str(binary), *flags, *once, "-no-cnv", "--no-display-prompt"]
             reply = _run_llama(argv, reload_timeout, metrics, stdin = "")
-            # Printed to stdout when the model stops by itself, also after an empty reply.
             reply = reply.strip().removesuffix("[end of text]")
         else:
             # Newer llama.cpp keeps llama-cli in chat mode; exit after one reply.
@@ -652,7 +649,6 @@ def _reload_gguf(save_dir: Path, metrics: dict) -> int:
     metrics["gguf_has_expected"] = EXPECT_IN_OUTPUT in reply
     print(f"  [reload:gguf] {name} reply: {reply!r}", flush = True)
 
-    # The merged 16-bit reload answered the same raw prompt greedily; the GGUF holds the same weights.
     merged_path = save_dir.parent / "merged_reload_metrics.json"
     merged = ""
     if merged_path.exists():
@@ -660,7 +656,6 @@ def _reload_gguf(save_dir: Path, metrics: dict) -> int:
     metrics["merged_generation_ref"] = merged
     metrics["gguf_starts_like_merged"] = bool(merged) and reply[:4] == merged[:4]
     metrics["final_peak_rss_gb"] = round(_peak_rss_gb(), 3)
-    # Written before the checks: a failed run is the one whose numbers are needed.
     _write_metrics(save_dir.parent / "gguf_reload_metrics.json", metrics)
 
     assert reply, f"the GGUF model gave an empty reply to {PROMPT!r} ({name})"

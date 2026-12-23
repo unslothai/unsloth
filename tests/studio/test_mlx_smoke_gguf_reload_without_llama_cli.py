@@ -14,14 +14,12 @@ SCRIPT = REPO / "tests" / "studio" / "run_real_mlx_smoke.py"
 # The fake llama.cpp binaries are shebang scripts.
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "needs shebang executables")
 
-# What llama-cli prints around a reply (build b13559).
 FAKE_LLAMA_CLI = """#!{python}
 print("Loading model... \\n\\nbuild      : b13559\\nmodel      : model.Q8_0.gguf\\n\\navailable commands:")
 print("  /exit or Ctrl+C     stop or exit\\n\\n\\n> " + {prompt!r} + "\\n{reply}\\n")
 print("[ Prompt: 991.8 t/s | Generation: 0.0 t/s ]\\n\\n> ///exit\\n\\n\\nExiting...")
 """
 
-# Raw text in, the reply and the end marker out; refuses the chat mode and the echo of the prompt.
 FAKE_LLAMA_COMPLETION = """#!{python}
 import sys
 assert "-no-cnv" in sys.argv and "--no-display-prompt" in sys.argv
