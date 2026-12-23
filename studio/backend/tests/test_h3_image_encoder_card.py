@@ -465,3 +465,80 @@ def test_the_read_ahead_hint_accepts_any_range():
         block = torch.zeros(5000)
         advise(block.data_ptr() + 3, 5000)
         assert not block.any()
+
+
+def test_the_next_load_counts_the_ram_of_the_parked_encoder(release, monkeypatch):
+    """Load and two pictures through the backend, then the next load's plan: its RAM budget holds the parked encoder's
+    host copies, once, also while a prompt is encoded, and the unload gives them back."""
+    from core.inference import diffusion_attention
+    from core.inference import diffusion_memory as dm
+    from core.inference.diffusion import DiffusionBackend
+
+    rel, te = release
+    te = copy.deepcopy(te)
+    for layer in te.model.language_model.layers:
+        layer.register_buffer("_pad", torch.ones(1 << 20, dtype = torch.uint8))
+    size = len(te.model.language_model.layers)
+    pipe, built = _load((rel, te), monkeypatch, card = True)
+    pipe.release()
+    real_files = h3i._hub_files
+    monkeypatch.setattr(h3i, "_hub_files", lambda _r, p, **kw: real_files(str(rel), p, **kw))
+    monkeypatch.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
+    monkeypatch.setenv(h3i.ALLOW_ANY_DEVICE_ENV, "1")
+    seen = []
+    monkeypatch.setattr(
+        h3i, "planned_dit_scheme", lambda *_a, **kw: seen.append(kw["reclaimable_host_gb"])
+    )
+
+    def budget(backend):
+        backend._h3_image_planned_dit_scheme(backend._state.family, None, None)
+        return round(seen.pop() * 1e9 / 2**20)
+
+    backend = DiffusionBackend()
+    encoding = []
+    real_encode = h3i.qwen3vl_hidden_state
+
+    def encode(*a, **kw):
+        encoding.append(budget(backend))
+        return real_encode(*a, **kw)
+
+    monkeypatch.setattr(h3i, "qwen3vl_hidden_state", encode)
+    try:
+        backend.load_pipeline(
+            "MiniMaxAI/MiniMax-H3-Image", model_kind = "pipeline", local_files_only = True
+        )
+        empty = budget(backend)
+        for prompt in ("a red bicycle", "two cats"):
+            render = dict(width = 256, height = 256, steps = 2, guidance = 1.0, seed = 3)
+            assert backend.generate(prompt = prompt, **render)["images"]
+        pipe = backend._state.pipe
+        assert pipe._unsloth_h3_te_fill.wait() and pipe.text_encoder is None
+        kept = pipe._unsloth_h3_te_kept
+        own = dm._module_host_mib_on_cpu(kept)
+        assert own >= size and budget(backend) == empty + own
+        assert encoding[1] == empty + own  # the second encode, the encoder back on the pipe
+    finally:
+        backend.unload()
+    assert dm._module_host_mib_on_cpu(kept) == 0
+
+
+def test_the_prompt_leaves_the_second_card_outside_its_scope(monkeypatch):
+    """Inside ``torch.cuda.device(cuda:1)`` an unindexed "cuda" is the second card."""
+    inside, moved = [], []
+
+    @contextlib.contextmanager
+    def scope(_card):
+        inside.append(1)
+        yield
+        inside.pop()
+
+    monkeypatch.setattr(torch.cuda, "device", scope)
+    embeds = types.SimpleNamespace(to = lambda d: moved.append((str(d), len(inside))))
+    pipe = types.SimpleNamespace(
+        tokenizer = lambda *_a, **_k: {"input_ids": [1]},
+        _encoder_card = lambda: torch.device("cuda", 1),
+        _device = lambda: CUDA,
+        _run_encoder = lambda *_a: embeds,
+    )
+    h3i.MiniMaxH3ImagePipeline.encode_prompt(pipe, "a red bicycle")
+    assert moved == [(str(CUDA), 0)]

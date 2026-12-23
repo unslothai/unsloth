@@ -2684,7 +2684,11 @@ def pipeline_host_mib(pipe: Any) -> int:
         return 0
     total = 0
     try:
-        components = getattr(pipe, "components", None) or {}
+        components = dict(getattr(pipe, "components", None) or {})
+        parked = getattr(pipe, "_unsloth_h3_te_kept", None)
+        if parked is not None:
+            # off the pipe between prompts; the same module (counted once) while a prompt is encoded
+            components["text_encoder"] = parked
         for module in components.values():
             if hasattr(module, "parameters"):
                 total += _module_host_mib_on_cpu(module)
