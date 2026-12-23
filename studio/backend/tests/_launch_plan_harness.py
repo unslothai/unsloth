@@ -1069,7 +1069,11 @@ def make_tools(
     for lib, raw in {**_LIBS["base"], **_LIBS[libs]}.items():
         if build == "static" and "ggml" in lib:
             continue
-        with open(os.path.join(bindir, lib), "wb") as f:
+        path = os.path.join(bindir, lib)
+        # A link left by an earlier run with LAUNCH_PLAN_REAL_LIBS: writing through it would overwrite the release's file.
+        if os.path.islink(path):
+            os.remove(path)
+        with open(path, "wb") as f:
             f.write(raw)
     server = os.path.join(bindir, "llama-server")
     fake = _FAKE_SERVER.format(
