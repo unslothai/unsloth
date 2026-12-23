@@ -146,6 +146,24 @@ def test_vae_decode_compiles_unless_its_head_would_be_wrong(
     assert S._vae_decode_compile_allowed(pipe, "default") is allowed
 
 
+@pytest.mark.parametrize("by_probe, untrusted", [(True, False), (False, True)])
+def test_kernels_the_probe_turned_off_do_not_count_as_wrong(
+    linux_rocm, monkeypatch, by_probe, untrusted
+):
+    """Off for good, wide heads are on math already and the VAE may compile; off for a moment says nothing."""
+    from core.inference import diffusion_attention as A
+
+    G = linux_rocm(["gfx1102"], takes = False)
+    monkeypatch.setattr(
+        A, "_ROCM_GUARD_DISABLED", {"flash", "mem_efficient"} if by_probe else set()
+    )
+    with attention.sdpa_kernel([attention.SDPBackend.MATH]):
+        assert G.linux_wide_heads_untrusted(torch.device("cuda", 0)) is untrusted
+    assert G._VERDICT == {}
+    linux_rocm(["gfx1102"], takes = True)  # turned back on, and this torch takes the head
+    assert G.linux_wide_heads_untrusted(torch.device("cuda", 0)) is True
+
+
 @pytest.mark.parametrize("takes, apart", [(True, True), (False, False)])
 def test_latents_from_a_wrong_vae_are_not_reused(linux_rocm, takes, apart):
     from core.training import diffusion_train_extras as X

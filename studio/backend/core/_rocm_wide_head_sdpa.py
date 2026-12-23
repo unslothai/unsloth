@@ -42,17 +42,28 @@ def _linux_may_have_gfx11() -> bool:
     return any(not t or t.startswith("gfx11") for t in targets)
 
 
+def _fused_kernels_on() -> bool:
+    import torch
+    cuda = torch.backends.cuda
+    return cuda.flash_sdp_enabled() and cuda.mem_efficient_sdp_enabled()
+
+
 def _torch_refuses_wide_heads(device: Any) -> Any:
     """Whether this torch turns head dim 512 down by itself: a dispatch query, no kernel runs. None: cannot tell now."""
     import torch
 
     cuda = torch.backends.cuda
 
-    def both_on() -> bool:
-        return cuda.flash_sdp_enabled() and cuda.mem_efficient_sdp_enabled()
+    def settled() -> bool:
+        # A kernel is off for a moment (someone's sdpa_kernel), or because diffusion_attention's probe turned it off.
+        probe = sys.modules.get("core.inference.diffusion_attention")
+        off = getattr(probe, "_ROCM_GUARD_DISABLED", ())
+        return (cuda.flash_sdp_enabled() or "flash" in off) and (
+            cuda.mem_efficient_sdp_enabled() or "mem_efficient" in off
+        )
 
     with _LOCK:
-        if _HELD[0] or not both_on():
+        if _HELD[0] or not settled():
             return None
         q = torch.empty(1, 1, 16, 512, device = device, dtype = torch.float16)
         try:
@@ -63,7 +74,7 @@ def _torch_refuses_wide_heads(device: Any) -> Any:
             params, False
         ):
             return False
-        return True if both_on() else None
+        return True if settled() else None
 
 
 def _card_untrusted(device: Any) -> bool:
@@ -82,6 +93,8 @@ def _card_untrusted(device: Any) -> bool:
             refuses = _torch_refuses_wide_heads(device) if arch.startswith("gfx11") else False
             if not arch or refuses is None:
                 return True
+            if refuses and not _fused_kernels_on():
+                return False  # not kept: the probe can turn a kernel back on for another card
             _VERDICT[index] = arch.startswith("gfx11") and not refuses
             if _VERDICT[index]:
                 logger.warning(
