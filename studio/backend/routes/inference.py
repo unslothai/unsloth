@@ -6737,11 +6737,14 @@ def _build_tool_action_nudge(
             "Some saved facts did not fit. Use update_memory with scope and lookup to read a "
             "missing fact if needed. Only change durable facts the user states, corrects or forgets."
         )
-    if not (has_web or has_code or has_artifact or has_research or has_skills):
-        return " ".join(tip for tip in (memory_tip, ask_tip) if tip)
     model_size_b = _extract_model_size_b(model_name)
     # Small models get the shorter web tip and the smaller skill catalog.
     compact = model_size_b is not None and model_size_b < 9
+    from core.inference.tools import mcp_server_notes
+
+    app_notes = mcp_server_notes(tools, compact = compact)
+    if not (has_web or has_code or has_artifact or has_research or has_skills):
+        return " ".join(tip for tip in (memory_tip, ask_tip, app_notes) if tip)
     skill_tip = _skill_tool_tip(
         can_create = "create_skill" in tool_names,
         can_run_scripts = bool({"python", "terminal"} & tool_names),
@@ -6758,6 +6761,7 @@ def _build_tool_action_nudge(
             tips.append(folder_tip)
         if has_skills:
             tips.append(skill_tip)
+        tips.append(app_notes)
         return " ".join(tip for tip in tips if tip)
     if not (has_web or has_code or has_artifact):
         tips = [memory_tip]
@@ -6765,7 +6769,7 @@ def _build_tool_action_nudge(
             tips.append(_TOOL_RESEARCH_TIP)
         if has_skills:
             tips.append(skill_tip)
-        tips.append(ask_tip)
+        tips.extend((ask_tip, app_notes))
         return " ".join(tip for tip in tips if tip)
 
     compact_web_tip = compact
@@ -6790,6 +6794,8 @@ def _build_tool_action_nudge(
         tool_tip_parts.append(ask_tip)
     if memory_tip:
         tool_tip_parts.append(memory_tip)
+    if app_notes:
+        tool_tip_parts.append(app_notes)
     # the date rides on the system prompt instead, so a tool-less chat is not left date-blind.
     return _TOOL_BASE_NUDGE + " " + " ".join(tool_tip_parts)
 

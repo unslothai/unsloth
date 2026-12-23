@@ -69,7 +69,7 @@ from core.inference.mcp_client import (
     parse_server_headers,
     parse_stdio_command,
     pending_oauth_signins,
-    probe_refusal,
+    probe_problem,
     probe_timeout,
     read_resource_sync,
     record_probe_failure,
@@ -356,7 +356,7 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
         ),
         disabled_tools = sorted(disabled_tool_names(row)),
         all_chat_tools_off = _all_chat_tools_off(row),
-        probe_error = probe_refusal(row["id"]),
+        probe_error = probe_problem(row["id"]),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
     )
@@ -1128,15 +1128,15 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
             stderr = stderr.tail or None,
             exc_info = True,
         )
+        detail = stdio_probe_error(
+            server["url"], connection_error_detail(exc, server["url"]), stderr
+        )
         current = mcp_servers_db.get_server(server_id)
         if current is not None and not any(
             current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
         ):
             # Start the cool-off so the next send does not re-hang; a row changed mid-probe must not be parked
-            record_probe_failure(server_id, use_oauth, exc)
-        detail = stdio_probe_error(
-            server["url"], connection_error_detail(exc, server["url"]), stderr
-        )
+            record_probe_failure(server_id, use_oauth, exc, detail)
         local_callback = use_oauth and server.get("oauth_flow") != OAUTH_FLOW_WEB
         return McpServerProbeResult(
             ok = False,

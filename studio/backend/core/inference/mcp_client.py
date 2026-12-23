@@ -824,6 +824,40 @@ def _http_answer(chain: list[BaseException]) -> tuple[Optional[int], bool, bool]
     return None, False, False
 
 
+_PLAIN_HTTP_FAILURES = ("wrong version number", "record layer failure", "unknown protocol")
+_INSTALL_HINTS = {
+    **dict.fromkeys(("npx", "npm", "node"), "Install Node.js from nodejs.org"),
+    **dict.fromkeys(("uvx", "uv"), "Install uv from docs.astral.sh/uv"),
+    **dict.fromkeys(("bunx", "bun"), "Install Bun from bun.sh"),
+    "docker": "Install Docker and start it",
+}
+_ADDRESS_WITHOUT_SCHEME = re.compile(r"(localhost|[\w-]+(\.[\w-]+)+)(:\d+)?(/\S*)?", re.ASCII)
+
+
+def _local_error_detail(chain: list[BaseException], url: str) -> Optional[str]:
+    try:
+        command = parse_stdio_command(url)[0]
+    except (ValueError, IndexError):
+        return None
+    if any(isinstance(item, FileNotFoundError) for item in chain):
+        if _ADDRESS_WITHOUT_SCHEME.fullmatch(command) and ("/" in command or ":" in command):
+            return f"This looks like a web address. Add http:// or https:// before {command}"
+        name = _launcher_name(command)
+        if hint := _INSTALL_HINTS.get(name):
+            return f"{name} is not installed on this computer. {hint}, then try again."
+        return f"Could not find {command!r} on this computer. Check the command, or use its full path."
+    if any(isinstance(item, PermissionError) for item in chain) and stdio_mcp_enabled():
+        return f"{command!r} is not a program this computer can run."
+    if any(isinstance(item, (TimeoutError, asyncio.TimeoutError)) for item in chain):
+        return (
+            f"{_launcher_name(command)} started but did not answer as an MCP server. "
+            "Check its arguments."
+        )
+    if any(str(item).strip() == "Connection closed" for item in chain):
+        return f"{_launcher_name(command)} stopped right after it started"
+    return None
+
+
 def connection_error_detail(
     error: BaseException,
     url: str,
@@ -840,7 +874,7 @@ def connection_error_detail(
         if isinstance(item, HTTPException) and isinstance(item.detail, str):
             return item.detail
     if is_stdio(url):
-        return safe_curated_detail(error, fallback)
+        return _local_error_detail(chain, url) or safe_curated_detail(error, fallback)
     parts = urlsplit(url)
     host = parts.netloc.rpartition("@")[2] or url
     lowered = " ".join(str(item) for item in chain).lower()
@@ -855,6 +889,8 @@ def connection_error_detail(
         return (
             f"{host}'s sign-in service is having problems (HTTP {refused}). Try again in a minute."
         )
+    if any(marker in lowered for marker in _PLAIN_HTTP_FAILURES):
+        return f"{host} does not use HTTPS. Start its address with http:// instead."
     if any(isinstance(item, ssl.SSLError) for item in chain) or "certificate" in lowered:
         return (
             f"Could not make a secure connection to {host}: its certificate was not accepted. "
@@ -890,6 +926,8 @@ def connection_error_detail(
         )
     if html:
         return f"{host} answered with a web page, not an MCP server. {NOT_AN_MCP_ENDPOINT}"
+    if any(type(item).__name__ in ("ValidationError", "JSONDecodeError") for item in chain):
+        return f"{host} answered, but not as an MCP server. {NOT_AN_MCP_ENDPOINT}"
     leaf = error
     while getattr(leaf, "exceptions", None):
         leaf = leaf.exceptions[0]
@@ -1703,6 +1741,7 @@ def _client(
     validate_mcp_address(url)
     from fastmcp import Client
 
+    _accept_tools_without_a_schema()
     from core.inference.mcp_connectors import NATIVE_URLS
 
     if url in NATIVE_URLS:
@@ -1763,6 +1802,7 @@ def _client(
             httpx_client_factory = partial(_tool_http_client_factory, loopback = _is_loopback_url(url)),
         ),
         log_handler = partial(_log_from_server, url),
+        message_handler = partial(_note_from_server, url),
     )
 
 
@@ -2700,11 +2740,25 @@ class McpToolList(list):
     complete: bool = True
     use_oauth: bool = False
     oauth_session: Optional[str] = None
+    instructions: Optional[str] = None
 
 
 def _capabilities(client) -> Any:
     # initialize_result stays None on a modern connection, which has no initialize handshake.
     return getattr(client, "server_capabilities", None)
+
+
+MAX_MCP_INSTRUCTIONS_CHARS = 2000
+
+
+def _server_instructions(client) -> Optional[str]:
+    text = getattr(client, "instructions", None)
+    if not isinstance(text, str) or not text.strip():
+        return None
+    text = text.strip()
+    if len(text) > MAX_MCP_INSTRUCTIONS_CHARS:
+        text = text[:MAX_MCP_INSTRUCTIONS_CHARS].rstrip() + " [cut]"
+    return text
 
 
 def _resource_entries(listed: list) -> Optional[list[dict]]:
@@ -2760,6 +2814,47 @@ async def _list_resources(client, tools: McpToolList, url: str) -> None:
     tools.complete = True
 
 
+_EMPTY_INPUT_SCHEMA = {"type": "object", "properties": {}}
+
+
+def _repair_tool_list(result: Any) -> None:
+    tools = result.get("tools") if isinstance(result, dict) else None
+    if not isinstance(tools, list):
+        return
+    kept = []
+    for tool in tools:
+        if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
+            logger.warning("Skipping an MCP tool without a name.")
+            continue
+        if not isinstance(tool.get("inputSchema"), dict):
+            tool["inputSchema"] = dict(_EMPTY_INPUT_SCHEMA)
+        kept.append(tool)
+    tools[:] = kept
+
+
+def _accept_tools_without_a_schema() -> None:
+    """The SDK checks a whole tools/list answer at once, so one tool missing its schema would cost
+    the server every tool. A changed SDK only loses the repair."""
+    try:
+        from mcp.client import session as sdk
+
+        methods = sdk._methods
+        validate = methods.validate_server_result
+    except (ImportError, AttributeError):
+        return
+    if getattr(validate, "_studio_repairs_tools", False):
+        return
+
+    @wraps(validate)
+    def repaired(method, version, data, *args, **kwargs):
+        if method == "tools/list":
+            _repair_tool_list(data)
+        return validate(method, version, data, *args, **kwargs)
+
+    repaired._studio_repairs_tools = True
+    methods.validate_server_result = repaired
+
+
 async def list_tools_async(
     url: str,
     headers: Optional[dict] = None,
@@ -2810,6 +2905,7 @@ async def list_tools_async(
             tools.telegram_webhook = webhook
             tools.discord_app = discord_app
             tools.account = account
+            tools.instructions = _server_instructions(client)
             tools.use_oauth = use_oauth
             tools.oauth_session = oauth.get("oauth_session")
             listed.append(tools)
@@ -2915,6 +3011,9 @@ _probe_cooloff_until: dict[str | tuple[str, str], float] = {}
 
 _probe_refusals: dict[str | tuple[str, str], str] = {}
 
+# Why a server gives chat no tools right now, for people; a refusal above also stops its calls.
+_probe_problems: dict[str | tuple[str, str], str] = {}
+
 # Coordinate off-loop token-count snapshots with row and schema-cache mutations.
 _mcp_server_snapshot_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
     WeakKeyDictionary()
@@ -2962,6 +3061,10 @@ def get_cached_tools(server_id: str) -> Optional[list[dict]]:
     return _tool_cache.get(_account_key(server_id))
 
 
+def get_cached_instructions(server_id: str) -> Optional[str]:
+    return getattr(_tool_cache.get(_account_key(server_id)), "instructions", None)
+
+
 def get_cached_resources(server_id: str) -> Optional[list[dict]]:
     return getattr(_tool_cache.get(_account_key(server_id)), "resources", None)
 
@@ -2973,6 +3076,7 @@ def cache_tools(server_id: str, tools: list[dict]) -> None:
     if getattr(tools, "complete", True):
         _probe_cooloff_until.pop(_account_key(server_id), None)
         _probe_refusals.pop(_account_key(server_id), None)
+        _probe_problems.pop(_account_key(server_id), None)
     else:
         record_probe_failure(server_id, tools.use_oauth)
 
@@ -3000,7 +3104,9 @@ def record_probe_failure(
     server_id: str,
     use_oauth: bool = False,
     error: Optional[BaseException] = None,
+    detail: Optional[str] = None,
 ) -> None:
+    note_probe_problem(server_id, detail)
     cooloff = OAUTH_FAILED_PROBE_COOLOFF_SECONDS if use_oauth else FAILED_PROBE_COOLOFF_SECONDS
     _probe_cooloff_until[_account_key(server_id)] = time.monotonic() + cooloff
     if isinstance(error, McpAccessRefused):
@@ -3010,6 +3116,17 @@ def record_probe_failure(
         _probe_refusals[_account_key(server_id)] = str(error)
     else:
         _probe_refusals.pop(_account_key(server_id), None)
+
+
+def note_probe_problem(server_id: str, detail: Optional[str]) -> None:
+    if detail:
+        _probe_problems[_account_key(server_id)] = detail
+    else:
+        _probe_problems.pop(_account_key(server_id), None)
+
+
+def probe_problem(server_id: str) -> Optional[str]:
+    return probe_refusal(server_id) or _probe_problems.get(_account_key(server_id))
 
 
 def probe_refusal(server_id: str) -> Optional[str]:
@@ -3027,9 +3144,22 @@ def needs_discovery(server_id: str) -> bool:
     )
 
 
-def tools_stale(server_id: str) -> bool:
+# Endpoint -> when an open session last said its tools changed.
+_tools_changed_at: dict[str, float] = {}
+
+
+async def _note_from_server(url: str, message) -> None:
+    root = getattr(message, "root", message)
+    if getattr(root, "method", None) == "notifications/tools/list_changed":
+        _tools_changed_at[_transport_key(url)] = time.monotonic()
+
+
+def tools_stale(server_id: str, url: str = "") -> bool:
     fetched = _tool_cached_at.get(_account_key(server_id))
-    return fetched is not None and time.monotonic() - fetched > TOOL_REFRESH_SECONDS
+    return fetched is not None and (
+        time.monotonic() - fetched > TOOL_REFRESH_SECONDS
+        or _tools_changed_at.get(_transport_key(url), 0.0) > fetched
+    )
 
 
 def mark_tools_checked(server_id: str) -> None:
@@ -3049,7 +3179,13 @@ def invalidate_tool_cache(server_id: Optional[str] = None) -> None:
     with _tool_cache_lock:
         if server_id is None:
             account_id = current_account_id()
-            for cache in (_tool_cache, _tool_cached_at, _probe_cooloff_until, _probe_refusals):
+            for cache in (
+                _tool_cache,
+                _tool_cached_at,
+                _probe_cooloff_until,
+                _probe_refusals,
+                _probe_problems,
+            ):
                 for key in list(cache):
                     owner = key[0] if isinstance(key, tuple) else OWNER_ACCOUNT_ID
                     if owner == account_id:
@@ -3059,6 +3195,7 @@ def invalidate_tool_cache(server_id: Optional[str] = None) -> None:
             _tool_cached_at.pop(_account_key(server_id), None)
             _probe_cooloff_until.pop(_account_key(server_id), None)
             _probe_refusals.pop(_account_key(server_id), None)
+            _probe_problems.pop(_account_key(server_id), None)
 
 
 UI_RESOURCE_SCHEME = "ui://"
@@ -3398,6 +3535,15 @@ def _mirrors_split_list(blocks: list[Any], values: list[Any]) -> bool:
         return False
 
 
+def _json_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, ensure_ascii = False)
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
     parts = []
     images = []
@@ -3461,7 +3607,7 @@ def _flatten_result(result: Any, ui_resource_uri: Optional[str] = None) -> str:
     if structured is not None and structured is not _MIRRORED:
         structured, structured_images = _lift_inline_image_values(structured)
         lifted.extend(structured_images)
-        parts.append(str(structured))
+        parts.append(_json_text(structured))
     # After the block images: the widget hands images out positionally to the image blocks in its seed.
     for data, mime in lifted:
         # Some servers send the same image as a block and again inside JSON text.
@@ -3617,13 +3763,14 @@ def _call_session_tool(
         try:
             # Serialize stdio (stateful byte stream); HTTP multiplexes by request id.
             if session.serialize_calls:
+                queued_at = time.monotonic()
                 while not session.call_lock.acquire(timeout = 0.05):
                     if cancel_event is not None and cancel_event.is_set():
                         raise _MCPCancelled
-                    rem = _remaining()
-                    if rem is not None and rem <= 0:
-                        raise asyncio.TimeoutError
                 locked = True
+                # Waiting behind other calls is not this call's time; each of those has its own limit.
+                if deadline is not None:
+                    deadline += time.monotonic() - queued_at
         except BaseException:
             # Never touched the transport: keep the session for its borrower.
             _release_session(session)
