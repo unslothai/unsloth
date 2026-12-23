@@ -6927,6 +6927,29 @@ def _spec_draft_sampling_flags(
     return ["--spec-draft-sampling", "probabilistic"]
 
 
+_DFLASH_DRAFT_SAMPLING_ENV = "UNSLOTH_DFLASH_DRAFT_SAMPLING"
+# DFlash2 targets that keep more sampled drafts than first choices at their chat temperature.
+# Muse Glimmer 1.5 (RTX 3090, T 1.0, ngram-mod + DFlash2 at 7, 96 pairs): 108.5 -> 121.5 tok/s, +12% (95% range +8.6 to +15.4).
+_DFLASH_SAMPLED_DRAFT_ARCHS = frozenset({"muse-glimmer"})
+
+
+def _dflash_samples_its_drafts(
+    arch: Optional[str],
+    path: Optional[str],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether a DFlash2 launch samples its drafts, as an MTP launch does. UNSLOTH_DFLASH_DRAFT_SAMPLING
+    =1 also samples them for a target that was not measured, =greedy keeps the drafter's first choice."""
+    env = os.environ if env is None else env
+    raw = str(env.get(_DFLASH_DRAFT_SAMPLING_ENV) or "").strip().lower()
+    if raw in ("greedy", "0", "off", "false"):
+        return False
+    if arch not in _DFLASH_SAMPLED_DRAFT_ARCHS and raw not in ("1", "on", "true", "probabilistic"):
+        return False
+    # The first DFlash was never measured, and Gemma 4's drafters lose with sampled drafts.
+    return arch != "gemma4" and _dflash2_draft_shape(path) is not None
+
+
 # On Metal each extra token the target checks costs real time, so an unsure draft is a loss.
 _METAL_MTP_P_MIN = "0.5"
 _METAL_MTP_P_MIN_ENV = "UNSLOTH_METAL_MTP_P_MIN"  # 0 / off drops the cut
@@ -58134,6 +58157,8 @@ class LlamaCppBackend:
                 )
             ):
                 flags.append("--spec-draft-adaptive")
+            if _dflash_samples_its_drafts(getattr(self, "_architecture", None), dflash_draft_path):
+                flags.extend(_spec_draft_sampling_flags(caps, extra_args))
             if draft_device:
                 # Check capability first, as DSpark does: a missing sidecar is usually the binary's fault.
                 flags.extend(["--spec-draft-device", draft_device])
