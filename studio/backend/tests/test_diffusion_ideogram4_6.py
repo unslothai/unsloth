@@ -1026,6 +1026,7 @@ def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
     from PIL import Image
     from core.inference import diffusion_ideogram4_6 as m
 
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV, raising = False)
     tmod, pmod = _vendored()
     pipe = _tiny_pipeline(pmod, tmod)
     pipe.set_progress_bar_config(disable = True)
@@ -1033,10 +1034,18 @@ def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
     stock = _render(pipe, "a red cube")
     assert seen and all(x is not None and bool(x.all()) for x in seen)
 
-    seen.clear()
     assert m.install_full_segment_mask_drop(pipe)
     assert m.install_full_segment_mask_drop(pipe)  # idempotent: one hook
     assert len(pipe.transformer._forward_pre_hooks) == 1
+
+    # A device that is not on the list keeps the mask, and with it exactly the same image.
+    seen.clear()
+    kept = _render(pipe, "a red cube")
+    assert seen and all(x is not None and bool(x.all()) for x in seen)
+    assert torch.equal(kept, stock)
+
+    seen.clear()
+    monkeypatch.setattr(m, "_same_image_without_mask", lambda device: True)
     dropped = _render(pipe, "a red cube")
     assert seen and all(x is None for x in seen)
     assert torch.allclose(dropped, stock, atol = 1e-5)
@@ -1051,6 +1060,33 @@ def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
         seen.clear()
         _render(pipe, prompts, **extra)
         assert seen and all(x is not None and not bool(x.all()) for x in seen)
+
+
+@pytest.mark.parametrize(
+    "name, drops",
+    [
+        ("Tesla T4", True),
+        ("NVIDIA L4", False),
+        ("NVIDIA A100-SXM4-40GB", False),
+        ("NVIDIA GeForce RTX 2080 Ti", False),
+        ("NVIDIA GeForce RTX 5090", False),
+        ("AMD Radeon 8060S", False),
+    ],
+)
+def test_only_cards_with_the_same_image_drop_the_mask(monkeypatch, name, drops):
+    from core.inference import diffusion_ideogram4_6 as m
+
+    asked = []
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda device: asked.append(device) or name)
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV, raising = False)
+    card = torch.device("cuda", 1)
+    assert m._same_image_without_mask(card) is drops
+    assert asked == [card]  # the card the call runs on, not the current one
+    monkeypatch.setenv(m.FULL_SEGMENT_MASK_ENV, "1")
+    assert m._same_image_without_mask(card)
+    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV)
+    for other in ("cpu", "mps", "xpu"):
+        assert not m._same_image_without_mask(torch.device(other))
 
 
 def test_single_segment_memo_follows_the_tensor_and_keeps_none_alive():
@@ -1073,10 +1109,11 @@ def test_single_segment_memo_follows_the_tensor_and_keeps_none_alive():
     assert gone() is None
 
 
-def test_masked_and_unmasked_calls_key_separate_cuda_graphs():
+def test_masked_and_unmasked_calls_key_separate_cuda_graphs(monkeypatch):
     from core.inference.diffusion_cuda_graph import graph_key
-    from core.inference.diffusion_ideogram4_6 import _full_segment_pre_hook
+    from core.inference.diffusion_ideogram4_6 import FULL_SEGMENT_MASK_ENV, _full_segment_pre_hook
 
+    monkeypatch.setenv(FULL_SEGMENT_MASK_ENV, "1")
     module = torch.nn.Linear(2, 2)
     keys = []
     for first in (1, -1):

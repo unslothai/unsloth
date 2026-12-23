@@ -579,8 +579,11 @@ def load_ideogram46_pipeline(
     return pipe
 
 
-# "0": every call builds the block-diagonal attention mask, all True or not.
+# "0": every call builds the block-diagonal attention mask, all True or not. "1": no card builds an all-True one.
 FULL_SEGMENT_MASK_ENV = "UNSLOTH_IDEOGRAM46_DROP_FULL_MASK"
+# Cards whose images were compared with and without the all-True mask and are the same bit for bit. A T4 has no flash
+# attention, so both run one kernel. An L4 (sm_89) goes to flash without the mask, which changes the image slightly.
+_SAME_IMAGE_WITHOUT_MASK = ("Tesla T4",)
 _FULL_SEGMENT_HOOK = "_unsloth_full_segment_hook"
 _FULL_SEGMENT_MEMO = "_unsloth_full_segment_memo"
 
@@ -599,21 +602,37 @@ def _single_segment(module: Any, segment_ids: Any) -> bool:
     return verdict
 
 
+def _full_segment_mask_setting() -> str:
+    return (os.environ.get(FULL_SEGMENT_MASK_ENV) or "").strip().lower()
+
+
+def _same_image_without_mask(device: Any) -> bool:
+    if _full_segment_mask_setting() in ("1", "on", "true", "yes"):
+        return True
+    if device.type != "cuda":
+        return False
+    import torch
+
+    return torch.cuda.get_device_name(device) in _SAME_IMAGE_WITHOUT_MASK
+
+
 def _full_segment_pre_hook(module: Any, args: Any, kwargs: dict) -> Any:
     segment_ids = kwargs.get("segment_ids")
-    if segment_ids is None or segment_ids.dim() != 2 or not _single_segment(module, segment_ids):
+    if segment_ids is None or segment_ids.dim() != 2:
+        return None
+    if not _same_image_without_mask(segment_ids.device) or not _single_segment(module, segment_ids):
         return None
     return args, {**kwargs, "segment_ids": None}
 
 
 def install_full_segment_mask_drop(pipe: Any) -> bool:
-    """Pass no ``segment_ids`` when nothing is padded, so attention runs unmasked on the flash kernel.
+    """Pass no ``segment_ids`` when nothing is padded, on the cards in ``_SAME_IMAGE_WITHOUT_MASK``.
 
-    The mask would be all True: the same result, but a mask keeps SDPA off flash and costs a packed_length^2 tensor.
+    The mask would be all True, and it costs a packed_length^2 tensor that every attention call reads.
     A batch of different prompt lengths is padded and keeps it. Outside ``forward``, so the CUDA graph key (which holds
     the kwargs) separates the two. Vendored class only: diffusers' own reads ``segment_ids`` unconditionally."""
     transformer = getattr(pipe, "transformer", None)
-    if (os.environ.get(FULL_SEGMENT_MASK_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+    if _full_segment_mask_setting() in ("0", "off", "false", "no"):
         return False
     if not getattr(transformer, "_unsloth_optional_segment_ids", False):
         return False
