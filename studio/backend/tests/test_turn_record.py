@@ -763,6 +763,23 @@ def test_long_addresses_on_a_shared_line_stay_whole():
     assert all(f"{long}{i}" in line for i in range(4))
 
 
+def test_long_addresses_do_not_cost_the_record():
+    long = "https://example.org/" + "a" * 500
+    request = [{"role": "user", "content": "What is the harbour fee?"}]
+    newest = call(99, body = "last", query = "x")
+    branch = list(request)
+    for i in range(6):
+        fact = "Harbour fee: 412 euros\n\n" if i == 0 else ""
+        branch += call(i, body = f"{fact}Entry {i}.\n\n{FILLER * 8}", url = f"{long}{i}")
+    branch += newest
+    kept = [*request, *newest]
+    draft = TurnRecord(lambda: branch).open(branch, request)
+    prompt, _ = draft.attach(
+        kept, kept, count(kept), room = 1024, count_tokens = count, searchable = True
+    )
+    assert "Harbour fee: 412 euros" in json.dumps(prompt)
+
+
 @pytest.mark.parametrize(
     "line", ["Revenue: {} million", "| Item | Sum |\n| Revenue | {} million |"]
 )
