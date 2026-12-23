@@ -60,8 +60,7 @@ def test_gfx1151_auto_picks_w8a8_for_klein(monkeypatch, platform, family):
     _rocm(monkeypatch, platform = platform)
     reason = tq.rdna_auto_w8a8_reason(_target(), family)
     assert reason is not None and "gfx1151" in reason
-    # the same build an explicit int8 request takes there (W8A8, compiled tier); MOSS-Image has no explicit row, its
-    # hosted file is read as W8A8 through this one either way
+    # Auto = the explicit int8 build (W8A8, compiled); MOSS-Image has no explicit row, its hosted file reads through it.
     assert (tq.rdna_explicit_w8a8_reason(_target(), family) is not None) == (
         not family.startswith("moss-image")
     )

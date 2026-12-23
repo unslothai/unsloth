@@ -199,8 +199,6 @@ def test_moss_races_the_kernel_on_a_hosted_int8_file_at_the_unset_speed(card, mo
 
 
 def test_moss_races_the_kernel_on_a_hosted_int8_file_on_strix_halo(card, monkeypatch):
-    """ROCm reads the hosted ConvRot file into Studio's own Linear class too: Auto races it on gfx1151, and a bf16 or
-    fp8 load or another AMD card keeps its attention."""
     from core.inference.diffusion_native_quant import NATIVE_FP8, NATIVE_INT8, native_linear_class
 
     _fake_cuda(monkeypatch)
@@ -228,8 +226,6 @@ def test_moss_races_the_kernel_on_a_hosted_int8_file_on_strix_halo(card, monkeyp
 
 
 def test_a_skipped_auto_route_says_why(card, monkeypatch):
-    """Auto leaving INT8 attention off is one log line with the reason; an engaged route and "off" by request say none."""
-
     class _Log:
         def __init__(self):
             self.lines = []

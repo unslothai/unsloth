@@ -7414,8 +7414,6 @@ _RDNA_RACE_ENVS = {"gfx1151": GFX1151_RACE_ENV, "gfx1201": GFX1201_RACE_ENV}
 def _rdna_image_race(
     transformer: Any, dev: Any, dtype: Any, modules: list, sage: Optional[bool]
 ) -> tuple:
-    """(arch, None) where the INT8 attention kernel may race on this hosted INT8 DiT: a measured Radeon, Linux only.
-    Else (None, why), with no reason on a card that is no Radeon."""
     import torch
     from . import diffusion_int8_attention as i8
     from .diffusion_minimax_h3_image_rdna import rdna_native_qkv

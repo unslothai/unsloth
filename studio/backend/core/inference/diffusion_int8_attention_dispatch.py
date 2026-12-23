@@ -823,8 +823,6 @@ def _native_int8(dit: Any) -> bool:
 def _auto_skip_reason(
     dit: Any, pipe: Any, auto_dits: Any, rocm: bool, half: bool, speed_unset_only: bool
 ) -> Optional[str]:
-    """Why Auto leaves this DiT on its own attention before any check or race, or None where it may race.
-    ``half``: a float32 denoiser that attends in float16 (``diffusion_fp16_attention``)."""
     from .diffusion_native_quant import is_native_quantised
 
     name = type(dit).__name__
@@ -846,7 +844,6 @@ def _auto_skip_reason(
 
 
 def _log_skips(skipped: dict, logger: Any) -> None:
-    """One line per DiT Auto left alone. A model on neither list says nothing: it is a candidate nowhere."""
     if logger is None:
         return
     known = AUTO_DITS.union(*ROCM_AUTO_DITS.values())
