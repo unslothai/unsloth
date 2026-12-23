@@ -18,7 +18,12 @@ from pathlib import Path
 from typing import Any, BinaryIO, Optional, Union
 
 from core.inference import gallery_flags
-from core.inference.video_color import copy_color_tags, sdr_image, tagged_rgb_kwargs
+from core.inference.video_color import (
+    copy_color_tags,
+    free_with_last_use,
+    sdr_image,
+    tagged_rgb_kwargs,
+)
 from core.inference.video_frames import square_pixels
 from loggers import get_logger
 from utils.account_context import is_owner_context
@@ -545,6 +550,7 @@ def _transcode_gif_palette(
     buffer.link_to(palettegen)
     palettegen.link_to(sink)
     graph.configure()
+    free_with_last_use(graph)
     count = 0
     for frame in _gif_scaled_frames(path, step, width, height):
         frame.pts = count
@@ -574,6 +580,7 @@ def _transcode_gif_palette(
     palette_in.link_to(paletteuse, 0, 1)
     paletteuse.link_to(sink)
     graph.configure()
+    free_with_last_use(graph)
     palette.pts = 0
     palette.time_base = time_base
     palette_in.push(palette)

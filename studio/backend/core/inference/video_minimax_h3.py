@@ -838,7 +838,7 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
     import numpy as np
     from PIL import Image
 
-    from .video_color import tagged_rgb_kwargs
+    from .video_color import free_with_last_use, tagged_rgb_kwargs
 
     name = frame.format.name
     color = tagged_rgb_kwargs(frame)
@@ -872,6 +872,7 @@ def h3_video_frame_rgb(frame: Any, *, alignment: Optional[dict] = None) -> Any:
             pad.link_to(fill)
             fill.link_to(sink)
             graph.configure()
+            free_with_last_use(graph)
             if alignment is not None:
                 alignment.clear()
                 alignment[key] = (graph, src, sink)
