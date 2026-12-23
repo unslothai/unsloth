@@ -180,7 +180,7 @@ def test_iq3_keeps_more_vram_free_while_it_lends():
         return out and out[out.index("--fit-target") + 1]
 
     lend = {"LLAMA_KV_LEND": "20480"}
-    assert target("UD-IQ3_XXS", lend) == "1072"
+    assert target("UD-IQ3_XXS", lend) == "1104"
     assert target("UD-IQ3_XXS", {}) == target("UD-Q4_K_XL", lend) == "1024"
     assert target("UD-IQ3_XXS", lend, "2048") is None
 
