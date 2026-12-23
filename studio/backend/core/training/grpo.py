@@ -170,6 +170,10 @@ _FRACTION = _re.compile(
     rf"|([+-]?)\\[dt]?frac\s*\{{\s*({_INTEGER})\s*\}}\s*\{{\s*({_INTEGER})\s*\}}"
 )
 _TEX_SPACE = r"(?:\s|~|\\[,:;! ])*"
+# The whole part of a mixed number: the 3 of "3 1/2" or "3\frac{1}{2}", on the same line.
+_MIXED_WHOLE = _re.compile(
+    r"(?<![\w.,/^])([+-]?)(\d{1,3}(?:,\d{3})+|\d+)(?:[^\S\n]|~|\\[,:;! ])*\Z"
+)
 # A number may touch these: \approx3 \times 10^8.
 _TEX_RELATION = _re.compile(
     r"\\(?:approx|sim|simeq|cong|equiv|propto|asymp|pm|mp|ll|gg|neq?|[gl]eq?(?:slant)?"
@@ -235,7 +239,13 @@ def _trailing_fraction(text: str, number_end: int):
         if top is None:
             top, bottom = latex_top, latex_bottom
         try:
-            value = int(top.replace(",", "")) / int(bottom.replace(",", ""))
+            numerator, denominator = int(top.replace(",", "")), int(bottom.replace(",", ""))
+            value = numerator / denominator
+            # A signed or improper fraction ("3 -1/2", "3 5/2") is not part of a mixed number.
+            if not sign and top[0] not in "+-" and 0 < numerator < denominator:
+                whole = _MIXED_WHOLE.search(text[: match.start()])
+                if whole:
+                    sign, value = whole[1], int(whole[2].replace(",", "")) + value
             return -value if sign == "-" else value
         except (ValueError, OverflowError, ZeroDivisionError):
             return None

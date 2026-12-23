@@ -431,6 +431,47 @@ def test_numeric_match_rejects_malformed_thousands_separators_in_fractions():
     assert [parse_number(t) for t in ("12,34/2", "1/2,50", "1/2,5000")] == [2, 250, 25000]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+@pytest.mark.parametrize(
+    "mixed, value, fraction",
+    [
+        ("3 1/2", "3.5", "0.5"),
+        ("The total is 3 1/2.", "7/2", "1/2"),
+        (r"$3\frac{1}{2}$", "3.5", "0.5"),
+        (r"\boxed{1\,\dfrac{4}{5}}", "1.8", "0.8"),
+        ("-2 1/4", "-2.25", "0.25"),
+        (r"−2\tfrac{1}{4}", "-2.25", "0.25"),
+        ("1,000 1/2", "1000.5", "0.5"),
+    ],
+)
+def test_numeric_match_reads_mixed_numbers(mode, mixed, value, fraction):
+    spec = {"type": "numeric_match", "extract": mode}
+    completions = [mixed, _chat(mixed), value, fraction]
+    assert _score(spec, completions, [value, fraction, mixed, mixed]) == [1, 0, 1, 0]
+
+
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("3 -1/2", -0.5),
+        (r"3-\frac{1}{2}", -0.5),
+        (r"3 + \frac{1}{2}", 0.5),
+        ("3 5/2", 2.5),
+        ("3 0/2", 0.0),
+        ("3, 1/2", 0.5),
+        ("Step 3: 1/2", 0.5),
+        ("Step 3\n1/2", 0.5),
+        ("x_3 1/2", 0.5),
+        ("2/3 1/2", 0.5),
+        ("2^3 1/2", 0.5),
+        ("0.3 1/2", 0.5),
+    ],
+)
+def test_numeric_match_keeps_fractions_that_only_follow_a_number(text, value):
+    from core.training.grpo import parse_number
+    assert parse_number(text) == value
+
+
 def test_numeric_match_reads_gsm8k_answers_and_tolerates_formatting():
     completions = [
         _chat("<think>2+2</think><answer>1,234</answer>"),
