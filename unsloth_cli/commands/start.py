@@ -7,6 +7,7 @@ import atexit
 import base64
 import contextlib
 import errno
+import fnmatch
 import functools
 import hashlib
 import http.client
@@ -739,6 +740,23 @@ _OPENCODE_GLOBAL_VALUE_OPTIONS = frozenset(
     "--log-level --port --hostname --mdns-domain --cors --server --completions --cpu-profile".split()
 )
 _OPENCODE_NATIVE_AUTO_MIN_VERSION = (1, 17, 12)
+_OPENCODE_V2_ACTIONS = {
+    "write": "edit",
+    "patch": "edit",
+    "apply_patch": "edit",
+    "bash": "shell",
+    "task": "subagent",
+}
+# A top-level edit rule overrides these agents' own deny, so it is restated here.
+_OPENCODE_READ_ONLY_AGENTS = {
+    "plan": {
+        "*": "deny",
+        ".opencode/plans/*.md": "allow",
+        "*/opencode/plans/*.md": "allow",
+        "~/.opencode/plan/*": "allow",
+    },
+    "explore": "deny",
+}
 
 
 def _opencode_version(executable: str) -> Optional[tuple[int, int, int]]:
@@ -7351,6 +7369,106 @@ def _opencode_provider(
     }
 
 
+def _opencode_configs(directory: Path, *extra: str) -> list[dict]:
+    configs = []
+    for name in (*extra, "opencode.json", "opencode.jsonc"):
+        path = directory / name
+        try:
+            configs.append(_load_app_config(path, path.read_text(encoding = "utf-8")))
+        except (OSError, ValueError):
+            continue
+    return configs
+
+
+def _opencode_project_configs(v2: bool) -> list[dict]:
+    configs = []
+    for directory in (Path.cwd(), *Path.cwd().parents):
+        configs += _opencode_configs(directory) + _opencode_configs(directory / ".opencode")
+        if not v2 and (directory / ".git").exists():
+            break
+    if not v2:
+        configs += _opencode_configs(Path.home() / ".opencode")
+        if os.environ.get("OPENCODE_CONFIG_DIR"):
+            configs += _opencode_configs(Path(os.environ["OPENCODE_CONFIG_DIR"]))
+    return configs
+
+
+def _opencode_has_rule(configs: list[dict], tool: str, v2: bool) -> bool:
+    patterns = []
+    for config in configs:
+        tools, permission, rules = map(config.get, ("tools", "permission", "permissions"))
+        if isinstance(tools, dict):
+            patterns += ["edit" if name in ("write", "patch") else name for name in tools]
+        if isinstance(permission, str):
+            patterns.append("*")
+        elif isinstance(permission, dict):
+            patterns += [name for name, rule in permission.items() if rule]
+        if v2 and isinstance(rules, list):
+            patterns += [str(rule.get("action")) for rule in rules if isinstance(rule, dict)]
+    if v2:
+        tool, *patterns = (_OPENCODE_V2_ACTIONS.get(name, name) for name in (tool, *patterns))
+    return any(fnmatch.fnmatchcase(tool, pattern) for pattern in patterns)
+
+
+def _set_opencode_asks(config: dict, ask: bool, v2: bool) -> None:
+    permission = config.get("permission")
+    if isinstance(permission, str):
+        return
+    permission = _subdict(config, "permission")
+    root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode"
+    if v2:
+        root = Path(os.environ.get("OPENCODE_CONFIG_DIR") or root)
+    user = _opencode_configs(root, *(() if v2 else ("config.json",)))
+    project = _opencode_project_configs(v2)
+    # V1 applies the older tools form before any permission, so a project's would lose to ours.
+    ruled = user if v2 else [*user, *({"tools": c.get("tools")} for c in project)]
+    asks_edit = False
+    for tool in ("edit", "bash", "webfetch", "external_directory", "task"):
+        ours = permission.pop(f"{tool}*", None) is not None
+        if permission.get(tool) in ("allow", "ask", {"*": "allow"}, {"*": "ask"}):
+            del permission[tool]
+            ours = True
+        # V1 already asks for external_directory.
+        if not ask or tool == "task" or (tool == "external_directory" and not v2):
+            continue
+        if _opencode_has_rule(ruled, tool, v2) or (
+            not ours and _opencode_has_rule([{"permission": permission}], tool, v2)
+        ):
+            continue
+        # V1 merges configs by key: a plain "bash" here would move the project's own "bash" ahead of its "*".
+        permission[tool if v2 else f"{tool}*"] = "ask"
+        asks_edit = asks_edit or tool == "edit"
+    if not permission:
+        del config["permission"]
+
+    agents = _subdict(config, "agent")
+    for name, rule in _OPENCODE_READ_ONLY_AGENTS.items():
+        if agents.get(name) in ({"permission": {"edit": rule}}, {"permission": {"edit*": rule}}):
+            del agents[name]
+        entries = [
+            c[key].get(name)
+            for c in user
+            for key in ("agent", "agents", "mode")
+            if isinstance(c.get(key), dict)
+        ]
+        # V2 reads the user's agent files before this config, V1 after it.
+        files = (
+            [root / d / f"{name}.md" for d in ("agent", "agents", "mode", "modes")] if v2 else []
+        )
+        configured = (
+            name in agents
+            or any(file.exists() for file in files)
+            or any(
+                isinstance(entry, dict) and entry.keys() & {"tools", "permission", "permissions"}
+                for entry in entries
+            )
+        )
+        if asks_edit and not configured and not _opencode_has_rule(project, "edit", v2):
+            agents[name] = {"permission": {"edit" if v2 else "edit*": rule}}
+    if not agents:
+        del config["agent"]
+
+
 def write_opencode_config(
     base: str,
     key: str,
@@ -7361,6 +7479,8 @@ def write_opencode_config(
     max_tokens: Optional[int] = None,
     request_body: Optional[dict] = None,
     vision: bool = False,
+    native_auto: bool = False,
+    v2: bool = False,
 ) -> dict:
     config = _read_json_object(path)
     if config is None:
@@ -7411,20 +7531,13 @@ def write_opencode_config(
         compaction = _subdict(config, "compaction")
         compaction["auto"] = True
         compaction["reserved"] = reserved
-    tools = ("edit", "bash", "webfetch", *(("task",) if as_subagent else ()))
-    if yolo:
+    _set_opencode_asks(config, ask = not yolo, v2 = v2)
+    session_permission: dict = {}
+    if yolo and not native_auto:
+        tools = ("edit", "bash", "webfetch", *(("task",) if as_subagent else ()))
         session_permission = {t: "allow" for t in tools}
         session_permission["external_directory"] = {"*": "allow"}
         config["permission"] = dict(session_permission)
-    else:
-        session_permission: dict = {}
-        permission = config.get("permission")
-        if isinstance(permission, dict):
-            for tool in tools:
-                if permission.get(tool) == "allow":
-                    permission[tool] = "ask"
-            if permission.get("external_directory") == {"*": "allow"}:
-                permission["external_directory"] = {"*": "ask"}
     if json.dumps(config, sort_keys = True) != before:
         _write_private_json(path, config)
         typer.echo(f"Updated {path}")
@@ -10464,7 +10577,9 @@ def opencode(
                 key,
                 subagent_model,
                 config_path,
-                yolo = yolo and not native_auto,
+                yolo = yolo,
+                native_auto = native_auto,
+                v2 = opencode_v2,
                 as_subagent = True,
                 max_tokens = max_tokens,
                 request_body = server_options.request_body(),
@@ -10546,7 +10661,9 @@ def opencode(
             key,
             entry,
             config_path,
-            yolo = yolo and not native_auto,
+            yolo = yolo,
+            native_auto = native_auto,
+            v2 = opencode_v2,
             max_tokens = max_tokens,
             request_body = server_options.request_body(),
             vision = _accepts_images(base, key, entry),
