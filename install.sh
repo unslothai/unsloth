@@ -4581,15 +4581,9 @@ fi
 TORCHVISION_CONSTRAINT="torchvision>=0.19,<${_TORCHVISION_CEILING}"
 TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"
 _CU130_TORCH_CEILING="2.15.0"
-_CU130_NEW_INSTALL_TORCH="torch>=2.13.0,<2.14.0"
-_CU130_NEW_INSTALL_VISION="torchvision>=0.28.0,<0.29.0"
-# aarch64 takes 2.14; x86_64 stays on 2.13, the torch Studio's locked vLLM / SGLang (x86_64 only) share.
-case "$OS:$_ARCH" in
-    linux:aarch64|linux:arm64|wsl:aarch64|wsl:arm64)
-        _CU130_NEW_INSTALL_TORCH="torch>=2.14.0,<2.15.0"
-        _CU130_NEW_INSTALL_VISION="torchvision>=0.29.0,<0.30.0"
-        ;;
-esac
+# 2.14.1 exactly is the torch Studio's locked vLLM / SGLang (x86_64 only) share.
+_CU130_NEW_INSTALL_TORCH="torch>=2.14.1,<2.15.0"
+_CU130_NEW_INSTALL_VISION="torchvision>=0.29.0,<0.30.0"
 _CU130_NEW_INSTALL_FLOOR="${_CU130_NEW_INSTALL_TORCH#torch>=}"; _CU130_NEW_INSTALL_FLOOR="${_CU130_NEW_INSTALL_FLOOR%%,*}"
 # Apple Silicon: 2.13 is the first with fused MPS attention (mflux needs >=2.13); 2.15 lacks cp310/torchvision.
 _MACOS_TORCH_CEILING="2.15.0"
@@ -6169,7 +6163,7 @@ _torch_release_in_window() {
 _cu130_torch213_route() {
     [ "$(_cu130_torch213_platform "$1")" = "yes" ] || { echo "no"; return; }
     [ "$(_cu130_torch213_host_ok)" = "yes" ] || { echo "no"; return; }
-    _pypi_unsloth_admits_torch "${_CU130_NEW_INSTALL_FLOOR:-2.13.0}"
+    _pypi_unsloth_admits_torch "${_CU130_NEW_INSTALL_FLOOR:-2.14.1}"
 }
 
 # New installs only: torch 2.13 / 2.14 have no cp313t wheel, and the kernel wheels need glibc 2.35.
@@ -7264,7 +7258,6 @@ case "$_torch_index_leaf" in
         ;;
 esac
 fi  # _torch_index_pinned guard (Radeon + Strix reroute)
-# New installs on this route get 2.13 (aarch64: 2.14); preservation keeps 2.4-2.14 installs on their release.
 _PRESERVE_TORCH_CONSTRAINT="$TORCH_CONSTRAINT"
 _CU130_NEW_INSTALL_ROUTE=false
 _MACOS_NEW_INSTALL_ROUTE=false

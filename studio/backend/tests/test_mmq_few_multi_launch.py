@@ -67,7 +67,9 @@ def _set(row, pre = ""):
 
 
 def _spec_types(argv):
-    return {argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--spec-type"}
+    return {
+        t for i, a in enumerate(argv[:-1]) if a == "--spec-type" for t in argv[i + 1].split(",")
+    }
 
 
 @pytest.mark.parametrize("cell", ["m32", "m24", "m32_win"])

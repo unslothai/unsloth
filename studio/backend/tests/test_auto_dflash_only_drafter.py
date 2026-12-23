@@ -126,7 +126,10 @@ def test_the_default_ships_on_for_muse_glimmer_only():
         (16_303, "cuda", None, True, False),
         (12_000, "cuda", None, True, False),
         (32_000, "cuda", "0", True, False),
-        (32_000, "rocm", None, True, False),
+        (32_000, "rocm", None, True, True),
+        (19_100, "rocm", None, True, True),
+        (18_900, "rocm", None, True, False),
+        (32_000, "rocm", "0", True, False),
         (32_000, "vulkan", None, True, False),
         (32_000, "metal", None, True, False),
         (32_000, "unified", None, True, False),
@@ -142,12 +145,15 @@ def test_the_default_ships_on_for_muse_glimmer_only():
         "spill",
         "env_off",
         "rocm",
+        "rocm_edge_in",
+        "rocm_edge_out",
+        "rocm_env_off",
         "vulkan",
         "metal",
         "unified",
     ],
 )
-def test_auto_fetches_and_uses_dflash_only_where_it_is_resident_on_cuda(
+def test_auto_fetches_and_uses_dflash_only_where_it_is_resident(
     monkeypatch, tmp_path, free_mib, backend_kind, switch, default, expected
 ):
     seen = _glimmer_load(

@@ -2359,6 +2359,10 @@ class _InferenceRuntimeFields(BaseModel):
             "backend failure from a fit that placed no layers; both log 0/M."
         ),
     )
+    gpu_backend_error: Optional[str] = Field(
+        None,
+        description = "Why gpu_backend_unavailable is set, when Unsloth could establish it.",
+    )
     offload_overridden: bool = Field(
         False,
         description = (
@@ -6854,10 +6858,29 @@ class DiffusionDownloadPlanResponse(BaseModel):
     )
 
 
+class ChatImageModelRow(BaseModel):
+    name: str
+    repo_id: Optional[str] = Field(None, description = "The Hub repo, for a model in its cache")
+    model_path: str
+    model_kind: Literal["gguf", "single_file", "pipeline"]
+    gguf_filename: Optional[str] = None
+    quant: Optional[str] = None
+    loaded: bool = False
+
+
+class ChatImageModelsResponse(BaseModel):
+    models: List[ChatImageModelRow] = Field(default_factory = list)
+
+
 class DiffusionStatusResponse(BaseModel):
     """Current diffusion backend state."""
 
     chat_swap_available: bool = False
+    chat_swap_model: Optional[str] = Field(
+        None,
+        description = "The image model a chat swap loads when the chat names none. Only answered to "
+        "explicit_image, and only when a swap is available.",
+    )
 
     load_id: Optional[str] = Field(
         None,
@@ -7194,6 +7217,10 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "Textual-inversion embedding format the loaded model takes ('sdxl'), or null when "
         "it takes none. Embeddings are listed by GET /api/models/diffusion-embeddings.",
+    )
+    load_notice: Optional[str] = Field(
+        None,
+        description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
     )
     # declare provenance explicitly because Pydantic extra="ignore" would otherwise discard it.
     resolved: Optional[Dict[str, DiffusionResolvedControl]] = Field(
@@ -9063,6 +9090,10 @@ class VideoStatusResponse(BaseModel):
         None,
         description = "How the loaded model reads prompts, in one or two sentences; null when "
         "it has no tip.",
+    )
+    load_notice: Optional[str] = Field(
+        None,
+        description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
     )
     # Additive per-control provenance, same shape as the diffusion status; null when nothing is loaded.
     resolved: Optional[Dict[str, DiffusionResolvedControl]] = Field(

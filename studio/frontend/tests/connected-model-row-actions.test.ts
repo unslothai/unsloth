@@ -313,7 +313,7 @@ test("per-model prompt and cap reuse the memory Chat already keeps", () => {
   );
   assert.match(
     chatPage,
-    /reasoningFieldsAfterCatalogRefresh\(useChatRuntimeStore\.getState\(\), caps\),\s*\);[\s\S]{0,220}?reconcilePinnedReasoningEffort\(\{/,
+    /reasoningFieldsAfterCatalogRefresh\(\s*useChatRuntimeStore\.getState\(\),\s*caps,\s*reasoningEffortSaved\(\),\s*\),\s*\);[\s\S]{0,220}?reconcilePinnedReasoningEffort\(\{/,
   );
   assert.match(readSrc("features/chat/stores/chat-runtime-store.ts"), /if \(!pinned && !pinHoldsLiveEffort\(\)\) return;/);
   assert.match(
@@ -580,7 +580,7 @@ test("reasoning is read through the resolver the composer uses", () => {
   for (const source of [infoDialog, settingsDialog]) {
     assert.match(
       source,
-      /getExternalReasoningCapabilities\(providerType, modelId, \{\s*isReasoningProvider,\s*reasoningConfig,\s*baseUrl,\s*apiType,\s*\}\)/,
+      /getExternalReasoningCapabilities\(providerType, modelId, \{\s*id: (?:providerId|connectionId),\s*isReasoningProvider,\s*reasoningConfig,\s*baseUrl,\s*apiType,\s*\}\)/,
     );
     assert.match(source, /\(level\) => level !== "none"/);
   }

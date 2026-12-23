@@ -8,9 +8,31 @@ import { openLink } from "@/lib/open-link";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { cn } from "@/lib/utils";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { type CSSProperties, type MouseEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type MouseEvent,
+  type RefObject,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { BLOCK_SEPARATOR } from "@/features/find-in-page/lib/find-text-index";
+import { type FileText, pause, useFileText } from "./file-text";
 import { type DocumentKind, sheetDelimiter } from "./kind";
+import {
+  type FilePlace,
+  type ListPlace,
+  offsetOfPlace,
+  useFlowPlace,
+  useListPlace,
+  usePlaceReport,
+} from "./list-place";
 import { queueParse } from "./parse-queue";
+import { decodeFileText } from "./text-bytes";
 import { useWidth } from "./use-width";
 import {
   type Deck,
@@ -19,15 +41,18 @@ import {
   type SheetLimits,
   type Slide,
   type SlideBox,
+  columnIndex,
+  cellsText,
   columnName,
   picturePixels,
   readDelimited,
   readPptx,
   readXlsx,
+  withDelimiter,
 } from "./office";
 
 type Parsed =
-  | { kind: "docx"; html: string; truncated: boolean }
+  | { kind: "docx"; html: string; truncated: boolean; header: string; footer: string }
   | { kind: "sheet"; sheets: Sheet[] }
   | { kind: "slides"; deck: Deck };
 
@@ -55,11 +80,12 @@ async function parse(
       dropped = true;
       return { src: "" };
     });
-    const { value } = await mammoth.convertToHtml({ arrayBuffer: repacked.archive.buffer as ArrayBuffer }, { convertImage, idPrefix: "docx-" });
+    const { value } = await mammoth.convertToHtml({ arrayBuffer: repacked.archive.buffer as ArrayBuffer }, { convertImage, idPrefix: "docx-", styleMap: DOCX_STYLES });
     const { html, truncated } = thumbnail
       ? sanitizeDocxHtml(value, THUMBNAIL_DOCX_ELEMENTS, { links: false })
       : sanitizeDocxHtml(value, MAX_DOCX_ELEMENTS);
-    return { kind, html, truncated: truncated || repacked.truncated || dropped };
+    const { header, footer } = repacked;
+    return { kind, html, header, footer, truncated: truncated || repacked.truncated || dropped };
   }
   if (kind === "slides") {
     if (!thumbnail) return { kind, deck: readPptx(bytes) };
@@ -67,19 +93,17 @@ async function parse(
   }
   // A card shows the top-left of the first sheet; later tabs keep their names only.
   const limits = thumbnail ? THUMBNAIL_SHEET_LIMITS : undefined;
-  const delimiter = sheetDelimiter(name, contentType);
-  if (delimiter) {
-    const encoding =
-      bytes[0] === 0xff && bytes[1] === 0xfe
-        ? "utf-16le"
-        : bytes[0] === 0xfe && bytes[1] === 0xff
-          ? "utf-16be"
-          : "utf-8";
-    const text = new TextDecoder(encoding).decode(thumbnail ? bytes.subarray(0, THUMBNAIL_TEXT_BYTES) : bytes);
-    return { kind: "sheet", sheets: [untruncated(readDelimited(text, delimiter, name, limits), thumbnail)] };
+  const named = sheetDelimiter(name, contentType);
+  if (named) {
+    const cut = thumbnail && bytes.length > THUMBNAIL_TEXT_BYTES;
+    const text = decodeFileText(cut ? bytes.subarray(0, THUMBNAIL_TEXT_BYTES) : bytes, name, cut);
+    const cells = named === "," ? withDelimiter(text) : { text, delimiter: named };
+    return { kind: "sheet", sheets: [untruncated(readDelimited(cells.text, cells.delimiter, name, limits), thumbnail)] };
   }
   return { kind: "sheet", sheets: readXlsx(bytes, limits).map((sheet) => untruncated(sheet, thumbnail)) };
 }
+
+const DOCX_STYLES = ["p[style-name='Title'] => h1:fresh", "p[style-name='Subtitle'] => h3:fresh"];
 
 const DOCX_TAGS = new Set(
   "p h1 h2 h3 h4 h5 h6 strong b em i u s sup sub a img br ul ol li table thead tbody tr td th blockquote pre code span div hr".split(" "),
@@ -135,13 +159,33 @@ function sanitizeDocxHtml(
 
 const DOCX_PAGE_WIDTH = 816;
 
-function DocxView({ html, truncated, scale }: { html: string; truncated: boolean; scale: number }) {
+type Placed = { startAt?: FilePlace; onPlace?: (place: FilePlace) => void };
+
+const DOCX_MARGIN = "whitespace-pre-line text-ui-13 text-neutral-500";
+
+function DocxView({
+  html,
+  header,
+  footer,
+  truncated,
+  scale,
+  startAt,
+  onPlace,
+}: Omit<Extract<Parsed, { kind: "docx" }>, "kind"> & { scale: number } & Placed) {
   const t = useT();
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
-  const pageWidth = Math.max(
-    200,
-    Math.min(useWidth(container), DOCX_PAGE_WIDTH * useUiSpaceScale()),
-  );
+  const available = useWidth(container);
+  const pageWidth = Math.max(200, Math.min(available, DOCX_PAGE_WIDTH * useUiSpaceScale()));
+  usePlaceReport(container, () => container && { share: container.scrollTop / container.scrollHeight }, onPlace);
+  const share = useRef(startAt?.share);
+  useLayoutEffect(() => {
+    if (!container || !available || !share.current) return;
+    container.scrollTop = share.current * container.scrollHeight;
+    share.current = undefined;
+  }, [container, available]);
+  const [page, setPage] = useState<HTMLElement | null>(null);
+  const markup = useMemo(() => ({ __html: html }), [html]);
+  useFlowPlace(container, page, `${pageWidth}:${scale}`);
   const onClick = (event: MouseEvent<HTMLDivElement>) => {
     const link = (event.target as Element).closest("a");
     const href = link?.getAttribute("href");
@@ -154,15 +198,18 @@ function DocxView({ html, truncated, scale }: { html: string; truncated: boolean
     }
   };
   return (
-    <div ref={setContainer} className="size-full overflow-auto bg-muted/60 py-6">
+    <div ref={setContainer} className="size-full overflow-auto bg-muted/60 py-6 [overflow-anchor:none]">
       <article
         onClick={onClick}
         style={{ zoom: scale, width: pageWidth }}
         className="mx-auto min-h-full select-text bg-white px-[clamp(24px,8%,80px)] py-16 text-ui-15 leading-relaxed text-neutral-900 shadow-sm ring-1 ring-black/5 [&_a]:text-blue-700 [&_a]:underline [&_h1]:mb-3 [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:mt-5 [&_h2]:mb-2 [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:mt-4 [&_h3]:mb-2 [&_h3]:text-lg [&_h3]:font-semibold [&_img]:inline-block [&_img]:max-w-full [&_li]:my-1 [&_ol]:mb-3 [&_ol]:list-decimal [&_ol]:pl-7 [&_p]:mb-2.5 [&_table]:my-3 [&_table]:border-collapse [&_td]:border [&_td]:border-neutral-300 [&_td]:px-2 [&_td]:py-1 [&_td]:align-top [&_th]:border [&_th]:border-neutral-300 [&_th]:px-2 [&_th]:py-1 [&_ul]:mb-3 [&_ul]:list-disc [&_ul]:pl-7"
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
+      >
+        {header ? <header className={cn(DOCX_MARGIN, "mb-8")}>{header}</header> : null}
+        <div ref={setPage} dangerouslySetInnerHTML={markup} />
+        {footer ? <footer className={cn(DOCX_MARGIN, "mt-10 border-t border-neutral-200 pt-3")}>{footer}</footer> : null}
+      </article>
       {truncated && (
-        <p className="mt-4 text-center text-ui-12 text-muted-foreground">{t("library.preview.documentTruncated")}</p>
+        <p data-file-cut="" className="mt-4 text-center text-ui-12 text-muted-foreground">{t("library.preview.documentTruncated")}</p>
       )}
     </div>
   );
@@ -216,16 +263,33 @@ const SheetRow = memo(function SheetRow({
   );
 });
 
+type SheetPlace = { rows: RefObject<ListPlace | null>; columns: RefObject<ListPlace | null> };
+type SheetSpot = { sheet: number; row: number; column: number };
+type DrawnGrid = { scroller: HTMLElement; firstRow: number; cells: () => [row: number, column: number, cell: Element][] };
+
 function SheetGrid({
   sheet,
+  named,
   scale,
   uiScale,
+  place,
+  target,
+  onTargetShown,
+  drawn,
+  onRest,
 }: {
   sheet: Sheet;
+  named: boolean;
   scale: number;
   uiScale: number;
+  place: SheetPlace;
+  target?: SheetSpot;
+  onTargetShown: () => void;
+  drawn: RefObject<DrawnGrid | null>;
+  onRest: () => void;
 }) {
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  usePlaceReport(scroller, () => ({}), onRest);
   const rowHeight = ROW_HEIGHT * uiScale * scale;
   const headerWidth = ROW_HEADER_WIDTH * uiScale;
   const { visibleColumns, visibleRows, widths, rowCount } = useMemo(() => {
@@ -247,19 +311,24 @@ function SheetGrid({
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
     count: visibleRows?.length ?? rowCount,
-    getScrollElement: () => scrollRef.current,
+    getScrollElement: () => scroller,
     estimateSize: () => rowHeight,
+    initialOffset: () => offsetOfPlace(place.rows.current, rowHeight, () => rowHeight),
     paddingStart: rowHeight,
     overscan: 6,
   });
   const columnVirtualizer = useVirtualizer({
     horizontal: true,
     count: visibleColumns.length,
-    getScrollElement: () => scrollRef.current,
+    getScrollElement: () => scroller,
     estimateSize: (index) => widths[index]! * scale,
+    initialOffset: () =>
+      offsetOfPlace(place.columns.current, headerWidth * scale, (index) => (widths[index] ?? 0) * scale),
     paddingStart: headerWidth * scale,
     overscan: 4,
   });
+  useListPlace(virtualizer, scroller, place.rows);
+  useListPlace(columnVirtualizer, scroller, place.columns, true);
   const items = virtualizer.getVirtualItems();
   const before = ((items[0]?.start ?? 0) - rowHeight) / scale;
   const after = (virtualizer.getTotalSize() - (items.at(-1)?.end ?? 0)) / scale;
@@ -268,8 +337,34 @@ function SheetGrid({
   const right = (columnVirtualizer.getTotalSize() - (columnItems.at(-1)?.end ?? headerWidth * scale)) / scale;
   const start = columnItems[0]?.index ?? 0;
   const end = (columnItems.at(-1)?.index ?? -1) + 1;
+  useEffect(() => {
+    if (!target || !scroller) return;
+    const row = visibleRows ? visibleRows.indexOf(target.row) : target.row;
+    const column = visibleColumns.indexOf(target.column);
+    if (row >= 0) virtualizer.scrollToIndex(row, { align: "center" });
+    if (column >= 0) columnVirtualizer.scrollToIndex(column, { align: "auto" });
+    onTargetShown();
+  }, [target, onTargetShown, scroller, visibleRows, visibleColumns, virtualizer, columnVirtualizer]);
+  useEffect(() => {
+    if (!scroller) return;
+    const at = virtualizer.getVirtualItemForOffset(scroller.scrollTop + rowHeight)?.index ?? 0;
+    drawn.current = {
+      scroller,
+      firstRow: visibleRows?.[at] ?? at,
+      cells: () =>
+        [...scroller.querySelectorAll<HTMLTableRowElement>("tbody > tr")].flatMap((element) => {
+          const row = Number.parseInt(element.cells[0]?.textContent ?? "", 10) - 1;
+          if (!(row >= 0)) return [];
+          const cells = [...element.cells].slice(left > 0 ? 2 : 1, (left > 0 ? 2 : 1) + end - start);
+          return cells.map((cell, index): [number, number, Element] => [row, visibleColumns[start + index]!, cell]);
+        }),
+    };
+    return () => {
+      drawn.current = null;
+    };
+  });
   return (
-    <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
+    <div ref={setScroller} data-sheet={named ? sheet.name : undefined} className="min-h-0 flex-1 overflow-auto">
       <table
         className="border-separate border-spacing-0 text-ui-13 tabular-nums"
         style={{ zoom: scale, tableLayout: "fixed", width: tableWidth } as CSSProperties}
@@ -321,28 +416,115 @@ function SheetGrid({
   );
 }
 
+const CELLS_PER_PAUSE = 20_000;
+
+async function readCells(sheets: Sheet[], visit: (item: string, text: string) => void, signal: AbortSignal): Promise<void> {
+  let cells = 0;
+  for (const [at, { rows, hidden }] of sheets.entries()) {
+    for (const [r, row] of rows.entries()) {
+      if (!row || hidden?.rows.has(r)) continue;
+      for (const [c, cell] of row.entries()) if (cell?.text && !hidden?.columns.has(c)) visit(`${at}:${r}:${c}`, cell.text);
+      cells += row.length;
+      if (cells < CELLS_PER_PAUSE) continue;
+      cells = 0;
+      if (!(await pause(signal))) return;
+    }
+  }
+}
+
+const spotOf = (item: string): SheetSpot => {
+  const [sheet = 0, row = 0, column = 0] = item.split(":").map(Number);
+  return { sheet, row, column };
+};
+
 function SheetView({
   sheets,
   tabs,
   scale,
   thumbnail = false,
+  startAt,
+  onPlace,
 }: {
   sheets: Sheet[];
   tabs: boolean;
   scale: number;
   /** Tabs as labels: a thumbnail sits inside a button. */
   thumbnail?: boolean;
-}) {
+} & Placed) {
   const t = useT();
   const uiScale = useUiSpaceScale();
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState(() => (startAt?.sheet && startAt.sheet < sheets.length ? startAt.sheet : 0));
+  const [target, setTarget] = useState<SheetSpot | undefined>(undefined);
+  const onTargetShown = useCallback(() => setTarget(undefined), []);
+  const drawn = useRef<DrawnGrid | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const text = useMemo(
+    (): FileText | null =>
+      thumbnail
+        ? null
+        : {
+            file: sheets,
+            container: () => drawn.current?.scroller ?? null,
+            read: (visit, signal) => readCells(sheets, visit, signal),
+            drawn: () => (drawn.current?.cells() ?? []).map(([row, column, cell]) => [`${activeRef.current}:${row}:${column}`, cell]),
+            show: (item) => {
+              const spot = spotOf(item);
+              setActive(spot.sheet);
+              setTarget(spot);
+            },
+            cell: (name, row, column) => {
+              const sheet = Math.max(0, sheets.findIndex((sheet) => sheet.name === name));
+              return [sheet, row === null ? (drawn.current?.firstRow ?? 0) : row - 1, column === null ? -1 : columnIndex(column)].join(":");
+            },
+            cellsText: (name, rows, columns) => {
+              const sheet = sheets.find((sheet) => sheet.name === name) ?? sheets[activeRef.current];
+              return sheet ? cellsText(sheet, rows, columns) : "";
+            },
+            cut: sheets.some((sheet) => sheet.truncated),
+            ahead: (item) => {
+              const { sheet, row } = spotOf(item);
+              return sheet > activeRef.current || (sheet === activeRef.current && row >= (drawn.current?.firstRow ?? 0));
+            },
+          },
+    [sheets, thumbnail],
+  );
+  useFileText(text);
+  const places = useMemo(
+    () =>
+      sheets.map((_, index): SheetPlace => {
+        const left = index === (startAt?.sheet ?? 0) ? startAt : undefined;
+        return { rows: { current: left?.list ?? null }, columns: { current: left?.columns ?? null } };
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only where it opens
+    [sheets],
+  );
+  const report = () => {
+    const place = places[active];
+    onPlace?.({ sheet: active, list: place?.rows.current ?? undefined, columns: place?.columns.current ?? undefined });
+  };
+  const reportRef = useRef(report);
+  reportRef.current = report;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a change of sheet is a change of place
+  useEffect(() => reportRef.current(), [active]);
   const sheet = sheets[active] ?? sheets[0];
   if (!sheet) return <p className="m-auto text-sm text-muted-foreground">{t("library.preview.emptyDocument")}</p>;
   return (
     <div className="flex size-full min-h-0 flex-col overflow-hidden border-t border-border">
-      <SheetGrid key={`${active}:${scale}:${uiScale}`} sheet={sheet} scale={scale} uiScale={uiScale} />
+      <SheetGrid
+        key={`${active}:${scale}:${uiScale}`}
+        sheet={sheet}
+        named={tabs}
+        scale={scale}
+        uiScale={uiScale}
+        place={places[active] ?? places[0]!}
+        target={target?.sheet === active ? target : undefined}
+        onTargetShown={onTargetShown}
+        drawn={drawn}
+        onRest={report}
+      />
       {(tabs || sheet.truncated) && (
-        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-border px-2 py-1.5">
+        <div data-annotate-ui="" className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-border px-2 py-1.5">
           {tabs &&
             sheets.map((item, index) => {
               const className = cn(
@@ -354,7 +536,15 @@ function SheetView({
                   {item.name}
                 </span>
               ) : (
-                <button key={index} type="button" onClick={() => setActive(index)} className={className}>
+                <button
+                  key={index}
+                  type="button"
+                  onClick={() => {
+                    setTarget(undefined);
+                    setActive(index);
+                  }}
+                  className={className}
+                >
                   {item.name}
                 </button>
               );
@@ -516,16 +706,31 @@ const SlideFace = memo(function SlideFace({ slide, index, deck }: { slide: Slide
 const SLIDE_GAP = 24;
 const SLIDE_LABEL = 26;
 
-function SlidesView({ deck, scale }: { deck: Deck; scale: number }) {
+function slideText({ boxes }: Slide): string {
+  const paragraphs = ({ paragraphs = [] }: SlideBox) => paragraphs.map((p) => (p.bullet ? `• ${p.text}` : p.text));
+  const flow = boxes.filter((box) => !box.frame && box.paragraphs);
+  const isTitle = (box: SlideBox) => TITLES.has(box.placeholder ?? "");
+  return [
+    ...boxes.flatMap((box) =>
+      !box.frame || box.image ? [] : box.table ? [box.caption ?? "", ...box.table.flat()] : paragraphs(box),
+    ),
+    ...flow.filter(isTitle).flatMap(paragraphs),
+    ...flow.filter((box) => !isTitle(box)).flatMap(paragraphs),
+  ].join(BLOCK_SEPARATOR);
+}
+
+function SlidesView({ deck, scale, startAt, onPlace }: { deck: Deck; scale: number } & Placed) {
   const t = useT();
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const width = Math.max(200, useWidth(container)) * scale;
+  const place = useRef<ListPlace | null>(startAt?.list ?? null);
+  usePlaceReport(container, () => place.current && { list: place.current }, onPlace);
   if (!deck.slides.length) {
     return <p className="m-auto text-sm text-muted-foreground">{t("library.preview.emptyDocument")}</p>;
   }
   return (
     <div ref={setContainer} className="size-full overflow-auto bg-muted/60">
-      <SlideList key={width} deck={deck} width={width} scrollElement={container} />
+      <SlideList key={width} deck={deck} width={width} scrollElement={container} place={place} />
       {deck.truncated && (
         <p className="pb-6 text-center text-ui-12 text-muted-foreground">{t("library.preview.documentTruncated")}</p>
       )}
@@ -533,15 +738,47 @@ function SlidesView({ deck, scale }: { deck: Deck; scale: number }) {
   );
 }
 
-function SlideList({ deck, width, scrollElement }: { deck: Deck; width: number; scrollElement: HTMLElement | null }) {
+function SlideList({
+  deck,
+  width,
+  scrollElement,
+  place,
+}: {
+  deck: Deck;
+  width: number;
+  scrollElement: HTMLElement | null;
+  place: RefObject<ListPlace | null>;
+}) {
+  const slideSize = width * deck.aspect + SLIDE_LABEL + SLIDE_GAP;
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
     count: deck.slides.length,
     getScrollElement: () => scrollElement,
-    estimateSize: () => width * deck.aspect + SLIDE_LABEL + SLIDE_GAP,
+    estimateSize: () => slideSize,
+    initialOffset: () => offsetOfPlace(place.current, SLIDE_GAP, () => slideSize),
     paddingStart: SLIDE_GAP,
     overscan: 2,
   });
+  useListPlace(virtualizer, scrollElement, place);
+  const text = useMemo(
+    (): FileText => ({
+      file: deck,
+      cut: deck.truncated,
+      container: () => scrollElement,
+      read: async (visit) => {
+        for (const [index, slide] of deck.slides.entries()) visit(String(index), slideText(slide));
+      },
+      drawn: () =>
+        [...(scrollElement?.querySelectorAll<HTMLElement>("[data-index]") ?? [])].flatMap((element): [string, Element][] => {
+          const face = element.firstElementChild?.firstElementChild;
+          return face ? [[element.dataset.index ?? "", face]] : [];
+        }),
+      show: (item) => virtualizer.scrollToIndex(Number(item), { align: "start" }),
+      ahead: (item) => Number(item) >= (virtualizer.getVirtualItemForOffset(scrollElement?.scrollTop ?? 0)?.index ?? 0),
+    }),
+    [deck, scrollElement, virtualizer],
+  );
+  useFileText(text);
   return (
     <div className="relative mx-auto" style={{ width, height: virtualizer.getTotalSize() }}>
       {virtualizer.getVirtualItems().map((item) => (
@@ -566,6 +803,8 @@ export default function OfficeView({
   contentType,
   scale,
   thumbnail = false,
+  startAt,
+  onPlace,
 }: {
   file: Blob;
   kind: DocumentKind;
@@ -574,7 +813,7 @@ export default function OfficeView({
   scale: number;
   /** Card thumbnail: parse queued, first slide only. */
   thumbnail?: boolean;
-}) {
+} & Placed) {
   const t = useT();
   const [state, setState] = useState<{ file: Blob; parsed?: Parsed; error?: boolean } | null>(null);
   useEffect(() => {
@@ -594,13 +833,15 @@ export default function OfficeView({
     return <p className="m-auto text-sm text-muted-foreground">{t("library.preview.cannotPreview")}</p>;
   }
   if (!parsed) return <Spinner className="m-auto size-6" />;
-  if (parsed.kind === "docx") return <DocxView html={parsed.html} truncated={parsed.truncated} scale={scale} />;
-  if (parsed.kind === "slides") return <SlidesView deck={parsed.deck} scale={scale} />;
+  const placed = { startAt, onPlace };
+  if (parsed.kind === "docx") return <DocxView {...parsed} scale={scale} {...placed} />;
+  if (parsed.kind === "slides") return <SlidesView deck={parsed.deck} scale={scale} {...placed} />;
   return (
     <SheetView
       sheets={parsed.sheets}
       tabs={!sheetDelimiter(name, contentType)}
       scale={scale}
+      {...placed}
       thumbnail={thumbnail}
     />
   );
