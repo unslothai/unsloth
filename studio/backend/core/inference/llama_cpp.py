@@ -12826,6 +12826,8 @@ _ROCM_REGISTERED_RAM_ENV = "UNSLOTH_ROCM_REGISTERED_RAM"
 _ROCM_REGISTERED_FREE_MIB = 2048
 # At least what the fixed expert cache leaves the prompt cache at slightly less RAM, so more RAM never shrinks it.
 _ROCM_REGISTERED_MIN_CACHE_RAM_MIB = 2240
+# ROCm: a pinned load without room for the expert cache takes the memory-mapped cache; "0" keeps the load without it.
+_ROCM_CACHE_PIN_FALLBACK_ENV = "UNSLOTH_ROCM_CACHE_PIN_FALLBACK"
 # "on" prices the rollback copies for a dense / hybrid in-file MTP head again.
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
 _MTP_SLOTS_CTX_FIRST_ENV = "UNSLOTH_MTP_SLOTS_CTX_FIRST"
@@ -51108,9 +51110,6 @@ class LlamaCppBackend:
                             # Plain fit priced only the spill; the expert cache pins every routed expert.
                             _fit_load_mode = None
                             _pin_refused = True
-                        _cache_mmap_left = _moe_cache_dropped_by_mmap(
-                            _fit_load_mode, load_mode, _fit_extras, _fit_env
-                        )
                         # Studio caps only a prompt cache nobody named; a named one is priced in full.
                         _named_prompt_cache = (
                             _moe_prompt_cache_bytes
@@ -51126,6 +51125,52 @@ class LlamaCppBackend:
                             _fit_load_mode_kwargs["kv_cache_bytes"]
                             + _fit_load_mode_kwargs["mtp_bytes"]
                             + _ckpt_host_bytes,
+                        )
+
+                        def _rocm_cached_pin_keeps(lazy_table: bool) -> bool:
+                            _table = _moe_table_bytes if lazy_table else 0
+                            return self._pinned_load_mode_keeps(
+                                {
+                                    **_fit_load_mode_kwargs,
+                                    "model_size": max(
+                                        1,
+                                        _fit_load_mode_kwargs["model_size"]
+                                        - _moe_host_expert_bytes,
+                                    ),
+                                    "host_only_bytes": max(
+                                        0, _fit_load_mode_kwargs["host_only_bytes"] - _table
+                                    )
+                                    # The table's whole discount is host_only_bytes; no lazy_read_bytes on top.
+                                    + _moe_host_expert_bytes,
+                                },
+                                _cache_growth_floor,
+                                announce = False,
+                            )
+
+                        _rocm_pin_plan = (
+                            _moe_cache_ram_ok,
+                            _moe_cache_lazy_table,
+                        )
+                        _rocm_try_mapped = bool(
+                            _moe_on_rocm
+                            and _fit_load_mode == self._FIT_LOAD_MODE
+                            and not _pin_refused
+                            and _moe_switch(_ROCM_CACHE_PIN_FALLBACK_ENV, env = _fit_env) != "off"
+                            and not (
+                                _moe_cache_ram_ok
+                                and (
+                                    not _rocm_pin_for_cache_only
+                                    or _rocm_cached_pin_keeps(_moe_cache_lazy_table)
+                                    or (_moe_table_bytes > 0 and _rocm_cached_pin_keeps(True))
+                                )
+                            )
+                        )
+                        if _rocm_try_mapped:
+                            # The cache does not fit beside the pin: try the mapped plans below, as where the pin is refused.
+                            _fit_load_mode = None
+                            _pin_refused = True
+                        _cache_mmap_left = _moe_cache_dropped_by_mmap(
+                            _fit_load_mode, load_mode, _fit_extras, _fit_env
                         )
                         if (
                             _moe_cache_ram_ok
@@ -51448,28 +51493,13 @@ class LlamaCppBackend:
                                 "MoE cache: the load stays memory-mapped and the cache needs a "
                                 "pinned load; launching without --moe-cache-mib."
                             )
+                        if _rocm_try_mapped and _moe_cache_on_mmap:
+                            _rocm_pin_for_cache_only = False
+                        elif _rocm_try_mapped:
+                            # No mapped plan either: the pinned plan stands.
+                            _fit_load_mode, _pin_refused = self._FIT_LOAD_MODE, False
+                            _moe_cache_ram_ok, _moe_cache_lazy_table = _rocm_pin_plan
                     if _rocm_pin_for_cache_only and _moe_cache_candidate and _moe_cache_ram_ok:
-
-                        def _rocm_cached_pin_keeps(lazy_table: bool) -> bool:
-                            _table = _moe_table_bytes if lazy_table else 0
-                            return self._pinned_load_mode_keeps(
-                                {
-                                    **_fit_load_mode_kwargs,
-                                    "model_size": max(
-                                        1,
-                                        _fit_load_mode_kwargs["model_size"]
-                                        - _moe_host_expert_bytes,
-                                    ),
-                                    "host_only_bytes": max(
-                                        0, _fit_load_mode_kwargs["host_only_bytes"] - _table
-                                    )
-                                    # The table's whole discount is host_only_bytes; no lazy_read_bytes on top.
-                                    + _moe_host_expert_bytes,
-                                },
-                                _cache_growth_floor,
-                                announce = False,
-                            )
-
                         if not _rocm_cached_pin_keeps(_moe_cache_lazy_table):
                             if (
                                 not _moe_cache_lazy_table
