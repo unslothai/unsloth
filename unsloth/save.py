@@ -6044,7 +6044,11 @@ def unsloth_save_pretrained_gguf(
                 try:
                     if quantized_format is not None:
                         state_dict = dense_state_dict(self, state_dict)
-                    _dense = saved_as_dense(self) if quantized_format is not None else nullcontext()
+                    _dense = (
+                        saved_as_dense(self, state_dict, save_directory)
+                        if quantized_format is not None
+                        else nullcontext()
+                    )
                     with _internal_mtp_save(), _gguf_dense_load_saveable(self), _dense:
                         self.save_pretrained(save_directory, state_dict = state_dict)
                     _stitch_mtp_head(self, save_directory)
@@ -9071,6 +9075,9 @@ def unsloth_generic_save(
             state_dict = dense_state_dict(
                 model, state_dict, dtype = torch.float32 if _requests_float32(dtype) else None
             )
+            _dense = saved_as_dense(model, state_dict, save_directory)
+        else:
+            _dense = nullcontext()
         if ("16bit" in save_method or is_qwen3_5_vlm) and state_dict is None:
             state_dict = model.state_dict()
         _cast_shards = None
@@ -9121,7 +9128,6 @@ def unsloth_generic_save(
         _uncast_state_dict = dict(state_dict) if _cast_shards is not None else None
 
         print(f"Unsloth: Saving full fine-tuned model to '{save_directory}' ...")
-        _dense = saved_as_dense(model) if _dense_base else nullcontext()
         with _internal_mtp_save(), _gguf_dense_load_saveable(model), _dense:
             with _cast_shards if _cast_shards is not None else nullcontext():
                 model.save_pretrained(save_directory, **_save_kwargs)
