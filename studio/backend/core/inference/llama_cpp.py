@@ -43609,6 +43609,8 @@ class LlamaCppBackend:
                                 compute_ctx_bytes_fn = lambda c, t = _t: _cc_bytes(c, _n, cache_type = t),
                                 budget_frac = 1.0,
                                 pooled = True,
+                                total_mib = None,
+                                ctx_checkpoints = _subset_ckpts(subset),
                             )
                             _need = (
                                 base
@@ -44658,6 +44660,7 @@ class LlamaCppBackend:
                         return _discrete_host_input
 
                     def _auto_ranked() -> tuple[list, int]:
+                        pin_fraction = _pin_fraction
                         # Rank by the active pin fraction so the order matches the fit budget.
                         # Max _reserve_at ask: a short card must not hide an iGPU that fits.
                         _rank_floor_mib = (
@@ -44665,23 +44668,24 @@ class LlamaCppBackend:
                         ) / (1024 * 1024)
                         ranked = sorted(
                             gpus,
-                            key = lambda g: _gpu_rank(g, _pin_fraction, _rank_floor_mib),
+                            key = lambda g: _gpu_rank(g, pin_fraction, _rank_floor_mib),
                             reverse = True,
                         )
                         # Skips _select_gpus, so apply its per-device overhead cap.
                         _pipeline_overhead_mib = _pipeline_overhead_bytes / (1024 * 1024)
-                        return ranked, max(
+                        _auto_min_gpus = max(
                             1,
                             min(
                                 _layer_min_gpus,
                                 sum(
                                     1
                                     for g in ranked
-                                    if _gpu_usable(g, _pin_fraction) > _pipeline_overhead_mib
+                                    if _gpu_usable(g, pin_fraction) > _pipeline_overhead_mib
                                 )
                                 or 1,
                             ),
                         )
+                        return ranked, _auto_min_gpus
 
                     _spill_budget_mib = sum(
                         max(0.0, _gpu_usable(g, _pin_fraction))
