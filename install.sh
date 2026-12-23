@@ -3398,6 +3398,9 @@ _mirror_configured() {
         python)
             [ -n "${UV_PYTHON_INSTALL_MIRROR:-}" ] && return 0
             _mic_key='python-install-mirror[[:space:]]*=' ;;
+        python-preference)
+            [ -n "${UV_PYTHON_PREFERENCE:-}${UV_MANAGED_PYTHON:-}${UV_NO_MANAGED_PYTHON:-}" ] && return 0
+            _mic_key='python-preference[[:space:]]*=' ;;
         pip)
             [ -n "${PIP_INDEX_URL:-}${PIP_EXTRA_INDEX_URL:-}${PIP_NO_INDEX:-}" ] && return 0
             _mic_key='(index[-_]url|extra[-_]index[-_]url|no[-_]index)[[:space:]]*[=:]' ;;
@@ -3635,6 +3638,7 @@ UV_OFFLINE_MIN_VERSION="0.8.16"
 : "${UV_COMPILE_BYTECODE_TIMEOUT:=180}"
 export UV_COMPILE_BYTECODE_TIMEOUT
 
+_UV_HTTP_RETRIES_USER="${UV_HTTP_RETRIES:-}"
 : "${UV_HTTP_RETRIES:=5}"
 export UV_HTTP_RETRIES
 : "${UV_HTTP_TIMEOUT:=180}"
@@ -4438,8 +4442,29 @@ _uv_venv_arm64() {  # label
         --python "cpython-${PYTHON_VERSION}-macos-aarch64-none"
 }
 
+# uv prefers a distro's matching Python over a download, and that one lacks Python.h without its -dev package, so Triton
+# builds no GPU kernel (Debian 13). Ask for uv's own first, with one retry: a dead network must not hold up the fallback.
+_uv_venv_managed_linux() {  # label
+    [ "$OS" != "macos" ] && [ -z "$_USER_PYTHON" ] || return 1
+    ! _mirror_configured python-preference || return 1
+    _uvml_kept=true
+    [ -e "$VENV_DIR" ] || [ -L "$VENV_DIR" ] || _uvml_kept=false
+    _uvml_retries=$UV_HTTP_RETRIES
+    UV_HTTP_RETRIES="${_UV_HTTP_RETRIES_USER:-1}"
+    _uvml_req="$(_python_request "$PYTHON_VERSION")"
+    _uvml_rc=0
+    _run_uv_venv "$1" "$VENV_DIR" --python-preference only-managed --python "$_uvml_req" || _uvml_rc=$?
+    UV_HTTP_RETRIES=$_uvml_retries
+    [ "$_uvml_rc" -ne 0 ] || return 0
+    # uv refuses a directory that exists, so nothing half made by this attempt may stay.
+    [ "$_uvml_kept" = true ] || rm -rf "$VENV_DIR"
+    substep "uv could not set up its own Python; trying one from this system" "$C_WARN"
+    return "$_uvml_rc"
+}
+
 # Fedora sets python-downloads = "manual"; install the interpreter explicitly, then retry.
 _uv_venv_requested() {  # label
+    _uv_venv_managed_linux "$1" && return 0
     _uvvr_label="$1"
     _uvvr_req="$(_python_request "$PYTHON_VERSION")"
     _UV_VENV_CAPTURE_DIR=""
