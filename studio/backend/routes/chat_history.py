@@ -1630,11 +1630,21 @@ def _project_workspace_unavailable_error(exc: ProjectWorkspaceUnavailableError) 
     )
 
 
+def _require_ui_for_project_skills() -> None:
+    if via_api_key_context():
+        raise HTTPException(
+            status_code = 403, detail = "Changing a project's skills requires a UI session."
+        )
+
+
 @router.post("/projects", response_model = ChatProject)
 def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_current_subject)):
     lease = getattr(payload, "nativePathLease", None)
     if lease is not None and not is_owner_context():
         raise HTTPException(status_code = 403, detail = "Only the owner can use a local folder.")
+    # A resave keeps the stored choices, so only a new project can bring its own.
+    if payload.skillChoices and get_chat_project(payload.id) is None:
+        _require_ui_for_project_skills()
     try:
         project = payload.model_dump(exclude = {"nativePathLease", "reuseExisting"})
         if lease is None:
@@ -1741,10 +1751,8 @@ def patch_project(
         raise HTTPException(
             status_code = 403, detail = "The folder sandbox can only be changed from the Unsloth UI."
         )
-    if {"skillChoices", "folderSkills"} & patch.keys() and via_api_key_context():
-        raise HTTPException(
-            status_code = 403, detail = "Changing a project's skills requires a UI session."
-        )
+    if {"skillChoices", "folderSkills"} & patch.keys():
+        _require_ui_for_project_skills()
     try:
         project = ensure_chat_project_workspace(project_id)
     except ProjectWorkspaceUnavailableError as exc:

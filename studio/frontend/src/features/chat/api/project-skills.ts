@@ -28,6 +28,12 @@ const WAIT_MS = 3000;
 // A send waits for these, or a skill picked just before it could go out still off.
 const saving = new Set<Promise<unknown>>();
 
+export function holdSendsFor(change: Promise<unknown>): void {
+  const done = () => saving.delete(change);
+  saving.add(change);
+  void change.then(done, done);
+}
+
 async function load(projectId: string): Promise<readonly SkillRecord[]> {
   const mine = (latest.get(projectId) ?? 0) + 1;
   latest.set(projectId, mine);
@@ -81,12 +87,8 @@ export async function setChatSkillEnabled(name: string, enabled: boolean, projec
     if (enabled) useSkillsSwitchStore.getState().setOn(true);
     await load(projectId).catch(() => forgetProjectSkills(projectId));
   });
-  saving.add(change);
-  try {
-    await change;
-  } finally {
-    saving.delete(change);
-  }
+  holdSendsFor(change);
+  await change;
   void refreshContextUsage({ invalidate: true });
 }
 

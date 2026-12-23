@@ -24,7 +24,7 @@ export function useProjectDraft(project: ProjectRecord) {
     if (saving === 0) setDraft(project);
   }
 
-  function change(patch: ProjectPatch, saved?: () => void): void {
+  function change(patch: ProjectPatch, saved?: () => void): Promise<unknown> {
     const { skillChoices, ...rest } = patch;
     setDraft((current) => ({
       ...current,
@@ -44,6 +44,7 @@ export function useProjectDraft(project: ProjectRecord) {
         },
       )
       .finally(() => setSaving((count) => count - 1));
+    return queue.current;
   }
 
   const adopt = (record: ProjectRecord) => setDraft(record);

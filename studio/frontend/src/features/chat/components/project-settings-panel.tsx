@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { setChatProjectWorkingFolder, setChatProjectWorkingFolderPath } from "../api/chat-api";
-import { forgetProjectSkills } from "../api/project-skills";
+import { forgetProjectSkills, holdSendsFor } from "../api/project-skills";
 import { useProjectDraft } from "../hooks/use-project-draft";
 import type { ProjectRecord } from "../types";
 import { imeOwnsInputKeydown, inputImeHandlers, newInputImeState } from "../utils/composer-preferences";
@@ -160,7 +160,7 @@ export function ProjectSettingsPanel({ project, showFolder = false, onDelete, cl
         projectId={project.id}
         folder={draft.workingFolder ?? null}
         value={{ choices: draft.skillChoices ?? {}, folder: draft.folderSkills ?? false }}
-        onChange={(next) => change(next, skillsChanged)}
+        onChange={(next) => holdSendsFor(change(next, skillsChanged))}
       />
       <div ref={folderRef} className="flex flex-col gap-2.5">
         <WorkingFolderPicker value={folder.chosen ? folder.label : null} detail={folder} onChange={chooseFolder} />

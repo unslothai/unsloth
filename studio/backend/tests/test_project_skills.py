@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from core.inference import skill_mentions, skills, tools
 from models.inference import ChatCompletionRequest
 from routes import inference, skills as routes
-from routes.chat_history import ChatProjectPatch, patch_project
+from routes.chat_history import ChatProjectCreate, ChatProjectPatch, patch_project, save_project
 from storage import studio_db
 
 
@@ -115,6 +115,25 @@ def test_the_yes_is_for_one_folder_and_not_for_an_api_key(repo, monkeypatch):
     for change in ({"folderSkills": True}, {"skillChoices": {"mobile-ui": True}}):
         with pytest.raises(HTTPException, match = "403"):
             _patch("mobile", **change)
+
+
+def test_an_api_key_cannot_create_a_project_with_its_own_skills(repo, monkeypatch):
+    monkeypatch.setattr("routes.chat_history.via_api_key_context", lambda: True)
+
+    def save(project_id, choices):
+        return save_project(
+            ChatProjectCreate(
+                id = project_id, name = "Key", skillChoices = choices, createdAt = 1, updatedAt = 1
+            ),
+            current_subject = "test",
+        )
+
+    with pytest.raises(HTTPException, match = "403"):
+        save("from-key", {"mobile-ui": True})
+    assert studio_db.get_chat_project("from-key") is None
+    assert save("from-key", {}).skillChoices == {}
+    before = studio_db.get_chat_project("mobile")["skillChoices"]
+    assert save("mobile", {"other": True}).skillChoices == before
 
 
 def test_a_folder_cannot_link_to_the_rest_of_the_disk(repo):
