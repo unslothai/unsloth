@@ -383,6 +383,9 @@ a, b = torch.randn(2, 8, 1), torch.randn(2, 1, 16)
 print("EQUAL", torch.equal(torch.bmm(a, b), a * b), torch.equal(a @ b, a * b))
 """
     env = {**os.environ, "CC": str(cc), "TRITON_CACHE_DIR": str(tmp_path / "cache")}
+    env["TRITON_LIBCUDA_PATH"] = str(
+        tmp_path
+    )  # without a GPU driver Triton would stop before the compiler
     done = subprocess.run([sys.executable, "-c", code], env = env, capture_output = True, text = True)
     if fix:
         assert done.returncode == 0, done.stderr[-3000:]
