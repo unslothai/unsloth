@@ -304,6 +304,8 @@ def wait_tool_decision(
                 # Unchanged: the caller's ceiling is the only one a browser-owned run has ever had.
                 if total >= timeout:
                     return _settle("deny", DECISION_EXPIRED)
+                if attended_s is not None and renew_lease is not None:
+                    renew_lease()
                 continue
             # Durable parks ignore the caller's timeout; this is the attended backstop.
             if total >= _DECISION_TIMEOUT:

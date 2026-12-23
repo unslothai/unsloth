@@ -237,6 +237,7 @@ class ChatLane:
                     await channel.typing(False)
                 except Exception:
                     pass
+            claw.broker.expire_turn(self.thread_id)
             self.turn_active = False
             self.cancel = None
             self.mirror = None

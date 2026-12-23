@@ -7,15 +7,18 @@ import asyncio
 import contextlib
 import threading
 import time
+from types import SimpleNamespace
 
 import anyio
 import pytest
+from fastapi.responses import StreamingResponse
 
 from core.claw import approvals, engine, store, tools, workspace
 from core.claw.engine import TurnFailed
 from core.inference import os_sandbox
 from core.inference import tools as studio_tools
 from core.inference.llama_keepwarm import unattended_activity
+from routes import inference as inference_routes
 from state import tool_approvals, tool_policy
 
 from ._fake_telegram_api import OWNER_ID, STRANGER_ID
@@ -330,3 +333,59 @@ async def test_stop_cancels_a_pending_approval(gated):
     assert gate.result == tool_approvals.TOOL_REJECTED_MESSAGE
     assert await _until(lambda: _inbound_statuses() == ["done"])
     assert await service.broker.decide(key, "allow", "telegram") == "stale"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_fails_withdraws_its_question(claw, monkeypatch):
+    service, _script, fake = claw
+
+    async def dies(app, **kwargs):
+        kwargs["on_event"](_start_frame("ap-dead"))
+        raise TurnFailed("timeout", "stalled")
+
+    monkeypatch.setattr(engine, "run_turn", dies)
+    fake.inject_text("clean up the old builds")
+    out = await _sent(fake, 0, predicate = lambda o: any(_buttons(m) for m in o))
+    prompt = next(m for m in out if _buttons(m))
+    assert (await _edited(fake, prompt)).startswith("Cancelled")
+    assert service.broker.pending() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer, hangs", [("allow", False), (None, False), ("allow", True)])
+async def test_waiting_for_the_owner_is_not_a_stalled_model(monkeypatch, answer, hangs):
+    monkeypatch.setattr(engine, "_PROGRESS_TIMEOUT_S", 1.0)
+    cancel = threading.Event()
+    cancel.approval_timeout_s = 30 if answer else 1.5
+    slot = tool_approvals.begin_tool_decision("s1", "ap-1")
+    if answer:
+        args = ("ap-1", answer, "s1")
+        threading.Timer(1.4, tool_approvals.resolve_tool_decision, args).start()
+
+    async def frames():
+        waiter = asyncio.ensure_future(
+            asyncio.to_thread(tool_approvals.wait_tool_decision, slot, "ap-1", cancel)
+        )
+        while hangs or not waiter.done():
+            yield ": keep-alive\n\n"
+            await asyncio.sleep(0.1)
+        choice = '{"index": 0, "delta": {"content": "%s"}, "finish_reason": "stop"}'
+        yield f'data: {{"model": "m", "choices": [{choice % waiter.result()}]}}\n\ndata: [DONE]\n\n'
+
+    async def producer(*_args, **_kwargs):
+        return StreamingResponse(frames())
+
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", producer)
+    turn = engine.run_turn(
+        SimpleNamespace(state = SimpleNamespace()), run_id = "run-1", owner_subject = "unsloth",
+        messages = [{"role": "user", "content": "hi"}], tool_fields = {}, model = None,
+        timezone = "UTC", cancel_event = cancel, timeout_s = None,
+    )  # fmt: skip
+    if hangs:
+        with pytest.raises(TurnFailed, match = "stopped making progress"):
+            await turn
+        assert slot["decision"] == "allow"
+    else:
+        assert (await turn).content == (answer or "deny")
+    want = tool_approvals.DECISION_ANSWERED if answer else tool_approvals.DECISION_EXPIRED
+    assert tool_approvals.decision_reason(slot) == want

@@ -155,6 +155,9 @@ async def run_turn(
         nonlocal progressed_at
         progressed_at = loop.time()
 
+    # Called while a tool call waits for the owner: only the model can stall.
+    cancel_event.renew_lease = stamp_progress
+
     def time_left() -> float:
         return max(0.0, min(progressed_at + _PROGRESS_TIMEOUT_S, deadline) - loop.time())
 
