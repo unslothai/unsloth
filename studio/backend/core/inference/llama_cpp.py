@@ -432,7 +432,6 @@ def _fit_context(messages, **kwargs):
 
 
 def _rolling_fit(requested_policy, thread_id):
-    """`fit_rolling_context`; it keeps the user's requests when nothing recalls the dropped turns."""
     if not _request_uses_checkpoint(requested_policy):
         return fit_rolling_context
     from core.inference import checkpoint
@@ -441,7 +440,7 @@ def _rolling_fit(requested_policy, thread_id):
         from core.rag import conversation_archive
         if conversation_archive.can_archive(thread_id):
             return fit_rolling_context
-    except Exception:  # noqa: BLE001 -- no archive, so nothing recalls them
+    except Exception:  # noqa: BLE001
         pass
     return functools.partial(checkpoint.fit_keeping_requests, fit_rolling_context)
 

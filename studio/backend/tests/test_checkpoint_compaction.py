@@ -3666,7 +3666,6 @@ def test_a_chat_without_an_archive_keeps_what_the_user_said_in_dropped_turns():
 def test_a_second_cut_without_an_archive_keeps_the_first_ones_requests():
     messages = _temporary_chat(*_LONG_CHAT) + [{"role": "user", "content": "And now?"}]
     first, _ = _fit_temporary(messages)
-    # A tool loop goes on from the fitted messages.
     longer = [*first, {"role": "assistant", "content": "x"}, *_temporary_chat(*_SMALL_TALK)[1:]]
 
     second, truncation = _fit_temporary([*longer, {"role": "user", "content": "And then?"}])
