@@ -367,3 +367,52 @@ def test_a_second_lora_is_refused(monkeypatch, loader, task_type):
         getattr(unsloth, loader).get_peft_model(model, **options)
     weights = [param for name, param in model.named_parameters() if "lora_B" in name]
     assert weights and all((weight == 0.3).all() for weight in weights)
+
+
+@pytest.mark.parametrize("step", ["continue", "refuse"])
+def test_a_reloaded_decoder_adapter_trains_and_merges(step):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    pytest.importorskip("triton")
+    tests = Path(__file__).resolve().parent
+    result = subprocess.run(
+        [sys.executable, str(tests / "_st_decoder_adapter_worker.py"), step],
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(tests.parent), str(tests)])},
+        capture_output = True,
+        text = True,
+        timeout = 600,
+    )
+    assert "WORKER OK" in result.stdout, (result.stdout + result.stderr)[-4000:]
+
+
+def test_a_missing_hub_normalize_folder_keeps_the_module(base_dir, monkeypatch):
+    import json
+    import sentence_transformers.util as util
+
+    modules_json = os.path.join(base_dir, "modules.json")
+    with open(modules_json, encoding = "utf-8") as f:
+        entries = json.load(f)
+    entries.append(
+        dict(idx = 2, name = "2", path = "2_Normalize", type = "sentence_transformers.models.Normalize")
+    )
+    with open(modules_json, "w", encoding = "utf-8") as f:
+        json.dump(entries, f)
+
+    def load_dir_path(repo, folder, **kwargs):
+        if folder == "2_Normalize":
+            raise OSError("Could not download '2_Normalize'")
+        return os.path.join(base_dir, folder)
+
+    monkeypatch.setattr(util, "load_dir_path", load_dir_path)
+    monkeypatch.setattr(
+        FastSentenceTransformer, "_module_path", staticmethod(lambda *args, **kwargs: modules_json)
+    )
+    monkeypatch.setattr(
+        FastSentenceTransformer,
+        "_create_transformer_module",
+        staticmethod(lambda *args, **kwargs: torch.nn.Identity()),
+    )
+    modules, _ = FastSentenceTransformer._load_modules("me/repo", None, None, None, 32, "mean")
+    assert type(modules["2"]).__name__ == "Normalize"

@@ -730,7 +730,6 @@ def _continue_from_adapter(get_peft_model):
     @functools.wraps(get_peft_model)
     def wrapper(*args, **kwargs):
         from peft import PeftModel, get_peft_model_state_dict, set_peft_model_state_dict
-        from peft import get_peft_model as peft_get_peft_model
         from sentence_transformers import SentenceTransformer
 
         bound = signature.bind(*args, **kwargs)
@@ -769,7 +768,7 @@ def _continue_from_adapter(get_peft_model):
             peft_model.peft_config[adapter_name].init_lora_weights = initializer
             for n, factors in initial.items():
                 peft_model.get_submodule(n)._unsloth_initial_lora = factors
-            if converts_on_save:
+            if converts_on_save and not getattr(peft_model, "_unsloth_residual_save", False):
                 from ._utils import save_lora_relative_to_original_base
                 save_lora_relative_to_original_base(peft_model)
 
@@ -786,11 +785,13 @@ def _continue_from_adapter(get_peft_model):
                 _refuse_other_lora("alpha_pattern scales some modules differently")
             restore(model[0].auto_model)
         except BaseException:
-            old = peft_get_peft_model(_bare_encoder(model[0]), config, adapter_name = name)
-            restore(old)
+            # Inject into the old wrapper: a new one lacks the save methods the loader put on it.
+            encoder.peft_config[name] = config
+            encoder.base_model.inject_adapter(_bare_encoder(model[0]), name)
+            restore(encoder)
             if getattr(model, "_unsloth_fast_encoder", False):
-                _prepare_encoder_lora(old)
-            _set_encoder(model[0], old)
+                _prepare_encoder_lora(encoder)
+            _set_encoder(model[0], encoder)
             raise
         print("Unsloth: Already have LoRA adapters! Training continues from them.")
         return result
@@ -2701,6 +2702,10 @@ class FastSentenceTransformer(FastModel):
                                 revision = revision,
                             )
                         except Exception as e:
+                            # Hub repos hold no 2_Normalize folder, which sentence-transformers >= 6 reports as missing.
+                            if module_class is Normalize:
+                                modules[name] = Normalize()
+                                continue
                             print(f"Unsloth Warning: Could not download module {module_path}: {e}")
                             continue
 
