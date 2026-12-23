@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 from collections import defaultdict
 
 import pytest
@@ -20,6 +21,7 @@ _SAVE = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "save.py"
 _NAMES = {
     "_lora_gguf_per_expert_adapter",
     "_gguf_lora_mapped_experts",
+    "_lora_gguf_split_kv_b_adapter",
     "_GGUF_LORA_PER_EXPERT_LEAVES",
     "_GGUF_LORA_STACKED_EXPERT_NAMES",
     "_GGUF_LORA_ORIGINAL_EXPERT_STACKS",
@@ -48,7 +50,7 @@ def _loaded():
             getattr(t, "id", None) in _NAMES for t in node.targets
         ):
             nodes.append(node)
-    namespace = {"os": os, "re": re, "torch": torch}
+    namespace = {"os": os, "re": re, "shutil": shutil, "torch": torch}
     exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
     return namespace
 
@@ -543,7 +545,7 @@ def test_gpt_oss_expert_names_map_to_the_expert_tensors():
     if not hasattr(gguf.MODEL_ARCH, "GPT_OSS"):
         pytest.skip(reason = "installed gguf predates MODEL_ARCH.GPT_OSS")
     tensor_map = gguf.TensorNameMap(gguf.MODEL_ARCH.GPT_OSS, LAYERS)
-    namespace = {"os": os, "re": re, "torch": torch}
+    namespace = {"os": os, "re": re, "shutil": shutil, "torch": torch}
     tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
     nodes = [
         n
@@ -1163,3 +1165,26 @@ def test_only_a_plain_expert_stack_is_read_from_the_conversion_mapping(monkeypat
     assert leaves(renamed, plain, down) == (("gate_proj", "up_proj", "down_proj"), True)
     transposed = core.WeightConverter(operations = [*merge, core.Transpose(0, 1)], **gate_up)
     assert leaves(transposed, down) == leaves(plain) == leaves() == (None, False)
+
+
+def test_kv_b_proj_lora_is_split_like_the_base_weight_on_every_transformers(tmp_path):
+    from types import SimpleNamespace
+
+    heads, nope, v_dim, latent = 2, 24, 16, 20
+    config = SimpleNamespace(num_attention_heads = heads, qk_nope_head_dim = nope, v_head_dim = v_dim)
+    stem = "base_model.model.model.layers.0.self_attn."
+    a, b = torch.randn(R, latent), torch.randn(heads * (nope + v_dim), R)
+    save_file(
+        {f"{stem}kv_b_proj.lora_A.weight": a, f"{stem}kv_b_proj.lora_B.weight": b},
+        str(tmp_path / "adapter_model.safetensors"),
+    )
+    (tmp_path / "adapter_config.json").write_text("{}")
+    out = _loaded()["_lora_gguf_split_kv_b_adapter"](str(tmp_path), config, str(tmp_path / "out"))
+    got = load_file(os.path.join(out, "adapter_model.safetensors"))
+    k_b, v_b = (
+        got[f"{stem}{leaf}.lora_B.weight"] @ got[f"{stem}{leaf}.lora_A.weight"]
+        for leaf in ("k_b_proj", "v_b_proj")
+    )
+    whole = (b @ a).view(heads, nope + v_dim, latent)
+    torch.testing.assert_close(torch.cat([k_b.transpose(1, 2), v_b], dim = 1), whole)
+    assert len(got) == 4

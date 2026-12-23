@@ -130,6 +130,7 @@ def _writer(
         "_place_gguf_output",
         "_partial_gguf_path",
         "_is_split_kv_b_config",
+        "_lora_gguf_split_kv_b_adapter",
         "_lora_gguf_adapter_name",
         "_lora_gguf_adapter_dir",
     }
