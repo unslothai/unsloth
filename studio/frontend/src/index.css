@@ -5564,8 +5564,10 @@ html[data-chat-font] .aui-root {
 	margin-top: calc((1.4em - var(--ui-icon-size)) / 2 + 0.08em) !important;
 }
 
-[data-sonner-toast][data-styled='true'] [data-content] {
+/* As wide as its text: Sonner stretches it, and a bordered list inside would grow with it. */
+html [data-sonner-toast][data-styled='true'] [data-content] {
 	min-width: 0;
+	flex: 0 1 auto;
 }
 
 /* Load failures carry multi-line diagnostics; normal white-space collapsed the newlines. */
