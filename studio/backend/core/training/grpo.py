@@ -959,6 +959,9 @@ def build_prompt_dataset(
     prompt_col, answer_col = resolve_columns(
         columns, pair[1] if pair else prompt_column, answer_column, rewards, first_row
     )
+    # The chat column picked for both means the same as leaving the answer on auto.
+    if answer_col == prompt_col and _final_assistant((first_row or {}).get(prompt_col)) is not None:
+        answer_col = None
     if not prompt_column:
         if prompt_col == "input" and answer_col == "output":
             pair = _ALPACA_PROMPT

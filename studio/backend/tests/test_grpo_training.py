@@ -1851,6 +1851,18 @@ def test_blank_answers_are_reported_before_training():
     assert "2 of 3 rows have no answer in column 'messages'" in host.progress[-1]["error"]
 
 
+@pytest.mark.parametrize("role, text", [("from", "value"), ("role", "content")])
+def test_a_chat_column_picked_as_prompt_and_answer_gives_its_last_reply(role, text):
+    chats = [[{role: "user", text: "q"}, {role: "assistant", text: a}] for a in ("4", "5", "")]
+    rows = _dataset([{"chat": chat} for chat in chats])
+    host = _prepare_harness()
+    picked = _grpo(prompt_column = "chat", answer_column = "chat")
+    info, held = host._prepare_grpo_dataset(rows, picked, eval_dataset = rows)
+    assert list(info["dataset"]["answer"]) == list(held["answer"]) == ["4", "5", ""]
+    assert [prompt[-1]["content"] for prompt in info["dataset"]["prompt"]] == ["q"] * 3
+    assert "1 of 3 rows" in host.progress[0]["warning"] and "row 3: " in host.progress[0]["warning"]
+
+
 def _choice_rows(
     choices,
     answers,
