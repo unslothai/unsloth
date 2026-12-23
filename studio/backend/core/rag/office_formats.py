@@ -1362,8 +1362,9 @@ def _rtf_text(data: str) -> str:
     flush()
     # \uN gives astral characters as two surrogates; pair them, and replace any left alone.
     text = "".join(out).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
-    text = re.sub(r"( \| )+\n", "\n", text)
-    return re.sub(r"[ \t]+\n", "\n", text).strip()
+    # A run is tried from its first character only: one long run would take quadratic time.
+    text = re.sub(r"(?<! \| )(?: \| )+\n", "\n", text)
+    return re.sub(r"(?<![ \t])[ \t]+\n", "\n", text).strip()
 
 
 def _compound(path: str) -> CompoundFile:
