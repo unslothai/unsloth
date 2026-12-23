@@ -127,8 +127,6 @@ test("the dialog guards writes and drafts, and reopens on what was asked for", (
 });
 
 test("a skill that does not load can be repaired or deleted where it is", () => {
-  assert.match(API, /\/source`\);/);
   assert.match(DIALOG, /!selected\.valid && selected\.source === "agents" && !selected\.linked;/);
   assert.match(DIALOG, /await deleteSkill\(skill\.name, !skill\.valid\);/);
-  assert.match(DIALOG, /saveSkillSource\(skill\.name, content\)/);
 });

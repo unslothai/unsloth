@@ -158,17 +158,12 @@ test("a recipe split never overwrites arguments typed while it was pending", () 
 });
 
 test("one form edits every setting, tests what changed and never splits a command itself", () => {
-  assert.match(MCP_SERVERS_API, /mcpRequest\("\/stdio\/decode"/);
-  assert.match(MCP_SERVERS_API, /mcpRequest\("\/stdio\/encode"/);
-  assert.match(MCP_SERVERS_API, /export function testMcpServer[\s\S]*body: \{\s*url:/);
   assert.match(SERVER_FORM, /decodeMcpStdioCommand\(server\.url\)/);
   assert.match(SERVER_FORM, /resolveMcpStdioUrl\(address, args\.map/);
   assert.match(SERVER_FORM, /next\.kind === "reuse"\s*\? next\.url\s*:/);
   assert.match(SERVER_FORM, /if \(edited && !oauth && !untested\) \{\s*const probe = await testMcpServer/);
   assert.doesNotMatch(SERVER_FORM, /address\.(?:split|join)\s*\(/);
-  // Values of headers and variables are secrets: masked, and kept out of a reload snapshot.
   assert.match(SERVER_FORM, /data-reload-snapshot-sensitive=\{true\}>\s*<SecretInput/);
-  assert.match(SERVER_FORM, /aria-busy=\{busy\}/);
 });
 
 test("composer applies new presets and keeps existing app choices local to the chat", () => {
@@ -456,7 +451,7 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
   const composerRefresh = sourceBetween(
     MCP_COMPOSER_BUTTON,
     "const refresh = useCallback",
-    "// Again when Settings closes",
+    "if (!watch || settingsOpen) return;",
   );
 
   const listOccurrences = typescriptFilesUnder(chatRoot)

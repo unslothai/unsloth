@@ -309,7 +309,6 @@ def test_rate_limited_probe_does_not_report_a_bad_token(vault):
     asyncio.run(probe())
     problem = _listed("0123456789abcdef").probe_error
     assert "HTTP 429" in problem and "token" not in problem
-    # Only a refusal stops calls to tools already listed.
     assert mcp_client.probe_refusal("0123456789abcdef") is None
     vault.accept("good-token", otherwise = 401)
     assert "HTTP 401" in _test_connection(vault.url, WRONG).error

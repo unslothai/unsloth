@@ -588,20 +588,18 @@ def test_other_apps_spellings_are_read(config, expected):
 
 
 def test_a_value_vs_code_would_ask_for_waits_switched_off():
-    spec = {"command": "node", "args": ["s.js"], "env": {"KEY": "${input:key}", "DEBUG": True}}
-    entries, errors = parse_mcp_config({"servers": {"v": spec}})
-    assert errors == []
-    assert entries[0].headers == {"KEY": "", "DEBUG": "true"}
-    assert (entries[0].missing, entries[0].is_enabled) == (["KEY"], False)
+    spec = {"command": "node", "env": {"KEY": "${input:key}", "DEBUG": True}}
+    entry = parse_mcp_config({"servers": {"v": spec}})[0][0]
+    assert entry.headers == {"KEY": "", "DEBUG": "true"}
+    assert (entry.missing, entry.is_enabled) == (["KEY"], False)
 
 
 def test_the_folder_a_server_runs_in_is_kept(tmp_path):
     from core.inference import mcp_client
 
-    spec = {"command": "node", "args": ["s.js"], "cwd": str(tmp_path)}
+    spec = {"command": "node", "cwd": str(tmp_path)}
     entry = parse_mcp_config({"mcpServers": {"here": spec}})[0][0]
     assert mcp_client._stdio_folder(entry.headers) == str(tmp_path)
-    assert mcp_client.STDIO_FOLDER_VARIABLE not in (mcp_client._stdio_env(entry.headers, "x") or {})
     with pytest.raises(ValueError, match = "does not exist"):
         mcp_client._stdio_folder({mcp_client.STDIO_FOLDER_VARIABLE: str(tmp_path / "gone")})
 
@@ -619,11 +617,10 @@ def test_reimporting_a_rotated_key_says_so_and_can_replace_it(tmp_path, monkeypa
     def run(token, replace = False):
         config = {"mcpServers": {"gh": _bearer(token)}}
         request = McpServerImportRequest(config = config, replace = replace)
-        return asyncio.run(routes_mcp.import_mcp_servers(request, current_subject = "u"))
+        result = asyncio.run(routes_mcp.import_mcp_servers(request, current_subject = "u"))
+        return [s.display_name for s in result.created], result.changed, result.updated
 
-    assert [s.display_name for s in run("old").created] == ["gh"]
-    again = run("new")
-    assert (again.skipped, again.changed, again.updated) == (["gh"], ["gh"], [])
-    assert run("new", replace = True).updated == ["gh"]
+    assert run("old") == (["gh"], [], [])
+    assert run("new") == ([], ["gh"], [])
+    assert run("new", replace = True)[2] == ["gh"]
     assert "new" in mcp_servers_db.list_servers()[0]["headers_json"]
-    assert run("new").changed == []

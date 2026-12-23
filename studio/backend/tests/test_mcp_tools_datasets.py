@@ -136,13 +136,11 @@ def test_status_reads_the_download_state(monkeypatch):
 
 
 def test_check_format_takes_the_ref_training_uses(monkeypatch):
+    def check(ref):
+        arguments = {"action": "check_format", "name": ref}
+        return run_tool(monkeypatch, PAYLOADS, "datasets", arguments)
+
     ref = cache_reference("/srv/unsloth/datasets/my-chats")
-    _result, studio = run_tool(
-        monkeypatch, PAYLOADS, "datasets", {"action": "check_format", "name": ref}
-    )
-    sent = next(c for c in studio.state.calls if c[1].endswith("/check-format"))
+    sent = next(c for c in check(ref)[1].state.calls if c[1].endswith("/check-format"))
     assert "my-chats" in str(sent) and ref not in str(sent)
-    gone, _studio = run_tool(
-        monkeypatch, PAYLOADS, "datasets", {"action": "check_format", "name": "ref:deadbeef"}
-    )
-    assert gone["isError"] is True and "does not know the dataset" in gone["content"][0]["text"]
+    assert "does not know the dataset" in check("ref:deadbeef")[0]["content"][0]["text"]

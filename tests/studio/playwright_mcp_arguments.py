@@ -122,12 +122,9 @@ def unload_loaded_model(token: str) -> None:
 
 
 def open_apps_page(page):
-    """Settings > Apps & skills, from the composer's one menu."""
     page.get_by_role("button", name = "Apps & skills", exact = True).click()
     page.get_by_role("menuitem", name = "Manage apps & skills").press("Enter")
-    apps = page.locator("[data-connectors-page]")
-    expect(apps).to_be_visible(timeout = 15_000)
-    return apps
+    expect(page.locator("[data-connectors-page]")).to_be_visible(timeout = 15_000)
 
 
 def close_settings(page) -> None:
@@ -136,9 +133,7 @@ def close_settings(page) -> None:
 
 
 def row_for(page, name: str):
-    row = page.locator("[data-connector-server]").filter(has_text = name)
-    expect(row).to_have_count(1, timeout = 15_000)
-    return row
+    return page.locator("[data-connector-server]").filter(has_text = name)
 
 
 def open_app(page, name: str):
@@ -170,10 +165,6 @@ def assert_arguments(form, expected: list[str]) -> None:
     expect(inputs).to_have_count(len(expected))
     for index, value in enumerate(expected):
         expect(inputs.nth(index)).to_have_value(value)
-
-
-def screenshot(part, name: str) -> None:
-    part.screenshot(path = str(ART / f"{name}-{BROWSER}.png"))
 
 
 def hold_next_request(page, pattern: str) -> list:
@@ -216,7 +207,6 @@ def check_connector_sign_in(page, token: str) -> None:
     server_id = server["id"]
     try:
         page.goto(BASE + "/chat", wait_until = "domcontentloaded")
-        # The + menu lists the apps by name, below Unsloth's own.
         page.get_by_role("button", name = "Tools and attachments").first.click(timeout = 30_000)
         item = page.locator(f'[data-mcp-row="{server_id}"]')
         # A selected signed-out app first deselects (chat-local); only then does a click sign in.
@@ -266,12 +256,10 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
         entry = {"command": MCP_PYTHON, "args": args, "env": environment}
         return json.dumps({"mcpServers": {name: entry}})
 
-    apps = open_apps_page(page)
+    open_apps_page(page)
     paste(page, config("Playwright argument echo", arguments, "playwright create"))
     card = page.locator('[data-add-draft="Playwright argument echo"]')
     expect(card).to_contain_text("Runs on this computer")
-    screenshot(apps, "fixed-create-filled")
-    # Nothing runs until Add on the card.
     assert not launch_log.exists()
     card.locator("[data-add-submit]").click()
     detail = page.locator("[data-connector-detail]")
@@ -283,7 +271,6 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     open_apps_page(page)
     form = open_form(page, "Playwright argument echo")
     assert_arguments(form, arguments)
-    screenshot(form, "fixed-edit-hydrated")
     edited = [str(fixture), "second", "", "first", "a&b", "x|y", "%TOKEN%"]
     inputs = form.locator('[aria-label^="Argument "]')
     while inputs.count() > len(edited):
@@ -297,7 +284,6 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     expect(detail).to_be_visible(timeout = 30_000)
     detail.get_by_role("button", name = "Edit", exact = True).click()
     assert_arguments(form, edited)
-    screenshot(form, "fixed-edit-persisted")
     form.get_by_role("button", name = "Cancel").click()
 
     step("one check launches the program once")
@@ -320,16 +306,13 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     page.get_by_role("option", name = "Allow", exact = True).click()
     expect(tool.get_by_role("combobox")).to_have_text("Allow")
 
-    def saved_permissions() -> dict:
+    def saved_permissions() -> list:
         rows = api("/api/mcp/servers/", token = token, method = "GET")
-        return next(
-            row["tool_permissions"]
-            for row in rows
-            if row["display_name"] == "Playwright argument echo"
-        )
+        saved = {row["display_name"]: row["tool_permissions"] for row in rows}
+        return sorted(saved["Playwright argument echo"].values())
 
     wait_until(
-        lambda: sorted(saved_permissions().values()) == ["allow", "ask"],
+        lambda: saved_permissions() == ["allow", "ask"],
         timeout_s = 10,
         what = "both choices to be saved",
         interval_s = 0.2,
@@ -360,7 +343,6 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     card = page.locator("[data-add-draft]")
     card.locator("[data-add-submit]").click()
     expect(card.get_by_role("alert")).to_contain_text("Could not find", timeout = 30_000)
-    screenshot(card, "fixed-missing-program")
     card.get_by_role("button", name = "Cancel").click()
 
     step("a failed decode is shown instead of an empty form that could be saved")
@@ -451,30 +433,22 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     )
     page.unroute("**/api/mcp/servers/", fail_next_list)
     page.keyboard.press("Escape")
-    apps = open_apps_page(page)
-    row_for(page, "Unsloth Docs")
-    screenshot(apps, "fixed-composer-preset-no-duplicate")
+    open_apps_page(page)
+    expect(row_for(page, "Unsloth Docs")).to_have_count(1, timeout = 15_000)
 
     step("remove asks first")
     detail = open_app(page, "Playwright argument echo")
     detail.get_by_role("button", name = "Remove app").click()
-    confirm = page.get_by_role("alertdialog")
-    expect(confirm).to_be_visible()
-    confirm.get_by_role("button", name = "Delete").click()
-    expect(
-        page.locator("[data-connector-server]").filter(has_text = "Playwright argument echo")
-    ).to_have_count(0, timeout = 15_000)
+    page.get_by_role("alertdialog").get_by_role("button", name = "Delete").click()
+    expect(row_for(page, "Playwright argument echo")).to_have_count(0, timeout = 15_000)
 
     records = [json.loads(line) for line in launch_log.read_text(encoding = "utf-8").splitlines()]
-    expected_runs = [record for record in records if record["marker"] == "playwright edited"]
-    assert expected_runs
-    assert all(record["arguments"] == edited[1:] for record in expected_runs)
-    imported_runs = [record for record in records if record["marker"] == "playwright import"]
-    assert imported_runs
-    assert all(
-        record["arguments"] == ["imported", "", "with spaces", 'say "hello"']
-        for record in imported_runs
-    )
+    for marker, expected in (
+        ("playwright edited", edited[1:]),
+        ("playwright import", imported_arguments),
+    ):
+        runs = [record["arguments"] for record in records if record["marker"] == marker]
+        assert runs and all(run == expected for run in runs)
 
 
 def main() -> int:

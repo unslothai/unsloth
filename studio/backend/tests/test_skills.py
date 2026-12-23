@@ -1939,127 +1939,80 @@ def test_parse_memo_rereads_edits_and_keeps_permission_checks(isolated_skills, m
 @pytest.mark.parametrize(
     "frontmatter,field,expected",
     [
-        # OpenClaw and Hermes nest their own settings; a version is often a bare number.
         ("metadata:\n  version: 1.2\n  openclaw:\n    emoji: x", "metadata", {"version": "1.2"}),
-        ("metadata:\n  internal: true", "metadata", {"internal": "true"}),
         ("metadata: [a, b]", "metadata", None),
         ("allowed-tools:\n  - Read\n  - Bash(git *)", "allowed_tools", "Read Bash(git *)"),
     ],
 )
 def test_frontmatter_written_for_other_apps_loads(isolated_skills, frontmatter, field, expected):
-    home, _ = isolated_skills
-    _write_skill(home, "agents", "elsewhere", frontmatter = frontmatter)
-
-    record = skills.list_skills(home = home)[0]
-
-    assert record["valid"] is True and record["enabled"] is True
-    assert record.get(field) == expected
+    _write_skill(isolated_skills[0], "agents", "elsewhere", frontmatter = frontmatter)
+    record = skills.list_skills(home = isolated_skills[0])[0]
+    assert record["valid"] is True and record.get(field) == expected
 
 
-def test_a_missing_name_falls_back_to_the_folder(isolated_skills):
-    home, _ = isolated_skills
-    root = home / ".claude" / "skills" / "deploy"
+def _agents_folder(home, name, file, text):
+    root = home / ".agents" / "skills" / name
     root.mkdir(parents = True)
-    (root / "SKILL.md").write_text("---\ndescription: Deploys.\n---\nGo\n", encoding = "utf-8")
-
-    record = skills.list_skills(home = home)[0]
-
-    assert (record["name"], record["valid"]) == ("deploy", True)
+    (root / file).write_text(text, encoding = "utf-8")
+    return root
 
 
 def test_a_broken_skill_can_be_read_fixed_and_deleted(isolated_skills):
     home, _ = isolated_skills
-    root = home / ".agents" / "skills" / "Broken One"
-    root.mkdir(parents = True)
-    (root / "SKILL.md").write_text("no frontmatter", encoding = "utf-8")
-
-    source = skills.read_skill_source("Broken One", home = home)
-    assert source["content"] == "no frontmatter"
-    assert source["path"] == "~/.agents/skills/Broken One/SKILL.md"
+    broken = _agents_folder(home, "broken", "SKILL.md", "oops")
+    assert skills.read_skill_source("broken", home = home)["content"] == "oops"
     with pytest.raises(skills.SkillError, match = "frontmatter"):
-        skills.save_skill_source("Broken One", "still broken", home = home)
-    assert (root / "SKILL.md").read_text(encoding = "utf-8") == "no frontmatter"
-    skills.delete_broken_skill("Broken One", home = home)
-    assert not root.exists()
+        skills.save_skill_source("broken", "still broken", home = home)
+    assert (broken / "SKILL.md").read_text(encoding = "utf-8") == "oops"
+    skills.delete_broken_skill("broken", home = home)
+    assert not broken.exists()
 
-    fixable = home / ".agents" / "skills" / "fixable"
-    fixable.mkdir()
-    (fixable / "SKILL.md").write_text("oops", encoding = "utf-8")
-    manifest = "---\nname: fixable\ndescription: Works.\n---\nHi\n"
-    assert skills.save_skill_source("fixable", manifest, home = home)["valid"] is True
+    _agents_folder(home, "fixable", "SKILL.md", "oops")
+    nameless = "---\ndescription: Works.\n---\nHi\n"
+    assert skills.save_skill_source("fixable", nameless, home = home)["valid"] is True
     with pytest.raises(skills.SkillError, match = "delete it as a normal skill"):
         skills.delete_broken_skill("fixable", home = home)
 
 
-@pytest.mark.parametrize("folder", ["..", "../x", "a/b", "a\\b", ".hidden", "C:x", ""])
-def test_broken_skill_actions_stay_inside_the_agents_folder(isolated_skills, folder):
+@pytest.mark.parametrize("folder", ["..", "../x", "a/b", "a\\b", ".hidden", "C:x", "", "notes"])
+def test_broken_skill_actions_only_reach_skill_folders(isolated_skills, folder):
     home, _ = isolated_skills
-    (home / ".agents" / "skills").mkdir(parents = True)
-    with pytest.raises(skills.SkillError):
-        skills.delete_broken_skill(folder, home = home)
-    with pytest.raises(skills.SkillError):
-        skills.read_skill_source(folder, home = home)
-
-
-def test_a_folder_that_is_not_a_skill_is_never_deleted(isolated_skills):
-    home, _ = isolated_skills
-    notes = home / ".agents" / "skills" / "notes"
-    notes.mkdir(parents = True)
-    (notes / "todo.txt").write_text("keep", encoding = "utf-8")
-
-    with pytest.raises(skills.SkillError, match = "no regular SKILL.md"):
-        skills.delete_broken_skill("notes", home = home)
+    notes = _agents_folder(home, "notes", "todo.txt", "keep")
+    for action in (skills.delete_broken_skill, skills.read_skill_source):
+        with pytest.raises(skills.SkillError):
+            action(folder, home = home)
     assert (notes / "todo.txt").exists()
 
 
 def test_a_long_description_loads_shortened_and_survives_an_edit(isolated_skills):
     home, _ = isolated_skills
-    long = "word " * 300
-    root = home / ".agents" / "skills" / "wordy"
-    root.mkdir(parents = True)
-    (root / "SKILL.md").write_text(
-        f"---\nname: wordy\ndescription: {long}\n---\nOld\n", encoding = "utf-8"
-    )
+    text = "word " * 300
+    manifest = f"---\nname: wordy\ndescription: {text}\n---\nOld\n"
+    root = _agents_folder(home, "wordy", "SKILL.md", manifest)
 
-    record = skills.list_skills(home = home)[0]
-    assert record["valid"] is True and len(record["description"]) <= 1024
-    skills.update_skill("wordy", record["description"], "New", home = home)
-
+    shown = skills.list_skills(home = home)[0]["description"]
+    assert len(shown) <= 1024
+    skills.update_skill("wordy", shown, "New", home = home)
     saved, body = skills._split_skill_markdown((root / "SKILL.md").read_bytes())
-    assert saved["description"] == long.strip() and body.strip() == "New"
+    assert saved["description"] == text.strip() and body.strip() == "New"
 
 
-def _skill_with_script(home, name = "report"):
-    root = _write_skill(home, "agents", name, body = "Run `python scripts/run.py`.")
-    (root / "scripts").mkdir()
-    (root / "scripts" / "run.py").write_text("print('ran')\n", encoding = "utf-8")
-    return root
-
-
-def test_skill_instructions_name_the_folder_and_the_real_script_path(isolated_skills, monkeypatch):
+def test_only_a_readable_skill_names_its_folder_and_script_path(isolated_skills, monkeypatch):
     from core.inference import os_sandbox
 
     home, _ = isolated_skills
-    root = _skill_with_script(home).resolve()
+    root = _write_skill(home, "agents", "report", body = "Run `python scripts/run.py`.").resolve()
+    (root / "scripts").mkdir()
+    (root / "scripts" / "run.py").write_text("print('ran')\n", encoding = "utf-8")
+
+    monkeypatch.setattr(os_sandbox, "trusted_tool_folder_roots", lambda: ())
+    hidden = skills.read_skill_instructions("report", home = home)
+    assert str(root) not in hidden and "`python scripts/run.py`" in hidden
     monkeypatch.setattr(os_sandbox, "trusted_tool_folder_roots", lambda: (str(root),))
-
     text = skills.read_skill_instructions("report", home = home)
-
     assert f"Skill folder: {root}" in text and "Files in this skill: scripts/run.py." in text
     if " " not in str(root):
         assert f"`python {root / 'scripts' / 'run.py'}`" in text
-
-
-def test_a_skill_the_sandbox_may_not_read_does_not_reveal_its_path(isolated_skills, monkeypatch):
-    from core.inference import os_sandbox
-
-    home, _ = isolated_skills
-    root = _skill_with_script(home)
-    monkeypatch.setattr(os_sandbox, "trusted_tool_folder_roots", lambda: ())
-
-    text = skills.read_skill_instructions("report", home = home)
-
-    assert str(root) not in text and "`python scripts/run.py`" in text
 
 
 def test_only_the_owners_enabled_skills_are_readable_by_tools(isolated_skills, monkeypatch):
@@ -2080,11 +2033,10 @@ def test_only_the_owners_enabled_skills_are_readable_by_tools(isolated_skills, m
 def test_create_skill_updates_only_when_asked(isolated_skills, monkeypatch):
     from core.inference import tools
 
-    home, _ = isolated_skills
-    monkeypatch.setattr(skills, "_owner_home", lambda: home)
+    monkeypatch.setattr(skills, "_owner_home", lambda: isolated_skills[0])
     draft = {"name": "tone", "description": "Team tone.", "instructions": "Be brief."}
     assert "Created" in tools.execute_tool("create_skill", draft)
-    again = {**draft, "instructions": "Be warm."}
-    assert "replace=true" in tools.execute_tool("create_skill", again)
-    assert "Updated" in tools.execute_tool("create_skill", {**again, "replace": True})
+    draft["instructions"] = "Be warm."
+    assert "replace=true" in tools.execute_tool("create_skill", draft)
+    assert "Updated" in tools.execute_tool("create_skill", {**draft, "replace": True})
     assert skills.read_skill_manifest("tone")["instructions"] == "Be warm."

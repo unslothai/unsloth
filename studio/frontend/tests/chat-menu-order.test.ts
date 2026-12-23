@@ -247,11 +247,10 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
   // Restoring the draft must not empty the query before the picked row's onSelect reads it.
   assert.match(parts, /picked\.current = \(opened \? typed\.slice\(1\) : typed\)\.trim\(\);\s*flushSync/);
   assert.match(parts, /\? \(picked\.current \?\? \(viaAt \? untriggered : typed\)\.trim\(\)\)/);
-  // An @ opens the panel only at a word start at the end of the text, a / only as the first character; deleting it closes the panel.
+  // An @ opens the panel only at a word start, a / only as the first character; deleting it closes the panel.
   assert.match(parts, /if \(inputType !== "insertText" \|\| \(data !== "@" && data !== "\/"\) \|\| isComposing\) return;/);
   assert.match(parts, /if \(before && \(data === "\/" \|\| !\/\\s\$\/\.test\(before\)\)\) return;/);
   assert.match(parts, /if \(atGone\) onCloseRef\.current\(\);/);
-  // A command typed whole is run by the composer, not picked as a row.
   assert.match(parts, /if \(COMMAND\.test\(textRef\.current\)\) return onCloseRef\.current\(\);/);
   // On the document, checked against the current node: dictation remounts the textarea.
   assert.match(parts, /document\.addEventListener\("input", onInput, true\);/);
@@ -329,7 +328,6 @@ test("a + menu still on the v2 default order moves to the panel's; a reordered o
 
 test("a + menu still on the layout 4 order moves Create image above Deep research; a reordered one stays", async () => {
   const { migrateV4Order } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
-  // "skills" had a row of its own then; it is part of "mcp" now.
   const v4Order = [
     "heading:add", "addFiles", "library", "projects",
     "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp", "deepResearch", "computerUse",

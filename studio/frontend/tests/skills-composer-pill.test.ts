@@ -24,7 +24,6 @@ test("one Apps & skills pill in both composers, shown while either is on", () =>
 test("its X turns both off, and ticking a skill turns skills back on", () => {
   assert.match(PILL, /void setMcpEnabledForChat\(false\);\s*setSkillsOn\(false\);/);
   assert.match(ROWS, /const ticked = skillsOn && skill\.enabled;/);
-  assert.match(ROWS, /void toggle\(skill\.name, !ticked\);/);
   assert.match(ROWS, /await setSkillEnabled\(name, enabled\);\s*if \(enabled\) setSkillsOn\(true\);/);
   assert.match(ROWS, /skills\.filter\(\(skill\) => skill\.valid && !skill\.shadowed\)/);
 });

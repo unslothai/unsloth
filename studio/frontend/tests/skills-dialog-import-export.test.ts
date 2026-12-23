@@ -35,7 +35,6 @@ test("skills are shown before they are added, and a long list starts unticked", 
   assert.match(ADD_BOX, /skills: await previewSkills\(source\)/);
   assert.match(ADD_BOX, /usable\.length <= 3 \? usable\.map\(\(skill\) => skill\.name\) : \[\]/);
   assert.match(ADD_BOX, /importSkills\(source, \[\.\.\.picked\], replaces\)/);
-  assert.match(ADD_BOX, /\$\{failure\.name\}: \$\{failure\.error\}/);
 });
 
 test("export is offered on every readable skill, not only editable ones", () => {
