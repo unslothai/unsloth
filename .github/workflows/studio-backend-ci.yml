@@ -111,6 +111,7 @@ on:
       - 'unsloth_cli/**'
       - '!unsloth_cli/tests/**'
       - 'scripts/ci_lock_untriggered_paths.py'
+      - '.github/scripts/backend_ci_plan.py'
       - '.github/scripts/retry-with-apt-lock.sh'
       - '.github/actions/**'
       - '.github/workflows/studio-backend-ci.yml'
@@ -225,8 +226,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      - name: What this pull request can change
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          SHARD: ${{ matrix.shard }}
+        run: python3 .github/scripts/backend_ci_plan.py "$EVENT" "$SHARD" | tee -a "$GITHUB_OUTPUT"
+
+      - if: steps.plan.outputs.skip != 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '${{ matrix.python }}'
 
@@ -239,7 +249,10 @@ jobs:
         env:
           RETRY_ATTEMPTS: '2'
           RETRY_ATTEMPT_TIMEOUT: '300'
+          SKIP: ${{ steps.plan.outputs.skip }}
         run: |
+          # No `if:`: the step that waits for this one cannot have one (GitHub rejects it).
+          if [ "$SKIP" = true ]; then exit 0; fi
           bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
             'apt-get install -y --no-install-recommends bubblewrap || { apt-get update && apt-get install -y --no-install-recommends bubblewrap; }'
           # Ubuntu 24.04 restricts user namespaces; load the bwrap AppArmor profile instead.
@@ -257,6 +270,7 @@ jobs:
           fi
 
       - name: Install backend test dependencies (CPU only)
+        if: steps.plan.outputs.skip != 'true'
         env:
           # uv installs exactly what pip installed here (same packages and versions, checked by
           # comparing pip freeze): unsafe-best-match picks across both indexes the way pip's
@@ -297,12 +311,14 @@ jobs:
         wait: bubblewrap
 
       - name: Take read permission from every file whose change does not start this workflow
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.plan.outputs.skip != 'true'
         # Permission denied in a test below: list the file above, or name the test in studio-cross-tests-ci.yml.
         run: python scripts/ci_lock_untriggered_paths.py .github/workflows/studio-backend-ci.yml
 
       - name: Backend tests
-        if: matrix.scope == 'full'
+        if: matrix.scope == 'full' && !steps.plan.outputs.skip && !steps.plan.outputs.narrow
+        env:
+          UNSLOTH_BACKEND_READS: ${{ github.event_name == 'schedule' && '1' || '' }}
         working-directory: studio/backend
         # The one deselection needs a live llama.cpp process. The GPU-selection, KV-cache and
         # CUDA-util tests mock torch.cuda and the device probe, so they run here on CPU torch.
@@ -378,8 +394,23 @@ jobs:
             --ignore=tests/test_training_optimizer_options.py \
             -k 'not llama_cpp_load_progress_live'
 
+      - name: Backend tests that read what this pull request changes
+        # Mirrors "Backend tests"; tests/studio/test_backend_ci_plan.py checks they match.
+        if: matrix.scope == 'full' && steps.plan.outputs.narrow
+        working-directory: studio/backend
+        env:
+          TESTS: ${{ steps.plan.outputs.tests }}
+          SERIAL: ${{ steps.plan.outputs.serial }}
+        run: |
+          timeout --signal=INT --kill-after=60 1800 \
+          python -m pytest $TESTS -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            -k 'not llama_cpp_load_progress_live'
+          if [ -n "$SERIAL" ]; then
+            python -m pytest -q --tb=short --timeout=330 $SERIAL
+          fi
+
       - name: Backend tests that cannot share a worker
-        if: matrix.scope == 'full' && matrix.shard == 'a-f'
+        if: matrix.scope == 'full' && matrix.shard == 'a-f' && !steps.plan.outputs.narrow
         working-directory: studio/backend
         # Relative timing tests run serially in one process.
         run: |
@@ -406,13 +437,13 @@ jobs:
         # studio/backend/hub/tests is a separate root with its own conftest, so no shard selection
         # above (all rooted at tests/) collects it. Own process: its conftest falls back to stubs
         # only for packages that cannot be imported, and must not share a session with tests/.
-        if: matrix.scope == 'full' && matrix.shard == 'rest'
+        if: matrix.scope == 'full' && matrix.shard == 'rest' && !steps.plan.outputs.skip
         working-directory: studio/backend
         run: |
           python -m pytest hub/tests -q -rs --tb=short --timeout=330
 
       - name: Pre-3.12 branches, on the newest interpreter that takes them
-        if: matrix.scope == 'floor-spot-check'
+        if: matrix.scope == 'floor-spot-check' && !steps.plan.outputs.skip
         working-directory: studio/backend
         run: |
           python -m pytest -q --tb=short --timeout=330 \

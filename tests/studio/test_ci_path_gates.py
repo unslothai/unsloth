@@ -54,7 +54,9 @@ def test_the_job_locks_what_does_not_trigger_it_before_its_first_test(name):
     ), "locked before the install"
     step = _doc(name)["jobs"][GATED[name]]["steps"][at]
     # Only there: a test that skips on an unreadable file still runs on main and in the nightly run.
-    assert step["if"] == "github.event_name == 'pull_request'" and "continue-on-error" not in step
+    # The backend shards also stop early for what .github/scripts/backend_ci_plan.py rules out.
+    condition = step["if"].removesuffix(" && steps.plan.outputs.skip != 'true'")
+    assert condition == "github.event_name == 'pull_request'" and "continue-on-error" not in step
 
 
 @pytest.mark.parametrize("name", sorted(GATED))

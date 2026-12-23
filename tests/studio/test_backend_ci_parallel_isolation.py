@@ -421,7 +421,8 @@ def test_the_command_scan_sees_the_parallel_run_and_the_serial_steps():
         f"to those, and a scan that matched none of them would pass on nothing."
     )
     backend = [command for command in parallel if _over_the_backend(command)]
-    assert len(backend_steps) == 2, backend_steps
+    # Two in studio-cross-tests-ci.yml, and the narrowed run of a shard.
+    assert len(backend_steps) == 3, backend_steps
     assert len(backend) == 5, (
         f"expected the five backend shards, got {backend}. Same reason: the backend "
         f"isolation checks apply to those."
