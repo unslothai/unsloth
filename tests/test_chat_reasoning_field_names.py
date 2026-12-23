@@ -6,7 +6,7 @@ import copy
 import pytest
 
 pytest.importorskip("transformers")
-from test_gemma4_string_tool_arguments import _template, _tokenizer, fixed  # noqa: E402, F401
+from tests.test_gemma4_string_tool_arguments import _template, _tokenizer, fixed  # noqa: E402, F401
 
 FIELDS = ("reasoning_content", "thinking", "reasoning")
 NATIVE = {
