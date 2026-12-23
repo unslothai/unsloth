@@ -33,6 +33,7 @@ class ModelKeeper:
         self.pick_wanted = False
         self.pick_blocked = False
         self.pick_task: Optional[asyncio.Task] = None
+        self.pick_load: Optional[tuple[str, threading.Event]] = None
 
     def internal_request(self, path: str) -> Any:
         from core.scheduled_tasks.scheduler import in_process_request
@@ -172,14 +173,18 @@ class ModelKeeper:
 
     async def pick(self) -> None:
         configured = self.claw.config.get("model")
-        if (
-            not configured
-            or is_connection(configured)
-            or await asyncio.to_thread(self.turn_model) is not None
-        ):
+        if not configured or is_connection(configured):
             self.picked = None
             return
-        self.picked = configured
+        served = await asyncio.to_thread(self.turn_model) is not None
+        if self.claw.config.get("model") != configured:
+            return
+        # In one step with the new pick, or the loop would start the cancelled load again.
+        if self.pick_load and self.pick_load[0] != configured:
+            self.pick_load[1].set()
+        self.picked = None if served else configured
+        if served:
+            return
         self.claw.emit("model", model_state = "loading")
         self._load_pick()
 
@@ -192,11 +197,20 @@ class ModelKeeper:
         while self.picked and claw.running and claw.lane.turn_active and not self.pick_wanted:
             await asyncio.sleep(0.5)
         while claw.running and (model := self.picked):
+            cancel = threading.Event()
+            self.pick_load = (model, cancel)
             try:
-                ok, detail = await self.load_model(model)
+                ok, detail = await self.load_model(model, cancel)
             except Exception as exc:
                 ok, detail = False, str(exc)[:400]
-            if self.picked != model:
+            finally:
+                self.pick_load = None
+            if self.picked != model or cancel.is_set():
+                if not self.picked:
+                    # The model chosen meanwhile still counted as loaded; this load may have replaced it.
+                    await self.pick()
+                if not self.picked:
+                    claw.emit("model", model_state = "ready")
                 continue
             if ok is None:
                 await self._wait_for_generations(model)
@@ -205,7 +219,8 @@ class ModelKeeper:
                 await self._pick_failed(model, detail)
             else:
                 await claw.studio.clear("model")
-            self.picked = None
+            if self.picked == model:
+                self.picked = None
             claw.emit("model", model_state = "ready" if ok else "none")
         self.pick_wanted = False
 
@@ -230,6 +245,8 @@ class ModelKeeper:
         claw = self.claw
         logger.warning("claw: %s did not load: %s", model, detail)
         state = await self.model_state()
+        if claw.config.get("model") != model:
+            return
         text = f"Couldn't load {model_label(model)}: {(detail or 'no reason given').strip().rstrip('.')}."
         if state.get("model"):
             variant = state.get("variant")
@@ -352,7 +369,11 @@ class ModelKeeper:
             end_in_process_request(request.scope, answered = restored)
         return True, ""
 
-    async def load_model(self, model: str) -> tuple[Optional[bool], str]:
+    async def load_model(
+        self,
+        model: str,
+        cancel: Optional[threading.Event] = None,
+    ) -> tuple[Optional[bool], str]:
         """None instead of False: refused only because replies are running, so it can load later."""
         from fastapi import HTTPException
 
@@ -374,6 +395,7 @@ class ModelKeeper:
                 self.internal_request("/api/inference/load"),
                 self.claw.owner_subject,
                 user_initiated = True,
+                impl_kwargs = {"load_cancel_event": cancel} if cancel else None,
             )
         except GpuBusyForAnotherAccountError:
             return None, _error_text(gpu_busy_error().detail)
