@@ -9,7 +9,8 @@ from pathlib import Path
 def use_own_studio_package() -> bool:
     """Bind `studio` to the checkout unless a regular package provides it.
 
-    `update --local` leaves node_modules in site-packages/studio, which Python finds before the editable install.
+    An `update --local` from before #25350 left a bare site-packages/studio, which Python finds before the
+    editable install. The command must start for the installer to remove it.
     """
     if "studio" in sys.modules:
         return False
