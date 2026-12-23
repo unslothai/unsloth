@@ -61,6 +61,8 @@ def _queue_run(
     monkeypatch.setattr(D, "get_diffusion_backend", lambda: engine)
     monkeypatch.setattr(engine_router, "get_active_diffusion_engine", lambda: engine)
     monkeypatch.setattr(inference_routes, "_image_queue", None)
+    # nobody else from the tests before this one
+    monkeypatch.setattr(inference_routes, "_image_accounts_seen", {})
     calls, at_once = [], []
     started, release = threading.Event(), threading.Event()
     generate = engine.generate
