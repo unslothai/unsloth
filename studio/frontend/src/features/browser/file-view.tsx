@@ -4,6 +4,7 @@
 import { authFetch } from "@/features/auth";
 import { embedSandboxImages, sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import { CodeSourceView } from "@/components/code-source-view";
+import { DiffView } from "@/components/diff-view";
 import { DocumentView, MAX_DOCUMENT_PREVIEW_BYTES, documentKind } from "@/components/file-viewer";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { Spinner } from "@/components/ui/spinner";
@@ -133,7 +134,7 @@ function TextFile({
   }, [text, name, kind]);
   if (text === null) return <Spinner className="m-auto size-6" />;
   const changes = Boolean(diff) && view.mode === "changes";
-  const diffView = changes ? <DiffView diff={diff ?? ""} scale={scale} wrap={view.wrap} /> : null;
+  const diffView = changes ? <DiffPane diff={diff ?? ""} source={text} name={name} scale={scale} wrap={view.wrap} /> : null;
   const preview = truncateAttachmentPreviewText(text);
   const source = (kind === "html" || kind === "react" || kind === "markdown") && view.mode === "source";
   const sourceView = language ? (
@@ -216,10 +217,10 @@ function TextFile({
   return sourceView;
 }
 
-function DiffView({ diff, scale, wrap }: { diff: string; scale: number; wrap: boolean }) {
+function DiffPane({ diff, source, name, scale, wrap }: { diff: string; source?: string; name: string; scale: number; wrap: boolean }) {
   return (
     <div className={cn("size-full overflow-auto", wrap && WRAP_CLASS)} style={{ zoom: scale }}>
-      <CodeSourceView code={diff} language="diff" className="px-5 py-4" />
+      <DiffView diff={diff} source={source} name={name} wrap={wrap} />
     </div>
   );
 }
@@ -261,7 +262,7 @@ export function FileView({
   );
 
   if (diff && view.mode === "changes" && (docKind || media)) {
-    return <DiffView diff={diff} scale={scale} wrap={view.wrap} />;
+    return <DiffPane diff={diff} name={name} scale={scale} wrap={view.wrap} />;
   }
   if (docKind) {
     if (blob.size > MAX_DOCUMENT_PREVIEW_BYTES) return <Unavailable message={t("library.preview.cannotPreview")} />;

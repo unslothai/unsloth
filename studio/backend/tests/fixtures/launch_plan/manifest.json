@@ -1,5 +1,9 @@
 {
  "files": {
+  "unsloth__Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-IQ2_XXS.gguf": {
+   "header_bytes": 2460128,
+   "size": 8486237632
+  },
   "unsloth__Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-Q4_K_XL.gguf": {
    "header_bytes": 2460160,
    "size": 17629760736
@@ -207,6 +211,13 @@
    "revision": "c099eb48e663fd284577b04978a94ffccb261841",
    "weights": [
     "unsloth__gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"
+   ]
+  },
+  "inkling2_mini_iq2xxs": {
+   "repo": "unsloth/Inkling-2-Mini-GGUF",
+   "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
+   "weights": [
+    "unsloth__Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-IQ2_XXS.gguf"
    ]
   },
   "inkling2_mini_q4kxl": {

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import http.client
+import importlib.metadata
 import json
 import logging
 import os
@@ -631,6 +632,24 @@ def xformers_torch_requirement_unmet() -> tuple[str, str, str] | None:
         if not requirement.specifier.contains(installed, prereleases = True):
             return xformers_version, str(requirement.specifier), torch_version
     return None
+
+
+def xformers_requires_mslk() -> bool:
+    """Whether the installed xFormers declares mslk, which PyPI's empty 0.0.0 or --no-deps omits."""
+    try:
+        declared = importlib.metadata.requires("xformers") or []
+    except Exception:
+        return False
+    for line in declared:
+        requirement, _, marker = line.partition(";")
+        if "extra" in marker:
+            continue
+        head = requirement.strip()
+        for stop in "<>=!~[( ":
+            head = head.split(stop, 1)[0]
+        if head.lower() == "mslk":
+            return True
+    return False
 
 
 def join_wheel_url(base: str, path: str) -> str:
