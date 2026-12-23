@@ -24,6 +24,7 @@ from hub.services.models.move_storage import (
     _copy_dir_rebasing_symlinks,
     _identity,
     _is_dir_if_present,
+    _is_reparse_link,
     _raise_walk_error,
     _rebased_symlink_target,
     copy_checked,
@@ -175,7 +176,7 @@ def _stage_hf_repo_blocking(
     dst_parent: Path,
     work: Path | None = None,
 ) -> tuple[Path, Path, Path, list[tuple[Path, tuple[int, int]]]]:
-    if not src_repo.exists() and not src_repo.is_symlink():
+    if not src_repo.exists() and not _is_reparse_link(src_repo):
         raise HTTPException(status_code = 404, detail = "Model not found on device")
     if not src_repo.is_dir():
         raise HTTPException(status_code = 400, detail = "Hugging Face model path is not a directory")
@@ -200,10 +201,10 @@ def _stage_hf_repo_blocking(
             directory_metadata.append((src_blobs, dst_blobs))
             for entry in src_blobs.iterdir():
                 dst_blob = dst_blobs / entry.name
-                if entry.is_dir() and not entry.is_symlink():
+                if entry.is_dir() and not _is_reparse_link(entry):
                     shutil.copytree(entry, dst_blob, symlinks = True)
                     continue
-                if entry.is_symlink():
+                if _is_reparse_link(entry):
                     try:
                         target = entry.resolve(strict = True)
                         st = os.stat(target)
@@ -236,12 +237,16 @@ def _stage_hf_repo_blocking(
                 dst_root = dst_snapshots / rel_root
                 dst_root.mkdir(parents = True, exist_ok = True)
                 directory_metadata.append((root_path, dst_root))
+                next_dirs: list[str] = []
                 for dname in dirs:
                     src_sub = root_path / dname
-                    if src_sub.is_symlink():
+                    if _is_reparse_link(src_sub):
                         link = dst_root / dname
                         rebased, _ = _rebased_symlink_target(src_sub, src_repo_real, link, staging)
                         os.symlink(rebased, link, target_is_directory = True)
+                    else:
+                        next_dirs.append(dname)
+                dirs[:] = next_dirs
                 for fname in files:
                     src_file = root_path / fname
                     dst_file = dst_root / fname
@@ -281,7 +286,7 @@ def _stage_hf_repo_blocking(
             if entry.name in ("blobs", "snapshots"):
                 continue
             dst_entry = staging / entry.name
-            if entry.is_symlink():
+            if _is_reparse_link(entry):
                 rebased_target, resolved = _rebased_symlink_target(
                     entry, src_repo_real, dst_entry, staging
                 )

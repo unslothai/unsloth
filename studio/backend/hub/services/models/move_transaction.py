@@ -133,7 +133,7 @@ class MoveTransaction:
                 rename_unused(src, entry.backup)
             elif os.path.lexists(src):
                 # A successful hard link leaves both names until the full set exists.
-                if src.is_symlink() or not src.samefile(dst):
+                if storage._is_reparse_link(src) or not src.samefile(dst):
                     raise FileExistsError("The original path was replaced during the move")
                 src.unlink()
             if self.leave_symlink:
