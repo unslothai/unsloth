@@ -193,6 +193,7 @@ export interface McpPasteServer {
   oauth_resource: string | null;
   disabled_tools: string[];
   allowed_tools: string[] | null;
+  turned_off: boolean;
   exists: boolean;
 }
 

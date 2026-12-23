@@ -85,7 +85,7 @@ export default function ConnectAppCard({ name, reason, config, entryId }: {
             onAdded={(server) => {
               setAdded((current) => [...current, server.display_name]);
               setDrafts((current) => (current ?? []).filter((other) => other !== draft));
-              useChatRuntimeStore.getState().includeMcpServer(server.id);
+              if (server.is_enabled) useChatRuntimeStore.getState().includeMcpServer(server.id);
               broadcastMcpServerChange();
             }}
             onSignIn={(ready) => openAppsPage({ draft: ready, chatEpoch: useChatRuntimeStore.getState().mcpChatEpoch })}

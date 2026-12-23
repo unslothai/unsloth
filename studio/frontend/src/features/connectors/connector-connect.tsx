@@ -41,6 +41,7 @@ export interface ConnectValues {
   clientId: string;
   clientSecret: string;
   slackPermissions?: SlackPermission[];
+  isEnabled?: boolean;
   disabledTools?: string[];
   allowedTools?: string[] | null;
   oauthScopes?: string[] | null;

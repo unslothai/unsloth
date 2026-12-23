@@ -69,7 +69,7 @@ export function DraftCard({ draft, only, suggested, onAdded, onSignIn, onDismiss
       };
       const sent = Object.keys(headers).length ? headers : undefined;
       let toolCount: number | null = null;
-      if (!untested) {
+      if (!untested && !draft.turned_off) {
         const probe = await testMcpServer({ url: draft.url, headers: sent });
         if (!probe.ok) {
           if (probe.offers_sign_in) setWants("sign-in");
@@ -91,6 +91,7 @@ export function DraftCard({ draft, only, suggested, onAdded, onSignIn, onDismiss
           : await createMcpServer({
               displayName: name.trim() || draft.name, url: draft.url, headers: sent,
               disabledTools: draft.disabled_tools, allowedTools: draft.allowed_tools,
+              isEnabled: !draft.turned_off,
             }),
         toolCount,
       );
@@ -103,7 +104,7 @@ export function DraftCard({ draft, only, suggested, onAdded, onSignIn, onDismiss
 
   const started = useRef(false);
   useEffect(() => {
-    if (started.current || suggested || !only || draft.local || draft.use_oauth || draft.missing.length || draft.exists) return;
+    if (started.current || suggested || !only || draft.local || draft.turned_off || draft.use_oauth || draft.missing.length || draft.exists) return;
     started.current = true;
     void add();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the card appears

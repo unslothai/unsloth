@@ -121,6 +121,8 @@ class ParsedMcpEntry:
     headers: Optional[dict[str, str]]
     is_stdio: bool
     is_enabled: bool = True
+    # The config itself says off; is_enabled is also False while a value is missing.
+    turned_off: bool = False
     use_oauth: bool = False
     client_id: Optional[str] = None
     requires_secret: bool = False
@@ -217,9 +219,9 @@ def _parse_entry(
     is_enabled, error = _enabled_from_spec(label, spec)
     if error:
         return None, error
+    filters = {"turned_off": not is_enabled, **({"missing": missing} if missing else {})}
     is_enabled = is_enabled and not missing
 
-    filters = {"missing": missing} if missing else {}
     for key in ("enabled_tools", "disabled_tools"):
         names = spec.get(key)
         if names is not None:

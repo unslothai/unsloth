@@ -303,7 +303,7 @@ export function ConnectorsPage() {
   const [connectError, setConnectError] = useState<string | null>(null);
   const [draft, setDraft] = useState<{
     name: string; url: string; clientId: string;
-    extras: Pick<ConnectValues, "headers" | "disabledTools" | "allowedTools" | "oauthScopes" | "oauthResource">;
+    extras: Pick<ConnectValues, "headers" | "isEnabled" | "disabledTools" | "allowedTools" | "oauthScopes" | "oauthResource">;
   } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<McpServerConfig | null>(null);
   const [pendingClear, setPendingClear] = useState<{ server: McpServerConfig | null } | null>(null);
@@ -927,7 +927,7 @@ export function ConnectorsPage() {
   function signInTo(draft: McpPasteServer) {
     const next: View = { kind: "connect", entryId: null };
     const extras = {
-      headers: draft.headers,
+      headers: draft.headers, isEnabled: !draft.turned_off,
       disabledTools: draft.disabled_tools, allowedTools: draft.allowed_tools,
       oauthScopes: draft.oauth_scopes, oauthResource: draft.oauth_resource,
     };
@@ -1035,6 +1035,7 @@ export function ConnectorsPage() {
       oauthFlow: auth === "oauth" ? ("web" as const) : null,
       connectorId: entry?.id ?? null,
       slackPermissions: values.slackPermissions,
+      isEnabled: values.isEnabled,
       disabledTools: values.disabledTools,
       allowedTools: values.allowedTools,
       oauthScopes: values.oauthScopes,
@@ -1471,10 +1472,10 @@ export function ConnectorsPage() {
           void addMcpServersToChat([server.id], chatEpoch);
           broadcastMcpServerChange();
           if (toolCount !== null) recordProbe(server.id, newProbe(true, toolCount));
-          toast.success(`${server.display_name} · ${t("settings.connectors.connected")}`);
+          if (server.is_enabled) toast.success(`${server.display_name} · ${t("settings.connectors.connected")}`);
           if (last) {
             setAddMode(null);
-            openServer(server);
+            if (server.is_enabled) openServer(server);
           }
           if (toolCount !== null) void check(server, { quiet: true });
         }}
