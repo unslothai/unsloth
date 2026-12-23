@@ -213,7 +213,8 @@ def test_the_guard_prices_a_streamed_conditioner_at_the_streamed_set_floor(monke
 
 
 def test_the_vram_tier_admits_only_cards_that_render_the_default_request(monkeypatch):
-    """The picker's tier covers the guard's floor for the default request; it keeps the old charge, so 12 GB keeps GGUF."""
+    """The picker's tier covers the guard's floor for the default request; it keeps the old charge, so 12 GB
+    cards are not in it (NVIDIA ones have their own row, test_h3_12gb_picker_row.py)."""
     monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", raising = False)
     monkeypatch.delenv("UNSLOTH_H3_TE_STREAM", raising = False)
     from core.inference.video_families import detect_video_family

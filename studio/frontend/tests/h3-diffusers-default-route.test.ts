@@ -94,6 +94,42 @@ test("GGUF stays the fallback when RAM, VRAM or streaming cannot fit", () => {
   }
 });
 
+test("a 12 GB card takes the INT8 row once the backend reports its tier, unless the GGUF is already there", () => {
+  const budget = {
+    ...HOSTS.card12,
+    systemRamGb: 54,
+    quantisedStreaming: true,
+    extraOffloadFitTiers: {
+      "minimaxai/minimax-h3": [
+        { gpuGb: 14, systemRamGb: 38, requiresQuantisedStreaming: true },
+        { gpuGb: 11.5, systemRamGb: 38, requiresQuantisedStreaming: true },
+      ],
+    },
+  };
+  for (const gpuGb of [12, 11.99, 11.94]) {
+    assert.equal(
+      pickDefaultArtifact(h3, { ...budget, gpuGb, isDownloaded: notDownloaded })
+        .format,
+      "bf16",
+      String(gpuGb),
+    );
+  }
+  assert.equal(curatedArtifactFitsDevice(H3, VIDEO_CATALOG, budget), true);
+  const hasGguf = (id: string) => id === "unsloth/MiniMax-H3-GGUF";
+  for (const other of [
+    { isDownloaded: hasGguf },
+    { isDownloaded: notDownloaded, systemRamGb: 28 },
+    { isDownloaded: notDownloaded, gpuGb: 8 },
+    { isDownloaded: notDownloaded, quantisedStreaming: false },
+  ]) {
+    assert.equal(
+      pickDefaultArtifact(h3, { ...budget, ...other }).format,
+      "gguf",
+      JSON.stringify(other),
+    );
+  }
+});
+
 test("backend tiers only widen: a host the catalog admits stays admitted with none reported", () => {
   const g4 = { ...HOSTS.g4, quantisedStreaming: true };
   assert.equal(curatedArtifactFitsDevice(H3, VIDEO_CATALOG, g4), true);
