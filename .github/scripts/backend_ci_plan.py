@@ -61,6 +61,7 @@ LOADED_BY_THE_BACKEND = frozenset(
         "parallel_auto",
         "parallel_capabilities",
         "parallel_env",
+        "torch_native_fallback",
     )
 )
 
