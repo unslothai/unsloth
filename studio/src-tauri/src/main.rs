@@ -52,6 +52,7 @@ mod native_file_dialogs;
 mod native_intents;
 mod native_path_policy;
 mod native_vibrancy;
+mod nvidia_video_memory;
 mod preflight;
 mod process;
 mod process_identity;
@@ -2665,6 +2666,7 @@ fn main() {
     if gpu_setting == gpu_rendering::GpuRendering::Off {
         info!("GPU rendering: setting=off; WebView2 starts with --disable-gpu");
     }
+    let nvidia_launch = nvidia_video_memory::apply_at_launch(config_dir.as_deref());
     windows_job::initialize();
 
     extend_csp_with_hf_endpoints(&mut context);
@@ -2720,6 +2722,7 @@ fn main() {
         .manage(renderer_recovery::RendererRecovery::default())
         .manage(gpu_launch)
         .manage(spellcheck_launch)
+        .manage(nvidia_launch)
         .manage(native_file_dialogs::ChatImportRegistry::default())
         .manage(elevated_file_picker::ElevatedPickRegistry::default())
         .manage(native_file_dialogs::ChatImportBatchRegistry::default())
@@ -2862,6 +2865,8 @@ fn main() {
             relaunch_to_apply_gpu_rendering,
             spellcheck_language::get_spellcheck_language,
             spellcheck_language::set_spellcheck_language,
+            nvidia_video_memory::get_nvidia_video_memory,
+            nvidia_video_memory::set_nvidia_video_memory,
             desktop_port_setting::get_desktop_port,
             desktop_port_setting::set_desktop_port,
             renderer_ready,

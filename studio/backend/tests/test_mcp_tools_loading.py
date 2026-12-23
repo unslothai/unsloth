@@ -230,6 +230,28 @@ def test_progress_is_reported_while_the_load_runs(monkeypatch, fast_polls):
     assert result["structuredContent"]["loaded"] is True
 
 
+@pytest.mark.parametrize(
+    "reading,fraction,message",
+    [
+        ({"fraction": 0.25, "file": "mmproj-F16.gguf"}, 0.25, "Downloading mmproj-F16.gguf"),
+        ({"fraction": 0.0, "file": "mtp-Muse.gguf"}, 0.0, "Downloading mtp-Muse.gguf"),
+        ({"fraction": 0.5, "file": None}, 0.5, "Downloading the model"),
+    ],
+)
+def test_a_download_inside_the_load_is_not_called_loading_into_memory(
+    monkeypatch, fast_polls, reading, fraction, message
+):
+    routes = {
+        **PAYLOADS,
+        LOAD: slow(LOADED, 0.3),
+        ("GET", "/api/inference/load-progress"): {"phase": "downloading", **reading},
+    }
+    progress, result = call_with_progress(
+        monkeypatch, fake_studio(routes), "load_model", {"model": LLM}, "p1"
+    )
+    assert (progress[0]["progress"], progress[0]["message"]) == (fraction, message), result
+
+
 def test_download_progress_is_used_before_the_load_starts(monkeypatch, fast_polls):
     routes = {
         **PAYLOADS,

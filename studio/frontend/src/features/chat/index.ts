@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export type { RenderContextUsage } from "./components/context-usage-bar";
+export { attachmentFailure, firstFailedFile } from "./attachment-failure";
 export { validateChatSearch, type ChatSearch } from "./chat-search";
 export {
   BACKGROUND_TAIL_LINES,
@@ -377,7 +378,6 @@ export {
   forgetPromptQueues,
   isPromptQueueTakenOver,
   savePromptQueues,
-  takeClaimedPromptQueue,
 } from "./utils/prompt-queue-storage";
 export {
   PROMPT_QUEUE_DRAG_TYPE,
@@ -539,7 +539,6 @@ export {
   mcpToolFromProvenance,
 } from "./utils/mcp-tool-name";
 export {
-  PASTED_TEXT_PREVIEW_MAX_CHARS,
   attachmentContentText,
   attachmentsPastedText,
   createPastedTextFile,
@@ -549,13 +548,16 @@ export {
   pasteLongTextAsFile,
   plainPasteStillCounts,
   pastedTextContentBytes,
-  pastedTextContentPreview,
+  pastedTextContentBody,
+  pastedTextOpening,
+  pastedTextTitle,
   pastedTextOf,
-  pastedTextPreview,
   shouldAttachPastedText,
 } from "./utils/pasted-text";
+export { showPasteInBox } from "./utils/show-paste";
 export { insertAtCaret, pasteAsMarkdown, richPasteMarkdown } from "./utils/rich-paste";
 export { useBookmarkedTurnsStore } from "./stores/bookmarked-turns-store";
+export { annotationPlace } from "./utils/annotation-place";
 export {
   type DocumentAnnotation,
   type DocumentAnnotations,
