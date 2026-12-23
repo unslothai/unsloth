@@ -3496,7 +3496,6 @@ def test_a_remembered_fact_is_not_carried_without_its_change(opening, change, po
 
     assert items[-1] == said[-1]
     assert opening not in items or items.index(opening) < items.index(change)
-    # Again when this block is itself carried through a later reset.
     more = ["And why is the sea salty?", "Name three rivers.", "Is seven a prime?"]
     entry = [*items, *more]
     block = checkpoint._recap(entry, max_tokens = budget, max_items = 8, carried = len(items))

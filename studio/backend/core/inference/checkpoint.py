@@ -153,7 +153,6 @@ def _neutralise(text: str) -> str:
 
 
 def _subjects(text: str) -> list[str]:
-    """The words that can say what a request is about; pairs of characters where words have no spaces."""
     found: list[str] = []
     for word in _WORD.findall(text.casefold()):
         if _NO_SPACES.search(word):
@@ -164,8 +163,7 @@ def _subjects(text: str) -> list[str]:
 
 
 def _later_about(reserved: dict[int, str], later: dict[int, str]) -> dict[int, int]:
-    """For each reserved request the newest later one on its subject: "my boat is called X" alone is
-    wrong once the boat has a new name. ``later`` is newest first."""
+    """The newest later request on each reserved request's subject; ``later`` must be newest first."""
     subjects = {index: _subjects(text) for index, text in later.items()}
     about = {index: _subjects(text) for index, text in reserved.items()}
     uses = Counter(word for words in (*about.values(), *subjects.values()) for word in set(words))
@@ -313,7 +311,6 @@ def _pick(
     chosen = _walk(order)
 
     def _lacks(index: int, needed: list[int]) -> bool:
-        """The request is in without one it needs. One that can never fit is not waited for."""
         return _item(index)[0] in chosen and any(
             _takeable(i) and _item(i)[0] not in chosen for i in needed
         )
@@ -322,9 +319,7 @@ def _pick(
     if _lacks(unit[0], unit[1:]):
         order = _after(unit[0])
         chosen = _walk(order)
-    # Nor is a reserved request carried without the newest thing said about its subject.
     later = _later_about({i: entries[i][0] for i in unit}, {i: entries[i][0] for i in recent})
-    # A request only said again is no change to it.
     needs = {i: [newer] for i, newer in later.items() if entries[i][0] != entries[newer][0]}
     owed = [newer for i, (newer,) in needs.items() if _item(i)[0] in chosen]
     if all(_item(i)[0] in chosen for i in owed):
