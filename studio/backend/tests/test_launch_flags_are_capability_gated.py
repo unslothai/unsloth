@@ -534,8 +534,6 @@ def test_a_flood_before_readiness_keeps_the_startup_head():
 
 def test_the_offload_report_covers_metal_and_env_pinned_layers():
     src = inspect.getsource(LlamaCppBackend.load_model)
-    # A "0 layers on the GPU" count is kept only where a GPU was expected: a detected one or Metal, plus any
-    # other source the condition lists.
     tree = ast.parse(textwrap.dedent(src))
     reports = [
         node.test
