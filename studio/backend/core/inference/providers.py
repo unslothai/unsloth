@@ -4,6 +4,7 @@
 """Static registry of LLM providers, all OpenAI-compatible (/v1/chat/completions, Bearer auth, SSE)."""
 
 import ipaddress
+import json
 import os
 import re
 import threading
@@ -719,6 +720,26 @@ def provider_hosted_tools(provider_type: str | None) -> frozenset[str]:
 HOSTED_TOOL_NAMES: frozenset[str] = frozenset(
     name for info in PROVIDER_REGISTRY.values() for name in (info.get("hosted_tools") or ())
 )
+
+
+def is_server_builtin_call(tool_call: Any) -> bool:
+    """True for the card of a tool the provider ran itself; a user function of the same name has no marker."""
+    function = tool_call.get("function") if isinstance(tool_call, dict) else None
+    name = function.get("name") if isinstance(function, dict) else None
+    if not isinstance(name, str) or name.lower() not in HOSTED_TOOL_NAMES:
+        return False
+    args = function.get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except Exception:
+            return False
+    if not isinstance(args, dict):
+        return False
+    google = args.get("google")
+    return args.get("_server_tool") is True or (
+        isinstance(google, dict) and isinstance(google.get("native_part"), dict)
+    )
 
 
 # If a request names both sides the local tool wins. code_execution has no local
