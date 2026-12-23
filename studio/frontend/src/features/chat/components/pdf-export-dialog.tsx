@@ -19,7 +19,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePdfExportDialogStore } from "../stores/pdf-export-dialog-store";
 import {
   type PdfExportPrefs,
@@ -90,6 +90,7 @@ export function PdfExportDialog() {
   const [prefs, setPrefs] = useState<PdfExportPrefs>(saved);
   const [picked, setPicked] = useState<number[]>([]);
   const [anchor, setAnchor] = useState<number | null>(null);
+  const shiftHeld = useRef(false);
   const rows = useMemo(() => visiblePdfRows(allRows, prefs.thinking), [allRows, prefs.thinking]);
   const order = useMemo(() => rows.map((row) => row.index), [rows]);
 
@@ -180,17 +181,21 @@ export function PdfExportDialog() {
                   <li key={row.index}>
                     <label
                       className="flex cursor-pointer items-start gap-3 px-3.5 py-2"
-                      onClick={(event) => {
-                        // Handled here so shift is readable; the checkbox itself is display only.
-                        event.preventDefault();
-                        const on = !picked.includes(row.index);
-                        setPicked(
-                          togglePickedRange(picked, order, row.index, event.shiftKey ? anchor : null, on),
-                        );
-                        setAnchor(row.index);
-                      }}
+                      // The checkbox toggles itself (click or Space); these only note whether shift was held.
+                      onPointerDown={(event) => { shiftHeld.current = event.shiftKey; }}
+                      onKeyDown={(event) => { shiftHeld.current = event.shiftKey; }}
                     >
-                      <Checkbox className="mt-0.5" checked={picked.includes(row.index)} tabIndex={-1} />
+                      <Checkbox
+                        className="mt-0.5"
+                        checked={picked.includes(row.index)}
+                        onCheckedChange={(next) => {
+                          setPicked(
+                            togglePickedRange(picked, order, row.index, shiftHeld.current ? anchor : null, next === true),
+                          );
+                          shiftHeld.current = false;
+                          setAnchor(row.index);
+                        }}
+                      />
                       <span className="min-w-0 flex-1">
                         <span className="block text-ui-11 font-medium text-muted-foreground">
                           {ROLE_LABELS[row.role] ?? row.role}
