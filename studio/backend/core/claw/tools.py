@@ -297,14 +297,33 @@ def execute(name: str, arguments: dict) -> Optional[str]:
 
 
 def after_edit(arguments: Any, result: str) -> str:
-    if current() is None or not isinstance(arguments, dict) or not result.startswith("Edited "):
+    if current() is None or not isinstance(arguments, dict):
+        return result
+    missed = result.startswith("Error: ") and (
+        "was not found in" in result or "already exists" in result
+    )
+    if not missed and not result.startswith("Edited "):
         return result
     from core.claw import workspace
+
+    note = workspace.text_now if missed else workspace.edit_note
     try:
-        return result + workspace.edit_note(str(arguments.get("path") or ""))
+        return result + note(str(arguments.get("path") or ""))
     except Exception:
         logger.exception("claw: could not check the edited file's size")
         return result
+
+
+def after_search(arguments: Any, result: str) -> str:
+    """A search of this conversation that finds nothing goes on in the earlier ones. A model that
+    is only told "nothing" tells the owner that they never said it."""
+    if not result.startswith("No earlier turns of this conversation"):
+        return result
+    query = str((arguments if isinstance(arguments, dict) else {}).get("query") or "").strip()
+    found = execute("search_past_conversations", {"query": query}) if query else None
+    if not found or found.startswith("Error"):
+        return result
+    return f"Nothing in this conversation. {found}"
 
 
 def search_words(query: str) -> str:

@@ -26,6 +26,7 @@ PERSONA_FILES: tuple[tuple[str, int], ...] = (
 )
 MEMORY_FILE = "MEMORY.md"
 MEMORY_CAP = 8192
+TEXT_NOW_CAP = 2048
 HEARTBEAT_FILE = "HEARTBEAT.md"
 JOB_GOAL_CAP = 8192
 JOB_STATE_CAP = 8192
@@ -270,15 +271,29 @@ def _usage(name: str, size: int) -> str:
     return f" ({_kb(size)} of {_kb(cap)} used: merge or shorten old lines before adding more)"
 
 
-def edit_note(path: str) -> str:
+def _memory_file(path: str) -> str:
+    """The name of the memory file at ``path``, or nothing for any other file."""
     name = os.path.basename(str(path or "").strip())
-    cap = file_cap(name)
     root = workspace_dir()
-    if not cap or not root:
+    if not file_cap(name) or not root:
         return ""
     target = os.path.join(os.path.realpath(root), os.path.expanduser(str(path).strip()))
-    if os.path.realpath(target) != os.path.join(os.path.realpath(root), name):
+    return name if os.path.realpath(target) == os.path.join(os.path.realpath(root), name) else ""
+
+
+def text_now(path: str) -> str:
+    """What a memory file says, for an edit that did not match it: a model that is only told so
+    sends the same guess again and again, and the fact is never saved."""
+    name = _memory_file(path)
+    text = _read(name).encode("utf-8") if name else b""
+    return f"\n\n{name} says now:\n{_capped(name, text, TEXT_NOW_CAP)}" if text else ""
+
+
+def edit_note(path: str) -> str:
+    name = _memory_file(path)
+    if not name:
         return ""
+    cap = file_cap(name)
     size = len(_read(name).encode("utf-8"))
     if size > cap:
         return (

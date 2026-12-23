@@ -16292,23 +16292,23 @@ def execute_tool(
             ),
         )
     if name == "search_conversation":
+        from core.claw.tools import after_search
+
         room = contextvars.copy_context()
-        return _fit_result_to_room(
-            _search_knowledge_base_with_budget(
-                arguments,
-                {
-                    "thread_id": thread_id,
-                    "branch_messages": conversation_branch,
-                    "budget_tokens": conversation_budget_tokens,
-                    "token_counter": conversation_token_counter,
-                    "page_fits": lambda text: room.run(_fit_result_to_room, text, name) == text,
-                },
-                effective_timeout,
-                cancel_event,
-                search_fn = _search_conversation,
-            ),
-            name,
+        found = _search_knowledge_base_with_budget(
+            arguments,
+            {
+                "thread_id": thread_id,
+                "branch_messages": conversation_branch,
+                "budget_tokens": conversation_budget_tokens,
+                "token_counter": conversation_token_counter,
+                "page_fits": lambda text: room.run(_fit_result_to_room, text, name) == text,
+            },
+            effective_timeout,
+            cancel_event,
+            search_fn = _search_conversation,
         )
+        return _fit_result_to_room(after_search(arguments, found), name)
     if name == "render_html":
         return _fit_result_to_room(_render_html_result(arguments), name)
     if name == MCP_TOOL_SEARCH_NAME:

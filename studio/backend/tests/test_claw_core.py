@@ -521,3 +521,63 @@ def test_reports_queued_at_once_are_all_kept(monkeypatch):
         pool.submit(conversation._drop_written, ["written"])
     kept = read(conversation.DELIVERIES_KEY)
     assert sorted(item["id"] for item in kept) == ["a", "b"]
+
+
+def _in_past_chats(*texts, when = 1793750400000):
+    """A finished agent conversation holding ``texts`` in turn, and a new one to ask from."""
+    project = store.get_state(workspace.PROJECT_STATE_KEY)
+    if not project:
+        project = str(uuid.uuid4())
+        base = {"id": project, "name": "Claw", "system": "claw", "createdAt": 1, "updatedAt": 1}
+        fields = {"instructions": "", "mcpServerIds": None, "archived": False}
+        studio_db.upsert_chat_project({**base, **fields})
+        store.set_state(workspace.PROJECT_STATE_KEY, project)
+    rows = [(("user", "assistant")[n % 2], text, None) for n, text in enumerate(texts)]
+    _thread(rows, createdAt = when, projectId = project)
+    return _thread([("user", "Hello", None)], createdAt = when + 1, projectId = project)
+
+
+def test_a_search_of_a_new_conversation_goes_on_in_the_earlier_ones(ws):
+    from core.inference.tools import execute_tool
+
+    new = _in_past_chats("My train to Utrecht leaves from platform 11b.", "Noted.")
+    asked = {"query": "train Utrecht platform"}
+    with _claw(ws, thread_id = new):
+        found = execute_tool("search_conversation", asked, thread_id = new)
+        assert found.startswith("Nothing in this conversation.") and "platform 11b" in found
+        nothing = execute_tool("search_conversation", {"query": "zeppelin"}, thread_id = new)
+        assert "No earlier conversation mentions" in nothing
+    assert "11b" not in execute_tool("search_conversation", asked, thread_id = new)
+
+
+def test_a_past_correction_is_shown_beside_what_it_corrects(ws):
+    new = _in_past_chats(
+        "Remember that the code of my storage unit is 7719.",
+        "The code of your storage unit is saved: 7719.",
+        "What is the code of my storage unit?",
+        "The code of your storage unit is 7719.",
+        "Correction: the code of my storage unit is now 8824.",
+        "Updated.",
+        "What is the code of my storage unit?",
+        "I will look it up.",
+    )
+    with _claw(ws, thread_id = new):
+        found = tools.execute("search_past_conversations", {"query": "storage unit code"})
+    assert "7719" in found and "now 8824" in found and "said later holds" in found
+
+
+@pytest.mark.parametrize("old", ["## Inbox\n- Boat: Marigold\n- Plumber: 14 March", ""])
+def test_an_edit_that_misses_a_memory_file_shows_what_it_says(ws, monkeypatch, old):
+    from core.inference import tools as studio_tools
+
+    monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
+    (ws / workspace.MEMORY_FILE).write_text("# Memory\n\n## Inbox\n\n- Boat: Marigold\n")
+    (ws / "notes.txt").write_text("something else\n")
+
+    def edit(path):
+        call = {"path": path, "edits": [{"old_string": old, "new_string": "- Code: 7719"}]}
+        with _claw(ws):
+            return studio_tools.execute_tool("edit_file", call, session_id = "agent")
+
+    assert "MEMORY.md says now:\n# Memory\n\n## Inbox\n\n- Boat: Marigold" in edit("MEMORY.md")
+    assert "says now" not in edit("notes.txt")

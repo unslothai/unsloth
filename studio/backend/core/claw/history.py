@@ -251,6 +251,20 @@ def _rank(
     return [(found[n], by_conv[n]) for n in order], missing
 
 
+def _picked(rows: list[Row], matches: list[tuple[int, float]], words: list[str]) -> list[int]:
+    """The best matches, and the newest statement that names as much of the query as they do: it may
+    correct them."""
+    best = [index for index, _ in matches[:SEARCH_SNIPPETS]]
+
+    def named(index: int) -> int:
+        text = rows[index][3].lower()
+        return sum(word[:5] in text for word in words)
+
+    most = max(map(named, best))
+    newest = [i for i, _ in matches if named(i) >= most and not rows[i][3].endswith("?")]
+    return sorted({*best, *([max(newest)] if newest else [])})
+
+
 def _load(current: Optional[str]) -> list[dict]:
     found = conversations(current)
     for conversation in found:
@@ -276,10 +290,12 @@ def search(query: str, current: Optional[str], tz: str) -> str:
     ]
     if missing:
         lines[0] = f"No earlier conversation mentions {', '.join(missing)}. " + lines[0]
+    several = len(shown) > 1
     for rank, (conversation, matches) in enumerate(shown):
         rows = conversation["rows"]
         lines.append(_header(conversation, rows, tz))
-        picked = sorted(index for index, _ in matches[:SEARCH_SNIPPETS])
+        picked = _picked(rows, matches, words)
+        several = several or len(picked) > 1
         for index in picked:
             row = rows[index]
             in_text = any(w[:5] in row[3].lower() for w in words)
@@ -292,6 +308,8 @@ def search(query: str, current: Optional[str], tz: str) -> str:
         if rank == 0 and ending:
             lines.append("  ... how it ended:")
             lines += ["  " + _line(rows[i], tz, _cut(rows[i][3], SNIPPET_CHARS)) for i in ending]
+    if several:
+        lines.append("Where two messages differ, the one said later holds.")
     lines.append(f"To read a whole conversation, call {TOOL_NAME} with its id.")
     return "\n".join(lines)
 
