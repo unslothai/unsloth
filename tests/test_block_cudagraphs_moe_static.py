@@ -158,7 +158,7 @@ def _batch():
     }
 
 
-@pytest.mark.parametrize("why", ["on", "no hooks", "kill switch", "mask off"])
+@pytest.mark.parametrize("why", ["on", "no hooks", "kill switch", "mask off", "context parallel"])
 def test_aux_loss_rows_are_bucketed_only_when_the_loss_skips_the_pad_document(monkeypatch, why):
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
     monkeypatch.setattr(bc, "_BUCKETS_PER_OCTAVE", 4)
@@ -167,6 +167,7 @@ def test_aux_loss_rows_are_bucketed_only_when_the_loss_skips_the_pad_document(mo
     monkeypatch.setattr(bc, "_MOE_AUX_BUCKETS", why != "kill switch")
     monkeypatch.setitem(sys.modules, "unsloth.models.moe_router_aux", router_aux)
     monkeypatch.setenv("UNSLOTH_MOE_AUX_PACKED_MASK", "0" if why == "mask off" else "1")
+    monkeypatch.setattr(router_aux, "_cp_active", lambda: why == "context parallel")
 
     class _Wrapped(torch.nn.Module):
         pass
@@ -219,6 +220,13 @@ def test_moe_sdpa_blocks_take_the_static_packed_layout(monkeypatch, experts, env
     moe = hpa._moe_block_static(layer, attention)
     assert moe is experts
     assert hpa._static_enabled("sdpa", moe) is want
+    if experts:
+        # A dense block follows the MoE blocks of its model.
+        dense, dense_attention = torch.nn.Module(), torch.nn.Module()
+        monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
+        assert not hpa._moe_block_static(dense, torch.nn.Module())
+        bc._set_block_peers([dense, layer])
+        assert hpa._moe_block_static(dense, dense_attention)
     monkeypatch.setenv("UNSLOTH_HF_PACKED_STATIC", "0")
     assert not hpa._static_enabled("sdpa", moe)
 
@@ -324,3 +332,27 @@ def test_auto_mode_drops_graphs_that_are_recorded_again_each_step(monkeypatch):
     bc._GRAPH_COSTS["graphs"] += 1
     monkeypatch.setattr(bc, "_RERECORD_LIMIT", 0.0)
     assert not again()
+
+
+@pytest.mark.parametrize("moe", [True, False])
+def test_only_moe_models_lose_graphs_to_the_capture_count(monkeypatch, moe):
+    # A dense block with graph breaks records more graphs than _graphs_per_block says, once.
+    seen = []
+    monkeypatch.setattr(torch, "compile", _tagged_compile(seen))
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(bc, "_recorded_again", lambda layer, shapes: True)
+    monkeypatch.setattr(bc, "_graphed_call", lambda fn, device, *args, **kw: fn(*args, **kw))
+
+    class CountDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(8, 8)
+
+        def forward(self, hidden_states, **kwargs):
+            return self.proj(hidden_states)
+
+    bc._wrap(CountDecoderLayer, dict(bc._COMPILE_OPTIONS))
+    bc._CUDAGRAPH_STATE["auto"].update(phase = "on", moe = moe)
+    CountDecoderLayer().train()(torch.randn(2, 4, 8, requires_grad = True))
+    assert bc._CUDAGRAPH_STATE["off"] == ("recorded again" if moe else None)
+    assert seen[-1][0] == ("plain" if moe else "graphs")

@@ -897,6 +897,7 @@ def _router_mask_cuts_pad(model):
         enabled is not None
         and getattr(router, "ROUTER_REAL_KEY", None) == _ROUTER_REAL_KEY
         and bool(enabled())
+        and not router._cp_active()  # its own loss drops the count
     )
 
 
@@ -1892,7 +1893,7 @@ _NONREENTRANT_GRAPHS = (
 def _nonreentrant_graphs(layer):
     if _NONREENTRANT_GRAPHS in ("0", "false", "no", "off"):
         return False
-    return _NONREENTRANT_GRAPHS != "auto" or _moe_layer(layer)
+    return _NONREENTRANT_GRAPHS != "auto" or in_moe_model(layer)
 
 
 def _nonreentrant_refuses(layer):
@@ -1939,6 +1940,11 @@ def _moe_layer(layer):
         )
         layer.__dict__["_unsloth_block_graphs_moe"] = moe
     return moe
+
+
+def in_moe_model(layer):
+    """A MoE block, or a dense one of a MoE model (DeepSeek and GLM start with some): left out, it ends every block's graphs."""
+    return _moe_layer(layer) or any(map(_moe_layer, _block_peers(layer)))
 
 
 def _nf4_expert_stack(tensor):
@@ -6012,7 +6018,11 @@ def _wrap(
                     shape = _graph_key(hidden_states, kwargs)
                     if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(self):
                         _graphs_off("mixed keep", _MIXED_KEEP_NOTE)
-                    elif auto and _recorded_again(self, graph_shapes):
+                    elif (
+                        auto
+                        and _CUDAGRAPH_STATE["auto"]["moe"]
+                        and _recorded_again(self, graph_shapes)
+                    ):
                         _graphs_off("recorded again", _RERECORD_NOTE)
                     elif _packed_kwargs(kwargs) and not _packed_graphable(kwargs):
                         _graphs_off("packed", _PACKED_NOTE)

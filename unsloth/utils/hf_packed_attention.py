@@ -1382,12 +1382,15 @@ def _enable_flex_packed_varlen(attention_functions) -> None:
 
 
 def _moe_block_static(layer, attention) -> bool:
-    """Whether an "experts" submodule sits under this attention's layer; cached on the attention module."""
+    """Whether this attention's layer belongs to a MoE model; cached on the attention module."""
     if not isinstance(layer, torch.nn.Module) or not isinstance(attention, torch.nn.Module):
         return False
     moe = attention.__dict__.get(_MOE_ATTENTION)
     if moe is None:
-        moe = any("experts" in m._modules for m in layer.modules())
+        in_moe_model = getattr(
+            sys.modules.get("unsloth.models._block_compile"), "in_moe_model", lambda layer: False
+        )
+        moe = any("experts" in m._modules for m in layer.modules()) or in_moe_model(layer)
         attention.__dict__[_MOE_ATTENTION] = moe
     return moe
 

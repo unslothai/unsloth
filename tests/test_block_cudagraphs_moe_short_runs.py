@@ -54,7 +54,7 @@ class _Packed(types.ModuleType):
     @staticmethod
     def block_varlen_kwargs(layer, hidden_states, kwargs):
         docs = kwargs["packed_seq_lengths"].numel()
-        static = bc.packed_graph_layout(hidden_states.shape[1])
+        static = bc.in_moe_model(layer) and bc.packed_graph_layout(hidden_states.shape[1])
         if layer.flex and not static:
             return None
         cu = torch.zeros((bc.graph_doc_bucket(docs) if static else docs) + 1)
@@ -88,6 +88,7 @@ class _Run:
         gpu = GPU,
         workers = 0,
         flex = False,
+        dense = 0,
     ):
         self.regions, self.packed, self.flex, self.ga, self.lengths = [], packed, flex, ga, []
         self.checkpointed = not packed
@@ -111,6 +112,9 @@ class _Run:
 
         bc._wrap(MoeDecoderLayer, dict(bc._COMPILE_OPTIONS))
         self.layers = torch.nn.ModuleList([MoeDecoderLayer() for _ in range(BLOCKS)]).train()
+        for layer in self.layers[:dense]:
+            del layer.mlp.experts
+        bc._set_block_peers(self.layers)
         bc._CUDAGRAPH_STATE["auto"].update(moe = True, blocks = BLOCKS)
         self.model = torch.nn.Module().train()
         self.start(steps, workers)
@@ -224,6 +228,16 @@ def test_a_long_run_still_switches_on(monkeypatch, packed, flex):
     assert set(last) == {("graphs", "static" if packed else "as is")}
     assert bc.BUCKET_STATS["padded"] > 0
     assert all(bc.graph_bucket_length(n) == n for n in run.lengths[-8:])
+
+
+@pytest.mark.parametrize("packed", ROWS)
+def test_dense_first_blocks_of_a_moe_model_keep_the_graphs(monkeypatch, packed):
+    # DeepSeek, GLM: the row of a dense block that is not static would end the graphs of every block.
+    run = _Run(monkeypatch, 3000, packed = packed, dense = 2)
+    auto = run.train(20)
+    assert auto["phase"] == "on" and bc._CUDAGRAPH_STATE["off"] is None
+    last = run.regions[-BLOCKS:] if packed else run.regions[-2 * BLOCKS : -BLOCKS]
+    assert set(last) == {("graphs", "static" if packed else "as is")}
 
 
 @pytest.mark.parametrize("packed", ROWS)
