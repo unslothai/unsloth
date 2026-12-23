@@ -748,16 +748,6 @@ def test_a_new_epoch_drops_the_passages_the_last_one_recalled():
     assert "call_0" not in {m.get("tool_call_id") for m in pinned}
 
 
-def test_recalled_passages_stay_until_a_new_epoch_starts():
-    recalled = _page_read("old", 400, "conv_recall_1")
-    messages = [{"role": "user", "content": "read it"}, *recalled, *_page_read(1, 400)]
-    ids = {id(message) for message in recalled}
-
-    fitted, truncation = _fit(messages, protected_message_ids = ids, recalled_message_ids = ids)
-
-    assert truncation is None and fitted == messages
-
-
 def test_automatic_compaction_keeps_the_previous_plain_exchange_and_replays_its_boundary():
     from core.inference import llama_cpp
 

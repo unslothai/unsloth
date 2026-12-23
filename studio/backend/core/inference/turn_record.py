@@ -9,12 +9,19 @@ import json
 import math
 import os
 import re
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Sequence
-from itertools import zip_longest
+from dataclasses import dataclass
+from itertools import accumulate, groupby, zip_longest
 from typing import NamedTuple, Optional
 
+from core.inference import instruction_pin
+from core.inference.checkpoint import _followup_index, _text_of
 from core.inference.context_window import _reply_shows_execution, compact_completed_tool_arguments
+from core.inference.instruction_pin import _FUNCTION_WORDS
+from core.inference.message_content import is_injected
+from core.inference.tool_loop_controller import is_tool_error
 
 MAX_TOKENS = int(os.environ.get("UNSLOTH_TURN_RECORD_MAX_TOKENS", "8192"))
 MAX_FRACTION = float(os.environ.get("UNSLOTH_TURN_RECORD_MAX_FRACTION", "0.125"))
@@ -29,11 +36,10 @@ _UNIT_CHARS = 320
 _SCAN_CHARS = 2_000_000
 _CHARS_PER_TOKEN = 3.2
 _SUBJECT_KEYS = ("url", "query", "command", "path", "file_path", "code")
-_INJECTED = ("rag_auto_", "conv_recall_")
 
 _HEADER = (
-    "[Compacted to save room: {n} earlier tool result{s} of this request {were} removed and this "
-    "list replaces {them}.]"
+    "[Compacted to save room: {} earlier tool result{} of this request {} removed and this "
+    "list replaces {}.]"
 )
 _QUOTES = "Exact quotes from the removed results that match the request:"
 _RECENT = "The newest removed results{cut}:"
@@ -43,6 +49,7 @@ _URL = re.compile(r"https?://\S+")
 _CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
 _TOKEN = re.compile(rf"[{_CJK}]+|[^\W_]+(?:['’][^\W_]+)?")
 _CJK_RUN = re.compile(rf"[{_CJK}]+")
+_HEADING = re.compile(r"\s*#{1,6}\s")
 _BLOCK = re.compile(r"(?:[^\n]*\S[^\n]*(?:\n|\Z))+")
 _SENTENCE = re.compile(r".+?(?:[.!?。！？](?=\s|$)|$)", re.DOTALL)
 _OWN = "You wrote:"
@@ -65,6 +72,13 @@ class _Exchange(NamedTuple):
     arguments: dict
     body: str
     note: str
+    # The body without the notice of where it was cut.
+    text: str
+    # What that notice said.
+    cut: str = ""
+    # Of a page read: its address, and (start, end, characters of the page).
+    url: str = ""
+    page: tuple[int, float, Optional[int]] = (0, 0, None)
 
 
 class _Unit(NamedTuple):
@@ -84,6 +98,12 @@ class _Recent(NamedTuple):
     cut: bool
 
 
+class _Line(NamedTuple):
+    text: str
+    brief: str
+    above: str = ""
+
+
 def token_budget(prompt_target: int) -> int:
     return min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
 
@@ -99,25 +119,10 @@ def room_for(prompt_target: int, *, left: int, free: int) -> int:
     return min(max(min(share, left), free), max(share, min(MAX_TOKENS, _FREE_TOKENS)))
 
 
-def _text_of(message: dict) -> str:
-    content = message.get("content")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(
-            part["text"]
-            for part in content
-            if isinstance(part, dict) and isinstance(part.get("text"), str)
-        )
-    return ""
-
-
 def _arguments(call: dict) -> dict:
     raw = (call.get("function") or {}).get("arguments")
-    if isinstance(raw, dict):
-        return raw
     try:
-        value = json.loads(raw or "{}")
+        value = raw if isinstance(raw, dict) else json.loads(raw or "{}")
     except (TypeError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
@@ -126,8 +131,7 @@ def _arguments(call: dict) -> dict:
 def _exchanges(turn: list[dict]) -> list[_Exchange]:
     """The turn's calls and results, oldest first; a rewritten copy replaces its original."""
     calls: dict[str, tuple[dict, str]] = {}
-    found: list[_Exchange] = []
-    at: dict[tuple[str, str], int] = {}
+    found: dict[tuple[str, str], tuple[dict, str, str]] = {}
     for message in turn:
         if message.get("role") == "assistant":
             note = _text_of(message).strip()
@@ -135,86 +139,57 @@ def _exchanges(turn: list[dict]) -> list[_Exchange]:
                 if isinstance(call, dict) and isinstance(call.get("id"), str):
                     calls[call["id"]] = (call, note)
                     note = ""
-            continue
-        call_id = message.get("tool_call_id")
-        if message.get("role") != "tool" or not isinstance(call_id, str) or call_id not in calls:
-            continue
-        if call_id.startswith(_INJECTED):
-            continue
-        call, note = calls[call_id]
-        body = _text_of(message)
-        key = (call_id, body[:200])
-        exchange = _Exchange(
-            call, str((call.get("function") or {}).get("name") or ""), _arguments(call), body, note
-        )
-        if key in at:
-            first = found[at[key]]
-            found[at[key]] = first._replace(body = max(first.body, body, key = len))
-        else:
-            at[key] = len(found)
-            found.append(exchange)
-    return found
+        elif message.get("role") == "tool" and message.get("tool_call_id") in calls:
+            if is_injected(message):
+                continue
+            body, key = _text_of(message), _key(message)
+            call, note, first = found.get(key, (*calls[key[0]], ""))
+            found[key] = call, note, max(first, body, key = len)
+    return [_exchange(*parts) for parts in found.values()]
 
 
-def _injected(message: dict) -> bool:
-    ids = [message.get("tool_call_id"), *(c.get("id") for c in message.get("tool_calls") or ())]
-    return any(isinstance(value, str) and value.startswith(_INJECTED) for value in ids)
+def _exchange(call: dict, note: str, body: str) -> _Exchange:
+    from core.inference.tools import _STALE_READ_ON_RE, _web_search_start
+
+    name, arguments = str((call.get("function") or {}).get("name") or ""), _arguments(call)
+    read = name == "web_search" and arguments.get("url")
+    if not read or is_tool_error(body) or not _reply_shows_execution(body):
+        return _Exchange(call, name, arguments, body, note, *_uncut(body))
+    *_, notice = [None, *_STALE_READ_ON_RE.finditer(body)]
+    end, total = (int(notice[2]), int(notice[1])) if notice else (math.inf, None)
+    text = body[: notice.start()] if notice else body
+    page = _web_search_start(arguments), end, total
+    return _Exchange(call, name, arguments, body, note, text, url = str(read), page = page)
 
 
-def _shown(messages: list[dict]) -> set[tuple[str, str]]:
-    return {
-        (message["tool_call_id"], _text_of(message)[:200])
-        for message in messages
-        if message.get("role") == "tool" and isinstance(message.get("tool_call_id"), str)
-    }
-
-
-def _page_read(exchange: _Exchange) -> Optional[tuple[int, Optional[int], Optional[int], str]]:
-    from core.inference.tool_loop_controller import is_tool_error
-    from core.inference.tools import _STALE_READ_ON_RE
-
-    if exchange.name != "web_search" or not exchange.arguments.get("url"):
-        return None
-    if is_tool_error(exchange.body) or not _reply_shows_execution(exchange.body):
-        return None
-    try:
-        start = max(0, int(exchange.arguments.get("start") or 0))
-    except (TypeError, ValueError):
-        start = 0
-    notice = None
-    for notice in _STALE_READ_ON_RE.finditer(exchange.body):
-        pass
-    if notice is None:
-        return start, None, None, exchange.body
-    return start, int(notice.group(2)), int(notice.group(1)), exchange.body[: notice.start()]
+def _key(message: dict) -> tuple[str, str]:
+    return message.get("tool_call_id"), _text_of(message)[:200]
 
 
 def _uncut(body: str) -> tuple[str, str]:
-    notice = None
-    for notice in _CUT_NOTICE.finditer(body, max(0, len(body) - _CUT_NOTICE_CHARS)):
-        pass
+    *_, notice = [None, *_CUT_NOTICE.finditer(body, max(0, len(body) - _CUT_NOTICE_CHARS))]
     if notice is None:
         return body, ""
-    tail = body[notice.start() :]
-    lines, file = _CUT_LINES.search(tail), _CUT_FILE.search(tail)
+    lines = _CUT_LINES.search(body, notice.start())
     said = f"lines 1-{lines[1]} of {lines[2]} were shown" if lines else "the first part was shown"
-    return body[: notice.start()], said + (f", all of it is in {file[1]}" if file else "")
+    return body[: notice.start()], said + _saved_in(body[notice.start() :])
+
+
+def _saved_in(notice: str) -> str:
+    file = _CUT_FILE.search(notice)
+    return f", all of it is in {file[1]}" if file else ""
 
 
 def _status(exchange: _Exchange) -> str:
-    from core.inference.tool_loop_controller import is_tool_error
-
-    body = exchange.body.strip()
+    body, cut = exchange.text.strip(), exchange.cut
     if not _reply_shows_execution(body):
         return "did not run"
     if "no context room left" in body[:400].lower():
-        file = _CUT_FILE.search(body[:400])
-        return "its result did not fit" + (f", all of it is in {file[1]}" if file else "")
-    body, cut = _uncut(body)
+        return "its result did not fit" + _saved_in(body[:400])
     code = _EXIT.match(body)
     last = next((line.strip() for line in reversed(body.splitlines()) if line.strip()), "")
     if code or is_tool_error(body):
-        state = f"failed, exit code {code.group(1)}" if code else "failed"
+        state = f"failed, exit code {code[1]}" if code else "failed"
         return f"{state}: {last[:120]}" + (f" ({cut})" if cut else "")
     if cut:
         return f"finished, {cut}"
@@ -223,77 +198,62 @@ def _status(exchange: _Exchange) -> str:
     return f"finished, {len(body)} characters"
 
 
-def _spans(ranges: list[tuple[int, Optional[int]]]) -> list[list]:
-    merged: list[list] = []
-    for start, end in sorted(ranges, key = lambda r: (r[0], math.inf if r[1] is None else r[1])):
-        if merged and (merged[-1][1] is None or start <= merged[-1][1]):
-            if merged[-1][1] is not None and (end is None or end > merged[-1][1]):
-                merged[-1][1] = end
+def _spans(reads: list[_Exchange]) -> list[list[float]]:
+    merged: list[list[float]] = []
+    for start, end, _ in sorted(read.page for read in reads):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
         else:
             merged.append([start, end])
     return merged
 
 
-def _span_text(spans: list[list]) -> str:
-    return ", ".join(f"{a}-{'end' if b is None else b}" for a, b in spans)
+def _span_text(spans: list[list[float]]) -> str:
+    return ", ".join(f"{a}-{'end' if b == math.inf else b}" for a, b in spans)
 
 
-class _Line(NamedTuple):
-    text: str
-    brief: str
-    above: str = ""
+def _call_line(exchange: _Exchange) -> _Line:
+    subject = next(
+        (str(exchange.arguments[k]) for k in _SUBJECT_KEYS if exchange.arguments.get(k)), ""
+    )
+    subject = " ".join(subject.split())
+    status = _status(exchange)
+    name, brief = (f"{exchange.name} {subject[:size]}".rstrip() for size in (120, 60))
+    if not status.startswith("finished"):
+        brief += ": " + re.split("[:,]", status)[0]
+    above = "finished" if status.startswith("finished, last line: ") else status
+    return _Line(f"{name}: {status}", brief, f"{name}: {above}")
+
+
+def _page_line(url: str, reads: list[_Exchange], live: list[_Exchange]) -> _Line:
+    gone, every = _span_text(_spans(reads)), _spans(reads + live)
+    text = f"web_search {url}: already read characters {gone}"
+    total = next((read.page[2] for read in reversed(reads + live) if read.page[2]), None)
+    if total:
+        text += f" of {total}"
+    gaps = [[a[1], b[0]] for a, b in zip([[0, 0], *every], every) if a[1] < b[0]]
+    if gaps:
+        text += f"; not read: {_span_text(gaps)}"
+    if live:
+        text += "; the next read is below"
+    elif every[-1][1] != math.inf:
+        text += f'; to read on, use "start": {every[-1][1]}'
+    return _Line(text, f"web_search {url[:120]}: read {gone}")
 
 
 def _progress(dropped: list[_Exchange], live: list[_Exchange]) -> tuple[list[_Line], list[int]]:
-    lines: list[_Line] = []
-    source_of: list[int] = []
-    pages: dict[str, int] = {}
-    reads: dict[str, list] = {}
-    still: dict[str, list] = {}
-    for exchange in live:
-        read = _page_read(exchange)
-        if read is not None:
-            still.setdefault(str(exchange.arguments["url"]), []).append(read)
-    for exchange in dropped:
-        read = _page_read(exchange)
-        if read is None:
-            subject = next(
-                (str(exchange.arguments[k]) for k in _SUBJECT_KEYS if exchange.arguments.get(k)), ""
-            )
-            subject = " ".join(subject.split())
-            status = _status(exchange)
-            source_of.append(len(lines))
-            brief = f"{exchange.name} {subject[:60]}".rstrip()
-            if not status.startswith("finished"):
-                brief += ": " + re.split("[:,]", status)[0]
-            name = f"{exchange.name} {subject[:120]}".rstrip()
-            above = "finished" if status.startswith("finished, last line: ") else status
-            lines.append(_Line(f"{name}: {status}", brief, f"{name}: {above}"))
-            continue
-        url = str(exchange.arguments["url"])
-        if url not in pages:
-            pages[url] = len(lines)
-            lines.append(_Line("", ""))
-        source_of.append(pages[url])
-        reads.setdefault(url, []).append(read)
-    for url, index in pages.items():
-        gone = _spans([(r[0], r[1]) for r in reads[url]])
-        every = _spans([(r[0], r[1]) for r in reads[url] + still.get(url, [])])
-        total = next((r[2] for r in reversed(reads[url] + still.get(url, [])) if r[2]), None)
-        text = f"web_search {url}: already read characters {_span_text(gone)}"
-        if total:
-            text += f" of {total}"
-        gaps = [[a[1], b[0]] for a, b in zip(every, every[1:])]
-        if every[0][0] > 0:
-            gaps.insert(0, [0, every[0][0]])
-        if gaps:
-            text += f"; not read: {_span_text(gaps)}"
-        if url in still:
-            text += "; the next read is below"
-        elif every[-1][1] is not None:
-            text += f'; to read on, use "start": {every[-1][1]}'
-        lines[index] = _Line(text, f"web_search {url[:120]}: read {_span_text(gone)}")
-    return lines, source_of
+    """A line for each dropped call, one for all reads of a page; and which line each call has."""
+    groups: dict = {}
+    for index, exchange in enumerate(dropped):
+        groups.setdefault(exchange.url or index, []).append(exchange)
+    lines = [
+        _page_line(key, group, [read for read in live if read.url == key])
+        if group[0].url
+        else _call_line(group[0])
+        for key, group in groups.items()
+    ]
+    at = {key: line for line, key in enumerate(groups)}
+    return lines, [at[exchange.url or index] for index, exchange in enumerate(dropped)]
 
 
 def _words(text: str) -> list[tuple[str, int, int]]:
@@ -312,8 +272,6 @@ def _words(text: str) -> list[tuple[str, int, int]]:
 
 def _features(text: str, wanted: Optional[frozenset] = None) -> frozenset:
     """Content words, and neighbouring pairs of them: 'folk engineer' tells apart what 'folk' cannot."""
-    from core.inference.instruction_pin import _FUNCTION_WORDS
-
     found: set = set()
     previous = None
     for word, start, end in _words(text):
@@ -333,7 +291,7 @@ def _blocks(body: str):
         block = match.group().rstrip("\n")
         lines = block.split("\n")
         if len(block) <= _UNIT_CHARS:
-            own = lines[0].lstrip().startswith("#")
+            own = _HEADING.match(lines[0])
             yield match.start(), "" if own else heading, block
             if own:
                 heading = lines[0].strip()
@@ -341,7 +299,7 @@ def _blocks(body: str):
         table = lines[0].lstrip().startswith("|")
         offset = match.start()
         for index, line in enumerate(lines):
-            if line.lstrip().startswith("#"):
+            if _HEADING.match(line):
                 heading = line.strip()
             elif line.strip():
                 lead = lines[0].strip() if table and index else heading
@@ -364,14 +322,12 @@ def _units(
     rows: list[tuple[int, Optional[int], str, str]] = []
     scanned = 0
     for exchange, source in reversed(list(zip(dropped, source_of))):
-        read = _page_read(exchange)
-        body = read[3] if read else _uncut(exchange.body)[0]
-        scanned += len(body)
+        scanned += len(exchange.text)
         if scanned > _SCAN_CHARS:
             break
         found = [
-            (source, read[0] + offset if read else None, lead, text)
-            for offset, lead, text in _blocks(body)
+            (source, exchange.page[0] + offset if exchange.url else None, lead, text)
+            for offset, lead, text in _blocks(exchange.text)
         ]
         if exchange.note:
             found += [(source, None, _OWN, text) for _, _, text in _blocks(exchange.note)]
@@ -389,15 +345,15 @@ def _units(
         if not any(line.strip() for line in kept):
             continue
         text = "\n".join([lead, *kept] if lead and lead not in kept else kept).strip()
-        if not text or text in seen:
+        if text in seen:
             continue
         seen.add(text)
         units.append(_Unit(source, len(units), where, text, _features(text, wanted), lead == _OWN))
-    alike = Counter(_DIGITS.sub("0", unit.text) for unit in units)
-    most = math.log(1 + len(units))
+    shapes = [_DIGITS.sub("0", unit.text) for unit in units]
+    alike, most = Counter(shapes), math.log(1 + len(units))
     return [
-        unit._replace(rare = math.log(1 + len(units) / alike[_DIGITS.sub("0", unit.text)]) / most)
-        for unit in units
+        unit._replace(rare = math.log(1 + len(units) / alike[shape]) / most)
+        for unit, shape in zip(units, shapes)
     ]
 
 
@@ -416,8 +372,8 @@ def _recent(
         chars -= 24
         if chars < _RECENT_MIN_CHARS:
             break
-        body = _uncut(exchange.body)[0].strip("\n")
-        if not body.strip() or _page_read(exchange) or not _reply_shows_execution(body):
+        body = exchange.text.strip("\n")
+        if not body.strip() or exchange.url or not _reply_shows_execution(body):
             continue
         own = _lines([body])
         if own and len(own & seen) > 0.6 * len(own):
@@ -437,25 +393,14 @@ def _folded(body: str, focus: frozenset) -> str:
     matched = [_features(line, telling) for line in lines]
     counts = Counter(feature for features in matched for feature in features)
     out: list[str] = []
-    start = 0
-    while start < len(lines):
-        shape = _DIGITS.sub("0", lines[start])
-        end = start + 1
-        while end < len(lines) and _DIGITS.sub("0", lines[end]) == shape:
-            end += 1
-        run = lines[start:end]
+    for shape, group in groupby(range(len(lines)), key = lambda i: _DIGITS.sub("0", lines[i])):
+        run = list(group)
+        shown = {run[0], run[-1], *(i for i in run if any(counts[f] == 1 for f in matched[i]))}
         if len(run) < _ALIKE_RUN or not shape.strip():
-            out += run
-        else:
-            skipped = 0
-            for index in range(start, end):
-                if index in (start, end - 1) or any(counts[f] == 1 for f in matched[index]):
-                    out += [f"[{skipped} similar lines]"] if skipped else []
-                    out.append(lines[index])
-                    skipped = 0
-                else:
-                    skipped += 1
-        start = end
+            shown = set(run)
+        for keep, part in groupby(run, key = shown.__contains__):
+            part = [lines[i] for i in part]
+            out += part if keep else [f"[{len(part)} similar lines]"]
     return "\n".join(out)
 
 
@@ -465,27 +410,14 @@ def _window(body: str, size: int, focus: frozenset, *, last: bool) -> str:
     lines = body.splitlines(keepends = True)
     if max(map(len, lines)) > size:
         return body[-size:] if last else body[:size]
-    offsets, values = [0], []
-    counts: Counter = Counter()
     matched = [_features(line, focus) for line in lines]
-    for features in matched:
-        counts.update(features)
-    for line, features in zip(lines, matched):
-        offsets.append(offsets[-1] + len(line))
-        values.append(sum(1 / counts[feature] for feature in features))
-    best = (-1.0, 0, 0)
-    end, total = 0, 0.0
-    for start in range(len(lines)):
-        while end < len(lines) and offsets[end + 1] - offsets[start] <= size:
-            total += values[end]
-            end += 1
-        if total > best[0] + 1e-9 or (last and total >= best[0] - 1e-9):
-            best = (total, start, end)
-        if end == len(lines):
-            break
-        total -= values[start]
-    _, start, end = best
-    return body[offsets[start] : offsets[end]].rstrip("\n")
+    counts = Counter(feature for features in matched for feature in features)
+    offsets = [0, *accumulate(map(len, lines))]
+    worth = [0, *accumulate(sum(1 / counts[f] for f in features) for features in matched)]
+    ends = [bisect_right(offsets, offset + size) - 1 for offset in offsets]
+    starts = range(ends.index(len(lines)) + 1)
+    start = max(starts, key = lambda i: (round(worth[ends[i]] - worth[i], 9), i if last else -i))
+    return body[offsets[start] : offsets[ends[start]]].rstrip("\n")
 
 
 def _items(request: str) -> list[frozenset]:
@@ -510,12 +442,11 @@ def _ranked(units: list[_Unit], items: list[frozenset]) -> list[_Unit]:
         whole = sum(weight.get(feature, 0) for feature in item)
         scored = []
         for unit in units:
-            shared = item & unit.features
-            value = sum(weight[feature] for feature in shared)
+            value = sum(weight[feature] for feature in item & unit.features)
             if value and value >= whole * 0.5 and unit.rare >= _RARE_ENOUGH:
                 extra = _extra_words(unit.text, item)
                 scored.append((unit.own, -value, extra, unit.order, unit))
-        columns.append([row[4] for row in sorted(scored, key = lambda row: row[:4])[:8]])
+        columns.append([row[-1] for row in sorted(scored)[:8]])
     turns = (unit for row in zip_longest(*columns) for unit in row if unit is not None)
     return list({id(unit): unit for unit in (*turns, *covering)}.values())[:64]
 
@@ -533,22 +464,14 @@ def _covering(units: list[_Unit], weight: dict) -> list[_Unit]:
     ranked: list[_Unit] = []
     floor = 0.0
 
+    def worth(unit: _Unit, feature) -> float:
+        if feature not in covered:
+            return weight[feature]
+        return weight[feature] * (0.1 if (unit.source, feature) in by_source else 0.6)
+
     def gain(unit: _Unit) -> float:
-        return (
-            (0.5 if unit.own else 1.0)
-            * unit.rare
-            * sum(
-                weight[feature]
-                * (
-                    1.0
-                    if feature not in covered
-                    else 0.6
-                    if (unit.source, feature) not in by_source
-                    else 0.1
-                )
-                for feature in unit.features
-            )
-        )
+        own = 0.5 if unit.own else 1.0
+        return own * unit.rare * sum(worth(unit, feature) for feature in unit.features)
 
     while left and len(ranked) < 64:
         best = max(left, key = lambda unit: (gain(unit), -len(unit.text), -unit.order))
@@ -619,15 +542,7 @@ def _render(
     recent: Sequence[_Recent] = (),
     searchable: bool = False,
 ) -> str:
-    many = count != 1
-    out = [
-        _HEADER.format(
-            n = count,
-            s = "s" if many else "",
-            were = "were" if many else "was",
-            them = "them" if many else "it",
-        )
-    ]
+    out = [_HEADER.format(count, *(("", "was", "it") if count == 1 else ("s", "were", "them")))]
     # The output of these is below, so their last line would only repeat it.
     listed = {**listed, **{part.source: lines[part.source].above for part in recent}}
     hidden = set(range(len(lines))) - set(listed) - {unit.source for unit in units}
@@ -653,7 +568,7 @@ class TurnRecord:
     def __init__(self, branch: Callable[[], list[dict]]):
         self._branch = branch
         self._made: dict[int, dict] = {}
-        self._current: tuple = ()
+        self._current: Optional[dict] = None
 
     def preview(self) -> "TurnRecord":
         """For pricing a reset that does not happen: knows the stand-ins, leaves this one alone."""
@@ -668,62 +583,47 @@ class TurnRecord:
         return [message for message in messages if id(message) not in self._made]
 
     def shown_in(self, messages: list[dict]) -> bool:
-        return bool(self._current) and any(message is self._current[1] for message in messages)
+        return any(message is self._current for message in messages)
 
     def open(self, messages: list[dict], source: Optional[list[dict]]) -> Optional["_Draft"]:
-        from core.inference.checkpoint import _followup_index
-
-        if MAX_FRACTION <= 0:
-            return None
         branch = self._branch()
         question = _followup_index(branch, source)
-        if question is None:
+        if MAX_FRACTION <= 0 or question is None:
             return None
         exchanges = _exchanges(self.originals(branch[question + 1 :]))
-        if not exchanges:
-            return None
-        request = _request_text(source or branch, branch[question])
-        return _Draft(self, messages, source, exchanges, request)
+        items = _items(_URL.sub(" ", _request_text(source or branch, branch[question]))[:8000])
+        return _Draft(self, messages, source, exchanges, items) if exchanges else None
 
     def _keep(self, pair: tuple) -> None:
-        self._current = pair
+        self._current = pair[1]
         self._made.update((id(message), message) for message in pair)
 
 
 def _request_text(source: list[dict], question: dict) -> str:
-    from core.inference import instruction_pin
-
     text = instruction_pin._text_of(question)
     if instruction_pin.is_thin_query(text):
         return instruction_pin.last_substantive_instruction(source) or text
     return text
 
 
+@dataclass
 class _Draft:
-    def __init__(
-        self,
-        record: TurnRecord,
-        messages: list[dict],
-        source: Optional[list[dict]],
-        exchanges: list[_Exchange],
-        request: str,
-    ):
-        self._record = record
-        self._messages = messages
-        self._source = source
-        self._exchanges = exchanges
-        self._items = _items(_URL.sub(" ", request)[:8000])
-        self._wanted = frozenset().union(*self._items)
-        self._most: Optional[int] = None
+    record: TurnRecord
+    messages: list[dict]
+    source: Optional[list[dict]]
+    exchanges: list[_Exchange]
+    items: list[frozenset]
+    most: Optional[int] = None
+
+    def __post_init__(self):
+        self.wanted = frozenset().union(*self.items)
 
     def _split(self, kept: list[dict]) -> tuple[list[_Exchange], list[_Exchange]]:
-        shown = _shown(self._record.originals(kept))
-        dropped, live = [], []
-        for exchange in self._exchanges:
-            (live if (exchange.call["id"], exchange.body[:200]) in shown else dropped).append(
-                exchange
-            )
-        return dropped, live
+        shown = {_key(m) for m in self.record.originals(kept) if m.get("role") == "tool"}
+        parts: tuple[list, list] = [], []
+        for exchange in self.exchanges:
+            parts[(exchange.call["id"], exchange.body[:200]) in shown].append(exchange)
+        return parts
 
     def reserve(self, kept: list[dict], prompt_target: int) -> int:
         """Tokens to keep free: a large window gives up history only for what a record would hold."""
@@ -732,34 +632,26 @@ class _Draft:
         share = token_budget(prompt_target)
         if share <= _FREE_TOKENS:
             return share
-        if self._most is None:
-            lines, source_of = _progress(self._exchanges, [])
-            ranked = _ranked(_units(self._exchanges, source_of, self._wanted), self._items)
+        if self.most is None:
+            lines, source_of = _progress(self.exchanges, [])
+            ranked = _ranked(_units(self.exchanges, source_of, self.wanted), self.items)
             listed = _listed(lines, share * _CHARS_PER_TOKEN)
-            text = _render(len(self._exchanges), lines, listed, ranked, searchable = True)
-            self._most = _FREE_TOKENS // 4 + int(len(text) / _CHARS_PER_TOKEN)
-        return min(share, self._most)
+            text = _render(len(self.exchanges), lines, listed, ranked, searchable = True)
+            self.most = _FREE_TOKENS // 4 + int(len(text) / _CHARS_PER_TOKEN)
+        return min(share, self.most)
 
     def _position(self, kept: list[dict], projected: list[dict]) -> Optional[int]:
         """Just after the turn's last dropped message; recalled passages do not count, they came later."""
-        from core.inference.checkpoint import _followup_index
-
-        question = _followup_index(self._messages, self._source)
+        question = _followup_index(self.messages, self.source)
         if question is None:
             return None
         alive = {id(message) for message in kept}
-        order = {id(message): index for index, message in enumerate(self._messages)}
-        gone = (m for m in self._messages if id(m) not in alive and not _injected(m))
+        order = {id(message): index for index, message in enumerate(self.messages)}
+        gone = (m for m in self.messages if id(m) not in alive and not is_injected(m))
         last = max([question, *(order[id(m)] for m in gone)])
         return next(
             (i for i, message in enumerate(projected) if order.get(id(message), -1) > last), None
         )
-
-    def _host(self, dropped: list[_Exchange]) -> dict:
-        call = dropped[-1].call
-        host = {"role": "assistant", "content": "", "tool_calls": [call]}
-        reply = {"role": "tool", "tool_call_id": call["id"], "content": dropped[-1].body}
-        return dict(compact_completed_tool_arguments([host, reply])[0][0])
 
     def attach(
         self,
@@ -777,21 +669,22 @@ class _Draft:
             return projected, tokens
         lines, source_of = _progress(dropped, live)
         visible = _lines([m.body for m in live] + [m.note for m in live])
-        ranked = _ranked(_units(dropped, source_of, self._wanted, visible), self._items)
-        host = self._host(dropped)
-        name = dropped[-1].name
+        ranked = _ranked(_units(dropped, source_of, self.wanted, visible), self.items)
+        call, name, _, body, *_ = dropped[-1]
+        reply = {"role": "tool", "tool_call_id": call["id"], **({"name": name} if name else {})}
+        host = {"role": "assistant", "content": "", "tool_calls": [call]}
+        host = compact_completed_tool_arguments([host, {**reply, "content": body}])[0][0]
+        last = live[-1:]
         doing = " ".join(
-            [live[-1].note, *(str(value)[:2000] for value in live[-1].arguments.values())]
-            if live
-            else []
+            text for e in last for text in (e.note, *(str(v)[:2000] for v in e.arguments.values()))
         )
-        focus = self._wanted | _features(doing[:8000])
+        focus = self.wanted | _features(doing[:8000])
 
         def compose(chars: float) -> str:
             listed = _listed(lines, chars)
             spare = chars - len(_render(len(dropped), lines, listed, searchable = searchable))
             spare -= len(_QUOTES) + 1
-            leads = len(self._items)
+            leads = len(self.items)
             share = spare * _QUOTES_SHARE
             most = spare * (1 - _RECENT_SHARE)
             picked, used = _fill(ranked, share, most, leads, lines, listed)
@@ -805,28 +698,22 @@ class _Draft:
                 picked = max(picked, again, key = len)
             return _render(len(dropped), lines, listed, picked, recent, searchable)
 
-        best = None
         chars = room * _CHARS_PER_TOKEN
         for _ in range(6):
             content = compose(chars)
-            reply = {"role": "tool", "tool_call_id": host["tool_calls"][0]["id"]}
-            pair = (host, {**reply, **({"name": name} if name else {}), "content": content})
+            pair = (host, {**reply, "content": content})
             candidate = [*projected[:at], *pair, *projected[at:]]
             try:
                 cost = count_tokens(candidate)
             except (RuntimeError, ValueError):
                 break
             if 0 < cost <= tokens + room:
-                best = candidate, pair, cost
-                break
+                self.record._keep(pair)
+                return candidate, cost
             if chars < _RECENT_MIN_CHARS:
                 break
             chars = min(chars, len(content)) * min(0.9, 0.95 * room / max(1, cost - tokens))
-        if best is None:
-            return projected, tokens
-        candidate, pair, cost = best
-        self._record._keep(pair)
-        return candidate, cost
+        return projected, tokens
 
 
 def fit_without_reset(
@@ -918,15 +805,4 @@ def fit_without_reset(
     }
 
 
-def stand_in_ids(record: Optional[TurnRecord], messages: list[dict]) -> set[int]:
-    return {id(m) for m in messages if record.owns(m)} if record is not None else set()
-
-
-__all__ = [
-    "TurnRecord",
-    "fit_without_reset",
-    "recall_budget",
-    "room_for",
-    "stand_in_ids",
-    "token_budget",
-]
+__all__ = ["TurnRecord", "fit_without_reset", "recall_budget", "room_for", "token_budget"]

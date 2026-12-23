@@ -4185,13 +4185,17 @@ def _fee_first():
     return lambda _name: next(pages, "R" * 5000)
 
 
-def test_a_long_request_keeps_what_its_first_result_said(monkeypatch):
-    streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
+# At 8 the loop stops at its tool limit, and the closing pass fits and answers on its own.
+@pytest.mark.parametrize("limit", [12, 8])
+def test_a_long_request_keeps_what_its_first_result_said(monkeypatch, limit):
+    reads = min(limit, 9)
+    streams = [*_page_reads(reads), [_sse({"content": "answer"}), _finish("stop"), _done()]]
 
     events, payloads, recalls, archived = _recalling_loop(
-        monkeypatch, streams, result = _fee_first(), earlier = False
+        monkeypatch, streams, result = _fee_first(), earlier = False, max_tool_iterations = limit
     )
 
+    assert len(payloads) == reads + 1
     assert sum(bool(event.get("checkpoint_started")) for event in events) >= 3
     [record] = _records_in(payloads[-1]["messages"])
     assert "Harbour fee: 412 euros" in record
@@ -4213,19 +4217,6 @@ def test_the_record_stays_ahead_of_every_result_still_shown(monkeypatch):
             if message.get("role") == "tool" and message["tool_call_id"].startswith("call_")
         ]
         assert own == sorted(own)
-
-
-def test_the_final_answer_pass_keeps_the_record(monkeypatch):
-    """The loop stops at its tool limit; the closing pass fits and answers on its own."""
-    streams = [*_page_reads(8), [_sse({"content": "answer"}), _finish("stop"), _done()]]
-
-    _, payloads, _, archived = _recalling_loop(
-        monkeypatch, streams, result = _fee_first(), earlier = False, max_tool_iterations = 8
-    )
-
-    assert len(payloads) == 9
-    [record] = _records_in(payloads[-1]["messages"])
-    assert "Harbour fee: 412 euros" in record and not _records_in(archived)
 
 
 @pytest.mark.parametrize("at", [3, 6])

@@ -16,6 +16,8 @@ import re
 import tempfile
 from typing import Optional
 
+from core.inference.message_content import is_injected
+
 _OPEN = "<carried_forward>"
 
 
@@ -57,7 +59,8 @@ def write(
             lines += [emitted + cut.close_marker, ""]
         for message in messages:
             role = str(message.get("role") or "")
-            if role in ("system", "developer") or _is_recalled_copy(message):
+            # Recall quotes turns this file already holds, once per reset.
+            if role in ("system", "developer") or is_injected(message, ("conv_recall_",)):
                 continue
             text = _text(message.get("content"))
             reasoning = message.get("reasoning_content")
@@ -91,15 +94,6 @@ def write(
         return path
     except Exception:  # noqa: BLE001 -- the search still works without it
         return None
-
-
-def _is_recalled_copy(message: dict) -> bool:
-    """Automatic recall quotes turns this file already holds, once per reset."""
-    ids = [
-        message.get("tool_call_id"),
-        *((c or {}).get("id") for c in message.get("tool_calls") or ()),
-    ]
-    return any(str(value or "").startswith("conv_recall_") for value in ids)
 
 
 def _replace_file(path: str, text: str) -> None:
