@@ -4965,7 +4965,7 @@ def test_the_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_is_i
         tmp_path, monkeypatch, gguf_gb = 40.0, mmproj_gb = 8.0, avail_mib = 46 * 1024
     )
     # Only the preflight's 46 GB reading is repriced; resident weights leave 6 GB later.
-    readings = iter([46 * 1024])
+    readings = iter([46 * 1024] * 2)
     monkeypatch.setattr(
         LlamaCppBackend,
         "_available_system_memory_mib",
@@ -5290,7 +5290,7 @@ def test_the_cpu_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 24 * 1024
     )
     # 24 GB free at the preflight, 4 GB once the 20 GB of weights are resident.
-    readings = iter([24 * 1024])
+    readings = iter([24 * 1024] * 2)
     monkeypatch.setattr(
         LlamaCppBackend,
         "_available_system_memory_mib",
