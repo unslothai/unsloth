@@ -14,16 +14,14 @@
 
 """torch 2.13 and 2.14: fall back when Triton cannot build its C helper (pytorch#196977, fixed in torch 2.15).
 
-Those versions send an outer-product ``torch.bmm`` on a GPU, which every rotary embedding in transformers computes, to a
-Triton kernel. Triton first builds a small C helper, so without a working compiler or Python.h every model died on its
-first forward. torch 2.15 creates Triton's driver first and keeps the stock kernel if that fails; so does this.
-
-Only the standard library at import: Unsloth Studio loads this file by path in processes that never import unsloth."""
+They send an outer-product ``torch.bmm`` on a GPU (every rotary embedding) to a Triton kernel with no fallback.
+Standard library only at import: Studio loads this file by path in processes that never import unsloth."""
 
 import inspect
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import sysconfig
 import threading
@@ -42,20 +40,23 @@ def _is_out_of_memory(exc):
 
 
 def _what_is_missing(exc):
-    cc = (os.environ.get("CC") or "").strip() or shutil.which("gcc") or shutil.which("clang")
     if sys.platform.startswith("linux"):
-        if not cc or shutil.which(cc) is None:
+        cc = os.environ.get("CC")
+        if cc is not None and shutil.which(cc) is None:
+            return f"CC={cc!r} is not a program that can run; unset CC or set it to gcc"
+        cc = cc or shutil.which("gcc") or shutil.which("clang")
+        if cc is None:
             return "no C compiler was found; install gcc"
         include = sysconfig.get_paths().get("include") or ""
         if not os.path.isfile(os.path.join(include, "Python.h")):
             version = f"{sys.version_info[0]}.{sys.version_info[1]}"
             return f"Python.h is missing; install python{version}-dev (Fedora: python3-devel)"
-        return f"the C compiler {cc} failed ({type(exc).__name__}); reinstall it"
+        if isinstance(exc, subprocess.CalledProcessError):
+            return f"the C compiler {cc} failed; reinstall it"
     return f"{type(exc).__name__}: {str(exc)[:200]}"
 
 
 def _driver_ready():
-    """Whether a Triton kernel can start here. Asked once, when torch is about to start one, so it is no extra work."""
     ready = _DRIVER["ready"]
     if ready is not None:
         return ready
@@ -77,13 +78,12 @@ def _driver_ready():
         return _DRIVER["ready"]
 
 
-# What torch._dynamo.assume_constant_result sets. torch 2.13's router can be traced by torch.compile: the answer never
-# changes, so the trace takes it as a constant instead of breaking the graph at the lock and guarding on the state.
+# = torch._dynamo.assume_constant_result: torch 2.13 traces the router and would break the graph at the lock.
 _driver_ready._dynamo_marked_constant = True
 
 
 def fix_torch_native_triton_fallback(log = None):
-    """Give torch 2.13 / 2.14's Triton overrides the driver check of torch 2.15. True when it was needed and applied."""
+    """Add torch 2.15's driver check to torch 2.13 / 2.14's Triton overrides. True when applied."""
     log = log or logger
     _DRIVER["log"] = log
     try:

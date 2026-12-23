@@ -152,6 +152,40 @@ def test_a_working_driver_keeps_the_kernel_and_says_nothing(setup, caplog):
     assert driver.asked == 1 and not caplog.records
 
 
+@pytest.mark.parametrize(
+    "cc, error, says",
+    [
+        ("/no/such/cc", FileNotFoundError(2, "cc"), "CC='/no/such/cc'"),
+        (sys.executable, subprocess.CalledProcessError(1, ["cc"]), "failed; reinstall it"),
+        (sys.executable, OSError(28, "No space left on device"), "No space left on device"),
+    ],
+)
+def test_the_message_names_the_actual_cause(monkeypatch, tmp_path, cc, error, says):
+    module = _load()
+    (tmp_path / "Python.h").touch()
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("CC", cc)
+    monkeypatch.setattr(module.sysconfig, "get_paths", lambda: {"include": str(tmp_path)})
+    assert says in module._what_is_missing(error)
+
+
+def test_a_registry_of_another_shape_is_left_alone_and_never_raises(setup):
+    """A nightly may change these private names."""
+    for graphs in (None, {}, {"bmm": []}, {("bmm", "CUDA"): [object()]}):
+        module, registry, _, _ = setup()
+        registry._graphs = graphs
+        assert module.fix_torch_native_triton_fallback() is False
+    for name in (
+        "_graphs",
+        "register_op_override",
+        "_cleanup_and_reregister_graph",
+        "_filter_state",
+    ):
+        module, registry, _, _ = setup()
+        delattr(registry, name)
+        assert module.fix_torch_native_triton_fallback() is False
+
+
 def test_out_of_memory_is_raised_and_not_remembered(setup):
     module, registry, driver, torch = setup()
     module.fix_torch_native_triton_fallback()

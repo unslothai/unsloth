@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 def install(log = None) -> bool:
-    """Call once torch is imported and before a model runs. Idempotent, never raises."""
+    """Call after importing torch, before a model runs. Never raises."""
     log = log or logger
     try:
         if "_unsloth_torch_native" in sys.modules:
