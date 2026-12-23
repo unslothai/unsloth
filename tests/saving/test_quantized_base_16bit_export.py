@@ -162,6 +162,14 @@ def test_merged_16bit_without_an_adapter_is_16bit(kind, trained_in_place, tmp_pa
     assert model.config.quantization_config == _quant_config(kind)
 
 
+def test_a_requested_shard_size_is_honored(tmp_path):
+    model, decoded = _model_on_checkpoint(str(tmp_path / "base"), "nvfp4")
+    out = str(tmp_path / "out")
+    save.unsloth_generic_save(model, None, out, save_method = "merged_16bit", max_shard_size = "10KB")
+    _assert_dense(out, decoded)
+    assert len(glob.glob(os.path.join(out, "*.safetensors"))) > 1
+
+
 @pytest.mark.parametrize("kind", ["nvfp4", "fp8"])
 def test_full_finetuned_weights_are_not_scaled_again(kind, tmp_path):
     model, decoded = _model_on_checkpoint(str(tmp_path / "base"), kind, dense_in_memory = True)

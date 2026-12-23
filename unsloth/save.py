@@ -8998,6 +8998,7 @@ def unsloth_generic_save(
             and state_dict is None
             and variant is None
             and safe_serialization is not False
+            and max_shard_size == "5GB"  # streaming keeps the source's shards
             and write_base_checkpoint_16bit(
                 model, tokenizer, save_directory, token = token, dtype = dtype
             )
