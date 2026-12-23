@@ -32969,6 +32969,7 @@ class LlamaCppBackend:
             or not _qwen4_wide_prompt_supported(binary, env)
         ):
             return 0
+        # The planner never prices the head copy (it sits in the margin), so dropping it is credited here.
         return self._MTP_DRAFT_COMPUTE_BYTES + _QWEN4_DRAFT_HEAD_COPY_BYTES
 
     @contextlib.contextmanager
