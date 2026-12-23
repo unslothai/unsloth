@@ -197,7 +197,7 @@ BIG_IGPU = ("AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", True, 60_000)
 UHD = ("Intel(R) UHD Graphics 770 (ADL-S GT1)", True, 30_000)
 R9700 = ("AMD Radeon AI PRO R9700 (RADV GFX1201)", False, 32_566)
 RX9060 = ("AMD Radeon RX 9060 XT (RADV GFX1200)", False, 16_200)
-RX7900 = ("AMD Radeon RX 7900 XT (RADV NAVI31)", False, 20_000)
+RX7900 = ("AMD Radeon RX 7900 XT (RADV NAVI31)", False, 16_500)  # full with the model alone
 RTX5090 = ("NVIDIA GeForce RTX 5090", False, 32_000)
 
 
@@ -288,8 +288,7 @@ def test_the_cpu_graphics_does_not_pay_for_the_vision_projector(
 ):
     backend = _desktop(monkeypatch, devices, kind)
     projector = tmp_path / "mmproj.gguf"
-    with open(projector, "wb") as f:
-        f.truncate(3 << 30)
+    projector.write_bytes(b"x")
     model = _glimmer_files(tmp_path)["model"]
     assert backend._mmproj_vram_tight(model, mmproj_path = str(projector), **options) is expected
 
