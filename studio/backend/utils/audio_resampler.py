@@ -11,6 +11,7 @@ from typing import Any
 
 
 def free_resampler(owner: Any) -> None:
+    """``owner`` is a PyAV resampler or a codec context; neither can take frames afterwards."""
     for held in gc.get_referents(owner):
         kind = type(held).__name__
         if kind == "AudioResampler":
@@ -41,4 +42,4 @@ def freed_encoders(container: Any) -> Any:
             yield container
         finally:
             for stream in container.streams:
-                free_resampler(stream.codec_context)
+                free_resampler(getattr(stream, "codec_context", None))
