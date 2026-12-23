@@ -5627,6 +5627,8 @@ class _OneCardPlan(Exception):
 
 
 _ONE_CARD_PLAN = threading.local()
+# ``active`` while a load runs once more, planned for the CPU.
+_CPU_REPLAN = threading.local()
 
 
 def _plan_again_on_one_card(load: Callable):
@@ -40368,7 +40370,8 @@ class LlamaCppBackend:
 
             # Stays armed until spawn: a reload prompt beats sizing against a replaced budget.
             _one_card_plan = getattr(_ONE_CARD_PLAN, "plan", None)
-            if _one_card_plan is None:  # First pass only: a second pass must not undo a cancel.
+            # First pass only: a second pass must not undo a cancel.
+            if _one_card_plan is None and not getattr(_CPU_REPLAN, "active", False):
                 self._cancel_event.clear()
             # Per attempt: a guard before the first health wait would see the old cancellation.
             self._health_wait_cancelled = False
@@ -58714,7 +58717,6 @@ class LlamaCppBackend:
 
             if not self._healthy:
                 return False
-            # Asked before the cancel check: the load it starts would clear a cancel that lands here.
             _replan_for_cpu = _replan_for_cpu and self._build_cannot_use_gpu(binary)
             if _load_cancelled():
                 # Publishing after a cancel would leave the child resident, visible as loaded.
@@ -58728,7 +58730,15 @@ class LlamaCppBackend:
                     "Loading once more, planned for the CPU and system RAM."
                 )
                 # Forced: the running server already matches this request, so a plain load would keep it.
-                return self.load_model(replace(intent, force_reload = True), load_cancel_event)
+                _CPU_REPLAN.active = True
+                try:
+                    loaded = self.load_model(replace(intent, force_reload = True), load_cancel_event)
+                finally:
+                    _CPU_REPLAN.active = False
+                if not loaded and _load_cancelled():
+                    # Cancelled before it replaced the first server, which must not stay resident.
+                    _cleanup_cancelled_load("Load cancelled while planning again for the CPU")
+                return loaded
             # Snapshot loaded files so save_slots_for_resume() can refuse after on-disk swaps.
             if self._slot_save_dir:
                 self._slot_loaded_identity = (

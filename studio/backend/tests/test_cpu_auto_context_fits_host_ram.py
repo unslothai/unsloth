@@ -317,11 +317,9 @@ def test_only_a_build_that_lists_no_gpu_is_planned_for_the_cpu(
         assert len(asked) == probes  # remembered
 
 
-@pytest.mark.parametrize("cards", [(GPU_16,), (GPU_16, (1, 11000, 12288))])
-def test_a_gpu_backend_that_finds_no_device_is_planned_again_for_the_cpu(
-    tmp_path, monkeypatch, fresh_verdicts, cards
-):
-    """Missing CUDA DLLs or an old driver show only once the server runs; the plan follows."""
+@pytest.fixture
+def gpuless_build(tmp_path, monkeypatch, fresh_verdicts):
+    """A build with a CUDA backend that finds no device; returns its --list-devices rows."""
     monkeypatch.setattr("core.inference.llama_cpp._metal_capable_host", lambda: False)
     monkeypatch.setattr("core.inference.llama_cpp.llama_saw_gpu_device", lambda _lines: False)
     listed = []
@@ -334,6 +332,38 @@ def test_a_gpu_backend_that_finds_no_device_is_planned_again_for_the_cpu(
     (tmp_path / "libs").mkdir()
     for name in ("libggml-base.so", "libggml-cpu.so", "libggml-cuda.so"):
         (tmp_path / "libs" / name).write_bytes(b"")
+    return listed
+
+
+@pytest.mark.parametrize("cancel", ["unload", "flag"])
+def test_a_cancel_before_the_second_load_is_not_lost(tmp_path, monkeypatch, gpuless_build, cancel):
+    """An unload, or a load of another engine (which only sets the flag), must stay in force."""
+    real = LlamaCppBackend.load_model
+    loads = []
+
+    def cancelled_at_the_second(self, *a, **k):
+        entry = [self, None]
+        loads.append(entry)
+        if len(loads) == 2:
+            self.unload_model() if cancel == "unload" else self._cancel_event.set()
+        entry[1] = real(self, *a, **k)
+        return entry[1]
+
+    monkeypatch.setattr(LlamaCppBackend, "load_model", cancelled_at_the_second)
+    load = {"available_mib": 4 * 1024, "n_ctx": 0, "cards": (GPU_16,), "cpu_only_build": False}
+    with pytest.raises(AssertionError):  # _launch asserts that the load succeeded
+        _cpu_load(tmp_path, monkeypatch, **load)
+    backend = loads[0][0]
+    assert [loaded for _self, loaded in loads] == [False, False]
+    assert backend._process is None and not backend._healthy
+
+
+@pytest.mark.parametrize("cards", [(GPU_16,), (GPU_16, (1, 11000, 12288))])
+def test_a_gpu_backend_that_finds_no_device_is_planned_again_for_the_cpu(
+    tmp_path, monkeypatch, gpuless_build, cards
+):
+    """Missing CUDA DLLs or an old driver show only once the server runs; the plan follows."""
+    listed = gpuless_build
     plans = []
     real = LlamaCppBackend.load_model
 
