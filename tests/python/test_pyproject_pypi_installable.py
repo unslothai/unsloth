@@ -181,9 +181,17 @@ def test_every_auto_install_torch_extra_is_published():
     assert tags, "no torch tags parsed from _auto_install.py"
     extras = _load()["project"].get("optional-dependencies", {})
     missing = []
+    Requirement = pytest.importorskip("packaging.requirements").Requirement
+    (base,) = [r for r in map(Requirement, _load()["project"]["dependencies"]) if r.name == "torch"]
     for tag in tags:
-        # torch 2.12+ ships on cu126 / cu130 only.
-        wanted = [f"cu126-torch{tag}", f"cu130-torch{tag}"] if int(tag) >= 2120 else None
+        # An extra above the base torch ceiling cannot install, so it is published once the ceiling admits it.
+        if f"{tag[0]}.{tag[1:-1]}.{tag[-1]}" not in base.specifier:
+            continue
+        # torch 2.12 ships on cu126 / cu130, 2.13 and 2.14 also on cu132, 2.15 on cu132 / cu134, 2.16 also on cu135.
+        n = int(tag)
+        cudas = ["cu126", "cu130"] if n < 2150 else ["cu132", "cu134"]
+        cudas += ["cu132"] if 2130 <= n < 2150 else ["cu135"] if n >= 2160 else []
+        wanted = [f"{cuda}-torch{tag}" for cuda in cudas] if n >= 2120 else None
         if wanted is None:
             if not any(n.startswith("cu") and n.endswith(f"-torch{tag}") for n in extras):
                 missing.append(f"cu*-torch{tag}")

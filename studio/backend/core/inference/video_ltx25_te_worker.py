@@ -126,9 +126,15 @@ def _cached_tokenizer_dir(repo: str, common: dict) -> Optional[str]:
 
 
 def _load(config: dict) -> tuple[Any, Any]:
+    from utils.lean_media_imports import install_lean_media_imports
+
+    install_lean_media_imports()
     import torch
     import transformers
 
+    from utils.torch_native_fallback import install as _keep_torch_bmm_working
+
+    _keep_torch_bmm_working()
     minimum = config.get("min_transformers") or "5.10.1"
     if _version_tuple(transformers.__version__) < _version_tuple(minimum):
         raise RuntimeError(
@@ -179,6 +185,9 @@ def _load(config: dict) -> tuple[Any, Any]:
                 model = _load_hosted(config, model_cls, dtype, common)
                 config["_te_source"] = "hosted"
             except Exception as exc:  # noqa: BLE001 -- the dense encoder quantized at load is the same build
+                from core.inference.diffusion_batched import raise_if_host_memory_error
+
+                raise_if_host_memory_error(exc, "LTX-2.5", "text encoder")
                 _require_room_for_dense(config, exc)
                 print(
                     f"video.ltx25_te: hosted int8 ConvRot encoder unavailable ({exc}); quantizing the dense "
@@ -268,8 +277,9 @@ def _load_dense(config: dict, model_cls: Any, dtype: Any, common: dict) -> Any:
         return model_cls.from_pretrained(
             repo, subfolder = "text_encoder", torch_dtype = dtype, **common
         )
-    except Exception:
-        if not hub_repo or hub_repo == repo:
+    except Exception as exc:
+        from core.inference.diffusion_batched import is_host_memory_error
+        if not hub_repo or hub_repo == repo or is_host_memory_error(exc):
             raise
     return model_cls.from_pretrained(
         hub_repo, subfolder = "text_encoder", torch_dtype = dtype, **common
@@ -984,8 +994,10 @@ def _pin_host_copy(model: Any, config: dict) -> int:
             _exact_pin_supported,
             _named_buffers,
             _pin_host_weights,
+            wsl2_pins_for,
         )
 
+        wsl2_pins_for(video = True)  # the server's switch does not reach this process
         if not _exact_pin_supported(device):
             return 0
         from core.inference.diffusion_te_embed_host import is_host_embedding
@@ -1150,6 +1162,26 @@ def _server_anon_heavy(server_anon_mib: Optional[int]) -> bool:
     return bool(total) and int(server_anon_mib) >= int(total) * _SERVER_ANON_HEAVY_SHARE
 
 
+_STOP: dict = {"upto": None, "id": 0}
+
+
+class _Stopped(BaseException):
+    """Raised for a server Stop. Not an Exception, so no fallback below can swallow it."""
+
+
+def _check_stop(*_hook_args: Any) -> None:
+    upto = _STOP["upto"]
+    if upto is not None and upto.value >= _STOP["id"]:
+        raise _Stopped
+
+
+def _stop_checks() -> Any:
+    if _STOP["upto"] is None:
+        return _no_context()
+    from torch.nn.modules.module import register_module_forward_pre_hook
+    return register_module_forward_pre_hook(_check_stop)
+
+
 def _own_host_copy(model: Any, server_anon_mib: Optional[int] = None) -> bool:
     """Copy host weights off the checkpoint's file mapping before the card encodes: kept mapped, the server's pins
     evict the pages and each onload re-reads 23 GB. A short host copies what fits above its pin reserve and later calls
@@ -1194,6 +1226,7 @@ def _own_host_copy(model: Any, server_anon_mib: Optional[int] = None) -> bool:
                         size = int(tensor.numel()) * int(tensor.element_size())
                         if budget is not None and spent + size > budget:
                             continue
+                        _check_stop()
                         spent += size
                         if isinstance(tensor, torch.nn.Parameter):
                             done[id(tensor)] = tensor
@@ -1338,6 +1371,7 @@ class _Onload:
             return False
 
     def _copy(self, key: int, tensor: Any) -> Any:
+        _check_stop()
         hit = self.ready.get(key)
         if hit is not None and hit[0] == tensor.data_ptr():
             return hit[1]
@@ -2141,9 +2175,9 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
     try:
         _activate_sidecar(config.get("venv_dir") or "")
         _bind_device(config)
-        from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
+        from core._rocm_wide_head_sdpa import install_rocm_wide_head_sdpa_guard
 
-        install_windows_rocm_wide_head_sdpa_guard()
+        install_rocm_wide_head_sdpa_guard()
         tokenizer, model = _load(config)
         import transformers
 
@@ -2183,21 +2217,25 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
             return
         if kind != "encode":
             continue
+        _STOP.update(upto = config.get("_stop_upto"), id = msg.get("id") or 0)
+        stopped = False
         try:
             config["_pin_host"] = bool(msg.get("pin_host"))
             anon = msg.get("server_anon_mib")
             _SERVER_ANON_MIB[0] = int(anon) if anon is not None else None
             config["_compact"] = bool(msg.get("compact"))
             rows = bool(msg.get("rows"))
-            embeds, mask, device = _encode_on(
-                tokenizer,
-                model,
-                config,
-                msg["prompts"],
-                msg.get("max_sequence_length") or 1024,
-                msg.get("server_reserved_mib"),
-                **({"rows": True} if rows else {}),
-            )
+            with _stop_checks():
+                _check_stop()
+                embeds, mask, device = _encode_on(
+                    tokenizer,
+                    model,
+                    config,
+                    msg["prompts"],
+                    msg.get("max_sequence_length") or 1024,
+                    msg.get("server_reserved_mib"),
+                    **({"rows": True} if rows else {}),
+                )
             _send_conditioning(
                 resp_queue,
                 {
@@ -2227,6 +2265,8 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                     **_memory_stats(config.get("device") or ""),
                 },
             )
+        except _Stopped:
+            stopped = True
         except Exception as exc:  # noqa: BLE001 -- report, keep serving
             resp_queue.put(
                 {
@@ -2236,3 +2276,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                     "stack": traceback.format_exc(limit = 20),
                 }
             )
+        if stopped:
+            # Outside the handler: its traceback held the stopped forward's card tensors.
+            _empty_accelerator_cache(config.get("device") or "")
+            resp_queue.put({"type": "stopped", "id": msg.get("id")})

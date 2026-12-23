@@ -235,6 +235,8 @@ _TORCH_CUDA_INDEXES = {
     (2, 13): ((13, 2), (13, 0), (12, 6)),
     (2, 14): ((13, 2), (13, 0), (12, 6)),
     (2, 15): ((13, 4), (13, 2)),
+    # Not cu135: it has no torchaudio for torch 2.16, so the command would fail.
+    (2, 16): ((13, 4), (13, 2)),
 }
 
 
@@ -525,7 +527,7 @@ from .import_fixes import (
     fix_cudnn_sdpa_backward_grad_layout,
     fix_cudnn_sdpa_known_bad_shapes,
     fix_rocm_windows_fused_sdpa,
-    fix_rocm_windows_wide_head_sdpa,
+    fix_rocm_wide_head_sdpa,
     fix_triton_compiled_kernel_missing_attrs,
     fix_dynamo_config_thread_visibility,
     fix_inductor_reduction_readback_race,
@@ -558,6 +560,7 @@ from .import_fixes import (
     patch_peft_lora_only_bias,
     fix_peft_stale_torchao_import_error,
     fix_peft_torchao_missing_tensor_subclass,
+    fix_transformers_torchao_buffer_init,
     patch_accelerate_recursively_apply,
 )
 
@@ -629,9 +632,12 @@ fix_cudnn_sdpa_backward_grad_layout()
 fix_cudnn_sdpa_known_bad_shapes()
 # Windows ROCm only, probe-gated: fused attention fails on every call there (gfx1151, torch 2.11).
 fix_rocm_windows_fused_sdpa()
-# Windows ROCm only: fused SDPA miscomputes heads wider than 256 (Gemma 4 global layers) there.
-fix_rocm_windows_wide_head_sdpa()
+# Windows ROCm, and gfx11 cards on Linux: fused SDPA miscomputes heads wider than 256 (Gemma 4 global layers).
+fix_rocm_wide_head_sdpa()
 fix_triton_compiled_kernel_missing_attrs()
+from .torch_native_fallback import fix_torch_native_triton_fallback
+
+fix_torch_native_triton_fallback()
 # Must run before unsloth_zoo's patch_torch_compile and the gpt-oss patches raise the dynamo
 # recompile limits, so those settings reach the autograd worker threads on torch >= 2.12.
 fix_dynamo_config_thread_visibility()
@@ -673,6 +679,7 @@ patch_peft_lora_only_bias()
 fix_peft_stale_torchao_import_error()
 # peft.tuners.lora.model imported dispatch_torchao by value, so both copies must be replaced.
 fix_peft_torchao_missing_tensor_subclass()
+fix_transformers_torchao_buffer_init()
 # After the PEFT import shims above: on an import failure the guard would silently not install.
 patch_peft_bin_load_old_torch()
 patch_accelerate_recursively_apply()
@@ -710,7 +717,7 @@ del fix_cudnn_sdpa_d256_masked_backward
 del fix_cudnn_sdpa_backward_grad_layout
 del fix_cudnn_sdpa_known_bad_shapes
 del fix_rocm_windows_fused_sdpa
-del fix_rocm_windows_wide_head_sdpa
+del fix_rocm_wide_head_sdpa
 del fix_triton_compiled_kernel_missing_attrs
 del fix_dynamo_config_thread_visibility
 del fix_inductor_reduction_readback_race
@@ -739,6 +746,7 @@ del patch_peft_shared_active_adapter
 del patch_peft_lora_only_bias
 del fix_peft_stale_torchao_import_error
 del fix_peft_torchao_missing_tensor_subclass
+del fix_transformers_torchao_buffer_init
 del patch_accelerate_recursively_apply
 
 # Torch 2.4 has including_emulation

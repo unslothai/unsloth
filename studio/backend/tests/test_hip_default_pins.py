@@ -183,7 +183,7 @@ def test_listed_pin_is_local_to_one_load(monkeypatch):
         assert lc._LOAD_PROBE_STATE.hip_pin_cards == {"server": True}
     with lc._load_probe_memo_scope():
         assert not lc._LOAD_PROBE_STATE.hip_pin_cards
-        listed.append(("ROCm1", "AMD Radeon Graphics (4096 MiB, 4000 MiB free)"))
+        listed.append(("ROCm1", "AMD Radeon RX 7600 (8176 MiB, 8000 MiB free)"))
         backend.hip_device_inventory("server")
         assert lc._LOAD_PROBE_STATE.hip_pin_cards == {"server": False}
 

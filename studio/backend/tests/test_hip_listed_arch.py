@@ -29,7 +29,7 @@ def _row(
         ("AMD Radeon 8050S Graphics", "gfx1151"),
         ("AMD Radeon(TM) 890M Graphics", None),
         ("AMD Radeon RX 7900 XTX", None),
-        ("AMD Radeon RX 9060 XT", None),
+        ("AMD Radeon RX 9060 XT", "gfx1200"),
         ("AMD Radeon Graphics", None),
     ],
 )
@@ -99,11 +99,12 @@ def test_not_filled_by_display_mask_or_rocm_torch(chat_only, monkeypatch):
     with lc._load_probe_memo_scope():
         lc.LlamaCppBackend.hip_device_inventory("server", display = True)
         assert lc._hip_listed_arch_for_load("server", {}) is None
-    monkeypatch.setenv("TEST_HIP_MASK", "0")
+    monkeypatch.setattr(lc, "_HIP_ORDINAL_MASK_ENV", ("HIP_VISIBLE_DEVICES",))
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "GPU-0123abcd")
     with lc._load_probe_memo_scope():
         lc.LlamaCppBackend.hip_device_inventory("server")
         assert lc._hip_listed_arch_for_load("server", {}) is None
-    monkeypatch.delenv("TEST_HIP_MASK")
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES")
     monkeypatch.setitem(sys.modules, "torch", type(sys)("torch"))
     monkeypatch.setattr(lc.LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda t: True))
     with lc._load_probe_memo_scope():

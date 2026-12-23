@@ -480,6 +480,26 @@ def unset_speed_on_rocm(
     return effective_speed
 
 
+FP16_CARD_AUTO_EAGER_ENV = "UNSLOTH_DIFFUSION_FP16_CARD_AUTO_EAGER"
+
+
+def unset_speed_on_fp16_card(
+    speed_mode: Optional[str], effective_speed: str, *, deferred: bool, reason: Optional[str]
+) -> str:
+    """Unset `off` with no deferred compile becomes `eager` for the int8 loads measured to gain by it
+    (``reason``: ``diffusion_transformer_quant.turing_int8_auto_eager_reason``)."""
+    if speed_mode is not None or effective_speed != SPEED_OFF or deferred or reason is None:
+        return effective_speed
+    if (os.environ.get(FP16_CARD_AUTO_EAGER_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return effective_speed
+    return SPEED_EAGER
+
+
 def family_compiles_regionally(family: Any) -> bool:
     """False only for an EMPTY ``_repeated_blocks`` Studio cannot supply; unknown reads True."""
     if getattr(family, "denoiser_attr", "transformer") != "transformer":
@@ -2060,12 +2080,13 @@ def _rocm_fused_vae_planned(pipe: Any) -> bool:
 
 def _vae_decode_compile_allowed(pipe: Any, speed_mode: str) -> bool:
     """U-Nets always; DiTs only in max mode or when the env forces it; never for a VAE with an attention head wider
-    than 256 on Windows ROCm, where compiled decode skips the routing that keeps it off the broken fused kernels."""
+    than 256 where ROCm computes it wrong: compiled decode skips the routing that keeps it off those fused kernels."""
     if _fused_vae_planned(pipe) or _rocm_fused_vae_planned(pipe):
         return False
-    from .diffusion_vae_attn_chunked import vae_has_untrusted_head, windows_rocm
+    from .diffusion_vae_attn_chunked import rocm_wide_heads_untrusted, vae_has_untrusted_head
 
-    if windows_rocm() and vae_has_untrusted_head(getattr(pipe, "vae", None)):
+    vae = getattr(pipe, "vae", None)
+    if rocm_wide_heads_untrusted(getattr(vae, "device", None)) and vae_has_untrusted_head(vae):
         return False
     if _denoiser_unet(pipe) is not None:
         return True
