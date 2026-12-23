@@ -3332,11 +3332,14 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             try:
                 # kernels and their workspaces follow the current device
                 with torch.cuda.device(card):
-                    embeds = self._run_encoder(token_ids, vision_inputs, card).to(self._device())
-                break
+                    embeds = self._run_encoder(token_ids, vision_inputs, card)
             except torch.OutOfMemoryError:
                 # leave the handler first: its traceback holds the failed encode's tensors
                 pass
+            else:
+                # not inside the scope above: an unindexed "cuda" would mean the second card there
+                embeds = embeds.to(self._device())
+                break
             if not self._encoder_card_oom():
                 raise RuntimeError(
                     "MiniMax-H3-Image: the text encoder ran out of memory on the second GPU and the first one has no "
