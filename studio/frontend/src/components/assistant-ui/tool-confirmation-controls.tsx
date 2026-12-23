@@ -221,6 +221,32 @@ export function ToolConfirmationControls({
   if (!showControls) return null;
   if (rememberedApproval === "pending" || ((autoAllowed || chatFullAccess) && !failed)) return null;
 
+  // Sits on Always allow, or on Allow when the call can't be always allowed.
+  const fullAccessMenu = offerFullAccess ? (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          size="xs"
+          variant={offerAlways ? "outline" : "dark"}
+          className="rounded-l-none px-1.5"
+          aria-label="More ways to allow"
+          disabled={pending !== null || failure === "gone"}
+        >
+          <HugeiconsIcon icon={ArrowDown01Icon} />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="w-auto">
+        <DropdownMenuItem
+          variant="destructive"
+          disabled={pending !== null || failure === "gone"}
+          onClick={() => setFullAccessOpen(true)}
+        >
+          Full Access
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : null;
+
   return (
     <div ref={cardRef} className="flex flex-wrap items-center gap-2 pt-1">
       {disclosure ? (
@@ -248,56 +274,29 @@ export function ToolConfirmationControls({
         <Button
           size="xs"
           variant="dark"
-          className={offerFullAccess || offerAlways ? "rounded-r-none pr-2" : undefined}
+          className={fullAccessMenu && !offerAlways ? "rounded-r-none pr-2" : undefined}
           aria-keyshortcuts={disclosure ? undefined : "Enter"}
           disabled={pending !== null || failure === "gone"}
           onClick={() => void resolve("allow")}
         >
           {disclosure ? "Share image once" : "Allow"}
         </Button>
-        {offerFullAccess || offerAlways ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                size="xs"
-                variant="dark"
-                className="rounded-l-none px-1.5"
-                aria-label="More ways to allow"
-                disabled={pending !== null || failure === "gone"}
-              >
-                <HugeiconsIcon icon={ArrowDown01Icon} />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent className="w-auto">
-              {alwaysApp && !disclosure ? (
-                <DropdownMenuItem
-                  disabled={pending !== null || failure === "gone"}
-                  onClick={() => void resolve("allow", false, false, alwaysApp)}
-                >
-                  {t("computerUse.approval.alwaysAllowApp", { app: alwaysApp })}
-                </DropdownMenuItem>
-              ) : null}
-              {disclosure || computer ? null : (
-                <DropdownMenuItem
-                  disabled={pending !== null || failure === "gone"}
-                  onClick={() => void resolve("allow", true)}
-                >
-                  Always allow
-                </DropdownMenuItem>
-              )}
-              {offerFullAccess ? (
-                <DropdownMenuItem
-                  variant="destructive"
-                  disabled={pending !== null || failure === "gone"}
-                  onClick={() => setFullAccessOpen(true)}
-                >
-                  Full Access
-                </DropdownMenuItem>
-              ) : null}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
+        {offerAlways ? null : fullAccessMenu}
       </div>
+      {offerAlways ? (
+        <div className="inline-flex gap-px">
+          <Button
+            size="xs"
+            variant="outline"
+            className={fullAccessMenu ? "rounded-r-none pr-2" : undefined}
+            disabled={pending !== null || failure === "gone"}
+            onClick={() => void resolve("allow", !alwaysApp, false, alwaysApp ?? "")}
+          >
+            {alwaysApp ? t("computerUse.approval.alwaysAllowApp", { app: alwaysApp }) : "Always allow"}
+          </Button>
+          {fullAccessMenu}
+        </div>
+      ) : null}
       <Button
         size="xs"
         variant="ghost"
