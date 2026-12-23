@@ -1711,7 +1711,9 @@ def test_one_failed_header_request_is_settled_by_a_retried_one(
 
 
 @pytest.mark.parametrize("cached", [False, True])
-def test_confirmed_single_with_unreadable_header_ignores_cached_index(tmp_path, monkeypatch, cached):
+def test_confirmed_single_with_unreadable_header_ignores_cached_index(
+    tmp_path, monkeypatch, cached
+):
     from types import SimpleNamespace
     import huggingface_hub as hub
     from safetensors.torch import save_file
