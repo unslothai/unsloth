@@ -60306,15 +60306,17 @@ async def _generate_diffusion_image_core(
     pinned_load = None,
     *,
     coalesce: bool = False,
+    queue_job: Any = None,
 ) -> DiffusionGenerateResponse:
-    """The local-engine image run, shared by the route and the chat generate_image tool."""
+    """The local-engine image run, shared by the route and the chat generate_image tool. ``queue_job``: a queued job
+    that shares its call with the job in ``queue_job.pair``."""
     from core.inference.diffusion_segment import render_fence
 
     # From before the run releases the mask segmenter until it ends: a Find cannot reload SAM 3 in the gap before the
     # render takes the engine's generation slot.
     with render_fence():
         return await _generate_diffusion_image_run(
-            request, pinned_load = pinned_load, coalesce = coalesce
+            request, pinned_load = pinned_load, coalesce = coalesce, queue_job = queue_job
         )
 
 
@@ -60371,6 +60373,7 @@ async def _generate_diffusion_image_run(
     captured: Optional[list] = None,
     pinned_load = None,
     coalesce: bool = False,
+    queue_job: Any = None,
 ) -> DiffusionGenerateResponse:
     global _diffusion_persist_active
     from core.inference import finished_images, image_gallery
@@ -60706,7 +60709,11 @@ async def _generate_diffusion_image_run(
                     **_hires_kwargs(backend.generate, request),
                 )
                 result = None
-                if coalesce and captured is None and _plain_txt2img(request, enhancement, detailer):
+                if (
+                    (coalesce or queue_job is not None)
+                    and captured is None
+                    and _plain_txt2img(request, enhancement, detailer)
+                ):
                     result = await _coalesced_image_generate(
                         backend,
                         status,
@@ -60719,7 +60726,10 @@ async def _generate_diffusion_image_run(
                             for name, value in generate_kwargs.items()
                             if name not in ("prompt", "seed", "batch_size", "prompts", "seeds")
                         },
+                        queue_job = queue_job,
                     )
+                if queue_job is not None:
+                    queue_job.pair.arrive(queue_job)
                 if result is None:
                     # Queue jobs, grids and chat have their own tickets. Only direct page runs set coalesce.
                     track = (
@@ -60833,6 +60843,8 @@ async def _generate_diffusion_image_run(
     # Hold generate-progress "active" across the persist so a reload mount probe cannot refresh the gallery before these records exist.
     _diffusion_persist_active += 1
     try:
+        if queue_job is not None:
+            await queue_job.pair.turn_to_save(queue_job)
         with account_access.media_generation("diffusion"):
             records = await asyncio.to_thread(_persist)
     except Exception as exc:
@@ -62182,7 +62194,9 @@ async def _run_queued_image_job(job) -> list[str]:
         try:
             account_access.require_live_account()
             with generation_ticket(job.ticket), pin_checkpoint(job.load[1]):
-                response = await _generate_diffusion_image_core(job.request, job.load[0])
+                response = await _generate_diffusion_image_core(
+                    job.request, job.load[0], queue_job = job if job.pair is not None else None
+                )
         except HTTPException as exc:
             if exc.status_code == 409 and exc.detail == DIFFUSION_CANCELLED_MSG:
                 raise JobCancelled() from exc
@@ -62204,7 +62218,62 @@ async def _run_queued_image_job(job) -> list[str]:
         )
         return [image.id for image in response.images]
 
-    return await arun_as(job.account, _run())
+    try:
+        return await arun_as(job.account, _run())
+    finally:
+        if job.pair is not None:
+            job.pair.ended(job)
+
+
+async def _pair_queued_image_jobs(first, second) -> Any:
+    """The pair two queued jobs share when this load renders one whole picture per card, as it does for two users'
+    requests; None = one at a time. ``UNSLOTH_IMAGE_QUEUE_PAIRS=0`` turns it off."""
+    from core.inference import flux3_prompt_upsampler as pup
+    from core.inference.diffusion_engine_router import (
+        ENGINE_DIFFUSERS,
+        active_engine_name,
+        get_active_diffusion_engine,
+    )
+    from core.inference.image_request_batching import Pair
+
+    if os.environ.get("UNSLOTH_IMAGE_QUEUE_PAIRS", "1") == "0" or first.load != second.load:
+        return None
+    if active_engine_name() != ENGINE_DIFFUSERS:
+        return None
+    a, b = first.request, second.request
+    family = getattr(first.load[0], "family", None)
+    for request in (a, b):
+        if (
+            request.batch_size != 1
+            or (request.seed is not None and not request.seed_is_random)
+            or not _plain_txt2img(request, None, request.detailer)
+        ):
+            return None
+    own = {"prompt", "seed", "seed_is_random", "live_preview"}
+    if a.model_dump(exclude = own) != b.model_dump(exclude = own):
+        return None
+    backend = get_active_diffusion_engine()
+    plan = getattr(backend, "coalesce_plan", None)
+    sizes = getattr(backend, "coalesce_batch_sizes", None)
+    if plan is None or sizes is None:
+        return None
+
+    def asked(name: str) -> Any:
+        return getattr(a, name) if name in a.model_fields_set else None
+
+    def ask() -> bool:
+        # Captions are written one after the other on the GPU, ahead of each render.
+        if pup.resolve_enhance(family, a.enhance_prompt) and pup.model_path() is not None:
+            return False
+        plans = [plan(request.prompt, bool(request.loras)) for request in (a, b)]
+        if None in plans or plans[0] != plans[1] or not _one_row_per_card(plans[0][0]):
+            return False
+        if plans[0][1] and first.account_id != second.account_id:
+            return False  # adapters stay with their account
+        shape = {k: asked(k) for k in ("guidance", "steps") if _callable_takes(sizes, k)}
+        return 2 in (sizes(a.width, a.height, **shape) or ())
+
+    return Pair(first) if await asyncio.to_thread(ask) else None
 
 
 def retire_account_image_jobs(account_id: str) -> None:
@@ -62218,7 +62287,9 @@ def _get_image_queue():
     global _image_queue
     if _image_queue is None:
         from core.inference.image_queue import ImageGenerationQueue
-        _image_queue = ImageGenerationQueue(_run_queued_image_job, _wait_for_direct_image_runs)
+        _image_queue = ImageGenerationQueue(
+            _run_queued_image_job, _wait_for_direct_image_runs, _pair_queued_image_jobs
+        )
     return _image_queue
 
 
@@ -62281,9 +62352,10 @@ async def end_image_run_sequence(
 async def enqueue_diffusion_image(
     request: DiffusionGenerateRequest, current_subject: str = Depends(get_current_subject)
 ):
-    """Add a generate request to the queue. Jobs run one at a time, in queue order, through the same path as
-    POST /images/generate, and their images land in the gallery. A job runs only on the model loaded when it was
-    queued: nothing loaded is a 409 here, and a model swapped in meanwhile fails the job instead of reloading."""
+    """Add a generate request to the queue. Jobs run in queue order, one at a time (two at once where the model gives
+    each of two cards a whole picture), through the same path as POST /images/generate, and their images land in the
+    gallery. A job runs only on the model loaded when it was queued: nothing loaded is a 409 here, and a model swapped
+    in meanwhile fails the job instead of reloading."""
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_families import DIFFUSION_NOT_LOADED_MSG
     from core.inference.image_queue import QueueFull
@@ -63092,6 +63164,14 @@ def _callable_takes(fn: Any, name: str) -> bool:
     return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
+def _one_row_per_card(prompt_key: Any) -> bool:
+    from core.inference.diffusion_flux3 import is_window_key
+    from core.inference.diffusion_multigpu import is_flux2_pair_key
+    from core.inference.diffusion_zimage_cfg_split import is_pair_key
+
+    return is_window_key(prompt_key) or is_pair_key(prompt_key) or is_flux2_pair_key(prompt_key)
+
+
 async def _coalesced_image_generate(
     backend: Any,
     status: Optional[dict],
@@ -63101,6 +63181,7 @@ async def _coalesced_image_generate(
     seed: Optional[int],
     generate_kwargs: dict,
     seed_is_random: bool = False,
+    queue_job: Any = None,
 ) -> Optional[dict]:
     """Join a batch while a render runs; None = render alone. ``generate_kwargs`` all go into the key."""
     from core.inference import diffusion_batch_trace as batch_trace
@@ -63110,15 +63191,14 @@ async def _coalesced_image_generate(
     from core.inference.diffusion_batch_adapters import admits_without_pipe
     from core.inference.diffusion_cuda_graph import batch_rows
     from core.inference.diffusion_families import detect_family
-    from core.inference.diffusion_flux3 import is_window_key as flux3_window_key
-    from core.inference.diffusion_multigpu import is_flux2_pair_key
-    from core.inference.diffusion_zimage_cfg_split import is_pair_key as zimage_pair_key
     from core.inference.generation_ticket import (
         GenerationTicket,
         TicketStopEvent,
+        bind_generation_cancel,
         generation_ticket,
     )
 
+    pair = queue_job.pair if queue_job is not None else None
     holder = getattr(backend, "generation_holder", None)
     if holder is None or active_engine_name() != ENGINE_DIFFUSERS:
         return None
@@ -63129,7 +63209,7 @@ async def _coalesced_image_generate(
     batch_trace.count("admitted")
     if not image_request_batching.collecting():
         try:
-            if holder() is None:
+            if holder() is None and not (pair is not None and pair.waiting()):
                 # Idle: dispatch now, before any key, policy, status read or timer.
                 batch_trace.count("idle_direct")
                 return None
@@ -63167,12 +63247,12 @@ async def _coalesced_image_generate(
         prompt_key, private = decided
     else:
         prompt_key, private = (), bool(loras)
-    rows_one_per_card = (
-        flux3_window_key(prompt_key) or zimage_pair_key(prompt_key) or is_flux2_pair_key(prompt_key)
-    )
+    rows_one_per_card = _one_row_per_card(prompt_key)
 
     ticket = GenerationTicket()
     stopped = TicketStopEvent(ticket)
+    # A queued job is stopped through its own ticket.
+    bind_generation_cancel(stopped)
 
     # Wait only for the generation found on arrival, so a later one taking the slot cannot starve the batch.
     arrived_behind: list = []
@@ -63189,6 +63269,9 @@ async def _coalesced_image_generate(
         lead["remove"] = backend.add_slot_listener(lambda: loop.call_soon_threadsafe(woken.set))
 
     async def wait() -> None:
+        if pair is not None and pair.waiting():
+            await pair.wait()
+            return
         # The timeout covers lock holders outside the line.
         try:
             await asyncio.wait_for(woken.wait(), timeout = 0.25)
@@ -63199,6 +63282,8 @@ async def _coalesced_image_generate(
     def busy() -> bool:
         if stopped.is_set():
             raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+        if pair is not None and pair.waiting():
+            return True
         if "turn" in lead:
             return not backend.slot_turn_ready(lead["turn"])
         try:
@@ -63373,6 +63458,8 @@ async def _coalesced_image_generate(
     rider = getattr(backend, "generation_rider", None)
 
     async def _coalesce_in_line() -> Optional[dict]:
+        if pair is not None:
+            await pair.join(queue_job)
         result = await image_request_batching.generate(
             key,
             prompt,
@@ -63397,6 +63484,7 @@ async def _coalesced_image_generate(
             on_rejoin = lambda: (arrived_behind.clear(), rejoined.append(True)),
             seed_is_random = seed_is_random,
             stopped = stopped.is_set,
+            own_stop = queue_job is not None,
         )
         # A Stop recorded while the batch ran is final: never fall back to rendering alone or retry.
         if result is None and stopped.is_set():
