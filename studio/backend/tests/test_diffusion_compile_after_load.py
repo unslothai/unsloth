@@ -409,7 +409,7 @@ def test_a_request_stops_the_pass_between_two_blocks(engine):
         thread.start()
         thread.join()
 
-    handle = engine.dit.blocks[2].register_forward_pre_hook(request, prepend = True)
+    handle = engine.dit.blocks[1].register_forward_hook(request)
     assert b.after_load_pass(state) is False
     handle.remove()
     assert engine.dit.ran == 2
@@ -583,6 +583,22 @@ def test_a_wrapped_compiled_call_never_stops_a_later_image():
     assert calls == [1, 2] and halts == [1]
 
 
+def test_a_stopped_block_has_not_copied_its_weights_to_the_card():
+    module, ran = torch.nn.Identity(), []
+    module.register_forward_pre_hook(lambda *_a: ran.append("onload"))
+
+    def halt(*_a):
+        raise idle.Preempted()
+
+    restore = bg.stop_between([module], halt)
+    with pytest.raises(idle.Preempted):
+        module(1)
+    assert not ran
+    restore()
+    module(1)
+    assert ran == ["onload"]
+
+
 def test_it_waits_for_renders_loads_and_kernel_checks(engine, monkeypatch):
     import core.inference.diffusion as d
 
@@ -654,8 +670,8 @@ def test_a_chat_that_outlived_its_request_keeps_the_card(engine):
             return render(**kw)
 
     b.generate = generate
-    handle = engine.dit.blocks[2].register_forward_pre_hook(
-        lambda *_a: held or held.append(archive.hold_inference()), prepend = True
+    handle = engine.dit.blocks[1].register_forward_hook(
+        lambda *_a: held or held.append(archive.hold_inference())
     )
     try:
         assert b.after_load_pass(state) is False
@@ -883,3 +899,12 @@ def test_nothing_else_stops_inside_a_step(engine, monkeypatch, case):
         monkeypatch.setenv(bg.AFTER_LOAD_ENV, "0")
     with idle.idle_render([2]) if case == "the pass" else contextlib.nullcontext():
         assert _stopped_image(engine, 1) == (2 * n, None)
+
+
+def test_stop_waits_while_a_step_is_recorded(engine):
+    """Raised inside a recording, it would count as a failed one and turn the load's CUDA graphs off."""
+    from core.inference import diffusion_cuda_graph as cg
+
+    _as_compiled(engine)
+    with cg._recording_step():
+        assert _stopped_image(engine, 1) == (2 * len(engine.dit.blocks), None)

@@ -1835,6 +1835,7 @@ def install_encoder_prefetch(
         if torch.device(device).type != "cuda" or not torch.cuda.is_available():
             return 0
         from .diffusion_memory import GROUP_OFFLOAD_PIN_ENV, _offload_groups
+        from .diffusion_offload_prefetch import forward_raised
 
         if _env(GROUP_OFFLOAD_PIN_ENV) in ("0", "off", "false", "no"):
             return 0  # the ring is pinned memory: the user's "pin nothing" override wins
@@ -1866,9 +1867,8 @@ def install_encoder_prefetch(
 
             group.onload_ = disable(onload_) if callable(disable) else onload_
         module.register_forward_pre_hook(lambda *_a, **_k: pf.begin())
-        # torch hands an always-called hook None as the output of a forward that raised
         module.register_forward_hook(
-            lambda _m, _a, out: pf.end(aborted = out is None), always_call = True
+            lambda _m, _a, out: pf.end(aborted = forward_raised(out)), always_call = True
         )
         setattr(module, ENCODER_PREFETCH_ATTR, pf)
         if logger is not None:

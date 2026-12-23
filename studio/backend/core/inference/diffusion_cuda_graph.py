@@ -24,6 +24,7 @@ from .diffusion_bg_compile import eager_forced as _bg_eager_forced
 from .diffusion_bg_compile import force_eager as _bg_force_eager
 from . import diffusion_compile_verdict as _cverdict
 from .diffusion_offload_prefetch import placement_epoch as _placement_epoch
+from .stop_pacing import StopRequested
 
 BG_PLANNED_REPLAY_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_PLANNED"
 
@@ -2867,6 +2868,8 @@ class GraphedForward:
                     spec = _flatten((args, kwargs), live)
                     warm_args, warm_kwargs = _rebuild(spec, self._statics(live))
                     return call(*warm_args, **warm_kwargs)
+                except StopRequested:  # not a failure: the load keeps its graphs
+                    raise
                 except Exception as exc:  # noqa: BLE001 - like a failed capture: never fails the render
                     if rows is not None and _is_oom(exc):
                         # Out of memory warming a batched shape (as when recording one): drop only the batched
@@ -2900,6 +2903,8 @@ class GraphedForward:
                     try:
                         warm_args, warm_kwargs = _rebuild(spec, self._statics(live))
                         return call(*warm_args, **warm_kwargs)
+                    except StopRequested:
+                        raise
                     except Exception as exc:  # noqa: BLE001 - still out of memory: eager, as before
                         warm_args = warm_kwargs = live = None
                         return self._warmup_failed(exc, eager_args, eager_kwargs)

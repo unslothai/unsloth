@@ -2001,7 +2001,8 @@ def stop_between(modules: Any, halt: Callable[..., None]) -> Callable[[], None]:
     for module in modules or ():
         inner = getattr(module, "_compiled_call_impl", None)
         if inner is None:
-            undo.append(module.register_forward_pre_hook(halt).remove)
+            # first, so a stopped block has not onloaded its weights yet
+            undo.append(module.register_forward_pre_hook(halt, prepend = True).remove)
             continue
 
         @functools.wraps(inner)

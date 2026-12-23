@@ -1792,7 +1792,8 @@ def _stops_in_the_first_step(state: Any, cancel: Any, stepped: list):
         return
 
     def halt(*_args: Any) -> None:
-        if not stepped and cancel.is_set():
+        # raised inside a recording, it would count as a failed capture
+        if not stepped and cancel.is_set() and not cuda_graph.step_recording():
             raise StopRequested(DIFFUSION_CANCELLED_MSG)
 
     restore = bg_compile.stop_between(_compiled_blocks(transformer), halt)

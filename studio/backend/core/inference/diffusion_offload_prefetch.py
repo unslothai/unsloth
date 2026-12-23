@@ -8,6 +8,7 @@ ring, step graph or capture"""
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import weakref
 from collections import deque
@@ -718,6 +719,12 @@ def _group_nbytes(group: Any) -> int:
 
 def _kept_noop(*_a: Any, **_k: Any) -> None:
     return None
+
+
+def forward_raised(out: Any) -> bool:
+    """For an always-called forward hook: torch calls it with None from its ``except`` block when the forward raised.
+    A module that returns None did not raise."""
+    return out is None and sys.exc_info()[0] is not None
 
 
 class GroupPrefetcher:
@@ -1647,8 +1654,7 @@ def install_group_prefetch(
             group._unsloth_prefetcher = pf
         module.register_forward_pre_hook(_eager(lambda *_a, **_k: pf.begin()))
         module.register_forward_hook(
-            # torch hands an always-called hook None as the output of a forward that raised
-            _eager(lambda _m, _a, out: pf.end(aborted = out is None)),
+            _eager(lambda _m, _a, out: pf.end(aborted = forward_raised(out))),
             always_call = True,
         )
         setattr(module, PREFETCHER_ATTR, pf)
@@ -2280,7 +2286,7 @@ def stream_module_list(
             pf.kick()  # the first streamed members copy while the resident ones run
 
         def _end(_module: Any, _args: Any, out: Any) -> None:
-            _end_stream_forward(pf, release_after_forward, aborted = out is None)
+            _end_stream_forward(pf, release_after_forward, aborted = forward_raised(out))
 
         streamer.handles.append(owner.register_forward_pre_hook(_eager(_begin)))
         streamer.handles.append(owner.register_forward_hook(_eager(_end), always_call = True))

@@ -918,18 +918,20 @@ def test_a_forward_that_raises_keeps_the_order_of_the_one_before():
 
 
 def test_the_hook_of_a_stream_tells_a_raise_from_an_end():
-    """torch's contract the hooks rely on: an always-called forward hook gets None when the forward raised."""
+    """torch hands an always-called hook None when the forward raised, and also when the module returns None."""
     seen = []
 
     class Net(torch.nn.Module):
         def forward(self, x):
-            if x.sum() < 0:
+            if x is not None and x.sum() < 0:
                 raise ValueError
             return x
 
     net = Net()
-    net.register_forward_hook(lambda _m, _a, out: seen.append(out is None), always_call = True)
+    hook = torch.compiler.disable(lambda _m, _a, out: seen.append(op.forward_raised(out)))
+    net.register_forward_hook(hook, always_call = True)
     net(torch.ones(1))
     with pytest.raises(ValueError):
         net(-torch.ones(1))
-    assert seen == [False, True]
+    assert net(None) is None
+    assert seen == [False, True, False]

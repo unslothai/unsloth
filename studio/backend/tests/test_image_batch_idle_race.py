@@ -1508,6 +1508,45 @@ def test_a_first_step_that_stop_ended_is_no_timing_reference(monkeypatch):
     assert [(s["seen"], len(s["eager"])) for s in handle._judge.values()] == [(1, 0)]
 
 
+def test_a_stop_in_a_warm_up_step_keeps_the_cuda_graphs(monkeypatch):
+    """With the whole model on the card, it counted as a failed warm-up and the load rendered without graphs."""
+    import torch
+
+    from core.inference import diffusion_cuda_graph as cg
+    from core.inference.stop_pacing import StopRequested
+
+    class _Step(torch.nn.Module):
+        stop = True
+
+        def forward(
+            self,
+            x,
+            return_dict = True,
+        ):
+            if self.stop:
+                raise StopRequested("stopped")
+            return (x,)
+
+    handle = cg.GraphedForward(_Step()).enable()
+    handle._render_steps = 4
+    recorded = []
+
+    def capture(*_a):
+        recorded.append(1)
+        raise cg.CaptureRefused("no card")
+
+    handle._capture = capture
+    x = torch.randn(2, 4)
+    with pytest.raises(StopRequested):
+        handle(x, return_dict = False)
+    assert handle.stats["real_warmups"] == 1 and not handle.poisoned
+    cg.forget_first_step([handle])
+    handle.module.stop = False
+    for _ in range(4):
+        handle(x, return_dict = False)
+    assert recorded, "the next image still records"
+
+
 def _graph_books(handle) -> dict:
     return {
         k: getattr(handle, k)
