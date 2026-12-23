@@ -125,6 +125,9 @@ _GUARD_CASES += [
     (torch_version, codec_version, ("torchcodec>=0.12.0",), ("unsloth[audio-torch",))
     for torch_version in ("2.12.1+cu130", "2.13.0")
     for codec_version in ("0.11.1", "0.10.0")
+] + [
+    # No torchcodec is published on the cu135 index.
+    ("2.16.0+cu135", "0.11.1", ("whl/cu134 ", "torchcodec>=0.12.0"), ("whl/cu135",)),
 ]
 
 
@@ -356,6 +359,8 @@ def test_torchcodec_index_follows_the_resident_torch_build():
     assert ips._torchcodec_index_url("2.11.0+cu128") == base + "cu128"
     assert ips._torchcodec_index_url("2.11.0+cu126") == base + "cu126"
     assert ips._torchcodec_index_url("2.14.0+cu130") == base + "cu130"
+    assert ips._torchcodec_index_url("2.16.0+cu135") == base + "cu134"
+    assert ips._torchcodec_index_tag("2.16.0+cu135") == "cu134"
     assert ips._torchcodec_index_url("2.11.0+cpu") == base + "cpu"
 
     assert ips._torchcodec_index_url("2.14.0+xpu") == base + "cpu"
@@ -411,7 +416,7 @@ def test_the_installer_retries_without_the_index_when_the_pin_finds_nothing():
 def test_an_accelerator_with_no_codec_build_of_its_own_takes_the_cpu_one():
     """torchcodec has no XPU build, so every XPU torch is served the `+cpu` wheel."""
     ips = _load_install_python_stack()
-    assert ips._TORCHCODEC_INDEX_TAGS == {"xpu": "cpu"}
+    assert ips._TORCHCODEC_INDEX_TAGS == {"xpu": "cpu", "cu135": "cu134"}
     for minor in (7, 8, 9, 10, 11, 12, 13, 14):
         version = f"2.{minor}.0+xpu"
         spec = ips._select_torchcodec_spec(version)
@@ -944,6 +949,11 @@ def test_a_mismatched_accelerator_build_is_named_when_the_codec_cannot_load(monk
 
     codec.__version__ = "0.11.0+cu128"
     assert fixes._torchcodec_provenance_hint() is None
+    _stub_torch(monkeypatch, "2.16.0+cu135")
+    codec.__version__ = "1.0.0+cu134"
+    assert fixes._torchcodec_provenance_hint() is None
+    codec.__version__ = "1.0.0+cu132"
+    assert "https://download.pytorch.org/whl/cu134" in fixes._torchcodec_provenance_hint()
     codec.__version__ = "0.11.0"
     _stub_torch(monkeypatch, "2.11.0+rocm7.0")
     assert fixes._torchcodec_provenance_hint() is None

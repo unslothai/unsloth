@@ -235,6 +235,8 @@ _TORCH_CUDA_INDEXES = {
     (2, 13): ((13, 2), (13, 0), (12, 6)),
     (2, 14): ((13, 2), (13, 0), (12, 6)),
     (2, 15): ((13, 4), (13, 2)),
+    # Not cu135: it has no torchaudio for torch 2.16, so the command would fail.
+    (2, 16): ((13, 4), (13, 2)),
 }
 
 
@@ -633,6 +635,9 @@ fix_rocm_windows_fused_sdpa()
 # Windows ROCm, and gfx11 cards on Linux: fused SDPA miscomputes heads wider than 256 (Gemma 4 global layers).
 fix_rocm_wide_head_sdpa()
 fix_triton_compiled_kernel_missing_attrs()
+from .torch_native_fallback import fix_torch_native_triton_fallback
+
+fix_torch_native_triton_fallback()
 # Must run before unsloth_zoo's patch_torch_compile and the gpt-oss patches raise the dynamo
 # recompile limits, so those settings reach the autograd worker threads on torch >= 2.12.
 fix_dynamo_config_thread_visibility()
