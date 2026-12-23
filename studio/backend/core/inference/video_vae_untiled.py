@@ -72,8 +72,12 @@ def untiled_decode_bytes(
 
 def _uses_measured_margin(family: str, itemsize: int, device: Any) -> bool:
     """Whether the family's measured allowance holds here: a 16-bit decoder on an NVIDIA RTX 30 or newer, not on
-    Windows, where a decode that just misses spills into system RAM instead of failing."""
+    Windows or WSL2, where a decode that just misses spills into system RAM instead of failing."""
     if family not in _MEASURED_MARGIN or itemsize != 2 or sys.platform == "win32":
+        return False
+    from .diffusion_memory import _is_wsl2  # noqa: PLC0415
+
+    if _is_wsl2():
         return False
     if os.environ.get(MEASURED_MARGIN_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return False

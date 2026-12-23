@@ -385,12 +385,14 @@ def _measured_room(
     capability = (12, 0),
     rocm = False,
     platform = "linux",
+    wsl2 = False,
 ):
-    from core.inference import rocm_bf16
+    from core.inference import diffusion_memory, rocm_bf16
 
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda t: rocm)
     monkeypatch.setattr(U.sys, "platform", platform)
+    monkeypatch.setattr(diffusion_memory, "_is_wsl2", lambda: wsl2)
 
 
 CUDA = types.SimpleNamespace(type = "cuda", index = 0)
@@ -409,6 +411,7 @@ def test_wan22_5b_asks_for_its_measured_peak_on_an_rtx_card(monkeypatch):
     "kw,itemsize,env",
     [
         ({"platform": "win32"}, 2, None),
+        ({"wsl2": True}, 2, None),
         ({"rocm": True}, 2, None),
         ({"capability": (7, 5)}, 2, None),
         ({}, 4, None),
