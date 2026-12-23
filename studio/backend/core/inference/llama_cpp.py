@@ -53467,10 +53467,14 @@ class LlamaCppBackend:
                             if _moe_cache_copy_cuda
                             else _MOE_CACHE_MATERIALIZE_ENV
                         )
-                        # The cache was admitted for experts the copy keeps off pageable memory.
-                        _moe_cache_reuploads = (
+                        _cuda_lookup_off = (
                             _moe_cache_copy_cuda
                             and not _copy_allowed
+                            and _MOE_CACHE_DEVICE_ENV not in env
+                        )
+                        # The cache was admitted for experts the copy keeps off pageable memory.
+                        _moe_cache_reuploads = (
+                            _cuda_lookup_off
                             and not self._moe_cache_pageable_admits(
                                 binary,
                                 rocm = False,
@@ -53481,9 +53485,8 @@ class LlamaCppBackend:
                             )
                         )
                         if (
-                            _cuda_pins_mapped_experts()
-                            and _moe_cache_copy_cuda
-                            and not _copy_allowed
+                            _cuda_lookup_off
+                            and _cuda_pins_mapped_experts()
                             and _copy_budget is not None
                             and (
                                 _copy_peak is None

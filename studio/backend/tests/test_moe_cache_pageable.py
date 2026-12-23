@@ -429,8 +429,10 @@ def test_cuda_with_room_for_the_copy_keeps_its_plan(tmp_path, _cuda_cache_env, m
 @pytest.mark.parametrize("name", lc._MOE_CACHE_MAPPING_ENVS)
 def test_cuda_keeps_the_users_own_copy_setting(tmp_path, _cuda_cache_env, monkeypatch, name):
     monkeypatch.setenv(name, "1")
+    _reuse_build(monkeypatch, False)
     _copy_fits(monkeypatch, False)
-    _planned(tmp_path, "user")
+    _backend, cmd, _cache = _planned(tmp_path, "user")
+    assert placement._has_moe_cache(cmd), cmd
     assert {
         k: _cuda_cache_env.get(k) for k in lc._MOE_CACHE_MAPPING_ENVS if k in _cuda_cache_env
     } == {name: "1"}
