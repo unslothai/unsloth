@@ -206,7 +206,87 @@ def window_budget(
     return budget if requested is None or requested < 0 else min(budget, requested)
 
 
+# Of the room a thought had, a quarter goes to what the model writes down of it, up to these many
+# tokens, and a quarter to the last part of the thought itself.
+NOTES_TOKENS = 600
+_NOTES = (
+    "The context is almost full, so before I go on I write down where I am. What is established so "
+    "far (exact values and formulas), what I tried and ruled out, and what is left to do:\n\n"
+)
+_LAST_PART = "The last part of my reasoning before these notes:\n"
+# Of the request that was cut, what would shape or stop the notes.
+_NOT_FOR_NOTES = (
+    "grammar",
+    "json_schema",
+    "logit_bias",
+    "response_format",
+    "stop",
+    "stream_options",
+)
+
+
+@dataclasses.dataclass(frozen = True)
+class CutThought:
+    """A thought the window cut. ``written`` characters of it took ``spent`` tokens, after a prompt
+    of ``prompt_tokens``; what stands before them came with the prompt."""
+
+    text: str
+    written: int
+    spent: int
+    prompt_tokens: int
+    window: int
+
+    @property
+    def _per_token(self) -> float:
+        return max(1, self.written) / max(1, self.spent)
+
+    @property
+    def _room(self) -> int:
+        """Tokens the whole thought had."""
+        carried = int((len(self.text) - self.written) / self._per_token)
+        return max(self.window - max(0, self.prompt_tokens - carried), self.window // 4)
+
+    @property
+    def notes_tokens(self) -> int:
+        return min(NOTES_TOKENS, self._room // 4)
+
+    def _last(self, tokens: int) -> str:
+        from core.inference.cut_calls import thought_tail
+        return thought_tail(self.text, int(max(0, tokens) * self._per_token))
+
+    def ask_for_notes(self, payload: dict, before: list[dict]) -> dict:
+        """The request in which the model writes them, at the end of its own reply."""
+        # The opening above, the end of the thought, and what the estimate of its size may miss.
+        spare = 64 + self._room // 32
+        asked = {key: value for key, value in payload.items() if key not in _NOT_FOR_NOTES}
+        asked.pop("thinking_budget_tokens", None)
+        asked.update(
+            messages = [
+                *before,
+                {
+                    "role": "assistant",
+                    "content": _NOTES,
+                    "reasoning_content": self._last(self._room - self.notes_tokens - spare),
+                },
+            ],
+            max_tokens = self.notes_tokens,
+            continue_final_message = True,
+            add_generation_prompt = False,
+        )
+        if "tools" in asked:
+            asked["tool_choice"] = "none"
+        return asked
+
+    def carried_on(self, notes: str) -> str:
+        """What stands for the thought in the next prompt."""
+        if not notes.strip():
+            return f"Where I had got to:\n{self._last(self._room // 2)}"
+        return f"{notes.strip()}\n\n{_LAST_PART}{self._last(self._room // 4)}"
+
+
 _ENDS = re.compile(r'"finish_reason"\s*:\s*"')
+_THINKS = re.compile(r'"reasoning_content"\s*:\s*"[^"]')
+_NEXT_PART = 'data: {"choices": [{"index": 0, "delta": {"reasoning_content": "\\n\\n"}}]}'
 _ANSWERS = re.compile(r'"content"\s*:\s*"[^"]|"tool_calls"\s*:\s*\[\s*\{')
 
 
@@ -233,15 +313,12 @@ def _with_earlier(line: str, tokens: int, timings: dict) -> str:
     return line
 
 
-def read_on(
-    chunks,
-    reopen: Callable,
-    thought: str = "",
-):
-    """The stream of one reply in which a thought the window cuts goes on: ``reopen(thought,
-    written, usage)`` gives the stream of the request that takes it up, or None. The caller reads
-    one thought; the lines that end a cut stream are held back, and the last ones count all of it."""
-    tokens, timings = 0, {}
+def read_on(chunks, reopen: Callable):
+    """The stream of one reply in which a thought the window cuts goes on: ``reopen(written, usage)``
+    gives the stream of the request that takes it up and the tokens spent on the way there, or
+    None. The caller reads one thought; the lines that end a cut stream are held back, and the last
+    ones count all of it."""
+    tokens, timings, begins = 0, {}, False
     while True:
         lines, ending, buffer, answered = [], [], "", False
         chunks = iter(chunks)
@@ -254,6 +331,9 @@ def read_on(
                     continue
                 if not answered:
                     lines.append(line)
+                    if begins and _THINKS.search(line):
+                        begins = False
+                        yield f"{_NEXT_PART}\n"
                 yield f"{line}\n"
             if answered and not tokens:
                 # Nothing left to go on with, and nothing to add to the counts.
@@ -270,16 +350,16 @@ def read_on(
                 written += (choice.get("delta") or {}).get("reasoning_content") or ""
                 finish = choice.get("finish_reason") or finish
         spent = usage.get("completion_tokens") or own.get("predicted_n") or 0
-        thought += written
         more = None
         if finish == "length" and written.strip() and spent:
-            more = reopen(thought, written, {**usage, "completion_tokens": spent})
+            more = reopen(written, {**usage, "completion_tokens": spent})
         if more is None:
             for line in ending:
                 yield f"{_with_earlier(line, tokens, timings) if tokens else line}\n"
             return
-        chunks = more
-        tokens += spent
+        begins = True
+        chunks, notes = more
+        tokens += spent + notes
         for key in ("predicted_n", "predicted_ms"):
             timings[key] = timings.get(key, 0) + (own.get(key) or 0)
 
