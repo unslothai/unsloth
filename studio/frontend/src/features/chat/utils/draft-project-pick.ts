@@ -13,6 +13,14 @@ export function settleCarriedDraft(projectId: string, nonce: string): void {
   if (pick?.projectId === projectId) pick.nonce = nonce;
 }
 
+// `chatKey` is ChatPage's nativeAttachmentTargetKey.
+export function isCarriedDraftChat(chatKey: string): boolean {
+  return (
+    pick !== null &&
+    (chatKey === `single:${pick.nonce}` || chatKey.startsWith(`project:${pick.projectId}:`))
+  );
+}
+
 export function takeCarriedDraft(
   projectId: string | null | undefined,
   nonce: string,

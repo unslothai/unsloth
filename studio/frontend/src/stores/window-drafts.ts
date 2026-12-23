@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+// Memory only: unsaved text must survive its window closing, never reach another account.
+
+import { type SetStateAction, useState } from "react";
+import { create } from "zustand";
+import { AUTH_SESSION_CLEARED_EVENT, AUTH_SESSION_MARK_KEY } from "@/features/auth";
+
+const useWindowDraftsStore = create<Record<string, object>>(() => ({}));
+
+export function readWindowDraft<T extends object>(key: string): T | null {
+  return (useWindowDraftsStore.getState()[key] as T | undefined) ?? null;
+}
+
+export function setWindowDraft(key: string, draft: object | null): void {
+  const drafts = { ...useWindowDraftsStore.getState() };
+  if (draft) drafts[key] = draft;
+  else delete drafts[key];
+  useWindowDraftsStore.setState(drafts, true);
+}
+
+export function moveWindowDraft(from: string, to: string): void {
+  const draft = readWindowDraft(from);
+  if (draft) setWindowDraft(to, draft);
+  setWindowDraft(from, null);
+}
+
+export function useWindowDraft<T extends object>(key: string): T | null {
+  return useWindowDraftsStore((drafts) => (drafts[key] as T | undefined) ?? null);
+}
+
+// Only what differs from `saved` is kept, so an untouched field follows a change made elsewhere.
+// A null key is a closed window.
+export function useWindowForm<T extends object>(key: string | null, saved: () => T) {
+  const open = () => ({
+    key,
+    saved: saved(),
+    changes: (key === null ? null : readWindowDraft<Partial<T>>(key)) ?? {},
+  });
+  const [seen, setForm] = useState(open);
+  let form = seen;
+  if (seen.key !== key) {
+    // A closing window keeps its text on screen while it fades.
+    form = key === null ? { ...seen, key } : open();
+    setForm(form);
+  }
+
+  function set<K extends keyof T>(name: K, next: SetStateAction<T[K]>): void {
+    if (key === null) return;
+    const changes: Partial<T> = { ...readWindowDraft<Partial<T>>(key) };
+    const current = { ...form.saved, ...changes }[name];
+    const value =
+      typeof next === "function" ? (next as (current: T[K]) => T[K])(current) : next;
+    if (JSON.stringify(value) === JSON.stringify(form.saved[name])) delete changes[name];
+    else changes[name] = value;
+    setWindowDraft(key, Object.keys(changes).length > 0 ? changes : null);
+    setForm({ ...form, changes });
+  }
+
+  const values: T = { ...form.saved, ...form.changes };
+  return {
+    field: <K extends keyof T>(name: K) =>
+      [values[name], (next: SetStateAction<T[K]>) => set(name, next)] as const,
+    forget: () => {
+      if (key !== null) setWindowDraft(key, null);
+    },
+  };
+}
+
+if (typeof window !== "undefined") {
+  const clear = () => useWindowDraftsStore.setState({}, true);
+  window.addEventListener(AUTH_SESSION_CLEARED_EVENT, clear);
+  // Another tab signing out reaches this one only as a storage event.
+  window.addEventListener("storage", ({ key, newValue }) => {
+    if ((key === AUTH_SESSION_MARK_KEY || key === null) && newValue === null) clear();
+  });
+}

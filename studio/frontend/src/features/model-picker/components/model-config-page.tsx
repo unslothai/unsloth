@@ -5381,6 +5381,7 @@ export function ModelConfigPage({
       <ChatTemplateEditorDialog
         open={templateOpen}
         onOpenChange={setTemplateOpen}
+        modelKey={`${configId}::${target.ggufVariant ?? ""}`}
         value={config.chatTemplateOverride}
         defaultTemplate={resolvedDefaultTemplate}
         defaultLoading={resolvedDefaultLoading}

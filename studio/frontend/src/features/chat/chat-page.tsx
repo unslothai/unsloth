@@ -6148,6 +6148,7 @@ export function ChatPage({
 
       <ChatSettingsPanel
         open={runSettingsOpen}
+        chatKey={nativeAttachmentTargetKey}
         panelToggle={panelToggleInSettings ? panelToggle : null}
         onOpenChange={(open) => {
           setSettingsOpen(open);

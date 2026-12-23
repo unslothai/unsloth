@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   ParamSlider,
   SystemPromptEditorDialog,
+  type SystemPromptEditorValue,
   useChatRuntimeStore,
 } from "@/features/chat";
 import { Edit03Icon } from "@hugeicons/core-free-icons";
@@ -40,6 +41,7 @@ import {
 import { useT } from "@/i18n";
 import { fetchTemplateReasoningSupport } from "../api/templates";
 import { toast } from "@/lib/toast";
+import { setWindowDraft, useWindowDraft } from "@/stores/window-drafts";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -99,6 +101,9 @@ export function ModelGenerationDefaults({
   const [prompt, setPrompt] = useState<string | null>(null);
   const [variables, setVariables] = useState<string | null>(null);
   const [promptEditorOpen, setPromptEditorOpen] = useState(false);
+  const promptDraftKey = `model-prompt:${modelId}`;
+  const promptEditorDraft =
+    useWindowDraft<Partial<SystemPromptEditorValue>>(promptDraftKey);
   const [maxTokens, setMaxTokens] = useState<number | null>(null);
   const [seed, setSeed] = useState<string | null>(null);
   const [minPMode, setMinPMode] = useState<"custom" | "server-default" | null>(
@@ -496,6 +501,8 @@ export function ModelGenerationDefaults({
         onOpenChange={setPromptEditorOpen}
         systemPrompt={shownPrompt}
         systemVariables={shownVariables}
+        draft={promptEditorDraft}
+        onDraftChange={(draft) => setWindowDraft(promptDraftKey, draft)}
         onSave={(value) => {
           setPrompt(value.systemPrompt);
           setVariables(value.systemVariables);

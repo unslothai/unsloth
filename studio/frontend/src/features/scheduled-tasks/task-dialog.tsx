@@ -62,6 +62,7 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { primeNativeNotificationPermission } from "@/lib/native-notifications";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { useWindowForm } from "@/stores/window-drafts";
 import type { ScheduledTask, ScheduledTaskPatch, TaskNotify, TaskReasoningEffort } from "./api";
 import {
   INTERVAL_UNITS,
@@ -514,20 +515,30 @@ export function TaskDialog({
   const create = useScheduledTasksStore((state) => state.create);
   const update = useScheduledTasksStore((state) => state.update);
   const [now] = useState(() => new Date());
-  // A task named after its instructions edits with an empty name, so the name keeps following them.
-  const [title, setTitle] = useState(task?.named ? task.title : "");
-  const [prompt, setPrompt] = useState(task?.prompt ?? "");
-  const [form, setForm] = useState<ScheduleForm>(() =>
-    task ? formFromSchedule(task.schedule, now, task.timezone) : defaultScheduleForm(now, browserTimeZone()),
-  );
-  const [notify, setNotify] = useState<TaskNotify>(task?.notify ?? "all");
-  const [model, setModel] = useState<string | null>(task?.model ?? null);
-  const [allowLoad, setAllowLoad] = useState(task?.allowModelLoad ?? false);
-  const [archiveSuccessful, setArchiveSuccessful] = useState(task?.archiveSuccessful ?? false);
+  const { field, forget } = useWindowForm(task ? `task:${task.id}` : `new-task:${chat?.id ?? ""}`, () => ({
+    // A task named after its instructions edits with an empty name, so the name keeps following them.
+    title: task?.named ? task.title : "",
+    prompt: task?.prompt ?? "",
+    form: task ? formFromSchedule(task.schedule, now, task.timezone) : defaultScheduleForm(now, browserTimeZone()),
+    notify: task?.notify ?? "all",
+    model: task?.model ?? null,
+    allowLoad: task?.allowModelLoad ?? false,
+    archiveSuccessful: task?.archiveSuccessful ?? false,
+    tools: task ? taskToolFormFromTask(task) : defaultTaskToolForm(),
+    mcpServerIds: task?.mcpServerIds ?? [],
+    projectId: task?.projectId ?? initialProjectId,
+    effort: task?.reasoningEffort ?? null,
+    timezone: task?.timezone ?? browserTimeZone(),
+  }));
+  const [title, setTitle] = field("title");
+  const [prompt, setPrompt] = field("prompt");
+  const [form, setForm] = field("form");
+  const [notify, setNotify] = field("notify");
+  const [model, setModel] = field("model");
+  const [allowLoad, setAllowLoad] = field("allowLoad");
+  const [archiveSuccessful, setArchiveSuccessful] = field("archiveSuccessful");
   const newChatPerRun = task ? !task.threadId : !chat;
-  const [tools, setTools] = useState<TaskToolForm>(() =>
-    task ? taskToolFormFromTask(task) : defaultTaskToolForm(),
-  );
+  const [tools, setTools] = field("tools");
   const patchTools = (patch: Partial<TaskToolForm>) => setTools((current) => ({ ...current, ...patch }));
   // Undefined until the list loads: the switch stays usable and the server decides.
   const computerUnavailable = useScheduledTasksStore((state) => state.computerUseUnavailable) ?? null;
@@ -580,7 +591,7 @@ export function TaskDialog({
     placement: "below",
   });
   const mentionsSkills = /(^|\s)@[a-z0-9]/.test(prompt);
-  const [mcpServerIds, setMcpServerIds] = useState(task?.mcpServerIds ?? []);
+  const [mcpServerIds, setMcpServerIds] = field("mcpServerIds");
   const [mcpServers, setMcpServers] = useState<McpServerConfig[] | "error" | null>(null);
   // A task may use a custom server switched off in chat; a managed integration needs its consent on.
   const mcpUsable = (server: McpServerConfig) => server.is_enabled || !server.builtin_id;
@@ -603,10 +614,10 @@ export function TaskDialog({
   function toggleMcpServer(id: string, checked: boolean): void {
     setMcpServerIds((ids) => (checked ? [...ids, id] : ids.filter((saved) => saved !== id)));
   }
-  const [projectId, setProjectId] = useState<string | null>(task?.projectId ?? initialProjectId);
+  const [projectId, setProjectId] = field("projectId");
   const { projects } = useChatProjects();
   const openProjects = projects.filter((project) => !project.archived || project.id === projectId);
-  const [chosenEffort, setEffort] = useState<TaskReasoningEffort | null>(task?.reasoningEffort ?? null);
+  const [chosenEffort, setEffort] = field("effort");
   const connection = useTaskConnection(model);
   const modelMissing = useTaskModelMissing(model);
   const loadedThinking = useLoadedThinking();
@@ -625,16 +636,15 @@ export function TaskDialog({
   const offUnavailable = menu?.thinking != null && (!menu.thinking.thinks || !menu.thinking.canTurnOff);
   const { scrolled, moreBelow, attach: attachBody, onScroll: onBodyScroll } = useScrollFades();
   const { attach: attachPrompt, onScroll: onPromptScroll, className: promptFade } = useScrollFades();
+  const [timezone, setTimezone] = field("timezone");
   const [advanced, setAdvanced] = useState(() =>
-    task === null
-      ? initialProjectId !== null
-      : task.notify !== "all" ||
-        (newChatPerRun && task.archiveSuccessful) ||
-        task.projectId !== null ||
-        tools.maxToolCalls !== defaultTaskToolForm().maxToolCalls ||
-        tools.maxRunMinutes !== defaultTaskToolForm().maxRunMinutes ||
-        task.timezone !== browserTimeZone() ||
-        form.until !== "",
+    notify !== "all" ||
+    (newChatPerRun && archiveSuccessful) ||
+    projectId !== null ||
+    tools.maxToolCalls !== defaultTaskToolForm().maxToolCalls ||
+    tools.maxRunMinutes !== defaultTaskToolForm().maxRunMinutes ||
+    timezone !== browserTimeZone() ||
+    form.until !== "",
   );
   useEffect(() => {
     let active = true;
@@ -645,7 +655,6 @@ export function TaskDialog({
     return () => { active = false; };
   }, []);
   const [busy, setBusy] = useState(false);
-  const [timezone, setTimezone] = useState(() => task?.timezone ?? browserTimeZone());
   const inLimit = (value: number, max: number) => Number.isInteger(value) && value >= 1 && value <= max;
   const toolCallsValid = inLimit(tools.maxToolCalls, 200);
   const minutesValid = inLimit(tools.maxRunMinutes, 360);
@@ -728,6 +737,7 @@ export function TaskDialog({
           ...(chat ? { threadId: chat.id } : {}),
         });
       }
+      forget();
       onClose();
     } catch (error) {
       toast.error(t("scheduledTasks.errors.saveFailed"), {
@@ -1564,7 +1574,15 @@ export function TaskDialog({
             <span />
           )}
           <span className="flex flex-wrap gap-2">
-            <Button type="button" variant="muted" disabled={busy} onClick={onClose}>
+            <Button
+              type="button"
+              variant="muted"
+              disabled={busy}
+              onClick={() => {
+                forget();
+                onClose();
+              }}
+            >
               {t("common.cancel")}
             </Button>
             <Button type="button" disabled={!valid || busy} onClick={() => void save()}>
