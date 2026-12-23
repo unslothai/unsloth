@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from auth import policy
 from core.inference import api_monitor
 from hub.storage import scan_folders
+from storage import studio_db
 from utils.account_context import OWNER, AccountContext, run_as
 from utils.models import checkpoints, model_config
 from utils.paths import storage_roots
@@ -25,6 +26,8 @@ BOB = AccountContext("bob-id", "bob")
 def studio(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
     monkeypatch.setattr(policy, "installation_is_multi_user", lambda: True)
+    # macOS denies /private/var, where pytest keeps tmp_path.
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
     return tmp_path / "studio"
 
 
@@ -103,8 +106,6 @@ def test_managed_export_write_dir_stays_inside_its_roots():
 
 
 def test_scan_folder_storage_refuses_a_foreign_directory(monkeypatch):
-    from storage import studio_db
-
     foreign = run_as(ALICE, storage_roots.outputs_root)
     foreign.mkdir(parents = True, exist_ok = True)
     own = run_as(BOB, storage_roots.outputs_root)
