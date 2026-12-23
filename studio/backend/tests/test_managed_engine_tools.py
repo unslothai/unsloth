@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import test_sf_client_tools_passthrough as route_test
 from core.inference.engine_adapters import ADAPTERS, tool_parser_for_template
 from core.inference.managed_engine import validate_model
+from core.inference.orchestrator import InferenceOrchestrator
 from routes import inference as api
 
 
@@ -125,6 +126,20 @@ def native(monkeypatch):
                 ],
             }
         ]
+        if body.get("return_progress"):
+            chunks[:0] = [
+                {
+                    "model": "sf-model",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": None}],
+                    "prompt_progress": {
+                        "total": 8192,
+                        "cache": 0,
+                        "processed": processed,
+                        "time_ms": processed,
+                    },
+                }
+                for processed in (2048, 4096)
+            ]
         if not finished:
             chunks += [
                 {
@@ -809,6 +824,76 @@ def test_finish_chunk_timings_reach_usage_after_tools_are_turned_off(native):
     usage = [e for e in events if e.get("usage")]
     assert len(usage) == 1
     assert usage[0]["timings"] == backend.native_timings
+
+
+def _prefill(events):
+    return [e["processed"] for e in events if e.get("type") == "generation_progress"]
+
+
+def test_prompt_progress_reaches_the_chat_on_every_tool_round(native, monkeypatch):
+    backend, requests = native
+    backend._managed_engine.prompt_progress = True
+    monkeypatch.setattr("core.inference.studio_tool_loop.execute_tool", lambda *a, **k: "3973")
+    monkeypatch.setattr(api, "_ui_stream_events_enabled", lambda request: True)
+    events = run(route_test._request(stream = True, enable_tools = True, enabled_tools = ["python"]))
+    assert [body.get("return_progress") for body in requests] == [True, True]
+    assert _prefill(events) == [2048, 4096, 2048, 4096]
+    assert not any("prompt_progress" in event for event in events)
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_prompt_progress_reaches_an_api_caller_only_when_asked(native, monkeypatch, asked):
+    backend, requests = native
+    monkeypatch.setattr(api, "_ui_stream_events_enabled", lambda request: False)
+    backend._managed_engine.prompt_progress = True
+    extra = {"return_progress": True} if asked else {}
+    events = run(
+        route_test._request(
+            tools = [route_test.LOOKUP_TOOL], stream = True, enable_tools = False, **extra
+        )
+    )
+    assert requests[0]["return_progress"] is True
+    raw = [e["prompt_progress"]["processed"] for e in events if "prompt_progress" in e]
+    assert raw == ([2048, 4096] if asked else [])
+    assert _prefill(events) == []
+
+
+def test_an_engine_without_prompt_progress_is_not_asked_for_it(native):
+    _, requests = native
+    run(route_test._request(tools = [route_test.LOOKUP_TOOL], stream = True, enable_tools = False))
+    assert "return_progress" not in requests[0]
+
+
+@pytest.mark.parametrize("engine, asked", [("strata", True), ("vllm", False)])
+def test_plain_chat_reports_prompt_progress(monkeypatch, engine, asked):
+    from core.inference import engine_transport
+    from core.inference.managed_engine import ManagedEngine
+
+    payloads = []
+
+    def stream(url, headers, payload, cancelled):
+        payloads.append(payload)
+        if payload.get("return_progress"):
+            yield {
+                "choices": [{"index": 0, "delta": {}}],
+                "prompt_progress": {"total": 8192, "cache": 0, "processed": 2048, "time_ms": 500},
+            }
+        yield {"choices": [{"index": 0, "delta": {"content": "hi"}}]}
+
+    monkeypatch.setattr(engine_transport, "stream_chat_events", stream)
+    managed = ManagedEngine(engine)
+    managed.base_url, managed.model, managed.context = "http://engine", "m", 32768
+    managed.count_tokens = lambda *a, **k: (10, "m")
+    backend = object.__new__(InferenceOrchestrator)
+    backend._managed_engine = managed
+    samples = []
+    messages = [{"role": "user", "content": "hi"}]
+    assert list(backend.generate_chat_response(messages, perf_callback = samples.append)) == ["hi"]
+    assert payloads[0].get("return_progress", False) is asked
+    assert [s["prompt_progress"]["processed"] for s in samples] == ([2048] if asked else [])
+    # A caller with no progress sink never asks for it.
+    list(backend.generate_chat_response(messages))
+    assert "return_progress" not in payloads[1]
 
 
 @pytest.mark.parametrize("stream", [False, True])

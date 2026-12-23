@@ -1804,6 +1804,10 @@ class ManagedEngine:
             self.continue_final_message(body)
         return self._tokenize(body), self.model
 
+    @property
+    def prompt_progress(self) -> bool:
+        return self.server is not None and self.server.prompt_progress
+
     def generate(
         self,
         *,
@@ -1811,6 +1815,7 @@ class ManagedEngine:
         system_prompt = "",
         cancel_event = None,
         stats_holder = None,
+        perf_callback = None,
         **params,
     ):
         if params.get("tools") or params.get("use_adapter") is not None:
@@ -1880,6 +1885,8 @@ class ManagedEngine:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if perf_callback is not None and self.prompt_progress:
+            payload["return_progress"] = True
         if system_prompt:
             payload["messages"] = [{"role": "system", "content": system_prompt}, *messages]
         for key in (
@@ -1917,6 +1924,7 @@ class ManagedEngine:
             self.continue_final_message(payload)
         from .engine_transport import stream_chat_events
         from .external_provider import StudioTimingClock
+        from .llama_cpp import _report_live_llama_timings
 
         def cancelled():
             return self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set())
@@ -1925,6 +1933,8 @@ class ManagedEngine:
         clock = StudioTimingClock()
         engine_timed = False
         for event in stream_chat_events(self.base_url, self.headers, payload, cancelled):
+            if isinstance(event.get("prompt_progress"), dict):
+                _report_live_llama_timings(perf_callback, event)
             if stats_holder is not None:
                 if isinstance(event.get("timings"), dict):
                     engine_timed = True
