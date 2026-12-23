@@ -9,6 +9,10 @@ import ts from "@typescript/typescript6";
 
 import { isExternalModelId } from "../src/features/chat/external-providers.ts";
 import { contextUsageReasoningKey } from "../src/features/chat/utils/context-usage-reasoning.ts";
+import {
+  enabledCodeToolNames,
+  useCodeToolSelectionStore,
+} from "../src/features/chat/stores/code-tool-selection-store.ts";
 import * as savedUsage from "../src/features/chat/utils/saved-context-usage.ts";
 
 const source = ts.createSourceFile(
@@ -155,6 +159,8 @@ function harness(name = "ThreadContextUsageRecount") {
     isExternalModelId,
     currentContextUsageReasoningKey: (snapshot = state) => snapshot.reasoningKey,
     currentContextUsageSettingsKey: runtimeFunction("currentContextUsageSettingsKey", {
+      enabledCodeToolNames,
+      useCodeToolSelectionStore,
       localMediaToolsForTurn: runtimeFunction("localMediaToolsForTurn", {
         localImageTool: runtimeFunction("localImageTool", {}, storeSource),
       }, storeSource),

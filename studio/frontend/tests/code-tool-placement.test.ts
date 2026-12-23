@@ -95,6 +95,66 @@ test("edit_file is local-only, never a stand-in for a hosted sandbox", () => {
   }
 });
 
+test("the per-tool picker narrows local tools to the allowlist (#23368)", () => {
+  const base = {
+    codeToolsEnabled: true,
+    hostedCodeExecutionForThisTurn: false,
+    providerHostsCodeExecution: false,
+  };
+  assert.deepEqual(
+    selectCodeToolNames({ ...base, allowedLocalTools: ["python"] }),
+    { local: ["python"], hosted: [] },
+  );
+  assert.deepEqual(
+    selectCodeToolNames({ ...base, allowedLocalTools: [] }),
+    { local: [], hosted: [] },
+  );
+  // Null/omitted means no opinion: the full pre-picker set.
+  assert.deepEqual(selectCodeToolNames({ ...base, allowedLocalTools: null }).local, [
+    "python",
+    "terminal",
+    "edit_file",
+    "view_image",
+  ]);
+  // Unknown names in the allowlist never invent tools.
+  assert.deepEqual(
+    selectCodeToolNames({ ...base, allowedLocalTools: ["python", "rm_rf"] }).local,
+    ["python"],
+  );
+});
+
+test("the picker never leaks into hosted branches or an off pill (#23368)", () => {
+  for (const allowedLocalTools of [["python"], []] as const) {
+    assert.deepEqual(
+      selectCodeToolNames({
+        codeToolsEnabled: true,
+        hostedCodeExecutionForThisTurn: true,
+        providerHostsCodeExecution: true,
+        allowedLocalTools,
+      }),
+      { local: [], hosted: ["code_execution"] },
+    );
+    assert.deepEqual(
+      selectCodeToolNames({
+        codeToolsEnabled: true,
+        hostedCodeExecutionForThisTurn: false,
+        providerHostsCodeExecution: true,
+        allowedLocalTools,
+      }),
+      { local: [], hosted: [] },
+    );
+    assert.deepEqual(
+      selectCodeToolNames({
+        codeToolsEnabled: false,
+        hostedCodeExecutionForThisTurn: false,
+        providerHostsCodeExecution: false,
+        allowedLocalTools,
+      }),
+      { local: [], hosted: [] },
+    );
+  }
+});
+
 test("the pill being off asks for nothing on either side", () => {
   for (const providerHostsCodeExecution of [true, false]) {
     assert.deepEqual(

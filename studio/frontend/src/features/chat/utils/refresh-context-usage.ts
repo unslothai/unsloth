@@ -14,6 +14,10 @@ import { countChatInputTokens } from "../api/chat-api";
 import { getMcpServerMutationEpoch } from "../api/mcp-server-mutation-tracker";
 import { isExternalModelId } from "../external-providers";
 import { localMediaToolsForTurn, useChatRuntimeStore } from "../stores/chat-runtime-store";
+import {
+  enabledCodeToolNames,
+  useCodeToolSelectionStore,
+} from "../stores/code-tool-selection-store";
 import type { MessageRecord } from "../types";
 import { savedBranchHead } from "./branch-head";
 import { contextUsageReasoningKey } from "./context-usage-reasoning";
@@ -190,6 +194,9 @@ export function currentContextUsageSettingsKey(
     state.supportsTools,
     state.toolsEnabled,
     state.codeToolsEnabled,
+    // The picker narrows the sent tools without touching the pill, so the count
+    // must reprice when the allowlist changes under an already-on pill.
+    enabledCodeToolNames(useCodeToolSelectionStore.getState().enabled),
     state.codeToolsDeclinedUnderFullAccess,
     state.mcpEnabledForChat,
     state.mcpChatServerIds,
