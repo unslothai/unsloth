@@ -16,6 +16,8 @@ import {
   DeleteConfirmDialog,
   DeleteImpactSummary,
   UpdateConfirmDialog,
+  deleteConfirmGate,
+  deleteListedDependents,
   ggufVariantsMatch,
   subscribeJobListeners,
   useDeleteImpact,
@@ -158,6 +160,7 @@ export function ModelRowMenu({
     if (!onDeleteConfirm) return;
     setDeleting(true);
     try {
+      await deleteListedDependents(deleteImpact);
       await onDeleteConfirm();
       if (deleteSuccessMessage) toast.success(deleteSuccessMessage);
       onDeleted?.();
@@ -169,7 +172,7 @@ export function ModelRowMenu({
     } finally {
       setDeleting(false);
     }
-  }, [onDeleteConfirm, onDeleted, deleteSuccessMessage, t]);
+  }, [deleteImpact, onDeleteConfirm, onDeleted, deleteSuccessMessage, t]);
 
   const onUpdateConfirm = update?.onConfirm;
   const handleUpdateConfirm = useCallback(() => {
@@ -397,7 +400,7 @@ export function ModelRowMenu({
             </>
           }
           deleting={deleting}
-          blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+          {...deleteConfirmGate(deleteImpact)}
           onConfirm={() => void handleDeleteConfirm()}
         />
       )}

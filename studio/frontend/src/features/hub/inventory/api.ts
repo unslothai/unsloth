@@ -390,6 +390,13 @@ export interface CompanionAssetInfo {
   needed_by: string[];
 }
 
+export interface CachedCopyInfo {
+  repo_id: string;
+  size_bytes: number;
+  cache_path?: string | null;
+  cache_ref?: string | null;
+}
+
 export interface DeleteImpact {
   cache_path?: string | null;
   repo_id: string;
@@ -398,6 +405,8 @@ export interface DeleteImpact {
   retained_companions: CompanionAssetInfo[];
   freeable_companions: CompanionAssetInfo[];
   blocked_by: string[];
+  /** Installed copies to delete first, in order, to lift `blocked_by`. */
+  delete_with?: CachedCopyInfo[];
 }
 
 /** return the delete preview or `null` so confirmation still opens when unavailable. */
@@ -424,19 +433,13 @@ export async function fetchDeleteImpact(
   }
 }
 
-export interface OrphanCompanion {
-  repo_id: string;
-  size_bytes: number;
-  cache_path?: string | null;
-}
-
 export async function fetchOrphanCompanions(): Promise<{
-  companions: OrphanCompanion[];
+  companions: CachedCopyInfo[];
   total_bytes: number;
 }> {
   const response = await authFetch("/api/hub/orphan-companions");
   return await parseJsonOrThrow<{
-    companions: OrphanCompanion[];
+    companions: CachedCopyInfo[];
     total_bytes: number;
   }>(response);
 }
@@ -447,8 +450,9 @@ export async function deleteCachedModel(
   hfToken?: string | null,
   cachePath?: string | null,
   onlyIfOrphan?: boolean,
+  alsoDeleting?: string[],
 ): Promise<void> {
-  const payload: Record<string, string | boolean> = { repo_id: repoId };
+  const payload: Record<string, string | boolean | string[]> = { repo_id: repoId };
   if (variant) {
     payload.variant = variant;
   }
@@ -458,6 +462,9 @@ export async function deleteCachedModel(
   // The server re-checks the orphan condition before unlinking and 409s if it changed.
   if (onlyIfOrphan) {
     payload.only_if_orphan = true;
+  }
+  if (alsoDeleting) {
+    payload.also_deleting = alsoDeleting;
   }
   const response = await authFetch("/api/hub/delete-cached", {
     method: "DELETE",

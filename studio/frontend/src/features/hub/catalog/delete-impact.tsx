@@ -5,7 +5,7 @@ import "@/i18n/en/surfaces";
 import { useEffect, useState } from "react";
 import { formatBytes } from "@/features/hub/lib/format";
 import { translate, useT } from "@/i18n";
-import { fetchDeleteImpact, type DeleteImpact } from "../inventory";
+import { deleteCachedModel, fetchDeleteImpact, type DeleteImpact } from "../inventory";
 import { useHfTokenStore } from "../stores/hf-token-store";
 
 /** preview reclaimed and shared companion bytes; return `null` so confirmation stays available. */
@@ -50,10 +50,64 @@ function joinNames(names: string[]): string {
   });
 }
 
+function copiesToDeleteFirst(impact: DeleteImpact | null) {
+  return impact?.blocked_by.length ? (impact.delete_with ?? []) : [];
+}
+
+/** Offer to delete the models still using these files too; stay blocked when the server lists none. */
+export function deleteConfirmGate(impact: DeleteImpact | null): {
+  blocked: boolean;
+  confirmLabel?: string;
+} {
+  const others = new Set(copiesToDeleteFirst(impact).map((copy) => copy.repo_id)).size;
+  if (others === 0) return { blocked: (impact?.blocked_by.length ?? 0) > 0 };
+  return {
+    blocked: false,
+    confirmLabel:
+      others === 1
+        ? translate("composerModelPicker.deleteImpact.deleteBoth")
+        : translate("composerModelPicker.deleteImpact.deleteAll", { count: others + 1 }),
+  };
+}
+
+/** Delete the models the dialog listed, so the caller's own delete is no longer refused. */
+export async function deleteListedDependents(impact: DeleteImpact | null): Promise<void> {
+  const copies = copiesToDeleteFirst(impact);
+  if (!impact || copies.length === 0) return;
+  const together = [impact.repo_id, ...copies.map((copy) => copy.repo_id)];
+  const hfToken = useHfTokenStore.getState().token || undefined;
+  for (const copy of copies) {
+    const path = copy.cache_ref ?? copy.cache_path;
+    await deleteCachedModel(copy.repo_id, undefined, hfToken, path, false, together);
+  }
+}
+
 /** report reclaimed and retained bytes, but render nothing when the preview is unavailable. */
 export function DeleteImpactSummary({ impact }: { impact: DeleteImpact | null }) {
   const t = useT();
   if (!impact) return null;
+  const together = copiesToDeleteFirst(impact);
+  if (together.length > 0) {
+    const total = together.reduce((sum, copy) => sum + copy.size_bytes, impact.reclaimed_bytes);
+    return (
+      <span className="mt-2 block space-y-1 text-ui-12p5" data-testid="delete-impact-together">
+        <span className="block text-destructive">
+          {t("composerModelPicker.deleteImpact.together")}
+        </span>
+        {together.map((copy) => (
+          <span
+            key={`${copy.repo_id}${copy.cache_ref ?? copy.cache_path ?? ""}`}
+            className="block break-all font-medium text-foreground"
+          >
+            {copy.repo_id} ({formatBytes(copy.size_bytes)})
+          </span>
+        ))}
+        <span className="block text-foreground">
+          {t("composerModelPicker.deleteImpact.reclaimed", { size: formatBytes(total) })}
+        </span>
+      </span>
+    );
+  }
   if (impact.blocked_by.length > 0) {
     return (
       <span className="mt-2 block text-ui-12p5 text-destructive">

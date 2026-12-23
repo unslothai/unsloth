@@ -164,6 +164,39 @@ def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
     return _impl(repo_id, variant)
 
 
+def _delete_with(repo_id: str, blockers: list[str], scans, by_id: dict[str, list]) -> list[dict]:
+    """The installed copies that must go with *repo_id*: its dependents and theirs, most dependent first."""
+    order: list[str] = []
+    seen = {repo_id.strip().lower()}
+
+    def visit(name: str) -> None:
+        key = name.strip().lower()
+        if key in seen:
+            return
+        seen.add(key)
+        if companion_assets.is_companion_base(name):
+            for holder in companion_dependents(name, scans, ignore_repo_ids = [name, repo_id]):
+                visit(holder)
+        order.append(key)
+
+    for blocker in blockers:
+        visit(blocker)
+    rows: list[dict] = []
+    for key in order:
+        copies = by_id.get(key, [])
+        # A copy in another cache that holds only shared assets blocks nothing, so it stays.
+        installs = [repo for repo in copies if companion_assets.repo_is_install(repo, scans)]
+        for repo in installs or copies:
+            rows.append(
+                {
+                    "repo_id": str(repo.repo_id),
+                    "size_bytes": _repo_blob_bytes(repo),
+                    "cache_path": str(Path(repo.repo_path)),
+                }
+            )
+    return rows
+
+
 def _delete_impact_blocking(
     repo_id: str,
     variant: Optional[str],
@@ -237,6 +270,13 @@ def _delete_impact_blocking(
             freeable.append(entry)
 
         # A base only a recorded link names: the orphan endpoint is table-only by design, so advertising it here pointed the user at a Free up space list it will never appear in.
+    # Same predicate the destructive path uses: the native Qwen-Image encoder is a named quant inside a chat GGUF repo, so previewing only whole-repo deletes left Delete enabled and the refusal arriving after the user confirmed.
+    blocked_by = (
+        companion_dependents(repo_id, scans, ignore_repo_ids = [repo_id])
+        if companion_assets.is_companion_base(repo_id)
+        and (variant is None or _variant_is_a_required_companion_asset(repo_id, variant))
+        else []
+    )
     return {
         "repo_id": repo_id,
         "variant": variant,
@@ -244,13 +284,8 @@ def _delete_impact_blocking(
         "cache_path": cache_path,
         "retained_companions": retained,
         "freeable_companions": freeable,
-        # Same predicate the destructive path uses: the native Qwen-Image encoder is a named quant inside a chat GGUF repo, so previewing only whole-repo deletes left Delete enabled and the refusal arriving after the user confirmed.
-        "blocked_by": (
-            companion_dependents(repo_id, scans, ignore_repo_ids = [repo_id])
-            if companion_assets.is_companion_base(repo_id)
-            and (variant is None or _variant_is_a_required_companion_asset(repo_id, variant))
-            else []
-        ),
+        "blocked_by": blocked_by,
+        "delete_with": _delete_with(repo_id, blocked_by, scans, by_id),
     }
 
 

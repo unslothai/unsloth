@@ -45,6 +45,10 @@ function drive(
       "@/components/ui/button": { Button: "Button" },
       "@/features/hub/catalog/delete-impact": {
         DeleteImpactSummary: "DeleteImpactSummary",
+        deleteConfirmGate: (impact: { blocked_by: string[] }) => ({
+          blocked: impact.blocked_by.length > 0,
+        }),
+        deleteListedDependents: async () => {},
         useDeleteImpact: (...args: unknown[]) => {
           previews.push(args);
           return { blocked_by: blocked };

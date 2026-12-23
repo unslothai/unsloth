@@ -175,6 +175,8 @@ export {
 } from "./catalog/download-card";
 export {
   DeleteImpactSummary,
+  deleteConfirmGate,
+  deleteListedDependents,
   useDeleteImpact,
 } from "./catalog/delete-impact";
 export { HubOptionMenu, type HubOption } from "./catalog/hub-option-menu";

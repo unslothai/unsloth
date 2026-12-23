@@ -42,7 +42,12 @@ import {
 import { QuantOptionsMenu } from "./gguf-download-card";
 import { MlxUpdateAction, useMlxRootUpdate } from "./mlx-update-action";
 import { useCardDelete } from "./use-card-delete";
-import { DeleteImpactSummary, useDeleteImpact } from "./delete-impact";
+import {
+  DeleteImpactSummary,
+  deleteConfirmGate,
+  deleteListedDependents,
+  useDeleteImpact,
+} from "./delete-impact";
 import {
   isRepoDownloadProgress,
   useDownloadCardState,
@@ -167,9 +172,16 @@ export function SafetensorsDownloadCard({
       ? knownBytes
       : info?.weightsBytes ?? info?.totalBytes ?? null;
   const [deleteRepoOpen, setDeleteRepoOpen] = useState(false);
+  // Without the preview, Delete stayed enabled for a base an installed image GGUF needs.
+  const deleteImpact = useDeleteImpact(
+    deleteRepoOpen && Boolean(repoId),
+    repoId ?? "",
+  );
   const { deleting, runDelete } = useCardDelete({
-    action: () =>
-      deleteCachedModel(repoId, undefined, hfToken || undefined, cachePath ?? undefined),
+    action: async () => {
+      await deleteListedDependents(deleteImpact);
+      await deleteCachedModel(repoId, undefined, hfToken || undefined, cachePath ?? undefined);
+    },
     resourceName: "model",
     successMessage: () => `Deleted ${repoId}`,
     onSuccess: () => {
@@ -268,12 +280,6 @@ export function SafetensorsDownloadCard({
     !isLoadingThisModel &&
     !runPending;
 
-  // Without the preview, Delete stayed enabled for a base an installed image GGUF needs.
-  const deleteImpact = useDeleteImpact(
-    deleteRepoOpen && Boolean(repoId),
-    repoId ?? "",
-  );
-
   return (
     <div className="flex w-full flex-col gap-2">
       <DownloadCard
@@ -288,7 +294,7 @@ export function SafetensorsDownloadCard({
             }}
             title="Delete cached model?"
             deleting={deleting}
-            blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+            {...deleteConfirmGate(deleteImpact)}
             onConfirm={() => void runDelete()}
             description={
               <>

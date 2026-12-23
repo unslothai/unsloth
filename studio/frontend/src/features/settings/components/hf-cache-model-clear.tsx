@@ -5,6 +5,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DeleteImpactSummary,
+  deleteConfirmGate,
+  deleteListedDependents,
   useDeleteImpact,
 } from "@/features/hub/catalog/delete-impact";
 import { DeleteConfirmDialog } from "@/features/hub/catalog/download-card";
@@ -28,10 +30,12 @@ export function HfCacheModelClear({
   const [deleting, setDeleting] = useState(false);
   const hfToken = useHfTokenStore((state) => state.token);
   const impact = useDeleteImpact(open, repoId, null, cachePath);
+  const gate = deleteConfirmGate(impact);
   const clear = async () => {
-    if (deleting || disabled || (impact?.blocked_by.length ?? 0) > 0) return;
+    if (deleting || disabled || gate.blocked) return;
     setDeleting(true);
     try {
+      if (impact?.blocked_by.length) await deleteListedDependents(impact);
       await deleteCachedModel(
         repoId,
         undefined,
@@ -79,7 +83,8 @@ export function HfCacheModelClear({
           </>
         }
         deleting={deleting}
-        blocked={disabled || (impact?.blocked_by.length ?? 0) > 0}
+        {...gate}
+        blocked={disabled || gate.blocked}
         onConfirm={() => void clear()}
       />
     </>

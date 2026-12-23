@@ -61,7 +61,12 @@ import {
 import { ggufVariantsMatch } from "../lib/model-identity";
 import { confirmExternalLink } from "../stores/external-link-confirm";
 import { useHfTokenStore } from "../stores/hf-token-store";
-import { DeleteImpactSummary, useDeleteImpact } from "./delete-impact";
+import {
+  DeleteImpactSummary,
+  deleteConfirmGate,
+  deleteListedDependents,
+  useDeleteImpact,
+} from "./delete-impact";
 import { DotTag } from "./dot-tag";
 import { CHIP_BASE, CHIP_DEFAULT, QuantBadge } from "./gguf-download-card";
 import {
@@ -309,6 +314,7 @@ export function LocalOnDeviceCard({
         return;
       }
       if (!repoId) return;
+      await deleteListedDependents(deleteImpact);
       // Pass the cache snapshot path so delete targets this card's cache, not the active one.
       await deleteCachedModel(repoId, undefined, hfToken || undefined, path);
     },
@@ -856,7 +862,7 @@ export function LocalOnDeviceCard({
         title={isCacheRow ? "Delete cached model?" : "Delete local model?"}
         deleting={deleting}
         // Same gate as the row menu: blocked deletes would otherwise just return a 400.
-        blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+        {...deleteConfirmGate(deleteImpact)}
         onConfirm={() => void runDelete()}
         description={
           isCacheRow ? (

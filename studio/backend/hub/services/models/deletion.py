@@ -13,7 +13,7 @@ import inspect
 import os
 import stat
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 try:
     from huggingface_hub.utils._shared_blobs import shared_blob_target, sweep_shared_blob
@@ -1271,11 +1271,15 @@ def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
         return True
 
 
-def _companion_share_blocks_delete(repo_id: str) -> Optional[str]:
+def _companion_share_blocks_delete(
+    repo_id: str, also_deleting: Sequence[str] = ()
+) -> Optional[str]:
     """The 400 detail when installed models still need *repo_id*'s shared assets, else None."""
     from hub.services.models import companion_cleanup
 
-    holders = companion_cleanup.companion_dependents(repo_id, ignore_repo_ids = [repo_id])
+    holders = companion_cleanup.companion_dependents(
+        repo_id, ignore_repo_ids = [repo_id, *also_deleting]
+    )
     if not holders:
         return None
     shown = ", ".join(holders[:3])
@@ -1294,6 +1298,7 @@ async def delete_cached_model_response(
     hf_token: Optional[str] = None,
     cache_path: Optional[str] = None,
     only_if_orphan: bool = False,
+    also_deleting: Sequence[str] = (),
 ):
     """only_if_orphan turns a repo that became an installed checkpoint since listing into a 409."""
     account_access.require_installation_owner()
@@ -1324,6 +1329,7 @@ async def delete_cached_model_response(
                     hf_token,
                     cache_path,
                     only_if_orphan = only_if_orphan,
+                    also_deleting = also_deleting,
                 )
         finally:
             for key in reserved:
@@ -1426,6 +1432,7 @@ async def delete_cached_model_response(
             cache_path,
             only_if_orphan = only_if_orphan,
             preferred_path = preferred_path,
+            also_deleting = also_deleting,
         )
         from core.inference.audio_cpp_files import prune_link_farm
         from hub.utils.hf_cache_state import hf_cache_roots
@@ -1499,6 +1506,7 @@ def _delete_cached_model_blocking(
     *,
     only_if_orphan: bool = False,
     preferred_path: Optional[str] = None,
+    also_deleting: Sequence[str] = (),
 ) -> dict:
     from hub.utils.gguf_sources import cached_gguf_action_path
 
@@ -1543,7 +1551,7 @@ def _delete_cached_model_blocking(
     if guard_this_delete and _is_companion_base_repo(repo_id):
         # Fails CLOSED, and only here: the lookup above already established this repo IS a companion base, so an unreadable cache means the dependants cannot be enumerated, not that there are none.
         try:
-            shared_detail = _companion_share_blocks_delete(repo_id)
+            shared_detail = _companion_share_blocks_delete(repo_id, also_deleting)
         except Exception as e:
             logger.warning(f"Companion dependency check failed for {repo_id}; refusing delete: {e}")
             raise HTTPException(

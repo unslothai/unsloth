@@ -644,6 +644,56 @@ def test_an_unknown_weight_in_a_hosted_repo_still_pins_the_base(monkeypatch):
     assert companion_cleanup.companion_dependents(base, ignore_repo_ids = [base]) == [prequant]
 
 
+def test_repos_that_need_each_other_are_deletable_together(monkeypatch):
+    """Neither can go first alone, so the preview lists the other and the guard accepts the pair."""
+    prequant = "unsloth/Qwen-Image-2.1-FP8"
+    base = "unsloth/Qwen-Image-2.1"
+    _install(
+        monkeypatch,
+        _repo(
+            prequant,
+            [
+                ("my-own.safetensors", 7_120_000_000),
+                ("Qwen-Image-2.1-text_encoder-FP8.safetensors", 9_400_000_000),
+            ],
+        ),
+        _repo(
+            base,
+            [
+                ("model_index.json", 460),
+                ("transformer/diffusion_pytorch_model.safetensors", 14_000_000_000),
+            ],
+        ),
+    )
+    for target, other in ((base, prequant), (prequant, base)):
+        impact = asyncio.run(companion_cleanup.delete_impact_response(target))
+        assert impact["blocked_by"] == [other]
+        assert [row["repo_id"] for row in impact["delete_with"]] == [other]
+        assert deletion._companion_share_blocks_delete(other) is not None
+        assert deletion._companion_share_blocks_delete(other, [target]) is None
+
+
+def test_delete_with_lists_only_installed_copies(monkeypatch):
+    """A copy in another cache that holds only shared files blocks nothing, so it is kept."""
+    shared_only = _repo(GGUF_REPO, [("vae/diffusion_pytorch_model.safetensors", 5)], cache = "/old")
+    _install(
+        monkeypatch,
+        _gguf_repo(("Q2_K", Q2_K_BYTES), ("Q4_K_M", Q4_K_M_BYTES)),
+        shared_only,
+        _base_repo(),
+    )
+    impact = asyncio.run(companion_cleanup.delete_impact_response(BASE_REPO))
+    assert impact["delete_with"] == [
+        {
+            "repo_id": GGUF_REPO,
+            "size_bytes": Q2_K_BYTES + Q4_K_M_BYTES,
+            "cache_path": f"/cache/models--{GGUF_REPO.replace('/', '--')}",
+        }
+    ]
+    impact = asyncio.run(companion_cleanup.delete_impact_response(GGUF_REPO))
+    assert impact["blocked_by"] == [] and impact["delete_with"] == []
+
+
 def test_the_hosted_table_names_every_denoiser_the_loader_requests(monkeypatch):
     """A name the table misses reads as a user's checkpoint. Switches off: a cached file outlives its switch."""
     from core.inference.diffusion_prequant import candidate_filenames_of, resolve_prequant_source
