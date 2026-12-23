@@ -11779,16 +11779,16 @@ def _unsloth_stock_logps_hook(
     body would call the override (or it reads the full logits the chunked path replaces with stand-ins)."""
 
     def own(klass, name):
-        # Read through Unsloth's own wrappers (prefix sharing, a sharded reference): they only scope the call.
+        # Unsloth's own wrappers only scope the call. Tell them by module: functools.wraps copies a marker attribute
+        # onto a user's override.
         function = vars(klass).get(name)
-        while hasattr(function, "__wrapped__") and (
-            getattr(function, "_unsloth_dpo_prefix_share", False)
-            or str(getattr(function, "__globals__", {}).get("__name__")).startswith("unsloth.")
-        ):
+        while hasattr(function, "__wrapped__") and str(
+            getattr(function, "__globals__", {}).get("__name__")
+        ).startswith("unsloth."):
             function = function.__wrapped__
         return function
 
-    owner = None
+    owner = None  # the deepest one: a wrapper of the rewritten body may sit on the class a user monkeypatches
     for klass in type(self).__mro__:
         # The rewritten body calls a chunked or fused-pass helper; a subclass method wrapping it via super() does not.
         names = getattr(getattr(own(klass, method), "__code__", None), "co_names", ())
@@ -11797,7 +11797,6 @@ def _unsloth_stock_logps_hook(
             for name in names
         ):
             owner = klass
-            break
     if owner is None:
         return True
     for name in hooks:
@@ -12507,16 +12506,21 @@ RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_chunked_logprobs)
 _ALL_HIDDEN_STATES = re.compile(
     r"""(\["output_hidden_states"\] = |\boutput_hidden_states=)True\b"""
 )
-_READS_ALL_HIDDEN_STATES = re.compile(r"""\.hidden_states\b|\[["']hidden_states["']\]""")
+_READS_ALL_HIDDEN_STATES = re.compile(
+    r"""\.(?!output_)\w*hidden_states\b|["'](?!output_)\w*hidden_states["']"""
+)
+_RETURNED_HIDDEN_STATES = re.compile(r"(student_outputs = \w+\([^()]*output_hidden_states=)False\b")
 
 
 def rl_trainer_last_hidden_state_only(function_name, function):
-    """TRL < 0.29 asks DPO's forward (and its Liger DPO / GKD losses) for every layer's hidden states and reads only
-    the last output. Each layer's output then stays on the GPU until the forward returns, is copied to padded rows and
-    again to fp32: 3 GiB for Qwen3-8B at 4 rows of 864 tokens. A body that reads them keeps the request."""
+    """TRL < 0.29 DPO (and the Liger DPO / GKD losses) asks for every layer's hidden states but reads only the last
+    output. A body that reads them keeps the request; GKD keeps it when the caller gets the student outputs."""
     if "output_hidden_states" not in function or _READS_ALL_HIDDEN_STATES.search(function):
         return function
-    return _ALL_HIDDEN_STATES.sub(r"\1False", function)
+    function = _ALL_HIDDEN_STATES.sub(r"\1False", function)
+    if "(loss, student_outputs) if return_outputs" in function:
+        function = _RETURNED_HIDDEN_STATES.sub(r"\1return_outputs", function)
+    return function
 
 
 RL_FUNCTIONS["dpo_trainer"].append(rl_trainer_last_hidden_state_only)

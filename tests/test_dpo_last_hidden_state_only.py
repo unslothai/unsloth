@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL < 0.29 DPO asks the model for every layer's hidden states and never reads them. Kept until the forward returns,
-gathered to padded rows and copied to fp32, they took 3 GiB on Qwen3-8B and ran a planned step out of memory. The
-trainer Unsloth generates must not ask for them, and must train the same. CPU only (see test_dpo_chunked_logprobs)."""
+"""TRL < 0.29 DPO asks for every layer's hidden states and never reads them. The trainer Unsloth generates must not ask
+for them, and must train the same."""
 
 from __future__ import annotations
 
@@ -32,7 +31,6 @@ READS = re.compile(r"\.hidden_states\b")
 
 
 def _edits(trainer_file):
-    """The registered source edits this file is about: the chunked log-probs and the hidden states request."""
     source = chunked.SOURCE_PATH.read_text(encoding = "utf-8")
     names = re.findall(rf'^RL_FUNCTIONS\["{trainer_file}"\]\.append\((\w+)\)', source, re.MULTILINE)
     names = [
@@ -41,7 +39,11 @@ def _edits(trainer_file):
         if n in ("dpo_trainer_chunked_logprobs", "rl_trainer_last_hidden_state_only")
     ]
     ns = chunked._helpers()
-    extra = names + ["_ALL_HIDDEN_STATES", "_READS_ALL_HIDDEN_STATES"]
+    extra = names + [
+        "_ALL_HIDDEN_STATES",
+        "_READS_ALL_HIDDEN_STATES",
+        "_RETURNED_HIDDEN_STATES",
+    ]
     nodes = [
         n
         for n in ast.parse(source).body
@@ -133,11 +135,30 @@ def test_every_pass_returns_only_what_the_loss_reads(forward, monkeypatch, honou
         assert torch.allclose(grads[name], base_grads[name], atol = 1e-5, rtol = 1e-3), name
 
 
-def test_a_body_that_reads_them_keeps_the_request():
-    reads = 'kw["output_hidden_states"] = True\nout = model(**kw)\nx = out.hidden_states[-1]\n'
-    asks = 'kw["output_hidden_states"] = True\nout = base(output_hidden_states=True)\nx = out.last_hidden_state\n'
-    ns, edits = _edits("dpo_trainer")
-    assert "rl_trainer_last_hidden_state_only" in ns
-    edit = ns["rl_trainer_last_hidden_state_only"]
-    assert edit("f", reads) == reads
-    assert edit("f", asks) == asks.replace("True", "False")
+@pytest.mark.parametrize(
+    "read",
+    [
+        "out.hidden_states[-1]",
+        "out.decoder_hidden_states[-1]",
+        'out["hidden_states"]',
+        "out.get('hidden_states')",
+        'getattr(out, "hidden_states", None)',
+    ],
+)
+def test_a_body_that_reads_them_keeps_the_request(read):
+    asks = 'kw["output_hidden_states"] = True\nout = base(output_hidden_states=True, **kw)\n'
+    edit = _edits("dpo_trainer")[0]["rl_trainer_last_hidden_state_only"]
+    assert edit("f", asks + f"x = {read}\n") == asks + f"x = {read}\n"
+    last = asks + "x = out.last_hidden_state\n"
+    assert edit("f", last) == last.replace("True", "False")
+
+
+def test_gkd_student_outputs_handed_to_the_caller_keep_them():
+    edit = _edits("gkd_trainer")[0]["rl_trainer_last_hidden_state_only"]
+    body = (
+        'student_outputs = base_student(\n    input_ids=inputs["input_ids"],\n    output_hidden_states=True,\n)\n'
+        "teacher_outputs = base_teacher(\n    output_hidden_states=True,\n)\n"
+        "return (loss, student_outputs) if return_outputs else loss\n"
+    )
+    expected = body.replace("True", "return_outputs", 1).replace("True", "False")
+    assert edit("compute_loss", body) == expected
