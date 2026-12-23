@@ -111,7 +111,6 @@ def _check_and_repair(db_path: Path) -> Optional[Path]:
 
 
 def _lock_out_others(db_path: Path) -> sqlite3.Connection:
-    """Fails while anything else has the database open, which leaves the repair to a later start."""
     conn = sqlite_gate.connect(db_path, timeout = 5.0, isolation_level = None)
     try:
         conn.execute("PRAGMA locking_mode=EXCLUSIVE").fetchall()
@@ -238,8 +237,7 @@ def _copy_table(
 def _readable_rows(
     conn: sqlite3.Connection, table: str, names: str, key: list[str], file: BinaryIO
 ) -> Iterator[tuple]:
-    """Read one leaf page's range at a time, so a dead page costs only its own rows. Every key falls
-    in some range whatever the bounds are, so a misread bound cannot lose a row."""
+    """Reads each leaf range separately, so a dead page costs only its rows; a misread bound cannot lose one."""
     root = conn.execute("SELECT rootpage FROM sqlite_master WHERE name=?", (table,)).fetchone()[0]
     page_size = conn.execute("PRAGMA page_size").fetchone()[0]
     columns, marks = ", ".join(key), ", ".join("?" * len(key))
@@ -321,7 +319,6 @@ def _leaf_bounds(
 
 
 def _local_bytes(payload: int, page_size: int) -> int:
-    """How much of an interior cell is surely on its own page rather than in an overflow page."""
     fits = (page_size - 12) * 64 // 255 - 23
     return payload if payload <= fits else (page_size - 12) * 32 // 255 - 23
 

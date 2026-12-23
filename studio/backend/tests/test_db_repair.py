@@ -146,7 +146,6 @@ def test_damaged_message_pages_cost_only_their_own_rows(chats, where):
 
 
 def _readable(conn, key, keys):
-    """The rows a point read still reaches, which a repair must keep."""
     found = set()
     for value in keys:
         try:
