@@ -476,6 +476,20 @@ def _validate_comfy_quant(blob: Any, name: str) -> None:
         )
 
 
+class H3HostMemoryError(RuntimeError):
+    """An int8 MiniMax-H3 part ran out of system memory: raised instead of None, since the 16-bit fallback needs more."""
+
+
+def h3_host_memory_error(part: str, dense_gb: float, exc: BaseException) -> H3HostMemoryError:
+    from utils.native_path_leases import redact_native_paths
+    return H3HostMemoryError(
+        f"MiniMax-H3 was not loaded: system memory (RAM plus page file) ran out while reading the quantized {part} "
+        f"({redact_native_paths(str(exc)) or type(exc).__name__}). The 16-bit {part} ({dense_gb:.0f} GB) needs even "
+        "more memory, so it was not downloaded. Close other programs or, on Windows, enlarge the page file, then "
+        "load the model again."
+    )
+
+
 def load_h3_quantized_text_encoder(
     base: str,
     scheme: str,
@@ -671,6 +685,11 @@ def load_h3_quantized_text_encoder(
             isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
         ):
             raise
+        from .diffusion_batched import is_host_memory_error
+
+        if is_host_memory_error(exc):
+            from .video_minimax_h3 import H3_TEXT_ENCODER_BF16_GB
+            raise h3_host_memory_error("text encoder", H3_TEXT_ENCODER_BF16_GB, exc) from exc
         if logger is not None:
             logger.warning(
                 "video.h3_te_quant: hosted %s conditioner unusable (%s); "
@@ -1042,6 +1061,13 @@ def _host_rows_forward(self: Any, input: Any) -> Any:
         self.sparse,
     )
     return rows.to(self.__dict__[_HOST_ROWS_ATTR])
+
+
+def release_host_rows(target: Any) -> None:
+    """Undo ``keep_h3_embedding_on_host``: the lookup runs wherever the table is moved next."""
+    for sub in target.modules():
+        if sub.__dict__.pop(_HOST_ROWS_ATTR, None) is not None:
+            sub.__dict__.pop("forward", None)
 
 
 def _host_rows_table(target: Any) -> Any:

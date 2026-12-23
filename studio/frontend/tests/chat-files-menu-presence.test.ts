@@ -24,6 +24,12 @@ const common = {
   "@/lib/utils": {
     cn: (...values: unknown[]) => values.filter(Boolean).join(" "),
   },
+  "@/components/file-viewer": {
+    looksLikeText: async (blob: Blob) => !(await blob.text()).includes("\0"),
+  },
+  "../attachment-content": {
+    decodeHtmlAttachmentBytes: (bytes: Uint8Array) => new TextDecoder().decode(bytes),
+  },
 };
 
 function file(id: number): ChatFile {
@@ -128,6 +134,7 @@ test("new inventories only build file groups and rows while the popover content 
       "../image-normalize": { MAX_CHAT_IMAGE_BYTES },
       "../lib/match-ranges": { matchRanges: () => [] },
       "@/components/ui/button": { Button: "button" },
+      "@/lib/chevron-icons": {},
       "@/lib/sort-icon": { SortIcon: [] },
       "@/features/settings": { useShortcut: () => {} },
       "@/lib/native-files": {},
@@ -165,6 +172,7 @@ test("new inventories only build file groups and rows while the popover content 
 test("a clicked file opens in the browser panel, as a page or as a file", async () => {
   const pages: unknown[] = [];
   const views: unknown[] = [];
+  const types: (string | undefined)[] = [];
   const opened: {
     name: string;
     key?: string;
@@ -175,7 +183,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
   let panel = true;
   const children = (props: { children: React.ReactNode }) => props.children;
   const { openChatFile, dataUrlBlob } = loadWithStubs<{
-    openChatFile: (file: ChatFile) => Promise<boolean>;
+    openChatFile: (file: ChatFile, options?: { load: () => Promise<Blob> }) => Promise<boolean>;
     dataUrlBlob: (url: string) => Blob;
   }>(new URL("chat-files-menu.tsx", components), {
     ...common,
@@ -189,13 +197,17 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
         }),
       },
       filesOpenInPanel: () => panel,
+      canShowFile: (name: string) => /\.\w+$/.test(name),
       openHtmlInBrowser: (page: unknown) => pages.push(page),
+      rereadFileWith: () => undefined,
       openFileInBrowser: (input: {
         blob: Blob;
         name: string;
         key?: string;
         diff?: string;
-      }) =>
+        contentType?: string;
+      }) => {
+        types.push(input.contentType);
         void input.blob.text().then((text) =>
           opened.push({
             name: input.name,
@@ -204,7 +216,8 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
             text,
             ...(input.diff ? { diff: input.diff } : {}),
           }),
-        ),
+        );
+      },
     },
     "@/components/assistant-ui/link-context-menu": {
       loadSandboxFile: async () =>
@@ -242,6 +255,7 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "../api/chat-api": {},
     "../stores/chat-edits-store": {},
     "../hooks/use-chat-projects": {},
+    "@/lib/chevron-icons": {},
     "@/lib/native-files": {},
     "@/lib/toast": {},
     "@assistant-ui/react": {},
@@ -311,6 +325,11 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     [...new Uint8Array(await png.arrayBuffer())],
     [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0xe2, 0x9c, 0x93, 0xc3, 0xa9],
   );
+
+  for (const [bytes, type] of [["all: build", "text/plain"], ["\0ELF", undefined]] as const) {
+    await openChatFile({ ...file(5), name: "Makefile" }, { load: async () => new Blob([bytes], { type: "application/octet-stream" }) });
+    assert.equal(types.at(-1), type);
+  }
 
   panel = false;
   assert.equal(await openChatFile(snippet), false);

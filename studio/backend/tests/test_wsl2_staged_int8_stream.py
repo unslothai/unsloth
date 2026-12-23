@@ -155,6 +155,23 @@ def test_native_linux_and_the_kill_switches_keep_their_pick(monkeypatch):
     assert _auto_pick(model, 12_282) == PIPELINE_SEED_DECLINED
 
 
+@pytest.mark.parametrize("version, free, partial", [(NATIVE, 11_200, True), (WSL2, 12_200, False)])
+def test_only_native_linux_plans_a_pin_of_the_streamed_part(monkeypatch, version, free, partial):
+    """A 16 GB PC that cannot pin the whole denoiser: native Linux pins the part that streams, WSL2 stages it."""
+    _kernel(monkeypatch, version)
+    monkeypatch.setattr(dm, "_fast_pin_supported", lambda device = None: True)
+    planned = []
+    real = dmod.torchao_survives_plan
+
+    def record(plan, scheme, **kwargs):
+        planned.append(dm.torchao_offload_plan(plan, scheme, **kwargs))
+        return real(plan, scheme, **kwargs)
+
+    monkeypatch.setattr(dmod, "torchao_survives_plan", record)
+    assert _auto_pick("Qwen/Qwen-Image-2.1-Turbo", 12_282, 15_700, free) == "int8"
+    assert dm.plan_pins_streamed_part(planned[-1]) is partial
+
+
 def test_a_wsl2_vm_without_room_for_the_host_copy_keeps_its_pick(monkeypatch):
     # Krea-2's int8 blocks (13.8 GB) in a 16 GB VM: same answer as native Linux with that much free RAM
     _kernel(monkeypatch, WSL2)

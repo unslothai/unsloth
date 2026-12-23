@@ -38,6 +38,7 @@ _TORCH212_TRIO = {
     "torch2121": {"torch": "2.12.1", "torchvision": "0.27.1", "torchaudio": "2.11.0"},
     "torch2130": {"torch": "2.13.0", "torchvision": "0.28.0", "torchaudio": "2.11.0"},
     "torch2140": {"torch": "2.14.0", "torchvision": "0.29.0", "torchaudio": "2.11.0"},
+    "torch2141": {"torch": "2.14.1", "torchvision": "0.29.1", "torchaudio": "2.11.0"},
 }
 _TORCH212_CUDA = ("cu126", "cu130")
 
@@ -188,6 +189,8 @@ def _run_auto_install(torch_version: str, cuda: str, capsys) -> str:
         ("2.12.1", "torch2121"),
         ("2.13.0+cu126", "torch2130"),
         ("2.14.0+cu130", "torch2140"),
+        ("2.14.1+cu130", "torch2141"),
+        ("2.14.1", "torch2141"),
     ],
 )
 @pytest.mark.parametrize("cuda", ["12.6", "13.0"])
@@ -224,7 +227,7 @@ def test_auto_install_selects_torch27_series(torch_version: str, cuda: str, seri
     [
         ("2.12.2", "not supported"),
         ("2.13.1", "not supported"),
-        ("2.14.1", "too new"),
+        ("2.14.2", "too new"),
         ("2.15.0", "too new"),
     ],
 )
@@ -242,7 +245,7 @@ def test_auto_install_rejects_nonstable_torch213_plus(torch_version: str, capsys
         _run_auto_install(torch_version, "13.0", capsys)
 
 
-@pytest.mark.parametrize("torch_version", ["2.13.0", "2.14.0"])
+@pytest.mark.parametrize("torch_version", ["2.13.0", "2.14.0", "2.14.1"])
 def test_auto_install_rejects_cuda128_on_torch213_plus(torch_version: str, capsys):
     with pytest.raises(RuntimeError, match = "requires CUDA 12.6 or 13.0"):
         _run_auto_install(torch_version, "12.8", capsys)

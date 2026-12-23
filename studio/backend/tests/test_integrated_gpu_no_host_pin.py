@@ -550,6 +550,10 @@ _REACHED_THROUGH_A_GATE = {
         "HostParked._to_host",
     ): "park_on_host callers pass pin=host_pinning_allowed(device)",
     (
+        "core/inference/diffusion_minimax_h3_image.py",
+        "_pinned_bytes",
+    ): "exempt: one buffer the size of the largest encoder tensor; the direct copy hangs on gfx1151 too",
+    (
         "core/inference/diffusion_tp2.py",
         "HostSwap._bufs",
     ): "pin_memory=self.pin, set in __init__ from host_pinning_allowed on both cards",
