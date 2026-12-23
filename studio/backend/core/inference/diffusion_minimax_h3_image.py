@@ -4865,7 +4865,6 @@ def resolve_dit_scheme(
         # an RDNA card reads the hosted INT8-ConvRot DiT without torchao (diffusion_minimax_h3_image_rdna)
         if req == "int8" and _rdna_reason(dev, probe = False) is not None:
             return "int8", "int8 requested"
-        # streamed placements keep the route unless UNSLOTH_H3_IMAGE_RDNA_STREAM=0 restores resident-only
         if req not in QUANT_SCHEMES and hosted_int8:
             from .diffusion_minimax_h3_image_rdna import rdna_h3_image_auto_reason
             rdna_auto = rdna_h3_image_auto_reason(dev, probe = rdna_probe)
@@ -5027,8 +5026,7 @@ def _rdna_stream_enabled() -> bool:
 
 
 def _rdna_takes_plan(plan: "H3ImagePlan") -> bool:
-    """Whether the native RDNA route loads this placement. R9700 with 30 GB of RAM, where the text encoder is read from
-    disk for each image: streamed later images 16 to 25 s here, 26 to 27 s on torchao's kernels."""
+    """Whether the native RDNA route loads this placement."""
     return plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT) or _rdna_stream_enabled()
 
 
@@ -5159,7 +5157,7 @@ def explicit_scheme_refusal(
             "need it"
         )
     if not torchao_quantize_importable() and _forced_streamed():
-        # only the RDNA route reads int8 here, and it takes resident placements only
+        # only the RDNA route reads int8 here, resident only with UNSLOTH_H3_IMAGE_RDNA_STREAM=0
         return (
             "torchao is not importable on this install, and the RDNA int8 kernels that read MiniMax-H3-Image's "
             f"int8 weights without it need a resident DiT, not {PLACEMENT_ENV}="
@@ -5229,8 +5227,7 @@ def planned_dit_scheme(
         host_gb = host,
         te_gb = te_gb_for(h3_image_te_scheme(text_encoder_quant)),
         inflight = stream_inflight() if dev.type == "cuda" else 1,
-        # the plan is the hosted file's: callers plan a LoRA or local load as the bf16 shards themselves. A forced
-        # streamed placement drops the native route at load, as here.
+        # the plan is the hosted file's: callers plan a LoRA or local load as the bf16 shards themselves
         hosted_int8 = not _forced_streamed(),
         rdna_probe = False,
     )[0]
@@ -7906,7 +7903,6 @@ def stage_minimax_h3_image_downloads(
         # Defer placement refusal to the loader: it runs after teardown frees the exact budgets.
         return None
     if rdna_reason is not None and not _rdna_takes_plan(plan):
-        # as the loader decides: the plan must fetch the hosted file it will read, not the bf16 shards
         rdna_reason = None
     if rdna_reason is None and scheme_reason == _rdna_auto_reason_text():
         te_gb_now = te_gb_for(te_scheme)
@@ -8262,7 +8258,6 @@ def load_minimax_h3_image_pipeline(
     )
     rdna_streamed = False
     if rdna_reason is not None and not _rdna_takes_plan(plan):
-        # streamed with UNSLOTH_H3_IMAGE_RDNA_STREAM=0
         rdna_reason = None
         rdna_streamed = True
     if rdna_reason is None and scheme_reason == _rdna_auto_reason_text():
@@ -8494,16 +8489,7 @@ def load_minimax_h3_image_pipeline(
     check()
     if text_encoder is not None:
         plan = replan_for_encoder(plan, _module_gb(text_encoder), plan_args)
-        if (
-            stats.get("layout") == "hosted_native_w8a8_rdna"
-            and not _rdna_stream_enabled()
-            and plan.placement
-            not in (
-                PLACE_RESIDENT,
-                PLACE_DIT_RESIDENT,
-            )
-        ):
-            # the DiT streamers do not move the native Linears' code buffers
+        if stats.get("layout") == "hosted_native_w8a8_rdna" and not _rdna_takes_plan(plan):
             free_module_storage(text_encoder)
             raise RuntimeError(
                 "MiniMax-H3-Image: Studio's hosted int8 text encoder could not be loaded, and with the bf16 "

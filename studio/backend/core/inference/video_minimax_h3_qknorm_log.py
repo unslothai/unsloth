@@ -13,8 +13,7 @@ _LOGGED: dict = {}
 
 
 def log_choice(logger: Any) -> None:
-    """After a render: one line per card and layout, one more when a re-timed race changed the entry. The times are the
-    stored ones, from an earlier run where this process did not race."""
+    """After a render: one line per card and layout, one more when a re-timed race changed the entry."""
     mod = sys.modules.get(f"{__package__}.video_minimax_h3_qknorm")
     if mod is None or logger is None:
         return
