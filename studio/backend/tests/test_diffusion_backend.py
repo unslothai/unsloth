@@ -15434,10 +15434,10 @@ def test_family_render_cudnn_scope_overrides_an_inherited_benchmark():
     from core.inference.diffusion_families import _FAMILIES, detect_family
     from core.inference.diffusion_speed import family_render_cudnn_scope
 
-    # No image family keeps it on; the scope still leaves one that asks for it alone.
-    keeps = [types.SimpleNamespace(name = "keeps", cudnn_benchmark = True)]
+    # Read from the catalog: which families opt out changes as each one's renders are pinned (Krea-2 in #19077).
+    keeps = [f for f in _FAMILIES if f.cudnn_benchmark]
     opts_out = [f for f in _FAMILIES if not f.cudnn_benchmark]
-    assert len(opts_out) == len(_FAMILIES)
+    assert keeps and opts_out
 
     cudnn = torch.backends.cudnn
     before = cudnn.benchmark

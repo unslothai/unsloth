@@ -1549,6 +1549,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         cfg_kwarg = "distilled_guidance_scale",
         aliases = ("hunyuanimage-2.1-diffusers", "hunyuanimage2.1"),
         fp16_incompatible = True,
+        # Off costs its VAE 0.6 to 1.2% per decode on an RTX 4090 (3 processes per side), where on repeated exactly.
+        cudnn_benchmark = True,
         # Distilled MeanFlow files: two extra embedders, shift 4. The catch-all row marks the base as another variant.
         transformer_config_variants = (
             ("distilled", (("guidance_embeds", True), ("use_meanflow", True))),

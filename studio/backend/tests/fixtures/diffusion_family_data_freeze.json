@@ -436,7 +436,7 @@
    "vae_fused_encoder": true
   },
   "hunyuanimage-2.1": {
-   "cudnn_benchmark": false,
+   "cudnn_benchmark": true,
    "filter_reduction_configs": false,
    "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
