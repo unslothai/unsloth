@@ -2996,9 +2996,10 @@ def test_streaming_counts_pinned_encoders_before_a_torchao_denoiser_pins(monkeyp
         module,
         kwargs,
         pinned_mib = None,
+        **later,
     ):
         seen_totals[module.name] = pinned_mib[0] if pinned_mib else None
-        return real(module, kwargs, pinned_mib)
+        return real(module, kwargs, pinned_mib, **later)
 
     monkeypatch.setattr(mem, "_torchao_group_offload_kwargs", _spy)
     _streaming_apply_kwargs(monkeypatch, 40_000)
