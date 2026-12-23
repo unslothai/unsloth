@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import collections
 import contextlib
-import contextvars
 import hashlib
 import inspect
 import json
@@ -190,20 +189,6 @@ def fresh_encodes():
 
 def fresh_only() -> bool:
     return _FRESH_DEPTH[0] > 0
-
-
-_SOLO_ROWS: contextvars.ContextVar = contextvars.ContextVar(
-    "unsloth_prompt_solo_rows", default = False
-)
-
-
-@contextlib.contextmanager
-def solo_rows():
-    token = _SOLO_ROWS.set(True)
-    try:
-        yield
-    finally:
-        _SOLO_ROWS.reset(token)
 
 
 def _idle_race_render() -> bool:
@@ -705,8 +690,7 @@ def _wrap_encode_prompt(
             return _NO_ROWS
         keys = [key for key, _ in keyed]
         warm = {key for key in keys if cache.contains(key)}
-        solo = _SOLO_ROWS.get()
-        if not warm and len(set(keys)) == len(keys) and not solo:
+        if not warm and len(set(keys)) == len(keys):
             return _NO_ROWS
         found: dict = {}
         for key, device in keyed:
@@ -718,20 +702,20 @@ def _wrap_encode_prompt(
         for key, prompt in zip(keys, prompts):
             if key not in found:
                 todo.setdefault(key, prompt)
-        if len(todo) == 1 or solo:
-            for key, prompt in todo.items():
-                a, k = _with_prompt(rows, args, kwargs, rows[1](prompt))
-                found[key] = encode(*a, **k)
-                try:
-                    cache.put(key, found[key])
-                except Exception as exc:  # noqa: BLE001
-                    _warn(logger, "store", exc)
+        if len(todo) == 1:
+            ((key, prompt),) = todo.items()
+            a, k = _with_prompt(rows, args, kwargs, rows[1](prompt))
+            found[key] = encode(*a, **k)
+            try:
+                cache.put(key, found[key])
+            except Exception as exc:  # noqa: BLE001
+                _warn(logger, "store", exc)
         elif todo:
             a, k = _with_prompt(rows, args, kwargs, list(todo.values()))
             batch = encode(*a, **k)
         cache.stats["misses"] += len(todo)
         try:
-            if len(todo) > 1 and not solo:
+            if len(todo) > 1:
                 found.update(zip(todo, _split_rows(batch, len(todo))))
             out, seen = [], set()
             for key in keys:

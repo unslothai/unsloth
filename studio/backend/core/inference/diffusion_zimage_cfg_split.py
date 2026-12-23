@@ -8,6 +8,7 @@ eager OOM retries split; UNSLOTH_DIFFUSION_ZIMAGE_CFG_SPLIT=0"""
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import threading
 from typing import Any, Optional
@@ -505,6 +506,37 @@ def rows_pair_refusal(pipe: Any) -> Optional[str]:
 
 
 @contextlib.contextmanager
+def _encode_one_by_one(pipe: Any):
+    encode = getattr(pipe, "encode_prompt", None)
+    if not callable(encode):
+        yield
+        return
+
+    @functools.wraps(encode)
+    def encode_prompt(*args: Any, **kwargs: Any) -> Any:
+        prompts = kwargs.get("prompt")
+        if (
+            type(prompts) is not list
+            or len(prompts) < 2
+            or kwargs.get("prompt_embeds") is not None
+            or kwargs.get("do_classifier_free_guidance", True)
+        ):
+            return encode(*args, **kwargs)
+        rows = [encode(*args, **{**kwargs, "prompt": [prompt]}) for prompt in prompts]
+        return [e for embeds, _ in rows for e in embeds], []
+
+    had_own = "encode_prompt" in getattr(pipe, "__dict__", {})
+    pipe.encode_prompt = encode_prompt
+    try:
+        yield
+    finally:
+        if had_own:
+            pipe.encode_prompt = encode
+        else:
+            del pipe.encode_prompt
+
+
+@contextlib.contextmanager
 def _sliced_decode(vae: Any):
     if vae is None or getattr(vae, "use_slicing", None) is not False:
         yield
@@ -530,12 +562,10 @@ def render(
         yield
         return
     if rows_pair and int(samples) == 2:
-        from .diffusion_prompt_cache import solo_rows
-
         denoiser.__dict__[_SAMPLES_ATTR] = 1
         denoiser.__dict__[_ROWS_PAIR_ATTR] = True
         try:
-            with solo_rows(), _sliced_decode(getattr(pipe, "vae", None)):
+            with _encode_one_by_one(pipe), _sliced_decode(getattr(pipe, "vae", None)):
                 yield
         finally:
             for name in (_SAMPLES_ATTR, _ROWS_PAIR_ATTR):

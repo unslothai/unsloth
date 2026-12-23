@@ -176,7 +176,12 @@ def test_a_pair_is_recorded_as_single_images(monkeypatch):
     assert peaks == [1] and shapes == [(SIDE, SIDE, 1)]
 
 
-def test_prompts_of_different_lengths_pair_and_each_is_its_solo_render(monkeypatch):
+@pytest.mark.parametrize(
+    "cache", [{}, {"UNSLOTH_DIFFUSION_PROMPT_CACHE": "0"}, {prompt_cache._ENV_ROWS: "0"}]
+)
+def test_prompts_of_different_lengths_pair_and_each_is_its_solo_render(monkeypatch, cache):
+    for name, value in cache.items():
+        monkeypatch.setenv(name, value)
     jobs = [("a red fox", 3), ("a castle at night under the stars by a lake", 4)]
     want = _solo(monkeypatch, jobs)
     backend, pipe, router = _backend(monkeypatch, two_cards = True)
@@ -186,9 +191,11 @@ def test_prompts_of_different_lengths_pair_and_each_is_its_solo_render(monkeypat
         encodes.append(int(k["input_ids"].shape[0])),
         encoder(*a, **k),
     )[1]
+    before = pipe.encode_prompt
     got = _render(backend, prompts = [p for p, _ in jobs], seeds = [s for _, s in jobs])
     assert router.stats["pairs_parallel"] == STEPS, router.stats
     assert encodes == [1, 1]
+    assert pipe.encode_prompt == before
     _equal(got, want)
 
 
