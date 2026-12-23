@@ -7115,6 +7115,11 @@ def _video_offload_vram_floor_mib(
         modules: dict[str, Any] = {}
         seen: set[int] = set()
         from .video_ltx2 import ltx2_vae_encoder_parks
+        from .video_ltx25_lowram import CARD_BYTES_ATTR
+
+        def _bytes(tensor: Any) -> int:
+            # a text connector weight kept at bf16 in RAM is float32 on the card
+            return int(getattr(tensor, CARD_BYTES_ATTR, 0) or tensor_payload_bytes(tensor))
 
         vae = components.get("vae")
         if isinstance(vae, torch.nn.Module) and ltx2_vae_encoder_parks(vae, policy):
@@ -7139,7 +7144,7 @@ def _video_offload_vram_floor_mib(
                 if id(tensor) in seen or getattr(tensor, "is_meta", False):
                     continue
                 seen.add(id(tensor))
-                total += tensor_payload_bytes(tensor)
+                total += _bytes(tensor)
             sizes[str(name)] = total
             modules[str(name)] = module
         if not sizes:
@@ -7182,7 +7187,7 @@ def _video_offload_vram_floor_mib(
         prefetch = backend not in ("mps", "cpu")
 
         def _size(tensor: Any) -> int:
-            return 0 if getattr(tensor, "is_meta", False) else tensor_payload_bytes(tensor)
+            return 0 if getattr(tensor, "is_meta", False) else _bytes(tensor)
 
         # streamed modules run one after another, so only the largest onloaded unit joins the residents
         held += max(
@@ -14955,6 +14960,7 @@ class VideoBackend:
                 )
             )
 
+        connectors_mib = 0
         if lowram_target is not None:
             from .video_ltx25_lowram import eager_target, upcast_compute_
 
@@ -14966,6 +14972,22 @@ class VideoBackend:
                 "video.ltx25_lowram: float32 compute, bf16 weights cast per layer (MiB kept at bf16: %s)",
                 ", ".join(f"{name} {mib}" for name, mib in kept.items()),
             )
+        elif dtype is torch.float32 and getattr(target, "device", None) == "cuda":
+            try:
+                from .video_ltx25_lowram import keep_connectors_bf16_
+
+                # Before placement, which prices the connectors by their stored size.
+                started = time.monotonic()
+                connectors_mib = keep_connectors_bf16_(pipe)
+                if connectors_mib:
+                    logger.info(
+                        "video.ltx2: text connectors kept at bf16 in RAM (%d MiB, float32 needs twice that), widened "
+                        "per layer on the card (%.1f s)",
+                        connectors_mib,
+                        time.monotonic() - started,
+                    )
+            except Exception as exc:  # noqa: BLE001 - what is not narrowed stays float32, as before
+                logger.warning("video.ltx2: text connectors stay float32 (%s)", exc)
 
         # Order: step cache first (compile keys fullgraph off it), then attention, speed, placement.
         effective_speed = resolve_speed_mode(
@@ -15277,6 +15299,12 @@ class VideoBackend:
                 placement_device = target.torch_device,
                 logger = logger,
             )
+            if connectors_mib:
+                from .video_ltx25_lowram import widen_from_host_
+                try:
+                    widen_from_host_(pipe)
+                except Exception as exc:  # noqa: BLE001 - the layers stream as placed, with a higher peak
+                    logger.debug("video.ltx2: connector layers not widened from RAM (%s)", exc)
             # a transient OOM during setup may have re-planned to lower residency
             planned = plan
             plan = applied_plan(pipe, plan)
