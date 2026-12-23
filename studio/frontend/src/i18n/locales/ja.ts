@@ -2415,6 +2415,11 @@ export const ja = {
         audioUploadFailed: "録音を文字起こしできませんでした。",
         audioUploadCancel: "文字起こしをキャンセル",
         audioUploadTranscribing: "音声を文字起こし中…",
+        recordingTranscribe: "録音を文字起こし",
+        recordingDescription: "{file} を Unsloth サーバーでテキストに変換し、メッセージに添付します。長い録音は数分かかることがあります。文字起こしは音声ページにも保存されます。",
+        recordingPercent: "文字起こし中 {percent}%",
+        recordingPercentLeft: "文字起こし中 {percent}%、残り約 {minutes} 分",
+        recordingStopped: "チャットを切り替えたため、文字起こしを停止しました。",
         sectionTitle: "音声入力",
         micTargetLabel: "マイクボタン",
         micTargetAsr: "ASR で文字起こし",
@@ -3258,6 +3263,8 @@ export const ja = {
         loadError: "GPU レンダリングの設定を読み込めませんでした。",
         saveError: "GPU レンダリングの設定を保存できませんでした。",
         restartError: "Unsloth を再起動できませんでした。",
+        releaseMemory: "使っていない VRAM を解放",
+        releaseMemoryDescription: "NVIDIA ドライバーは、Unsloth が使い終えた VRAM を保持し続けます。この設定はそれを返し、モデルに使える分を増やします。~/.nv にドライバーのルールを追加し、ほかの WebKitGTK アプリにも適用されます。",
       },
       theme: {
         title: "表示スタイル",
@@ -3870,9 +3877,11 @@ export const ja = {
         description:
           "読み込んだモデルを Claude Desktop アプリで使用します。接続すると Claude が再起動します。",
         disconnect: "接続解除",
+        open: "開く",
         quitBody:
           "切り替えるには終了する必要があります。未送信の内容は失われます。",
         quitTitle: "Claude Desktop が開いています",
+        stateChanged: "接続状態が変わりました。もう一度お試しください。",
       },
       dryRun: {
         title: "起動せずに内容を確認する",
@@ -4029,6 +4038,10 @@ export const ja = {
       turnNavigationDescription: "長いチャットの左端に自分のメッセージをレールとして表示します。ホバーでプレビュー、クリックでそのターンへ移動し、ブックマークで後から見つけられます。",
       composerPosition: "入力欄の位置",
       composerPositionDescription: "新しいチャットを始めるときの入力欄の位置を、ページ上部から下部まで調整します。",
+      temporaryByDefault: "新しいチャットを一時チャットで開始",
+      temporaryByDefaultDescription: "新しいチャットは、保存するまで履歴に残りません。",
+      temporaryByDefaultHint:
+        "「新しいチャット」と Unsloth の起動時に適用されます。プロジェクトやサイドバーのセクション内のチャット、キャラクターとのチャットはこれまでどおり保存されます。1 つのチャットだけオフにするには、上部の一時チャットボタンを使います。",
       projectAttachments: "プロジェクト全体でファイルを共有",
       projectAttachmentsDescription:
         "新しく添付したファイルをプロジェクト内のすべてのチャットで利用できるようにします。",
@@ -4526,6 +4539,10 @@ export const ja = {
       accessFullHint: "モデルの読み込み、ダウンロード、削除を含む Unsloth API 全体を使用できます",
       accessInferenceHint: "読み込み済みモデルとのチャットと一覧表示はできますが、モデルの読み込み、解放、ダウンロードや設定の変更はできません",
       accessInferenceBadge: "推論",
+      accessSwitchAllow: "モデルの切り替えを許可",
+      accessSwitchHint: "「リクエストごとにモデルを切り替え」がオンの間、リクエストで指定された別のダウンロード済みモデルも読み込めます",
+      accessSwitchStop: "モデルの切り替えを停止",
+      accessSwitchBadge: "推論 + 切り替え",
       accessError: "このキーのアクセスを変更できませんでした",
       createTokenHint: "「{name}」という名前のトークンを作成",
       defaultTokenName: "新しいトークン {n}",

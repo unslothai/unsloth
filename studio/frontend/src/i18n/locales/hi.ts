@@ -2431,6 +2431,11 @@ export const hi = {
         audioUploadFailed: "रिकॉर्डिंग को टेक्स्ट में नहीं बदला जा सका।",
         audioUploadCancel: "ट्रांसक्रिप्शन रद्द करें",
         audioUploadTranscribing: "ऑडियो को टेक्स्ट में बदला जा रहा है…",
+        recordingTranscribe: "रिकॉर्डिंग को टेक्स्ट में बदलें",
+        recordingDescription: "{file} को आपके Unsloth सर्वर पर टेक्स्ट में बदलकर आपके संदेश में जोड़ा जाता है। लंबी रिकॉर्डिंग में कई मिनट लग सकते हैं। ट्रांसक्रिप्ट ऑडियो पेज पर भी सहेजी जाती है।",
+        recordingPercent: "टेक्स्ट में बदला जा रहा है: {percent}%",
+        recordingPercentLeft: "टेक्स्ट में बदला जा रहा है: {percent}%, लगभग {minutes} मिनट बाकी",
+        recordingStopped: "ट्रांसक्रिप्शन रुक गया क्योंकि आपने चैट बदल दी।",
         sectionTitle: "डिक्टेशन",
         micTargetLabel: "माइक बटन",
         micTargetAsr: "ASR से ट्रांसक्राइब करें",
@@ -3296,6 +3301,8 @@ export const hi = {
         loadError: "GPU रेंडरिंग सेटिंग लोड नहीं हो सकी।",
         saveError: "GPU रेंडरिंग सेटिंग सहेजी नहीं जा सकी।",
         restartError: "Unsloth दोबारा शुरू नहीं हो सका।",
+        releaseMemory: "अप्रयुक्त VRAM छोड़ें",
+        releaseMemoryDescription: "NVIDIA ड्राइवर वह VRAM रोके रखता है जिसकी Unsloth को अब ज़रूरत नहीं है। यह विकल्प उसे लौटा देता है, जिससे मॉडल के लिए ज़्यादा बचता है। यह ~/.nv में एक ड्राइवर नियम जोड़ता है जो दूसरे WebKitGTK ऐप पर भी लागू होता है।",
       },
       theme: {
         title: "विज़ुअल स्टाइल",
@@ -3908,9 +3915,11 @@ export const hi = {
         description:
           "Claude Desktop ऐप में अपना लोड किया गया मॉडल इस्तेमाल करें। कनेक्ट करने पर Claude फिर से शुरू होता है।",
         disconnect: "डिस्कनेक्ट करें",
+        open: "खोलें",
         quitBody:
           "बदलने के लिए इसे बंद करना होगा। जो कुछ आपने नहीं भेजा है वह खो जाएगा।",
         quitTitle: "Claude Desktop खुला है",
+        stateChanged: "कनेक्शन बदल गया। फिर से कोशिश करें।",
       },
       dryRun: {
         title: "चलाए बिना देखें",
@@ -4069,6 +4078,10 @@ export const hi = {
       turnNavigationDescription: "लंबी चैट के बाएँ किनारे पर आपके संदेशों की एक पट्टी दिखाएँ। किसी टर्न का प्रीव्यू देखने के लिए होवर करें, उस पर जाने के लिए क्लिक करें, और बाद में ढूँढने के लिए बुकमार्क करें।",
       composerPosition: "कंपोज़र की जगह",
       composerPositionDescription: "नई चैट शुरू होने पर कंपोज़र कहाँ दिखे, पेज के ऊपर से लेकर नीचे तक।",
+      temporaryByDefault: "नई चैट अस्थायी रूप में शुरू करें",
+      temporaryByDefaultDescription: "नई चैट तब तक इतिहास में नहीं आतीं जब तक आप उन्हें सेव न करें।",
+      temporaryByDefaultHint:
+        "यह नई चैट पर और Unsloth खुलने पर लागू होता है। प्रोजेक्ट या साइडबार सेक्शन की चैट और किरदार वाली चैट फिर भी सेव होती हैं। किसी एक चैट के लिए इसे ऊपर अस्थायी चैट बटन से बंद करें।",
       projectAttachments: "प्रोजेक्ट भर में फ़ाइलें साझा करें",
       projectAttachmentsDescription:
         "नए चैट अटैचमेंट प्रोजेक्ट की हर चैट में उपलब्ध कराएँ।",
@@ -4577,6 +4590,10 @@ export const hi = {
       accessFullHint: "पूरे Unsloth API का उपयोग कर सकता है, जिसमें मॉडल लोड करना, डाउनलोड करना और हटाना शामिल है",
       accessInferenceHint: "लोड किए गए मॉडल से चैट कर सकता है और उनकी सूची देख सकता है, लेकिन मॉडल लोड, अनलोड या डाउनलोड नहीं कर सकता और सेटिंग्स नहीं बदल सकता",
       accessInferenceBadge: "इन्फ़रेंस",
+      accessSwitchAllow: "मॉडल बदलने की अनुमति दें",
+      accessSwitchHint: "“अनुरोध के अनुसार मॉडल बदलें” चालू होने पर, अनुरोध में बताया गया कोई दूसरा डाउनलोड किया हुआ मॉडल भी लोड कर सकता है",
+      accessSwitchStop: "मॉडल बदलना बंद करें",
+      accessSwitchBadge: "इन्फ़रेंस + बदलना",
       accessError: "इस कुंजी की एक्सेस नहीं बदली जा सकी",
       createTokenHint: "\"{name}\" नाम का टोकन बनाएं",
       defaultTokenName: "नया टोकन {n}",
