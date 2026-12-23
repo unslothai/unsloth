@@ -3,12 +3,9 @@
 
 """MiniMax-H3-Image: one pass over the text encoder reads the prompts of every request that waits.
 
-The 27 GB encoder does not stay on a consumer card, and on a PC with little RAM not in RAM either, so each new prompt
-copies (or reads from disk) all of it: most of the time of a prompt encode, and on a 16 GB card with 30 GB of RAM most
-of the picture. While a prompt is encoded, each decoder layer also runs the other known prompts before its weights
-leave: the other prompts of this call, then those of the requests behind it in the line. Their embeddings go to the
-prompt cache, where their own render finds them. Every prompt runs as its own batch-1 call with its own inputs, so its
-embeddings are the ones its own encode computes. Text-only requests; ``UNSLOTH_H3_IMAGE_SHARED_ENCODE=0`` turns it off.
+Each new prompt copies (or reads from disk) the whole 27 GB encoder. Here every decoder layer also runs the other
+known prompts before its weights leave, each as its own batch-1 call, so the embeddings are those of its own encode;
+the prompt cache keeps them for their own render. ``UNSLOTH_H3_IMAGE_SHARED_ENCODE=0`` turns it off.
 """
 
 from __future__ import annotations
@@ -106,8 +103,8 @@ class _Peer:
 
 
 class SharedEncode:
-    """The prompts read beside one encode of ``prompt``. Built before the encoder is loaded, filled once it is: on a PC
-    that reads it from disk, a user whose picture just finished is back in the line by then."""
+    """The prompts read beside one encode of ``prompt``: built before the encoder is loaded, filled once it is, as the
+    line fills up again meanwhile."""
 
     def __init__(self, pipe: Any, prompt: str) -> None:
         from .diffusion_batch_idle_race import racing
@@ -168,8 +165,7 @@ class SharedEncode:
                 peer.hidden, peer.args = peer.args[0], peer.args[1:]
         except Exception as exc:  # noqa: BLE001 - the prompt of this render still encodes
             self._give_up(exc)
-        # First, so the layer's weights are still there: the streamers release them in a later hook. The layer's
-        # forward is called without its hooks, which would copy the weights again.
+        # Prepended: the streamers release the layer's weights in a later hook.
         handles = [
             module.register_forward_hook(self._run_layer, prepend = True)
             for module in (list(layers)[:layer] if self.peers else ())
@@ -177,7 +173,6 @@ class SharedEncode:
         try:
             yield
         except BaseException:
-            # Stopped, or out of memory: this prompt alone from here.
             self.dropped, self._on = bool(self.peers), False
             self.peers.clear()
             raise
