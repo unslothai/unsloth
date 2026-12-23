@@ -37762,10 +37762,26 @@ def _chat_cancel_event(request: Request) -> threading.Event:
     return event if event is not None else threading.Event()
 
 
+class _AgentCancelEvent(threading.Event):
+    """The agent's Stop and approval settings, without the proxy's own set() reaching the agent."""
+
+    def __init__(self, agent_event: threading.Event) -> None:
+        super().__init__()
+        self._agent_event = agent_event
+
+    def is_set(self) -> bool:
+        return super().is_set() or self._agent_event.is_set()
+
+    def __getattr__(self, name):
+        return getattr(self._agent_event, name)
+
+
 def _external_cancel_event(request: Request) -> threading.Event:
     """A durable chat run's event, so its Stop reaches the provider stream. Any other caller (a scheduled
     task) keeps a private one: the proxy sets it in teardown, which would read to that caller as a cancel."""
     event = _chat_cancel_event(request)
+    if getattr(event, "approval_timeout_s", None) is not None:
+        return _AgentCancelEvent(event)
     return event if getattr(event, "durable", False) else threading.Event()
 
 

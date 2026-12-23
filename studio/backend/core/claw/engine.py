@@ -16,6 +16,7 @@ logger = get_logger(__name__)
 
 _PROGRESS_TIMEOUT_S = 20 * 60
 _CANCEL_GRACE_S = 10.0
+_CANCEL_POLL_S = 0.2
 
 TRANSIENT_CODES = frozenset({"no_model", "model_not_loaded", "connection", "busy"})
 
@@ -230,7 +231,14 @@ async def run_turn(
                 finally:
                     confirmation_override.reset(rule)
                     claw_tools.deactivate(token)
-                while not (await asyncio.wait({producer}, timeout = max(0.05, time_left())))[0]:
+                # On a connection only the tool loop polls the event: a model lookup or a reply without
+                # tools ends when its producer does.
+                poll_s = _CANCEL_POLL_S if provider is not None else float("inf")
+                while not (
+                    await asyncio.wait({producer}, timeout = min(poll_s, max(0.05, time_left())))
+                )[0]:
+                    if provider is not None and cancel_event.is_set():
+                        raise TurnFailed("cancelled")
                     if not time_left():
                         raise TurnFailed(
                             "timeout",
