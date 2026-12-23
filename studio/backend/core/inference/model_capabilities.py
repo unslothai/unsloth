@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from typing import Any, Optional
 
@@ -51,22 +52,36 @@ def unloaded_gguf_capabilities(
     model_identifier: Optional[str],
     *,
     load_path: str,
-    variant: Optional[str] = None,
     companion_roots: tuple[str, ...] = (),
 ) -> Optional[dict[str, Any]]:
-    """What a default load of this GGUF would report, read from its header; None when unreadable."""
+    """What a default load of this GGUF would report, read from local headers; None when unknown."""
     from core.inference.chat_templates import resolve_effective_chat_template_override
-    from utils.models.gguf_metadata import read_gguf_architecture, read_gguf_chat_template
-    from utils.models.model_config import is_vision_model
+    from utils.models.gguf_metadata import (
+        mmproj_accepts_image,
+        read_gguf_architecture,
+        read_gguf_chat_template,
+    )
+    from utils.models.model_config import _is_mmproj, local_gguf_projector
+    from utils.paths.path_utils import file_contents_available_locally
 
-    if read_gguf_architecture(gguf_file) is None:
+    if not file_contents_available_locally(gguf_file) or read_gguf_architecture(gguf_file) is None:
+        return None
+    cloud_only_projector = False
+
+    def on_this_disk(path: str) -> bool:
+        nonlocal cloud_only_projector
+        if file_contents_available_locally(path):
+            return True
+        cloud_only_projector |= _is_mmproj(os.path.basename(path))
+        return False
+
+    projector = local_gguf_projector(gguf_file, load_path, companion_roots or None, on_this_disk)
+    if projector is None and cloud_only_projector:
         return None
     template = resolve_effective_chat_template_override(
         model_identifier = model_identifier, user_override = None
     ) or read_gguf_chat_template(gguf_file)
-    vision = is_vision_model(
-        load_path,
-        gguf_variant = variant,
-        gguf_companion_roots = companion_roots or None,
+    return describe_capabilities(
+        _template_flags(template, model_identifier),
+        vision = projector is not None and mmproj_accepts_image(projector),
     )
-    return describe_capabilities(_template_flags(template, model_identifier), vision = vision)

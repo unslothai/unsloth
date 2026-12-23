@@ -3,6 +3,7 @@
 
 """``capabilities`` on ``GET /v1/models`` rows, for loaded models and GGUFs still on disk."""
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -45,18 +46,19 @@ def catalog(monkeypatch, tmp_path):
     snapshot = tmp_path / "models--org--Chat-GGUF" / "snapshots" / ("a" * 40)
     snapshot.mkdir(parents = True)
 
-    async def models():
-        repo = str(snapshot.parents[1])
-        return [
-            LocalModelInfo(
-                id = repo,
-                path = repo,
-                model_id = "org/Chat-GGUF",
-                display_name = "Chat",
-                source = "hf_cache",
-            )
-        ]
+    repo = str(snapshot.parents[1])
+    info = LocalModelInfo(
+        id = repo,
+        path = repo,
+        model_id = "org/Chat-GGUF",
+        display_name = "Chat",
+        source = "hf_cache",
+    )
 
+    async def models():
+        return [info]
+
+    monkeypatch.setattr(inf, "_CATALOG_CACHE", {"at": 0.0, "models": [info]})
     monkeypatch.setattr(inf, "_cached_local_catalog", models)
     monkeypatch.setattr(inf, "_openai_model_objects", lambda: [])
     monkeypatch.setattr(inf, "_peek_inference_backend", lambda: None)
@@ -120,15 +122,77 @@ def test_vision_needs_a_projector_that_takes_images(catalog, projector, vision):
     assert _row()["capabilities"]["vision"] is vision
 
 
-def test_quant_pins_carry_the_capabilities(catalog, monkeypatch):
-    for quant in ("Q4_K_M", "Q8_0"):
-        _gguf(catalog / f"Chat-{quant}.gguf", _TOOLS)
+@pytest.fixture
+def pins(catalog, monkeypatch):
     monkeypatch.setattr(
         "core.inference.local_model_resolver.local_gguf_pinned_variant",
         lambda model, **_kwargs: model.rpartition(":")[2],
     )
-    pinned = _retrieve("org/Chat-GGUF:Q8_0")
-    assert pinned["quant"] == "Q8_0" and pinned["capabilities"]["tools"] is True
+    return catalog
+
+
+def test_each_quant_pin_reports_its_own_file(pins):
+    _gguf(pins / "Chat-Q4_K_M.gguf")
+    _gguf(pins / "Chat-Q8_0.gguf", _TOOLS)
+    for row in (_row, _retrieve):
+        assert row("org/Chat-GGUF:Q4_K_M")["capabilities"]["tools"] is False
+        assert row("org/Chat-GGUF:Q8_0")["capabilities"]["tools"] is True
+
+
+def test_a_pin_ignores_how_another_quant_was_loaded(pins, monkeypatch):
+    for quant in ("Q4_K_M", "Q8_0"):
+        _gguf(pins / f"Chat-{quant}.gguf", _TOOLS)
+    without_tools = {"vision": False, "tools": False, "reasoning": False}
+    loaded = {
+        "id": "org/Chat-GGUF",
+        "object": "model",
+        "quant": "Q4_K_M",
+        "capabilities": without_tools,
+    }
+    monkeypatch.setattr(inf, "_openai_model_objects", lambda: [loaded])
+    assert _row("org/Chat-GGUF:Q4_K_M")["capabilities"] == without_tools
+    assert _row("org/Chat-GGUF:Q8_0")["capabilities"]["tools"] is True
+
+
+@pytest.mark.parametrize("cloud_only", ["mmproj-F16.gguf", "Chat-Q8_0.gguf"])
+def test_files_only_in_the_cloud_are_never_opened(pins, monkeypatch, cloud_only):
+    from utils.models import gguf_metadata
+    from utils.paths import path_utils
+
+    for quant in ("Q4_K_M", "Q8_0"):
+        _gguf(pins / f"Chat-{quant}.gguf", _TOOLS)
+    _gguf(pins / "mmproj-F16.gguf", has_vision_encoder = True)
+    available = path_utils.file_contents_available_locally
+    monkeypatch.setattr(
+        path_utils,
+        "file_contents_available_locally",
+        lambda path, *args: not str(path).endswith(cloud_only) and available(path, *args),
+    )
+    opened = []
+    for name in ("read_gguf_general_metadata", "_read_gguf_string", "_read_gguf_bool"):
+        real = getattr(gguf_metadata, name)
+
+        def spy(
+            path,
+            *args,
+            _real = real,
+        ):
+            opened.append(str(path))
+            return _real(path, *args)
+
+        monkeypatch.setattr(gguf_metadata, name, spy)
+        monkeypatch.setattr(f"utils.models.model_config.{name}", spy, raising = False)
+    info = asyncio.run(inf._cached_local_catalog())[0]
+    from core.inference.local_model_resolver import _local_gguf_entry, _scan_chat_capabilities
+
+    entry = _local_gguf_entry(info.id, info)
+    opened.clear()
+    found = _scan_chat_capabilities(info, entry)
+    assert opened and not [path for path in opened if path.endswith(cloud_only)]
+    if cloud_only.startswith("mmproj"):
+        assert found == {}  # Whether it takes images is unknown, so nothing is claimed.
+    else:
+        assert found == {"Q4_K_M": {"vision": True, "tools": True, "reasoning": False}}
 
 
 def test_an_unreadable_gguf_is_listed_without_capabilities(catalog, monkeypatch):

@@ -45370,7 +45370,9 @@ async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
                 # No running window before load, only its ceiling; clients such as Hermes read max_context_length (#23596).
                 obj["native_context_length"] = obj["max_context_length"] = native
         # None for weights whose capabilities are only known once loaded.
-        capabilities = getattr(info, "_scan_chat_capabilities", None)
+        capabilities = getattr(info, "_scan_chat_capabilities", {}).get(
+            quants[0] if quants else None
+        )
         if capabilities is not None:
             obj["capabilities"] = capabilities
         display = getattr(info, "display_name", None)
@@ -45526,6 +45528,19 @@ def _pinned_quant_row(model_id: str, objects: list[dict]) -> Optional[dict]:
     return None if pinned is None else _with_openai_residency(pinned)
 
 
+def _scanned_capabilities(model_id: str, variant: str) -> Optional[dict]:
+    """What the last catalog scan read from that quant's own file."""
+    for info in _account_catalog_cache()["models"] or ():
+        found = getattr(info, "_scan_chat_capabilities", None)
+        if (
+            found
+            and variant in found
+            and (getattr(info, "model_id", None) or public_model_id(info.id)) == model_id
+        ):
+            return found[variant]
+    return None
+
+
 def _quant_pin_object(listed: dict, variant: str, resident_quants) -> dict:
     """*listed* pinned to its on-disk *variant*: the loaded row when that quant is resident."""
     pinned_id = f"{listed['id']}:{variant}"
@@ -45537,13 +45552,16 @@ def _quant_pin_object(listed: dict, variant: str, resident_quants) -> dict:
     # The listed row's context fields describe its own quant, not this one.
     shared = {
         k: listed[k]
-        for k in ("object", "created", "owned_by", "display_name", "task", "capabilities")
+        for k in ("object", "created", "owned_by", "display_name", "task")
         if k in listed
     }
     if not listed.get("loaded") and listed.get("quant") == variant:
         shared.update(
             (k, listed[k]) for k in ("native_context_length", "max_context_length") if k in listed
         )
+    capabilities = _scanned_capabilities(listed["id"], variant)
+    if capabilities is not None:
+        shared["capabilities"] = capabilities
     return {"id": pinned_id, **shared, "loaded": False, "quant": variant}
 
 
