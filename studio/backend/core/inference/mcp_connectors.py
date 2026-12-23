@@ -615,6 +615,22 @@ def saved_google_secret(client_id: str, rows: list[dict]) -> Optional[str]:
     return next(filter(None, saved), None)
 
 
+def saved_client_secret(connector_id: str, client_id: str, rows: list[dict]) -> Optional[str]:
+    if is_google(connector_id):
+        return saved_google_secret(client_id, rows)
+    return next(
+        (
+            row["oauth_client_secret"]
+            for row in rows
+            if row.get("oauth_client_secret")
+            and row.get("connector_id") == connector_id
+            and row.get("oauth_client_id") == client_id
+            and connector_for_row(row)
+        ),
+        None,
+    )
+
+
 def _configured_client(entry: Connector) -> bool:
     key, secret = env_client(entry)
     return bool(key and (secret or entry.id == "dropbox"))

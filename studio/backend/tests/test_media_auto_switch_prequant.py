@@ -30,6 +30,7 @@ class _Source:
 def probes(monkeypatch):
     state = {"missing_denoiser": True, "cached": True, "schemes": [], "checked_roots": []}
     monkeypatch.setattr(prequant, "_twin_cache_roots", lambda cache_dir: (None, LIVE_ROOT))
+    monkeypatch.setattr(prequant, "_hosted_repo_on_disk", lambda location, roots: True)
     monkeypatch.setattr(
         mas,
         "resolve_local_media_model",

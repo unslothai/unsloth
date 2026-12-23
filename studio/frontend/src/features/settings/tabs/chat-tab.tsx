@@ -41,7 +41,6 @@ import {
   MagicWand01Icon,
   MaskTheater02Icon,
   McpServerIcon,
-  Scroll01Icon,
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
 import { AssistantIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
@@ -153,17 +152,6 @@ const PLUS_MENU_SETTINGS: {
     icon: (
       <HugeiconsIcon
         icon={McpServerIcon}
-        strokeWidth={2}
-        className={PLUS_MENU_ICON_CLASS}
-      />
-    ),
-  },
-  {
-    id: "skills",
-    labelKey: "settings.chat.menu.skills",
-    icon: (
-      <HugeiconsIcon
-        icon={Scroll01Icon}
         strokeWidth={2}
         className={PLUS_MENU_ICON_CLASS}
       />
@@ -382,6 +370,12 @@ export function ChatTab() {
     });
     return () => window.cancelAnimationFrame(frame);
   }, [consumeScrollTarget, scrollTarget]);
+  const temporaryChatByDefault = useChatPreferencesStore(
+    (state) => state.temporaryChatByDefault,
+  );
+  const setTemporaryChatByDefault = useChatPreferencesStore(
+    (state) => state.setTemporaryChatByDefault,
+  );
   const autoTitle = useChatRuntimeStore((state) => state.autoTitle);
   const setAutoTitle = useChatRuntimeStore((state) => state.setAutoTitle);
   const projectAttachmentTarget = useChatRuntimeStore(
@@ -745,6 +739,17 @@ export function ChatTab() {
             onCheckedChange={(checked) =>
               setProjectAttachmentTarget(checked ? "project" : "thread")
             }
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.temporaryByDefault")}
+          description={t("settings.chat.temporaryByDefaultDescription")}
+          hint={t("settings.chat.temporaryByDefaultHint")}
+        >
+          <Switch
+            aria-label={t("settings.chat.temporaryByDefault")}
+            checked={temporaryChatByDefault}
+            onCheckedChange={setTemporaryChatByDefault}
           />
         </SettingsRow>
         <SettingsRow

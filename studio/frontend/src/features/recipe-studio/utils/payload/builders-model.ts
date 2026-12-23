@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import type { ModelConfig, ModelProviderConfig } from "../../types";
 import { parseJsonObject } from "./parse";
 
@@ -56,16 +57,16 @@ function assignFiniteNumber(
   target: Record<string, unknown>,
   key: string,
   rawValue: string | undefined,
-  transform: (value: number) => number = (value) => value,
+  whole = false,
 ): void {
   const trimmed = rawValue?.trim();
   if (!trimmed) {
     return;
   }
 
-  const parsed = Number(trimmed);
+  const parsed = Number(normalizeTypedNumber(trimmed, whole));
   if (Number.isFinite(parsed)) {
-    target[key] = transform(parsed);
+    target[key] = whole ? Math.trunc(parsed) : parsed;
   }
 }
 
@@ -81,7 +82,7 @@ function buildImageInferenceParameters(
     inference,
     "timeout",
     config.inference_timeout,
-    Math.trunc,
+    true,
   );
   const imageOptions: Record<string, unknown> = {};
   const size = config.image_size?.trim();
@@ -91,7 +92,7 @@ function buildImageInferenceParameters(
     }
     imageOptions.size = size;
   }
-  assignFiniteNumber(imageOptions, "steps", config.image_steps, Math.trunc);
+  assignFiniteNumber(imageOptions, "steps", config.image_steps, true);
   assignFiniteNumber(imageOptions, "guidance", config.image_guidance);
   const extraBody = parseJsonObject(
     config.inference_extra_body,
@@ -115,12 +116,12 @@ function buildInferenceParameters(
   const inference: Record<string, unknown> = {};
   assignFiniteNumber(inference, "temperature", config.inference_temperature);
   assignFiniteNumber(inference, "top_p", config.inference_top_p);
-  assignFiniteNumber(inference, "max_tokens", config.inference_max_tokens);
+  assignFiniteNumber(inference, "max_tokens", config.inference_max_tokens, true);
   assignFiniteNumber(
     inference,
     "timeout",
     config.inference_timeout,
-    Math.trunc,
+    true,
   );
 
   const extraBody = parseJsonObject(

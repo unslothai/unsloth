@@ -42,6 +42,7 @@ VRAM_GB = (6, 8, 10, 12, 16, 24, 32)
 RAM_GB = (16, 32, 64)
 
 CUDA_CARDS = {
+    4: ("NVIDIA GeForce GTX 970", "5.2"),
     6: ("NVIDIA GeForce RTX 2060", "7.5"),
     8: ("NVIDIA GeForce RTX 3070", "8.6"),
     10: ("NVIDIA GeForce RTX 3080", "8.6"),
@@ -54,6 +55,20 @@ CUDA_CARDS = {
     48: ("NVIDIA RTX 6000 Ada Generation", "8.9"),
     96: ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", "12.0"),
     110: ("NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU)", "12.1"),
+}
+CARD_SPEEDS = {
+    "NVIDIA GeForce GTX 1660": (192, 39),
+    "NVIDIA GeForce RTX 3060": (360, 50),
+    "NVIDIA GeForce RTX 3070": (448, 79),
+    "NVIDIA GeForce RTX 3080 Ti": (912, 133),
+    "NVIDIA GeForce RTX 3090": (936, 139),
+    "NVIDIA GeForce RTX 4060 Ti": (288, 86),
+    "NVIDIA GeForce RTX 4070 Ti SUPER": (672, 172),
+    "NVIDIA GeForce RTX 4080": (717, 191),
+    "NVIDIA GeForce RTX 4090": (1008, 323),
+    "NVIDIA GeForce RTX 5060 Ti": (448, 93),
+    "NVIDIA GeForce RTX 5070 Ti": (896, 172),
+    "NVIDIA GeForce RTX 5090": (1792, 410),
 }
 AMD_CARDS = {
     6: "AMD Radeon RX 5600 XT",
@@ -71,6 +86,8 @@ GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "c
 # "i22854" is the #22854 reporter's Model settings, which exposed the MTP rollback assert.
 PROFILES = {
     "auto": {},
+    "cpu_build_4g": {"total_mib": 4096, "free_mib": 2886, "avail_mib": 4096},
+    "cpu_build_64g": {"total_mib": 4096, "free_mib": 2886},
     # #24637: the Windows ROCm MTP reserve under a capped expert cache, switched off.
     "rocm_win_reserve_off": {"env": {"UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE": "0"}},
     # Inkling-2-Mini 8 GB: direct I/O off at ~21 GiB free; kill switch, user value, 18 GiB keep it.
@@ -93,6 +110,7 @@ PROFILES = {
     "pin_oi_lib_fp4_off": {"pin_oi_lib": True, "env": {"UNSLOTH_CPU_FP4_ROWS4": "off"}},
     # A build that reads every pin opt-in but predates the later fixes some rows ask for: no row marker bytes.
     "pin_oi_lib_nomark": {"pin_oi_lib": True, "pin_oi_no_markers": True},
+    "pin_oi_lib_no_keep": {"pin_oi_lib": True, "pin_oi_no_keep": True},
     "pin_oi_lib_loop_fix": {"pin_oi_lib": True, "pin_oi_loop_fix": True},
     "pin_oi_lib_loop_off": {
         "pin_oi_lib": True,
@@ -135,6 +153,7 @@ PROFILES = {
         "env": {"UNSLOTH_QWEN4_PLAIN_WINDOW": "0"},
     },
     "lmr": {"lm_reserve_lib": True},
+    "fn_groups_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_FLASHNEXT_PROMPT_GROUPS": "0"}},
     # r14.2 parks without the resident-window pins; r15 adds --kv-resident-seqs and the libllama pins.
     "kvpre_r142": {"preempt_lib": True},
     "kvpre_r142_on": {"preempt_lib": True, "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"}},
@@ -416,6 +435,12 @@ PROFILES["gfx1151_hip"] = {
     "hc_lib": True,
 }
 PROFILES["gfx1151_hip_off"] = {**PROFILES["gfx1151_hip"], "env": {"UNSLOTH_HIP_LISTED_ARCH": "0"}}
+# The same machine with a ROCm torch, which sizes the shared pool: the APU rules plan it.
+PROFILES["gfx1151_torch"] = {
+    **PROFILES["gfx1151_hip"],
+    "rocm_torch": "gfx1151",
+    "apu_pool_mib": (100418, 100575),
+}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 # Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
@@ -430,6 +455,49 @@ _POD_9700X = {"hc_lib": True, "ram_mib": 30680, "avail_mib": 28596}
 PROFILES["r9700x_hip"] = dict(_POD_9700X)
 PROFILES["r9700x_hip_igpu"] = {**_POD_9700X, "second_gpu": "AMD Radeon Graphics|15340|15336"}
 PROFILES["r9700x_hip_mask"] = {**_POD_9700X, "env": {"HIP_VISIBLE_DEVICES": "0"}}
+
+_IDLE_CARDS = {
+    "gtx1660": "NVIDIA GeForce GTX 1660|6144|6000|7.5",
+    "rtx3060": "NVIDIA GeForce RTX 3060|12288|12020|8.6",
+    "rtx3090": "NVIDIA GeForce RTX 3090|24576|24250|8.6",
+    "rtx4060ti": "NVIDIA GeForce RTX 4060 Ti|16380|16100|8.9",
+    "rtx5060ti": "NVIDIA GeForce RTX 5060 Ti|16311|16000|12.0",
+    "rtx5070ti": "NVIDIA GeForce RTX 5070 Ti|16303|16000|12.0",
+}
+_DESKTOP_CARDS = {
+    "rtx3080ti": ("NVIDIA GeForce RTX 3080 Ti", "8.6", 11300, 12288),
+    "rtx4070tis": ("NVIDIA GeForce RTX 4070 Ti SUPER", "8.9", 15300, 16376),
+    "rtx4080": ("NVIDIA GeForce RTX 4080", "8.9", 15300, 16376),
+    "rtx5070ti": ("NVIDIA GeForce RTX 5070 Ti", "12.0", 15300, 16303),
+    "rtx4090": ("NVIDIA GeForce RTX 4090", "8.9", 23851, 24564),
+}
+TWO_CARDS = [
+    (vram, first, second)
+    for vram, first, seconds in (
+        (12, "rtx3080ti", ("rtx3060",)),
+        (16, "rtx4070tis", ("rtx3060",)),
+        (16, "rtx4080", ("rtx4060ti",)),
+        (16, "rtx5070ti", ("rtx5060ti", "rtx5070ti")),
+        (24, "rtx4090", ("gtx1660", "rtx3060", "rtx3090")),
+    )
+    for second in ("", *seconds)
+]
+TWO_CARD_MODELS = (
+    *MODELS,
+    "muse_glimmer_q4kxl",
+    "nemochonk_95b_a7b_q4kxl",
+    "gemma4_12b_q4kxl",
+    "gemma4_e4b_q4kxl",
+    "qwen35_9b_q4kxl",
+)
+for _vram, _first, _second in TWO_CARDS:
+    _name, _cc, _free, _total = _DESKTOP_CARDS[_first]
+    PROFILES["+".join(filter(None, (_first, _second)))] = {
+        "cuda_card": (_name, _cc),
+        "free_mib": _free,
+        "total_mib": _total,
+        **({"second_gpu": _IDLE_CARDS[_second]} if _second else {}),
+    }
 
 # --help blocks a profile's build adds to the fixture help text.
 HELP_EXTRA = {
@@ -450,6 +518,14 @@ def _ram_avail_gb(ram_gb):
 def cell_avail_gb(cell):
     avail = cell.get("avail_gb")
     return _ram_avail_gb(cell["ram_gb"]) if avail is None else avail
+
+
+def two_card_cells(groups = ("cuda-linux", "cuda-win")):
+    for group in groups:
+        for vram, first, second in TWO_CARDS:
+            if second or group == "cuda-linux":
+                for model in TWO_CARD_MODELS:
+                    yield group, model, vram, "+".join(filter(None, (first, second)))
 
 
 def cells(full = None):
@@ -524,7 +600,8 @@ def cells(full = None):
     for profile in ("hip_cpu_miss_lib", "hip_cpu_miss_lib_on_nofix", "hip_cpu_miss_lib_on"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
     add("rocm-linux", "qwen4_35b_a3b_iq3xxs", 16, 4, 64, "hip_cpu_miss_lib")
-    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
+    for profile in ("pin_oi_lib", "pin_oi_lib_no_keep"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, profile)
     add("cuda-linux", "inkling2_mini_q4kxl_dspark", 24, 4, 32, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_fp4_off"):
         add("cpu-linux", "inkling2_mini_q4kxl", 0, 0, 32, profile)
@@ -547,7 +624,8 @@ def cells(full = None):
     add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_nomark", "pin_oi_lib_off"):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, profile)
-    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "pin_oi_lib_nomark")
+    for profile in ("pin_oi_lib_nomark", "pin_oi_lib_no_keep"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
         add(group, "muse_glimmer_q4kxl", 32, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib_mmqm_off", "pin_oi_lib_nospec"):
@@ -647,6 +725,9 @@ def cells(full = None):
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_pin_oi")
     for group in ("rocm-win", "vulkan-linux", "cuda-linux"):
         add(group, "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib")
+    for profile in ("lmr", "fn_groups_off"):
+        add("cuda-linux", "qwen38_flash_next_q4kxl", 32, 4, 256, profile)
+    add("cuda-linux", "qwen38_flash_next_q4kxl", 24, 4, 256, "lmr")
     ink_ds = "inkling2_mini_q4kxl_dspark"
     for ram in (32, 64):
         add("rocm-linux", ink_ds, 24, 4, ram)
@@ -656,6 +737,10 @@ def cells(full = None):
         add(group, ink_ds, 24, 4, 32)
     for group in ("rocm-linux", "cuda-linux"):
         add(group, ink_ds, 24, 4, 32, "mainline_off")
+    # A build with the Inkling slot keys must not trade serving slots for a little more context.
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (24, 32):
+            add(group, ink_ds, vram, 4, 32, "bigub_rows")
     # Muse Glimmer 1.5 (dense iSWA + mmproj) and NemoChonk (hybrid MoE, MTP sidecar) over the card sizes.
     for model in ("muse_glimmer_q4kxl", "nemochonk_95b_a7b_q4kxl"):
         for group in ("cuda-linux", "cuda-win"):
@@ -686,6 +771,8 @@ def cells(full = None):
     add("cuda-linux", "qwen38_27b_q4kxl", 32, 4, 64, "px_lib")
     for profile in ("gb10_px", "gb10_px_off"):
         add("cuda-linux", "muse_glimmer_q4kxl", 110, 4, 128, profile)
+    for vram in (16, 24, 32, 48):
+        add("vulkan-linux", "muse_glimmer_q4kxl", vram, 4, 64)
     # Inkling-2-Mini DSpark on a 24 GB card with 512 MiB in use: the projector moves to the CPU (no Q8_0
     # file) so DSpark stays; the kill switch keeps the projector on the GPU and drops DSpark.
     for group in ("cuda-linux", "cuda-win"):
@@ -744,6 +831,11 @@ def cells(full = None):
     for model in ("qwen4_35b_a3b_q4kxl", "nemochonk_95b_a7b_q4kxl"):
         for profile in ("gfx1151_hip", "gfx1151_hip_off"):
             add("rocm-win", model, 100, 4, 128, profile)
+    # Muse on that Strix Halo, planned blind and with the pool a ROCm torch reads.
+    for profile in ("gfx1151_hip", "gfx1151_hip_off", "gfx1151_torch"):
+        add("rocm-win", "muse_glimmer_q4kxl", 100, 4, 128, profile)
+    add("rocm-linux", "muse_glimmer_q4kxl", 100, 4, 128, "gfx1151_hip")
+    add("rocm-linux", "muse_glimmer_q4kxl", 100, 4, 128, "gfx1151_torch")
     for group in ("rocm-linux", "rocm-win"):
         for profile in ("r9700_hip", "r9700_hip_torch", "r9700_hip_igpu", "r9700_hip_mask"):
             add(group, "qwen4_35b_a3b_q4kxl", 32, 4, 64, profile)
@@ -752,6 +844,14 @@ def cells(full = None):
         add("rocm-linux", model, 16, 4, 64, "pin_oi_lib_torch_igpu")
     for profile in ("r9700x_hip", "r9700x_hip_igpu", "r9700x_hip_mask"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 12, 4, 32, profile)
+    for group in ("cuda-linux-cpubuild", "cuda-win-static"):
+        for model in ("gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
+            add(group, model, 4, 3, 16, "cpu_build_4g")
+            add(group, model, 4, 3, 64, "cpu_build_64g")
+    for model in ("gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
+        add("cpu-linux", model, 0, 0, 16, "cpu_build_4g")
+    for group, model, vram, profile in two_card_cells():
+        add(group, model, vram, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
     if pat:
         out = [c for c in out if re.search(pat, c["id"])]
@@ -887,9 +987,10 @@ UNIT = {{"memory.total": " MiB", "memory.free": " MiB", "memory.used": " MiB", "
 ROWS2 = []
 if os.environ.get("FAKE_GPU2"):
     n2, t2, f2 = os.environ["FAKE_GPU2"].split("|")[:3]
+    cc2 = (os.environ["FAKE_GPU2"].split("|") + [cc] * 4)[3] or cc
     V["count"] = 2
     ROWS2.append({{**V, "index": "1", "name": n2, "gpu_name": n2, "memory.total": int(t2), "memory.free": int(f2),
-                  "memory.used": int(t2) - int(f2), "uuid": "GPU-f4ce0000-0000-0000-0000-000000000001",
+                  "memory.used": int(t2) - int(f2), "compute_cap": cc2, "uuid": "GPU-f4ce0000-0000-0000-0000-000000000001",
                   "pci.bus_id": "00000000:02:00.0"}})
 q = next((x for x in args if x.startswith("--query-gpu=")), None)
 if q:
@@ -939,7 +1040,12 @@ _LIBS = {
 _LIST_KIND = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": ""}
 
 
-def make_tools(dest, vendor):
+def make_tools(
+    dest,
+    vendor,
+    build = "",
+):
+    libs = "cpu" if build else vendor
     bindir, smidir = os.path.join(dest, "bin"), os.path.join(dest, "smi")
     os.makedirs(bindir, exist_ok = True)
     os.makedirs(smidir, exist_ok = True)
@@ -947,14 +1053,16 @@ def make_tools(dest, vendor):
         help_text = f.read()
     with open(os.path.join(bindir, "help.txt"), "w", encoding = "utf-8") as f:
         f.write(help_text)
-    for lib, raw in {**_LIBS["base"], **_LIBS[vendor]}.items():
+    for lib, raw in {**_LIBS["base"], **_LIBS[libs]}.items():
+        if build == "static" and "ggml" in lib:
+            continue
         with open(os.path.join(bindir, lib), "wb") as f:
             f.write(raw)
     server = os.path.join(bindir, "llama-server")
     fake = _FAKE_SERVER.format(
         python = sys.executable,
         build = load_manifest().get("build", "13146"),
-        kind = _LIST_KIND[vendor],
+        kind = _LIST_KIND[libs],
     )
     real = os.environ.get("LAUNCH_PLAN_REAL_LIBS")
     if real:
@@ -1061,8 +1169,8 @@ def _set_home(home):
 
 
 def _set_tools(group, workdir):
-    vendor = group.split("-")[0]
-    server, smidir = make_tools(os.path.join(workdir, "tools"), vendor)
+    vendor, _os, *build = group.split("-")
+    server, smidir = make_tools(os.path.join(workdir, "tools"), vendor, *build)
     global _TOOL_ROOT
     _TOOL_ROOT = os.path.realpath(os.path.join(workdir, "tools"))
     shutil.rmtree(os.path.join(_TOOL_ROOT, "outputs"), ignore_errors = True)  # a reused --root
@@ -1101,7 +1209,7 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     studio = _import_studio(os.path.join(workdir, "home", "hf"))
     _log_to(workdir)
     _prime_headers(studio, models_dir, load_manifest()["files"] if group_cells else ())
-    if group.endswith("-win"):
+    if group.split("-")[1] == "win":
         sys.platform = "win32"
     _warm(group_cells, models_dir, workdir, studio)
     return _run_cells(group_cells, models_dir, workdir, jobs, studio)
@@ -1410,7 +1518,7 @@ def _serve_run(run, base_home, models_dir, jobs, tokens, studio):
         _move_home(base_home, os.path.join(workdir, "home"))
         _set_tools(run["group"], workdir)
         _log_to(workdir)
-        if run["group"].endswith("-win"):
+        if run["group"].split("-")[1] == "win":
             sys.platform = "win32"
         _warm(todo, models_dir, workdir, studio)
         queue, fill = os.pipe()
@@ -1614,8 +1722,16 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             name, cc = PROFILES[cell["profile"]].get("cuda_card") or CUDA_CARDS[cell["vram_gb"]]
             major, minor = map(int, cc.split("."))
 
+            _g2 = (PROFILES[cell["profile"]].get("second_gpu") or "").split("|")
+
             class _Props:
-                def __init__(s):
+                def __init__(s, i = 0):
+                    if i:
+                        s.name, s.total_memory = _g2[0], int(_g2[1]) * MIB
+                        s.major, s.minor = map(int, _g2[3].split("."))
+                        s.multi_processor_count, s.is_integrated = 40, False
+                        s.uuid = "f4ce0000-0000-0000-0000-000000000001"
+                        return
                     s.name, s.total_memory, s.major, s.minor = name, total * MIB, major, minor
                     s.multi_processor_count = 48
                     s.is_integrated = bool(PROFILES[cell["profile"]].get("integrated"))
@@ -1623,11 +1739,17 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
             fakes = dict(
                 is_available = lambda: True,
-                device_count = lambda: 1,
-                mem_get_info = lambda *x, **k: (free * MIB, total * MIB),
-                get_device_properties = lambda *x, **k: _Props(),
+                device_count = lambda: 2 if len(_g2) > 1 else 1,
+                mem_get_info = lambda *x, **k: (int(_g2[2]) * MIB, int(_g2[1]) * MIB)
+                if x and x[0]
+                else (free * MIB, total * MIB),
+                get_device_properties = lambda *x, **k: _Props(
+                    int(getattr(x[0], "index", x[0]) or 0) if x else 0
+                ),
                 get_device_name = lambda *x, **k: name,
-                get_device_capability = lambda *x, **k: (major, minor),
+                get_device_capability = lambda *x, **k: (lambda p: (p.major, p.minor))(
+                    _Props(int(x[0] or 0) if x else 0)
+                ),
                 init = lambda: None,
                 is_initialized = lambda: False,
                 synchronize = lambda *x, **k: None,
@@ -1676,6 +1798,19 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             )
         ]
         NV.get_cuda_free_mib = lambda *x, **k: [free]
+        if PROFILES[cell["profile"]].get("second_gpu"):
+            _h2 = PROFILES[cell["profile"]]["second_gpu"].split("|")
+            _r1 = NV._query_cuda_device_info()
+            NV._query_cuda_device_info = lambda *x, **k: _r1 + [
+                ("00000000:02:00.0", False, int(_h2[1]) * MIB, _h2[0])
+            ]
+            NV.get_cuda_free_mib = lambda *x, **k: [free, int(_h2[2])]
+            NV.get_cuda_card_speeds = lambda *x, **k: {
+                i: CARD_SPEEDS[n] for i, n in enumerate((_r1[0][3], _h2[0])) if n in CARD_SPEEDS
+            }
+            os.environ["CUDA_VISIBLE_DEVICES"] = ""
+            B._active_gpu_visibility_mask = staticmethod(lambda: None)
+            B._visible_devices_mask = staticmethod(lambda *_: None)
     else:
         NV._query_cuda_device_info = lambda *x, **k: []
         NV.get_cuda_free_mib = lambda *x, **k: []
@@ -1843,6 +1978,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 if prof.get("pin_oi_no_markers")
                 else frozenset(m for row in L._PIN_OPT_INS for m in getattr(row, "markers", ()))
             )
+            if prof.get("pin_oi_no_keep"):
+                _oi_marks -= {getattr(L, "_KV_LEND_KEEP_MARKER", None)}
             if prof.get("pin_oi_loop_fix"):
                 _oi_marks |= {m for row in L._PIN_OPT_INS for m in getattr(row, "absent", ())}
             L._lib_has_bytes = lambda d, g, m, *a, **k: m in _oi_marks or _oi_has(d, g, m, *a, **k)
@@ -1948,6 +2085,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
     if prof.get("image_cap_lib") and hasattr(L, "_build_caps_image_tokens"):
         L._build_caps_image_tokens = lambda *_a, **_k: True
+    if prof.get("apu_pool_mib"):
+        B._get_gpu_memory_torch = staticmethod(lambda *x, **k: [(0, *prof["apu_pool_mib"])])
+        B._rocm_unified_memory_gpu_ids = staticmethod(lambda: {0})
     if prof.get("uma_cap_lib") and hasattr(L, "_fitter_caps_unified_free"):
         L._fitter_caps_unified_free = lambda *a, **k: True
     if prof.get("nemochonk_rollback_lib"):
@@ -1987,8 +2127,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     config = ModelConfig.from_identifier(**{k: v for k, v in cfg_kw.items() if k in csig})
 
     class _Placement:
-        requested_gpu_ids = None
-        resolved_gpu_ids = None
+        requested_gpu_ids = prof.get("gpu_ids")
+        resolved_gpu_ids = prof.get("gpu_ids")
         gpu_ids_are_vulkan_ordinals = False
         diffusion_kind = False
 

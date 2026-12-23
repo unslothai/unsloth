@@ -13,6 +13,7 @@ from fastmcp.server.middleware import Middleware
 
 from studio_mcp.errors import tool_error
 from studio_mcp.prompts import PROMPT_REQUIRES
+from studio_mcp.surface import text_without_nulls
 from utils import mcp_access
 
 TAG = "tool_disabled"
@@ -47,7 +48,7 @@ class StudioToolAccess(Middleware):
         # An unregistered name falls through to fastmcp's own "Unknown tool".
         if name in tool_names() and _off(name, await _disabled()):
             raise tool_error(disabled_message(name), tag = TAG)
-        return await call_next(context)
+        return text_without_nulls(await call_next(context))
 
     async def on_list_prompts(self, context, call_next):
         prompts = await call_next(context)

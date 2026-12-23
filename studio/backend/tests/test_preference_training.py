@@ -345,6 +345,116 @@ def test_explicit_prompt_keeps_multi_turn_completions():
     assert [m["content"] for m in krow["completion"]] == ["4", "double it", "8"]
 
 
+_SYSTEM = {"role": "system", "content": "Be brief."}
+_QUESTION = {"role": "user", "content": "2+2?"}
+_GREETING = {"role": "assistant", "content": "Hi"}
+
+
+@pytest.mark.parametrize(
+    "prompt, opening",
+    [
+        ("2+2?", [_SYSTEM, _QUESTION]),
+        ([_SYSTEM, _QUESTION], [_QUESTION]),
+        ([_SYSTEM, _QUESTION], [dict(_SYSTEM, content = "Explain."), _QUESTION]),
+        ("2+2?", [dict(_QUESTION, content = "2+2?\n")]),
+        ([dict(_QUESTION, content = "2+2? ")], [_QUESTION]),
+        ("2+2?", [_SYSTEM, dict(_QUESTION, content = "2+2?\n")]),
+        ([_SYSTEM, _QUESTION], [_SYSTEM, dict(_QUESTION, content = "2+2?\n")]),
+        ("2+2?", [_SYSTEM]),
+        ([_SYSTEM, _GREETING, _QUESTION], [_GREETING, _QUESTION]),
+    ],
+)
+def test_system_turn_or_whitespace_keeps_multi_turn_completions(prompt, opening):
+    build = _pref().build_preference_dataset
+    more = [{"role": "assistant", "content": "4"}, {"role": "user", "content": " double it\n"}]
+    good = more + [{"role": "assistant", "content": "8"}]
+    bad = more + [{"role": "assistant", "content": "10"}]
+    pair = _dataset([{"prompt": prompt, "chosen": opening + good, "rejected": opening + bad}])
+    prompt_turns = [_QUESTION] if isinstance(prompt, str) else prompt
+    for method in ("dpo", "orpo"):
+        assert build(pair, method)[0][0] == {
+            "prompt": prompt_turns,
+            "chosen": good,
+            "rejected": bad,
+        }
+    assert list(build(pair, "kto")[0]["completion"]) == [good, bad]
+    labelled = _dataset([{"prompt": prompt, "completion": opening + good, "label": True}])
+    assert build(labelled, "kto")[0][0]["completion"] == good
+
+
+@pytest.mark.parametrize("system", [[_SYSTEM], []])
+def test_reply_that_starts_like_the_prompt_keeps_its_first_turn(system):
+    reply = [
+        dict(_GREETING, content = "Hi "),
+        {"role": "user", "content": "Book a flight"},
+        {"role": "assistant", "content": "Where to?"},
+    ]
+    ds = _dataset([{"prompt": system + [_GREETING, _QUESTION], "chosen": reply, "rejected": "5"}])
+    assert _pref().build_preference_dataset(ds, "dpo")[0][0]["chosen"] == reply
+
+
+def test_greeting_before_the_question_is_not_part_of_the_reply():
+    answer = {"role": "assistant", "content": "4"}
+    more = [answer, {"role": "user", "content": "double it"}, {"role": "assistant", "content": "8"}]
+    opening = [_SYSTEM, _GREETING, _QUESTION]
+    ds = _dataset([{"prompt": "2+2?", "chosen": opening + more, "rejected": opening + [answer]}])
+    pair = _pref().build_preference_dataset(ds, "dpo")[0][0]
+    assert (pair["chosen"], pair["rejected"]) == (more, [answer])
+
+
+@pytest.mark.parametrize("asked", ["Translate.", "Translate.\n\nGood day"])
+def test_system_turn_before_an_alpaca_instruction_keeps_multi_turn_completions(asked):
+    build = _pref().build_preference_dataset
+    answer = {"role": "assistant", "content": "Salut"}
+    more = [
+        answer,
+        {"role": "user", "content": "Why?"},
+        {"role": "assistant", "content": "French."},
+    ]
+    row = {"instruction": "Translate.", "input": "Good day"}
+    chosen = [_SYSTEM, {"role": "user", "content": asked + "\n"}, *more]
+    rejected = [_SYSTEM, _GREETING, {"role": "user", "content": asked}, answer]
+    pair = build(_dataset([{**row, "chosen": chosen, "rejected": rejected}]), "dpo")[0][0]
+    assert pair["prompt"] == [{"role": "user", "content": "Translate.\n\nGood day"}]
+    assert (pair["chosen"], pair["rejected"]) == (more, [answer])
+    labelled = _dataset([{**row, "output": chosen, "label": True}])
+    assert build(labelled, "kto")[0][0]["completion"] == more
+
+
+def test_whole_prompt_after_a_greeting_is_not_part_of_the_reply():
+    build = _pref().build_preference_dataset
+    four, eight = ({"role": "assistant", "content": text} for text in ("4", "8"))
+    double = {"role": "user", "content": "double it"}
+    for prompt, reply in (
+        ([_QUESTION, four, _QUESTION], [eight]),
+        ([_QUESTION, four, _QUESTION], [eight, double, four]),
+        ([_QUESTION, four], [double, eight]),
+    ):
+        chosen = [_SYSTEM, _GREETING, *prompt, *reply]
+        ds = _dataset([{"prompt": prompt, "chosen": chosen, "rejected": "5"}])
+        assert build(ds, "dpo")[0][0]["chosen"] == reply
+
+
+def test_alpaca_input_in_its_own_turn_is_not_part_of_the_reply():
+    answer = {"role": "assistant", "content": "Salut"}
+    asked = [{"role": "user", "content": text} for text in ("Translate.", "Good day")]
+    row = {"instruction": "Translate.", "input": "Good day", "rejected": "No"}
+    for opening in ([_SYSTEM], [_SYSTEM, _GREETING]):
+        ds = _dataset([{**row, "chosen": [*opening, *asked, answer]}])
+        assert _pref().build_preference_dataset(ds, "dpo")[0][0]["chosen"] == [answer]
+
+
+def test_unrelated_conversation_with_a_system_turn_keeps_its_last_reply():
+    turns = [_SYSTEM, _QUESTION, {"role": "assistant", "content": "4"}, _QUESTION]
+    reply = {"role": "assistant", "content": "8"}
+    row = {"prompt": "Other", "chosen": turns + [reply], "rejected": "5"}
+    build = _pref().build_preference_dataset
+    assert build(_dataset([row]), "dpo")[0][0]["chosen"] == [reply]
+    # An equal system turn is a shared opening, so everything after it stays.
+    row["prompt"] = [_SYSTEM, {"role": "user", "content": "Other"}]
+    assert build(_dataset([row]), "dpo")[0][0]["chosen"] == turns[1:] + [reply]
+
+
 def test_preference_retains_assistant_reasoning():
     build = _pref().build_preference_dataset
     user = {"role": "user", "content": "2+2?"}
@@ -842,6 +952,48 @@ def test_preference_reads_late_reasoning_from_json(tmp_path):
     assert "Json" not in str(kto.features) and "Json" not in str(dpo.features)
 
 
+@pytest.mark.parametrize("key", ["reasoning_content", "thinking", "reasoning"])
+@pytest.mark.parametrize("side", ["chosen", "rejected"])
+def test_preference_shared_history_may_have_reasoning_on_one_side(key, side):
+    user = {"role": "user", "content": "2+2?"}
+    reply = {"role": "assistant", "content": "4"}
+    again = {"role": "user", "content": "Sure?"}
+    pair = {
+        name: [user, reply, again, {"role": "assistant", "content": text}]
+        for name, text in (("chosen", "Yes"), ("rejected", "No"))
+    }
+    pair[side][1] = dict(reply, **{key: "Two pairs make four"})
+    row = _pref().build_preference_dataset(_dataset([pair]), "dpo")[0][0]
+    assert [m["content"] for m in row["prompt"]] == ["2+2?", "4", "Sure?"]
+    assert row["prompt"][1]["reasoning_content"] == "Two pairs make four"
+    assert [m["content"] for m in row["chosen"]] == ["Yes"]
+    assert [m["content"] for m in row["rejected"]] == ["No"]
+    # Two different reasonings stay a difference, and so does one with the same final reply.
+    other = {name: list(turns) for name, turns in pair.items()}
+    other["rejected" if side == "chosen" else "chosen"][1] = dict(reply, **{key: "A guess"})
+    pair["rejected"][-1] = pair["chosen"][-1]
+    for row in _pref().build_preference_dataset(_dataset([other, pair]), "dpo")[0]:
+        assert len(row["prompt"]) == 1 and row["chosen"] != row["rejected"]
+
+
+@pytest.mark.parametrize("both_call", [True, False])
+def test_preference_shared_call_may_have_reasoning_on_one_side(both_call):
+    user = {"role": "user", "content": "Refund order 71"}
+    call = {"role": "assistant", "content": "", "tool_calls": [_call("refund", {"order": 71})]}
+    turn = call if both_call else {"role": "assistant", "content": ""}
+    result = {"role": "tool", "content": "ok"}
+    done, no = ({"role": "assistant", "content": text} for text in ("Done", "No"))
+    pair = {
+        "chosen": [user, dict(call, reasoning = "It is late"), result, done],
+        "rejected": [user, turn, result, no],
+    }
+    row = _pref().build_preference_dataset(_dataset([pair]), "dpo")[0][0]
+    assert len(row["prompt"]) == (3 if both_call else 1)
+    asked = (row["prompt"] + row["chosen"])[1]
+    assert asked["reasoning_content"] == "It is late"
+    assert asked["tool_calls"][0]["function"]["name"] == "refund"
+
+
 def _reasoning_tokenizer(name):
     from ._chat_template_fixtures import byte_level_tokenizer
 
@@ -933,6 +1085,30 @@ def test_prompt_column_without_reasoning_still_matches_the_conversation(field):
     assert built["chosen"][0]["thinking"] == "Two pairs make four"
 
 
+@pytest.mark.parametrize("field", ["reasoning_content", "thinking", "reasoning"])
+@pytest.mark.parametrize("opening", [[_SYSTEM], [_SYSTEM, _GREETING], []])
+def test_kept_turns_hold_their_tool_calls_and_reasoning(opening, field):
+    def call(n, **extra):
+        return {"role": "assistant", "content": "", "tool_calls": [_call("add", {"n": n})], **extra}
+
+    result = {"role": "tool", "content": "4", "tool_call_id": "c1", "name": "add"}
+    # The prompt column leaves out the reasoning, and Arrow may store its 2 as 2.0.
+    prompt = [_QUESTION, call(2), result]
+    asked = [dict(_QUESTION, content = "2+2?\n"), call(2, **{field: "Add them."}), result]
+    answer = {"role": "assistant", "content": "8", field: "Twice four."}
+    more = [call(2.5, **{field: "Add again."}), result, answer]
+    row = {"prompt": prompt, "chosen": opening + asked + more, "rejected": "5"}
+    build = _pref().build_preference_dataset
+    pair = build(_dataset([row]), "dpo")[0][0]
+    kto = build(_dataset([row]), "kto")[0][0]
+    for first, tool, last in (pair["chosen"], kto["completion"]):
+        assert first["tool_calls"] == [_call("add", '{"n": 2.5}')]
+        assert first["reasoning_content"] == first["thinking"] == "Add again."
+        assert (tool["content"], tool["tool_call_id"], tool["name"]) == ("4", "c1", "add")
+        assert last["content"] == "8"
+        assert last["reasoning_content"] == last["thinking"] == "Twice four."
+
+
 @pytest.mark.parametrize("template", ["gptoss_template", "qwen3_template"])
 @pytest.mark.parametrize("field", ["reasoning_content", "thinking", "reasoning"])
 def test_reasoning_next_to_a_tool_call_is_rendered(field, template):
@@ -962,8 +1138,10 @@ def test_reasoning_is_read_once_and_only_from_text():
     assert messages([{**inline, "thinking": "Add them"}]) == [inline]
     assert messages([{**inline, "reasoning_content": "Add them"}]) == [inline]
     plain = {"role": "assistant", "content": "4"}
-    for value in (None, "", 7, ["Add them"], {"text": "Add them"}):
+    for value in (None, "", " ", 7, ["Add them"], {"text": "Add them"}):
         assert messages([{**plain, "thinking": value, "reasoning": value}]) == [plain]
+    kept = {**plain, "reasoning_content": "Add them", "thinking": "Add them"}
+    assert messages([{**plain, "reasoning_content": " ", "reasoning": "Add them"}]) == [kept]
     user = {"role": "user", "content": "2+2?"}
     assert messages([{**user, "thinking": "Add them"}]) == [user]
 
@@ -1128,6 +1306,171 @@ def test_bad_datasets_fail_clearly(method, rows, settings, message):
     with pytest.raises(pref.PreferenceConfigError) as info:
         pref.build_preference_dataset(_dataset(rows), method, settings)
     assert message in str(info.value)
+
+
+@pytest.mark.parametrize("empty_first", [False, True])
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+def test_rows_with_an_empty_reply_or_prompt_are_left_out(method, empty_first):
+    pref = _pref()
+    good = [{"prompt": f"q{i}", "chosen": f"good {i}", "rejected": f"bad {i}"} for i in range(3)]
+    empty = [
+        {"prompt": "q", "chosen": "a", "rejected": " "},
+        {"prompt": "q", "chosen": None, "rejected": "b"},
+        {"prompt": "", "chosen": "a", "rejected": "b"},
+    ]
+    if empty_first:
+        rows = empty * 400 + good  # a whole map batch without a usable row
+    else:
+        rows = good + empty
+    mapped, columns = pref.build_preference_dataset(_dataset(rows), method)
+    assert [r[-1]["content"] for r in mapped["prompt"]][:: 2 if method == "kto" else 1] == [
+        "q0",
+        "q1",
+        "q2",
+    ]
+    assert pref.skipped_rows(_dataset(rows), mapped, method, columns) == len(rows) - 3
+
+
+def test_empty_replies_in_conversations_and_kto_completions_are_left_out():
+    pref = _pref()
+
+    def chat(reply):
+        return [{"role": "user", "content": "q"}, {"role": "assistant", "content": reply}]
+
+    pairs = [
+        {"chosen": chat("a"), "rejected": chat("")},
+        {"chosen": chat("a"), "rejected": chat("b")},
+    ]
+    mapped, _ = pref.build_preference_dataset(_dataset(pairs), "dpo")
+    assert len(mapped) == 1 and mapped[0]["rejected"][0]["content"] == "b"
+
+    rows = [
+        {"prompt": "q", "completion": "", "label": True},
+        {"prompt": "q", "completion": "a", "label": False},
+    ]
+    mapped, columns = pref.build_preference_dataset(_dataset(rows), "kto")
+    assert mapped["label"] == [False]
+    assert pref.skipped_rows(_dataset(rows), mapped, "kto", columns) == 1
+
+
+def test_what_counts_as_an_empty_reply():
+    pref = _pref()
+
+    def chat(*replies, **last):
+        turns = [{"role": "user", "content": "q"}]
+        for reply in replies:
+            turns += [{"role": "assistant", "content": reply}, {"role": "user", "content": "go on"}]
+        return turns + [{"role": "assistant", "content": None, **last}]
+
+    call = [{"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}]
+    rows = [
+        {"chosen": chat(content = "a"), "rejected": chat(content = "b")},
+        {"chosen": chat(content = "a"), "rejected": chat(tool_calls = call)},  # a call is a reply
+        {"chosen": chat(content = "a"), "rejected": chat("earlier")},  # only the last turn counts
+        {"chosen": chat(content = "a"), "rejected": chat(content = " \n")},
+        {"chosen": [], "rejected": []},
+    ]
+    mapped, columns = pref.build_preference_dataset(_dataset(rows), "dpo")
+    assert len(mapped) == 2 and mapped[1]["rejected"][-1]["tool_calls"]
+    assert pref.skipped_rows(_dataset(rows), mapped, "dpo", columns) == 3
+
+
+def test_empty_rows_are_left_out_of_a_local_file_with_chosen_columns(tmp_path):
+    pref, datasets = _pref(), pytest.importorskip("datasets")
+    rows = [
+        {"q": "q", "a": "yes", "ok": 1},
+        {"q": "q", "a": None, "ok": 0},
+        {"q": "q", "a": "no", "ok": 0},
+    ]
+    (tmp_path / "rows.jsonl").write_text("\n".join(json.dumps(row) for row in rows))
+    local = datasets.load_dataset("json", data_files = str(tmp_path / "rows.jsonl"), split = "train")
+    names = {"prompt_column": "q", "completion_column": "a", "label_column": "ok"}
+    mapped, _ = pref.build_preference_dataset(local, "kto", names)
+    assert [(r["completion"][0]["content"], r["label"]) for r in mapped] == [
+        ("yes", True),
+        ("no", False),
+    ]
+
+
+@pytest.mark.parametrize("usable", [0, 2])
+def test_the_run_says_how_many_rows_it_left_out(usable):
+    pref = _pref()
+    method = _function(_tree(_TRAINER), "_prepare_preference_dataset")
+    namespace = {
+        **vars(pref),
+        "logger": SimpleNamespace(info = lambda *a: None),
+        "_raise_if_empty_train_split": lambda dataset, label: None,
+        "detect_streaming_dataset": lambda dataset: False,
+    }
+    exec(compile(ast.Module([method], []), str(_TRAINER), "exec"), namespace)
+    warnings, errors = [], []
+    host = SimpleNamespace(
+        should_stop = False,
+        _record_warning = warnings.append,
+        _update_progress = lambda error = None, **kw: errors.append(error),
+    )
+    rows = [{"prompt": "q", "chosen": "a", "rejected": "b"}] * usable
+    rows += [{"prompt": "q", "chosen": "a", "rejected": ""}] * 3
+    ready = namespace["_prepare_preference_dataset"](host, _dataset(rows), {"method": "kto"})
+    if usable:
+        assert len(ready[0]["dataset"]) == 4 and errors == [None]
+        assert warnings == ["Skipped 3 of 5 rows: the prompt or a response is empty."]
+    else:
+        assert ready is None and "empty in every row" in errors[0]
+
+
+def test_hh_transcripts_become_chat_pairs():
+    pref = _pref()
+    start = "\n\nHuman: Hi\n\nAssistant: Hello\n\nHuman: Name a color\n\nAssistant:"
+    row = {"chosen": f"{start} Blue.\n\nOr green.", "rejected": f"{start} No"}
+    mapped, _ = pref.build_preference_dataset(_dataset([row]), "dpo")
+    assert mapped[0] == {
+        "prompt": [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello"},
+            {"role": "user", "content": "Name a color"},
+        ],
+        "chosen": [{"role": "assistant", "content": "Blue.\n\nOr green."}],
+        "rejected": [{"role": "assistant", "content": "No"}],
+    }
+    # Next to a prompt column the text stays a plain reply.
+    mapped, _ = pref.build_preference_dataset(_dataset([{"prompt": "q", **row}]), "dpo")
+    assert mapped[0]["rejected"][0]["content"] == row["rejected"]
+
+
+def test_rows_without_any_reply_or_prompt_text_are_left_out():
+    pref = _pref()
+
+    def chat(question, reply):
+        return [{"role": "user", "content": question}, {"role": "assistant", "content": reply}]
+
+    pair = {"chosen": chat("q", "a"), "rejected": chat("q", "b")}
+    blank_prompt = {"chosen": chat("", "a"), "rejected": chat("", "b")}
+    turn = "\n\nHuman: q\n\nAssistant: "
+    cut = {"chosen": f"{turn}a", "rejected": f"{turn}b\n\nHuman: more"}
+    for rows, method in (
+        ([{"chosen": None, "rejected": None}, blank_prompt, pair], "dpo"),
+        (
+            [{"chosen": "", "rejected": ""}, cut, {"chosen": f"{turn}a", "rejected": f"{turn}b"}],
+            "dpo",
+        ),
+        (
+            [{"completion": None, "label": True}, {"completion": chat("q", "a"), "label": True}],
+            "kto",
+        ),
+    ):
+        mapped, _ = pref.build_preference_dataset(_dataset(rows), method)
+        assert mapped["prompt"][:] == [[{"role": "user", "content": "q"}]]
+
+
+@pytest.mark.parametrize("method", ["dpo", "kto"])
+def test_unused_image_columns_are_not_decoded(method):
+    datasets = pytest.importorskip("datasets")
+    pytest.importorskip("PIL")
+    row = {"prompt": "q", "chosen": "a", "rejected": "b", "image": {"bytes": b"x", "path": None}}
+    data = _dataset([row]).cast_column("image", datasets.Image())
+    mapped, _ = _pref().build_preference_dataset(data, method)
+    assert len(mapped) == (2 if method == "kto" else 1)
 
 
 def test_config_kwargs_follow_the_installed_trl_fields():

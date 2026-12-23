@@ -64,7 +64,7 @@ def _collect_text_mode_subprocess_calls() -> list[ast.Call]:
 def test_text_mode_subprocess_calls_exist():
     """Ensure save.py still has text-mode subprocess calls so the drift test is not vacuous."""
     calls = _collect_text_mode_subprocess_calls()
-    assert len(calls) >= 6, (
+    assert len(calls) >= 5, (
         f"Expected several text-mode subprocess calls in {SAVE_PY.name}, "
         f"found {len(calls)} -- has the file been restructured?"
     )

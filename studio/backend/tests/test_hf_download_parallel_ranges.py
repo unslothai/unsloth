@@ -49,11 +49,20 @@ class _Server:
         honour_range = True,
         slow_chunk_start = None,
         redirect_to = None,
+        connection_bps = None,
+        first_bps = None,
+        first_wait = 0,
+        first_sent = 0,
     ):
         self.payload = payload
         self.honour_range = honour_range
         self.slow_chunk_start = slow_chunk_start
         self.redirect_to = redirect_to
+        self.connection_bps = connection_bps
+        self.first_bps = first_bps or {}
+        self.first_wait = first_wait
+        self.first_sent = first_sent
+        self.events: list[tuple[str, int]] = []
         self.requests: list[tuple[str, str, object, bool]] = []
         self.lock = threading.Lock()
         outer = self
@@ -91,6 +100,27 @@ class _Server:
                     return
                 if outer.slow_chunk_start is not None and start == outer.slow_chunk_start:
                     time.sleep(1.5)
+                if outer.first_wait:
+                    first = ("start", start) not in outer.events
+                    outer.events.append(("start", start))
+                    if first:
+                        self.wfile.write(body[: outer.first_sent])
+                        body = body[outer.first_sent :]
+                        time.sleep(outer.first_wait)
+                        outer.events.append(("end", start))
+                if outer.connection_bps:
+                    bps = outer.connection_bps
+                    if ("start", start) not in outer.events:
+                        bps = outer.first_bps.get(start, bps)
+                    outer.events.append(("start", start))
+                    began = time.monotonic()
+                    for sent in range(0, len(body), 32 * 1024):
+                        if sent + 32 * 1024 >= len(body):  # before the client can react to it
+                            outer.events.append(("end", start))
+                        self.wfile.write(body[sent : sent + 32 * 1024])
+                        due = began + (sent + 32 * 1024) / bps
+                        time.sleep(max(0.0, due - time.monotonic()))
+                    return
                 self.wfile.write(body)
 
             def do_HEAD(self):
@@ -173,6 +203,69 @@ def test_a_slow_chunk_is_overtaken_and_order_is_kept(patched):
         server.close()
     assert data == _PAYLOAD
     assert sum(1 for start, _ in server.ranges() if start == 256 * 1024) >= 2
+
+
+@pytest.mark.parametrize("stuck", [None, 9 << 20])
+def test_evenly_slow_chunks_are_fetched_once_and_a_stuck_one_is_raced(patched, monkeypatch, stuck):
+    monkeypatch.setattr(parallel_http, "CHUNK", 1 << 20)
+    monkeypatch.setattr(parallel_http, "HEDGE_AFTER", 1.4)
+    payload = os.urandom(12 << 20)
+    server = _Server(payload, connection_bps = 512 * 1024, slow_chunk_start = stuck)
+    handle = io.BytesIO()
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(payload))
+    finally:
+        server.close()
+    assert handle.getvalue() == payload
+    starts = [start for start, _ in server.ranges()]
+    repeated = {start for start in starts if starts.count(start) > 1}
+    assert repeated == ({stuck} if stuck else set())
+
+
+@pytest.mark.parametrize("sent", [0, 256 * 1024])
+def test_the_first_chunk_is_raced_when_every_connection_stalls(patched, monkeypatch, sent):
+    monkeypatch.setattr(parallel_http, "CHUNK", 512 * 1024)
+    server = _Server(first_wait = 2, first_sent = sent)
+    try:
+        data = _download(patched, server.url)
+    finally:
+        server.close()
+    assert data == _PAYLOAD
+    before_any_answer = server.events[: [event for event, _ in server.events].index("end")]
+    assert before_any_answer.count(("start", 0)) > 1
+
+
+def test_a_tiny_last_chunk_does_not_hide_a_slow_first_one(patched, monkeypatch):
+    chunk = 2 << 20
+    monkeypatch.setattr(parallel_http, "CHUNK", chunk)
+    monkeypatch.setattr(parallel_http, "HEDGE_AFTER", 1.0)
+    payload = os.urandom(4 * chunk + 1)
+    server = _Server(payload, connection_bps = 1 << 20, first_bps = {0: 320 << 10})
+    handle = io.BytesIO()
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(payload))
+    finally:
+        server.close()
+    assert handle.getvalue() == payload
+    raced = server.events.index(("start", 0), server.events.index(("start", 0)) + 1)
+    assert ("end", chunk) not in server.events[:raced]
+
+
+@pytest.mark.parametrize("bps", [2 << 20, 8 << 20])
+def test_a_slow_chunk_is_raced_after_the_line_speeds_up(patched, monkeypatch, bps):
+    chunk = 3 << 20
+    monkeypatch.setattr(parallel_http, "CHUNK", chunk)
+    monkeypatch.setattr(parallel_http, "HEDGE_AFTER", 1.0)
+    payload = os.urandom(12 * chunk)
+    slow = {k * chunk: 1 << 20 for k in range(8)} | {8 * chunk: 800 << 10}
+    server = _Server(payload, connection_bps = bps, first_bps = slow)
+    handle = io.BytesIO()
+    try:
+        patched(server.url, handle, headers = {}, expected_size = len(payload))
+    finally:
+        server.close()
+    assert handle.getvalue() == payload
+    assert server.events.count(("start", 8 * chunk)) > 1
 
 
 def test_server_without_range_falls_back_to_the_stock_writer(patched):
