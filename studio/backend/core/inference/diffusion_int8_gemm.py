@@ -4835,7 +4835,6 @@ def _swiglu_ff_forward(self: Any, hidden_states: Any) -> Any:
 
 
 def _krea2_ff_forward(self: Any, hidden_states: Any) -> Any:
-    """``Krea2SwiGLU.forward`` on the shared and SwiGLU-fused quants."""
     from torch.nn.functional import silu
 
     pair = shared_rotq_linears(hidden_states, (self.gate, self.up))

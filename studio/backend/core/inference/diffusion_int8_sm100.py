@@ -55,7 +55,6 @@ def mode() -> str:
 
 
 def family_ok(transformer: Any) -> bool:
-    """``transformer``: the model or its class name."""
     name = transformer if isinstance(transformer, str) else type(transformer).__name__
     return mode() == "force" or name in FAMILIES
 

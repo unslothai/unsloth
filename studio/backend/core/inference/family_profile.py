@@ -79,9 +79,8 @@ class FamilyProfile:
     # int8 name tokens whose small-M Linears get activation rows PADDED to the ``_int_mm`` floor instead of excluded.
     int8_pad_tokens: tuple[str, ...] = ()
     int8_convrot: Optional[ConvRotSpec] = None
-    # Linear fqn suffixes of an UNROTATED hosted int8 file that get ConvRot (group 256) while it loads, and the fqn
-    # prefixes whose Linears keep int8 weights but take unquantised inputs (diffusion_convrot_hosted, NVIDIA only).
     int8_rotate_hosted: tuple[str, ...] = ()
+    # Prefixes whose Linears keep int8 weights but take unquantised inputs.
     int8_hosted_weight_only: tuple[str, ...] = ()
     # nvfp4 Linears reachable with an EMPTY activation (zero-row guard after quantization).
     nvfp4_zero_row_tokens: tuple[str, ...] = ()

@@ -658,8 +658,7 @@ def test_shared_rotq_falls_back_when_a_projection_has_a_forward_hook(monkeypatch
 
 
 def test_shared_rotq_never_arms_off_rocm_or_for_swapped_cuda_linears(monkeypatch):
-    """NVIDIA takes its own route (``diffusion_int8_gemm``): no SwiGLU class patch, no RDNA flag, and a swapped CUDA
-    ConvRot Linear is never a candidate even on a ROCm build."""
+    """NVIDIA takes its own route: a swapped CUDA ConvRot Linear is never a candidate, even on a ROCm build."""
     from core.inference import diffusion_int8_gemm as gemm
 
     monkeypatch.delenv(trim.TEXT_TRIM_ENV, raising = False)
@@ -682,7 +681,6 @@ def test_shared_rotq_never_arms_off_rocm_or_for_swapped_cuda_linears(monkeypatch
         assert trim.install_for_pipe(_Pipe(model))
         with torch.no_grad():
             model(**_inputs((6,)))
-        # q / k / v / gate share through the NVIDIA flag; the MLP only through the GEMM swap, absent here
         assert counts == {"rotq": 10, "mm": 16}
     finally:
         trim.uninstall(model)
@@ -697,7 +695,6 @@ def test_shared_rotq_never_arms_off_rocm_or_for_swapped_cuda_linears(monkeypatch
 
 
 def _swapped_for_cuda(monkeypatch):
-    """The rotated Linears as the NVIDIA swap leaves them, its kernels stood in for by CPU maths."""
     import torch.nn.functional as F
 
     from core.inference import diffusion_int8_gemm as gemm
@@ -735,7 +732,6 @@ def _swapped_for_cuda(monkeypatch):
 
 @pytest.mark.parametrize("off", [False, True])
 def test_nvidia_shares_each_blocks_rotations(monkeypatch, off):
-    """q / k / v / gate on one rotation, the MLP's gate / up on one, and its product inside the last: 3 for 8."""
     monkeypatch.delenv(pkv.PREFIX_ENV, raising = False)
     monkeypatch.delenv(pkv.SHARED_ROTQ_ENV, raising = False)
     gemm, calls, swap = _swapped_for_cuda(monkeypatch)
@@ -754,7 +750,6 @@ def test_nvidia_shares_each_blocks_rotations(monkeypatch, off):
             got = model(**_inputs((6,)))[0]
         assert calls == ([] if off else [4, 2, "down"] * BLOCKS)
         assert torch.equal(got, want)
-        # the text blocks are the same class and keep their own forward
         text = [
             m for n, m in model.named_modules() if n.startswith("text_fusion") and n.endswith(".ff")
         ]

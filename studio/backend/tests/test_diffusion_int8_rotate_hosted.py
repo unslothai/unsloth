@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Krea-2's hosted int8 file is unrotated: the load rotates it, and its prompt layers take unquantised inputs."""
-
 from __future__ import annotations
 
 import logging
@@ -23,7 +21,7 @@ from core.inference.diffusion_families import detect_family
 
 try:
     import core.inference.diffusion_convrot_hosted as hosted
-except ImportError:  # main has no such module: the tests below fail on what the load returns
+except ImportError:
     hosted = None
 
 pytestmark = needs_torchao
@@ -83,7 +81,6 @@ def _inputs():
 
 @pytest.fixture
 def build(monkeypatch, tmp_path):
-    """The hosted file as published (plain int8, bf16 scales), read through the call a model load makes."""
     from torchao.quantization import quantize_
 
     from core.inference.prequant_safetensors import save_prequant_safetensors
@@ -91,7 +88,7 @@ def build(monkeypatch, tmp_path):
     dense = _dense()
     stored = _dense()
     for name, p in stored.named_parameters():
-        if "norm" not in name:  # the published file: norms in float32, the rest in bf16
+        if "norm" not in name:
             p.data = p.data.to(torch.bfloat16)
     exclude = tq.exclude_tokens_for_scheme("int8", "krea-2")
     quantize_(
@@ -240,7 +237,7 @@ def test_running_out_of_memory_part_way_keeps_the_other_layers_as_published(buil
     assert getattr(model, CONVROT_ATTR)["linears"] == 5
     partly = _error(model, build.dense)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_ROTATE_HOSTED", "0")
-    assert partly < _error(build(), build.dense)  # a mix of both kinds is a valid model
+    assert partly < _error(build(), build.dense)
 
 
 def test_a_failed_weight_is_left_as_it_was(monkeypatch):
@@ -296,7 +293,7 @@ def test_off_nvidia_the_file_is_untouched(build, monkeypatch):
 @pytest.mark.parametrize(
     ("device", "rocm", "capability", "alone", "forced"),
     [
-        ("cuda", False, (12, 1), True, True),  # RTX Spark
+        ("cuda", False, (12, 1), True, True),
         ("cuda", False, (7, 5), False, False),
         ("cuda", False, (8, 6), False, True),
         ("cuda", False, (8, 9), False, True),
@@ -342,7 +339,7 @@ def test_rotating_stored_codes_matches_rotating_the_rows_they_stand_for():
 
     w = W()
     w.scale = scale
-    hosted._SLICE_BYTES, old = 4 * 512 * 7, hosted._SLICE_BYTES  # uneven slices
+    hosted._SLICE_BYTES, old = 4 * 512 * 7, hosted._SLICE_BYTES
     try:
         hosted._rotate_weight_(w, 256, torch.device("cpu"))
     finally:

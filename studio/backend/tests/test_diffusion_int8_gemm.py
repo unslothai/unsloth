@@ -1315,7 +1315,6 @@ def test_swiglu_mlp_fuses_the_product_into_the_down_quant_eager_and_compiled(
 
 @needs_cuda
 def test_krea2_mlp_shares_one_rotation_and_fuses_the_product(h16_rotq, monkeypatch):
-    """Two rotations instead of three; the shared one gives its two layers' own bytes."""
     krea2 = pytest.importorskip("diffusers.models.transformers.transformer_krea2")
     if not cq._SWIGLU_DEVICE.get(torch.cuda.current_device()):
         pytest.skip(reason = "the SwiGLU prologue probe refused this device, so nothing is fused")

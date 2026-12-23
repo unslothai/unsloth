@@ -1463,8 +1463,6 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         profile = FamilyProfile(
             rdna_explicit_w8a8 = _KREA2_RDNA_EXPLICIT_W8A8,
             rdna_auto_w8a8 = _KREA2_RDNA_AUTO_W8A8,
-            # The hosted int8 file is unrotated. RTX Spark, 12 prompts, LPIPS to bf16: 0.188 as published, 0.074 rotated;
-            # RTX 3090: 0.162 and 0.099. diffusion_convrot_hosted says which cards rotate it.
             # ff.gate / ff.up do not change the pictures (0.080 without them) but are faster rotated.
             int8_rotate_hosted = _KREA2_CONVROT_SUFFIXES,
             int8_hosted_weight_only = ("text_fusion.", "txt_in."),

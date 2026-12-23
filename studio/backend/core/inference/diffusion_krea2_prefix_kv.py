@@ -65,7 +65,6 @@ def _rocm_torch() -> bool:
 
 
 def shared_rotq_enabled() -> bool:
-    """ROCm: the shared rotation on the RDNA W8A8 kernels. NVIDIA: ``cuda_shared_rotq_enabled``."""
     if (os.environ.get(SHARED_ROTQ_ENV) or "").strip().lower() in _OFF:
         return False
     return _rocm_torch()
@@ -84,12 +83,11 @@ def _has_rotated_linear(transformer: Any) -> bool:
 
 
 def cuda_shared_swiglu_ok(cls: Any) -> bool:
-    """``cls`` (``Krea2SwiGLU``) computes ``down(silu(gate(x)) * up(x))``: ``diffusion_int8_gemm`` may fuse it."""
     if not cuda_shared_rotq_enabled():
         return False
     forward = cls.__dict__.get("forward")
     if getattr(forward, _SWIGLU_MARK, False):
-        return True  # ours, installed over a checked body
+        return True
     from .diffusion_autoopt.patches import body_has
 
     return body_has(forward, "self.down(F.silu(self.gate(hidden_states)) * self.up(hidden_states))")

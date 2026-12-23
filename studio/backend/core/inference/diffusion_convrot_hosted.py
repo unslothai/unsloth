@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rotate Krea-2-Turbo's hosted int8 file (published without ConvRot, see ``diffusion_convrot``) while it loads.
-
-One activation channel is up to 71 times the row's RMS and takes the per-row int8 range; the rotation spreads it. On by
-default only on the RTX Spark / DGX Spark chip: an RTX 3090 renders 3 to 4% slower with it, and
-``UNSLOTH_DIFFUSION_INT8_ROTATE_HOSTED=1`` turns it on there. Never on ROCm, B200, MPS or CPU.
-"""
+"""Rotate Krea-2-Turbo's hosted int8 file (published without ConvRot) at load; one channel is up to 71x the row RMS.
+On by default only on sm_121 (RTX / DGX Spark): an RTX 3090 renders 3 to 4% slower with it."""
 
 from __future__ import annotations
 
@@ -15,11 +11,8 @@ import time
 from typing import Any, Optional
 
 ROTATE_HOSTED_ENV = "UNSLOTH_DIFFUSION_INT8_ROTATE_HOSTED"
-# sm_121: RTX Spark / DGX Spark.
 _DEFAULT_CAPABILITIES = ((12, 1),)
-# Float32 bytes of one slice of rows: the only extra card memory (about three slices live at once).
 _SLICE_BYTES = 64 << 20
-# Host RAM left free when the rotated codes replace a memory-mapped file.
 _HOST_RESERVE_MIB = 4096
 
 
@@ -38,8 +31,6 @@ def _on_by_default(capability: tuple) -> bool:
 
 
 def _work_device(model: Any, device: Any) -> Optional[Any]:
-    """The NVIDIA card the rotation runs on, else None. ``model``: the transformer or its class name. The fused rotation
-    needs sm_80+, and on B200 (sm_100) covers only some models."""
     import torch
 
     from . import diffusion_int8_sm100 as sm100
@@ -58,7 +49,6 @@ def _work_device(model: Any, device: Any) -> Optional[Any]:
 
 
 def will_rotate(family: Any, device: Any) -> bool:
-    """Whether a load of ``family``'s hosted int8 file rotates it here: its kernels are then built early."""
     return bool(
         getattr(getattr(family, "profile", None), "int8_rotate_hosted", ())
         and rotate_hosted_enabled()
@@ -67,7 +57,6 @@ def will_rotate(family: Any, device: Any) -> bool:
 
 
 def _targets(transformer: Any, family: Optional[str]) -> tuple[list, list]:
-    """``(rotated, weight-only)`` Linears of the family's hosted file as ``(fqn, module)``."""
     from torch import nn
 
     from .diffusion_convrot import DEFAULT_CONVROT_GROUPSIZE, is_rotated_linear
@@ -105,8 +94,7 @@ def _host_has_room(modules: list, *, copies: int) -> bool:
 
 
 def _rotate_weight_(weight: Any, group: int, work: Any) -> None:
-    """Codes and scale of ``W @ blockdiag(H).T`` from the stored int8 rows, slice by slice in float32. Into new tensors
-    (one weight of extra memory): a failure leaves this weight as published, and a host tensor can be the file itself."""
+    """New tensors, not in place: a host tensor may be the file's own mapping."""
     import torch
 
     from .diffusion_convrot import quantize_convrot_int8_weight
@@ -135,8 +123,7 @@ def rotate_hosted_int8(
     host_copy_follows: bool = False,
     logger: Any = None,
 ) -> int:
-    """Rotated Linears of a plain hosted int8 build, 0 when it stays as published. Call after ``load_state_dict`` and
-    before the small-M padding. Each layer is valid either way, so a failure part way keeps the rest as published."""
+    """Rotated Linear count (0: the file stays as published). Call after ``load_state_dict``, before small-M padding."""
     import torch
 
     from .diffusion_convrot import (
@@ -169,7 +156,7 @@ def rotate_hosted_int8(
         for fqn, module in rotated:
             try:
                 _rotate_weight_(module.weight, group, work)
-            except Exception as exc:  # noqa: BLE001 - out of memory: the file as published still renders
+            except Exception as exc:  # noqa: BLE001 - a failure leaves that weight as published
                 if logger is not None:
                     logger.warning(
                         "diffusion.convrot: stopped rotating the hosted int8 weights of %s at %s (%d of %d done): %s",
