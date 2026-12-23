@@ -1969,9 +1969,9 @@ _MOE_GRAPHS_4BIT = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE_4BIT", "1").stri
 # Diagnosis only: graph the no-grad pass too.
 _MOE_NO_GRAD_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE_NO_GRAD", "0").strip() == "1"
 _MOE_GRAPHS_MIN_TORCH = "2.13"
-_MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
+_MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (8, 6), (8, 9), (12, 0))
 # NF4 experts: measured exact and faster (or equal, where auto mode declines) on these.
-_MOE_4BIT_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
+_MOE_4BIT_PROVEN_CAPS = ((8, 0), (8, 6), (8, 9), (12, 0))
 _MOE_TRITON_KINDS = ("lora", "many", "mid", "few")
 
 
