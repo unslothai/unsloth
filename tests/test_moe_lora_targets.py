@@ -897,3 +897,60 @@ def test_text_core_probe_keeps_the_wrapper_prefix(target_modules):
         "mlp.experts.gate_up_proj",
         "mlp.experts.down_proj",
     ]
+
+
+def _get_peft_model(model, target_modules, monkeypatch):
+    from transformers.trainer import Trainer
+    from unsloth.models.vision import FastBaseModel
+
+    # from_pretrained patches the trainer, get_peft_model checks that it did.
+    def _fast_inner_training_loop(self):
+        raise NotImplementedError
+
+    monkeypatch.setattr(Trainer, "_inner_training_loop", _fast_inner_training_loop)
+    model.max_seq_length = 32
+    return FastBaseModel.get_peft_model(
+        model, r = 2, target_modules = target_modules, use_gradient_checkpointing = False
+    )
+
+
+_TINY = dict(
+    vocab_size = 128,
+    hidden_size = 32,
+    moe_intermediate_size = 16,
+    num_hidden_layers = 2,
+    num_attention_heads = 4,
+    num_key_value_heads = 2,
+    head_dim = 8,
+    num_experts = 4,
+)
+
+
+@pytest.mark.parametrize("target_modules", (None, "all-linear"))
+def test_default_targets_train_every_expert_stack(target_modules, monkeypatch):
+    """Zaya's only gate/up/down_proj Linear is the router's down_proj, so the default LoRA left gate_up_proj frozen."""
+    transformers = pytest.importorskip("transformers")
+    if not hasattr(transformers, "ZayaForCausalLM"):
+        pytest.skip(reason = "Zaya needs a newer transformers than the oldest one supported")
+    model = transformers.ZayaForCausalLM(transformers.ZayaConfig(router_hidden_size = 8, **_TINY))
+    model = _get_peft_model(model, target_modules, monkeypatch)
+    wrapped = {
+        module.parameter_name for module in model.modules() if hasattr(module, "parameter_name")
+    }
+    assert wrapped == {"gate_up_proj", "down_proj"}
+
+
+@pytest.mark.parametrize("target_modules", (None, "all-linear"))
+def test_default_targets_warn_only_when_the_experts_stay_frozen(target_modules, monkeypatch):
+    """transformers 4.x has one Linear per expert, which the default regex skips: that must not go unreported."""
+    from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
+    from unsloth.models import _utils
+
+    records = []
+    monkeypatch.setattr(_utils.logger, "warning", lambda message, *a, **k: records.append(message))
+    model = Qwen3MoeForCausalLM(Qwen3MoeConfig(intermediate_size = 32, **_TINY))
+    model = _get_peft_model(model, target_modules, monkeypatch)
+    trained = any(
+        "experts" in name for name, param in model.named_parameters() if param.requires_grad
+    )
+    assert any("will NOT be trained" in message for message in records) is not trained
