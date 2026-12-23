@@ -184,6 +184,7 @@ def test_padded_tail_segment_counts_toward_the_bound(monkeypatch, backend):
     monkeypatch.setattr(ad, "build_xformers_block_causal_mask", lambda *a, **k: object())
     monkeypatch.setattr(ad, "build_sdpa_packed_attention_mask", lambda *a, **k: None)
     monkeypatch.setattr(ad, "_VARLEN_INT32_GUARD_DISABLED", False)
+    monkeypatch.setattr(ad, "_VARLEN_INT32_SPLIT_DISABLED", True)
     monkeypatch.setattr(ad, "HAS_FLASH_ATTENTION", True)
     ad._VARLEN_INT32_WARNED[0] = False
 
@@ -193,7 +194,7 @@ def test_padded_tail_segment_counts_toward_the_bound(monkeypatch, backend):
         torch.arange(n_docs + 1, dtype = torch.int32),
         1,
     )
-    q = torch.zeros((1, 16, total, 128), requires_grad = True)
+    q = torch.zeros((1, 16, total, 128), dtype = torch.bfloat16, requires_grad = True)
     config = ad.AttentionConfig(backend = backend, n_kv_heads = 16, n_groups = 1)
     ad.run_attention(config = config, context = context, Q = q, K = q, V = q)
     # Per segment SDPA (#12740): 8127 one-token docs and padded tail, two calls, never varlen.
@@ -238,9 +239,10 @@ def test_gradient_checkpointing_picks_the_same_backend_in_both_passes(monkeypatc
             monkeypatch.setattr(ad, "build_xformers_block_causal_mask", lambda *a, **k: object())
             monkeypatch.setattr(ad, "build_sdpa_packed_attention_mask", lambda *a, **k: None)
             monkeypatch.setattr(ad, "_VARLEN_INT32_GUARD_DISABLED", False)
+            monkeypatch.setattr(ad, "_VARLEN_INT32_SPLIT_DISABLED", True)
             monkeypatch.setattr(ad, "HAS_FLASH_ATTENTION", True)
             ad._VARLEN_INT32_WARNED[0] = False
-            q = torch.zeros((1, 16, 4, 128))
+            q = torch.zeros((1, 16, 4, 128), dtype = torch.bfloat16)
             ctx = _context(20000, 4, requires_grad = True)
             ad.run_attention(
                 config = ad.AttentionConfig(backend = backend, n_kv_heads = 16, n_groups = 1),
