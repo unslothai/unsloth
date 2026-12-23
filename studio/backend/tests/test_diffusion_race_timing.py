@@ -202,7 +202,7 @@ def test_noise_never_stores_a_wrong_pick(monkeypatch, seed):
         (_fixed((1.6217, 0.7575, 0.1723, 0.1407)), 150.0),
         (_fixed(REAL[1]), 500.0),
         (_waking(WRONG[10], 330), 500.0),
-        (_fixed(WRONG[10]), 1200.0),
+        (_fixed(WRONG[10]), 1300.0),
     ],
     ids = ["int8 wins", "int8 loses", "idle clocks", "disturbed"],
 )
@@ -401,3 +401,32 @@ def test_the_stores_follow_the_shared_timer():
     from core.inference import diffusion_vae_winograd as wino
     for module in (I.PERSIST_SOURCES, fold._SOURCES, wino._SOURCES):
         assert "diffusion_race_timing.py" in module
+
+
+@pytest.mark.parametrize("every_call", [False, True], ids = ["compile", "stalls"])
+@pytest.mark.parametrize("host_ms", [300.0, 450.0, 600.0])
+def test_host_time_inside_a_sample_does_not_count_as_work(monkeypatch, disk, host_ms, every_call):
+    """A first call that compiles, or a stall in every fifth call: the card idles at low clocks meanwhile."""
+    seen, busy = {}, [0.0]
+
+    def cost(name, tokens, now):
+        seen[name, tokens] = seen.get((name, tokens), 0) + 1
+        first = seen[name, tokens] == 1
+        host = host_ms if first or (every_call and card.calls % 5 == 0) else 0.0
+        ms = (
+            (3.0 if name == "int8" else 2.0)
+            if busy[0] < 330.0
+            else (1.0 if name == "int8" else 2.0)
+        )
+        busy[0] += ms
+        return host + ms
+
+    card = Card(monkeypatch, cost)
+    attention = lambda q, k, v: card.run("incumbent", q)  # noqa: E731
+    won = D._race_wins(*KEY, attention, NAME, 16384)
+    calls = card.calls
+    disk()
+    again = D._race_wins(*KEY, attention, NAME, 16384)
+    assert won or card.calls > calls, "a loss at low clocks was stored"
+    if not every_call:
+        assert won and again

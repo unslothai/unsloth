@@ -13,7 +13,7 @@ import math
 import time
 from typing import Any, Callable
 
-# work without a longer break than GAP_S after which every clock is up; a loss timed earlier does not count
+# the card's own work, without a longer break than GAP_S, after which every clock is up; a loss timed earlier does not count
 AWAKE_S = 0.4
 GAP_S = 0.5
 # work before the first timed call of a race that ``settle`` may repeat
@@ -30,7 +30,7 @@ STEADY = 1.15
 MIN_SAMPLE_MS = 0.5
 MAX_REPS = 8
 
-# card -> (start, end) of its unbroken timed work, in perf_counter seconds
+# card -> (seconds of work since its last long break, perf_counter at the end of that work)
 _WORK: dict = {}
 
 
@@ -68,29 +68,35 @@ def time_arms(
     import torch
 
     card = _card()
+    best: dict = {}
 
     def awake() -> float:
-        start, end = _WORK[card]
-        return end - start
+        return _WORK[card][0]
 
-    def once(fn: Callable, calls: int) -> float:
+    def once(name: str, calls: int) -> float:
         check()
-        now = time.perf_counter()
-        start, end = _WORK.get(card, (now, now))
-        if not 0.0 <= now - end <= GAP_S:
-            start = now
+        begin = time.perf_counter()
         a, b = torch.cuda.Event(enable_timing = True), torch.cuda.Event(enable_timing = True)
         a.record(stream) if stream is not None else a.record()
         for _ in range(calls):
-            fn()
+            fns[name]()
         b.record(stream) if stream is not None else b.record()
         b.synchronize()
-        _WORK[card] = (start, time.perf_counter())
-        return a.elapsed_time(b) / calls
+        end = time.perf_counter()
+        ms = a.elapsed_time(b) / calls
+        # a first call may compile on the host, and a stalled host leaves the card idle: neither is work
+        best[name], worked = min(ms, best.get(name, ms)), 0.0
+        if passes:
+            worked = min(end - begin, 2.0 * calls * best[name] / 1000.0)
+        before, last = _WORK.get(card, (0.0, begin))
+        if not 0.0 <= begin - last <= GAP_S or end - begin - worked > GAP_S:
+            before = 0.0
+        _WORK[card] = (before + worked, end)
+        return ms
 
     passes, limit = 0, time.perf_counter() + LIMIT_S
     while passes < 2 or (awake() < burst_s and time.perf_counter() < limit):
-        now = {name: once(fn, 1) for name, fn in fns.items()}
+        now = {name: once(name, 1) for name in fns}
         passes += 1
     waited = awake() >= burst_s
     calls = {
@@ -102,7 +108,7 @@ def time_arms(
     for r in range(rounds):
         half = halves[2 * r // rounds]
         for name in names if r % 2 == 0 else names[::-1]:
-            half[name] = min(half.get(name, math.inf), once(fns[name], calls[name]))
+            half[name] = min(half.get(name, math.inf), once(name, calls[name]))
     out = Times({name: min(halves[0][name], halves[1][name]) for name in names})
     out.steady, out.awake_s = waited and _agree(*halves), awake()
     return out
