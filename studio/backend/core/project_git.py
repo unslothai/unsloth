@@ -15,6 +15,7 @@ import time
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from typing import Iterable, Optional
+from urllib.parse import unquote
 
 from core import project_files
 from core.project_files import ProjectPathError, _hidden_name, _worktree_args, relative_parts
@@ -448,7 +449,7 @@ def _has_links(repo: Repo) -> bool:
                         continue
                     if entry.is_symlink():
                         return True
-                    if entry.is_dir() and entry.name != "objects":
+                    if entry.is_dir() and (folder != top or entry.name != "objects"):
                         pending.append(entry.path)
     return False
 
@@ -605,9 +606,12 @@ def _checkout_ready(repo: Repo) -> None:
 
 def _shown_url(url: str) -> str:
     if "://" in url:
-        url = url.split("://", 1)[1]
-        host, slash, path = url.partition("/")
-        url = host.rpartition("@")[2] + slash + path
+        scheme, url = url.split("://", 1)
+        # Git decodes an ssh URL and ends its host at "/"; curl also ends one at "?" or "#".
+        web = scheme.lower() in ("http", "https")
+        url = url if web else unquote(url)
+        host = re.match(r"[^/?#]*" if web else r"[^/]*", url)[0]
+        url = host.rpartition("@")[2] + url[len(host) :]
     elif re.match(r"[^/\\]+:", url) and not re.match(r"[A-Za-z]:[\\/]", url):
         host, _, path = url.partition(":")
         url = f"{host.rpartition('@')[2]}/{path.lstrip('/')}"
@@ -1261,7 +1265,13 @@ def branches(root: str, query: str = "") -> dict:
     have = {entry["name"] for entry in local}
     found = [*local, *(entry for entry in remote if entry["name"].partition("/")[2] not in have)]
     found = [entry for entry in found if wanted in entry["name"].casefold()]
-    found.sort(key = lambda entry: not entry["current"])
+
+    def rank(entry: dict) -> tuple:
+        name = entry["name"].casefold()
+        short = name.partition("/")[2] if "remote" in entry else name
+        return wanted not in (name, short), not entry["current"]
+
+    found.sort(key = rank)
     return {"branches": found[:BRANCHES_MAX], "truncated": len(found) > BRANCHES_MAX}
 
 
@@ -1466,6 +1476,15 @@ def _avatar(email: str) -> Optional[str]:
     return f"https://github.com/{found[2]}.png?size=48"
 
 
+def _born(root: str) -> bool:
+    try:
+        return bool(_read(root, "rev-parse", "--verify", "-q", "HEAD"))
+    except GitRefused as exc:
+        if exc.code != "changed":
+            raise
+        return False
+
+
 def log(
     root: str,
     skip: int = 0,
@@ -1474,7 +1493,10 @@ def log(
     every: bool = False,
 ) -> dict:
     labels, targets = _refs(root)
-    tips = ["HEAD", *(["--branches", "--remotes"] if every else [])]
+    born = _born(root)
+    if not born and not (every and targets):
+        return {"commits": [], "more": False, "total": 0, "github": _github(root), "compared": None}
+    tips = [*(["HEAD"] if born else []), *(["--branches", "--remotes"] if every else [])]
     fields = "%H%n%P%n%at%n%an%n%ae%n%s"
     query = query.strip().casefold()
     page = (
@@ -1527,7 +1549,7 @@ def log(
         "more": len(commits) > limit,
         "total": total,
         "github": github,
-        "compared": None if skip else _compared(root, targets),
+        "compared": _compared(root, targets) if born and not skip else None,
     }
 
 

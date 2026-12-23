@@ -493,7 +493,7 @@ export function GitDock({
           <span
             data-push-url=""
             title={state.remoteUrl ?? undefined}
-            className="min-w-0 flex-1 truncate text-end text-xs"
+            className="ms-auto max-w-[60%] shrink-0 truncate text-end text-xs"
           >
             {["push", "publish"].includes(syncStep(state) ?? "")
               ? state.remoteUrl

@@ -15,7 +15,7 @@ import {
 import { useBrowserStore } from "@/features/browser";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { getGitState, gitUndoCommit } from "../api/project-git-api";
 import { gitErrorText } from "../lib/git-actions";
@@ -43,7 +43,8 @@ export function useGitState(
   refresh: string,
 ): GitRead {
   const [read, setRead] = useState<GitRead & { of: string }>();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh only asks again
+  const [polls, setPolls] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh and polls only ask again
   useEffect(() => {
     if (!projectId) return;
     const controller = new AbortController();
@@ -52,12 +53,18 @@ export function useGitState(
       () => undefined,
     );
     return () => controller.abort();
-  }, [projectId, refresh]);
+  }, [projectId, refresh, polls]);
   const found = read && read.of === projectId ? read : NOTHING;
   const waiting = useReplyElsewhere(found.state?.replying);
+  const waited = useRef(false);
   useEffect(() => {
+    if (waited.current && !waiting) rereadProject();
+    waited.current = waiting;
     if (!waiting) return;
-    const timer = setInterval(rereadProject, REPLY_POLL_MS);
+    const timer = setInterval(
+      () => setPolls((count) => count + 1),
+      REPLY_POLL_MS,
+    );
     return () => clearInterval(timer);
   }, [waiting]);
   return found;

@@ -273,6 +273,14 @@ def test_settings_that_run_a_program_or_reroute_the_network_are_refused(repo, re
     for url in ("https://me:pw@one.test/o/r.git", "git@two.test:o/r.git", "ssh://git@x.test/o/r"):
         repo.git("config", "--add", "remote.origin.pushurl", url)
     assert repo.state["remoteUrl"] == "one.test/o/r, two.test/o/r, x.test/o/r"
+    for url, host in (
+        ("https://evil.test?@github.com/o/r", "evil.test?@github.com/o/r"),
+        ("https://evil.test#@github.com/o/r", "evil.test#@github.com/o/r"),
+        ("ssh://evil.test%2Fx@github.com/o/r", "evil.test/x@github.com/o/r"),
+        ("ssh://github.com?x@evil.test/o/r", "evil.test/o/r"),
+    ):
+        repo.git("config", "--replace-all", "remote.origin.pushurl", url)
+        assert repo.state["remoteUrl"] == host
     assert project_git._redact("fatal: https://me:s@h/x denied") == "fatal: https://h/x denied"
 
 
@@ -322,6 +330,12 @@ def test_a_repository_that_points_elsewhere_is_refused(repo):
     note.symlink_to(other.root / "mine")
     refused("unsupported", repo.commit)
     note.unlink()
+    repo.switch("objects/x", create = True)
+    history = repo.root / ".git/logs/refs/heads/objects/x"
+    history.unlink()
+    history.symlink_to(other.root / "mine")
+    refused("unsupported", repo.commit)
+    assert other.read("mine") == ["mine"]
     repo.write({".git/commondir": other.path})
     refused("unsupported", open_repo, repo.path)
 
@@ -632,6 +646,17 @@ def test_branches_are_listed_made_and_switched(repo, remote):
     assert repo.read("config.json") == ["mine"]
 
 
+def test_a_branch_named_in_full_is_listed_first(repo, remote, monkeypatch):
+    monkeypatch.setattr(project_git, "BRANCHES_MAX", 2)
+    repo.git("push", "-q", "origin", "main:refs/heads/far")
+    for name in ("release", "far-1", "far-2", "release-1", "release-2"):
+        repo.git("branch", name)
+    repo.switch("release-3", create = True)
+    repo.save("Newer")
+    for query, first in (("Release", "release"), ("far", "origin/far"), ("", "release-3")):
+        assert project_git.branches(repo.path, query)["branches"][0]["name"] == first
+
+
 def test_commits_on_no_branch_are_not_left_behind(repo):
     folder = repo.at(repo.add_worktree("topic")["path"])
     for checkout in (repo, folder):
@@ -660,6 +685,17 @@ def test_one_commit_and_its_changes(repo):
     with pytest.raises(ProjectPathError):
         diff(repo.head, ".ssh/id")
     refused("changed", changes, "f" * 40)
+
+
+def test_history_before_the_first_commit_is_empty(repo):
+    for every in (False, True):
+        fresh = repo.beside(f"fresh-{every}")
+        repo.git("init", "-q", fresh.path)
+        found = project_git.log(fresh.path, every = every)
+        assert (found["commits"], found["total"], found["more"]) == ([], 0, False)
+    repo.git("switch", "-q", "--orphan", "blank")
+    assert project_git.log(repo.path)["commits"] == []
+    assert project_git.log(repo.path, every = True)["total"] == 1
 
 
 def test_history_labels_searches_and_pages(repo, clone, monkeypatch):
