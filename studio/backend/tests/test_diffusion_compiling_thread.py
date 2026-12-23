@@ -182,7 +182,7 @@ def test_a_flag_per_thread_is_trusted_beside_another_threads_compile(monkeypatch
     thread compiled, because it still took the flag for the process-wide one."""
     from core.inference import diffusion_compiling as dc
 
-    if not dc._STATE["per_thread"]:
+    if hasattr(torch.compiler, "_is_compiling_flag"):
         pytest.skip("the process-wide flag cannot say whose session is open")
     with torch.compiler._session_flags(torch.compiler._IS_COMPILING):
         assert dc.is_compiling()
