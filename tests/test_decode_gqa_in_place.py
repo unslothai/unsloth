@@ -256,7 +256,8 @@ def test_gemma2_decode_norm_scratch_only_on_layer_devices(monkeypatch):
     monkeypatch.setattr(g2, "HAS_FLASH_ATTENTION_SOFTCAPPING", False)
     monkeypatch.setattr(g2, "Gemma2Attention_fast_forward_inference", attention)
     monkeypatch.setattr(g2, "fast_rms_layernorm_inference_gemma", lambda ln, x, w: x)
-    monkeypatch.setattr(g2, "per_layer_device", lambda layer: (torch.device("cpu"), 0))
+    for module in (g2, llama):
+        monkeypatch.setattr(module, "per_layer_device", lambda layer: (torch.device("cpu"), 0))
     hidden = 8
     layer = types.SimpleNamespace(
         input_layernorm = types.SimpleNamespace(weight = torch.ones(hidden)), self_attn = None
