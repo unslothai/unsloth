@@ -40,6 +40,7 @@ from loggers import get_logger
 
 from . import diffusion_minimax_h3_image_batch as h3_batch
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .stop_pacing import image_stop_enabled, stop_before_calls
 
 logger = get_logger(__name__)
 
@@ -1719,6 +1720,8 @@ class H3ImagePlan:
     block_gb: Optional[float] = None
     layout: Optional[str] = None
     canvas: Optional[tuple] = None
+    # second card's ordinal when the mapped encoder lives there between prompts (diffusion_minimax_h3_image_cards)
+    te_card: Optional[int] = None
 
     def as_dict(self) -> dict:
         return {
@@ -1738,6 +1741,7 @@ class H3ImagePlan:
             "te_resident_layers": self.te_resident_layers,
             "te_kept_on_host": self.te_kept_on_host,
             "te_mapped": self.te_mapped,
+            **({} if self.te_card is None else {"te_card": self.te_card}),
             "reasons": list(self.reasons),
         }
 
@@ -2090,6 +2094,7 @@ def plan_placement(
     steps: int = H3_IMAGE_STEPS,
     park: Optional[bool] = None,
     te_mapped: bool = False,
+    te_card_gb: Optional[float] = None,
 ) -> H3ImagePlan:
     """Pure: VRAM and host budgets (GB, None = unknown/CPU) -> placement, best first:
 
@@ -2108,7 +2113,10 @@ def plan_placement(
     blocks stay. The least parked layout that fits is taken (an 8 GB card parks everything), and a more parked one
     where the card's measured link (``h2d_gib_s``) and block rate (``block_tops``) price it ``PARK_MIN_SAVING``
     faster (a slow link); ``park`` forces all or none. A card where no layout fits is refused here with what it
-    would need."""
+    would need.
+
+    ``te_card_gb``: room for the encoder on a second card. It takes no room on this one then, and
+    ``te_resident_layers`` counts the layers that second card keeps."""
     reasons = []
     act = activation_gb(width, height, references)
     margin = 1.5
@@ -2128,20 +2136,31 @@ def plan_placement(
     layer_gb = max(te_gb - TE_TOP_GB, 0.1) / max(1, te_layers)
     block_gb = max(dit_gb - DIT_TOP_GB, 0.1) / max(1, num_blocks)
     inflight = max(1, int(inflight))
+    beside = te_card_gb is not None
+    te_top, te_vision = (0.0, 0.0) if beside else (TE_TOP_GB, TE_VISION_GB)
+    te_window = 0.0 if beside else layer_gb
+    card_layers = 0
+    if beside:
+        from .diffusion_minimax_h3_image_cards import CARD_WORKING_GB
+
+        room = float(te_card_gb) - CARD_WORKING_GB - TE_TOP_GB
+        card_layers = te_layers
+        if room < layer_gb * te_layers:
+            card_layers = max(0, int(room / layer_gb) - inflight)
     if forced in PLACEMENTS:
         choice = forced
         reasons.append(f"placement forced to {forced} by {PLACEMENT_ENV}")
-    elif dit_gb + te_gb + vae_gb + act + margin <= vram_gb:
+    elif not beside and dit_gb + te_gb + vae_gb + act + margin <= vram_gb:
         choice = PLACE_RESIDENT
         reasons.append(
             f"DiT + encoder + VAE ({dit_gb + te_gb + vae_gb:.1f} GB) fit {vram_gb:.1f} GB"
         )
-    elif dit_gb + vae_gb + act + margin + TE_TOP_GB + layer_gb * inflight <= vram_gb:
+    elif dit_gb + vae_gb + act + margin + te_top + te_window * inflight <= vram_gb:
         choice = PLACE_DIT_RESIDENT
         reasons.append(
             f"DiT + VAE ({dit_gb + vae_gb:.1f} GB) stay on {vram_gb:.1f} GB; the encoder streams"
         )
-    elif max(dit_gb, te_gb) + vae_gb + act + margin <= vram_gb:
+    elif not beside and max(dit_gb, te_gb) + vae_gb + act + margin <= vram_gb:
         choice = PLACE_SEQUENTIAL
         reasons.append(
             f"one component at a time: largest {max(dit_gb, te_gb):.1f} GB + working set fits {vram_gb:.1f} GB"
@@ -2152,7 +2171,9 @@ def plan_placement(
     plan.placement = choice
     if choice == PLACE_DIT_RESIDENT:
         spare = vram_gb - dit_gb - vae_gb - act - margin - TE_TOP_GB - layer_gb * inflight
-        plan.te_resident_layers = max(0, min(te_layers, int(spare / layer_gb)))
+        plan.te_resident_layers = (
+            card_layers if beside else max(0, min(te_layers, int(spare / layer_gb)))
+        )
         reasons.append(f"{plan.te_resident_layers}/{te_layers} encoder layers stay on the device")
     elif choice == PLACE_STREAM:
         measured = measured_working_set_enabled()
@@ -2162,11 +2183,11 @@ def plan_placement(
                 return act + margin
             return stream_working_gb(layout, width, height, references, vram_gb)
 
-        spare = vram_gb - _working(LAYOUT_TODAY) - vae_gb - DIT_TOP_GB - TE_TOP_GB - block_gb
-        spare -= (inflight - 1) * max(block_gb, layer_gb)
+        spare = vram_gb - _working(LAYOUT_TODAY) - vae_gb - DIT_TOP_GB - te_top - block_gb
+        spare -= (inflight - 1) * max(block_gb, te_window)
         # Parked: each phase brings its pieces in, so the peak is the largest phase.
         step_top = DIT_TOP_GB - DIT_REFINER_GB
-        phases = [inflight * block_gb, inflight * layer_gb + TE_VISION_GB, DIT_REFINER_GB]
+        phases = [inflight * block_gb, inflight * te_window + te_vision, DIT_REFINER_GB]
         parked_spare = vram_gb - _working(LAYOUT_PARKED) - step_top - vae_gb - max(phases)
         vae_spare = vram_gb - _working(LAYOUT_PARKED_VAE) - step_top - max(phases + [vae_gb])
 
@@ -2230,10 +2251,15 @@ def plan_placement(
         plan.parked = parked
         plan.h2d_gib_s = h2d_gib_s
         plan.dit_resident_blocks = kept_blocks
-        # The resident blocks hold their room through the encode, so every encoder layer streams.
-        plan.te_resident_layers = 0
+        # The resident blocks hold their room through the encode, so every encoder layer streams (one card).
+        plan.te_resident_layers = card_layers
         reasons.append(
-            f"{plan.dit_resident_blocks}/{num_blocks} DiT blocks stay on the device; encoder streams"
+            f"{plan.dit_resident_blocks}/{num_blocks} DiT blocks stay on the device; "
+            + (
+                f"{card_layers}/{te_layers} encoder layers stay on the second card"
+                if beside
+                else "encoder streams"
+            )
         )
         reasons.append(why)
     if host_gb is not None:
@@ -2248,7 +2274,8 @@ def plan_placement(
         }[choice]
         need = dit_host + te_gb + 4.0
         plan.host_need_gb = need
-        plan.te_kept_on_host = host_gb >= need
+        # a second card's encoder always takes the deferred path: the eager one places it on this card
+        plan.te_kept_on_host = not beside and host_gb >= need
         plan.te_mapped = bool(te_mapped and not plan.te_kept_on_host)
         te_host = plan_te_host_gb(plan)
         if plan.te_mapped:
@@ -2267,12 +2294,12 @@ def plan_placement(
                 f"({choice} placement: {dit_host:.1f} GB of DiT blocks on the host plus {held}), and "
                 f"{host_gb:.1f} GB is available. Close other applications or use a machine with more memory."
             )
-        if plan.te_mapped:
+        if plan.te_mapped and not beside:
             reasons.append(
                 f"host {host_gb:.1f} GB < {need:.1f} GB for the host-side DiT + encoder: the int8 encoder streams "
                 f"from its file mapping each prompt ({te_host:.1f} GB of it counted, its layers are page cache)"
             )
-        elif not plan.te_kept_on_host:
+        elif not plan.te_kept_on_host and not beside:
             reasons.append(
                 f"host {host_gb:.1f} GB < {need:.1f} GB for the host-side DiT + encoder: the encoder loads per prompt"
             )
@@ -2314,8 +2341,9 @@ _TE_STOP: contextvars.ContextVar[Any] = contextvars.ContextVar("h3_image_te_stop
 
 @contextlib.contextmanager
 def deferred_te_stop_scope(cancel: Any):
-    """Binds this render's Stop for the deferred encoder; reset on exit, as a later render can reuse the thread."""
-    token = _TE_STOP.set(None if _env_off("UNSLOTH_H3_IMAGE_TE_STOP") else cancel)
+    """Reset on exit, so this render's Stop does not linger on a reused thread."""
+    off = _env_off("UNSLOTH_H3_IMAGE_TE_STOP") or not image_stop_enabled()
+    token = _TE_STOP.set(None if off else cancel)
     try:
         yield
     finally:
@@ -2329,6 +2357,12 @@ def _check_te_stop() -> None:
         raise RuntimeError(DIFFUSION_CANCELLED_MSG)
 
 
+def _te_stop_calls(*modules: Any) -> Any:
+    if _TE_STOP.get() is None:
+        return contextlib.nullcontext()
+    return stop_before_calls(modules, _check_te_stop)
+
+
 class ModuleListStreamer:
     """Pageable streamer: tensors keep identity unless tied, unwrappable or non-strided (clears keeps_parameters)."""
 
@@ -2339,6 +2373,7 @@ class ModuleListStreamer:
         self.handles = []
         self.streamed = 0
         self.keeps_parameters = True
+        self.stager: Optional[StagedUploads] = None
         self._host: dict = {}
         self._blocks: dict = {}
         self.left_gemm = 0
@@ -2394,7 +2429,9 @@ class ModuleListStreamer:
                     owner._buffers[name] = moved
                 continue
             # copied on the current stream, which the block's compute follows: no event to wait on
-            moved = _to_device(host, self.device)
+            moved = self.stager.copy(host) if self.stager is not None else None
+            if moved is None:
+                moved = _to_device(host, self.device)
             if not _point(tensor, moved):
                 self._to_legacy(owner, kind, name, moved)
 
@@ -2449,6 +2486,7 @@ class ModuleListStreamer:
         for handle in self.handles:
             handle.remove()
         self.handles = []
+        self.stager = None
         # a forward that raised skipped its post-hook: its block may still read device copies
         for entries in self._host.values():
             for owner, kind, name, tensor, host in entries:
@@ -2456,6 +2494,53 @@ class ModuleListStreamer:
                     (owner._parameters if kind == "p" else owner._buffers)[name] = tensor
                 elif not _point_back(tensor, host):
                     self._to_legacy(owner, kind, name, host, rehome = True)
+
+
+def _pinned_bytes(size: int) -> Any:
+    import torch
+    return torch.empty(size, dtype = torch.uint8, pin_memory = True)
+
+
+class StagedUploads:
+    """Host tensors to the device through one reused pinned buffer."""
+
+    def __init__(self, device: Any) -> None:
+        self.device = device
+        self.refused = False
+        self._buffer: Any = None
+
+    def copy(self, host: Any) -> Any:
+        """``host`` on the device, or None for the direct copy."""
+        import torch
+
+        size = host.numel() * host.element_size()
+        if (
+            self.refused
+            or type(host) is not torch.Tensor
+            or size < 1 << 16
+            or not host.is_contiguous()
+        ):
+            return None
+        try:
+            if self._buffer is None or self._buffer.numel() < size:
+                self._buffer = None
+                self._buffer = _pinned_bytes(size)
+        except RuntimeError as exc:
+            logger.warning("diffusion.minimax_h3_image: encoder uploads stay direct: %s", exc)
+            self.refused = True
+            return None
+        staged = self._buffer[:size].view(host.dtype).view(host.shape)
+        staged.copy_(host)
+        # blocking: the next tensor reuses the buffer
+        return staged.to(self.device, copy = True)
+
+    def move(self, module: Any) -> None:
+        """What ``copy`` takes of ``module``; a ``module.to`` after it moves the rest."""
+        for tensor in (*module.parameters(), *module.buffers()):
+            if tensor.device.type == "cpu":
+                moved = self.copy(tensor.data)
+                if moved is not None:
+                    tensor.data = moved
 
 
 def _host_snapshot(tensor: Any) -> Any:
@@ -2887,6 +2972,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         self._unsloth_h3_plan: Optional[H3ImagePlan] = None
         self._unsloth_h3_device: Any = None
         self._unsloth_h3_te_loader: Optional[Callable[[], Any]] = None
+        # the encoder a second card keeps between prompts, and its host copies in the making
+        self._unsloth_h3_te_kept: Any = None
+        self._unsloth_h3_te_fill: Any = None
         self._unsloth_h3_streamers: list = []
         self._unsloth_h3_enter_depth: dict[str, int] = {}
         self._unsloth_h3_last_stats: dict = {}
@@ -2905,6 +2993,15 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             return self._execution_device
         except Exception:  # noqa: BLE001 - no registered module on a device
             return torch.device("cpu")
+
+    def _encoder_card(self) -> Any:
+        """The second card the text encoder lives on, or None."""
+        ordinal = getattr(self._unsloth_h3_plan, "te_card", None)
+        if ordinal is None:
+            return None
+        import torch
+
+        return torch.device("cuda", int(ordinal))
 
     def _placement(self) -> str:
         plan = self._unsloth_h3_plan
@@ -3041,7 +3138,12 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         """Put component ``name`` where its phase runs; returns it."""
         module = getattr(self, name, None)
         if module is None and name == "text_encoder" and self._unsloth_h3_te_loader is not None:
-            module = self._unsloth_h3_te_loader()
+            fill = self._unsloth_h3_te_fill
+            if fill is not None and not fill.wait():
+                self._drop_text_encoder()
+            module = self._unsloth_h3_te_kept
+            if module is None:
+                module = self._unsloth_h3_te_loader()
             self.text_encoder = module
         if module is None:
             return None
@@ -3082,20 +3184,76 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if parked is not None:
             parked.leave()
         if name == "text_encoder" and self._unsloth_h3_te_loader is not None:
-            self.text_encoder = None
-            for streamer in list(self._unsloth_h3_streamers):
-                if getattr(streamer, "_unsloth_role", None) == "text_encoder":
-                    streamer.remove()
-                    streamer._host.clear()
-                    self._unsloth_h3_streamers.remove(streamer)
-            free_module_storage(module)
+            if self._encoder_card() is not None:
+                # stays on the second card for the next prompt; off the pipe, as the prompt cache keys on the encoder
+                self._unsloth_h3_te_kept, self.text_encoder = module, None
+                return
             del module
-            gc.collect()
-            _empty_cache()
+            self._drop_text_encoder()
+
+    def _drop_text_encoder(self) -> None:
+        fill, self._unsloth_h3_te_fill = self._unsloth_h3_te_fill, None
+        if fill is not None:
+            fill.close()
+        module = self.text_encoder if self.text_encoder is not None else self._unsloth_h3_te_kept
+        self.text_encoder = self._unsloth_h3_te_kept = None
+        for streamer in list(self._unsloth_h3_streamers):
+            if getattr(streamer, "_unsloth_role", None) == "text_encoder":
+                streamer.remove()
+                streamer._host.clear()
+                self._unsloth_h3_streamers.remove(streamer)
+        if module is not None:
+            free_module_storage(module)
+        del module
+        gc.collect()
+        _empty_cache()
+
+    def _encoder_card_oom(self) -> bool:
+        """An encode ran out of memory on the second card: keep fewer layers there, or go back to one card. False when
+        the first card cannot make room either."""
+        plan = self._unsloth_h3_plan
+        from . import diffusion_minimax_h3_image_cards as cards
+
+        self._drop_text_encoder()
+        keep = int(plan.te_resident_layers or 0) - cards.OOM_STEP_LAYERS
+        if keep >= cards.MIN_CARD_LAYERS:
+            plan.te_resident_layers = keep
+            logger.warning(
+                "diffusion.minimax_h3_image: the prompt encode ran out of memory on cuda:%s: %d layers stay there now",
+                plan.te_card,
+                keep,
+            )
+            return True
+        return self._leave_encoder_card("the second card ran out of memory")
+
+    def _leave_encoder_card(self, why: str) -> bool:
+        """Back to the one-card encoder: the DiT blocks that took its room on the first card stream again."""
+        plan = self._unsloth_h3_plan
+        self._drop_text_encoder()
+        blocks = 0
+        if plan.placement == PLACE_STREAM and plan.block_gb:
+            layer = max(plan.te_gb - TE_TOP_GB, 0.1) / 50
+            room = TE_TOP_GB + stream_inflight() * layer
+            blocks = int(math.ceil(room / plan.block_gb))
+        elif plan.placement == PLACE_DIT_RESIDENT:
+            return False
+        keep = max(0, int(plan.dit_resident_blocks or 0) - blocks)
+        if blocks and keep < int(plan.dit_resident_blocks or 0):
+            if not demote_dit_blocks(self, keep, why):
+                return False
+        plan.te_card = None
+        plan.te_resident_layers = 0
+        from .diffusion_minimax_h3_image_cards import forget
+
+        forget(self)
+        logger.warning("diffusion.minimax_h3_image: text encoder back on one card (%s)", why)
+        return True
 
     def release(self) -> None:
         """Drop every component and streaming hook so an unload frees the card and the host at once (the hooks hold
         the host copies of the streamed blocks)."""
+        if self._unsloth_h3_te_kept is not None or self._unsloth_h3_te_fill is not None:
+            self._drop_text_encoder()
         for streamer in list(self._unsloth_h3_streamers):
             streamer.remove()
             streamer._host.clear()
@@ -3166,19 +3324,47 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             # nothing to condition on (empty prompt, no references): one pad token, tagged as text
             token_ids = [int(tokenizer.convert_tokens_to_ids(H3_IMAGE_EMPTY_TOKEN))]
             tags = [H3_IMAGE_TEXT_TAG]
+        while True:
+            card = self._encoder_card()
+            if card is None:
+                embeds = self._run_encoder(token_ids, vision_inputs, self._device())
+                break
+            try:
+                # kernels and their workspaces follow the current device
+                with torch.cuda.device(card):
+                    embeds = self._run_encoder(token_ids, vision_inputs, card).to(self._device())
+                break
+            except torch.OutOfMemoryError:
+                # leave the handler first: its traceback holds the failed encode's tensors
+                pass
+            if not self._encoder_card_oom():
+                raise RuntimeError(
+                    "MiniMax-H3-Image: the text encoder ran out of memory on the second GPU and the first one has no "
+                    "room for it. Close other applications on the second GPU, or select one GPU, and load the model "
+                    "again."
+                )
+        return embeds, torch.tensor(tags, dtype = torch.long)
+
+    def _run_encoder(self, token_ids: list, vision_inputs: dict, device: Any) -> Any:
         encoder = self._enter("text_encoder")
         try:
-            embeds = qwen3vl_hidden_state(
-                encoder,
-                self.processor,
-                token_ids,
-                vision_inputs,
-                layer = H3_IMAGE_TEXT_ENCODER_LAYER,
-                device = self._device(),
-            )
+            model = encoder.model
+            vision = getattr(getattr(model, "visual", None), "blocks", None) or ()
+            layers = getattr(getattr(model, "language_model", None), "layers", None) or ()
+            with _te_stop_calls(*vision, *layers):
+                embeds = qwen3vl_hidden_state(
+                    encoder,
+                    self.processor,
+                    token_ids,
+                    vision_inputs,
+                    layer = H3_IMAGE_TEXT_ENCODER_LAYER,
+                    device = device,
+                )
+            if self._unsloth_h3_te_fill is not None:
+                self._unsloth_h3_te_fill.start()
+            return embeds
         finally:
             self._leave("text_encoder")
-        return embeds, torch.tensor(tags, dtype = torch.long)
 
     def _encode(self, prompt: str, vision_images: Optional[list]) -> tuple:
         return self.encode_prompt(prompt, vision_images)
@@ -3329,6 +3515,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         )
         vae_images, vision_images = [], []
         for index, image in enumerate(prepared):
+            _check_te_stop()
             source = index == 0 and rescale_first
             key = (source, image.size, hashlib.blake2b(image.tobytes(), digest_size = 16).hexdigest())
             copies = _PREPARED_PICTURES.get(key)
@@ -3653,6 +3840,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             self._denoise_setup(job, transformer)
             self._keep_for_denoise([job])
             for i, t in enumerate(job["timesteps"]):
+                _check_te_stop()
                 if self.interrupt:
                     return None
                 velocity = transformer(**self._step_inputs(job, i))[0]
@@ -3859,6 +4047,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         stats["denoise_s"] = time.perf_counter() - job["t1"]
+        _check_te_stop()
         t2 = time.perf_counter()
         final = unpatchify(job["x"], job["lh"], job["lw"], job["channels"], job["patch"])
         if output_type == "latent":
@@ -4097,6 +4286,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             self._keep_for_denoise(jobs)
             statics = None
             for i, t in enumerate(jobs[0]["timesteps"]):
+                _check_te_stop()
                 if self.interrupt:
                     return None
                 calls = [self._step_inputs(job, i) for job in jobs]
@@ -5620,13 +5810,15 @@ def load_hosted_prequant_transformer(
     local_files_only: bool,
     keep_on_device: bool,
     cancel_event: Optional[Any] = None,
+    dense_cached: bool = False,
 ) -> Optional[Any]:
     """A hosted pre-quantized DiT for ``scheme`` when the family declares one (``prequant_repos`` /
     ``prequant_filenames``, the H3 video mechanism), else None and the caller quantizes on the fly.
 
     The checkpoint is Studio's prequant container over the diffusers-layout model INCLUDING ``pdd_proj_out.*``, with a
     curve-form or table-form AdaLN that ``h3_image_prepare_prequant_model`` installs on the skeleton before the state
-    dict is assigned. Nothing is fetched unless ``hosted_prequant_available`` finds the file."""
+    dict is assigned. Out of system memory it raises unless ``dense_cached`` (shards on disk, never downloaded for that)."""
+    from .video_minimax_h3_te import H3HostMemoryError, h3_host_memory_error
     try:
         from .diffusion_families import (
             detect_family,
@@ -5677,10 +5869,15 @@ def load_hosted_prequant_transformer(
             logger = logger,
             placement_device = str(device) if keep_on_device else "cpu",
             family = H3_IMAGE_FAMILY_NAME,
+            on_host_memory_error = None
+            if dense_cached
+            else functools.partial(h3_host_memory_error, "denoiser", H3_IMAGE_DIT_BF16_GB),
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
     except Exception as exc:  # noqa: BLE001 - a hosted artifact is an optimisation: quantize on the fly instead
         if _is_download_cancelled(exc, cancel_event):
+            raise
+        if isinstance(exc, H3HostMemoryError):
             raise
         logger.warning(
             "diffusion.minimax_h3_image: hosted %s DiT unusable (%s); quantizing on the fly",
@@ -6215,6 +6412,9 @@ def _log_te_mapped_share(encoder: Any) -> None:
 
 
 TE_TAIL_DROP_ENV = "UNSLOTH_H3_IMAGE_TE_TAIL_DROP"
+# A direct ROCm copy out of the encoder's file mapping can wait forever on a host too short to cache the file (RX 9060 XT,
+# gfx1151). A host with room keeps the encoder in RAM and never gets here.
+TE_STAGED_UPLOAD_ENV = "UNSLOTH_H3_IMAGE_TE_STAGED_UPLOAD"
 # Headroom so the kept head fits the cache: an oversized head is evicted whole.
 TE_PAGE_KEEP_MARGIN_GB = 2.0
 
@@ -6757,6 +6957,12 @@ def demote_dit_blocks(
     keep = max(0, min(int(keep), resident))
     if keep >= resident:
         return False
+    if (
+        getattr(plan, "te_card", None) is not None
+        and getattr(pipe, "_unsloth_h3_te_kept", None) is not None
+    ):
+        # its host copies hold the RAM these blocks need; the next prompt loads it into what is left
+        pipe._drop_text_encoder()
     refusal = demotion_host_refusal(
         plan, resident - keep, encoder_loaded = getattr(pipe, "text_encoder", None) is not None
     )
@@ -7199,32 +7405,34 @@ def race_checkpoint_attention(
 
 
 GFX1151_RACE_ENV = "UNSLOTH_H3_IMAGE_GFX1151_RACE"
+GFX1201_RACE_ENV = "UNSLOTH_H3_IMAGE_GFX1201_RACE"
+_RDNA_RACE_ENVS = {"gfx1151": GFX1151_RACE_ENV, "gfx1201": GFX1201_RACE_ENV}
 
 
-def _gfx1151_image_race(transformer: Any, dev: Any, dtype: Any, modules: list) -> bool:
-    if sys.platform != "linux" or os.environ.get(GFX1151_RACE_ENV, "").strip() == "0":
-        return False
+def _rdna_image_race_arch(transformer: Any, dev: Any, dtype: Any, modules: list) -> Optional[str]:
+    """The Radeon arch whose INT8 attention kernel may race on this hosted INT8 DiT, else None (Linux only)."""
+    if sys.platform != "linux":
+        return None
     import torch
     from . import diffusion_int8_attention as i8
     from .diffusion_minimax_h3_image_rdna import rdna_native_qkv
 
     try:
         device = torch.device(dev)
-        return (
-            dtype == torch.bfloat16
-            and device.type == "cuda"
-            and i8._is_rocm()
-            and i8._gfx_arch(i8._device_index(device)) == "gfx1151"
-            and rdna_native_qkv(transformer)
-            and all(
-                m.heads == 56
-                and i8._head_dim(m) == 128
-                and getattr(m.processor, "_unsloth_stock_dispatch", False)
-                for m in modules
-            )
+        if dtype != torch.bfloat16 or device.type != "cuda" or not i8._is_rocm():
+            return None
+        arch = i8._gfx_arch(i8._device_index(device))
+        if arch not in _RDNA_RACE_ENVS or os.environ.get(_RDNA_RACE_ENVS[arch], "").strip() == "0":
+            return None
+        ok = rdna_native_qkv(transformer) and all(
+            m.heads == 56
+            and i8._head_dim(m) == 128
+            and getattr(m.processor, "_unsloth_stock_dispatch", False)
+            for m in modules
         )
+        return arch if ok else None
     except Exception:  # noqa: BLE001
-        return False
+        return None
 
 
 def _race_int8_kernel(
@@ -7252,9 +7460,8 @@ def _race_int8_kernel(
     if not block_modules or setting == "off" or (setting != "force" and forced):
         return 0, None
     rdna = setting != "force" and not KERNEL_AUTO
-    if rdna and (
-        sage is not False or not _gfx1151_image_race(transformer, dev, dtype, block_modules)
-    ):
+    arch = rdna and sage is False and _rdna_image_race_arch(transformer, dev, dtype, block_modules)
+    if rdna and not arch:
         return 0, None
     started = time.perf_counter()
     record: dict = {"mode": setting, "incumbent": "sage" if sage else "native"}
@@ -7291,7 +7498,8 @@ def _race_int8_kernel(
             routed = len(block_modules) if wins else 0
             record.update(blocks = routed, timed = "block", ms = {"4096": race["ms"]})
             log.info(
-                "diffusion.minimax_h3_image: gfx1151 attention %.2f ms vs %.2f ms native, %d blocks",
+                "diffusion.minimax_h3_image: %s attention %.2f ms vs %.2f ms native, %d blocks",
+                arch,
                 race["ms"][1],
                 race["ms"][0],
                 routed,
@@ -7449,11 +7657,17 @@ def _place_text_encoder(
     except Exception as exc:  # noqa: BLE001
         logger.warning("diffusion.minimax_h3_image: patch_embed_linear skipped: %s", exc)
     _share_h3_image_mapped_weights([encoder], logger, label = "diffusion.h3_image_te")
+    keep = te_page_keep_bytes(plan) if per_prompt else None
+    stager = _encoder_stager(device) if keep is not None else None
+    if stager is not None and plan.placement in (PLACE_RESIDENT, PLACE_SEQUENTIAL):
+        stager.move(encoder)
     if plan.placement == PLACE_RESIDENT:
         encoder.to(device)
     elif plan.placement in (PLACE_STREAM, PLACE_DIT_RESIDENT):
         layers = encoder.model.language_model.layers
-        parked = plan.parked and plan.placement == PLACE_STREAM
+        # the parked pieces make room on the first card only
+        te_card = getattr(plan, "te_card", None)
+        parked = plan.parked and plan.placement == PLACE_STREAM and te_card is None
         if parked:
             from .host_pinning import host_pinning_allowed
             pin = not per_prompt and host_pinning_allowed(device)
@@ -7471,14 +7685,24 @@ def _place_text_encoder(
                 lookup_on_host(child, device)
             else:
                 child.to(device)
-        keep = te_page_keep_bytes(plan) if per_prompt else None
+        resident = int(plan.te_resident_layers or 0)
+        on_card = per_prompt and te_card is not None
+        if on_card:
+            from .diffusion_minimax_h3_image_cards import EncoderFill
+            EncoderFill(
+                pipe, encoder.model.language_model, layers, device, resident, _file_page_dropper()
+            )
+            return encoder
         sizes = [_module_host_bytes(layer) for layer in layers] if keep is not None else ()
-        stream_list(
+        if stager is not None:
+            for layer in layers[:resident]:
+                stager.move(layer)
+        te_streamer = stream_list(
             pipe,
             encoder.model.language_model,
             layers,
             device,
-            int(plan.te_resident_layers or 0),
+            resident,
             "text_encoder",
             pinned = not per_prompt,
             reserve_bytes = reserve_bytes,
@@ -7489,7 +7713,21 @@ def _place_text_encoder(
         if keep is not None:
             # after the streamer's hooks, so each tail layer is back on its host views
             install_te_page_drop(layers, keep, sizes)
+            te_streamer.stager = stager
     return encoder
+
+
+def _encoder_stager(device: Any) -> Optional[StagedUploads]:
+    import torch
+
+    from .rocm_bf16 import is_rocm_torch
+
+    if not is_rocm_torch(torch) or _env_off(TE_STAGED_UPLOAD_ENV):
+        return None
+    logger.info(
+        "diffusion.minimax_h3_image: encoder layers upload through a pinned buffer (host RAM is short)"
+    )
+    return StagedUploads(device)
 
 
 def stage_minimax_h3_image_downloads(
@@ -8021,6 +8259,9 @@ def load_minimax_h3_image_pipeline(
         plan_args["dit_gb"] = dit_gb_for(scheme, table)
         plan_args["h2d_gib_s"], plan_args["block_tops"] = link_measurements(device, scheme)
         plan = plan_placement(te_gb = te_gb_now, **plan_args)
+    if text_encoder is None and rdna_reason is None:
+        from .diffusion_minimax_h3_image_cards import plan_with_encoder_card
+        plan = plan_with_encoder_card(plan, te_gb_for(te_scheme), plan_args, device)
     logger.info(
         "diffusion.minimax_h3_image: dit=%s (%s) te=%s placement=%s reasons=%s",
         scheme or "bf16",
@@ -8104,6 +8345,7 @@ def load_minimax_h3_image_pipeline(
                 local_files_only = local_files_only,
                 keep_on_device = plan.placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT),
                 cancel_event = cancel_event,
+                dense_cached = _staged_base_root is not None and dense_dit_cached(root),
             )
         if transformer is not None and stats.get("layout") != "hosted_native_w8a8_rdna":
             for block in transformer.transformer_blocks:
@@ -8285,7 +8527,14 @@ def load_minimax_h3_image_pipeline(
                 )
             if plan.te_mapped:
                 _log_te_mapped_share(encoder)
-            return _place_text_encoder(pipe, encoder, plan, device, per_prompt = True)
+            home = pipe._encoder_card() or device
+            try:
+                return _place_text_encoder(pipe, encoder, plan, home, per_prompt = True)
+            except BaseException:
+                # Stop or an OOM part way: nothing of the encoder may stay on the card
+                pipe.text_encoder = encoder
+                pipe._drop_text_encoder()
+                raise
 
         pipe._unsloth_h3_te_loader = _te_loader
     else:
@@ -8370,6 +8619,9 @@ def load_minimax_h3_image_pipeline(
         speed_levers = speed_levers,
     )
     pipe._unsloth_h3_report = report
+    if plan.te_card is not None:
+        from .diffusion_minimax_h3_image_cards import record
+        record(pipe, plan)
     pipe._unsloth_h3_lora_layers = int(stats.get("lora_merged_layers", 0))
     try:
         transformer._unsloth_runtime_quant = scheme

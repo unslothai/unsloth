@@ -1,0 +1,235 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Krea 2 on an fp16-only card with little host RAM: the per-row int8 build is ConvRot-rotated so its activations
+can be int8 too. CPU, with an exact integer stand-in for ``torch._int_mm``."""
+
+from __future__ import annotations
+
+import types
+
+import pytest
+import torch
+
+import core.inference.diffusion_small_host as sh
+import core.inference.diffusion_tp2 as tp2
+from core.inference.diffusion_convrot import build_convrot_hadamard, rotate_convrot_activation
+
+K, N = 512, 96
+
+
+@pytest.fixture(autouse = True)
+def _clean(monkeypatch):
+    monkeypatch.delenv(sh.INT8_ACT_ENV, raising = False)
+    monkeypatch.setattr(sh, "_INT8_MIN_ELEMENTS", 1)
+    monkeypatch.setattr(
+        torch,
+        "_int_mm",
+        lambda a, b: (a.to(torch.int64) @ b.to(torch.int64)).to(torch.int32),
+        raising = False,
+    )
+
+
+def _build(
+    family,
+    act_int8 = True,
+    k = K,
+    n = N,
+):
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(k, n)
+    model = torch.nn.Sequential(torch.nn.Linear(k, n))
+    model[0].load_state_dict(lin.state_dict())
+    stats = sh.quantize_int8_weight_(
+        model,
+        compute_dtype = torch.float32,
+        work_device = "cpu",
+        act_int8 = act_int8,
+        rot_group = sh.int8_act_rot_group(types.SimpleNamespace(name = family)),
+    )
+    return model, lin, stats
+
+
+def _outlier_rows(m = 40, k = K):
+    """A few channels carry most of the magnitude, as in a DiT."""
+    x = torch.randn(m, k, generator = torch.Generator().manual_seed(1))
+    x[:, ::97] *= 60
+    return x
+
+
+def _err(got, want):
+    return float((got - want).norm() / want.norm())
+
+
+def test_krea2_runs_int8_activations_and_is_rotated():
+    krea = types.SimpleNamespace(name = "krea-2")
+    assert sh.int8_act_family(krea)
+    assert sh.int8_act_rot_group(krea) == 256
+    for other in ("qwen-image", "qwen-image-edit", "flux.1", None):
+        assert sh.int8_act_rot_group(types.SimpleNamespace(name = other)) == 0
+
+
+def test_the_kill_switch_keeps_krea2_weight_only(monkeypatch):
+    monkeypatch.setenv(sh.INT8_ACT_ENV, "0")
+    assert not sh.int8_act_family("krea-2")
+    model, _lin, stats = _build("krea-2", act_int8 = False)
+    assert model[0].rot_group == 0 and not model[0].act_int8 and not stats.get("rotated")
+
+
+@pytest.mark.parametrize("group", [256, 64, 16, 4])
+def test_the_fast_rotation_is_the_block_hadamard(group):
+    x = torch.randn(9, 512, dtype = torch.float64)
+    h = build_convrot_hadamard(group, dtype = torch.float64)
+    torch.testing.assert_close(sh._rotate_rows(x, group), rotate_convrot_activation(x, h, group))
+
+
+def test_both_paths_of_a_rotated_layer_match_the_float_layer():
+    model, lin, stats = _build("krea-2")
+    new = model[0]
+    assert stats["rotated"] == 1 and new.rot_group == 256 and new.act_int8
+    x = torch.randn(2, 20, K)
+    want = lin(x)
+    assert _err(new(x), want) < 0.02  # weight-only path (a CPU input never takes the int8 GEMM)
+    assert _err(new._forward_int8_act(x), want) < 0.02
+    half = x.to(torch.bfloat16)
+    assert _err(new(half).float(), want) < 0.05
+
+
+def test_rotation_is_what_makes_outlier_activations_accurate():
+    x = _outlier_rows()
+    plain, lin, _ = _build("qwen-image")
+    rotated, _, _ = _build("krea-2")
+    want = lin(x)
+    e_plain, e_rot = (_err(m[0]._forward_int8_act(x), want) for m in (plain, rotated))
+    assert e_rot < 0.5 * e_plain
+
+
+def test_layers_the_group_cannot_tile_stay_weight_only():
+    model, _lin, stats = _build("krea-2", k = 200)
+    assert stats["rotated"] == 0 and model[0].rot_group == 0 and not model[0].act_int8
+
+
+def test_an_explicit_int8_request_does_not_arm_the_untiled_layers():
+    model, _, _ = _build("krea-2")
+    odd, _, _ = _build("krea-2", k = 200)
+    both = torch.nn.ModuleList([model[0], odd[0]])
+    assert sh.enable_int8_act_(both) == 1
+    assert both[0].act_int8 and not both[1].act_int8
+    plain, _, _ = _build("qwen-image", act_int8 = False, k = 200)
+    assert sh.enable_int8_act_(plain) == 1 and plain[0].act_int8
+
+
+@pytest.mark.parametrize("act", [False, True])
+def test_two_card_shards_of_a_rotated_layer_give_the_whole_layer(act):
+    model, lin, _ = _build("krea-2")
+    whole = model[0]
+    x = torch.randn(24, K)
+    run = (lambda m, v: m._forward_int8_act(v)) if act else (lambda m, v: m(v))
+    cols = [tp2.shard_linear(whole, 0, i, 2, "cpu") for i in range(2)]
+    rows = [tp2.shard_linear(whole, 1, i, 2, "cpu") for i in range(2)]
+    assert all(s.rot_group == 256 and s.act_int8 for s in cols + rows)
+    assert _err(torch.cat([run(s, x) for s in cols], -1), lin(x)) < 0.02
+    half = K // 2
+    assert _err(run(rows[0], x[:, :half]) + run(rows[1], x[:, half:]), lin(x)) < 0.02
+
+
+def test_a_row_split_through_a_rotation_group_is_refused():
+    model, _, _ = _build("krea-2", k = 256)
+    path = "attn.to_out.0"
+    assert "ConvRot groups" in tp2._linear_refusal(model[0], path, row = (path,), int8w_ok = True)
+    assert tp2._linear_refusal(model[0], "attn.to_q", row = (path,), int8w_ok = True) is None
+    with pytest.raises(ValueError, match = "ConvRot group"):
+        tp2.shard_linear(model[0], 1, 0, 2, "cpu")
+
+
+# ------------------------------------------------------------------------- the load path a Krea 2 user takes on a T4
+
+
+class _Block(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.to_q = torch.nn.Linear(K, N)
+        self.odd = torch.nn.Linear(200, N)
+        self.txt_in = torch.nn.ModuleDict({"linear_1": torch.nn.Linear(K, N)})
+
+
+def _load_through_the_route(monkeypatch, family):
+    """``DiffusionBackend._apply_small_host_route`` on a card that passes the int8 GEMM probe; returns the converted
+    layer, its float original and the number of int8 multiplies each call makes."""
+    from core.inference.diffusion import DiffusionBackend
+
+    monkeypatch.setattr(sh, "int8_act_device_ok", lambda device: True)
+    gemms = []
+    exact = torch._int_mm
+    monkeypatch.setattr(torch, "_int_mm", lambda a, b: gemms.append(1) or exact(a, b))
+    # a CPU input stands in for the card's
+    monkeypatch.setattr(sh.int8_linear_class(), "_int8_act_ok", lambda self, x: bool(self.act_int8))
+    torch.manual_seed(0)
+    block = _Block()
+    dense = torch.nn.Linear(K, N)
+    dense.load_state_dict(block.to_q.state_dict())
+    # the placement after the conversion is not under test
+    monkeypatch.setattr(DiffusionBackend, "_small_host_encoders_resident", lambda *a, **k: None)
+    monkeypatch.setattr(DiffusionBackend, "_small_host_plan", lambda self, pipe, plan, *a: plan)
+    pipe = types.SimpleNamespace(transformer = block.to(torch.bfloat16))
+    DiffusionBackend()._apply_small_host_route(
+        pipe,
+        types.SimpleNamespace(offload_policy = "group"),
+        types.SimpleNamespace(storage_dtypes = {"transformer": "bfloat16"}, reason = "test"),
+        types.SimpleNamespace(torch_device = "cpu"),
+        torch.float32,
+        types.SimpleNamespace(name = family),
+        types.SimpleNamespace(info = lambda *a: None),
+    )
+    return pipe.transformer, dense, gemms
+
+
+def test_a_krea2_load_multiplies_in_int8_instead_of_widening_its_weights(monkeypatch):
+    block, dense, gemms = _load_through_the_route(monkeypatch, "krea-2")
+    x = _outlier_rows()
+    out = block.to_q(x)
+    assert len(gemms) == 1, "the int8 weights were widened to float32 for the call"
+    assert _err(out, dense(x)) < 0.05
+    block.odd(torch.randn(20, 200))
+    assert len(gemms) == 1  # 200 inputs do not tile the rotation: weight-only, as before
+
+
+def test_a_krea2_load_keeps_its_prompt_layers_as_they_were(monkeypatch):
+    on = _load_through_the_route(monkeypatch, "krea-2")
+    monkeypatch.setenv(sh.INT8_ACT_ENV, "0")
+    off = _load_through_the_route(monkeypatch, "krea-2")
+    x = _outlier_rows()
+    assert torch.equal(on[0].txt_in["linear_1"](x), off[0].txt_in["linear_1"](x))
+    assert not on[2]
+
+
+def test_the_weight_only_names_exist_in_krea2():
+    diffusers = pytest.importorskip("diffusers")
+    if not hasattr(diffusers, "Krea2Transformer2DModel"):
+        pytest.skip(reason = "this diffusers version has no Krea2Transformer2DModel")
+    with torch.device("meta"):
+        dit = diffusers.Krea2Transformer2DModel(num_layers = 1)
+    names = [n for n, m in dit.named_modules() if type(m) is torch.nn.Linear]
+    prefixes = sh.int8_act_weight_only(types.SimpleNamespace(name = "krea-2"))
+    assert prefixes and all(any(n.startswith(p) for n in names) for p in prefixes)
+    assert not any(n.startswith(prefixes) for n in names if n.startswith("transformer_blocks."))
+
+
+def test_a_krea2_load_with_the_switch_off_is_the_old_build(monkeypatch):
+    monkeypatch.setenv(sh.INT8_ACT_ENV, "0")
+    block, dense, gemms = _load_through_the_route(monkeypatch, "krea-2")
+    x = _outlier_rows()
+    w = dense.weight.detach().to(torch.bfloat16).float()
+    scale = w.abs().amax(1, keepdim = True) / 127.0
+    old = torch.nn.functional.linear(
+        x, torch.round(w / scale).clamp(-127, 127) * scale, dense.bias.to(torch.bfloat16).float()
+    )
+    torch.testing.assert_close(block.to_q(x), old)
+    assert not gemms
+
+
+def test_a_qwen_image_load_is_unchanged(monkeypatch):
+    block, _dense, gemms = _load_through_the_route(monkeypatch, "qwen-image")
+    block.to_q(_outlier_rows())
+    block.odd(torch.randn(20, 200))
+    assert len(gemms) == 2

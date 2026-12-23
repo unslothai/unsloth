@@ -723,7 +723,9 @@ def _run(a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> Any:
         _defer_note_rows(index, a, w, xs, ws, bias)
     if _CUT_HUGE_UNSEEN.get(index) and a.shape[0] >= _CUT_HUGE_M and not _idle_batch_racing():
         _huge_later(index, w, xs, ws, bias)
-    if notes and _CUT_PLAN.get(index):
+    if index in _CUT_SETTLED:
+        _settle_call(index, w, xs, ws, bias)
+    elif notes and _CUT_PLAN.get(index):
         if index in _CUT_LIVE_LATER:
             _live_race_later(
                 index, a, w, xs, ws, bias
@@ -807,6 +809,8 @@ def _cut_forget_card(index: Any) -> None:
         _CUT_VETOED,
         _CUT_LOAD_OWNER,
         _CUT_STEP_SESSION,
+        _CUT_SETTLED,
+        _CUT_REFUSED,
     ):
         d.pop(index, None)
 
@@ -1862,6 +1866,62 @@ def _lost_after(index: int, owner: Any, logger: Any, missed: tuple) -> int:
     return won
 
 
+# index -> its settled (small, large) tiles (``cut.settled_tiles``): no row count is raced live
+_CUT_SETTLED: dict = {}
+# index -> shape keys the settled tiles have no kernel for
+_CUT_REFUSED: dict = {}
+
+
+def _settle_call(index: int, w: Any, xs: Any, ws: Any, bias: Any) -> None:
+    """Plan a shape no load planned (the MiniMax-H3 VAE, grouped Linears): the Triton tile a settled card keeps was
+    never raced against cuBLAS. Runs inside a render: no timing, no probe."""
+    plan = _CUT_PLAN.get(index)
+    if plan is None:
+        return  # a CUTLASS launch failed
+    key = _cut_key(w.shape[0], w.shape[1], xs.dtype, ws.dtype, bias is not None)
+    if key in plan or key in _CUT_REFUSED.get(index, ()) or key in _CUT_VETOED.get(index, ()):
+        return
+    from . import diffusion_int8_cutlass as cut
+
+    entry = cut.settled_entry(index, _CUT_SETTLED[index], xs.dtype, ws.dtype, bias is not None)
+    if entry is None:
+        _CUT_REFUSED.setdefault(index, set()).add(key)
+    else:
+        _CUT_PLAN[index] = {**plan, key: entry}
+
+
+def _settle(index: int, recs: list) -> bool:
+    """Plan every shape the settled CUTLASS tiles take, ahead of ``_cutlass_plan``, which then races none of them and
+    reads no stored verdict. True when the card has settled tiles. Outside ``_RACE_SOURCES``: other cards keep theirs."""
+    import torch
+
+    from . import diffusion_int8_cutlass as cut
+
+    if _thread_compiling():
+        return False
+    _CUT_SETTLED.pop(index, None)
+    pair = _cutlass_settled(index)
+    if pair is None:
+        return False
+    act = cut.out_dtype_for(cut.family(torch.cuda.get_device_capability(index)))
+    dev = torch.device("cuda", index)
+    plan = dict(_CUT_PLAN.get(index) or {})
+    seen: dict = {}
+    for module, rec in recs:
+        kind, weight = rec[0], rec[3]
+        wq, ws = _payload(kind, weight)
+        n, k = int(wq.shape[0]), int(wq.shape[1])
+        if (kind, k) not in seen:
+            seen[(kind, k)] = _xs_dtype(kind, weight, k, dev, act)
+        xs_dt, bias = seen[(kind, k)], getattr(module, "bias", None) is not None
+        entry = cut.settled_entry(index, pair, xs_dt, ws.dtype, bias)
+        if entry is not None:
+            plan[_cut_key(n, k, xs_dt, ws.dtype, bias)] = entry
+    _CUT_PLAN[index] = plan
+    _CUT_SETTLED[index] = pair
+    return True
+
+
 def _plan_or_defer(
     index: int,
     recs: list,
@@ -1914,7 +1974,8 @@ def _plan_or_defer(
             and not _thread_compiling()
             and not torch.cuda.is_current_stream_capturing()
         )
-        if recs:
+        settled = bool(recs) and not f16_card and _settle(index, recs)
+        if recs and not settled:
             # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before);
             # image and video loads are seeded, any load honours the kill switch
             _preraced_seed(index, logger, image_load, video_load = video_load)
@@ -3558,14 +3619,38 @@ def _held_us(graph: Any, hold_s: float, start: Any, end: Any) -> float:
     return start.elapsed_time(end) * 1000.0 / n
 
 
-def unlisted_config(index: int) -> Optional[tuple]:
+def _cutlass_settled(index: int, probe: bool = True) -> Optional[tuple]:
+    try:
+        import torch
+
+        from . import diffusion_int8_cutlass as cut
+
+        if not cutlass_wanted(torch.cuda.get_device_capability(index)):
+            return None
+        return cut.settled_tiles(index) if probe else cut.settles(index)
+    except Exception:  # noqa: BLE001 - it races
+        return None
+
+
+def native_config(index: int) -> Optional[tuple]:
+    """``device_config`` for a kernel that never reaches the CUTLASS plan (``diffusion_native_w8a8_cuda``): a settled
+    card's Triton tile still has to win its race and its latency check there."""
+    cfg = device_config(index)
+    if cfg is None or index not in _CUT_SETTLED:
+        return cfg
+    return unlisted_config(index, settled = False)
+
+
+def unlisted_config(index: int, settled: bool = True) -> Optional[tuple]:
     """Unlisted sm80+ card: the race winner if the fallback passed the probe and the winner the latency check, else
-    None. Force skips race and check and runs the fallback. Outside any trace / capture."""
+    None. Force skips race and check and runs the fallback. Outside any trace / capture. ``settled`` False: the raced
+    decision of a settled card, leaving the card's own tile as it is."""
     import torch
 
     mode = unlisted_mode()
     cfg = None
-    _UNLISTED_KEY.pop(index, None)
+    if settled:
+        _UNLISTED_KEY.pop(index, None)
     try:
         if unlisted_wanted(torch.cuda.get_device_capability(index), mode):
             if index not in _UNLISTED_PROBE:
@@ -3574,7 +3659,13 @@ def unlisted_config(index: int) -> Optional[tuple]:
                     f"unlisted|{_cfg_key(_FALLBACK_CONFIG)}",
                     lambda: _probe(index, _FALLBACK_CONFIG),
                 )
-            if _UNLISTED_PROBE[index]:
+            pair = _cutlass_settled(index) if settled and mode != "force" else None
+            if _UNLISTED_PROBE[index] and pair is not None:
+                cfg = _FALLBACK_CONFIG  # CUTLASS serves every shape it takes: no tile race, no latency check
+                _CUT_FAMILY[index] = 80
+                _CUT_PLAN.setdefault(index, {})
+                _CUT_SETTLED[index] = pair
+            elif _UNLISTED_PROBE[index]:
                 tile = _FALLBACK_CONFIG if mode == "force" else _unlisted_tile(index)
                 key = (index, mode, tile)
                 if key not in _UNLISTED_OK:
@@ -3603,10 +3694,13 @@ def unlisted_config(index: int) -> Optional[tuple]:
                             _UNLISTED_TIMING[index].update(_UNLISTED_RACE.get(index) or {})
                     _UNLISTED_OK[key] = ok
                     _UNLISTED_LOST[key] = lost
-                _UNLISTED_KEY[index] = key
+                if settled:
+                    _UNLISTED_KEY[index] = key
                 cfg = tile if _UNLISTED_OK[key] else None
     except Exception:  # noqa: BLE001
         cfg = None
+    if not settled:
+        return cfg
     _DEVICE_TILES[index] = ()
     _DEVICE_CFG[index] = cfg
     return cfg
@@ -5177,7 +5271,7 @@ def _unlisted_probe_jobs(index: int, cap: tuple) -> list:
     jobs: list = []
     if not isinstance(fallback, bool):
         jobs.append(partial(_probe, index, _FALLBACK_CONFIG))
-    if mode == "force" or not race_enabled():
+    if mode == "force" or not race_enabled() or _cutlass_settled(index, probe = False):
         return jobs
     cached = _race_cache_load(_race_key(index))
     if cached is None:
@@ -5190,6 +5284,7 @@ def _unlisted_probe_jobs(index: int, cap: tuple) -> list:
 # card index -> the early warm-up thread, and once it ran: (rotq, producer, gemm jobs, launches, gelu)
 _EARLY_PREWARM: dict = {}
 _EARLY_DONE: dict = {}
+_EARLY_STOP: dict = {}  # card -> Event a Stop sets: the ROCm builds not started yet are skipped
 _EARLY_LOCK = threading.Lock()
 
 
@@ -5236,6 +5331,7 @@ def start_early_probe_prewarm(
     producer: bool,
     logger: Any = None,
     gelu: bool = False,
+    attention: Optional[tuple] = None,
 ) -> bool:
     """Run ``_prewarm_probes``' compiles in a thread during the disk-bound load (saved 10-14 s on a new L4).
 
@@ -5248,7 +5344,7 @@ def start_early_probe_prewarm(
         import torch
 
         if is_rocm_torch(torch):
-            return torch.cuda.is_available() and _start_rdna_parity_prewarm(index)
+            return torch.cuda.is_available() and _start_rdna_parity_prewarm(index, attention)
         if int8_gemm_mode() == "off":
             return False
         from .diffusion_convrot_quant import verdict_file_present
@@ -5282,21 +5378,42 @@ def start_early_probe_prewarm(
         return False
 
 
-def _rdna_parity_run(index: int) -> None:
+def _rdna_parity_run(
+    index: int,
+    attention: Optional[tuple] = None,
+    stop: Any = None,
+) -> None:
+    builds = None
     try:
         import torch
 
-        from .diffusion_native_w8a8_rdna import prepare
+        from .diffusion_native_w8a8_rdna import first_start, prepare
 
-        prepare(torch.device("cuda", int(index)))
-        _EARLY_DONE[index] = ("rdna_parity",)
+        device = torch.device("cuda", int(index))
+        if attention is not None and first_start(device):
+            from .diffusion_int8_attention import prebuild_check_kernels
+            builds = threading.Thread(
+                target = prebuild_check_kernels,
+                args = (index, *attention, stop),
+                name = "unsloth-int8-attention-early",
+                daemon = True,
+            )
+            builds.start()
+        prepare(device, stop)
+        if stop is None or not stop.is_set():
+            _EARLY_DONE[index] = ("rdna_parity",)
     except Exception:  # noqa: BLE001
         pass
+    finally:
+        # joined with this thread, so no timed check runs beside a build
+        if builds is not None and builds.ident is not None:
+            builds.join()
 
 
-def _start_rdna_parity_prewarm(index: int) -> bool:
+def _start_rdna_parity_prewarm(index: int, attention: Optional[tuple] = None) -> bool:
     """ROCm RDNA: ``diffusion_native_w8a8_rdna.prepare`` (cold Triton compiles) beside the load's reads; its lock
-    makes the load's own call wait for it. Never raises."""
+    makes the load's own call wait for it. ``attention`` = (heads, head dim) of a DiT whose INT8 attention check
+    follows: its kernels are built beside it on a first start. Never raises."""
     try:
         from .diffusion_native_w8a8_rdna import rdna_triton_disabled
 
@@ -5305,9 +5422,10 @@ def _start_rdna_parity_prewarm(index: int) -> bool:
         with _EARLY_LOCK:
             if index in _EARLY_PREWARM or index in _EARLY_DONE:
                 return False
+            stop = threading.Event()
             thread = threading.Thread(
                 target = _rdna_parity_run,
-                args = (index,),
+                args = (index, attention, stop),
                 name = "unsloth-rdna-parity-early",
                 daemon = True,
             )
@@ -5316,9 +5434,18 @@ def _start_rdna_parity_prewarm(index: int) -> bool:
             except Exception:  # noqa: BLE001
                 return False
             _EARLY_PREWARM[index] = thread
+            _EARLY_STOP[index] = stop
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+def stop_early_probe_prewarm() -> None:
+    """A Stop: skip the ROCm builds that have not started, then join. A later load builds what is missing."""
+    with _EARLY_LOCK:
+        for stop in _EARLY_STOP.values():
+            stop.set()
+    join_early_probe_prewarm()
 
 
 def join_early_probe_prewarm(index: Optional[int] = None) -> None:
@@ -5342,7 +5469,9 @@ def join_early_probe_prewarm(index: Optional[int] = None) -> None:
         for i, thread in items:
             thread.join()
             with _EARLY_LOCK:
-                _EARLY_PREWARM.pop(i, None)
+                if _EARLY_PREWARM.get(i) is thread:
+                    del _EARLY_PREWARM[i]
+                    _EARLY_STOP.pop(i, None)
     except Exception:  # noqa: BLE001
         pass
 
@@ -5572,12 +5701,13 @@ def _swap_on(
     if logger is not None and plan:
         n_cut = sum(1 for v in cut_fused.values() if v)
         logger.info(
-            "diffusion.int8_gemm: %d int8 Linear(s) on cuda:%d run the prebuilt CUTLASS GEMM (%d weight shape(s) "
-            "won the race against %s)",
+            "diffusion.int8_gemm: %d int8 Linear(s) on cuda:%d run the prebuilt CUTLASS GEMM (%d weight shape(s) %s)",
             n_cut,
             index,
             len(plan),
-            "the Triton kernel" if triton_gemm else "cuBLAS",
+            "on this card family's fixed tile, no race"
+            if index in _CUT_SETTLED
+            else "won the race against " + ("the Triton kernel" if triton_gemm else "cuBLAS"),
         )
     if logger is not None and count:
         from .diffusion_convrot_quant import _H16_DEVICE

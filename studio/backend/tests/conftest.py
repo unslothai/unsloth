@@ -218,6 +218,16 @@ def _no_leaked_archive_ingest_failure(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_tool_room_left_by_another_test():
+    """execute_tool sets both on every call and never resets them; tests share one context, so a helper called
+    directly would read the last test's room."""
+    module = sys.modules.get("core.inference.tools")
+    if module is not None and hasattr(module, "_REQUEST_RESULT_BUDGET"):
+        module._REQUEST_CONTEXT_TOKENS.set(module._UNSET_CONTEXT_TOKENS)
+        module._REQUEST_RESULT_BUDGET.set(None)
+
+
+@pytest.fixture(autouse = True)
 def _dspark_auto_build_gate_open(request):
     """Open the gate for fake binaries; own MonkeyPatch, as helpers call monkeypatch.undo()."""
     module = sys.modules.get("core.inference.llama_cpp")
@@ -230,6 +240,41 @@ def _dspark_auto_build_gate_open(request):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(
             backend, "_dspark_auto_build_allowed", classmethod(lambda cls, binary = None: True)
+        )
+        yield
+
+
+@pytest.fixture(autouse = True)
+def _no_leaked_missing_patch_helpers():
+    """Forget a patch-helper miss recorded under a fake torch, so it cannot disable patches for later tests."""
+    yield
+    module = sys.modules.get("core.inference.diffusion_patch_backend")
+    if getattr(module, "_HELPERS", None) == {}:
+        module._HELPERS = None
+
+
+@pytest.fixture
+def safe_torch_swap():
+    """Import the real torch first and stop compile prewarm, so the swap never leaves a half-imported torch."""
+    try:
+        import torch  # noqa: F401
+    except Exception:  # noqa: BLE001 - the backend shards run without torch
+        pass
+    # Its own patch: some tests call monkeypatch.undo().
+    with pytest.MonkeyPatch.context() as mp:
+        for name, start in (
+            ("core.inference.video", "_start_compile_prewarm"),
+            ("core.inference.diffusion_bg_compile", "start_deferred_prewarm"),
+        ):
+            if name in sys.modules:
+                mp.setattr(sys.modules[name], start, lambda logger = None: False)
+        # Answers kept for the whole process: neither torch may read the other's (both name the CPU and its dtypes
+        # alike), and the fake one has no pinned kernels to ask for.
+        from core.inference import diffusion_attention, diffusion_sdpa_pin
+
+        mp.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
+        mp.setattr(
+            diffusion_sdpa_pin, "_KNOWN", dict.fromkeys(diffusion_sdpa_pin._OPERATORS, False)
         )
         yield
 

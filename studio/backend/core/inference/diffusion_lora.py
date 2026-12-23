@@ -9,9 +9,11 @@ import contextlib
 import contextvars
 import hashlib
 import json
+import math
 import os
 import re
 import stat
+import struct
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -853,16 +855,17 @@ def resolve_specs(
     return out
 
 
-# Gaps in fused FLUX.1 q/k/v stop sd.cpp and GGUFs drop them; zero pairs keep partial updates.
-_FLUX1_SPLIT_FAMILIES = frozenset({"flux.1", "flux.1-kontext"})
+# Gaps in fused FLUX.1 / MOSS-Image q/k/v stop sd.cpp and GGUFs drop them; zero pairs keep partial updates.
+_FLUX1_SPLIT_FAMILIES = frozenset({"flux.1", "flux.1-kontext", "moss-image"})
 _FLUX1_SPLIT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("transformer_blocks", ("attn.to_q", "attn.to_k", "attn.to_v")),
     ("transformer_blocks", ("attn.add_q_proj", "attn.add_k_proj", "attn.add_v_proj")),
     ("single_transformer_blocks", ("attn.to_q", "attn.to_k", "attn.to_v", "proj_mlp")),
+    ("layers", ("proj.q", "proj.k", "proj.v")),
 )
 _FLUX1_SPLIT_KEY_RE = re.compile(
-    r"^(?P<block>(?:transformer\.)?(?P<kind>single_transformer_blocks|transformer_blocks)\.\d+\.)"
-    r"(?P<mod>attn\.to_[qkv]|attn\.add_[qkv]_proj|proj_mlp)\.lora_(?P<ab>[AB])\.weight$"
+    r"^(?P<block>(?:transformer\.|diffusion_model\.)?(?P<kind>single_transformer_blocks|transformer_blocks|layers)\.\d+\.)"
+    r"(?P<mod>attn\.to_[qkv]|attn\.add_[qkv]_proj|proj_mlp|proj\.[qkv])\.lora_(?P<ab>[AB])\.weight$"
 )
 _SAFETENSORS_DTYPE_BYTES = {
     "F64": 8, "F32": 4, "F16": 2, "BF16": 2, "F8_E4M3": 1, "F8_E5M2": 1,
@@ -923,36 +926,209 @@ def flux1_missing_split_pieces(header: dict) -> dict[str, tuple[str, list[int]]]
     return out
 
 
-def write_flux1_split_complete_copy(src: str, dst: Path) -> bool:
-    """Write ``src`` plus missing zero split pieces to ``dst``; False (nothing written) if unneeded or unreadable."""
-    try:
-        header_len, header = _read_safetensors_header(src)
-        extra = flux1_missing_split_pieces(header)
-        if not extra:
-            return False
-        data_end = 0
-        for name, info in header.items():
-            if name == "__metadata__" or not isinstance(info, dict):
+_MOSS_KOHYA_KEY_RE = re.compile(
+    r"^lora_unet_layers_(\d+)_proj_(qkv|q|k|v|o|ffn_up_gate|ffn_down)\.(.+)$"
+)
+_FLUX3_NATIVE_LAYERS = {
+    "x_embedders.": "emb_in.",
+    "context_embedder.": "txt_in.",
+    "timestep_embedder.linear_1.": "time_in.in_layer.",
+    "timestep_embedder.linear_2.": "time_in.out_layer.",
+    "target_timestep_embedder.linear_1.": "ref_time_in.in_layer.",
+    "target_timestep_embedder.linear_2.": "ref_time_in.out_layer.",
+    "norm_out.linear.": "final_layer.image.adaLN_modulation.1.",
+    "proj_out.": "final_layer.image.linear.",
+}
+# The layers each family's DiT has: a file adapting none of them would render the plain model without an error.
+_NATIVE_LORA_LAYER_RE = {
+    "moss-image": re.compile(
+        r"(?:layers|text_embedder|time_embedding|video_embedder|shared_block_modulation|video_head_modulation"
+        r"|final_linear_video)\."
+    ),
+    "flux.3": re.compile(
+        r"(?:content_mode_blocks|mode_blocks|txt_mode_blocks|single_blocks|single_transformer_blocks|emb_in|txt_in"
+        r"|time_in|ref_time_in|early_stream_modulations|single_stream_modulations|final_layer)\."
+    ),
+}
+_FULL_WEIGHT_KEY_RE = re.compile(r"^(?!.*\.(?:lora|lokr|hada|loha|oft)_).*\.(?:weight|bias)$")
+_LORA_DOWN_KEY_RE = re.compile(r"^(.+)\.lora_(?:A|down)(?:\.default)?\.weight$")
+
+
+def _native_lora_family(family: Optional[str]) -> str:
+    fam = family or ""
+    return "flux.3" if fam.startswith("flux.3") else fam
+
+
+def native_lora_key(key: str, family: Optional[str]) -> str:
+    from .diffusion_lora_files import _strip
+
+    fam = _native_lora_family(family)
+    if fam == "moss-image":
+        kohya = _MOSS_KOHYA_KEY_RE.match(key)
+        if kohya:
+            layer, module, rest = kohya.groups()
+            rest = rest.replace("lora_down.", "lora_A.").replace("lora_up.", "lora_B.")
+            return f"transformer.layers.{layer}.proj.{module}.{rest}"
+    elif fam == "flux.3":
+        name = _strip(key)
+        for old, new in _FLUX3_NATIVE_LAYERS.items():
+            if name.startswith(old):
+                return f"diffusion_model.{new}{name[len(old) :]}"
+        if "_stream_modulations." in name:
+            return f"diffusion_model.{name.replace('.linear.', '.lin.')}"
+    else:
+        return key
+    return f"transformer.{key}" if _NATIVE_LORA_LAYER_RE[fam].match(key) else key
+
+
+def _check_native_lora(header: dict, family: Optional[str], name: str) -> None:
+    """Refuse a file sd.cpp would skip with only a log line, leaving the plain (or half-applied) model."""
+    from .diffusion_lora_files import _strip
+
+    layers = _NATIVE_LORA_LAYER_RE[_native_lora_family(family)]
+    if any(".dora_scale" in key or ".lora_magnitude_vector" in key for key in header):
+        raise LoraSelectionError(
+            f"{name} is a DoRA adapter, which the native sd.cpp engine cannot apply to {family}."
+        )
+    stems = [key for key in header if layers.match(_strip(native_lora_key(key, family)))]
+    if not stems:
+        raise LoraSelectionError(f"{name} holds no LoRA weights for {family}.")
+    if any("norm_out.linear.lokr_" in key or "norm_out.linear.hada_" in key for key in stems):
+        raise LoraSelectionError(
+            f"{name} adapts norm_out with a LoKr / LoHa, which the native sd.cpp engine cannot apply to {family}."
+        )
+    full = next((key for key in stems if _FULL_WEIGHT_KEY_RE.search(key)), None)
+    if full:
+        raise LoraSelectionError(
+            f"{name} also replaces a whole layer ({full}), which the native sd.cpp engine cannot apply to {family}."
+        )
+
+
+def _metadata_scales(header: dict) -> dict[str, float]:
+    """``.scale`` values from the metadata, not ``.alpha``: sd.cpp divides alpha by the layer width at rank 1."""
+    from .diffusion_lora_files import _metadata_scale, _strip, component_lora_config
+
+    saved = header.get("__metadata__")
+    if not isinstance(saved, dict) or "alpha" in saved or "baked_scale" in saved:
+        return {}
+    configs = {p: component_lora_config(saved, p) for p in ("transformer.", "unet.")}
+    for config in configs.values():
+        # The keys are regexes from the file: a repeated group can backtrack for hours holding the GIL.
+        if config and any(re.search(r"\)[*+{]", key) for key in config.get("alpha_pattern") or ()):
+            raise ValueError("alpha_pattern repeats a group")
+    out: dict[str, float] = {}
+    for key, info in header.items():
+        down = _LORA_DOWN_KEY_RE.match(key)
+        if down is None or key.startswith("text_encoder"):
+            continue
+        stem = down.group(1)
+        config = configs["unet." if key.startswith("unet.") else "transformer."]
+        if config is None or stem + ".alpha" in header or stem + ".scale" in header:
+            continue
+        scale = _metadata_scale(config, _strip(stem), int(info["shape"][0]) or 1)
+        if not math.isfinite(scale):
+            raise ValueError("the stored scale is not a number")
+        if scale != 1.0:
+            out[stem + ".scale"] = scale
+    return out
+
+
+def _rank_one_scales(src: str, data_start: int, header: dict) -> dict[str, float]:
+    formats = {"F64": "<d", "F32": "<f", "F16": "<e", "BF16": "<f"}
+    out: dict[str, float] = {}
+    with open(src, "rb") as f:
+        for key, info in header.items():
+            down = _LORA_DOWN_KEY_RE.match(key)
+            if down is None or info["shape"][0] != 1 or down.group(1) + ".scale" in header:
                 continue
-            offsets = info.get("data_offsets") or [0, 0]
-            data_end = max(data_end, int(offsets[1]))
-    except (OSError, ValueError, TypeError, IndexError, KeyError):
+            alpha = header.get(down.group(1) + ".alpha")
+            if alpha is None or alpha["dtype"] not in formats:
+                continue
+            f.seek(data_start + alpha["data_offsets"][0])
+            raw = f.read(_SAFETENSORS_DTYPE_BYTES[alpha["dtype"]])
+            value = struct.unpack(
+                formats[alpha["dtype"]], b"\0\0" + raw if alpha["dtype"] == "BF16" else raw
+            )[0]
+            out[down.group(1) + ".scale"] = value
+    return out
+
+
+def _tensor_data_end(header: dict, available: int) -> int:
+    end = 0
+    for name, info in header.items():
+        if name == "__metadata__":
+            continue
+        first, last = info["data_offsets"]
+        if type(first) is not int or type(last) is not int or not 0 <= first <= last <= available:
+            raise ValueError(f"{name} lies outside the file")
+        end = max(end, last)
+    return end
+
+
+_BAD_HEADER_ERRORS = (
+    ValueError, TypeError, LookupError, ArithmeticError, AttributeError, RecursionError, re.error, struct.error,
+)  # fmt: skip
+
+
+def write_native_lora_copy(
+    src: str,
+    dst: Path,
+    family: Optional[str],
+    name: str = "",
+) -> bool:
+    """Write ``src`` to ``dst`` as sd.cpp needs it. False, nothing written, if it works as is.
+    A needed copy that cannot be written raises."""
+    name = name or Path(src).name
+    strict = _native_lora_family(family) in _NATIVE_LORA_LAYER_RE
+    try:
+        header_len, original = _read_safetensors_header(src)
+        data_end = _tensor_data_end(original, os.path.getsize(src) - 8 - header_len)
+        header = {native_lora_key(key, family): info for key, info in original.items()}
+        if len(header) != len(original):
+            raise ValueError("two tensors name the same layer")
+        if strict:
+            _check_native_lora(original, family, name)
+        extra = flux1_missing_split_pieces(header) if family in _FLUX1_SPLIT_FAMILIES else {}
+        scales = {
+            **{native_lora_key(k, family): v for k, v in _metadata_scales(original).items()},
+            **_rank_one_scales(src, 8 + header_len, header),
+        }
+        scale_bytes = struct.pack(f"<{len(scales)}f", *scales.values())
+        pad_bytes = sum(
+            _SAFETENSORS_DTYPE_BYTES[dtype] * shape[0] * shape[1] for dtype, shape in extra.values()
+        )
+        if pad_bytes > _FLUX1_MAX_SPLIT_PAD_BYTES:
+            raise ValueError("implausible layer sizes")
+    except LoraSelectionError:
+        raise
+    except (OSError, *_BAD_HEADER_ERRORS) as exc:
+        if strict:
+            raise LoraSelectionError(
+                f"{name} is not a readable LoRA file: it is damaged or incomplete."
+            ) from exc
+        return False  # sd.cpp reports it itself
+    if not extra and not scales and header.keys() == original.keys():
         return False
-    pad_bytes = sum(
-        _SAFETENSORS_DTYPE_BYTES[dtype] * shape[0] * shape[1] for dtype, shape in extra.values()
-    )
-    if pad_bytes > _FLUX1_MAX_SPLIT_PAD_BYTES:
-        return False
+    # sd.cpp's final adaLN rows are [shift; scale], diffusers' norm_out.linear [scale; shift]
+    swapped = [
+        info["data_offsets"]
+        for key, info in original.items()
+        if _native_lora_family(family) == "flux.3"
+        and ("norm_out.linear.lora_B" in key or "norm_out.linear.lora_up" in key)
+    ]
     new_header = dict(header)
     cursor = data_end
-    for name, (dtype, shape) in extra.items():
+    for key, (dtype, shape) in extra.items():
         nbytes = _SAFETENSORS_DTYPE_BYTES[dtype] * shape[0] * shape[1]
-        new_header[name] = {
+        new_header[key] = {
             "dtype": dtype,
             "shape": shape,
             "data_offsets": [cursor, cursor + nbytes],
         }
         cursor += nbytes
+    for key in scales:
+        new_header[key] = {"dtype": "F32", "shape": [1], "data_offsets": [cursor, cursor + 4]}
+        cursor += 4
     blob = json.dumps(new_header, separators = (",", ":")).encode("utf-8")
     blob += b" " * (-len(blob) % 8)
     tmp = dst.with_name(dst.name + ".partial")
@@ -965,18 +1141,27 @@ def write_flux1_split_complete_copy(src: str, dst: Path) -> bool:
             while remaining > 0:
                 chunk = fin.read(min(remaining, 16 * 1024 * 1024))
                 if not chunk:
-                    raise ValueError("truncated safetensors data")
+                    raise OSError("the file ended early")
                 fout.write(chunk)
                 remaining -= len(chunk)
-            pad = cursor - data_end
+            pad = pad_bytes
             zeros = b"\0" * min(pad, 1024 * 1024)
             while pad > 0:
                 fout.write(zeros[: min(pad, len(zeros))])
                 pad -= len(zeros)
+            fout.write(scale_bytes)
+            for start, end in swapped:
+                fin.seek(8 + header_len + start)
+                rows = fin.read(end - start)
+                fout.seek(8 + len(blob) + start)
+                fout.write(rows[len(rows) // 2 :] + rows[: len(rows) // 2])
         os.replace(tmp, dst)
-    except (OSError, ValueError):
+    except OSError as exc:
         _unlink_quietly(tmp)
-        return False
+        raise LoraSelectionError(
+            f"Could not write the temporary copy of {name} that the native sd.cpp engine needs: "
+            f"{exc.strerror or exc}."
+        ) from exc
     except BaseException:
         _unlink_quietly(tmp)
         raise
@@ -1005,7 +1190,6 @@ def materialize_native_dir(
     ``real_files``: hard links (copy fallback) instead of symlinks. sd-server (master-982+) canonicalizes
     each file under ``--lora-model-dir`` and skips one that resolves outside it, so a symlink into the
     LoRA cache is never listed and a request naming it is rejected.
-    ``family``: FLUX.1 adapters with an incomplete fused split are staged as a completed copy.
     """
     dest.mkdir(parents = True, exist_ok = True)
     used: set[str] = set()
@@ -1013,21 +1197,18 @@ def materialize_native_dir(
     for r in resolved:
         alias = r.alias
         n = 1
-        while alias in used:
+        # Windows and macOS fold case: the second file would replace the first.
+        while alias.lower() in used:
             n += 1
             alias = f"{r.alias}_{n}"
-        used.add(alias)
+        used.add(alias.lower())
         ext = os.path.splitext(r.path)[1].lower() or (
             ".gguf" if r.fmt == "gguf" else ".safetensors"
         )
         link = dest / f"{alias}{ext}"
         if link.exists() or link.is_symlink():
             link.unlink()
-        if (
-            family in _FLUX1_SPLIT_FAMILIES
-            and ext == ".safetensors"
-            and write_flux1_split_complete_copy(r.path, link)
-        ):
+        if ext == ".safetensors" and write_native_lora_copy(r.path, link, family, r.id):
             out.append(ResolvedLora(r.id, alias, str(link), r.fmt, r.weight))
             continue
         try:
@@ -1070,6 +1251,8 @@ def _fmt_weight(w: float) -> str:
 _NATIVE_LORA_FAMILY_TOKENS = (
     "flux.1",
     "flux.2",
+    "flux.3",
+    "moss-image",
     "qwen-image-2.1",
     "z-image",
     "sd1",

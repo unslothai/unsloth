@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -101,7 +102,7 @@ def _rdna(monkeypatch, gate = None):
 
     seen = []
 
-    def prepare(device = None):
+    def prepare(device = None, stop = None):
         if gate is not None:
             assert gate.wait(10)
         seen.append((str(device), threading.current_thread().name))
@@ -138,6 +139,130 @@ def test_rocm_early_parity_switches(monkeypatch):
     assert not gemm.start_early_probe_prewarm(0, rotated = True, producer = True)
     gemm.join_early_probe_prewarm()
     assert seen == []
+
+
+def test_rocm_first_start_builds_the_attention_check_beside_the_parity_probe(monkeypatch):
+    import core.inference.diffusion_int8_attention as attention
+    import core.inference.diffusion_native_w8a8_rdna as rdna
+
+    built, gate = [], threading.Event()
+
+    def prebuild(index, heads, head_dim, stop):
+        built.append((index, heads, head_dim, threading.current_thread().name))
+        gate.set()
+
+    seen = _rdna(monkeypatch, gate)  # the parity probe waits for the build: both must run at once
+    monkeypatch.setattr(attention, "prebuild_check_kernels", prebuild)
+    monkeypatch.setattr(rdna, "first_start", lambda device: True)
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False, attention = (32, 128))
+    gemm.join_early_probe_prewarm(0)
+    assert built == [(0, 32, 128, "unsloth-int8-attention-early")]
+    assert seen == [("cuda:0", "unsloth-rdna-parity-early")]
+    # a returning start has the results on disk: nothing is built
+    monkeypatch.setattr(rdna, "first_start", lambda device: False)
+    monkeypatch.setattr(gemm, "_EARLY_DONE", {})
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False, attention = (32, 128))
+    gemm.join_early_probe_prewarm(0)
+    assert len(built) == 1 and len(seen) == 2
+
+
+def test_the_join_waits_for_the_attention_builds(monkeypatch):
+    import core.inference.diffusion_int8_attention as attention
+    import core.inference.diffusion_native_w8a8_rdna as rdna
+
+    done = []
+    _rdna(monkeypatch)
+    monkeypatch.setattr(rdna, "first_start", lambda device: True)
+    monkeypatch.setattr(
+        attention, "prebuild_check_kernels", lambda *a: (time.sleep(0.3), done.append(a))
+    )
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False, attention = (24, 128))
+    gemm.join_early_probe_prewarm(0)
+    assert [d[:3] for d in done] == [(0, 24, 128)]  # no timed check may run beside a build
+
+
+def test_a_stop_skips_the_builds_that_have_not_started(monkeypatch):
+    import core.inference.diffusion_native_w8a8_rdna as rdna
+
+    stops, started = [], threading.Event()
+
+    def prepare(device = None, stop = None):
+        stops.append(stop)
+        started.set()
+        assert stop.wait(10)  # a join alone would wait here
+        return False
+
+    _rdna(monkeypatch)
+    monkeypatch.setattr(rdna, "prepare", prepare)
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False)
+    assert started.wait(10)
+    gemm.stop_early_probe_prewarm()
+    assert not gemm._EARLY_PREWARM and not gemm._EARLY_STOP and 0 not in gemm._EARLY_DONE
+    # the next load starts them again, with a fresh stop
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = False)
+    gemm.stop_early_probe_prewarm()
+    assert len(stops) == 2 and stops[0] is not stops[1]
+
+
+@pytest.mark.parametrize("arch", ["gfx1151", "gfx1201"])
+def test_a_first_start_is_asked_for_before_the_plan(monkeypatch, arch):
+    """Qwen-Image-2.1's default load on RDNA starts the builds before the plan runs its compile probe; a request that
+    will not run int8 does not."""
+    from core.inference import diffusion as D
+    from core.inference import diffusion_int8_attention_dispatch as dispatch
+    from core.inference import diffusion_transformer_quant as tq
+    from core.inference import rocm_bf16
+    from core.inference.diffusion_families import detect_family
+
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda t, i = None: arch)
+    monkeypatch.setattr(tq, "_rocm_cuda", lambda target: True)
+    monkeypatch.setattr(tq, "native_quant_host", lambda target: True)
+    monkeypatch.setattr(tq, "rocm_rdna_w8a8_ready", lambda ordinal = None: True)
+    monkeypatch.setattr(tq, "native_quant_scheme", lambda *a, **k: tq.TQ_INT8)
+
+    def probe(target):
+        raise AssertionError("the compile probe belongs to the plan")
+
+    monkeypatch.setattr(tq, "_rdna_compile_tier_proven", probe)
+    qwen, target = (
+        detect_family("Qwen/Qwen-Image-2.1"),
+        types.SimpleNamespace(device = "cuda", ordinal = 0),
+    )
+    assert D._rdna_int8_planned(qwen, {}, target)
+    assert D._rdna_int8_planned(qwen, {"transformer_quant": "int8"}, target)
+    for off in (
+        {"transformer_quant": "none"},
+        {"speed_mode": "off"},
+        {"cpu_offload": True},
+        {"loras": [{"path": "x", "scale": 1.0}]},
+    ):
+        assert not D._rdna_int8_planned(qwen, off, target), off
+    assert not D._rdna_int8_planned(detect_family("stabilityai/sdxl-turbo"), {}, target)
+    monkeypatch.setattr(D.sys, "platform", "linux")
+    assert D._first_start_attention(qwen, 0) == (32, 128)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL", "0")
+    assert D._first_start_attention(qwen, 0) is None
+    assert set(dispatch.FIRST_START_ATTENTION) <= {
+        c for v in dispatch.ROCM_AUTO_DITS.values() for c in v
+    }
+
+
+def test_the_attention_shapes_match_the_models(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)  # diffusers asks at import
+    from core.inference import diffusion_int8_attention_dispatch as dispatch
+
+    diffusers = pytest.importorskip("diffusers")
+    import inspect
+
+    for name, (heads, head_dim) in dispatch.FIRST_START_ATTENTION.items():
+        cls = getattr(diffusers, name, None)
+        if cls is None or isinstance(cls, types.ModuleType):
+            continue
+        args = inspect.signature(cls.__init__).parameters
+        assert (args["num_attention_heads"].default, args["attention_head_dim"].default) == (
+            heads,
+            head_dim,
+        )
 
 
 def test_a_card_with_saved_verdicts_compiles_nothing_early(monkeypatch):

@@ -1977,9 +1977,59 @@ def _gemma4_object_arguments(conversations):
     return result if changed else conversations
 
 
+# Reasoning field names datasets use, in the order transformers >= 5.22 prefers them.
+_REASONING_FIELDS = ("reasoning_content", "thinking", "reasoning")
+
+
+@functools.lru_cache(maxsize = 64)
+def _reasoning_fields_read_by(chat_template):
+    return tuple(
+        name for name in _REASONING_FIELDS if re.search(rf"""[.'"]{name}\b""", chat_template)
+    )
+
+
+def _has_inline_reasoning(content):
+    if isinstance(content, str):
+        return "</think>" in content
+    return isinstance(content, (list, tuple)) and any(
+        isinstance(part, dict) and "</think>" in str(part.get("text") or "") for part in content
+    )
+
+
+def _reasoning_under_template_names(conversations, fields):
+    changed = False
+    result = []
+    for conversation in conversations:
+        new_conversation = conversation
+        messages = conversation if isinstance(conversation, (list, tuple)) else ()
+        for i, message in enumerate(messages):
+            if not isinstance(message, dict):
+                continue
+            reasoning = None
+            for name in _REASONING_FIELDS:
+                value = message.get(name)
+                if value and isinstance(value, str):
+                    reasoning = value
+                    break
+            if reasoning is None:
+                continue
+            missing = [name for name in fields if not message.get(name)]
+            # gpt-oss refuses a tool call that has both content and thinking.
+            if "thinking" in missing and message.get("tool_calls") and message.get("content"):
+                missing.remove("thinking")
+            if not missing or _has_inline_reasoning(message.get("content")):
+                continue
+            if new_conversation is conversation:
+                new_conversation = list(conversation)
+            new_conversation[i] = {**message, **dict.fromkeys(missing, reasoning)}
+            changed = True
+        result.append(new_conversation)
+    return result if changed else conversations
+
+
 def fix_gemma4_string_tool_arguments():
-    """Decode OpenAI-style JSON objects before rendering templates that expect mapping arguments.
-    Gemma 4 needs a mapping for its call syntax. Llama 3.x and Qwen 2.5 double-encode strings."""
+    # Before any chat template renders: decode JSON-string tool arguments for templates that need
+    # a mapping, and copy reasoning to the field names the template reads.
     try:
         from transformers.utils import chat_template_utils
     except Exception as e:
@@ -2008,6 +2058,14 @@ def fix_gemma4_string_tool_arguments():
                 args = (_gemma4_object_arguments(args[0]),) + args[1:]
             elif "conversations" in kwargs:
                 kwargs["conversations"] = _gemma4_object_arguments(kwargs["conversations"])
+        fields = _reasoning_fields_read_by(chat_template) if isinstance(chat_template, str) else ()
+        if fields:
+            if args:
+                args = (_reasoning_under_template_names(args[0], fields),) + args[1:]
+            elif "conversations" in kwargs:
+                kwargs["conversations"] = _reasoning_under_template_names(
+                    kwargs["conversations"], fields
+                )
         return original(*args, **kwargs)
 
     setattr(render_jinja_template, _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG, True)
@@ -6628,6 +6686,30 @@ def _fused_head_backbone_forward(model, fused_forward, backbone, *args, **kwargs
             own.pop("base_model_prefix", None)
         else:
             own["base_model_prefix"] = before
+
+
+def fix_transformers_trainer_removed_attributes():
+    """Restore `use_apex` (TRL <=0.23, removed in transformers 5.0), `_nested_gather` (TRL <=0.27, removed in 5.2)."""
+    try:
+        from transformers import Trainer
+
+        if not hasattr(Trainer, "use_apex"):
+            Trainer.use_apex = False
+        if hasattr(Trainer, "_nested_gather"):
+            return
+        from transformers.trainer_pt_utils import nested_gather
+    except Exception as e:
+        logger.info(f"Unsloth: Skipping the removed Trainer attributes fix ({e})")
+        return
+
+    def _nested_gather(
+        self,
+        tensors,
+        name = None,
+    ):
+        return nested_gather(tensors, self.args.parallel_mode, name)
+
+    Trainer._nested_gather = _nested_gather
 
 
 def fix_trl_fused_lm_head_backbone():
@@ -13922,6 +14004,47 @@ def fix_peft_torchao_missing_tensor_subclass():
     return patched
 
 
+def fix_transformers_torchao_buffer_init():
+    """Fill the non-persistent buffers of a module whose weight is loaded as, or quantized to, a torchao tensor.
+
+    transformers 5 marks the whole module as initialized once its torchao weight is set, so its _init_weights never
+    runs and a buffer the checkpoint does not hold keeps the uninitialized memory it was allocated with. Gemma's
+    scaled embedding then multiplies by garbage instead of sqrt(hidden_size): an int8-int4 QAT export loaded without
+    an error and gave wrong outputs. Clearing the module's mark is enough: the weight keeps its own.
+
+    True when patched, False when no patch is needed (transformers 4).
+    """
+    try:
+        import transformers.integrations.torchao as integration
+    except Exception:
+        return False
+    import functools
+
+    def wrap(original):
+        @functools.wraps(original)
+        def convert(self, *args, **kwargs):
+            result = original(self, *args, **kwargs)
+            model, name = kwargs.get("model"), kwargs.get("full_layer_name")
+            if model is not None and name is not None:
+                module = model.get_submodule(name.rpartition(".")[0])
+                if getattr(module, "_is_hf_initialized", False) and module._buffers:
+                    module._is_hf_initialized = False
+            return result
+
+        convert.__unsloth_patched__ = True
+        return convert
+
+    patched = False
+    for name in ("TorchAoDeserialize", "TorchAoQuantize"):
+        operation = getattr(integration, name, None)
+        original = getattr(operation, "convert", None)
+        if original is None or getattr(original, "__unsloth_patched__", False):
+            continue
+        operation.convert = wrap(original)
+        patched = True
+    return patched
+
+
 # Names torchao 0.18.0 imports from torch.nn.functional; symbols torch provides are skipped.
 _TORCHAO_TORCH_SYMBOLS = (
     "ScalingType",
@@ -15292,6 +15415,62 @@ def _dill_module_is_importable_by_name(module, files = ()):
     # Bytecode-only deployments: RECORD names .py while the spec points at .pyc.
     stem, ext = os.path.splitext(real)
     return ext in (".pyc", ".pyo") and stem + ".py" in files
+
+
+def _compact_reduce(plain, rebuild_args):
+    import marshal
+    try:
+        # Marshal v2 writes no references, so equal content gives equal bytes for fingerprints.
+        return marshal.loads, (marshal.dumps(plain, 2),)
+    except ValueError:
+        return type(plain), rebuild_args
+
+
+class _CompactDict(dict):
+    def __reduce_ex__(self, protocol):
+        items = list(self.items())
+        try:
+            # get_vocab() order varies per process; datasets ignores dict order, so this must too.
+            items = sorted(items, key = lambda item: (item[1], item[0]))
+        except TypeError:
+            pass
+        return _compact_reduce(dict(items), (items,))
+
+    def __deepcopy__(self, memo):
+        load, args = self.__reduce_ex__(4)
+        return type(self)(load(*args))
+
+
+class _CompactList(list):
+    def __reduce_ex__(self, protocol):
+        return _compact_reduce(list(self), (tuple(self),))
+
+    __deepcopy__ = _CompactDict.__deepcopy__
+
+
+def fix_slow_tokenizer_pickling():
+    """transformers 5 keeps `_vocab` and `_merges` in Python; datasets and dill walk every entry for each map."""
+    try:
+        from transformers.tokenization_utils_tokenizers import TokenizersBackend
+    except Exception:
+        return False
+    original = TokenizersBackend.__init__
+    if getattr(original, "_unsloth_compact_vocab", False):
+        return False
+
+    @functools.wraps(original)
+    def __init__(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        for name in ("_vocab", "_merges"):
+            value = self.__dict__.get(name)
+            if type(value) is dict:
+                self.__dict__[name] = _CompactDict(value)
+            elif type(value) is list:
+                self.__dict__[name] = _CompactList(value)
+
+    __init__._unsloth_compact_vocab = True
+    TokenizersBackend.__init__ = __init__
+    return True
 
 
 def fix_dill_module_by_value_pickling():
