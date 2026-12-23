@@ -103,14 +103,22 @@ def install(
     if logger is not None:
         if marked:
             logger.info(
-                "diffusion.gguf_w8a8: %d GGUF linears multiply in INT8 (straight from %s; %s=0 keeps bf16)",
+                "diffusion.gguf_w8a8: %d GGUF linears multiply in INT8 (straight from %s; %s; %s=0 keeps bf16)",
                 marked,
                 ", ".join(direct) or "no packed type",
+                _multiply_name(target),
                 GGUF_W8A8_ENV,
             )
         else:
             logger.info("diffusion.gguf_w8a8: bf16 multiply kept (%s)", why or "no matching linear")
     return marked
+
+
+def _multiply_name(target: Any) -> str:
+    tile = _TILES.get(_card_index(target), _NO_TILE)[0]
+    if tile:
+        return f"Studio's INT8 kernel, checked exact, tile {tile}; compiled layers keep cuBLAS here"
+    return "Studio's INT8 kernel, checked exact"
 
 
 def _marked(transformer: Any) -> list:

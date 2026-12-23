@@ -420,12 +420,18 @@ def test_an_rtx_30_card_runs_the_exact_kernel_its_latency_check_dropped(w8, monk
     count, _, asked = _install(w8, monkeypatch, cap = (8, 6), ready = False, torch_device = "cuda:0")
     assert count == 2 and asked == [0]
     assert w8._TILES == {0: ((128, 128, 64, 8, 4, 4), True)}
+    assert "compiled layers keep cuBLAS" in w8._multiply_name(types.SimpleNamespace(torch_device = "cuda:0"))
     assert rtx30.cuda_rotq._STATE["gemm"] == {0: False}  # compiled layers keep their own verdict
 
     # a kernel whose numbers differ is never taken, whatever its speed
     rtx30.cuda_rotq._STATE["eager_gemm"].clear()
     monkeypatch.setattr(rtx30.g8, "_launch", lambda *a, **k: rtx30.launch(*a, **k) + 1)
     assert _install(w8, monkeypatch, cap = (8, 6), ready = False, torch_device = "cuda:0")[0] == 0
+
+
+def test_a_card_with_its_own_table_entry_never_takes_that_route(monkeypatch, rtx30):
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
+    assert rtx30.cuda_rotq.eager_gemm_tile(0) == (None, False) and rtx30.launched == []
 
 
 def test_the_multiply_uses_the_cards_own_tile_and_survives_its_failure(w8, monkeypatch, rtx30):
