@@ -1212,6 +1212,7 @@ type CompareModelSelection = {
   ggufVariant?: string;
   isDiffusion?: boolean;
   config?: PerModelConfig;
+  configIsSaved?: boolean;
 };
 
 function modelMatchesDeleted(
@@ -1707,6 +1708,7 @@ function GeneralCompareHeader({
   onValueChange: (
     id: string,
     meta: ModelSelectorChangeMeta,
+    configIsSaved?: boolean,
   ) => void;
   onFoldersChange?: () => void;
   onModelsChange?: (deletedModel?: DeletedModelRef) => void;
@@ -1732,6 +1734,7 @@ function GeneralCompareHeader({
         onValueChange(
           id,
           remembered?.remembered ? { ...meta, config: remembered.config } : meta,
+          remembered?.remembered,
         );
         setSelectorOpen(false);
       },
@@ -1942,8 +1945,13 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
               ),
             isLoading: () => isLoadingPick(store().loadingModelPick, sel),
             cancelLoad: () => void cancelPaneModelLoad(),
-            load: () =>
-              loadPaneModel({
+            load: () => {
+              const readLocal = () =>
+                sel.config ??
+                resolveResidentInitialConfig(sel.id, sel.ggufVariant ?? null)
+                  .config;
+              const edited = sel.configIsSaved ? undefined : sel.config;
+              return loadPaneModel({
                 id: sel.id,
                 isLora: sel.isLora,
                 ggufVariant: sel.ggufVariant,
@@ -1951,16 +1959,26 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
                   ? { isGguf: true }
                   : {}),
                 isDiffusion: sel.isDiffusion,
-                config:
-                  sel.config ??
-                  resolveResidentInitialConfig(sel.id, sel.ggufVariant ?? null)
-                    .config,
+                config: edited,
+                loadConfig: edited
+                  ? undefined
+                  : async () => {
+                      const config = await resolvePickConfig(
+                        sel.id,
+                        sel.id,
+                        sel.ggufVariant,
+                        readLocal,
+                      );
+                      signal.throwIfAborted();
+                      return config ?? readLocal();
+                    },
                 keepSpeculative: true,
                 throwOnError: true,
                 previousConfig: currentRuntimePerModelConfig({
                   includeMaxSeqLength: true,
                 }),
-              }),
+              });
+            },
           },
           signal,
         );
@@ -2072,13 +2090,14 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
               value={model1.id}
               selectedConfig={model1.config}
               selectedGgufVariant={model1.ggufVariant}
-              onValueChange={(id, meta) =>
+              onValueChange={(id, meta, configIsSaved) =>
                 setModel1({
                   id,
                   isLora: meta.isLora,
                   ggufVariant: meta.ggufVariant,
                   isDiffusion: meta.isDiffusion,
                   config: meta.config,
+                  configIsSaved,
                 })
               }
               onFoldersChange={onFoldersChange}
@@ -2108,13 +2127,14 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
               value={model2.id}
               selectedConfig={model2.config}
               selectedGgufVariant={model2.ggufVariant}
-              onValueChange={(id, meta) =>
+              onValueChange={(id, meta, configIsSaved) =>
                 setModel2({
                   id,
                   isLora: meta.isLora,
                   ggufVariant: meta.ggufVariant,
                   isDiffusion: meta.isDiffusion,
                   config: meta.config,
+                  configIsSaved,
                 })
               }
               onFoldersChange={onFoldersChange}
