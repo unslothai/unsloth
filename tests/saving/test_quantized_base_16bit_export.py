@@ -354,11 +354,12 @@ def _moe_checkpoint(folder, kind):
     return decoded
 
 
-@pytest.mark.parametrize("dtype", [None, torch.float32])
-@pytest.mark.parametrize("kind", ["fp8_blocks", "fp8_rows", "nvfp4"])
-def test_experts_are_written_one_by_one_as_released(kind, dtype, tmp_path, monkeypatch):
+def _loaded_moe(kind, base, monkeypatch):
     if kind != "fp8_blocks":
         pytest.importorskip("compressed_tensors")
+        version = tuple(int(v) for v in transformers.__version__.split(".")[:2])
+        if (5, 0) <= version < (5, 15):
+            pytest.skip("this transformers does not load compressed-tensors experts")
     from transformers.quantizers.quantizer_finegrained_fp8 import FineGrainedFP8HfQuantizer
 
     from unsloth.models.packed_expert_loader import install_packed_expert_loading
@@ -366,10 +367,17 @@ def test_experts_are_written_one_by_one_as_released(kind, dtype, tmp_path, monke
     install_packed_expert_loading()
     # As on a card with FP8, where transformers 5 keeps the fused experts in FP8.
     monkeypatch.setattr(FineGrainedFP8HfQuantizer, "validate_environment", lambda *a, **k: None)
-    base, out = str(tmp_path / "base"), str(tmp_path / "out")
     decoded = _moe_checkpoint(base, kind)
     model = transformers.AutoModelForCausalLM.from_pretrained(base, dtype = torch.bfloat16)
     model._unsloth_full_finetuning = True  # the checkpoint on disk is no longer the model
+    return model, decoded
+
+
+@pytest.mark.parametrize("dtype", [None, torch.float32])
+@pytest.mark.parametrize("kind", ["fp8_blocks", "fp8_rows", "nvfp4"])
+def test_experts_are_written_one_by_one_as_released(kind, dtype, tmp_path, monkeypatch):
+    model, decoded = _loaded_moe(kind, str(tmp_path / "base"), monkeypatch)
+    out = str(tmp_path / "out")
     before = (
         {k: type(v) for k, v in model.named_parameters()},
         vars(model).get("_weight_conversions"),
@@ -400,3 +408,40 @@ def test_no_mark_of_the_quantized_checkpoint_stays(tmp_path):
     assert "unsloth_fp8_embedding_tables" not in json.loads((out / "config.json").read_text())
     assert not (out / "hf_quant_config.json").exists()
     assert model.config.unsloth_fp8_embedding_tables == ["model.embed_tokens"]
+
+
+@pytest.mark.parametrize("fails_in", ["setup", "write"])
+@pytest.mark.parametrize("kind", ["fp8_blocks", "fp8_rows", "nvfp4"])
+def test_a_failed_export_leaves_the_model_as_it_was(kind, fails_in, tmp_path, monkeypatch):
+    model, decoded = _loaded_moe(kind, str(tmp_path / "base"), monkeypatch)
+    model.config.unsloth_fp8_embedding_tables = ["model.embed_tokens"]
+
+    def state():
+        config = {k: v for k, v in vars(model.config).items() if k not in ("dtype", "torch_dtype")}
+        return (
+            {k: id(v) for k, v in model.named_parameters()},
+            {k: v.requires_grad for k, v in model.named_parameters()},
+            id(vars(model).get("_weight_conversions")),
+            id(vars(model).get("hf_quantizer")),
+            id(config.pop("quantization_config")),
+            config,
+        )
+
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    before, out = state(), str(tmp_path / "out")
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        if fails_in == "setup":
+            from unsloth.models import quantized_base_export as export
+
+            state_dict = export.dense_state_dict(model)
+            patch.setattr(type(model), "named_parameters", stop)
+            with export.saved_as_dense(model, state_dict, out):
+                pass
+        else:
+            patch.setattr(transformers.modeling_utils, "safe_save_file", stop)
+            save.unsloth_generic_save(model, None, out, save_method = "merged_16bit")
+    assert state() == before
+    save.unsloth_generic_save(model, None, out, save_method = "merged_16bit")
+    assert set(_written(out)[0]) == set(decoded) and state() == before

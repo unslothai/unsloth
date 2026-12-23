@@ -24,6 +24,8 @@ _COMPANIONS = (
     "activation_scale",
 )  # fmt: skip
 _EXPERT_STACKS = ("experts.gate_up_proj", "experts.down_proj")
+# transformers 5.14 to 5.20 call the compressed-tensors decode DecompressExperts; its reverse_op does nothing.
+_DECODE_OPS = ("Dequantize", "DecompressExperts")
 _KV_CACHE_SCALE = re.compile(r"\.[qkv]_(?:scale|zero_point)$")
 
 
@@ -230,11 +232,12 @@ def _release_conversions(model):
 
     def targets(conversion):
         patterns = getattr(conversion, "_original_target_patterns", None)
+        patterns = patterns or getattr(conversion, "target_patterns", None)  # transformers < 5.5
         return tuple(str(p).rstrip("$") for p in patterns or ())
 
     def decodes(conversion):
         ops = getattr(conversion, "operations", None) or ()
-        return any(type(op).__name__.endswith("Dequantize") for op in ops)
+        return any(type(op).__name__.endswith(_DECODE_OPS) for op in ops)
 
     wanted = {targets(c) for c in conversions or () if decodes(c)}
     per_expert = getattr(model, "_unsloth_per_expert_checkpoint", False)
@@ -266,18 +269,18 @@ def saved_as_dense(
 
     conversions = vars(model).get("_weight_conversions")
     release = _release_conversions(model) if conversions is not None else None
-    detached = _detach_hf_quantizers(model)
-    popped, swapped = [], []
-    for config in (model.config, getattr(model.config, "text_config", None)):
-        # transformers 4 drops the dtype, which is not JSON, only beside a quantization_config.
-        for name in ("quantization_config", "_pre_quantization_dtype", FP8_TABLES_SAVED_ATTR):
-            if config is not None and name in vars(config):
-                popped.append((config, name, vars(config).pop(name)))
-    for name, param in model.named_parameters() if state_dict is not None else ():
-        if is_packed_expert_param(param) and name in state_dict:
-            owner, _, leaf = name.rpartition(".")
-            swapped.append((model.get_submodule(owner), leaf, param, state_dict[name]))
+    detached, popped, swapped = [], [], []
     try:
+        detached = _detach_hf_quantizers(model)
+        for config in (model.config, getattr(model.config, "text_config", None)):
+            # transformers 4 drops the dtype, which is not JSON, only beside a quantization_config.
+            for name in ("quantization_config", "_pre_quantization_dtype", FP8_TABLES_SAVED_ATTR):
+                if config is not None and name in vars(config):
+                    popped.append((config, name, vars(config).pop(name)))
+        for name, param in model.named_parameters() if state_dict is not None else ():
+            if is_packed_expert_param(param) and name in state_dict:
+                owner, _, leaf = name.rpartition(".")
+                swapped.append((model.get_submodule(owner), leaf, param, state_dict[name]))
         if release is not None:
             model._weight_conversions = release
         for owner, leaf, _, dense in swapped:
