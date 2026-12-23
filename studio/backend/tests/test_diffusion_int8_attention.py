@@ -2909,7 +2909,8 @@ def test_torchscript_tracing_records_the_op(monkeypatch):
     assert not I._tracing()
 
 
-def test_h3_image_linux_gfx1151_requires_a_full_block_win(monkeypatch):
+@pytest.mark.parametrize("arch, other", [("gfx1151", "gfx1201"), ("gfx1201", "gfx1151")])
+def test_h3_image_linux_rdna_requires_a_full_block_win(monkeypatch, caplog, arch, other):
     import logging
 
     from core.inference import diffusion_minimax_h3_image_rdna as rdna
@@ -2921,10 +2922,12 @@ def test_h3_image_linux_gfx1151_requires_a_full_block_win(monkeypatch):
     mods = [types.SimpleNamespace(heads = 56, head_dim = 128, processor = proc)]
     monkeypatch.setattr(H.sys, "platform", "linux")
     monkeypatch.setattr(I, "_is_rocm", lambda: True)
-    monkeypatch.setattr(I, "_gfx_arch", lambda i: ("gfx1100", "gfx1151")[i])
+    monkeypatch.setattr(I, "_gfx_arch", lambda i: ("gfx1100", arch, "gfx1200")[i])
     monkeypatch.setattr(rdna, "rdna_native_qkv", lambda model: True)
     monkeypatch.delenv(I.INT8_ATTENTION_ENV, raising = False)
-    monkeypatch.delenv("UNSLOTH_H3_IMAGE_GFX1151_RACE", raising = False)
+    switch = f"UNSLOTH_H3_IMAGE_{arch.upper()}_RACE"
+    monkeypatch.delenv(switch, raising = False)
+    monkeypatch.setenv(f"UNSLOTH_H3_IMAGE_{other.upper()}_RACE", "0")
     calls = []
 
     def check(*args, **kwargs):
@@ -2937,13 +2940,13 @@ def test_h3_image_linux_gfx1151_requires_a_full_block_win(monkeypatch):
         return H._race_int8_kernel(model, mods, {}, dev, torch.bfloat16, sage, False, log)[0]
 
     monkeypatch.setattr(I, "install_int8_attention", check)
-    monkeypatch.setenv(H.GFX1151_RACE_ENV, "0")
+    monkeypatch.setenv(switch, "0")
     assert not run()
-    monkeypatch.delenv(H.GFX1151_RACE_ENV)
+    monkeypatch.delenv(switch)
     monkeypatch.setattr(H.sys, "platform", "win32")
     assert not run()
     monkeypatch.setattr(H.sys, "platform", "linux")
-    assert not run("cuda:0") and not run(sage = None) and not run(sage = True)
+    assert not run("cuda:0") and not run("cuda:2") and not run(sage = None) and not run(sage = True)
     assert not calls
     monkeypatch.setattr(H, "race_checkpoint_attention", lambda *a, **kw: None)
     assert not run() and len(calls) == 1 and not proc._unsloth_int8
@@ -2955,7 +2958,10 @@ def test_h3_image_linux_gfx1151_requires_a_full_block_win(monkeypatch):
     )
     assert not run() and not proc._unsloth_int8
     times[1] = 8.8
-    assert run() == 1 and proc._unsloth_int8 and proc._unsloth_int8_image_2k
+    with caplog.at_level(logging.INFO):
+        assert run() == 1
+    assert f"{arch} attention 8.80 ms vs 10.00 ms native, 1 blocks" in caplog.text
+    assert proc._unsloth_int8 and proc._unsloth_int8_image_2k
     assert proc._unsloth_int8_min_tokens == 4096
 
 
