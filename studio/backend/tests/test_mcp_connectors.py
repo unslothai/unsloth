@@ -2185,7 +2185,6 @@ def test_discord_files_embeds_and_stickers_reach_the_model(provider_api, monkeyp
         "notice": "No text available.",
         "message_count": 4,
         "visible_attachments": 2,
-        "before": "1",
         "messages": [
             {**plain(files), "attachments": shown_files},
             {**plain(embed), "embeds": [shown_embed]},
@@ -2198,7 +2197,6 @@ def test_discord_files_embeds_and_stickers_reach_the_model(provider_api, monkeyp
         "notice": "No text available. Check Message Content Intent and Read Message History.",
         "message_count": 2,
         "visible_attachments": 0,
-        "before": "1",
         "messages": [{**plain(sticker), "stickers": ["Wave"]}],
     }
 

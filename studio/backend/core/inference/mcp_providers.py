@@ -410,8 +410,8 @@ def _discord_tools(api, read):
                 "notice": notice,
                 "message_count": len(rows),
                 "visible_attachments": attachments,
-                "before": rows[-1]["id"],
-                **({"messages": media} if media else {}),
+                # A long page is cut, so the oldest message still shown is the cursor.
+                **({"messages": media} if media else {"before": rows[-1]["id"]}),
             }
         return messages
 
