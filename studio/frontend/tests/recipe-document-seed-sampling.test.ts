@@ -15,6 +15,9 @@ const { makeSeedConfig, swapSeedSourceType } = await import(
 const { buildSeedConfig } = await import(
   "../src/features/recipe-studio/utils/payload/builders-seed.ts"
 );
+const { buildModelConfig } = await import(
+  "../src/features/recipe-studio/utils/payload/builders-model.ts"
+);
 const { importRecipePayload } = await import(
   "../src/features/recipe-studio/utils/import/importer.ts"
 );
@@ -63,4 +66,33 @@ test("swapping a seed to Documents samples chunks from the whole upload", () => 
     swapSeedSourceType(pinned, "unstructured").sampling_strategy,
     "ordered",
   );
+});
+
+test("typed decimal commas and grouping dots reach the recipe", () => {
+  const seed = {
+    ...makeSeedConfig("s", [], "unstructured"),
+    resolved_paths: ["/tmp/a.txt"],
+    unstructured_chunk_size: "1.500",
+    unstructured_chunk_overlap: "1.000",
+  };
+  const source = buildSeedConfig(seed as never, [])?.source as Record<string, unknown>;
+  assert.deepEqual([source.chunk_size, source.chunk_overlap], [1500, 1000]);
+
+  const model = buildModelConfig(
+    {
+      name: "m",
+      model: "x",
+      inference_temperature: "0,7",
+      inference_top_p: "0.95",
+      inference_max_tokens: "16.384",
+      inference_timeout: "1.200",
+    } as never,
+    [],
+  );
+  assert.deepEqual(model.inference_parameters, {
+    temperature: 0.7,
+    top_p: 0.95,
+    max_tokens: 16384,
+    timeout: 1200,
+  });
 });

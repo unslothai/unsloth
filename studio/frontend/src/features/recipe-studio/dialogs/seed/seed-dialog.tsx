@@ -42,6 +42,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import { cn } from "@/lib/utils";
 import { UnstructuredDropZone, type FileEntry } from "./unstructured-drop-zone";
 import {
@@ -532,7 +533,7 @@ function parseChunkNumber(
 ): number {
   const raw = value?.trim();
   if (!raw) return fallback;
-  const parsed = Number(raw);
+  const parsed = Number(normalizeTypedNumber(raw, true));
   if (!Number.isFinite(parsed)) return fallback;
   const int = Math.floor(parsed);
   if (int < min) return min;
