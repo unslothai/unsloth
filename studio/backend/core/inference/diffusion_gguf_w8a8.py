@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 import weakref
 from functools import lru_cache
 from typing import Any, Optional
@@ -44,10 +45,9 @@ def _card_index(target: Any) -> int:
 
 
 def _refusal(family: Any, target: Any, requested: Optional[str]) -> Optional[str]:
-    """Why this load keeps the bf16 multiply, or None. Probes the card's INT8 kernels last."""
+    """Why this load keeps the bf16 multiply, or None, before any kernel is checked."""
     import torch
 
-    from . import diffusion_native_w8a8_cuda as cuda_rotq
     from .diffusion_gguf_compile import is_forward_patched
     from .diffusion_transformer_quant import auto_bf16_when_resident_cap_reason
 
@@ -62,11 +62,15 @@ def _refusal(family: Any, target: Any, requested: Optional[str]) -> Optional[str
     if not is_forward_patched():
         return "the compiled dequant is off"
     index = _card_index(target)
-    slower = auto_bf16_when_resident_cap_reason(
+    return auto_bf16_when_resident_cap_reason(
         getattr(family, "name", None), tuple(torch.cuda.get_device_capability(index))
     )
-    if slower:
-        return slower
+
+
+def _multiply_refusal(index: int) -> Optional[str]:
+    """Checks the card's INT8 multiply (slow on the first start of an install); None once this route has one."""
+    from . import diffusion_native_w8a8_cuda as cuda_rotq
+
     if cuda_rotq.eager_route_ready(index):
         _TILES.pop(index, None)
         return None
@@ -91,15 +95,29 @@ def install(
     if transformer is None or name not in families:
         return 0
     direct: tuple = ()
+    builds = None
+    start = checked = time.perf_counter()
     try:
         why = _refusal(family, target, requested)
         marked = 0 if why else mark(transformer, name, types = types, min_rows = min_rows)
         if marked:
-            from .diffusion_gguf_rotq_triton import prepare
-            direct = prepare(_marked(transformer), _card_index(target))
+            from . import diffusion_gguf_rotq_triton as gguf_rotq
+
+            index, linears = _card_index(target), _marked(transformer)
+            # the converters compile on their own threads while this one checks the multiply
+            builds = gguf_rotq.start_builds(linears, index)
+            why = _multiply_refusal(index)
+            checked = time.perf_counter()
+            if why:
+                marked = 0
+                unmark(transformer)
+            else:
+                direct = gguf_rotq.prepare(linears, index, builds)
     except Exception as exc:  # noqa: BLE001 - a faster multiply only
         why, marked = f"{type(exc).__name__}: {exc}", 0
         unmark(transformer)
+    if builds is not None:
+        builds.shutdown(wait = False, cancel_futures = True)
     if logger is not None:
         if marked:
             logger.info(
@@ -108,6 +126,11 @@ def install(
                 ", ".join(direct) or "no packed type",
                 _multiply_name(target),
                 GGUF_W8A8_ENV,
+            )
+            logger.info(
+                "diffusion.gguf_w8a8: kernels ready in %.1f s (%.1f s of it the INT8 multiply's checks)",
+                time.perf_counter() - start,
+                checked - start,
             )
         else:
             logger.info("diffusion.gguf_w8a8: bf16 multiply kept (%s)", why or "no matching linear")

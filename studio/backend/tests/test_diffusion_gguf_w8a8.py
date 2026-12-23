@@ -349,7 +349,8 @@ def _install(w8, monkeypatch, *, cap = (8, 6), requested = None, ready = True, d
     from core.inference import diffusion_gguf_rotq_triton as rotq
 
     asked = []
-    monkeypatch.setattr(rotq, "prepare", lambda linears, index: ("Q8_0",))
+    monkeypatch.setattr(rotq, "start_builds", lambda linears, index: None)
+    monkeypatch.setattr(rotq, "prepare", lambda linears, index, builds = None: ("Q8_0",))
     monkeypatch.setattr(cuda_rotq, "eager_route_ready", lambda index: asked.append(index) or ready)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: cap)
     fields = dict(device = "cuda", backend = "cuda", dtype = torch.bfloat16, torch_device = "cuda:1")
@@ -450,6 +451,34 @@ def test_the_multiply_uses_the_cards_own_tile_and_survives_its_failure(w8, monke
         monkeypatch.setattr(rtx30.g8, "_launch", broken)
         assert torch.equal(lin(x), want)
     assert w8._TILES[None] == w8._NO_TILE
+
+
+def test_the_converters_compile_beside_the_multiplys_checks(monkeypatch):
+    """Compile first and without a launch, check after; a pair the card passed before is not built again."""
+    import threading
+
+    from core.inference import diffusion_gguf_rotq_triton as rotq
+
+    built, checked = [], []
+
+    class Kernel:
+        def warmup(self, *_args, grid, **options):
+            assert threading.current_thread() is not threading.main_thread()
+            built.append((options["TY"], options["NG"] * 256))
+
+    kernels = types.SimpleNamespace(gguf_rotq_i8 = Kernel(), triton = types.SimpleNamespace(cdiv = lambda a, b: 1))
+    monkeypatch.setattr(rotq, "_kernels", lambda: kernels)
+    monkeypatch.setattr(rotq, "_READY", {0: frozenset({("bf16", 512)})})
+    monkeypatch.setattr(rotq, "_matches", lambda name, k, device: checked.append((name, k)) or name == "bf16")
+    monkeypatch.setattr(torch.cuda, "device", lambda index: __import__("contextlib").nullcontext())
+    real, empty = torch.device, torch.empty
+    monkeypatch.setattr(torch, "empty", lambda *a, device = None, **k: empty(*a, **k))
+    linears = [_packed(512, 512)[0], _packed(512, 1024)[0]]
+    pool = rotq.start_builds(linears, 0)
+    assert rotq.prepare(linears, 0, pool) == ()  # Q8_0 failed its check: unpacked first
+    assert sorted(built) == [(0, 1024), (8, 512), (8, 1024)]
+    assert sorted(checked) == [("Q8_0", 512), ("Q8_0", 1024), ("bf16", 1024)]
+    assert rotq._READY[0] == {("bf16", 512), ("bf16", 1024)} and real("cuda", 0).index == 0
 
 
 def test_the_kill_switch_and_other_families(w8, monkeypatch):

@@ -325,32 +325,66 @@ def _matches(name: str, k: int, device: Any) -> bool:
     )
 
 
-def prepare(linears: list, index: int) -> tuple:
-    """Compile (several at a time, outside the GIL) and check the kernels these ``GGUFLinear`` weights need on card
-    ``index``; the format names that passed at one width or more. A pair that fails is unpacked first, as before."""
+def _jobs(linears: list, index: int) -> list:
+    """The (format, row width) pairs these ``GGUFLinear`` weights need and card ``index`` has not passed yet."""
+    names = {(_format(getattr(m.weight, "quant_type", None)), int(m.in_features)) for m in linears}
+    jobs = {(n, k) for n, k in names if n} | {("bf16", k) for _, k in names}
+    return sorted(jobs - _READY.get(index, frozenset()))
+
+
+def start_builds(linears: list, index: int) -> Any:
+    """Compile the kernels ``prepare`` will check, several at a time and outside the GIL, while the caller goes on. No
+    launch: nothing else on the card is disturbed. Returns the pool to hand to ``prepare``, or None."""
     from concurrent.futures import ThreadPoolExecutor
 
     import torch
 
-    kern = _kernels()
-    if kern is None:
-        return ()
-    names = {(_format(getattr(m.weight, "quant_type", None)), int(m.in_features)) for m in linears}
-    jobs = sorted({(n, k) for n, k in names if n} | {("bf16", k) for _, k in names})
-    device = torch.device("cuda", index)
+    jobs = _jobs(linears, index) if _kernels() is not None else []
+    if not jobs:
+        return None
 
-    def check(job: tuple) -> bool:
+    def build(job: tuple) -> None:
+        name, k = job
+        fmt, nbytes = (_BF16, 2 * _GROUP) if name == "bf16" else _FORMATS[name]
+        device = torch.device("cuda", index)
+        size, dtype = (k, torch.bfloat16) if name == "bf16" else (k // _GROUP * nbytes, torch.uint8)
+        try:
+            with torch.inference_mode(False), torch.cuda.device(index):
+                raw = torch.empty((2, size), device = device, dtype = dtype)
+                out = (
+                    torch.empty((2, k), device = device, dtype = torch.int8),
+                    torch.empty((2,), device = device, dtype = torch.float32),
+                )
+                grid, args, options = _arguments(raw, fmt, nbytes, k, out)
+                _kernels().gguf_rotq_i8.warmup(*args, grid = grid, **options)
+        except Exception:  # noqa: BLE001 - ``prepare`` launches it and decides
+            pass
+
+    workers = max(1, min(8, os.cpu_count() or 1, len(jobs)))
+    pool = ThreadPoolExecutor(max_workers = workers, thread_name_prefix = "unsloth-gguf-rotq")
+    for job in jobs:
+        pool.submit(build, job)
+    return pool
+
+
+def prepare(linears: list, index: int, builds: Any = None) -> tuple:
+    """Check the kernels these ``GGUFLinear`` weights need on card ``index``, once ``builds`` (``start_builds``) is
+    through; the format names that passed at one width or more. A pair that fails is unpacked first, as before."""
+    import torch
+
+    if builds is not None:
+        builds.shutdown(wait = True)
+    if _kernels() is None:
+        return ()
+    device = torch.device("cuda", index)
+    passed = set()
+    for job in _jobs(linears, index):
         try:
             with torch.inference_mode(False), torch.no_grad(), torch.cuda.device(index):
-                return _matches(*job, device)
+                if _matches(*job, device):
+                    passed.add(job)
         except Exception:  # noqa: BLE001 - no verdict: this load unpacks that format first
-            return False
-
-    jobs = [j for j in jobs if j not in _READY.get(index, ())]
-    if jobs:
-        workers = max(1, min(8, os.cpu_count() or 1, len(jobs)))
-        with ThreadPoolExecutor(max_workers = workers, thread_name_prefix = "unsloth-gguf-rotq") as pool:
-            passed = {job for job, ok in zip(jobs, pool.map(check, jobs)) if ok}
-        _READY[index] = frozenset(_READY.get(index, frozenset()) | passed)
-    ready = _READY.get(index, ())
-    return tuple(sorted({n for n, k in names if n and (n, k) in ready}))
+            continue
+    _READY[index] = ready = _READY.get(index, frozenset()) | passed
+    formats = {(_format(getattr(m.weight, "quant_type", None)), int(m.in_features)) for m in linears}
+    return tuple(sorted({n for n, k in formats if n and (n, k) in ready}))
