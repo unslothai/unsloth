@@ -175,7 +175,7 @@ export function ChatFilesBridge() {
   }, [sessionKey]);
 
   // Re-read after each run and upload: tools write to the folder without always naming the file.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: uploads only triggers a re-list.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: uploads and side chat saves only trigger a re-list.
   useEffect(() => {
     if (!sessionKey || (running && listedKey.current === sessionKey)) {
       return;
@@ -197,7 +197,7 @@ export function ChatFilesBridge() {
     return () => {
       live = false;
     };
-  }, [sessionKey, running, uploads]);
+  }, [sessionKey, running, uploads, sideSessions]);
 
   const folders = listed?.key === sessionKey ? listed.folders : NO_FOLDERS;
 
