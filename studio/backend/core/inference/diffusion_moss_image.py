@@ -504,6 +504,8 @@ class MOSSImageTransformer(_ModelMixin, _ConfigMixin, _PeftAdapterMixin):
     Each sample runs at its true text length, text refinement included, so padded tokens never reach attention."""
 
     _repeated_blocks = ["_Block", "_TextBlock"]
+    # ``refine_text`` runs these once per prompt; compiling them delayed the first image by seconds.
+    _once_per_prompt_blocks = ("_TextBlock",)
     _no_split_modules = ["_Block", "_TextBlock"]
     _skip_layerwise_casting_patterns = ["rope", "norm"]
     # Only LoRA training checkpoints; inference runs under no_grad.

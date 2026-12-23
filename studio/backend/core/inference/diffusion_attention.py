@@ -15,7 +15,7 @@ import os
 import re
 import threading
 import weakref
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 ATTN_AUTO = "auto"
@@ -4574,8 +4574,26 @@ def apply_attention_backend(
     that could not engage.
 
     ``strided_processors``: callers whose processors call SDPA themselves; ``auto`` names native's kernel instead."""
+
+    def int8_settles() -> bool:
+        if not _auto_request(requested):
+            return False
+        from .diffusion_int8_attention_dispatch import settles_without_flash
+        return settles_without_flash(
+            pipe,
+            target,
+            policy = int8_policy,
+            speed_active = speed_active,
+            speed_unset_only = speed_unset_only,
+        )
+
     engaged = _apply_attention_backend(
-        pipe, backend, logger = logger, target = target, strided_processors = strided_processors
+        pipe,
+        backend,
+        logger = logger,
+        target = target,
+        strided_processors = strided_processors,
+        int8_settles = int8_settles,
     )
     if fallback is not None and _status_name(engaged) == ATTN_NATIVE:
         first = attention_decline(pipe)
@@ -4663,13 +4681,19 @@ def _apply_attention_backend(
     logger: Any = None,
     target: Any = None,
     strided_processors: bool = False,
+    int8_settles: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
     """Sets ``backend`` (or native) on every DiT and returns what engaged; a decline is recorded in ``ATTENTION_DECLINE_ATTR``."""
     _APPLY_NOTES.why = None
     tried = None if backend in (None, ROCM_FLASH_CANDIDATE) else str(backend)
     try:
         engaged = _apply_attention_backend_impl(
-            pipe, backend, logger = logger, target = target, strided_processors = strided_processors
+            pipe,
+            backend,
+            logger = logger,
+            target = target,
+            strided_processors = strided_processors,
+            int8_settles = int8_settles,
         )
     finally:
         why = getattr(_APPLY_NOTES, "why", None)
@@ -4688,6 +4712,7 @@ def _apply_attention_backend_impl(
     logger: Any = None,
     target: Any = None,
     strided_processors: bool = False,
+    int8_settles: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
     from .diffusion_sdpa_pin import install as install_sdpa_pin
 
@@ -4733,7 +4758,14 @@ def _apply_attention_backend_impl(
             pass
     auto_pick = False
     if backend == ROCM_FLASH_CANDIDATE:
-        backend = "flash" if _rocm_flash_block_admitted(pipe, target, logger) else None
+        if int8_settles is not None and _rocm_flash_mode() == "auto" and int8_settles():
+            backend = None
+            if logger is not None:
+                logger.info(
+                    "diffusion.attention: ROCm flash not timed; INT8 attention is far ahead of native on this card"
+                )
+        else:
+            backend = "flash" if _rocm_flash_block_admitted(pipe, target, logger) else None
     if backend is not None:
         _ensure_attention_backend_installed(backend, logger)
         if backend == "sage":
