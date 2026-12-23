@@ -17,18 +17,15 @@ def load_saved_dataset(path):
     _require_manifest_inside(path)
     from datasets import DatasetDict, load_from_disk
     from utils.datasets.cache_safe import with_preparation_version
-    from utils.datasets.memory_fallback import in_memory
 
     try:
         view = _writable_view(path)
     except OSError:
-        # No room or no access in Studio's cache either.
-        view = None
-    dataset = load_from_disk(str(view or path))
+        # No room or no access in Studio's cache either: memory_fallback keeps new rows in memory.
+        view = path
+    dataset = load_from_disk(str(view))
     if isinstance(dataset, DatasetDict):
         dataset = dataset["train"] if "train" in dataset else next(iter(dataset.values()))
-    if view is None:
-        dataset = in_memory(dataset)
     return with_preparation_version(dataset)
 
 

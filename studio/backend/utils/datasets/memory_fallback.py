@@ -22,7 +22,7 @@ def is_disk_full(error) -> bool:
     )
 
 
-def in_memory(dataset):
+def _in_memory(dataset):
     """The same rows without cache files, which is what makes datasets write its results to memory."""
     from datasets.table import InMemoryTable
 
@@ -44,10 +44,11 @@ def _cache_refused(dataset, error: OSError) -> bool:
 
 
 def fits_in_memory(size: int) -> bool:
-    import psutil
+    from utils.host_memory import usable_host_ram_mib
 
     # Room for the formatted, tokenized and masked copies.
-    return 4 * size < psutil.virtual_memory().available
+    usable = usable_host_ram_mib()
+    return usable is None or 4 * size < usable * 1024**2
 
 
 def _with_fallback(method):
@@ -59,7 +60,7 @@ def _with_fallback(method):
             if not _cache_refused(self, error) or not fits_in_memory(self.data.nbytes):
                 raise
             logger.warning("Could not save prepared rows (%s); keeping them in memory", error)
-            return method(in_memory(self), *args, **kwargs)
+            return method(_in_memory(self), *args, **kwargs)
 
     run._studio_memory_fallback = True
     return run

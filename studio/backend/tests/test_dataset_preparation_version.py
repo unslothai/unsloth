@@ -19,6 +19,7 @@ datasets = pytest.importorskip("datasets")
 
 from hub.utils import hf_cache_state
 from hub.utils.dataset_cache import load_cached_hf_dataset
+from utils import host_memory
 from utils.datasets import cache_safe, json_rows, saved
 from utils.datasets.saved import load_saved_dataset
 
@@ -183,13 +184,23 @@ def test_a_full_disk_still_prepares_the_rows(monkeypatch, load, route):
     dataset = load(route)
     monkeypatch.setattr(tempfile, "NamedTemporaryFile", full)
     assert _train_rows(dataset) == (["fixed"], [])
+    # Rows too big for memory keep the disk's own error.
+    monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: 0)
+    if route != "dates":
+        with pytest.raises(OSError, match = "No space left"):
+            _train_rows(dataset)
 
 
 def test_a_saved_folder_loads_without_any_writable_cache(monkeypatch, load):
-    def refuse(path):
-        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+    def refuse(
+        *args,
+        dir = None,
+        **kwargs,
+    ):
+        raise PermissionError(errno.EACCES, "Permission denied", str(Path(dir or args[0]) / "tmp"))
 
     monkeypatch.setattr(saved, "_writable_view", refuse)
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", refuse)
     assert _train_rows(load("saved")) == (["2+2?"], [])
 
 
