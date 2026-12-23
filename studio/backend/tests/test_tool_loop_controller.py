@@ -445,7 +445,6 @@ def test_a_clipped_result_still_counts_as_shown():
 
 
 def test_a_dropped_result_can_be_fetched_again_each_time_the_run_got_further():
-    """A long run in a small window drops the same page many times over."""
     controller = ToolLoopController(tools = [_tool("web_search"), _tool("terminal")])
     page = _call("web_search", {"url": "https://example.com/spec"}, "call_page")
 
@@ -461,7 +460,6 @@ def test_a_dropped_result_can_be_fetched_again_each_time_the_run_got_further():
         assert run(_call("web_search", {"query": f"part {step}"}, f"call_{step}")) == "execute"
         assert run(page) == "execute"
         assert run(page) == "duplicate"
-    # One poll, the same call each time, moves the run on whenever its output moves.
     for epoch in range(3):
         _run_command(controller, f"poll_{epoch}", f"epoch {epoch}")
         controller.messages_to_send([{"role": "user", "content": "go"}])
@@ -1568,5 +1566,4 @@ def test_the_same_command_twice_in_one_batch_runs_once():
         )
         assert again.action == "duplicate"
         controller.record_noop(again)
-    # The output moved each time, so the repeats inside a batch do not add up to a stall.
     assert not controller.force_final_answer

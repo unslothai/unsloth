@@ -1788,8 +1788,7 @@ def test_duplicate_web_search_noop_allows_distinct_followup_tool(monkeypatch):
 def test_a_repeated_command_runs_until_its_output_has_settled(
     monkeypatch, deduplicate, seconds, runs
 ):
-    # #10379: a rebuild, a poll or a flaky test is a real second look; the same output again and
-    # again is a duplicate, unless it waited or deduplication is off.
+    # #10379: the same output again is a duplicate, unless the call waited or deduplication is off.
     build = {"command": "./gradlew build"}
     streams = [
         *([_tool_call_sse("terminal", build, f"call_build_{n}"), _done()] for n in range(4)),

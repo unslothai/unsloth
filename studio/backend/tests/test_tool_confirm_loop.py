@@ -148,7 +148,6 @@ def test_duplicate_call_is_not_prompted():
 
 
 def test_a_command_run_a_second_time_asks_again():
-    # Its output may have changed, so it runs for real; the first yes was for the first run.
     same = _tool_call("python", '{"code": "print(1)"}')
     events, calls = _drive([same, same, "final answer"], ["allow", "deny"])
     assert [start["awaiting_confirmation"] for start in _tool_starts(events)] == [True, True]

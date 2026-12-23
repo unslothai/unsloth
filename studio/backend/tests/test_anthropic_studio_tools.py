@@ -247,7 +247,6 @@ def test_loop_executes_fragmented_calls_and_replays_signed_and_hosted_blocks(
 
     lines = asyncio.run(run())
     asked_again = repeat_calls and max_calls > 2
-    # A repeated command is a real second look until its output settles; a repeated search is not.
     assert executed == [
         ("python", {"query": "one"}),
         ("web_search", {"query": "two"}),

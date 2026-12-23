@@ -140,8 +140,6 @@ def _tool_results(events: list[dict]) -> list[str]:
 
 @pytest.mark.parametrize("seconds", [0, 60])
 def test_a_tool_repeating_one_answer_is_told_so(monkeypatch, seconds):
-    """The arguments vary every time, so only the RESULT can reveal the dead end, slow or not."""
-
     clock = [0.0]
 
     def search(*_args, **_kwargs):

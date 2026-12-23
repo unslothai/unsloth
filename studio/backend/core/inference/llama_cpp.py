@@ -67372,7 +67372,6 @@ class LlamaCppBackend:
 
                     # ── No-progress guard: the same answer, over and over ──
                     # No-progress guard keyed on the RESULT, so it never fires while results change.
-                    # A call that waited is a poll: the same state again is news, not a stall.
                     if isinstance(result, str) and not (
                         decision.tool_name in POLL_TOOLS and decision.waited(result)
                     ):

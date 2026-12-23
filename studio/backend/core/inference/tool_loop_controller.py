@@ -1200,8 +1200,7 @@ _SOURCE_MAP_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
 # background_task: the job may have written files since, so each check is new work.
 _WORKSPACE_TOOLS = _SANDBOX_TOOLS | {"edit_file", "view_image", "background_task"}
 
-# A repeated command is a real second look until its output came back the same this many times in
-# a row. A call that waited is a poll and does not count.
+# A repeated command is a real second look until its output has repeated this many times in a row.
 _SETTLED_RESULTS = 3
 _WAITED_S = 5.0
 POLL_TOOLS = _SANDBOX_TOOLS | {"background_task"}
@@ -1483,10 +1482,7 @@ class ToolLoopController:
         self._completed_one_shot_tools: set[str] = set()
         self._successful_keys: set[str] = set()
         self._results: dict[str, dict[str, Any]] = {}
-        # Keys whose result the last sent prompt lacked; a safe repeat of one runs again, once per
-        # step of `_progress`.
         self._unsent: set[str] = set()
-        # This batch's rerun grant (key -> call id), and the `_progress` at each rerun.
         self._rerun_grant: dict[str, str] = {}
         self._reran: dict[str, int] = {}
         # Duplicate note text -> (keys it was sent for, its wording once a result is dropped).
@@ -1495,7 +1491,6 @@ class ToolLoopController:
         self._workspace_ran: set[str] = set()
         self._workspace_novel = 0
         self._workspace_novel_at: dict[str, int] = {}
-        # Commands run since the batch began, and the last output of each with its run of repeats.
         self._batch_commands: set[str] = set()
         self._same_output: dict[str, tuple[str, int]] = {}
         self._new_outputs = 0
@@ -1522,7 +1517,6 @@ class ToolLoopController:
         self._batch_commands.clear()
 
     def _may_have_changed(self, tool_name: str, key: str) -> bool:
-        """Whether running this command again, in a later batch, can tell the model something new."""
         return (
             tool_name in _SANDBOX_TOOLS
             and key not in self._batch_commands
@@ -1538,7 +1532,6 @@ class ToolLoopController:
         text = text[: loop_notes_start(text)]
         last, times = self._same_output.get(decision.key, (None, 0))
         if waited:
-            # Time went by, so every other command may have something new to say.
             self._same_output.clear()
         if text == last:
             self._same_output[decision.key] = (last, times + (not waited))
