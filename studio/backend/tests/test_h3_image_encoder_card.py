@@ -468,7 +468,6 @@ def test_the_read_ahead_hint_accepts_any_range():
 
 
 def test_the_next_load_counts_the_ram_of_the_parked_encoder(release, monkeypatch):
-    """Counted once, also while a prompt is encoded, and given back by the unload."""
     from core.inference import diffusion_attention
     from core.inference import diffusion_memory as dm
     from core.inference.diffusion import DiffusionBackend
@@ -477,7 +476,7 @@ def test_the_next_load_counts_the_ram_of_the_parked_encoder(release, monkeypatch
     te = copy.deepcopy(te)
     for layer in te.model.language_model.layers:
         layer.register_buffer("_pad", torch.ones(1 << 20, dtype = torch.uint8))
-    size = len(te.model.language_model.layers) - 2  # two live on the card
+    size = len(te.model.language_model.layers) - 2
     pipe, built = _load((rel, te), monkeypatch, card = True)
     pipe.release()
     real_files = h3i._hub_files
@@ -531,7 +530,7 @@ def test_encoder_layers_still_on_the_file_are_not_counted_off_linux(monkeypatch,
     monkeypatch.setattr(dm, "_idle_pinned_pool_mib", lambda: 0)
     monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 0)
     layers = torch.nn.ModuleList([torch.nn.Linear(512, 512, bias = False) for _ in range(6)])
-    room = [cards.HOST_FLOOR_GB + 1.0] * (fit + 1) + [0.0]  # the plan reads it once first
+    room = [cards.HOST_FLOOR_GB + 1.0] * (fit + 1) + [0.0]
     monkeypatch.setattr(
         h3i, "_host_available_gb", lambda: room.pop(0) if len(room) > 1 else room[0]
     )
@@ -546,7 +545,6 @@ def test_encoder_layers_still_on_the_file_are_not_counted_off_linux(monkeypatch,
 
 
 def test_the_prompt_leaves_the_second_card_outside_its_scope(monkeypatch):
-    """Inside ``torch.cuda.device(cuda:1)`` an unindexed "cuda" is the second card."""
     inside, moved = [], []
 
     @contextlib.contextmanager
