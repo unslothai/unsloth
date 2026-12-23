@@ -505,7 +505,7 @@ def test_pp2_interleaved1f1b_other_archs_match_one_process(arch):
 
 def test_pp2_dualpipev_tied_embeddings_both_ends_on_rank0():
     # V placement puts the first and the last stage on rank 0: the tied embedding / lm_head stay there only.
-    # float64: in float32 Gemma 3's first gradient norm rounds to 1.6e-5 (torch 2.14) or 2.7e-5 (2.16) off.
+    # float64: on some CPUs float32 rounding moves Gemma 3's gradient norms past the limits.
     _skip_v("dualpipev")
     saved = {}
     results = _spawn(
