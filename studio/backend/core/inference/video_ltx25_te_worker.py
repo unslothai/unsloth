@@ -274,8 +274,9 @@ def _load_dense(config: dict, model_cls: Any, dtype: Any, common: dict) -> Any:
         return model_cls.from_pretrained(
             repo, subfolder = "text_encoder", torch_dtype = dtype, **common
         )
-    except Exception:
-        if not hub_repo or hub_repo == repo:
+    except Exception as exc:
+        from core.inference.diffusion_batched import is_host_memory_error
+        if not hub_repo or hub_repo == repo or is_host_memory_error(exc):
             raise
     return model_cls.from_pretrained(
         hub_repo, subfolder = "text_encoder", torch_dtype = dtype, **common

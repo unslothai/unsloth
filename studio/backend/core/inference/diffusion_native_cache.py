@@ -872,7 +872,9 @@ def build_from_shards(
 
 
 def _is_oom(exc: BaseException) -> bool:
-    if isinstance(exc, MemoryError):
+    from .diffusion_batched import is_host_memory_error
+
+    if is_host_memory_error(exc):
         return True
     try:
         import torch

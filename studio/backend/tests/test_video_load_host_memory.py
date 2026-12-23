@@ -134,43 +134,103 @@ def test_a_wan_a14b_load_opens_them_for_a_missing_file(fake_runtime, monkeypatch
     assert len(opened) == 1 and "transformer" not in opened[0]
 
 
-@pytest.mark.parametrize("exc, stops", [(SHORT[0], True), (MemoryError(), True), (ABSENT, False)])
-def test_the_native_reads_stop_too(monkeypatch, tmp_path, exc, stops):
-    """The offloaded int8 build: this PC's own copy, then the hosted file, then the full-size experts."""
+# torch's own text on Windows when a private file mapping does not fit the page file.
+PAGE_FILE = RuntimeError("Couldn't open shared file mapping: <torch_1>, error code: <1455>")
+
+
+def _native_file(monkeypatch, tmp_path, exc, metadata):
+    """A real safetensors file whose mapping fails with ``exc``, as ``safe_open`` meets it."""
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("accelerate")
+    from safetensors.torch import save_file
+
+    path = tmp_path / "x.safetensors"
+    save_file({"a": torch.zeros(4)}, str(path), metadata = metadata)
+    monkeypatch.setattr(torch.UntypedStorage, "from_file", _raises(exc))
+    return str(path)
+
+
+class _Skeleton:
+    load_config = staticmethod(lambda *_a, **_k: {})
+
+    @staticmethod
+    def from_config(_config):
+        import torch
+        return torch.nn.Module()
+
+
+NATIVE = pytest.mark.parametrize(
+    "exc, stops", [(PAGE_FILE, True), (MemoryError(), True), (RuntimeError("damaged"), False)]
+)
+
+
+@NATIVE
+def test_this_pcs_own_native_copy_stops_and_is_kept(monkeypatch, tmp_path, exc, stops):
     import core.inference.diffusion_native_cache as native_cache
-    import core.inference.diffusion_native_hosted as native_hosted
-    import core.inference.video_denoiser_prequant as seeds
 
     fam = next(f for f in _FAMILIES if f.name == "wan2.2-t2v-a14b")
-    diffusers = types.ModuleType("diffusers")
-    diffusers.WanTransformer3DModel = object
-    monkeypatch.setitem(sys.modules, "diffusers", diffusers)
-    kwargs = dict(base = A14B, source = A14B, config_kwargs = {})
-
+    spec = {"scheme": "int8"}
+    path = _native_file(monkeypatch, tmp_path, exc, None)
+    monkeypatch.setitem(
+        sys.modules, "diffusers", types.SimpleNamespace(WanTransformer3DModel = _Skeleton)
+    )
     rejected = []
-    monkeypatch.setattr(native_cache, "lookup", lambda *_a, **_k: str(tmp_path / "x.safetensors"))
-    monkeypatch.setattr(native_cache._cache, "verify_entry", _raises(exc))
+    monkeypatch.setattr(native_cache, "lookup", lambda *_a, **_k: path)
+    monkeypatch.setattr(
+        native_cache, "_header_metadata", lambda _p: {"spec": spec, "component": "transformer"}
+    )
+    monkeypatch.setattr(native_cache._cache, "verify_entry", lambda *_a, **_k: True)
     monkeypatch.setattr(native_cache._cache, "note_rejected", lambda *a: rejected.append(a))
-    read = lambda: video_mod._read_native_quant_from_cache(fam, {"scheme": "int8"}, **kwargs)
+    read = lambda: video_mod._read_native_quant_from_cache(
+        fam, spec, base = A14B, source = A14B, config_kwargs = {}
+    )
     if stops:
         with pytest.raises(RuntimeError, match = CLEAR.format("denoiser")):
             read()
     else:
         assert read() == {}
-    assert bool(rejected) is not stops  # a good entry survives a shortage
+    assert bool(rejected) is not stops
 
+
+@NATIVE
+def test_the_hosted_native_read_stops_too(monkeypatch, tmp_path, exc, stops):
+    """The first read is the header, and it already maps the whole file."""
+    import core.inference.video_denoiser_prequant as seeds
+
+    fam = next(f for f in _FAMILIES if f.name == "wan2.2-t2v-a14b")
+    path = _native_file(monkeypatch, tmp_path, exc, {"unsloth_metadata": "{}"})
+    monkeypatch.setitem(
+        sys.modules, "diffusers", types.SimpleNamespace(WanTransformer3DModel = _Skeleton)
+    )
     source = prequant.PrequantSource(kind = "repo", location = "unsloth/x", filename = "x.safetensors")
     monkeypatch.setattr(
         seeds, "denoiser_prequant_sources", lambda *_a, **_k: {"transformer": source}
     )
-    monkeypatch.setattr(prequant, "_resolve_checkpoint_path", lambda *_a, **_k: "x.safetensors")
-    monkeypatch.setattr(native_hosted, "hosted_metadata", _raises(exc))
-    read = lambda: video_mod._read_native_quant_from_hosted(fam, {"scheme": "int8"}, **kwargs)
+    monkeypatch.setattr(prequant, "_resolve_checkpoint_path", lambda *_a, **_k: path)
+    read = lambda: video_mod._read_native_quant_from_hosted(
+        fam, {"scheme": "int8"}, base = A14B, source = A14B, config_kwargs = {}
+    )
     if stops:
         with pytest.raises(RuntimeError, match = CLEAR.format("denoiser")):
             read()
     else:
         assert read() == {}
+
+
+@pytest.mark.parametrize("exc, reads", [(PAGE_FILE, 1), (ABSENT, 2)])
+def test_the_full_size_ltx_25_encoder_is_not_fetched_again_from_the_hub(exc, reads):
+    from core.inference import video_ltx25_te_worker as worker
+
+    opened = []
+
+    def _from_pretrained(repo, **_k):
+        opened.append(repo)
+        raise exc
+
+    model = types.SimpleNamespace(from_pretrained = _from_pretrained)
+    with pytest.raises(type(exc)):
+        worker._load_dense({"repo": "/staged", "hub_repo": "org/x"}, model, None, {})
+    assert len(opened) == reads
 
 
 @pytest.mark.parametrize("exc, stops", [(SHORT[0], True), (ABSENT, False)])

@@ -56,13 +56,17 @@ def _log(
 
 
 def hosted_metadata(path: str) -> Optional[dict]:
-    """The checkpoint's ``unsloth_metadata``, or None. Header only."""
+    """The checkpoint's ``unsloth_metadata``, or None. Reads the header only, but ``safe_open`` maps the whole file:
+    raises when system memory cannot hold that."""
     try:
         from safetensors import safe_open
         with safe_open(str(path), framework = "pt") as handle:
             raw = (handle.metadata() or {}).get("unsloth_metadata")
         return json.loads(raw) if raw else None
-    except Exception:  # noqa: BLE001 - unreadable: not usable
+    except Exception as exc:  # noqa: BLE001 - unreadable: not usable
+        from .diffusion_batched import is_host_memory_error
+        if is_host_memory_error(exc):
+            raise
         return None
 
 
