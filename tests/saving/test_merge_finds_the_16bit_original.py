@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth AI Inc. team.
-"""A merge or a GGUF export of a model trained from an unsloth/*-bnb-4bit repo reads the 16-bit repo it was made from,
-also when the mapper has no row for it (Qwen4, SmolLM2, LFM2, MedGemma 1.5, Gemma 3 QAT, Llama 4 Scout, ...). Before,
-the 4-bit name stayed and the merge stopped with "base model should be a 16bit or mxfp4 base model"."""
 
 import json
 from types import SimpleNamespace
@@ -31,8 +28,6 @@ NORM = torch.arange(1.0, 65.0)
 
 
 class Hub:
-    """A Hub with only the repos a test adds; shards are never downloaded, only read by byte range or from the cache."""
-
     def __init__(self, folder):
         self.folder, self.asked, self.cached = folder, [], False
 
@@ -151,7 +146,6 @@ def test_the_norm_is_found_under_the_name_each_model_gives_it(hub, key):
 
 
 def test_a_repo_replaced_by_another_version_of_the_model_is_not_the_original(hub):
-    # unsloth/Cosmos-Reason1-7B got new weights after its 4-bit repos were made: same name, same config.
     repo, original = "unsloth/Cosmos-Reason1-7B-unsloth-bnb-4bit", "unsloth/Cosmos-Reason1-7B"
     hub.add(repo, BNB)
     hub.add(original, norm = NORM * 1.01)
@@ -159,7 +153,6 @@ def test_a_repo_replaced_by_another_version_of_the_model_is_not_the_original(hub
 
 
 def test_a_cached_snapshot_folder_of_the_repo_maps_too(hub, tmp_path):
-    # Studio and offline runs record the cache folder, not the repo id.
     repo, original = UNLISTED[1]
     hub.add(repo, BNB)
     hub.add(original)

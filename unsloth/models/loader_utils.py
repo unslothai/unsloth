@@ -2803,16 +2803,12 @@ def checkpoint_folder_quant_method(folder):
     return ""
 
 
-# unsloth/<model>-bnb-4bit and its dynamic forms, -unsloth-bnb-4bit and -unsloth-dynamic-bnb-4bit.
 _PREQUANTIZED_SUFFIX = re.compile(r"-(?:unsloth-(?:dynamic-)?)?bnb-4bit$", re.IGNORECASE)
-# The text norm outside the layers: `norm`, `norm_f`, `ln_f`, `embedding_norm`, Qwen4's `hyper_connection_mixer.hc_norm`.
 _TEXT_NORM = re.compile(r"(?:^|\.)(?:\w*norm\w*|ln_f)\.weight$")
 _NOT_TEXT_NORM = re.compile(r"(?:^|\.)(?:layers|blocks|h|mtp)\.|vision|visual|audio|projector")
 
 
 def _hub_text_norm(repo):
-    """Values of the text norm outside the layers of a Hub repo, from the local cache or by byte range: no shard is
-    downloaded."""
     from huggingface_hub import HfFileSystem, hf_hub_download, try_to_load_from_cache
     from huggingface_hub.utils import EntryNotFoundError
 
@@ -2847,9 +2843,7 @@ def _hub_text_norm(repo):
 
 @functools.lru_cache(maxsize = 32)
 def _quantized_from(name, original):
-    """Whether the bitsandbytes repo `name` was made from the weights `original` holds today: same model type and the same
-    text norm, which quantization leaves alone. A repo can get a newer version of the model under its old name
-    (unsloth/Cosmos-Reason1-7B did), and a LoRA merged into that would be silently wrong."""
+    """Whether bnb repo `name` came from today's `original`: a same-named repo can hold newer weights, so compare the text norm (quantization leaves it alone)."""
     from huggingface_hub import hf_hub_download
 
     configs = []
@@ -2857,7 +2851,6 @@ def _quantized_from(name, original):
         with open(hf_hub_download(repo, "config.json"), "r", encoding = "utf-8") as f:
             configs.append(json.load(f))
     methods = [(config.get("quantization_config") or {}).get("quant_method") for config in configs]
-    # gpt-oss originals are MXFP4, which a merge reads.
     if methods[0] != "bitsandbytes" or methods[1] not in (None, "mxfp4"):
         return False
     if configs[0].get("model_type") != configs[1].get("model_type"):
@@ -2866,10 +2859,7 @@ def _quantized_from(name, original):
 
 
 def get_16bit_model_name(model_name):
-    """Hub id of the 16-bit weights a merge or an export of `model_name` reads. `get_model_name` answers for every repo
-    the mapper lists. An unsloth/*-bnb-4bit repo it does not list was made from the repo of the same name without that
-    suffix, which is taken when it still holds the same weights. Otherwise, also when the Hub cannot be asked, the name
-    stays and the merge says why it stops."""
+    """Hub id of the 16-bit weights for `model_name`: the mapper's answer, else the verified original of an unlisted bnb-4bit repo, else the name."""
     name = get_model_name(model_name, load_in_4bit = False)
     if not isinstance(name, str) or not name.lower().startswith("unsloth/") or os.path.isdir(name):
         return name
@@ -2885,7 +2875,7 @@ def get_16bit_model_name(model_name):
 def prequantized_snapshot_original(path):
     """Hub id of the 16-bit checkpoint a cached pre-quantized bitsandbytes snapshot was made from, else None.
 
-    `path` must be a hub cache snapshot of a pre-quantized copy `get_16bit_model_name` knows the original of, and the
+    `path` must be a hub snapshot of a pre-quantized copy whose original `get_16bit_model_name` knows; its
     answer is the one a merge of the repo id gets. Any other folder, even one named like the repo, is not mapped: its
     tensors are not provably the repo's."""
     if not os.path.isdir(str(path)):
