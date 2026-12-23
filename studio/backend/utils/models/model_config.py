@@ -1055,6 +1055,24 @@ def _config_json_already_cached(model_name: str, revision: Optional[str] = None)
         return True
 
 
+def _offline_metadata_target(model_name: str, hf_token = None) -> str:
+    """What to read ``model_name``'s config and tokenizer from offline: itself, or the snapshot folder of the
+    downloaded copy Unsloth loads in its place (either load mode) when this caller may read that copy."""
+    if is_local_path(model_name) or _config_json_already_cached(model_name):
+        return model_name
+    try:
+        from utils.models.unsloth_mirror import cached_mirror_snapshot
+        found = cached_mirror_snapshot(model_name, True) or cached_mirror_snapshot(
+            model_name, False
+        )
+    except Exception as exc:
+        logger.debug("Could not look for a downloaded copy of '%s': %s", model_name, exc)
+        return model_name
+    if not found or _offline_cache_read_refused(hf_token, found[0], found[0], True):
+        return model_name
+    return found[1]
+
+
 def _build_vision_check_inline_helpers() -> str:
     vlm_types, vlm_classes, audio_types = _detection_sets()
     return (
@@ -1477,6 +1495,9 @@ def _is_vision_model_or_none(
         resolved_name = model_name
     # Key on effective offline (kwarg OR env) so an offline probe can't poison a later lookup.
     effective_offline = bool(local_files_only or hf_env_offline())
+    if hf_env_offline() and revision is None:
+        resolved_name = _offline_metadata_target(resolved_name, hf_token)
+        model_name = resolved_name
     # Uncached, so use is_vision_model(); None marks a transient failure the caller must not cache, and the code-free raw-config reader runs first.
     if _offline_cache_read_refused(hf_token, model_name, resolved_name, effective_offline):
         return False
@@ -1764,6 +1785,8 @@ def detect_audio_type_checked(
 
     # Key on effective offline (kwarg OR env) so an offline negative can't poison a later probe.
     effective_offline = bool(local_files_only or hf_env_offline())
+    if hf_env_offline() and revision is None:
+        model_name = _offline_metadata_target(model_name, hf_token)
     audio_cpp_type = _audio_cpp_repo_audio_type(str(model_name), hf_token, effective_offline)
     if audio_cpp_type is not None:
         return audio_cpp_type or None, True
