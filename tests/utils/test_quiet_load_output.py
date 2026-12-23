@@ -279,7 +279,6 @@ def test_broken_xformers_names_no_cuda_wheel_off_cuda(device_type):
 
 
 def test_xformers_without_mslk_kernels_is_quiet_by_default():
-    # What PyPI installs today: xformers 0.0.36 without kernels, beside the empty mslk 0.0.0.
     notice = _notice()
     error = AttributeError(
         "module 'xformers.ops.fmha' has no attribute 'memory_efficient_attention'"
@@ -287,7 +286,6 @@ def test_xformers_without_mslk_kernels_is_quiet_by_default():
     assert notice(error, "2.14.1+cu130", device_type = "cuda") == ""
     verbose = notice(error, "2.14.1+cu130", device_type = "cuda", verbose = True)
     assert "unsloth install-kernels xformers" in verbose and "memory_efficient_attention" in verbose
-    # Any other missing attribute is a real fault and keeps its line.
     other = notice(AttributeError("no attribute 'flash3'"), "2.14.1+cu130", device_type = "cuda")
     assert other.startswith("Unsloth: xformers does not load with torch")
 
