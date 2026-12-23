@@ -591,9 +591,6 @@ from core.inference.tool_call_parser import (
     promotable_gemma_call_pos,
     TOOL_XML_SIGNALS as _SHARED_TOOL_XML_SIGNALS,
     StreamingMarkupStripper as _StreamingMarkupStripper,
-    RAG_MAX_SEARCHES_PER_TURN,
-    RAG_SEARCH_CAP_NUDGE,
-    RAG_SEARCH_TOOLS,
     parse_tool_calls_from_text as _shared_parse_tool_calls_from_text,
     has_tool_signal,
     strip_leading_bare_json_call,
@@ -649,6 +646,7 @@ from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
+    RagSearchProgress,
     ToolLoopController,
     _reruns_after_new_work,
     append_deferred_nudges,
@@ -64070,8 +64068,7 @@ class LlamaCppBackend:
         # Hold a leading ``{`` well past the 32-char XML cap until it balances (mirrors safetensors).
         _MAX_BARE_JSON_BUFFER = 16384
         _append_budget_exhausted_nudge = True
-        # KB search cap per assistant turn; lives here as the controller is tool-agnostic.
-        _kb_search_count = 0
+        _rag_progress = RagSearchProgress()
 
         # ── Re-prompt on plan-without-action ─────────────────
         # Re-prompt once when the model states intent without a tool call; direct answers will not match. Pattern shared with tool_call_parser.INTENT_SIGNAL.
@@ -66900,358 +66897,343 @@ class LlamaCppBackend:
                         continue
 
                     _effective_timeout = None if tool_call_timeout >= 9999 else tool_call_timeout
-                    # RAG: cap paraphrased KB re-searches that slip past the dup guard.
+                    # Worker thread so stdout and SSE heartbeats stream while the tool blocks;
+                    # result is byte-identical to a direct call; _invoke_tool fills
+                    # _last_result_budget, a list outliving the closure, for the log.
+                    _last_result_budget: list = ["<not passed>"]
+
+                    # Only a call the user answered: the executor lets it reach the host paths it names.
+                    _host_access_approved = _decision not in (None, "deny")
+                    _started_spec, _, _started_read = _started_reads.pop(
+                        _call_index, (None, None, None)
+                    )
                     if (
-                        decision.tool_name in RAG_SEARCH_TOOLS
-                        and _kb_search_count >= RAG_MAX_SEARCHES_PER_TURN
+                        _started_spec is None
+                        or _started_spec.key != decision.key
+                        or needs_confirm
+                        or strict_isolation
                     ):
-                        result = RAG_SEARCH_CAP_NUDGE
-                    else:
-                        # Worker thread so stdout and SSE heartbeats stream while the tool blocks;
-                        # result is byte-identical to a direct call; _invoke_tool fills
-                        # _last_result_budget, a list outliving the closure, for the log.
-                        _last_result_budget: list = ["<not passed>"]
+                        _started_read = None
+                    _read_host = _web_fetch_host(decision.tool_name, decision.arguments)
+                    if (
+                        _read_host is not None
+                        and not forced_name
+                        and mcp_image is None
+                        and not (cancel_event is not None and cancel_event.is_set())
+                        and accepts_kwarg(execute_tool, "started_read")
+                    ):
+                        _start_following_reads(_call_index, _read_host, decision.key)
 
-                        # Only a call the user answered: the executor lets it reach the host paths it names.
-                        _host_access_approved = _decision not in (None, "deny")
-                        _started_spec, _, _started_read = _started_reads.pop(
-                            _call_index, (None, None, None)
+                    def _invoke_tool(
+                        _output_callback,
+                        _decision = decision,
+                        approved_connection = connection,
+                        _approved = _host_access_approved,
+                        _strict = strict_isolation,
+                        _read = _started_read,
+                        _analyses = python_analyses,
+                    ):
+                        # Bound top_k to the room left: the result lands in the protected tool exchange, so an oversized top_k ends the turn in an unrecoverable context error.
+                        kwargs = dict(
+                            cancel_event = cancel_event,
+                            timeout = _effective_timeout,
+                            session_id = session_id,
+                            thread_id = thread_id,
+                            rag_scope = rag_scope,
+                            disable_sandbox = bypass_permissions,
                         )
-                        if (
-                            _started_spec is None
-                            or _started_spec.key != decision.key
-                            or needs_confirm
-                            or strict_isolation
-                        ):
-                            _started_read = None
-                        _read_host = _web_fetch_host(decision.tool_name, decision.arguments)
-                        if (
-                            _read_host is not None
-                            and not forced_name
-                            and mcp_image is None
-                            and not (cancel_event is not None and cancel_event.is_set())
-                            and accepts_kwarg(execute_tool, "started_read")
-                        ):
-                            _start_following_reads(_call_index, _read_host, decision.key)
-
-                        def _invoke_tool(
-                            _output_callback,
-                            _decision = decision,
-                            approved_connection = connection,
-                            _approved = _host_access_approved,
-                            _strict = strict_isolation,
-                            _read = _started_read,
-                            _analyses = python_analyses,
-                        ):
-                            # Bound top_k to the room left: the result lands in the protected tool exchange, so an oversized top_k ends the turn in an unrecoverable context error.
-                            kwargs = dict(
-                                cancel_event = cancel_event,
-                                timeout = _effective_timeout,
-                                session_id = session_id,
-                                thread_id = thread_id,
-                                rag_scope = rag_scope,
-                                disable_sandbox = bypass_permissions,
-                            )
-                            if website_policy:
-                                kwargs["website_policy"] = website_policy
-                            if _edit_version is not None:
-                                kwargs["edit_version"] = _edit_version
-                            # Run unasked only because the OS sandbox was on: refuse if it is not any more.
-                            if _strict and accepts_kwarg(execute_tool, "tool_execution_mode"):
-                                kwargs["tool_execution_mode"] = "required"
-                            elif runs_without_os_sandbox(
-                                _decision.tool_name, sandbox_level
-                            ) and accepts_kwarg(execute_tool, "tool_execution_mode"):
-                                kwargs["tool_execution_mode"] = "software"
-                            # Same filter as forced recall: no search reaches refused siblings.
-                            if accepts_kwarg(execute_tool, "conversation_branch"):
-                                kwargs["conversation_branch"] = _extend_live_branch(conversation)
-                            if _approved and accepts_kwarg(execute_tool, "host_access_approved"):
-                                kwargs["host_access_approved"] = True
-                            # Exact count with the catalogue, recomputed on every search: a cached count misses the loop's new exchanges; the offset is only the fallback.
-                            if self._effective_context_length:
-                                _exact_prompt_tokens: Optional[int] = None
-                                # When compaction will run, price the result against the compacted prompt, or a large call gets a near-zero budget and its output is thrown away.
-                                _size_probe: dict = {
-                                    "role": "tool",
-                                    "name": decision.tool_name,
-                                    "content": "",
-                                }
-                                if decision.tool_call_id:
-                                    _size_probe["tool_call_id"] = decision.tool_call_id
-                                try:
-                                    _exact_prompt_tokens = self.count_chat_tokens(
-                                        neutralize_control_markup_in_messages(
-                                            self._countable_messages([*conversation, _size_probe]),
-                                            _markup_cache,
-                                            self.markup_profile,
-                                        ),
-                                        None,
-                                        safe_tools,
-                                        strict = True,
-                                        chat_template_kwargs = _reasoning_kw,
-                                    )
-                                except Exception:
-                                    logger.debug(
-                                        "recall budget: exact prompt count failed",
-                                        exc_info = True,
-                                    )
-                                _spent = (
-                                    _compacted_turn_tokens
-                                    if _compact_after_execution and _compacted_turn_tokens
-                                    else _exact_prompt_tokens
-                                    if _exact_prompt_tokens is not None
-                                    else estimate_messages_tokens_dense(
-                                        self._countable_messages(conversation)
-                                    )
-                                    + (
-                                        _prompt_token_offset
-                                        if _prompt_token_offset is not None
-                                        else estimate_messages_tokens_dense(safe_tools or [])
-                                    )
+                        if website_policy:
+                            kwargs["website_policy"] = website_policy
+                        if _edit_version is not None:
+                            kwargs["edit_version"] = _edit_version
+                        # Run unasked only because the OS sandbox was on: refuse if it is not any more.
+                        if _strict and accepts_kwarg(execute_tool, "tool_execution_mode"):
+                            kwargs["tool_execution_mode"] = "required"
+                        elif runs_without_os_sandbox(
+                            _decision.tool_name, sandbox_level
+                        ) and accepts_kwarg(execute_tool, "tool_execution_mode"):
+                            kwargs["tool_execution_mode"] = "software"
+                        # Same filter as forced recall: no search reaches refused siblings.
+                        if accepts_kwarg(execute_tool, "conversation_branch"):
+                            kwargs["conversation_branch"] = _extend_live_branch(conversation)
+                        if _approved and accepts_kwarg(execute_tool, "host_access_approved"):
+                            kwargs["host_access_approved"] = True
+                        # Exact count with the catalogue, recomputed on every search: a cached count misses the loop's new exchanges; the offset is only the fallback.
+                        if self._effective_context_length:
+                            _exact_prompt_tokens: Optional[int] = None
+                            # When compaction will run, price the result against the compacted prompt, or a large call gets a near-zero budget and its output is thrown away.
+                            _size_probe: dict = {
+                                "role": "tool",
+                                "name": decision.tool_name,
+                                "content": "",
+                            }
+                            if decision.tool_call_id:
+                                _size_probe["tool_call_id"] = decision.tool_call_id
+                            try:
+                                _exact_prompt_tokens = self.count_chat_tokens(
+                                    neutralize_control_markup_in_messages(
+                                        self._countable_messages([*conversation, _size_probe]),
+                                        _markup_cache,
+                                        self.markup_profile,
+                                    ),
+                                    None,
+                                    safe_tools,
+                                    strict = True,
+                                    chat_template_kwargs = _reasoning_kw,
                                 )
-                                # Caps what any result adds before the next prompt overflows, for
-                                # every tool; the old window-share cap never fell as the thread
-                                # filled, so late results claimed as much as early ones; nothing
-                                # downstream recovers since the fit protects the newest turn.
-                                if accepts_kwarg(execute_tool, "result_budget_tokens"):
-                                    if accepts_kwarg(execute_tool, "result_reader"):
-                                        kwargs["result_reader"] = result_reader_for(
-                                            {
-                                                (tool.get("function") or {}).get("name")
-                                                for tool in active_tools
-                                            }
-                                            if forced_name
-                                            else _enabled_tool_names,
-                                            client_tool_names,
+                            except Exception:
+                                logger.debug(
+                                    "recall budget: exact prompt count failed",
+                                    exc_info = True,
+                                )
+                            _spent = (
+                                _compacted_turn_tokens
+                                if _compact_after_execution and _compacted_turn_tokens
+                                else _exact_prompt_tokens
+                                if _exact_prompt_tokens is not None
+                                else estimate_messages_tokens_dense(
+                                    self._countable_messages(conversation)
+                                )
+                                + (
+                                    _prompt_token_offset
+                                    if _prompt_token_offset is not None
+                                    else estimate_messages_tokens_dense(safe_tools or [])
+                                )
+                            )
+                            # Caps what any result adds before the next prompt overflows, for
+                            # every tool; the old window-share cap never fell as the thread
+                            # filled, so late results claimed as much as early ones; nothing
+                            # downstream recovers since the fit protects the newest turn.
+                            if accepts_kwarg(execute_tool, "result_budget_tokens"):
+                                if accepts_kwarg(execute_tool, "result_reader"):
+                                    kwargs["result_reader"] = result_reader_for(
+                                        {
+                                            (tool.get("function") or {}).get("name")
+                                            for tool in active_tools
+                                        }
+                                        if forced_name
+                                        else _enabled_tool_names,
+                                        client_tool_names,
+                                    )
+                                _pending = list(tool_calls or [])[_call_index + 1 :]
+                                # One message: llama-server refuses two trailing assistant turns.
+                                _pending_msgs = []
+                                if _pending:
+                                    _calls = json.dumps(_pending, default = str)
+                                    _pending_msgs.append({"role": "assistant", "content": _calls})
+                                # reserve the notice before sharing space among retained results.
+                                if _over_cap:
+                                    _pending_msgs.append(
+                                        tool_call_limit_nudge(_over_cap, _MAX_TOOL_CALLS_PER_TURN)
+                                    )
+                                _pending_args = 0
+                                _pending_exact = True
+                                if _pending_msgs:
+                                    try:
+                                        _pending_args = self.count_chat_tokens(
+                                            _pending_msgs, None, None, strict = True
                                         )
-                                    _pending = list(tool_calls or [])[_call_index + 1 :]
-                                    # One message: llama-server refuses two trailing assistant turns.
-                                    _pending_msgs = []
-                                    if _pending:
-                                        _calls = json.dumps(_pending, default = str)
-                                        _pending_msgs.append(
-                                            {"role": "assistant", "content": _calls}
+                                    except Exception:
+                                        logger.debug(
+                                            "result budget: pending call count failed",
+                                            exc_info = True,
                                         )
-                                    # reserve the notice before sharing space among retained results.
-                                    if _over_cap:
-                                        _pending_msgs.append(
-                                            tool_call_limit_nudge(
-                                                _over_cap, _MAX_TOOL_CALLS_PER_TURN
-                                            )
+                                        _pending_exact = False
+                                        _pending_args = 2 * estimate_messages_tokens_dense(
+                                            _pending_msgs
                                         )
-                                    _pending_args = 0
-                                    _pending_exact = True
-                                    if _pending_msgs:
+                                # This iteration's cap, not the caller's whole one. A
+                                # recovery turn with 100 of 1000 tokens left had the
+                                # result priced as if 1000 were still to come, which
+                                # reserves room away and can starve a read the request
+                                # had space for.
+                                _result_max_tokens = _iteration_max_tokens
+                                # Auto-compaction off, prompt_budget's quarter-window reply
+                                # reserve emptied results past 75% of the window (#13784); the
+                                # admission gate's reply floor prices only exact counts with no
+                                # unpriced media; the quarter reserve covers either error.
+                                if (
+                                    context_overflow != "truncate_oldest"
+                                    and (
+                                        _exact_prompt_tokens is not None
+                                        or (_compact_after_execution and _compacted_turn_tokens)
+                                    )
+                                    and _pending_exact
+                                    and messages_without_unpriced_media(conversation)
+                                    is conversation
+                                ):
+                                    _ctx = self._effective_context_length
+                                    _requested = (
+                                        _iteration_max_tokens
+                                        if _iteration_max_tokens and _iteration_max_tokens > 0
+                                        else _ctx
+                                    )
+                                    _reserve = min(_requested, _reply_floor(_ctx))
+                                    # Images join after batch, unpriced, this call's too.
+                                    _images = sum(map(len, batch_mcp_images))
+                                    if (
+                                        mcp_is_image_tool(decision.tool_name)
+                                        and image_share is None
+                                        and self.is_vision
+                                    ):
+                                        _images += MCP_MAX_MODEL_IMAGES
+                                    if _images:
+                                        _reserve += min(
+                                            MCP_MAX_TOTAL_MODEL_IMAGES, _images
+                                        ) * _mcp_image_tokens(self)
+                                    _result_max_tokens = min(
+                                        _reserve, _requested, max(1, _ctx // 4)
+                                    )
+                                _result_budget = tool_result_budget(
+                                    self._effective_context_length,
+                                    _result_max_tokens,
+                                    _spent + _pending_args,
+                                ) // (len(_pending) + 1)
+                                # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
+                                if (
+                                    _result_budget < _MIN_USEFUL_RESULT_TOKENS
+                                    or _turn_rescued[0] is not None
+                                ) and self._effective_context_length:
+                                    _compact_after = _result_budget < _MIN_USEFUL_RESULT_TOKENS
+                                    _every, _n_every = compact_completed_tool_arguments(
+                                        conversation, protect_last = 1
+                                    )
+                                    _spent_every = None
+                                    if _n_every:
                                         try:
-                                            _pending_args = self.count_chat_tokens(
-                                                _pending_msgs, None, None, strict = True
+                                            # Same stand-in reply as initial sizing; else reply-gated templates drop this call's args from count.
+                                            _spent_every = _fit_count_tokens(
+                                                [*_every, _size_probe],
+                                                safe_tools,
+                                                _reasoning_kw,
                                             )
                                         except Exception:
                                             logger.debug(
-                                                "result budget: pending call count failed",
+                                                "result budget rescue: count failed",
                                                 exc_info = True,
                                             )
-                                            _pending_exact = False
-                                            _pending_args = 2 * estimate_messages_tokens_dense(
-                                                _pending_msgs
-                                            )
-                                    # This iteration's cap, not the caller's whole one. A
-                                    # recovery turn with 100 of 1000 tokens left had the
-                                    # result priced as if 1000 were still to come, which
-                                    # reserves room away and can starve a read the request
-                                    # had space for.
-                                    _result_max_tokens = _iteration_max_tokens
-                                    # Auto-compaction off, prompt_budget's quarter-window reply
-                                    # reserve emptied results past 75% of the window (#13784); the
-                                    # admission gate's reply floor prices only exact counts with no
-                                    # unpriced media; the quarter reserve covers either error.
-                                    if (
-                                        context_overflow != "truncate_oldest"
-                                        and (
-                                            _exact_prompt_tokens is not None
-                                            or (_compact_after_execution and _compacted_turn_tokens)
-                                        )
-                                        and _pending_exact
-                                        and messages_without_unpriced_media(conversation)
-                                        is conversation
-                                    ):
-                                        _ctx = self._effective_context_length
-                                        _requested = (
-                                            _iteration_max_tokens
-                                            if _iteration_max_tokens and _iteration_max_tokens > 0
-                                            else _ctx
-                                        )
-                                        _reserve = min(_requested, _reply_floor(_ctx))
-                                        # Images join after batch, unpriced, this call's too.
-                                        _images = sum(map(len, batch_mcp_images))
+                                    if _spent_every is not None:
+                                        _rescued = tool_result_budget(
+                                            self._effective_context_length,
+                                            # Same cap as the first pricing, else the rescue
+                                            # measures a different request.
+                                            _result_max_tokens,
+                                            _spent_every + _pending_args,
+                                        ) // (len(_pending) + 1)
                                         if (
-                                            mcp_is_image_tool(decision.tool_name)
-                                            and image_share is None
-                                            and self.is_vision
+                                            _rescued > _result_budget
+                                            and not _compact_after
+                                            and _turn_rescued[0] is not _batch_marker
                                         ):
-                                            _images += MCP_MAX_MODEL_IMAGES
-                                        if _images:
-                                            _reserve += min(
-                                                MCP_MAX_TOTAL_MODEL_IMAGES, _images
-                                            ) * _mcp_image_tokens(self)
-                                        _result_max_tokens = min(
-                                            _reserve, _requested, max(1, _ctx // 4)
-                                        )
-                                    _result_budget = tool_result_budget(
-                                        self._effective_context_length,
-                                        _result_max_tokens,
-                                        _spent + _pending_args,
-                                    ) // (len(_pending) + 1)
-                                    # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
-                                    if (
-                                        _result_budget < _MIN_USEFUL_RESULT_TOKENS
-                                        or _turn_rescued[0] is not None
-                                    ) and self._effective_context_length:
-                                        _compact_after = _result_budget < _MIN_USEFUL_RESULT_TOKENS
-                                        _every, _n_every = compact_completed_tool_arguments(
-                                            conversation, protect_last = 1
-                                        )
-                                        _spent_every = None
-                                        if _n_every:
-                                            try:
-                                                # Same stand-in reply as initial sizing; else reply-gated templates drop this call's args from count.
-                                                _spent_every = _fit_count_tokens(
-                                                    [*_every, _size_probe],
-                                                    safe_tools,
-                                                    _reasoning_kw,
-                                                )
-                                            except Exception:
-                                                logger.debug(
-                                                    "result budget rescue: count failed",
-                                                    exc_info = True,
-                                                )
-                                        if _spent_every is not None:
-                                            _rescued = tool_result_budget(
-                                                self._effective_context_length,
-                                                # Same cap as the first pricing, else the rescue
-                                                # measures a different request.
-                                                _result_max_tokens,
-                                                _spent_every + _pending_args,
-                                            ) // (len(_pending) + 1)
-                                            if (
-                                                _rescued > _result_budget
-                                                and not _compact_after
-                                                and _turn_rescued[0] is not _batch_marker
-                                            ):
-                                                # A later call leaves half the extra room to the call after it, which one greedy result would starve.
-                                                _rescued = (_result_budget + _rescued) // 2
-                                            if _rescued > _result_budget:
-                                                logger.info(
-                                                    "Result budget for %s was %d; it is %d against "
-                                                    "the prompt with %d completed call(s) compacted "
-                                                    "(%d -> %d tokens)",
-                                                    decision.tool_name,
-                                                    _result_budget,
-                                                    _rescued,
-                                                    _n_every,
-                                                    _spent,
-                                                    _spent_every,
-                                                )
-                                                _result_budget = _rescued
-                                                _compact_after = True
-                                        # Armed even when no room is won or the count fails; otherwise the next fit drops turns instead of compacting.
-                                        if _n_every and _compact_after:
-                                            _rescue_ceiling[0] = tool_result_budget(
-                                                self._effective_context_length,
-                                                _result_max_tokens,
-                                                _pending_args,
-                                            )
-                                            _turn_rescued[0] = _batch_marker
-                                    if _result_budget < int(
-                                        self._effective_context_length * _PAGE_CONTEXT_SHARE
-                                    ):
-                                        _price = _after_reset(_size_probe, _result_budget)
-                                        if _price is not None:
-                                            _spent = min(_spent, _price)
-                                            _result_budget = max(
+                                            # A later call leaves half the extra room to the call after it, which one greedy result would starve.
+                                            _rescued = (_result_budget + _rescued) // 2
+                                        if _rescued > _result_budget:
+                                            logger.info(
+                                                "Result budget for %s was %d; it is %d against "
+                                                "the prompt with %d completed call(s) compacted "
+                                                "(%d -> %d tokens)",
+                                                decision.tool_name,
                                                 _result_budget,
-                                                tool_result_budget(
-                                                    self._effective_context_length,
-                                                    _iteration_max_tokens,
-                                                    _spent + _pending_args,
-                                                )
-                                                // (len(_pending) + 1),
+                                                _rescued,
+                                                _n_every,
+                                                _spent,
+                                                _spent_every,
                                             )
-                                    kwargs["result_budget_tokens"] = _result_budget
-                                    _last_result_budget[0] = kwargs["result_budget_tokens"]
-                                    # Known before the tool runs; the repeat guard below would only reach it three calls later.
-                                    _starved_call[0] = _result_budget < _MIN_USEFUL_RESULT_TOKENS
-                                if accepts_kwarg(execute_tool, "conversation_budget_tokens"):
-                                    if accepts_kwarg(execute_tool, "conversation_token_counter"):
-                                        # Hand over the tokenizer: char estimates undercount dense ASCII.
-                                        kwargs["conversation_token_counter"] = lambda text: (
-                                            self.count_chat_tokens(
-                                                [{"role": "tool", "content": text}],
-                                                None,
-                                                None,
-                                                strict = False,
-                                            )
+                                            _result_budget = _rescued
+                                            _compact_after = True
+                                    # Armed even when no room is won or the count fails; otherwise the next fit drops turns instead of compacting.
+                                    if _n_every and _compact_after:
+                                        _rescue_ceiling[0] = tool_result_budget(
+                                            self._effective_context_length,
+                                            _result_max_tokens,
+                                            _pending_args,
                                         )
-                                    # Result and reply are protected on the next fit, so the result cannot spend the whole shared budget.
-                                    kwargs["conversation_budget_tokens"] = _retrieval_budget(
-                                        self._effective_context_length,
-                                        # Iteration cap: a near-spent continuation must not reserve the whole allowance and starve recall.
-                                        _iteration_max_tokens,
-                                        _spent,
-                                        reply_returns = True,
+                                        _turn_rescued[0] = _batch_marker
+                                if _result_budget < int(
+                                    self._effective_context_length * _PAGE_CONTEXT_SHARE
+                                ):
+                                    _price = _after_reset(_size_probe, _result_budget)
+                                    if _price is not None:
+                                        _spent = min(_spent, _price)
+                                        _result_budget = max(
+                                            _result_budget,
+                                            tool_result_budget(
+                                                self._effective_context_length,
+                                                _iteration_max_tokens,
+                                                _spent + _pending_args,
+                                            )
+                                            // (len(_pending) + 1),
+                                        )
+                                kwargs["result_budget_tokens"] = _result_budget
+                                _last_result_budget[0] = kwargs["result_budget_tokens"]
+                                # Known before the tool runs; the repeat guard below would only reach it three calls later.
+                                _starved_call[0] = _result_budget < _MIN_USEFUL_RESULT_TOKENS
+                            if accepts_kwarg(execute_tool, "conversation_budget_tokens"):
+                                if accepts_kwarg(execute_tool, "conversation_token_counter"):
+                                    # Hand over the tokenizer: char estimates undercount dense ASCII.
+                                    kwargs["conversation_token_counter"] = lambda text: (
+                                        self.count_chat_tokens(
+                                            [{"role": "tool", "content": text}],
+                                            None,
+                                            None,
+                                            strict = False,
+                                        )
                                     )
-                            if accepts_output_callback(execute_tool):
-                                kwargs["output_callback"] = _output_callback
-                            kwargs.update(search_images_kwargs(execute_tool, _decision.tool_name))
-                            if approved_connection is not None:
-                                kwargs["mcp_approval"] = approved_connection
-                            if image_share is not None:
-                                kwargs["mcp_image"] = image_share["image"]
-                            if _read is not None:
-                                kwargs["started_read"] = _read
-                            if _analyses is not None and accepts_kwarg(
-                                execute_tool, "python_analyses"
-                            ):
-                                kwargs["python_analyses"] = _analyses
-                            if offers_background_tasks(tools) and accepts_kwarg(
-                                execute_tool, "background_tasks"
-                            ):
-                                kwargs["background_tasks"] = True
-                            return execute_tool(
-                                _decision.tool_name,
-                                _decision.arguments,
-                                **kwargs,
-                            )
-
-                        # Without this the handler below re-raises and a bad argument kills the
-                        # whole answer; the other two loops hand a raising tool's failure back.
-                        _started_events = (
-                            (_pending_context_usage,) if _pending_context_usage is not None else ()
+                                # Result and reply are protected on the next fit, so the result cannot spend the whole shared budget.
+                                kwargs["conversation_budget_tokens"] = _retrieval_budget(
+                                    self._effective_context_length,
+                                    # Iteration cap: a near-spent continuation must not reserve the whole allowance and starve recall.
+                                    _iteration_max_tokens,
+                                    _spent,
+                                    reply_returns = True,
+                                )
+                        if accepts_output_callback(execute_tool):
+                            kwargs["output_callback"] = _output_callback
+                        kwargs.update(search_images_kwargs(execute_tool, _decision.tool_name))
+                        if approved_connection is not None:
+                            kwargs["mcp_approval"] = approved_connection
+                        if image_share is not None:
+                            kwargs["mcp_image"] = image_share["image"]
+                        if _read is not None:
+                            kwargs["started_read"] = _read
+                        if _analyses is not None and accepts_kwarg(execute_tool, "python_analyses"):
+                            kwargs["python_analyses"] = _analyses
+                        if offers_background_tasks(tools) and accepts_kwarg(
+                            execute_tool, "background_tasks"
+                        ):
+                            kwargs["background_tasks"] = True
+                        return execute_tool(
+                            _decision.tool_name,
+                            _decision.arguments,
+                            **kwargs,
                         )
-                        _pending_context_usage = None
-                        try:
-                            result = yield from stream_tool_execution(
-                                _invoke_tool,
-                                tool_name = decision.tool_name,
-                                tool_call_id = decision.tool_call_id,
-                                cancel_event = cancel_event,
-                                started_events = _started_events,
-                            )
-                        except _LlamaStreamCancelled:
-                            # Nudge only on evidence of truncation, since short results like OK can be complete; a false nudge makes the model discard a write or repeat it.
+
+                    # Without this the handler below re-raises and a bad argument kills the
+                    # whole answer; the other two loops hand a raising tool's failure back.
+                    _started_events = (
+                        (_pending_context_usage,) if _pending_context_usage is not None else ()
+                    )
+                    _pending_context_usage = None
+                    try:
+                        result = yield from stream_tool_execution(
+                            _invoke_tool,
+                            tool_name = decision.tool_name,
+                            tool_call_id = decision.tool_call_id,
+                            cancel_event = cancel_event,
+                            started_events = _started_events,
+                        )
+                    except _LlamaStreamCancelled:
+                        # Nudge only on evidence of truncation, since short results like OK can be complete; a false nudge makes the model discard a write or repeat it.
+                        raise
+                    except Exception as _tool_exc:
+                        if cancel_event is not None and cancel_event.is_set():
                             raise
-                        except Exception as _tool_exc:
-                            if cancel_event is not None and cancel_event.is_set():
-                                raise
-                            logger.exception(
-                                "Tool %s raised: %s",
-                                decision.tool_name,
-                                _tool_exc,
-                            )
-                            result = f"Error: tool raised an exception: {_tool_exc}"
-                        if decision.tool_name in RAG_SEARCH_TOOLS:
-                            _kb_search_count += 1
+                        logger.exception(
+                            "Tool %s raised: %s",
+                            decision.tool_name,
+                            _tool_exc,
+                        )
+                        result = f"Error: tool raised an exception: {_tool_exc}"
                     # Logs actual cost beside allowance: only the pair tells an undelivered budget from an ignored one.
                     logger.info(
                         "tool result: name=%s budget_tokens=%s chars=%d",
@@ -67322,6 +67304,7 @@ class LlamaCppBackend:
                             )
                             _identical_result_runs[0] = 0
                             _last_tool_result_key[0] = None
+                    result = _rag_progress.annotate(decision.tool_name, result)
                     completion = tool_controller.record_result(decision, result)
                     resolved_provisional_tool_call_ids.add(decision.tool_call_id)
                     # Reset so the post-tool nudge isn't swallowed as a repeat.
