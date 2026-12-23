@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Prompt groups of a spilled Qwen3.8-Flash-Next on one 32 GB CUDA card."""
 
 import pytest
 from core.inference import llama_cpp as lc

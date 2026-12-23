@@ -13263,8 +13263,7 @@ def _moe_lm_pair_batch_env(
     return {**env, _LM_BATCH_ENV: str(batch)}
 
 
-# RTX 5090, UD-Q4_K_XL: 8192-token groups with 192 MiB kept free read 32K prompts 1.44x faster, replies unchanged. 16384 is
-# worse: split for want of room (1.20x), or 768 MiB less expert cache (chat 0.97x).
+# 8192-token groups + 192 MiB reserve: 32K prompts 1.44x faster (RTX 5090); 16384 splits for lack of room or costs expert cache.
 _FLASHNEXT_PROMPT_GROUPS_ENV = "UNSLOTH_FLASHNEXT_PROMPT_GROUPS"
 _FLASHNEXT_PROMPT_GROUP_TOKENS = 8192
 _FLASHNEXT_PROMPT_RESERVE_MIB = 192
@@ -13288,7 +13287,6 @@ def _flashnext_prompt_groups_env(
     switch_env: Optional[Mapping[str, str]] = None,
     platform: Optional[str] = None,
 ) -> Optional[dict]:
-    """``env`` plus 8192-token prompt groups for Studio's spilled Flash-Next plan on one 32 GB CUDA card, or None."""
     if (
         not flashnext
         or not studio_moe_cache
@@ -13324,7 +13322,7 @@ def _flashnext_prompt_groups_env(
         or n_ctx < 2 * _FLASHNEXT_PROMPT_GROUP_TOKENS
     ):
         return None
-    # Host cost as in _moe_layer_major_batch_env: an f16 mask per extra group member.
+    # Host cost as in _moe_layer_major_batch_env: f16 mask per extra batch token.
     extra_mib = (_FLASHNEXT_PROMPT_GROUP_TOKENS - _LM_LIB_DEFAULT_BATCH) * n_ctx * 2 / (1 << 20)
     if (
         available_mib is None
