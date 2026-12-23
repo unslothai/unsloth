@@ -130,13 +130,21 @@ def fit_frame(
     )
 
 
+def _open_upload(data: bytes) -> Any:
+    import av
+
+    from utils.media_playlist import refuse_playlist
+
+    refuse_playlist(data)
+    return av.open(io.BytesIO(data), container_options = _NO_PROTOCOLS)
+
+
 def frames_from_video(
     data: bytes,
     limit: int = MAX_FRAMES,
     fps: int = FPS,
 ) -> list[Any]:
     """Frames at ``fps`` by presentation time (held when the source is slower), up to ``limit``."""
-    import av
     from PIL import Image
 
     from .video_cosmos3_timing import frame_interval
@@ -144,7 +152,7 @@ def frames_from_video(
 
     out: list[Any] = []
     try:
-        with av.open(io.BytesIO(data), container_options = _NO_PROTOCOLS) as container:
+        with _open_upload(data) as container:
             if not container.streams.video:
                 raise RestyleError("The file has no video track.")
             stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]
@@ -196,9 +204,8 @@ def frames_from_video(
 
 
 def video_seconds(data: bytes) -> Optional[float]:
-    import av
     try:
-        with av.open(io.BytesIO(data), container_options = _NO_PROTOCOLS) as container:
+        with _open_upload(data) as container:
             if container.duration:
                 return container.duration / 1_000_000
             stream = container.streams.video[default_video_track(container, _DEFAULT_TRACK_ENV)]

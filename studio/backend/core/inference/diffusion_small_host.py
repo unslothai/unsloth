@@ -1777,12 +1777,13 @@ class _EncoderPrefetcher:
         import torch
         self._side_stream().wait_stream(torch.cuda.current_stream(self.device))
 
-    def end(self) -> None:
+    def end(self, aborted: bool = False) -> None:
+        """``aborted``: the encode raised, so the layers it reached are no order to prefetch by."""
         if not self.active:
             return
         self.active = False
         self._halt()
-        if self.seen:
+        if self.seen and not aborted:
             self.order = list(self.seen)
 
     def onload(self, group: Any) -> None:
@@ -1834,6 +1835,7 @@ def install_encoder_prefetch(
         if torch.device(device).type != "cuda" or not torch.cuda.is_available():
             return 0
         from .diffusion_memory import GROUP_OFFLOAD_PIN_ENV, _offload_groups
+        from .diffusion_offload_prefetch import forward_raised
 
         if _env(GROUP_OFFLOAD_PIN_ENV) in ("0", "off", "false", "no"):
             return 0  # the ring is pinned memory: the user's "pin nothing" override wins
@@ -1865,7 +1867,9 @@ def install_encoder_prefetch(
 
             group.onload_ = disable(onload_) if callable(disable) else onload_
         module.register_forward_pre_hook(lambda *_a, **_k: pf.begin())
-        module.register_forward_hook(lambda *_a, **_k: pf.end(), always_call = True)
+        module.register_forward_hook(
+            lambda _m, _a, out: pf.end(aborted = forward_raised(out)), always_call = True
+        )
         setattr(module, ENCODER_PREFETCH_ATTR, pf)
         if logger is not None:
             logger.info(
