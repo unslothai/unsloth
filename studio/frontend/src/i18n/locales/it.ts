@@ -248,7 +248,6 @@ export const it = {
       planEmpty: "Ancora nessun elenco di attività in questa chat",
       tasksProgress: "{done} di {total} completati",
       planCopy: "Copia come Markdown",
-      planCopied: "Copiato",
       planSave: "Salva come Markdown",
       planSaveFailed: "Impossibile salvare l'elenco Da fare",
       openResearch: "Apri la ricerca qui",
@@ -265,7 +264,6 @@ export const it = {
       activityFailed: "{count} non riusciti",
       activityFinished: "{count} completate",
       activityClear: "Cancella completate",
-      edits: "Modifiche",
       editsDescription: "File che questa chat ha modificato nel suo progetto",
       editsEmpty: "Ancora nessuna modifica in questa chat",
       editsOpenFailed: "Impossibile aprire {name}",
@@ -310,7 +308,6 @@ export const it = {
       unmute: "Riattiva audio scheda",
       close: "Chiudi",
       closeRight: "Chiudi le schede a destra",
-      reopenClosed: "Riapri la scheda chiusa",
       pageOptions: "Opzioni della pagina",
     },
     siteInfo: {
@@ -4776,10 +4773,6 @@ export const it = {
   },
   chatFiles: {
     summary: {
-      activity: "Attività",
-      plan: "Da fare",
-      planProgress: "{done} di {total} completati",
-      running: "In corso",
       memoryFailed: "Impossibile modificare la memoria",
       back: "Torna al riepilogo",
       title: "Riepilogo",
@@ -7959,7 +7952,6 @@ export const it = {
       queueStoppedDescription:
         "Un passaggio del confronto non è riuscito; i messaggi rimanenti non sono stati inviati.",
       queueProgress: "Messaggio {current} / {total}",
-      queuePaused: "Coda in pausa",
       queuePausedDescription: "Non è stato possibile inviare il messaggio successivo. Riprendi la coda per riprovare.",
       messageNotQueued: "Il messaggio non è stato messo in coda",
       messageNotQueuedDescription: "La chat o le impostazioni sono cambiate. Invialo di nuovo.",

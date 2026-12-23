@@ -42,7 +42,7 @@ const openTab = (): Promise<typeof import("../src/features/chat/utils/prompt-que
 const queue = (threadId: string, ...prompts: string[]) =>
   new Map([[threadId, prompts.map((prompt) => ({ id: prompt, prompt }))]]);
 async function restore(tab: Awaited<ReturnType<typeof openTab>>, threadId: string) {
-  return (await tab.claimPromptQueue(threadId)) ? tab.takeClaimedPromptQueue(threadId) : [];
+  return (await tab.claimPromptQueue(threadId))?.() ?? [];
 }
 async function leaveBehind(...prompts: string[]) {
   (await openTab()).savePromptQueues(queue("chat", ...prompts));
@@ -66,10 +66,9 @@ test("reloads keep the queue, attached files included, and share repeat claims",
     channels.clear();
     const tab = await openTab();
     const claims = await Promise.all([tab.claimPromptQueue("chat"), tab.claimPromptQueue("chat")]);
-    assert.deepEqual(claims, [true, true]);
-    assert.equal(await tab.claimPromptQueue("other"), false);
-    items = tab.takeClaimedPromptQueue("chat");
-    assert.deepEqual(tab.takeClaimedPromptQueue("chat"), []);
+    assert.equal(await tab.claimPromptQueue("other"), null);
+    items = claims[0]!();
+    assert.deepEqual(claims[1]!(), []);
     assert.deepEqual([items.length, items[0].prompt, items[0].attachments], [1, "one", attachments]);
     const [restored] = items[0].attachmentFiles!;
     assert.deepEqual([restored.name, restored.type, await restored.text()], ["notes.csv", "text/csv", "a,b"]);
@@ -108,10 +107,10 @@ test("a tab that could not answer in time learns its queue was taken, and does n
   frozen.savePromptQueues(queue("chat", "one", "two"));
   channels.clear();
   const tab = await openTab();
-  assert.equal(await tab.claimPromptQueue("chat"), true);
+  const take = await tab.claimPromptQueue("chat");
   assert.equal(frozen.isPromptQueueTakenOver("chat"), false);
   frozen.savePromptQueues(queue("chat", "two"));
-  assert.deepEqual(tab.takeClaimedPromptQueue("chat"), [{ prompt: "two" }], "one was sent meanwhile");
+  assert.deepEqual(take!(), [{ prompt: "two" }], "one was sent meanwhile");
   assert.equal(frozen.isPromptQueueTakenOver("chat"), true);
   frozen.savePromptQueues(queue("chat", "edited"));
   assert.deepEqual(Object.keys(store), []);
@@ -133,9 +132,9 @@ test("a queue another tab holds is neither claimed nor found", async () => {
   const holder = await openTab();
   holder.savePromptQueues(queue("chat", "one"));
   const tab = await openTab();
-  assert.equal(await tab.claimPromptQueue("chat"), false);
+  assert.equal(await tab.claimPromptQueue("chat"), null);
   assert.deepEqual(await tab.findSavedPromptQueues(), []);
-  assert.equal(await holder.claimPromptQueue("chat"), false);
+  assert.equal(await holder.claimPromptQueue("chat"), null);
 });
 
 for (const listening of [false, true]) {
@@ -144,7 +143,7 @@ for (const listening of [false, true]) {
     const pair = [await openTab(), await openTab()];
     if (listening) await Promise.all(pair.map((tab) => tab.findSavedPromptQueues()));
     const claims = await Promise.all(pair.map((tab) => tab.claimPromptQueue("chat")));
-    assert.deepEqual(claims.sort(), [false, true]);
+    assert.equal(claims.filter(Boolean).length, 1);
   });
 }
 
@@ -152,7 +151,7 @@ test("finding saved queues does not refuse a tab claiming one", async () => {
   await leaveBehind("one");
   const [finder, opener] = [await openTab(), await openTab()];
   const [found, claimed] = await Promise.all([finder.findSavedPromptQueues(), opener.claimPromptQueue("chat")]);
-  assert.deepEqual([found, claimed], [["chat"], true]);
+  assert.deepEqual([found, claimed?.()], [["chat"], [{ prompt: "one" }]]);
 });
 
 test("edits are saved; emptied, forgotten and unsaveable queues are removed", async () => {

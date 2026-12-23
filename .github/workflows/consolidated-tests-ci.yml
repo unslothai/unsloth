@@ -29,7 +29,8 @@ on:
       - '.github/scripts/retry-with-apt-lock.sh'
       # Both Core jobs `uses:` this action, so a change to it must run them.
       - '.github/actions/core-cpu-setup/**'
-      # Both Core jobs `uses:` this action, so a change to it must run them.
+      - '.github/scripts/core_ci_plan.py'
+      - '.github/scripts/pytest_file_shard.py'
   push:
     branches: [main]
     paths:
@@ -54,7 +55,11 @@ on:
       - '.github/scripts/retry-with-apt-lock.sh'
       # Both Core jobs `uses:` this action, so a change to it must run them.
       - '.github/actions/core-cpu-setup/**'
-      # Both Core jobs `uses:` this action, so a change to it must run them.
+      - '.github/scripts/core_ci_plan.py'
+      - '.github/scripts/pytest_file_shard.py'
+  # Nightly full run, in its own concurrency group so merges cannot replace it.
+  schedule:
+    - cron: '11 3 * * *'
   workflow_dispatch:
     inputs:
       unsloth_zoo_ref:
@@ -80,6 +85,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
+      exclude: ${{ steps.legs.outputs.exclude }}
+      zoo_suite: ${{ steps.zoo.outputs.run }}
     steps:
       - name: Resolve
         id: resolve
@@ -137,6 +144,34 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "unsloth_zoo $REF is $sha"
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          # HEAD^1 must exist for the zoo-suite diff.
+          fetch-depth: 2
+          sparse-checkout: |
+            .github/scripts
+            .github/workflows
+
+      # "latest" is left out while its versions match pyproject's; it runs once a release passes pyproject's caps.
+      - name: Legs that would repeat the pyproject leg
+        id: legs
+        run: |
+          set -euo pipefail
+          exclude="$(python3 .github/scripts/core_ci_plan.py --plan)"
+          echo "exclude=$exclude" >> "$GITHUB_OUTPUT"
+          echo "left out: $exclude"
+
+      - name: Can this run change the unsloth_zoo suite's result
+        id: zoo
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          run="$(python3 .github/scripts/core_ci_plan.py --zoo-suite "$EVENT")"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "unsloth_zoo suite: $run"
+
   consolidated:
     needs: resolve-zoo-ref
     # Three (transformers, TRL) combos: 4.57.6 + TRL <1.0, latest 5.x + 1.x, and pyproject pins.
@@ -157,6 +192,7 @@ jobs:
             label: "HF=default + TRL=default"
             transformers_spec: "__from_pyproject__"
             trl_spec: "__from_pyproject__"
+        exclude: ${{ fromJSON(needs.resolve-zoo-ref.outputs.exclude) }}
     name: "Core (${{ matrix.combo.label }})"
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -194,6 +230,12 @@ jobs:
           transformers-spec: ${{ matrix.combo.transformers_spec }}
           trl-spec: ${{ matrix.combo.trl_spec }}
           unsloth-zoo-ref: ${{ env.UNSLOTH_ZOO_REF }}
+
+      - name: This leg covers the one left out (HARD GATE)
+        if: matrix.combo.id == 'pyproject'
+        env:
+          EXCLUDE: ${{ needs.resolve-zoo-ref.outputs.exclude }}
+        run: python .github/scripts/core_ci_plan.py --check "$EXCLUDE"
 
       - name: Sanity — collection only (both repos)
         run: |
@@ -2056,6 +2098,8 @@ jobs:
   # The zoo suite in its own job over the same combos, to shorten the critical path.
   consolidated-zoo:
     needs: resolve-zoo-ref
+    # An empty answer (an error) runs it.
+    if: needs.resolve-zoo-ref.outputs.zoo_suite != 'false'
     # Must match consolidated's matrix; test_zoo_suite_parallel_isolation.py enforces it.
     strategy:
       fail-fast: false
@@ -2076,6 +2120,7 @@ jobs:
             trl_spec: "__from_pyproject__"
         # Each combo's zoo suite runs as two shards of whole test files (.github/scripts/pytest_file_shard.py).
         shard: [1, 2]
+        exclude: ${{ fromJSON(needs.resolve-zoo-ref.outputs.exclude) }}
     name: "Core zoo (${{ matrix.combo.label }}, ${{ matrix.shard }}/2)"
     runs-on: ubuntu-24.04
     # PYTEST_TIMEOUT names a hung test; this job cap only bounds the cell.
@@ -2295,6 +2340,9 @@ jobs:
 
   llama-cpp-smoke:
     # Built once outside the matrix: the result does not depend on the HF stack version.
+    # Probes unsloth_zoo.llama_cpp, so it follows the zoo suite gate.
+    needs: resolve-zoo-ref
+    if: needs.resolve-zoo-ref.outputs.zoo_suite != 'false'
     name: llama.cpp build + smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 25

@@ -259,7 +259,6 @@ export const fa = {
       planEmpty: "هنوز فهرست کاری در این گفتگو نیست",
       tasksProgress: "{done} از {total} انجام شد",
       planCopy: "کپی به‌صورت Markdown",
-      planCopied: "کپی شد",
       planSave: "ذخیره به‌صورت Markdown",
       planSaveFailed: "ذخیرهٔ کارها ممکن نشد",
       openResearch: "باز کردن پژوهش در اینجا",
@@ -276,7 +275,6 @@ export const fa = {
       activityFailed: "{count} ناموفق",
       activityFinished: "{count} پایان‌یافته",
       activityClear: "پاک کردن پایان‌یافته‌ها",
-      edits: "تغییرات",
       editsDescription: "فایل‌هایی که این گفتگو در پروژه‌اش تغییر داد",
       editsEmpty: "هنوز تغییری در این گفتگو نیست",
       editsOpenFailed: "باز کردن {name} ممکن نشد",
@@ -322,7 +320,6 @@ export const fa = {
       unmute: "باصدا کردن زبانه",
       close: "بستن",
       closeRight: "بستن زبانه‌های سمت راست",
-      reopenClosed: "باز کردن دوبارهٔ زبانهٔ بسته‌شده",
       pageOptions: "گزینه‌های صفحه",
     },
     siteInfo: {
@@ -1126,10 +1123,6 @@ export const fa = {
   },
   chatFiles: {
     summary: {
-      activity: "فعالیت",
-      plan: "کارها",
-      planProgress: "{done} از {total} انجام شد",
-      running: "در حال اجرا",
       memoryFailed: "تغییر حافظه ممکن نشد",
       back: "بازگشت به خلاصه",
       title: "خلاصه",
@@ -8260,7 +8253,6 @@ export const fa = {
       queueStopped: "صف پرامپت متوقف شد",
       queueStoppedDescription: "یکی از مراحل مقایسه ناموفق بود؛ پرامپت‌های باقی‌مانده ارسال نشدند.",
       queueProgress: "پرامپت {current} / {total}",
-      queuePaused: "صف موقتاً متوقف شد",
       queuePausedDescription: "پرامپت بعدی ارسال نشد. برای تلاش دوباره، صف را از سر بگیرید.",
       messageNotQueued: "پیام به صف اضافه نشد",
       messageNotQueuedDescription: "گفتگو یا تنظیمات تغییر کرده است. دوباره ارسالش کنید.",

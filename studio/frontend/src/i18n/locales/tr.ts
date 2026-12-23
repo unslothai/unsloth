@@ -259,7 +259,6 @@ export const tr = {
       planEmpty: "Bu sohbette henüz görev listesi yok",
       tasksProgress: "{total} adımdan {done} tanesi bitti",
       planCopy: "Markdown olarak kopyala",
-      planCopied: "Kopyalandı",
       planSave: "Markdown olarak kaydet",
       planSaveFailed: "Yapılacaklar kaydedilemedi",
       openResearch: "Araştırmayı burada aç",
@@ -276,7 +275,6 @@ export const tr = {
       activityFailed: "{count} başarısız",
       activityFinished: "{count} tamamlandı",
       activityClear: "Tamamlananları temizle",
-      edits: "Değişiklikler",
       editsDescription: "Bu sohbetin projesinde değiştirdiği dosyalar",
       editsEmpty: "Bu sohbette henüz değişiklik yok",
       editsOpenFailed: "{name} açılamadı",
@@ -322,7 +320,6 @@ export const tr = {
       unmute: "Sekmenin sesini aç",
       close: "Kapat",
       closeRight: "Sağdaki sekmeleri kapat",
-      reopenClosed: "Kapatılan sekmeyi yeniden aç",
       pageOptions: "Sayfa seçenekleri",
     },
     siteInfo: {
@@ -1124,10 +1121,6 @@ export const tr = {
   },
   chatFiles: {
     summary: {
-      activity: "Etkinlik",
-      plan: "Yapılacaklar",
-      planProgress: "{total} adımdan {done} tamamlandı",
-      running: "Çalışıyor",
       memoryFailed: "Bellek değiştirilemedi",
       back: "Özete dön",
       title: "Özet",
@@ -8287,7 +8280,6 @@ export const tr = {
       queueStoppedDescription:
         "Bir karşılaştırma adımı başarısız oldu; kalan istemler gönderilmedi.",
       queueProgress: "İstem {current} / {total}",
-      queuePaused: "Sıra duraklatıldı",
       queuePausedDescription: "Sonraki istem gönderilemedi. Yeniden denemek için sırayı sürdürün.",
       messageNotQueued: "Mesaj sıraya alınmadı",
       messageNotQueuedDescription: "Sohbet veya ayarlar değişti. Yeniden gönderin.",

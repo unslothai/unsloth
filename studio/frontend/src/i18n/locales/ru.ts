@@ -251,7 +251,6 @@ export const ru = {
       planEmpty: "В этом чате пока нет списка задач",
       tasksProgress: "Готово {done} из {total}",
       planCopy: "Копировать как Markdown",
-      planCopied: "Скопировано",
       planSave: "Сохранить как Markdown",
       planSaveFailed: "Не удалось сохранить задачи",
       openResearch: "Открывать исследование здесь",
@@ -268,7 +267,6 @@ export const ru = {
       activityFailed: "С ошибкой: {count}",
       activityFinished: "Завершено: {count}",
       activityClear: "Очистить завершённые",
-      edits: "Изменения",
       editsDescription: "Файлы, которые этот чат изменил в своём проекте",
       editsEmpty: "В этом чате пока нет изменений",
       editsOpenFailed: "Не удалось открыть {name}",
@@ -313,7 +311,6 @@ export const ru = {
       unmute: "Включить звук вкладки",
       close: "Закрыть",
       closeRight: "Закрыть вкладки справа",
-      reopenClosed: "Открыть закрытую вкладку",
       pageOptions: "Параметры страницы",
     },
     siteInfo: {
@@ -1034,10 +1031,6 @@ export const ru = {
   },
   chatFiles: {
     summary: {
-      activity: "Активность",
-      plan: "Задачи",
-      planProgress: "Готово {done} из {total}",
-      running: "Выполняется",
       memoryFailed: "Не удалось изменить память",
       back: "Назад к сводке",
       title: "Сводка",
@@ -7917,7 +7910,6 @@ export const ru = {
       queueStoppedDescription:
         "Один из шагов сравнения завершился ошибкой; оставшиеся сообщения не отправлены.",
       queueProgress: "Сообщение {current} / {total}",
-      queuePaused: "Очередь приостановлена",
       queuePausedDescription: "Не удалось отправить следующее сообщение. Возобновите очередь, чтобы повторить попытку.",
       messageNotQueued: "Сообщение не добавлено в очередь",
       messageNotQueuedDescription: "Чат или настройки изменились. Отправьте его ещё раз.",

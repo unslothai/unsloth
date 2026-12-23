@@ -252,7 +252,6 @@ export const ja = {
       planEmpty: "このチャットにはまだタスクリストがありません",
       tasksProgress: "{total} 件中 {done} 件完了",
       planCopy: "Markdown としてコピー",
-      planCopied: "コピーしました",
       planSave: "Markdown として保存",
       planSaveFailed: "ToDo を保存できませんでした",
       openResearch: "リサーチをここで開く",
@@ -269,7 +268,6 @@ export const ja = {
       activityFailed: "{count} 件失敗",
       activityFinished: "{count} 件完了",
       activityClear: "完了分を消去",
-      edits: "変更",
       editsDescription: "このチャットがプロジェクト内で変更したファイル",
       editsEmpty: "このチャットにはまだ変更がありません",
       editsOpenFailed: "{name} を開けませんでした",
@@ -314,7 +312,6 @@ export const ja = {
       unmute: "タブのミュートを解除",
       close: "閉じる",
       closeRight: "右側のタブを閉じる",
-      reopenClosed: "閉じたタブを再度開く",
       pageOptions: "ページのオプション",
     },
     siteInfo: {
@@ -1033,10 +1030,6 @@ export const ja = {
   },
   chatFiles: {
     summary: {
-      activity: "アクティビティ",
-      plan: "ToDo",
-      planProgress: "{total} 件中 {done} 件完了",
-      running: "実行中",
       memoryFailed: "メモリを変更できませんでした",
       back: "概要に戻る",
       title: "概要",
@@ -7812,7 +7805,6 @@ export const ja = {
       queueStopped: "メッセージキューを停止しました",
       queueStoppedDescription: "比較のステップが失敗したため、残りのプロンプトは送信されませんでした。",
       queueProgress: "プロンプト {current} / {total}",
-      queuePaused: "キューを一時停止しました",
       queuePausedDescription: "次のメッセージを送信できませんでした。キューを再開してもう一度お試しください。",
       messageNotQueued: "メッセージをキューに追加できませんでした",
       messageNotQueuedDescription: "チャットまたは設定が変更されました。もう一度送信してください。",

@@ -19,6 +19,9 @@ FP16_ATTENTION_ENV = "UNSLOTH_DIFFUSION_FP16_ATTENTION"
 _IMAGE_DITS = {"MOSSImageTransformer": (f"{__package__}.diffusion_moss_image",)}
 
 _DISPATCH = "dispatch_attention_fn"
+# (Q norm, K norm) attributes of an attention module: the first pair is mandatory, the others are optional.
+_NORM_PAIRS = (("norm_q", "norm_k"), ("norm_added_q", "norm_added_k"))
+_MOSS_NORM_PAIRS = (("q_norm", "k_norm"),)
 # Below float16's 65504, with room for rounding.
 _LARGEST = 60000.0
 _LOCK = threading.Lock()
@@ -30,8 +33,14 @@ def _weight_length(norm: Any) -> float:
     return math.sqrt(norm.weight.numel()) * float(norm.weight.detach().abs().max())
 
 
+def _rms_norm_length(norm: Any) -> float:
+    width = getattr(norm, "normalized_shape", None) or norm.dim
+    peak = 1.0 if norm.weight is None else float(norm.weight.detach().abs().max())
+    return math.sqrt(math.prod(width)) * peak
+
+
 # Norm class -> longest vector it can give. A class with another formula needs its own entry; an unknown one refuses.
-_LENGTHS = {"_RMSNorm": _weight_length}
+_LENGTHS = {"RMSNorm": _rms_norm_length, "_RMSNorm": _weight_length}
 
 
 def largest_value(transformer: Any) -> float:
@@ -39,20 +48,31 @@ def largest_value(transformer: Any) -> float:
     lengths); inf when a norm is missing or unknown."""
     worst = 0.0
     for module in transformer.modules():
-        if not hasattr(module, "q_norm") or not hasattr(module, "k_norm"):
+        if hasattr(module, "q_norm") and hasattr(module, "k_norm"):
+            pairs, head_dim = _MOSS_NORM_PAIRS, module.head_dim
+        elif hasattr(module, "to_q") and hasattr(module, "to_k"):
+            pairs, head_dim = _NORM_PAIRS, module.to_q.out_features // module.heads
+        else:
             continue
-        found = []
-        for norm in (module.q_norm, module.k_norm):
-            length = _LENGTHS.get(type(norm).__name__)
-            if length is None or getattr(norm, "bias", None) is not None:
-                return math.inf
-            found.append(length(norm))
-        q, k = found
-        score = q * k / math.sqrt(module.head_dim)
-        if not math.isfinite(score):  # NaN: max() would skip it
-            return math.inf
-        worst = max(worst, q, k, score)
+        lengths = ([], [])
+        for pair in pairs:
+            for name, found in zip(pair, lengths):
+                norm = getattr(module, name, None)
+                if norm is None and pair is not pairs[0]:
+                    continue
+                length = _LENGTHS.get(type(norm).__name__)
+                if length is None or getattr(norm, "bias", None) is not None:
+                    return math.inf
+                found.append(length(norm))
+                if not math.isfinite(found[-1]):  # NaN: max() would skip it
+                    return math.inf
+        q, k = map(max, lengths)
+        worst = max(worst, q, k, q * k / math.sqrt(head_dim))
     return worst or math.inf
+
+
+def scores_fit(transformer: Any) -> bool:
+    return largest_value(transformer) < _LARGEST
 
 
 def wanted(transformer: Any, device: Any) -> bool:
@@ -66,7 +86,7 @@ def wanted(transformer: Any, device: Any) -> bool:
         return (
             card_has_only_fp16_tensor_cores(device)
             and not any(str(w.dtype) == "torch.float16" for w in norms)
-            and largest_value(transformer) < _LARGEST
+            and scores_fit(transformer)
         )
     except Exception:  # noqa: BLE001 - an unreadable weight (meta) proves no bound
         return False
@@ -100,7 +120,7 @@ def _attention(query: Any, key: Any, value: Any, *args: Any, **kwargs: Any) -> A
 
 def install(modules: tuple) -> bool:
     """``modules``: names of the modules whose attention processors read ``dispatch_attention_fn`` from their globals.
-    They are shared, so every load calls ``uninstall`` first. The caller checks ``wanted``."""
+    They are shared, so every load calls ``uninstall`` first. The caller checks ``scores_fit``."""
     from .diffusion_int8_attention_dispatch import original_dispatch
 
     if original_dispatch() is None:

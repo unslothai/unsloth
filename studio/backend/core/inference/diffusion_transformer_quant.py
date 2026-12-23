@@ -1654,6 +1654,21 @@ def _variant_reason(variants: tuple[tuple[str, str], ...], base: Optional[str]) 
     return None
 
 
+# The variants match by name alone; these need the released repo or Studio's mirror, as a fine-tune can keep the name.
+_TURING_AUTO_INT8_RELEASE_ONLY = frozenset({"qwen/qwen-image-2.1"})
+
+
+def _only_named_like_a_release(base: Optional[str]) -> bool:
+    from .diffusion_families import canonical_base
+
+    path = str(base or "").replace("\\", "/").strip().rstrip("/").lower()
+    names = {repo.rsplit("/", 1)[-1] for repo in _TURING_AUTO_INT8_RELEASE_ONLY}
+    return (
+        path.rsplit("/", 1)[-1] in names
+        and canonical_base(path).lower() not in _TURING_AUTO_INT8_RELEASE_ONLY
+    )
+
+
 def turing_auto_int8_reason(
     target: Any,
     family: Optional[str],
@@ -1664,6 +1679,8 @@ def turing_auto_int8_reason(
         _FAMILY_TURING_AUTO_INT8_VARIANTS.get(key, ()), base
     )
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
+        return None
+    if _only_named_like_a_release(base):
         return None
     return reason
 
@@ -1807,8 +1824,8 @@ def _rdna_compile_tier_proven(target: Any) -> bool:
         return False
 
 
-def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """Measured reason AUTO picks W8A8 for ``family`` on ROCm RDNA, else None. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
+def rdna_auto_w8a8_row(target: Any, family: Optional[str]) -> Optional[str]:
+    """``rdna_auto_w8a8_reason`` before its compile probe."""
     name = str(family or "").strip().lower()
     reason = _FAMILY_RDNA_AUTO_W8A8.get(name)
     if reason is None or not _rocm_cuda(target) or not native_quant_host(target):
@@ -1825,9 +1842,13 @@ def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
         return None
     if native_quant_scheme(target, TQ_INT8, family = family) != TQ_INT8:
         return None
-    if not _rdna_compile_tier_proven(target):
-        return None
     return reason
+
+
+def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
+    """Measured reason AUTO picks W8A8 for ``family`` on ROCm RDNA, else None. Kill switch UNSLOTH_NATIVE_INT8_ACT=0."""
+    reason = rdna_auto_w8a8_row(target, family)
+    return reason if reason is not None and _rdna_compile_tier_proven(target) else None
 
 
 _FAMILY_RDNA_EXPLICIT_W8A8: dict[str, str] = _profile_table("rdna_explicit_w8a8", quant = True)

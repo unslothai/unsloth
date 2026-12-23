@@ -252,7 +252,6 @@ export const he = {
       planEmpty: "עדיין אין רשימת משימות בצ'אט הזה",
       tasksProgress: "{done} מתוך {total} הושלמו",
       planCopy: "העתק כ-Markdown",
-      planCopied: "הועתק",
       planSave: "שמור כ-Markdown",
       planSaveFailed: "לא ניתן לשמור את המשימות",
       openResearch: "פתח את המחקר כאן",
@@ -269,7 +268,6 @@ export const he = {
       activityFailed: "{count} נכשלו",
       activityFinished: "{count} הסתיימו",
       activityClear: "ניקוי שהסתיימו",
-      edits: "שינויים",
       editsDescription: "קבצים שהצ'אט הזה שינה בפרויקט שלו",
       editsEmpty: "אין עדיין שינויים בצ'אט הזה",
       editsOpenFailed: "לא ניתן לפתוח את {name}",
@@ -314,7 +312,6 @@ export const he = {
       unmute: "בטל השתקת כרטיסייה",
       close: "סגירה",
       closeRight: "סגור כרטיסיות מימין",
-      reopenClosed: "פתח מחדש כרטיסייה שנסגרה",
       pageOptions: "אפשרויות דף",
     },
     siteInfo: {
@@ -1069,10 +1066,6 @@ export const he = {
   },
   chatFiles: {
     summary: {
-      activity: "פעילות",
-      plan: "משימות",
-      planProgress: "{done} מתוך {total} הושלמו",
-      running: "פועל",
       memoryFailed: "לא ניתן לשנות את הזיכרון",
       back: "חזרה לסיכום",
       title: "סיכום",
@@ -7970,7 +7963,6 @@ export const he = {
       queueStopped: "תור ההנחיות נעצר",
       queueStoppedDescription: "שלב השוואה נכשל; ההנחיות הנותרות לא נשלחו.",
       queueProgress: "הנחיה {current} / {total}",
-      queuePaused: "התור הושהה",
       queuePausedDescription: "לא ניתן היה לשלוח את ההנחיה הבאה. המשיכו את התור כדי לנסות שוב.",
       messageNotQueued: "ההודעה לא נוספה לתור",
       messageNotQueuedDescription: "הצ'אט או ההגדרות השתנו. שלחו אותה שוב.",

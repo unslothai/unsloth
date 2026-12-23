@@ -259,7 +259,6 @@ export const pl = {
       planEmpty: "W tym czacie nie ma jeszcze listy zadań",
       tasksProgress: "Ukończono {done} z {total}",
       planCopy: "Kopiuj jako Markdown",
-      planCopied: "Skopiowano",
       planSave: "Zapisz jako Markdown",
       planSaveFailed: "Nie udało się zapisać listy do zrobienia",
       openResearch: "Otwieraj badanie tutaj",
@@ -276,7 +275,6 @@ export const pl = {
       activityFailed: "Niepowodzenia: {count}",
       activityFinished: "Ukończone: {count}",
       activityClear: "Wyczyść ukończone",
-      edits: "Zmiany",
       editsDescription: "Pliki zmienione przez ten czat w jego projekcie",
       editsEmpty: "Brak zmian w tym czacie",
       editsOpenFailed: "Nie udało się otworzyć {name}",
@@ -322,7 +320,6 @@ export const pl = {
       unmute: "Wyłącz wyciszenie karty",
       close: "Zamknij",
       closeRight: "Zamknij karty po prawej",
-      reopenClosed: "Otwórz ponownie zamkniętą kartę",
       pageOptions: "Opcje strony",
     },
     siteInfo: {
@@ -1138,10 +1135,6 @@ export const pl = {
   },
   chatFiles: {
     summary: {
-      activity: "Aktywność",
-      plan: "Do zrobienia",
-      planProgress: "Ukończono {done} z {total}",
-      running: "W toku",
       memoryFailed: "Nie udało się zmienić pamięci",
       back: "Wróć do podsumowania",
       title: "Podsumowanie",
@@ -8345,7 +8338,6 @@ export const pl = {
       queueStoppedDescription:
         "Jeden z kroków porównania się nie powiódł; pozostałe prompty nie zostały wysłane.",
       queueProgress: "Prompt {current} / {total}",
-      queuePaused: "Kolejka wstrzymana",
       queuePausedDescription: "Nie udało się wysłać następnego promptu. Wznów kolejkę, aby spróbować ponownie.",
       messageNotQueued: "Wiadomość nie została dodana do kolejki",
       messageNotQueuedDescription: "Czat lub ustawienia uległy zmianie. Wyślij ją ponownie.",
