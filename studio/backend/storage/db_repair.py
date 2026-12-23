@@ -8,10 +8,12 @@ import os
 import re
 import shutil
 import sqlite3
+import struct
 import time
 from contextlib import closing
+from itertools import chain
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import BinaryIO, Generator, Iterator, Optional
 
 from storage import sqlite_gate
 
@@ -24,8 +26,6 @@ DAMAGED_DETAIL = (
 _VERIFIED_SUFFIX = ".verified"
 _DAMAGED_SUFFIX = ".damaged-"
 _BATCH_ROWS = 200
-_PROBED_ROWIDS = 4096
-_MAX_ROWID = 2**63 - 1
 # integrity_check also lists rows that break a NOT NULL, CHECK or type rule; that is not damage.
 _ROW_RULE_FINDING = re.compile(r" value in |^CHECK constraint failed")
 _CORRUPT_CODES = frozenset((sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB))
@@ -145,6 +145,8 @@ def _rebuild(damaged: sqlite3.Connection, db_path: Path) -> None:
     fresh_path.unlink(missing_ok = True)
     os.close(os.open(fresh_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     try:
+        # _leaf_bounds reads the main file, so bring it up to date.
+        damaged.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
         with closing(sqlite_gate.connect(fresh_path, isolation_level = None)) as fresh:
             for pragma in ("page_size", "auto_vacuum", "user_version"):
                 value = damaged.execute(f"PRAGMA {pragma}").fetchone()[0]
@@ -161,7 +163,7 @@ def _rebuild(damaged: sqlite3.Connection, db_path: Path) -> None:
                 if kind == "table":
                     fresh.execute(sql)
             for table in tables:
-                _copy_table(damaged, fresh, table)
+                _copy_table(damaged, fresh, table, db_path)
             _restore_references(fresh, tables)
             # Last, so no trigger fires on the copy and a lost page cannot trip a half-built index.
             for kind, _, sql in schema:
@@ -180,7 +182,9 @@ def _quoted(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def _copy_table(damaged: sqlite3.Connection, fresh: sqlite3.Connection, table: str) -> None:
+def _copy_table(
+    damaged: sqlite3.Connection, fresh: sqlite3.Connection, table: str, db_path: Path
+) -> None:
     # hidden: 2 and 3 are generated columns, which take no value.
     info = [
         row
@@ -190,15 +194,14 @@ def _copy_table(damaged: sqlite3.Connection, fresh: sqlite3.Connection, table: s
     names = ", ".join(_quoted(row[1]) for row in info)
     try:
         fresh.execute(f"SELECT rowid FROM {_quoted(table)} LIMIT 0")
-        rows = _readable_rowid_rows(damaged, _quoted(table), names)
+        key = ["rowid"]
         names = f"rowid, {names}"
     except sqlite3.OperationalError:
         key = [_quoted(row[1]) for row in sorted(info, key = lambda row: row[5]) if row[5]]
-        rows = _readable_keyed_rows(damaged, _quoted(table), names, key)
-    marks = ", ".join("?" * (len(info) + names.startswith("rowid")))
+    marks = ", ".join("?" * (len(info) + (key == ["rowid"])))
     insert = f"INSERT OR IGNORE INTO {_quoted(table)} ({names}) VALUES ({marks})"
     batch = []
-    for row in rows:
+    for row in _readable_rows(damaged, table, names, key, db_path):
         batch.append(tuple(row))
         if len(batch) >= _BATCH_ROWS:
             fresh.executemany(insert, batch)
@@ -206,76 +209,130 @@ def _copy_table(damaged: sqlite3.Connection, fresh: sqlite3.Connection, table: s
     fresh.executemany(insert, batch)
 
 
-def _readable_rowid_rows(conn: sqlite3.Connection, table: str, names: str) -> Iterator[tuple]:
-    select = f"SELECT rowid, {names} FROM {table} NOT INDEXED WHERE rowid"
-    start = _next_readable_rowid(conn, table, 0)
-    while start is not None:
-        last = start
-        try:
-            # On its own: sqlite3 reads one row ahead, so a scan loses the row before a dead page.
-            yield from conn.execute(f"{select} = ?", (start,)).fetchall()
-            for row in conn.execute(f"{select} > ? ORDER BY rowid", (start,)):
-                last = row[0]
-                yield row
-            return
-        except sqlite3.DatabaseError as exc:
-            logger.warning("Skipping unreadable rows of %s: %s", table, exc)
-        start = _next_readable_rowid(conn, table, last + 1)
-
-
-def _next_readable_rowid(conn: sqlite3.Connection, table: str, start: int) -> Optional[int]:
-    past_the_end = _MAX_ROWID + 1
-
-    def seek(at: int) -> Optional[int]:
-        try:
-            row = conn.execute(
-                f"SELECT rowid FROM {table} NOT INDEXED WHERE rowid >= ? ORDER BY rowid LIMIT 1",
-                (at,),
-            ).fetchone()
-        except sqlite3.DatabaseError:
-            return None
-        return row[0] if row else past_the_end
-
-    # One by one across a dead leaf, so the readable leaf after it is never jumped over.
-    dead = start
-    while (found := seek(dead)) is None and dead < min(start + _PROBED_ROWIDS, _MAX_ROWID):
-        dead += 1
-    reach, step = dead, _PROBED_ROWIDS
-    while found is None:
-        if reach == _MAX_ROWID:
-            return None
-        dead, reach = reach, min(reach + step, _MAX_ROWID)
-        found = seek(reach)
-        step *= 2
-    while reach - dead > 1:
-        middle = (dead + reach) // 2
-        nearer = seek(middle)
-        if nearer is None:
-            dead = middle
-        else:
-            found, reach = min(found, nearer), middle
-    return None if found == past_the_end else found
-
-
-def _readable_keyed_rows(
-    conn: sqlite3.Connection, table: str, names: str, key: list[str]
+def _readable_rows(
+    conn: sqlite3.Connection, table: str, names: str, key: list[str], db_path: Path
 ) -> Iterator[tuple]:
-    """WITHOUT ROWID tables: from both ends, so one damaged stretch costs only itself."""
-    for direction in ("ASC", "DESC"):
-        order = ", ".join(f"{column} {direction}" for column in key)
-        select = f"SELECT {names} FROM {table} ORDER BY {order}"
-        count = 0
+    """Read one leaf page's range at a time, so a dead page costs only its own rows. Every key falls
+    in some range whatever the bounds are, so a misread bound cannot lose a row."""
+    root = conn.execute("SELECT rootpage FROM sqlite_master WHERE name=?", (table,)).fetchone()[0]
+    page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    columns, marks = ", ".join(key), ", ".join("?" * len(key))
+    # "rowid > bound" would first visit the page left of the bound, which may be the dead one.
+    after = "rowid >= ? + 1" if key == ["rowid"] else f"({columns}) > ({marks})"
+
+    source = f"FROM {_quoted(table)} NOT INDEXED"
+    lower: Optional[tuple] = None
+    skipped = False
+    with open(db_path, "rb") as file:
+        for upper in chain(_leaf_bounds(file, page_size, root, len(key)), (None,)):
+            wheres = [after] * (lower is not None)
+            wheres += [f"({columns}) <= ({marks})"] * (upper is not None)
+            where = f"WHERE {' AND '.join(wheres)}" if wheres else ""
+            query = f"{source} {where} ORDER BY {columns}"
+            skipped |= yield from _readable_range(
+                conn, names, columns, query, (*(lower or ()), *(upper or ()))
+            )
+            lower = upper
+    if skipped:
+        logger.warning("Skipped unreadable rows of %s", table)
+        # A seek fails on a broken row in its way, which a scan from either end walks past.
+        for direction in ("ASC", "DESC"):
+            order = ", ".join(f"{column} {direction}" for column in key)
+            yield from _readable_range(conn, names, columns, f"{source} ORDER BY {order}", ())
+
+
+def _readable_range(
+    conn: sqlite3.Connection, names: str, columns: str, query: str, bounds: tuple
+) -> Generator[tuple, None, bool]:
+    done, skipped = 0, False
+    while True:
         try:
-            for row in conn.execute(select):
-                count += 1
+            for row in conn.execute(f"SELECT {names} {query} LIMIT -1 OFFSET {done}", bounds):
+                done += 1
                 yield row
-            return
-        except sqlite3.DatabaseError as exc:
-            logger.warning("Skipping unreadable rows of %s: %s", table, exc)
+            return skipped
+        except sqlite3.DatabaseError:
+            skipped = True
+        # sqlite3 reads one row ahead, so the row the scan stopped at may itself be fine.
+        one = f"{query} LIMIT 1 OFFSET {done}"
         try:
-            yield from conn.execute(f"{select} LIMIT 1 OFFSET {count}").fetchall()
+            if conn.execute(f"SELECT {columns} {one}", bounds).fetchone() is None:
+                return skipped
+        except sqlite3.DatabaseError:
+            return skipped
+        try:
+            yield from conn.execute(f"SELECT {names} {one}", bounds).fetchall()
         except sqlite3.DatabaseError:
             pass
+        done += 1
+
+
+def _leaf_bounds(
+    file: BinaryIO,
+    page_size: int,
+    page: int,
+    key_columns: int,
+    depth: int = 0,
+) -> Iterator[tuple]:
+    """The keys in a b-tree's interior pages (https://www.sqlite.org/fileformat2.html#b_tree_pages)."""
+    file.seek((page - 1) * page_size)
+    data = file.read(page_size)
+    if page < 1 or depth > 20 or len(data) < page_size or data[0] not in (2, 5):
+        return
+    for i in range(min(int.from_bytes(data[3:5], "big"), (page_size - 12) // 2)):
+        cell = int.from_bytes(data[12 + 2 * i : 14 + 2 * i], "big")
+        child = int.from_bytes(data[cell : cell + 4], "big")
+        yield from _leaf_bounds(file, page_size, child, key_columns, depth + 1)
+        try:
+            value, at = _varint(data, cell + 4)
+            if data[0] == 5:
+                yield (value,)
+            else:
+                yield _key_of(data[at : at + _local_bytes(value, page_size)], key_columns)
+        except (IndexError, ValueError):
+            continue
+    last = int.from_bytes(data[8:12], "big")
+    yield from _leaf_bounds(file, page_size, last, key_columns, depth + 1)
+
+
+def _local_bytes(payload: int, page_size: int) -> int:
+    """How much of an interior cell is surely on its own page rather than in an overflow page."""
+    fits = (page_size - 12) * 64 // 255 - 23
+    return payload if payload <= fits else (page_size - 12) * 32 // 255 - 23
+
+
+def _varint(data: bytes, at: int) -> tuple[int, int]:
+    value = 0
+    for i in range(9):
+        byte = data[at + i]
+        if i == 8:
+            value = value << 8 | byte
+        else:
+            value = value << 7 | byte & 0x7F
+            if byte < 0x80:
+                break
+    return value - (1 << 64) if value >> 63 else value, at + i + 1
+
+
+def _key_of(record: bytes, columns: int) -> tuple:
+    at, header = _varint(record, 0)[0], _varint(record, 0)[1]
+    key = []
+    for _ in range(columns):
+        kind, header = _varint(record, header)
+        size = (0, 1, 2, 3, 4, 6, 8, 8, 0, 0)[kind] if kind < 10 else (kind - 12) // 2
+        value = record[at : at + size]
+        if kind in (0, 10, 11) or len(value) < size:
+            raise ValueError("not a whole key")
+        if kind in (8, 9):
+            key.append(kind - 8)
+        elif kind == 7:
+            key.append(struct.unpack(">d", value)[0])
+        elif kind < 7:
+            key.append(int.from_bytes(value, "big", signed = True))
+        else:
+            key.append(value.decode() if kind % 2 else value)
+        at += size
+    return tuple(key)
 
 
 def _restore_references(fresh: sqlite3.Connection, tables: list[str]) -> None:

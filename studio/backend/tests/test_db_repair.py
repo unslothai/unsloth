@@ -168,8 +168,7 @@ def test_every_row_that_can_still_be_read_survives(tmp_path, keyed, dead):
     conn.commit()
     conn.close()
     pages, size = _leaves(path, "t")
-    # Keyed tables are read from both ends, which covers one damaged stretch.
-    _zero(path, [pages[i] for i in (dead[:1] if keyed else dead)], size)
+    _zero(path, [pages[i] for i in dead], size)
     conn = sqlite3.connect(path)
     readable = _readable(conn, "k" if keyed else "rowid", range(1, 92))
     conn.close()
@@ -182,6 +181,32 @@ def test_every_row_that_can_still_be_read_survives(tmp_path, keyed, dead):
         conn.execute("SELECT k FROM t WHERE k BETWEEN 1 AND 91 AND length(v)=40")
     )
     conn.close()
+
+
+def test_a_large_row_with_a_dead_overflow_page_costs_only_itself(tmp_path):
+    path = tmp_path / "studio.db"
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA page_size=512")
+    conn.execute("CREATE TABLE t (r TEXT, k INTEGER, v TEXT, PRIMARY KEY(r, k)) WITHOUT ROWID")
+    conn.executemany(
+        "INSERT INTO t VALUES (?, ?, ?)",
+        [(f"run-{i // 30}", i, "x" * (40 if i % 7 else 700)) for i in range(90)],
+    )
+    conn.commit()
+    conn.close()
+    sound = path.read_bytes()
+    # Pages that point onward: SQLite cannot tell a zeroed last page from text.
+    heads = {p: sound[(p - 1) * 512 : (p - 1) * 512 + 4] for p in range(2, len(sound) // 512 + 1)}
+    overflow = [p for p, head in heads.items() if head[0] == 0 and any(head)]
+    assert len(overflow) >= 10
+    for page in overflow:
+        path.write_bytes(sound)
+        db_repair.request_check(path)
+        _zero(path, [page], 512)
+        assert db_repair.repair_if_damaged(path)
+        conn = sqlite3.connect(path)
+        assert conn.execute("SELECT count(*) FROM t").fetchone()[0] >= 89
+        conn.close()
 
 
 def test_chats_survive_the_loss_of_their_project(chats):
