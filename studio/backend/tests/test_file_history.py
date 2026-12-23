@@ -721,13 +721,21 @@ def test_a_write_past_the_walk_cap_is_still_the_chats_own(chat, monkeypatch):
         [("u2", "cp draft.md final.md"), ("u2", "mv draft.md unsloth-tmp/")],
         [("u2", "cp draft.md final.md"), ("u3", "mv draft.md unsloth-tmp/")],
         [("u2", "mv draft.md final.md")],
+        [("u2", "mv draft.md unsloth-tmp/"), ("u3", "mv unsloth-tmp/draft.md final.md")],
         [
             ("u2", "cat plain.md draft.md > part.md"),
             ("u2", "mv part.md final.md"),
             ("u3", "mv draft.md unsloth-tmp/"),
         ],
     ],
-    ids = ["one call", "two calls", "two turns", "shell move", "through another file"],
+    ids = [
+        "one call",
+        "two calls",
+        "two turns",
+        "shell move",
+        "through a temp folder",
+        "through another file",
+    ],
 )
 def test_hand_written_text_copied_before_its_file_was_deleted_is_kept(chat, by_hand, calls):
     workdir, history = chat

@@ -616,6 +616,7 @@ class FileHistory:
         left: dict = {}
         since: dict = {}  # rel -> the checkpoint someone else's text was first seen in it
         wrote: dict = {}
+        cutoff = None
         steps = self._db.execute(
             # Untracked versions all look alike, so another writer's counts by its own row.
             "SELECT c.id, c.chat_id IS ? OR fv.after_kind='untracked', c.ambiguous OR c.chat_id IS NOT ?,"
@@ -626,7 +627,7 @@ class FileHistory:
             (chat_id, chat_id, workdir, min(first.values())),
         )
         for checkpoint, group in groupby(steps, key = lambda step: step[0]):
-            starts = []
+            starts, here = [], []
             for _, counts, foreign, rel, before, after in group:
                 if rel not in first or first[rel] > checkpoint:
                     continue
@@ -641,12 +642,18 @@ class FileHistory:
                 left[rel] = after
                 if after != "absent":
                     wrote[rel] = checkpoint
+                    here.append(rel)
                 elif rel in mixed:
                     starts.append(since.setdefault(rel, checkpoint))
-            # Once such a file is deleted, any file written since may be where its text was moved.
-            for rel in [rel for rel, at in wrote.items() if starts and at >= min(starts)]:
+            # Once such a file is deleted, any file written since, or later, may be where its text went.
+            if starts and (cutoff is None or min(starts) < cutoff):
+                cutoff = min(starts)
+                moved = [rel for rel, at in wrote.items() if at >= cutoff]
+            else:
+                moved = [rel for rel in here if cutoff is not None]
+            for rel in moved:
                 mixed.add(rel)
-                since.setdefault(rel, min(starts))
+                since.setdefault(rel, cutoff)
         return mixed
 
     # Retention
