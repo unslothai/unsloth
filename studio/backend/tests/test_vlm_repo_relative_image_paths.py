@@ -56,6 +56,19 @@ def test_simple_image_text_still_resolves_a_bare_filename(monkeypatch, tmp_path)
     assert len(out) == 1
 
 
+def test_a_first_image_missing_from_the_repo_skips_only_its_row(monkeypatch, tmp_path):
+    fetched = _fake_hub(monkeypatch, tmp_path, ["images/b.png", "images/c.png"])
+    names = ["missing.png", "b.png", "images/c.png"]
+    ds = Dataset.from_dict({"image": names, "text": ["gone", "a cat", "a dog"]})
+
+    out = format_conversion.convert_to_vlm_format(
+        ds, instruction = "Describe.", dataset_name = "org/ds"
+    )
+
+    assert sorted(fetched) == ["images/b.png", "images/c.png"]
+    assert [row["messages"][1]["content"][0]["text"] for row in out] == ["a cat", "a dog"]
+
+
 def test_bare_filenames_resolve_when_the_first_row_has_no_image(monkeypatch, tmp_path):
     fetched = _fake_hub(monkeypatch, tmp_path, ["images/a.png"])
     ds = Dataset.from_dict({"image": [None, "a.png"], "text": ["no picture", "a cat"]})
