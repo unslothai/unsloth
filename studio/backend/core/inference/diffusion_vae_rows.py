@@ -33,13 +33,13 @@ def _one_per_call(vae: Any, z: Any) -> bool:
         return False
     import torch
 
+    from utils.hardware.hardware import _props_gfx_arch
+
     from .host_pinning import rocm_is_integrated
-    from .rocm_bf16 import normalize_gfx_arch
 
     if not rocm_is_integrated(z.device):
         return False
-    arch = getattr(torch.cuda.get_device_properties(z.device), "gcnArchName", "")
-    return normalize_gfx_arch(arch) in SHARED_MEMORY_ARCHS
+    return _props_gfx_arch(torch.cuda.get_device_properties(z.device)) in SHARED_MEMORY_ARCHS
 
 
 def _elem_scale(vae: Any) -> float:

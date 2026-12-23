@@ -278,11 +278,12 @@ def _strix(
     monkeypatch,
     integrated = True,
     arch = "gfx1151",
+    prop = "gcnArchName",
 ):
     from core.inference import host_pinning
 
     monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device = None: integrated)
-    props = types.SimpleNamespace(gcnArchName = arch)
+    props = types.SimpleNamespace(**{prop: arch})
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device = None: props)
     real = R._one_per_call
 
@@ -341,3 +342,12 @@ def test_shared_memory_card_recovers_an_oom_on_the_third_picture(monkeypatch, na
     assert torch.equal(vae.decode(z).sample, _expect(z))
     assert vae.calls == [1] * 5
     assert vae.use_tiling is False
+
+
+@pytest.mark.parametrize("prop", ["gcn_arch_name", "arch_name", "gfx_arch_name"])
+def test_other_rocm_wheels_name_the_card_differently(monkeypatch, prop):
+    _strix(monkeypatch, arch = "gfx1151:sramecc-:xnack-", prop = prop)
+    _set_free(monkeypatch, 100)
+    vae = _vae("AutoencoderKLFlux2")
+    vae.decode(_z(4))
+    assert vae.calls == [1, 1, 1, 1]
