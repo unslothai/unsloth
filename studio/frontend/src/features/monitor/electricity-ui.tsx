@@ -62,7 +62,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
   const open = () => useSettingsDialogStore.getState().openDialog("resources");
   if (!p.enabled)
     return compact ? null : (
-      <div className="flex h-full flex-wrap items-center justify-between gap-3 rounded-2xl bg-card p-5 text-sm">
+      <div className="flex h-full flex-wrap items-center justify-between gap-3 rounded-2xl bg-card p-5 text-sm @max-5xl/monitor:p-3 @max-5xl/monitor:text-ui-12">
         <div>
           <strong>{t("electricity.title")}</strong>
           <p className="text-muted-foreground">{t("electricity.track")}</p>
@@ -128,7 +128,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
     );
   return (
     <section
-      className="h-full space-y-3 rounded-2xl bg-card p-5 text-sm text-foreground"
+      className="h-full space-y-3 rounded-2xl bg-card p-5 text-sm text-foreground @max-5xl/monitor:p-3 @max-5xl/monitor:text-ui-12"
       aria-label={t("electricity.title")}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -164,7 +164,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
           ))}
         </select>
       </div>
-      <div className="grid gap-5 @2xl/page:grid-cols-2 @5xl/page:grid-cols-3">
+      <div className="grid gap-5 @max-5xl/monitor:gap-3 @2xl/page:grid-cols-2 @5xl/page:grid-cols-3">
         <div className="space-y-1">{lines}</div>
         <div className="space-y-1">
           <Line
