@@ -852,10 +852,29 @@ def _dpo_trainer_extend_vision_model_kwargs(function):
     )
 
 
+def _unsloth_dpo_set_token_types(config, model_kwargs, input_ids, loss_mask):
+    # Gemma 3 (1 = image) and PaliGemma (0 = prefix, 1 = completion) build their attention mask from token_type_ids.
+    # TRL < 0.24 drops them and TRL 0.24 - 0.28 marks PaliGemma's completion as prefix, so label the final ids here.
+    if "pixel_values" not in model_kwargs:
+        return
+    model_type = getattr(config, "model_type", None)
+    if model_type == "gemma3":
+        model_kwargs["token_type_ids"] = (input_ids == config.image_token_id).to(input_ids.dtype)
+    elif model_type == "paligemma":
+        model_kwargs["token_type_ids"] = loss_mask.to(input_ids.dtype)
+
+
 def dpo_trainer_concatenated_forward(function_name, function):
     if function_name != "concatenated_forward":
         return function
-    return _dpo_trainer_extend_vision_model_kwargs(function)
+    function = _dpo_trainer_extend_vision_model_kwargs(function)
+    anchor = '                model_kwargs["attention_mask"] = attention_mask\n'
+    return function.replace(
+        anchor,
+        anchor
+        + "                _unsloth_dpo_set_token_types(self.model.config, model_kwargs, input_ids, loss_mask)\n",
+        1,
+    )
 
 
 def dpo_trainer_compute_loss_liger(function_name, function):
@@ -1291,6 +1310,7 @@ RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_vision_signature_columns)
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_concatenated_inputs)
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_concatenated_forward)
 RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_align_mm_token_type_ids))
+RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_set_token_types))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_compute_loss_liger)
 RL_EXTRA_ARGS["dpo_trainer"].append(dpo_trainer_data_collator_vision_keys)
 
