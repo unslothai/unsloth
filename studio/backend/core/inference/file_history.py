@@ -634,6 +634,7 @@ class FileHistory:
             )
 
     def _others_edits(self, chat_id, workdir, first) -> dict:
+        """rel -> [(before, after)]: this chat's next change starts from something it did not leave there."""
         theirs: dict = {}
         left: dict = {}
         steps = self._db.execute(
