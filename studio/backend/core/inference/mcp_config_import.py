@@ -62,14 +62,23 @@ class _Unresolved(ValueError):
     pass
 
 
-def _expand(value: object, env: Mapping[str, str]) -> object:
+def _expand(
+    value: object,
+    env: Mapping[str, str],
+    keep: frozenset = frozenset(),
+) -> object:
     """Fill environment references from ``env``; anything else in ${...} cannot be imported."""
     if isinstance(value, str):
+        kept = []
 
         def fill(match: re.Match) -> str:
             name, default = match.group(1), match.group(2)
-            if name in _EDITOR_VARIABLES and not match.group(0).startswith("${env:"):
-                raise _Unresolved("only environment variable references can be imported.")
+            if not match.group(0).startswith("${env:"):
+                if name in _EDITOR_VARIABLES:
+                    raise _Unresolved("only environment variable references can be imported.")
+                if name in keep and default is None:
+                    kept.append(name)
+                    return match.group(0)
             if name in env:
                 return env[name]
             if default is None:
@@ -77,14 +86,32 @@ def _expand(value: object, env: Mapping[str, str]) -> object:
             return default
 
         value = _ENV_REFERENCE.sub(fill, value)
-        if "${" in value:
+        if value.count("${") > len(kept):
             raise _Unresolved("only environment variable references can be imported.")
         return value
     if isinstance(value, list):
-        return [_expand(item, env) for item in value]
+        return [_expand(item, env, keep) for item in value]
     if isinstance(value, dict):
-        return {key: _expand(item, env) for key, item in value.items()}
+        return {key: _expand(item, env, keep) for key, item in value.items()}
     return value
+
+
+def _expand_spec(spec: dict, env: Mapping[str, str]) -> dict:
+    own_env = spec.get("env")
+    if not spec.get("command") or not isinstance(own_env, dict):
+        return _expand(spec, env)
+
+    def same_as_studio(name: str, value: object) -> bool:
+        reference = _ENV_REFERENCE.fullmatch(str(value))
+        return name in env and (value == env[name] or bool(reference and reference[1] == name))
+
+    # The server reads these from its own env, as mcp-remote and bash -c do.
+    own = frozenset(k for k, v in own_env.items() if not same_as_studio(k, v))
+    return {
+        **_expand({k: v for k, v in spec.items() if k not in ("args", "env")}, env),
+        "args": _expand(spec.get("args", []), env, own),
+        "env": {k: _expand(v, env, own - {k, *env}) for k, v in own_env.items()},
+    }
 
 
 @dataclass
@@ -183,7 +210,7 @@ def _parse_entry(
         if env is None:
             return None, f"{label}: VS Code variable references are not supported by import."
         try:
-            spec = _expand(spec, env)
+            spec = _expand_spec(spec, env)
         except _Unresolved as exc:
             return None, f"{label}: {exc}"
 

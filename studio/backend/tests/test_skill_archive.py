@@ -14,7 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from auth.authentication import get_current_subject
+from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference import skill_links, skills
 from routes.skills import router
 from .test_skills import _BOB_ID, _write_skill, isolated_skills, managed_accounts  # noqa: F401
@@ -455,6 +455,7 @@ def test_authenticated_import_and_export_routes(isolated_skills, monkeypatch):
     assert anonymous.get("/api/skills/packed/export").status_code in (401, 403)
     assert not (home / ".agents").exists()
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
     client = TestClient(app)
 
     monkeypatch.setattr(inference_routes, "_AGENT_SKILLS_CACHE", {None: (float("inf"), [])})

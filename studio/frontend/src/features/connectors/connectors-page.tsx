@@ -21,6 +21,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { refreshToolCallsPaused } from "@/config/env";
 import {
   RemoteToolsPausedNotice,
+  addMcpServersToChat,
   createMcpServer,
   deleteMcpServer,
   listMcpServerTools,
@@ -282,6 +283,7 @@ const BUILTIN_TILES: { id: ManagedAppId; name: string; description: string }[] =
 
 export function ConnectorsPage() {
   const t = useT();
+  const chatEpoch = useConnectorsDeepLink((state) => state.chatEpoch);
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
   const [query, setQuery] = useState("");
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -588,6 +590,7 @@ export function ConnectorsPage() {
         const rows = await reload();
         const server = rows?.find((row) => row.id === serverId);
         if (!server || !mounted.current) return;
+        if (server.is_enabled) void addMcpServersToChat([server.id], chatEpoch);
         toast.success(`${server.display_name} · ${t("settings.connectors.connected")}`);
         void loadTools(serverId);
         if (mounted.current && stillThere()) {
@@ -613,7 +616,7 @@ export function ConnectorsPage() {
         if (viewRef.current.kind !== "connect") setConnectError(result.error);
       } else if (result.error) toast.error(t("settings.connectors.failed"), { description: result.error });
     },
-    [loadLocal, loadTools, recordProbe, reload, resetConnection, t],
+    [chatEpoch, loadLocal, loadTools, recordProbe, reload, resetConnection, t],
   );
 
   const signIn = useConnectorSignIn((result) => void onSignInFinished(result));
@@ -708,16 +711,15 @@ export function ConnectorsPage() {
     try {
       // Send the saved port and project, not this page's possibly stale copy.
       const app = (await listMcpBuiltins()).find((row) => row.builtin_id === shown.builtin_id) ?? shown;
-      if (app.builtin_id === "blender") {
-        await updateBlenderMcp({ port: app.port, blender_path: app.blender_path, is_enabled: enabled, consent: false });
-      } else {
-        await updateEditorMcp(app.builtin_id as EditorMcpId, {
+      const updated = app.builtin_id === "blender"
+        ? await updateBlenderMcp({ port: app.port, blender_path: app.blender_path, is_enabled: enabled, consent: false })
+        : await updateEditorMcp(app.builtin_id as EditorMcpId, {
           port: app.port || null,
           project_path: app.project_path ?? "",
           is_enabled: enabled,
           consent: false,
         });
-      }
+      if (updated.is_enabled && updated.server_id) void addMcpServersToChat([updated.server_id], chatEpoch);
       broadcastMcpServerChange();
     } catch (error) {
       toast.error(t("desktopStartup.somethingWrong"), { description: errorText(error) });
@@ -730,7 +732,9 @@ export function ConnectorsPage() {
   async function toggleUnsloth(server: McpServerConfig, enabled: boolean) {
     setLocalBusy(UNSLOTH_APP_ID);
     try {
-      applyServer(await updateMcpServer(server.id, { isEnabled: enabled }));
+      const updated = await updateMcpServer(server.id, { isEnabled: enabled });
+      applyServer(updated);
+      if (enabled) void addMcpServersToChat([updated.id], chatEpoch);
       broadcastMcpServerChange();
     } catch (error) {
       toast.error(t("desktopStartup.somethingWrong"), { description: errorText(error) });
@@ -745,6 +749,7 @@ export function ConnectorsPage() {
     try {
       const server = await createMcpServer({ displayName: preset.displayName, url: preset.url });
       addServer(server);
+      void addMcpServersToChat([server.id], chatEpoch);
       broadcastMcpServerChange();
       void check(server);
     } catch (error) {
@@ -764,6 +769,7 @@ export function ConnectorsPage() {
       const server = unslothServer
         ? await updateMcpServer(unslothServer.id, { isEnabled: true })
         : await createMcpServer({ displayName: "Unsloth", url: UNSLOTH_STUDIO_TOOLS_MCP_URL, isEnabled: true });
+      void addMcpServersToChat([server.id], chatEpoch);
       if (!mounted.current) return;
       if (unslothServer) applyServer(server);
       else addServer(server);
@@ -800,11 +806,15 @@ export function ConnectorsPage() {
     await withBusy(server.id, async () => {
       try {
         const names = edits.tools?.map((tool) => tool.name);
-        applyServer(await updateMcpServer(server.id, {
+        const updated = await updateMcpServer(server.id, {
           isEnabled: edits.isEnabled,
           toolPermissions: edits.permissions,
           ...(names ? (edits.enabled ? { enableTools: names } : { disableTools: names }) : {}),
-        }));
+        });
+        applyServer(updated);
+        if (updated.is_enabled && (edits.isEnabled || (server.all_chat_tools_off && !updated.all_chat_tools_off))) {
+          void addMcpServersToChat([updated.id], chatEpoch);
+        }
       } catch (error) {
         applyServer(server);
         throw error;
@@ -880,7 +890,9 @@ export function ConnectorsPage() {
       return;
     }
     await withBusy(localKey(item), async () => {
-      void check(await bring());
+      const created = await bring();
+      if (created.is_enabled) void addMcpServersToChat([created.id], chatEpoch);
+      void check(created);
     });
   }
 
@@ -1051,6 +1063,7 @@ export function ConnectorsPage() {
       const created = await createMcpServer(payload);
       applyIcon(created.id, values);
       addServer(created);
+      void addMcpServersToChat([created.id], chatEpoch);
       recordProbe(created.id, newProbe(true, probe.tool_count));
       toast.success(`${name} · ${t("settings.connectors.connected")}`);
       setView({ kind: "detail", serverId: created.id });
@@ -1192,6 +1205,7 @@ export function ConnectorsPage() {
         onBack={() => navigate({ kind: "list" })}
         onSaved={(saved) => {
           addServer(saved);
+          void addMcpServersToChat([saved.id], chatEpoch);
           broadcastMcpServerChange();
           toast.success(`${saved.display_name} · ${t("settings.connectors.connected")}`);
           openServer(saved);
@@ -1448,6 +1462,7 @@ export function ConnectorsPage() {
         onAdded={(server, toolCount, last) => {
           addServer(server);
           applyServer(server);
+          void addMcpServersToChat([server.id], chatEpoch);
           broadcastMcpServerChange();
           if (toolCount !== null) recordProbe(server.id, newProbe(true, toolCount));
           toast.success(`${server.display_name} · ${t("settings.connectors.connected")}`);

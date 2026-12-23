@@ -14604,8 +14604,11 @@ DEEP_RESEARCH_TOOL = {
 
 
 ASK_USER_MAX_OPTIONS = 4
-_ASK_USER_OPTION_CHARS = 120
+_ASK_USER_OPTION_CHARS = 400
 _ASK_USER_QUESTION_CHARS = 200
+_ASK_USER_MULTI_PART = re.compile(
+    r"\n[^\S\n]*(?:[-*\u2022]|\d+[.)])\s|[?\uff1f\u061f].*\n(?s:.*)[?\uff1f\u061f]"
+)
 
 # Not in ALL_TOOLS: only the Studio chat can show the card; the route offers it by name.
 ASK_USER_TOOL = {
@@ -14721,26 +14724,33 @@ def ask_user_options(raw) -> list[str]:
         if not isinstance(item, (str, int, float)) or isinstance(item, bool):
             continue
         option = re.sub(r"^\s*(?:[-*\u2022]|\d+[.)]|[A-Da-d][.)])\s+", "", _well_formed(str(item)))
-        option = " ".join(option.split())[:_ASK_USER_OPTION_CHARS]
+        option = " ".join(option.split())
         if option and option.casefold() not in {o.casefold() for o in options}:
             options.append(option)
     return options[:ASK_USER_MAX_OPTIONS]
 
 
 def _ask_user_result(arguments: dict) -> str:
-    question = " ".join(_well_formed(str(arguments.get("question") or "")).split())
+    asked = _well_formed(str(arguments.get("question") or "")).strip()
+    question = " ".join(asked.split())
     options = ask_user_options(arguments.get("options"))
     if not question:
         return "Error: ask_user needs a short question for the user."
-    if len(question) > _ASK_USER_QUESTION_CHARS or "\n" in str(arguments.get("question")).strip():
+    if len(question) > _ASK_USER_QUESTION_CHARS or _ASK_USER_MULTI_PART.search(asked):
         return (
-            "Error: ask_user takes one short single-line question, and this one was not "
-            "shown. Ask only the most important question, or answer without asking."
+            "Error: ask_user takes one short question, and this one was not shown. "
+            "Ask only the most important question, or answer without asking."
         )
     if len(options) < 2:
         return (
             f"Error: ask_user needs 2 to {ASK_USER_MAX_OPTIONS} distinct short options for the "
             "user to pick from. Ask again with an options list, or answer without asking."
+        )
+    if any(len(option) > _ASK_USER_OPTION_CHARS for option in options):
+        return (
+            f"Error: ask_user options can have at most {_ASK_USER_OPTION_CHARS} characters each, "
+            "and this question was not shown. Ask again with shorter options, or answer without "
+            "asking."
         )
     listed = "; ".join(options)
     return (
@@ -15412,6 +15422,12 @@ def mcp_tool_spec(name) -> dict | None:
     return mcp_tool_specs([name]).get(name) if isinstance(name, str) else None
 
 
+# getHTTPUrl -> get HTTP Url; a plural acronym (listPRs, getURLsForUser) keeps its "s".
+_MCP_NAME_CASE_RE = re.compile(
+    r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])(?![A-Z]s(?![a-z]))"
+)
+
+
 def _mcp_search_text(spec: dict) -> tuple[str, str, str]:
     function = spec["function"]
     parameters = function.get("parameters") or {}
@@ -15421,8 +15437,10 @@ def _mcp_search_text(spec: dict) -> tuple[str, str, str]:
         f"{key} {value.get('description') or ''}" if isinstance(value, dict) else str(key)
         for key, value in props.items()
     )
-    # Names are word-split so notion-create-pages matches "create pages".
-    return re.sub(r"[_\-.]+", " ", function["name"]), function.get("description") or "", param_text
+    # Word-split so createJiraIssue matches "create issue"; unsplit words stay adjacent for full-name phrases.
+    words = [word for word in re.split(r"[_\-.]+", function["name"]) if word]
+    split = [parts for word in words if (parts := _MCP_NAME_CASE_RE.sub(" ", word)) != word]
+    return " ".join([*words, *split]), function.get("description") or "", param_text
 
 
 def _mcp_app_and_lead(description: str) -> tuple[str, str]:
@@ -15517,12 +15535,20 @@ def _mcp_ranked(specs: list[dict], query) -> tuple[list[int], int]:
     descriptions ranked by BM25 and fused as the knowledge-base search fuses its legs."""
     if not isinstance(query, str) or not query.strip() or not specs:
         return [], 0
-    words = [w.casefold() for w in re.split(r"[\s,]+", query) if w]
     by_name: dict[str, list[int]] = {}
     for i, spec in enumerate(specs):
         name = spec["function"]["name"]
         for key in dict.fromkeys((name.casefold(), _mcp_raw_tool_name(name).casefold())):
             by_name.setdefault(key, []).append(i)
+    words = []
+    for word in re.split(r"[\s,]+", query):
+        # "Use `create_issue`." names the tool too, but a sentence's last word ("then search.") does not.
+        bare = word.strip("`'\"*.:;!?()[]{}<>")
+        plain = bare.isalpha() and not _MCP_NAME_CASE_RE.search(bare)
+        if word.casefold() not in by_name and not (plain and bare == word.strip(".:;!?")):
+            word = bare
+        if word:
+            words.append(word.casefold())
     # A raw name two servers share ("search") is both of their tools.
     exact = list(dict.fromkeys(i for w in words for i in by_name.get(w, ())))
     if exact and all(w in by_name for w in words):
@@ -15848,6 +15874,24 @@ def _mcp_project_server_ids(session_id: str | None) -> frozenset[str] | None:
 def mcp_project_excludes(server_id: str, session_id: str | None) -> bool:
     selected = _mcp_project_server_ids(session_id)
     return selected is not None and server_id not in selected
+
+
+def mcp_thread_scope(thread_id: str) -> tuple[str | None, frozenset[str] | None]:
+    from core.characters.cards import assistant_config
+    from storage import characters_db
+    from storage.studio_db import get_chat_thread
+
+    project_id = (get_chat_thread(thread_id) or {}).get("projectId")
+    session_id = project_session_id(project_id) if project_id else None
+    allowed = _mcp_project_server_ids(session_id)
+    cast = (characters_db.get_chat_scene(thread_id) or {}).get("cast") or ()
+    if len(cast) == 1:
+        character = characters_db.get_character(cast[0]["characterId"]) or {}
+        assistant = assistant_config(character.get("extensions")) or {}
+        if assistant.get("mcpTools") and "mcpServers" in assistant:
+            chosen = frozenset(assistant["mcpServers"])
+            allowed = chosen if allowed is None else allowed & chosen
+    return session_id, allowed
 
 
 def set_mcp_server_scope(
@@ -16469,8 +16513,12 @@ def execute_tool(
             full_access = disable_sandbox,
         )
     if name == "create_skill":
+        from utils.account_context import via_api_key_context
+
         from .skills import SkillError, SkillExistsError, create_skill, update_skill
 
+        if via_api_key_context():
+            return "Error: Agent Skills can only be created from the Unsloth UI."
         draft = [arguments.get(key, "") for key in ("name", "description", "instructions")]
         try:
             record = create_skill(*draft)
@@ -26213,14 +26261,20 @@ def _history_begin(
     )
 
 
-def _history_end(call_token: "dict | None", walked: "dict | None" = None) -> None:
+def _history_end(
+    call_token: "dict | None",
+    walked: "dict | None" = None,
+    still_running: bool = False,
+) -> None:
     if not call_token or call_token.get("history") is None:
         return
     snap, complete = _history_walk(call_token["workdir"], walked)
     # Checked after the walk: an upload landing mid-walk is in `snap` and must not read as ours.
     if call_token.get("shared"):
         call_token["history"].ambiguous = True
-    file_history.end_call(call_token["history"], snap, complete = complete)
+    file_history.end_call(
+        call_token["history"], snap, complete = complete, still_running = still_running
+    )
 
 
 def _snapshot_and_history_begin(
@@ -26567,6 +26621,8 @@ def _python_exec(
             )
             watcher.start()
 
+        if task is not None:
+            task.on_handoff = lambda: _history_end(call_token, still_running = True)
         # Always drain this way: it kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
@@ -26912,6 +26968,8 @@ def _bash_exec(
             )
             watcher.start()
 
+        if task is not None:
+            task.on_handoff = lambda: _history_end(call_token, still_running = True)
         # Always drain via _drain_process_output: kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task

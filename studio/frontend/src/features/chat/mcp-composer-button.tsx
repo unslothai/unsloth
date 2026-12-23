@@ -67,6 +67,7 @@ import {
   menuConnectors,
   menuSuggestedConnectors,
   openAppsPage,
+  useConnectorsDeepLink,
   rankMenuConnectors,
 } from "@/features/connectors";
 
@@ -378,6 +379,10 @@ export function useMcpMenu({
     };
   }, [refresh, settingsOpen, watch]);
 
+  useEffect(() => {
+    if (!settingsOpen) useConnectorsDeepLink.setState({ chatEpoch: null });
+  }, [settingsOpen]);
+
   const presets: readonly McpPreset[] = decisionsUrl
     ? [
         ...MCP_PRESETS,
@@ -492,12 +497,12 @@ export function useMcpMenu({
 
   function openConnectors(serverId?: string, signIn = false) {
     closeRef.current();
-    openAppsPage(serverId ? { serverId, signIn } : { add: true });
+    openAppsPage(serverId ? { serverId, signIn, chatEpoch } : { add: true, chatEpoch });
   }
 
   function openConnectorEntry(entryId: string) {
     closeRef.current();
-    openAppsPage({ entryId });
+    openAppsPage({ entryId, chatEpoch });
   }
 
   const renderRow = (opts: {
@@ -762,7 +767,7 @@ export function useMcpMenu({
         <DropdownMenuItem
           onSelect={() => {
             closeRef.current();
-            openAppsPage();
+            openAppsPage({ chatEpoch });
           }}
           data-mcp-connectors=""
         >

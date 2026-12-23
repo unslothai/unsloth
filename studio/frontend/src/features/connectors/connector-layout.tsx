@@ -14,6 +14,7 @@ import {
   useProviderIcon,
   useProviderIconShape,
 } from "@/features/chat/stores/provider-icons-store";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { cn } from "@/lib/utils";
 import { openExternalLink } from "@/lib/open-link";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -21,7 +22,7 @@ import { Alert02Icon, ArrowUpRight01Icon, Cancel01Icon, Copy01Icon, Search01Icon
 import { HugeiconsIcon } from "@hugeicons/react";
 import { toast } from "sonner";
 import { serverHost } from "./connector-model";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useRef } from "react";
 
 export function SetupStep({ n, title, children, link }: {
   n: number;
@@ -187,7 +188,7 @@ export function FieldRow({ id, label, description, stacked, children }: {
 
 export function CopyField({ id, value, label }: { id: string; value: string; label?: string }) {
   const t = useT();
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback();
   return (
     <div className="relative">
       <Input
@@ -202,11 +203,7 @@ export function CopyField({ id, value, label }: { id: string; value: string; lab
       <button
         type="button"
         onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(value);
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1500);
-          } catch {
+          if (!(await copy(value))) {
             document.getElementById(id)?.focus();
             toast.error(t("linkMenu.copyFailed"));
           }

@@ -2215,12 +2215,27 @@ def usable_prequant_source(
     return src
 
 
+def _hosted_repo_on_disk(location: Optional[str], roots: Sequence[Optional[str]]) -> bool:
+    """Whether any cache root holds a folder for ``location``; a mirror may hold files without one."""
+    if (os.environ.get(PREQUANT_MIRROR_ENV) or "").strip():
+        return True
+    if not location:
+        return False
+    from huggingface_hub import constants
+    from huggingface_hub.file_download import repo_folder_name
+
+    folder = repo_folder_name(repo_id = str(location), repo_type = "model")
+    return any(
+        os.path.isdir(os.path.join(root or constants.HF_HUB_CACHE, folder)) for root in roots
+    )
+
+
 def cached_prequant_stands_in(repo_id: str) -> bool:
     """True when a cached Fast FP8/INT8 checkpoint stands in for repo_id's missing denoiser."""
     # Called from model-list scans: no probe may ask the Hub to verify a cached pickle.
     local_only = _LOCAL_FILES_ONLY.set(True)
     try:
-        from .diffusion_families import detect_family
+        from .diffusion_families import detect_family, family_prequant_repo
 
         fam = detect_family(repo_id)
         if fam is None:
@@ -2232,6 +2247,11 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
             + [scheme for _base, scheme, _repo in getattr(fam, "prequant_variant_repos", ())]
         )
         for scheme in schemes:
+            # Asked first: judging whether a file is loadable imports torchao, which takes seconds.
+            if not _hosted_repo_on_disk(
+                family_prequant_repo(fam, scheme, base_repo = repo_id), (live, None)
+            ):
+                continue
             src = usable_prequant_source(
                 fam, scheme, base_repo = repo_id, local_files_only = True, cache_dir = live
             )
@@ -2438,6 +2458,7 @@ def load_prequantized_transformer(
     into: Optional[Any] = None,
     host_copy_follows: bool = False,
     cancel_event: Optional[Any] = None,
+    on_host_memory_error: Optional[Any] = None,
 ) -> Optional[Any]:
     """Load the pre-quantized transformer described by ``source`` onto ``device``.
 
@@ -2448,6 +2469,7 @@ def load_prequantized_transformer(
     always installed: a miss renders wrong pixels silently.
 
     Returns None on any problem so the caller quantises dense; never raises for a missing artifact.
+    ``on_host_memory_error(exc)``: raised instead on system-memory exhaustion, for a caller whose dense fallback is bigger.
     """
     _LAST_FAILURE.text = None
     try:
@@ -2720,6 +2742,10 @@ def load_prequantized_transformer(
         ):
             raise
         _warn(logger, f"{scheme}:{source.kind}", exc)
+        if on_host_memory_error is not None:
+            from .diffusion_batched import is_host_memory_error
+            if is_host_memory_error(exc):
+                raise on_host_memory_error(exc) from exc
         return None
 
 

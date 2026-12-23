@@ -3364,6 +3364,7 @@ export const ja = {
         },
         reset: "リセット",
         resetAll: "カスタマイズをリセット",
+        resetDone: "カスタマイズをリセットしました",
         preferencesTitle: "環境設定",
         colors: {
           accent: "アクセント",

@@ -394,9 +394,18 @@ def _shared_prefix_row(
                 "A chosen / rejected conversation does not end on an assistant turn."
             )
     limit = min(len(chosen_messages), len(rejected_messages)) - 1
-    shared = 0
-    while shared < limit and _same_turn(chosen_messages[shared], rejected_messages[shared]):
-        shared += 1
+    # When the replies differ, a shared turn may have its reasoning in one of the two copies only.
+    replies_differ = not _same_turn(chosen_messages[-1], rejected_messages[-1])
+    history = []
+    for left, right in zip(chosen_messages[:limit], rejected_messages):
+        if replies_differ and not (left.get("thinking") and right.get("thinking")):
+            same = _same_turn(_without_reasoning(left), _without_reasoning(right))
+        else:
+            same = _same_turn(left, right)
+        if not same:
+            break
+        history.append({**right, **left})
+    shared = len(history)
     if shared == 0:
         raise PreferenceConfigError(
             "No prompt column was found and the chosen / rejected conversations share no opening turns; "
@@ -406,7 +415,7 @@ def _shared_prefix_row(
     if _is_empty(chosen[-1]) or _is_empty(rejected[-1]):
         raise PreferenceConfigError("A chosen or rejected response is empty.")
     return {
-        "prompt": _prompt_messages(chosen_messages[:shared], system_prompt),
+        "prompt": _prompt_messages(history, system_prompt),
         "chosen": chosen,
         "rejected": rejected,
     }
@@ -415,6 +424,29 @@ def _shared_prefix_row(
 def _without_reasoning(turn: dict) -> dict:
     """The prompt column may leave out the reasoning of its earlier turns."""
     return {k: v for k, v in turn.items() if k not in ("reasoning_content", "thinking")}
+
+
+def _repeats(turn: dict, prompt_turn: dict) -> bool:
+    """The same turn, though its reasoning and the whitespace around its text may differ."""
+    left, right = (
+        {**_without_reasoning(t), "content": t["content"].strip()} for t in (turn, prompt_turn)
+    )
+    return _same_turn(left, right)
+
+
+def _after_system(turns: list[dict]) -> list[dict]:
+    return turns[1:] if turns[0]["role"] == "system" else turns
+
+
+def _after_whole_prompt(turns: list[dict], prompts: list[list[dict]], start: int) -> list[dict]:
+    """The turns after one of `prompts` repeated at `start`, or none. Its system turn may differ."""
+    for opening in map(_after_system, prompts):
+        end = start + len(opening)
+        if opening and end < len(turns) and all(map(_repeats, turns[start:end], opening)):
+            # Two turns of one role in a row are still the prompt, such as an Alpaca input sent apart.
+            if turns[end]["role"] != opening[-1]["role"]:
+                return turns[end:]
+    return []
 
 
 def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict]:
@@ -430,6 +462,9 @@ def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict
         raise PreferenceConfigError("A response conversation does not end on an assistant turn.")
     if _is_empty(messages[-1]):
         raise PreferenceConfigError("A chosen, rejected or completion response is empty.")
+    turns = _after_system(messages)
+    if reply := _after_whole_prompt(turns, prompts, 0):
+        return reply
     shared = 0
     for prompt_turns in prompts:
         limit, matched = min(len(prompt_turns), len(messages) - 1), 0
@@ -440,6 +475,13 @@ def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict
         shared = max(shared, matched)
     if shared or messages[0]["role"] == "assistant":
         return messages[shared:]
+    if turns[0]["role"] == "assistant":
+        # A greeting may come before the prompt.
+        for start in range(1, len(turns)):
+            if reply := _after_whole_prompt(turns, prompts, start):
+                return reply
+        if not any(_repeats(turn, prompt_turns[-1]) for turn in turns for prompt_turns in prompts):
+            return turns
     # Turns unrelated to the prompt column: only the final reply answers it.
     return messages[-1:]
 

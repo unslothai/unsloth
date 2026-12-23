@@ -24,6 +24,8 @@ interface AppsPageRequest {
   entryId: string | null;
   add: boolean;
   draft: McpPasteServer | null;
+  // The chat this page was opened from; null when it was opened from anywhere else.
+  chatEpoch: number | null;
 }
 
 export const useConnectorsDeepLink = create<AppsPageRequest>(() => ({
@@ -33,6 +35,7 @@ export const useConnectorsDeepLink = create<AppsPageRequest>(() => ({
   entryId: null,
   add: false,
   draft: null,
+  chatEpoch: null,
 }));
 
 export const ConnectAppCard = lazy(() => import("./connect-app-card"));

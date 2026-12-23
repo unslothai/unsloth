@@ -605,6 +605,16 @@ function ggufVariantsTtlMs(
   return GGUF_VARIANTS_TTL_MS;
 }
 
+function ggufVariantsCacheKey(
+  repoId: string,
+  hfToken: string | undefined,
+  mode: "offline" | "local" | "remote",
+  localPath: string | null,
+  includeCacheLocations: boolean,
+): string {
+  return `${repoId}::${fingerprintToken(hfToken)}::${mode}::${localPathCacheKey(localPath)}::${includeCacheLocations}`;
+}
+
 export async function listGgufVariants(
   repoId: string,
   hfToken?: string,
@@ -620,9 +630,13 @@ export async function listGgufVariants(
   const localPath = options?.localPath?.trim() || null;
   const preferLocalCache = !!options?.preferLocalCache || offline;
   const signal = options?.signal;
-  const key = `${repoId}::${fingerprintToken(hfToken)}::${
-    offline ? "offline" : preferLocalCache ? "local" : "remote"
-  }::${localPathCacheKey(localPath)}::${!!options?.includeCacheLocations}`;
+  const key = ggufVariantsCacheKey(
+    repoId,
+    hfToken,
+    offline ? "offline" : preferLocalCache ? "local" : "remote",
+    localPath,
+    !!options?.includeCacheLocations,
+  );
   const now = Date.now();
   const hit = ggufVariantsCache.get(key);
   if (hit && now < hit.expiresAt) {
@@ -675,6 +689,45 @@ export async function listGgufVariants(
     }
   });
   return withAbort(promise, signal);
+}
+
+/** Reads the on-disk listings of many models in one request; null where a model has no answer.
+ *  Older cached listings are dropped, so a single listing asked for afterwards reads the disk too. */
+export async function listLocalGgufVariants(
+  targets: { id: string; localPath: string | null }[],
+  hfToken?: string,
+): Promise<(GgufVariantsResponse | null)[]> {
+  for (const { id, localPath } of targets) {
+    ggufVariantsCache.delete(
+      ggufVariantsCacheKey(id, hfToken, "offline", localPath, true),
+    );
+  }
+  const results = await withHubTimeout(
+    GGUF_VARIANTS_TIMEOUT_MS,
+    async (signal) => {
+      const response = await authFetch("/api/hub/gguf-variants/local", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...hubTokenHeader(hfToken),
+        },
+        body: JSON.stringify({
+          targets: targets.map(({ id, localPath }) => ({
+            repo_id: id,
+            local_path: localPath,
+          })),
+        }),
+        signal,
+      });
+      return parseJsonOrThrow<{ results: (GgufVariantsResponse | null)[] }>(
+        response,
+      );
+    },
+  ).then(
+    (answer) => answer.results,
+    () => [],
+  );
+  return targets.map((_, i) => results[i] ?? null);
 }
 
 /** Whether a downloaded whole checkpoint (no variants) has newer weights on the Hub. */

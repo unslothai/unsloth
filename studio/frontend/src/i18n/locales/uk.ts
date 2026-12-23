@@ -3618,6 +3618,7 @@ export const uk = {
         },
         reset: "Скинути",
         resetAll: "Скинути налаштування вигляду",
+        resetDone: "Налаштування вигляду скинуто",
         preferencesTitle: "Параметри",
         colors: {
           accent: "Акцент",

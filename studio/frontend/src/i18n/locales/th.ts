@@ -3482,6 +3482,7 @@ export const th = {
         },
         reset: "รีเซ็ต",
         resetAll: "รีเซ็ตการปรับแต่ง",
+        resetDone: "รีเซ็ตการปรับแต่งแล้ว",
         preferencesTitle: "การกำหนดลักษณะ",
         colors: {
           accent: "สีเน้น",

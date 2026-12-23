@@ -3403,6 +3403,7 @@ export const hi = {
         },
         reset: "रीसेट करें",
         resetAll: "कस्टमाइज़ेशन रीसेट करें",
+        resetDone: "कस्टमाइज़ेशन रीसेट हो गया",
         preferencesTitle: "प्राथमिकताएं",
         colors: {
           accent: "एक्सेंट",

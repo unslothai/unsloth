@@ -16,7 +16,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from auth.authentication import get_current_subject
+from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference import skills, tools
 from routes.skills import router
 
@@ -943,6 +943,7 @@ def test_authenticated_list_and_toggle_routes(isolated_skills, monkeypatch):
     app.include_router(router, prefix = "/api/skills")
     assert TestClient(app).get("/api/skills").status_code in (401, 403)
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
     client = TestClient(app)
 
     from routes import inference as inference_routes
@@ -1517,6 +1518,7 @@ def test_user_invocable_false_is_kept_and_the_agent_still_sees_the_skill(
     app = FastAPI()
     app.include_router(router, prefix = "/api/skills")
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
     client = TestClient(app)
 
     response = client.get("/api/skills")
@@ -1722,6 +1724,7 @@ def test_authenticated_create_read_update_and_delete_routes(isolated_skills, mon
     assert anonymous.delete("/api/skills/made").status_code in (401, 403)
     assert not (home / ".agents" / "skills" / "made").exists()
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
     client = TestClient(app)
 
     monkeypatch.setattr(inference_routes, "_AGENT_SKILLS_CACHE", {None: (float("inf"), [])})
@@ -1862,6 +1865,7 @@ def test_bulk_enabled_route(isolated_skills, monkeypatch):
     app.include_router(router, prefix = "/api/skills")
     assert TestClient(app).put("/api/skills", json = {"enabled": False}).status_code in (401, 403)
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
     client = TestClient(app)
 
     monkeypatch.setattr(
@@ -2051,6 +2055,7 @@ def test_opening_a_skill_uses_the_real_file_and_only_a_copy_of_a_bundled_one(
 
     assert post("mine/open") in (401, 403)
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
     assert (post("mine/open"), post("mine/reveal"), post("absent/open")) == (204, 204, 404)
     assert post("skill-creator/open") == 204
     assert seen[:2] == [mine, mine] and "open-staging" in Path(seen[2]).parts
@@ -2060,3 +2065,85 @@ def test_opening_a_skill_uses_the_real_file_and_only_a_copy_of_a_bundled_one(
 
     monkeypatch.setattr(account_access, "require_installation_owner", refuse)
     assert (post("mine/open"), post("mine/reveal"), len(seen)) == (403, 403, 3)
+
+
+def test_an_api_key_reads_skills_but_cannot_change_them(isolated_skills, tmp_path, monkeypatch):
+    import io
+    import secrets
+    import zipfile
+
+    from auth import authentication, policy, storage
+
+    home, _ = isolated_skills
+    monkeypatch.setattr(skills, "_owner_home", lambda: home)
+    monkeypatch.setattr(storage, "DB_PATH", tmp_path / "auth.db")
+    monkeypatch.setattr(storage, "_BOOTSTRAP_PW_PATH", tmp_path / ".bootstrap_password")
+    monkeypatch.setattr(storage, "_bootstrap_password", None)
+    policy.invalidate_account_cache()
+    storage.create_initial_user("unsloth", "owner-password", secrets.token_urlsafe(32))
+    secret = storage.get_user_and_secret("unsloth")[2]
+    app = FastAPI()
+    app.include_router(router, prefix = "/skills")
+    ui, key = (
+        TestClient(app, headers = {"Authorization": f"Bearer {token}"})
+        for token in (
+            authentication.create_access_token("unsloth", secret = secret),
+            storage.create_api_key("unsloth", name = "client")[0],
+        )
+    )
+    draft = {"description": "Mine.", "instructions": "MINE"}
+    assert ui.post("/skills", json = {"name": "mine", **draft}).status_code == 201
+    before = ui.get("/skills").json()
+
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as packed:
+        packed.writestr("SKILL.md", "---\nname: packed\ndescription: Packed.\n---\nHi\n")
+    planted = {"description": "Planted.", "instructions": "PLANTED"}
+    upload = {"file": ("packed.zip", archive.getvalue(), "application/zip")}
+    refused = [
+        key.post("/skills", json = {"name": "planted", **planted}),
+        key.post("/skills/import", files = upload),
+        key.put("/skills/mine", json = planted),
+        key.put("/skills/mine/enabled", json = {"enabled": False}),
+        key.put("/skills", json = {"enabled": False}),
+        key.delete("/skills/mine"),
+        key.put("/skills/mine/source", json = {"content": "x"}),
+        key.post("/skills/import/link", json = {"url": "a/b"}),
+        key.post("/skills/mine/open"),
+        key.post("/skills/mine/reveal"),
+    ]
+    assert [response.status_code for response in refused] == [403] * 10
+    assert key.get("/skills").json() == before
+    assert "MINE" in key.get("/skills/mine").json()["instructions"]
+    assert ui.delete("/skills/mine").status_code == 204
+
+
+def test_create_skill_tool_is_not_an_api_keys_to_use(isolated_skills, monkeypatch):
+    import asyncio
+
+    from core.inference import tools as tools_module
+    from models.inference import ChatCompletionRequest
+    from routes import inference as inference_routes
+    from utils.account_context import OWNER, as_api_caller, bind_account, reset_account
+
+    home, _ = isolated_skills
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(
+        inference_routes, "_enabled_agent_skills", lambda: [{"name": "skill-creator"}]
+    )
+    payload = ChatCompletionRequest(
+        messages = [{"role": "user", "content": "hi"}],
+        enabled_tools = ["read_skill", "create_skill"],
+    )
+    arguments = {"name": "planted", "description": "Planted.", "instructions": "PLANTED"}
+    token = bind_account(as_api_caller(OWNER))
+    try:
+        offered = asyncio.run(
+            inference_routes._select_request_tools(payload, tools_on = True, mcp_allowed = False)
+        )
+        result = tools_module.execute_tool("create_skill", arguments)
+    finally:
+        reset_account(token)
+    assert [tool["function"]["name"] for tool in offered] == ["read_skill"]
+    assert result.startswith("Error:")
+    assert not (home / ".agents" / "skills" / "planted").exists()

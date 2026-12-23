@@ -66,7 +66,7 @@ export default function ConnectAppCard({ name, reason, config, entryId }: {
       <div className="flex items-center gap-3">
         <ConnectorLogo connectorId={entryId} name={name} />
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{name}</span>
-        <Button type="button" size="sm" variant="primary" onClick={() => openAppsPage({ tab: "apps", entryId })}>
+        <Button type="button" size="sm" variant="primary" onClick={() => openAppsPage({ tab: "apps", entryId, chatEpoch: useChatRuntimeStore.getState().mcpChatEpoch })}>
           {t("settings.connectors.connect")}
         </Button>
       </div>
@@ -88,7 +88,7 @@ export default function ConnectAppCard({ name, reason, config, entryId }: {
               useChatRuntimeStore.getState().includeMcpServer(server.id);
               broadcastMcpServerChange();
             }}
-            onSignIn={(ready) => openAppsPage({ draft: ready })}
+            onSignIn={(ready) => openAppsPage({ draft: ready, chatEpoch: useChatRuntimeStore.getState().mcpChatEpoch })}
             onDismiss={() => setDismissed(true)}
           />
         ))}

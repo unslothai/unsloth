@@ -157,6 +157,14 @@ test("a recipe split never overwrites arguments typed while it was pending", () 
   );
 });
 
+test("servers added or switched on from a chat join that chat's apps", () => {
+  assert.match(MCP_COMPOSER_BUTTON, /openAppsPage\(serverId \? \{ serverId, signIn, chatEpoch \} : \{ add: true, chatEpoch \}\)/);
+  assert.match(MCP_COMPOSER_BUTTON, /openAppsPage\(\{ entryId, chatEpoch \}\)/);
+  const page = readSrc("features/connectors/connectors-page.tsx");
+  assert.equal(page.match(/void addMcpServersToChat\(\[[a-z_.]+\], chatEpoch\)/g)?.length, 10);
+  assert.doesNotMatch(readSrc("components/assistant-ui/tool-fallback.tsx"), /chatEpoch/);
+});
+
 test("composer applies new presets and keeps existing app choices local to the chat", () => {
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /updateMcpServer\(/);
   assert.match(
@@ -191,7 +199,7 @@ test("MCP configuration remains reachable when the loaded model lacks tools", ()
   assert.doesNotMatch(MCP_COMPOSER_BUTTON, /disabled=\{[^}]*!usable/);
   assert.match(
     MCP_COMPOSER_BUTTON,
-    /<DropdownMenuItem\s+onSelect=\{\(\) => \{\s*closeRef\.current\(\);\s*openAppsPage\(\);/,
+    /<DropdownMenuItem\s+onSelect=\{\(\) => \{\s*closeRef\.current\(\);\s*openAppsPage\(\{ chatEpoch \}\);/,
   );
 });
 
@@ -459,6 +467,7 @@ test("every list consumer uses the shared pending-mutation read barrier", () => 
     "api/chat-adapter.ts",
     "api/mcp-servers-api.ts",
     "components/edit-project-dialog.tsx",
+    "mcp-chat-selection.ts",
     "mcp-chat-selection.ts",
     "mcp-tool-permission.ts",
     "runtime-provider.tsx",

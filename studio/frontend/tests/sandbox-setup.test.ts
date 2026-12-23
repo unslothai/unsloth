@@ -715,7 +715,7 @@ function sandboxPopup(capabilityNow: SandboxCapability | null, stepsOpen = false
       // The capability read has answered.
       useState: (initial: unknown) => {
         const call = stateCalls++;
-        if (call === 4) return [stepsOpen, () => {}];
+        if (call === 3) return [stepsOpen, () => {}];
         return [initial === null ? capabilityNow : initial, () => {}];
       },
       useRef: (current: unknown) => ({ current }),
@@ -757,7 +757,7 @@ function sandboxPopup(capabilityNow: SandboxCapability | null, stepsOpen = false
         }),
     },
     "@/i18n": { useT: () => (key: string) => key },
-    "@/lib/copy-to-clipboard": { copyToClipboard: async () => true },
+    "@/hooks/use-copy-feedback": { useCopyFeedback: () => ({ copied: false }) },
     "./api/sandbox-capability": {
       forgetSandboxCapability() {},
       loadSandboxSetup: async () => setupJob({ state: "idle" as never }),

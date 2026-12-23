@@ -3395,6 +3395,7 @@ export const ar = {
         },
         reset: "إعادة تعيين",
         resetAll: "إعادة تعيين التخصيص",
+        resetDone: "تمت إعادة تعيين التخصيص",
         preferencesTitle: "التفضيلات",
         colors: {
           accent: "لون التمييز",
