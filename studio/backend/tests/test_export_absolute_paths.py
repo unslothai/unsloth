@@ -239,6 +239,7 @@ def _install_lightweight_backend_stubs(monkeypatch):
         "ExportSizeResponse",
         "GgufVariantDetail",
         "GgufVariantsResponse",
+        "AddScanFolderRequest",
     ):
         setattr(models_models, name, object)
     models_models.ModelType = str

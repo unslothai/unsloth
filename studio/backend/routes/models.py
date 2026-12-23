@@ -26,7 +26,7 @@ from core.inference.memory_contract import (
 )
 from core.inference.diffusion_prequant import cached_prequant_stands_in
 from core.inference.model_ids import display_model_name
-from hub.schemas.inventory import AddScanFolderRequest, LocalArtifactKind, ScanFolderInfo
+from hub.schemas.inventory import LocalArtifactKind, ScanFolderInfo
 from hub.services.models import account_access
 from hub.services.models import catalog_classification as _catalog_classification
 from utils import gguf_archs as _gguf_archs
@@ -326,6 +326,7 @@ from models import (
     ModelListResponse,
 )
 from models.models import (
+    AddScanFolderRequest,
     BrowseEntry,
     BrowseFoldersResponse,
     BrowsePlace,

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any, Literal
 
 from hub.schemas.inventory import (
+    AddScanFolderRequest as HubAddScanFolderRequest,
     GgufVariantDetail as HubGgufVariantDetail,
     GgufVariantsResponse as HubGgufVariantsResponse,
 )
@@ -308,6 +309,13 @@ class LocalModelListResponse(BaseModel):
         default_factory = list,
         description = "Discovered local/cached models",
     )
+
+
+class AddScanFolderRequest(HubAddScanFolderRequest):
+    """Request body for adding a custom scan folder."""
+
+    # /api/hub/scan-folders reduces a weight file to its folder; /api/models/scan-folders rejects it.
+    path: str = Field(..., description = "Absolute or relative directory path to scan for models")
 
 
 class BrowseEntry(BaseModel):
