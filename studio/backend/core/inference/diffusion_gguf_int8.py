@@ -43,9 +43,10 @@ def narrow_enough(gguf_filename: Optional[str]) -> bool:
     return match is not None and int(match.group(1)) <= MAX_GGUF_BITS
 
 
-def takes(fam: Any, target: Any, gguf_filename: Optional[str]) -> bool:
+def takes(fam: Any, target: Any, gguf_filename: Optional[str], base_repo: Optional[str]) -> bool:
     import torch
 
+    from .diffusion_families import family_prequant_repo
     from .diffusion_transformer_quant import TQ_INT8, convrot_spec_for_scheme, int8_convrot_enabled
 
     family = getattr(fam, "name", None)
@@ -56,6 +57,8 @@ def takes(fam: Any, target: Any, gguf_filename: Optional[str]) -> bool:
         and getattr(target, "dtype", None) == torch.bfloat16
         and not getattr(fam, "single_file_is_pipeline", False)
         and family in FAMILIES
+        # Z-Image: the undistilled base is another model than Turbo, and its pictures were not compared
+        and family_prequant_repo(fam, TQ_INT8, base_repo) is not None
         # unrotated INT8 costs accuracy, so only the families with a rotated table
         and int8_convrot_enabled(family)
         and convrot_spec_for_scheme(TQ_INT8, family)[0]

@@ -7337,7 +7337,7 @@ class DiffusionBackend:
         if (
             auto
             and _has_active_lora(kwargs.get("loras"))
-            and gguf_int8.takes(fam, target, kwargs.get("gguf_filename"))
+            and gguf_int8.takes(fam, target, kwargs.get("gguf_filename"), kwargs.get("base_repo"))
         ):
             return False  # load_pipeline puts the LoRA on the stored GGUF
         # Auto pick with an uncached hosted prequant keeps the GGUF, so skip base transformer/ shards; cached shards and explicit transformer_quant still stage.
@@ -12688,7 +12688,7 @@ class DiffusionBackend:
                     and transformer_quant_auto
                     and _has_active_lora(loras)
                     and normalize_transformer_quant(transformer_quant) is not None
-                    and gguf_int8.takes(fam, target, gguf_filename)
+                    and gguf_int8.takes(fam, target, gguf_filename, base)
                 )
                 if lora_on_stored_gguf:
                     # The render brings the adapters; the stored file takes them at once, never the full model.
@@ -15845,7 +15845,7 @@ class DiffusionBackend:
                     if (
                         kind == "gguf"
                         and transformer_quant_auto
-                        and gguf_int8.takes(fam, target, gguf_filename)
+                        and gguf_int8.takes(fam, target, gguf_filename, base)
                     ):
                         gguf_int8.allow(pipe)
                     if gguf_int8.multiply_in_int8(pipe, fam, target, speed_applied, logger):

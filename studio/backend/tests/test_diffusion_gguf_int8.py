@@ -11,8 +11,10 @@ torch = pytest.importorskip("torch")
 
 import core.inference.diffusion_gguf_int8 as gi8
 import core.inference.diffusion_transformer_quant as tq
+from core.inference.diffusion_families import _FAMILIES, family_gguf_loadable
 
 FAMILY = "flux.3-klein"
+_BY_NAME = {fam.name: fam for fam in _FAMILIES}
 
 
 @pytest.fixture(autouse = True)
@@ -41,24 +43,35 @@ def _target(**kwargs):
     ],
 )
 def test_only_four_bits_and_narrower(gguf_name, taken):
-    fam = types.SimpleNamespace(name = FAMILY)
-    assert gi8.takes(fam, _target(), gguf_name) is taken
+    fam = _BY_NAME[FAMILY]
+    assert gi8.takes(fam, _target(), gguf_name, None) is taken
 
 
 def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
-    from core.inference import diffusion_families as families
-
-    loadable = [fam for fam in families._FAMILIES if families.family_gguf_loadable(fam)]
-    taken = {fam.name for fam in loadable if gi8.takes(fam, _target(), "m-Q4_K_M.gguf")}
+    name, loadable = "m-Q4_K_M.gguf", [f for f in _FAMILIES if family_gguf_loadable(f)]
+    taken = {f.name for f in loadable if gi8.takes(f, _target(), name, f.base_repo)}
     assert taken == {"flux.3-klein", "z-image"}
 
 
+@pytest.mark.parametrize(
+    "base, taken",
+    [
+        ("Tongyi-MAI/Z-Image-Turbo", True),
+        ("unsloth/Z-Image-Turbo", True),
+        ("Tongyi-MAI/Z-Image", False),
+        ("unsloth/Z-Image-GGUF", False),
+    ],
+)
+def test_z_image_leaves_the_stored_path_as_turbo_only(base, taken):
+    assert gi8.takes(_BY_NAME["z-image"], _target(), "m-Q4_K_M.gguf", base) is taken
+
+
 def test_every_other_card_format_and_family_keeps_the_gguf(monkeypatch):
-    name, fam = "m-Q4_K_M.gguf", types.SimpleNamespace(name = FAMILY)
-    assert gi8.takes(fam, _target(), name)
-    assert not gi8.takes(fam, _target(backend = "rocm"), name)
-    assert not gi8.takes(fam, _target(device = "mps"), name)
-    assert not gi8.takes(fam, _target(dtype = torch.float16), name)
-    assert not gi8.takes(types.SimpleNamespace(name = "sdxl"), _target(), name)
+    name, fam = "m-Q4_K_M.gguf", _BY_NAME[FAMILY]
+    assert gi8.takes(fam, _target(), name, None)
+    assert not gi8.takes(fam, _target(backend = "rocm"), name, None)
+    assert not gi8.takes(fam, _target(device = "mps"), name, None)
+    assert not gi8.takes(fam, _target(dtype = torch.float16), name, None)
+    assert not gi8.takes(_BY_NAME["sdxl"], _target(), name, None)
     monkeypatch.setenv(gi8.GGUF_INT8_ENV, "0")
-    assert not gi8.takes(fam, _target(), name)
+    assert not gi8.takes(fam, _target(), name, None)

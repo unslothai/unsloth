@@ -158,7 +158,7 @@ def _stand_in_for_the_card(monkeypatch, tmp_path):
 
     monkeypatch.setattr(gi8, "_CHECKED", {0})  # not the first load of an install
     monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
-    monkeypatch.setattr(gi8, "takes", lambda fam, target, name: real_takes(fam, _Card, name))
+    monkeypatch.setattr(gi8, "takes", lambda fam, target, *a: real_takes(fam, _Card, *a))
     monkeypatch.setattr(
         d.DiffusionBackend,
         "_resolve_lora_set",
