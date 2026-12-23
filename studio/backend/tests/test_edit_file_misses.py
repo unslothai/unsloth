@@ -84,10 +84,21 @@ def test_every_edit_without_a_match_is_named_at_once(workdir):
     assert "Nearest to edit 2" not in result
 
 
-def test_a_text_like_nothing_in_the_file_is_told_to_read_it(workdir):
+def test_a_text_like_nothing_in_the_file_shows_what_the_file_holds(workdir):
     result = _edit(("SELECT account FROM ledger WHERE owner = 7", "x"))
-    assert result.endswith("Read the file and copy the text to replace out of it.")
-    assert "Nearest" not in result
+    assert "Nothing in the file is like it." in result and "Nearest" not in result
+    number = WORDS.split("\n").index("def slugify(text: str) -> str:") + 1
+    assert f"\n{number}: def slugify(text: str) -> str:" in result
+    assert "    return" not in result
+
+
+def test_what_a_long_file_holds_stays_short(workdir):
+    from core.inference import tools
+
+    lines = "\n".join(f"value_{n} = {n}" for n in range(5000))
+    shown = tools._edit_outline(lines, "values.py")
+    assert shown.endswith("\n...") and len(shown) < 1800 and "5000 lines" in shown
+    assert tools._edit_outline("  a\n  b", "x.txt").startswith("Read the file and copy")
 
 
 def test_a_whole_new_version_is_kept_and_can_be_put_in_place(workdir):

@@ -13696,6 +13696,9 @@ _MAX_EDITS_PER_CALL = 100
 _NEAREST_CHARS = 2000
 _NEAREST_SHOWN = 3
 _NEAREST_FILE_BYTES = 1024 * 1024
+# And what it shows of a file that holds nothing like the text.
+_OUTLINE_CHARS = 1500
+_OUTLINE_LINE_CHARS = 100
 
 # Bounds the matches one replace_all may expand into.
 _MAX_MATCH_SPANS = 10_000
@@ -13782,8 +13785,29 @@ def _edit_not_found(
         for n in shown
     )
     if not near:
-        return error + " Read the file and copy the text to replace out of it."
+        return f"{error} {_edit_outline(before, name)}"
     return f"{error} Copy the text to replace out of the file.{near}"
+
+
+def _edit_outline(before: str, name: str) -> str:
+    """For an edit that is like nothing in the file: what is there, or the same call comes again."""
+    rows, room = [], _OUTLINE_CHARS
+    lines = before.split("\n")
+    for number, line in enumerate(lines, 1):
+        if not line[:1].strip() or not re.search(r"\w", line):
+            continue
+        row = f"{number}: {line[:_OUTLINE_LINE_CHARS]}"
+        room -= len(row) + 1
+        if room < 0:
+            rows.append("...")
+            break
+        rows.append(row)
+    if not rows:
+        return "Read the file and copy the text to replace out of it."
+    return (
+        f"Nothing in the file is like it. Read the part to change and copy the text to replace out "
+        f"of it. {name} has {len(lines)} lines; the ones that are not indented:\n" + "\n".join(rows)
+    )
 
 
 def _edit_already_exists(name: str) -> str:
