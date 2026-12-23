@@ -605,7 +605,7 @@ def test_selected_project_folder_disappearing_is_not_recreated(env, monkeypatch,
 
 
 @pytest.mark.parametrize("managed_available", [False, True])
-def test_linked_folder_disappearing_during_resolution_checks_managed_fallback(
+def test_linked_folder_disappearing_during_resolution_names_the_missing_folder(
     env, monkeypatch, managed_available
 ):
     _use_repo(env)
@@ -626,13 +626,10 @@ def test_linked_folder_disappearing_during_resolution_checks_managed_fallback(
 
     monkeypatch.setattr(studio_db, "available_project_working_folder", disconnect_after_first_check)
 
-    if managed_available:
-        assert env.tools._get_workdir("project-p1") == env.project["sandboxPath"]
-    else:
-        with pytest.raises(studio_db.ProjectWorkspaceUnavailableError) as caught:
-            env.tools._get_workdir("project-p1")
-        assert caught.value.path == os.path.realpath(root)
-        assert not root.exists()
+    with pytest.raises(studio_db.ProjectWorkspaceUnavailableError) as caught:
+        env.tools._get_workdir("project-p1")
+    assert caught.value.path == str(env.repo)
+    assert root.exists() is managed_available
     assert calls >= 2
     assert not env.repo.exists()
     assert (env.repo.with_name("repo-offline") / "main.py").is_file()
@@ -681,15 +678,32 @@ def test_a_saved_record_cannot_set_or_drop_the_folder(env):
     assert project["workingFolder"] == str(env.repo)
 
 
-def test_a_moved_or_replaced_folder_falls_back_to_the_managed_one(env):
+@pytest.mark.parametrize("replaced", [False, True])
+def test_tools_stop_when_the_chosen_folder_is_gone_instead_of_writing_elsewhere(
+    env, monkeypatch, replaced
+):
+    from auth import policy
+    from core.inference import gallery_projects
+
     _use_repo(env)
+    env.repo.rename(env.repo.with_name("repo-moved"))
+    if replaced:
+        env.repo.mkdir()
+    for tool, args in (
+        ("edit_file", {"path": "new.md", "edits": [{"old_string": "", "new_string": "hi"}]}),
+        ("terminal", {"command": "echo hi > new.md"}),
+        ("python", {"code": "open('new.md', 'w').write('hi')"}),
+        ("view_image", {"path": "a.png"}),
+    ):
+        result = str(env.tools.execute_tool(tool, args, session_id = "project-p1"))
+        assert "rror:" in result and "choose the folder again" in result
+    with pytest.raises(studio_db.ProjectWorkspaceUnavailableError):
+        gallery_projects._sandbox_dir("p1")
     managed = os.path.realpath(env.project["sandboxPath"])
-    moved = env.repo.with_name("repo-moved")
-    env.repo.rename(moved)
+    assert not list(Path(managed).rglob("new.md")) and not (env.repo / "new.md").exists()
+
+    monkeypatch.setattr(policy, "api_full_access_refused", lambda: True)
     assert env.tools._get_project_workdir("project-p1") == managed
-    env.repo.mkdir()
-    assert env.tools._get_project_workdir("project-p1") == managed
-    assert not os.path.exists(env.repo / "main.py")
 
 
 def test_the_users_folder_keeps_its_mode(env):
@@ -1040,9 +1054,8 @@ def test_a_folder_reached_through_a_new_ancestor_link_is_not_followed(env):
         moved.rename(parent)
         pytest.skip("symlinks unavailable")
     try:
-        workdir = env.tools._get_project_workdir("project-p1")
-        assert workdir == os.path.realpath(env.project["sandboxPath"])
-        assert workdir != os.path.realpath(env.repo)
+        with pytest.raises(studio_db.ProjectWorkspaceUnavailableError):
+            env.tools._get_project_workdir("project-p1")
     finally:
         parent.unlink()
         moved.rename(parent)
@@ -1185,6 +1198,36 @@ def test_the_route_reads_the_folder_from_the_requests_session(env):
         assert not asyncio.run(_tools_run_in_user_folder(request_type(**base), code))
         # Nothing can look in the folder, so the project row is not read at all.
         assert not asyncio.run(_tools_run_in_user_folder(project, web))
+
+
+@pytest.mark.parametrize(
+    "module, route, gallery, owned",
+    [
+        ("inference", "add_gallery_image_to_project", "image_gallery", "owned_image_path"),
+        ("inference", "add_gallery_audio_to_project", "audio_gallery", "owned_audio_path"),
+        ("video", "add_gallery_video_to_project", "video_gallery", "owned_video_path"),
+    ],
+)
+def test_add_to_project_says_the_chosen_folder_is_gone(
+    env, tmp_path, monkeypatch, module, route, gallery, owned
+):
+    import asyncio
+    import importlib
+
+    from models.inference import GalleryProjectRequest
+
+    routes = importlib.import_module(f"routes.{module}")
+    source = tmp_path / "made.bin"
+    source.write_bytes(b"x")
+    monkeypatch.setattr(
+        importlib.import_module(f"core.inference.{gallery}"), owned, lambda _id: source
+    )
+    _use_repo(env)
+    env.repo.rename(env.repo.with_name("repo-moved"))
+    body = GalleryProjectRequest(project_id = "p1")
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(getattr(routes, route)("made", body, "u"))
+    assert caught.value.status_code == 503 and "choose the folder again" in caught.value.detail
 
 
 def test_add_to_project_lands_where_the_tools_run(env, tmp_path):

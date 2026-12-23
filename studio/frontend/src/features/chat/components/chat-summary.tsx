@@ -20,11 +20,11 @@ import { openLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import {
-  Activity01Icon,
   Attachment01Icon,
   CheckListIcon,
   Brain03Icon,
   InternetIcon,
+  ListChecksIcon,
   McpServerIcon,
   SparklesIcon,
   MoreHorizontalIcon,
@@ -58,6 +58,10 @@ const useSummaryStore = create<{ sources: SummarySource[]; hasMessages: boolean 
   sources: [],
   hasMessages: false,
 }));
+
+export function chatHasMessages(): boolean {
+  return useSummaryStore.getState().hasMessages;
+}
 
 export function useChatHasMessages(): boolean {
   return useSummaryStore((state) => state.hasMessages);
@@ -414,7 +418,7 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
       {running ? (
         <SummaryRow
           data="running"
-          icon={summaryGlyph(Activity01Icon)}
+          icon={summaryGlyph(ListChecksIcon)}
           label={t("browser.surfaces.activityRunning")}
           meta={running}
           onClick={open}

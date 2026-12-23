@@ -1211,15 +1211,18 @@ async def lifespan(app: FastAPI):
             + "\n"
         )
 
-    def _claude_desktop(step: str) -> None:
+    def _claude_desktop(step: str, *args) -> None:
         try:
             from routes import claude_desktop
-            getattr(claude_desktop, step)()
+            getattr(claude_desktop, step)(*args)
         except Exception as exc:
             _lifespan_log.warning("Claude Desktop %s failed: %s", step, exc)
 
     threading.Thread(
-        target = _claude_desktop, args = ("recover",), name = "claude-desktop-recover", daemon = True
+        target = _claude_desktop,
+        args = ("recover", getattr(app.state, "server_port", None)),
+        name = "claude-desktop-recover",
+        daemon = True,
     ).start()
 
     # Last, so it never contends for the GIL before the socket binds; its stages wait for the first response.
@@ -3427,6 +3430,9 @@ def get_system_info(
     # Media probes run only when the picker asks; polls must not import torchao or diffusers.
     if probe_media:
         # Like an image or video load: the probes import torchao and diffusers, which must not race Dynamo.
+        from utils.lean_media_imports import install_lean_media_imports
+
+        install_lean_media_imports()
         gate_torch_stack_import("media capability probe", logger)
         with background_media_import() as window_open:
             if window_open:

@@ -345,6 +345,116 @@ def test_explicit_prompt_keeps_multi_turn_completions():
     assert [m["content"] for m in krow["completion"]] == ["4", "double it", "8"]
 
 
+_SYSTEM = {"role": "system", "content": "Be brief."}
+_QUESTION = {"role": "user", "content": "2+2?"}
+_GREETING = {"role": "assistant", "content": "Hi"}
+
+
+@pytest.mark.parametrize(
+    "prompt, opening",
+    [
+        ("2+2?", [_SYSTEM, _QUESTION]),
+        ([_SYSTEM, _QUESTION], [_QUESTION]),
+        ([_SYSTEM, _QUESTION], [dict(_SYSTEM, content = "Explain."), _QUESTION]),
+        ("2+2?", [dict(_QUESTION, content = "2+2?\n")]),
+        ([dict(_QUESTION, content = "2+2? ")], [_QUESTION]),
+        ("2+2?", [_SYSTEM, dict(_QUESTION, content = "2+2?\n")]),
+        ([_SYSTEM, _QUESTION], [_SYSTEM, dict(_QUESTION, content = "2+2?\n")]),
+        ("2+2?", [_SYSTEM]),
+        ([_SYSTEM, _GREETING, _QUESTION], [_GREETING, _QUESTION]),
+    ],
+)
+def test_system_turn_or_whitespace_keeps_multi_turn_completions(prompt, opening):
+    build = _pref().build_preference_dataset
+    more = [{"role": "assistant", "content": "4"}, {"role": "user", "content": " double it\n"}]
+    good = more + [{"role": "assistant", "content": "8"}]
+    bad = more + [{"role": "assistant", "content": "10"}]
+    pair = _dataset([{"prompt": prompt, "chosen": opening + good, "rejected": opening + bad}])
+    prompt_turns = [_QUESTION] if isinstance(prompt, str) else prompt
+    for method in ("dpo", "orpo"):
+        assert build(pair, method)[0][0] == {
+            "prompt": prompt_turns,
+            "chosen": good,
+            "rejected": bad,
+        }
+    assert list(build(pair, "kto")[0]["completion"]) == [good, bad]
+    labelled = _dataset([{"prompt": prompt, "completion": opening + good, "label": True}])
+    assert build(labelled, "kto")[0][0]["completion"] == good
+
+
+@pytest.mark.parametrize("system", [[_SYSTEM], []])
+def test_reply_that_starts_like_the_prompt_keeps_its_first_turn(system):
+    reply = [
+        dict(_GREETING, content = "Hi "),
+        {"role": "user", "content": "Book a flight"},
+        {"role": "assistant", "content": "Where to?"},
+    ]
+    ds = _dataset([{"prompt": system + [_GREETING, _QUESTION], "chosen": reply, "rejected": "5"}])
+    assert _pref().build_preference_dataset(ds, "dpo")[0][0]["chosen"] == reply
+
+
+def test_greeting_before_the_question_is_not_part_of_the_reply():
+    answer = {"role": "assistant", "content": "4"}
+    more = [answer, {"role": "user", "content": "double it"}, {"role": "assistant", "content": "8"}]
+    opening = [_SYSTEM, _GREETING, _QUESTION]
+    ds = _dataset([{"prompt": "2+2?", "chosen": opening + more, "rejected": opening + [answer]}])
+    pair = _pref().build_preference_dataset(ds, "dpo")[0][0]
+    assert (pair["chosen"], pair["rejected"]) == (more, [answer])
+
+
+@pytest.mark.parametrize("asked", ["Translate.", "Translate.\n\nGood day"])
+def test_system_turn_before_an_alpaca_instruction_keeps_multi_turn_completions(asked):
+    build = _pref().build_preference_dataset
+    answer = {"role": "assistant", "content": "Salut"}
+    more = [
+        answer,
+        {"role": "user", "content": "Why?"},
+        {"role": "assistant", "content": "French."},
+    ]
+    row = {"instruction": "Translate.", "input": "Good day"}
+    chosen = [_SYSTEM, {"role": "user", "content": asked + "\n"}, *more]
+    rejected = [_SYSTEM, _GREETING, {"role": "user", "content": asked}, answer]
+    pair = build(_dataset([{**row, "chosen": chosen, "rejected": rejected}]), "dpo")[0][0]
+    assert pair["prompt"] == [{"role": "user", "content": "Translate.\n\nGood day"}]
+    assert (pair["chosen"], pair["rejected"]) == (more, [answer])
+    labelled = _dataset([{**row, "output": chosen, "label": True}])
+    assert build(labelled, "kto")[0][0]["completion"] == more
+
+
+def test_whole_prompt_after_a_greeting_is_not_part_of_the_reply():
+    build = _pref().build_preference_dataset
+    four, eight = ({"role": "assistant", "content": text} for text in ("4", "8"))
+    double = {"role": "user", "content": "double it"}
+    for prompt, reply in (
+        ([_QUESTION, four, _QUESTION], [eight]),
+        ([_QUESTION, four, _QUESTION], [eight, double, four]),
+        ([_QUESTION, four], [double, eight]),
+    ):
+        chosen = [_SYSTEM, _GREETING, *prompt, *reply]
+        ds = _dataset([{"prompt": prompt, "chosen": chosen, "rejected": "5"}])
+        assert build(ds, "dpo")[0][0]["chosen"] == reply
+
+
+def test_alpaca_input_in_its_own_turn_is_not_part_of_the_reply():
+    answer = {"role": "assistant", "content": "Salut"}
+    asked = [{"role": "user", "content": text} for text in ("Translate.", "Good day")]
+    row = {"instruction": "Translate.", "input": "Good day", "rejected": "No"}
+    for opening in ([_SYSTEM], [_SYSTEM, _GREETING]):
+        ds = _dataset([{**row, "chosen": [*opening, *asked, answer]}])
+        assert _pref().build_preference_dataset(ds, "dpo")[0][0]["chosen"] == [answer]
+
+
+def test_unrelated_conversation_with_a_system_turn_keeps_its_last_reply():
+    turns = [_SYSTEM, _QUESTION, {"role": "assistant", "content": "4"}, _QUESTION]
+    reply = {"role": "assistant", "content": "8"}
+    row = {"prompt": "Other", "chosen": turns + [reply], "rejected": "5"}
+    build = _pref().build_preference_dataset
+    assert build(_dataset([row]), "dpo")[0][0]["chosen"] == [reply]
+    # An equal system turn is a shared opening, so everything after it stays.
+    row["prompt"] = [_SYSTEM, {"role": "user", "content": "Other"}]
+    assert build(_dataset([row]), "dpo")[0][0]["chosen"] == turns[1:] + [reply]
+
+
 def test_preference_retains_assistant_reasoning():
     build = _pref().build_preference_dataset
     user = {"role": "user", "content": "2+2?"}
@@ -842,6 +952,48 @@ def test_preference_reads_late_reasoning_from_json(tmp_path):
     assert "Json" not in str(kto.features) and "Json" not in str(dpo.features)
 
 
+@pytest.mark.parametrize("key", ["reasoning_content", "thinking", "reasoning"])
+@pytest.mark.parametrize("side", ["chosen", "rejected"])
+def test_preference_shared_history_may_have_reasoning_on_one_side(key, side):
+    user = {"role": "user", "content": "2+2?"}
+    reply = {"role": "assistant", "content": "4"}
+    again = {"role": "user", "content": "Sure?"}
+    pair = {
+        name: [user, reply, again, {"role": "assistant", "content": text}]
+        for name, text in (("chosen", "Yes"), ("rejected", "No"))
+    }
+    pair[side][1] = dict(reply, **{key: "Two pairs make four"})
+    row = _pref().build_preference_dataset(_dataset([pair]), "dpo")[0][0]
+    assert [m["content"] for m in row["prompt"]] == ["2+2?", "4", "Sure?"]
+    assert row["prompt"][1]["reasoning_content"] == "Two pairs make four"
+    assert [m["content"] for m in row["chosen"]] == ["Yes"]
+    assert [m["content"] for m in row["rejected"]] == ["No"]
+    # Two different reasonings stay a difference, and so does one with the same final reply.
+    other = {name: list(turns) for name, turns in pair.items()}
+    other["rejected" if side == "chosen" else "chosen"][1] = dict(reply, **{key: "A guess"})
+    pair["rejected"][-1] = pair["chosen"][-1]
+    for row in _pref().build_preference_dataset(_dataset([other, pair]), "dpo")[0]:
+        assert len(row["prompt"]) == 1 and row["chosen"] != row["rejected"]
+
+
+@pytest.mark.parametrize("both_call", [True, False])
+def test_preference_shared_call_may_have_reasoning_on_one_side(both_call):
+    user = {"role": "user", "content": "Refund order 71"}
+    call = {"role": "assistant", "content": "", "tool_calls": [_call("refund", {"order": 71})]}
+    turn = call if both_call else {"role": "assistant", "content": ""}
+    result = {"role": "tool", "content": "ok"}
+    done, no = ({"role": "assistant", "content": text} for text in ("Done", "No"))
+    pair = {
+        "chosen": [user, dict(call, reasoning = "It is late"), result, done],
+        "rejected": [user, turn, result, no],
+    }
+    row = _pref().build_preference_dataset(_dataset([pair]), "dpo")[0][0]
+    assert len(row["prompt"]) == (3 if both_call else 1)
+    asked = (row["prompt"] + row["chosen"])[1]
+    assert asked["reasoning_content"] == "It is late"
+    assert asked["tool_calls"][0]["function"]["name"] == "refund"
+
+
 def _reasoning_tokenizer(name):
     from ._chat_template_fixtures import byte_level_tokenizer
 
@@ -933,6 +1085,30 @@ def test_prompt_column_without_reasoning_still_matches_the_conversation(field):
     assert built["chosen"][0]["thinking"] == "Two pairs make four"
 
 
+@pytest.mark.parametrize("field", ["reasoning_content", "thinking", "reasoning"])
+@pytest.mark.parametrize("opening", [[_SYSTEM], [_SYSTEM, _GREETING], []])
+def test_kept_turns_hold_their_tool_calls_and_reasoning(opening, field):
+    def call(n, **extra):
+        return {"role": "assistant", "content": "", "tool_calls": [_call("add", {"n": n})], **extra}
+
+    result = {"role": "tool", "content": "4", "tool_call_id": "c1", "name": "add"}
+    # The prompt column leaves out the reasoning, and Arrow may store its 2 as 2.0.
+    prompt = [_QUESTION, call(2), result]
+    asked = [dict(_QUESTION, content = "2+2?\n"), call(2, **{field: "Add them."}), result]
+    answer = {"role": "assistant", "content": "8", field: "Twice four."}
+    more = [call(2.5, **{field: "Add again."}), result, answer]
+    row = {"prompt": prompt, "chosen": opening + asked + more, "rejected": "5"}
+    build = _pref().build_preference_dataset
+    pair = build(_dataset([row]), "dpo")[0][0]
+    kto = build(_dataset([row]), "kto")[0][0]
+    for first, tool, last in (pair["chosen"], kto["completion"]):
+        assert first["tool_calls"] == [_call("add", '{"n": 2.5}')]
+        assert first["reasoning_content"] == first["thinking"] == "Add again."
+        assert (tool["content"], tool["tool_call_id"], tool["name"]) == ("4", "c1", "add")
+        assert last["content"] == "8"
+        assert last["reasoning_content"] == last["thinking"] == "Twice four."
+
+
 @pytest.mark.parametrize("template", ["gptoss_template", "qwen3_template"])
 @pytest.mark.parametrize("field", ["reasoning_content", "thinking", "reasoning"])
 def test_reasoning_next_to_a_tool_call_is_rendered(field, template):
@@ -962,8 +1138,10 @@ def test_reasoning_is_read_once_and_only_from_text():
     assert messages([{**inline, "thinking": "Add them"}]) == [inline]
     assert messages([{**inline, "reasoning_content": "Add them"}]) == [inline]
     plain = {"role": "assistant", "content": "4"}
-    for value in (None, "", 7, ["Add them"], {"text": "Add them"}):
+    for value in (None, "", " ", 7, ["Add them"], {"text": "Add them"}):
         assert messages([{**plain, "thinking": value, "reasoning": value}]) == [plain]
+    kept = {**plain, "reasoning_content": "Add them", "thinking": "Add them"}
+    assert messages([{**plain, "reasoning_content": " ", "reasoning": "Add them"}]) == [kept]
     user = {"role": "user", "content": "2+2?"}
     assert messages([{**user, "thinking": "Add them"}]) == [user]
 
