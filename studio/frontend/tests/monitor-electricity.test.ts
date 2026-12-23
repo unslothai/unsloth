@@ -867,3 +867,19 @@ test("fractional driver stamps do not reopen a running group on every poll", () 
   assert.equal(b.generation.incomplete,false);
   assert.equal(b.days[day(t)].sum.pricedTokens,50);
 });
+
+test("the meter settles an overlapping GPU trace exactly once across polls", () => {
+  const first: [number,number][] = [[t,40],[t+250,340],[t+750,340],[t+950.8,40]];
+  const more: [number,number][] = [...first,[t+1250,40],[t+1750,40],[t+2000,40]];
+  for (const gpuTrace of [more, undefined]) {
+    const b = book();
+    const plan = {...p,mode:"gpu" as const};
+    const a = {...sample(t),gpu:40};
+    const mid = {...a,t:t+1000,gpuTrace:first};
+    record(b,plan,a,mid,"s",[]);
+    assert.equal(b.last,t+950);
+    record(b,plan,mid,{...a,t:t+2000,gpuTrace},"s",[]);
+    const joules = 2*40 + 300*(0.125+0.5+0.1004);
+    assert.ok(Math.abs(b.days[day(t)].sum.gpu*3600000-joules)<1e-4);
+  }
+});

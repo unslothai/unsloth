@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { clippedWh, sensorClock } from "./sensor-energy.ts";
+import { gpuInterval, integral, joinPoints, sensorClock, tail, type Point } from "./sensor-energy.ts";
 
 export type Mode = "both" | "gpu" | "cpu";
 export type Slot = { start: string; zone: number };
@@ -215,7 +215,6 @@ export function empty() {
   };
 }
 type PlanChange = { at: number; before: Plan };
-type Point = { at: number; watts: number | null };
 // This state belongs to the active sampler. Never serialize requests or rate
 // changes. A new sampler resumes at the last durable, fully measured boundary.
 export const deferred = Symbol("unsettled sensor interval");
@@ -226,64 +225,6 @@ type Deferred = {
   requests: RequestWindow[];
   edits: PlanChange[];
 };
-
-// Driver timestamps are translated once in the collector. Only replace a
-// complete interval, including any tail left by the slower CPU clock.
-function gpuHistory(sequence: Sample[], from: number) {
-  const end = sequence[sequence.length - 1];
-  const trace = end.gpuTrace;
-  if (!Array.isArray(trace) || trace.length < 2 || trace.length > 512 ||
-      sequence.some(v => v.gpu == null)) return null;
-  let previous = -Infinity;
-  const points: Point[] = [];
-  for (const pair of trace) {
-    if (!Array.isArray(pair) || pair.length !== 2) return null;
-    const [at, watts] = pair;
-    if (!Number.isFinite(at) || !Number.isFinite(watts) || watts < 0 ||
-        at <= previous || at > end.t + 500) return null;
-    if (at <= from) points.length = 0;
-    else if (!points.length || at - previous > 500) return null;
-    previous = at;
-    points.push({at, watts});
-    if (at >= end.t) break;
-  }
-  if (previous <= from || end.t - previous > 500) return null;
-  // Retain a fallback for the unsettled tail if the driver disappears.
-  // Durable request boundaries use integer milliseconds. A fractional cut
-  // would disagree with the rounded group end and reopen a running request.
-  const through = Math.floor(Math.min(previous, end.t));
-  if (through <= from) return null;
-  if (previous < end.t) points.push({at:end.t, watts:end.gpu});
-  return {points, through};
-}
-
-function integral(points: Point[], left: number, right: number, scan?: { index: number }) {
-  let wh = 0, cursor = left;
-  for (let i = scan?.index ?? 1; i < points.length && cursor < right; i++) {
-    if (scan) scan.index = i;
-    const a = points[i-1], b = points[i];
-    if (b.at <= cursor) continue;
-    if (a.at > cursor) return null;
-    const value = clippedWh(a.at, b.at, a.watts, b.watts, cursor, right);
-    if (value == null) return null;
-    wh += value;
-    cursor = Math.min(right, b.at);
-  }
-  return cursor === right ? wh : null;
-}
-
-function tail(points: Point[], end: number) {
-  const i = points.findIndex(p => p.at > end);
-  return i < 0 ? [] : points.slice(Math.max(0, i - 1));
-}
-
-function joinPoints(prev: Point[] | undefined, points: Point[]) {
-  const all = prev?.slice() ?? [];
-  for (const point of points) {
-    if (!all.length || point.at > all[all.length-1].at) all.push(point);
-  }
-  return all;
-}
 
 export type Book = {
   days: Record<string, { sum: Sum; run: Sum; session: string }>;
@@ -470,9 +411,8 @@ export function record(
   });
   const sequence = held && held.t > a.t && held.t < z.t ? [a, held, z] : [a, z];
   const cpu = joinPoints(carry?.cpu, sequence.map(observeCpu));
-  const history = gpuHistory(sequence, from);
+  const { points: gpu, through } = gpuInterval(sequence, from, carry?.gpu);
   const gpuScan = {index: 1};
-  const gpu = history?.points ?? joinPoints(carry?.gpu, sequence.map(v => ({at: v.t, watts:v.gpu})));
   if (carry) {
     edits = [...carry.edits, ...edits];
     const seen = new Set(requests.map(q => q.id));
@@ -484,7 +424,7 @@ export function record(
   // Wait for a real endpoint instead of stretching two seconds of package
   // power across a three-second poll. Keep GPU bends and request boundaries.
   const cut = sameEpoch && dt <= 15000 && elapsed <= 15000
-    ? Math.min(validCpu && usesCpu ? cpuTo : z.t, history?.through ?? z.t)
+    ? Math.min(validCpu && usesCpu ? cpuTo : z.t, through)
     : z.t;
   delete b[deferred];
   if (sameEpoch && dt <= 15000 && elapsed <= 15000) {

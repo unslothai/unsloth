@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect } from "react";
 import { create } from "zustand";
+import { translateGpuTrace } from "./sensor-energy.ts";
 import { fetchSystemInfo } from "@/hooks/use-system";
 import { getEnergyMonitor } from "@/features/chat/api/chat-api";
 import {
@@ -222,12 +223,8 @@ function collect() {
           const offset = measured + (performance.now() - mono) / 2 - serverNow;
           const jump = serverOffset != null && Math.abs(offset - serverOffset) > 2000;
           if (api && (serverOffset == null || jump)) serverOffset = offset;
-          const history = system?.gpu_power_history;
-          if (!jump && serverOffset != null && devices.length === 1 && d.plan.mode !== "cpu" &&
-              Array.isArray(history) && history.length <= 512 &&
-              history.every(pair => Array.isArray(pair) && pair.length === 2)) {
-            const shift = serverOffset;
-            sample.gpuTrace = history.map(([at, watts]) => [at + shift, watts]);
+          if (!jump && devices.length === 1 && d.plan.mode !== "cpu") {
+            sample.gpuTrace = translateGpuTrace(system?.gpu_power_history, serverOffset);
           }
           const serverBefore = lastServer || serverNow - (measured - (previous?.t ?? measured));
           const uncertain = !api || api.logging_enabled === false || jump ||
