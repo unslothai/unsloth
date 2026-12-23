@@ -3166,6 +3166,10 @@ def _slot_weights(shard, index, weights):
     return weights.gather(1, index.clamp(max = shard.experts - 1))
 
 
+# How many rows reach this rank changes from layer to layer. Compiled, a later layer's new row count could replace
+# the graph an earlier layer's forward used, and that layer's checkpoint recompute then saved other tensors
+# (CheckpointError). Kept out of Dynamo graphs, as expert parallel's _ep_experts.
+@torch.compiler.disable
 def _sharded_experts(shard, prior, hidden, index, weights):
     dense = weights.dim() == 2
     if dense:
