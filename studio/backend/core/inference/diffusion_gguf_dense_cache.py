@@ -55,7 +55,6 @@ _GUARD_INTERVAL_S = 1.0
 _DECODE_ROOM_BYTES = 24 * _GIB
 _DECODE_ROOM_VOXELS = 1280 * 704 * 121
 
-# Models whose fill is partial: their kept weights are handed back when a decode or another model needs the memory.
 _GUARDED: weakref.WeakSet = weakref.WeakSet()
 _GUARDED_LOCK = threading.Lock()
 
@@ -334,7 +333,6 @@ class _State:
             return True
 
     def tight(self) -> bool:
-        """Whether free memory fell under half the reserve since the fill (partial fills only)."""
         if self.guard is None or not self.kept:
             return False
         free = self.guard()
@@ -480,8 +478,8 @@ def invalidate(model: Any) -> int:
 
 
 def release_kept(reason: str, *, refill: bool = True) -> int:
-    """Hands every partial fill's kept weights back; returns the bytes freed. Output is unchanged: a layer without a
-    kept weight dequantises again. ``refill = False`` keeps the cache off until the model is reloaded."""
+    """Hands every partial fill's kept weights back; returns the bytes freed. ``refill = False``
+    keeps the cache off until the model is reloaded."""
     with _GUARDED_LOCK:
         models = list(_GUARDED)
     freed = 0
@@ -521,7 +519,6 @@ def _empty_mps_cache() -> None:
 
 
 def release_if_tight(reason: str) -> int:
-    """Releases the kept weights when free memory has fallen under half of a fill's reserve."""
     with _GUARDED_LOCK:
         models = list(_GUARDED)
     states = [state for state in map(_installed_state, models) if state is not None]
@@ -690,7 +687,7 @@ def install(
         free = free or _FillReader(device),
         reserve = reserve_bytes(total) if reserve is None else int(reserve),
         multiplier = multiplier,
-        # auto prices the whole fill at the first forward (the pipeline is placed by then); partial: per layer only
+        # auto prices the whole fill at the first forward (the pipeline is placed by then)
         dense_bytes = full_dense if requested == MODE_AUTO and not partial else None,
         target_bytes = full_dense,
         auto = requested == MODE_AUTO,

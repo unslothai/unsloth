@@ -715,6 +715,10 @@ def test_video_load_keeps_gguf_dense_weights_on_mps(monkeypatch, counted):
     assert video._install_video_gguf_dense_cache(one, "cuda", offloaded = False) == 0
     assert video._install_video_gguf_dense_cache(one, "cpu", offloaded = False) == 0
     assert video._install_video_gguf_dense_cache(one, "mps", offloaded = True) == 0
+    monkeypatch.setenv(dc.ENV, "1")
+    for device in ("cuda", "xpu", "cpu"):
+        assert video._install_video_gguf_dense_cache(one, device, offloaded = False) == 0
+    monkeypatch.delenv(dc.ENV)
     monkeypatch.setenv(video.VIDEO_GGUF_DENSE_CACHE_ENV, "0")
     assert video._install_video_gguf_dense_cache(one, "mps", offloaded = False) == 0
     monkeypatch.delenv(video.VIDEO_GGUF_DENSE_CACHE_ENV)
