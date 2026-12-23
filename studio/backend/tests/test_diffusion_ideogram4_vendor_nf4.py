@@ -106,7 +106,7 @@ def test_the_published_nf4_towers_load_with_every_weight(tmp_path, subfolder):
     assert checked >= 10
 
 
-@pytest.mark.parametrize("layout", ["vendor nf4", "vendor fp8"])
+@pytest.mark.parametrize("layout", ["vendor nf4", "vendor fp8", "vendor fp8 stored"])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32, torch.bfloat16])
 def test_the_position_table_is_the_bf16_one_on_every_card(tmp_path, layout, dtype):
     """The checkpoint expects the table its own loader rounds to bf16. A T4 computes in fp16 and drew garbled text."""
@@ -117,7 +117,9 @@ def test_the_position_table_is_the_bf16_one_on_every_card(tmp_path, layout, dtyp
         from .test_diffusion_ideogram4_host_ram import _vendor_fp8_repo
         _vendor_fp8_repo(tmp_path)
 
-    model = ide4.load_ideogram4_transformer(str(tmp_path), "transformer", dtype)
+    model = ide4.load_ideogram4_transformer(
+        str(tmp_path), "transformer", dtype, fp8_storage = layout == "vendor fp8 stored"
+    )
 
     head, base = model.config.attention_head_dim, model.config.rope_theta
     exact = 1.0 / (base ** (torch.arange(0, head, 2, dtype = torch.float32) / head))
