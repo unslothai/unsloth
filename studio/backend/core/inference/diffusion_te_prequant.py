@@ -693,13 +693,14 @@ def auto_int8_takes_file_only(te_quant_mode: Any, sources: dict) -> bool:
 
 
 def _int8_convrot_only(te_quant_mode: Optional[str], target: Any) -> bool:
-    """Whether this pick can ONLY take the int8 ConvRot file (no fp8 fallback): Apple Silicon."""
+    """Whether this pick can ONLY take the int8 ConvRot file (no fp8 fallback): Apple Silicon and NVIDIA cards
+    without bf16."""
     try:
         from .diffusion_precision import TE_QUANT_FP8, normalize_te_quant, te_quant_supported
         return (
             normalize_te_quant(te_quant_mode) == "int8"
-            and int8_convrot_te_runs_on(target)
             and not te_quant_supported(target, TE_QUANT_FP8)
+            and (int8_convrot_te_runs_on(target) or _no_bf16_card_tested(target))
         )
     except Exception:  # noqa: BLE001
         return False
@@ -860,13 +861,26 @@ def int8_convrot_te_runs_on(target: Any) -> bool:
 
 
 TE_INT8_FP16_ENV = "UNSLOTH_TE_INT8_FP16"
+TE_INT8_FP32_ENV = "UNSLOTH_TE_INT8_FP32"
 # Families whose hosted int8 ConvRot encoder was validated in float16 compute.
 _TE_INT8_FP16_FAMILIES = frozenset({"qwen-image-2.1"})
+# Families that a card without bf16 computes in float32 (``fp16_promotes_to_fp32``): no float16 range to exceed. T4,
+# 8 prompts, int8 against the dense encoder: MOSS-Image LPIPS 0.031, Krea-2 0.029, Qwen-Image-2512 0.056. HunyuanImage-2.1
+# and Qwen-Image-Edit stay dense: the same file, but one reads another layer and the other also a picture, and neither was
+# rendered on a T4.
+_TE_INT8_FP32_FAMILIES = frozenset(
+    {
+        "moss-image",
+        "krea-2",
+        "qwen-image",
+        "qwen-image-layered",
+    }
+)
 
 
-# One float16 encoder pick per load: ``_run_load`` decides it before staging (the planner then skips the dense shards
-# only when it picked int8) and hands it to ``load_pipeline``, which runs under the same pick, so assembly never re-reads
-# host RAM. A direct ``load_pipeline`` call decides on first use and keeps that answer for the rest of the load. State:
+# One encoder pick per load on a card without bf16: ``_run_load`` decides it before staging (the planner then skips the
+# dense shards only when it picked int8) and hands it to ``load_pipeline``, which runs under the same pick, so
+# assembly never re-reads host RAM. A direct ``load_pipeline`` call decides on first use and keeps that answer. State:
 # {"pick": Optional[bool], "supplied": tuple of components the load takes from elsewhere}.
 _FP16_TE_PICK: ContextVar[Optional[dict]] = ContextVar("unsloth_fp16_te_pick", default = None)
 
@@ -881,9 +895,7 @@ def fp16_te_pick_scope(pick: Optional[bool] = None, supplied: Iterable[str] = ()
 
 
 def fp16_te_pick_applies(fam: Any, target: Any, te_quant_mode: Any) -> bool:
-    """Host-RAM rule applies to automatic int8 on a listed family, float16 CUDA, switch unset."""
-    import os
-
+    """Host-RAM rule applies to automatic int8 on a listed family, CUDA without bf16, switch unset."""
     try:
         from .diffusion_precision import normalize_te_quant, te_quant_picked_automatically
         if normalize_te_quant(te_quant_mode) != "int8" or not te_quant_picked_automatically(
@@ -892,21 +904,63 @@ def fp16_te_pick_applies(fam: Any, target: Any, te_quant_mode: Any) -> bool:
             return False
     except Exception:  # noqa: BLE001
         return False
-    raw = (os.environ.get(TE_INT8_FP16_ENV) or "").strip().lower()
-    if raw in ("0", "false", "no", "off", "1", "true", "yes", "on"):
-        return False
-    return _fp16_family_target(fam, target)
+    return _te_int8_switch(fam) is None and _fp16_family_target(fam, target)
 
 
-def _fp16_family_target(fam: Any, target: Any) -> bool:
+def _te_int8_env(fam: Any) -> str:
     name = str(getattr(fam, "name", fam) or "").strip().lower()
-    if name not in _TE_INT8_FP16_FAMILIES or getattr(target, "device", None) != "cuda":
+    return TE_INT8_FP32_ENV if name in _TE_INT8_FP32_FAMILIES else TE_INT8_FP16_ENV
+
+
+def _te_int8_switch(fam: Any) -> Optional[bool]:
+    """The user's switch for the hosted int8 encoder on a card without bf16: True forces it, False turns it off."""
+    import os
+
+    raw = (os.environ.get(_te_int8_env(fam)) or "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return True if raw in ("1", "true", "yes", "on") else None
+
+
+def _no_bf16_card_tested(target: Any) -> bool:
+    """An NVIDIA card other than a GTX 16: AMD cards without bf16 and GTX 16 keep the dense float32 encoder."""
+    if getattr(target, "device", None) != "cuda" or getattr(target, "backend", "cuda") != "cuda":
         return False
     try:
         import torch
-        return getattr(target, "dtype", None) is torch.float16
+        return "GTX 16" not in torch.cuda.get_device_name(getattr(target, "ordinal", None))
+    except Exception:  # noqa: BLE001 - no readable name
+        return True
+
+
+def _no_bf16_compute_dtype(fam: Any, target: Any) -> Any:
+    """float16 or float32, whichever ``fam`` computes in on a CUDA card without bf16; None on any other target. The
+    download plan asks with the card's own float16 and the loader with the family's dtype: both get one answer."""
+    if getattr(target, "device", None) != "cuda":
+        return None
+    import torch
+
+    dtype = getattr(target, "dtype", None)
+    if dtype not in (torch.float16, torch.float32):
+        return None
+    from .diffusion_fp16_guard import fp16_promotes_to_fp32
+
+    return torch.float32 if fp16_promotes_to_fp32(fam) else dtype
+
+
+def _fp16_family_target(fam: Any, target: Any) -> bool:
+    """Whether ``fam``'s hosted int8 encoder was validated in the dtype this card without bf16 computes it in."""
+    name = str(getattr(fam, "name", fam) or "").strip().lower()
+    try:
+        import torch
+        dtype = _no_bf16_compute_dtype(fam, target)
     except Exception:  # noqa: BLE001
         return False
+    if dtype is None:
+        return False
+    if dtype is torch.float32:
+        return name in _TE_INT8_FP32_FAMILIES and _no_bf16_card_tested(target)
+    return name in _TE_INT8_FP16_FAMILIES
 
 
 def _base_components(
@@ -958,12 +1012,14 @@ def dense_fp16_encoder_fits_host(
     base: Optional[str] = None,
     supplied: Iterable[str] = (),
 ) -> tuple[Optional[bool], str]:
-    """Whether the dense load (dense encoder plus every other component the load reads from the base, float16) fits
-    host RAM, priced by the small-host route's own resolver (``diffusion_small_host.dense_load_fits``) on the
-    loader's own component selection: (fits, why). fits is None when the components or host RAM cannot be read."""
+    """Whether the dense load (dense encoder plus every other component the load reads from the base, in the float16 or
+    float32 ``fam`` computes in) fits host RAM, priced by the small-host route's own resolver
+    (``diffusion_small_host.dense_load_fits``) on the loader's own component selection: (fits, why). fits
+    is None when the components or host RAM cannot be read."""
     try:
         import torch
 
+        from .diffusion_fp16_guard import fp16_promotes_to_fp32
         from .diffusion_small_host import dense_load_fits, host_commit_mib, host_ram_mib
         from .safetensors_pread import pread_available
 
@@ -971,16 +1027,18 @@ def dense_fp16_encoder_fits_host(
         if "text_encoder" not in comps:
             return None, "text encoder size unknown"
         total, available = host_ram_mib()
+        dtype = torch.float32 if fp16_promotes_to_fp32(fam) else torch.float16
         fits, dense = dense_load_fits(
             comps,
-            torch.float16,
+            dtype,
             host_total_mib = total,
             host_available_mib = available,
             host_commit_mib = host_commit_mib(),
             pread_libraries = ("transformers",) if pread_available() else (),
         )
         return fits, (
-            f"dense float16 load ~{dense} MiB ({', '.join(sorted(comps))}; {source}), {available} MiB available host RAM"
+            f"dense {str(dtype).replace('torch.', '')} load ~{dense} MiB ({', '.join(sorted(comps))}; {source}), "
+            f"{available} MiB available host RAM"
         )
     except Exception as exc:  # noqa: BLE001
         return None, f"host RAM check failed: {exc}"
@@ -991,15 +1049,15 @@ def decide_fp16_te_int8(
     base: Optional[str] = None,
     supplied: Iterable[str] = (),
 ) -> bool:
-    """The automatic float16 pick: int8 only when the dense load does not fit host RAM (or cannot be priced, the
-    memory-safe side). Reads host RAM once; callers carry the answer (``fp16_te_pick_scope``)."""
+    """The automatic pick on a card without bf16: int8 only when the dense load does not fit host RAM (or cannot be
+    priced, the memory-safe side). Reads host RAM once; callers carry the answer (``fp16_te_pick_scope``)."""
     fits, why = dense_fp16_encoder_fits_host(fam, base, supplied)
     use_int8 = fits is not True
     name = str(getattr(fam, "name", fam) or "").strip().lower()
     log = _module_logger()
     if log is not None:
         log.info(
-            "diffusion.te_prequant: float16 card, automatic %s text encoder for %s (%s)",
+            "diffusion.te_prequant: card without bf16, automatic %s text encoder for %s (%s)",
             "int8 ConvRot" if use_int8 else "dense",
             name,
             why if fits is not None else f"{why}; dense fit unknown",
@@ -1014,20 +1072,17 @@ def int8_convrot_te_runs_fp16(
     auto: bool = False,
     base: Optional[str] = None,
 ) -> bool:
-    """float16 CUDA (no bf16/fp8) may run the hosted int8 ConvRot encoder. An explicit int8 request takes it; an
-    automatic pick takes it only when the dense float16 encoder cannot be held in host RAM (the load would otherwise
+    """CUDA without bf16 (so without fp8) may run the hosted int8 ConvRot encoder. An explicit int8 request takes it;
+    an automatic pick takes it only when the dense encoder cannot be held in host RAM (the load would otherwise
     take the low-RAM route and re-read the encoder from disk per prompt), and keeps the dense encoder when it fits:
     the int8 encoder is 0.045 relative L2 from an fp32 encode against 0.009 for the dense fp16 one (Qwen-Image-2.1-Turbo,
-    T4, renders +0.027 LPIPS). ``UNSLOTH_TE_INT8_FP16=1`` always takes the int8 encoder, ``=0`` never does. Inside a
-    load the automatic pick is decided once and reused (``fp16_te_pick_scope``)."""
-    import os
-
-    raw = (os.environ.get(TE_INT8_FP16_ENV) or "").strip().lower()
-    if raw in ("0", "false", "no", "off"):
+    T4, renders +0.027 LPIPS). ``UNSLOTH_TE_INT8_FP16=1`` always takes the int8 encoder, ``=0`` never does
+    (``UNSLOTH_TE_INT8_FP32`` for the families computed in float32). Inside a load the automatic pick is decided once
+    and reused (``fp16_te_pick_scope``)."""
+    switch = _te_int8_switch(fam)
+    if switch is False or not _fp16_family_target(fam, target):
         return False
-    if not _fp16_family_target(fam, target):
-        return False
-    if raw in ("1", "true", "yes", "on") or not auto:
+    if switch or not auto:
         return True
     state = _FP16_TE_PICK.get()
     if state is not None and state.get("pick") is not None:
@@ -1042,8 +1097,6 @@ def int8_convrot_te_runs_fp16(
 
 def explicit_int8_fp8_fallback_reason(fam: Any, target: Any, fp8_reason: str) -> str:
     """Refusal for an explicit int8 encoder whose fp8 fallback cannot run on ``target``: names int8, not fp8."""
-    import os
-
     name = str(getattr(fam, "name", fam) or "").strip().lower()
     hosts_file = bool(TE_INT8_CONVROT_FILES.get(name))
     no_bf16_cuda = False
@@ -1060,9 +1113,8 @@ def explicit_int8_fp8_fallback_reason(fam: Any, target: Any, fp8_reason: str) ->
     except Exception:  # noqa: BLE001
         cap = ""
     if hosts_file and no_bf16_cuda:
-        raw = (os.environ.get(TE_INT8_FP16_ENV) or "").strip().lower()
-        if name in _TE_INT8_FP16_FAMILIES and raw in ("0", "false", "no", "off"):
-            why = f"{TE_INT8_FP16_ENV}={raw} turns off the hosted int8 ConvRot text encoder on GPUs without bf16"
+        if _fp16_family_target(fam, target) and _te_int8_switch(fam) is False:
+            why = f"{_te_int8_env(fam)}=0 turns off the hosted int8 ConvRot text encoder on GPUs without bf16"
         else:
             why = (
                 f"the hosted int8 ConvRot text encoder for {name} is enabled only on GPUs that compute in bf16 "
@@ -2302,6 +2354,13 @@ def _dense_component_cached(
         return False
 
 
+def _keeps_bf16_weights_mapped() -> bool:
+    """Widening a float32 encoder's bf16 weights at load doubles them in host RAM (MOSS-Image: 6 GB), so on CUDA they
+    stay memory-mapped and widen on the card per call."""
+    import torch
+    return torch.cuda.is_available()
+
+
 def _build_int8_convrot_encoder(
     encoder_cls: Any,
     config: Any,
@@ -2395,11 +2454,13 @@ def _build_int8_convrot_encoder(
         return any(token in key.split(".") for token in keep_fp32)
 
     # Storage dtypes stay (int8 payload, float32 scales); every dense float tensor follows the compute dtype.
+    stream = dtype is torch.float32 and not keep_fp32 and _keeps_bf16_weights_mapped()
     for key, tensor in list(state_dict.items()):
         if (
             tensor.is_floating_point()
             and not key.endswith(scale_suffix)
             and dtype is not None
+            and not stream
             and tensor.dtype != dtype
             and not (tensor.dtype == torch.float32 and _kept_fp32(key))
         ):
@@ -2431,6 +2492,9 @@ def _build_int8_convrot_encoder(
         raise ValueError(f"{len(stranded)} tensor(s) still on the meta device, e.g. {stranded[0]}")
     encoder.requires_grad_(False)
     encoder.eval()
+    if stream:
+        from .diffusion_small_host import prepare_streamed_encoder_
+        prepare_streamed_encoder_(encoder, dtype)
     return encoder
 
 

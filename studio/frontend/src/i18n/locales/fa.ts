@@ -3535,6 +3535,7 @@ export const fa = {
         },
         reset: "بازنشانی",
         resetAll: "بازنشانی سفارشی‌سازی",
+        resetDone: "سفارشی‌سازی بازنشانی شد",
         preferencesTitle: "ترجیحات",
         colors: {
           accent: "رنگ تأکیدی",
@@ -8052,6 +8053,7 @@ export const fa = {
       inSharedMemory: "{amount} در حافظهٔ مشترک",
       inVram: "{amount} در VRAM",
       inRam: "{amount} در RAM",
+      onDisk: "{amount} روی دیسک (جدول جستجو)",
     },
   },
   onboarding: {
@@ -9490,6 +9492,9 @@ export const fa = {
       namesPair: "{first} و {second}",
       namesMore: "{first}، {second} و {count} مورد دیگر",
       blocked: "این‌ها دارایی‌های مشترکی هستند که {models} هنوز به آن‌ها نیاز دارد، بنابراین فعلاً حذف نمی‌شوند. ابتدا آن مدل‌ها را حذف کنید.",
+      together: "مدل‌های نصب‌شدهٔ دیگری هنوز به این دارایی‌های مشترک نیاز دارند. این موارد هم حذف می‌شوند:",
+      deleteBoth: "حذف هر دو",
+      deleteAll: "حذف همهٔ {count} مورد",
       folder: "پوشه: {path}",
       reclaimed: "{size} از فضای دیسک آزاد می‌شود.",
       retained: "{size} از دارایی‌های مشترک روی دیسک می‌ماند: {models} هنوز به {assets} نیاز دارد.",

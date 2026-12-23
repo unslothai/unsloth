@@ -3565,6 +3565,7 @@ export const cs = {
         },
         reset: "Obnovit výchozí",
         resetAll: "Obnovit výchozí přizpůsobení",
+        resetDone: "Přizpůsobení bylo obnoveno na výchozí",
         preferencesTitle: "Předvolby",
         colors: {
           accent: "Zvýraznění",
@@ -8101,6 +8102,7 @@ export const cs = {
       inSharedMemory: "{amount} ve sdílené paměti",
       inVram: "{amount} ve VRAM",
       inRam: "{amount} v RAM",
+      onDisk: "{amount} na disku (vyhledávací tabulka)",
     },
   },
   onboarding: {
@@ -9540,6 +9542,9 @@ export const cs = {
       namesPair: "{first} a {second}",
       namesMore: "{first}, {second} a další ({count})",
       blocked: "Jde o sdílené prostředky, které stále potřebuje {models}, takže je zatím nelze odstranit. Nejprve smažte tyto modely.",
+      together: "Tyto sdílené soubory stále potřebují jiné nainstalované modely. Tímto se smažou také:",
+      deleteBoth: "Smazat obojí",
+      deleteAll: "Smazat vše ({count})",
       folder: "Složka: {path}",
       reclaimed: "Uvolní {size} místa na disku.",
       retained: "{size} sdílených prostředků zůstane na disku: {assets} stále potřebuje {models}.",

@@ -3574,6 +3574,7 @@ export const uk = {
         },
         reset: "Скинути",
         resetAll: "Скинути налаштування вигляду",
+        resetDone: "Налаштування вигляду скинуто",
         preferencesTitle: "Параметри",
         colors: {
           accent: "Акцент",
@@ -8125,6 +8126,7 @@ export const uk = {
       inSharedMemory: "{amount} у спільній пам’яті",
       inVram: "{amount} у VRAM",
       inRam: "{amount} у RAM",
+      onDisk: "{amount} на диску (таблиця пошуку)",
     },
   },
   onboarding: {
@@ -9568,6 +9570,9 @@ export const uk = {
       namesPair: "{first} і {second}",
       namesMore: "{first}, {second} і ще {count}",
       blocked: "Це спільні ресурси, які досі потрібні {models}, тому їх поки не можна видалити. Спочатку видаліть ці моделі.",
+      together: "Ці спільні ресурси досі потрібні іншим установленим моделям. Їх теж буде видалено:",
+      deleteBoth: "Видалити обидві",
+      deleteAll: "Видалити всі ({count})",
       folder: "Папка: {path}",
       reclaimed: "Звільнить {size} на диску.",
       retained: "{size} спільних ресурсів залишиться на диску: {assets} досі потрібні {models}.",

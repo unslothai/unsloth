@@ -106,6 +106,7 @@ from .loader_utils import (
     requested_device_map,
     resolve_unsloth_device_map,
     resolve_auto_block_swap,
+    auto_block_swap_last_depth,
     auto_plan_expert_lora_note,
     auto_plan_expert_lora_rank,
     ddp_auto_block_swap_launch,
@@ -2097,8 +2098,13 @@ def _LlamaModel_fast_forward_inference(
         hd = self.config.hidden_size
         mlp_size = self.config.intermediate_size
 
-        X = self.model.embed_tokens(input_ids)
-        X = X.to(_get_dtype(dtype_from_config(self.config)))
+        static = _decode_graphs.static()
+        dtype = _get_dtype(dtype_from_config(self.config))
+        if static is not None and static.embeds is not None:
+            # Copy: X is the step's scratch and must not alias static.embeds.
+            X = static.embeds.to(dtype, copy = True)
+        else:
+            X = self.model.embed_tokens(input_ids).to(dtype)
         bsz, q_len, hd = X.shape
         assert q_len == 1
         # Not device 0: a cross-device copy per step cannot be graph captured.
@@ -2113,7 +2119,6 @@ def _LlamaModel_fast_forward_inference(
 
         seq_len = past_key_values[0][0].shape[-2]
         kv_seq_len = seq_len + 1
-        static = _decode_graphs.static()
         if static is not None:
             # Captured step: the runner builds this mask per step (_decode_step_mask), outside the graph.
             attention_mask = None
@@ -4679,6 +4684,7 @@ class FastLlamaModel:
         _ddp_auto_swap = False
         _expert_lora_note = None
         _expert_lora_rank = None
+        _auto_depth = None
         # Capture "auto" before resolve_auto_block_swap below rewrites offload_layers into a count.
         _offload_layers_auto = offload_layers == "auto"
         if offload_layers == "auto":
@@ -4715,6 +4721,7 @@ class FastLlamaModel:
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
             _expert_lora_rank = auto_plan_expert_lora_rank() or 0
+            _auto_depth = auto_block_swap_last_depth()
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = _offload_embedding_mode = False
@@ -5167,7 +5174,7 @@ class FastLlamaModel:
             load_in_4bit,
             # The load's own skip list: Falcon-H1 adds out_proj, which its mamba kernels need unquantized.
             skip_modules = llm_int8_skip_modules if load_in_4bit else SKIP_QUANTIZATION_MODULES,
-            prefetch_depth = planned_prefetch_depth(device_map_planner_kwargs),
+            prefetch_depth = planned_prefetch_depth(device_map_planner_kwargs, _auto_depth),
             auto = _offload_layers_auto,
             token = token,
             revision = revision,
@@ -5185,7 +5192,9 @@ class FastLlamaModel:
         ):
             # "auto" planned no layer; the trainer still re-plans for its real batch (get_peft_model drops this
             # mark when gradient checkpointing is off).
-            model._unsloth_offload_layers_auto = planned_prefetch_depth(device_map_planner_kwargs)
+            model._unsloth_offload_layers_auto = planned_prefetch_depth(
+                device_map_planner_kwargs, _auto_depth
+            )
         # "auto" moves it only when memory is tight (block swap plan or free VRAM vs the step reserve); True always does.
         model._unsloth_offload_embedding_mode = (
             _offload_embedding_mode if num_labels is None else False

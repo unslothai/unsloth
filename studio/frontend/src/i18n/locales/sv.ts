@@ -3480,6 +3480,7 @@ export const sv = {
         },
         reset: "Återställ",
         resetAll: "Återställ anpassning",
+        resetDone: "Anpassningen har återställts",
         preferencesTitle: "Inställningar",
         colors: {
           accent: "Accentfärg",
@@ -7920,6 +7921,7 @@ export const sv = {
       inSharedMemory: "{amount} i delat minne",
       inVram: "{amount} i VRAM",
       inRam: "{amount} i RAM",
+      onDisk: "{amount} på disk (uppslagstabell)",
     },
   },
   onboarding: {
@@ -9367,6 +9369,9 @@ export const sv = {
       namesPair: "{first} och {second}",
       namesMore: "{first}, {second} och {count} till",
       blocked: "Det här är delade resurser som {models} fortfarande behöver, så de kan inte tas bort än. Ta bort de modellerna först.",
+      together: "Andra installerade modeller behöver fortfarande de här delade resurserna. De tas också bort:",
+      deleteBoth: "Ta bort båda",
+      deleteAll: "Ta bort alla {count}",
       folder: "Mapp: {path}",
       reclaimed: "Frigör {size} diskutrymme.",
       retained: "{size} delade resurser ligger kvar på disken: {assets} behövs fortfarande av {models}.",

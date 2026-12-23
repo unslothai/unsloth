@@ -3364,6 +3364,7 @@ export const ru = {
         },
         reset: "Сбросить",
         resetAll: "Сбросить настройки оформления",
+        resetDone: "Настройки оформления сброшены",
         preferencesTitle: "Параметры",
         colors: {
           accent: "Акцент",
@@ -7706,6 +7707,7 @@ export const ru = {
       inSharedMemory: "{amount} в общей памяти",
       inVram: "{amount} в VRAM",
       inRam: "{amount} в RAM",
+      onDisk: "{amount} на диске (таблица поиска)",
     },
   },
   onboarding: {
@@ -9151,6 +9153,9 @@ export const ru = {
       namesPair: "{first} и {second}",
       namesMore: "{first}, {second} и ещё {count}",
       blocked: "Это общие ресурсы, которые всё ещё нужны {models}, поэтому их пока нельзя удалить. Сначала удалите эти модели.",
+      together: "Эти общие ресурсы всё ещё нужны другим установленным моделям. Они тоже будут удалены:",
+      deleteBoth: "Удалить обе",
+      deleteAll: "Удалить все ({count})",
       folder: "Папка: {path}",
       reclaimed: "Освободит {size} на диске.",
       retained: "{size} общих ресурсов останется на диске: {assets} всё ещё нужны {models}.",

@@ -3359,6 +3359,7 @@ export const hi = {
         },
         reset: "रीसेट करें",
         resetAll: "कस्टमाइज़ेशन रीसेट करें",
+        resetDone: "कस्टमाइज़ेशन रीसेट हो गया",
         preferencesTitle: "प्राथमिकताएं",
         colors: {
           accent: "एक्सेंट",
@@ -7688,6 +7689,7 @@ export const hi = {
       inSharedMemory: "{amount} साझा मेमोरी में",
       inVram: "{amount} VRAM में",
       inRam: "{amount} RAM में",
+      onDisk: "{amount} डिस्क पर (लुकअप टेबल)",
     },
   },
   onboarding: {
@@ -9126,6 +9128,9 @@ export const hi = {
       namesPair: "{first} और {second}",
       namesMore: "{first}, {second} और {count} अन्य",
       blocked: "ये साझा एसेट हैं जिनकी {models} को अब भी ज़रूरत है, इसलिए इन्हें अभी हटाया नहीं जा सकता। पहले उन मॉडल को हटाएँ।",
+      together: "इंस्टॉल किए गए दूसरे मॉडल को इन साझा एसेट की अब भी ज़रूरत है। ये भी हट जाएँगे:",
+      deleteBoth: "दोनों हटाएँ",
+      deleteAll: "सभी {count} हटाएँ",
       folder: "फ़ोल्डर: {path}",
       reclaimed: "{size} डिस्क स्पेस खाली करता है।",
       retained: "{size} साझा एसेट डिस्क पर रहते हैं: {assets} की ज़रूरत अब भी {models} को है।",
