@@ -422,10 +422,29 @@ def test_a_search_for_an_address_says_how_to_open_it(provider, query, found):
         "mail someone@example.com/office",
         "read/write speed of ssd 1.2/1.3",
         "ftp://docs.example.com/guide",
+        "site:github.com/owner/repo crash",
+        "site:https://github.com/owner/repo crash",
     ],
 )
 def test_other_searches_are_unchanged(provider, query):
     assert "did not open" not in tools._web_search(query)
+
+
+@pytest.mark.parametrize(
+    "query, address",
+    [
+        (
+            "https://en.wikipedia.org/wiki/Python_(language)",
+            "https://en.wikipedia.org/wiki/Python_(language)",
+        ),
+        ("see (https://example.com/a_(b)).", "https://example.com/a_(b)"),
+        ("[guide](https://example.com/a), please", "https://example.com/a"),
+        ("**https://example.com/a**", "https://example.com/a"),
+        ("阅读https://example.com/a。然后总结", "https://example.com/a"),
+    ],
+)
+def test_the_offered_address_is_whole_and_without_its_sentence(query, address):
+    assert tools._not_opened(query, None).endswith(f'{{"url": "{address}"}}.')
 
 
 def test_a_blocked_address_is_not_offered(provider):
@@ -520,4 +539,29 @@ def test_a_link_out_of_the_folder_is_no_own_file(provider, folder, tmp_path_fact
     outside.write_text("x")
     (folder / "secret.txt").symlink_to(outside)
     result = tools.execute_tool("web_search", {"query": "secret.txt"}, result_reader = "python")
+    assert "working folder" not in result
+
+
+@pytest.mark.parametrize("url", ["example.com/view?f=words.py", "https://example.com/#words.py"])
+def test_an_address_that_mentions_an_own_file_is_opened(folder, monkeypatch, url):
+    monkeypatch.setattr(tools, "_fetch_page_text", lambda address, **kw: f"page {address}")
+    result = tools.execute_tool("web_search", {"url": url}, result_reader = "python")
+    assert result == f"page {url}"
+
+
+def test_without_a_posix_shell_the_command_has_backslashes(folder, monkeypatch):
+    monkeypatch.setattr(tools, "_posix_tools_available", lambda: False)
+    _, read_it = tools._own_file("src/app.test.js", None, "terminal")
+    assert json.loads(read_it.split(" with ", 1)[1].rstrip(".")) == {
+        "command": "type src\\app.test.js"
+    }
+
+
+def test_a_missing_project_folder_does_not_fail_the_search(provider, monkeypatch):
+    def gone(session_id = None):
+        raise RuntimeError("the project folder is gone")
+
+    monkeypatch.setattr(tools, "resolve_sandbox_workdir", gone)
+    result = tools.execute_tool("web_search", {"query": "words.py"}, result_reader = "python")
+    assert PRIMARY_RESULT[0]["href"] in result
     assert "working folder" not in result

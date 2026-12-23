@@ -16489,10 +16489,8 @@ def execute_tool(
         if not query and not url and not _clean_image_queries(image_queries):
             return "No query provided."
         start = _web_search_start(arguments)
-        own_file, read_it = _own_file(
-            url.removeprefix("file://") or query, session_id, result_reader
-        )
-        if url and own_file and not url.lower().startswith(("http://", "https://")):
+        own_file, read_it = _own_file(url or query, session_id, result_reader, is_url = bool(url))
+        if url and own_file:
             return f"Error: {own_file}{_NOT_READ}, not a web page. {read_it}"
         if started_read is not None:
             return fit_output(started_read.result(start))
@@ -20363,8 +20361,8 @@ def _note_text_search_outcome(found: bool, error, timeout) -> None:
 
 # A page someone searched for instead of opening it: an address, or a host name with a path.
 _ADDRESS_IN_QUERY = re.compile(
-    r"https?://[^\s\"'<>`]+"
-    r"|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|dev|ai|app)/[^\s\"'<>`]+",
+    r"(?<!site:)(?:https?://|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|dev|ai|app)/)"
+    r"[^\s\"'<>`“”，。；：！？、（）【】《》「」]+",
     re.IGNORECASE,
 )
 
@@ -20382,7 +20380,12 @@ def _not_opened(query: str, website_policy) -> str:
     match = _ADDRESS_IN_QUERY.search(query)
     if match is None:
         return ""
-    address = match.group().rstrip(".,;:!?)]}")
+    address = match.group()
+    # A closing bracket that belongs to the address stays: /wiki/Python_(programming_language)
+    while address[-1] in ".,;:!?]}*" or (
+        address[-1] == ")" and address.count(")") > address.count("(")
+    ):
+        address = address[:-1]
     if "://" not in address:
         address = f"https://{address}"
     if not check_url_access(address, website_policy)[0]:
@@ -20396,24 +20399,41 @@ _FILE_IN_QUERY = re.compile(
 )
 
 
-def _own_file(text: str, session_id, reader: str | None) -> "tuple[str, str]":
+def _own_file(
+    text: str,
+    session_id,
+    reader: str | None,
+    is_url: bool = False,
+) -> "tuple[str, str]":
     """The file of this chat's own folder that ``text`` names, and the call that reads it with the
     ``reader`` tool of this chat. Two empty texts when there is none."""
-    names = list(dict.fromkeys(_FILE_IN_QUERY.findall(text))) if reader else []
-    if not names:
+    if is_url:
+        whole = _FILE_IN_QUERY.fullmatch(text.removeprefix("file://"))
+        names = [whole[1]] if whole else []
+    else:
+        names = list(dict.fromkeys(_FILE_IN_QUERY.findall(text)))
+    if not names or not reader:
         return "", ""
-    folder = resolve_sandbox_workdir(session_id)
+    try:
+        folder = resolve_sandbox_workdir(session_id)
+    except Exception:  # a project folder that is gone must not fail a web search
+        return "", ""
     for name in names[:8]:
         path = os.path.join(folder, name)
         if os.path.isfile(path) and _contained_in_root(path, folder):
-            show = "cat" if _posix_tools_available() else "type"
+            # cmd reads the / of `type src/app.js` as a switch.
+            show = f"cat {name}" if _posix_tools_available() else "type " + name.replace("/", "\\")
             call = (
-                {"command": f"{show} {name}"}
+                {"command": show}
                 if reader == "terminal"
                 else {"code": f"print(open('{name}').read())"}
             )
             return name, f"To read it, call {reader} with {json.dumps(call, ensure_ascii = False)}."
     return "", ""
+
+
+def is_own_file_url(url: str, session_id) -> bool:
+    return bool(_own_file(url.strip(), session_id, "python", is_url = True)[0])
 
 
 def found_nothing(web_result: str) -> bool:

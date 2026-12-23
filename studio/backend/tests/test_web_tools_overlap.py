@@ -1022,3 +1022,21 @@ def test_in_process_loop_cancel_stops_started_reads(monkeypatch, local_sites):
     assert slow.peak == 3
     assert slow.running == 0
     assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize(
+    "turn, kwargs", [(_local_turn, {}), (_in_process_turn, {"context_length": 8192})]
+)
+def test_an_own_file_as_address_is_not_fetched_early(
+    monkeypatch, local_sites, tmp_path, turn, kwargs
+):
+    (tmp_path / "words.py").write_text("x")
+    monkeypatch.setattr(tools, "resolve_sandbox_workdir", lambda session_id = None: str(tmp_path))
+    own = {"function": {"name": "web_search", "arguments": json.dumps({"url": "words.py"})}}
+    slow = _SlowPages(monkeypatch)
+
+    calls = [_local_url(0, "a", local_sites), {"id": "c1", **own}]
+    events = turn(monkeypatch, calls, **kwargs)[0]
+
+    assert slow.fetched == [f"http://a.sites.example:{local_sites}/p"]
+    assert "is a file in your working folder" in events[-1]["result"]
