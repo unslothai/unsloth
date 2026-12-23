@@ -164,15 +164,17 @@ def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
     return _impl(repo_id, variant)
 
 
-def _delete_with(repo_id: str, blockers: list[str], scans, by_id: dict[str, list]) -> list[dict]:
+def _delete_with(
+    repo_id: str, blockers: list[str], scans, by_id: dict[str, list], target_ids: list[str]
+) -> list[dict]:
     """The installed copies that must go with *repo_id*: its dependents and theirs, most dependent first."""
     # One delete removes one copy, and the models can keep using another, mirrors included.
+    seen = {name.strip().lower() for name in target_ids}
     names = {name.strip().lower() for name in companion_assets._with_mirrors([repo_id])}
     names -= {name.strip().lower() for name in blockers}
-    if sum(len(by_id.get(name, [])) for name in names | {repo_id.strip().lower()}) > 1:
+    if sum(len(by_id.get(name, [])) for name in names | seen) != 1 or not seen & by_id.keys():
         return []
     order: list[str] = []
-    seen = {repo_id.strip().lower()}
 
     def visit(name: str) -> None:
         key = name.strip().lower()
@@ -180,7 +182,7 @@ def _delete_with(repo_id: str, blockers: list[str], scans, by_id: dict[str, list
             return
         seen.add(key)
         if companion_assets.is_companion_base(name):
-            for holder in companion_dependents(name, scans, ignore_repo_ids = [name, repo_id]):
+            for holder in companion_dependents(name, scans, ignore_repo_ids = [name, *target_ids]):
                 visit(holder)
         order.append(key)
 
@@ -199,7 +201,7 @@ def _delete_with(repo_id: str, blockers: list[str], scans, by_id: dict[str, list
             _SingleRepoScan([repo for repo in scan.repos or () if id(repo) not in gone])
             for scan in scans
         ]
-        required = companion_assets.required_companion_bases(left, ignore_repo_ids = [repo_id])
+        required = companion_assets.required_companion_bases(left, ignore_repo_ids = target_ids)
         holders = set().union(*(required.get(key, set()) for key in seen))
         return {name.strip().lower() for name in holders}
 
@@ -296,8 +298,9 @@ def _delete_impact_blocking(
     mirror_id = (
         cache_inventory.artifact_mirror_delete_id(repo_id, cache_path) if variant is None else None
     )
+    target_ids = [repo_id, mirror_id or repo_id]
     blocked_by = (
-        companion_dependents(repo_id, scans, ignore_repo_ids = [repo_id, mirror_id or repo_id])
+        companion_dependents(repo_id, scans, ignore_repo_ids = target_ids)
         if companion_assets.is_companion_base(repo_id)
         and (variant is None or _variant_is_a_required_companion_asset(repo_id, variant))
         else []
@@ -310,7 +313,7 @@ def _delete_impact_blocking(
         "retained_companions": retained,
         "freeable_companions": freeable,
         "blocked_by": blocked_by,
-        "delete_with": _delete_with(repo_id, blocked_by, scans, by_id),
+        "delete_with": _delete_with(repo_id, blocked_by, scans, by_id, target_ids),
     }
 
 

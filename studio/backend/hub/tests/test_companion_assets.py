@@ -1876,6 +1876,26 @@ def test_a_base_survives_whatever_happens_between_two_deletes(monkeypatch, pair_
     assert not deletion.downloads.registry._deleting
 
 
+def test_a_base_stored_as_its_artifact_mirror_goes_with_its_dependent(pair_cache):
+    """The page names the upstream id; the files sit in the mirror's folder, which is the same copy."""
+    before = _cached(pair_cache)
+    _hf_snapshot(
+        pair_cache,
+        "unsloth/Z-Image-GGUF",
+        {
+            "model_index.json": "{}",
+            "transformer/diffusion_pytorch_model.safetensors": "dit",
+            "vae/diffusion_pytorch_model.safetensors": "vae",
+        },
+    )
+    _hf_snapshot(pair_cache, "someone/Z-Image-GGUF", {"z-image-Q4_K_M.gguf": "g"})
+    impact = asyncio.run(companion_cleanup.delete_impact_response("Tongyi-MAI/Z-Image"))
+    assert impact["blocked_by"] == ["someone/Z-Image-GGUF"]
+    assert [row["repo_id"] for row in impact["delete_with"]] == ["someone/Z-Image-GGUF"]
+    _group_delete("Tongyi-MAI/Z-Image")
+    assert _cached(pair_cache) == before
+
+
 def test_a_dependent_loaded_under_its_upstream_id_refuses_the_group(monkeypatch, pair_cache):
     """A pipeline reports the id it was picked by, not the mirror its files are stored under."""
     before = _cached(pair_cache)
