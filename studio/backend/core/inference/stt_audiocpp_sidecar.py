@@ -126,9 +126,7 @@ def _request_options(
     entry: AudioCppModel,
     aligned: bool,
     duration: Optional[float],
-    *,
-    prompt: Optional[str] = None,
-    extra_options: Optional[Mapping[str, Any]] = None,
+    extra: Optional[Mapping[str, Any]] = None,
 ) -> dict:
     options = dict(_TIMESTAMP_OPTIONS) if aligned else {}
     keys = entry.request_keys
@@ -136,12 +134,7 @@ def _request_options(
         max_tokens = _moss_max_tokens(duration)
         if max_tokens is not None:
             options["max_tokens"] = max_tokens
-    if extra_options:
-        for key, value in extra_options.items():
-            if isinstance(key, str) and key and value is not None:
-                options[key] = value
-    if isinstance(prompt, str) and prompt.strip() and "prompt" not in options:
-        options["prompt"] = prompt
+    options.update((key, value) for key, value in (extra or {}).items() if value is not None)
     return options
 
 
@@ -1082,6 +1075,10 @@ class AudioCppSttSidecar:
         if not audio_cpp_files.is_downloaded(entry):
             self._ensure_model_downloaded(entry)
         rate, duration = _wav_rate_and_duration(Path(path))
+        options = dict(options or {})
+        # The server reads a prompt from "text"; a strict spec refuses it as an option.
+        if "prompt" not in (entry.request_keys or ()):
+            prompt = options.pop("prompt", None) or prompt
         aligned = bool(timestamps) and entry.family in _ALIGNED_FAMILIES
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -1106,13 +1103,8 @@ class AudioCppSttSidecar:
                     path,
                     sent,
                     cancel_event,
-                    _request_options(
-                        entry,
-                        aligned,
-                        duration,
-                        prompt = prompt,
-                        extra_options = options,
-                    ),
+                    _request_options(entry, aligned, duration, options),
+                    text = str(prompt or "").strip(),
                     timeout = _transcribe_timeout(duration),
                 )
                 if cancel_event is not None and cancel_event.is_set():
@@ -1123,7 +1115,9 @@ class AudioCppSttSidecar:
                 raise
             finally:
                 self._schedule_idle_unload_locked()
-        details = stt_details.normalize(payload, entry.family, rate)
+        details = stt_details.normalize(
+            payload, entry.family, rate, requested = stt_details.asks_for_spans(options)
+        )
         detected = details["language"]
         if sent == "auto":
             # OWSM reports what it heard, not the ignored choice; OWSM-CTC only echoes "auto" back.
@@ -1134,7 +1128,7 @@ class AudioCppSttSidecar:
             "duration": duration,
             "model": _reported_name(model, entry),
         }
-        for key in ("segments", "words"):
+        for key in ("segments", "words", "speaker_turns"):
             if details.get(key):
                 result[key] = details[key]
         if details.get("speaker_ids"):
@@ -1153,6 +1147,7 @@ class AudioCppSttSidecar:
         cancel_event: Optional[threading.Event],
         options: dict,
         *,
+        text: str = "",
         timeout: float = _TRANSCRIBE_TIMEOUT_SECONDS,
     ) -> dict:
         server = self._server
@@ -1161,6 +1156,8 @@ class AudioCppSttSidecar:
         body: dict = {"model": server.model_id, "audio": str(path)}
         if lang:
             body["language"] = lang
+        if text:
+            body["text"] = text
         if options:
             body["options"] = dict(options)
 

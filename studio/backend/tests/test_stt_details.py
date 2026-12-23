@@ -177,6 +177,13 @@ def test_plain_text_and_nemotron_sub_word_spans_never_replace_text(payload, fami
     assert stt_details.normalize(payload, family, 16000) == {"text": text, "language": None}
 
 
+def test_requested_sub_word_spans_stay_words_and_never_become_segments():
+    payload = _payload(_seq(["f", "ever", "ed"]), "fevered")
+    result = stt_details.normalize(payload, "nemotron_asr", 16000, requested = True)
+    assert result["text"] == "fevered" and len(result["words"]) == 3
+    assert "segments" not in result
+
+
 @pytest.mark.parametrize("split", [["你好", "世界"], ["你", "好", "世", "界"]])
 def test_cjk_text_keeps_its_punctuation_through_alignment(split):
     # Qwen3-ASR's punctuated Chinese has no spaces; the aligner splits it into words.
