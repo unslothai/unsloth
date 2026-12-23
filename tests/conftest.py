@@ -273,8 +273,7 @@ def _fresh_new_mapper_cache():
 
 @pytest.fixture(autouse = True)
 def _fresh_bitsandbytes_overrides():
-    """bitsandbytes keeps per-parameter overrides for the whole process, by position in the optimizer: one left
-    by an earlier test changes the state or step of every later optimizer. Never imports bitsandbytes."""
+    """Reset bitsandbytes' process-wide overrides if it is already loaded; never imports it."""
     optimizer = sys.modules.get("bitsandbytes.optim.optimizer")
     manager = getattr(getattr(optimizer, "GlobalOptimManager", None), "_instance", None)
     if manager is not None:

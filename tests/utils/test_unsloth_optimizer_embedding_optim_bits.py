@@ -59,7 +59,6 @@ def test_embedding_state_stays_32_bit_under_adamw_8bit(embedding_learning_rate):
 
 
 def test_embedding_overrides_do_not_reach_the_next_test():
-    """The tests above leave 32-bit overrides behind; tests/conftest.py drops them before this one."""
     bnb = pytest.importorskip("bitsandbytes")
     manager = bnb.optim.GlobalOptimManager.get_instance()
     assert not manager.pid2config
