@@ -428,15 +428,18 @@ def test_a_one_picture_engine_learns_which_one_it_sees(three):
     assert replayed[-1]["content"][0]["text"] == "\nImage file sub dir/c.png:\n"
 
 
-def test_a_picture_that_was_not_shown_can_be_opened_again_once(three):
+@pytest.mark.parametrize(
+    "shown_tool, after", [("view_image", "execute"), ("computer", "duplicate")]
+)
+def test_a_picture_that_was_not_shown_can_be_opened_again(three, shown_tool, after):
     controller = ToolLoopController(tools = [VIEW_IMAGE_TOOL])
     call = {"id": "v", "function": {"name": "view_image", "arguments": '{"path":"b.png"}'}}
     for _ in range(2):
         decision = controller.prepare_call(call)
         assert decision.action == "execute"
         controller.record_result(decision, three[0])
-        controller.picture_not_shown(decision)
-    assert controller.prepare_call(call).action == "duplicate"
+        controller.picture_not_shown(decision, shown_tool)
+    assert controller.prepare_call(call).action == after
 
 
 def test_a_long_or_broken_name_stays_one_short_line():

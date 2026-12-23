@@ -5044,7 +5044,12 @@ def test_pictures_a_one_picture_model_does_not_see_are_named_and_can_be_opened_a
     for name, colour in (("b.png", "red"), ("a.png", "green"), ("c.png", "blue")):
         Image.new("RGB", (16, 16), colour).save(tmp_path / name)
     call = '<tool_call>{"name": "view_image", "arguments": {"path": "%s"}}</tool_call>'
-    turns = [call % "b.png" + call % "a.png" + call % "c.png", call % "b.png", "b.png is red."]
+    turns = [
+        call % "b.png" + call % "a.png" + call % "c.png",
+        call % "b.png" + call % "a.png",
+        call % "b.png",
+        "b.png is red.",
+    ]
     seen: list[list] = []
 
     def single_turn(conversation, *, active_tools = None):
@@ -5077,9 +5082,12 @@ def test_pictures_a_one_picture_model_does_not_see_are_named_and_can_be_opened_a
     assert seen[1][-1]["content"][0]["text"] == "\nImage file c.png:\n"
     assert "(1 of 3)" in seen[1][-1]["content"][-1]["text"]
     # It runs again instead of being turned down as a repeat.
-    assert opened == ["b.png", "a.png", "c.png", "b.png"] and len(sink) == 2
-    assert seen[2][-1]["content"][0]["text"] == "\nImage file b.png:\n"
-    assert "__MCP_IMAGES__" not in json.dumps(seen[2])
+    assert opened == ["b.png", "a.png", "c.png", "b.png", "a.png", "b.png"] and len(sink) == 3
+    assert [turn[-1]["content"][0]["text"] for turn in seen[2:]] == [
+        "\nImage file a.png:\n",
+        "\nImage file b.png:\n",
+    ]
+    assert "__MCP_IMAGES__" not in json.dumps(seen[3])
 
 
 def test_mcp_images_are_left_out_without_a_sink(monkeypatch):

@@ -1998,7 +1998,9 @@ def run_safetensors_tool_loop(
                             **conversation[at],
                             "content": picture_not_shown_text(batch_mcp_images[number][0]),
                         }
-                        tool_controller.picture_not_shown(decision)
+                        tool_controller.picture_not_shown(
+                            decision, batch_image_calls[shown][1].tool_name
+                        )
                 images_sink.extend(encoded)
                 # Merged into the deferred nudge: two user turns in a row break strict VLM templates.
                 _batch_results = sum(
