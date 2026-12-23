@@ -10,6 +10,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from .diffusion_fp8_triton_gemm import weight_written
+
 MERGE_ENV = "UNSLOTH_DIFFUSION_LORA_QUANT_MERGE"
 _MERGED_ATTR = "_unsloth_lora_quant_merged"
 _HOST_RESERVE = 8 << 30
@@ -177,6 +179,8 @@ def _requant_(
         codes = torch.floor(q + noise).clamp(-128.0, 127.0).to(torch.int8)
     weight.qdata.copy_(codes.to(weight.qdata.device))
     weight.scale.copy_(scale.to(weight.scale))
+    if kind == "fp8":
+        weight_written(weight)
 
 
 def _delta(term: _Term, device: Any) -> Any:
@@ -319,6 +323,8 @@ def _restore(layers: list, only: Optional[set] = None) -> None:
             kind = _weight_kind(entry.module.weight)
             for key, live in _tensors(entry.module.weight, kind).items():
                 live.copy_(entry.backup[key])
+            if kind == "fp8":
+                weight_written(entry.module.weight)
 
 
 def merge(
