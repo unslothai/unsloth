@@ -52,7 +52,8 @@ def test_a_new_file_that_cannot_run_says_where(run):
 @pytest.mark.parametrize("tool", ["python", "terminal"])
 def test_a_file_written_by_code_is_checked_too(run, tool):
     write = f"open('a.py', 'w').write({BROKEN!r}); open('b.py', 'w').write('x = 1')"
-    call = {"code": write} if tool == "python" else {"command": f'{sys.executable} -c "{write}"'}
+    python = Path(sys.executable).as_posix()
+    call = {"code": write} if tool == "python" else {"command": f'"{python}" -c "{write}"'}
     text, files = tools._split_ui_envelope(run(tool, **call))
     assert text.endswith(NOTE) and "b.py" not in text
     assert [f["name"] for f in json.loads(files.partition(":")[2])] == ["a.py", "b.py"]
