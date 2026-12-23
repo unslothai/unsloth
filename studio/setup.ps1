@@ -2874,6 +2874,16 @@ function Test-SetupConsoleHeadless {
     return (-not [Environment]::UserInteractive) -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected
 }
 
+# The index leaf that keeps a working torch 2.15 / 2.16 on a CUDA 13 driver, else $null. cu130 stops at 2.14, so
+# "repairing" such a build to cu130 downgrades it; cu135 has no torchaudio and cu134 has the same torch release.
+function Get-KeptNewerCudaTag {
+    param([string]$TorchVersion, [string]$ExpectedTag, [bool]$WinArm64)
+    if ($WinArm64 -or $ExpectedTag -notmatch '^cu13\d$') { return $null }
+    if ($TorchVersion -notmatch '^2\.(?:15|16)\.\d+\+(cu13[245])$') { return $null }
+    if ($Matches[1] -eq "cu135") { return "cu134" }
+    return $Matches[1]
+}
+
 # Windows on ARM installs NVIDIA's pinned win_arm64 build (e.g. +cu134), not the $CuTag leaf.
 function Get-CudaTorchInstallLabel {
     param([string]$CuTag, [bool]$WinArm64Venv, [string]$WinArm64TorchSpec)
@@ -4590,6 +4600,7 @@ $script:IsIntelXpu = $false
 $script:PreservedXpuVenv = $false
 # Declared here: read on every run, assigned only on some (StrictMode).
 $script:PreservedInstallerTorchTag = $null
+$script:KeptNewerCudaTag = $null
 $IntelGpuLabel = $null
 if (-not $HasNvidiaSmi -and -not $AmdHasGpuWheels) {
     try {
@@ -6864,6 +6875,11 @@ if ((Test-Path -LiteralPath $VenvDir -PathType Container) -and -not $NoTorchMode
             }
         } elseif ($HasNvidiaSmi) {
             $expectedTorchTag = Get-PytorchCudaTag
+            $_newerTag = Get-KeptNewerCudaTag -TorchVersion $torchVer -ExpectedTag $expectedTorchTag -WinArm64 (Test-WinArm64Venv)
+            if ($_newerTag) {
+                $script:KeptNewerCudaTag = $_newerTag
+                $expectedTorchTag = $installedTorchTag
+            }
             if (-not $expectedTorchTag) {
                 $_expectedKnown = $false
                 $expectedTorchTag = $installedTorchTag
@@ -7821,12 +7837,19 @@ function Get-TritonWindowsRocmSpec {
 }
 
 # Defined before the fast path, which reads it too.
+# torchvision 0.29.2 is the build for every torch from 2.15 on; there is no 0.30.
+function Get-KeptTorchvisionSpec {
+    param([int]$TorchMinor)
+    if ($TorchMinor -ge 15) { return "torchvision>=0.29.2,<0.30.0" }
+    return "torchvision==0.$($TorchMinor + 15).*"
+}
+
 function Get-TritonWindowsSpec {
     param([string]$TorchVersion, [bool]$WinArm64 = $false)
     if ($WinArm64) {
         # Same per-torch-minor upper bound as x64 (a triton-windows built for a newer torch does not pair with
         # this one), floored at the first win_arm64 wheel. Torch below 2.14 has no win_arm64 pairing, and a minor
-        # the x64 table does not name yet (2.16 dev from the nightly index) keeps the open floor too.
+        # the x64 table does not name yet keeps the open floor too.
         $x64Spec = Get-TritonWindowsSpec -TorchVersion $TorchVersion
         if ($x64Spec -match '^triton-windows>=3\.(\d+),<(\S+)$' -and [int]$Matches[1] -ge 8) {
             $woaFloor = if ([int]$Matches[1] -eq 8) { "3.8.0.post28" } else { "3.$($Matches[1])" }
@@ -7840,6 +7863,7 @@ function Get-TritonWindowsSpec {
             13 { return "triton-windows>=3.7,<3.8" }
             14 { return "triton-windows>=3.8,<3.9" }
             15 { return "triton-windows>=3.9,<3.10" }
+            16 { return "triton-windows>=3.9,<3.10" }
         }
     }
     return "triton-windows<3.7"
@@ -8260,6 +8284,8 @@ if ($PinnedTorchIndexUrl) {
 } elseif ($script:PreservedXpuVenv) {
     # Kept +xpu venv on hybrid NVIDIA+Arc: stay on xpu ahead of the NVIDIA arm. install.ps1 converts.
     $CuTag = "xpu"
+} elseif ($script:KeptNewerCudaTag) {
+    $CuTag = $script:KeptNewerCudaTag
 } elseif ($script:PreservedInstallerTorchTag) {
     # Select the family the stale check kept, so the AMD and XPU arms do not force-reinstall over it.
     $CuTag = if (Test-CudaFamilyLeaf $script:PreservedInstallerTorchTag) { $script:PreservedInstallerTorchTag } else { "cpu" }
@@ -8674,7 +8700,7 @@ if (-not $ROCmIndexUrl -and -not $XpuIndexUrl -and ($CuTag -eq "cpu" -or $ROCmCp
     if ($env:UNSLOTH_KEPT_TORCH -match '^\d+\.\d+(\.\d+)?$') {
         $_keptMinor = [int](($env:UNSLOTH_KEPT_TORCH -split '\.')[1])
         $cpuTorchSpec  = "torch==$($env:UNSLOTH_KEPT_TORCH)"
-        $cpuVisionSpec = "torchvision==0.$($_keptMinor + 15).*"
+        $cpuVisionSpec = Get-KeptTorchvisionSpec -TorchMinor $_keptMinor
         $cpuAudioSpec  = "torchaudio==2.$([Math]::Min($_keptMinor, 11)).*"
         $_cpuKeptActive = $true
     }
@@ -8736,7 +8762,7 @@ if (-not $ROCmIndexUrl -and -not $XpuIndexUrl -and ($CuTag -eq "cpu" -or $ROCmCp
         # download.pytorch.org win_amd64: cu126 2.6-2.14, cu128 2.7-2.11, cu129 2.8-2.9, cu130 2.9-2.14.
         # cu130 tops out at the minor below install.ps1 $Cu130TorchCeiling (exclusive, "2.15.0"), so both keep
         # the same releases; raise them together once a 2.15 cu130 win_amd64 wheel is published.
-        $_keptRange = @{ "cu126" = @(6, 14); "cu128" = @(7, 11); "cu129" = @(8, 9); "cu130" = @(9, 14) }[[string]$CuTag]
+        $_keptRange = @{ "cu126" = @(6, 14); "cu128" = @(7, 11); "cu129" = @(8, 9); "cu130" = @(9, 14); "cu132" = @(12, 16); "cu134" = @(15, 16) }[[string]$CuTag]
         if ($_keptRange -and $_residentProbe.Ok -and ($_residentProbe.Output -match '(?m)^(2\.(\d+)\.\d+)(\+\S*)?\s*$') -and
                 [int]$Matches[2] -ge $_keptRange[0] -and [int]$Matches[2] -le $_keptRange[1]) {
             $_cudaKeptRelease = $Matches[1]
@@ -8746,7 +8772,7 @@ if (-not $ROCmIndexUrl -and -not $XpuIndexUrl -and ($CuTag -eq "cpu" -or $ROCmCp
     if (-not $WinArm64Venv -and $_cudaKeptRelease -match '^\d+\.\d+(\.\d+)?$') {
         $_keptMinor = [int](($_cudaKeptRelease -split '\.')[1])
         $cudaTorchSpec = "torch==$_cudaKeptRelease"
-        $cudaVisionSpec = "torchvision==0.$($_keptMinor + 15).*"
+        $cudaVisionSpec = Get-KeptTorchvisionSpec -TorchMinor $_keptMinor
         # torchaudio 2.11 is the last release (stable ABI), so newer torch minors pair with it.
         $cudaAudioSpec = "torchaudio==2.$([Math]::Min($_keptMinor, 11)).*"
         $_cudaKeptActive = $true
