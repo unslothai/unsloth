@@ -226,7 +226,14 @@ fn platform_capture(platform: tauri::webview::PlatformWebview, clip: Option<Clip
 fn platform_capture(platform: tauri::webview::PlatformWebview, clip: Option<Clip>, done: Done) {
     use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
 
-    platform.inner().snapshot(
+    let view = platform.inner();
+    let clip = clip.map(|clip| {
+        use gtk::prelude::WidgetExt;
+        // The page rounds its width down, which at some zooms puts the crop's far edges past the snapshot.
+        let viewport_width = f64::from(view.allocated_width()) / view.zoom_level();
+        Clip { viewport_width, ..clip }
+    });
+    view.snapshot(
         SnapshotRegion::Visible,
         SnapshotOptions::NONE,
         None::<&webkit2gtk::gio::Cancellable>,
