@@ -1,4 +1,4 @@
-"""The Backend CI ruff-unsloth install must outlast a minutes-long burst of 504s from GitHub releases.
+"""The Repo tests' ruff-unsloth install must outlast a minutes-long burst of 504s from GitHub releases.
 
 The step is run as written, with ``pip`` and ``sleep`` replaced by fakes on ``PATH``.
 """
@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW = ROOT / ".github" / "workflows" / "studio-backend-ci.yml"
+WORKFLOW = ROOT / ".github" / "workflows" / "core-repo-tests-ci.yml"
 STEP = "Install the pinned ruff-unsloth (formatter fixed-point guard)"
 
 pytestmark = pytest.mark.skipif(
