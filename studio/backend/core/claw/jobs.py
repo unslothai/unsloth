@@ -317,6 +317,14 @@ def confirmation(job: dict, verb: str) -> str:
     )
 
 
+def limit_reached(job: dict) -> str:
+    """The Agent window recognizes a time limit by "No answer within"."""
+    text = f"No answer within its {round(job['timeoutS'] / 60)}-minute time limit."
+    if job["kind"] == "heartbeat":
+        return text
+    return f"{text} To give it more time or no limit, edit the job or ask me."
+
+
 def manage(
     args: dict,
     tz: str,

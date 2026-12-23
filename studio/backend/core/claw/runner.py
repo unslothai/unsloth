@@ -115,6 +115,7 @@ class JobRunner:
         outcome, message, status, error_code, error = None, "", "succeeded", None, None
         parts: list[dict] = []
         worked = False
+        clock: dict = {}
         # Everything after the claim is inside the try, so a failure never leaves the run queued.
         try:
             if kind == "heartbeat":
@@ -189,7 +190,6 @@ class JobRunner:
             )
             self.live[job["id"]] = (thread_id, mirror.run_id)
             claw.emit("job_live", job = job["slug"], thread_id = thread_id, run_id = mirror.run_id)
-            clock: dict = {}
             result = await self.job_turn(
                 job, run["id"], messages, context, cancel, state, thread_id, clock, mirror
             )
@@ -253,6 +253,8 @@ class JobRunner:
                     mirror.discard_now("The claw stopped.")
                 raise asyncio.CancelledError from None
             status, error_code, error = "failed", failure.code, failure.message
+            if error_code == "timeout" and time.monotonic() >= clock.get("deadline", float("inf")):
+                error = jobs.limit_reached(job)
             parts = failure.partial
         except asyncio.CancelledError:
             if mirror is not None:

@@ -124,7 +124,8 @@ JOB = _fn(
         "max_minutes": {
             "type": "integer",
             "description": "For add/update: how long one run may take before it is stopped, "
-            "1 to 120 minutes, or 0 for no limit. Leave it out unless the owner asks for a limit.",
+            "1 to 120 minutes, or 0 for no limit. Leave it out to use the owner's default; "
+            "set it only when the owner asks.",
         },
     },
     ["action"],

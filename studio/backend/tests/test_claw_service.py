@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from types import SimpleNamespace
 from typing import Any, Callable
 
 import pytest
@@ -434,6 +435,25 @@ async def test_a_failing_job_alerts_once_then_runs_by_hand_while_paused(claw):
     assert "[claw] Job digest is working again." in out
     assert "Here is the news." in out[-1]
     assert not store.get_job("digest")["enabled"]
+
+
+async def test_a_job_that_hits_its_time_limit_says_how_to_raise_it(claw, monkeypatch):
+    service, script, fake = claw
+    clock = SimpleNamespace(**vars(time))
+    monkeypatch.setattr(runner, "time", clock)
+    _add_job("digest", max_minutes = 60)
+
+    def overrun(messages, context, thread):
+        clock.monotonic = lambda: time.monotonic() + 3600
+        return TurnFailed("timeout", "No answer within 3599 s.")
+
+    script.reply = overrun
+    _run_job(service, "digest")
+    (notice,) = _texts(await _sent(fake, 0))
+    limit = "No answer within its 60-minute time limit."
+    assert notice.startswith(f"[claw] Job digest failed (timeout): {limit} To give it more time")
+    beat = {"kind": "heartbeat", "timeoutS": 600}
+    assert jobs.limit_reached(beat) == "No answer within its 10-minute time limit."
 
 
 async def test_heartbeat_needs_a_task_and_keeps_its_state(claw):
