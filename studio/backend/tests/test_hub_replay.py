@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import contextvars
 import json
+import os
 import types
 
 import pytest
@@ -256,8 +257,6 @@ def test_a_record_holds_no_token_and_is_private(hub):
     text = record.read_text()
     assert "hf_secretsecret" not in text and "session=1" not in text
     assert json.loads(text)["repos"][REPO][0]["ref"] == OLD
-    import os
-
     if os.name == "posix":
         assert record.stat().st_mode & 0o077 == 0
 
@@ -335,19 +334,37 @@ def test_two_servers_writing_the_same_record_leave_a_whole_one(hub, monkeypatch)
     monkeypatch.setattr(hub_replay, "_MAX_RECORDS", 1)
     answers = json.loads(record.read_text())["answers"]
 
+    # Windows refuses to replace a file another thread is replacing.
+    refused = contextlib.suppress(*([PermissionError] if os.name == "nt" else []))
+
     def write(n):
         key = record.stem if n % 2 else f"other{n}"
         session = hub_replay._Session(key, None, None)
         session.answers = answers
-        with contextlib.suppress(
-            PermissionError
-        ):  # Windows, while another thread replaces the file
+        with refused:
             hub_replay._write(session)
 
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(write, range(80)))
     left = list(record.parent.iterdir())
-    assert left and all(json.loads(p.read_text())["answers"] == answers for p in left)
+    assert left and all(p.suffix == ".json" for p in left)
+    assert all(json.loads(p.read_text())["answers"] == answers for p in left)
+
+
+def test_a_refused_write_neither_fails_the_load_nor_leaves_a_file(hub, monkeypatch):
+    refused = []
+
+    def refuse(_src, dst):
+        refused.append(dst)
+        raise PermissionError(5, "Access is denied", str(dst))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hub_replay.os, "replace", refuse)
+        backend, asked = _load(hub)
+    assert refused and asked == 2 and backend._state is not None
+    assert list((hub.cache.parent / "records").iterdir()) == []
+    assert _load(hub)[1] == 2  # nothing was kept
+    assert _load(hub)[1] == 0
 
 
 def test_a_first_load_without_a_connection_keeps_nothing(hub):
