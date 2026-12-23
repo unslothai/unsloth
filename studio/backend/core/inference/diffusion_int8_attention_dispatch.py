@@ -60,6 +60,9 @@ AUTO_DITS = frozenset(
 )
 # Quantized-only under Auto; measured vs INT8-ConvRot, so a bf16 load keeps its attention.
 AUTO_QUANTIZED_ONLY = frozenset({"MOSSImageTransformer"})
+# Float32 on an fp16-only card: Auto stays with float16 attention. T4, two cards, 24 prompts, LPIPS to float32: float16
+# 0.101, INT8 0.116, and INT8 saves only 3 of 43 s.
+FP16_CARD_NATIVE_DITS = frozenset({"Krea2Transformer2DModel"})
 # Auto skips two-expert pipelines: Wan 2.2 A14B drifts to another clip; 5B keeps its race.
 AUTO_SINGLE_EXPERT_ONLY = frozenset({"WanTransformer3DModel"})
 
@@ -863,6 +866,7 @@ def _install(
         half = fp16_attention_wanted(dit, dev)
         if not forced and (
             type(dit).__name__ not in auto_dits
+            or (half and type(dit).__name__ in FP16_CARD_NATIVE_DITS)
             or (speed_unset_only and type(dit).__name__ not in SPEED_UNSET_DITS and not half)
             or (
                 type(dit).__name__ in AUTO_QUANTIZED_ONLY

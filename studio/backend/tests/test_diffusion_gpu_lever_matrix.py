@@ -3030,6 +3030,7 @@ INT8_ATTENTION_AUTO_TABLES = {
         }
     ),
     "AUTO_QUANTIZED_ONLY": frozenset({"MOSSImageTransformer"}),
+    "FP16_CARD_NATIVE_DITS": frozenset({"Krea2Transformer2DModel"}),
     "AUTO_SINGLE_EXPERT_ONLY": frozenset({"WanTransformer3DModel"}),
     "AUTO_CUDA_ONLY": frozenset(
         {
