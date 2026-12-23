@@ -361,6 +361,8 @@ from .diffusion_memory import (
     keeps_denoiser_streamed,
     _torchao_stream_pinnable,
     pipeline_host_mib,
+    plan_pins_streamed_part,
+    streamed_denoiser_mib,
     torchao_offload_plan,
     torchao_scheme_streams,
     torchao_streaming_plan,
@@ -543,6 +545,7 @@ from .diffusion_fp16_hosted_int8 import (
     fp16_card_hosted_int8_transformer,
     hosted_auto_host_ram_shortfall,
     small_host_hosted_int8_reason,
+    small_host_route_first,
 )
 from .diffusion_hosted_vae import (
     cached_hosted_vae_scope,
@@ -695,6 +698,7 @@ from .diffusion_transformer_quant import (
     RDNA_AUTO_W8A8_CACHED_BUILD,
     RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY,
     rdna_auto_w8a8_reason,
+    rdna_auto_w8a8_row,
     rdna_eager_w8a8_reason,
     rdna_explicit_int8_reason,
     rdna_explicit_w8a8_reason,
@@ -5119,6 +5123,10 @@ def _memory_request_forces_offload(memory_mode: Optional[str], cpu_offload: bool
     return mode is None and bool(cpu_offload)
 
 
+# VRAM the desktop and other programs may hold at the load; the plan reads the card as empty.
+_PLAN_VRAM_MARGIN_MIB = 1024
+
+
 def _native_build_act_int8(
     target: Any,
     native_scheme: Optional[str],
@@ -5781,6 +5789,50 @@ def _rdna_w8a8_quantise_planned(fam: Any, kwargs: dict, target_fn: Callable[[], 
         return False
 
 
+def _rdna_int8_planned(fam: Any, kwargs: dict, target: Any) -> bool:
+    """A ROCm RDNA pipeline load that will most likely run its denoiser as W8A8 (AUTO or an explicit int8 pick), asked
+    before the plan's own compile probe. Only starts the first-start builds early. Never raises."""
+    try:
+        if fam is None or _has_active_lora(kwargs.get("loras")):
+            return False
+        if _memory_request_forces_offload(
+            kwargs.get("memory_mode"), bool(kwargs.get("cpu_offload"))
+        ):
+            return False
+        speed = kwargs.get("speed_mode")
+        if speed is not None and normalize_speed_mode(speed) not in (SPEED_DEFAULT, SPEED_MAX):
+            return False
+        raw = kwargs.get("transformer_quant")
+        if raw is not None and str(raw).strip().lower() not in ("", "auto"):
+            if normalize_transformer_quant(raw) != TQ_INT8:
+                return False
+        return rdna_auto_w8a8_row(target, getattr(fam, "name", None)) is not None
+    except Exception:  # noqa: BLE001 - an early start only
+        return False
+
+
+def _first_start_attention(fam: Any, index: int) -> Optional[tuple]:
+    """(heads, head dim) when this family's denoiser races the INT8 attention kernel on ROCm card ``index`` by
+    default, else None: a first start then builds the race's kernels early. Never raises."""
+    try:
+        import torch
+
+        from . import diffusion_int8_attention_dispatch as dispatch
+        from .diffusion_int8_attention import mode
+        from .rocm_bf16 import _device_gfx_arch
+
+        cls = getattr(fam, "transformer_class", None)
+        if not dispatch.enabled() or mode() == "off":
+            return None
+        if cls not in dispatch.ROCM_AUTO_DITS.get(
+            (_device_gfx_arch(torch, index), sys.platform), ()
+        ):
+            return None
+        return dispatch.FIRST_START_ATTENTION.get(cls)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _kick_early_probe_prewarm(fam: Any, target: Any) -> bool:
     """Compile the int8 probe kernels beside the weight reads, not after them. Never raises."""
     try:
@@ -5799,6 +5851,9 @@ def _kick_early_probe_prewarm(fam: Any, target: Any) -> bool:
         producer = fused_on and cls in ("Flux2Transformer2DModel", "Flux3Transformer2DModel")
         gelu = fused_on and cls == "FluxTransformer2DModel"
         extra = {"gelu": True} if gelu else {}
+        attention = _first_start_attention(fam, index)
+        if attention is not None:
+            extra["attention"] = attention
         return start_early_probe_prewarm(
             index, rotated = rotated, producer = producer, logger = logger, **extra
         )
@@ -6477,6 +6532,27 @@ class DiffusionBackend:
         target = resolve_diffusion_device_target(ordinal = ordinal)
         # The INDEXED string, so _resolve_device_target can rebuild a selection an override would erase.
         return target.torch_device, target.dtype
+
+    def _kick_rdna_first_start(self, fam: Any, kwargs: dict, token: Any, cancel_event: Any) -> None:
+        """ROCm RDNA int8: a first start builds its check kernels beside the plan's own compile probe and the weight
+        reads, not after them. Same rules as the kick after the plan (idle engine, live load). Never raises."""
+        try:
+            target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
+            if not _rdna_int8_planned(fam, kwargs, target):
+                return
+            from . import diffusion_int8_gemm  # noqa: F401 - its cold imports outside the lock
+
+            with self._load_cancel_lock:
+                if (
+                    self._state is None
+                    and self._active_generate_cancel is None
+                    and self._load_token == token
+                    and not self._unload_waiters
+                    and not (cancel_event is not None and cancel_event.is_set())
+                ):
+                    _kick_early_probe_prewarm(fam, target)
+        except Exception:  # noqa: BLE001 - an early start only
+            pass
 
     def _stop_load_prefetch(self, join_probes: bool = True) -> None:
         """End a load's page-cache prefetch and join the early probe warm-up: kernel timing follows, alone.
@@ -8648,6 +8724,8 @@ class DiffusionBackend:
                 if checkpoint_base:
                     kwargs["_checkpoint_base"] = checkpoint_base
             kwargs["base_repo"] = base
+            if kind == "pipeline":
+                self._kick_rdna_first_start(fam, kwargs, token, cancel_event)
             # The plan already priced the dense encoder. Never repeat its online probes offline.
             planned_bf16 = kwargs.pop("planned_te_bf16_auto", False) and local_files_only
             required_te = kwargs.pop("require_cached_text_encoder", None)
@@ -10038,7 +10116,15 @@ class DiffusionBackend:
                         device_memory_override = replace(memory, free_mib = memory.total_mib),
                     )
                     if not torchao_survives_plan(
-                        planned, rung, reclaimable_host_mib = reclaimable_host_mib
+                        planned,
+                        rung,
+                        reclaimable_host_mib = reclaimable_host_mib,
+                        streamed_mib = streamed_denoiser_mib(
+                            planned,
+                            getattr(fam, "name", None),
+                            speed_mode,
+                            margin_mib = _PLAN_VRAM_MARGIN_MIB,
+                        ),
                     ):
                         logger.info(
                             "diffusion.denoiser_prequant: an artifact-sized plan for %s places the "
@@ -12514,7 +12600,18 @@ class DiffusionBackend:
                     seeded_placement = (
                         None
                         if seeded_plan is None
-                        else torchao_offload_plan(seeded_plan, pipeline_seed_scheme)
+                        else torchao_offload_plan(
+                            seeded_plan,
+                            pipeline_seed_scheme,
+                            # The int8 file is staged and the released shards are not: what the host cannot pin
+                            # stages through each onload, still less to move than the released bf16 blocks.
+                            streamed_mib = None
+                            if streamed_denoiser_mib(
+                                seeded_plan, getattr(fam, "name", None), speed_mode
+                            )
+                            is None
+                            else 0,
+                        )
                     )
                     if (
                         seeded_placement is not None
@@ -12585,6 +12682,9 @@ class DiffusionBackend:
                     if transformer_quant == TQ_AUTO
                     and kind == "pipeline"
                     and not _memory_request_forces_offload(memory_mode, cpu_offload)
+                    and not small_host_route_first(
+                        fam, target, base = base, cache_dir = hub_cache_dir()
+                    )
                     else None
                 )
                 small_host_hosted = (
@@ -13824,6 +13924,8 @@ class DiffusionBackend:
                                             placement_device = prequant_seed_device(
                                                 plan, device, pipeline_seed_scheme
                                             ),
+                                            # a RAM-short host keeps the file mapping instead of a read copy
+                                            host_copy_follows = plan_pins_streamed_part(plan),
                                             hf_token = hf_token,
                                             target = target,
                                             path_override = transformer_prequant_path,
@@ -22719,7 +22821,7 @@ class DiffusionBackend:
             try:
                 int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
                 if int8_gemm_mod is not None:
-                    int8_gemm_mod.join_early_probe_prewarm()
+                    int8_gemm_mod.stop_early_probe_prewarm()
             except Exception:  # noqa: BLE001
                 pass
         finally:
