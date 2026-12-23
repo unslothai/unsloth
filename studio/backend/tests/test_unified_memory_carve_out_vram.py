@@ -423,6 +423,7 @@ def test_a_host_memory_probe_failure_still_widens_the_total(monkeypatch):
         raise RuntimeError("no host counters here")
 
     monkeypatch.setattr(psutil, "virtual_memory", _boom)
+    monkeypatch.setattr(LlamaCppBackend, "_cgroup_available_memory_mib", staticmethod(lambda: None))
     _smi_utilization(monkeypatch, [_util_row()])
 
     device = hw.get_visible_gpu_utilization()["devices"][0]
