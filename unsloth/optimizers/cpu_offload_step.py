@@ -371,7 +371,6 @@ _BNB_MOMENTS = {"state1": "exp_avg", "state2": "exp_avg_sq"}
 
 
 def _from_other_adam(entry):
-    """A bitsandbytes or torchao Adam entry under torch Adam's names; bitsandbytes' 8-bit codes keep their own keys."""
     if not isinstance(entry, dict):
         return entry
     from ..models.portable_resume import _dense

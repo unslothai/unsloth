@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_CPU_OPTIMIZER_STEP=1 resumed from a run that used optim = "adamw_8bit" (or torchao's 8-bit AdamW): the
-large weights lost their moments in silence (step kept, moments zero) and the first step failed with
-KeyError: 'exp_avg' on the small ones. CPU: the engine's host slots without its CUDA worker."""
-
 import copy
 import os
 import sys
@@ -20,7 +16,6 @@ BIG, EMBED, NORM = (37, 300), (64, 128), (32,)
 
 
 def _step(m, params, owned, dtype):
-    """CpuOptimizerStep around torch AdamW with the host slots only."""
     step = object.__new__(m.CpuOptimizerStep)
     step.optimizer = torch.optim.AdamW(params, lr = 1e-3)
     step.owned = {id(p): p for p in owned}
@@ -75,7 +70,7 @@ def test_bitsandbytes_moments_survive(nested, target):
             torch.testing.assert_close(got.float(), expected.float(), **tolerance)
 
     params[2].grad = torch.ones_like(params[2])
-    step.optimizer.step()  # the weight torch's AdamW still steps
+    step.optimizer.step()
     s = step.optimizer.state[params[2]]
     assert float(s["step"]) == 8
     torch.testing.assert_close(s["exp_avg"].float(), dense[1][0] * 0.9 + 0.1, rtol = 0, atol = 0.02)
