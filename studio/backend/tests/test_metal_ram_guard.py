@@ -97,7 +97,7 @@ def test_the_reported_mac_keeps_the_experts_mapped_and_leaves_ram_to_macos(tmp_p
     assert 245 * 1024 - _fit_target_mib(cmd) <= 224 * 1024
     warning = backend.last_load_warning or ""
     assert "this Mac has 256 GB" in warning
-    assert backend.prelaunch_load_notice == warning  # shown while it loads
+    assert backend.prelaunch_load_notice == warning
 
 
 def test_the_default_wired_limit_needs_no_repack_too(tmp_path, monkeypatch):

@@ -61,7 +61,6 @@ export const VRAM_VERDICT: Record<PickerFitStatus, FitVerdict | null> = {
   exceeds: WONT_FIT,
 };
 
-/** Past a shared pool nothing can be offloaded: the rest is read from the SSD. */
 export const UNIFIED_TOO_LARGE: FitVerdict = {
   labelKey: "picker.unifiedTooLarge",
   tone: ORANGE,

@@ -15010,8 +15010,7 @@ def _repack_copies_exceed_ram(
     avail_mib: Optional[int],
     other_bytes: int = 0,
 ) -> bool:
-    """Whether a mapped launch without a GPU host buffer must not repack its CPU weights: the private
-    copies (CPU_REPACK) would not fit RAM. The whole model counts: an integrated GPU's layers use RAM too."""
+    """Whether CPU_REPACK's private copies would exceed RAM; the whole model counts, iGPU layers too."""
     if str(os.environ.get("UNSLOTH_REPACK_RAM_GUARD", "1")).strip().lower() in (
         "0",
         "false",
@@ -15032,7 +15031,7 @@ def _repack_copies_exceed_ram(
         return False
     try:
         copies, weights = _repacked_weight_bytes(str(model), env)
-    except Exception as e:  # noqa: BLE001 -- an unreadable header leaves the launch as it was
+    except Exception as e:  # noqa: BLE001
         logger.debug("Repack pricing skipped: %s", e)
         return False
     room = (int(avail_mib) - _HOST_RAM_HEADROOM_MIB) * 1024 * 1024
@@ -25893,8 +25892,7 @@ class LlamaCppBackend:
         return max(0.0, (seen - headroom) / (1024 * 1024))
 
     def _metal_ram_guard(self, need_mib: float) -> Optional[tuple[float, bool, bool]]:
-        """Apple Silicon: ``(fit_target_floor_mib, no_repack, over_total)`` for a load that leaves layers
-        on the CPU, else None. ``no_repack``: too little RAM beside macOS for CPU_REPACK's copies."""
+        """``(fit_target_floor_mib, no_repack, over_total)`` when layers stay on the CPU, else None."""
         if str(os.environ.get("UNSLOTH_METAL_RAM_GUARD", "1")).strip().lower() in (
             "0",
             "false",
@@ -25916,7 +25914,6 @@ class LlamaCppBackend:
         gpu_cap = total - max(4096, total // 8)
         wired = self._apple_metal_wired_headroom_bytes()
         gpu_left = working_set if wired is None else wired / (1024 * 1024)
-        # Fits the GPU whole and leaves macOS room: no guard.
         if need_mib <= (min(gpu_left, gpu_cap) if tight else gpu_left):
             return None
         return max(0.0, working_set - gpu_cap), tight, need_mib > total - macos_mib
