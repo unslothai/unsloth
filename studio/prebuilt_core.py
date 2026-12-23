@@ -468,11 +468,7 @@ _STAGING_DIR_TAIL = re.compile(r"[a-z0-9_]{8}|[0-9a-f]{12}")
 def remove_stale_install_staging(
     install_dir: Path, staging_root_name: str, log: Callable[[str], None]
 ) -> None:
-    """Remove the staging dirs that killed installers of ``install_dir`` left.
-
-    Only call this under the install lock and before staging: a live installer holds that lock,
-    so every staging dir found then belongs to a dead one.
-    """
+    """Remove staging dirs of dead installers. Call only under the install lock, before staging."""
     root = install_dir.parent / staging_root_name
     prefix = f"{install_dir.name}.staging-"
     try:

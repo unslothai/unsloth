@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What an installer does after a killed run, and on a connection that keeps breaking."""
-
 from __future__ import annotations
 
 import http.client
@@ -102,7 +100,6 @@ def run_install(
     *,
     with_source = False,
 ):
-    """Run the installer with ``download(url)`` for the archives; return the file names and the log."""
     asked: list[str] = []
     logged: list[str] = []
 
@@ -142,7 +139,6 @@ def test_a_bad_connection_stops_after_three_archives(tmp_path, monkeypatch, down
 
 
 def test_a_bad_connection_stops_in_the_source_download_too(tmp_path, monkeypatch):
-    # The first mirror breaks off, the second has no such file. The 404 must not hide the first.
     def download(url):
         if url.endswith(".tar.gz"):
             raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
@@ -155,8 +151,6 @@ def test_a_bad_connection_stops_in_the_source_download_too(tmp_path, monkeypatch
 
 
 def test_older_releases_are_still_tried_when_the_newest_is_broken(tmp_path, monkeypatch):
-    # The newest archive is damaged and the others are not there. That is not a bad connection, so
-    # every release is tried.
     def download(url):
         if "b11000" in url:
             damaged_archive(url)
@@ -168,7 +162,6 @@ def test_older_releases_are_still_tried_when_the_newest_is_broken(tmp_path, monk
 
 
 def test_a_download_that_worked_restarts_the_count(tmp_path, monkeypatch):
-    # In every release the first archive arrives and is unusable, and the second breaks off.
     def download(url):
         if url.endswith("-1.tar.gz"):
             broken_connection(url)

@@ -303,7 +303,6 @@ DEFAULT_GITHUB_RELEASE_SCAN_MAX_PAGES = env_int(
     5,
     minimum = 1,
 )
-# Archives in a row that fail to download before the install stops: by then it is the connection, not the release.
 MAX_FAILED_BUNDLE_DOWNLOADS = 3
 SERVER_PORT_BIND_ATTEMPTS = 3
 SERVER_BIND_RETRY_WINDOW_SECONDS = 5.0
@@ -520,8 +519,6 @@ class ExistingInstallSatisfied(RuntimeError):
 
 
 class BundleDownloadFailed(PrebuiltFallback):
-    """The connection broke, or the archive arrived damaged. ``count``: archives in a row it happened to."""
-
     count = 1
 
 
@@ -4693,7 +4690,7 @@ def hydrate_source_tree(
                 if _environment_fatal_reason(exc):
                     raise
                 if index == len(source_urls) - 1:
-                    # Mirrors answer 404 for a mix build; that must not hide a broken connection either.
+                    # Mirrors answer 404 for a mix build; that must not hide an earlier broken connection.
                     if broken is not None and broken is not exc:
                         raise broken
                     raise
@@ -5725,7 +5722,7 @@ def download_bundle_archive(
     try:
         download_file_verified(url, destination, expected_sha256 = expected_sha256, label = label)
     except Exception as exc:
-        # PrebuiltFallback: the checksum was wrong twice. Anything else (a 404, a full disk) keeps its own meaning.
+        # A checksum wrong after the retry or a retryable URL error is a failed download; a 404 or full disk is not.
         if not isinstance(exc, PrebuiltFallback) and not _core.is_retryable_url_error(exc):
             raise
         raise BundleDownloadFailed(f"{label} could not be downloaded: {exc}") from exc
