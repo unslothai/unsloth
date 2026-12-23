@@ -138,3 +138,21 @@ def test_smollm_gguf_tokenizer_splits_digits_like_llama_cpp(tmp_path):
     with gp._extra_gguf_config_archs():
         assert pieces() == ["x", "1", "2", "3", " ab"]
     assert pieces() == ["x", "123", " ab"]
+
+
+def test_lfm2_gguf_tokenizer_keeps_vocabulary_words_whole(tmp_path):
+    # LFM2's tokenizer.json sets ignore_merges, as llama.cpp does for `lfm2`: a word in the vocabulary is one token
+    # even when the merges stop short of it (" concatenated" became 3 tokens, and the GGUF export of a finetuned
+    # LFM2.5 stopped at "BPE pre-tokenizer was not recognized").
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip("packed GGUF loading needs a newer transformers")
+    pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")
+    from transformers import PreTrainedTokenizerFast
+    from transformers.convert_slow_tokenizer import bytes_to_unicode
+
+    alphabet = list(bytes_to_unicode().values())
+    _write_tokenizer_gguf(tmp_path / "tok.gguf", "lfm2", alphabet + ["ab", "xyz"], ["a b"])
+    with gp._extra_gguf_config_archs():
+        tokenizer = PreTrainedTokenizerFast.from_pretrained(str(tmp_path), gguf_file = "tok.gguf")
+    assert tokenizer.tokenize("xyz") == ["xyz"]
+    assert tokenizer.tokenize("abx") == ["ab", "x"]

@@ -3810,6 +3810,10 @@ class FastModel(FastBaseModel):
             trust_remote_code = trust_remote_code,
         )
         model_types_all = ",".join(model_types) + ","
+        if getattr(_model_type_config, "model_type", None) == "glm5_next_text":
+            # A merged save of a GLM-5.3-Flash GGUF is text only, and transformers has no causal LM class for it.
+            from .gguf_packed_archs import glm5_next_causal_lm
+            glm5_next_causal_lm()
         _maybe_advise_fla_install(model_types)
         _raise_if_modeling_ignores_config(model_config, model_types)
         _vllm_unsupported = _vllm_unsupported_model_types(model_types) if fast_inference else []

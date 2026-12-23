@@ -180,6 +180,7 @@ def saving(monkeypatch, tmp_path):
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
         _internal_mtp_save = contextlib.nullcontext,
+        _gguf_dense_load_saveable = contextlib.nullcontext,
         _stitch_mtp_head = lambda model, directory: None,
         _mtp_head_tensor_names = lambda model: [],
         # Separately trained lm_head: these fixtures train no vocab layers.

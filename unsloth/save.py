@@ -719,6 +719,33 @@ def _gguf_converter_remote_code(approved):
             os.environ["HF_MODULES_CACHE"] = existing
 
 
+@contextmanager
+def _gguf_converter_glm5_next_config(directory):
+    """convert_hf_to_gguf.py only knows GLM-5.3-Flash as Glm5NextForConditionalGeneration: give the text-only model a
+    GGUF load builds that config while the converter runs. The folder's own config is what loads it again."""
+    path = os.path.join(str(directory), "config.json")
+    try:
+        with open(path, "rb") as f:
+            original = f.read()
+        config = json.loads(original)
+    except (OSError, ValueError):
+        config = {}
+    if config.get("model_type") != "glm5_next_text":
+        yield
+        return
+    from .models.gguf_packed_archs import glm5_next_lora_gguf_base_config
+
+    try:
+        with open(path, "w", encoding = "utf-8") as f:
+            json.dump(glm5_next_lora_gguf_base_config(config), f, indent = 2)
+        yield
+    finally:
+        # A tight disk may have deleted the merged folder by now.
+        if os.path.exists(path):
+            with open(path, "wb") as f:
+                f.write(original)
+
+
 def _normalize_compressed_method(save_method):
     """(scheme, needs_calibration, suffix) if `save_method` is an FP8/FP4 compressed export, else None. Near-miss unsupported FP8/FP4 names raise a precise error instead of falling through to the generic "unknown save_method"."""
     if not isinstance(save_method, str):
@@ -955,9 +982,15 @@ def _gguf_dense_load_saveable(model):
     }.values():
         if "quantization_config" in vars(cfg):
             popped.append((cfg, vars(cfg).pop("quantization_config")))
+    # The load leaves [], "nothing to undo"; None lets save_pretrained write a MoE's experts as they are released.
+    no_conversions = vars(model).get("_weight_conversions") == []
+    if no_conversions:
+        model._weight_conversions = None
     try:
         yield
     finally:
+        if no_conversions:
+            model._weight_conversions = []
         for cfg, value in popped:
             cfg.quantization_config = value
         for owner, quantizer in detached:
@@ -4599,6 +4632,11 @@ def _release_layout_for_merged_save(model, save_directory, save_method):
     # A merged folder has no PEFT base to read the release config from later. 4-bit keeps its quantization_config.
     if "16bit" not in str(save_method) or not os.path.isdir(str(save_directory)):
         return False
+    try:
+        from unsloth_zoo.saving_utils import add_transformers_4_config_keys
+        add_transformers_4_config_keys(os.path.join(str(save_directory), "config.json"))
+    except ImportError:
+        pass  # an older unsloth_zoo
     return _restore_lfm3_audio_release_config(model, save_directory)
 
 
@@ -6080,7 +6118,10 @@ def unsloth_save_pretrained_gguf(
         raise
 
     try:
-        with _gguf_converter_remote_code(remote_code_approved):
+        with (
+            _gguf_converter_remote_code(remote_code_approved),
+            _gguf_converter_glm5_next_config(save_directory),
+        ):
             all_file_locations, want_full_precision, is_vlm_update = save_to_gguf(
                 model_name = model_name,
                 model_type = model_type,
@@ -8958,6 +8999,7 @@ def unsloth_generic_save(
                 dtype = torch.float32 if _requests_float32(dtype) else None,
                 max_shard_bytes = _shard_bytes(max_shard_size),
             )
+            _release_layout_for_merged_save(model, save_directory, save_method)
             if getattr(model, "generation_config", None) is not None:
                 model.generation_config.save_pretrained(save_directory)
             if tokenizer is not None:
@@ -9034,7 +9076,7 @@ def unsloth_generic_save(
         _uncast_state_dict = dict(state_dict) if _cast_shards is not None else None
 
         print(f"Unsloth: Saving full fine-tuned model to '{save_directory}' ...")
-        with _internal_mtp_save():
+        with _internal_mtp_save(), _gguf_dense_load_saveable(model):
             with _cast_shards if _cast_shards is not None else nullcontext():
                 model.save_pretrained(save_directory, **_save_kwargs)
             if _cast_shards is not None and not _cast_shards.engaged:
