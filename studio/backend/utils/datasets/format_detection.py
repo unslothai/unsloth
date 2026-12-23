@@ -824,7 +824,7 @@ def _is_image_value(value) -> bool:
         path, _, query = url.partition("?")
         if path.endswith(_IMAGE_EXTS):
             return True
-        if url.endswith(_IMAGE_EXTS):
+        if url == lower and url.endswith(_IMAGE_EXTS):
             last_key = query.rpartition("&")[2].partition("=")[0]
             return not re.fullmatch(_PAGE_QUERY_KEYS, last_key)
         from urllib.parse import parse_qsl

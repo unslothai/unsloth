@@ -73,6 +73,7 @@ def test_image_url_detection_uses_path_before_query_and_fragment():
         ("https://example.org/_next/image?url=%2Fchart.png&w=640&q=75", True),
         ("https://example.org/download?file=chart.png&token=abc", True),
         ("https://example.org/w/index.php?title=File:Cat.jpg&action=edit", False),
+        ("https://example.org/w/index.php?title=File:Cat.jpg#filehistory", False),
         ("https://example.org/watch?v=abc How do I save a .png? Thanks", False),
         ("https://example.org/w/index.php?title=Special:Redirect/file/Cat.jpg", True),
         ("https://example.org/view?cat.png", True),
