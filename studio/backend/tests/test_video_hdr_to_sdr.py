@@ -270,6 +270,18 @@ def test_frames_of_changing_size_leave_no_filter_graph_behind(_no_collector, use
     assert _live_graphs() <= before + 1
 
 
+@pytest.mark.parametrize("filters", [["haldclut"], ["no such filter"]])
+def test_a_graph_that_fails_is_not_left_behind(_no_collector, filters):
+    before = _live_graphs()
+    for _ in range(3):
+        with pytest.raises(Exception), video_color.filter_graph() as graph:
+            graph.add_buffer(width = 64, height = 48, format = "rgb24", time_base = 1)
+            for name in filters:
+                graph.add(name)
+        del graph
+    assert _live_graphs() == before
+
+
 def test_a_gif_export_leaves_no_filter_graph_behind(tmp_path, _no_collector):
     if not video_gallery._gif_palette_supported():
         pytest.skip("no palette filters")
