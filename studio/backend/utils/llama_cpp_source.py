@@ -73,7 +73,7 @@ def _matching_fork_tag(upstream_tag: str) -> Optional[str]:
                 )
             ):
                 newest = release
-        # Releases of one build sit together, so only a full page that ends inside them can continue.
+        # Once found, a build's releases sit together: stop unless a full page ends inside them.
         if newest and (
             len(releases) < 100 or not (releases[-1].get("tag_name") or "").startswith(prefix)
         ):

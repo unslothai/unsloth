@@ -710,7 +710,6 @@ def test_gguf_converter_takes_the_newest_release_of_a_build_by_date(monkeypatch)
             "published_at": published_at,
         }
 
-    # The order GitHub returned on 2026-12-22, split over two pages.
     urls = _fake_github(
         monkeypatch,
         {

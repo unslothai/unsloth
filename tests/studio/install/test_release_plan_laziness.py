@@ -354,7 +354,6 @@ def test_a_deferred_403_still_reaches_the_source_build_end_to_end(tmp_path, monk
 
 
 def test_listing_fallback_takes_the_newest_release_by_date(monkeypatch):
-    # The order GitHub returned on 2026-12-22: the newest release was second.
     listing = [
         ("b13171-mix-ed41b12", "2026-12-19T01:07:55Z", "2026-12-19T03:07:07Z"),
         ("b13171-mix-036ab38", "2026-12-19T07:15:12Z", "2026-12-19T10:21:24Z"),
