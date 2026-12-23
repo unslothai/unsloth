@@ -879,14 +879,16 @@ def test_supported_cells_and_legacy_layouts(clean_env):
     caps.check(legacy, cells = False)  # the layout-only check at from_pretrained
 
 
-@pytest.mark.parametrize("mode", ["lora", "qlora"])
-def test_cp_x_tp_on_older_torch_runs_eager_as_its_refusal_says(mode):
+@pytest.mark.parametrize("mode, eager_runs", [("lora", True), ("qlora", False)])
+def test_an_older_torch_refusal_offers_eager_only_where_eager_runs(mode, eager_runs):
     from unsloth import parallel_capabilities as caps
 
     query = _q(tp = 2, cp = 2, cp_backend = "ulysses", mode = mode, compile = "block", torch = (2, 12))
     status, why = caps.cell_status(query)
-    assert status == "unverified" and "UNSLOTH_BLOCK_COMPILE_LEGACY=0 at load runs it eager" in why
-    assert caps.cell_status(dataclasses.replace(query, compile = "eager"))[0] == "supported"
+    assert status == "unverified" and "torch 2.12 < 2.13" in why
+    assert ("UNSLOTH_BLOCK_COMPILE_LEGACY=0" in why) == eager_runs, why
+    eager = caps.cell_status(dataclasses.replace(query, compile = "eager"))[0]
+    assert (eager == "supported") == eager_runs
 
 
 @pytest.mark.parametrize(

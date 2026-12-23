@@ -782,7 +782,6 @@ _CP_TP = {
 }
 _PARITY = _GLOO + "test_cp_x_tp_from_unsloth_parallel_matches_one_process"
 _CP_TP_CUDA = "tests/test_cp_tp_cuda.py::test_cp_x_tp_fast_model_matches_one_gpu"
-_CP_TP_4BIT = {**_CP_TP, "mode": ("qlora",), "fsdp2": (False,), "dp": (1,), "tp": (2,), "cp": (2,)}
 _CP_DP = {k: v for k, v in _CP_TP.items() if k != "block_swap"}
 _CP_DP.update(family = ("llama",), kernels = (False,), loss = ("standard",), tp = (1,), moe = (False,))
 _FSDP2_CP = _GLOO + "test_cp_with_native_fsdp2_matches_one_process"
@@ -939,15 +938,16 @@ CELLS = (
         min_torch = BLOCK_COMPILE_TORCH,
     ),
     Cell(
-        "cp x tp, 4-bit, eager",
-        {**_CP_TP_4BIT, "compile": ("eager",)},
-        parity = _CP_TP_CUDA + "[cp2_tp2_4bit_eager]",
-        engagement = _CP_TP_CUDA + "[cp2_tp2_4bit_eager] (Linear4bit layers, tokens per rank)",
-        compile = "eager: no compiled region",
-    ),
-    Cell(
         "cp x tp, 4-bit, Unsloth block compile",
-        {**_CP_TP_4BIT, "compile": ("block",)},
+        {
+            **_CP_TP,
+            "mode": ("qlora",),
+            "fsdp2": (False,),
+            "compile": ("block",),
+            "dp": (1,),
+            "tp": (2,),
+            "cp": (2,),
+        },
         parity = _CP_TP_CUDA + "[cp2_tp2_4bit]",
         engagement = _CP_TP_CUDA + "[cp2_tp2_4bit] (Linear4bit layers, tokens per rank)",
         compile = _CP_TP_CUDA + "[cp2_tp2_4bit] (block compile on)",
@@ -1828,6 +1828,7 @@ def cell_status(query: Query) -> tuple:
             return ("unverified", f"cell {cell.name!r} lacks {', '.join(missing)} evidence{note}")
     if axes <= 1 and not _gated(query):
         return ("single", None)
+    uncompiled = dataclasses.replace(query, compile = "eager")
     for cell in CELLS:
         if cell.min_torch is not None and all(
             getattr(query, k) in v for k, v in cell.match.items()
@@ -1836,6 +1837,7 @@ def cell_status(query: Query) -> tuple:
             eager = (
                 "; UNSLOTH_BLOCK_COMPILE_LEGACY=0 at load runs it eager"
                 if query.compile == "block"
+                and any(c.covers(uncompiled) and not c.missing() for c in CELLS)
                 else ""
             )
             return (
