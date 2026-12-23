@@ -389,7 +389,6 @@ def content_parts_per_result(results: Sequence[Sequence[dict]]) -> list[dict]:
 def newest_picture(
     results: Sequence[Sequence[dict]], cache: "dict | None" = None
 ) -> tuple[list[str], list[dict], int]:
-    """Newest decoding result: payloads, file labels, index; one attempt budget across all results."""
     attempts = [LOCAL_MAX_IMAGES_PER_TURN + DECODE_FAILURE_ALLOWANCE]
     for index in range(len(results) - 1, -1, -1):
         if attempts[0] <= 0:
@@ -608,7 +607,6 @@ def _note_total(text, original: int) -> int:
 
 
 def _is_image_turn_note(text) -> bool:
-    """Matches Studio's own words in an image turn, so a turn that lost its last picture counts as empty."""
     return str(text or "").startswith((IMAGE_TURN_TEXT, DETACHED_IMAGE_TURN_TEXT, _IMAGE_FILE_TEXT))
 
 
