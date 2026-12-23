@@ -3031,23 +3031,23 @@ def test_the_client_lets_the_worker_pin_only_after_a_render(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "resident, free_mib, reserved_mib, frees",
+    "resident, unified, free_mib, frees",
     [
-        (False, 20000, 9000, True),
-        (True, 20000, 9000, False),
-        (True, 300, 9000, True),
-        (True, 300, 0, False),
+        (False, False, 20000, True),
+        (True, True, 20000, False),
+        (True, True, 300, True),
+        (True, False, 300, False),
     ],
 )
 def test_client_frees_the_servers_cached_blocks_before_an_encode(
-    monkeypatch, resident, free_mib, reserved_mib, frees
+    monkeypatch, resident, unified, free_mib, frees
 ):
     """A cache miss releases the server's cached blocks before its reservation is sent; for a worker that keeps its
-    weights on the card, only when the card is short and the server holds memory there."""
+    weights on the card, only on unified memory that is short."""
     import torch
 
     events = []
-    state = {"reserved": reserved_mib << 20}
+    state = {"reserved": 9000 << 20}
 
     def empty_cache():
         events.append("empty_cache")
@@ -3057,6 +3057,7 @@ def test_client_frees_the_servers_cached_blocks_before_an_encode(
     monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: state["reserved"])
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (free_mib << 20, 76 << 30))
+    monkeypatch.setattr("core.inference.host_pinning.device_is_integrated", lambda device: unified)
     client = v25.Ltx25TextEncoderClient(
         repo = "r",
         hf_token = None,
@@ -3084,7 +3085,7 @@ def test_client_frees_the_servers_cached_blocks_before_an_encode(
     client.encode(["p"], 2)
     client.encode_rows(["q"], 2)
     assert events == (["empty_cache", "put"] if frees else ["put"]) * 2
-    assert [m["server_reserved_mib"] for m in sent] == [6000 if frees else reserved_mib] * 2
+    assert [m["server_reserved_mib"] for m in sent] == [6000 if frees else 9000] * 2
 
 
 def test_release_cached_device_memory_skips_hosts_without_a_card(monkeypatch):

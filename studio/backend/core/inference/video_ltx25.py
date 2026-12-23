@@ -1038,13 +1038,18 @@ def _release_cached_device_memory(device: Optional[str]) -> None:
 
 
 def _free_card_for_encode(config: dict) -> None:
-    """Release this process's cached blocks for the worker's encode. A resident worker needs it only when its card is
-    short and this process holds memory there (a worker on a second card gains nothing from a flush of the first)."""
+    """Release this process's cached blocks for the worker's encode. A resident worker needs it only on unified memory
+    that is short: there the cache grows with every clip until the worker cannot launch."""
     device = config.get("device")
     if config.get("resident"):
+        from .host_pinning import device_is_integrated, xpu_is_integrated
         from .video_ltx25_te_worker import ENCODE_MARGIN_MIB, _encode_room_mib
+
+        on_xpu = str(device or "").startswith("xpu")
+        if not (xpu_is_integrated() if on_xpu else device_is_integrated(device)):
+            return
         room = _encode_room_mib({"device": device})
-        if room is None or room >= ENCODE_MARGIN_MIB or _server_reserved_mib(device) == 0:
+        if room is None or room >= ENCODE_MARGIN_MIB:
             return
     _release_cached_device_memory(device)
 
