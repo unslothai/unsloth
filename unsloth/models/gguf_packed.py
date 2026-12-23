@@ -46,6 +46,7 @@ from .._gguf_load import (
 from ..kernels import dequant_cache as _dequant_cache
 from ._transformers_minimum import raise_if_transformers_too_old_in_chain
 from ..kernels import gguf_reference as _ref
+from .packed_weight_metadata import weight_metadata
 
 __all__ = [
     "GGUF_PACKED_KWARG",
@@ -795,7 +796,12 @@ class UnslothGGUFLinear(nn.Linear):
     @property
     def weight(self):
         # A fresh decode per read, never kept: writes are lost (merges densify first).
-        if self._parameters["weight_packed"].dim() != 2:
+        packed = self._parameters["weight_packed"]
+        home = self.__dict__.get("_unsloth_gguf_packed_home")
+        metadata = weight_metadata(packed, self.shape, self.compute_dtype, home)
+        if metadata is not None:
+            return metadata
+        if packed.dim() != 2:
             return torch.empty(self.shape, dtype = self.compute_dtype, device = "meta")
         return self.dequantize_weight()
 
@@ -3823,7 +3829,8 @@ _HF_FUSED_HALVES = {
         ("ssm_beta_alpha.weight", ("linear_attn.in_proj_b", "linear_attn.in_proj_a"), True),
     ),
 }
-_HF_FUSED_SIBLING_ARCHS = frozenset(("qwen35",))
+_HF_FUSED_HALVES["qwen35moe"] = _HF_FUSED_HALVES["qwen35"]  # fused by converters from 2026-12-17
+_HF_FUSED_SIBLING_ARCHS = frozenset(("qwen35", "qwen35moe"))
 
 
 def fused_lora_gguf_sibling(path):

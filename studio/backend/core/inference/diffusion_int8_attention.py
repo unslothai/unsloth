@@ -2490,24 +2490,23 @@ def int8_processors(transformer: Any) -> list:
 
 def _sdpa_incumbent(backend: Any) -> tuple:
     """(name, callable) for a processor's native backend: torch attention pinned the way the processor pins it."""
-    import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from .diffusion_sdpa_pin import CUDNN, FLASH, pinned_sdpa
 
     value = str(getattr(backend, "value", backend)) if backend is not None else "native"
     kernel = {
-        "_native_cudnn": SDPBackend.CUDNN_ATTENTION,
-        "_native_flash": SDPBackend.FLASH_ATTENTION,
+        "_native_cudnn": CUDNN,
+        "_native_flash": FLASH,
     }.get(value)
     if kernel is None:
         return "native", native_attention
 
     def run(q: Any, k: Any, v: Any) -> Any:
-        with sdpa_kernel(kernel):
-            out = F.scaled_dot_product_attention(
-                q.to(v.dtype).permute(0, 2, 1, 3),
-                k.to(v.dtype).permute(0, 2, 1, 3),
-                v.permute(0, 2, 1, 3),
-            )
+        out = pinned_sdpa(
+            kernel,
+            q.to(v.dtype).permute(0, 2, 1, 3),
+            k.to(v.dtype).permute(0, 2, 1, 3),
+            v.permute(0, 2, 1, 3),
+        )
         return out.permute(0, 2, 1, 3)
 
     return value, run

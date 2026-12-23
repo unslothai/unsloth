@@ -109,6 +109,11 @@ except Exception:
     pass
 del fix_trl_fused_lm_head_backbone
 
+from .import_fixes import fix_transformers_trainer_removed_attributes
+
+fix_transformers_trainer_removed_attributes()
+del fix_transformers_trainer_removed_attributes
+
 # peft 0.19-0.21 reject torchao below their minimum in get_peft_model; CPU LoRA never uses torchao.
 from .import_fixes import fix_peft_stale_torchao_import_error
 
@@ -1338,10 +1343,28 @@ def _install_cpu_repeat_sampler_resume(cls):
     cls.get_train_dataloader = get_train_dataloader
 
 
+def _install_cpu_single_bos_prompts(cls):
+    original = getattr(cls, "_tokenize_prompts", None)
+    if original is None or getattr(original, "_unsloth_single_bos", False):
+        return
+    tokenize_prompts = _load_by_file("_cpu_single_bos", "utils", "single_bos.py").tokenize_prompts
+
+    @functools.wraps(original)
+    def _tokenize_prompts(self, prompts):
+        if not prompts or not isinstance(prompts[0], str):
+            return original(self, prompts)
+        ids = tokenize_prompts(self.processing_class, prompts, return_tensors = None, padding = False)
+        return ids["input_ids"], None, {}
+
+    _tokenize_prompts._unsloth_single_bos = True
+    cls._tokenize_prompts = _tokenize_prompts
+
+
 # install_cpu_training_defaults already imported the available preference trainers.
 for _kind in ("GRPO", "RLOO"):
     _module = sys.modules.get(f"trl.trainer.{_kind.lower()}_trainer")
     _install_cpu_repeat_sampler_resume(getattr(_module, f"{_kind}Trainer", None))
+    _install_cpu_single_bos_prompts(getattr(_module, f"{_kind}Trainer", None))
 del _kind, _module
 
 
