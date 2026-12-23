@@ -140,7 +140,6 @@ def _cached(fmt: str) -> dict:
 
 
 def _variants(repo: str) -> dict:
-    """One downloaded quant per repo, so every GGUF row turns into a sole-quant row."""
     return {
         "repo_id": repo,
         "variants": [
@@ -178,9 +177,7 @@ class MockApi:
             "/api/chat/projects": {"projects": []},
             "/api/settings/pinned-models": {"pinned": []},
         }
-        # The quant reads kept waiting until release_quants(), or None to answer each at once.
         self.held: list | None = None
-        # Models answered by a batch, and by a read of their own after a batch had no answer.
         self.batched = 0
         self.single = 0
 
@@ -196,7 +193,6 @@ class MockApi:
     def _quants(self, route) -> None:
         if route.request.method == "POST":
             targets = route.request.post_data_json["targets"]
-            # Every other model has no answer here, so the picker reads it on its own.
             results = [
                 None if i % 2 else _variants(target["repo_id"]) for i, target in enumerate(targets)
             ]
@@ -224,7 +220,7 @@ class MockApi:
 
 # One ModelRowMenu per row: the component whose re-renders stand for the row's.
 ROW = "ModelRowMenu"
-# Head 225; re-rendering every row per answer is 15000, and one full pass over the list is 600.
+# Two passes over the 600 rows; re-rendering every row per quant answer would far exceed it.
 SETTLE_BOUND = 1200
 # Rows that move must re-render (their option id carries the position): at most ~400 here.
 TYPING_BOUND = 1500
