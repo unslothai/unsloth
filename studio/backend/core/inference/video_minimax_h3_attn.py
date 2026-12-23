@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import itertools
 import logging
+import math
 import os
 from functools import lru_cache
 from typing import Any, NamedTuple, Optional
 from . import diffusion_int8_attention as _i8
 from .diffusion_batched import is_oom_error
 from .diffusion_compiling import is_compiling as _thread_compiling
-from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
+from .diffusion_probe_cache import CardStore, race_clear
 from .rocm_bf16 import is_rocm_torch
 
 STRIDED_ATTN_ENV = "UNSLOTH_H3_STRIDED_ATTN"
@@ -605,11 +606,20 @@ def _video_race_ms(arms: dict) -> tuple[dict, bool]:
 
 
 def _video_race_extra() -> dict:
-    """What the timings depend on beyond the card, driver, torch and the source files."""
+    """What the timings depend on beyond the card, driver, torch and the source files. The card is keyed by its own id,
+    so the variables that only renumber cards or move a cache are left out."""
+    from .diffusion_attention import _ROCM_FLASH_ENV_PREFIXES
     from .diffusion_probe_cache import _version
+
     return {
         "diffusers": _version("diffusers"),
-        "env": {k: os.environ.get(k) for k in TRITON_KERNEL_ENVS},
+        "flash_attn": _version("flash_attn"),
+        "env": {
+            k: v
+            for k, v in os.environ.items()
+            if k.startswith((*_ROCM_FLASH_ENV_PREFIXES, "AMD_"))
+            and not k.endswith(("_VISIBLE_DEVICES", "_CACHE_DIR"))
+        },
     }
 
 
@@ -627,10 +637,12 @@ def _video_race_slot(key: tuple, dtype: Any) -> str:
 def _stored_video_race(key: tuple, dtype: Any, flash: bool) -> Optional[dict]:
     """The stored timings of this race, or None: missing, unreadable, or too close to call."""
     ms = _VIDEO_RACE_STORE.get(key[0], _video_race_slot(key, dtype))
-    try:
-        return ms if race_clear(ms["int8"], _video_race_limit(ms, flash)) else None
-    except (KeyError, TypeError):
+    arms = {"native", "int8", "flash"} if flash else {"native", "int8"}
+    if not isinstance(ms, dict) or set(ms) != arms:
         return None
+    if not all(type(v) is float and 0 < v < math.inf for v in ms.values()):
+        return None
+    return ms if race_clear(ms["int8"], _video_race_limit(ms, flash)) else None
 
 
 _GFX1151_STOCK_ATTR = "_unsloth_gfx1151_stock_processors"
