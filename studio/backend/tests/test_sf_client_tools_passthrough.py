@@ -2822,6 +2822,38 @@ def test_enable_tools_offers_client_tools_and_hands_their_calls_back(
     assert ran == ["search"] * bool(studio) and "forced_tools" in backend.calls[-1]
 
 
+@pytest.mark.parametrize(
+    ("headers", "gap"),
+    [({}, "\n\n"), ({"X-Unsloth-Events": "1"}, "")],
+    ids = ["api-client", "studio-ui"],
+)
+def test_streamed_text_of_each_tool_round_is_its_own_paragraph(monkeypatch, headers, gap):
+    import routes.inference as inf
+
+    turns = iter(
+        [
+            ["First,", "First, dogs." + _SEARCH_XML],
+            ["Now cats." + _SEARCH_XML.replace("dogs", "cats")],
+            ["- dogs", "- dogs\n- cats"],
+        ]
+    )
+    backend = _LoopBackend(lambda messages, tools: next(turns))
+    monkeypatch.setattr(inf, "_effective_enable_tools", lambda payload: True)
+    monkeypatch.setattr(_Request, "headers", headers)
+
+    async def studio_tools(*_a, **_k):
+        return [SEARCH_TOOL]
+
+    monkeypatch.setattr(inf, "_select_request_tools", studio_tools)
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "found")
+    payload = _request(enable_tools = True, stream = True, permission_mode = "full")
+    chunks = _sse_objects(_collect_sse(_call(payload, monkeypatch, backend)))
+    text = "".join(
+        choice["delta"].get("content") or "" for c in chunks for choice in c.get("choices") or []
+    )
+    assert text == gap.join(["First, dogs.", "Now cats.", "- dogs\n- cats"])
+
+
 def test_a_client_catalog_keeps_the_passthrough_only_where_it_serves_it_better():
     k = lambda s = (), e = True, **kw: _keeps(_request(tools = [LOOKUP_TOOL], **kw), s, e)  # noqa: E731
     assert not (k() or k(permission_mode = "ask") or k(["s"], tool_choice = {"name": "s"}))
