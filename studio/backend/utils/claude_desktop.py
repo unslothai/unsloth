@@ -183,7 +183,8 @@ def connect(
             "inferenceGatewayAuthScheme": "bearer",
             "inferenceModels": [{"name": MODEL_NAME, "labelOverride": label}],
             "modelDiscoveryEnabled": False,
-            "toolSearchEnabled": False,
+            # Off, the Code tab sends every tool up front: 63k tokens before any text, against 29k.
+            "toolSearchEnabled": True,
             "inferenceStreamIdleTimeoutSec": 1800,
         },
     )
