@@ -78,24 +78,18 @@ jobs:
       - name: Install frontend dependencies without lifecycle scripts
         working-directory: studio/frontend
         run: npm ci --ignore-scripts --no-fund --no-audit
-      # Runs first in every frontend lane so a long-chat typing regression fails within minutes;
-      # ratio, not timing: selector matching per keystroke, 200-turn over 40-turn chat, plus :has()
-      # budget; slow runners pass.
+      # The typing gate has one owner per OS (tests/studio/test_typing_gate_has_one_owner.py): Linux
+      # and Windows run it in studio-frontend-ci.yml, macOS here. Runs first so a long-chat typing
+      # regression fails within minutes; ratio, not timing: selector matching per keystroke, 200-turn
+      # over 40-turn chat, plus :has() budget; slow runners pass.
       - name: Chromium for the long-chat typing gate
-        working-directory: ${{ github.workspace }}
-        shell: bash
+        if: matrix.os == 'macos-latest' && matrix.suite == 'browsers'
         timeout-minutes: 10
-        env:
-          APT_ACQUIRE_RETRIES: '0'
         run: |
           python -m pip install 'playwright>=1.45,<2'
           python -m playwright install chromium
-          if [ "$RUNNER_OS" = Linux ] && ! python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.chromium.launch().close(); p.stop()"; then
-            bash .github/scripts/retry-with-apt-lock.sh python -m playwright install-deps chromium
-          fi
       - name: Browser gate for long-chat typing cost
-        working-directory: ${{ github.workspace }}
-        shell: bash
+        if: matrix.os == 'macos-latest' && matrix.suite == 'browsers'
         timeout-minutes: 15
         run: python tests/studio/playwright_long_thread_gate.py
       - name: Create isolated test environment
