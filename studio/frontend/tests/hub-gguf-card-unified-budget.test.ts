@@ -103,11 +103,11 @@ function loadCard(
         }),
       },
       "./delete-impact": {
-      DeleteImpactSummary: noop,
-      deleteConfirmGate: () => ({ blocked: false }),
-      deleteListedDependents: noop,
-      useDeleteImpact: noop,
-    },
+        DeleteImpactSummary: noop,
+        deleteConfirmGate: () => ({ blocked: false }),
+        listedDependents: () => [],
+        useDeleteImpact: noop,
+      },
       "./use-delete-confirm-action": {
         useDeleteConfirmAction: () => ({ deleting: false, runDelete: noop }),
       },

@@ -863,7 +863,7 @@ def test_a_cache_reference_can_delete_the_copy_it_names(monkeypatch, client, rou
         hf_token,
         cache_path,
         only_if_orphan = None,
-        also_deleting = None,
+        delete_with = (),
     ):
         seen.update(repo_id = repo_id, variant = variant, cache_path = cache_path)
         return {"status": "deleted", "repo_id": repo_id, "variant": variant}

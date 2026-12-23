@@ -120,7 +120,7 @@ import {
 import {
   DeleteImpactSummary,
   deleteConfirmGate,
-  deleteListedDependents,
+  listedDependents,
   useDeleteImpact,
 } from "./delete-impact";
 import { useDeleteConfirmAction } from "./use-delete-confirm-action";
@@ -1048,7 +1048,6 @@ export function GgufDownloadCard({
   const { deleting, runDelete } = useDeleteConfirmAction({
     action: async () => {
       if (!deleteTarget) return;
-      await deleteListedDependents(deleteImpact);
       await deleteCachedModel(
         repoId,
         deleteTarget,
@@ -1058,6 +1057,8 @@ export function GgufDownloadCard({
           deleteTargetVariant?.cache_path ??
           cachePath ??
           undefined,
+        false,
+        listedDependents(deleteImpact),
       );
     },
     successMessage: () =>

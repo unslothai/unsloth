@@ -39,6 +39,7 @@ from hub.schemas.inventory import (
     CachedLoraAdaptersResponse,
     CachedModelsResponse,
     CheckpointUpdateResponse,
+    ConfirmedCopy,
     DeleteCachedModelResponse,
     DeleteEngramTableResponse,
     DeleteImpactResponse,
@@ -444,9 +445,8 @@ async def delete_cached_model(
     cache_path: Optional[str] = Body(None),
     # Free up space's precondition: refuse with 409 if the repo is no longer an unused asset.
     only_if_orphan: bool = Body(False),
-    # Repos the user confirmed deleting together with this one, so they do not hold it back.
-    # Maps each repo to the one quant being deleted, or null for the whole repo.
-    also_deleting: dict[str, Optional[str]] = Body(default_factory = dict),
+    # The delete-impact `delete_with` rows the user confirmed; the server deletes them first.
+    delete_with: list[ConfirmedCopy] = Body(default_factory = list),
     hf_token: HfTokenArg = Depends(get_request_hf_token),
     current_subject: str = Depends(get_current_subject),
 ):
@@ -457,7 +457,10 @@ async def delete_cached_model(
         hf_token,
         resolve_host_path_reference(cache_path) or cache_path,
         only_if_orphan,
-        also_deleting,
+        [
+            (copy.repo_id, resolve_host_path_reference(copy.cache_path) or copy.cache_path)
+            for copy in delete_with
+        ],
     )
 
 

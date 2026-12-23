@@ -55,6 +55,7 @@ export {
   type CachedDatasetRepo,
   type CachedGgufRepo,
   type CachedInventoryRow,
+  type CachedCopyInfo,
   type CachedModelRepo,
   type DeviceInventoryRows,
   type DeviceInventorySource,
@@ -176,7 +177,7 @@ export {
 export {
   DeleteImpactSummary,
   deleteConfirmGate,
-  deleteListedDependents,
+  listedDependents,
   useDeleteImpact,
 } from "./catalog/delete-impact";
 export { HubOptionMenu, type HubOption } from "./catalog/hub-option-menu";

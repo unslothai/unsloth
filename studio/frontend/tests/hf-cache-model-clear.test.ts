@@ -48,7 +48,7 @@ function drive(
         deleteConfirmGate: (impact: { blocked_by: string[] }) => ({
           blocked: impact.blocked_by.length > 0,
         }),
-        deleteListedDependents: async () => {},
+        listedDependents: () => [],
         useDeleteImpact: (...args: unknown[]) => {
           previews.push(args);
           return { blocked_by: blocked };
@@ -132,6 +132,8 @@ test("two copies of one repo retain their exact path in preview and deletion", a
       undefined,
       "test-hf-token",
       "D:/previous/hub/models--Org--Model",
+      false,
+      [],
     ],
   ]);
   assert.deepEqual(current.calls, []);
@@ -228,6 +230,23 @@ test("successful model Clear uses the Hub API's normal inventory refresh and lif
         bumpGgufVariantsCacheVersion: () => events.push("variants"),
       },
     },
+  );
+  await hub.deleteCachedModel("Org/Base", undefined, null, "/hub/base", false, [
+    { repo_id: "Org/A", size_bytes: 1, cache_ref: "ref-1", cache_path: null },
+    { repo_id: "Org/B", size_bytes: 1, cache_path: "/hub/b" },
+  ]);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(JSON.parse(String(requests.pop()?.init?.body)), {
+    repo_id: "Org/Base",
+    cache_path: "/hub/base",
+    delete_with: [
+      { repo_id: "Org/A", cache_path: "ref-1" },
+      { repo_id: "Org/B", cache_path: "/hub/b" },
+    ],
+  });
+  assert.deepEqual(
+    events.splice(0).filter((event) => event.startsWith("deleted:")),
+    ["deleted:Org/A", "deleted:Org/B", "deleted:Org/Base"],
   );
   const run = drive({ remove: hub.deleteCachedModel });
   run.render().open();

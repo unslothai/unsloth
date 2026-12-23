@@ -694,35 +694,6 @@ def test_delete_with_lists_only_installed_copies(monkeypatch):
     assert impact["blocked_by"] == [] and impact["delete_with"] == []
 
 
-@pytest.mark.parametrize("busy", ["loaded", "downloading"])
-def test_a_busy_model_in_the_set_refuses_the_first_delete(monkeypatch, busy):
-    """Checked before anything is unlinked, or the models ahead of it are lost for nothing."""
-    _install(monkeypatch, _gguf_repo(("Q4_K_M", Q4_K_M_BYTES)), _base_repo())
-    removed = []
-    monkeypatch.setattr(
-        deletion, "_delete_cached_model_blocking", lambda repo_id, *a, **k: removed.append(repo_id)
-    )
-    if busy == "loaded":
-        monkeypatch.setattr(
-            deletion, "_llama_cpp_blocks_delete", lambda repo_id, _variant: repo_id == BASE_REPO
-        )
-    else:
-        registry = deletion.downloads.registry
-        begin = registry.begin_delete
-        monkeypatch.setattr(
-            registry,
-            "begin_delete",
-            lambda key, variant = None: key.lower() != BASE_REPO.lower() and begin(key, variant),
-        )
-    with pytest.raises(HTTPException) as excinfo:
-        asyncio.run(
-            deletion.delete_cached_model_response(GGUF_REPO, also_deleting = {BASE_REPO: None})
-        )
-    assert excinfo.value.status_code == 400
-    assert removed == []
-    assert not deletion.downloads.registry._deleting
-
-
 @pytest.mark.parametrize("other_id", [BASE_REPO, "unsloth/FLUX.2-klein-4B"])
 def test_a_duplicate_base_copy_never_offers_to_delete_its_models(monkeypatch, other_id):
     other = _repo(other_id, [("vae/diffusion_pytorch_model.safetensors", 5)], cache = "/old")
@@ -730,41 +701,6 @@ def test_a_duplicate_base_copy_never_offers_to_delete_its_models(monkeypatch, ot
     impact = asyncio.run(companion_cleanup.delete_impact_response(BASE_REPO))
     assert impact["blocked_by"] == [GGUF_REPO]
     assert impact["delete_with"] == []
-
-
-def test_only_the_quant_being_deleted_has_to_be_free(monkeypatch):
-    """Another quant of the same repo stays, so it may be loaded or downloading."""
-    _install(
-        monkeypatch, _gguf_repo(("Q4_K_M", Q4_K_M_BYTES), ("Q8_0", 4_000_000_000)), _base_repo()
-    )
-    asked = []
-    monkeypatch.setattr(
-        deletion,
-        "_llama_cpp_blocks_delete",
-        lambda repo_id, variant: asked.append((repo_id, variant))
-        or (repo_id, variant) == (GGUF_REPO, None),
-    )
-    monkeypatch.setattr(
-        deletion, "_delete_cached_model_blocking", lambda *a, **k: {"status": "deleted"}
-    )
-    asyncio.run(
-        deletion.delete_cached_model_response(BASE_REPO, also_deleting = {GGUF_REPO: "Q4_K_M"})
-    )
-    assert (GGUF_REPO, "Q4_K_M") in asked
-
-
-def test_a_busy_artifact_mirror_in_the_set_refuses_the_first_delete(monkeypatch):
-    mirror = "unsloth/Z-Image-GGUF"
-    _install(monkeypatch, _repo(mirror, [("model_index.json", 460)]))
-    monkeypatch.setattr(
-        deletion, "_llama_cpp_blocks_delete", lambda repo_id, _variant: repo_id == mirror
-    )
-    with pytest.raises(HTTPException, match = "Unload the model"):
-        asyncio.run(
-            deletion.delete_cached_model_response(
-                "some-owner/z-image-gguf", also_deleting = {"Tongyi-MAI/Z-Image": None}
-            )
-        )
 
 
 def test_a_base_stored_as_its_artifact_mirror_does_not_block_itself(monkeypatch):
@@ -1777,6 +1713,184 @@ def _flux3_snapshot(
         if not any(name == part or name.startswith(f"{part}/") for part in missing)
     }
     return _hf_snapshot(cache, repo_id, files, revision)
+
+
+PREQUANT_REPO = "unsloth/Qwen-Image-2.1-FP8"
+QWEN_BASE = "unsloth/Qwen-Image-2.1"
+
+
+@pytest.fixture
+def pair_cache(monkeypatch, tmp_path):
+    """Two repos on disk that each need the other: the page's old deadlock."""
+    from hub.utils import hf_cache_state, inventory_scan
+    from utils import hf_cache_settings
+
+    cache = tmp_path / "active"
+    paths = hf_cache_settings.HuggingFaceCachePaths(tmp_path, cache, tmp_path / "xet", "studio")
+    monkeypatch.setattr(hf_cache_settings, "get_hf_cache_paths", lambda: paths)
+    monkeypatch.setattr(inventory_scan, "hf_cache_roots", lambda *_: [cache])
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *_: [cache])
+    monkeypatch.setattr(
+        cache_inventory, "all_hf_cache_scans", inventory_scan._compute_all_hf_cache_scans
+    )
+    _hf_snapshot(
+        cache,
+        PREQUANT_REPO,
+        {"my-own.safetensors": "own", "Qwen-Image-2.1-text_encoder-FP8.safetensors": "te"},
+    )
+    _hf_snapshot(
+        cache,
+        QWEN_BASE,
+        {"model_index.json": "{}", "transformer/diffusion_pytorch_model.safetensors": "dit"},
+    )
+    return cache
+
+
+def _cached(cache) -> set[str]:
+    return {path.name for path in cache.glob("models--*")}
+
+
+def _group_delete(
+    repo_id,
+    delete_with = None,
+    **kwargs,
+):
+    if delete_with is None:
+        impact = asyncio.run(companion_cleanup.delete_impact_response(repo_id))
+        delete_with = [(row["repo_id"], row["cache_path"]) for row in impact["delete_with"]]
+    return asyncio.run(
+        deletion.delete_cached_model_response(repo_id, delete_with = delete_with, **kwargs)
+    )
+
+
+@pytest.mark.parametrize("target", [PREQUANT_REPO, QWEN_BASE])
+def test_a_confirmed_pair_is_deleted_by_one_request(pair_cache, target):
+    before = _cached(pair_cache)
+    with pytest.raises(HTTPException, match = "Delete those models first"):
+        _group_delete(target, [])
+    assert _cached(pair_cache) == before
+    assert _group_delete(target)["repo_id"] == target
+    assert _cached(pair_cache) == set()
+    assert not deletion.downloads.registry._deleting
+
+
+@pytest.mark.parametrize("named", ["unrelated", "other copy"])
+def test_a_client_cannot_lift_the_guard_with_names_the_server_did_not_list(pair_cache, named):
+    _hf_snapshot(pair_cache, "someone/chat", {"model.safetensors": "x"})
+    before = _cached(pair_cache)
+    copy = (
+        ("someone/chat", str(pair_cache / "models--someone--chat"))
+        if named == "unrelated"
+        else (PREQUANT_REPO, "/elsewhere/models--unsloth--Qwen-Image-2.1-FP8")
+    )
+    with pytest.raises(HTTPException) as excinfo:
+        _group_delete(QWEN_BASE, [copy])
+    assert excinfo.value.status_code == 409
+    assert _cached(pair_cache) == before
+
+
+def test_an_unrelated_name_beside_the_listed_one_is_left_alone(pair_cache):
+    _hf_snapshot(pair_cache, "someone/chat", {"model.safetensors": "x"})
+    _group_delete(
+        QWEN_BASE,
+        [
+            (PREQUANT_REPO, str(pair_cache / f"models--{PREQUANT_REPO.replace('/', '--')}")),
+            ("someone/chat", str(pair_cache / "models--someone--chat")),
+        ],
+    )
+    assert _cached(pair_cache) == {"models--someone--chat"}
+
+
+@pytest.mark.parametrize("target", [PREQUANT_REPO, QWEN_BASE])
+@pytest.mark.parametrize("busy", ["loaded", "downloading", "read-only"])
+def test_a_group_with_a_busy_member_deletes_nothing(monkeypatch, pair_cache, busy, target):
+    before = _cached(pair_cache)
+    if busy == "loaded":
+        monkeypatch.setattr(
+            deletion, "_llama_cpp_blocks_delete", lambda repo_id, _variant: repo_id == QWEN_BASE
+        )
+    elif busy == "downloading":
+        registry = deletion.downloads.registry
+        begin = registry.begin_delete
+        monkeypatch.setattr(
+            registry,
+            "begin_delete",
+            lambda key, variant = None: key != QWEN_BASE and begin(key, variant),
+        )
+    else:
+        access = deletion.os.access
+        monkeypatch.setattr(
+            deletion.os,
+            "access",
+            lambda path, mode: not str(path).endswith("Qwen-Image-2.1") and access(path, mode),
+        )
+    with pytest.raises(HTTPException) as excinfo:
+        _group_delete(target)
+    assert excinfo.value.status_code in (400, 409)
+    assert _cached(pair_cache) == before
+    assert not deletion.downloads.registry._deleting
+
+
+def test_the_whole_group_stays_reserved_until_the_last_delete(monkeypatch, pair_cache):
+    registry = deletion.downloads.registry
+    delete, held = deletion._delete_cached_model_blocking, []
+
+    def spy(repo_id, *args, **kwargs):
+        held.append((repo_id, set(registry._deleting)))
+        assert not registry.claim_repository_owner(PREQUANT_REPO, object())[0]
+        return delete(repo_id, *args, **kwargs)
+
+    monkeypatch.setattr(deletion, "_delete_cached_model_blocking", spy)
+    _group_delete(QWEN_BASE)
+    both = {PREQUANT_REPO.lower(), QWEN_BASE.lower()}
+    assert held == [(PREQUANT_REPO, both), (QWEN_BASE, both)]
+
+
+@pytest.mark.parametrize("event", ["failure", "load", "download"])
+def test_a_base_survives_whatever_happens_between_two_deletes(monkeypatch, pair_cache, event):
+    """The dependents go first, so a group that stops midway never strands an installed model."""
+    delete = deletion._delete_cached_model_blocking
+    after = []
+
+    def interrupted(repo_id, *args, **kwargs):
+        if event == "failure":
+            raise HTTPException(status_code = 500, detail = "disk error")
+        result = delete(repo_id, *args, **kwargs)
+        after.append(repo_id)
+        if event == "download" and len(after) == 1:
+            _hf_snapshot(
+                pair_cache, "unsloth/Qwen-Image-2.1-GGUF", {"qwen-image-2.1-Q4_K_M.gguf": "g"}
+            )
+        return result
+
+    monkeypatch.setattr(deletion, "_delete_cached_model_blocking", interrupted)
+    if event == "load":
+        monkeypatch.setattr(
+            deletion,
+            "_llama_cpp_blocks_delete",
+            lambda repo_id, _v: bool(after) and repo_id == QWEN_BASE,
+        )
+    with pytest.raises(HTTPException):
+        _group_delete(QWEN_BASE)
+    assert "models--unsloth--Qwen-Image-2.1" in _cached(pair_cache)
+    assert not deletion.downloads.registry._deleting
+
+
+def test_a_dependent_that_appears_before_the_reservation_refuses_the_group(monkeypatch, pair_cache):
+    registry, begin = deletion.downloads.registry, deletion.downloads.registry.begin_delete
+
+    def install_then_reserve(key, variant = None):
+        if len(_cached(pair_cache)) == 2:
+            _hf_snapshot(
+                pair_cache, "unsloth/Qwen-Image-2.1-GGUF", {"qwen-image-2.1-Q4_K_M.gguf": "g"}
+            )
+        return begin(key, variant)
+
+    monkeypatch.setattr(registry, "begin_delete", install_then_reserve)
+    with pytest.raises(HTTPException) as excinfo:
+        _group_delete(QWEN_BASE)
+    assert excinfo.value.status_code == 409
+    assert len(_cached(pair_cache)) == 3
 
 
 @pytest.fixture

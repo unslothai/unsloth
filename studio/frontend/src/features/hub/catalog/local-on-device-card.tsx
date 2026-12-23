@@ -64,7 +64,7 @@ import { useHfTokenStore } from "../stores/hf-token-store";
 import {
   DeleteImpactSummary,
   deleteConfirmGate,
-  deleteListedDependents,
+  listedDependents,
   useDeleteImpact,
 } from "./delete-impact";
 import { DotTag } from "./dot-tag";
@@ -314,9 +314,15 @@ export function LocalOnDeviceCard({
         return;
       }
       if (!repoId) return;
-      await deleteListedDependents(deleteImpact);
       // Pass the cache snapshot path so delete targets this card's cache, not the active one.
-      await deleteCachedModel(repoId, undefined, hfToken || undefined, path);
+      await deleteCachedModel(
+        repoId,
+        undefined,
+        hfToken || undefined,
+        path,
+        false,
+        listedDependents(deleteImpact),
+      );
     },
     resourceName: "model",
     successMessage: () => `Deleted ${isCacheRow ? repoId : displayName}`,

@@ -45,7 +45,7 @@ import { useCardDelete } from "./use-card-delete";
 import {
   DeleteImpactSummary,
   deleteConfirmGate,
-  deleteListedDependents,
+  listedDependents,
   useDeleteImpact,
 } from "./delete-impact";
 import {
@@ -178,10 +178,15 @@ export function SafetensorsDownloadCard({
     repoId ?? "",
   );
   const { deleting, runDelete } = useCardDelete({
-    action: async () => {
-      await deleteListedDependents(deleteImpact);
-      await deleteCachedModel(repoId, undefined, hfToken || undefined, cachePath ?? undefined);
-    },
+    action: () =>
+      deleteCachedModel(
+        repoId,
+        undefined,
+        hfToken || undefined,
+        cachePath ?? undefined,
+        false,
+        listedDependents(deleteImpact),
+      ),
     resourceName: "model",
     successMessage: () => `Deleted ${repoId}`,
     onSuccess: () => {

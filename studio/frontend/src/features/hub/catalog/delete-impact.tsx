@@ -5,7 +5,7 @@ import "@/i18n/en/surfaces";
 import { useEffect, useState } from "react";
 import { formatBytes } from "@/features/hub/lib/format";
 import { translate, useT } from "@/i18n";
-import { deleteCachedModel, fetchDeleteImpact, type DeleteImpact } from "../inventory";
+import { type CachedCopyInfo, type DeleteImpact, fetchDeleteImpact } from "../inventory";
 import { useHfTokenStore } from "../stores/hf-token-store";
 
 /** preview reclaimed and shared companion bytes; return `null` so confirmation stays available. */
@@ -50,7 +50,8 @@ function joinNames(names: string[]): string {
   });
 }
 
-function copiesToDeleteFirst(impact: DeleteImpact | null) {
+/** The copies the dialog listed, which the confirmed delete must name. */
+export function listedDependents(impact: DeleteImpact | null): CachedCopyInfo[] {
   return impact?.blocked_by.length ? (impact.delete_with ?? []) : [];
 }
 
@@ -59,7 +60,7 @@ export function deleteConfirmGate(impact: DeleteImpact | null): {
   blocked: boolean;
   confirmLabel?: string;
 } {
-  const others = new Set(copiesToDeleteFirst(impact).map((copy) => copy.repo_id)).size;
+  const others = new Set(listedDependents(impact).map((copy) => copy.repo_id)).size;
   if (others === 0) return { blocked: (impact?.blocked_by.length ?? 0) > 0 };
   return {
     blocked: false,
@@ -70,24 +71,11 @@ export function deleteConfirmGate(impact: DeleteImpact | null): {
   };
 }
 
-/** Delete the models the dialog listed, so the caller's own delete is no longer refused. */
-export async function deleteListedDependents(impact: DeleteImpact | null): Promise<void> {
-  const copies = copiesToDeleteFirst(impact);
-  if (!impact || copies.length === 0) return;
-  const together: Record<string, string | null> = { [impact.repo_id]: impact.variant ?? null };
-  for (const copy of copies) together[copy.repo_id] = null;
-  const hfToken = useHfTokenStore.getState().token || undefined;
-  for (const copy of copies) {
-    const path = copy.cache_ref ?? copy.cache_path;
-    await deleteCachedModel(copy.repo_id, undefined, hfToken, path, false, together);
-  }
-}
-
 /** report reclaimed and retained bytes, but render nothing when the preview is unavailable. */
 export function DeleteImpactSummary({ impact }: { impact: DeleteImpact | null }) {
   const t = useT();
   if (!impact) return null;
-  const together = copiesToDeleteFirst(impact);
+  const together = listedDependents(impact);
   if (together.length > 0) {
     const total = together.reduce((sum, copy) => sum + copy.size_bytes, impact.reclaimed_bytes);
     return (

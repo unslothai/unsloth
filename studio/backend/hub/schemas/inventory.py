@@ -517,6 +517,12 @@ class CachedCopyInfo(BaseModel):
     cache_ref: Optional[str] = None
 
 
+class ConfirmedCopy(BaseModel):
+    repo_id: str
+    # A path or its ``cache_ref``.
+    cache_path: Optional[str] = None
+
+
 class DeleteImpactResponse(BaseModel):
     """What a pending delete would actually do, so the confirm dialog can say it."""
 
@@ -543,7 +549,7 @@ class DeleteImpactResponse(BaseModel):
     )
     delete_with: List[CachedCopyInfo] = Field(
         default_factory = list,
-        description = "Installed copies to delete first, in order, to lift ``blocked_by``",
+        description = "Installed copies that must go with this one, in the order the server deletes them",
     )
 
 

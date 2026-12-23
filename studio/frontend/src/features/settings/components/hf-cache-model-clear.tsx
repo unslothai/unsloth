@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import {
   DeleteImpactSummary,
   deleteConfirmGate,
-  deleteListedDependents,
+  listedDependents,
   useDeleteImpact,
 } from "@/features/hub/catalog/delete-impact";
 import { DeleteConfirmDialog } from "@/features/hub/catalog/download-card";
@@ -35,12 +35,13 @@ export function HfCacheModelClear({
     if (deleting || disabled || gate.blocked) return;
     setDeleting(true);
     try {
-      if (impact?.blocked_by.length) await deleteListedDependents(impact);
       await deleteCachedModel(
         repoId,
         undefined,
         hfToken || undefined,
         cachePath,
+        false,
+        listedDependents(impact),
       );
       setOpen(false);
     } catch (error) {

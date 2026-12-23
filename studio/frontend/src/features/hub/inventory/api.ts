@@ -405,7 +405,7 @@ export interface DeleteImpact {
   retained_companions: CompanionAssetInfo[];
   freeable_companions: CompanionAssetInfo[];
   blocked_by: string[];
-  /** Installed copies to delete first, in order, to lift `blocked_by`. */
+  /** Installed copies that must go with this one, in the order the server deletes them. */
   delete_with?: CachedCopyInfo[];
 }
 
@@ -450,7 +450,7 @@ export async function deleteCachedModel(
   hfToken?: string | null,
   cachePath?: string | null,
   onlyIfOrphan?: boolean,
-  alsoDeleting?: Record<string, string | null>,
+  together: CachedCopyInfo[] = [],
 ): Promise<void> {
   const payload: Record<string, unknown> = { repo_id: repoId };
   if (variant) {
@@ -463,8 +463,11 @@ export async function deleteCachedModel(
   if (onlyIfOrphan) {
     payload.only_if_orphan = true;
   }
-  if (alsoDeleting) {
-    payload.also_deleting = alsoDeleting;
+  if (together.length > 0) {
+    payload.delete_with = together.map((copy) => ({
+      repo_id: copy.repo_id,
+      cache_path: copy.cache_ref ?? copy.cache_path,
+    }));
   }
   const response = await authFetch("/api/hub/delete-cached", {
     method: "DELETE",
@@ -474,10 +477,19 @@ export async function deleteCachedModel(
   try {
     await throwIfNotOk(response);
     discardDeletedModelInventoryHints(repoId, variant);
+    for (const copy of together) {
+      discardDeletedModelInventoryHints(copy.repo_id);
+      notifyModelDeleted(copy.repo_id);
+    }
     bumpInventoryVersion();
     notifyModelDeleted(repoId);
+  } catch (error) {
+    // A group delete that stops midway has already removed some copies.
+    if (together.length > 0) bumpInventoryVersion();
+    throw error;
   } finally {
     invalidateGgufVariantsCache(repoId);
+    for (const copy of together) invalidateGgufVariantsCache(copy.repo_id);
   }
 }
 
