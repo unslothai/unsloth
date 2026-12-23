@@ -133,7 +133,8 @@ def is_host_memory_error(exc: BaseException) -> bool:
         if isinstance(cur, OSError) and cur.errno == errno.ENOMEM:
             return True
         text = str(cur).lower()
-        if any(
+        # An ImportError "cannot allocate memory in static TLS block" is the loader, not RAM.
+        if not isinstance(cur, ImportError) and any(
             mark in text
             for mark in (
                 "os error 1455",

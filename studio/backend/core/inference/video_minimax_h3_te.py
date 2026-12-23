@@ -484,7 +484,7 @@ class H3HostMemoryError(RuntimeError):
 def h3_host_memory_error(part: str, dense_gb: float, exc: BaseException) -> H3HostMemoryError:
     from utils.native_path_leases import redact_native_paths
     return H3HostMemoryError(
-        f"MiniMax-H3 was not loaded: system memory (RAM plus page file) ran out while reading the int8 {part} "
+        f"MiniMax-H3 was not loaded: system memory (RAM plus page file) ran out while reading the quantized {part} "
         f"({redact_native_paths(str(exc)) or type(exc).__name__}). The 16-bit {part} ({dense_gb:.0f} GB) needs even "
         "more memory, so it was not downloaded. Close other programs or, on Windows, enlarge the page file, then "
         "load the model again."

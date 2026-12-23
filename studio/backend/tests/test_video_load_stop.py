@@ -332,6 +332,7 @@ def test_a_stop_ends_the_block_by_block_placement(monkeypatch):
         (RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB"), False),
         (ValueError("decoder projection(s) are not quantized in this artifact"), False),
         (OSError(2, "No such file or directory"), False),
+        (ImportError("libgomp.so.1: cannot allocate memory in static TLS block"), False),
     ],
 )
 def test_host_memory_errors_are_told_from_the_rest(exc, short):
@@ -359,6 +360,37 @@ def test_the_int8_text_encoder_out_of_memory_never_falls_back_to_bf16(monkeypatc
         _te(monkeypatch, RuntimeError(PAGEFILE))
     text = str(caught.value)
     assert "os error 1455" in text and "was not downloaded" in text and "67 GB" in text
+
+
+@pytest.mark.parametrize("damage", ["length", "header", "cut", "empty"])
+@pytest.mark.parametrize("from_file", [False, True])
+def test_a_damaged_file_is_not_a_memory_error(tmp_path, damage, from_file):
+    import json
+    import struct
+
+    from core.inference.diffusion_batched import is_host_memory_error
+    from core.inference.diffusion_comfy_quant import _read_header
+    from core.inference.video_minimax_h3_te_file import UnmappedSafetensors
+
+    header = json.dumps({"x": {"dtype": "I8", "shape": [1 << 40], "data_offsets": [0, 1 << 40]}})
+    body = {
+        "length": struct.pack("<Q", 1 << 62) + b"{}",
+        "header": struct.pack("<Q", 64) + b"\xff" * 64,
+        "cut": struct.pack("<Q", len(header)) + header.encode() + b"\0" * 16,
+        "empty": b"",
+    }[damage]
+    path = tmp_path / "x.safetensors"
+    path.write_bytes(body)
+    with pytest.raises(Exception) as caught:
+        if from_file:
+            with UnmappedSafetensors(str(path)) as handle:
+                handle.get_tensor("x")
+        else:
+            _read_header(str(path))
+            safetensors = pytest.importorskip("safetensors")
+            with safetensors.safe_open(str(path), framework = "np") as handle:
+                handle.get_tensor("x")
+    assert not is_host_memory_error(caught.value)
 
 
 def test_another_text_encoder_fault_still_falls_back(monkeypatch):
