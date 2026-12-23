@@ -774,7 +774,7 @@ _CP_TP = {
     "pp": (1,),
     "attention": ("sdpa", "eager"),
     "memory": _WITH_UNSLOTH_GC,
-    # CUDA trains these families through Unsloth's fast attention and fused loss (_CP_TP_CUDA), gloo CPU ranks do not.
+    # True / fused_ce: the fast attention and loss of CUDA (_CP_TP_CUDA).
     "kernels": (False, True),
     "loss": ("standard", "fused_ce"),
     "vllm": (False,),
@@ -783,6 +783,7 @@ _CP_TP = {
 }
 _PARITY = _GLOO + "test_cp_x_tp_from_unsloth_parallel_matches_one_process"
 _CP_TP_CUDA = "tests/test_cp_tp_cuda.py::test_cp_x_tp_fast_model_matches_one_gpu"
+_CP_TP_4BIT = {**_CP_TP, "mode": ("qlora",), "fsdp2": (False,), "dp": (1,), "tp": (2,), "cp": (2,)}
 _CP_DP = {k: v for k, v in _CP_TP.items() if k != "block_swap"}
 _CP_DP.update(family = ("llama",), kernels = (False,), loss = ("standard",), tp = (1,), moe = (False,))
 _FSDP2_CP = _GLOO + "test_cp_with_native_fsdp2_matches_one_process"
@@ -939,16 +940,15 @@ CELLS = (
         min_torch = BLOCK_COMPILE_TORCH,
     ),
     Cell(
-        "cp x tp, 4-bit",
-        {
-            **_CP_TP,
-            "mode": ("qlora",),
-            "fsdp2": (False,),
-            "compile": ("eager", "block"),
-            "dp": (1,),
-            "tp": (2,),
-            "cp": (2,),
-        },
+        "cp x tp, 4-bit, eager",
+        {**_CP_TP_4BIT, "compile": ("eager",)},
+        parity = _CP_TP_CUDA + "[cp2_tp2_4bit_eager]",
+        engagement = _CP_TP_CUDA + "[cp2_tp2_4bit_eager] (Linear4bit layers, tokens per rank)",
+        compile = "eager: no compiled region",
+    ),
+    Cell(
+        "cp x tp, 4-bit, Unsloth block compile",
+        {**_CP_TP_4BIT, "compile": ("block",)},
         parity = _CP_TP_CUDA + "[cp2_tp2_4bit]",
         engagement = _CP_TP_CUDA + "[cp2_tp2_4bit] (Linear4bit layers, tokens per rank)",
         compile = _CP_TP_CUDA + "[cp2_tp2_4bit] (block compile on)",

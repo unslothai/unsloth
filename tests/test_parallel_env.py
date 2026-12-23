@@ -813,9 +813,11 @@ def test_every_cell_carries_three_kinds_of_evidence_that_exist():
             if ref.startswith("eager:"):
                 assert cell.match["compile"] == ("eager",), cell.name
                 continue
-            path, name = re.match(r"(tests/[\w.]+\.py)::(\w+)", ref).groups()
-            with open(os.path.join(os.path.dirname(here), path), encoding = "utf-8") as f:
-                assert f"def {name}(" in f.read(), ref
+            tests = re.findall(r"(tests/[\w.]+\.py)::(\w+)", ref)
+            assert tests and ref.startswith("tests/"), ref
+            for path, name in tests:
+                with open(os.path.join(os.path.dirname(here), path), encoding = "utf-8") as f:
+                    assert f"def {name}(" in f.read(), ref
     assert caps.markdown_table("cells").count("\n") == len(caps.CELLS) + 1
 
 
@@ -825,7 +827,7 @@ def test_every_cell_carries_three_kinds_of_evidence_that_exist():
         # unsloth_offload (Unsloth's checkpoint) is measured in the cp x tp cells; the legacy shim is not.
         (dict(memory = "unsloth_gc"), "memory='unsloth_gc'"),
         (dict(mode = "qlora", dp = 2), "mode='qlora'"),
-        (dict(loss = "chunked"), "loss='chunked'"),
+        (dict(loss = "chunked_ce"), "loss='chunked_ce'"),
         (dict(family = "mistral"), "family='mistral'"),
         (dict(dp = 4), "dp=4"),
     ],
@@ -849,7 +851,7 @@ def test_supported_cells_and_legacy_layouts(clean_env):
         _q(tp = 2, cp = 2, cp_backend = "ulysses"),
         _q(tp = 2, cp = 2, dp = 2, cp_backend = "ulysses", memory = "gc"),
         _q(tp = 2, cp = 2, dp = 2, fsdp2 = True, cp_backend = "ulysses", compile = "block"),
-        # What FastLanguageModel gives Llama and Qwen3 on CUDA (tests/test_cp_tp_cuda.py).
+        # FastLanguageModel on CUDA.
         *(
             _q(
                 tp = 2,
@@ -876,6 +878,16 @@ def test_supported_cells_and_legacy_layouts(clean_env):
     with pytest.raises(NotImplementedError, match = "composition"):
         caps.check(legacy)
     caps.check(legacy, cells = False)  # the layout-only check at from_pretrained
+
+
+@pytest.mark.parametrize("mode", ["lora", "qlora"])
+def test_cp_x_tp_on_older_torch_runs_eager_as_its_refusal_says(mode):
+    from unsloth import parallel_capabilities as caps
+
+    query = _q(tp = 2, cp = 2, cp_backend = "ulysses", mode = mode, compile = "block", torch = (2, 12))
+    status, why = caps.cell_status(query)
+    assert status == "unverified" and "UNSLOTH_BLOCK_COMPILE_LEGACY=0 at load runs it eager" in why
+    assert caps.cell_status(dataclasses.replace(query, compile = "eager"))[0] == "supported"
 
 
 @pytest.mark.parametrize(

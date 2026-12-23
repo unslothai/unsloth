@@ -316,7 +316,9 @@ def spread(checkpoints, one_gpu, tmp_path_factory):
         (4, "tp=2,cp=2", "float32", {}),
         (4, "tp=2,cp=2", "bfloat16", {}),
         (4, "tp=2,cp=2", "float32", {"UNSLOTH_COMPILE_DISABLE": "1"}),
+        (4, "tp=2,cp=2", "float32", {"UNSLOTH_RETURN_LOGITS": "1"}),
         (4, "tp=2,cp=2", "float32", {"CP_TP_4BIT": "1"}),
+        (4, "tp=2,cp=2", "float32", {"CP_TP_4BIT": "1", "UNSLOTH_COMPILE_DISABLE": "1"}),
         (8, "dp=2,tp=2,cp=2", "float32", {}),
         (8, "dp=2,tp=2,cp=2,fsdp=1", "float32", {}),
     ],
@@ -324,7 +326,9 @@ def spread(checkpoints, one_gpu, tmp_path_factory):
         "cp2_tp2",
         "cp2_tp2_bf16",
         "cp2_tp2_eager",
+        "cp2_tp2_logits",
         "cp2_tp2_4bit",
+        "cp2_tp2_4bit_eager",
         "dp2_cp2_tp2",
         "fsdp2_cp2_tp2",
     ],
@@ -333,8 +337,8 @@ def spread(checkpoints, one_gpu, tmp_path_factory):
 def test_cp_x_tp_fast_model_matches_one_gpu(
     checkpoints, one_gpu, spread, tmp_path, arch, world, flag, dtype, env
 ):
-    if dtype == "bfloat16" and not torch.cuda.is_bf16_supported():
-        pytest.skip("this GPU has no bf16")
+    if dtype == "bfloat16" and not torch.cuda.is_bf16_supported(including_emulation = False):
+        pytest.skip(reason = "this GPU computes no bf16 (before Ampere)")
     out = tmp_path / "out"
     # torch crashes (SIGSEGV) gathering a CUDA DTensor over gloo: training is compared then, saving is not.
     saves = "fsdp" not in flag or torch.cuda.device_count() >= world
@@ -345,7 +349,8 @@ def test_cp_x_tp_fast_model_matches_one_gpu(
     want, want_dir = one_gpu(arch, dtype, 2 * world // 4, four_bit)
     for rank, got in enumerate(ranks):
         # The fast paths this cell is about really ran, and each rank read its half of the row.
-        assert got["query"]["kernels"] and got["query"]["loss"] == "fused_ce", got["query"]
+        loss = "standard" if "UNSLOTH_RETURN_LOGITS" in env else "fused_ce"
+        assert got["query"]["kernels"] and got["query"]["loss"] == loss, got["query"]
         assert (got["query"]["compile"] == "eager") == ("UNSLOTH_COMPILE_DISABLE" in env), got[
             "query"
         ]
