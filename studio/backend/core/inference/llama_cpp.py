@@ -70434,6 +70434,7 @@ _binary_scan.register(
     _QSA_KV_ROWS_RE,
     *_INKLING2_BANDED_POS_RES,
     _MOE_CACHE_PROMPT_REUSE_RE,
+    _MOE_CACHE_BORROW_RE,
     _DFLASH2_TAP_FIX_RE,
     _KV_HOST_FALLBACK_RE,
     _DSV41_BOS_SINK_GUARD_RE,
@@ -70441,6 +70442,7 @@ _binary_scan.register(
     *(
         re.compile(re.escape(name.encode()) + b"\0")
         for name in (
+            _INKLING2_CAUSAL_ENV,
             _INKLING2_CAUSAL_SEQS_ENV,
             _QSA_COMPACT_ALLFIT_ENV,
             _QSA_POOL_RESERVE_UNSHARED_ENV,

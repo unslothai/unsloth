@@ -22,6 +22,8 @@ import _launch_plan_harness as H  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("inkling_one_slot_fit")
+
 SWITCH = "UNSLOTH_INKLING_ONE_SLOT_FIT"
 CAUSAL = "LLAMA_INKLING_BANDED_CAUSAL"
 OFF = {SWITCH: "0"}
