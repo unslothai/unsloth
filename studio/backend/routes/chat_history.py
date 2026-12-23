@@ -360,9 +360,7 @@ class ChatProject(BaseModel):
     instructions: str = ""
     # None inherits account defaults. An empty selection disables MCP servers in this project.
     mcpServerIds: Optional[list[str]] = None
-    # {name: on}. A skill that is not listed follows its global switch.
     skillChoices: SkillChoices = Field(default_factory = dict)
-    # Skills in the working folder's .agents/skills and .claude/skills.
     folderSkills: bool = False
     rootPath: Optional[str] = None
     sandboxPath: Optional[str] = None

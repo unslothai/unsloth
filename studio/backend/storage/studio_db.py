@@ -531,7 +531,6 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN root_path TEXT")
     if "mcp_server_ids" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN mcp_server_ids TEXT")
-    # {name: on}; a skill that is not listed follows its global switch.
     if "skill_choices" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN skill_choices TEXT")
     if "folder_skills" not in chat_project_cols:
@@ -3991,7 +3990,7 @@ def upsert_chat_project(
                 "SELECT 1 FROM chat_projects WHERE id = ?", (project["id"],)
             ).fetchone():
                 raise ProjectWorkingFolderConflictError(
-                    "This project already exists. Change its working folder from Edit project."
+                    "This project already exists. Change its working folder in its Settings tab."
                 )
         conn.execute(
             """

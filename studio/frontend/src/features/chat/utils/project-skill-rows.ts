@@ -7,7 +7,6 @@ export interface ProjectSkillRow {
   name: string;
   description: string;
   fromFolder: boolean;
-  /** Set for this project, rather than following the global switch. */
   chosen: boolean;
   on: boolean;
 }

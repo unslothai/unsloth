@@ -597,8 +597,6 @@ PROJECT_SOURCE = "project"
 
 @dataclass(frozen = True)
 class ProjectSkills:
-    """What one project changes: its own switches, and skills from its folder once the user allowed them."""
-
     choices: tuple[tuple[str, bool], ...] = ()
     folder: Optional[str] = None
 
@@ -617,7 +615,6 @@ def project_skills(project: Optional[dict]) -> Optional[ProjectSkills]:
 
 
 def session_project_skills(session_id: Optional[str]) -> Optional[ProjectSkills]:
-    """Read live, so a change in Edit project applies to the next message."""
     prefix = "project-"
     if not session_id or not session_id.startswith(prefix):
         return None
@@ -658,7 +655,6 @@ def _leaves_folder(path: Path, folder: str) -> bool:
 
 
 def folder_skills(folder: str) -> list[dict]:
-    """What a project folder offers, allowed or not, for the user to look at first."""
     with project_skills_scope(ProjectSkills(folder = folder)), _LOCK:
         return [record for record, _, _ in _discover(None) if record["source"] == PROJECT_SOURCE]
 
@@ -831,7 +827,6 @@ def _discover(home: Optional[Path]) -> list[tuple[dict, Optional[Path], Optional
                 **metadata,
                 "enabled": choices.get(
                     name,
-                    # A folder's skill does not answer to the switch of yours by the same name.
                     True
                     if source == PROJECT_SOURCE
                     else overrides.get(name, _default_enabled(source)),

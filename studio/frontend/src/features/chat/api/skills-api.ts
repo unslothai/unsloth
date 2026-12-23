@@ -144,7 +144,6 @@ export function listSkills(force = false): Promise<readonly SkillRecord[]> {
   return request;
 }
 
-/** What the project's chats see: its own switches applied, its folder's skills added when allowed. */
 export async function fetchProjectSkills(projectId: string): Promise<readonly SkillRecord[]> {
   const response = await authFetch(`/api/skills?project_id=${encodeURIComponent(projectId)}`);
   return parseResponse<SkillRecord[]>(response);

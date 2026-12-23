@@ -36,13 +36,11 @@ async function load(projectId: string): Promise<readonly SkillRecord[]> {
   return skills;
 }
 
-/** After Edit project saves, or the folder changes. */
 export function forgetProjectSkills(projectId: string): void {
   latest.set(projectId, (latest.get(projectId) ?? 0) + 1);
   useProjectSkillsStore.setState(({ [projectId]: _, ...rest }) => rest, true);
 }
 
-/** The skills of the chat on screen: its project's, or the global list. */
 export function useChatSkills(): { skills: readonly SkillRecord[]; loading: boolean; projectId: string | null } {
   const { skills, loading, initialized } = useSkillsCatalog();
   const projectId = useChatRuntimeStore((state) => state.activeProjectId);
@@ -72,7 +70,6 @@ export async function settleChatSkills(projectId: string | null, text: string): 
   ]);
 }
 
-/** In a project chat the switch belongs to the project; elsewhere it is the global one. */
 export async function setChatSkillEnabled(name: string, enabled: boolean, projectId: string | null): Promise<void> {
   if (!projectId) {
     await setSkillEnabled(name, enabled);

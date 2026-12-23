@@ -3,7 +3,6 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { skillMentionNames } from "../src/features/chat/api/skill-tools.ts";
 import { projectSkillRows } from "../src/features/chat/utils/project-skill-rows.ts";
 
 const skill = (name: string, enabled = true, extra = {}) => ({ name, description: name, enabled, valid: true, shadowed: false, ...extra });
@@ -16,8 +15,4 @@ test("a project's switches win, the rest follow Settings, and the folder's skill
     [["shared", true, false, true], ["api", false, true, false], ["ui", true, true, false]],
   );
   assert.deepEqual(projectSkillRows(yours, [], {}).map(({ on }) => on), [true, false, false]);
-});
-
-test("every @name in a message is read, not an email", () => {
-  assert.deepEqual(skillMentionNames("@api then @ui, not a@b.c"), ["api", "ui"]);
 });

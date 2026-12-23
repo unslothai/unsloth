@@ -15,11 +15,7 @@ from routes.chat_history import ChatProjectPatch, patch_project
 from storage import studio_db
 
 
-def _skill(
-    root,
-    name,
-    text = None,
-):
+def _skill(root, name, text = None):  # fmt: skip
     folder = root / "skills" / name
     folder.mkdir(parents = True)
     (folder / "SKILL.md").write_text(
@@ -87,7 +83,6 @@ def test_a_project_has_its_own_switches_and_the_rest_follow_yours(home):
     assert "STEPS OF mobile-ui" in _read("mobile-ui", "mobile")
     assert "is disabled" in _read("backend-api", "mobile")
     assert "is disabled" in _read("mobile-ui", "api")
-    # Added later, so neither project has a switch for it yet.
     _skill(home / "home/.agents", "new")
     inference._invalidate_agent_skills_cache()
     assert _names("mobile") == ["mobile-ui", "new"]

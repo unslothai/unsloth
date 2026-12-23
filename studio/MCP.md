@@ -26,7 +26,7 @@ as **Outside this chat**.
 
 ### Skills in a project
 
-**Edit project → Skills** switches skills on or off for that project's chats only. A skill you
+A project's **Settings** tab switches skills on or off for that project's chats only. A skill you
 leave alone follows its switch in Settings, including one you add later, and **Use default** puts
 it back. A skill that is off in Settings can be on in one project. In a project chat, the skill
 ticks in the composer change the project, not Settings.

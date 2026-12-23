@@ -174,9 +174,7 @@ class FolderSkills(BaseModel):
 def get_project_folder_skills(
     project_id: str, current_subject: str = Depends(get_current_subject)
 ) -> dict[str, Any]:
-    """The skills in a project's own folder, so the user can look before allowing them."""
     from storage.studio_db import available_project_working_folder
-
     folder = available_project_working_folder(_project(project_id))
     try:
         return {"folder": folder, "skills": folder_skills(folder) if folder else []}
