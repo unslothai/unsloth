@@ -9289,7 +9289,9 @@ _DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
 _DFLASH_NGRAM_CHAIN_ENV = "UNSLOTH_DFLASH_NGRAM_CHAIN"
 _DFLASH_NGRAM_CHAIN_DEFAULT_ARCHS = frozenset({"muse-glimmer"})
-_DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS = frozenset({"cuda", "rocm", "apu", "amd-vulkan", "metal"})
+_DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS = frozenset(
+    {"cuda", "unified", "rocm", "apu", "amd-vulkan", "metal"}
+)
 _DFLASH_NGRAM_CHAIN_MAX_CTX_CUT = 0.08
 # Muse's chain cost steps with context (RTX 5090, 4 slots, -ub 512, f16 KV): 271.57 MiB at 180224-195072, 71.17 at
 # 200192-232192, 0 at 568576-587776. The flat 64-row price is 217 MiB; contexts between the ranges take the largest.
@@ -9355,9 +9357,15 @@ _AUTO_DFLASH_MAX_SPILL_RATIO = 1.25
 _AUTO_DFLASH_ONLY_DRAFTER_DEFAULT = True
 _AUTO_DFLASH_ONLY_DRAFTER_ENV = "UNSLOTH_AUTO_DFLASH_ONLY_DRAFTER"
 _AUTO_DFLASH_ONLY_DRAFTER_ARCHS = frozenset({"muse-glimmer"})
-_AUTO_DFLASH_ONLY_DRAFTER_BACKENDS = frozenset({"cuda", "rocm", "apu", "amd-vulkan", "metal"})
+# "unified": RTX Spark N1X, Windows, against ngram-mod alone: short reply 2.39x, after 16K 1.74x, 8K prompt 0.98x.
+_AUTO_DFLASH_ONLY_DRAFTER_BACKENDS = frozenset(
+    {"cuda", "unified", "rocm", "apu", "amd-vulkan", "metal"}
+)
 # Free VRAM beside the target before Auto fetches the sidecar: 2.5 GiB, so 16 GB cards do not fetch then drop it.
 _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES = 5 << 29
+# An integrated NVIDIA SoC shares its pool with the system. Below this much free (32 GB laptops) the drafter would
+# halve the context and stand ngram-mod down, which nobody measured.
+_AUTO_DFLASH_UNIFIED_MIN_FREE_BYTES = 32 << 30
 # A card the target spills from anyway: DFlash2 behind ngram-mod, though its 2 GB move 7 layers to the CPU.
 # RTX 5070 12 GB: new text 13.8 -> 25.8 tok/s, copied text 1.26x, 8K prompt 0.74x. Held to 8 GB: 2.1x and 1.34x.
 # Ratio = target bytes / free VRAM: 1.30 and 1.94 there. "0" / "off" keeps ngram-mod alone.
@@ -22606,7 +22614,7 @@ class LlamaCppBackend:
             resident = (
                 device * _AUTO_DFLASH_SPILL_MARGIN + _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES
                 <= free_bytes
-            )
+            ) and (kind != "unified" or free_bytes >= _AUTO_DFLASH_UNIFIED_MIN_FREE_BYTES)
             spill_free, host_mib = free_bytes, self._available_system_memory_mib() or 0
             if loaded:
                 # A spilled server's plan fills the card, so free + plan counts the margin twice: a reload
@@ -22648,7 +22656,7 @@ class LlamaCppBackend:
                 if resident
                 else "spills with or without it, DFlash sidecar behind ngram-mod"
                 if spill_chain
-                else "expected to spill, keeping ngram-mod",
+                else "no room to spare, keeping ngram-mod",
             )
             self._dflash_spill_chain_picked = bool(spill_chain)
             return bool(resident or spill_chain)
