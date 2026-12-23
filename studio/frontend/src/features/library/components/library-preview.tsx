@@ -100,7 +100,8 @@ function bodyFor(item: LibraryItem): Body {
 
 function hasSource(item: LibraryItem, body: Body): boolean {
   if (body === "web" || body === "markdown") return true;
-  return body === "document" && sheetDelimiter(ownName(item), item.contentType) !== null;
+  if (body !== "document") return false;
+  return documentKind(ownName(item), item.contentType) === "notebook" || sheetDelimiter(ownName(item), item.contentType) !== null;
 }
 
 function viewFor(item: LibraryItem, showCode: boolean): Body {

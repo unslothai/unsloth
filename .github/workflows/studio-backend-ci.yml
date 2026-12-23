@@ -375,7 +375,8 @@ jobs:
             tests/test_diffusion_lm_studio.py \
             tests/test_drafter_training.py \
             tests/test_training_fp8_lora_gemm_stats.py \
-            tests/test_load_download_repos_mapper.py
+            tests/test_load_download_repos_mapper.py \
+            tests/test_vram_estimation_gpt_oss.py
 
       - name: Studio vs Core parity on tiny models
         # bitsandbytes enables the 4-bit CPU case; torchao uses Studio's installer pin (peft's pin can't load the newest).
