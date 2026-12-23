@@ -13274,6 +13274,86 @@ def _moe_lm_pair_batch_env(
     return {**env, _LM_BATCH_ENV: str(batch)}
 
 
+# 8192-token groups + 192 MiB reserve: 32K prompts 1.44x faster (RTX 5090); 16384 splits for lack of room or costs expert cache.
+_FLASHNEXT_PROMPT_GROUPS_ENV = "UNSLOTH_FLASHNEXT_PROMPT_GROUPS"
+_FLASHNEXT_PROMPT_GROUP_TOKENS = 8192
+_FLASHNEXT_PROMPT_RESERVE_MIB = 192
+_FLASHNEXT_PROMPT_GROUPS_VRAM_MIB = (31744, 33280)
+_LM_RESERVE_ENV = "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB"
+
+
+def _flashnext_prompt_groups_env(
+    env: Mapping[str, str],
+    cmd: Sequence[str],
+    extra_args: Optional[Sequence[str]] = None,
+    *,
+    flashnext: bool,
+    studio_moe_cache: bool,
+    gpu_backend: str,
+    single_gpu: bool,
+    total_mib: Optional[float],
+    available_mib: Optional[int],
+    model_mib: Optional[float],
+    lib_dir: Optional[Path],
+    switch_env: Optional[Mapping[str, str]] = None,
+    platform: Optional[str] = None,
+) -> Optional[dict]:
+    if (
+        not flashnext
+        or not studio_moe_cache
+        or not (platform or sys.platform).startswith("linux")
+        or gpu_backend != "cuda"
+        or not single_gpu
+        or not _FLASHNEXT_PROMPT_GROUPS_VRAM_MIB[0]
+        <= (total_mib or 0)
+        <= _FLASHNEXT_PROMPT_GROUPS_VRAM_MIB[1]
+        or _moe_switch(_FLASHNEXT_PROMPT_GROUPS_ENV, switch_env) == "off"
+        or _moe_switch(_MOE_GROUPS_ENV, switch_env) == "off"
+        or any(
+            k.startswith("LLAMA_MOE_LAYER_MAJOR") and k != "LLAMA_MOE_LAYER_MAJOR_LOG" for k in env
+        )
+        or any(env.get(k) for k in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH"))
+        or _extra_args_set_any_flag(extra_args, (*_BATCH_FLAGS, *_UBATCH_FLAGS))
+        # A drafter takes memory the group needs; only the plan without one was measured.
+        or _extra_args_set_any_flag(cmd, _LOCAL_DRAFT_FLAGS | _HF_DRAFT_FLAGS)
+    ):
+        return None
+    try:
+        moe = _last_flag_value(cmd, frozenset({"--moe-cache-mib"}))
+        n_ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
+        n_ubatch = int(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) or 512)
+        n_batch = int(_last_flag_value(cmd, frozenset(_BATCH_FLAGS)) or _DEFAULT_LLAMA_N_BATCH)
+    except ValueError:
+        return None
+    if (
+        not moe
+        or moe.strip() == "0"
+        or n_ubatch != _LM_WIDE_UBATCH
+        or max(n_batch, n_ubatch) != _LM_WIDE_UBATCH
+        or n_ctx < 2 * _FLASHNEXT_PROMPT_GROUP_TOKENS
+    ):
+        return None
+    # Host cost as in _moe_layer_major_batch_env: f16 mask per extra batch token.
+    extra_mib = (_FLASHNEXT_PROMPT_GROUP_TOKENS - _LM_LIB_DEFAULT_BATCH) * n_ctx * 2 / (1 << 20)
+    if (
+        available_mib is None
+        or model_mib is None
+        or available_mib < model_mib + extra_mib + _LM_GROUP_HOST_SPARE_MIB
+    ):
+        return None
+    if not (
+        _lib_reads_env(lib_dir, _LLAMA_COMMON_LIB_NAMES, _LM_BATCH_ENV)
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LM_UNION_ENV)
+        and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LM_RESERVE_ENV)
+    ):
+        return None
+    return {
+        **env,
+        _LM_BATCH_ENV: str(_FLASHNEXT_PROMPT_GROUP_TOKENS),
+        _LM_RESERVE_ENV: str(_FLASHNEXT_PROMPT_RESERVE_MIB),
+    }
+
+
 def _moe_short_cpu_env(
     env: Mapping[str, str],
     switch_env: Optional[Mapping[str, str]] = None,
@@ -55054,6 +55134,41 @@ class LlamaCppBackend:
                                 _pair_env[_LM_BATCH_ENV],
                                 _LM_PAIR_BATCH_ENV,
                             )
+                        if (
+                            not label
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and not _user_named_batch
+                            and _placed_by_fitter
+                            and _detected_gpus
+                            and (
+                                _fn_env := _flashnext_prompt_groups_env(
+                                    _attempt_env,
+                                    run_cmd,
+                                    extra_args,
+                                    flashnext = getattr(self, "_architecture", None)
+                                    == _MOE_CACHE_ANY_SPILL_ARCH
+                                    and not self._is_qwen4_model(model_path),
+                                    studio_moe_cache = bool(getattr(self, "_moe_cache_flags", None)),
+                                    gpu_backend = self._mtp_draft_gpu_backend(binary),
+                                    single_gpu = _fit_devices == 1 and len(_detected_gpus) == 1,
+                                    total_mib = total_by_idx.get(_detected_gpus[0][0]),
+                                    available_mib = self._available_system_memory_mib(),
+                                    model_mib = _gguf_set_bytes(Path(model_path)) / (1 << 20)
+                                    if model_path
+                                    else None,
+                                    lib_dir = _llama_lib_dir(binary),
+                                )
+                            )
+                            is not None
+                        ):
+                            _attempt_env = _fn_env
+                            logger.info(
+                                "MoE expert cache: Flash-Next prompt groups of up to %s tokens "
+                                "(set %s=0 to keep the library default).",
+                                _fn_env[_LM_BATCH_ENV],
+                                _FLASHNEXT_PROMPT_GROUPS_ENV,
+                            )
                         _pin_gpu_ids = [
                             int(_idx)
                             for _idx in (
@@ -69575,6 +69690,7 @@ _binary_scan.register(
             *(n for e in _QWEN4_SPILL_PREFILL_CLASSES for n in (*e["env"], *e["markers"])),
             *_GEMMA_HIP_AUTO_ENV,
             _LM_UNION_ENV,
+            _LM_RESERVE_ENV,
             _VK_GDN_PENDING_ENV,
         )
     ),
