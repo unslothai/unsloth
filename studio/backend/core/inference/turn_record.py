@@ -205,6 +205,14 @@ def _key(message: dict) -> tuple[str, str]:
     return message.get("tool_call_id"), _text_of(message)[:200]
 
 
+def _headed(quote: str) -> tuple[str, str]:
+    """The heading or table header a quote opens with, and what stands under it."""
+    lead, _, under = quote.partition("\n")
+    if under.strip() and (_HEADING.match(lead) or lead.lstrip().startswith("|")):
+        return lead, under
+    return "", quote
+
+
 def _further(exchange: _Exchange) -> list[tuple[int, str, str]]:
     from core.inference.tools import _PAGE_READ_ON_RE
 
@@ -212,9 +220,7 @@ def _further(exchange: _Exchange) -> list[tuple[int, str, str]]:
     parts = _FURTHER.split(notice.group("matches") or "")[1:] if notice else []
     found = []
     for at, text in zip(parts[::2], parts[1::2]):
-        lead, _, under = text.strip().partition("\n")
-        if not under or not (_HEADING.match(lead) or lead.startswith("|")):
-            lead, under = "", text.strip()
+        lead, under = _headed(text.strip())
         found += [(int(at) + offset, lead, passage) for offset, _, passage in _blocks(under)]
     return found
 
