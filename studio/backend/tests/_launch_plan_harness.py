@@ -402,6 +402,39 @@ PROFILES["spark_win_mmap_off"] = {
     **PROFILES["spark_win"],
     "env": {"UNSLOTH_WINDOWS_IGPU_SPILL_MMAP": "0"},
 }
+# A build whose fitter sizes a DFlash sidecar itself, so a card Muse Glimmer spills from drafts with it.
+_FIT_DRAFT = {"fit_draft_lib": True}
+PROFILES["fit_draft"] = _FIT_DRAFT
+PROFILES["fit_draft_off"] = {**_FIT_DRAFT, "env": {"UNSLOTH_DFLASH_SPILL_CHAIN": "0"}}
+PROFILES["fit_draft_nochain"] = {**_FIT_DRAFT, "env": {"UNSLOTH_DFLASH_NGRAM_CHAIN": "0"}}
+PROFILES["fit_draft_dflash"] = {**_FIT_DRAFT, "spec": "dflash"}
+PROFILES["fit_draft_nospec"] = {**_FIT_DRAFT, "spec": "off"}
+PROFILES["fit_draft_user_spec"] = {**_FIT_DRAFT, "extra_args": ("--spec-type", "ngram-mod")}
+PROFILES["fit_draft_user_batch"] = {**_FIT_DRAFT, "extra_args": ("--batch-size", "1024")}
+PROFILES["fit_draft_user_ngl"] = {**_FIT_DRAFT, "extra_args": ("--gpu-layers", "20")}
+PROFILES["fit_draft_rtx5070"] = {
+    **_FIT_DRAFT,
+    "cuda_card": ("NVIDIA GeForce RTX 5070", "12.0"),
+    "free_mib": 11865,
+    "total_mib": 12227,
+}
+PROFILES["fit_draft_t4"] = {
+    **_FIT_DRAFT,
+    "cuda_card": ("Tesla T4", "7.5"),
+    "free_mib": 14900,
+    "total_mib": 15360,
+}
+PROFILES["fit_draft_16gb_busy"] = {
+    **_FIT_DRAFT,
+    "cuda_card": ("NVIDIA GeForce RTX 4080", "8.9"),
+    "free_mib": 13800,
+    "total_mib": 16376,
+}
+PROFILES["fit_draft_8gb_desktop"] = {**_FIT_DRAFT, "free_mib": 7000}
+PROFILES["fit_draft_two_cards"] = {
+    **_FIT_DRAFT,
+    "second_gpu": "NVIDIA GeForce RTX 3060|12288|12020|8.6",
+}
 PROFILES["gb10_px"] = {**PROFILES["gb10_linux"], "image_cap_lib": True}
 PROFILES["gb10_px_off"] = {**PROFILES["gb10_px"], "env": {"UNSLOTH_IMAGE_DETAIL": "0"}}
 PROFILES["i24171_off"] = {
@@ -760,6 +793,11 @@ def cells(full = None):
         for profile in ("dflash", "dflash_mmoff"):
             add("cuda-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
     add("cuda-linux", "muse_glimmer_q4kxl", 32, 4, 64, "dflash_chain_tight")
+    # Cards Muse Glimmer spills from: ngram-mod and DFlash2 together up to 15 GB, nothing new from 16 GB on.
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (8, 12, 16):
+            add(group, "muse_glimmer_q4kxl", vram, 4, 64, "fit_draft")
+    add("cuda-linux", "muse_glimmer_q4kxl", 12, 4, 64, "fit_draft_off")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 64, "mtp_q8proj")
     for vram in (12, 16, 24, 32, 48):
         for profile in ("px_lib", "px_lib_off", "px_lib_user", "px_lib_txt"):
@@ -2066,6 +2104,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         B._installed_llama_gfx_archs = staticmethod(
             lambda binary = None: frozenset({"gfx1200", "gfx1201"})
         )
+    if prof.get("fit_draft_lib"):
+        L._fit_measures_borrowed_drafts = lambda _path: True
     if prof.get("image_cap_lib") and hasattr(L, "_build_caps_image_tokens"):
         L._build_caps_image_tokens = lambda *_a, **_k: True
     if prof.get("apu_pool_mib"):
