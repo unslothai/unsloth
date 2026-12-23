@@ -2149,19 +2149,24 @@ def _bind_device(config: dict) -> None:
 
 
 def _resend_unshared_replies(queue: Any) -> None:
-    """Send a reply as plain bytes when torch cannot share its tensors. That fails in the queue's own thread, after
-    ``put`` returned, and drops the reply: the server would wait for it for ever. Seen where the temporary folder's
-    path leaves no room for a socket name. Call before the first ``put``."""
+    """Send a reply as plain bytes when torch cannot share its tensors (a long temporary folder path leaves no room for
+    a socket name). That fails in the queue's own thread and drops the reply. Call before the first ``put``."""
     report = getattr(queue, "_on_queue_feeder_error", None)
 
     def resend(exc: BaseException, reply: Any) -> None:
         if isinstance(reply, dict) and reply.get("type") == "embeds" and "inline_rows" not in reply:
             print(
-                f"video.ltx25_te: the prompt's tensors could not be shared ({exc}); sending them as bytes",
+                f"video.ltx25_te: the prompt's tensors could not be shared ({exc}); sending them as bytes from now on",
                 file = sys.stderr,
                 flush = True,
             )
-            _send_inline(queue, reply, _reply_rows(reply))
+            # Each failed share leaks a descriptor that keeps the tensor in /dev/shm: do not try again.
+            queue._unsloth_inline_only = True
+            try:
+                _send_inline(queue, reply, _reply_rows(reply))
+            except Exception as failed:  # noqa: BLE001 -- raising here ends the queue's thread
+                error = f"LTX-2.5 text encoder could not send its result: {failed}"
+                queue.put({"type": "error", "id": reply.get("id"), "error": error})
         elif report is not None:
             report(exc, reply)
 
@@ -2174,6 +2179,9 @@ def _reply_rows(reply: dict) -> list:
 
 def _send_conditioning(queue: Any, reply: dict) -> None:
     """Keep oversized replies off /dev/shm: torch's feeder-thread shm sharing drops them silently when it fails."""
+    if getattr(queue, "_unsloth_inline_only", False) is True:
+        _send_inline(queue, reply, _reply_rows(reply))
+        return
     if sys.platform == "linux" and os.environ.get("UNSLOTH_LTX25_SHM_GUARD", "").strip() != "0":
         try:
             fs = os.statvfs("/dev/shm")

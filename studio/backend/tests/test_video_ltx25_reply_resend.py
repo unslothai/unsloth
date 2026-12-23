@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import os
+import queue as queue_module
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -98,11 +99,47 @@ def test_the_prompt_arrives_whatever_the_temporary_folder_is_called(monkeypatch,
     # Socket names take 32 characters more, and 107 are allowed.
     _temp_folder(monkeypatch, length)
     _same(_ask())
-    assert ("sending them as bytes" in capfd.readouterr().err) == (length == 77)
+    # Once: every failed share leaks a descriptor that keeps its tensor in memory.
+    assert capfd.readouterr().err.count("sending them as bytes") == (length == 77)
 
 
 def test_a_reply_that_cannot_be_shared_is_sent_as_bytes_on_every_system():
     _same(_ask(fail = True))
+
+
+def test_a_reply_that_cannot_be_sent_at_all_is_an_error_and_the_queue_lives_on(monkeypatch):
+    sent = []
+    queue = SimpleNamespace(put = sent.append)
+    worker._resend_unshared_replies(queue)
+    send = worker._send_inline
+
+    def no_memory(*_a):
+        raise MemoryError("no room")
+
+    monkeypatch.setattr(worker, "_send_inline", no_memory)
+    reply = {"type": "embeds", "id": 7, "embeds": ROWS[0][0], "mask": ROWS[0][1]}
+    queue._on_queue_feeder_error(OSError("x"), reply)
+    assert [(m["type"], m["id"]) for m in sent] == [("error", 7)]
+
+    monkeypatch.setattr(worker, "_send_inline", send)
+    sent.clear()
+    worker._send_conditioning(queue, dict(reply, id = 8))
+    assert [m["type"] for m in sent] == ["conditioning_bytes"] * 2 + ["embeds"]
+
+
+def test_a_resent_reply_of_a_stopped_prompt_is_not_taken_for_the_next_one():
+    resp = queue_module.Queue()
+    abandoned = {"type": "embeds", "id": 1, "embeds": ROWS[3][0], "mask": ROWS[3][1]}
+    wanted = {"type": "embeds", "id": 2, "embeds": ROWS[0][0], "mask": ROWS[0][1]}
+    late, current = queue_module.Queue(), queue_module.Queue()
+    worker._send_inline(late, abandoned, worker._reply_rows(abandoned))
+    worker._send_inline(current, wanted, worker._reply_rows(wanted))
+    while not current.empty():
+        resp.put(late.get())
+        resp.put(current.get())
+    client = SimpleNamespace(_resp = resp, alive = lambda: True)
+    got = video_ltx25.Ltx25TextEncoderClient._get(client, None, "encoding", 5, request_id = 2)
+    _same([[(got["embeds"], got["mask"])]])
 
 
 def test_other_messages_keep_the_queues_own_report():
