@@ -14004,6 +14004,47 @@ def fix_peft_torchao_missing_tensor_subclass():
     return patched
 
 
+def fix_transformers_torchao_buffer_init():
+    """Fill the non-persistent buffers of a module whose weight is loaded as, or quantized to, a torchao tensor.
+
+    transformers 5 marks the whole module as initialized once its torchao weight is set, so its _init_weights never
+    runs and a buffer the checkpoint does not hold keeps the uninitialized memory it was allocated with. Gemma's
+    scaled embedding then multiplies by garbage instead of sqrt(hidden_size): an int8-int4 QAT export loaded without
+    an error and gave wrong outputs. Clearing the module's mark is enough: the weight keeps its own.
+
+    True when patched, False when no patch is needed (transformers 4).
+    """
+    try:
+        import transformers.integrations.torchao as integration
+    except Exception:
+        return False
+    import functools
+
+    def wrap(original):
+        @functools.wraps(original)
+        def convert(self, *args, **kwargs):
+            result = original(self, *args, **kwargs)
+            model, name = kwargs.get("model"), kwargs.get("full_layer_name")
+            if model is not None and name is not None:
+                module = model.get_submodule(name.rpartition(".")[0])
+                if getattr(module, "_is_hf_initialized", False) and module._buffers:
+                    module._is_hf_initialized = False
+            return result
+
+        convert.__unsloth_patched__ = True
+        return convert
+
+    patched = False
+    for name in ("TorchAoDeserialize", "TorchAoQuantize"):
+        operation = getattr(integration, name, None)
+        original = getattr(operation, "convert", None)
+        if original is None or getattr(original, "__unsloth_patched__", False):
+            continue
+        operation.convert = wrap(original)
+        patched = True
+    return patched
+
+
 # Names torchao 0.18.0 imports from torch.nn.functional; symbols torch provides are skipped.
 _TORCHAO_TORCH_SYMBOLS = (
     "ScalingType",
