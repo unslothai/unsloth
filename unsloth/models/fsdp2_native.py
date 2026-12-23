@@ -1350,6 +1350,21 @@ def _bf16_stored_weight_ids(model):
     }
 
 
+def _computes_4bit_in_float32(model):
+    """4-bit layers that compute in float32 beside frozen float32 weights (CPUs without bfloat16). TRL casts the
+    LoRA weights of 4-bit models to bfloat16, so they do not tell the dtype: a bf16 gather would put a bf16 head
+    beside float32 hidden states."""
+    compute = {
+        getattr(m, "compute_dtype", None)
+        for m in model.modules()
+        if _is_params4bit(getattr(m, "weight", None))
+    } - {None}  # None: a LoRA layer, which shows its base layer's weight
+    return compute == {torch.float32} and not any(
+        p.dtype in (torch.bfloat16, torch.float16) and not p.requires_grad and not _is_params4bit(p)
+        for p in model.parameters()
+    )
+
+
 def _compute_dtype(model):
     """bfloat16 / float16 the model computes in (its config / most common 16-bit weight)."""
     stored = _bf16_stored_weight_ids(model)
@@ -1364,6 +1379,8 @@ def _compute_dtype(model):
             ):
                 counts[p.dtype] = counts.get(p.dtype, 0) + p.numel()
         return max(counts, key = counts.get) if counts else None
+    if _computes_4bit_in_float32(model):
+        return None
     for attr in ("config",):
         cfg = getattr(model, attr, None)
         for key in ("torch_dtype", "dtype"):
