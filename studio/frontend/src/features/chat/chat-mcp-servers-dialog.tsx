@@ -69,8 +69,10 @@ import {
   looksLikeCommandLine,
   resolveMcpStdioUrl,
 } from "./mcp-server-form";
+import { addMcpServersToChat } from "./mcp-chat-selection";
 import { McpImageMappings } from "./mcp-image-mappings";
 import { McpOauthSignins } from "./mcp-oauth-signins";
+import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { RefreshGlyph } from "@/lib/refresh-icon";
 
 type HeaderRow = { id: string; key: string; value: string };
@@ -793,12 +795,14 @@ export function ChatMcpServersDialog({
         toast.success("MCP server updated");
       } else {
         if (url === undefined) return;
-        await createMcpServer({
+        const chatEpoch = useChatRuntimeStore.getState().mcpChatEpoch;
+        const created = await createMcpServer({
           displayName: trimmedName,
           url,
           headers: headers,
           ...oauthPayload(form, stdio),
         });
+        void addMcpServersToChat([created.id], chatEpoch);
         if (formGenerationRef.current !== generation) return;
         toast.success("MCP server added");
       }
@@ -834,7 +838,12 @@ export function ChatMcpServersDialog({
       }
       if (actionGenerationRef.current !== generation || !openRef.current)
         return;
+      const chatEpoch = useChatRuntimeStore.getState().mcpChatEpoch;
       const result = await importMcpServers(config);
+      void addMcpServersToChat(
+        result.created.filter((server) => server.is_enabled).map((server) => server.id),
+        chatEpoch,
+      );
       if (actionGenerationRef.current !== generation || !openRef.current)
         return;
       const parts = [`${result.created.length} added`];
@@ -906,7 +915,9 @@ export function ChatMcpServersDialog({
       ),
     );
     try {
+      const chatEpoch = useChatRuntimeStore.getState().mcpChatEpoch;
       await updateMcpServer(server.id, { isEnabled: next });
+      if (next) void addMcpServersToChat([server.id], chatEpoch);
     } catch (err) {
       if (actionGenerationRef.current !== generation || !openRef.current)
         return;

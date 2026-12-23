@@ -77,6 +77,10 @@ const useSummaryStore = create<{ sources: SummarySource[]; hasMessages: boolean 
   hasMessages: false,
 }));
 
+export function chatHasMessages(): boolean {
+  return useSummaryStore.getState().hasMessages;
+}
+
 export function useChatHasMessages(): boolean {
   return useSummaryStore((state) => state.hasMessages);
 }

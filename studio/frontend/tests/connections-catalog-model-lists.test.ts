@@ -3,13 +3,14 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 let vite: ViteDevServer;
 let liveModelSeeds: (seeds: string[], live: string[]) => string[];
 
 before(async () => {
-  vite = await createServer({ appType: "custom", server: { middlewareMode: true } });
+  vite = await createSsrServer();
   const loaded = await vite.ssrLoadModule("/src/features/chat/chat-providers-dialog.tsx");
   liveModelSeeds = loaded.liveModelSeeds;
 });
