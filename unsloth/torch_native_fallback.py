@@ -60,8 +60,8 @@ def _driver_ready():
                     raise
                 _DRIVER["ready"] = False
                 _DRIVER["log"].warning(
-                    "Unsloth: Triton cannot build its C helper, so torch.bmm uses PyTorch's standard kernel "
-                    "(same results): %s.",
+                    "Unsloth: Triton cannot build its C helper, so PyTorch's standard kernels are used "
+                    "instead (same maths, slower): %s.",
                     _what_is_missing(exc),
                 )
         return _DRIVER["ready"]
