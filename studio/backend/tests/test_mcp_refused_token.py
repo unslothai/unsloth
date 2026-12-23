@@ -353,6 +353,56 @@ def test_an_imported_server_with_a_token_keeps_token_auth(vault):
     assert rows["Good"].headers == GOOD
 
 
+def test_import_contacts_no_server_that_is_off_or_uses_this_computers_values(monkeypatch):
+    contacted = []
+
+    async def listed(url, **_):
+        contacted.append(url)
+        return []
+
+    monkeypatch.setattr(routes_mcp, "list_tools_async", listed)
+    monkeypatch.setattr(routes_mcp, "_may_read_this_computer", lambda *_: True)
+    monkeypatch.setenv("MADE_UP_VALUE", "from-this-computer")
+    base = "https://mcp.example.com"
+    rows = _import(
+        {
+            "Header": {"url": f"{base}/a", "headers": {"X-Workspace": "${MADE_UP_VALUE}"}},
+            "Address": {"url": f"{base}/${{env:MADE_UP_VALUE}}/mcp"},
+            "Off": {"url": f"{base}/off", "disabled": True},
+            "Plain": {"url": f"{base}/plain"},
+        }
+    )
+    assert contacted == [f"{base}/plain"]
+    assert rows["Header"].headers == {"X-Workspace": "from-this-computer"}
+    assert {name: row.is_enabled for name, row in rows.items()} == {
+        "Header": True,
+        "Address": True,
+        "Off": False,
+        "Plain": True,
+    }
+
+
+@pytest.mark.parametrize("login", ["advertised", "published"])
+def test_a_server_not_contacted_on_import_offers_sign_in_on_refresh(vault, login, monkeypatch):
+    vault.accept("good-token", login = login)
+    monkeypatch.setattr(routes_mcp, "probe_timeout", lambda *_: 3.0)
+    row = _import({"Off": {"url": vault.url, "disabled": True}})["Off"]
+    assert row.use_oauth is False
+    result = asyncio.run(routes_mcp.refresh_mcp_server_tools(row.id, current_subject = "u"))
+    assert result.sign_in_required is True and result.access_refused is True
+    assert (_listed(row.id).use_oauth, _listed(row.id).oauth_flow) == (True, "web")
+
+
+@pytest.mark.parametrize("headers, login", [(None, ""), (WRONG, "advertised")])
+def test_refresh_keeps_token_auth_where_import_does(vault, headers, login):
+    vault.accept("good-token", login = login)
+    config = {"url": vault.url, "disabled": True, **({"headers": headers} if headers else {})}
+    row = _import({"Off": config})["Off"]
+    result = asyncio.run(routes_mcp.refresh_mcp_server_tools(row.id, current_subject = "u"))
+    assert not result.ok and not result.sign_in_required
+    assert _listed(row.id).use_oauth is False
+
+
 def test_an_imported_catalog_app_signs_in_as_that_app(monkeypatch):
     async def list_without_login(**_):
         return []

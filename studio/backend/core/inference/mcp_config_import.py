@@ -132,6 +132,7 @@ class ParsedMcpEntry:
     allowed_tools: Optional[list[str]] = None
     disabled_tools: Optional[list[str]] = None
     missing: Optional[list[str]] = None
+    from_env: bool = False
 
 
 def _coerce_str_dict(value: dict) -> dict[str, str]:
@@ -208,7 +209,8 @@ def _parse_entry(
     if not isinstance(spec, dict):
         return None, f"{label}: entry must be an object."
     spec, missing = _take_inputs(_common_spelling(spec))
-    if _has_variable_reference(spec):
+    from_env = _has_variable_reference(spec)
+    if from_env:
         if env is None:
             return None, f"{label}: VS Code variable references are not supported by import."
         try:
@@ -219,7 +221,11 @@ def _parse_entry(
     is_enabled, error = _enabled_from_spec(label, spec)
     if error:
         return None, error
-    filters = {"turned_off": not is_enabled, **({"missing": missing} if missing else {})}
+    filters = {
+        "turned_off": not is_enabled,
+        "from_env": from_env,
+        **({"missing": missing} if missing else {}),
+    }
     is_enabled = is_enabled and not missing
 
     for key in ("enabled_tools", "disabled_tools"):

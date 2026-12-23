@@ -1212,6 +1212,24 @@ async def refresh_mcp_server_tools(
     return await _answer_before_signin(_refresh_tools(server_id, server))
 
 
+async def _switched_to_sign_in(server: dict, refusal: McpAccessRefused) -> bool:
+    url, headers = server["url"], parse_server_headers(server) or {}
+    if server.get("use_oauth") or any(map(mcp_local_configs.is_credential_header, headers)):
+        return False
+    if mcp_local_configs.url_has_credential(url) or mcp_local_configs.is_token_app(url):
+        return False
+    if not await offers_sign_in(url, refusal, probe_timeout(url, False)):
+        return False
+    current = mcp_servers_db.get_server(server["id"])
+    if current is None or any(
+        current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
+    ):
+        return False
+    mcp_servers_db.update_server(server["id"], {"use_oauth": True, "oauth_flow": OAUTH_FLOW_WEB})
+    invalidate_tool_cache(server["id"])
+    return True
+
+
 async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
     use_oauth = bool(server.get("use_oauth"))
     stderr = StdioStderr()
@@ -1228,6 +1246,13 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
         if (needs_sign_in := sign_in_required(exc)) is not None:
             logger.info("mcp_servers.refresh_needs_sign_in", server_id = server_id)
             return McpServerProbeResult(ok = False, error = str(needs_sign_in), sign_in_required = True)
+        if isinstance(exc, McpAccessRefused) and await _switched_to_sign_in(server, exc):
+            return McpServerProbeResult(
+                ok = False,
+                access_refused = True,
+                error = "This app needs you to sign in.",
+                sign_in_required = True,
+            )
         logger.error(
             "mcp_servers.refresh_failed",
             server_id = server_id,
@@ -1307,6 +1332,9 @@ async def _asks_for_sign_in(entry) -> bool:
     # Google lists its tools without a login, so a probe cannot tell.
     if mcp_local_configs.connector(entry):
         return True
+    # Nobody has seen the address yet: a value from this computer waits for Refresh or the switch.
+    if entry.from_env or not entry.is_enabled:
+        return False
     timeout = probe_timeout(url, False)
     try:
         headers = _normalize_headers(entry.headers)
