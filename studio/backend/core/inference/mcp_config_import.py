@@ -208,6 +208,17 @@ def _parse_entry(
     if not isinstance(spec, dict):
         return None, f"{label}: entry must be an object."
     spec, missing = _take_inputs(_common_spelling(spec))
+    env_names = spec.pop("env_vars", [])
+    if not isinstance(env_names, list) or not all(
+        isinstance(n, str) and n and n == n.strip() and "\x00" not in n and "=" not in n
+        for n in env_names
+    ):
+        return None, f"{label}: 'env_vars' must be a list of environment variable names."
+    if env_names and (env is None or not spec.get("command")):
+        return None, f"{label}: 'env_vars' requires a local stdio import."
+    if os.name == "nt":
+        env_names = [n.upper() for n in env_names]
+    inherited = {n: env[n] for n in env_names if n in env} if env is not None else {}
     if _has_variable_reference(spec):
         if env is None:
             return None, f"{label}: VS Code variable references are not supported by import."
@@ -261,7 +272,11 @@ def _parse_entry(
             return None, f"{label}: 'env' must be an object."
         if _has_null_value(env):
             return None, f"{label}: null environment values are not supported by import."
-        headers = _coerce_str_dict(env) if env else None
+        explicit = _coerce_str_dict(env) if env else {}
+        if os.name == "nt" and inherited:
+            for key in explicit:
+                inherited.pop(key.upper(), None)
+        headers = {**inherited, **explicit} or None
         if (folder := spec.get("cwd")) is not None:
             if not isinstance(folder, str) or not os.path.isabs(os.path.expanduser(folder)):
                 return None, f"{label}: 'cwd' must be a full folder path."

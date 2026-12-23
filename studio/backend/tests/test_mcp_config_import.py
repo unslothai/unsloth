@@ -1,5 +1,6 @@
 """join_stdio_command and parse_stdio_command must round-trip on posix and win32 fixtures."""
 
+import os
 import sys
 
 import pytest
@@ -614,6 +615,73 @@ def test_codex_token_headers_take_precedence_over_oauth_settings():
         assert entries[name].scopes is None and entries[name].oauth_resource is None
     assert entries["good"].use_oauth and entries["good"].scopes == ["ledger.read"]
     assert entries["good"].headers == {"X-Team": "north"}
+
+
+def test_codex_env_vars_are_resolved_for_each_import_scan():
+    from core.inference import mcp_local_configs
+
+    config = """
+    [mcp_servers.inherited]
+    command = "node"
+    env_vars = ["IMPORT_MARKER", { name = "IMPORT_OTHER", source = "local" }, "IMPORT_EMPTY", "IMPORT_ABSENT", "IMPORT_OVERRIDE", "OPENAI_IDENTITY_TOKEN_FILE"]
+    env = { IMPORT_OVERRIDE = "configured" }
+
+    [mcp_servers.remote_source]
+    command = "node"
+    env_vars = [{ name = "IMPORT_MARKER", source = "remote" }]
+    """
+    env = {
+        "IMPORT_MARKER": "first",
+        "IMPORT_OTHER": "literal ${value}",
+        "IMPORT_EMPTY": "",
+        "IMPORT_OVERRIDE": "inherited",
+        "IMPORT_UNLISTED": "private",
+        "OPENAI_IDENTITY_TOKEN_FILE": "synthetic internal credential path",
+    }
+
+    def scan():
+        warnings = []
+        rows = list(mcp_local_configs.discover(env, warnings, {"codex": config}))
+        assert len(rows) == 1 and rows[0][0]["name"] == "inherited"
+        assert len(warnings) == 1 and "remote_source" in warnings[0]
+        return rows[0]
+
+    info, entry = scan()
+    assert entry.headers == {
+        "IMPORT_MARKER": "first",
+        "IMPORT_OTHER": "literal ${value}",
+        "IMPORT_EMPTY": "",
+        "IMPORT_OVERRIDE": "configured",
+    }
+    assert "first" not in str(info) and "private" not in str(info)
+    env["IMPORT_MARKER"] = "second"
+    changed, entry = scan()
+    assert entry.headers["IMPORT_MARKER"] == "second"
+    assert changed["revision"] != info["revision"]
+
+
+def test_env_vars_need_a_local_environment():
+    spec = {"command": "node", "env_vars": ["IMPORT_MARKER"]}
+    entries, errors = parse_mcp_config({"mcpServers": {"server": spec}})
+    assert entries == [] and errors == ["server: 'env_vars' requires a local stdio import."]
+
+
+@pytest.mark.parametrize("names", ["IMPORT_MARKER", [None], [""], ["X=Y"], [" X"], ["\x00"]])
+def test_env_vars_reject_invalid_names(names):
+    spec = {"command": "node", "env_vars": names}
+    entries, errors = parse_mcp_config({"mcpServers": {"server": spec}}, {})
+    assert entries == [] and errors == [
+        "server: 'env_vars' must be a list of environment variable names."
+    ]
+
+
+@pytest.mark.skipif(os.name != "nt", reason = "Windows environment names are case-insensitive")
+def test_env_vars_preserve_windows_case_insensitive_overrides():
+    spec = {"command": "node", "env_vars": ["marker", "other"], "env": {"Marker": "explicit"}}
+    entries, errors = parse_mcp_config(
+        {"mcpServers": {"server": spec}}, {"MARKER": "inherited", "OTHER": "present"}
+    )
+    assert errors == [] and entries[0].headers == {"Marker": "explicit", "OTHER": "present"}
 
 
 @pytest.mark.parametrize(
