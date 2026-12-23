@@ -638,11 +638,14 @@ def _smi_rows(hw: Any) -> Optional[dict]:
     return memo[key]
 
 
-def smi_free_total_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
+def smi_free_total_mib(
+    ordinal: int, *, unreserved: bool = False
+) -> tuple[Optional[int], Optional[int]]:
     """(free, total) MiB of torch ordinal ``ordinal`` from nvidia-smi, so a card can be sized without a CUDA context
     on it. (None, None) wherever ``resolve_auto_cuda_ordinal`` would not trust the rows (ROCm, a CUDA order other
     than nvidia-smi's, a mask naming no card, an integrated or MIG card, missing telemetry). An R570+ MIG instance
-    ordinal is sized from that instance's own slice row, or (None, None) when it was not read. Never raises."""
+    ordinal is sized from that instance's own slice row, or (None, None) when it was not read. Total minus used counts
+    what the driver reserves as free (413 MiB on an RTX 5090); ``unreserved`` reads memory.free instead. Never raises."""
     try:
         from utils.hardware import hardware as hw
 
@@ -668,6 +671,9 @@ def smi_free_total_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
             total, used = device.get("vram_total_gb"), device.get("vram_used_gb")
             if total is None or used is None:
                 return None, None
+            if unreserved:
+                free = device.get("vram_free_bytes")
+                return None if free is None else int(free) >> 20, int(float(total) * 1024)
             return int(max(float(total) - float(used), 0.0) * 1024), int(float(total) * 1024)
     except Exception:  # noqa: BLE001 -- an unreadable card is simply not used
         pass

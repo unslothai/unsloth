@@ -3,6 +3,7 @@
 
 """Resident video VAE decodes untiled when it fits, tiled otherwise, and falls back to tiled on OOM."""
 
+import threading
 import types
 from pathlib import Path
 
@@ -531,7 +532,11 @@ def test_a_card_that_already_decoded_whole_keeps_its_free_memory_check(monkeypat
             "tiled",
         ),  # torch still reports 13808 MiB: another program's memory is not in it
         (13151, None, "tiled"),  # nvidia-smi unreadable: the generic allowance, as before
-        (22000, 11004, "untiled"),  # this card decoded whole before and keeps its own check
+        (
+            22000,
+            11004,
+            "untiled",
+        ),  # this card decoded whole before: its own check, nvidia-smi not asked
     ],
 )
 def test_windows_counts_what_other_programs_hold(monkeypatch, tmp_path, card_mib, smi_mib, way):
@@ -548,7 +553,7 @@ def test_windows_counts_what_other_programs_hold(monkeypatch, tmp_path, card_mib
     monkeypatch.setattr(
         diffusion_device,
         "smi_free_total_mib",
-        lambda ordinal: asked.append(ordinal) or (smi_mib, 16311),
+        lambda ordinal, unreserved: asked.append((ordinal, unreserved)) or (smi_mib, 16311),
     )
     monkeypatch.setattr(diffusion_memory, "cuda_reusable_cache_bytes", lambda device: 0)
     monkeypatch.setattr(diffusion_memory, "user_budget_reserve_bytes", lambda device, total: 0)
@@ -560,8 +565,49 @@ def test_windows_counts_what_other_programs_hold(monkeypatch, tmp_path, card_mib
     vae = FakeVAE()
     assert U.install_untiled_decode(_pipe(vae), WAN)
     assert vae.decode(Z, return_dict = False) == (way,)
-    assert asked == [0]
+    assert asked == ([] if card_mib == 22000 else [(0, True)])
     assert U._WINDOWS_FREE.get() is None  # one decode's reading is not used for the next
+
+
+def test_a_short_windows_reading_is_not_kept_for_later_clips(monkeypatch, tmp_path):
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    monkeypatch.setenv(U.PAIR_FRAMES_ENV, "0")
+    _measured_room(monkeypatch, platform = "win32")
+    monkeypatch.setattr(U, "_decode_device", lambda vae, z: CUDA)
+    monkeypatch.setattr(U, "_plan_key", lambda *a: "card|shape")
+    monkeypatch.setattr(U, "_free_bytes", lambda device: 13808 * 2**20)
+    held = [None]
+    monkeypatch.setattr(U, "_windows_free_bytes", lambda device: held[0])
+    for budget in (13151 * 2**20, None):
+        monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: budget)
+        (tmp_path / "plans.json").unlink(missing_ok = True)
+        for mib, way in ((11004, "tiled"), (None, "tiled"), (13820, "untiled"), (11004, "tiled")):
+            held[0] = None if mib is None else mib * 2**20
+            vae = FakeVAE()  # a new process: only the stored plan is left
+            assert U.install_untiled_decode(_pipe(vae), WAN)
+            assert vae.decode(Z, return_dict = False) == (way,)
+
+
+def test_a_hanging_nvidia_smi_holds_up_one_decode_for_a_moment_only(monkeypatch):
+    from core.inference import diffusion_device
+
+    release, asked = threading.Event(), []
+
+    def hang(ordinal, unreserved):
+        asked.append(ordinal)
+        release.wait(30)
+        return 13820, 16311
+
+    monkeypatch.setattr(U, "_SMI_WAIT_S", 0.05)
+    monkeypatch.setattr(U, "_smi_reader", None)
+    monkeypatch.setattr(diffusion_device, "smi_free_total_mib", hang)
+    assert U._smi_free_mib(0) is None
+    assert U._smi_free_mib(0) is None
+    assert asked == [0]  # the hanging read is not joined by a second one
+    release.set()
+    U._smi_reader.join(30)
+    monkeypatch.setattr(U, "_SMI_WAIT_S", 30)
+    assert U._smi_free_mib(0) == 13820
 
 
 def test_windows_reads_no_free_memory_for_other_families(monkeypatch):
