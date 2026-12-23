@@ -69,6 +69,7 @@ test("a model without video refuses every dropped clip with one toast", async ()
   const { VideoAttachmentAdapter } = loadWithStubs<
     typeof import("../src/features/chat/video-attachment-adapter.ts")
   >(new URL("features/chat/video-attachment-adapter.ts", SRC), {
+    "@/features/characters/answering-model": { characterModelAnswers: () => false },
     "@/lib/audio-utils": {},
     "@/lib/video-utils": { VIDEO_ACCEPT: ".mp4" },
     sonner: {
