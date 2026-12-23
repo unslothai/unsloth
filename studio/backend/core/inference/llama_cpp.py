@@ -17035,6 +17035,91 @@ def _companion_repo_files(hf_repo: str, hf_token: Optional[str]) -> list[str]:
     return files
 
 
+def _remote_mmproj_is_image(hf_repo: str, filename: str, hf_token: Optional[str]) -> bool:
+    """Whether a projector not on disk declares an image encoder, from one header range read.
+    False when the header cannot be read, so an audio encoder is never lost to a failed probe."""
+    try:
+        from core.inference.diffusion_compat import _read_gguf_header
+        from utils.models.gguf_metadata import read_mmproj_vision_capability
+
+        prefix = _read_gguf_header(hf_repo, filename, hf_token)
+        if len(prefix) < 24:
+            return False
+        with tempfile.TemporaryDirectory(prefix = "unsloth-mmproj-probe-") as probe_dir:
+            probe = os.path.join(probe_dir, "mmproj.gguf")
+            with open(probe, "wb") as handle:
+                handle.write(prefix)
+            return read_mmproj_vision_capability(probe) is True
+    except Exception as exc:  # noqa: BLE001 - a probe that failed is not a verdict
+        logger.debug("Projector header probe failed for %s/%s: %s", hf_repo, filename, exc)
+        return False
+
+
+class _CompanionDownload:
+    """Byte progress of one companion fetch, for ``load_progress``; best-effort throughout."""
+
+    def __init__(
+        self, hf_repo: str, names: list[str], hf_token: Optional[str], cache_dir: str
+    ) -> None:
+        self.name = Path(names[0]).name
+        self._finished = 0
+        self._files: list[tuple[Optional[str], int]] = []
+        try:
+            from huggingface_hub import HfApi
+            from huggingface_hub.file_download import repo_folder_name
+
+            self._blobs = Path(cache_dir) / repo_folder_name(repo_id = hf_repo, repo_type = "model")
+            self._blobs /= "blobs"
+            infos = {
+                info.path: info
+                for info in call_hub_with_anonymous_retry(
+                    HfApi().get_paths_info, hf_token, hf_repo, names
+                )
+            }
+            # The blob is named after the LFS sha256, else the git blob id.
+            self._files = [
+                (info.lfs.sha256 if info.lfs else info.blob_id, int(info.size or 0))
+                for info in (infos[name] for name in names)
+            ]
+        except Exception as exc:  # noqa: BLE001 - no size only means no percentage
+            logger.debug("Could not size the companion download %s: %s", self.name, exc)
+
+    def file_done(self) -> None:
+        self._finished += 1
+
+    def _file_bytes(self, key: Optional[str], size: int) -> int:
+        if not key:
+            return 0
+        try:
+            from hub.utils.hf_cache_state import blob_bytes_present, incomplete_blob_hash
+
+            if (self._blobs / key).is_file():
+                return size
+            # Hub >= 1.18 leaves a partial per attempt: only the newest is being written.
+            partials = [
+                p for p in self._blobs.glob(f"{key}*") if incomplete_blob_hash(p.name) == key
+            ]
+            if not partials:
+                return 0
+            return min(size, blob_bytes_present(max(partials, key = lambda p: p.stat().st_mtime)))
+        except OSError:
+            return 0
+
+    def progress(self) -> dict:
+        done = sum(
+            size if i < self._finished else self._file_bytes(key, size)
+            for i, (key, size) in enumerate(self._files)
+        )
+        total = sum(size for _key, size in self._files)
+        return {
+            "phase": "downloading",
+            "bytes_loaded": done,
+            "bytes_total": total,
+            "fraction": round(min(1.0, done / total), 4) if total > 0 else 0.0,
+            "file": self.name,
+        }
+
+
 def _forget_companion_listings() -> None:
     """A download can take minutes, so later lookups list again."""
     store = getattr(_LOAD_PROBE_STATE, "companion_listings", None)
@@ -17678,6 +17763,8 @@ class LlamaCppBackend:
         self._load_rss_hwm = (None, 0)  # ((pid, stage), peak bytes) for load_progress
         # (pid, "fit" | "placed" | "weights", read baseline, RSS baseline), set by _drain_stdout.
         self._load_stage = None
+        # The _CompanionDownload under way, shown by load_progress.
+        self._companion_download: Optional[_CompanionDownload] = None
         self._stats_logger = None  # vLLM-style engine-stats poller, set on load
         # Set by _classify_gpu_offload after _wait_for_health.
         self._gpu_offload_active: Optional[bool] = None
@@ -18665,16 +18752,21 @@ class LlamaCppBackend:
         which counts buffers allocated before any read. The total includes projector, drafter and adapters.
         At trace verbosity (Studio's default) both counters start at the first weight read, and a --fit
         search before it reports phase "fit" with no bytes: its probes only re-read the GGUF header.
+        A projector or drafter fetched before the launch reports phase "downloading" with its "file".
 
         Shape::
 
             {
-                "phase": "fit" | "mmap" | "ready",
+                "phase": "downloading" | "fit" | "mmap" | "ready",
                 "bytes_loaded": int,   # as above, never decreasing
                 "bytes_total":  int,   # weight files the server loads
                 "fraction": float,     # bytes_loaded / bytes_total, 0..1
             }
         """
+        # First: a companion is fetched before the launch, while the previous model may still be up.
+        fetching = getattr(self, "_companion_download", None)
+        if fetching is not None:
+            return fetching.progress()
         proc = self._process
         if proc is None:
             return None
@@ -35318,8 +35410,9 @@ class LlamaCppBackend:
         reuse_snapshot_sibling: bool = True,
         outcome: Optional[dict] = None,
         on_transient_failure: Optional[Callable[[], None]] = None,
+        skip_fetch: Optional[Callable[[str], bool]] = None,
     ) -> Optional[str]:
-        """Split companion fetched whole (llama-server needs siblings); on_transient_failure only on retryable drops; reuse_snapshot_sibling=False skips snapshot reuse."""
+        """Split companion fetched whole (llama-server needs siblings); on_transient_failure only on retryable drops; reuse_snapshot_sibling=False skips snapshot reuse; skip_fetch(name) True answers None instead of downloading."""
         cancel_event = cancel_event if cancel_event is not None else self._cancel_event
         if cancel_event.is_set():
             return None
@@ -35435,9 +35528,15 @@ class LlamaCppBackend:
                 outcome["listed"] = False
                 outcome["listed_live"] = False
             return None
+        if skip_fetch is not None and skip_fetch(target):
+            return None
         _forget_companion_listings()
         try:
             logger.info(f"Downloading {label}: {hf_repo}/{target}")
+            fetching = _CompanionDownload(
+                hf_repo, [target, *extra_shards], hf_token, companion_cache_dir
+            )
+            self._companion_download = fetching
             # Same policy; companions are best-effort (caller below swallows failures to None).
             local_path = hf_hub_download_with_xet_fallback(
                 hf_repo,
@@ -35447,6 +35546,7 @@ class LlamaCppBackend:
                 cache_dir = companion_cache_dir,
             )
             for shard in extra_shards:
+                fetching.file_done()
                 if cancel_event.is_set():
                     return None
                 logger.info(f"Downloading {label} shard: {hf_repo}/{shard}")
@@ -35469,6 +35569,8 @@ class LlamaCppBackend:
             ):
                 self._report_transient_companion_failure(on_transient_failure, label)
             return None
+        finally:
+            self._companion_download = None
 
     @staticmethod
     def _report_transient_companion_failure(
@@ -35489,6 +35591,7 @@ class LlamaCppBackend:
         hf_token: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
         near_path: Optional[str] = None,
+        skip_fetch: Optional[Callable[[str], bool]] = None,
     ) -> Optional[str]:
         """Downloads the mmproj, preferring mmproj-F16.gguf; falls back to a hand-added projector beside the cached weight only if the repo publishes none; else None."""
 
@@ -35518,6 +35621,7 @@ class LlamaCppBackend:
             near_path = near_path,
             reuse_snapshot_sibling = not f16_unsafe,
             outcome = outcome,
+            skip_fetch = skip_fetch,
         )
         if resolved is not None:
             # An interrupted zero-byte copy must not shadow a working projector.
@@ -40132,6 +40236,15 @@ class LlamaCppBackend:
             model_path = _preflight_model_path
             _mmproj_q8_fetched: Optional[str] = None
             _mmproj_small_fetched: Optional[str] = None
+            _dv_unfetched_projectors: list[str] = []
+
+            def _vision_off_skips_projector(name: str) -> bool:
+                if not _remote_mmproj_is_image(hf_repo, name, hf_token):
+                    return False
+                logger.info("Vision is off: not downloading the projector %s/%s", hf_repo, name)
+                _dv_unfetched_projectors.append(name)
+                return True
+
             try:
                 if hf_repo:
                     # Scope HF_HUB_OFFLINE to the download block only when DNS is dead.
@@ -40158,7 +40271,8 @@ class LlamaCppBackend:
                                 near_path = model_path,
                             )
                             self._launch_ple = (model_path, engram_path)
-                        # Vision off does not skip the fetch: an mmproj may be an audio encoder instead.
+                        # Vision off skips only a projector that declares an image encoder: an mmproj
+                        # may be an audio encoder instead.
                         if (
                             is_vision
                             and not mmproj_path
@@ -40169,6 +40283,11 @@ class LlamaCppBackend:
                                 hf_token = hf_token,
                                 cancel_event = download_cancel_event,
                                 near_path = model_path,
+                                **(
+                                    {"skip_fetch": _vision_off_skips_projector}
+                                    if disable_vision
+                                    else {}
+                                ),
                             )
                         # Fetch the separate MTP drafter; no size gate (helps even sub-3B).
                         # The MTP/ fallback is qwen4exp only, whose GGUFs carry no head.
@@ -40995,7 +41114,7 @@ class LlamaCppBackend:
                 # Keep fit-budget and launch-flag mmproj resolution in sync.
                 launch_mmproj_path = None
                 # Only where the switch dropped a usable projector; None also means a missing file or family mismatch, so do not tell the user to re-enable Vision.
-                _dv_dropped_image_projector = False
+                _dv_dropped_image_projector = bool(_dv_unfetched_projectors)
                 if not extra_args_disable_mmproj(extra_args):
                     launch_mmproj_path = self._resolve_launch_mmproj_path(
                         model_path = model_path,

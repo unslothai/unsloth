@@ -3522,19 +3522,30 @@ export function useChatModelRuntime() {
         // An engine that downloads the model itself (Strata) reports it in the load progress, not the Hub cache.
         const engineLoad = requestedEngine !== "auto";
         const engineDlSamples: TransferSample[] = [];
+        let shownDownloadFile: string | null = null;
         const showEngineDownload = (
           prog: Awaited<ReturnType<typeof getLoadProgress>>,
         ): boolean => {
-          if (prog.phase !== "downloading" || prog.bytes_total <= 0) return false;
+          if (prog.phase !== "downloading") return false;
+          // A projector or drafter this load fetches itself: shown even when its size is unknown.
+          const file = prog.file || null;
+          if (prog.bytes_total <= 0 && !file) return false;
           hasShownProgress = true;
-          const pct = Math.min(99, Math.round(prog.fraction * 100));
-          const label = composeProgressLabel(
-            prog.bytes_loaded / 1e9,
-            prog.bytes_total / 1e9,
-            prog.bytes_loaded,
-            prog.bytes_total,
-            engineDlSamples,
-          );
+          if (file !== shownDownloadFile) {
+            shownDownloadFile = file;
+            engineDlSamples.length = 0;
+          }
+          const sized = prog.bytes_total > 0;
+          const pct = sized ? Math.min(99, Math.round(prog.fraction * 100)) : null;
+          const label = sized
+            ? composeProgressLabel(
+                prog.bytes_loaded / 1e9,
+                prog.bytes_total / 1e9,
+                prog.bytes_loaded,
+                prog.bytes_total,
+                engineDlSamples,
+              )
+            : `Downloading ${file}`;
           if (loadToastDismissedRef.current) {
             setLoadProgress({ percent: pct, label, phase: "downloading" });
             return true;
@@ -3544,7 +3555,9 @@ export function useChatModelRuntime() {
             ...modelLoadToastOptions(
               renderLoadDescription(
                 "Downloading model…",
-                "The inference engine downloads its own copy of the model on the first load.",
+                file
+                  ? `Downloading ${file}, which this load also uses.`
+                  : "The inference engine downloads its own copy of the model on the first load.",
                 pct,
                 label,
               ),
