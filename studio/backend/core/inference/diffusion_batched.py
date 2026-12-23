@@ -171,6 +171,16 @@ def host_memory_load_error(
     )
 
 
+def card_memory_load_error(model: Any, part: str) -> RuntimeError:
+    """For a user who chose Fast (no offloading): neither offloaded nor swapped for the full-size download."""
+    name = getattr(model, "label", None) or getattr(model, "name", None) or model
+    return RuntimeError(
+        f"{name} was not loaded because the graphics card ran out of memory while reading the quantized {part}, and "
+        "Memory is set to Fast, which keeps the whole model on the card: close other programs that use the card, or set "
+        f"Memory to Auto, then load it again. The full-size {part} is even larger, so it was not downloaded."
+    )
+
+
 def raise_if_host_memory_error(exc: BaseException, model: Any, part: str) -> None:
     if isinstance(exc, HostMemoryLoadError):
         raise exc

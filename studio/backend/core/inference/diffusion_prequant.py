@@ -2490,6 +2490,7 @@ def load_prequantized_transformer(
     """
     _LAST_FAILURE.text = None
     _LAST_FAILURE.host_memory = False
+    _LAST_FAILURE.card_oom = False
     try:
         # Local request paths are arbitrary weights: always read weights_only, even when allowlisted.
         if source.kind == "path" and not _local_prequant_path_allowed(source.location):
@@ -2760,13 +2761,14 @@ def load_prequantized_transformer(
         ):
             raise
         _warn(logger, f"{scheme}:{source.kind}", exc)
-        from .diffusion_batched import is_host_memory_error
+        from .diffusion_batched import is_host_memory_error, is_oom_error
 
         _LAST_FAILURE.host_memory = is_host_memory_error(exc)
         if on_host_memory_error is not None and _LAST_FAILURE.host_memory:
             short = on_host_memory_error(exc)
             if short is not None:
                 raise short from exc
+        _LAST_FAILURE.card_oom = not _LAST_FAILURE.host_memory and is_oom_error(exc)
         return None
 
 
@@ -3740,6 +3742,13 @@ _LAST_FAILURE = _threading.local()
 _ABS_PATH = _re.compile(
     r"(?<![\w:/.])(?:[A-Za-z]:[\\/]|/)(?:[^\s'\"<>|:;,()\[\]\\/]+[\\/])+(?=[^\s\\/])"
 )
+
+
+def take_card_oom() -> bool:
+    """Whether this thread's last checkpoint load failed because the graphics card was full; asking clears it."""
+    hit = bool(getattr(_LAST_FAILURE, "card_oom", False))
+    _LAST_FAILURE.card_oom = False
+    return hit
 
 
 def _warn(logger: Any, what: str, exc: Exception) -> None:

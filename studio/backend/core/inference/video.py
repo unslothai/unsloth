@@ -160,6 +160,9 @@ from .diffusion_multigpu import (
     with_load_selection,
 )
 from .diffusion_memory import (
+    CARD_OOM_REASON,
+    card_oom_offload_plan,
+    card_oom_retry_enabled,
     plan_memory_mode,
     DeviceMemory,
     commit_load_budget_fraction,
@@ -1275,8 +1278,26 @@ def _memory_mode_resolved(memory_mode: Any, plan: Any, offload_policy: str) -> t
     return (
         memory_mode,
         plan_memory_mode(plan),
-        f"planned '{plan.offload_policy}' offload ({_video_plan_label(plan)}) from the family size table",
+        CARD_OOM_REASON
+        if CARD_OOM_REASON in (getattr(plan, "reasons", None) or ())
+        else f"planned '{plan.offload_policy}' offload ({_video_plan_label(plan)}) from the family size table",
     )
+
+
+def _refuse_fast_after_card_oom(fam: Any, memory_mode: Any, source: str) -> None:
+    """``fast`` asked for no offloading: an error, unless the full-size denoiser is on disk."""
+    from .diffusion_batched import card_memory_load_error
+    from .diffusion_te_prequant import _dense_component_cached
+    from .video_denoiser_prequant import denoiser_components
+
+    if (
+        card_oom_retry_enabled()
+        and normalize_memory_mode(memory_mode) == MEMORY_MODE_FAST
+        and not all(
+            _dense_component_cached(source, component) for component in denoiser_components(fam)
+        )
+    ):
+        raise card_memory_load_error(fam, "denoiser")
 
 
 def _ltx23_prequant_serves(
@@ -14326,28 +14347,63 @@ class VideoBackend:
             _nvfp4_install_wanted, denoiser_seed_scheme, device, local_files_only = local_files_only
         )
         denoiser_injected: dict[str, Any] = {}
+        card_oom_native_read = False
         ltx23_direct_loaded = False
         if denoiser_seed_scheme is not None:
+            from .diffusion_prequant import take_card_oom
             from .video_denoiser_prequant import denoiser_prequant_pipe_kwargs
 
-            denoiser_injected = denoiser_prequant_pipe_kwargs(
-                fam,
-                fetch_base,
-                scheme = denoiser_seed_scheme,
-                dtype = dtype,
-                device = device,
-                # a streamed seed is built on the host: on the card first it OOMs a 16 GiB budget
-                placement_device = (
-                    prequant_seed_device(plan, device, denoiser_seed_scheme)
-                    if seed_streamed is not None
-                    else None
-                ),
-                hf_token = hf_token,
-                target = target,
-                local_files_only = local_files_only,
-                cache_dir = hub_cache_dir(),
-                logger = logger,
-            )
+            def _seed_denoiser() -> dict[str, Any]:
+                return denoiser_prequant_pipe_kwargs(
+                    fam,
+                    fetch_base,
+                    scheme = denoiser_seed_scheme,
+                    dtype = dtype,
+                    device = device,
+                    # a streamed seed is built on the host: on the card first it OOMs a 16 GiB budget
+                    placement_device = (
+                        prequant_seed_device(plan, device, denoiser_seed_scheme)
+                        if seed_streamed is not None
+                        else None
+                    ),
+                    hf_token = hf_token,
+                    target = target,
+                    local_files_only = local_files_only,
+                    cache_dir = hub_cache_dir(),
+                    logger = logger,
+                )
+
+            take_card_oom()
+            denoiser_injected = _seed_denoiser()
+            if not denoiser_injected and take_card_oom() and seed_streamed is None:
+                # The card was fuller than planned: once more from the same file, offloaded.
+                self._raise_if_video_load_superseded(_load_token)
+                clear_gpu_cache()
+                _refuse_fast_after_card_oom(fam, memory_mode, _base_local_dir or fetch_base)
+                device_memory = settled_snapshot_device_memory(target)
+                offloaded = card_oom_offload_plan(
+                    _plan_for_te_scale(settled_te_scale, log = False, denoiser_gb = denoiser_seed_gb)[
+                        0
+                    ],
+                    target,
+                )
+                seed_streamed = _video_torchao_seed_placement(
+                    fam, denoiser_seed_scheme, target, offloaded
+                )
+                if seed_streamed is not None:
+                    logger.warning("video.denoiser_prequant: %s", CARD_OOM_REASON)
+                    plan = seed_streamed
+                    denoiser_injected = _seed_denoiser()
+                elif (
+                    offloaded is not None
+                    and _video_native_hosted_planned is None
+                    and _offload_hosted_read_enabled()
+                ):
+                    # int8 does not stream as torchao weights: read the same file as offload-safe native Linears.
+                    _video_native_hosted_planned = _video_native_hosted_scheme(
+                        fam, denoiser_seed_scheme, target
+                    )
+                    card_oom_native_read = _video_native_hosted_planned is not None
             pipe_kwargs.update(denoiser_injected)
             if not denoiser_injected:
                 logger.warning(
@@ -14357,6 +14413,9 @@ class VideoBackend:
                 denoiser_seed_scheme = None
                 denoiser_seed_gb = None
                 plan, bf16_plan, quant_replanned = _plan_for_te_scale(settled_te_scale, log = False)
+                if card_oom_native_read:
+                    logger.warning("video.denoiser_prequant: %s", CARD_OOM_REASON)
+                    plan = card_oom_offload_plan(plan, target) or plan
                 raise_on_unified_memory_shortfall(
                     plan, family = getattr(fam, "name", None), logger = logger
                 )

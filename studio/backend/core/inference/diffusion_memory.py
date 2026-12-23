@@ -2808,6 +2808,47 @@ def torchao_streaming_plan(plan: Any) -> Any:
     )
 
 
+CARD_OOM_RETRY_ENV = "UNSLOTH_DIFFUSION_CARD_OOM_RETRY"
+CARD_OOM_REASON = (
+    "the graphics card ran out of memory while the quantised denoiser loaded, so the same file was loaded again with "
+    "offloading"
+)
+
+
+def card_oom_retry_enabled() -> bool:
+    return not _env_off(CARD_OOM_RETRY_ENV)
+
+
+def card_oom_offload_plan(plan: Any, target: Any) -> Optional[Any]:
+    """``plan`` (priced again on the memory free now) with the denoiser off the card, for the one retry of a quantised
+    file that did not fit. None where nothing can be offloaded. A two-card or resident plan becomes the streaming one."""
+    if plan is None or not card_oom_retry_enabled():
+        return None
+    if not bool(getattr(target, "supports_model_cpu_offload", False)):
+        return None
+    if bool(getattr(getattr(plan, "device_memory", None), "is_unified", False)):
+        return None
+    reasons = tuple(plan.reasons) + (CARD_OOM_REASON,)
+    if not plan_keeps_transformer_resident(plan):
+        return replace(plan, reasons = reasons)
+    return replace(
+        plan,
+        offload_policy = OFFLOAD_STREAMING,
+        vae_slicing = True,
+        reasons = reasons,
+        stream_text_encoders = False,
+        stream_transformer = True,
+        resident_transformer_mib = None,
+        resident_text_encoder_mib = None,
+        secondary_ordinal = None,
+        secondary_components = None,
+        fallback_plan = None,
+        layer_split = None,
+        parked_ordinal = None,
+        parked_components = None,
+    )
+
+
 def _torchao_weight_classes(module: Any) -> set[str]:
     classes: set[str] = set()
     try:
