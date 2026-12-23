@@ -13,6 +13,8 @@ NAMES = (
     "_new_block_swap",
     "refuse_block_swap_load",
     "_training_reserve_bytes",
+    "_outgrows_load_plan",
+    "_drop_layer_int8",
     "_gguf_planner_view",
     "_auto_block_swap_indices",
     "install_block_swap",
@@ -65,6 +67,7 @@ def _load(
         "find_decoder_layers": lambda m: m.layers,
         "auto_swap_indices": lambda layers, reserve, depth: auto_pick,
         "_offload_embedding_for_room": lambda model: False,
+        "training_step_bytes": None,
         "estimate_training_reserve_bytes": lambda config, seq_len, batch_size = 1, extra_bytes = 0: 2
         ** 30,
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,

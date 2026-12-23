@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Leaves out the "latest" Core leg while it would install what the pyproject leg installs; on any error all legs run.
+"""Core CI leg selection and the unsloth_zoo gate; on any error everything runs.
 
---plan runs before any install, so packaging may be missing and pip's vendored copy stands in."""
+--plan runs before any install, so packaging may be missing and pip's vendored copy stands in.
+"""
 
 from __future__ import annotations
 
@@ -27,6 +28,23 @@ KEEP = "pyproject"  # runs the python floor gate; never left out
 MAY_LEAVE_OUT = ("tlatest5-trl1latest",)
 SENTINEL = "__from_pyproject__"
 PACKAGES = ("transformers", "trl")
+# All of unsloth/: unsloth_zoo's conftest imports it and patches torch, transformers and TRL.
+ZOO_SUITE_INPUTS = (
+    "unsloth/",
+    "pyproject.toml",
+    "studio/backend/requirements/",
+    ".github/actions/core-cpu-setup/",
+    ".github/actions/pip-cache-restore/",
+    ".github/actions/pip-cache-save/",
+    ".github/scripts/core_ci_plan.py",
+    ".github/scripts/pytest_file_shard.py",
+    ".github/scripts/retry-with-apt-lock.sh",
+    ".github/workflows/consolidated-tests-ci.yml",
+    # The fused lm_head step and the llama.cpp smoke use this repo's conftest and CUDA spoof.
+    "tests/_shared/",
+    "tests/_zoo_aggressive_cuda_spoof.py",
+    "tests/conftest.py",
+)
 PYTHON = "3.12"  # must match both Core jobs' setup-python
 
 
@@ -107,6 +125,28 @@ def check(name: str, workflow: str, pyproject: str) -> list[str]:
     ]
 
 
+def zoo_suite(event: str, changed: list[str]) -> bool:
+    if event != "pull_request" or not changed:
+        return True
+    return any(
+        path.startswith(entry) if entry.endswith("/") else path == entry
+        for path in changed
+        for entry in ZOO_SUITE_INPUTS
+    )
+
+
+def _changed() -> list[str]:
+    import subprocess
+    out = subprocess.run(
+        ["git", "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD"],
+        cwd = REPO,
+        check = True,
+        capture_output = True,
+        text = True,
+    ).stdout
+    return [path for path in out.split("\0") if path]
+
+
 def main(argv: list[str]) -> int:
     texts = (
         WORKFLOW.read_text(encoding = "utf-8"),
@@ -132,7 +172,21 @@ def main(argv: list[str]) -> int:
             )
             print("[]")
         return 0
-    print("usage: core_ci_plan.py --plan | --check EXCLUDE_JSON", file = sys.stderr)
+    if argv[:1] == ["--zoo-suite"] and len(argv) == 2:
+        try:
+            run = zoo_suite(argv[1], _changed() if argv[1] == "pull_request" else [])
+        except Exception as e:  # noqa: BLE001 - no parent commit, git missing: run everything
+            print(
+                f"::warning::could not read what this pull request changes, running the unsloth_zoo suite: {e}",
+                file = sys.stderr,
+            )
+            run = True
+        print("true" if run else "false")
+        return 0
+    print(
+        "usage: core_ci_plan.py --plan | --check EXCLUDE_JSON | --zoo-suite EVENT",
+        file = sys.stderr,
+    )
     return 2
 
 

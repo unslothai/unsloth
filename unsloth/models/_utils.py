@@ -227,6 +227,10 @@ try:
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
     auto_swap_indices = estimate_training_reserve_bytes = None
 try:
+    from unsloth_zoo.block_swap import training_step_bytes
+except ImportError:  # unsloth_zoo predates growing an "auto" plan for the trainer's batch
+    training_step_bytes = None
+try:
     from unsloth_zoo.block_swap import host_offload_budget_bytes
 except ImportError:
     host_offload_budget_bytes = None
@@ -13532,6 +13536,14 @@ def _optimizer_outgrows_load_plan(
     )
 
 
+def _outgrows_load_plan(model, rows, seq_len):
+    """True for a forward of more tokens than the _AUTO_OFFLOAD_BATCH_SIZE rows every "auto" plan leaves room for."""
+    if training_step_bytes is None or not rows:
+        return False
+    planned = getattr(model, "max_seq_length", None) or 2048
+    return rows * (seq_len or planned) > _AUTO_OFFLOAD_BATCH_SIZE * planned
+
+
 def _training_reserve_bytes(
     model,
     seq_len = None,
@@ -13540,7 +13552,10 @@ def _training_reserve_bytes(
     optim = None,
     args = None,
     options = None,
+    step_only = False,
 ):
+    """(bytes a plan keeps free for a training step, seq_len). `step_only`: what the step itself takes, without the
+    margin a plan adds."""
     # Before get_peft_model every param still says requires_grad.
     extra = 0
     if trainable:
@@ -13548,8 +13563,13 @@ def _training_reserve_bytes(
         extra = sum(p.numel() * p.element_size() for p in params)
         extra += _optimizer_state_bytes(params, optim, model, args, options)
     seq_len = seq_len or getattr(model, "max_seq_length", None) or 2048
-    reserve = estimate_training_reserve_bytes(
-        model.config, seq_len, batch_size = batch_size or 1, extra_bytes = extra
+    estimate, known = estimate_training_reserve_bytes, {}
+    if step_only:
+        estimate = training_step_bytes
+    elif _outgrows_load_plan(model, batch_size, seq_len):
+        known = {"known_batch": True}
+    reserve = estimate(
+        model.config, seq_len, batch_size = batch_size or 1, extra_bytes = extra, **known
     )
     return reserve, seq_len
 
@@ -15571,16 +15591,17 @@ def _auto_offload_host_bytes(layers, indices):
     return total
 
 
-def _reserve_is_measured():
-    """Older unsloth_zoo summed the loss and backward peaks, so its reserve ran high enough to refuse runs that fit."""
-    try:
-        return "flash_attention" in inspect.signature(estimate_training_reserve_bytes).parameters
-    except (TypeError, ValueError):
-        return False
-
-
 class AutoOffloadDoesNotFit(RuntimeError):
     """offload_layers = "auto" has no plan for the trainer's batch: the step would run out of memory."""
+
+
+# training_step_bytes came out up to 14% above a measured step.
+_STEP_SURELY_TAKES = 0.85
+
+
+def _step_cannot_fit(free, step):
+    """`step`: training_step_bytes of the trainer's real rows, None when their length is not known: nothing is refused."""
+    return step is not None and free < _STEP_SURELY_TAKES * step
 
 
 def _auto_offload_too_big_message(batch_size, seq_len, reserve, free, swapped, n_layers):
@@ -15598,18 +15619,18 @@ def _auto_block_swap_indices(
     prefetch_depth,
     batch_size = None,
     seq_len = None,
-    strict = False,
     optim = None,
     args = None,
     options = None,
+    step = None,
 ):
+    """The layers "auto" swaps. `step` (see _step_cannot_fit): refuse a batch that does not fit instead of a warning."""
     if auto_swap_indices is None:
         raise ImportError(
             "Unsloth: offload_layers = 'auto' needs a newer unsloth_zoo. "
             "Run `pip install --upgrade unsloth_zoo`."
         )
     layers = find_decoder_layers(model)
-    strict = strict and _reserve_is_measured()
     rows = batch_size or _AUTO_OFFLOAD_BATCH_SIZE
     reserve, seq_len = _training_reserve_bytes(
         model, seq_len, batch_size = rows, optim = optim, args = args, options = options
@@ -15639,7 +15660,8 @@ def _auto_block_swap_indices(
                 f"Unsloth: offload_layers = 'auto' would move {need / 2**30:.2f} GiB to host RAM, but only "
                 f"{budget / 2**30:.2f} GiB is free after the system reserve"
             )
-            if strict:
+            free = _offload_free_bytes(model, _layer_devices(layers)) if step is not None else {}
+            if free and _step_cannot_fit(min(free.values()), step):
                 raise AutoOffloadDoesNotFit(
                     message
                     + f". Lower per_device_train_batch_size (now {rows}) or max_seq_length, "
@@ -15658,10 +15680,10 @@ def _auto_block_swap_indices(
             f"in host RAM so {reserve / 2**30:.2f} GiB stays free for a {seq_len}-token step."
         )
     if left > 0:
-        if strict:
+        if _step_cannot_fit(reserve - left, step):
             raise AutoOffloadDoesNotFit(
                 _auto_offload_too_big_message(
-                    rows, seq_len, reserve, reserve - left, len(indices), len(layers)
+                    rows, seq_len, step, reserve - left, len(indices), len(layers)
                 )
             )
         print(
@@ -16025,6 +16047,18 @@ def _layer_devices(layers):
     return devices
 
 
+def _drop_layer_int8(layers, indices):
+    """Swapped weights leave the GPU between uses: free the int8 codes of these layers."""
+    try:
+        from .gguf_packed import _drop_gguf_int8
+    except ImportError:
+        return
+    for i in indices:
+        _drop_gguf_int8(
+            [m for m in layers[i].modules() if m.__dict__.get("_unsloth_gguf_int8_ok") is True]
+        )
+
+
 def _attach_block_swap(
     model,
     offload_layers,
@@ -16036,22 +16070,11 @@ def _attach_block_swap(
     # Known indices (a re-plan): only those layers, codes freed before their blocks return; the rest stay in host RAM.
     restored = []
     try:
-        from .gguf_packed import (
-            _GGUF_OFFLOADED_LAYERS,
-            _drop_gguf_int8,
-            restore_offloaded_gguf_packed,
-        )
+        from .gguf_packed import _GGUF_OFFLOADED_LAYERS, restore_offloaded_gguf_packed
         if not _GGUF_OFFLOADED_LAYERS:
             pass
         elif isinstance(offload_layers, (list, tuple)):
-            for i in offload_layers:
-                _drop_gguf_int8(
-                    [
-                        m
-                        for m in layers[i].modules()
-                        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
-                    ]
-                )
+            _drop_layer_int8(layers, offload_layers)
         else:
             restored = restore_offloaded_gguf_packed(model)
     except ImportError:
@@ -16076,19 +16099,8 @@ def _attach_block_swap(
             swapper.remove()
             raise
     if swapper is not None:
-        # Swapped weights leave the GPU between uses: drop their int8 codes (a trainer re-plan swaps prepared layers).
-        try:
-            from .gguf_packed import _drop_gguf_int8
-            for i in getattr(swapper, "indices", ()):
-                _drop_gguf_int8(
-                    [
-                        m
-                        for m in layers[i].modules()
-                        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
-                    ]
-                )
-        except ImportError:
-            pass
+        # A trainer re-plan swaps prepared layers.
+        _drop_layer_int8(layers, getattr(swapper, "indices", ()))
     if restored:
         # Layers left resident keep their codes: their blocks go back to host RAM.
         from .gguf_packed import offload_prepared_gguf_packed
@@ -16208,7 +16220,7 @@ def _enable_ddp_batched_grad_copy(trainer):
 
 
 _REPLAN_FAILED_PRINTED = False
-_PAIRED_FORWARD_TRAINERS = ("DPOTrainer", "ORPOTrainer", "CPOTrainer")
+_PAIRED_FORWARD_TRAINERS = ("DPOTrainer", "ORPOTrainer", "CPOTrainer", "RewardTrainer")
 _MULTI_FORWARD_TRAINERS = ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDPOTrainer")
 
 
@@ -16368,10 +16380,10 @@ def _tensor_subclass_weights_for_ddp(trainer, model = None):
     return added
 
 
-def _trainer_offload_replan_skip(trainer):
-    """Why the trainer must keep the attach-time plan, or None."""
+def _trainer_offload_replan_skip(trainer, ddp = False):
+    """Why the trainer must keep the attach-time plan, or None. `ddp`: plain DDP is no reason."""
     args = getattr(trainer, "args", None)
-    if (getattr(args, "world_size", 1) or 1) > 1:
+    if (getattr(args, "world_size", 1) or 1) > 1 and not ddp:
         return "distributed"
     if getattr(trainer, "is_fsdp_enabled", False) or getattr(
         trainer, "is_deepspeed_enabled", False
@@ -16435,9 +16447,98 @@ def _trainer_batch(trainer):
         or getattr(args, "max_seq_length", None)
         or getattr(model, "max_seq_length", None)
     )
-    # DPO / ORPO / CPO forward chosen + rejected rows; Unsloth's copies do not inherit TRL's class.
+    # DPO / ORPO / CPO / reward forward chosen + rejected rows; Unsloth's copies do not inherit TRL's class.
     pairs = any(c.__name__.endswith(_PAIRED_FORWARD_TRAINERS) for c in type(trainer).__mro__)
-    return batch_size, batch_size * (2 if pairs else 1), seq_len, _trainer_optim_name(trainer)
+    rows = batch_size * (2 if pairs else 1)
+    if any(c.__name__.endswith("GRPOTrainer") for c in type(trainer).__mro__):
+        # The loss forwards the batch in this many splits.
+        rows = -(-rows // max(1, getattr(args, "unsloth_grpo_mini_batch", None) or 1))
+        prompt = getattr(args, "max_prompt_length", None)
+        completion = getattr(args, "max_completion_length", None)
+        if prompt and completion:
+            seq_len = min(seq_len or prompt + completion, prompt + completion)
+    return batch_size, rows, seq_len, _trainer_optim_name(trainer)
+
+
+def _trainer_evaluates(trainer):
+    strategy = getattr(getattr(trainer, "args", None), "eval_strategy", None)
+    return (
+        getattr(trainer, "eval_dataset", None) is not None
+        and str(getattr(strategy, "value", strategy) or "no") != "no"
+    )
+
+
+def _rows_with_eval(trainer, batch_size, rows):
+    """`rows`, or the training rows an evaluation batch weighs when that is more: without gradients a token takes under
+    half of a training token."""
+    if not _trainer_evaluates(trainer):
+        return rows
+    batch = getattr(trainer.args, "per_device_eval_batch_size", None) or 0
+    return max(rows, -(-batch * max(1, rows // batch_size) // 2))
+
+
+_MEDIA_COLUMN = re.compile(r"image|pixel|video|audio|input_features")
+
+
+def _tokenized_row_lengths(dataset):
+    """Tokens of each row of a tokenized dataset, prompt and longer answer added up (Arrow offsets: no row is read).
+    None when the rows can come out longer or are not known: text, images, streams."""
+    import pyarrow.compute as pc
+
+    table = getattr(dataset, "data", None)
+    names = list(getattr(dataset, "column_names", None) or ())
+    if (
+        table is None
+        or (getattr(dataset, "format", None) or {}).get("type") == "custom"
+        or any(_MEDIA_COLUMN.search(n) for n in names)
+    ):
+        return None
+    # ORPO / CPO / KTO tables: an answer with labels already starts with its prompt.
+    whole = any(name.endswith("_labels") for name in names)
+    prompt = answer = 0
+    for name in names:
+        if re.search(r"(^|_)ids(_|$)", name) is None or (whole and name.startswith("prompt")):
+            continue
+        lengths = pc.fill_null(pc.list_value_length(table.column(name)), 0).to_numpy()
+        if name.startswith("prompt"):
+            prompt = np.maximum(prompt, lengths)
+        else:
+            answer = np.maximum(answer, lengths)
+    if not np.size(answer) or not np.max(answer):
+        return None
+    order = getattr(dataset, "_indices", None)
+    lengths = prompt + answer
+    return lengths if order is None else lengths[order.column(0).to_numpy()]
+
+
+def _known_row_tokens(trainer, rows, seq_len):
+    """(longest row, tokens per row that every second training batch of `rows` rows reaches), at most seq_len each; None
+    when the row lengths are not known."""
+    args, train = getattr(trainer, "args", None), getattr(trainer, "train_dataset", None)
+    evals = trainer.eval_dataset if _trainer_evaluates(trainer) else None
+    evals = list(evals.values()) if isinstance(evals, dict) else [] if evals is None else [evals]
+    try:
+        lengths = _tokenized_row_lengths(train)
+        if lengths is None:
+            names = list(getattr(train, "column_names", None) or ())
+            if (
+                getattr(args, "packing", False) is True
+                and names
+                and not any(_MEDIA_COLUMN.search(n) for n in names)
+            ):
+                return seq_len, seq_len  # packed while streaming: every row is filled up
+            return None
+        others = [_tokenized_row_lengths(d) for d in evals]
+        longest = max(int(l.max()) if l is not None else seq_len for l in (lengths, *others))
+        if getattr(args, "padding_free", False) or getattr(
+            getattr(trainer, "data_collator", None), "padding_free", False
+        ):
+            usual = lengths.mean()  # a batch is its tokens, without padding to its longest row
+        else:
+            usual = np.quantile(lengths, 0.5 ** (1 / max(1, rows)))
+        return min(longest, seq_len), min(int(usual), seq_len)
+    except Exception:
+        return None
 
 
 def _trainer_optim_name(trainer):
@@ -16500,11 +16601,7 @@ def _promote_disk_layers_for_trainer(trainer):
         return 0
     batch, rows, seq_len, optim = _trainer_batch(trainer)
     args = getattr(trainer, "args", None)
-    strategy = getattr(args, "eval_strategy", None)
-    if (
-        getattr(trainer, "eval_dataset", None) is not None
-        and str(getattr(strategy, "value", strategy) or "no") != "no"
-    ):
+    if _trainer_evaluates(trainer):
         # Eval keeps no grads, but its larger batch must still fit beside the promoted layers.
         eval_batch = getattr(args, "per_device_eval_batch_size", None) or 0
         rows = max(rows, eval_batch * (rows // batch))
@@ -17054,6 +17151,65 @@ def restore_eval_generate_state(
         _decode_graphs.release_for_training(model)
 
 
+def _grow_auto_swap(
+    model,
+    swapper,
+    layers,
+    reserve,
+    batch_size,
+    seq_len,
+    step = None,
+    optim = None,
+):
+    """Swap the further layers `reserve` is short of; the swapped ones stay in host RAM and no other layer moves. When
+    even every layer but one per card is not enough, refuse (`step`, see _step_cannot_fit) or say so and go on."""
+    free = _offload_free_bytes(model, _layer_devices(layers))
+    if _offload_embedding_for_room(model):
+        # Only the looked-up rows cross PCIe: before any layer, as at load.
+        free = _offload_free_bytes(model, _layer_devices(layers))
+    if min(free.values()) >= reserve:
+        return
+    with _gguf_planner_view(model):
+        picks, room = swapper.more_layers(layers, reserve, free)
+        host = _auto_offload_host_bytes(layers, picks)
+    before, left = len(swapper.indices), min(room.values())
+    if _step_cannot_fit(left, step):
+        raise AutoOffloadDoesNotFit(
+            _auto_offload_too_big_message(
+                batch_size, seq_len, step, left, before + len(picks), len(layers)
+            )
+        )
+    budget = host_offload_budget_bytes() if host_offload_budget_bytes is not None else None
+    if budget is not None and host > budget:
+        message = (
+            f"Unsloth: offload_layers = 'auto' would move {host / 2**30:.2f} GiB more to host RAM for this trainer, but "
+            f"only {budget / 2**30:.2f} GiB is free after the system reserve"
+        )
+        if _step_cannot_fit(min(free.values()), step):
+            raise AutoOffloadDoesNotFit(
+                message + ". Lower per_device_train_batch_size or max_seq_length, or set "
+                "UNSLOTH_OFFLOAD_HOST_LIMIT."
+            )
+        print(message + ", so the plan stays as it is.")
+        return
+    if picks:
+        # As _attach_block_swap: int8 codes go before their blocks return, merged QAT masters follow their layers.
+        _drop_layer_int8(layers, picks)
+        swapper.extend(layers, picks)
+        from ._qat_lora_merged_experts import place_masters_for_offload
+
+        place_masters_for_offload(model)
+    if left >= reserve:
+        _note_auto_replan(layers, swapper, batch_size, before, len(swapper.indices), optim)
+        return
+    _note_auto_replan(layers, swapper, batch_size, before, before)
+    print(
+        f"Unsloth: offload_layers = 'auto' keeps {len(swapper.indices)} of {len(layers)} decoder layers in host RAM, "
+        f"which leaves {left / 2**30:.2f} GiB; per_device_train_batch_size = {batch_size} at {seq_len} tokens can take "
+        f"{reserve / 2**30:.2f} GiB. Lower either if training runs out of memory."
+    )
+
+
 def replan_auto_offload_for_trainer(trainer):
     model = getattr(trainer, "model", None)
     prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
@@ -17061,38 +17217,95 @@ def replan_auto_offload_for_trainer(trainer):
     if prefetch_depth is None:
         prefetch_depth = getattr(model, "_unsloth_offload_layers_optim", None)
         optim_only = prefetch_depth is not None
-    if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
+    # A DDP rank grows its own swap in place: DDP is not built yet and leaves every frozen decoder weight out, whichever
+    # rank swaps it. It never refuses: the other ranks would wait for it.
+    ddp = bool(getattr(model, "_unsloth_offload_layers_auto_ddp", False))
+    if ddp:
+        prefetch_depth, optim_only = 1, True
+    if prefetch_depth is None or _trainer_offload_replan_skip(trainer, ddp) is not None:
         return None
     batch_size, rows, seq_len, optim = _trainer_batch(trainer)
+    train_rows, rows = rows, _rows_with_eval(trainer, batch_size, rows)
+    swapper = getattr(model, "_unsloth_block_swap", None)
+    grows = hasattr(swapper, "can_extend") and swapper.can_extend()
     args = getattr(trainer, "args", None)
+    parts = getattr(args, "context_parallel_size", 1) or 1
+    if ddp and parts > 1:
+        # Context parallel: a rank forwards its share of every row.
+        seq_len = -(-(seq_len or getattr(model, "max_seq_length", None) or 2048) // parts)
     options = _trainer_optim_options(trainer)
     # A packed GGUF head priced at load that is no longer packed has since been densified.
     head_decoded = any(
         (getattr(m, "_unsloth_gguf_packed_census", None) or {}).get("packed_head")
         for m in _wrapper_chain(model)
     ) and not any(getattr(m, "_unsloth_packed_lm_head", False) for m in model.modules())
+    if ddp and not grows:
+        return swapper
+    # GRPO's loss, without a split count, sizes each forward from the memory that is free: the load's plan stays.
+    fits_itself = getattr(args, "unsloth_grpo_mini_batch", 0) is None and any(
+        c.__name__.endswith("GRPOTrainer") for c in type(trainer).__mro__
+    )
     if optim_only and not (
-        _optimizer_outgrows_load_plan(model, optim, args, options)
+        (grows and not fits_itself and _outgrows_load_plan(model, rows, seq_len))
+        or head_decoded
+        or _optimizer_outgrows_load_plan(model, optim, args, options)
         or _load_plan_left_out_expert_lora(model)
     ):
-        if not head_decoded:
-            return getattr(model, "_unsloth_block_swap", None)
-        # Make room for the head only: never plan for a larger batch than the load did.
-        planned_len = getattr(model, "max_seq_length", None) or 2048
-        if rows * (seq_len or planned_len) > _AUTO_OFFLOAD_BATCH_SIZE * planned_len:
-            rows, seq_len = _AUTO_OFFLOAD_BATCH_SIZE, planned_len
-    reserve, seq_len = _training_reserve_bytes(
-        model, seq_len, batch_size = rows, optim = optim, args = args, options = options
-    )
-    swapper = getattr(model, "_unsloth_block_swap", None)
+        return swapper
+    priced = dict(optim = optim, args = args, options = options)
+    reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
+    # DDP's buckets hold a second copy of the gradients.
+    buckets = sum(p.nbytes for p in model.parameters() if p.requires_grad) if ddp else 0
+    reserve += buckets
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
-    picks = home = None
+    picks = home = step = None
+    free = _offload_free_bytes(model, _layer_devices(layers))
+    # A trainer that generates makes its rows longer and sizes its own forwards: its dataset tells nothing. GKD and other
+    # distillation trainers show it only in their arguments here: the teacher is set after Trainer.__init__.
+    generates = any(
+        c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__
+    ) or any(getattr(args, name, None) for name in ("max_new_tokens", "max_completion_length"))
+    tokens = None
+    if free and min(free.values()) < reserve and not generates:
+        tokens = _known_row_tokens(trainer, train_rows, seq_len)
+    if tokens is not None:
+        longest, usual = tokens
+        if longest < seq_len:
+            seq_len = longest
+            shorter, _ = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
+            reserve = min(reserve, shorter + buckets)
+        # A dataset shorter than the batch is one smaller batch.
+        count = getattr(getattr(trainer, "train_dataset", None), "num_rows", None) or batch_size
+        train_rows = min(train_rows, count * (train_rows // batch_size))
+        # The load-time plan never refused: only a batch it did not know can be. auto_find_batch_size lowers its own.
+        if (
+            training_step_bytes is not None
+            and not ddp
+            and not getattr(args, "auto_find_batch_size", False)
+            and (not optim_only or _outgrows_load_plan(model, train_rows, usual))
+        ):
+            step, _ = _training_reserve_bytes(
+                model, usual, batch_size = train_rows, step_only = True, **priced
+            )
     if old:
         # Every card with a decoder layer needs the reserve (swapped layers already left it).
-        free = _offload_free_bytes(model, _layer_devices(layers))
         short = max(reserve - f for f in free.values())
         if short <= 0:
+            return swapper
+        if grows:
+            # In place: a rebuild would bring the swapped layers back first, then add a new choice of layers to them,
+            # more than are missing.
+            _grow_auto_swap(
+                model,
+                swapper,
+                layers,
+                reserve,
+                batch_size,
+                seq_len,
+                step,
+                optim if optim_only else None,
+            )
             return swapper
         # Let remove() reclaim the idle buffers before restoring weights.
         restore = _offload_restore_bytes(swapper)
@@ -17155,11 +17368,10 @@ def replan_auto_offload_for_trainer(trainer):
                 auto_plan_depth(prefetch_depth),
                 batch_size = rows,
                 seq_len = seq_len,
-                # The load-time plan never refused: a re-plan shortfall only warns.
-                strict = not optim_only,
                 optim = optim,
                 args = args,
                 options = options,
+                step = step,
             )
             # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest).
             indices = sorted(set(old) | set(indices))
@@ -17175,16 +17387,31 @@ def replan_auto_offload_for_trainer(trainer):
         if homes:
             _move_layers_back(layers, homes)
         raise
+    _note_auto_replan(
+        layers, swapper, batch_size, len(old), len(indices), optim if optim_only else None
+    )
+    return swapper
+
+
+def _note_auto_replan(
+    layers,
+    swapper,
+    batch_size,
+    before,
+    after,
+    optim = None,
+):
     # A swapped layer must recompute in backward, else its weights stay on the card.
     for i in swapper.indices:
         layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+    if after == before:
+        return
     print(
         f"Unsloth: offload_layers = 'auto' re-planned for per_device_train_batch_size = "
         f"{batch_size}"
-        + (f" and optim = '{optim}'" if optim_only else "")
-        + f": {len(old)} -> {len(indices)} decoder layers in host RAM."
+        + (f" and optim = '{optim}'" if optim else "")
+        + f": {before} -> {after} decoder layers in host RAM."
     )
-    return swapper
 
 
 def _checkpoint_tensors(
