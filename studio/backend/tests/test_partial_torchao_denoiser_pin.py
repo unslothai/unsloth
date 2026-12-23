@@ -240,8 +240,8 @@ def test_a_denoiser_ram_cannot_pin_streams_and_pins_late(host, monkeypatch, tier
         dm._apply_streaming_offload(pipe, "cuda", None, resident_transformer_mib = 5_000)
     kw = next(k for m, k in applied if m is dit)
     streams = why in ("planned", "less RAM than planned")
-    if why == "switch" and tier == "group, encoders on the card":
-        # before: page-locked whole, whatever RAM was free
+    if why != "planned" and tier == "group, encoders on the card":
+        # pinned whole: that replaces weights built in RAM one by one and takes no RAM beside them
         assert kw["use_stream"] and not kw.get("low_cpu_mem_usage") and not deferred
         return
     assert kw["use_stream"] is streams
