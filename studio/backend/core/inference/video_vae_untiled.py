@@ -268,15 +268,48 @@ def _decoder_itemsize(vae: Any) -> int:
     return 4
 
 
+# "0": free memory reads as unknown on Apple MPS, as before (LTX-2 decodes in its smallest tiles there).
+MPS_FREE_PROBE_ENV = "UNSLOTH_VIDEO_VAE_MPS_FREE_PROBE"
+
+
+def _mps_free_bytes() -> Optional[int]:
+    """Metal working set left, capped by free RAM and a chat worker's share; None without a Metal reading."""
+    if os.environ.get(MPS_FREE_PROBE_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    try:
+        import torch
+
+        from .diffusion_gguf_dense_cache import free_bytes, mps_budget_bytes
+
+        if mps_budget_bytes(int(torch.mps.recommended_max_memory())) <= 0:
+            return None
+        free = free_bytes("mps")
+    except Exception:  # noqa: BLE001
+        return None
+    return None if free is None else max(0, int(free))
+
+
+def flushed_mps_free_bytes(device: Any) -> Optional[int]:
+    """``_free_bytes`` after torch's cached Metal blocks went back: they read as used, and torch keeps them until its
+    own limit, past free RAM. Asked before a decode settles for less, so a repeated clip keeps its tiles."""
+    from .diffusion_vae_oom import _empty_cache
+
+    _empty_cache(device)
+    return _free_bytes(device)
+
+
 def _free_bytes(device: Any) -> Optional[int]:
-    """Free device memory + torch's reusable cache (not graph pools) minus the VRAM Budget reserve; CPU: cgroup-capped MemAvailable."""
-    if getattr(device, "type", device) == "cpu":
+    """Free device memory + torch's reusable cache (not graph pools) minus the VRAM Budget reserve; CPU: cgroup-capped MemAvailable; MPS: ``_mps_free_bytes``."""
+    kind = str(getattr(device, "type", device) or "").split(":", 1)[0]
+    if kind == "cpu":
         try:
             from .diffusion_memory import _available_system_memory_mib
             mib = _available_system_memory_mib()
         except Exception:  # noqa: BLE001
             return None
         return None if mib is None else max(0, int(mib)) * 2**20
+    if kind == "mps":
+        return _mps_free_bytes()
     try:
         import torch
 

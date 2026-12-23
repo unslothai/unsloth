@@ -488,6 +488,11 @@ class DecodeSession:
 
     def free_others(self, pipe: Any) -> int:
         """Step (a). Returns how many things were released (0: nothing on the card to free)."""
+        if getattr(self.device, "type", None) == "mps" and not self.freed:
+            # Unified memory: moving weights to the host frees nothing, but a video GGUF's kept dense weights do.
+            from .diffusion_gguf_dense_cache import release_kept
+            self.freed = True
+            return int(release_kept("the video decode ran out of memory") > 0)
         if self.freed or pipe is None or getattr(self.device, "type", None) != "cuda":
             return 0
         self.freed = True
@@ -1205,6 +1210,11 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
     if not callable(getattr(vae, "decode", None)):
         return False
 
+    def _free_dense_cache(z: Any) -> None:
+        if getattr(getattr(z, "device", None), "type", None) == "mps":
+            from .diffusion_gguf_dense_cache import make_room_for_decode
+            make_room_for_decode(vae, z)
+
     def make_scope(inner: Callable, layer: Any) -> Callable:
         def _try(args: tuple, kwargs: dict, failures: list) -> tuple:
             try:
@@ -1219,6 +1229,7 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
         def decode(*args: Any, **kwargs: Any) -> Any:
             if _compiling() or _scope_session(vae) is not None:
                 return inner(*args, **kwargs)
+            _free_dense_cache(args[0] if args else kwargs.get("z"))
             # Outermost: each chunk runs the full decode stack (OOM scope, tile choice, compiled path).
             chunk = vae_rows.row_chunk(vae, args[0] if args else kwargs.get("z"))
             if chunk is not None:
