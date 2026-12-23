@@ -66,7 +66,7 @@ def _responses_sse(events: list[dict]) -> bytes:
     return ("\n".join(chunks) + "\n").encode("utf-8")
 
 
-def _capture_responses_body(monkeypatch, model: str) -> dict:
+def _capture_responses_body(monkeypatch, model: str, **fields) -> dict:
     """Outbound /v1/responses body, including ChatCompletionRequest's default sampling fields."""
     captured: dict = {}
 
@@ -90,12 +90,27 @@ def _capture_responses_body(monkeypatch, model: str) -> dict:
             max_tokens = 32,
             enable_thinking = None,
             reasoning_effort = None,
+            **fields,
         ):
             pass
         await client.close()
 
     _drive(run())
     return captured["body"]
+
+
+def test_a_pinned_function_with_an_invalid_name_adds_no_hosted_tools(monkeypatch):
+    """OpenAI refuses the name; dropping the pin instead would offer tools it bills for."""
+    body = _capture_responses_body(
+        monkeypatch,
+        "gpt-5.5",
+        tools = [{"type": "function", "function": {"name": "ping"}}],
+        tool_choice = {"type": "function", "function": {"name": 123}},
+        enabled_tools = ["web_search", "code_execution", "image_generation"],
+    )
+    no_arguments = {"type": "object", "properties": {}, "additionalProperties": False}
+    assert body["tools"] == [{"type": "function", "name": "ping", "parameters": no_arguments}]
+    assert body["tool_choice"] == {"type": "function", "name": 123}
 
 
 def test_responses_request_body_uses_input_and_instructions(monkeypatch):

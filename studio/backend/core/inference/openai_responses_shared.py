@@ -106,8 +106,11 @@ def responses_function_tools(tools: list[dict[str, Any]] | None) -> list[dict[st
         entry: dict[str, Any] = {"type": "function", "name": function["name"]}
         if function.get("description"):
             entry["description"] = function["description"]
-        if isinstance(function.get("parameters"), dict):
-            entry["parameters"] = normalize_function_schema(function["parameters"])
+        parameters = function.get("parameters")
+        if not isinstance(parameters, dict):
+            # No arguments. Closed, because a strict tool requires that.
+            parameters = {"type": "object", "additionalProperties": False}
+        entry["parameters"] = normalize_function_schema(parameters)
         if function.get("strict") is not None:
             entry["strict"] = bool(function["strict"])
         converted.append(entry)
@@ -122,7 +125,8 @@ def responses_tool_choice(tool_choice: Any) -> str | dict[str, Any] | None:
         return None
     function = tool_choice.get("function")
     name = function.get("name") if isinstance(function, dict) else None
-    return {"type": "function", "name": name} if isinstance(name, str) and name else None
+    # An invalid name is sent too: ignoring it would unpin the tool and allow billed hosted ones.
+    return {"type": "function", "name": name} if name else None
 
 
 def responses_text_format(response_format: Any) -> dict[str, Any] | None:
