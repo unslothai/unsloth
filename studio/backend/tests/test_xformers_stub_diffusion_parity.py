@@ -534,3 +534,25 @@ def test_xformers_requiring_mslk_is_hidden_when_mslk_is_unavailable(tmp_path, mo
         assert seen["import"] == "ImportError"
     # The hide is silent: a startup line would only replace xFormers' own warning.
     assert "xformers" not in result.stderr.lower()
+
+
+def test_hiding_xformers_also_tells_a_diffusers_that_is_already_loaded(monkeypatch):
+    """It looks for xformers once, at its own import; a later lazy import of its attention code then failed with
+    "import of xformers halted"."""
+    import importlib.util
+
+    from utils import wheel_utils
+
+    loaded = types.ModuleType("diffusers.utils.import_utils")
+    loaded._xformers_available = True
+    monkeypatch.setitem(sys.modules, "diffusers.utils.import_utils", loaded)
+    monkeypatch.setattr(_torchao_stub, "_xformers_hidden_reason", None)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(
+        wheel_utils, "xformers_torch_requirement_unmet", lambda: ("0.0.1", "==1.0", "2.0")
+    )
+    monkeypatch.setitem(sys.modules, "xformers", None)
+    monkeypatch.delitem(sys.modules, "xformers")
+    hide_xformers_built_for_another_torch()
+    assert sys.modules["xformers"] is None
+    assert loaded._xformers_available is False
