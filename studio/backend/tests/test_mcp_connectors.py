@@ -659,6 +659,40 @@ def test_servers_from_other_apps_are_listed_without_secrets_and_imported(
     assert routes.list_local_mcp_servers(current_subject = "u") == []
 
 
+def test_a_scanned_server_with_its_token_in_its_own_env_is_offered(studio, monkeypatch, tmp_path):
+    from core.inference import mcp_local_configs
+
+    header = "Authorization: Bearer ${AUTH_TOKEN}"
+    url = "https://remote.example/mcp"
+    server = {"command": "npx", "args": ["mcp-remote", url, "--header", header]}
+    (tmp_path / ".cursor").mkdir()
+    (tmp_path / ".cursor" / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"cursor": {**server, "env": {"AUTH_TOKEN": "own"}}}})
+    )
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text(
+        f"[mcp_servers.codex]\ncommand = 'npx'\nargs = {json.dumps(server['args'])}\n"
+        "env = { AUTH_TOKEN = 'own', OTHER = '1' }\n"
+    )
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("CODEX_HOME", raising = False)
+    monkeypatch.setenv("AUTH_TOKEN", "studio")
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+
+    scan = routes.scan_local_servers(current_subject = "u")
+    assert scan["warnings"] == []
+    assert sorted(item["name"] for item in scan["servers"]) == ["codex", "cursor"]
+    for item in scan["servers"]:
+        request = routes.McpLocalImportRequest(
+            source = item["source"], names = [item["name"]], revision = item["revision"]
+        )
+        result = asyncio.run(routes.import_local_mcp_servers(request, current_subject = "u"))
+        row = mcp_servers_db.get_server(result.created[0].id)
+        assert mcp_client.parse_stdio_command(row["url"])[-1] == header
+        assert json.loads(row["headers_json"])["AUTH_TOKEN"] == "own"
+    assert routes.scan_local_servers(current_subject = "u")["servers"] == []
+
+
 def test_pasted_configs_fill_environment_references_only_for_a_local_owner(studio, monkeypatch):
     from core.inference.mcp_config_import import parse_mcp_config
 

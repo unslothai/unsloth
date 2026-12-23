@@ -9,13 +9,13 @@ import { useNpuStatus } from "@/features/npu";
 import { openOnboarding } from "@/features/onboarding/store";
 import { removeTrainingUnloadGuard } from "@/features/training";
 import { hardwareGpuMemoryGb } from "@/hooks/gpu-vram";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { type HardwareInfo, useHardwareInfo } from "@/hooks/use-hardware-info";
 import type { LlamaUpdateStatus } from "@/hooks/use-llama-update-check";
 import { useSystemInfo } from "@/hooks/use-system";
 import { type TranslationKey, useT } from "@/i18n";
 import { apiUrl, isTauri } from "@/lib/api-base";
 import { Copy01Icon } from "@/lib/copy-icon";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
 import {
@@ -173,8 +173,7 @@ export function AboutTab() {
     packageVersion: null,
     studioVersion: null,
   });
-  const [copied, setCopied] = useState(false);
-  const copiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { copied, copy } = useCopyFeedback(2000);
 
   useEffect(() => {
     let canceled = false;
@@ -193,14 +192,6 @@ export function AboutTab() {
 
     return () => {
       canceled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (copiedTimeoutRef.current) {
-        clearTimeout(copiedTimeoutRef.current);
-      }
     };
   }, []);
 
@@ -228,19 +219,8 @@ export function AboutTab() {
       npuStatus,
       system: systemInfo,
     });
-    void copyToClipboard(text).then((ok) => {
-      if (!ok) {
-        toast.error(t("linkMenu.copyFailed"));
-        return;
-      }
-      setCopied(true);
-      if (copiedTimeoutRef.current) {
-        clearTimeout(copiedTimeoutRef.current);
-      }
-      copiedTimeoutRef.current = setTimeout(() => {
-        setCopied(false);
-        copiedTimeoutRef.current = null;
-      }, 2000);
+    void copy(text).then((ok) => {
+      if (!ok) toast.error(t("linkMenu.copyFailed"));
     });
   }
 

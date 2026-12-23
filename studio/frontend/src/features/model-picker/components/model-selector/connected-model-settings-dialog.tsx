@@ -98,7 +98,9 @@ export function ConnectedModelSettingsDialog({
     (state) => state.setModelReasoningEffort,
   );
 
+  const connectionId = parseExternalModelId(checkpointId)?.providerId;
   const reasoning = getExternalReasoningCapabilities(providerType, modelId, {
+    id: connectionId,
     isReasoningProvider,
     reasoningConfig,
     baseUrl,
@@ -112,7 +114,6 @@ export function ConnectedModelSettingsDialog({
   // The OpenRouter cap comes from the live catalogue, which can land after this renders.
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
   useSyncExternalStore(subscribeServedWindows, servedWindowsVersion);
-  const connectionId = parseExternalModelId(checkpointId)?.providerId;
   const connection = useExternalProvidersStore((state) =>
     state.providers.find((provider) => provider.id === connectionId),
   );

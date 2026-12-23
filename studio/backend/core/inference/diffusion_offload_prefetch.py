@@ -748,6 +748,7 @@ class GroupPrefetcher:
         self.capturing = False
         self.stats = {"forwards": 0, "copies": 0, "prefetched": 0, "missed": 0, "dropped": 0}
         self.carried: set = set()
+        self.carries = True
         self.armed = False
         self.interleaved = False
         self.graph_hold = False
@@ -1019,7 +1020,8 @@ class GroupPrefetcher:
 
     def carry_usable(self) -> bool:
         return bool(
-            not getattr(self, "interleaved", False)
+            getattr(self, "carries", True)
+            and not getattr(self, "interleaved", False)
             and not getattr(self, "graph_hold", False)
             and not getattr(self, "slot_of", None)
             and cross_forward_enabled()
@@ -1515,9 +1517,11 @@ def install_group_prefetch(
     logger: Any = None,
     *,
     depth: Optional[int] = None,
+    carry: bool = True,
 ) -> int:
     """Drive ``module``'s streamed diffusers offload groups with a ``GroupPrefetcher``. Returns the number of groups
-    covered (0: unchanged, e.g. kill switch, no CUDA, disk offload, or an older diffusers without stream groups)."""
+    covered (0: unchanged, e.g. kill switch, no CUDA, disk offload, or an older diffusers without stream groups).
+    ``carry = False``: nothing is copied for a next forward (an encoder's would sit on the card through the denoise)."""
     if not async_prefetch_enabled():
         return 0
     top = None
@@ -1572,6 +1576,7 @@ def install_group_prefetch(
         if top is not None:
             groups = [top] + groups
         pf = GroupPrefetcher(module, groups, device, prefetch_depth() if depth is None else depth)
+        pf.carries = carry
         pf.fence_first = top is None
         if seed_group_order_enabled():
             # block_level runs the top group, then the list in order: prefetch from the first forward
@@ -2057,6 +2062,7 @@ def stream_module_list(
     reuse: Optional[dict] = None,
     reuse_arenas: Sequence[Any] = (),
     spread: bool = False,
+    keep_going: Any = None,
 ) -> Optional[PrefetchedListStreamer]:
     """A ``PrefetchedListStreamer`` over ``blocks``, or None (nothing changed) when it does not apply or cannot pin.
     Pins must fit ``_pin_budget_mib`` less ``reserve_bytes``, and ``max_pin_bytes`` if given. ``replaces_counted``:
@@ -2066,7 +2072,10 @@ def stream_module_list(
     pinned copies (only the blocks new to the streamed set are pinned and counted), ``reuse_arenas`` their slabs.
     ``spread``: stream ``len(blocks) - resident`` members spaced evenly among the resident ones
     (``spread_stream_indices``, a superset of the reused ones) instead of ``blocks[resident:]``: the same weights and
-    the same number of copies in flight, but each copy overlaps resident compute."""
+    the same number of copies in flight, but each copy overlaps resident compute.
+    ``keep_going(block)``: asked before each member is pinned. False ends the list there (``streamed`` says how many
+    made it, the rest are left as they are); an error from it gives everything back, as any failure. Not with
+    ``reuse`` or ``spread``."""
     import torch
 
     refused = _list_stream_refusal(device)
@@ -2161,6 +2170,14 @@ def stream_module_list(
         )
         with pinned_arena_for_group_offload(expected_bytes = expected) as arena:
             for block in streamed:
+                if keep_going is not None and not keep_going(block):
+                    streamed = streamed[: len(streamer.groups)]
+                    if not streamed:
+                        raise RuntimeError("no room for the first member")
+                    indices = indices[: len(streamed)]
+                    need = sum(int(_group_nbytes(group)) for group in streamer.groups)
+                    replaced = min(replaced, need)
+                    break
                 group = reuse.get(id(block))
                 sources = _cpu_leaves(block) if release is not None and group is None else ()
                 if group is None:

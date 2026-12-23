@@ -203,6 +203,14 @@
       "reason": "Module name comes from a fixed table or constant in this file, not from a model, request or download."
     },
     {
+      "file": "studio/backend/core/inference/hub_replay.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "ca551df69c498e93",
+      "count": 1,
+      "reason": "Imports httpx or httpx2 only: the name is checked against those two literals first, and comes from the class of the Hub client already in use."
+    },
+    {
       "file": "studio/backend/core/inference/ltx2_import_compat.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -515,6 +523,38 @@
       "reason": "Every caller passes a fixed unsloth_zoo.hf_xet_health / unsloth_zoo.hf_xet_tuning name."
     },
     {
+      "file": "studio/backend/utils/lean_media_imports.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "0200a0ac53f38a5c",
+      "count": 1,
+      "reason": "Module name comes from the fixed _DEFERRED table in this file (scikit-learn and SciPy), or is a submodule of one of those packages; no model, request or download picks it."
+    },
+    {
+      "file": "studio/backend/utils/lean_media_imports.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "7ff41ce8b4bc8d80",
+      "count": 1,
+      "reason": "Module name comes from the fixed _DEFERRED table in this file (scikit-learn and SciPy), or is a submodule of one of those packages; no model, request or download picks it."
+    },
+    {
+      "file": "studio/backend/utils/lean_media_imports.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "faff316301013deb",
+      "count": 1,
+      "reason": "Module name comes from the fixed _DEFERRED table in this file (scikit-learn and SciPy), or is a submodule of one of those packages; no model, request or download picks it."
+    },
+    {
+      "file": "studio/backend/utils/lean_media_imports.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "2af246e2f49a1567",
+      "count": 1,
+      "reason": "Loads _import_metadata_cache.py from the installed unsloth package, located via find_spec; no model, request or download picks the path."
+    },
+    {
       "file": "studio/backend/utils/mlx_repair.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -798,9 +838,9 @@
       "file": "unsloth/kernels/rocm_skinny_linear.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
-      "digest": "4f2935f5fc1da26f",
+      "digest": "7c1db5c097328cb3",
       "count": 1,
-      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads only Unsloth's own rocm_build.py and fake_tensors.py, by literal names and a path built from __file__."
     },
     {
       "file": "unsloth/kernels/triton_launch.py",

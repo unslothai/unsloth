@@ -10,6 +10,7 @@ from models.inference import ChatCompletionRequest, ChatMessage
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_STUDIO_MEMORY_MAX_BYTES", raising = False)
     path = tmp_path / "memory.db"
 
     def connect(*args, **kwargs):
@@ -55,11 +56,35 @@ def test_store_saves_corrects_forgets_and_refuses_unsafe_writes(db):
     with pytest.raises(ValueError, match = "changed"):
         memory.update(None, "language", "Rust", 0)
     with pytest.raises(ValueError, match = "full"):
-        memory.update(None, "large", "x" * 2048, 1)
+        memory.update(None, "large", "x" * memory.DEFAULT_MAX_BYTES, 1)
     assert memory.update(None, "language", "Rust", 1) == 2
     assert memory.read()["entries"]["language"]["value"] == "Rust"
     memory.update(None, "language", None, 2)
     assert memory.read()["entries"] == {}
+
+
+def test_cap_is_configurable_and_an_oversized_store_can_still_shrink(db, monkeypatch):
+    env = "UNSLOTH_STUDIO_MEMORY_MAX_BYTES"
+    revision = 0
+    for i in range(20):
+        revision = memory.update(None, f"fact_{i}", "x" * 200, revision)
+    assert memory.read()["max_bytes"] == 16384
+    monkeypatch.setenv(env, "2048")
+    block = memory.read()
+    assert block["used_bytes"] > block["max_bytes"] == 2048
+    with pytest.raises(ValueError, match = "full"):
+        memory.update(None, "one_more", "x", revision)
+    revision = memory.update(None, "fact_0", "shorter", revision)
+    memory.update(None, "fact_1", None, revision)
+    assert len(memory.read()["entries"]) == 19
+    for value, expected in (
+        ("65536", 65536),
+        ("9999999999", 1024 * 1024),
+        ("0", 16384),
+        ("", 16384),
+    ):
+        monkeypatch.setenv(env, value)
+        assert memory.read()["max_bytes"] == expected
 
 
 def test_project_memory_is_scoped_and_dies_with_its_project(db):

@@ -36,24 +36,34 @@ def stop_before_calls(
     modules: Iterable[Any],
     check_cancel: Any,
     record_event: Optional[Any] = None,
+    long_call_s: Optional[float] = None,
 ):
-    """Call n waits for call n-2 to finish, so at most one earlier call is pending."""
+    """Call n waits for call n-2 to finish, so at most one earlier call is pending.
+
+    Once such a wait took ``long_call_s``, each call waits for all earlier ones: a Stop outlasts only the running call."""
     record = record_event or record_device_event
     handles: list = []
-    previous: list = []
+    pending: list = []
+    queued = 1
 
     def before_call(_module: Any, _args: Any) -> None:
-        event = previous.pop() if previous else None
-        while event is not None:
-            check_cancel()
-            try:
-                if event.query():
-                    break
-            except Exception:  # noqa: BLE001
-                break
-            time.sleep(0.002)
+        nonlocal queued
         check_cancel()
-        previous.append(record())
+        pending.append(record())
+        while len(pending) > queued:
+            event = pending.pop(0)
+            began = time.monotonic()
+            while event is not None:
+                check_cancel()
+                try:
+                    if event.query():
+                        break
+                except Exception:  # noqa: BLE001
+                    break
+                time.sleep(0.002)
+            if long_call_s is not None and time.monotonic() - began >= long_call_s:
+                queued = 0
+        check_cancel()
 
     for module in modules:
         register = getattr(module, "register_forward_pre_hook", None)

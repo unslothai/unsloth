@@ -688,7 +688,9 @@ class FastGemma2Model(FastLlamaModel):
         correct_dtype = None,
     ):
         # Gemma does not downcast RoPE.
-        model, tokenizer = patch_model_and_tokenizer(
+        from .fsdp2_load import patch_loaded_model
+
+        model, tokenizer = patch_loaded_model(
             model, tokenizer, downcast_rope = False, correct_dtype = correct_dtype
         )
 

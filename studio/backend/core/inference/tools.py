@@ -15243,6 +15243,12 @@ def mcp_tool_spec(name) -> dict | None:
     return mcp_tool_specs([name]).get(name) if isinstance(name, str) else None
 
 
+# getHTTPUrl -> get HTTP Url; a plural acronym (listPRs, getURLsForUser) keeps its "s".
+_MCP_NAME_CASE_RE = re.compile(
+    r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])(?![A-Z]s(?![a-z]))"
+)
+
+
 def _mcp_search_text(spec: dict) -> tuple[str, str, str]:
     function = spec["function"]
     parameters = function.get("parameters") or {}
@@ -15252,8 +15258,10 @@ def _mcp_search_text(spec: dict) -> tuple[str, str, str]:
         f"{key} {value.get('description') or ''}" if isinstance(value, dict) else str(key)
         for key, value in props.items()
     )
-    # Names are word-split so notion-create-pages matches "create pages".
-    return re.sub(r"[_\-.]+", " ", function["name"]), function.get("description") or "", param_text
+    # Word-split so createJiraIssue matches "create issue"; unsplit words stay adjacent for full-name phrases.
+    words = [word for word in re.split(r"[_\-.]+", function["name"]) if word]
+    split = [parts for word in words if (parts := _MCP_NAME_CASE_RE.sub(" ", word)) != word]
+    return " ".join([*words, *split]), function.get("description") or "", param_text
 
 
 def _mcp_search_index(specs: list[dict]) -> sqlite3.Connection:
@@ -15334,12 +15342,20 @@ def _mcp_ranked(specs: list[dict], query) -> tuple[list[int], int]:
     descriptions ranked by BM25 and fused as the knowledge-base search fuses its legs."""
     if not isinstance(query, str) or not query.strip() or not specs:
         return [], 0
-    words = [w.casefold() for w in re.split(r"[\s,]+", query) if w]
     by_name: dict[str, list[int]] = {}
     for i, spec in enumerate(specs):
         name = spec["function"]["name"]
         for key in dict.fromkeys((name.casefold(), _mcp_raw_tool_name(name).casefold())):
             by_name.setdefault(key, []).append(i)
+    words = []
+    for word in re.split(r"[\s,]+", query):
+        # "Use `create_issue`." names the tool too, but a sentence's last word ("then search.") does not.
+        bare = word.strip("`'\"*.:;!?()[]{}<>")
+        plain = bare.isalpha() and not _MCP_NAME_CASE_RE.search(bare)
+        if word.casefold() not in by_name and not (plain and bare == word.strip(".:;!?")):
+            word = bare
+        if word:
+            words.append(word.casefold())
     # A raw name two servers share ("search") is both of their tools.
     exact = list(dict.fromkeys(i for w in words for i in by_name.get(w, ())))
     if exact and all(w in by_name for w in words):
@@ -15664,6 +15680,24 @@ def _mcp_project_server_ids(session_id: str | None) -> frozenset[str] | None:
 def mcp_project_excludes(server_id: str, session_id: str | None) -> bool:
     selected = _mcp_project_server_ids(session_id)
     return selected is not None and server_id not in selected
+
+
+def mcp_thread_scope(thread_id: str) -> tuple[str | None, frozenset[str] | None]:
+    from core.characters.cards import assistant_config
+    from storage import characters_db
+    from storage.studio_db import get_chat_thread
+
+    project_id = (get_chat_thread(thread_id) or {}).get("projectId")
+    session_id = project_session_id(project_id) if project_id else None
+    allowed = _mcp_project_server_ids(session_id)
+    cast = (characters_db.get_chat_scene(thread_id) or {}).get("cast") or ()
+    if len(cast) == 1:
+        character = characters_db.get_character(cast[0]["characterId"]) or {}
+        assistant = assistant_config(character.get("extensions")) or {}
+        if assistant.get("mcpTools") and "mcpServers" in assistant:
+            chosen = frozenset(assistant["mcpServers"])
+            allowed = chosen if allowed is None else allowed & chosen
+    return session_id, allowed
 
 
 def set_mcp_server_scope(
@@ -16204,8 +16238,12 @@ def execute_tool(
             full_access = disable_sandbox,
         )
     if name == "create_skill":
+        from utils.account_context import via_api_key_context
+
         from .skills import SkillError, create_skill
 
+        if via_api_key_context():
+            return "Error: Agent Skills can only be created from the Unsloth UI."
         try:
             record = create_skill(
                 arguments.get("name", ""),

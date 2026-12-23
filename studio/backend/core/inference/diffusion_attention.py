@@ -2704,6 +2704,69 @@ def _run_rocm_flash_probe(device: str, dtype: Any) -> bool:
     return bool(torch.isfinite(err).item() and err.item() <= _ROCM_FLASH_PROBE_TOL)
 
 
+_ROCM_FLASH_ENV_PREFIXES = ("HSA_", "HIP_", "ROCR_", "ROCM_", "TRITON_", "FLASH_ATTENTION_")
+
+
+def _rocm_flash_check_context(device: str, dtype: Any) -> Optional[str]:
+    """What the check depends on beyond the toolchain key: the check itself, this very card, the kernel, torch's commit
+    and the ROCm / Triton overrides. None where the driver is the Windows one, whose updates cannot be seen."""
+    import hashlib
+    import inspect
+    import platform
+
+    import torch
+
+    if os.name == "nt" or os.path.exists("/dev/dxg"):  # WSL runs on the Windows driver
+        return None
+    props = torch.cuda.get_device_properties(device)
+    card = [str(getattr(props, n, "")) for n in ("uuid", "pci_domain_id", "pci_bus_id")]
+    env = sorted(kv for kv in os.environ.items() if kv[0].startswith(_ROCM_FLASH_ENV_PREFIXES))
+    check = hashlib.sha1(inspect.getsource(_run_rocm_flash_probe).encode("utf-8")).hexdigest()
+    parts = (device, str(dtype), card, platform.release(), torch.version.git_version, env)
+    return repr((*parts, check, _ROCM_FLASH_PROBE_TOL))
+
+
+def _rocm_flash_runs_note(device: str, dtype: Any) -> tuple[Optional[str], Optional[str]]:
+    """``(path, content)`` of the note that flash_attn ran and matched here; Nones when nothing may be stored."""
+    try:
+        toolchain = _rocm_flash_toolchain_key(device)
+        path = _rocm_flash_cache_path(toolchain)
+        context = None if path is None else _rocm_flash_check_context(device, dtype)
+        if context is None:
+            return None, None
+        folder, name = os.path.split(path)
+        slot = f"{device}_{dtype}".replace("torch.", "").replace(":", "")
+        return os.path.join(folder, f"runs_{slot}_{name}"), f"{toolchain}|{context}"
+    except Exception:  # noqa: BLE001 - unidentifiable: checked at every start
+        return None, None
+
+
+def _rocm_flash_known_to_run(path: Optional[str], content: Optional[str]) -> bool:
+    if path is None:
+        return False
+    try:
+        with open(path, encoding = "utf-8") as f:
+            return f.read() == content
+    except (OSError, ValueError):
+        return False
+
+
+def _note_rocm_flash_runs(path: Optional[str], content: Optional[str]) -> None:
+    if path is None:
+        return
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok = True)
+        with open(tmp, "w", encoding = "utf-8") as f:
+            f.write(content)
+        os.replace(tmp, path)
+    except Exception:  # noqa: BLE001 - a read-only cache: checked again at the next start
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 def _rocm_flash_attn_runs(target: Any) -> bool:
     """True only when flash_attn imports and its kernel ran and matched on this ROCm card at this dtype."""
     device = _indexed_cuda_device(
@@ -2726,10 +2789,16 @@ def _rocm_flash_attn_runs(target: Any) -> bool:
                 _ROCM_FLASH_HINT,
             )
         return False
+    # A kernel that ran and matched is not checked again at every start (2 s on an R9700). A failure is.
+    note = _rocm_flash_runs_note(device, dtype)
+    if _rocm_flash_known_to_run(*note):
+        return _ROCM_FLASH_PROBE_CACHE.setdefault(key, True)
     try:
         ok = _run_rocm_flash_probe(device, dtype)
     except Exception:  # noqa: BLE001 - OOM / device trouble: no answer, keep native this time
         return False
+    if ok:
+        _note_rocm_flash_runs(*note)
     if not ok:
         _module_logger().warning(
             "diffusion.attention: flash_attn did not run or did not match SDPA on %s (%s); using the default backend",

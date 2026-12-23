@@ -14,9 +14,14 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 _BACKEND_CI = REPO_ROOT / ".github" / "workflows" / "studio-backend-ci.yml"
-# Multi-rank shards are in a separate path-filtered workflow; checks below read both matrices.
+# The shards for unsloth itself and the multi-rank ones are in path-filtered workflows; checks below read every matrix.
 _DISTRIBUTED_CI = REPO_ROOT / ".github" / "workflows" / "distributed-cpu-ci.yml"
-_SHARD_JOBS = ((_BACKEND_CI, "repo-cpu-tests"), (_DISTRIBUTED_CI, "distributed-cpu-tests"))
+_CORE_CI = REPO_ROOT / ".github" / "workflows" / "core-repo-tests-ci.yml"
+_SHARD_JOBS = (
+    (_BACKEND_CI, "repo-cpu-tests"),
+    (_DISTRIBUTED_CI, "distributed-cpu-tests"),
+    (_CORE_CI, "core-repo-tests"),
+)
 _TESTS_DIR = REPO_ROOT / "tests"
 
 # Directories under tests/ that no shard runs, and what runs them instead.
@@ -47,7 +52,7 @@ def _shard_entries() -> list:
 
 
 def _shards() -> dict:
-    """{shard name: (roots, ignores)} parsed out of both jobs' matrices; a split shard's parts count as one."""
+    """{shard name: (roots, ignores)} parsed out of the jobs' matrices; a split shard's parts count as one."""
     shards, names = {}, set()
     for entry in _shard_entries():
         assert entry["shard"] not in names, f"shard {entry['shard']} is defined twice"
@@ -65,7 +70,9 @@ def _shards() -> dict:
             if token.startswith(("--ignore=", "--ignore-glob=")):
                 ignores.append(token.split("=", 1)[1].rstrip("/"))
             elif token == "--deselect":
-                index += 1  # a test id, not a path
+                index += 1  # a test id, or a whole file that another shard runs
+                if tokens[index].endswith(".py"):
+                    ignores.append("deselect:" + tokens[index])
             elif token.startswith("-"):
                 pass
             else:
@@ -86,6 +93,9 @@ def _claiming_shards(path: str, shards: dict) -> list:
     """Which shards would collect `path`, by pytest's own root-and-ignore rules."""
     claiming = []
     for name, (roots, ignores) in shards.items():
+        # --deselect drops a file however it was collected, also one named by a glob root.
+        if f"deselect:{path}" in ignores:
+            continue
         # --ignore only prunes while recursing into dirs, so a file root is collected anyway.
         if any(root.endswith(".py") and _covers(root, path) for root in roots):
             claiming.append(name)
@@ -222,7 +232,16 @@ class TestTheSplitKeepsTheSelectionItInherited:
                 if step.get("name")
             }
 
-        backend, distributed = named(*_SHARD_JOBS[0]), named(*_SHARD_JOBS[1])
+        backend, distributed, core = (named(*shard_job) for shard_job in _SHARD_JOBS)
+        for name in (
+            "Repo tests (CPU, auto-discovered)",
+            "Install deps (shared shape with backend pytest job)",
+            "Install the pinned ruff-unsloth (formatter fixed-point guard)",
+        ):
+            for field in ("run", "env"):
+                assert core[name].get(field) == backend[name].get(
+                    field
+                ), f"{name!r} differs in core-repo-tests-ci.yml in {field!r}"
         for name in (
             "Repo tests (CPU, auto-discovered)",
             "Install deps (shared shape with backend pytest job)",
@@ -235,7 +254,7 @@ class TestTheSplitKeepsTheSelectionItInherited:
                 assert ours == theirs, f"{name!r} differs between the two workflows in {field!r}"
         jobs = [_workflow(path)["jobs"][job] for path, job in _SHARD_JOBS]
         for field in ("runs-on", "timeout-minutes", "name"):
-            assert jobs[0][field] == jobs[1][field], f"the two jobs differ in {field!r}"
+            assert len({str(job[field]) for job in jobs}) == 1, f"the jobs differ in {field!r}"
 
     def test_the_split_out_shards_skip_what_only_backend_tests_use(self):
         """Every distributed job paid for a pip cache restore (uv installs without it), node and the
@@ -315,10 +334,15 @@ class TestTheDistributedShardsForkTheirRanks:
         assert all(entry.get("rank_zygote", "1") in ("0", "1") for entry in entries)
         assert any("rank_zygote" not in entry for entry in entries)
         assert env.get("UNSLOTH_TEST_RANK_ZYGOTE_STATS"), "the summary step reads this directory"
-        steps = _workflow(_DISTRIBUTED_CI)["jobs"]["distributed-cpu-tests"]["steps"]
-        summary = [s for s in steps if "rank_zygote.py --summary" in (s.get("run") or "")]
-        assert summary and summary[0].get("if") == "always()"
-        assert env["UNSLOTH_TEST_RANK_ZYGOTE_STATS"] in summary[0]["run"]
+        for name, job in _workflow(_DISTRIBUTED_CI)["jobs"].items():
+            stats = (job.get("env") or {}).get("UNSLOTH_TEST_RANK_ZYGOTE_STATS")
+            if stats is None:
+                continue
+            summary = [
+                s for s in job["steps"] if "rank_zygote.py --summary" in (s.get("run") or "")
+            ]
+            assert summary and summary[0].get("if") == "always()", name
+            assert stats in summary[0]["run"], name
 
     def test_backend_ci_does_not(self):
         assert "UNSLOTH_TEST_RANK_ZYGOTE" not in self._env(*_SHARD_JOBS[0])

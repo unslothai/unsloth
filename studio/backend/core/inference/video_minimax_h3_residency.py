@@ -790,6 +790,7 @@ class H3Residency:
         self.compact_pending = False
         # video_minimax_h3_te.H3TeDeviceShare
         self.te_share: Any = None
+        self.stop_check: Any = None
 
     @property
     def usable(self) -> bool:
@@ -848,8 +849,13 @@ class H3Residency:
             torch.cuda.empty_cache()
         if self.top is not None and top:
             make_resident(self.top)
+        stop_check = getattr(self, "stop_check", None)
+        if stop_check is not None:
+            stop_check()
         with _staged_promote(self.blocks[:n], getattr(self, "device", None), self.logger):
             for i in range(n):
+                if stop_check is not None:
+                    stop_check()
                 make_resident(self.blocks[i])
         # Block groups only: the top-level group keeps its own pinned copy (it is re-pinned by its own path).
         freed = sum(release_host_copy(self.blocks[i], logger = self.logger) for i in range(n))

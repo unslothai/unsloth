@@ -875,7 +875,11 @@ def warm_media_imports_on_page_open() -> bool:
 def hand_media_imports_to_load(reason: str, log = None) -> None:
     """Call before a load imports anything: two threads inside transformers can each get a half-initialized module.
     Waits for the import already running and keeps the page from starting another."""
+    from utils.lean_media_imports import install_lean_media_imports  # noqa: PLC0415
+
     global _media_load_started
+    # Not in gate_torch_stack_import: training and chat workers reach that one too.
+    install_lean_media_imports()
     with _media_page_warm_lock:
         _media_load_started = True
         thread = _media_page_warm_thread
@@ -897,6 +901,7 @@ def _warm_media_page() -> None:
         if not _media_stack_installed():
             return
         from utils.host_memory import usable_host_ram_mib  # noqa: PLC0415
+        from utils.lean_media_imports import install_lean_media_imports  # noqa: PLC0415
 
         free = usable_host_ram_mib()
         if free is not None and free < _MEDIA_PAGE_WARM_MIN_FREE_MIB:
@@ -906,6 +911,7 @@ def _warm_media_page() -> None:
             return
         # Same order as a load: one finished torch._dynamo import before anything that reaches it.
         join_background_warm()
+        install_lean_media_imports()
         if _media_load_started or not gate_torch_stack_import("media page", logger):
             return
         if not _media_load_started:
