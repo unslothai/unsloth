@@ -6,7 +6,7 @@ import threading
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 from unsloth.models import diffusion_infer, diffusion_infer_block
 

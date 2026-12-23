@@ -7,7 +7,7 @@ import pytest
 
 import unsloth  # noqa: F401  (must precede transformers)
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 import unsloth.models._decode_graphs as G
 from unsloth.models import dpo_prefix_share as dps
