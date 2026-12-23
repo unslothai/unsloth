@@ -27,7 +27,7 @@ test("documents, images and text files keep their own reader", () => {
   assert.ok(images);
   const exts = [
     quoted("TEXT_FILE_EXTENSIONS"),
-    ".pdf,.docx,.xlsx,.pptx,.odt,.ods,.rtf,.eml",
+    ".pdf,.docx,.xlsx,.pptx,.odt,.ods,.rtf",
     SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS,
     images,
   ]

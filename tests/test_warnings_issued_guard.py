@@ -609,6 +609,30 @@ def test_a_plain_training_arguments_keeps_the_moved_kwargs(tmp_path):
     assert seen.output_dir == str(tmp_path)
 
 
+def test_a_positional_plain_training_arguments_is_rebuilt_like_a_keyword_one(tmp_path):
+    from transformers import TrainingArguments
+
+    Trainer, config_class = _wrapped_recording()
+    plain = TrainingArguments(
+        output_dir = str(tmp_path), report_to = [], learning_rate = 3e-4, hub_token = "t"
+    )
+    trainer = Trainer(_Bare(), plain, "DS", packing = True)
+
+    assert isinstance(trainer.args, config_class)
+    assert (trainer.args.learning_rate, trainer.args.hub_token, trainer.args.packing) == (
+        3e-4,
+        "t",
+        True,
+    )
+    assert trainer.train_dataset == "DS"
+    with pytest.raises(TypeError):
+        Trainer(_Bare(), plain, args = plain)
+
+    config = config_class(output_dir = str(tmp_path), report_to = [])
+    assert Trainer(_Bare(), config, "DS").args is config
+    assert Trainer(_Bare(), None, "DS").args is None
+
+
 def test_an_instance_of_the_displaced_trl_config_is_not_rebuilt(tmp_path):
     """Displaced trl configs are not rebuilt; GRPOConfig rebuilds re-raise post-init checks."""
     pristine = _sft_config()

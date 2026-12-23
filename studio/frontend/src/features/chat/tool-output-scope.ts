@@ -15,6 +15,8 @@ export function toolPaneScope(modelType?: ModelType, pairId?: string): string {
   return `${modelType ?? "base"}\u0000${pairId ?? ""}`;
 }
 
+export const SIDE_CHAT_TOOL_SCOPE = toolPaneScope("base", "\u0000side");
+
 export function toolThreadScope(paneScope: string, threadId?: string): string {
   return `${paneScope}\u0000${threadId ?? ""}`;
 }

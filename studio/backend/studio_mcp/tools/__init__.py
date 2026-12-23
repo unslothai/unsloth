@@ -14,10 +14,11 @@ from studio_mcp.caller import Caller, current_caller
 from studio_mcp.errors import raise_for_route
 from studio_mcp.forward import forward
 
-# Every tool acts on this Studio only. MCP assumes destructive unless told otherwise, so plain tools say so.
+# Every tool but export_model, which can upload, acts on this Studio only. MCP assumes destructive unless told otherwise, so plain tools say so.
 READ_ONLY = ToolAnnotations(readOnlyHint = True, openWorldHint = False)
 DESTRUCTIVE = ToolAnnotations(readOnlyHint = False, destructiveHint = True, openWorldHint = False)
 WRITES = ToolAnnotations(readOnlyHint = False, destructiveHint = False, openWorldHint = False)
+PUBLISHES = ToolAnnotations(readOnlyHint = False, destructiveHint = False, openWorldHint = True)
 EXPORT_STATUS = "/api/export/status"
 
 

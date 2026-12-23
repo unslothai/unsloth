@@ -257,3 +257,93 @@ def test_qk_a_recheck_oom_keeps_the_render_and_settles_unstored(env, monkeypatch
     _qk_verdict()
     assert len(calls) == 2 and not _pending(Q)
     assert _stored_files(env["dir"]) == []
+
+
+def test_qk_the_kernel_in_use_is_logged_once_and_again_when_a_later_race_settles_it(
+    env, monkeypatch
+):
+    from core.inference import video_minimax_h3_qknorm_log as QL
+
+    lines = []
+
+    class _Log:
+        def info(self, msg, *args):
+            lines.append(msg % args)
+
+    monkeypatch.setattr(QL, "_LOGGED", {})
+    _scripted(monkeypatch, Q, [_QK_CONTENDED, _QK_QUIET])
+    for t in (0.0, 0.1, 2.0, 60.0):
+        env["clock"].now = 1000.0 + t
+        _qk_verdict()
+        QL.log_choice(_Log())
+    assert len(lines) == 2
+    assert (
+        "runs the fused kernel (fused 0.14 / rope 0.15 / stock 0.05 ms when timed; to be"
+        in lines[0]
+    )
+    assert "runs the fused kernel (fused 0.2 / rope 0.5 / stock 1.0 ms when timed)" in lines[1]
+    # a new process reads the stored race: logged with its times, not raced again
+    calls = _scripted(monkeypatch, Q, [])
+    Q._VERDICTS.clear()
+    Q._STORE.forget()
+    QL._LOGGED.clear()
+    _qk_verdict()
+    QL.log_choice(_Log())
+    assert calls == [] and lines[2] == lines[1]
+    assert "video_minimax_h3_qknorm_log.py" not in Q.PERSIST_SOURCES
+
+
+# RTX 6000 Ada, 40 first races of one build: rope / fused 0.90 to 1.39. This is the one that put rope first.
+_QK_NEAR_TIE = _qk({"stock": 0.14131, "fused": 0.05325, "rope": 0.04813})
+_QK_USUAL = _qk({"stock": 0.18451, "fused": 0.0471, "rope": 0.05837})
+
+
+def _next_process() -> dict:
+    Q._VERDICTS.clear()
+    Q._STORE.forget()
+    return _qk_verdict()
+
+
+def test_qk_a_near_tie_serves_fused_and_is_not_stored_until_a_later_race_settles_it(
+    env, monkeypatch
+):
+    assert _QK_NEAR_TIE["order"] == ["rope", "fused"]
+    calls = _scripted(monkeypatch, Q, [_QK_NEAR_TIE, _QK_USUAL])
+    assert _qk_verdict()["order"] == ["fused", "rope"]
+    assert _stored_files(env["dir"]) == [] and len(calls) == 1
+    env["clock"].now += 0.5
+    assert _qk_verdict()["order"] == ["fused", "rope"] and len(calls) == 1
+    env["clock"].now += 1.0
+    assert _qk_verdict() == _QK_USUAL and len(calls) == 2
+    assert not _pending(Q)
+    assert _next_process() == _QK_USUAL and len(calls) == 2
+
+
+def test_qk_rope_ahead_in_every_race_is_stored(env, monkeypatch):
+    calls = _scripted(monkeypatch, Q, [_QK_NEAR_TIE])
+    orders = []
+    for t in (0.0, *_DELAYS):
+        assert _stored_files(env["dir"]) == []
+        env["clock"].now = 1000.0 + t
+        orders.append(_qk_verdict()["order"][0])
+    assert orders == ["fused"] * len(_DELAYS) + ["rope"]
+    assert len(calls) == 1 + len(_DELAYS) and not _pending(Q)
+    assert _next_process()["order"] == ["rope", "fused"] and len(calls) == 1 + len(_DELAYS)
+
+
+@pytest.mark.parametrize("fused, first", [(0.2, "fused"), (0.31, "fused"), (0.39, "rope")])
+def test_qk_a_clear_race_is_still_one_race(env, monkeypatch, fused, first):
+    table = _qk({"stock": 1.0, "fused": fused, "rope": 0.3})
+    calls = _scripted(monkeypatch, Q, [table])
+    for t in (0.0, 1.0, 4.0, 15.0):
+        env["clock"].now = 1000.0 + t
+        assert _qk_verdict()["order"][0] == first
+    assert len(calls) == 1 and not _pending(Q)
+
+
+def test_qk_the_kill_switch_keeps_the_first_race_of_a_near_tie(env, monkeypatch):
+    monkeypatch.setenv(_ENV, "0")
+    calls = _scripted(monkeypatch, Q, [_QK_NEAR_TIE])
+    assert _qk_verdict() == _QK_NEAR_TIE
+    env["clock"].now += 30.0
+    assert _qk_verdict() == _QK_NEAR_TIE and len(calls) == 1

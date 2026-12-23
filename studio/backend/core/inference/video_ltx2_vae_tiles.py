@@ -240,8 +240,8 @@ def choose_tiles(
 
 
 def _free_bytes(device: Any) -> Optional[int]:
-    from .video_vae_untiled import _free_bytes as free_bytes
-    return free_bytes(device)
+    from .video_vae_untiled import decode_free_bytes
+    return decode_free_bytes(device)
 
 
 def _itemsize(vae: Any) -> int:

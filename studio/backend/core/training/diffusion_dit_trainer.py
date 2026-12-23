@@ -3976,7 +3976,7 @@ def _nf4_compile_supported() -> bool:
 
 def _guard_vae_attention(vae) -> int:
     """Routes VAE single-head attention like inference (diffusion_vae_attn_chunked): on Windows ROCm
-    a kernel returns garbage at head dim 512. Returns patched module count; never raises."""
+    and some Linux gfx11 wheels a kernel returns garbage at head dim 512. Returns patched module count; never raises."""
     try:
         from core.inference.diffusion_vae_attn_chunked import install
         return install(vae)

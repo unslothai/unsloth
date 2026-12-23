@@ -30,6 +30,8 @@ import core.inference.llama_cpp as lc  # noqa: E402
 from core.inference import llama_server_preempt as preempt  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("llama_server_preempt_resident")
+
 
 # ------------------------------------------------------------------ policy
 

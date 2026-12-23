@@ -334,9 +334,11 @@ export interface LoadModelResponse {
   host_weights_mib?: number | null;
   /** The part of host_weights_mib mapped from the model file (mmap). */
   host_mapped_weights_mib?: number | null;
+  disk_table_mib?: number | null;
   expert_cache_mib?: number | null;
   offload_overridden?: boolean | null;
   gpu_backend_unavailable?: boolean | null;
+  gpu_backend_error?: string | null;
   cpu_fallback_reason?: CpuFallbackReason | null;
   mmproj_fallback_reason?: MmprojFallbackReason | null;
   n_cpu_moe?: number;
@@ -508,10 +510,12 @@ export interface InferenceStatusResponse {
   host_weights_mib?: number | null;
   /** The part of host_weights_mib mapped from the model file (mmap). */
   host_mapped_weights_mib?: number | null;
+  disk_table_mib?: number | null;
   /** --moe-cache-mib auto: every routed expert in RAM, this many MiB cached on the GPU. */
   expert_cache_mib?: number | null;
   offload_overridden?: boolean | null;
   gpu_backend_unavailable?: boolean | null;
+  gpu_backend_error?: string | null;
   cpu_fallback_reason?: CpuFallbackReason | null;
   mmproj_fallback_reason?: MmprojFallbackReason | null;
   n_cpu_moe?: number;
@@ -713,6 +717,7 @@ export interface OpenAIChatCompletionsRequest {
   image_base64?: string;
   audio_base64?: string;
   extra_audio_base64?: string[];
+  modalities?: ("text" | "audio")[];
   video_base64?: string;
   use_adapter?: boolean | string | null;
   enable_thinking?: boolean | null;

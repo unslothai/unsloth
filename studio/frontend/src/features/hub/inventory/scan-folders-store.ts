@@ -78,7 +78,7 @@ export function refreshScanFolders(): Promise<ScanFolderInfo[]> {
   return request;
 }
 
-function revalidateScanFolders(): void {
+export function revalidateScanFolders(): void {
   if (inFlight || mutating > 0) return;
   void refreshScanFolders().catch(() => undefined);
 }

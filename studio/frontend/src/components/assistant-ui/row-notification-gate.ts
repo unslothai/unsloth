@@ -111,7 +111,8 @@ function repositoryRevision(client: AssistantClient): unknown {
     : UNKNOWN_REPOSITORY;
 }
 
-export function rowFingerprint(client: AssistantClient): RowFingerprint {
+/** `skip`: a scope the caller compares itself. */
+export function rowFingerprint(client: AssistantClient, skip?: string): RowFingerprint {
   let messages: readonly unknown[] | null = null;
   let repository: unknown = UNKNOWN_REPOSITORY;
   try {
@@ -124,7 +125,7 @@ export function rowFingerprint(client: AssistantClient): RowFingerprint {
   }
   const rest: unknown[] = [];
   for (const key in client) {
-    if (key === "subscribe" || key === "on") continue;
+    if (key === "subscribe" || key === "on" || key === skip) continue;
     let state: unknown;
     try {
       state = scopeState(client, key);
@@ -138,7 +139,7 @@ export function rowFingerprint(client: AssistantClient): RowFingerprint {
   return { rest, messages, repository };
 }
 
-function sameValues(a: readonly unknown[], b: readonly unknown[]): boolean {
+export function sameValues(a: readonly unknown[], b: readonly unknown[]): boolean {
   if (a.length !== b.length) return false;
   for (let index = 0; index < a.length; index += 1) {
     if (!Object.is(a[index], b[index])) return false;
@@ -177,7 +178,7 @@ export interface RowNotificationGate {
   row(index: number): AssistantClient;
 }
 
-function withSubscribe(
+export function withSubscribe(
   parent: AssistantClient,
   subscribe: (listener: Listener) => () => void,
 ): AssistantClient {

@@ -241,6 +241,38 @@ def _training_state(model):
     return checkpointing, None if training else [(m, m.training) for m in model.modules()]
 
 
+def _runs_on_host(model):
+    if getattr(model, "_unsloth_block_swap", None) is not None:
+        return False
+    param = None
+    for param in model.parameters():
+        if (
+            param.device.type != "cpu"
+            or hasattr(param, "to_local")
+            or type(param).__name__ == "FlatParameter"
+        ):
+            return False
+    return param is not None
+
+
+def _generate_on_host(model, generate, args, kwargs):
+    """Inputs move to the CPU; autocast must be the CPU's, or 32-bit LoRA weights meet 16-bit hidden states."""
+
+    def move(value):
+        if isinstance(value, torch.Tensor) or (hasattr(value, "items") and hasattr(value, "to")):
+            return value.to("cpu")
+        return value
+
+    from unsloth_zoo.hf_utils import dtype_from_config
+    from unsloth_zoo.utils import _get_dtype
+
+    dtype = _get_dtype(dtype_from_config(model.config))
+    with torch.autocast("cpu", dtype = dtype, enabled = dtype in (torch.float16, torch.bfloat16)):
+        return generate(
+            model, *[move(x) for x in args], **{key: move(x) for key, x in kwargs.items()}
+        )
+
+
 def generate_with_decode_promote(generate, for_training = None):
     """Wrap an Unsloth generate (keeps its name); `for_training` restores training state before an out-of-memory retry."""
 
@@ -248,6 +280,8 @@ def generate_with_decode_promote(generate, for_training = None):
     def promoting(self, *args, **kwargs):
         swapper = _swapper(self) if torch.cuda.is_available() else None
         if swapper is None:
+            if torch.cuda.is_available() and _runs_on_host(self):
+                return _generate_on_host(self, generate, args, kwargs)
             return generate(self, *args, **kwargs)
         ids = _input_ids(args, kwargs) if _enabled() else None
         batch = prompt_len = new_tokens = None

@@ -24,6 +24,7 @@ import {
   type ModelOption,
   type ModelSelectorChangeMeta,
   currentRuntimePerModelConfig,
+  resolvePickConfig,
   resolveResidentInitialConfig,
   useActiveModelConfig,
 } from "@/features/model-picker";
@@ -85,12 +86,22 @@ function localSelection(
   value: string,
   meta: ModelSelectorChangeMeta | undefined,
 ): SelectModelInput {
-  const remembered = resolveResidentInitialConfig(
-    value,
-    meta?.ggufVariant ?? null,
-  );
-  const config =
-    meta?.config ?? (remembered.remembered ? remembered.config : undefined);
+  const readLocal = () => {
+    const resolved = resolveResidentInitialConfig(
+      value,
+      meta?.ggufVariant ?? null,
+    );
+    return resolved.remembered ? resolved.config : null;
+  };
+  const saved = async () =>
+    meta?.nativePathToken
+      ? readLocal()
+      : resolvePickConfig(
+          meta?.loadId ?? value,
+          value,
+          meta?.ggufVariant,
+          readLocal,
+        );
   return {
     id: value,
     loadId: meta?.loadId,
@@ -103,9 +114,10 @@ function localSelection(
     isGguf: meta?.isGguf,
     isVision: meta?.isVision,
     isDiffusion: meta?.isDiffusion,
-    config,
+    config: meta?.config,
+    loadConfig: meta?.config ? undefined : saved,
     // As in Chat: a per-model config's speculative mode must not become the global preference.
-    keepSpeculative: config !== undefined,
+    keepSpeculative: meta?.config !== undefined,
     nativePathToken: meta?.nativePathToken,
     nativePathExpiresAtMs: meta?.nativePathExpiresAtMs,
     forceReload: meta?.forceReload,
@@ -290,7 +302,7 @@ export function ApiModelLoadControls({
       }
       setPendingDownload(null);
       if (meta?.source === "external" || isExternalModelId(value)) {
-        setActionError("External provider models are not served by the API.");
+        setActionError("Manage API access for external models under Connected models.");
         onSettled();
         return;
       }

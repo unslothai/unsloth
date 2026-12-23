@@ -128,6 +128,6 @@ test("an unloaded compare pane clamps with its cached model default", () => {
   assert.match(hook, /reasoningEffortLevels,\s*reasoningEffortDefault,\s*\}\);/);
   assert.match(
     hook,
-    /caps \? null : localCaps \? \(localCaps\.reasoningEffortDefault \?\? null\) : reasoningEffortDefault/,
+    /caps \? caps\.fallbackEffort : localCaps \? \(localCaps\.reasoningEffortDefault \?\? null\) : reasoningEffortDefault/,
   );
 });

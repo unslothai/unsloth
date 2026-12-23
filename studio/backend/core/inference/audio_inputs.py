@@ -21,6 +21,7 @@ from typing import Any, AsyncIterable, Optional
 from core.inference import audio_gallery
 from loggers import get_logger
 from utils.account_context import OWNER, AccountContext, is_owner_context, run_as
+from utils.audio_resampler import AudioResampler, freed_encoders
 from utils.paths.storage_roots import account_path
 from utils.upload_limits import audio_input_max_bytes
 
@@ -151,6 +152,7 @@ def _write_json(path: Path, meta: dict[str, Any]) -> None:
 
 
 def _protocol_options(source) -> dict:
+    # Pass as container_options: PyAV < 19 crashes on ``options`` for files that name their streams late (MPEG, FLV).
     # Playlists open what they name: a path may read files only, a buffer nothing.
     local = isinstance(source, (str, os.PathLike))
     return {"protocol_whitelist": "file" if local else "none"}
@@ -163,11 +165,11 @@ def _av_open(av, source):
     refuse_playlist(source)
     options = _protocol_options(source)
     try:
-        return av.open(source, mode = "r", metadata_errors = "ignore", options = options)
+        return av.open(source, mode = "r", metadata_errors = "ignore", container_options = options)
     except TypeError as exc:
         if "metadata_errors" not in str(exc):
             raise
-        return av.open(source, mode = "r", format = None, options = options)
+        return av.open(source, mode = "r", format = None, container_options = options)
 
 
 def default_audio_stream(container):
@@ -255,7 +257,7 @@ def transcode(
                         if resampler is not None and write(resampler.resample(None)):
                             break
                         source = (frame.format.name, frame.layout.name, frame.sample_rate)
-                        resampler = av.AudioResampler(format = "s16", layout = layout, rate = rate)
+                        resampler = AudioResampler(av, format = "s16", layout = layout, rate = rate)
                     if write(resampler.resample(frame)):
                         break
                 else:
@@ -319,10 +321,11 @@ def encode_wav(wav_bytes: bytes, fmt: str) -> tuple[bytes, str]:
         rate = fixed_rate or audio.rate
         # A WAV with no channel mask reads as "1 channels", which no encoder takes.
         layout = "stereo" if audio.channels == 2 and fmt != "pcm" else "mono"
-        with av.open(out, "w", format = container_format) as dst:
+        with freed_encoders(av.open(out, "w", format = container_format)) as dst:
             stream = dst.add_stream(codec, rate = rate, layout = layout)
             stream.codec_context.open(strict = True)  # sets frame_size, which mp3, aac and opus need
-            resampler = av.AudioResampler(
+            resampler = AudioResampler(
+                av,
                 format = stream.format.name,
                 layout = layout,
                 rate = rate,

@@ -24,10 +24,13 @@ export interface OffloadCounts {
   offloadOverridden?: boolean | null;
   cpuFallbackReason?: string | null;
   gpuBackendUnavailable?: boolean | null;
+  gpuBackendError?: string | null;
   overflowLayers?: number | null;
   expertCacheMib?: number | null;
   gpuWeightsMib?: number | null;
   hostWeightsMib?: number | null;
+  /** Part of hostWeightsMib: a lookup table read from disk row by row. */
+  diskTableMib?: number | null;
 }
 
 export interface OffloadCountsSource {
@@ -38,10 +41,12 @@ export interface OffloadCountsSource {
   offload_overridden?: boolean | null;
   cpu_fallback_reason?: string | null;
   gpu_backend_unavailable?: boolean | null;
+  gpu_backend_error?: string | null;
   overflow_layers?: number | null;
   expert_cache_mib?: number | null;
   gpu_weights_mib?: number | null;
   host_weights_mib?: number | null;
+  disk_table_mib?: number | null;
 }
 
 export function offloadCountsFrom(
@@ -55,10 +60,12 @@ export function offloadCountsFrom(
     offloadOverridden: response.offload_overridden,
     cpuFallbackReason: response.cpu_fallback_reason,
     gpuBackendUnavailable: response.gpu_backend_unavailable,
+    gpuBackendError: response.gpu_backend_error,
     overflowLayers: response.overflow_layers,
     expertCacheMib: response.expert_cache_mib,
     gpuWeightsMib: response.gpu_weights_mib,
     hostWeightsMib: response.host_weights_mib,
+    diskTableMib: response.disk_table_mib,
   };
 }
 
@@ -113,10 +120,12 @@ function shortfallCause(counts: OffloadCounts): ShortfallCause | null {
 /** Weights only, no KV cache. Names the device, not VRAM/RAM: those are one pool on some machines. */
 function weightsSentence(counts: OffloadCounts): string {
   const gpu = count(counts.gpuWeightsMib) ?? 0;
-  const host = count(counts.hostWeightsMib) ?? 0;
+  const table = count(counts.diskTableMib) ?? 0;
+  const host = (count(counts.hostWeightsMib) ?? 0) - table;
   const parts: string[] = [];
   if (gpu > 0) parts.push(`${weightAmount(gpu)} on the GPU`);
   if (host > 0) parts.push(`${weightAmount(host)} on the CPU`);
+  if (table > 0) parts.push(`${weightAmount(table)} read from disk as needed (lookup table)`);
   return parts.length > 0 ? ` Model weights: ${parts.join(", ")}.` : "";
 }
 
@@ -135,9 +144,12 @@ export function offloadWarning(counts: OffloadCounts): OffloadWarning | null {
           "The GPU was found but llama.cpp could not use it, so the model runs " +
           "entirely on CPU and generation will be slow. This is a backend " +
           "problem rather than a size one, so a smaller quantization will not " +
-          "help. The llama-server log in Settings > Logs has the reason. To " +
-          "reinstall the engine, use Repair installation in Settings in the " +
-          "desktop app, or re-run the Unsloth installer.",
+          "help. " +
+          (counts.gpuBackendError
+            ? `Reason: ${counts.gpuBackendError}`
+            : "The llama-server log in Settings > Logs may have the reason. To " +
+              "reinstall the engine, use Repair installation in Settings in the " +
+              "desktop app, or re-run the Unsloth installer."),
       };
     case "noneFit":
       return {
@@ -180,6 +192,7 @@ export function loadedPlacementFrom(response: {
   gpu_weights_mib?: number | null;
   host_weights_mib?: number | null;
   host_mapped_weights_mib?: number | null;
+  disk_table_mib?: number | null;
   expert_cache_mib?: number | null;
   gpu_memory_mode?: string | null;
   gpu_layers?: number | null;
@@ -200,6 +213,7 @@ export function loadedPlacementFrom(response: {
     gpuWeightsMib: count(response.gpu_weights_mib),
     hostWeightsMib: count(response.host_weights_mib),
     hostMappedMib: count(response.host_mapped_weights_mib),
+    diskTableMib: count(response.disk_table_mib) || null,
     expertCacheMib: count(response.expert_cache_mib) || null,
     // The toast's own verdict, so the chip warns exactly when the load toast did.
     shortfall: shortfallCause(offloadCountsFrom(response)) !== null,
@@ -252,27 +266,33 @@ export type PlacementPool = "unified" | "shared";
 function describeWeights(
   gpuWeightsMib: number | null,
   hostWeightsMib: number | null,
+  diskTableMib: number | null,
   pool: PlacementPool | null,
   t: Translate,
   hostMappedMib: number | null = null,
 ): string | null {
   const gpu = gpuWeightsMib !== null && gpuWeightsMib > 0 ? gpuWeightsMib : 0;
-  const host =
-    hostWeightsMib !== null && hostWeightsMib > 0 ? hostWeightsMib : 0;
-  if (pool !== null && gpu + host > 0)
-    return t(
-      pool === "unified"
-        ? "generationStats.placement.inUnifiedMemory"
-        : "generationStats.placement.inSharedMemory",
-      { amount: weightAmount(gpu + host) },
-    );
+  const table = diskTableMib ?? 0;
+  const host = Math.max(0, (hostWeightsMib ?? 0) - table);
   const parts: string[] = [];
-  if (gpu > 0) parts.push(t("generationStats.placement.inVram", { amount: weightAmount(gpu) }));
-  const mapped =
-    hostMappedMib !== null && hostMappedMib > 0 ? Math.min(hostMappedMib, host) : 0;
-  const resident = host - mapped;
-  if (resident > 0) parts.push(t("generationStats.placement.inRam", { amount: weightAmount(resident) }));
-  if (mapped > 0) parts.push(t("generationStats.placement.inMapped", { amount: weightAmount(mapped) }));
+  if (pool !== null && gpu + host > 0) {
+    parts.push(
+      t(
+        pool === "unified"
+          ? "generationStats.placement.inUnifiedMemory"
+          : "generationStats.placement.inSharedMemory",
+        { amount: weightAmount(gpu + host) },
+      ),
+    );
+  } else {
+    if (gpu > 0) parts.push(t("generationStats.placement.inVram", { amount: weightAmount(gpu) }));
+    // The mapping holds the table too, which has its own figure below.
+    const mapped = Math.min(Math.max(0, (hostMappedMib ?? 0) - table), host);
+    const resident = host - mapped;
+    if (resident > 0) parts.push(t("generationStats.placement.inRam", { amount: weightAmount(resident) }));
+    if (mapped > 0) parts.push(t("generationStats.placement.inMapped", { amount: weightAmount(mapped) }));
+  }
+  if (table > 0) parts.push(t("generationStats.placement.onDisk", { amount: weightAmount(table) }));
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
@@ -283,7 +303,14 @@ export function describePlacement(
 ): { layers: string | null; memory: string | null } {
   return {
     layers: describeLayers(p, t),
-    memory: describeWeights(p.gpuWeightsMib, p.hostWeightsMib, pool, t, p.hostMappedMib ?? null),
+    memory: describeWeights(
+      p.gpuWeightsMib,
+      p.hostWeightsMib,
+      p.diskTableMib ?? null,
+      pool,
+      t,
+      p.hostMappedMib ?? null,
+    ),
   };
 }
 

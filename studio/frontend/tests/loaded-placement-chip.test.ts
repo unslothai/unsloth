@@ -74,6 +74,23 @@ test("an mmap load names its mapped weights apart from the resident ones", () =>
   assert.equal(describePlacement(placement, t, "unified").memory, "23 GiB in unified memory");
 });
 
+test("a lookup table inside the mapping is counted once, as on disk", () => {
+  const placement = loadedPlacementFrom({
+    is_gguf: true, offloaded_layers: 41, offload_total_layers: 41,
+    gpu_weights_mib: 14500, host_weights_mib: 207671.9, host_mapped_weights_mib: 207671.9, disk_table_mib: 105471,
+  });
+  assert.ok(placement);
+  assert.equal(
+    describePlacement(placement, t).memory,
+    "14 GiB in VRAM · 100 GiB memory-mapped from disk · 103 GiB on disk (lookup table)",
+  );
+  // The table is the whole mapping: the rest of the host side is resident.
+  assert.equal(
+    describePlacement({ ...placement, hostWeightsMib: 111471, hostMappedMib: 105471 }, t).memory,
+    "14 GiB in VRAM · 5.9 GiB in RAM · 103 GiB on disk (lookup table)",
+  );
+});
+
 test("the chip warns when layers run on the CPU that nobody asked to put there", () => {
   const split = loadedPlacementFrom({ is_gguf: true, offloaded_layers: 20, offload_total_layers: 31, gpu_weights_mib: 12288, host_weights_mib: 5120, gpu_memory_mode: "auto" });
   assert.ok(split);

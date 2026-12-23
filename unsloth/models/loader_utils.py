@@ -548,21 +548,8 @@ def planner_kwargs_with_max_memory(planner_kwargs, loader_kwargs):
 _BNB_CPU_SPILL_PREFIX = "Some modules are dispatched on the CPU or the disk"
 
 
-def raise_if_bnb_cpu_spill(
-    error,
-    model_name,
-    offload_layers = None,
-    device_map = None,
-    load_in_8bit = False,
-    quantization_config = None,
-    max_memory = None,
-):
-    """Replace transformers' bitsandbytes CPU-spill error with what to do in Unsloth (#1629). Its advice, `llm_int8_enable_fp32_cpu_offload`, keeps the spilled weights unquantized in fp32 on the CPU, which is no route to training; `offload_layers = "auto"` is. Returns for any other error, and for a caller's own dict or CPU map (that placement is a choice, and transformers' advice is the relevant one), so the caller re-raises it unchanged. `offload_layers`, `quantization_config` and `max_memory` are what the caller passed, before the loader added its own."""
-    if not isinstance(error, ValueError) or not str(error).startswith(_BNB_CPU_SPILL_PREFIX):
-        return
-    # On transformers 4.x an all-CPU map raises this too unless bitsandbytes' multi-backend is on.
-    if isinstance(device_map, dict) or str(device_map).split(":")[0] in ("cpu", "disk"):
-        return
+def _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory):
+    """(the free memory of the current card in brackets, what helps a bitsandbytes load that does not fit it)."""
     free = ""
     try:
         # The current card only: probing others would open a CUDA context on cards the caller may have withheld.
@@ -595,10 +582,107 @@ def raise_if_bnb_cpu_spill(
             "much free system RAM), "
             "load a smaller model, or free GPU memory held by other programs."
         )
+    return free, hint
+
+
+def raise_if_bnb_cpu_spill(
+    error,
+    model_name,
+    offload_layers = None,
+    device_map = None,
+    load_in_8bit = False,
+    quantization_config = None,
+    max_memory = None,
+):
+    """Replace transformers' bitsandbytes CPU-spill error with what to do in Unsloth (#1629). Its advice, `llm_int8_enable_fp32_cpu_offload`, keeps the spilled weights unquantized in fp32 on the CPU, which is no route to training; `offload_layers = "auto"` is. Returns for any other error, and for a caller's own dict or CPU map (that placement is a choice, and transformers' advice is the relevant one), so the caller re-raises it unchanged. `offload_layers`, `quantization_config` and `max_memory` are what the caller passed, before the loader added its own."""
+    if not isinstance(error, ValueError) or not str(error).startswith(_BNB_CPU_SPILL_PREFIX):
+        return
+    # On transformers 4.x an all-CPU map raises this too unless bitsandbytes' multi-backend is on.
+    if isinstance(device_map, dict) or str(device_map).split(":")[0] in ("cpu", "disk"):
+        return
+    free, hint = _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory)
     raise ValueError(
         f"Unsloth: {model_name} does not fit in GPU memory{free}, so transformers placed "
         f"part of it on the CPU, which bitsandbytes cannot quantize. {hint}"
     ) from error
+
+
+def _is_on_cpu(model):
+    return all(parameter.device.type == "cpu" for parameter in model.parameters())
+
+
+def note_all_cpu_bnb_load(
+    model,
+    model_name,
+    offload_layers = None,
+    device_map = None,
+    load_in_8bit = False,
+    quantization_config = None,
+    max_memory = None,
+):
+    """transformers 5 refuses a bitsandbytes load that lands on the CPU in part, but not one that lands there as a
+    whole: no module fits beside the largest one. Such a model generates on the CPU, so say it once and let it load;
+    training would move it to the GPU and run out of memory, so refuse_training_all_cpu_load stops that. A device map
+    of the caller, or a max_memory without a GPU, is a choice."""
+    withheld = max_memory and not any(
+        str(device) not in ("cpu", "disk") and size not in (0, "0", None)
+        for device, size in max_memory.items()
+    )
+    if (
+        DEVICE_TYPE_TORCH != "cuda"
+        or withheld
+        or not isinstance(device_map, str)
+        or device_map not in AUTOMATIC_DEVICE_MAPS
+        or not (
+            getattr(model, "is_loaded_in_4bit", False) or getattr(model, "is_loaded_in_8bit", False)
+        )
+        or not _is_on_cpu(model)
+    ):
+        return
+    free, hint = _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory)
+    model._unsloth_all_cpu_load = (
+        f"Unsloth: {model_name} does not fit in GPU memory{free}, so all of it is on the CPU. "
+        f"It can generate there, slowly, but it cannot be trained. {hint}"
+    )
+    print(model._unsloth_all_cpu_load)
+    _check_models_of_new_trainers()
+
+
+def refuse_training_all_cpu_load(model, args = None):
+    """Stop before training a model note_all_cpu_bnb_load marked, unless it has been moved to the GPU since, or the
+    trainer's `args` ask for the CPU."""
+    if not isinstance(model, torch.nn.Module):
+        return
+    for module in model.modules():
+        message = module.__dict__.get("_unsloth_all_cpu_load")
+        if message and _is_on_cpu(module):
+            # Read only here: it sets up the accelerator.
+            if getattr(getattr(args, "device", None), "type", None) == "cpu":
+                return
+            raise ValueError(message)
+
+
+def _check_models_of_new_trainers():
+    """A loaded adapter reaches its trainer without get_peft_model. Installed by the first model that needs it."""
+    from transformers import Trainer
+
+    original = Trainer.__init__
+    if getattr(original, "_unsloth_checks_all_cpu_load", False):
+        return
+
+    @functools.wraps(original)
+    def __init__(
+        self,
+        model = None,
+        args = None,
+        *rest,
+        **kwargs,
+    ):
+        refuse_training_all_cpu_load(model, args)
+        return original(self, model, args, *rest, **kwargs)
+
+    __init__._unsloth_checks_all_cpu_load = True
+    Trainer.__init__ = __init__
 
 
 def unmarked_device_map(device_map):
@@ -1014,6 +1098,21 @@ def _plan_device_map_from_inputs(planner_inputs, max_memory, planner_kwargs):
         hf_quantizer = hf_quantizer,
         **kwargs,
     )
+    peak = getattr(model, "__dict__", {}).get("_unsloth_load_peak_bytes", 0)
+    if plan is not None and any(
+        plan.free_bytes[d] < peak for d, used in plan.weight_bytes.items() if used
+    ):
+        asked = kwargs.get("activation_reserve_bytes")
+        kwargs["activation_reserve_bytes"] = {
+            d: max(peak, _as_bytes(asked.get(d) if isinstance(asked, dict) else asked) or 0)
+            for d in plan.raw_budgets
+        }
+        try:
+            plan = plan_device_map(
+                model, max_memory = max_memory, hf_quantizer = hf_quantizer, **kwargs
+            )
+        except RuntimeError:
+            pass  # DeviceMapInfeasible: peak is a generous bound, keep the plan that fits
     if plan is not None and dropped:
         from unsloth_zoo.device_map_planner import unmap_dropped_modules
         plan.device_map = unmap_dropped_modules(plan.device_map, model, dropped)
@@ -1149,6 +1248,17 @@ def resolve_unsloth_device_map(
                 budgets[device] = budget if measured is None else min(measured, budget)
         max_memory = budgets
 
+    if planner_inputs is None:
+        try:
+            from .onthefly_quant import onthefly_fp4_planner_inputs
+            planner_inputs = onthefly_fp4_planner_inputs(
+                model_name,
+                **{k: v for k, v in planner_kwargs.items() if k == "config"},
+                **config_kwargs,
+            )
+        except Exception:  # this function executed on its own (source-exec test harnesses)
+            pass
+
     try:
         if planner_inputs is not None:
             plan = _plan_device_map_from_inputs(planner_inputs, max_memory, planner_kwargs)
@@ -1246,7 +1356,12 @@ _BLOCK_SWAP_PLANNER_KEYS = (
 
 
 # What the last resolve_auto_block_swap planned that the loaded model must carry to get_peft_model.
-_LAST_AUTO_PLAN = {"expert_lora_note": None, "expert_lora_rank": None, "plan": None}
+_LAST_AUTO_PLAN = {
+    "expert_lora_note": None,
+    "expert_lora_rank": None,
+    "plan": None,
+    "prefetch_depth": None,
+}
 
 
 def expert_lora_shortfall_note(plan):
@@ -1278,6 +1393,23 @@ def auto_block_swap_last_plan():
     return _LAST_AUTO_PLAN.get("plan")
 
 
+def auto_block_swap_last_depth():
+    return _LAST_AUTO_PLAN["prefetch_depth"]
+
+
+def _plan_with_fewest_slots(plan_block_swap, *args, **kwargs):
+    """Retry with one layer fetched ahead only when the default depth is refused: one slot less, but slower steps."""
+    try:
+        return plan_block_swap(*args, **kwargs), None
+    except Exception as error:
+        if type(error).__name__ != "DeviceMapInfeasible" or "prefetch_depth" in kwargs:
+            raise
+        try:
+            return plan_block_swap(*args, **{**kwargs, "prefetch_depth": 1}), 1
+        except Exception:
+            raise error from None
+
+
 def resolve_auto_block_swap(
     device_map,
     model_name,
@@ -1287,6 +1419,7 @@ def resolve_auto_block_swap(
     planner_kwargs = None,
     skip_reason = None,
     placement = "tail",
+    tables_only = False,
     **config_kwargs,
 ):
     """`from_pretrained(offload_layers = "auto")`: `(layers, device_map, embedding)`, the trailing
@@ -1294,15 +1427,19 @@ def resolve_auto_block_swap(
     the rest with, and whether to move the input embedding to host RAM first (one GPU, when
     `offload_embedding` allows; None when nothing was planned). 0, the map unchanged and no move when
     everything fits, so nothing slows down. `device_map = "unsloth"` / `"unsloth_balanced"` sizes every
-    card through the multi-GPU planner; anything else sizes the one card the load uses."""
+    card through the multi-GPU planner; anything else sizes the one card the load uses. `tables_only`: the caller
+    asked for no offload, so only the third value may change, and nothing is printed (load_needs_host_tables)."""
 
     def _none(reason):
+        if tables_only:
+            return 0, device_map, None
         print(f"Unsloth: offload_layers = 'auto' loads every layer onto the GPU: {reason}.")
         return 0, device_map, None
 
     _LAST_AUTO_PLAN["expert_lora_note"] = None
     _LAST_AUTO_PLAN["expert_lora_rank"] = None
     _LAST_AUTO_PLAN["plan"] = None
+    _LAST_AUTO_PLAN["prefetch_depth"] = None
 
     if skip_reason is not None:
         return _none(skip_reason)
@@ -1321,6 +1458,11 @@ def resolve_auto_block_swap(
         from unsloth_zoo.device_map_planner import plan_block_swap
     except ImportError:
         return _none("this unsloth_zoo cannot plan block swap")
+    try:
+        from .onthefly_quant import onthefly_fp4_block_swap_planner
+        plan_block_swap = onthefly_fp4_block_swap_planner(plan_block_swap)
+    except Exception:
+        pass
 
     planner_kwargs = dict(planner_kwargs or {})
     requested_memory = planner_kwargs.pop("max_memory", None)
@@ -1383,7 +1525,13 @@ def resolve_auto_block_swap(
         if "placement" not in planner_parameters:
             return _none("this unsloth_zoo plans only trailing layers")
         options["placement"] = placement
-    plan = plan_block_swap(
+    if tables_only:
+        needed = _plan_host_tables(
+            plan_block_swap, model_name, max_memory, max_seq_length, {**options, **config_kwargs}
+        )
+        return 0, device_map, needed or None
+    plan, _LAST_AUTO_PLAN["prefetch_depth"] = _plan_with_fewest_slots(
+        plan_block_swap,
         model_name,
         max_memory = max_memory,
         seq_len = max_seq_length,
@@ -1395,6 +1543,10 @@ def resolve_auto_block_swap(
         "Unsloth: "
         + plan.describe().splitlines()[0].replace("block swap:", "offload_layers = 'auto':")
     )
+    if _LAST_AUTO_PLAN["prefetch_depth"] is not None:
+        print(
+            "Unsloth: offload_layers = 'auto': memory is tight, so one layer is fetched ahead instead of two."
+        )
     note = expert_lora_shortfall_note(plan)
     if note is not None:
         _LAST_AUTO_PLAN["expert_lora_note"] = note
@@ -1427,6 +1579,115 @@ def resolve_auto_block_swap(
             )
         return plan.layers, device_map, embedding
     return plan.layers, {"": target}, embedding
+
+
+def per_layer_table_bytes(config, dtype = None):
+    """Bytes of the per-layer embedding table of Gemma 3n / 4 E models (5.25 GiB for E4B in 16-bit), else 0."""
+    text = getattr(config, "text_config", None) or config
+    sizes = [
+        getattr(text, name, None)
+        for name in (
+            "vocab_size_per_layer_input",
+            "hidden_size_per_layer_input",
+            "num_hidden_layers",
+        )
+    ]
+    if not all(isinstance(size, int) and size > 0 for size in sizes):
+        return 0
+    width = dtype.itemsize if isinstance(dtype, torch.dtype) else 2
+    return sizes[0] * sizes[1] * sizes[2] * width
+
+
+# The 16-bit E models are 2 to 3 times their table: a card with this many times it free needs no plan.
+_HOST_TABLE_PLAN_BELOW = 4
+
+
+def load_may_need_host_tables(config, dtype, device_map, offload_embedding):
+    """Whether a load nobody asked to offload could fit only with its per-layer table in host RAM. Cheap: no plan is
+    made for other models, larger cards, several GPUs or a placement the caller chose."""
+    if (
+        offload_embedding != OFFLOAD_EMBEDDING_AUTO
+        # The FastModel loaders hand the untouched default on as "unsloth".
+        or not (isinstance(device_map, _DefaultDeviceMap) or device_map == UNSLOTH_DEVICE_MAP)
+        or os.environ.get("UNSLOTH_HOST_TABLES", "1").strip().lower() in ("0", "false", "no", "off")
+        or DEVICE_TYPE_TORCH != "cuda"
+        or is_distributed()
+    ):
+        return False
+    table = per_layer_table_bytes(config, dtype)
+    if not table:
+        return False
+    try:
+        from unsloth_zoo.block_swap import tables_load_straight_to_host
+
+        from ._utils import usable_cuda_bytes
+        return (
+            tables_load_straight_to_host()
+            and torch.cuda.device_count() == 1
+            and usable_cuda_bytes(torch.cuda.current_device()) < _HOST_TABLE_PLAN_BELOW * table
+        )
+    except Exception:
+        return False
+
+
+def load_needs_host_tables(device_map, model_name, **plan_kwargs):
+    """True when the default load fits its GPU only with the model's token tables in host RAM, else None."""
+    needed = resolve_auto_block_swap(device_map, model_name, tables_only = True, **plan_kwargs)[2]
+    if needed:
+        print(
+            "Unsloth: this GPU has no room for the model's per-layer embedding table, so the table stays in host RAM "
+            "and only the rows of each batch are copied to the GPU. UNSLOTH_HOST_TABLES=0 turns this off."
+        )
+    return needed
+
+
+def _plan_host_tables(plan_block_swap, model_name, max_memory, seq_len, options):
+    """True when the load would be refused with the token tables on the GPU and its weights fit with them in host RAM
+    (training may still need offload_layers = "auto"). False leaves the load as it was: a card that holds the weights
+    keeps today's load, which moves the tables afterwards when a step is short of room. Also False, without a word,
+    when the planner cannot size the model at all (a missing package, a config it cannot rebuild)."""
+
+    from unsloth_zoo.device_map_planner import DeviceMapInfeasible
+
+    def plan(**extra):
+        try:
+            return _plan_with_fewest_slots(
+                plan_block_swap,
+                model_name,
+                max_memory = max_memory,
+                seq_len = seq_len,
+                **{**options, **extra},
+            )[0]
+        except DeviceMapInfeasible:
+            return None
+
+    try:
+        # No reserve: like transformers, the planner itself leaves 10% of the free memory to a bitsandbytes load.
+        weights = plan(reserve_bytes = 0)
+        if weights is not None and not weights.layers and not weights.offload_embedding:
+            return False
+        full = plan()
+        if full is not None and not full.layers:
+            return True
+    except Exception:
+        return False
+    fits = weights is not None and not weights.layers
+    if full is None:
+        hint = (
+            "Lower max_seq_length, load a smaller model, or free GPU memory held by other programs."
+        )
+    else:
+        hint = (
+            'Pass `offload_layers = "auto"` to from_pretrained: it also keeps '
+            f"{full.layers} decoder layers in host RAM and streams them in during training."
+        )
+    print(
+        "Unsloth: this GPU holds the model's weights but may be short of memory for training. "
+        f"DPO needs about twice the memory of SFT. If training runs out of memory: {hint[0].lower()}{hint[1:]}"
+        if fits
+        else f"Unsloth: this model does not fit this GPU, even with its token tables in host RAM. {hint}"
+    )
+    return fits
 
 
 def auto_block_swap_spans_gpus(device_map, planner_kwargs = None):
@@ -3022,6 +3283,19 @@ def _keep_fp8_checkpoint_for_int8(
     return isinstance(block_size, (list, tuple)) and len(block_size) == 2
 
 
+def _checkpoint_quant_config(config, model_name, revision, token):
+    quant = getattr(config, "quantization_config", None) or getattr(
+        getattr(config, "text_config", None), "quantization_config", None
+    )
+    if quant:
+        return quant
+    from .modelopt_fp8 import attach_hf_quant_config
+
+    if attach_hf_quant_config(config, token = token, model_name = model_name, revision = revision):
+        return config.quantization_config
+    return None
+
+
 def _fp8_load_as_is(
     model_name,
     revision = None,
@@ -3046,10 +3320,7 @@ def _fp8_load_as_is(
     except Exception:
         # Unreadable here (a Mistral-format checkpoint, say): leave it to the loader's own fallbacks.
         return True
-    text_config = getattr(config, "text_config", None)
-    quant = getattr(config, "quantization_config", None) or getattr(
-        text_config, "quantization_config", None
-    )
+    quant = _checkpoint_quant_config(config, model_name, revision, token)
     if (
         quant
         and not _is_fp8_weight_quant_config(quant)
@@ -3079,9 +3350,7 @@ def _fp8_checkpoint_is_prequantized(
         )
     except Exception:
         return False
-    quant = getattr(config, "quantization_config", None) or getattr(
-        getattr(config, "text_config", None), "quantization_config", None
-    )
+    quant = _checkpoint_quant_config(config, model_name, revision, token)
     return bool(quant) and _is_fp8_weight_quant_config(quant)
 
 
@@ -3696,10 +3965,16 @@ class _UnslothNVFP4Linear(torch.nn.Linear):
         from unsloth.kernels.nvfp4 import NVFP4QuantState
 
         packed = self.weight_packed
+        # An offloaded layer's packed tensor is an empty stand-in without the two dimensions.
+        shape = (
+            (packed.shape[0], packed.shape[1] * 2)
+            if packed.dim() == 2
+            else (self.out_features, self.in_features)
+        )
         packed.quant_state = NVFP4QuantState(
             self.weight_scale,
             self.weight_global_scale,
-            (packed.shape[0], packed.shape[1] * 2),
+            shape,
             getattr(self, "_unsloth_nvfp4_dtype", torch.bfloat16),
         )
         return packed
@@ -3884,8 +4159,8 @@ def _patch_peft_for_native_fp8(model):
     except Exception:
         return False
     for module in modules:
-        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
-            continue  # GGUF blocks, never fp8; their `weight` decodes the whole matrix
+        if getattr(type(module), "_unsloth_mxfp4_packed_linear", False):
+            continue  # Packed GGUF / MXFP4, never fp8; `weight` decodes the whole matrix
         weight = getattr(module, "weight", None)
         if (
             isinstance(weight, torch.Tensor)
@@ -3918,6 +4193,8 @@ def _patch_peft_adapter_dtype_for_fp8():
         device = None,
     ):
         base = self.get_base_layer()
+        if getattr(type(base), "_unsloth_mxfp4_packed_linear", False):
+            return move(self, adapter_name, device)
         weight = getattr(base, "weight", None)
         if not isinstance(weight, torch.Tensor) or weight.dtype not in _FP8_DTYPES:
             return move(self, adapter_name, device)
@@ -5503,9 +5780,12 @@ def check_and_disable_bitsandbytes_loading(
             return True, False, None
 
     if str(quant_method).lower() == "modelopt":
-        # Whoever loads the weights (vLLM included), a merged_16bit save must dequantize them.
+        # Whoever loads the weights (vLLM included), a merged_16bit save must dequantize them, or refuse NVFP4.
         from .modelopt_fp8 import enable_modelopt_merged_save
+        from .modelopt_nvfp4 import refuse_modelopt_nvfp4_merged_save
+
         enable_modelopt_merged_save(model_config)
+        refuse_modelopt_nvfp4_merged_save()
     if rewrite_modelopt and str(quant_method).lower() == "modelopt":
         from .modelopt_nvfp4 import arm_modelopt_nvfp4_loading
         if arm_modelopt_nvfp4_loading(model_config, verbose = verbose) is not None:
