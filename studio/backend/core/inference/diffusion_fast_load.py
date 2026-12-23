@@ -460,11 +460,19 @@ def component_read_ahead(
     cached. ``check`` raises when the load was stopped."""
     handle = None
     try:
-        if prefetch_enabled():
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+        if prefetch_enabled() and not is_rocm_torch(torch):
             snapshot = _snapshot_dir(source, None, cache_dir, revision)
-            files = pipeline_component_files(
-                snapshot, skip_denoiser = True, skip_components = tuple(given)
-            )
+            files = [
+                path
+                for path in pipeline_component_files(
+                    snapshot, skip_denoiser = True, skip_components = tuple(given)
+                )
+                # Wan 2.2 14B has a second denoiser, transformer_2
+                if "transformer" not in os.path.basename(os.path.dirname(path))
+            ]
             if files:
                 with open(os.path.join(snapshot, "model_index.json"), encoding = "utf-8") as index:
                     order = list(json.load(index))

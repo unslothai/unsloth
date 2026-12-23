@@ -1412,13 +1412,14 @@ class _Onload:
         hit = self.ready.get(key)
         if hit is not None and hit[0] == tensor.data_ptr():
             return hit[1]
-        if self._mapped_source(tensor):
+        reader = _FILE["reader"]
+        # Through the bounded buffer: a whole second copy of an embedding is what a short host has no room for.
+        if self._mapped_source(tensor) or (reader is not None and reader.wants(tensor)):
             import torch
             if self._bounce is None:
                 self._bounce = torch.empty(_BOUNCE_BYTES, dtype = torch.uint8)
             return _bounced_to_device(tensor, self.device, self._bounce)
-        staged = _file_copy(tensor) if tensor.device.type == "cpu" else None
-        return _to_device(tensor if staged is None else staged, self.device)
+        return _to_device(tensor, self.device)
 
     def add(
         self,

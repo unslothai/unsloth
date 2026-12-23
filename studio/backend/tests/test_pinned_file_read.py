@@ -100,6 +100,37 @@ def test_a_weight_that_was_changed_keeps_its_changes(mapped, monkeypatch, smaps)
     made.close()
 
 
+@pytest.mark.parametrize("smaps", [False, True], ids = ["pagemap", "smaps"])
+def test_a_weight_written_while_its_file_is_read_is_copied(mapped, monkeypatch, smaps):
+    from core.inference import diffusion_fast_load as fast
+
+    monkeypatch.setattr(pfr.PinnedFileReader, "_missing", lambda _s, _at, size: size)
+    src, real = _weights(mapped[1])["int8"], fast.read_exactly
+    made = pfr.PinnedFileReader(pfr._Pace((1,)))
+    if smaps:
+        os.close(made._pagemap)
+        made._pagemap, made._dirty = None, []
+
+    def write_first(*args):
+        src[700, 5] ^= 1
+        real(*args)
+
+    monkeypatch.setattr(fast, "read_exactly", write_first)
+    assert made.fill(torch.empty_like(src), src) is False
+    made.close()
+
+
+def test_rocm_keeps_its_path(mapped, tmp_path, monkeypatch):
+    from core.inference import diffusion_fast_load as fast
+    from core.inference import rocm_bf16
+
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _t: True)
+    monkeypatch.setattr(fast, "start_prefetch", lambda *_a, **_k: pytest.fail("read ahead"))
+    assert pfr.pinned_file_reader(_weights(mapped[1]).values()) is None
+    with fast.component_read_ahead(str(_snapshot(tmp_path)), {}):
+        pass
+
+
 def test_what_is_not_the_files_bytes_is_copied_as_before(mapped, reader):
     int8 = _weights(mapped[1])["int8"]
     for src in (
@@ -313,7 +344,7 @@ def test_read_exactly_fills_the_view_or_says_that_the_file_ended(mapped):
 def _snapshot(tmp_path):
     import json
 
-    names = ("connectors", "text_encoder", "transformer", "vae", "vocoder")
+    names = ("connectors", "text_encoder", "transformer", "transformer_2", "vae", "vocoder")
     index = {"_class_name": "X", **{n: ["diffusers", "Y"] for n in names}, "scheduler": ["a", "b"]}
     (tmp_path / "model_index.json").write_text(json.dumps(index))
     for name in names:
@@ -402,6 +433,8 @@ def test_the_encoder_worker_reads_a_cold_weight_from_the_file(mapped, monkeypatc
     linear.weight = torch.nn.Parameter(src, requires_grad = False)
     with worker._file_reads(linear, True):
         reader = worker._FILE["reader"]
+        monkeypatch.setattr(reader, "copy", lambda _t: pytest.fail("a whole second host copy"))
+        monkeypatch.setattr(worker, "_BOUNCE_BYTES", 1 << 20)
         onload = worker._Onload("cpu")
         onload.add([linear])
         assert _sha(linear.weight) == _sha(src) and linear.weight.data_ptr() != src.data_ptr()

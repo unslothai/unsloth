@@ -33,7 +33,13 @@ _MEASURE_AGAIN = 3
 
 def pin_file_read_enabled() -> bool:
     raw = (os.environ.get(PIN_FILE_READ_ENV) or "").strip().lower()
-    return raw not in ("0", "off", "false", "no") and sys.platform.startswith("linux")
+    if raw in ("0", "off", "false", "no") or not sys.platform.startswith("linux"):
+        return False
+    import torch
+
+    from .rocm_bf16 import is_rocm_torch
+
+    return not is_rocm_torch(torch)
 
 
 class _Pace:
@@ -232,21 +238,33 @@ class PinnedFileReader:
                         target[at : at + want].copy_(source[at : at + want])
                         continue
                     read_exactly(handle, offset + at, view[at : at + want])
+                    # smaps was read once: only the bytes themselves show a write since then
+                    if self._pagemap is None and not torch.equal(
+                        target[at : at + want], source[at : at + want]
+                    ):
+                        return False
                     self.pace.count(want)
                     with self._lock:
                         self.read_bytes += want
-            return True
+            return self._pagemap is None or self._unwritten(start, size)
         except Exception:  # noqa: BLE001 - the copy out of the mapping works without any of this
+            return False
+
+    def wants(self, src: Any) -> bool:
+        """Whether ``src`` is cold and this disk is better read from the file."""
+        if not self._maps or self.pace.keeps_mapping:
+            return False
+        try:
+            found = self._source(src)
+            return found is not None and self._missing(*found[:2]) > 0
+        except Exception:  # noqa: BLE001 - unknown: the copy
             return False
 
     def copy(self, src: Any) -> Optional[Any]:
         """A plain host copy of ``src``, or None: copy it as before."""
         import torch
 
-        if not self._maps or self.pace.keeps_mapping:
-            return None
-        found = self._source(src)
-        if found is None or not self._missing(*found[:2]):
+        if not self.wants(src):
             return None
         out = torch.empty(src.shape, dtype = src.dtype)
         return out if self.fill(out, src) else None
