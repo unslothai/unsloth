@@ -875,8 +875,51 @@ def _preload(p):
     return getattr(p, _PRELOAD, None) if isinstance(p, torch.Tensor) else None
 
 
+def table_rows(weight):
+    """Rows of the whole table, also where this rank holds only its chunk of them."""
+    info = _preload(weight)
+    return weight.shape[0] if info is None else info["shape"][0]
+
+
+def local_row(weight, row):
+    """Where a tensor keeps `row` of the whole table: `row` itself, or its place in this rank's chunk. None if absent."""
+    info = _preload(weight)
+    if info is None:
+        return row if 0 <= row < weight.shape[0] else None
+    start, stop = info["rows"]
+    return row - start if start <= row < stop else None
+
+
 def has_preloaded_shards(model):
     return any(_preload(p) is not None for p in model.parameters())
+
+
+def keep_sharded_embedding(model, tokenizer):
+    """True when the input embedding holds only this rank's rows. The loader must then leave it alone: it compares
+    the tokenizer's length with the rows it sees, and would grow the chunk with uninitialized rows and rebuild it
+    without its tag, so every rank looked tokens up in the wrong rows."""
+    embedding = model.get_input_embeddings()
+    weight = getattr(embedding, "weight", None)
+    if not _sharded_chunk(weight):
+        return False
+    tokens, rows = len(getattr(tokenizer, "tokenizer", tokenizer) or ()), table_rows(weight)
+    if tokens > rows:
+        refuse_new_rows(model, tokens)
+    # As the loader sets it on the embedding it rebuilds.
+    pad = getattr(model.config, "pad_token_id", None)
+    embedding.padding_idx = pad if isinstance(pad, int) and 0 <= pad < rows else None
+    return True
+
+
+def refuse_new_rows(model, rows):
+    """Rows cannot be added to a table of which this rank holds only a part."""
+    weight = getattr(model.get_input_embeddings(), "weight", None)
+    if _sharded_chunk(weight):
+        raise RuntimeError(
+            f"Unsloth: the vocabulary has to grow to {rows} rows, but the checkpoint's embedding has "
+            f"{table_rows(weight)} and native FSDP2 sharded loading gave this rank only a part of them. Set "
+            "UNSLOTH_FSDP2_SHARDED_LOAD=0 to load the whole model on every rank first."
+        )
 
 
 def _refuse_weight_dependent_lora_init(model):

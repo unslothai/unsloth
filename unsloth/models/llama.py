@@ -5436,8 +5436,14 @@ class FastLlamaModel:
             cast_host_read_tables(model, False, correct_dtype)
         except Exception:
             pass
+        from .fsdp2_load import keep_sharded_embedding
+
         model, tokenizer = patch_model_and_tokenizer(
-            model, tokenizer, downcast_rope = True, correct_dtype = correct_dtype
+            model,
+            tokenizer,
+            downcast_rope = True,
+            fix_embeddings = not keep_sharded_embedding(model, tokenizer),
+            correct_dtype = correct_dtype,
         )
         return model, tokenizer
 

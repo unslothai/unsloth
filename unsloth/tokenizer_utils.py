@@ -189,17 +189,20 @@ def zero_pad_embedding_rows(model, tokenizer):
     if getattr(lm_head, "_unsloth_packed_lm_head", False):
         lm_head = None
     lm_head_weight = getattr(lm_head, "weight", None)
+    from .models.fsdp2_load import local_row
+
     with torch.no_grad():
         for module in model.modules():
             if (
                 type(module) is torch.nn.Embedding
                 and module.padding_idx == pad_token_id
-                and pad_token_id < module.weight.shape[0]
+                # A rank of a sharded load holds only its rows of the table.
+                and (row := local_row(module.weight, pad_token_id)) is not None
                 and (
                     lm_head_weight is None or module.weight.data_ptr() != lm_head_weight.data_ptr()
                 )
             ):
-                module.weight[pad_token_id] = 0
+                module.weight[row] = 0
 
 
 def _strip_bos_from_chat_template_text(chat_template, gap = ""):
@@ -1261,8 +1264,10 @@ def _sync_pad_token_id(model, tokenizer):
     pad_id = getattr(inner, "pad_token_id", None)
     if type(pad_id) is not int or pad_id < 0:
         return model
+    from .models.fsdp2_load import table_rows
+
     try:
-        rows = model.get_input_embeddings().weight.shape[0]
+        rows = table_rows(model.get_input_embeddings().weight)
     except Exception:
         return model
     if pad_id >= rows:
@@ -1947,7 +1952,9 @@ def check_tokenizer(
     if tokenizer.__repr__().split("(", 1)[0] in IGNORED_TOKENIZER_CHECKING:
         return tokenizer
 
-    max_embedding_size = model.model.embed_tokens.weight.shape[0]
+    from .models.fsdp2_load import table_rows
+
+    max_embedding_size = table_rows(model.model.embed_tokens.weight)
     added_tokens_fast = tokenizer.added_tokens_decoder
     added_tokens_fast = {index: str(value) for index, value in added_tokens_fast.items()}
     sorted_keys = sorted(added_tokens_fast)
