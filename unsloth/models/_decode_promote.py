@@ -535,8 +535,10 @@ def generate_with_decode_promote(generate, for_training = None):
             if grows is not None:
                 held[0] = max(held[0], _held_rows(self))
 
-        state = _training_state(self) if for_training is not None and _demotable(swapper) else None
-        rng = _rng_state(device) if _demotable(swapper) else None
+        # Read now: a generate called in training mode gives the layers back before it returns.
+        promoted = _demotable(swapper)
+        state = _training_state(self) if for_training is not None and promoted else None
+        rng = _rng_state(device) if promoted else None
         hook = self.register_forward_hook(record)
         out_of_memory = False
         redos = _eager_redos()
@@ -570,7 +572,7 @@ def generate_with_decode_promote(generate, for_training = None):
             if rng is not None:
                 _set_rng_state(rng)
             return generate(self, *args, **kwargs)
-        if _eager_redos() > redos and _demotable(swapper):
+        if promoted and _eager_redos() > redos:
             # The decode graphs' own fallback repeated this generate, without them.
             _after_out_of_memory(swapper)
         high = torch.cuda.max_memory_allocated(device)

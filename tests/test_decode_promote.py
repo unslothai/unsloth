@@ -689,7 +689,8 @@ def test_running_out_of_memory_while_the_cache_grows_loses_no_token(monkeypatch,
     assert calls == [True] * 6 + [False] * 31 and not any(card.sw.card)
 
 
-def test_one_repeated_generate_is_enough_to_plan_for_the_full_cache(mod, monkeypatch):
+@pytest.mark.parametrize("training", [False, True])
+def test_one_repeated_generate_is_enough_to_plan_for_the_full_cache(mod, monkeypatch, training):
     # The decode graphs' fallback repeats a generate by itself: the next one must not fail the same way.
     sw = _LiftSwapper(layers = 8)
     model, log, redos = _Model(sw), _Log(sw), []
@@ -701,7 +702,12 @@ def test_one_repeated_generate_is_enough_to_plan_for_the_full_cache(mod, monkeyp
     def generate(self, *args, **kwargs):
         if len(log) == 1:
             redos.append(1)
-        return run(self, *args, **kwargs)
+        output = run(self, *args, **kwargs)
+        if (
+            training
+        ):  # unsloth_fast_generate goes back to training itself, which gives the layers back
+            mod.demote_for_training(self)
+        return output
 
     gen = mod.generate_with_decode_promote(generate)
     for _ in range(3):
