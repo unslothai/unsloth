@@ -228,6 +228,24 @@ def test_a_trainer_on_a_loaded_adapter_is_stopped(note, tmp_path):
     assert built == ["cpu", "cuda"]
 
 
+def test_a_model_from_model_init_is_stopped(note):
+    import transformers
+
+    marked, free = _tiny(), _tiny()
+    assert note(marked)
+
+    def init(model, device):
+        trainer = types.SimpleNamespace(
+            model_init = lambda: model, args = types.SimpleNamespace(device = torch.device(device))
+        )
+        return transformers.Trainer.call_model_init(trainer)
+
+    with pytest.raises(ValueError, match = "cannot be trained"):
+        init(marked, "cuda")
+    assert init(marked, "cpu") is marked
+    assert init(free, "cuda") is free
+
+
 def test_other_loads_are_not_marked(note, monkeypatch, capsys):
     assert note(_tiny(quantized = False)) is None
     assert note(_tiny("meta")) is None
