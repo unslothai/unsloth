@@ -69767,13 +69767,15 @@ class LlamaCppBackend:
                                 # reserves room away and can starve a read the request
                                 # had space for.
                                 _result_max_tokens = _iteration_max_tokens
-                                # Auto-compaction off, prompt_budget's quarter-window reply
-                                # reserve emptied results past 75% of the window (#13784); the
-                                # admission gate's reply floor prices only exact counts with no
-                                # unpriced media; the quarter reserve covers either error.
+                                # prompt_budget's quarter-window reply reserve emptied results
+                                # past 75% of the window with auto-compaction off (#13784), and
+                                # with it on elided finished calls just short of the threshold
+                                # (#25533); the threshold starts compaction at the next fit, so
+                                # the result may cross it. The admission gate's reply floor
+                                # prices only exact counts with no unpriced media; the quarter
+                                # reserve covers either error.
                                 if (
-                                    context_overflow != "truncate_oldest"
-                                    and (
+                                    (
                                         _exact_prompt_tokens is not None
                                         or (_compact_after_execution and _compacted_turn_tokens)
                                     )
