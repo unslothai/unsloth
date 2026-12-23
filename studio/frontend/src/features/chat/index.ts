@@ -145,6 +145,7 @@ export {
   runningReplyTail,
   formatLiveDecode,
   formatPrefillDetails,
+  formatPrefillRate,
   formatPrefillTimeLeft,
   prefillPercent,
 } from "./lib/generation-progress";
