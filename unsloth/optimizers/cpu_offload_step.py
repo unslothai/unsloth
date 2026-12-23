@@ -371,8 +371,7 @@ _BNB_MOMENTS = {"state1": "exp_avg", "state2": "exp_avg_sq"}
 
 
 def _from_other_adam(entry):
-    """A bitsandbytes or torchao Adam entry under torch Adam's names. bitsandbytes nests its state in one dict; its
-    8-bit codes keep their own keys (_is_q8_blockwise_entry), decoded tile by tile."""
+    """A bitsandbytes or torchao Adam entry under torch Adam's names; bitsandbytes' 8-bit codes keep their own keys."""
     if not isinstance(entry, dict):
         return entry
     from ..models.portable_resume import _dense
@@ -2167,8 +2166,9 @@ class CpuOptimizerStep:
         self.engine.wait_all()
         ids = self._saved_ids(state_dict.get("param_groups"))
         mine = {ids[k]: k for k in self.owned if k in ids}
-        state = {i: _from_other_adam(v) for i, v in state_dict.get("state", {}).items()}
+        state = dict(state_dict.get("state", {}))
         taken = {i: state.pop(i) for i in list(state) if i in mine}
+        state = {i: _from_other_adam(v) for i, v in state.items()}
         state = float_moments_of(
             self.optimizer,
             state_dict,
@@ -2185,7 +2185,12 @@ class CpuOptimizerStep:
         for saved_id, key in mine.items():
             p = self.owned[key]
             s = self.engine.slot(p)
-            saved = self.engine.detach_state(s, taken[saved_id]) if saved_id in taken else None
+            # Decoded one weight at a time: torchao's moments grow 4x as float32.
+            saved = (
+                self.engine.detach_state(s, _from_other_adam(taken.pop(saved_id)))
+                if saved_id in taken
+                else None
+            )
             self.engine.resync_master(p)
             self.engine.reset_state(s)
             if saved is not None:
