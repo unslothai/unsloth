@@ -11291,6 +11291,7 @@ class VideoBackend:
         ltx25_dev: bool = False,
         native_hosted: Optional[list] = None,
         local_files_only: bool = False,
+        allow_device_probe: bool = True,
     ) -> Optional[str]:
         """The pre-download auto denoiser scheme, None, or ``DENOISER_SEED_DECLINED`` if the plan would offload.
 
@@ -11348,13 +11349,19 @@ class VideoBackend:
                         hosted,
                     )
                     return DENOISER_SEED_DECLINED
-                scheme = _video_auto_denoiser_scheme(
-                    fam,
-                    target = target,
-                    requested = transformer_quant,
-                    base_repo = base,
-                    speed_mode = speed_mode,
-                    hf_token = hf_token,
+                auto = video_transformer_quant_request(transformer_quant, None) == TQ_AUTO
+                # Resolving auto runs a CUDA smoke probe, which a plan made during training must not do.
+                scheme = (
+                    None
+                    if auto and not allow_device_probe
+                    else _video_auto_denoiser_scheme(
+                        fam,
+                        target = target,
+                        requested = transformer_quant,
+                        base_repo = base,
+                        speed_mode = speed_mode,
+                        hf_token = hf_token,
+                    )
                 )
                 if scheme is None:
                     # ROCm seeds no torchao checkpoint; an explicit int8 pick (or AUTO when the bf16 DiT offloads)
@@ -12347,6 +12354,7 @@ class VideoBackend:
             hf_token = hf_token,
             ltx25_dev = ltx25_dev,
             native_hosted = native_hosted_out,
+            allow_device_probe = allow_device_probe,
         )
         if baking_loras:
             video_planned = None

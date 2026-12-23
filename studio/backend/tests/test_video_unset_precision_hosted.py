@@ -187,6 +187,22 @@ def test_an_unset_load_that_already_holds_bf16_keeps_it(monkeypatch):
         assert _load(monkeypatch, WAN_5B, **request_)[:2] == (True, [])
 
 
+@pytest.mark.parametrize("request_", [{}, {"transformer_quant": "auto"}])
+@pytest.mark.parametrize("base", BASES)
+def test_a_plan_made_during_training_never_touches_the_gpu(monkeypatch, base, request_):
+    import core.inference.diffusion_transformer_quant as tq
+
+    def _touched(*_a, **_k):
+        touched.append(1)
+        raise AssertionError("probed the training card")
+
+    touched = []
+    monkeypatch.setattr(tq, "_scheme_supported", _touched)
+    monkeypatch.setattr(V, "settled_snapshot_device_memory", _touched)
+    full, hosted = _plan(monkeypatch, base, allow_device_probe = False, **request_)
+    assert full and not hosted and not touched
+
+
 def test_a_lora_still_gets_the_full_size_denoiser(monkeypatch):
     monkeypatch.setattr(V.video_lora, "load_refusal", lambda *a, **k: None)
     dense, hosted, _ = _load(monkeypatch, LTX, loras = [{"id": "a", "weight": 1.0}])
