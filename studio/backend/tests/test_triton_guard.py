@@ -179,7 +179,9 @@ def _kernels():
 holder._kernels = functools.lru_cache(_kernels)
 before = holder._kernels()
 sys.modules["core.inference.holder"] = holder
-verdicts = [guard.ensure_triton_builds(), guard.ensure_triton_builds()]
+verdicts = [guard.ensure_triton_builds()]
+tries = len(builds)  # Windows tries again after its repair
+verdicts.append(guard.ensure_triton_builds())
 def imports(name):
     try:
         __import__(name)
@@ -202,13 +204,13 @@ def on_render_thread():
 thread = threading.Thread(target = on_render_thread)
 thread.start()
 thread.join()
-out(before = before, verdicts = verdicts, builds = len(builds), held = holder.triton is None, flag = holder._HAVE_TRITON,
+out(before = before, verdicts = verdicts, retried = len(builds) - tries, held = holder.triton is None, flag = holder._HAVE_TRITON,
     kernels = holder._kernels(), imports = [imports("triton"), imports("triton.runtime")],
     eager = f(torch.zeros(1)).item(), render = render, native_off = native_off, warnings = records, platform = sys.platform)
 """
     )
     assert got["before"] == "kernels"
-    assert got["verdicts"] == [False, False] and got["builds"] == 1
+    assert got["verdicts"] == [False, False] and got["retried"] == 0
     assert got["held"] and got["flag"] is False and got["kernels"] is None
     assert got["imports"] == [False, False]
     assert got["eager"] == 1.0
