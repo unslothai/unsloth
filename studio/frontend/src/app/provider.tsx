@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { AppReadinessBoundary } from "@/components/app-readiness";
+import { useImageViewerStore } from "@/components/image-viewer";
 import { LlamaUpdateBanner } from "@/components/llama-update-banner";
 import {
   ClosingScreen,
@@ -619,8 +620,11 @@ function TauriUpdateLayer({
   // Sync the parent titlebar before paint to avoid flashing sidebar chrome.
   useLayoutEffect(() => {
     onUpdateScreenChange(isUpdating);
-    // An update can start from Settings, which would cover the update screen.
-    if (isUpdating) useSettingsDialogStore.getState().closeDialog();
+    // An update can start with Settings or an image open, which would cover the update screen.
+    if (isUpdating) {
+      useSettingsDialogStore.getState().closeDialog();
+      useImageViewerStore.getState().close();
+    }
     return () => onUpdateScreenChange(false);
   }, [isUpdating, onUpdateScreenChange]);
 
