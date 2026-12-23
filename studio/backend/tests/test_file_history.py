@@ -1159,3 +1159,27 @@ def test_a_preview_that_writes_nothing_reads_no_stored_text(chat, monkeypatch):
     notes.write_text("one\nby hand\n", encoding = "utf-8")
     monkeypatch.setattr(history, "_get_blob", lambda digest: pytest.fail("read a stored file"))
     assert _rewind(history, ["u1"], dry_run = True).conflicts == ["notes.md"]
+
+
+@pytest.mark.parametrize("made_by_the_chat", [True, False])
+def test_an_old_spelling_is_not_written_over_the_kept_new_one(chat, made_by_the_chat):
+    workdir, history = chat
+    if not made_by_the_chat:
+        (workdir / "Readme.md").write_text("one\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("other.md", "", "x\n")
+    if made_by_the_chat:
+        _edit("Readme.md", "", "one\n")
+        (workdir / "Readme.md").write_text("one\nfirst\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    code = "import os; os.rename('Readme.md', 'README.md')"
+    execute_tool("python", {"code": code}, session_id = "s")
+    with open(workdir / "README.md", "a", encoding = "utf-8") as fh:
+        fh.write("latest\n")
+    text = (workdir / "README.md").read_text(encoding = "utf-8")
+
+    report = _rewind(history, ["u1", "u2"])
+    skipped = ["README.md"] if made_by_the_chat else ["README.md", "Readme.md"]
+    assert report.conflicts == skipped and report.deleted == ["other.md"]
+    assert [p.name for p in workdir.glob("*.md")] == ["README.md"]
+    assert (workdir / "README.md").read_text(encoding = "utf-8") == text

@@ -683,6 +683,18 @@ class FileHistory:
             last = edits[-1][1]
             can_go_back = known and last[0] == "blob" and now[rel] == last_after.get(rel)
             goal[rel] = last if can_go_back and not still_there else now[rel]
+        spellings: dict = {}
+        for rel in goal:
+            spellings.setdefault(rel.casefold(), []).append(rel)
+
+        def same_file_kept(rel):
+            # Two spellings can be one file (macOS, Windows): writing one would replace the kept other.
+            return goal[rel][0] == "blob" and any(
+                now[other][0] != "absent" and goal[other][:2] == now[other]
+                for other in spellings[rel.casefold()]
+                if other != rel
+            )
+
         displaced = {rel for rel in target if goal[rel] != target[rel]}
         # Keeping a file can leave its original text nowhere else, so repeat until nothing changes.
         while displaced and any(goal[rel][:2] != now[rel] for rel in goal):
@@ -699,7 +711,9 @@ class FileHistory:
                 if goal[rel][:2] == now[rel]:
                     continue
                 held = self._line_counts(now[rel]) or Counter()
-                if any(line in others and line not in after for line in held):
+                if same_file_kept(rel) or any(
+                    line in others and line not in after for line in held
+                ):
                     goal[rel] = now[rel]
                     displaced.add(rel)
                     after.update(held)
