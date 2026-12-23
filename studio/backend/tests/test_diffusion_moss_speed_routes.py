@@ -198,6 +198,30 @@ def test_moss_races_the_kernel_on_a_hosted_int8_file_at_the_unset_speed(card, mo
     assert D.install(pipe, t4, speed_unset_only = True) == 0
 
 
+def test_moss_races_the_kernel_on_a_hosted_int8_file_on_strix_halo(card, monkeypatch):
+    """ROCm reads the hosted ConvRot file into Studio's own Linear class too: Auto races it on gfx1151, and a bf16 load
+    or another AMD card keeps its attention."""
+    from core.inference.diffusion_native_quant import NATIVE_INT8, native_linear_class
+
+    _fake_cuda(monkeypatch)
+    monkeypatch.setattr(I, "_is_rocm", lambda: True)
+    arch = ["gfx1151"]
+    monkeypatch.setattr(I, "_gfx_arch", lambda index: arch[0])
+    dit = _tiny()
+    proj = fused._blocks(dit)[0].proj
+    proj["o"] = native_linear_class()(proj["o"], NATIVE_INT8, act_int8 = True)
+    assert not D.quantized_weights(dit)
+    pipe = _Pipe(dit)
+    for system in ("linux", "win32"):
+        monkeypatch.setattr(D.sys, "platform", system)
+        assert D.install(pipe, _TARGET) == 5
+        assert D.install(pipe, _TARGET, speed_active = False) == 0
+        assert D.install(_Pipe(_tiny()), _TARGET) == 0
+    arch[0] = "gfx1201"
+    monkeypatch.setattr(D.sys, "platform", "linux")
+    assert D.install(pipe, _TARGET) == 0
+
+
 def test_a_request_by_name_routes_a_bf16_moss(card, monkeypatch):
     _fake_cuda(monkeypatch)
     pipe = _Pipe(_tiny())

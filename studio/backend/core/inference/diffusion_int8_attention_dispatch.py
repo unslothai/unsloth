@@ -869,7 +869,8 @@ def _install(
             or (
                 type(dit).__name__ in AUTO_QUANTIZED_ONLY
                 and not quantized_weights(dit)
-                and not (half and is_native_quantised(dit))
+                # ROCm reads the hosted int8 file into Studio's own Linear class, no nn.Linear (as fp16-only cards do)
+                and not ((half or rocm) and is_native_quantised(dit))
             )
             or (type(dit).__name__ in AUTO_SINGLE_EXPERT_ONLY and two_expert_pipeline(pipe))
         ):
