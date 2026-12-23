@@ -138,7 +138,9 @@ def test_studio_methods_only_on_text_rl_recipes():
         assert catalog._category(name) == "grpo"
         assert overrides[name].get("studio_model")
         # Studio's GRPO takes text prompts with built-in rewards: no vision, game or tool setups.
-        assert not re.search(r"vision|_vl_|game|sudoku|wordle|minesweeper|nemo|tool|fp8", name.lower())
+        assert not re.search(
+            r"vision|_vl_|game|sudoku|wordle|minesweeper|nemo|tool|fp8", name.lower()
+        )
 
 
 def test_entry_drops_unknown_studio_method():
@@ -149,6 +151,5 @@ def test_entry_drops_unknown_studio_method():
 
 def test_route_model_keeps_studio_method():
     from routes.notebooks import NotebookCatalogEntry
-
     entry = catalog._entry("Zephyr_(7B)-DPO.ipynb", catalog._load_overrides())
     assert NotebookCatalogEntry(**entry).model_dump()["studio_method"] == "dpo"
