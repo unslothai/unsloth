@@ -491,6 +491,19 @@ PROFILES["pin_oi_lib_torch_igpu"] = {**PROFILES["pin_oi_lib"], **_TORCH_IGPU}
 PROFILES["vk_igpu_first"] = {"vk_igpu": (0, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 15824)}
 PROFILES["vk_igpu_last"] = {"vk_igpu": (1, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 21205)}
 PROFILES["r9700_hip_mask"] = {"hc_lib": True, "env": {"HIP_VISIBLE_DEVICES": "0"}}
+# The same cards on a build whose libraries read the RDNA4 prompt kernels.
+for _n in (
+    "r9700_hip",
+    "r9700_hip_torch",
+    "r9700_hip_igpu",
+    "r9700_hip_mask",
+    "r9700_hip_torch_igpu",
+):
+    PROFILES[_n + "_pk"] = {**PROFILES[_n], "prompt_kernel_lib": True}
+PROFILES["r9700_hip_pk_off"] = {
+    **PROFILES["r9700_hip_pk"],
+    "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
+}
 # 12 GB card on the 29 GB Ryzen 9700X host (AMD Strata study): experts spill, so Auto leaves the child unpinned.
 _POD_9700X = {"hc_lib": True, "ram_mib": 30680, "avail_mib": 28596}
 PROFILES["r9700x_hip"] = dict(_POD_9700X)
@@ -894,6 +907,14 @@ def cells(full = None):
     for group in ("rocm-linux", "rocm-win"):
         for profile in ("r9700_hip", "r9700_hip_torch", "r9700_hip_igpu", "r9700_hip_mask"):
             add(group, "qwen4_35b_a3b_q4kxl", 32, 4, 64, profile)
+            add(group, "qwen4_35b_a3b_q4kxl", 32, 4, 64, profile + "_pk")
+        add(group, "qwen4_35b_a3b_q4kxl", 32, 4, 64, "r9700_hip_pk_off")
+        add(group, "qwen4_35b_a3b_iq3xxs", 32, 4, 64, "r9700_hip_pk")
+        for vram in (16, 24):
+            add(group, "qwen4_35b_a3b_q4kxl", vram, 4, 64, "r9700_hip_torch_pk")
+            add(group, "qwen4_35b_a3b_iq3xxs", vram, 4, 64, "r9700_hip_torch_pk")
+        add(group, "gemma4_26b_a4b_q4kxl", 32, 4, 64, "r9700_hip_pk")
+    add("rocm-linux", "qwen4_35b_a3b_q4kxl", 32, 4, 64, "r9700_hip_torch_igpu_pk")
     for model in ("qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl"):
         add("rocm-linux", model, 32, 4, 64, "r9700_hip_torch_igpu")
         add("rocm-linux", model, 16, 4, 64, "pin_oi_lib_torch_igpu")
@@ -2171,6 +2192,20 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             "GGML_HIP_HC_PROMPT_FUSE",
             "GGML_CUDA_MOE_REDUCE_COL_GRID",
         ) or _hc_reads(d, g, name, *a, **k)
+    if prof.get("prompt_kernel_lib") and hasattr(L, "_HIP_QWEN4_PROMPT_KERNELS"):
+        _pk_reads = L._lib_reads_env
+        _pk_names = frozenset(
+            {
+                *L._HIP_QWEN4_PROMPT_KERNELS,
+                "GGML_HIP_HC_UPMIX",
+                L._HIP_FA_256_GROUP_ENV,
+                L._QSA_BIT_MASK_ENV,
+                L._QSA_COMPACT_ALLFIT_ENV,
+            }
+        )
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in _pk_names or _pk_reads(
+            d, g, name, *a, **k
+        )
     if prof.get("rocm_torch"):
         B._rocm_arch_by_physical_id = staticmethod(lambda: {0: prof["rocm_torch"]})
     if prof.get("rocm_igpu"):
