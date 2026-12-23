@@ -570,16 +570,17 @@ class FileHistory:
                 )
             }
             state = dict(self._load_state(workdir))
-            theirs, wrote = self._others_edits(chat_id, workdir, first)
-        back, skip = self._keep_others_text(theirs, wrote, state, last_after, target)
+            theirs = self._others_edits(chat_id, workdir, first)
+        now = {rel: self._version_now(state, rel) for rel in target}
+        goal = target if force else self._plan(target, theirs, now, last_after)
+        back = {rel for rel in target if goal[rel] not in (target[rel], now[rel])}
         swapped = any(str(up) in target for rel in target for up in PurePosixPath(rel).parents)
         if back and swapped:
             # A file and a folder of one name swapped places: no order of writes is safe for the text.
-            back, skip = {}, set(target)
+            goal, back = now, set()
         # What takes nothing away goes first. Once a write fails (a file open elsewhere), the text it
         # held may only be left in another file, so nothing more is overwritten or deleted.
         stuck = False
-        goal = target if force else {**target, **back}
         spelled = Counter(rel.casefold() for rel in target)
 
         def turn(rel):
@@ -590,16 +591,15 @@ class FileHistory:
             return not respelled, rel in state, rel not in back, rel
 
         for rel in sorted(target, key = turn):
-            kind, blob, mode = goal[rel]
+            kind, blob, *mode = goal[rel]
             current = state.get(rel)
-            now = self._version_now(state, rel)
-            if kind == "untracked" or now[0] == "untracked":
+            keep = (kind, blob) == now[rel]
+            if "untracked" in (kind, now[rel][0]) or (keep and target[rel][0] == "untracked"):
                 report.untracked.append(rel)
                 continue
-            if now == (kind, blob):
+            if keep and target[rel][:2] == now[rel]:
                 continue
-            blocked = rel in skip or (stuck and current is not None)
-            if (now != last_after.get(rel) or blocked) and not force:
+            if keep or (stuck and current is not None and not force):
                 report.conflicts.append(rel)
                 continue
             bucket = (
@@ -616,7 +616,7 @@ class FileHistory:
                 if kind == "absent":
                     _safe_unlink(workdir, rel)
                 else:
-                    _safe_write(workdir, rel, self._get_blob(blob), mode)
+                    _safe_write(workdir, rel, self._get_blob(blob), *mode)
                 bucket.append(rel)
             except OSError as exc:
                 report.errors.append(f"{rel}: {exc}")
@@ -633,118 +633,80 @@ class FileHistory:
                 ),
             )
 
-    def _others_edits(self, chat_id, workdir, first) -> tuple[dict, dict]:
-        # Edits someone else made after this chat's first rewound change to a file: a later change of
-        # this chat then starts from something other than what it last left there. A call that ran
-        # beside another chat's (ambiguous) is either chat's, so it counts as theirs.
-        theirs: dict = {}  # rel -> [(checkpoint, version before, version after)]
+    def _others_edits(self, chat_id, workdir, first) -> dict:
+        """rel -> [(version before, version after)] of what someone else changed after this chat's first
+        rewound change: a later one then starts from something other than what the chat last left there."""
+        theirs: dict = {}
         left: dict = {}
-        seen: dict = {}
-        wrote: dict = {}  # rel -> this chat's last checkpoint for it
         steps = self._db.execute(
+            # A call that ran beside another chat's (ambiguous) is either chat's, so it counts as theirs.
             # Untracked versions all look alike, so another writer's counts by its own row.
-            "SELECT c.id, c.chat_id IS ? OR fv.after_kind='untracked', c.ambiguous OR c.chat_id IS NOT ?,"
-            " fv.rel_path, fv.before_kind, fv.before_blob, fv.before_mode,"
-            " fv.after_kind, fv.after_blob, fv.after_mode"
+            "SELECT c.id, c.ambiguous OR c.chat_id IS NOT ?, fv.rel_path,"
+            " fv.before_kind, fv.before_blob, fv.before_mode, fv.after_kind, fv.after_blob, fv.after_mode"
             " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.workdir=? AND c.id>=?"
-            " ORDER BY c.id",
-            (chat_id, chat_id, workdir, min(first.values())),
+            " AND (c.chat_id IS ? OR fv.after_kind='untracked') ORDER BY c.id",
+            (chat_id, workdir, min(first.values()), chat_id),
         )
-        for checkpoint, counts, foreign, rel, *versions in steps:
+        for checkpoint, foreign, rel, *versions in steps:
             if rel not in first or first[rel] > checkpoint:
-                continue
-            if foreign:
-                seen.setdefault(rel, checkpoint)
-            if not counts:
                 continue
             before, after = tuple(versions[:3]), tuple(versions[3:])
             if foreign:
-                theirs.setdefault(rel, []).append((checkpoint, before, after))
+                theirs.setdefault(rel, []).append((before, after))
             elif left.get(rel, before)[:2] != before[:2]:
-                # Another chat's row goes when that chat is deleted: fall back to our last write.
-                at = seen.get(rel, wrote[rel])
-                theirs.setdefault(rel, []).append((at, left[rel], before))
-            seen.pop(rel, None)
-            left[rel], wrote[rel] = after, checkpoint
-        return theirs, wrote
+                theirs.setdefault(rel, []).append((left[rel], before))
+            left[rel] = after
+        return theirs
 
-    def _keep_others_text(self, theirs, wrote, state, last_after, target) -> tuple[dict, set]:
-        """The version to put back for each file that lost someone else's text to a write of this
-        chat, and the files to leave alone."""
-        back: dict = {}
-        as_it_is: dict = {}  # rel -> what stays lost if a file in ``back`` is left alone after all
-        cutoff, missing, unsure = None, Counter(), False
-        displaced = Counter()  # lines from before the rewound turns that do not come back either
-
-        def displace(rel, kept):
-            if self._version_now(state, rel) == last_after.get(rel):
-                return (self._line_counts(target[rel]) or Counter()) - (kept or Counter())
-            return Counter()
-
+    def _plan(self, target, theirs, now, last_after) -> dict:
+        """rel -> the version to leave there: the oldest one, what someone else last left there if the
+        chat has taken their text out since, or the current one."""
+        goal = {
+            rel: version
+            if now[rel] == last_after.get(rel) and version[0] != "untracked"
+            else now[rel]
+            for rel, version in target.items()
+        }
+        others: set = (
+            set()
+        )  # lines this chat did not write that may not come back to their own file
         for rel, edits in theirs.items():
-            now = self._version_now(state, rel)
-            last = edits[-1][2]
-            can_go_back = now == last_after.get(rel) and last[0] == "blob" and last[:2] != now
-            held = self._line_counts(now)
-            # What the file lacks now but had after our last write, its author took out.
-            left = self._line_counts(last_after.get(rel, now))
-            given_back = self._line_counts(last) if can_go_back else held
-            still_there, gone_now, gone_back = True, None, None
-            lost_now, lost_back = Counter(), Counter()
-            taken = Counter()  # what a later edit by someone else took out again
-            # One edit at a time: the lines of every version of a large file do not fit in memory.
-            for at, old, new in reversed(edits):
+            held = self._line_counts(now[rel])
+            still_there, known, taken = True, held is not None, Counter()
+            for old, new in reversed(edits):
                 old, new = self._line_counts(old), self._line_counts(new)
-                if None in (held, left, given_back, old, new):
-                    still_there = can_go_back = False
-                    gone_now, unsure = at, True
+                if old is None or new is None:
+                    known = False
                     continue
-                typed = (new - old) - taken
+                typed = (new - old) - taken  # less what a later edit by someone else took out again
                 taken += old - new
-                still_there = still_there and bool(typed) and not typed - held
-                # Going back must not take out what is still in the file.
-                can_go_back = can_go_back and not (typed & held) - given_back
-                if lines := (typed - held) & (typed - left):
-                    gone_now = at
-                    lost_now |= lines
-                if lines := typed - given_back:
-                    gone_back = at
-                    lost_back |= lines
-            displaced |= displace(rel, held if still_there or not can_go_back else given_back)
-            if still_there:
-                continue
-            if can_go_back:
-                back[rel], as_it_is[rel] = last, (gone_now, lost_now)
-                gone_now, lost_now = gone_back, lost_back
-            if gone_now:
-                cutoff = min(gone_now, cutoff or gone_now)
-                missing |= lost_now
-        # A file may now hold what another one lost: then it is left alone, which can lose more.
-        settled = not back
+                others.update(typed)
+                still_there = still_there and known and bool(typed) and typed <= held
+            last = edits[-1][1]
+            can_go_back = known and last[0] == "blob" and now[rel] == last_after.get(rel)
+            goal[rel] = last if can_go_back and not still_there else now[rel]
+        displaced = {rel for rel in target if goal[rel] != target[rel]}
+        for rel in displaced:
+            others.update(self._line_counts(target[rel]) or ())
+        # A file holding the last copy of such a line stays, which can leave its own text nowhere.
+        settled = not displaced
         while not settled:
             settled = True
-            for rel, version in list(back.items()):
-                held = self._line_counts(self._version_now(state, rel)) or Counter()
-                going = held - self._line_counts(version)
-                if displaced & going or (
-                    cutoff is not None and wrote[rel] >= cutoff and (unsure or missing & going)
-                ):
-                    del back[rel]
-                    settled = False
-                    displaced |= displace(rel, held)
-                    at, lines = as_it_is[rel]
-                    if at:
-                        cutoff = min(at, cutoff or at)
-                        missing |= lines
-        # Text that no version can give back may be in anything this chat wrote since.
-        skip = {
-            rel for rel, at in wrote.items() if rel in state and cutoff is not None and at >= cutoff
-        }
-        for rel in target.keys() - skip if displaced else ():
-            going = self._line_counts(self._version_now(state, rel)) or Counter()
-            if displaced & (going - (self._line_counts(target[rel]) or Counter())):
-                skip.add(rel)
-        return back, (skip | theirs.keys()) - back.keys()
+            after = {
+                line
+                for rel in goal
+                for line in self._line_counts(goal[rel]) or ()
+                if line in others
+            }
+            for rel in sorted(goal):
+                if goal[rel][:2] == now[rel]:
+                    continue
+                held = self._line_counts(now[rel]) or Counter()
+                if any(line in others and line not in after for line in held):
+                    goal[rel], settled = now[rel], False
+                    others.update(self._line_counts(target[rel]) or ())
+                    after.update(held)
+        return goal
 
     @staticmethod
     def _version_now(state, rel) -> tuple:

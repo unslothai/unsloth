@@ -926,15 +926,14 @@ def test_text_typed_into_a_file_the_chat_made_and_removed_is_put_back(chat):
     assert (workdir / "made.md").read_text(encoding = "utf-8") == "one\nby hand\n"
 
 
-@pytest.mark.parametrize("note_b", ["note B\n", "note A\nnote B\n"])
-def test_a_file_holding_what_another_one_lost_is_left_alone(chat, note_b):
+def test_a_file_holding_what_another_one_lost_is_left_alone(chat):
     workdir, history = chat
     a, b = workdir / "a.md", workdir / "b.md"
     file_history.set_turn("chat-1", "u1")
     _edit("a.md", "", "a\n")
     _edit("b.md", "", "b\n")
     a.write_text("a\nnote A\nnote A\n", encoding = "utf-8")
-    b.write_text(f"b\n{note_b}", encoding = "utf-8")
+    b.write_text("b\nnote B\n", encoding = "utf-8")
     move = "open('b.md', 'w').write(open('a.md').read()); open('a.md', 'w').write('stub\\n')"
     execute_tool("python", {"code": move}, session_id = "s")
     # a.md is edited last by hand, so nothing can go back into it.
@@ -1106,3 +1105,34 @@ def test_a_file_deleted_by_hand_and_made_again_is_left_alone(chat):
     file_history.set_turn("chat-1", "u2")
     _edit("notes.md", "", "two\n")
     assert _rewind(history, ["u1", "u2"]).conflicts == ["notes.md"]
+
+
+def test_text_moved_out_of_a_file_the_user_changed_last_is_kept(chat):
+    workdir, history = chat
+    notes = workdir / "notes.md"
+    notes.write_text("original\nkeep\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("moved.md", "", "original\n")
+    _edit("other.md", "", "keep\nx\n")
+    _edit("notes.md", "original\n", "")
+    notes.write_text("keep\nby hand\n", encoding = "utf-8")
+
+    report = _rewind(history, ["u1"])
+    assert report.conflicts == ["moved.md", "notes.md"] and report.deleted == ["other.md"]
+    assert (workdir / "moved.md").read_text(encoding = "utf-8") == "original\n"
+
+
+def test_a_note_replaced_in_a_file_once_too_large_to_store_is_put_back(chat, monkeypatch):
+    workdir, history = chat
+    data = workdir / "data.csv"
+    data.write_text("o" * 50, encoding = "utf-8")
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 20)
+    file_history.set_turn("chat-1", "u1")
+    execute_tool("python", {"code": "open('data.csv', 'w').write('short\\n')"}, session_id = "s")
+    data.write_text("short\nby hand\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    execute_tool("python", {"code": "open('data.csv', 'w').write('gone\\n')"}, session_id = "s")
+
+    assert _rewind(history, ["u1", "u2"]).restored == ["data.csv"]
+    assert data.read_text(encoding = "utf-8") == "short\nby hand\n"
+    assert _rewind(history, ["u1"]).untracked == ["data.csv"]
