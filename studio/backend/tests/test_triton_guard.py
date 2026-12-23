@@ -4,6 +4,8 @@
 """A machine where Triton cannot build its C helper still renders. Each case runs in its own process: the guard
 changes sys.modules and torch's compile switch for good."""
 
+from __future__ import annotations
+
 import json
 import os
 import subprocess
@@ -12,9 +14,10 @@ import textwrap
 from pathlib import Path
 
 import pytest
-import torch
 
 _BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_BACKEND.parents[1] / "tests" / "_shared"))
+from real_accelerator import has_real_cuda  # noqa: E402
 
 _PRELUDE = """
 import contextlib, json, logging, os, sys, types
@@ -143,9 +146,7 @@ def test_a_load_without_python_headers_leaves_no_kernel_to_fail(tmp_path, backen
     assert "Python.h" in got["printed"][0]
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available(), reason = "a kernel that launches needs a real card"
-)
+@pytest.mark.skipif(not has_real_cuda(), reason = "a kernel that launches needs a real card")
 def test_a_card_with_a_working_compiler_keeps_its_kernels(tmp_path):
     pytest.importorskip("triton")
     got = _run(
