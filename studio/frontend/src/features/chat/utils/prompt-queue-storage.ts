@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { strFromU8, strToU8 } from "fflate";
+import { dropSavedPromptQueueMarks } from "../stores/prompt-queue-ui-store.ts";
 import {
   cachedTextAttachment,
   nonUtf8AttachmentBytes,
@@ -11,59 +12,52 @@ import type { QueuedPrompt } from "./queued-text-attachments.ts";
 
 type StoredFile = { name: string; type: string; text: string; base64?: string };
 
+type ChannelMessage =
+  | { type: "alive"; tabId: string }
+  | { type: "ask"; tabId: string; threadId?: string };
+
+type Claim = {
+  refused: boolean;
+  /** Reads and removes at once, so what an owner sent since the claim is not sent again. */
+  result: Promise<(() => QueuedPrompt[]) | null>;
+};
+
 // account-transition.ts clears "unsloth" keys on an account switch.
 const KEY_PREFIX = "unsloth_prompt_queue:";
-const CHANNEL_NAME = "unsloth-prompt-queue";
-export const PROMPT_QUEUE_CLAIM_WAIT_MS = 200;
-
-type ChannelMessage =
-  | { type: "ask" }
-  | { type: "alive"; tabId: string }
-  | { type: "claim"; threadId: string; tabId: string }
-  | { type: "refuse"; threadId: string; tabId: string };
-
-type SavedKey = { key: string; tabId: string; threadId: string };
+const CLAIM_WAIT_MS = 200;
 
 const tabId = `${Date.now()}-${Math.random()}`;
-const savedQueues = new Map<string, string>();
-const writtenThreads = new Set<string>();
-const claimedKeys = new Map<string, string[]>();
-const pendingClaims = new Map<
-  string,
-  { refuse: () => void; result: Promise<boolean> }
->();
-let channel: BroadcastChannel | null | undefined;
+const savedQueues = new Map<string, { signature: string; written: boolean }>();
+const pendingClaims = new Map<string, Claim>();
+const aliveAt = new Map<string, number>();
+let channel: BroadcastChannel | undefined;
 
-function queueChannel(): BroadcastChannel | null {
-  if (channel !== undefined) return channel;
-  channel =
-    typeof BroadcastChannel === "undefined"
-      ? null
-      : new BroadcastChannel(CHANNEL_NAME);
-  channel?.addEventListener("message", (event: MessageEvent<ChannelMessage>) => {
-    const message = event.data;
-    if (message.type === "ask") {
-      if (savedQueues.size > 0) channel?.postMessage({ type: "alive", tabId });
-    } else if (message.type === "refuse") {
-      if (message.tabId === tabId) pendingClaims.get(message.threadId)?.refuse();
-    } else if (message.type === "claim") {
-      const claim = pendingClaims.get(message.threadId);
-      if (!claim) return;
-      if (tabId < message.tabId) {
-        channel?.postMessage({ ...message, type: "refuse" });
-      } else {
-        claim.refuse();
-      }
+function post(message: ChannelMessage): void {
+  openChannel();
+  channel?.postMessage(message);
+}
+
+function openChannel(): void {
+  if (channel || typeof BroadcastChannel === "undefined") return;
+  channel = new BroadcastChannel("unsloth-prompt-queue");
+  channel.addEventListener("message", ({ data }: MessageEvent<ChannelMessage>) => {
+    if (data.type === "alive") {
+      aliveAt.set(data.tabId, performance.now());
+      return;
     }
+    if (savedQueues.size > 0) post({ type: "alive", tabId });
+    const claim = data.threadId && pendingClaims.get(data.threadId);
+    if (!claim) return;
+    if (tabId < data.tabId) post({ type: "ask", tabId, threadId: data.threadId });
+    else claim.refused = true;
   });
-  return channel;
 }
 
 function ownKey(threadId: string): string {
   return `${KEY_PREFIX}${tabId}:${threadId}`;
 }
 
-function savedKeys(): SavedKey[] {
+function savedKeys() {
   try {
     return Object.keys(window.localStorage)
       .filter((key) => key.startsWith(KEY_PREFIX))
@@ -91,7 +85,7 @@ function writeStorage(key: string, value: string | null): boolean {
 
 /** Another tab took this tab's copy while it could not answer, or deleted the chat. */
 export function isPromptQueueTakenOver(threadId: string): boolean {
-  if (!writtenThreads.has(threadId)) return false;
+  if (!savedQueues.get(threadId)?.written) return false;
   try {
     return window.localStorage.getItem(ownKey(threadId)) === null;
   } catch {
@@ -143,10 +137,9 @@ export function savePromptQueues(
 ): void {
   for (const [threadId, items] of queues) {
     const signature = JSON.stringify(items.map(({ id, prompt }) => [id, prompt]));
-    if (savedQueues.get(threadId) === signature) continue;
+    if (savedQueues.get(threadId)?.signature === signature) continue;
     if (isPromptQueueTakenOver(threadId)) continue;
-    savedQueues.set(threadId, signature);
-    queueChannel();
+    openChannel();
     const written = writeStorage(
       ownKey(threadId),
       JSON.stringify(
@@ -157,24 +150,13 @@ export function savePromptQueues(
         })),
       ),
     );
-    if (written) writtenThreads.add(threadId);
-    else writtenThreads.delete(threadId);
+    savedQueues.set(threadId, { signature, written });
   }
   for (const threadId of [...savedQueues.keys()]) {
     if (queues.has(threadId)) continue;
     savedQueues.delete(threadId);
-    writtenThreads.delete(threadId);
     writeStorage(ownKey(threadId), null);
   }
-}
-
-/** Reads and removes at once, so what an owner sent since the claim is not sent again. */
-export function takeClaimedPromptQueue(threadId: string): QueuedPrompt[] {
-  const keys = claimedKeys.get(threadId) ?? [];
-  claimedKeys.delete(threadId);
-  const prompts = keys.flatMap(parseStoredQueue);
-  for (const key of keys) writeStorage(key, null);
-  return prompts;
 }
 
 export function forgetPromptQueues(threadIds?: readonly string[]): void {
@@ -183,56 +165,44 @@ export function forgetPromptQueues(threadIds?: readonly string[]): void {
   }
   for (const threadId of threadIds ?? [...savedQueues.keys()]) {
     savedQueues.delete(threadId);
-    writtenThreads.delete(threadId);
   }
+  dropSavedPromptQueueMarks(threadIds);
 }
 
-async function abandonedKeys(message: ChannelMessage): Promise<SavedKey[]> {
-  const alive = new Set([tabId]);
-  const others = savedKeys().some((saved) => saved.tabId !== tabId)
-    ? queueChannel()
-    : null;
-  if (others) {
-    const onMessage = ({ data }: MessageEvent<ChannelMessage>) => {
-      if (data.type === "alive") alive.add(data.tabId);
-    };
-    others.addEventListener("message", onMessage);
-    others.postMessage({ type: "ask" });
-    if (message.type !== "ask") others.postMessage(message);
-    await new Promise((resolve) =>
-      setTimeout(resolve, PROMPT_QUEUE_CLAIM_WAIT_MS),
-    );
-    others.removeEventListener("message", onMessage);
+async function abandonedKeys(threadId?: string) {
+  const asked = performance.now();
+  if (savedKeys().some((saved) => saved.tabId !== tabId)) {
+    post({ type: "ask", tabId, threadId });
+    await new Promise((resolve) => setTimeout(resolve, CLAIM_WAIT_MS));
   }
-  return savedKeys().filter((saved) => !alive.has(saved.tabId));
+  return savedKeys().filter(
+    (saved) => saved.tabId !== tabId && (aliveAt.get(saved.tabId) ?? -1) < asked,
+  );
 }
 
 /** Asks without claiming, so a tab opening the chat still wins. */
 export async function findSavedPromptQueues(): Promise<string[]> {
-  const saved = await abandonedKeys({ type: "ask" });
-  return [...new Set(saved.map(({ threadId }) => threadId))];
+  return [...new Set((await abandonedKeys()).map(({ threadId }) => threadId))];
 }
 
-export function claimPromptQueue(threadId: string): Promise<boolean> {
+export function claimPromptQueue(threadId: string): Claim["result"] {
   const pending = pendingClaims.get(threadId);
   if (pending) return pending.result;
-  let refused = false;
-  const result = abandonedKeys({ type: "claim", threadId, tabId }).then(
-    (saved) => {
+  const claim: Claim = {
+    refused: false,
+    result: abandonedKeys(threadId).then((saved) => {
       pendingClaims.delete(threadId);
-      if (refused) return false;
       const keys = saved
         .filter((item) => item.threadId === threadId)
         .map(({ key }) => key);
-      claimedKeys.set(threadId, keys);
-      return keys.length > 0;
-    },
-  );
-  pendingClaims.set(threadId, {
-    refuse: () => {
-      refused = true;
-    },
-    result,
-  });
-  return result;
+      if (claim.refused || keys.length === 0) return null;
+      return () => {
+        const prompts = keys.flatMap(parseStoredQueue);
+        for (const key of keys) writeStorage(key, null);
+        return prompts;
+      };
+    }),
+  };
+  pendingClaims.set(threadId, claim);
+  return claim.result;
 }

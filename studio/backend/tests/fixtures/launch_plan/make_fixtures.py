@@ -57,6 +57,11 @@ MODELS = {
         "8078d149",
         ["Inkling-2-Mini-UD-Q4_K_XL.gguf"],
     ),
+    "inkling2_mini_iq2xxs": (
+        "unsloth/Inkling-2-Mini-GGUF",
+        "8078d149",
+        ["Inkling-2-Mini-UD-IQ2_XXS.gguf"],
+    ),
     "qwen38_27b_q4kxl": (
         "unsloth/Qwen3.8-27B-GGUF",
         "4af51b35",
@@ -66,6 +71,21 @@ MODELS = {
         "unsloth/Muse-Glimmer-1.5-30B-GGUF",
         "29b3d2c3",
         ["Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"],
+    ),
+    "gemma4_12b_q4kxl": (
+        "unsloth/gemma-4-12b-it-GGUF",
+        "fc034cff",
+        ["gemma-4-12b-it-UD-Q4_K_XL.gguf"],
+    ),
+    "gemma4_e4b_q4kxl": (
+        "unsloth/gemma-4-E4B-it-GGUF",
+        "bfc15c38",
+        ["gemma-4-E4B-it-UD-Q4_K_XL.gguf"],
+    ),
+    "qwen35_9b_q4kxl": (
+        "unsloth/Qwen3.5-9B-GGUF",
+        "3885219b",
+        ["Qwen3.5-9B-UD-Q4_K_XL.gguf"],
     ),
     "nemochonk_95b_a7b_q4kxl": (
         "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",

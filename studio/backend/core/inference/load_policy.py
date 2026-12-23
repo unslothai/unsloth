@@ -35,6 +35,13 @@ def policy_for_credential(
     return LoadPolicy.ANY
 
 
+def may_switch_chat_model() -> bool:
+    """The credential may load the downloaded chat model a request names. An opted-in inference only key
+    keeps LoadPolicy.NEVER, so everything else that reads the policy still holds it to inference."""
+    from utils.account_context import current_account
+    return current_load_policy() is LoadPolicy.ANY or current_account().model_switch
+
+
 def owner_chat_loads_beside() -> bool:
     """The owner's own chat may load beside its model without "Switch model by request": this key
     can never unload the chat model, and only a signed-in owner session (not an API key) mints it."""

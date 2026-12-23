@@ -21,8 +21,8 @@ from typing import Any, Iterable, Optional
 from loggers import get_logger
 from utils.utils import hf_env_offline
 
-from .video_color import tagged_rgb_kwargs
-from .video_frames import default_video_track
+from .video_color import sdr_image, tagged_rgb_kwargs
+from .video_frames import default_video_track, square_pixels
 
 logger = get_logger(__name__)
 
@@ -485,9 +485,13 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
         except av.error.FFmpegError as exc:
             raise ValueError("That clip could not be decoded.") from exc
         frames = [
-            _upright(frame.to_image(**tagged_rgb_kwargs(frame)).convert("RGB"), frame)
+            _upright(
+                square_pixels(frame.to_image(**tagged_rgb_kwargs(frame)).convert("RGB"), stream),
+                frame,
+            )
             for frame in list(picked)[:count]
         ]
+        frames = [sdr_image(frame, stream) for frame in frames]
     if len(frames) < count:
         raise ValueError(
             f"This clip has {len(frames)} frames at {fps} fps, and continuing it needs at least {count}. "

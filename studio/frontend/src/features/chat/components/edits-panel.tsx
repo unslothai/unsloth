@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
+import { type WatchNear, watchNear } from "@/hooks/watch-near";
 import { useT } from "@/i18n";
 import {
   ChevronDownStandardIcon,
@@ -159,22 +160,16 @@ function useFolderChanges(
 }
 
 function WhenNear({
+  watch,
   height,
   children,
-}: { height: number; children: () => ReactNode }) {
+}: { watch: WatchNear; height: number; children: () => ReactNode }) {
   const [near, setNear] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (near || !ref.current) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) setNear(true);
-      },
-      { rootMargin: "600px" },
-    );
-    observer.observe(ref.current);
-    return () => observer.disconnect();
-  }, [near]);
+    return watch(ref.current, setNear);
+  }, [near, watch]);
   return near ? children() : <div ref={ref} style={{ height }} />;
 }
 
@@ -292,7 +287,7 @@ function FileDiff({
     );
   return (
     <div data-edits-diff="">
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto overflow-y-hidden">
         <DiffView
           diff={diff}
           name={file.name}
@@ -673,6 +668,7 @@ export function EditsPanel() {
   const [picked, setPicked] = useState<Scope | null>(null);
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const listRef = useRef<HTMLUListElement>(null);
+  const [watch] = useState(watchNear);
 
   const refresh = `${reloads}:${turns}:${edits.reduce((sum, file) => sum + file.edits.length, 0)}`;
   const wanted = picked === "branch" ? "branch" : "uncommitted";
@@ -840,6 +836,7 @@ export function EditsPanel() {
                 onOpen={() => openFile(file)}
               >
                 <WhenNear
+                  watch={watch}
                   height={
                     Math.min(file.added + file.removed + 6, MAX_INLINE_LINES) *
                     ROW_PX
