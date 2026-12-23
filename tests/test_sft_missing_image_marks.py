@@ -89,8 +89,6 @@ def test_an_image_step_without_marks_gets_those_of_its_image_tokens(build, name)
     from unsloth.models._utils import _unsloth_pre_compute_loss
 
     module, model, images = build()
-    if not hasattr(module, "create_causal_mask_mapping"):
-        pytest.skip("this Transformers version trains without the marks")
     model.train()
     seen = []
 
@@ -102,13 +100,29 @@ def test_an_image_step_without_marks_gets_those_of_its_image_tokens(build, name)
             seen.append(dict(inputs))
             return torch.tensor(0.0)
 
-    def step(ids, **extra):
+    def step(
+        ids,
+        model = model,
+        **extra,
+    ):
         batch = dict(input_ids = ids, attention_mask = torch.ones_like(ids), **extra)
         _unsloth_pre_compute_loss(Trainer(), model, dict(batch))
-        return batch, seen.pop()[name]
+        return batch, seen.pop().get(name)
 
     batch, marks = step(IDS, **images)
-    assert marks.tolist() == [[0, 0, 1, 1, 1, 1, 0, 0, 0, 0]]
-    assert step(torch.tensor([[5, 7, 8, 9]]))[1].tolist() == [[0, 0, 0, 0]]
+    expected = [[0, 0, 1, 1, 1, 1, 0, 0, 0, 0]]
+    assert marks.tolist() == expected
+    assert step(IDS, SimpleNamespace(module = model), **images)[1].tolist() == expected  # DDP
+    own = torch.zeros_like(IDS)
+    assert step(IDS, **images, **{name: own})[1] is own
+    text = step(torch.tensor([[5, 7, 8, 9]]))[1]
+    if hasattr(module, "create_causal_mask_mapping"):
+        assert text.tolist() == [[0, 0, 0, 0]]
+    else:
+        assert text is None
+
+    model.eval()
+    assert step(IDS, **images)[1].tolist() == expected
+    assert step(torch.tensor([[5, 7, 8, 9]]))[1] is None
     zeros = model(**batch, **{name: torch.zeros_like(IDS)}).logits
     assert not torch.allclose(zeros, model(**batch, **{name: marks}).logits)  # another mask
