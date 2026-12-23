@@ -313,6 +313,33 @@ class TestRouteContract:
         assert rs._vram_budget_reload_required(0.85)
         assert not rs._vram_budget_reload_required(0.97)
 
+    @pytest.mark.parametrize(
+        "platform, cuda, reserve, want",
+        [
+            ("win32", True, None, 2048),
+            ("win32", True, "3000", 3000),
+            # The loader keeps llama.cpp's own 1024 for every model there, so MoE is no special case.
+            ("win32", True, "0", None),
+            ("win32", False, None, None),
+            ("linux", True, None, None),
+        ],
+    )
+    def test_the_response_names_the_margin_a_windows_moe_load_keeps(
+        self, monkeypatch, platform, cuda, reserve, want
+    ):
+        import core.inference.llama_cpp as lc
+
+        rs = self._settings_module()
+        monkeypatch.delenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", raising = False)
+        if reserve is not None:
+            monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", reserve)
+        monkeypatch.setattr(rs.sys, "platform", platform)
+        monkeypatch.setattr(
+            lc.LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda binary = None: cuda)
+        )
+        monkeypatch.setattr(rs, "_vram_budget_reload_required", lambda _fraction: False)
+        assert rs._vram_budget_response().moe_reserve_mib == want
+
     def test_reload_not_required_when_no_load_is_in_flight(self, monkeypatch):
         rs = self._settings_module()
 

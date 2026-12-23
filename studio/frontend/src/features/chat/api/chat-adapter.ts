@@ -21,7 +21,6 @@ import { attachedMediaUnavailableReason } from "../lib/attached-media-gate";
 import { readGenerationProgress } from "../lib/generation-progress";
 import { connectionModelLabel } from "../claude-agent";
 import { externalModelLabel } from "../lib/external-model-label";
-import { mlxRuntimeStateFrom } from "../lib/mlx-runtime-state";
 import { minPSamplingPayload } from "../lib/min-p-policy";
 import {
   createMinPRecoveryGuard,
@@ -78,10 +77,12 @@ import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/ll
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { resolveSpeculativeType } from "@/lib/speculative-modes";
 
-import { getSkillsSnapshot, settleSkillsForText } from "./skills-api";
+import { settleChatSkills } from "./project-skills";
 
-const skillsForTools = () =>
-  useSkillsSwitchStore.getState().on === false ? [] : getSkillsSnapshot().skills;
+const skillsForTools = async (projectId: string | null, messages: Parameters<typeof userTexts>[0]) => {
+  const skills = await settleChatSkills(projectId, userTexts(messages).join("\n"));
+  return useSkillsSwitchStore.getState().on === false ? [] : skills;
+};
 
 function messageText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -300,6 +301,9 @@ import {
   resolveExternalRouting,
 } from "../utils/chat-title";
 import {
+  committedReasoningBudget,
+  engineParamsFrom,
+  loadedModelState,
   reasoningCapsFromLoad,
   resolveInferenceCheckpointId,
   tryAdoptServerActiveModel,
@@ -332,6 +336,7 @@ import {
   providerSupportsFastMode,
 } from "../provider-capabilities";
 import { selectCodeToolNames } from "./code-tool-placement";
+import { connectAppTool } from "../utils/connect-app";
 import { skillToolNames } from "./skill-tools";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { noteMcpToolUse } from "../stores/plus-menu-prefs-store";
@@ -357,9 +362,7 @@ import {
   type PendingImageEditReference,
   type RagAutoInject,
   GPU_LAYERS_AUTO,
-  loadedGpuMemoryFields,
   reconcilePersistedGpuIds,
-  resolveLoadedSpeculativeSettings,
   resolveSpeculativeSettingsForLoad,
   persistGpuMemoryModeOnLoad,
   resolvePreserveThinkingOnLoad,
@@ -644,20 +647,20 @@ const EXTERNAL_ROUTING_REFUSALS: Record<
   { title: string; description: string; error: string }
 > = {
   "connections-disabled": {
-    title: "Connections are disabled.",
+    title: "Model providers are turned off.",
     description:
-      "Turn on Enable connections in Settings → Connections to use hosted models.",
-    error: "Connections disabled.",
+      "Turn on Enable model providers in Settings → Model providers to use hosted models.",
+    error: "Model providers are turned off.",
   },
   "connection-missing": {
-    title: "Connection not found.",
-    description: "Open Settings → Connections and add it again.",
-    error: "Connection not found.",
+    title: "Provider not found.",
+    description: "Open Settings → Model providers and add it again.",
+    error: "Provider not found.",
   },
   "missing-api-key": {
-    title: "Missing API key for selected connection.",
-    description: "Open Settings → Connections and set the API key again.",
-    error: "Missing connection API key.",
+    title: "Missing API key for selected provider.",
+    description: "Open Settings → Model providers and set the API key again.",
+    error: "Missing provider API key.",
   },
 };
 
@@ -2659,11 +2662,11 @@ export async function buildLocalTokenCountExtras(
   const sessionId = sandboxSessionIdFor(threadId, ragProjectId);
 
   // re-fetch for every counted user turn so skills created since page load match request pricing.
-  await settleSkillsForText(userTexts(messages).join("\n"));
   const skillTools = skillToolNames(
-    skillsForTools(),
+    await skillsForTools(ragProjectId, messages),
     codeToolsEnabled,
     userTexts(messages),
+    toolsEnabled || mcpEnabledForChat || ragOn,
   );
   const browserTools = browserAgentToolsForTurn();
   const computerTools = computerUseToolsForTurn();
@@ -2714,6 +2717,7 @@ export async function buildLocalTokenCountExtras(
       ...localMediaTools,
       ...taskListTools(codeToolsEnabled || browserTools.length > 0),
       ...askUserTool(rawMessages),
+      ...connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(messages)),
     ],
     mcp_enabled: mcpEnabledForChat,
     ...mcpServerScope(threadId, state.mcpChatServerIds),
@@ -3075,6 +3079,7 @@ type QueuedResolvedModelRuntime = {
   loadedContextLength: number | null;
   loadedIsGguf: boolean | null;
   loadedIsMlx: boolean | null;
+  loadedEngine: ChatRuntimeState["loadedEngine"];
   loadedIsMultimodal: boolean;
   modelCapabilities: QueuedModelCapabilities | null;
   sampling?: Partial<Pick<InferenceParams, RecommendedSamplingKey>>;
@@ -3090,6 +3095,10 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "activeLoadId",
   "activeGgufVariant",
   "activeModelIsLocal",
+  "loadedEngine",
+  "loadedEnginePrecision",
+  "loadedEngineParallelism",
+  "loadedEngineLaunch",
   "loadedContextLength",
   "loadedContextEnforced",
   "loadedContextUnboundedWhenBatched",
@@ -3186,7 +3195,14 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "loadedNpuContextFit",
   "loadedContextBudget",
   "loadedIsMultimodal",
+  "mmprojFallbackReason",
   "loadedIsDiffusion",
+  "reasoningBudget",
+  "loadedReasoningBudget",
+  "loadedReasoningBudgetRequested",
+  "reasoningBudgetMessage",
+  "loadedReasoningBudgetMessage",
+  "loadedReasoningBudgetMessageRequested",
   "speculativeType",
   "loadedSpeculativeType",
   "specFallbackReason",
@@ -3260,6 +3276,7 @@ function queuedResolvedModelFromStore(
     loadedContextLength: state.loadedContextLength,
     loadedIsGguf: state.loadedIsGguf,
     loadedIsMlx: state.loadedIsMlx,
+    loadedEngine: state.loadedEngine,
     loadedIsMultimodal: state.loadedIsMultimodal,
     // Only model-owned keys: the user's and the chat's own values stay as the queued snapshot took them.
     sampling:
@@ -4410,6 +4427,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       store.setParams(
         {
           ...withLoadRecommendedSampling(store.params, loadResp, loadedModelId, reasoningEnabled),
+          ...engineParamsFrom(loadResp, request.load_in_4bit),
           ...(candidate.kind === "gguf" ? {} : { maxSeqLength: loadedWindow }),
           // Through the ceiling so value and slider agree; the app default could halve Max Tokens.
           maxTokens: localMaxTokensCeiling(
@@ -4446,47 +4464,13 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         const committedNUbatch =
           (loadResp.is_diffusion ?? false) ? null : (config.nUbatch ?? null);
         useChatRuntimeStore.setState({
-          ...loadedContextFields(loadResp),
-          supportsReasoning: loadResp.supports_reasoning ?? false,
-          reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
+          ...loadedModelState(loadResp),
           reasoningEnabled,
-          ...reasoningCapsFromLoad(loadResp),
-          supportsPreserveThinking:
-            loadResp.supports_preserve_thinking ?? false,
-          preserveThinking: resolvePreserveThinkingOnLoad(loadResp),
-          supportsTools: loadResp.supports_tools ?? false,
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
-          kvCacheDtype: loadResp.cache_type_kv ?? null,
-          loadedKvCacheDtype: loadResp.cache_type_kv ?? null,
-          loadedEffectiveKvCacheDtype: loadResp.effective_cache_type_kv ?? loadResp.cache_type_kv ?? null,
-          ...mlxRuntimeStateFrom(loadResp),
           // Click-time value, not the resolved backend echo (see performLoad).
           nParallel: committedSlots,
           loadedNParallel: committedSlots,
-          reasoningBudget:
-            (loadResp.is_diffusion ?? false)
-              ? -1
-              : (loadResp.reasoning_budget ?? config.reasoningBudget),
-          loadedReasoningBudget:
-            (loadResp.is_diffusion ?? false)
-              ? -1
-              : (loadResp.reasoning_budget ?? config.reasoningBudget),
-          reasoningBudgetMessage:
-            (loadResp.is_diffusion ?? false)
-              ? ""
-              : (loadResp.reasoning_budget_message ??
-                config.reasoningBudgetMessage),
-          loadedReasoningBudgetMessage:
-            (loadResp.is_diffusion ?? false)
-              ? ""
-              : (loadResp.reasoning_budget_message ??
-                config.reasoningBudgetMessage),
-          loadedReasoningBudgetRequested: loadResp.is_diffusion
-            ? -1
-            : (loadResp.requested_reasoning_budget ?? config.reasoningBudget),
-          loadedReasoningBudgetMessageRequested: loadResp.is_diffusion
-            ? ""
-            : (loadResp.requested_reasoning_budget_message ?? config.reasoningBudgetMessage),
+          ...committedReasoningBudget(loadResp, config),
           nBatch: committedNBatch,
           loadedNBatch: committedNBatch,
           nUbatch: committedNUbatch,
@@ -4497,56 +4481,24 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             loadResp.requested_llama_extra_args !== undefined
               ? (loadResp.requested_llama_extra_args ?? [])
               : (resolvedExtraArgs ?? null),
-          tensorParallel: loadResp.tensor_parallel ?? false,
-          loadedTensorParallel: loadResp.tensor_parallel ?? false,
-          loadedDisableVision: loadResp.disable_vision ?? false,
-          // A stale true would hide Vision over a loaded projector and be sent on next Apply.
-          disableVision: loadResp.disable_vision ?? false,
-          loadedVisionDisabledByUser: loadResp.vision_disabled_by_user ?? false,
-          ...loadedGpuMemoryFields(loadResp),
-          loadedCustomContextLength: keepCustomCtx,
-          defaultChatTemplate: loadResp.chat_template ?? null,
           chatTemplateOverride: effectiveChatTemplateOverride,
           loadedChatTemplateOverride: effectiveChatTemplateOverride,
-          // Same value as the baseline above, so the control opens undirtied.
+          // One value for both, so the control opens undirtied.
           customContextLength: keepCustomCtx,
-          loadedIsMultimodal: isMultimodalResponse(loadResp),
-          mmprojFallbackReason: loadResp.mmproj_fallback_reason ?? null,
-          loadedIsDiffusion: loadResp.is_diffusion ?? false,
-          activeModelIsLocal: loadResp.is_local_model ?? false,
-          ...resolveLoadedSpeculativeSettings(loadResp),
+          loadedCustomContextLength: keepCustomCtx,
         });
       } else {
         // An MLX load applied the remembered settings, so mirror them; other loads reset.
         const mlx = candidateIsMlx && !(loadResp.is_diffusion ?? false);
-        const budget = mlx ? (loadResp.reasoning_budget ?? config.reasoningBudget ?? -1) : -1;
-        const budgetMessage = mlx
-          ? (loadResp.reasoning_budget_message ?? config.reasoningBudgetMessage ?? "")
-          : "";
         const nBatch = mlx ? (config.nBatch ?? null) : null;
         const nUbatch = mlx ? (config.nUbatch ?? null) : null;
         useChatRuntimeStore.setState({
-          supportsReasoning: loadResp.supports_reasoning ?? false,
-          reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
+          ...loadedModelState(loadResp),
           reasoningEnabled,
-          ...reasoningCapsFromLoad(loadResp),
-          supportsPreserveThinking:
-            loadResp.supports_preserve_thinking ?? false,
-          preserveThinking: resolvePreserveThinkingOnLoad(loadResp),
-          supportsTools: loadResp.supports_tools ?? false,
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
-          kvCacheDtype: loadResp.cache_type_kv ?? null,
-          loadedKvCacheDtype: loadResp.cache_type_kv ?? null,
-          loadedEffectiveKvCacheDtype: loadResp.effective_cache_type_kv ?? loadResp.cache_type_kv ?? null,
-          ...mlxRuntimeStateFrom(loadResp),
           nParallel: committedSlots,
           loadedNParallel: committedSlots,
-          reasoningBudget: budget,
-          loadedReasoningBudget: budget,
-          loadedReasoningBudgetRequested: budget,
-          reasoningBudgetMessage: budgetMessage,
-          loadedReasoningBudgetMessage: budgetMessage,
-          loadedReasoningBudgetMessageRequested: budgetMessage,
+          ...committedReasoningBudget(loadResp, mlx ? config : null),
           nBatch,
           loadedNBatch: nBatch,
           nUbatch,
@@ -4554,29 +4506,15 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           ...(mlx ? committedMlxServerTuningState(config) : clearedServerTuningState()),
           // Clear the baseline so a rollback to this model does not resend a GGUF's arguments.
           loadedLlamaExtraArgs: null,
-          tensorParallel: loadResp.tensor_parallel ?? false,
-          loadedTensorParallel: loadResp.tensor_parallel ?? false,
-          loadedDisableVision: loadResp.disable_vision ?? false,
           // Safetensors loads have no projector; a stale true would carry to the next model.
           disableVision: mlx ? (loadResp.disable_vision ?? false) : false,
-          loadedVisionDisabledByUser:
-            loadResp.vision_disabled_by_user ?? false,
-          // Non-GGUF response: clears any stale GPU baseline a prior manual-GPU GGUF load left.
-          ...loadedGpuMemoryFields(loadResp),
-          defaultChatTemplate: loadResp.chat_template ?? null,
           chatTemplateOverride: effectiveChatTemplateOverride,
           loadedChatTemplateOverride: effectiveChatTemplateOverride,
           // Clear the previous model's serving state, but keep this model's own pin.
           customContextLength: autoLoadPin,
           loadedCustomContextLength: autoLoadPin,
-          ...loadedContextFields(loadResp),
           activeNativePathToken: null,
           activeNativePathExpiresAtMs: null,
-          ...resolveLoadedSpeculativeSettings(loadResp),
-          loadedIsMultimodal: isMultimodalResponse(loadResp),
-          mmprojFallbackReason: loadResp.mmproj_fallback_reason ?? null,
-          loadedIsDiffusion: loadResp.is_diffusion ?? false,
-          activeModelIsLocal: loadResp.is_local_model ?? false,
         });
       }
       if (!(loadResp.is_lora ?? false) && missedNote === null) {
@@ -4864,6 +4802,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
               DEFAULT_CHAT_MODEL_REPO,
               reasoningEnabled,
             ),
+            ...engineParamsFrom(loadResp, request.load_in_4bit),
             maxTokens: localMaxTokensCeiling(
               loadedContextFields(loadResp).loadedContextLength,
               unreportedWindowMaxTokens(loadResp.is_gguf ?? false, store.params.maxTokens),
@@ -4884,50 +4823,19 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
           is_gguf: loadResp.is_gguf ?? true,
         });
         useChatRuntimeStore.setState({
-          ...loadedContextFields(loadResp),
-          supportsReasoning: loadResp.supports_reasoning ?? false,
-          reasoningAlwaysOn: loadResp.reasoning_always_on ?? false,
+          ...loadedModelState(loadResp),
           reasoningEnabled,
-          ...reasoningCapsFromLoad(loadResp),
-          supportsPreserveThinking:
-            loadResp.supports_preserve_thinking ?? false,
-          preserveThinking: resolvePreserveThinkingOnLoad(loadResp),
-          supportsTools: loadResp.supports_tools ?? false,
           ...resolveToolsEnabledOnLoad(loadResp.supports_tools ?? false),
-          kvCacheDtype: loadResp.cache_type_kv ?? null,
-          loadedKvCacheDtype: loadResp.cache_type_kv ?? null,
-          loadedEffectiveKvCacheDtype: loadResp.effective_cache_type_kv ?? loadResp.cache_type_kv ?? null,
-          ...mlxRuntimeStateFrom(loadResp),
           // n_parallel was omitted, so a staged override would look applied and be re-sent.
           nParallel: null,
           loadedNParallel: null,
-          reasoningBudget: -1,
-          loadedReasoningBudget: -1,
-          loadedReasoningBudgetRequested: -1,
-          reasoningBudgetMessage: "",
-          loadedReasoningBudgetMessage: "",
-          loadedReasoningBudgetMessageRequested: "",
+          ...committedReasoningBudget(loadResp, null),
           nBatch: null,
           loadedNBatch: null,
           nUbatch: null,
           loadedNUbatch: null,
           ...clearedServerTuningState(),
-          tensorParallel: loadResp.tensor_parallel ?? false,
-          loadedTensorParallel: loadResp.tensor_parallel ?? false,
-          loadedDisableVision: loadResp.disable_vision ?? false,
-          // The request above omits disable_vision, so the echo is what the load ran with.
-          disableVision: loadResp.disable_vision ?? false,
-          loadedVisionDisabledByUser:
-            loadResp.vision_disabled_by_user ?? false,
-          ...loadedGpuMemoryFields(loadResp),
-          // Drives the GPU Memory controls' diffusion gate; set on every load path so the gate cannot read stale.
-          loadedIsDiffusion: loadResp.is_diffusion ?? false,
-          defaultChatTemplate: loadResp.chat_template ?? null,
           chatTemplateOverride: null,
-          loadedIsMultimodal: isMultimodalResponse(loadResp),
-          mmprojFallbackReason: loadResp.mmproj_fallback_reason ?? null,
-          activeModelIsLocal: loadResp.is_local_model ?? false,
-          ...resolveLoadedSpeculativeSettings(loadResp),
         });
         if (rememberedMiss.current === null) {
           recordLastLocalModelLoad({
@@ -5020,6 +4928,7 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
             loadedContextLength: loadedContextFields(status).loadedContextLength,
             loadedIsGguf: loadedContextFields(status).loadedIsGguf,
             loadedIsMlx: loadedContextFields(status).loadedIsMlx,
+            loadedEngine: status.engine ?? "auto",
             loadedIsMultimodal: isMultimodalResponse(status),
             modelCapabilities: {
               isVision: status.is_vision ?? false,
@@ -5119,7 +5028,7 @@ async function deepResearchRunSettings(
       ) !== true)
   ) {
     throw new Error(
-      "Deep research requires a selected local model or a connection whose provider supports Unsloth tools.",
+      "Deep research requires a selected local model or a provider that supports Unsloth tools.",
     );
   }
   const reasoningRequested =
@@ -5427,6 +5336,7 @@ export function createOpenAIStreamAdapter(
                 loadedContextLength: queuedEmptyModelRuntime.loadedContextLength,
                 loadedIsGguf: queuedEmptyModelRuntime.loadedIsGguf,
                 loadedIsMlx: queuedEmptyModelRuntime.loadedIsMlx,
+                loadedEngine: queuedEmptyModelRuntime.loadedEngine,
                 models: mergeQueuedModelCapabilities(
                   base.models,
                   queuedEmptyModelRuntime.checkpoint,
@@ -5744,6 +5654,7 @@ export function createOpenAIStreamAdapter(
                 queuedEmptyModelRuntime !== null
                   ? queuedEmptyModelRuntime.loadedIsMlx
                   : liveRuntime.loadedIsMlx,
+              loadedEngine: queuedEmptyModelRuntime?.loadedEngine ?? liveRuntime.loadedEngine,
               loadedIsMultimodal:
                 queuedEmptyModelRuntime?.loadedIsMultimodal ??
                 liveRuntime.loadedIsMultimodal,
@@ -7555,14 +7466,17 @@ export function createOpenAIStreamAdapter(
         const buildRequestPayload = async (
           forceRefreshPublicKey = false,
         ): Promise<OpenAIChatCompletionsRequest> => {
-          if (supportsStudioToolsForThisTurn) {
-            // include every user turn because follow-ups still need skills mentioned earlier.
-            await settleSkillsForText(userTexts(outboundMessages).join("\n"));
-          }
           const skillTools = skillToolNames(
-            skillsForTools(),
+            // include every user turn because follow-ups still need skills mentioned earlier.
+            supportsStudioToolsForThisTurn
+              ? await skillsForTools(
+                  await resolveProjectId(resolvedThreadId, readThreadRecord),
+                  outboundMessages,
+                )
+              : [],
             codeToolsEnabled,
             userTexts(outboundMessages),
+            toolsEnabled || mcpEnabledForChat || ragEnabled || projectRagEnabled,
           );
           if (externalSelection && externalProvider) {
             // Per-thread container reuse; empty falls back to container_auto. Anthropic has its own key.
@@ -7754,6 +7668,7 @@ export function createOpenAIStreamAdapter(
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
                       ...askUserTool(messages, !options.pairId && !queuedRunSettings),
+                      ...(options.pairId ? [] : connectAppTool(studioLocalCodeTools.length > 0 || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
                     ],
                     mcp_enabled: mcpEnabledForChat,
                     ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
@@ -7996,6 +7911,7 @@ export function createOpenAIStreamAdapter(
                     ...localMediaTools,
                     ...taskListTools(codeToolsEnabled || browserTools.length > 0),
                     ...askUserTool(messages, !options.pairId && !queuedRunSettings),
+                    ...(options.pairId ? [] : connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat, mcpEnabledForChat, userTexts(outboundMessages))),
                   ],
                   mcp_enabled: mcpEnabledForChat,
                   ...mcpServerScope(resolvedThreadId, runtime.mcpChatServerIds, createImageServerId, mcpPillOn),
@@ -9971,7 +9887,7 @@ export function createOpenAIStreamAdapter(
         ) {
           if (compactionFailure) {
             toast.warning("This chat was not compacted", {
-              description: `${COMPACTION_FAILURE_TEXT[compactionFailure]} Your message was sent with the full conversation. Try Compact again, or pick another compaction mode for this connection.`,
+              description: `${COMPACTION_FAILURE_TEXT[compactionFailure]} Your message was sent with the full conversation. Try Compact again, or pick another compaction mode for this provider.`,
               duration: 8000,
             });
           } else {
@@ -9979,7 +9895,7 @@ export function createOpenAIStreamAdapter(
               description: !isCloudForCompaction
                 ? "Compaction needs the conversation archive and the default checkpoint policy."
                 : externalProvider?.compactionMode === "rolling"
-                  ? "Drop oldest turns only drops turns once the chat is full. Pick Reset to latest turn or Summarize older turns for this connection to compact on demand."
+                  ? "Drop oldest turns only drops turns once the chat is full. Pick Reset to latest turn or Summarize older turns for this provider to compact on demand."
                   : externalProvider?.compactionMode === "checkpoint"
                     ? "Compaction needs the conversation archive and a model that can use Studio's tools."
                     : "There was nothing before your latest message to summarize.",

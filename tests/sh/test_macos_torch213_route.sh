@@ -9,7 +9,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_SH="${1:-$SCRIPT_DIR/../../install.sh}"
 _FUNC_FILE=$(mktemp)
 {
-    for fn in _mirror_uv_project_config _mirror_configured _run_bounded _pypi_unsloth_admits_torch _torch_index_url_leaf _cu130_torch213_platform _cu130_torch213_host_ok _macos_torch213_platform _macos_torch213_host_ok _torch_release_in_window _previous_torch_pin _dir_has_entries; do
+    for fn in _mirror_uv_project_config _mirror_configured _run_bounded _pypi_unsloth_admits_torch _torch_index_url_leaf _cu130_torch213_platform _cu130_torch213_host_ok _macos_torch213_platform _macos_torch213_host_ok _torch_release_in_window _previous_torch_pin _dir_has_entries _newer_torch_index; do
         sed -n "/^${fn}()/,/^}/p" "$INSTALL_SH"
         echo ""
     done
@@ -88,7 +88,7 @@ assert_eq "install.sh new-install body matches the replayed one" "yes" \
     "$(grep -A2 '^if \[ -z "\$_PREV_TORCH_PIN" \] && \[ "\$_MACOS_NEW_INSTALL_ROUTE" = true \]; then$' "$INSTALL_SH" | tail -2 \
         | tr -d '\n' | grep -qF 'TORCH_CONSTRAINT="$_MACOS_NEW_INSTALL_TORCH"    TORCHVISION_CONSTRAINT="torchvision>=0.29.0,<0.30.0"' && echo yes)"
 substep() { :; }
-eval "$(grep -E '^_(CU130|MACOS)_(TORCH_CEILING|NEW_INSTALL_TORCH)=' "$INSTALL_SH")"
+eval "$(grep -E '^_(CU130|MACOS|KEPT)_(TORCH_CEILING|NEW_INSTALL_TORCH)=' "$INSTALL_SH")"
 assert_eq "macOS ceiling" "2.15.0" "$_MACOS_TORCH_CEILING"
 assert_eq "macOS new-install spec" "torch>=2.14.1,<2.15.0" "$_MACOS_NEW_INSTALL_TORCH"
 SKIP_TORCH=false; TORCH_INDEX_URL="$CPU"; PACKAGE_NAME="unsloth"
@@ -122,8 +122,14 @@ done
 assert_eq "preservation keeps the Python-dependent floor" "torch>=2.6,<2.15.0" "$_PRESERVE_TORCH_CONSTRAINT"
 _run_block true "2.11.0" 2.4
 assert_eq "preservation keeps the 2.4 floor below Python 3.13" "torch>=2.4,<2.15.0" "$_PRESERVE_TORCH_CONSTRAINT"
-_run_block true "2.15.0"
-assert_eq "2.15 is outside the window: old default" "torch>=2.6,<2.12.0" "$TORCH_CONSTRAINT"
+for v in 2.15.0 2.16.0; do
+    _run_block true "$v"
+    assert_eq "existing $v kept, never picked" "torch==$v" "$TORCH_CONSTRAINT"
+    UNSLOTH_TORCH_UPGRADE=1; _run_block true "$v"; unset UNSLOTH_TORCH_UPGRADE
+    assert_eq "UNSLOTH_TORCH_UPGRADE=1 (Repair) never moves $v down" "torch==$v" "$TORCH_CONSTRAINT"
+done
+_run_block true "2.17.0"
+assert_eq "2.17 is outside the window: old default" "torch>=2.6,<2.12.0" "$TORCH_CONSTRAINT"
 UNSLOTH_TORCH_UPGRADE=1; _run_block true "2.11.0"; unset UNSLOTH_TORCH_UPGRADE
 assert_eq "UNSLOTH_TORCH_UPGRADE=1 moves an existing home to 2.14.1" "torch>=2.14.1,<2.15.0" "$TORCH_CONSTRAINT"
 UNSLOTH_TORCH_UPGRADE=1; _run_block true "2.13.0"; unset UNSLOTH_TORCH_UPGRADE

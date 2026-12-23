@@ -147,7 +147,7 @@ const PROJECT_SCOPE_HINTS = {
     "Used only in this project's chats, along with your personal memories. Good for its stack, conventions and decisions.",
   project_only:
     "Used only in this project's chats, which leave your personal memories out. Good for its stack, conventions and decisions.",
-  off: "Memory is off for this project, so its chats don't use these. Change it in Edit project.",
+  off: "Memory is off for this project, so its chats don't use these. Change it in the project's Settings tab.",
 } as const;
 
 function MemoryEditor({
@@ -280,7 +280,7 @@ function MemoryEditor({
           label="Memory in this chat"
           description={
             chatProjectOff
-              ? "Off because this chat's project has memory turned off. Change it in Edit project."
+              ? "Off because this chat's project has memory turned off. Change it in the project's Settings tab."
               : "Controls reading and saving facts in the current chat."
           }
         >

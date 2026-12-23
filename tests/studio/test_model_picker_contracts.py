@@ -970,13 +970,15 @@ def test_local_mtp_warning_uses_backend_source_metadata():
 
     status = _read("features/chat/lib/apply-inference-status-to-store.ts")
     assert "activeModelIsLocal: status.is_local_model ?? false" in status
+    assert "activeModelIsLocal: resp.is_local_model ?? false" in status
 
     runtime = _read("features/chat/stores/chat-runtime-store.ts")
     assert "activeModelIsLocal: boolean" in runtime
-    assert runtime.count("activeModelIsLocal: false") >= 2
+    assert "activeModelIsLocal: false" in runtime
+    assert runtime.count("...unloadedModelState()") == 2
 
     load = _read("features/chat/hooks/use-chat-model-runtime.ts")
-    assert "activeModelIsLocal: loadResponse.is_local_model ?? false" in load
+    assert "...loadedModelState(loadResponse)" in load
 
     models = _read_backend("models/inference.py")
     assert models.count("is_local_model: bool = Field(") >= 2
