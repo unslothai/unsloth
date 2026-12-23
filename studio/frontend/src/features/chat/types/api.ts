@@ -335,6 +335,7 @@ export interface LoadModelResponse {
   expert_cache_mib?: number | null;
   offload_overridden?: boolean | null;
   gpu_backend_unavailable?: boolean | null;
+  gpu_backend_error?: string | null;
   cpu_fallback_reason?: CpuFallbackReason | null;
   mmproj_fallback_reason?: MmprojFallbackReason | null;
   n_cpu_moe?: number;
@@ -508,6 +509,7 @@ export interface InferenceStatusResponse {
   expert_cache_mib?: number | null;
   offload_overridden?: boolean | null;
   gpu_backend_unavailable?: boolean | null;
+  gpu_backend_error?: string | null;
   cpu_fallback_reason?: CpuFallbackReason | null;
   mmproj_fallback_reason?: MmprojFallbackReason | null;
   n_cpu_moe?: number;

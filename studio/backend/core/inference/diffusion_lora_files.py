@@ -88,22 +88,27 @@ _METADATA_KEY = "lora_adapter_metadata"  # diffusers' LORA_ADAPTER_METADATA_KEY
 
 def read_lora_metadata(path: str) -> Optional[dict]:
     """The transformer's ``LoraConfig`` kwargs diffusers reads from the header on a path load, or None."""
-    import json
-
     from safetensors import safe_open
 
     try:
         with safe_open(str(path), framework = "pt") as handle:
-            raw = (handle.metadata() or {}).get(_METADATA_KEY)
-        metadata = json.loads(raw) if raw else None
+            metadata = handle.metadata()
     except Exception:  # noqa: BLE001 - unreadable header: no metadata, as diffusers treats it
         return None
-    if not isinstance(metadata, dict):
-        return None
     # Every normalised family loads under the "transformer" prefix, so diffusers keeps only those keys.
-    config = {
-        k[len("transformer.") :]: v for k, v in metadata.items() if k.startswith("transformer.")
-    }
+    return component_lora_config(metadata, "transformer.")
+
+
+def component_lora_config(metadata: Optional[dict], prefix: str) -> Optional[dict]:
+    import json
+
+    try:
+        saved = json.loads((metadata or {}).get(_METADATA_KEY) or "null")
+    except ValueError:
+        return None
+    if not isinstance(saved, dict):
+        return None
+    config = {k[len(prefix) :]: v for k, v in saved.items() if k.startswith(prefix)}
     return config if "lora_alpha" in config else None
 
 
@@ -1073,17 +1078,21 @@ def _lora_components(pipe: Any) -> list:
 def _remember_requires_grad(pipe: Any) -> None:
     if REQUIRES_GRAD_ATTR in pipe.__dict__:
         return  # an adapter of this set is already loaded: the flags were taken before the first one
+    # By owner module, never a weakref to the weight: torch.utils.swap_tensors refuses a weight that has one, and group
+    # offload swaps every int8 weight on each onload.
     pipe.__dict__[REQUIRES_GRAD_ATTR] = [
-        (weakref.ref(param), param.requires_grad)
+        (weakref.ref(module), name, id(param), param.requires_grad)
         for root in _lora_components(pipe)
-        for param in root.parameters()
+        for module in root.modules()
+        for name, param in module.named_parameters(recurse = False)
     ]
 
 
 def _restore_requires_grad(pipe: Any) -> None:
-    for ref, flag in pipe.__dict__.pop(REQUIRES_GRAD_ATTR, ()):
-        param = ref()
-        if param is not None and param.requires_grad != flag and param.is_leaf:
+    for ref, name, ident, flag in pipe.__dict__.pop(REQUIRES_GRAD_ATTR, ()):
+        param = getattr(ref(), name, None)
+        # another weight in its place (a quantize since then) keeps its own flag
+        if id(param) == ident and param.requires_grad != flag and param.is_leaf:
             param.requires_grad_(flag)
 
 

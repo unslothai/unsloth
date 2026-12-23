@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LLAMA_KV_LEND: KV-tail lending, set to the measured 20480 initial cells for spilled MoE cache launches of Gemma 4
-and Inkling 2 on one 12 GB class CUDA card, and of Gemma 4 and Qwen4 (qwen4exp, only on a libllama that lends its
-indexer cache) on one 16 GB class CUDA or ROCm card, when libllama reads it."""
+"""LLAMA_KV_LEND: KV-tail lending, set to the measured 20480 initial cells only for the spilled MoE cache launches whose
+decode gain earns the growth back: Gemma 4 on one 12 or 16 GB class CUDA card, Inkling 2 on one 16 GB class CUDA card,
+NemoChonk on one 24 GB class CUDA card and Qwen4 UD-Q4_K_XL on one 16 GB class ROCm card, when libllama carries the log text of the last growth fix."""
 
 from __future__ import annotations
 
@@ -26,7 +26,8 @@ SWITCH = "UNSLOTH_KV_LEND"
 CACHE = ["--moe-cache-mib", "auto"]
 # Studio's 12 GB Auto plans (g12 / i12, step 0 of the measurement).
 G12 = ["-c", "133888", "-np", "2", "--fit", "on", *CACHE]
-I12 = ["-c", "135680", "-np", "2", "--fit", "on", *CACHE]
+I12 = ["-c", "54784", "-np", "1", "--fit", "on", *CACHE]
+I16 = ["-c", "74752", "-np", "2", "--kv-unified", "--fit", "on", *CACHE]
 FREE12 = (12015,)
 
 
@@ -46,21 +47,22 @@ def _fresh(monkeypatch):
     _clear()
 
 
-IDX_OLD = b"(llama_kv_cache / _iswa / llama_memory_hybrid / _iswa only)"  # #796 before 3652123d9842
-IDX_NEW = b"(llama_kv_cache / _iswa / llama_memory_hybrid / _iswa / _idx only)"
+# kv_lend_rebuild of the last growth fix; the build before it only has the failure text.
+KEEP = b"%s: KV lend: a MoE cache of %.2f MiB leaves only %.2f MiB of device memory free, %.2f MiB are kept"
+KEEP_OLD = b"%s: KV lend: growth failed: %u -> %u cells do not fit"
 
 
 def _build(
     tmp_path: Path,
     marker: bool = True,
-    idx: bool = True,
+    keep: bool = True,
 ) -> str:
     # r14.2 reads neither name; LLAMA_KV_LEND_COMPACT alone (no NUL right after the name) is not the switch.
     keys = (
         [ENV, "LLAMA_KV_LEND_COMPACT"] if marker else ["LLAMA_KV_LEND_COMPACT", "LLAMA_KV_UNIFIED"]
     )
     data = b"\x7fELF" + b"\0" * 32 + b"".join(k.encode() + b"\0" for k in keys) + b"\0" * 32
-    data += (IDX_NEW if idx else IDX_OLD) + b"\0" * 32
+    data += (KEEP if keep else KEEP_OLD) + b"\0"
     (tmp_path / "libllama.so.1.1.1").write_bytes(data)
     (tmp_path / "libllama.so.1").symlink_to("libllama.so.1.1.1")
     server = tmp_path / "llama-server"
@@ -85,11 +87,20 @@ def _run(
     return [d for d in done if d == ENV], env
 
 
-@pytest.mark.parametrize("arch, args", [("gemma4", G12), ("inkling2", I12), ("inkling2_loop", I12)])
-def test_measured_12gb_plans_get_the_measured_cells(tmp_path, arch, args):
-    done, env = _run(_build(tmp_path), args, arch = arch)
+def test_measured_12gb_plan_gets_the_measured_cells(tmp_path):
+    done, env = _run(_build(tmp_path), G12)
     assert done == [ENV] and env[ENV] == "20480"
-    assert int(env[ENV]) < int(args[1])
+    assert int(env[ENV]) < int(G12[1])
+
+
+@pytest.mark.parametrize("arch", ["inkling2", "inkling2_loop"])
+def test_inkling_2_lends_on_16gb_cuda(tmp_path, arch):
+    binary = _build(tmp_path)
+    # 12 GB is not measured on the build with the growth fix.
+    assert _run(binary, I12, arch = arch) == ([], {})
+    assert _run(binary, I16, arch = arch, free = FREE16)[1][ENV] == "20480"
+    assert _run(binary, I16, arch = arch, free = FREE24) == ([], {})
+    assert _run(binary, I16, arch = arch, backend = "rocm", free = FREE16) == ([], {})
 
 
 @pytest.mark.parametrize("arch", ["qwen4exp", "nemochonk", "qwen35moe", "qwen3moe", None])
@@ -191,7 +202,7 @@ def test_multi_gpu_and_switches(tmp_path, monkeypatch):
     assert _run(binary, G12, backend = "vulkan", n_gpus = 2, free = (23000,))[0] == [ENV]
     assert _run(binary, ["-c", "133888"])[0] == []
     assert _run(binary, ["-c", "16384", *CACHE])[0] == []
-    assert _run(binary, G12, arch = "nemochonk")[0] == []
+    assert _run(binary, G12, arch = "qwen4exp")[0] == []
     stock = tmp_path / "stock"
     stock.mkdir()
     assert _run(_build(stock, marker = False), G12)[0] == []
@@ -227,7 +238,7 @@ def test_spawn_env_uses_the_planned_free_vram_and_copies(tmp_path):
 
 def test_spawn_env_without_the_marker_is_none(tmp_path):
     cmd = [_build(tmp_path, marker = False), "-m", "m.gguf", *G12]
-    for arch in ("gemma4", "inkling2"):
+    for arch in ("gemma4", "nemochonk"):
         assert _backend(arch)._pin_opt_in_spawn_env(cmd, {"PATH": "/usr/bin"}, (0,)) is None
 
 
@@ -253,9 +264,7 @@ def test_lending_launch_opts_out_of_the_shared_by_default_builds(tmp_path, monke
     binary = _build(tmp_path)
     for arch, args, free in (
         ("gemma4", G12, FREE12),
-        ("inkling2", I12, FREE12),
-        ("gemma4", G16, FREE16),
-        ("qwen4exp", Q16, FREE16),
+        ("nemochonk", N24, FREE24),
     ):
         done, env = _run(binary, args, arch = arch, free = free)
         assert done == [ENV] and env == {ENV: "20480", SHARE: "0"}, (arch, free)
@@ -312,134 +321,94 @@ def test_row_drops_only_the_shared_buffers_switch():
     assert all(r.drops == r.sets == () for r in lc._PIN_OPT_INS if r.env != ENV)
 
 
-# The 16 GB class: Studio's Auto plans on the RX 9060 XT (STUDIO_g26 / STUDIO_c16 of the measurement); the RTX 5060 Ti
-# CUDA plans were -c 136448 (Gemma) and -c 65536 (Qwen4).
+# Studio's Auto plans: 16 GB on the RX 9060 XT / RTX 5060 Ti, NemoChonk on the RTX 4090.
 G16 = ["-c", "139776", "-np", "2", "--fit", "on", *CACHE]
 Q16 = ["-c", "172032", "-np", "2", "--fit", "on", *CACHE]
+N24 = ["-c", "514560", "-np", "2", "--fit", "on", *CACHE]
 FREE16 = (16236,)
+FREE24 = (24100,)
+
+
+Q4KXL = ["-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"]
+
+
+@pytest.mark.parametrize("free", [(11961,), (15361,), (15754,), FREE16, (17408,), (23000,), FREE24])
+@pytest.mark.parametrize(
+    "args", [Q16, ["-c", "65536", *CACHE], ["-c", "131072", "-np", "1", *CACHE]]
+)
+def test_qwen4_on_cuda_never_lends(tmp_path, args, free):
+    # +1.2 s on a 32K prompt (RTX 5060 Ti), +2.1 s on a 64K one (RTX 4090), and no decode gain left past it.
+    assert _run(_build(tmp_path), [*Q4KXL, *args], arch = "qwen4exp", free = free) == ([], {})
 
 
 @pytest.mark.parametrize(
-    "arch, args", [("gemma4", G16), ("qwen4exp", Q16), ("qwen4exp", ["-c", "65536", *CACHE])]
+    "free, on", [((15360,), 0), ((15361,), 1), (FREE16, 1), ((17409,), 0), (FREE24, 0)]
 )
-@pytest.mark.parametrize("free", [(15361,), FREE16, (15754,), (17408,)])
-@pytest.mark.parametrize("backend", ["rocm", "cuda"])
-def test_measured_16gb_plans_get_the_measured_cells(tmp_path, arch, args, free, backend):
-    done, env = _run(_build(tmp_path), args, arch = arch, backend = backend, free = free)
-    assert done == [ENV] and env[ENV] == "20480"
-
-
-@pytest.mark.parametrize("arch, args", [("gemma4", G16), ("qwen4exp", Q16)])
-@pytest.mark.parametrize("free", [(15360,), (17409,), (12000,), (23000,), None, (16236, 16236)])
-def test_outside_the_16gb_rocm_class_is_left_alone(tmp_path, arch, args, free):
-    done, env = _run(_build(tmp_path), args, arch = arch, backend = "rocm", free = free)
-    assert done == [] and ENV not in env
-
-
-@pytest.mark.parametrize("arch, args", [("gemma4", G16), ("qwen4exp", Q16)])
-@pytest.mark.parametrize("backend", ["vulkan", "metal", "cpu", "sycl", "unknown"])
-def test_16gb_class_is_cuda_and_rocm_only(tmp_path, arch, args, backend):
-    # The other backends were not measured.
-    done, env = _run(_build(tmp_path), args, arch = arch, backend = backend, free = FREE16)
-    assert done == [] and ENV not in env
-
-
-@pytest.mark.parametrize("arch", ["inkling2", "inkling2_loop", "nemochonk", "qwen35moe", None])
-def test_16gb_rocm_unmeasured_archs_are_left_alone(tmp_path, arch):
-    done, env = _run(_build(tmp_path), Q16, arch = arch, backend = "rocm", free = FREE16)
-    assert done == [] and ENV not in env
-
-
-def test_qwen4_needs_the_hybrid_idx_lending_build(tmp_path, monkeypatch):
-    # #796 before 3652123d9842 reads LLAMA_KV_LEND but refuses llama_memory_hybrid_idx: a silent no-op for Qwen4.
-    old = _build(tmp_path, idx = False)
-    done, env = _run(old, Q16, arch = "qwen4exp", backend = "rocm", free = FREE16)
-    assert done == [] and ENV not in env
-    # Gemma 4 lends on that build already.
-    assert _run(old, G16, backend = "rocm", free = FREE16)[0] == [ENV]
-    # =on lifts the card gates, never the build check.
-    monkeypatch.setenv(SWITCH, "on")
-    _clear()
-    assert _run(old, Q16, arch = "qwen4exp", backend = "cuda", free = (23000,))[0] == []
-    new = tmp_path / "new"
-    new.mkdir()
-    assert _run(_build(new), Q16, arch = "qwen4exp", backend = "cuda", free = (23000,))[0] == [ENV]
-
-
-def test_old_refusal_text_is_not_the_marker():
-    assert lc._KV_LEND_HYBRID_IDX_MARKER in IDX_NEW and lc._KV_LEND_HYBRID_IDX_MARKER not in IDX_OLD
+def test_qwen4_q4_k_xl_lends_on_16gb_rocm(tmp_path, free, on):
+    binary = _build(tmp_path)
+    kw = dict(arch = "qwen4exp", backend = "rocm", free = free)
+    assert _run(binary, [*Q4KXL, *Q16], **kw)[0] == [ENV] * on
+    # Other quants are unmeasured there; UD-IQ3_XXS lost 0.6 s and gained nothing on CUDA.
+    assert _run(binary, ["-m", "Qwen4-35B-A3B-UD-IQ3_XXS.gguf", *Q16], **kw)[0] == []
 
 
 @pytest.mark.parametrize(
-    "args",
-    [
-        ["-c", "172032", "-np", "2"],  # no MoE cache
-        ["-c", "40959", *CACHE],
-        ["-c", "172032", *CACHE, "--moe-cache-mib", "0"],
-    ],
+    "free, on", [((15360,), 0), ((15361,), 1), ((15909,), 1), ((17408,), 1), (FREE24, 0)]
 )
-def test_16gb_rocm_small_context_or_no_cache_is_left_alone(tmp_path, args):
+def test_gemma_lends_on_16gb_cuda_not_rocm(tmp_path, free, on):
     binary = _build(tmp_path)
-    for arch in ("gemma4", "qwen4exp"):
-        done, env = _run(binary, args, arch = arch, backend = "rocm", free = FREE16)
-        assert done == [] and ENV not in env, arch
+    assert _run(binary, G16, free = free)[0] == [ENV] * on
+    # RX 9060 XT: the prompt that crosses 20480 cells took 3.2 s longer, 23 replies to earn back.
+    assert _run(binary, G16, backend = "rocm", free = free) == ([], {})
 
 
-def test_16gb_rocm_multi_gpu_and_kill_switch(tmp_path, monkeypatch):
-    binary = _build(tmp_path)
-    for arch, args in (("gemma4", G16), ("qwen4exp", Q16)):
-        assert _run(binary, args, arch = arch, backend = "rocm", free = FREE16, n_gpus = 2)[0] == []
-    monkeypatch.setenv(SWITCH, "off")
-    for arch, args in (("gemma4", G16), ("qwen4exp", Q16)):
-        assert _run(binary, args, arch = arch, backend = "rocm", free = FREE16)[0] == []
-
-
-@pytest.mark.parametrize("arch, args", [("gemma4", G16), ("qwen4exp", Q16)])
-def test_rocm_16gb_lending_drops_studios_shared_buffers(tmp_path, monkeypatch, arch, args):
+def test_rocm_16gb_gemma_keeps_sharing_compute_buffers(tmp_path, monkeypatch):
     # The Gemma ROCm 16 GB Auto launch sets LLAMA_SHARE_COMPUTE_BUFFERS=1 (_GEMMA_HIP_AUTO_ENV).
     monkeypatch.delenv(SHARE, raising = False)
-    done, env = _run(
-        _build(tmp_path), args, env = {SHARE: "1"}, arch = arch, backend = "rocm", free = FREE16
-    )
-    assert done == [ENV] and env == {ENV: "20480", SHARE: "0"}
+    done, env = _run(_build(tmp_path), G16, env = {SHARE: "1"}, backend = "rocm", free = FREE16)
+    assert done == [] and env == {SHARE: "1"}
 
 
-def test_rocm_16gb_users_shared_buffers_keep_lending_off(tmp_path, monkeypatch):
-    monkeypatch.setenv(SHARE, "1")
+@pytest.mark.parametrize(
+    "free, on",
+    [((22528,), False), ((23500,), True), (FREE24, True), ((24577,), False), (FREE16, False)],
+)
+def test_nemochonk_24gb_class(tmp_path, free, on):
+    assert _run(_build(tmp_path), N24, arch = "nemochonk", free = free)[0] == ([ENV] if on else [])
+
+
+def test_nemochonk_is_one_cuda_card(tmp_path):
     binary = _build(tmp_path)
-    for arch, args in (("gemma4", G16), ("qwen4exp", Q16)):
-        done, env = _run(binary, args, env = {SHARE: "1"}, arch = arch, backend = "rocm", free = FREE16)
-        assert done == [] and env == {SHARE: "1"}, arch
+    assert _run(binary, N24, arch = "nemochonk", backend = "rocm", free = FREE24)[0] == []
+    assert _run(binary, N24, arch = "nemochonk", free = FREE24, n_gpus = 2)[0] == []
 
 
-def test_rocm_16gb_spawn_env(tmp_path, monkeypatch):
-    monkeypatch.delenv(SHARE, raising = False)
-    base = {"PATH": "/usr/bin", SHARE: "1"}
-    binary = _build(tmp_path)
-    for arch, args in (("gemma4", G16), ("qwen4exp", Q16)):
-        cmd = [binary, "-m", "m.gguf", *args]
-        out = _backend(arch, gpu = "rocm", free = FREE16)._pin_opt_in_spawn_env(cmd, base, (0,))
-        assert base == {"PATH": "/usr/bin", SHARE: "1"}
-        assert out is not None and out[ENV] == "20480" and out[SHARE] == "0", arch
-        assert (
-            _backend(arch, gpu = "vulkan", free = FREE16)._pin_opt_in_spawn_env(cmd, base, (0,)) is None
-        )
-        assert (
-            _backend(arch, gpu = "rocm", free = FREE16)._pin_opt_in_spawn_env(cmd, base, (0, 1)) is None
-        )
+@pytest.mark.parametrize("arch, args, free", [("gemma4", G12, FREE12), ("nemochonk", N24, FREE24)])
+def test_every_lending_plan_needs_the_growth_fix(tmp_path, monkeypatch, arch, args, free):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    old = _build(old, keep = False)
+    assert _run(old, args, arch = arch, free = free) == ([], {})
+    assert _run(_build(new), args, arch = arch, free = free)[1] == {ENV: "20480", SHARE: "0"}
+    monkeypatch.setenv(SWITCH, "on")  # never lifts the build check
+    assert _run(old, args, arch = arch, free = free) == ([], {})
 
 
 def test_every_lend_row_keeps_the_shared_conditions():
     rows = [r for r in lc._PIN_OPT_INS if r.env == ENV]
-    assert len(rows) == 3
+    assert [(r.archs, r.backends, r.free_mib) for r in rows] == [
+        (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (10240, 13312)),
+        (lc._GEMMA4_ARCHS | lc._INKLING2_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
+        (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
+    ]
     for r in rows:
         assert r.switch == SWITCH and r.value == "20480" and r.single_gpu
-        assert r.when is lc._kv_lend_launch and r.drops == ((SHARE, "1"),)
-        assert r.sets == ((SHARE, "0"),)
-        assert r.free_mib is not None and r.backends
-    idx = [r for r in rows if "qwen4exp" in r.archs]
-    assert len(idx) == 1 and idx[0].markers == (lc._KV_LEND_HYBRID_IDX_MARKER,)
-    assert all(r.markers == () for r in rows if "qwen4exp" not in (r.archs or ()))
+        q4 = r.archs == lc._QWEN4_ARCHS
+        assert r.when is (lc._kv_lend_q4_k_xl_launch if q4 else lc._kv_lend_launch)
+        assert r.drops == ((SHARE, "1"),)
+        assert r.sets == ((SHARE, "0"),) and r.markers == (lc._KV_LEND_FREE_KEEP_MARKER,)
 
 
 @pytest.mark.parametrize(
