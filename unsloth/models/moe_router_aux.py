@@ -156,7 +156,7 @@ def _exit_packed_scope(*_args, **_kwargs):
 
 
 _TAG = "_unsloth_packed_rows"
-# Set by _block_compile.bucket_training_inputs on a packed row it padded with a pad document: the real tokens.
+# Set by _block_compile.bucket_training_inputs on a row it padded: the real token count.
 ROUTER_REAL_KEY = "_unsloth_router_real_tokens"
 
 

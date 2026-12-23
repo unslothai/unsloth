@@ -617,8 +617,7 @@ def _new_cudagraph_state():
 
 
 # What auto mode saw before its verdict. first: the layer whose call starts a pass at that shape; uses: passes per shape;
-# seen: passes in all; kept_layers: blocks no checkpoint recomputes, so they hold their saved tensors at once;
-# measured: blocks _measure_saved has read (recomputed, kept), shortest: the fewest tokens it read.
+# kept_layers: blocks no checkpoint recomputes, so they hold their saved tensors at once; measured[kept]: blocks read.
 def _new_shape_plan():
     return {
         "first": {},
@@ -633,8 +632,7 @@ def _new_shape_plan():
 
 
 # Auto mode: phase "probe" (graphs off, watching), "on" or "off" (final). first: the layer whose
-# call starts a forward pass; passes: forward passes seen, all with batch shape `shape` on `device`;
-# moe: the model has MoE blocks (_quiet_probe); blocks: how many blocks it compiles.
+# call starts a forward pass; passes: forward passes seen at one batch shape on one device.
 def _new_auto_state():
     return {
         "ddp": None,
@@ -774,11 +772,7 @@ def graph_buckets_wanted():
 
 
 def _quiet_probe():
-    """One process training MoE blocks, before the verdict: no batch is padded once a block ran and no static packed
-    layout is traced, so the blocks compile and run as they do without graphs. The batches collated before the first
-    forward are padded, as without MoE graphs: the blocks compile from the first one. Shapes are counted as padding
-    would make them (_padded_key), the launch time is measured on that same region, and a verdict against graphs has
-    cost nothing."""
+    """Before the verdict, one process with MoE blocks: no padding once a block ran, no static packed layout traced."""
     auto = _CUDAGRAPH_STATE["auto"]
     return (
         _CUDAGRAPH_MODE == "auto"
@@ -790,7 +784,7 @@ def _quiet_probe():
 
 
 def moe_packed_layout_ok():
-    """Packed MoE rows take the static layout: auto mode never graphs them in distributed runs."""
+    """Whether packed MoE rows may take the static layout (not in auto mode on several ranks)."""
     return _CUDAGRAPH_MODE != "auto" or _auto_world() <= 1
 
 
@@ -884,7 +878,7 @@ def _router_aux_loss_on(model, inputs):
     return any(bool(getattr(c, "output_router_logits", False)) for c in configs if c is not None)
 
 
-# moe_router_aux's key: the real (non pad document) token count of a bucketed packed row.
+# Must equal moe_router_aux.ROUTER_REAL_KEY.
 _ROUTER_REAL_KEY = "_unsloth_router_real_tokens"
 _MOE_AUX_BUCKETS = os.environ.get(
     "UNSLOTH_BLOCK_CUDAGRAPHS_MOE_AUX_BUCKETS", "1"
@@ -892,8 +886,7 @@ _MOE_AUX_BUCKETS = os.environ.get(
 
 
 def _router_mask_cuts_pad(model):
-    """The model's packed router mask hooks run (they pop _ROUTER_REAL_KEY before the forward and cut the
-    router logits to the real tokens), so a pad document stays out of the load balancing loss."""
+    """True when packed router mask hooks cut the logits to the real tokens: no pad document in the aux loss."""
     if not _MOE_AUX_BUCKETS or not isinstance(model, torch.nn.Module):
         return False
     if not model.__dict__.get("_unsloth_packed_rows_hook", False):
@@ -970,8 +963,6 @@ def bucket_training_inputs(
             return inputs
         router_real = None
         if packed and _router_aux_loss_on(model, inputs):
-            # The load balancing loss counts every token of packed_seq_lengths: a pad document would join it,
-            # unless the packed router mask hooks (moe_router_aux) cut the logits to the real tokens.
             if _quiet_probe() or not _router_mask_cuts_pad(model):
                 BUCKET_STATS["kept"] += 1
                 return inputs
@@ -1056,7 +1047,7 @@ def bucket_training_inputs(
                 if isinstance(inputs.get(key), int):
                     out[key] = max(inputs[key], extra)
             if router_real is not None:
-                # Popped by the router mask's forward pre-hook: the logits are cut to these first tokens.
+                # The router mask's pre-hook pops this and cuts the logits to the first tokens.
                 out[_ROUTER_REAL_KEY] = router_real
                 BUCKET_STATS["router_cut"] += 1
             BUCKET_STATS["packed"] += 1
@@ -1227,9 +1218,7 @@ def _tree_manager(device):
 
 
 def _only_parameters_static(inner_compile):
-    """inner_compile whose backward graph takes only parameters and buffers at fixed addresses. Inductor also counts on
-    fixed addresses for saved activations, but a plain recompute puts them elsewhere every step: each backward was
-    recorded again. CUDA graphs copy the other inputs in."""
+    """inner_compile for a backward whose static inputs are parameters and buffers only: a plain recompute moves saved activations each step."""
     names = set()
 
     def compile(gm, example_inputs, **kwargs):
@@ -1246,8 +1235,7 @@ def _only_parameters_static(inner_compile):
 
 def _block_backend(options, recomputed = False):
     """Inductor noting each compile id it builds, so foreign regions behind a graph break are not
-    counted as ours. None if unsupported (then the pool is kept). recomputed: the backward reads what a plain
-    recompute saved (_only_parameters_static)."""
+    counted as ours. None if unsupported. recomputed: see _only_parameters_static."""
     try:
         from torch._guards import CompileContext
 
@@ -1265,8 +1253,7 @@ def _block_backend(options, recomputed = False):
                 _CUDAGRAPH_STATE["built"].add(CompileContext.current_compile_id())
                 if recomputed:
                     patches = {**self.config, **(kwargs.pop("config_patches", None) or {})}
-                    # The disk cache does not see `inner`: another re-record limit (default 128) keeps an ordinary
-                    # region's backward of the same block from being loaded here, and the other way round.
+                    # The disk cache ignores `inner`: limit 127 (not the default 128) keeps this backward apart from an ordinary region's.
                     patches.setdefault("triton.cudagraph_unexpected_rerecord_limit", 127)
                     inner = _only_parameters_static(compile_fx_inner)
                     return compile_fx(*args, inner_compile = inner, config_patches = patches)
@@ -1895,9 +1882,8 @@ def _in_nonreentrant_checkpoint():
     )
 
 
-# MoE models with the router aux loss on checkpoint non-reentrantly. Their first forward (grad mode) and the backward
-# take graphs; the recompute in between runs plain, since it frees its inputs while a graph would record.
-# auto: MoE layers. 1: every layer. 0: non-reentrant checkpointing keeps graphs off.
+# Non-reentrant checkpoints: the grad-mode forward and the backward take graphs; the recompute between them stays plain,
+# since it frees its inputs while a graph would record.
 _NONREENTRANT_GRAPHS = (
     os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_NONREENTRANT", "auto").strip().lower()
 )
@@ -1910,7 +1896,6 @@ def _nonreentrant_graphs(layer):
 
 
 def _nonreentrant_refuses(layer):
-    """This call runs in a non-reentrant checkpoint frame and stays plain."""
     return _in_nonreentrant_checkpoint() and (
         not _nonreentrant_graphs(layer)
         or bool(_IN_TRIAL[0])
@@ -2250,9 +2235,7 @@ _POOL_MARGIN = 1.25
 
 
 def _measure_saved(layer, hidden_states, call):
-    """Runs a plain grad-mode block call and notes the bytes it leaves allocated for its backward. Each read
-    builds torch's whole table of allocator counters: once per block, again only for a shorter row (more bytes per
-    token)."""
+    """Notes the bytes a plain grad-mode call leaves for its backward; allocator reads are costly, so once per block."""
     kept = torch._C._current_graph_task_id() == -1
     if (
         _CUDAGRAPH_STATE["auto"]["phase"] != "probe"
@@ -2317,8 +2300,7 @@ _SAVING_PER_LAUNCH = 1.2
 # Per graph (warmup and capture) before this run has timed its own; the key is _FAST_RECORD.
 _GRAPH_SECONDS = {True: 0.012, False: 0.036}
 _MOE_GRAPH_SECONDS = 0.15  # many more kernels per block
-# The same for a MoE block in block launches, once this machine's launch was timed: launching, recording and compiling all
-# run on the CPU, so a slower one scales them together. RTX 4090, Qwen3 MoE LoRA, 1.6 ms per launch: a graph 5 to 9.5
+# MoE costs in block launches, so a slower CPU scales them alike. RTX 4090, Qwen3 MoE LoRA, 1.6 ms per launch: a graph 5 to 9.5
 # launches, compiling the graphed blocks 4000 (a warm compile cache hides that from the seconds compiled so far).
 _MOE_GRAPH_LAUNCHES = 10
 _MOE_COMPILE_LAUNCHES = 4500
@@ -2481,8 +2463,7 @@ def _forwards_left():
 
 
 def _too_short_for_moe_graphs(auto):
-    """Graphs cannot pay even if the GPU took no time at all and every batch had one shape. Both sides are in block
-    launches, so nothing has to be measured: the run never starts to probe."""
+    """Graphs cannot pay even at zero GPU time and one batch shape; both sides count block launches, so nothing is measured."""
     left, blocks = _forwards_left(), auto["blocks"]
     if left is None or not blocks or _SHAPE_PAYBACK <= 0:
         return False
@@ -2523,7 +2504,7 @@ def _packed_row_can_be_static(hidden_states, kwargs):
         return False
     length = hidden_states.shape[1]
     if _CUDAGRAPH_STATE["auto"]["decision"] == "on" and graph_bucket_length(length) == length:
-        return False  # asked for since the verdict, and this row still did not get it
+        return False  # on since the verdict: this row was asked for and still got no static layout.
     return _packed_rows_graphable_here()
 
 
@@ -2576,8 +2557,7 @@ def _graphs_per_block(layer):
     return 2 if one and _gc_kind(layer) != "recompute" else 3
 
 
-# Auto mode: graphs that keep being recorded again (an input or a live tensor moved) cost more than they save. Past
-# this many times the graphs the recorded shapes need, they go off. 0: never.
+# Auto mode: graphs go off once recorded again this many times over what the shapes need. 0: never.
 try:
     _RERECORD_LIMIT = max(0.0, float(os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_RERECORDS"]))
 except (KeyError, ValueError):
@@ -2589,7 +2569,6 @@ _RERECORD_NOTE = (
 
 
 def _recorded_again(layer, shapes):
-    """More captures than _RERECORD_LIMIT times what the recorded batch shapes need."""
     plan = _CUDAGRAPH_STATE["plan"]
     captured = _GRAPH_COSTS["graphs"]
     # Captures of an earlier run in this process do not count.
@@ -2609,7 +2588,7 @@ def _shape_gain(shape):
         left = max(_FORWARDS_UNKNOWN, plan["seen"])
     blocks, layer = len(plan["layers"]), plan["first"][shape]()
     if _CUDAGRAPH_STATE["auto"]["moe"] and layer is not None and not _moe_layer(layer):
-        # DeepSeek, GLM: the first blocks are dense, the rest are not.
+        # DeepSeek, GLM: leading dense blocks, then MoE.
         layer = next(filter(_moe_layer, plan["layers"]), layer)
     moe = layer is not None and _moe_layer(layer)
     uses = plan["uses"].get(shape, 0)
@@ -2646,7 +2625,7 @@ def _run_pays_for_graphs():
         recording *= _shapes_to_expect(uses) / len(uses)
         compiling = max(compiling, _MOE_COMPILE_LAUNCHES * auto["launch"])
         if auto.get("packed_recompute"):
-            compiling *= 2  # the plain recompute of a static packed row is a second new region
+            compiling *= 2  # a static packed row's plain recompute: a second new region
     return sum(gains) > _SHAPE_PAYBACK * recording + compiling * _ranks_waiting()
 
 
@@ -3482,10 +3461,10 @@ def _auto_settle(auto):
             _auto_off(auto, _SHORT_RUN_WHY)
         return
     if _quiet_probe() and plan["seen"] < _SHORT_RUN_PASSES and _SHAPE_PAYBACK > 0:
-        return  # watching costs nothing here, and the shapes to come decide what recording costs
+        return  # watching is free here; the shapes to come price the recording
     pool = _graph_pool_bytes(plan["uses"])
     if not pool and any(map(_moe_layer, plan["layers"])):
-        # The margin alone covers a dense model's pool, not a MoE model's.
+        # The margin alone only covers a dense model's pool.
         _auto_off(auto, "the graph pool of these MoE blocks could not be estimated")
         return
     if not _graph_memory_ok(auto["device"], pool):
@@ -3890,8 +3869,7 @@ _MOE_ONE_GRAPH = os.environ.get(
 
 @contextlib.contextmanager
 def _moe_routing_op_left_out(layer):
-    """A graphed MoE call that no checkpoint replays traces without zoo's host-side routing op, which would split its
-    forward into two graphs: two graphs per block and batch shape to record instead of three."""
+    """Leaves zoo's host-side routing op out of a MoE call no checkpoint replays: it would split the forward in two graphs."""
     zoo = sys.modules.get("unsloth_zoo.gradient_checkpointing")
     unused = getattr(zoo, "moe_routing_op_unused", None)
     if unused is None or not _MOE_ONE_GRAPH or not _moe_layer(layer) or not unused():
@@ -5789,7 +5767,7 @@ def _wrap(
         )
     else:
         plain = compiled
-    # One region per kind of caller: with its own backward, or with a plain recompute before the backward.
+    # One region per caller kind: its own backward, or a plain recompute before it.
     graphed_box = [compiled if graphs else None, None]
     # The C++ wrapper copy of the graphs-off region, used once auto mode has stopped timing launches
     # (its launch / GPU ratio thresholds were measured on the Python wrapper) and never for CUDA graphs.
@@ -6022,7 +6000,7 @@ def _wrap(
                             lambda: _measure_saved(
                                 self,
                                 hidden_states,
-                                # What the run uses without graphs, so nothing extra is compiled for the timing.
+                                # What the run uses without graphs: nothing extra compiles for the timing.
                                 lambda: (fast(kwargs) if _quiet_probe() else compiled)(
                                     self, hidden_states, *args, **kwargs
                                 ),

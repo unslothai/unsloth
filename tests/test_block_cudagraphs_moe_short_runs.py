@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""A MoE run that stays without block CUDA graphs costs nothing: no batch is padded for them after the first forward, no
-second layout is compiled. Compile, timing, memory and the packed attention layout are stubbed: runs on CPU."""
+"""Short MoE runs stay without block CUDA graphs: nothing extra is padded or compiled. CPU only; compile, timing and memory stubbed."""
 
 import importlib.util
 import os
@@ -46,8 +45,6 @@ def _clean(monkeypatch):
 
 
 class _Packed(types.ModuleType):
-    """hf_packed_attention: a row gets the static layout when block graphs ask for it at its length."""
-
     BLOCK_VARLEN_KWARG = "_unsloth_block_varlen"
 
     @staticmethod
@@ -82,8 +79,6 @@ class BlockMask:
 
 
 class _Run:
-    """Trainer, collator and decoder blocks of one training run; `regions` holds every (region, layout) that ran."""
-
     def __init__(
         self,
         monkeypatch,
@@ -116,7 +111,6 @@ class _Run:
 
         bc._wrap(MoeDecoderLayer, dict(bc._COMPILE_OPTIONS))
         self.layers = torch.nn.ModuleList([MoeDecoderLayer() for _ in range(BLOCKS)]).train()
-        # What patch_block_compile knows of the model.
         bc._CUDAGRAPH_STATE["auto"].update(moe = True, blocks = BLOCKS)
         self.model = torch.nn.Module().train()
         self.start(steps, workers)
@@ -170,7 +164,6 @@ class _Run:
         steps,
         lengths = (100, 130, 170, 200, 250, 300, 140),
     ):
-        """Like the Trainer: the micro batches of a step, and one more, are collated before its first forward."""
         total, queue, made = steps * self.ga, [], 0
         for step in range(steps):
             while made < min(total, (step + 1) * self.ga + 1):
@@ -198,7 +191,7 @@ ROWS = [
     pytest.param(False, id = "checkpointed", marks = needs_hooks_stack),
 ]
 PLAIN = {("plain", "as is")}
-# Collated before the first forward, so padded as on main: a step of 4 micro batches and one more.
+# Collated before the first forward, as on main: 4 micro batches and one more.
 PADDED_FIRST = 5
 
 
@@ -350,7 +343,6 @@ def test_the_switch_on_point_is_past_the_measured_one(monkeypatch):
 
 
 def test_the_trainer_knows_its_length_before_the_first_batch(tmp_path, monkeypatch):
-    """Epochs x data and the accumulation are resolved by the Trainer before it collates."""
     transformers = pytest.importorskip("transformers")
     left = []
 
@@ -390,4 +382,4 @@ def test_the_trainer_knows_its_length_before_the_first_batch(tmp_path, monkeypat
     Trainer(Tiny(), args, data_collator = collate, train_dataset = data).train()
     assert left[0] == ("collate", 3 * 40)
     assert next(n for kind, n in left if kind == "forward") == 3 * 40
-    assert left[-1][1] == 4  # the last step
+    assert left[-1][1] == 4

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""MoE blocks under CUDA graphs, CPU only: the routing op, non-reentrant checkpoint frames, and packed rows
-with the router auxiliary loss."""
+"""MoE blocks under CUDA graphs, CPU only: routing op, non-reentrant frames, packed rows with the router aux loss."""
 
 import importlib.util
 import os
@@ -78,11 +77,8 @@ def test_payback_counts_the_extra_graph_of_replayed_moe_blocks(monkeypatch):
     layer.gradient_checkpointing = True
     assert bc._graphs_per_block(layer) == 3
     layer.gradient_checkpointing = False
-    del zoo.moe_routing_op_unused  # an unsloth_zoo that always traces the routing op
+    del zoo.moe_routing_op_unused  # older unsloth_zoo: the routing op is always traced
     assert bc._graphs_per_block(layer) == 3
-
-
-# ---- non-reentrant checkpointing
 
 
 @pytest.mark.parametrize(
@@ -143,9 +139,6 @@ def test_nonreentrant_forward_takes_graphs_and_the_recompute_stays_plain(
         h = layer.proj(h).tanh()
     h.sum().backward()
     torch.testing.assert_close(grad, 2 * leaf.grad)
-
-
-# ---- packed rows with the router auxiliary loss
 
 
 class _Model(torch.nn.Module):
@@ -236,7 +229,7 @@ def test_moe_sdpa_blocks_take_the_static_packed_layout(monkeypatch, experts, env
 def test_only_parameters_are_static_inputs_of_a_backward_after_a_plain_recompute(
     monkeypatch, tmp_path
 ):
-    # A replay checks the address of every static input: recomputed activations moved, so every step recorded again.
+    # Recomputed activations move each step: a replay would record again.
     import torch._inductor.compile_fx as compile_fx
 
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path))
@@ -267,7 +260,7 @@ def test_only_parameters_are_static_inputs_of_a_backward_after_a_plain_recompute
         fn = torch.compile(block, backend = bc._block_backend({}, recomputed = recomputed))
         return torch.autograd.grad(fn(x, cos).square().sum(), x)[0]
 
-    # An ordinary region of the same block fills the disk cache first: its backward must not be loaded below.
+    # An ordinary region fills the disk cache first: its backward must not be loaded below.
     torch.testing.assert_close(compiled_grad(False), want)
     torch._dynamo.reset()
     monkeypatch.setattr(compile_fx, "compile_fx_inner", spy)
@@ -318,9 +311,9 @@ def test_auto_mode_drops_graphs_that_are_recorded_again_each_step(monkeypatch):
     layers = [torch.nn.Linear(1, 1) for _ in range(4)]
     bc._CUDAGRAPH_STATE["plan"]["layers"].update(layers)
     shapes, again = set(), lambda: bc._recorded_again(layers[0], shapes)
-    assert not again()  # nothing recorded yet
+    assert not again()
     shapes.add("a")
-    assert not again()  # captures of an earlier run
+    assert not again()
     bc._GRAPH_COSTS["graphs"] += 24
     assert not again()
     shapes.add("b")  # a second batch shape needs its own graphs

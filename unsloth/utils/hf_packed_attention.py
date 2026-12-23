@@ -45,8 +45,7 @@ HF_PACKED_ATTENTION_STATS = {
 BLOCK_VARLEN_KWARG = "_unsloth_block_varlen"
 # Bucketed packed rows laid out statically (document count padded to its bucket, max_seqlen = total), so a
 # block CUDA graph recorded once per bucket serves every layout. On by default for flex blocks (Gemma 3, measured);
-# and for MoE blocks (UNSLOTH_BLOCK_CUDAGRAPHS_MOE_PACKED=0 turns those off); other sdpa blocks only with
-# UNSLOTH_HF_PACKED_STATIC=1. UNSLOTH_HF_PACKED_STATIC=0 turns all off.
+# and MoE blocks (UNSLOTH_BLOCK_CUDAGRAPHS_MOE_PACKED=0 turns them off); other sdpa blocks need UNSLOTH_HF_PACKED_STATIC=1.
 _STATIC_ENV = "UNSLOTH_HF_PACKED_STATIC"
 _MOE_STATIC_ENV = "UNSLOTH_BLOCK_CUDAGRAPHS_MOE_PACKED"
 _MOE_ATTENTION = "_unsloth_moe_block_attention"
@@ -1383,7 +1382,7 @@ def _enable_flex_packed_varlen(attention_functions) -> None:
 
 
 def _moe_block_static(layer, attention) -> bool:
-    """An sdpa attention inside a MoE decoder block, which takes the static layout by default."""
+    """Whether an "experts" submodule sits under this attention's layer; cached on the attention module."""
     if not isinstance(layer, torch.nn.Module) or not isinstance(attention, torch.nn.Module):
         return False
     moe = attention.__dict__.get(_MOE_ATTENTION)
