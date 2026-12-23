@@ -3391,7 +3391,9 @@ def _cache_github_and_atlassian(tmp_path, monkeypatch):
 
     from core.inference import mcp_client
 
-    apps = json.loads((Path(__file__).parent / "fixtures" / "mcp_search_apps.json").read_text())
+    apps = json.loads(
+        (Path(__file__).parent / "fixtures" / "mcp_search_apps.json").read_text(encoding = "utf-8")
+    )
     _cache_server_tools(tmp_path, monkeypatch, apps["github"])
     mcp_servers_db.create_server(id = "atl", display_name = "Atlassian", url = "https://b.example/mcp")
     mcp_client.cache_tools("atl", apps["atlassian"])

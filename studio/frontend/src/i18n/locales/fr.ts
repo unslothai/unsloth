@@ -7488,6 +7488,7 @@ export const fr = {
       "Examinez l'analyse de sécurité ci-dessous. Ne continuez que si vous faites confiance à la source du modèle.",
     trustNote: "Ne continuez que si vous faites confiance à la source du modèle.",
     flaggedIntro: "Notre analyseur automatique a signalé des problèmes, notamment :",
+    filesIntro: "Fichiers Python pouvant s'exécuter sur votre ordinateur si vous continuez :",
     nothingFlagged:
       "Notre analyseur automatique n'a signalé aucun fichier préoccupant, mais vérifiez quand même.",
     unscannedTitle: "Impossible d'analyser les fichiers du modèle",

@@ -7791,6 +7791,7 @@ export const tr = {
       "Aşağıdaki güvenlik taramasını inceleyin. Yalnızca model kaynağına güveniyorsanız devam edin.",
     trustNote: "Yalnızca model kaynağına güveniyorsanız devam edin.",
     flaggedIntro: "Otomatik tarayıcımız şunlar dahil sorunlar işaretledi:",
+    filesIntro: "Devam ederseniz bilgisayarınızda çalışabilecek Python dosyaları:",
     nothingFlagged:
       "Otomatik tarayıcımız endişe verici bir dosya işaretlemedi, ancak lütfen yine de kontrol edin.",
     unscannedTitle: "Model dosyaları taranamadı",

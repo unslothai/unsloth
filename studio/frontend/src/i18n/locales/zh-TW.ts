@@ -7455,6 +7455,7 @@ export const zhTW = {
     reviewNote: "請檢閱下方的安全掃描結果。只有在您信任此模型來源時才繼續。",
     trustNote: "只有在您信任此模型來源時才繼續。",
     flaggedIntro: "我們的自動掃描程式標記出下列問題：",
+    filesIntro: "繼續後可能在您的電腦上執行的 Python 檔案：",
     nothingFlagged: "我們的自動掃描程式未標記任何可疑的檔案，但仍請再次確認。",
     unscannedTitle: "無法掃描模型檔案",
     unscannedBody: "{model} 包含 pickle 權重,這類檔案在載入時可能執行程式碼,而且沒有可用的惡意軟體掃描結果,因此無法載入。{note}",

@@ -7852,6 +7852,7 @@ export const nl = {
     trustNote: "Ga alleen door als je de bron van het model vertrouwt.",
     flaggedIntro:
       "Onze automatische scanner heeft onder andere deze problemen gevonden:",
+    filesIntro: "Python-bestanden die op je computer kunnen worden uitgevoerd als je doorgaat:",
     nothingFlagged:
       "Onze automatische scanner heeft geen verdachte bestanden gevonden, maar controleer het zelf nog even.",
     unscannedTitle: "Modelbestanden konden niet worden gescand",

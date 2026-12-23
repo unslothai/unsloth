@@ -7796,6 +7796,7 @@ export const id = {
       "Tinjau pemindaian keamanan di bawah. Lanjutkan hanya jika Anda memercayai sumber model.",
     trustNote: "Lanjutkan hanya jika Anda memercayai sumber model.",
     flaggedIntro: "Pemindai otomatis kami menandai masalah, termasuk:",
+    filesIntro: "File Python yang dapat berjalan di komputer Anda jika Anda melanjutkan:",
     nothingFlagged:
       "Pemindai otomatis kami tidak menandai file yang mengkhawatirkan, tetapi harap periksa kembali.",
     unscannedTitle: "File model tidak dapat dipindai",

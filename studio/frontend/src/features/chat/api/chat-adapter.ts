@@ -475,6 +475,7 @@ import {
   markLiteralThinkTags,
   parseAssistantContent,
 } from "../utils/parse-assistant-content";
+import { audioPlayerTag, replayTextWithoutClips } from "../utils/audio-player-tag";
 import { createSegmentedAssistantText } from "../utils/incremental-assistant-content";
 import {
   createTrailingPlaceholderWatch,
@@ -491,6 +492,7 @@ import {
   createReasoningDurationTracker,
   lastReasoningGroupTextLength,
 } from "../utils/reasoning-duration";
+import { canSpeakReplyDirectly, readReplyAloud } from "../voice/spoken-reply";
 import { resolveLoadMaxSeqLength } from "../presets/preset-policy";
 import type { CachedGgufRepo, CachedModelRepo } from "./chat-api";
 import {
@@ -785,12 +787,17 @@ function isServerSideBuiltinToolPart(
 const FIRST_THREAD_SAVE_TIMEOUT_MS = 250;
 const rollingContextNoticeThreads = new Set<string>();
 
+type SaveRunningReply = (threadId: string) => Promise<void> | undefined;
+
 type ThreadAutosaveHandle = {
   registerFirstSave(threadId: string, promise: Promise<void>): Promise<void>;
   awaitFirstSave(threadId: string | undefined): Promise<void>;
+  registerReplySave(save: SaveRunningReply): () => void;
+  saveReply(threadId: string | undefined): Promise<void>;
 };
 
 const pendingFirstThreadSaves = new Map<string, Promise<void>>();
+const replySavers = new Set<SaveRunningReply>();
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -979,6 +986,20 @@ export const ThreadAutosaveHandle: ThreadAutosaveHandle = {
       return;
     }
     await Promise.race([pending, wait(FIRST_THREAD_SAVE_TIMEOUT_MS)]);
+  },
+
+  registerReplySave(save) {
+    replySavers.add(save);
+    return () => {
+      replySavers.delete(save);
+    };
+  },
+
+  async saveReply(threadId) {
+    if (!threadId) {
+      return;
+    }
+    await Promise.all([...replySavers].map((save) => save(threadId)));
   },
 };
 
@@ -1450,10 +1471,7 @@ function studioToolHistoryRequestFieldsAfterReplay(
 
 function sanitizeAssistantReplayText(text: string): string {
   // The tokens the model wrote last turn are renderer markup scoped to that message, not prose to repeat.
-  return stripSearchImageTokens(text).replace(
-    /data:audio\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g,
-    "[audio]",
-  );
+  return replayTextWithoutClips(stripSearchImageTokens(text));
 }
 
 function buildReplayContent(
@@ -7094,6 +7112,7 @@ export function createOpenAIStreamAdapter(
             })) ?? []);
       // A spoken reply's audio, kept apart from the text so the player renders on its own.
       let spokenReplyPart: { type: "text"; text: string } | null = null;
+      let replyReader: string | null = null;
       // Previews cap parse cost at ~20% of main-thread time, lagging at most MAX_HELD_CHARS; final builds always parse.
       let livePreviewBuild = false;
       let nextLiveArgsParseAt = 0;
@@ -7923,9 +7942,6 @@ export function createOpenAIStreamAdapter(
             // Turn-scoped: a stale screenshot here made the backend refuse every later text turn's durable run.
             image_base64: findLatestUserImageBase64(currentTurnMessages),
             audio_base64: turnAudioBase64,
-            ...(activeModel?.speaks && turnAudioBase64
-              ? { modalities: ["text", "audio"] }
-              : {}),
             extra_audio_base64:
               findLatestUserExtraAudioBase64(currentTurnMessages),
             video_base64: findLatestUserVideoBase64(currentTurnMessages),
@@ -8047,6 +8063,13 @@ export function createOpenAIStreamAdapter(
               // --enable-tools forces tools on: in character a reply says "I'll" all the time.
               if (characterRun && !characterRun.assistant) {
                 requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };
+              }
+              if (activeModel?.speaks && requestPayload.audio_base64) {
+                if (canSpeakReplyDirectly(requestPayload, activeModel.chatAudio)) {
+                  requestPayload = { ...requestPayload, stop: undefined, modalities: ["text", "audio"] };
+                } else {
+                  replyReader = requestPayload.model;
+                }
               }
             } catch (error) {
               clearSelectedImageEditReference();
@@ -9096,7 +9119,7 @@ export function createOpenAIStreamAdapter(
               if (typeof spokenAudio === "string" && spokenAudio) {
                 spokenReplyPart = {
                   type: "text",
-                  text: `<audio-player src="data:audio/wav;base64,${spokenAudio}" />`,
+                  text: audioPlayerTag(spokenAudio),
                 };
                 replayStateChanged = true;
               }
@@ -10047,6 +10070,20 @@ export function createOpenAIStreamAdapter(
             },
           },
         };
+        if (replyReader && !runSignal.aborted) {
+          runSignal.removeEventListener("abort", onAbortCancel);
+          await ThreadAutosaveHandle.saveReply(resolvedThreadId);
+          runtime.setToolStatus(
+            liveThreadKey(serverCancel),
+            translate("settings.voice.readAloud.sectionTitle"),
+            serverCancel,
+          );
+          const speaker = characterTurn?.cast.find((member) => member.id === characterTurn.speaker.speakerId);
+          const player = await readReplyAloud(finalContent, speaker, replyReader, runSignal);
+          if (player && !runSignal.aborted) {
+            yield { content: [...finalContent, { type: "text" as const, text: player }] };
+          }
+        }
       } catch (err) {
         settleFirstTokenErr(
           err instanceof Error ? err : new Error("Generation failed"),

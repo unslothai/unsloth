@@ -7428,6 +7428,7 @@ export const ptBR = {
       "Revise a verificação de segurança abaixo. Continue apenas se confiar na origem do modelo.",
     trustNote: "Continue apenas se confiar na origem do modelo.",
     flaggedIntro: "Nosso verificador automático encontrou problemas, incluindo:",
+    filesIntro: "Arquivos Python que podem ser executados no seu computador se você continuar:",
     nothingFlagged:
       "Nosso verificador automático não encontrou arquivos preocupantes, mas confira mesmo assim.",
     unscannedTitle: "Não foi possível verificar os arquivos do modelo",

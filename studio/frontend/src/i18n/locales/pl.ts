@@ -7849,6 +7849,7 @@ export const pl = {
       "Przejrzyj poniższy wynik skanowania bezpieczeństwa. Kontynuuj tylko wtedy, gdy ufasz źródłu modelu.",
     trustNote: "Kontynuuj tylko wtedy, gdy ufasz źródłu modelu.",
     flaggedIntro: "Nasz automatyczny skaner wykrył problemy, w tym:",
+    filesIntro: "Pliki Pythona, które mogą zostać uruchomione na Twoim komputerze, jeśli będziesz kontynuować:",
     nothingFlagged:
       "Nasz automatyczny skaner nie wykrył niepokojących plików, ale sprawdź to jeszcze raz.",
     unscannedTitle: "Nie można przeskanować plików modelu",
