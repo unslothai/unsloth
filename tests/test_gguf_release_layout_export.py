@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""The 16-bit base written for a GGUF-loaded model uses the tensor names of the model's release: llama.cpp's
-converter and transformers 4 read one weight per routed expert, not transformers 5's in-memory expert stacks."""
 
 import json
 
@@ -67,7 +65,6 @@ def test_dense_base_has_the_tensors_transformers_releases(tmp_path, model_type):
 
 @pytest.mark.parametrize("stack", ["gate_up_proj", "down_proj"])
 def test_split_experts_share_the_stack(stack):
-    # Copies would double the host memory of the largest tensors of the model.
     value = torch.randn(4, 6, 5)
     pieces = gp._release_tensors(f"model.layers.0.mlp.experts.{stack}", value, "qwen3_moe")
     assert len(pieces) == (8 if stack == "gate_up_proj" else 4)
@@ -113,7 +110,6 @@ def test_lfm2_moe_lora_merge_reloads(tmp_path, monkeypatch):
         for name, param in lora.named_parameters():
             if "lora_" in name:
                 param.normal_(0, 0.05)
-    # The same adapter on the dense fp32 weights the GGUF holds.
     dense = AutoModelForCausalLM.from_config(config).float()
     dense.load_state_dict(state, strict = False)
     oracle = peft.get_peft_model(dense, lora.peft_config["default"])
@@ -155,7 +151,6 @@ def test_the_converter_reads_glm5_next_under_its_released_name(tmp_path):
             assert seen["linear_attn_config"]["num_heads"] == config["linear_num_heads"]
             raise RuntimeError("converter")
     assert path.read_bytes() == before
-    # A deleted merge (tight disk) stays deleted, and other models' configs are not touched.
     with _gguf_converter_glm5_next_config(tmp_path):
         path.unlink()
     assert not path.exists()
@@ -165,7 +160,6 @@ def test_the_converter_reads_glm5_next_under_its_released_name(tmp_path):
 
 
 def test_dense_moe_load_without_an_adapter_saves_the_release(tmp_path, monkeypatch):
-    # gguf_packed = False, finetuned in full or already merged: the save goes through save_pretrained.
     pytest.importorskip("gguf")
     qwen = pytest.importorskip("tests.test_gguf_packed_qwen3moe")
     qwen._skip_unless_supported()

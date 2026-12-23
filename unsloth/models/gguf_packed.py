@@ -6518,9 +6518,7 @@ def _ngram_table_shards(name, value, parts):
         yield f"{prefix}shard_{i}.weight", chunk.to("cpu", copy = True)
 
 
-# (gate, up, down) names of model types whose releases store every routed expert as its own weights. transformers
-# stacks them on load; llama.cpp and transformers 4 read only the released names. Types not listed here (Qwen3.5,
-# Qwen4, Gemma 4, gpt-oss) are released stacked, as they are held.
+# Per-expert release names (gate, up, down) that llama.cpp and transformers 4 read; unlisted types are released stacked.
 _PER_EXPERT_RELEASES = {
     "qwen2_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
@@ -6531,7 +6529,6 @@ _PER_EXPERT_RELEASES = {
 
 
 def _release_tensors(name, value, model_type):
-    """(released name, tensor) pairs of a module weight. A split is views of `value`: no extra host memory."""
     experts = _PER_EXPERT_RELEASES.get(model_type)
     if experts is None:
         return [(name, value)]

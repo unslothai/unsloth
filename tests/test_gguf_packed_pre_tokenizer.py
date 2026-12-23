@@ -141,9 +141,7 @@ def test_smollm_gguf_tokenizer_splits_digits_like_llama_cpp(tmp_path):
 
 
 def test_lfm2_gguf_tokenizer_keeps_vocabulary_words_whole(tmp_path):
-    # LFM2's tokenizer.json sets ignore_merges, as llama.cpp does for `lfm2`: a word in the vocabulary is one token
-    # even when the merges stop short of it (" concatenated" became 3 tokens, and the GGUF export of a finetuned
-    # LFM2.5 stopped at "BPE pre-tokenizer was not recognized").
+    # LFM2 sets ignore_merges, as llama.cpp does: a vocabulary word is one token even when the merges stop short of it.
     if gp.gguf_packed_supported() is not None:
         pytest.skip("packed GGUF loading needs a newer transformers")
     pytest.importorskip("transformers.integrations.gguf.gguf_tokenizer_mapping")

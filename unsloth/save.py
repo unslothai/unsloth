@@ -721,8 +721,7 @@ def _gguf_converter_remote_code(approved):
 
 @contextmanager
 def _gguf_converter_glm5_next_config(directory):
-    """convert_hf_to_gguf.py only knows GLM-5.3-Flash as Glm5NextForConditionalGeneration: give the text-only model a
-    GGUF load builds that config while the converter runs. The folder's own config is what loads it again."""
+    """convert_hf_to_gguf.py knows only Glm5NextForConditionalGeneration: swap in the text-only config for the run."""
     path = os.path.join(str(directory), "config.json")
     try:
         with open(path, "rb") as f:
@@ -4626,7 +4625,7 @@ def _release_layout_for_merged_save(model, save_directory, save_method):
         from unsloth_zoo.saving_utils import add_transformers_4_config_keys
         add_transformers_4_config_keys(os.path.join(str(save_directory), "config.json"))
     except ImportError:
-        pass  # an older unsloth_zoo
+        pass
     return _restore_lfm3_audio_release_config(model, save_directory)
 
 

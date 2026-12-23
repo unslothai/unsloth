@@ -173,7 +173,6 @@ def test_merge_adapter_then_merged_export_adds_the_expert_delta_once(
     saved = {}
     for file in out.glob("*.safetensors"):
         saved.update(load_file(str(file)))
-    # The save holds every expert on its own, as Qwen3-MoE is released: stack them back.
     parts = {
         leaf: torch.stack(
             [saved[f"{_EXPERTS}.{e}.{leaf}.weight"].float() for e in range(_C["experts"])]
