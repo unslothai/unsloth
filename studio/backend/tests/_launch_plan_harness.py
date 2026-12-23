@@ -434,6 +434,8 @@ PROFILES = {
         "free_mib": 28200,
     },
 }
+for _uma in ("spark_win", "strix_win"):
+    PROFILES[f"{_uma}_lazyrd"] = {**PROFILES[_uma], "lazyrd_lib": True}
 # The RTX Spark with the spilled load left unmapped (kill switch): the margin drops the commit gap the
 # capping fitter already subtracts.
 PROFILES["spark_win_mmap_off"] = {
@@ -753,6 +755,9 @@ def cells(full = None):
             for ram in (32, 128):
                 add(group, model, 16, 4, ram, "lazyrd")
             add(group, model, 16, 4, 32, "lazyrd_off")
+    # An iGPU loads the table into the memory it shares: nothing to read ahead.
+    add("cuda-win", "qwen4_35b_a3b_q4kxl", 110, 4, 64, "spark_win_lazyrd")
+    add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win_lazyrd")
     for model in ("qwen4_35b_a3b_iq3xxs", "qwen4_35b_a3b_q4kxl"):
         for vram in (8, 10):
             for ram in (64, 128):

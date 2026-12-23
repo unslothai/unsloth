@@ -56720,12 +56720,16 @@ class LlamaCppBackend:
                                 _MOE_CACHE_DIRECT_IO_ENV,
                                 _INKLING_MAPPED_ONCE_ENV,
                             )
-                        # The argv as launched: a managed "--lazy-mode off" leaves no table on disk.
+                        # The argv as launched: a managed "--lazy-mode off" leaves no table on disk, nor does auto on an iGPU.
                         _lazy_read_env = _lazy_table_read_env(
                             _attempt_env,
                             binary,
                             self._lazy_read_host_bytes(
-                                model_path, caps = server_caps, extra_args = run_cmd, env = _attempt_env
+                                model_path,
+                                caps = server_caps,
+                                extra_args = run_cmd,
+                                env = _attempt_env,
+                                auto_resolves_off = _launch_auto_unmapped,
                             ),
                         )
                         if _lazy_read_env is not None:
@@ -58270,6 +58274,7 @@ class LlamaCppBackend:
                             device_list = False,
                             integrated_gpu_ids = _vulkan_igpu_ids,
                         )
+                        _launch_auto_unmapped = _retry_auto_unmapped
                         if _paged_headroom and not _retry_auto_unmapped:
                             cmd, _fit_target_margins_by_idx = self._withdraw_paged_headroom(
                                 cmd,
