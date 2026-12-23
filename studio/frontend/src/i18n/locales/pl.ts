@@ -542,7 +542,16 @@ export const pl = {
     annotate: {
       countOne: "1 adnotacja",
       countMany: "Adnotacje: {count}",
-      cancel: "Anuluj",
+      clear: "Wyczyść",
+      cleared: "Wyczyszczono adnotacje",
+      removed: "Usunięto adnotację",
+      undo: "Cofnij",
+      remove: "Usuń adnotację",
+      lost: "Nie znaleziono tutaj, nie zostanie wysłana",
+      line: "Wiersz {line}",
+      lines: "Wiersze {from}–{to}",
+      pageNumber: "Strona {page}",
+      slide: "Slajd {slide}",
       send: "Wyślij",
       move: "Przenieś",
       placeholder: "Opisz zmianę lub zadaj pytanie",
@@ -7447,6 +7456,8 @@ export const pl = {
       emptyDocument: "Ten plik jest pusty.",
       cannotPreview:
         "Nie można tu wyświetlić podglądu tego pliku. Pobierz go, aby go otworzyć.",
+      locked: "Ten plik jest chroniony hasłem.",
+      wrongPassword: "Nieprawidłowe hasło. Spróbuj ponownie.",
       noPreview: "Brak podglądu dla tego typu pliku.",
       tooLargeToPreview:
         "Ten plik jest zbyt duży, aby wyświetlić tu jego podgląd. Pobierz go, aby go otworzyć.",
@@ -7460,6 +7471,8 @@ export const pl = {
         "Ten plik nie jest prawidłowym tekstem UTF-16, więc otwiera się tu tylko do odczytu.",
       readOnlyNotUtf8:
         "Ten plik nie jest tekstem UTF-8, więc otwiera się tu tylko do odczytu. Niektóre znaki mogą być wyświetlane nieprawidłowo.",
+      goToPage: "Przejdź do strony",
+      cellOutput: "Wynik komórki",
     },
     viewer: {
       scale: "Skala",
@@ -8276,6 +8289,18 @@ export const pl = {
     stopResearch: "Zatrzymaj badanie",
     stoppingResearch: "Zatrzymywanie badania",
     waitingForDocuments: "Oczekiwanie na dokumenty…",
+    attachment: {
+      reading: "Odczytywanie…",
+      failed: "Nie udało się odczytać pliku",
+      retry: "Spróbuj ponownie",
+      locked: "Plik {name} jest chroniony hasłem.",
+      toolOnly: "Plik {name} nie zawiera czytelnego tekstu. Może go otworzyć tylko narzędzie python.",
+      unreadable: "Nie udało się odczytać pliku {name}.",
+      long: "Bardzo długi: około {tokens} tokenów",
+      longerThanModel: "Dłuższy niż {limit} tokenów, które czyta ten model",
+      pasted: "Wklejony tekst",
+      showInTextField: "Pokaż w polu",
+    },
     enhanceNeedsModel:
       "Przeredagowuje Twoją wiadomość za pomocą wczytanego modelu. Najpierw wczytaj model.",
     enhanceNeedsText:
@@ -8349,6 +8374,8 @@ export const pl = {
       droppedDocumentFailed: "Nie udało się załączyć upuszczonego dokumentu",
       audioReadFailed: "Nie udało się odczytać tego pliku audio.",
       prepareAttachmentsFailed: "Nie udało się przygotować załączników",
+      removeOrRetryFile: "Usuń go lub spróbuj ponownie, a potem wyślij wiadomość.",
+      sendWithoutFile: "Wyślij bez niego",
       retrySend: "Spróbuj wysłać ponownie.",
       waitingForResponse: "Oczekiwanie na zakończenie bieżącej odpowiedzi",
       waitingForImages: "Oczekiwanie na upuszczone obrazy",
@@ -8367,6 +8394,7 @@ export const pl = {
       imageEditOtherChatDescription: "Otwórz oryginalny czat i ponów edycję.",
       nothingToExport: "Nie ma jeszcze rozmowy do wyeksportowania.",
     },
+    projectFiles: "Pliki projektu",
   },
   chatCompare: {
     unavailable: "Porównanie niedostępne",

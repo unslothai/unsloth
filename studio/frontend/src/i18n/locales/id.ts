@@ -541,7 +541,16 @@ export const id = {
     annotate: {
       countOne: "1 anotasi",
       countMany: "{count} anotasi",
-      cancel: "Batal",
+      clear: "Hapus semua",
+      cleared: "Anotasi dihapus semua",
+      removed: "Anotasi dihapus",
+      undo: "Urungkan",
+      remove: "Hapus anotasi",
+      lost: "Tidak ditemukan di sini, tidak akan dikirim",
+      line: "Baris {line}",
+      lines: "Baris {from}–{to}",
+      pageNumber: "Halaman {page}",
+      slide: "Slide {slide}",
       send: "Kirim",
       move: "Pindahkan",
       placeholder: "Jelaskan perubahan atau ajukan pertanyaan",
@@ -7392,6 +7401,8 @@ export const id = {
       emptyDocument: "File ini kosong.",
       cannotPreview:
         "File ini tidak dapat dipratinjau di sini. Unduh untuk membukanya.",
+      locked: "File ini dilindungi kata sandi.",
+      wrongPassword: "Kata sandi salah. Coba lagi.",
       noPreview: "Tidak ada pratinjau untuk jenis file ini.",
       tooLargeToPreview:
         "File ini terlalu besar untuk dipratinjau di sini. Unduh untuk membukanya.",
@@ -7405,6 +7416,8 @@ export const id = {
         "File ini bukan teks UTF-16 yang valid, jadi dibuka dalam mode hanya-baca di sini.",
       readOnlyNotUtf8:
         "File ini bukan teks UTF-8, jadi dibuka dalam mode hanya-baca di sini. Beberapa karakter mungkin tidak ditampilkan dengan benar.",
+      goToPage: "Buka halaman",
+      cellOutput: "Keluaran sel",
     },
     viewer: {
       scale: "Skala",
@@ -8223,6 +8236,18 @@ export const id = {
     stopResearch: "Hentikan riset",
     stoppingResearch: "Menghentikan riset",
     waitingForDocuments: "Menunggu dokumen…",
+    attachment: {
+      reading: "Membaca…",
+      failed: "Tidak dapat membaca file ini",
+      retry: "Coba lagi",
+      locked: "{name} dilindungi kata sandi.",
+      toolOnly: "{name} tidak memiliki teks yang dapat dibaca. Hanya alat python yang dapat membukanya.",
+      unreadable: "{name} tidak dapat dibaca.",
+      long: "Sangat panjang: sekitar {tokens} token",
+      longerThanModel: "Lebih panjang dari {limit} token yang dibaca model ini",
+      pasted: "Teks yang ditempel",
+      showInTextField: "Tampilkan di kolom teks",
+    },
     enhanceNeedsModel:
       "Menulis ulang pesan Anda dengan model yang dimuat. Muat model terlebih dahulu.",
     enhanceNeedsText:
@@ -8296,6 +8321,8 @@ export const id = {
       droppedDocumentFailed: "Tidak dapat melampirkan dokumen yang diletakkan",
       audioReadFailed: "Tidak dapat membaca file audio itu.",
       prepareAttachmentsFailed: "Tidak dapat menyiapkan lampiran",
+      removeOrRetryFile: "Hapus file atau coba lagi, lalu kirim pesan Anda.",
+      sendWithoutFile: "Kirim tanpa file",
       retrySend: "Silakan coba kirim lagi.",
       waitingForResponse: "Menunggu respons saat ini selesai",
       waitingForImages: "Menunggu gambar yang diletakkan",
@@ -8314,6 +8341,7 @@ export const id = {
       imageEditOtherChatDescription: "Buka chat aslinya dan coba edit lagi.",
       nothingToExport: "Belum ada percakapan untuk diekspor.",
     },
+    projectFiles: "File proyek",
   },
   chatCompare: {
     unavailable: "Perbandingan tidak tersedia",

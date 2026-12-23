@@ -539,7 +539,16 @@ export const fa = {
     annotate: {
       countOne: "1 حاشیه‌نویسی",
       countMany: "{count} حاشیه‌نویسی",
-      cancel: "لغو",
+      clear: "پاک کردن",
+      cleared: "حاشیه‌نویسی‌ها پاک شدند",
+      removed: "حاشیه‌نویسی حذف شد",
+      undo: "واگرد",
+      remove: "حذف حاشیه‌نویسی",
+      lost: "اینجا پیدا نشد و ارسال نمی‌شود",
+      line: "خط {line}",
+      lines: "خطوط {from}–{to}",
+      pageNumber: "صفحهٔ {page}",
+      slide: "اسلاید {slide}",
       send: "ارسال",
       move: "جابه‌جایی",
       placeholder: "تغییری را شرح دهید یا سؤالی بپرسید",
@@ -7367,6 +7376,8 @@ export const fa = {
       emptyDocument: "این فایل خالی است.",
       cannotPreview:
         "پیش‌نمایش این فایل اینجا ممکن نیست. برای باز کردن، آن را دانلود کنید.",
+      locked: "این فایل با رمز عبور محافظت شده است.",
+      wrongPassword: "رمز عبور نادرست است. دوباره تلاش کنید.",
       noPreview: "برای این نوع فایل پیش‌نمایشی وجود ندارد.",
       tooLargeToPreview:
         "این فایل برای پیش‌نمایش در اینجا بیش از حد بزرگ است. برای باز کردن، آن را دانلود کنید.",
@@ -7380,6 +7391,8 @@ export const fa = {
         "این فایل متن UTF-16 معتبری نیست، بنابراین اینجا به‌صورت فقط‌خواندنی باز می‌شود.",
       readOnlyNotUtf8:
         "این فایل متن UTF-8 نیست، بنابراین اینجا به‌صورت فقط‌خواندنی باز می‌شود. ممکن است برخی نویسه‌ها درست نمایش داده نشوند.",
+      goToPage: "رفتن به صفحه",
+      cellOutput: "خروجی سلول",
     },
     viewer: {
       scale: "مقیاس",
@@ -8193,6 +8206,18 @@ export const fa = {
     stopResearch: "توقف پژوهش",
     stoppingResearch: "در حال توقف پژوهش",
     waitingForDocuments: "در انتظار سندها…",
+    attachment: {
+      reading: "در حال خواندن…",
+      failed: "خواندن این فایل ممکن نشد",
+      retry: "تلاش دوباره",
+      locked: "{name} با رمز عبور محافظت شده است.",
+      toolOnly: "{name} متن قابل خواندن ندارد. فقط ابزار python می‌تواند آن را باز کند.",
+      unreadable: "خواندن {name} ممکن نشد.",
+      long: "بسیار طولانی: حدود {tokens} توکن",
+      longerThanModel: "طولانی‌تر از {limit} توکنی که این مدل می‌خواند",
+      pasted: "متن جای‌گذاری‌شده",
+      showInTextField: "نمایش در کادر متن",
+    },
     enhanceNeedsModel:
       "پیام شما را با مدل بارگذاری‌شده بازنویسی می‌کند. ابتدا یک مدل بارگذاری کنید.",
     enhanceNeedsText:
@@ -8264,6 +8289,8 @@ export const fa = {
       droppedDocumentFailed: "پیوست کردن سند رهاشده ممکن نشد",
       audioReadFailed: "خواندن این فایل صوتی ممکن نشد.",
       prepareAttachmentsFailed: "آماده‌سازی پیوست‌ها ممکن نشد",
+      removeOrRetryFile: "آن را حذف کنید یا دوباره تلاش کنید، سپس پیام را بفرستید.",
+      sendWithoutFile: "ارسال بدون فایل",
       retrySend: "لطفاً دوباره ارسال کنید.",
       waitingForResponse: "در انتظار پایان پاسخ فعلی",
       waitingForImages: "در انتظار تصاویر رهاشده",
@@ -8283,6 +8310,7 @@ export const fa = {
       imageEditOtherChatDescription: "گفتگوی اصلی را باز کنید و ویرایش را دوباره امتحان کنید.",
       nothingToExport: "هنوز گفتگویی برای خروجی گرفتن وجود ندارد.",
     },
+    projectFiles: "فایل‌های پروژه",
   },
   chatCompare: {
     unavailable: "مقایسه در دسترس نیست",

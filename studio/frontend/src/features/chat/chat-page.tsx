@@ -486,7 +486,13 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
     setInAppLinkHandler(openUrlInBrowser);
     const focusComposer = () => document.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)?.focus();
     useBrowserStore.setState({
-      requestEdits: (prompt) => {
+      requestEdits: (prompt, file) => {
+        const composer = aui.composer();
+        const attached = composer.getState().attachments.some((held) => {
+          const own = (held as { file?: File }).file;
+          return own?.name === file?.name && own?.size === file?.size;
+        });
+        if (file && !attached) void composer.addAttachment(file).catch(() => undefined);
         useChatArtifactsStore.getState().stageFixPrompt(prompt);
         if (overlay) useBrowserStore.getState().closePanel();
       },
@@ -581,6 +587,7 @@ function BrowserOverlay({ allowFullView }: { allowFullView: boolean }): ReactEle
         ref={modalRef}
         role="dialog"
         aria-modal={true}
+        data-find-host=""
         aria-label={t("browser.title")}
         tabIndex={-1}
         onKeyDown={onKeyDown}

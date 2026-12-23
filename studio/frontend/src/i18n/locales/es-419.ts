@@ -543,7 +543,16 @@ export const es419 = {
     annotate: {
       countOne: "1 anotación",
       countMany: "{count} anotaciones",
-      cancel: "Cancelar",
+      clear: "Borrar",
+      cleared: "Anotaciones borradas",
+      removed: "Anotación eliminada",
+      undo: "Deshacer",
+      remove: "Eliminar anotación",
+      lost: "No se encontró aquí; no se enviará",
+      line: "Línea {line}",
+      lines: "Líneas {from}–{to}",
+      pageNumber: "Página {page}",
+      slide: "Diapositiva {slide}",
       send: "Enviar",
       move: "Mover",
       placeholder: "Describe un cambio o haz una pregunta",
@@ -7480,6 +7489,8 @@ export const es419 = {
       emptyDocument: "Este archivo está vacío.",
       cannotPreview:
         "No se puede previsualizar este archivo aquí. Descárgalo para abrirlo.",
+      locked: "Este archivo está protegido con contraseña.",
+      wrongPassword: "Contraseña incorrecta. Inténtalo de nuevo.",
       noPreview: "No hay vista previa para este tipo de archivo.",
       tooLargeToPreview:
         "Este archivo es demasiado grande para previsualizarlo aquí. Descárgalo para abrirlo.",
@@ -7493,6 +7504,8 @@ export const es419 = {
         "Este archivo no es texto UTF-16 válido, así que aquí se abre en modo de solo lectura.",
       readOnlyNotUtf8:
         "Este archivo no es texto UTF-8, así que aquí se abre en modo de solo lectura. Es posible que algunos caracteres no se muestren correctamente.",
+      goToPage: "Ir a la página",
+      cellOutput: "Salida de la celda",
     },
     viewer: {
       scale: "Escala",
@@ -8317,6 +8330,18 @@ export const es419 = {
     stopResearch: "Detener la investigación",
     stoppingResearch: "Deteniendo la investigación",
     waitingForDocuments: "Esperando los documentos…",
+    attachment: {
+      reading: "Leyendo…",
+      failed: "No se pudo leer este archivo",
+      retry: "Reintentar",
+      locked: "{name} está protegido con contraseña.",
+      toolOnly: "{name} no tiene texto legible. Solo la herramienta python puede abrirlo.",
+      unreadable: "No se pudo leer {name}.",
+      long: "Muy largo: unos {tokens} tokens",
+      longerThanModel: "Supera los {limit} tokens que lee este modelo",
+      pasted: "Texto pegado",
+      showInTextField: "Mostrar en el campo",
+    },
     enhanceNeedsModel: "Reescribe tu mensaje con el modelo cargado. Carga primero un modelo.",
     enhanceNeedsText:
       "Reescribe tu mensaje con el modelo cargado: corrige la ortografía y la redacción, o lo convierte en un prompt más claro. Escribe primero un mensaje.",
@@ -8392,6 +8417,8 @@ export const es419 = {
       droppedDocumentFailed: "No se pudo adjuntar el documento soltado",
       audioReadFailed: "No se pudo leer ese archivo de audio.",
       prepareAttachmentsFailed: "No se pudieron preparar los adjuntos",
+      removeOrRetryFile: "Quítalo o vuelve a intentarlo y luego envía el mensaje.",
+      sendWithoutFile: "Enviar sin él",
       retrySend: "Vuelve a enviarlo.",
       waitingForResponse: "Esperando a que termine la respuesta actual",
       waitingForImages: "Esperando las imágenes soltadas",
@@ -8411,6 +8438,7 @@ export const es419 = {
       imageEditOtherChatDescription: "Abre el chat original y vuelve a intentar la edición.",
       nothingToExport: "Aún no hay ninguna conversación que exportar.",
     },
+    projectFiles: "Archivos del proyecto",
   },
   chatCompare: {
     unavailable: "Comparación no disponible",

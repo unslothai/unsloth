@@ -507,7 +507,16 @@ export const he = {
     annotate: {
       countOne: "הערה אחת",
       countMany: "{count} הערות",
-      cancel: "ביטול",
+      clear: "ניקוי",
+      cleared: "ההערות נוקו",
+      removed: "ההערה הוסרה",
+      undo: "ביטול",
+      remove: "הסרת הערה",
+      lost: "לא נמצאה כאן ולא תישלח",
+      line: "שורה {line}",
+      lines: "שורות {from}–{to}",
+      pageNumber: "עמוד {page}",
+      slide: "שקופית {slide}",
       send: "שליחה",
       move: "הזזה",
       placeholder: "תאר שינוי או שאל שאלה",
@@ -7098,6 +7107,8 @@ export const he = {
       emptyDocument: "קובץ זה ריק.",
       cannotPreview:
         "לא ניתן להציג תצוגה מקדימה של קובץ זה כאן. הורד אותו כדי לפתוח.",
+      locked: "הקובץ הזה מוגן בסיסמה.",
+      wrongPassword: "הסיסמה שגויה. נסו שוב.",
       noPreview: "אין תצוגה מקדימה לסוג קובץ זה.",
       tooLargeToPreview:
         "קובץ זה גדול מדי לתצוגה מקדימה כאן. הורד אותו כדי לפתוח.",
@@ -7111,6 +7122,8 @@ export const he = {
         "קובץ זה אינו טקסט UTF-16 תקין, ולכן הוא נפתח כאן לקריאה בלבד.",
       readOnlyNotUtf8:
         "קובץ זה אינו טקסט UTF-8, ולכן הוא נפתח כאן לקריאה בלבד. ייתכן שחלק מהתווים לא יוצגו כראוי.",
+      goToPage: "מעבר לעמוד",
+      cellOutput: "פלט התא",
     },
     viewer: {
       scale: "קנה מידה",
@@ -7906,6 +7919,18 @@ export const he = {
     stopResearch: "עצור מחקר",
     stoppingResearch: "עוצר את המחקר",
     waitingForDocuments: "ממתין למסמכים…",
+    attachment: {
+      reading: "קורא…",
+      failed: "לא ניתן לקרוא את הקובץ",
+      retry: "ניסיון חוזר",
+      locked: "{name} מוגן בסיסמה.",
+      toolOnly: "אין ב-{name} טקסט קריא. רק הכלי python יכול לפתוח אותו.",
+      unreadable: "לא ניתן לקרוא את {name}.",
+      long: "ארוך מאוד: כ-{tokens} טוקנים",
+      longerThanModel: "ארוך מ-{limit} הטוקנים שהמודל הזה קורא",
+      pasted: "טקסט שהודבק",
+      showInTextField: "הצגה בתיבת הטקסט",
+    },
     enhanceNeedsModel: "מנסח מחדש את ההודעה שלך בעזרת המודל הטעון. טען מודל תחילה.",
     enhanceNeedsText:
       "מנסח מחדש את ההודעה שלך בעזרת המודל הטעון: מתקן איות וניסוח, או הופך אותה להנחיה ברורה יותר. הקלד הודעה תחילה.",
@@ -7973,6 +7998,8 @@ export const he = {
       droppedDocumentFailed: "לא ניתן לצרף את המסמך שנגרר",
       audioReadFailed: "לא ניתן לקרוא את קובץ האודיו הזה.",
       prepareAttachmentsFailed: "לא ניתן להכין את הקבצים המצורפים",
+      removeOrRetryFile: "הסירו אותו או נסו שוב, ואז שלחו את ההודעה.",
+      sendWithoutFile: "שליחה בלי הקובץ",
       retrySend: "נסה לשלוח שוב.",
       waitingForResponse: "ממתין לסיום התשובה הנוכחית",
       waitingForImages: "ממתין לתמונות שנגררו",
@@ -7991,6 +8018,7 @@ export const he = {
       imageEditOtherChatDescription: "פתח את הצ'אט המקורי ונסה שוב לערוך.",
       nothingToExport: "אין עדיין שיחה לייצוא.",
     },
+    projectFiles: "קבצי הפרויקט",
   },
   chatCompare: {
     unavailable: "ההשוואה אינה זמינה",

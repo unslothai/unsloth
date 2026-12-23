@@ -92,7 +92,6 @@ const Rows = memo(function Rows({
   onOpen: ((at: number) => void) | null;
 }) {
   const t = useT();
-  // No-break spaces, so a long word wraps as if the number were in a column of its own.
   const number = (value: number | null) =>
     digits
       ? `${`${value ?? ""}`.padStart(digits + 1, "\u00a0")}\u00a0\u00a0`
