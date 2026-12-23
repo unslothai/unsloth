@@ -64303,12 +64303,18 @@ class LlamaCppBackend:
                     cancel_event,
                     first_token_deadline = first_token_deadline,
                 )
+                live = [response]
                 if self._reopens_replies(context_overflow):
                     from core.inference.cut_thought import read_on
                     chunks = read_on(
                         chunks,
                         self._reply_reader(
-                            payload, cancel_event, resumed_reasoning, _closing_budget, thread_id
+                            payload,
+                            cancel_event,
+                            resumed_reasoning,
+                            _closing_budget,
+                            thread_id,
+                            live,
                         ),
                         thoughts = _reopens_thoughts,
                     )
@@ -64401,7 +64407,7 @@ class LlamaCppBackend:
                                 # in <think> tags for the frontend parser.
                                 reasoning = delta.get("reasoning_content", "")
                                 if reasoning and _degenerate.feed(reasoning):
-                                    self._abort_degenerate_stream(response)
+                                    self._abort_degenerate_stream(live[0])
                                 if reasoning:
                                     reasoning_text += reasoning
                                     if not in_thinking:
@@ -64428,7 +64434,7 @@ class LlamaCppBackend:
 
                                 token = delta.get("content", "")
                                 if token and _degenerate.feed(token):
-                                    self._abort_degenerate_stream(response)
+                                    self._abort_degenerate_stream(live[0])
                                 if (
                                     token
                                     and answer_stops is not None
@@ -64666,8 +64672,9 @@ class LlamaCppBackend:
             return None
         return neutralize_control_markup_in_messages(fitted, None, self.markup_profile)
 
-    def _reply_reader(self, payload, cancel_event, thought, closing_budget, thread_id):
-        """``reopen`` for ``cut_thought.read_on``: the request that goes on after a cut reply."""
+    def _reply_reader(self, payload, cancel_event, thought, closing_budget, thread_id, live):
+        """``reopen`` for ``cut_thought.read_on``: the request that goes on after a cut reply.
+        ``live`` holds the response being read."""
         from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
 
         window = self._effective_context_length
@@ -64677,6 +64684,7 @@ class LlamaCppBackend:
 
         def _read(sent):
             with self._open_stream(url, sent, cancel_event) as (response, deadline):
+                live[0] = response
                 yield from self._iter_text_cancellable(
                     response, cancel_event, first_token_deadline = deadline
                 )
