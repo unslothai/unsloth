@@ -61,6 +61,17 @@ def test_a_miss_shows_the_nearest_text_so_the_next_edit_can_copy_it(workdir):
     assert "1 replacement" in _edit((copied, "    return text"))
 
 
+def test_a_new_file_is_kept_when_the_same_call_edits_it_too(workdir):
+    result = _edit(("", "a = 1\nb = 2\n"), ("b = 3", ""), path = "new.py")
+    assert (
+        result.startswith("Created new.py") and (workdir / "new.py").read_text() == "a = 1\nb = 2\n"
+    )
+    assert "The other 1 edit(s) of this call were not made." in result
+    # A file that is there already still stays as it is.
+    result = _edit(("", "c = 3\n"), ("b = 2", "b = 4"), path = "new.py")
+    assert "already exists" in result and (workdir / "new.py").read_text() == "a = 1\nb = 2\n"
+
+
 def test_every_edit_without_a_match_is_named_at_once(workdir):
     result = _edit(
         ("def slugify(text) -> str:", "x"),

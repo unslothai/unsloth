@@ -13969,12 +13969,6 @@ def _edit_file_apply(
     name = os.path.basename(target)
     # Before the no-op check: both strings empty is how a zero-byte file is created.
     if not edits[0][0]:
-        if len(edits) > 1:
-            return (
-                "Error: an empty 'old_string' creates the file, so it cannot be "
-                f"combined with the other {len(edits) - 1} edit(s). Create the file "
-                "in one call, then edit it in the next."
-            )
         result = _edit_file_create(
             target,
             edits[0][1],
@@ -13985,6 +13979,11 @@ def _edit_file_apply(
         )
         if result.startswith("Created "):
             created.append(target)
+            if others := len(edits) - 1:
+                result += (
+                    f"\nThe other {others} edit(s) of this call were not made. If they are still "
+                    "needed, send them in a call of their own."
+                )
         elif result == _edit_already_exists(name) and os.path.isfile(target):
             result += _edit_instead_of_create(target, edits[0][1], session_id)
         return result
