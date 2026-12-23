@@ -102,7 +102,7 @@ test("every trailing mark yields to the row actions on hover, an open menu and k
   assert.match(project, /group-hover\/project-chat-item:opacity-0/);
   assert.match(recent, /group-hover\/recent-item:opacity-0/);
   for (const fade of [
-    // The actions follow the mark in the row, so the mark looks at its later siblings.
+    // The actions follow the mark, so the mark looks at its later siblings.
     "[&:has(~.sidebar-row-action[data-state=open])]:opacity-0",
     "[&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
   ]) {

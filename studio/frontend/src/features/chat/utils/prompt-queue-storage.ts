@@ -14,7 +14,6 @@ type StoredFile = { name: string; type: string; text: string; base64?: string };
 
 type ChannelMessage =
   | { type: "alive"; tabId: string }
-  // With a threadId it also claims that chat's queue; the lowest tabId wins.
   | { type: "ask"; tabId: string; threadId?: string };
 
 type Claim = {

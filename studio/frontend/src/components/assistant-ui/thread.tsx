@@ -1166,7 +1166,6 @@ async function dispatchQueuedPrompt(
   appendQueuedPrompt(run, item);
 }
 
-/** Another tab now holds, and would send, the unsent prompts. */
 function dropTakenOverPrompts(run: PromptQueueRun) {
   const threadId = getActivePromptQueueItem(run)?.target.getDocumentThreadId();
   if (!threadId || !isPromptQueueTakenOver(threadId)) {
