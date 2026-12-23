@@ -873,7 +873,6 @@ _TE_INT8_FP32_FAMILIES = frozenset(
         "qwen-image",
         "qwen-image-edit",
         "qwen-image-layered",
-        "hunyuanimage-2.1",
     }
 )
 

@@ -37,7 +37,6 @@ FAMILIES = (
     "qwen-image",
     "qwen-image-edit",
     "qwen-image-layered",
-    "hunyuanimage-2.1",
 )
 
 
