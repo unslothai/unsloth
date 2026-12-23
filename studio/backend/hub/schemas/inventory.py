@@ -525,6 +525,20 @@ class CompanionAssetInfo(BaseModel):
     )
 
 
+class CachedCopyInfo(BaseModel):
+    repo_id: str
+    size_bytes: int = 0
+    cache_path: Optional[str] = None
+    # Opaque stand-in for ``cache_path``, stable for the server's life and not reversible.
+    cache_ref: Optional[str] = None
+
+
+class ConfirmedCopy(BaseModel):
+    repo_id: str
+    # A path or its ``cache_ref``.
+    cache_path: Optional[str] = None
+
+
 class DeleteImpactResponse(BaseModel):
     """What a pending delete would actually do, so the confirm dialog can say it."""
 
@@ -549,18 +563,14 @@ class DeleteImpactResponse(BaseModel):
         default_factory = list,
         description = "Installed models that make this delete impossible (shared-asset guard)",
     )
-
-
-class OrphanCompanionInfo(BaseModel):
-    repo_id: str
-    size_bytes: int = 0
-    cache_path: Optional[str] = None
-    # Opaque stand-in for ``cache_path``, stable for the server's life and not reversible.
-    cache_ref: Optional[str] = None
+    delete_with: List[CachedCopyInfo] = Field(
+        default_factory = list,
+        description = "Installed copies that must go with this one, in the order the server deletes them",
+    )
 
 
 class OrphanCompanionsResponse(BaseModel):
-    companions: List[OrphanCompanionInfo] = Field(default_factory = list)
+    companions: List[CachedCopyInfo] = Field(default_factory = list)
     total_bytes: int = 0
 
 
