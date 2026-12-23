@@ -20,11 +20,15 @@ from typing import Callable, NamedTuple, Optional
 _HEAD_CHARS = 240
 _TAIL_CHARS = 480
 _TAIL_LINES = 8
+_LINES_AGAIN = 3
 # A save is worth a file only when the two ends shown do not already cover it.
 _WHOLE_CHARS = 640
 _NOT_RUN = (
     "This call did not run: the context window was full before it was completely written, so it "
     "was cut off."
+)
+_BEGAN_AGAIN = (
+    "This call did not run: its text had begun again from the top when the context window was full."
 )
 _SIBLING = (
     "This call did not run: another call in the same reply was cut off when the context window "
@@ -241,6 +245,32 @@ def written(raw: str) -> str:
     return longest if 2 * len(longest) >= len(raw) else raw
 
 
+def before_it_began_again(raw: str) -> Optional[str]:
+    """What the model was writing up to where it wrote the same text once more, or None. Seeing a
+    long call in short, a model can write all of it again, and then again without an end; three of
+    its opening lines in a row that stood there before tell."""
+    text = written(raw)
+    lines = text.splitlines(keepends = True)
+    seen: set[str] = set()
+    again: list[str] = []
+    at = began = 0
+    for position, line in enumerate(lines):
+        inside = ""
+        if len(line.strip()) >= 8 and not line[0].isspace():
+            inside = next((after for after in lines[position + 1 :] if after.strip()), "")
+        if inside[:1].isspace():
+            if line not in seen:
+                again = []
+            elif line not in again:
+                began = began if again else at
+                again.append(line)
+            if len(again) == _LINES_AGAIN:
+                return text[:began].rstrip()
+            seen.add(line)
+        at += len(line)
+    return None
+
+
 def _opening(raw: str) -> str:
     """How the call began, as arguments that parse: a template cannot render any others."""
     from core.inference.tool_loop_controller import _unreadable_arguments_summary
@@ -292,14 +322,18 @@ def open_thought(thought: str, *, written: int, spent: int, prompt_tokens: int, 
 
 
 def _result(raw: str, save, room_chars: int) -> str:
-    text = written(raw)
-    parts = [_NOT_RUN]
+    once = before_it_began_again(raw)
+    text = written(raw) if once is None else once
+    parts = [_NOT_RUN if once is None else _BEGAN_AGAIN]
     if len(text) > _WHOLE_CHARS:
         path, complete = save(text)
         lines = text.count("\n") + 1
         size = f"{len(text):,} characters" + (f", {lines:,} lines" if lines > 1 else "")
         saved = f" is saved to {path}. It" if path and complete else ""
-        parts.append(f"The text written so far ({size}){saved} ends with:\n{_tail(text)}")
+        which = "written so far" if once is None else "up to there"
+        parts.append(f"The text {which} ({size}){saved} ends with:\n{_tail(text)}")
+        if once is not None and saved and complete:
+            parts.append("Run, move or edit that file instead of writing the text once more.")
     else:
         parts.append(f"The text written so far:\n{text}")
     if room_chars > 0:

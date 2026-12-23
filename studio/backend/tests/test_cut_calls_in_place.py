@@ -13,7 +13,7 @@ import pytest
 from core.inference import cut_calls, llama_cpp, tools
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_cut_calls import _ANSWER, _QUESTION, _count, _reply, _run
+from test_cut_calls import _ANSWER, _QUESTION, _count, _reply, _run, _saved
 from test_length_truncated_reasoning_continuation import _done, _finish, _sse, _usage
 
 _PAGE = "".join(f'<p class="n{n}">row {n} \u2600 \\ done</p>\n' for n in range(600))
@@ -420,3 +420,55 @@ def test_the_saved_history_holds_the_call_once_and_whole(monkeypatch, tmp_path):
         assert _commands(messages) == wanted[: len(_commands(messages))]
         assert len(_commands(messages)) > 3
         assert not any("row 1" in str(m["content"]) for m in messages if m["role"] == "assistant")
+
+
+def _module(part, functions = 9):
+    """A module of functions, each a few lines long, worded a little differently each time."""
+    return "import re\n\n" + "".join(
+        f"def step_{n}(value: int) -> int:\n    # {part} pass\n    if value < {n}:\n"
+        f"        raise ValueError('step {n}')\n    return value + {n}\n\n\n"
+        for n in range(functions)
+    )
+
+
+@pytest.mark.parametrize("name, field", [("python", "code"), ("terminal", "command")])
+def test_a_call_that_begins_again_keeps_what_it_wrote_once(monkeypatch, tmp_path, name, field):
+    once = _module("first") + "def test_all():\n    assert step_1(1) == 2\n\n\ntest_all()\n"
+    raw = json.dumps({field: once + "# --- The functions ---\n\n" + _module("second")})
+    tool = {"python": tools.PYTHON_TOOL, "terminal": tools.TERMINAL_TOOL}[name]
+    payloads, events = _run(
+        monkeypatch,
+        tmp_path,
+        [_reply(name, raw[:-40], "length"), _ANSWER],
+        offered = (tool,),
+        ran = [],
+    )
+    noted = payloads[1]["messages"][-1]
+    assert noted["role"] == "tool" and "begun again from the top" in noted["content"]
+    saved = _saved(tmp_path, noted["content"])
+    assert saved.startswith(once) and "second pass" not in saved
+    assert events[-1]["finish_reason"] == "stop"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _module("first", 30),
+        # The same few openings again and again, as pages and scripts have them.
+        '<div class="row">\n  <p>text</p>\n</div>\n<section class="card">\n  <p>text</p>\n</section>\n'
+        * 30,
+        "".join(
+            f"with open('{n}') as f:\n    f.read()\nfor row in rows:\n    pass\n" for n in range(40)
+        ),
+        "a sentence of a long text\n" * 90,
+        "",
+    ],
+)
+def test_a_call_that_only_goes_on_is_left_alone(text):
+    assert cut_calls.before_it_began_again(json.dumps({"code": text})[:-2]) is None
+
+
+def test_an_edit_that_repeats_the_lines_it_replaces_is_left_alone():
+    edits = [{"old_string": _module("first"), "new_string": _module("second")}]
+    raw = json.dumps({"path": "a.py", "edits": edits})
+    assert cut_calls.before_it_began_again(raw[:-20]) is None
