@@ -9,6 +9,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any, Callable
 
+import httpx
 import pytest
 import pytest_asyncio
 
@@ -22,6 +23,7 @@ from core.claw.engine import TurnFailed, TurnResult
 from core.claw.lane import ChatLane
 from core.claw.models import ModelKeeper
 from core.claw.runner import JobRunner
+from core.inference import external_provider
 from core.scheduled_tasks.scheduler import _shown_branch
 from storage import studio_db
 
@@ -156,6 +158,13 @@ def recorded(claw, monkeypatch):
 
 def _messages(fake: FakeTelegram, seq: int = 0) -> list[dict]:
     return [m for m in fake.sent_after(seq) if m["method"] != "sendChatAction"]
+
+
+@pytest.fixture(autouse = True)
+def fresh_provider_clients(monkeypatch):
+    # The shared clients keep connections from an earlier test's closed event loop.
+    for name in ("_http_client", "_loopback_http_client"):
+        monkeypatch.setattr(external_provider, name, httpx.AsyncClient(trust_env = False))
 
 
 async def _until(predicate, timeout: float = 10.0) -> bool:

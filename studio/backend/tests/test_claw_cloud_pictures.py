@@ -15,7 +15,7 @@ from core.claw.lane import _REFUSES_PICTURES
 from core.claw.models import ModelKeeper, connection_vision
 from storage import providers_db
 
-from .test_claw_service import _sent, _texts, claw, fake  # noqa: F401
+from .test_claw_service import _sent, _texts, claw, fake, fresh_provider_clients  # noqa: F401
 from .test_external_provider_sampling_over_the_wire import _Handler, _Server
 
 PICTURE = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}

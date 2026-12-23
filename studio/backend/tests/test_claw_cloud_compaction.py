@@ -12,6 +12,7 @@ from core.claw import engine
 from storage import providers_db, studio_db
 
 from .test_external_auto_compaction import _is_summary_call, _long_chat, _run
+from .test_claw_service import fresh_provider_clients  # noqa: F401
 from .test_external_provider_sampling_over_the_wire import _Handler, _Server
 
 

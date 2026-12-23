@@ -19,7 +19,7 @@ from core.inference import openai_codex_client, studio_tool_loop
 from state import tool_approvals
 from storage import providers_db
 
-from .test_claw_service import _until
+from .test_claw_service import _until, fresh_provider_clients  # noqa: F401
 from .test_external_disconnect_watcher_teardown import _codex_provider
 
 pytestmark = pytest.mark.asyncio
@@ -191,7 +191,10 @@ async def test_stop_ends_a_connection_turn_and_its_request(provider, monkeypatch
         assert await _until(lambda: provider.hung_up, 2)
     if phase == "streaming":
         assert failure.value.partial == [{"type": "text", "text": "half"}]
-    assert ended.is_set() == (phase == "tool")
+    if phase == "tool":
+        assert await _until(ended.is_set, 2)
+    else:
+        assert not ended.is_set()
     assert not tool_approvals.tool_decision_is_pending(_asked(events))
     assert len(provider.requests) == (phase != "lookup")
 
