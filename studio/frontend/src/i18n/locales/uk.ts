@@ -8125,6 +8125,7 @@ export const uk = {
       inSharedMemory: "{amount} у спільній пам’яті",
       inVram: "{amount} у VRAM",
       inRam: "{amount} у RAM",
+      onDisk: "{amount} на диску (таблиця пошуку)",
     },
   },
   onboarding: {

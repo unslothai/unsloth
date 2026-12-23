@@ -1407,6 +1407,8 @@ _GPU_DEVICE_PREFIXES = (
 _MODEL_BUFFER_RE = re.compile(
     r"\b([A-Za-z][^\s=]*)\s+model buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+MiB\b"
 )
+# A lookup table read from the file row by row; it still counts in the CPU_Mapped buffer. Dry runs do not log it.
+_LAZY_TENSOR_RE = re.compile(r"\btensor \S+ \(size = (?P<mib>\d+) MiB\) lazy read enabled")
 # --fit's verdict per device, e.g. "- CUDA0 (NVIDIA GeForce RTX 3090): 31 layers ( 8 overflowing), 22815 MiB used".
 # An overflowing layer keeps its MoE experts (or part of a layer) out of that device's memory.
 _FIT_DEVICE_RE = re.compile(
@@ -1456,7 +1458,8 @@ def parse_weight_placement(
     lines; the last device's count includes the output layer, which spills nothing (a 3090 gemma-4-26B
     load printing "8 overflowing" holds exactly seven layers' worth in CUDA_Host). None without --fit.
     A ``*_Mapped`` buffer logs its mmap span, first to last host tensor, which covers GPU tensors in
-    between when experts spill; ``model_bytes`` (the main GGUF set) caps host at the file minus the GPU side."""
+    between when experts spill; ``model_bytes`` (the main GGUF set) caps host at the file minus the GPU side.
+    ``disk_table_mib`` is the part of ``host_mib`` that is a lazily read lookup table."""
     blocks: list[list] = []
     current: Optional[list] = None
     # A build without GPU offload logs no "offloaded N/M layers" line, only the buffers: each run of them is a block.
@@ -1468,7 +1471,14 @@ def parse_weight_placement(
     dense_only_order: list[str] = []
     extra_layer_on: set[int] = set()
     expert_cache_mib: Optional[float] = None
+    lazy_mib = 0.0
     for line in lines:
+        lazy = _LAZY_TENSOR_RE.search(line)
+        if lazy is not None:
+            # Logged before its model's buffers; a drafter's come after the main block.
+            if not any(block[1] + block[2] > 0 for block in blocks):
+                lazy_mib += float(lazy.group("mib"))
+            continue
         if _FIT_DENSE_ONLY_MARK in line:
             moe = True
             continue
@@ -1546,6 +1556,7 @@ def parse_weight_placement(
     return {
         "gpu_mib": round(main[1], 1),
         "host_mib": round(host_mib, 1),
+        "disk_table_mib": round(min(lazy_mib, host_mib), 1),
         "overflow_layers": overflow,
         "all_experts_in_ram": expert_cache_mib is not None,
         "expert_cache_mib": expert_cache_mib,
@@ -18613,6 +18624,10 @@ class LlamaCppBackend:
     @property
     def host_weights_mib(self) -> Optional[float]:
         return self._placement_value("host_mib")
+
+    @property
+    def disk_table_mib(self) -> Optional[float]:
+        return self._placement_value("disk_table_mib")
 
     @property
     def overflow_layers(self) -> Optional[int]:

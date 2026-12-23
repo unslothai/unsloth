@@ -7758,6 +7758,7 @@ export const de = {
       inSharedMemory: "{amount} im gemeinsamen Speicher",
       inVram: "{amount} im VRAM",
       inRam: "{amount} im RAM",
+      onDisk: "{amount} auf der Festplatte (Lookup-Tabelle)",
     },
   },
   onboarding: {

@@ -7709,6 +7709,7 @@ export const ptBR = {
       inSharedMemory: "{amount} na memória compartilhada",
       inVram: "{amount} na VRAM",
       inRam: "{amount} na RAM",
+      onDisk: "{amount} no disco (tabela de consulta)",
     },
   },
   onboarding: {

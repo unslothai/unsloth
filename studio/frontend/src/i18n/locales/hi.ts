@@ -7688,6 +7688,7 @@ export const hi = {
       inSharedMemory: "{amount} साझा मेमोरी में",
       inVram: "{amount} VRAM में",
       inRam: "{amount} RAM में",
+      onDisk: "{amount} डिस्क पर (लुकअप टेबल)",
     },
   },
   onboarding: {

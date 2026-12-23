@@ -8052,6 +8052,7 @@ export const fa = {
       inSharedMemory: "{amount} در حافظهٔ مشترک",
       inVram: "{amount} در VRAM",
       inRam: "{amount} در RAM",
+      onDisk: "{amount} روی دیسک (جدول جستجو)",
     },
   },
   onboarding: {

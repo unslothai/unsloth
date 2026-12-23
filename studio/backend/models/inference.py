@@ -2351,6 +2351,13 @@ class _InferenceRuntimeFields(BaseModel):
             "Token embeddings stay here even when every layer is on the GPU."
         ),
     )
+    disk_table_mib: Optional[float] = Field(
+        None,
+        description = (
+            "MiB of host_weights_mib that are a lookup table (Engram / per-layer embeddings) "
+            "llama.cpp reads from disk row by row instead of loading."
+        ),
+    )
     gpu_backend_unavailable: bool = Field(
         False,
         description = (

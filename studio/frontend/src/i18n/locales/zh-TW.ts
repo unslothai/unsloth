@@ -7732,6 +7732,7 @@ export const zhTW = {
       inSharedMemory: "{amount} 位於共用記憶體",
       inVram: "{amount} 位於 VRAM",
       inRam: "{amount} 位於 RAM",
+      onDisk: "{amount} 位於磁碟（查找表）",
     },
   },
   onboarding: {

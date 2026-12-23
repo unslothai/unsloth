@@ -8079,6 +8079,7 @@ export const vi = {
       inSharedMemory: "{amount} trong bộ nhớ dùng chung",
       inVram: "{amount} trong VRAM",
       inRam: "{amount} trong RAM",
+      onDisk: "{amount} trên ổ đĩa (bảng tra cứu)",
     },
   },
   onboarding: {

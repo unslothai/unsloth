@@ -7769,6 +7769,7 @@ export const fr = {
       inSharedMemory: "{amount} en mémoire partagée",
       inVram: "{amount} en VRAM",
       inRam: "{amount} en RAM",
+      onDisk: "{amount} sur le disque (table de correspondance)",
     },
   },
   onboarding: {

@@ -7765,6 +7765,7 @@ export const he = {
       inSharedMemory: "{amount} בזיכרון משותף",
       inVram: "{amount} ב-VRAM",
       inRam: "{amount} ב-RAM",
+      onDisk: "{amount} בדיסק (טבלת חיפוש)",
     },
   },
   onboarding: {

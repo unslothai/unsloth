@@ -8101,6 +8101,7 @@ export const cs = {
       inSharedMemory: "{amount} ve sdílené paměti",
       inVram: "{amount} ve VRAM",
       inRam: "{amount} v RAM",
+      onDisk: "{amount} na disku (vyhledávací tabulka)",
     },
   },
   onboarding: {

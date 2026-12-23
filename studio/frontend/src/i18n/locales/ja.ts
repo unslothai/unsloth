@@ -7609,6 +7609,7 @@ export const ja = {
       inSharedMemory: "共有メモリに {amount}",
       inVram: "VRAM に {amount}",
       inRam: "RAM に {amount}",
+      onDisk: "ディスク上に {amount}（ルックアップテーブル）",
     },
   },
   onboarding: {

@@ -7797,6 +7797,7 @@ export const th = {
       inSharedMemory: "{amount} ในหน่วยความจำที่ใช้ร่วมกัน",
       inVram: "{amount} ใน VRAM",
       inRam: "{amount} ใน RAM",
+      onDisk: "{amount} บนดิสก์ (ตารางค้นหา)",
     },
   },
   onboarding: {
