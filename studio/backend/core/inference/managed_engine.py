@@ -199,7 +199,6 @@ def _windows_adapter_rows(name: str, gpu_ids: list[int]) -> list[int]:
 
     try:
         devices = hardware.get_backend_visible_gpu_info().get("devices") or []
-        visible = {int(d["index"]) for d in devices}
         discrete = {
             int(d["index"]): _adapter_key(d.get("name")) for d in devices if _is_discrete(d)
         }
@@ -215,20 +214,31 @@ def _windows_adapter_rows(name: str, gpu_ids: list[int]) -> list[int]:
     mapped = []
     for gpu_id in gpu_ids:
         card = discrete.get(gpu_id)
-        same = [row for row, other in enumerate(rows) if other == card]
-        if not same:
-            mapped.append(gpu_id)
-            continue
-        # A card hidden below this one may share its name, so only a lone row is certain.
-        if len(same) > 1 and not visible.issuperset(range(gpu_id)):
-            raise ValueError(
-                f"{name} cannot tell which adapter GPU {gpu_id} is on this PC while a GPU mask "
-                "hides another GPU. Remove HIP_VISIBLE_DEVICES and select the GPU in Unsloth."
-            )
+        same = [row for row, other in enumerate(rows) if card and other == card]
         # Same-named cards keep their order on both sides.
-        rank = sorted(i for i, other in discrete.items() if other == card).index(gpu_id)
+        rank = (
+            sorted(i for i, other in discrete.items() if card and other == card).index(gpu_id)
+            if same
+            else 0
+        )
         mapped.append(same[rank] if rank < len(same) else gpu_id)
-    return mapped if len(set(mapped)) == len(mapped) else list(gpu_ids)
+    if mapped == list(gpu_ids) or len(set(mapped)) != len(mapped):
+        return list(gpu_ids)
+    mask = next(
+        (
+            m
+            for m in ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
+            if os.environ.get(m, "").strip()
+        ),
+        None,
+    )
+    if mask:
+        # Without its device probe the engine runs the row as a HIP index: a card the mask hid.
+        raise ValueError(
+            f"{name} cannot run on GPU {gpu_ids[0]} on this PC while {mask} hides other GPUs: it "
+            f"would start on another one. Remove {mask} and select the GPU in Unsloth."
+        )
+    return mapped
 
 
 def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
