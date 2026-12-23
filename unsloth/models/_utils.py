@@ -11764,7 +11764,7 @@ def _convert_torchao_model(model):
 
     from ._fp8_int4_export import savable_torchao_config
 
-    # First: it raises when the weights could not be saved, and the model must be untouched then.
+    # First: if this raises, the model must stay untouched.
     configs = [
         (savable_torchao_config(base_config), filter_fn)
         for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns

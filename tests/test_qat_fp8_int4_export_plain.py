@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""fp8-int4 export (CPU): transformers 5 writes safetensors only, and torchao cannot write its preshuffled int4
-weights there, so save_pretrained_torchao raised `Unsupported tensor type` after an fp8-int4 QAT run. The export now
-writes torchao's plain int4 format, with exactly the weights the fake quantizer trained on."""
-
 import importlib.util
 import inspect
 import json
@@ -37,7 +33,7 @@ NAME = "model.layers.0.self_attn.q_proj.weight"
 
 @pytest.fixture(autouse = True)
 def packing_without_mslk(monkeypatch):
-    """MSLK needs CUDA. Its packed layout does not matter here: what fails is writing the packed class."""
+    """MSLK needs CUDA; only writing the packed class matters here, not its layout."""
     from torchao.quantization.quantize_.workflows.int4 import int4_preshuffled_tensor as preshuffled
 
     def quantize(w, group_size, dtype):
@@ -75,7 +71,6 @@ def _tokenizer():
 
 
 def _dense(weight):
-    """The values an Int4Tensor stands for."""
     low, high = weight.qdata & 0xF, (weight.qdata >> 4) & 0xF
     codes = torch.stack((low, high), -1).flatten(-2).to(torch.int8)
     codes = torch.where(codes > 7, codes - 16, codes)
@@ -141,7 +136,7 @@ def test_lora_export_saves_the_merged_weight(tmp_path, monkeypatch):
     from unsloth.models._qat_lora_merged import qat_lora_merged_weight
     from unsloth.save import unsloth_save_pretrained_torchao
 
-    # conftest makes unsloth_zoo believe this is a CUDA host; the 16-bit merge asks for its name.
+    # conftest fakes a CUDA host for unsloth_zoo; the 16-bit merge asks for the device name.
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *args: "")
     _model().save_pretrained(tmp_path / "base")
     _tokenizer().save_pretrained(tmp_path / "base")
@@ -169,7 +164,6 @@ def test_lora_export_saves_the_merged_weight(tmp_path, monkeypatch):
 @packs_with_mslk
 @pytest.mark.parametrize("wrap", ["plain", "per_module", "hf"])
 def test_given_config_saves_and_reloads(tmp_path, wrap):
-    """Quantization without QAT."""
     from torchao.quantization import ModuleFqnToConfig
     from unsloth.save import unsloth_save_pretrained_torchao
 
@@ -188,8 +182,6 @@ def test_given_config_saves_and_reloads(tmp_path, wrap):
 
 @pytest.fixture
 def old_torchao(monkeypatch):
-    """torchao < 0.17: Int4Tensor has no activation_dtype."""
-
     class OldInt4Tensor:
         def __new__(
             cls,

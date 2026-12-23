@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""fp8-int4 exports in torchao's plain int4 format, quantized exactly as QAT trained them.
-
-torchao packs fp8-int4 weights as Int4PreshuffledTensor by default. transformers 5 only writes safetensors, and
-torchao's safetensors support knows Int4Tensor but not the preshuffled one, so save_pretrained_torchao trained for
-hours and then raised `Unsupported tensor type`. The plain format is saved and loaded by both, can be sliced, and is
-packed for the GPU by the server that loads it.
-
-torchao's own plain quantizer skips the rowwise fp8 stage that the preshuffled one and the QAT fake quantizer run,
-which moves a few percent of the codes. So the weight is quantized here with the fake quantizer's steps: the codes
-times their scale are the trained weight bit for bit. This needs no MSLK, but torchao 0.17: before it, Int4Tensor
-had no fp8 activations, so no savable form of these weights exists."""
+"""Plain int4 for fp8-int4 weights, quantized as QAT trained them (torchao's quantizer skips its rowwise fp8 step)."""
 
 import dataclasses
 import functools
@@ -27,13 +17,12 @@ _GROUP_SIZE = 128
 
 
 def _pack_int4(codes):
-    """Two int4 values per byte, the even column in the low bits (MSLK's layout)."""
+    """Two int4 per byte, in MSLK's layout."""
     return ((codes[:, ::2] & 0xF) | (codes[:, 1::2] << 4)).contiguous()
 
 
 @torch.no_grad()
 def fp8_int4_plain_tensor(weight, group_size = _GROUP_SIZE):
-    """`weight` as an Int4Tensor for fp8 activations, equal to Int4WeightFakeQuantizer's fp8-int4 output."""
     from torchao.quantization import Int4Tensor
     from torchao.quantization.quant_primitives import _quantize_affine
 
@@ -84,8 +73,7 @@ def _quantize_module(
 
 @functools.lru_cache(maxsize = 1)
 def _plain_config_class():
-    """torchao's fp8-int4 config with our quantizer. It keeps torchao's class name: config.json stores that name and
-    every reader rebuilds torchao's own class from it."""
+    """torchao's fp8-int4 config with our quantizer, keeping its class name (config.json stores it)."""
     from torchao.quantization import Float8DynamicActivationInt4WeightConfig
     from torchao.quantization.transform_module import register_quantize_module_handler
 
@@ -107,7 +95,6 @@ def _preshuffled_is_savable():
 
 
 def _plain_fp8_int4_problem():
-    """Why this torchao cannot hold fp8-int4 weights in the plain format, or None when it can."""
     from torchao.quantization import Int4Tensor
 
     if "activation_dtype" in inspect.signature(Int4Tensor.__new__).parameters:
@@ -121,7 +108,7 @@ def _plain_fp8_int4_problem():
 
 
 def warn_if_fp8_int4_is_not_savable():
-    """Said before training, not after it: the run itself works on an older torchao."""
+    """Warn before training, since the run itself works on an older torchao; only saving fails."""
     problem = None if _preshuffled_is_savable() else _plain_fp8_int4_problem()
     if problem is not None:
         warnings.warn(
@@ -131,8 +118,6 @@ def warn_if_fp8_int4_is_not_savable():
 
 
 def savable_torchao_config(config):
-    """`config` with preshuffled int4 weights switched to the plain format, where a save could not write them.
-    Takes a torchao config, a per-module dict of them (FqnToConfig) or a transformers TorchAoConfig."""
     if _preshuffled_is_savable():
         return config
     return _savable(config)

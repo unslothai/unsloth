@@ -137,8 +137,7 @@ def int4_group_scale_floor(dtype):
 
 
 def fp8_int4_weight_qparams(w, group_size):
-    """(weight after its rowwise fp8 round trip, symmetric int4 scale per group): the grid QAT trains on and the
-    export writes (_fp8_int4_export.py)."""
+    """(fp8 round-tripped weight, int4 scale per group): the grid QAT trains on and _fp8_int4_export.py writes."""
     from torchao.quantization import PerRow
 
     w_fp8 = _Float8FakeQuantizeSTE.apply(w, torch.float8_e4m3fn, PerRow(), 1e-12, None)
