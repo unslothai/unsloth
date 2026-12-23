@@ -125,6 +125,49 @@ def test_a_key_can_only_tighten_the_defaults(clients, safe, loose):
     assert key.put("/chat/settings", json = safe).status_code == 200
 
 
+@pytest.mark.parametrize(
+    "write, method, path, body",
+    [
+        (
+            "update_chat_thread",
+            "PATCH",
+            "/chat/threads/t1",
+            {"settingsPatch": {"fullAccess": True}},
+        ),
+        (
+            "upsert_chat_thread",
+            "POST",
+            "/chat/threads",
+            {**THREAD, "settings": {"fullAccess": True}},
+        ),
+        ("upsert_chat_settings_merge", "PUT", "/chat/settings", {"permissionMode": "off"}),
+        (
+            "upsert_chat_settings_merge_if_current",
+            "POST",
+            "/chat/settings/compare-and-set",
+            {"expected": {}, "patch": {"permissionMode": "off"}},
+        ),
+    ],
+)
+def test_a_key_cannot_bring_back_what_the_owner_just_revoked(
+    clients, monkeypatch, write, method, path, body
+):
+    ui, key = clients
+    ui.patch("/chat/threads/t1", json = {"settingsPatch": {"fullAccess": True}})
+    _set(ui, permissionMode = "off")
+    real = getattr(chat_history, write)
+
+    def after_the_owner(*args, **kwargs):
+        studio_db.write_chat_thread_settings("t1", merge = {"fullAccess": False})
+        studio_db.upsert_chat_settings_merge({"permissionMode": "ask"})
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(chat_history, write, after_the_owner)
+    assert key.request(method, path, json = body).status_code == 403
+    assert _thread_settings(ui) == {"fullAccess": False}
+    assert ui.get("/chat/settings").json()["settings"]["permissionMode"] == "ask"
+
+
 def test_the_operator_can_opt_in(clients, monkeypatch):
     ui, key = clients
     monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_API_FULL_ACCESS", "1")

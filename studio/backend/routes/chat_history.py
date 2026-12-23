@@ -77,6 +77,7 @@ from storage.studio_db import (
     get_chat_project,
     chat_revision_probe,
     chat_revision_span,
+    chat_settings_in_conn,
     get_chat_history_revisions,
     get_chat_thread,
     get_chat_pins,
@@ -327,22 +328,19 @@ def _refuse_looser_permissions(before: dict, after: dict, **inherited: int) -> N
         )
 
 
-def _guard_api_thread_permissions(thread_id: str, write: dict) -> None:
-    if not policy.api_full_access_refused():
-        return
-    stored = (get_chat_thread(thread_id) or {}).get("settings")
-    stored = stored if isinstance(stored, dict) else {}
-    if write.get("merge") is not None:
-        after = {**(write["defaults"] or {}), **stored, **write["merge"]}
-    else:
-        after = write.get("replace") or {}
-    _refuse_looser_permissions(stored, after, inherited = _permission_rank(list_chat_settings()))
+def _check_api_thread_settings(conn, before: dict, after: dict) -> None:
+    _refuse_looser_permissions(
+        before, after, inherited = _permission_rank(chat_settings_in_conn(conn))
+    )
 
 
-def _guard_api_chat_settings(updates: dict) -> None:
-    if policy.api_full_access_refused():
-        stored = list_chat_settings()
-        _refuse_looser_permissions(stored, {**stored, **updates})
+def _check_api_chat_settings(_conn, before: dict, after: dict) -> None:
+    _refuse_looser_permissions(before, after)
+
+
+def _api_check(check):
+    """``check`` for storage to run inside the write, so a key cannot race the owner's change."""
+    return check if policy.api_full_access_refused() else None
 
 
 class ChatThreadPatch(BaseModel):
@@ -1028,13 +1026,11 @@ def save_thread(
 ):
     if payload.projectId and get_chat_project(payload.projectId) is None:
         raise _missing_project_error(payload.projectId)
-    if payload.settings is not None:
-        _guard_api_thread_permissions(
-            payload.id, {"replace": payload.settings.model_dump(exclude_unset = True)}
-        )
     try:
         with chat_revision_probe(payload.id) as probe:
-            saved = upsert_chat_thread(payload.model_dump())
+            saved = upsert_chat_thread(
+                payload.model_dump(), check_settings = _api_check(_check_api_thread_settings)
+            )
         _set_revision_header(response, probe)
         return thread_from_row(saved)
     except ChatThreadDeletedError as exc:
@@ -1095,7 +1091,7 @@ def patch_thread(
         raise _missing_project_error(patch["projectId"])
     settings_write = _settings_write_from_patch(patch)
     if settings_write is not None:
-        _guard_api_thread_permissions(thread_id, settings_write)
+        settings_write["check_settings"] = _api_check(_check_api_thread_settings)
     try:
         with chat_revision_probe(thread_id) as probe:
             thread = update_chat_thread(
@@ -2784,17 +2780,16 @@ def compare_and_set_settings(
         parsed = ConditionalChatSettingsPayload.model_validate(payload)
     except ValidationError as exc:
         raise HTTPException(status_code = 400, detail = safe_validation_errors(exc.errors())) from exc
-    patch = parsed.patch.model_dump(exclude_unset = True)
-    _guard_api_chat_settings(patch)
     try:
         settings, applied = upsert_chat_settings_merge_if_current(
             parsed.expected.model_dump(exclude_unset = True),
-            patch,
+            parsed.patch.model_dump(exclude_unset = True),
             parsed.expectedAbsent,
             parsed.expectedAbsentPaths,
             operation_id = parsed.operationId,
             unpinned_chat_ids = parsed.unpinnedChatIds,
             cancelled_operation_ids = parsed.cancelledOperationIds,
+            check_settings = _api_check(_check_api_chat_settings),
         )
         return ConditionalChatSettingsResponse(settings = settings, applied = applied)
     except CorruptSettingsError as exc:
@@ -2814,11 +2809,14 @@ def put_settings(payload: dict[str, Any], current_subject: str = Depends(get_cur
     except ValidationError as exc:
         # Raw errors echo input; a NaN would make the 400 handler 500.
         raise HTTPException(status_code = 400, detail = safe_validation_errors(exc.errors())) from exc
-    updates = parsed.model_dump(exclude_unset = True)
-    _guard_api_chat_settings(updates)
     # Atomic read + deep-merge + write in one BEGIN IMMEDIATE so concurrent updates don't clobber.
     try:
-        return ChatSettingsResponse(settings = upsert_chat_settings_merge(updates))
+        return ChatSettingsResponse(
+            settings = upsert_chat_settings_merge(
+                parsed.model_dump(exclude_unset = True),
+                check_settings = _api_check(_check_api_chat_settings),
+            )
+        )
     except CorruptSettingsError as exc:
         raise log_and_http_error(
             exc,
