@@ -75,10 +75,10 @@ def _mode(flags):
     return flags[flags.index(_FLAG) + 1] if _FLAG in flags else None
 
 
-@pytest.mark.parametrize("backend_kind", ["cuda", "rocm", "vulkan"])
+@pytest.mark.parametrize("backend_kind", ["cuda", "rocm", "vulkan", "metal"])
 def test_muse_samples_its_drafts(monkeypatch, tmp_path, backend_kind):
     flags = _launch(monkeypatch, tmp_path, backend_kind = backend_kind)
-    wanted = "draft-dflash" if backend_kind == "vulkan" else "ngram-mod,draft-dflash"
+    wanted = "ngram-mod,draft-dflash" if backend_kind in ("cuda", "rocm") else "draft-dflash"
     assert chain._spec_type(flags) == wanted
     assert _mode(flags) == "probabilistic"
     assert flags.count(_FLAG) == 1

@@ -6907,7 +6907,7 @@ def _spec_draft_sampling_flags(
     extra_args: Optional[Sequence[str]],
     env: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
-    """``--spec-draft-sampling probabilistic`` for an MTP launch: at T > 0 the draft is sampled and
+    """``--spec-draft-sampling probabilistic`` for an MTP or DFlash2 launch: at T > 0 the draft is sampled and
     the target verifies it by rejection sampling, so its output distribution is unchanged and more
     drafts are accepted; T = 0 stays greedy inside llama-server. Never overrides a user choice."""
     env = os.environ if env is None else env
@@ -6928,8 +6928,7 @@ def _spec_draft_sampling_flags(
 
 
 _DFLASH_DRAFT_SAMPLING_ENV = "UNSLOTH_DFLASH_DRAFT_SAMPLING"
-# DFlash2 targets that keep more sampled drafts than first choices at their chat temperature.
-# Muse Glimmer 1.5 (RTX 3090, T 1.0, ngram-mod + DFlash2 at 7, 96 pairs): 108.5 -> 121.5 tok/s, +12% (95% range +8.6 to +15.4).
+# DFlash2 targets measured to keep more sampled drafts than first choices at their chat temperature (#25218).
 _DFLASH_SAMPLED_DRAFT_ARCHS = frozenset({"muse-glimmer"})
 
 
