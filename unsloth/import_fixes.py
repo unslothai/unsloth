@@ -4700,6 +4700,33 @@ def fix_transformers_is_torch_fx_available():
     )
 
 
+def fix_torch_jit_script_removed():
+    """Restore ``torch.jit.script`` as a decorator (removed in torch 2.16). transformers < 5.23 and remote modeling code put
+    it on small functions at import, so DeBERTa, GPT-BigCode, VITS and others could not be loaded. The plain function does
+    the same work; scripting a module still raises, as torch does."""
+    try:
+        import torch
+    except Exception:
+        return
+    if hasattr(torch.jit, "script"):
+        return
+
+    def script(
+        obj = None,
+        *args,
+        **kwargs,
+    ):
+        if isinstance(obj, torch.nn.Module):
+            raise AttributeError("module 'torch.jit' has no attribute 'script'")
+        return obj
+
+    script._unsloth_restored = True
+    torch.jit.script = script
+    logger.info(
+        "Unsloth: Restored `torch.jit.script` as a decorator for modeling code that uses it at import."
+    )
+
+
 _no_own_ignore_keys = object()
 
 
