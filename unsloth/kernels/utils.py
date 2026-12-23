@@ -30,6 +30,7 @@ from ..device_type import (
     ALLOW_PREQUANTIZED_MODELS,
 )
 from ..bnb_availability import native_kernels_ready
+from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_stack
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from .indexing import long_indexing
 from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
@@ -844,6 +845,30 @@ class _NF4Plan(list):
         return (_no_plan, ())
 
 
+def _plan_inputs(quant_state):
+    """Tensors a cached plan reads: in-place edits are seen, replaced tensors are not (see _same_inputs)."""
+    state2 = quant_state.state2
+    return (
+        quant_state.absmax,
+        quant_state.code,
+        quant_state.offset,
+        state2,
+        getattr(state2, "absmax", None),
+        getattr(state2, "code", None),
+    )
+
+
+def _same_inputs(inputs, quant_state):
+    absmax, code, offset, state2, absmax2, code2 = inputs
+    return (
+        absmax is quant_state.absmax
+        and code is quant_state.code
+        and offset is quant_state.offset
+        and state2 is quant_state.state2
+        and (absmax2 is None or (absmax2 is state2.absmax and code2 is state2.code))
+    )
+
+
 # Set by unsloth.models.fsdp2_qlora on an FSDP2 all-gathered 4-bit weight.
 _FSDP2_GATHERED = "_unsloth_fsdp2_gathered"
 
@@ -1097,7 +1122,7 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
             if (
                 plan is not None
                 and (plan[0] == W.data_ptr() or _gathered_plan_hit(plan, W))
-                and plan[1] is quant_state.absmax
+                and _same_inputs(plan[1], quant_state)
                 and plan[2] is quant_state.dtype
             ):
                 if _SCRATCH.get(("weight", device.index)) is plan[4]:
@@ -1137,7 +1162,7 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
                     quant_state._unsloth_nf4_plan = _NF4Plan(
                         [
                             W.data_ptr(),
-                            absmax,
+                            _plan_inputs(quant_state),
                             dtype,
                             rerun,
                             _SCRATCH.get(("weight", device.index)),
@@ -1452,7 +1477,7 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
             if (
                 plan is not None
                 and plan[0] == W.data_ptr()
-                and plan[1] is quant_state.absmax
+                and _same_inputs(plan[1], quant_state)
                 and plan[2] is X.dtype
                 and X.data_ptr() & 15 == plan[3]
                 and X.numel() == plan[6]
@@ -1513,7 +1538,7 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
                     quant_state._unsloth_gemv_plan = _NF4Plan(
                         [
                             W.data_ptr(),
-                            absmax,
+                            _plan_inputs(quant_state),
                             X.dtype,
                             X.data_ptr() & 15,
                             int(shape[0]),
@@ -2024,7 +2049,7 @@ def _gemv_rows(
         if (
             plan
             and plan[0] == W.data_ptr()
-            and plan[1] is quant_state.absmax
+            and _same_inputs(plan[1], quant_state)
             and plan[2] is X.dtype
             and X.data_ptr() & 15 == plan[3]
             and X.numel() == M * plan[7]
@@ -2081,7 +2106,7 @@ def _gemv_rows(
             _rows_plans(quant_state)[M] = _NF4Plan(
                 [
                     W.data_ptr(),
-                    quant_state.absmax,
+                    _plan_inputs(quant_state),
                     X.dtype,
                     X.data_ptr() & 15,
                     out.stride(0),
@@ -2148,9 +2173,6 @@ def shim_rows_prepare():
         pass
 
 
-_dispatch_stack = getattr(torch._C, "_len_torch_dispatch_stack", None)
-
-
 def _shim_autocast_mismatch(X):
     """Autocast to another dtype: F.linear would follow it, the rows kernels compute in X's dtype. Dynamo
     folds both queries to constants (torch >= 2.4 takes the device type), so this also holds when compiled."""
@@ -2165,6 +2187,7 @@ _functorch_wrapped = getattr(
 )
 
 
+_jit_tracing = getattr(torch._C, "_is_tracing", None) or torch.jit.is_tracing
 _function_stack = getattr(torch._C, "_len_torch_function_stack", None)
 _function_stack_at = getattr(torch._C, "_get_function_stack_at", None)
 
@@ -2187,10 +2210,11 @@ def _shim_rows_declined(X, W = None):
     grad) wrapper, which is a plain Tensor without storage."""
     return (
         _forward_ad_active()
-        or (_dispatch_stack is not None and _dispatch_stack() != 0)
+        or _dispatch_stack()
         or _function_modes_active()
-        or torch.jit.is_tracing()
+        or _jit_tracing()
         or type(X) is not torch_Tensor
+        or (cpp_is_fake is not None and cpp_is_fake(X))
         or (_functorch_wrapped is not None and _functorch_wrapped(X))
         or (W is not None and _shim_weight_declined(W))
     )
@@ -2206,7 +2230,9 @@ def _shim_weight_declined(W):
         or cls.__torch_dispatch__ is not torch_Tensor.__torch_dispatch__
     ):
         return True
-    return _functorch_wrapped is not None and _functorch_wrapped(W)
+    return (cpp_is_fake is not None and cpp_is_fake(W)) or (
+        _functorch_wrapped is not None and _functorch_wrapped(W)
+    )
 
 
 def _add_bias(out, bias):

@@ -110,6 +110,11 @@ def h3_te_auto_scheme(
         return H3_TE_INT8
 
 
+def h3_te_file_stream_supported(scheme: Optional[str]) -> bool:
+    """Whether ``scheme``'s hosted conditioner can be read from its file one layer at a time."""
+    return h3_te_quant_scheme(scheme) == H3_TE_INT8
+
+
 def h3_te_quant_filename(scheme: Optional[str]) -> Optional[str]:
     """The hosted checkpoint's path inside ``H3_TE_QUANT_REPO`` for ``scheme``, or None."""
     return H3_TE_QUANT_FILES.get(scheme or "")
@@ -471,6 +476,20 @@ def _validate_comfy_quant(blob: Any, name: str) -> None:
         )
 
 
+class H3HostMemoryError(RuntimeError):
+    """An int8 MiniMax-H3 part ran out of system memory: raised instead of None, since the 16-bit fallback needs more."""
+
+
+def h3_host_memory_error(part: str, dense_gb: float, exc: BaseException) -> H3HostMemoryError:
+    from utils.native_path_leases import redact_native_paths
+    return H3HostMemoryError(
+        f"MiniMax-H3 was not loaded: system memory (RAM plus page file) ran out while reading the quantized {part} "
+        f"({redact_native_paths(str(exc)) or type(exc).__name__}). The 16-bit {part} ({dense_gb:.0f} GB) needs even "
+        "more memory, so it was not downloaded. Close other programs or, on Windows, enlarge the page file, then "
+        "load the model again."
+    )
+
+
 def load_h3_quantized_text_encoder(
     base: str,
     scheme: str,
@@ -482,8 +501,10 @@ def load_h3_quantized_text_encoder(
     local_files_only: bool = False,
     cancel_event: Optional[Any] = None,
     logger: Any = None,
+    from_file: bool = False,
 ) -> Optional[Any]:
-    """Loads with local_files_only so a reload after eviction never re-downloads; stays on CPU since enable_auto_cpu_offload owns placement; None on any problem."""
+    """Loads with local_files_only so a reload after eviction never re-downloads; stays on CPU since enable_auto_cpu_offload owns placement; None on any problem.
+    ``from_file``: the layers stay in the file and are read for each prompt (video_minimax_h3_te_file); int8 only."""
     try:
         filename = h3_te_quant_filename(scheme)
         if filename is None:
@@ -495,6 +516,12 @@ def load_h3_quantized_text_encoder(
         from safetensors import safe_open
 
         from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
+
+        from .video_minimax_h3_te_file import (
+            H3TeFileStream,
+            UnmappedSafetensors,
+            h3_te_streamed_from_file,
+        )
 
         # Resolve as the stager did, so a cached legacy copy is read, not 401ed or re-pulled (27 GB).
         source_repo = h3_te_quant_source(scheme)
@@ -543,11 +570,18 @@ def load_h3_quantized_text_encoder(
         encoder.lm_head = torch.nn.Identity()
 
         gguf_weights: set = set()
+        file_names: dict[str, str] = {}
         if filename.endswith(".gguf"):
+            if from_file:
+                raise ValueError(f"the {scheme} conditioner cannot be read layer by layer")
             state_dict, quantized, gguf_weights = _h3_gguf_state(encoder, path, dtype)
         else:
             int8_linear_cls = _int8_convrot_linear_class()
-            with safe_open(path, framework = "pt", device = "cpu") as handle:
+            with (
+                UnmappedSafetensors(path)
+                if from_file
+                else safe_open(path, framework = "pt", device = "cpu")
+            ) as handle:
                 names = set(handle.keys())
                 quantized = {
                     name[: -len(_SCALE_SUFFIX)] for name in names if name.endswith(_SCALE_SUFFIX)
@@ -587,6 +621,9 @@ def load_h3_quantized_text_encoder(
                 for name in names:
                     if name.endswith(_QUANT_SUFFIX):
                         continue
+                    if from_file and h3_te_streamed_from_file(h3_te_remap_key(name)):
+                        file_names[name] = h3_te_remap_key(name)
+                        continue
                     tensor = handle.get_tensor(name)
                     if (
                         not name.endswith(_SCALE_SUFFIX)
@@ -611,13 +648,18 @@ def load_h3_quantized_text_encoder(
                 f"e.g. {', '.join(sorted(dense)[:3])}; it is not the {scheme} checkpoint this "
                 f"path budgets for"
             )
-        # GGUF projections were swapped in whole, so only their weights may be missing.
+        # GGUF projections were swapped in whole, so only their weights may be missing (or stay in the file).
+        absent = gguf_weights | set(file_names.values())
         missing, unexpected = encoder.load_state_dict(state_dict, strict = False, assign = True)
-        if unexpected or set(missing) - gguf_weights:
+        if unexpected or set(missing) - absent:
             raise ValueError(
                 f"the {scheme} checkpoint does not match the conditioner: missing "
-                f"{sorted(set(missing) - gguf_weights)[:3]}, unexpected {sorted(unexpected)[:3]}"
+                f"{sorted(set(missing) - absent)[:3]}, unexpected {sorted(unexpected)[:3]}"
             )
+        if from_file:
+            encoder._unsloth_h3_te_file = H3TeFileStream(
+                encoder, path, file_names, dtype, logger = logger
+            ).install()
         # A dense CPU rebuild is the 51 GB allocation this path avoids, so leftover meta is a refusal.
         stranded = _meta_tensor_names(encoder)
         if stranded:
@@ -643,6 +685,11 @@ def load_h3_quantized_text_encoder(
             isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
         ):
             raise
+        from .diffusion_batched import is_host_memory_error
+
+        if is_host_memory_error(exc):
+            from .video_minimax_h3 import H3_TEXT_ENCODER_BF16_GB
+            raise h3_host_memory_error("text encoder", H3_TEXT_ENCODER_BF16_GB, exc) from exc
         if logger is not None:
             logger.warning(
                 "video.h3_te_quant: hosted %s conditioner unusable (%s); "
@@ -1014,6 +1061,13 @@ def _host_rows_forward(self: Any, input: Any) -> Any:
         self.sparse,
     )
     return rows.to(self.__dict__[_HOST_ROWS_ATTR])
+
+
+def release_host_rows(target: Any) -> None:
+    """Undo ``keep_h3_embedding_on_host``: the lookup runs wherever the table is moved next."""
+    for sub in target.modules():
+        if sub.__dict__.pop(_HOST_ROWS_ATTR, None) is not None:
+            sub.__dict__.pop("forward", None)
 
 
 def _host_rows_table(target: Any) -> Any:

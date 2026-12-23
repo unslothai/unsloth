@@ -46,6 +46,7 @@ import {
 import { DROP_CUE_CLASS } from "@/features/chat/hooks/use-sidebar-drag";
 import {} from "@/features/chat/model-catalog";
 import { providerLogoPath } from "@/features/chat/provider-logo-path";
+import { ensureServedModelControls } from "@/features/chat/served-model-catalog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
 import {
@@ -951,6 +952,15 @@ function hasRowMark(row?: RowMarkRow): boolean {
   return row?.kind === "external"
     ? Boolean(row.providerType)
     : rowMaker(row) !== null || rowMarkName(row) !== undefined;
+}
+
+export function LoadedModelMark({
+  modelId,
+  label,
+  fallback,
+}: { modelId: string; label: string; fallback: ReactNode }) {
+  const row: RowMarkRow = { kind: "loaded", id: modelId, label };
+  return hasRowMark(row) ? <RowMark row={row} /> : fallback;
 }
 
 export function RecordedModelMark({
@@ -1997,6 +2007,7 @@ export function ComposerModelPicker({
       setLocalOpen(next);
     }
   };
+  useEffect(() => ensureServedModelControls(checkpoint), [checkpoint, open]);
   const [configTarget, setConfigTarget] = useState<ModelPickTarget | null>(
     null,
   );
@@ -5925,6 +5936,7 @@ export function ComposerModelPicker({
               setConnectedSettings(null);
             }
           }}
+          providerId={parsed?.providerId}
           modelId={parsed?.modelId ?? row.label}
           displayName={row.label}
           providerName={row.providerName ?? provider?.name ?? ""}

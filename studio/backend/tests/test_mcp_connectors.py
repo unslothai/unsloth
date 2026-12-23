@@ -2971,6 +2971,32 @@ def test_local_provider_matches_previously_saved_endpoint(studio, tmp_path, monk
     assert next(item for item in cards if item["name"] == "work")["replacement"]
 
 
+def test_local_one_string_command_saved_whole_is_not_offered_again(studio, tmp_path, monkeypatch):
+    from core.inference import mcp_local_configs
+
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+    command = "npx @playwright/mcp@latest"
+    path = tmp_path / ".cursor/mcp.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"mcpServers": {"playwright": {"command": command}}}))
+
+    def scan():
+        cards = routes.list_local_mcp_servers(current_subject = "u")
+        return [card for card in cards if card["source"] == "cursor"]
+
+    [card] = scan()
+    url = mcp_client.join_stdio_command([command])
+    mcp_servers_db.create_server(id = "p", display_name = "playwright", url = url)
+    assert not scan()
+    payload = routes.McpLocalImportRequest(
+        source = "cursor", names = ["playwright"], revision = card["revision"]
+    )
+    result = asyncio.run(routes.import_local_mcp_servers(payload, current_subject = "u"))
+    assert result.skipped == ["playwright"] and not result.created
+    assert len(mcp_servers_db.list_servers()) == 1
+
+
 def test_resource_only_server_counts_its_reader_as_a_chat_tool(studio):
     server_id = _create("https://server.example/mcp")
     catalog = mcp_client.McpToolList()

@@ -240,6 +240,27 @@ def test_streamed_decode_that_breaks_fails_on_the_oom(monkeypatch):
         vae._decode(_z())
 
 
+def test_a_stop_during_the_streamed_decode_is_not_reported_as_out_of_memory(monkeypatch):
+    from core.inference.stop_pacing import StopRequested
+
+    monkeypatch.setattr(O, "_apply_vae_offload", lambda vae, device: None)
+    monkeypatch.setattr(O, "_undo_vae_offload", lambda vae, device: None)
+    vae, pipe = _setup(cap = 1, untiled_need = 10**9, tiled_need = 10**9, tiled = True)
+    real = L.find(vae, "_decode", O._RETRY_LAYER).inner
+
+    def inner(z, *a, **k):
+        holder = vae.__dict__.get(O._SESSION_ATTR)
+        if holder is not None and holder["session"] is not None and holder["session"].vae_offloaded:
+            raise StopRequested("stopped")
+        return real(z, *a, **k)
+
+    O.uninstall(vae)
+    vae._decode = inner
+    O.install(vae)
+    with pytest.raises(StopRequested):
+        vae._decode(_z())
+
+
 def test_every_step_fails_raises_and_restores(monkeypatch):
     monkeypatch.setattr(O.DecodeSession, "offload_vae", lambda self: False)
     vae, pipe = _setup(cap = 1, untiled_need = 10**9, tiled_need = 10**9)
@@ -2720,3 +2741,120 @@ def test_release_resident_groups_device_filter(monkeypatch):
         g._unsloth_resident = True
     M.release_resident_groups(pipe, 1 << 30)
     assert len(released) == 2
+
+
+class _BatchVae(_VaeLike):
+    bare = False
+
+    def _free(self):
+        return self.budget.cap - self.budget.resident([*self.pipe_modules, self])
+
+    def _decode(
+        self,
+        z,
+        temb = None,
+        return_dict = True,
+    ):
+        self.seen.append(z.shape[0])
+        assert temb is None or temb.shape[0] == z.shape[0]
+        if self.untiled_need * z.shape[0] > self._free():
+            raise _FakeOOM()
+        out = z.repeat_interleave(8, -1).repeat_interleave(8, -2)
+        if temb is not None:
+            out = out + temb.view(-1, 1, 1, 1)
+        if self.bare:
+            return out
+        return types.SimpleNamespace(sample = out) if return_dict else (out,)
+
+
+def _batch_setup(
+    monkeypatch,
+    need = 1000,
+    cap = 8192 + 4096 + 1500,
+):
+    from core.inference import diffusion_vae_tiling as T
+
+    monkeypatch.setattr(T, "_free_mib", lambda vae, z, cached = True: (vae._free(), 1.0))
+    transformer = _on_card(8192)
+    vae = _BatchVae(_Budget(cap), [transformer], need, need)
+    vae.to(_CARD)
+    pipe = _Pipe(transformer = transformer, vae = vae)
+    assert O.install(vae, pipe = pipe)
+    return vae, pipe
+
+
+def _seen(
+    vae,
+    batch,
+    side = 8,
+):
+    vae.seen.clear()
+    vae._decode(torch.ones(batch, 4, side, side))
+    return list(vae.seen)
+
+
+@pytest.mark.parametrize("kind", ["output", "tuple", "tensor", "temb"])
+def test_a_batch_that_runs_out_of_memory_is_decoded_one_image_at_a_time(monkeypatch, kind):
+    vae, pipe = _batch_setup(monkeypatch)
+    vae.bare = kind == "tensor"
+    moved = []
+    monkeypatch.setattr(O, "_to_host", moved.append)
+    z = torch.arange(4 * 4 * 8 * 8.0).reshape(4, 4, 8, 8)
+    want = z.repeat_interleave(8, -1).repeat_interleave(8, -2)
+    temb = torch.arange(4.0) if kind == "temb" else None
+    out = vae._decode(z, temb, return_dict = kind != "tuple")
+    out = {"tuple": lambda: out[0], "tensor": lambda: out}.get(kind, lambda: out.sample)()
+    assert torch.equal(out, want if temb is None else want + temb.view(-1, 1, 1, 1))
+    assert vae.seen == [4, 1, 1, 1, 1] and moved == []
+    assert vae._unsloth_vae_oom_stats["recovered_by"] == "one_by_one"
+
+
+def test_a_batch_shape_that_ran_out_once_is_not_tried_whole_again(monkeypatch):
+    vae, _pipe = _batch_setup(monkeypatch)
+    assert _seen(vae, 4) == [4, 1, 1, 1, 1]
+    assert _seen(vae, 4) == [1, 1, 1, 1]
+    assert _seen(vae, 1) == [1] and _seen(vae, 4) == [1, 1, 1, 1]
+    # one image no longer fits: the whole ladder is there again
+    vae.untiled_need = 2000
+    vae.budget.cap = 4096 + 8000
+    assert _seen(vae, 4) == [1, 4, 1, 4]
+    assert vae._unsloth_vae_oom_stats["recovered_by"] == "freed"
+
+
+@pytest.mark.parametrize("change", ["memory", "resolution", "pipeline", "unreadable"])
+def test_the_remembered_batch_shape_is_dropped(monkeypatch, change):
+    vae, _pipe = _batch_setup(monkeypatch)
+    _seen(vae, 4)
+    if change == "memory":
+        vae.budget.cap += O.BATCH_RETRY_MIB
+        assert _seen(vae, 4) == [1, 1, 1, 1]
+        vae.budget.cap += 4000
+        assert _seen(vae, 4) == [4] and _seen(vae, 4) == [4]
+        return
+    if change == "resolution":
+        _seen(vae, 1, side = 16)
+    elif change == "pipeline":
+        other = _Pipe(transformer = _pipe.components["transformer"], vae = vae)
+        assert O.install(vae, pipe = other)
+    else:
+        from core.inference import diffusion_vae_tiling as T
+        monkeypatch.setattr(T, "_free_mib", lambda *a, **k: None)
+    assert _seen(vae, 4) == [4, 1, 1, 1, 1]
+
+
+def test_joining_the_images_out_of_memory_still_frees_the_card(monkeypatch):
+    vae, _pipe = _batch_setup(monkeypatch, need = 2000, cap = 8192 + 4096 + 2500)
+
+    def full(parts):
+        raise _FakeOOM()
+
+    monkeypatch.setattr(O, "_join_rows", full)
+    assert _seen(vae, 4) == [4, 1, 1, 1, 1, 4]
+    assert vae._unsloth_vae_oom_stats["recovered_by"] == "freed"
+
+
+def test_one_image_that_does_not_fit_still_frees_the_card(monkeypatch):
+    vae, pipe = _batch_setup(monkeypatch, need = 2000, cap = 4096 + 8000)
+    assert _seen(vae, 4) == [4, 1, 4]
+    assert vae._unsloth_vae_oom_stats["recovered_by"] == "freed"
+    assert _devices(pipe)["transformer"] == _CARD

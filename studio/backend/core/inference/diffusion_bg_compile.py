@@ -24,6 +24,8 @@ from .diffusion_compiling import install as install_thread_compiling
 
 _ENV = "UNSLOTH_DIFFUSION_BG_COMPILE"
 OFFLOADED_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_OFFLOADED"
+# ``0`` compiles a Radeon denoiser inside the third image again, its compile check included.
+ROCM_ENV = "UNSLOTH_DIFFUSION_ROCM_BG_COMPILE"
 YIELD_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_YIELD"
 # Seconds of compile a render lets run before it pauses it; unset = this load's fastest eager render.
 SLICE_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_SLICE_S"
@@ -68,6 +70,11 @@ def offloaded_enabled() -> bool:
 def yield_enabled() -> bool:
     raw = (os.environ.get(YIELD_ENV) or "").strip().lower()
     return raw not in ("0", "false", "no", "off")
+
+
+def rocm_enabled() -> bool:
+    raw = (os.environ.get(ROCM_ENV) or "").strip().lower()
+    return enabled() and raw not in ("0", "false", "no", "off")
 
 
 WARM_POOL_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_WARM_POOL"
@@ -295,6 +302,26 @@ def idle_grace_seconds() -> float:
     if value != value:  # NaN
         value = _IDLE_GRACE_S
     return max(0.0, min(_IDLE_GRACE_MAX_S, value))
+
+
+STARVED_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_STARVED_S"
+# Limit ~ compile seconds / saved share of a render: denoiser 8-16 s (4-7 s warm) for 21-26%, SDXL per block 74-136 s.
+_STARVED_S = 40.0
+_STARVED_WARM_S = 25.0
+_STARVED_BLOCKS_S = 1000.0
+
+
+def starved_limit_seconds(per_block: bool = False, warm: bool = False) -> float:
+    raw = (os.environ.get(STARVED_ENV) or "").strip()
+    try:
+        value = float(raw) if raw else None
+    except ValueError:
+        value = None
+    if value is None or value != value:
+        if per_block:
+            return _STARVED_BLOCKS_S
+        return _STARVED_WARM_S if warm else _STARVED_S
+    return value if value > 0 else float("inf")
 
 
 # Mid-trace freeze via sys.monitoring PY_START (3.12+): park only the compile thread, only inside torch's compile,
@@ -1299,8 +1326,14 @@ class BackgroundCompile:
         self._owe_graph = False
         # Idle-only: a pause stops the compile at once; it resumes idle_grace_seconds() after the last render.
         self.idle = idle_only_enabled()
+        # A render that meets this compile waits for its end instead of pausing it (``arm(waits=True)``).
+        self.waits = False
         self._idle_grace_s = idle_grace_seconds()
         self._release_at = 0.0
+        self.held_s = 0.0
+        self._held_from: Optional[float] = None
+        # A render starting later than this left the compile idle time: not back to back.
+        self._gap_at = float("inf")
         self._tid: Optional[int] = None
         self._freeze_ok = False
         self._frozen = False
@@ -1385,6 +1418,9 @@ class BackgroundCompile:
                 self._freezes_at_pause = self.freezes
                 self._refusals = {}
                 self._pause_t0 = t0
+                if t0 >= self._gap_at:
+                    self.held_s = 0.0
+                self._held_from = t0 if self._parked else None
                 self._stopped_after = None
                 if self._freeze_ok and not self._parked:
                     _FREEZE_TARGET[0] = self
@@ -1415,8 +1451,9 @@ class BackgroundCompile:
             if not self._pause_depth:
                 self._release_epoch += 1
                 if self.idle:
+                    self._count_held(time.perf_counter())
                     self._frame_memo = {}
-                    self._release_at = time.perf_counter() + self._idle_grace_s
+                    self._release_at = self._gap_at = time.perf_counter() + self._idle_grace_s
                     if (
                         self._freeze_ok
                         and self.freezes == self._freezes_at_pause
@@ -1446,6 +1483,29 @@ class BackgroundCompile:
                     # the next pause() waits for a fresh park, after the block graph this release owes
                     self._parked = False
             self._cv.notify_all()
+
+    def starved(self, warm: bool = False) -> bool:
+        if not self.idle or self.held_s < starved_limit_seconds(self.yields(), warm):
+            return False
+        # Under a held pause or stance the compile cannot run: waiting for it could hang.
+        return (
+            time.perf_counter() < self._gap_at and not self._pause_depth and not _stance_mark()[1]
+        )
+
+    def finish(self, cancel: Any = None) -> float:
+        with self._cv:
+            if not self._pause_depth:
+                self._release_at = 0.0
+            self._cv.notify_all()
+        waited = self.wait(cancel)
+        # A cancelled wait is no idle time: the next back-to-back render waits for the rest.
+        self._gap_at = time.perf_counter() + self._idle_grace_s
+        return waited
+
+    def _count_held(self, now: float) -> None:
+        if self._held_from is not None:
+            self.held_s += now - self._held_from
+            self._held_from = None
 
     def _log_unfrozen(self) -> None:
         if self.logger is None:
@@ -1528,6 +1588,8 @@ class BackgroundCompile:
                 _FROZEN_JOB[0] = self
                 self._disarm_freeze()
             self._parked = True
+            if self._pause_depth and self._held_from is None:
+                self._held_from = now
             if self._pause_depth and self._stopped_after is None:
                 self._stopped_after = now - self._pause_t0
                 self._stopped_how = "frozen" if frozen else "block boundary"
@@ -1549,6 +1611,7 @@ class BackgroundCompile:
                 if not frozen:
                     self._thaw = False
                 end = time.perf_counter()
+                self._count_held(end)  # a thaw or close under a held pause
                 self.paused_s += end - now
                 self._last_yield = end
 
@@ -1919,6 +1982,7 @@ class BackgroundCompile:
             "paused_s": round(self.paused_s, 2),
             "float_seeds": self.float_seeds,
             "idle_only": self.idle,
+            "held_s": round(self.held_s, 3),
             "freezes": self.freezes,
             "thaws": self.thaws,
             "pause_wait_s": round(self.pause_wait_s, 3),
@@ -1941,14 +2005,15 @@ def select_module(
     """The one dense default-tier CUDA denoiser whose compile may move off the render, or None.
 
     Not torchao (~30x slower eager), GGUF (compiles only its dequant), a step cache (toggles graphs per step) or
-    max-autotune (an explicit request to pay the compile). An offloaded denoiser only with ``offloaded_enabled``."""
+    max-autotune (an explicit request to pay the compile). An offloaded denoiser only with ``offloaded_enabled``, on
+    ROCm never."""
     if not enabled():
         return None
     if "compiled" not in tuple(speed_optims or ()) or not default_tier:
         return None
     if quantized or gguf or step_cache or (denoiser_hooked and not offloaded_enabled()):
         return None
-    if device != "cuda" or backend == "rocm":
+    if device != "cuda" or (backend == "rocm" and (denoiser_hooked or not rocm_enabled())):
         return None
     try:
         from .diffusion_cuda_graph import _denoiser_modules
@@ -1968,11 +2033,15 @@ def arm(
     *,
     logger: Any = None,
     seed_dir: Any = None,
+    waits: bool = False,
 ) -> Optional[BackgroundCompile]:
-    """A recording ``BackgroundCompile`` on ``module``, or None (disabled / no hook)."""
+    """A recording ``BackgroundCompile`` on ``module``, or None (disabled / no hook). ``waits``: a render waits for the
+    whole compile, so the two never run at the same time and back-to-back renders cannot starve it."""
     if module is None or not enabled():
         return None
     bg = BackgroundCompile(module, logger = logger, seed_dir = seed_dir)
+    if waits:
+        bg.waits, bg.idle = True, False
     if not bg.install():
         return None
     return bg

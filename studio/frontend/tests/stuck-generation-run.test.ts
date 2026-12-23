@@ -502,6 +502,17 @@ test("a legacy fallback releases the durable claim at once", () => {
   );
 });
 
+test("a stalled reply is reported to the prompt queue, which nothing else would pause", () => {
+  assert.match(
+    readText("../src/features/chat/api/chat-adapter.ts"),
+    /generationStalled = true;[^}]*notifyPromptQueueRunFailed\(/,
+  );
+  assert.match(
+    readText("../src/features/chat/runtime-provider.tsx"),
+    /if \(followStalled\) notifyPromptQueueRunFailed\(threadId\);/,
+  );
+});
+
 test("the initial durable stream marks itself interrupted when it stalls", () => {
   // The adapter's own follower also gives up; without the marker the next reload re-follows.
   const adapter = readText("../src/features/chat/api/chat-adapter.ts");
@@ -783,10 +794,14 @@ test("a frozen stamp does not rearm across SSE reconnects", async () => {
       }
     })();
     const timedOut = Symbol("timed out");
+    let limit: ReturnType<typeof setTimeout> | undefined;
     const outcome = await Promise.race([
       follow.then(() => "settled"),
-      new Promise((r) => setTimeout(() => r(timedOut), 20_000)),
+      new Promise((r) => {
+        limit = setTimeout(() => r(timedOut), 20_000);
+      }),
     ]);
+    clearTimeout(limit);
     assert.notEqual(outcome, timedOut, "reconnects kept the follower alive indefinitely");
     assert.equal(stalled, true, "a frozen stamp must not rearm on reconnect");
     assert.ok(connections > 1, `expected several reconnects, saw ${connections}`);

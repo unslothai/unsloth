@@ -210,7 +210,8 @@ def decode_clip(
     import numpy as np
     from PIL import Image
 
-    from core.inference.video_color import tagged_rgb_kwargs
+    from core.inference.video_color import sdr_image, tagged_rgb_kwargs
+    from core.inference.video_frames import square_pixels
 
     target_samples = h3_audio_sample_count(num_frames)
     with av.open(str(path)) as container:
@@ -241,9 +242,10 @@ def decode_clip(
             if int(next_target * source_fps / H3_FPS) > source_index:
                 continue
             image = frame.to_image(**tagged_rgb_kwargs(frame)).convert("RGB")
+            image = square_pixels(image, stream)
             # Before the crop: the canvas is in display orientation.
             image = apply_display_rotation(image, display_rotation_degrees(frame, stream), Image)
-            image = _cover_resize(image, width, height, Image)
+            image = sdr_image(_cover_resize(image, width, height, Image), stream)
             while (
                 int(next_target * source_fps / H3_FPS) <= source_index and len(frames) < num_frames
             ):
@@ -299,6 +301,9 @@ def display_rotation_degrees(frame: Any, stream: Any) -> int:
     except Exception:  # noqa: BLE001 -- a degenerate matrix means "no rotation", not a failure
         return 0
     theta = int(-round(degrees)) % 360
+    # A left-right mirror alone also reads as 180 here; turning it would show the clip upside down.
+    if theta == 180 and matrix[4] > 0:
+        return 0
     # Only the four square turns; anything else cannot be applied without resampling, and no camera writes one.
     return theta if theta in (90, 180, 270) else 0
 
