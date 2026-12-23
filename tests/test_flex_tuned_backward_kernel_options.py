@@ -196,6 +196,7 @@ def test_tuned_backward_compiles_for_small_blocks_and_partial_caller_tiles(monke
         for _ in range(3)
     )
     extra = {"kernel_options": {"bwd_BLOCK_M1": 64}} if case == "caller_m1_64" else {}
+    # Fails without our options too: 16-wide blocks on torch 2.10, default tiles on ~100 KB shared memory (sm86 / sm89).
     try:
         flex(q, k, v, block_mask = mask, **extra).float().sum().backward()
     except Exception as error:
