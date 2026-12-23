@@ -1217,3 +1217,60 @@ def test_a_note_replacing_a_file_too_large_to_store_is_kept_where_the_chat_moved
 
     assert _rewind(history, ["u1"]).conflicts == ["b.md"]
     assert (workdir / "b.md").read_text(encoding = "utf-8") == "by hand\n"
+
+
+def test_two_spellings_of_one_file_are_not_both_put_back(chat):
+    workdir, history = chat
+    old, new = workdir / "Readme.md", workdir / "README.md"
+    file_history.set_turn("chat-1", "u1")
+    _edit("Readme.md", "", "one\n")
+    old.write_text("note A\n", encoding = "utf-8")
+    code = "import os, shutil; shutil.copy('Readme.md', 'copy.md'); os.rename('Readme.md', 'README.md')"
+    execute_tool("python", {"code": code}, session_id = "s")
+    new.write_text("note B\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _edit("README.md", "note B", "two")
+
+    _rewind(history, ["u1", "u2"])
+    assert not (old.exists() and new.exists())
+    left = [p.read_text(encoding = "utf-8") for p in workdir.glob("*.md")]
+    assert "note A\n" in left
+
+
+def test_a_long_chain_of_moved_text_is_left_alone_quickly(chat, monkeypatch):
+    workdir, history = chat
+    names = [f"f{i:02}.md" for i in range(40)]
+    for name in names:
+        (workdir / name).write_text(f"text of {name}\n", encoding = "utf-8")
+    code = (
+        "import os; n = sorted(f for f in os.listdir('.') if f.endswith('.md'));"
+        "t = [open(f).read() for f in n]; [open(f, 'w').write(x) for f, x in zip(n, t[-1:] + t)]"
+    )
+    file_history.set_turn("chat-1", "u1")
+    _edit("other.md", "", "x\n")
+    (workdir / "other.md").unlink()
+    execute_tool("python", {"code": code}, session_id = "s")
+    (workdir / names[0]).write_text("by hand\n", encoding = "utf-8")
+    before = {name: (workdir / name).read_text(encoding = "utf-8") for name in names}
+    reads, get_blob = [], history._get_blob
+    monkeypatch.setattr(
+        history, "_get_blob", lambda digest: reads.append(digest) or get_blob(digest)
+    )
+
+    assert _rewind(history, ["u1"]).conflicts == names
+    assert {name: (workdir / name).read_text(encoding = "utf-8") for name in names} == before
+    assert len(reads) < 40 * len(names)
+
+
+def test_a_file_is_not_put_back_over_another_spelling_the_user_made(chat):
+    workdir, history = chat
+    (workdir / "notes.md").write_text("original\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("other.md", "", "x\n")
+    execute_tool("python", {"code": "import os; os.remove('notes.md')"}, session_id = "s")
+    (workdir / "Notes.md").write_text("by hand\n", encoding = "utf-8")
+
+    report = _rewind(history, ["u1"])
+    assert report.conflicts == ["notes.md"] and report.deleted == ["other.md"]
+    assert [p.name for p in workdir.glob("*.md")] == ["Notes.md"]
+    assert (workdir / "Notes.md").read_text(encoding = "utf-8") == "by hand\n"

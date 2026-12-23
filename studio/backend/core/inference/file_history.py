@@ -38,6 +38,8 @@ CALL_BUDGET_BYTES = 256 << 20
 CHAT_CAP_CHECKPOINTS = 500
 GLOBAL_CAP_BYTES = 2 << 30
 GC_AFTER_BYTES = 128 << 20
+# Each pass reads every file again; a longer chain of moved text leaves all of them alone.
+MAX_PLAN_PASSES = 10
 # Studio's own trees inside a chat folder: content addressed copies, the scratch dir, spilled output.
 _SKIP_PREFIXES = (".unsloth_attachments/", "unsloth-tmp/", ".unsloth_tool_output/")
 
@@ -571,7 +573,7 @@ class FileHistory:
             state = dict(self._load_state(workdir))
             theirs = self._others_edits(chat_id, workdir, first)
         now = {rel: self._version_now(state, rel) for rel in target}
-        goal = target if force else self._plan(target, theirs, now, last_after)
+        goal = target if force else self._plan(target, theirs, now, last_after, state)
         back = {rel for rel in target if goal[rel] not in (target[rel], now[rel])}
         swapped = any(str(up) in target for rel in target for up in PurePosixPath(rel).parents)
         if back and swapped:
@@ -654,7 +656,7 @@ class FileHistory:
             left[rel] = after
         return theirs
 
-    def _plan(self, target, theirs, now, last_after) -> dict:
+    def _plan(self, target, theirs, now, last_after, state) -> dict:
         """rel -> version to leave there. No file loses the last copy of a line this chat did not write."""
         goal = {
             rel: version
@@ -685,20 +687,28 @@ class FileHistory:
             can_go_back = known and last[0] == "blob" and now[rel] == last_after.get(rel)
             goal[rel] = last if can_go_back and not still_there else now[rel]
         spellings: dict = {}
-        for rel in goal:
+        for rel in goal.keys() | state.keys():
             spellings.setdefault(rel.casefold(), []).append(rel)
 
-        def same_file_kept(rel):
-            # Two spellings can be one file (macOS, Windows): writing one would replace the kept other.
+        def shares_a_file(rel):
+            # Two spellings can be one file (macOS, Windows), unless both are there now.
             return goal[rel][0] == "blob" and any(
-                now[other][0] != "absent" and goal[other][:2] == now[other]
+                (other not in goal or goal[other][0] != "absent")
+                and not (rel in state and other in state)
                 for other in spellings[rel.casefold()]
                 if other != rel
             )
 
+        for rel in sorted(goal):
+            if goal[rel][:2] != now[rel] and shares_a_file(rel):
+                goal[rel] = now[rel]
         displaced = {rel for rel in target if goal[rel] != target[rel]}
         # Keeping a file can leave its original text nowhere else, so repeat until nothing changes.
+        passes = 0
         while displaced and any(goal[rel][:2] != now[rel] for rel in goal):
+            passes += 1
+            if passes > MAX_PLAN_PASSES:
+                return now
             for rel in displaced:
                 others.update(self._line_counts(target[rel]) or ())
             displaced = set()
@@ -712,9 +722,7 @@ class FileHistory:
                 if goal[rel][:2] == now[rel]:
                     continue
                 held = self._line_counts(now[rel]) or Counter()
-                if same_file_kept(rel) or any(
-                    line in others and line not in after for line in held
-                ):
+                if shares_a_file(rel) or any(line in others and line not in after for line in held):
                     goal[rel] = now[rel]
                     displaced.add(rel)
                     after.update(held)
