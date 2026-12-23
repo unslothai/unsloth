@@ -799,6 +799,43 @@ def test_video_fill_leaves_every_mac_its_reserve(monkeypatch, total, base, layer
     assert not mac.kept() or mac.free() / dc._GIB >= max(8, total / 4)
 
 
+@pytest.mark.parametrize("partial", [True, False], ids = ["video", "image"])
+def test_a_fill_beside_chat_models_does_not_start_subprocesses_per_layer(monkeypatch, partial):
+    # Models kept loaded together: the reading beside chat runs sysctl and ioreg, about 50 ms, before each layer.
+    from core.inference import gpu_residency
+
+    mac = _Mac(monkeypatch, 128, base = 40, layers = 30)
+    clock, reads = [100.0], []
+    monkeypatch.setattr(dc.time, "monotonic", lambda: clock[0])
+
+    def shared():
+        reads.append(1)
+        clock[0] += 0.05
+        return mac.free()
+
+    monkeypatch.setattr(gpu_residency, "shared_metal_headroom_bytes", shared)
+    assert dc.install(mac.net, device = "mps", partial = partial) == 30
+    mac.step()
+    assert mac.kept() == pytest.approx(30, abs = 1e-3) and len(reads) == 1
+    clock[0] += 2
+    dc.invalidate(mac.net)
+    mac.step()
+    assert len(reads) == 2
+
+
+def test_a_fill_beside_chat_models_still_stops_at_their_headroom(monkeypatch):
+    # Metal has less room beside the chat model than RAM: 50 GiB against 88, with 32 kept free.
+    from core.inference import gpu_residency
+
+    mac = _Mac(monkeypatch, 128, base = 40, layers = 30)
+    monkeypatch.setattr(dc.time, "monotonic", lambda: 100.0)
+    reading = [int(50 * dc._GIB)]
+    monkeypatch.setattr(gpu_residency, "shared_metal_headroom_bytes", lambda: reading[0])
+    dc.install(mac.net, device = "mps", partial = True)
+    mac.step()
+    assert mac.kept() == pytest.approx(12, abs = 1e-3)  # 50 - 12 * 1.4 = 33.2; a 13th leaves 31.8
+
+
 def test_video_kept_weights_go_when_free_memory_falls_mid_clip(monkeypatch):
     # A two-stage clip fills at the small first stage; the second stage, or another app, then needs the memory.
     mac = _Mac(monkeypatch, 64, base = 30, layers = 16)

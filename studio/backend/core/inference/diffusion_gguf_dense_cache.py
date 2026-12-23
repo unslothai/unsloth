@@ -172,16 +172,44 @@ def free_bytes(device: Any = None, *, shared: bool = True) -> Optional[int]:
                 readings.append(budget - int(mps.driver_allocated_memory()))
     except Exception:  # noqa: BLE001
         pass
-    if not shared:
-        return min(readings) if readings else None
+    if shared:
+        beside_chat = _chat_headroom_bytes()
+        if beside_chat is not None:
+            readings.append(beside_chat)
+    return min(readings) if readings else None
+
+
+def _chat_headroom_bytes() -> Optional[int]:
+    """Metal memory left beside chat models kept loaded; None when none may be. Starts two subprocesses."""
     try:
         from core.inference.gpu_residency import shared_metal_headroom_bytes
         shared = shared_metal_headroom_bytes()
-        if shared is not None:
-            readings.append(int(shared))
+        return None if shared is None else int(shared)
     except Exception:  # noqa: BLE001
-        pass
-    return min(readings) if readings else None
+        return None
+
+
+class _FillReader:
+    """``free_bytes`` for a fill, which asks before every layer. The reading beside chat models costs about 50 ms (a
+    minute over LTX-2.5's 1344 layers), so it is taken once a second and lowered in between by what free memory lost."""
+
+    def __init__(self, device: Any) -> None:
+        self.device = device
+        self.shared: Optional[int] = None
+        self.free_then = 0
+        self.next_read = 0.0
+
+    def __call__(self) -> Optional[int]:
+        free = free_bytes(self.device, shared = False)
+        if free is None or _device_kind(self.device) in ("cuda", "xpu"):
+            return free
+        now = time.monotonic()
+        if now >= self.next_read:
+            self.shared, self.free_then = _chat_headroom_bytes(), free
+            self.next_read = time.monotonic() + _GUARD_INTERVAL_S
+        if self.shared is None:
+            return free
+        return min(free, self.shared - max(0, self.free_then - free))
 
 
 def reserve_bytes(total: Optional[int] = None) -> int:
@@ -662,7 +690,7 @@ def install(
     state = _State(
         guard = guard,
         cap = _cap_bytes(),
-        free = free or (lambda: free_bytes(device)),
+        free = free or _FillReader(device),
         reserve = reserve_bytes(total) if reserve is None else int(reserve),
         multiplier = multiplier,
         # auto prices the whole fill at the first forward (the pipeline is placed by then); partial: per layer only
