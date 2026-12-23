@@ -63175,7 +63175,7 @@ class LlamaCppBackend:
             except Exception as exc:
                 logger.warning("Could not preflight the rolling context window: %s", exc)
 
-        def _closing_budget(sent):
+        def _closing_budget(sent, auto_resume = True):
             return self._window_thinking_budget(
                 sent["messages"],
                 None,
@@ -63194,6 +63194,7 @@ class LlamaCppBackend:
                         else _retry_can_reset
                     )
                 ),
+                auto_resume = auto_resume,
             )
 
         _reopens_thoughts = self._reopens_thoughts(context_overflow)
@@ -63717,7 +63718,7 @@ class LlamaCppBackend:
             if left is not None:
                 sent["max_tokens"] = max(1, left - notes)
             if not said and cuts[0] >= _MAX_LENGTH_CONTINUATIONS and cuts[1] >= _CUT_REPLY_TOKENS:
-                budget = closing_budget(sent)
+                budget = closing_budget(sent, auto_resume = False)
                 if budget is not None:
                     sent["thinking_budget_tokens"] = budget
             last[0] = sent

@@ -331,9 +331,11 @@ def test_without_tools_the_reader_sees_one_thought(monkeypatch):
     assert meta["usage"]["completion_tokens"] == 6 * (2500 + 9) + 5
 
 
-def test_without_tools_a_thought_without_end_is_closed_once(monkeypatch):
+@pytest.mark.parametrize("saved", [False, True], ids = ["temporary", "saved"])
+def test_without_tools_a_thought_without_end_is_closed_once(monkeypatch, saved):
+    monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *_a, **_k: saved)
     streams = [stream for n in range(40) for stream in _cut(f"p{n}", 220, 3500)]
-    payloads, texts, meta = _plain(monkeypatch, streams)
+    payloads, texts, meta = _plain(monkeypatch, streams, thread_id = "t" if saved else None)
     replies, asked = _replies(payloads)
     budgets = [payload.get("thinking_budget_tokens") for payload in replies]
     assert budgets[-1] and not any(budgets[:-1])
