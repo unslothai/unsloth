@@ -885,7 +885,6 @@ def run() -> dict:
                 lambda route: route.fulfill(
                     status = 200,
                     content_type = "application/json",
-                    # The composer loads the MCP servers as it mounts, and that answer is a list.
                     body = "[]" if "/api/mcp/servers" in route.request.url else "{}",
                 ),
             )

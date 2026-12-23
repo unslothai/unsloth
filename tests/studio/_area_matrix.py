@@ -671,11 +671,9 @@ SHORTCUT_AREAS = {
     "newBrowserTab": "browser_pane",
     "reopenBrowserTab": "browser_pane",
     "openSidePanelActivity": "pane_activity",
-    # The to-do list is the top of the Steps tab.
     "openSidePanelPlan": "pane_activity",
     "openSidePanelFiles": "pane_files",
     "openSidePanelSideChat": "pane_side_chat",
-    # Opens or closes the panel on whatever tab it last showed.
     "toggleSidePanel": "browser_pane",
     # The editor preview opens as a browser tab (#22785): the same pane, on its internal editor page.
     "toggleEditorPreview": "browser_pane",
@@ -741,7 +739,6 @@ SHORTCUT_NOT_AREAS = {
         "toggleBrowserFullView",
         "openMcpServers",
         "openProjectPicker",
-        # Off until the chat edits a file or its project has a git branch; the seeded chat has neither.
         "openSidePanelChanges",
     ],
 }

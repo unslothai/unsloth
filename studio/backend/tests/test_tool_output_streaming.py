@@ -922,7 +922,6 @@ from core.inference.tools import (
 
 def test_truncate_notice_is_neutral_and_mentions_workdir(tmp_path):
     without = _truncate("y" * 50, limit = 10)
-    # scope = None keeps the full output from being saved.
     within = _truncate("y" * 50, limit = 10, workdir = str(tmp_path), scope = None)
     for out in (without, within):
         assert out.startswith("y" * 10)
