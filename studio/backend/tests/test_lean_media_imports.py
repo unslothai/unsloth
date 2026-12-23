@@ -139,6 +139,22 @@ def test_repeated_installs_add_one_finder(run):
     assert run(body) == 1
 
 
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        ("gate_torch_stack_import('hub download')", 0),
+        ("hand_media_imports_to_load('image load')", 1),
+    ],
+)
+def test_only_a_media_load_installs_it(run, call, expected):
+    """Training and chat workers pass the dynamo gate too, and keep the stock imports."""
+    body = (
+        f"from utils import torch_warmup\ntorch_warmup.{call}\n"
+        "print(json.dumps(sum(type(f).__name__ == '_LeanFinder' for f in sys.meta_path)))"
+    )
+    assert run(body, UNSLOTH_STUDIO_DISABLE_DYNAMO_IMPORT_GATE = "1") == expected
+
+
 def test_the_package_list_is_read_once(run, tmp_path):
     folder = tmp_path / "unsloth"
     folder.mkdir()
@@ -156,7 +172,9 @@ def test_the_package_list_is_read_once(run, tmp_path):
 @pytest.mark.parametrize(
     ("source", "call"),
     [
-        ("utils/torch_warmup.py", "def gate_torch_stack_import"),
+        ("utils/torch_warmup.py", "def hand_media_imports_to_load"),
+        ("utils/torch_warmup.py", "        join_background_warm()\n"),
+        ("main.py", "    if probe_media:\n"),
         ("core/inference/video_ltx25_te_worker.py", "def _load(config"),
     ],
 )
