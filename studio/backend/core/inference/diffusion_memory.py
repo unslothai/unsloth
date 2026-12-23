@@ -12639,9 +12639,12 @@ def _apply_group_offload(
         pin_streamed = (True, True)
         dit_pin_mib = 0
         partial_dits = False
-        if (stream_text_encoders or getattr(pipe, _PARTIAL_PIN_ATTR, False)) and (
-            "low_cpu_mem_usage" in _params
-        ):
+        # A torchao denoiser beside resident encoders keeps its up-front pin: its planner already checked the host RAM.
+        if (
+            stream_text_encoders
+            or getattr(pipe, _PARTIAL_PIN_ATTR, False)
+            or (use_stream and not any(_torchao_weight_classes(m) for m in streamed.values()))
+        ) and "low_cpu_mem_usage" in _params:
             # The streamed path PINS every offloaded parameter in host RAM when a copy stream is in use (diffusers
             # group_offloading `_init_cpu_param_dict`), which is a fine trade when group offload was already the plan.
             # Pin only what host RAM covers (unbounded pinning hurt #8188); unpinned re-pins on every onload.
@@ -12779,7 +12782,7 @@ def _apply_group_offload(
                     logger,
                 )
                 if (
-                    not defer
+                    (not defer or not stream_text_encoders)
                     and gkwargs.get("low_cpu_mem_usage", False)
                     and _late_denoiser_pin_enabled(module, use_stream, onload)
                     and _defer_late_denoiser_pin(pipe, module, onload, logger)
