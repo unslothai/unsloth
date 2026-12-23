@@ -75,6 +75,8 @@ def test_image_url_detection_uses_path_before_query_and_fragment():
         ("https://example.org/w/index.php?title=File:Cat.jpg&action=edit", False),
         ("https://example.org/w/index.php?title=File:Cat.jpg#filehistory", False),
         ("https://example.org/watch?v=abc How do I save a .png? Thanks", False),
+        ("https://example.org/chart.jpg#view notes", False),
+        ("/static/chart.png?v=2 is missing", False),
         ("https://example.org/w/index.php?title=Special:Redirect/file/Cat.jpg", True),
         ("https://example.org/view?cat.png", True),
         ("https://example.org/login?a=1&returnUrl=/chart.png", False),

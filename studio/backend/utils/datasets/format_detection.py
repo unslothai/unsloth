@@ -815,12 +815,14 @@ def _is_image_value(value) -> bool:
     if isinstance(value, str) and len(value) < 1000:
         lower = value.strip().lower()
         # Local names and prose use "?" and "#" literally: "photo#1.png", "How do I make a .png?".
-        if not lower.startswith(("http://", "https://")) and not re.match(
-            r"/[^\s?#]*\?[^\s=]+=", lower
+        if not lower.startswith(("http://", "https://")) and not re.fullmatch(
+            r"/[^\s?#]*\?[^\s=]+=\S*", lower
         ):
             return lower.endswith(_IMAGE_EXTS)
         # Not urlsplit: it raises on text such as "http://[your-host]/docs".
-        url = lower.partition("#")[0]
+        # A cell with spaces is text that starts with a link, so its "#" starts no fragment.
+        has_space = re.search(r"\s", lower)
+        url = lower if has_space else lower.partition("#")[0]
         path, _, query = url.partition("?")
         if path.endswith(_IMAGE_EXTS):
             return True
@@ -829,7 +831,7 @@ def _is_image_value(value) -> bool:
             return not re.fullmatch(_PAGE_QUERY_KEYS, last_key)
         from urllib.parse import parse_qsl
 
-        return not re.search(r"\s", url) and any(
+        return not has_space and any(
             re.fullmatch(_IMAGE_QUERY_KEYS, key) and val.partition("?")[0].endswith(_IMAGE_EXTS)
             for key, val in parse_qsl(query)
         )
