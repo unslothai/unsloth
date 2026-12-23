@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Signs the computer's own Git in to GitHub through the GitHub CLI, which keeps the token."""
-
 import atexit
 import os
 import re
@@ -18,7 +16,7 @@ from core.project_git import GitRefused, Repo
 CHECK_SECONDS = 20.0
 CODE_SECONDS = 30.0
 
-# A desktop app's PATH leaves these out, and one still open misses what was just installed.
+# Often missing from a desktop app's PATH.
 _FOLDERS = (
     (r"%ProgramFiles%\GitHub CLI", r"%LOCALAPPDATA%\Microsoft\WinGet\Links")
     if os.name == "nt"
@@ -176,7 +174,7 @@ def sign_in(root: str) -> dict:
                 _current = None
                 _use_for_git(gh)
                 return account(root)
-            # Without this scope GitHub refuses a push that touches .github/workflows.
+            # Pushing .github/workflows needs this scope.
             argv = [
                 gh,
                 "auth",

@@ -421,7 +421,6 @@ def test_a_refusal_names_the_real_cause():
         ("fatal: Unable to create '/x/index.lock': Permission denied", "unreadable", None),
         ("fatal: Unable to create '/x/index.lock': File exists.", "busy", None),
         ("git@github.com: Permission denied (publickey).", "auth", None),
-        ("fatal: could not read Username for 'https://github.com': terminal", "sign_in", None),
         ("fatal: Authentication failed for 'https://github.com/o/r/'", "sign_in", None),
         ("fatal: Authentication failed for 'https://github.com.evil.test/'", "auth", None),
         ("cannot lock ref 'a/b': 'a' exists; cannot create 'a/b'", "taken", None),

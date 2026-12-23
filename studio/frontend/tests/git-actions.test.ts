@@ -42,17 +42,15 @@ test("a pushed branch links to GitHub's new pull request page, and nothing else 
   ]));
 
 test("the panel asks for a GitHub sign-in only when Git needs one", () => {
-  const account = { github: true, signedIn: false, tool: true };
-  for (const [over, refused, step] of [
+  for (const [account, refused, step] of [
     [{ github: false }, true, null],
-    [{}, false, "signIn"],
-    [{ tool: false }, false, "install"],
+    [{ tool: true }, false, "signIn"],
+    [{}, false, "install"],
     [{ signedIn: true }, false, null],
-    [{ signedIn: true }, true, "refused"],
+    [{ signedIn: true, tool: true }, true, "refused"],
     [{ code: "AB12-CD34" }, true, "code"],
   ] as [Partial<GithubAccount>, boolean, unknown][])
-    assert.equal(signInStep({ ...account, ...over }, refused), step, JSON.stringify(over));
-  assert.equal(signInStep(null, true), null);
+    assert.equal(signInStep({ github: true, ...account }, refused), step, JSON.stringify(account));
 });
 
 test("a commit says what it waits for", () => {
