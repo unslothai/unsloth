@@ -15655,7 +15655,10 @@ def _hip_libs_have_bit_mask(lib_dir: Optional[Path]) -> bool:
 
 
 def _hip_bit_mask_env_free(env: Mapping[str, str]) -> bool:
-    return all(env.get(n, "1") == "1" for n in (_QSA_BIT_MASK_ENV, _QSA_COMPACT_INDEXER_ENV))
+    """The mask does nothing without the compact indexer, which the row adds only when it sets the mask itself."""
+    if _QSA_COMPACT_INDEXER_ENV in env:
+        return env[_QSA_COMPACT_INDEXER_ENV] == "1" and env.get(_QSA_BIT_MASK_ENV, "1") == "1"
+    return _QSA_BIT_MASK_ENV not in env and _moe_switch(_QWEN4_QSA_COMPACT_ENV) != "off"
 
 
 def _hip_qsa_bit_mask_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:

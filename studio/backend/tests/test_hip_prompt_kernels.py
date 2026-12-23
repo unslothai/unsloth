@@ -37,7 +37,7 @@ def _fresh(monkeypatch):
     for row in lc._PIN_OPT_INS:
         monkeypatch.delenv(row.switch, raising = False)
         monkeypatch.delenv(row.env, raising = False)
-    for name in (GROUP, "LLAMA_QSA_COMPACT_INDEXER"):
+    for name in (GROUP, "LLAMA_QSA_COMPACT_INDEXER", "UNSLOTH_QWEN4_QSA_COMPACT"):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(lc.sys, "platform", "linux")
     binary_scan.clear()
@@ -191,6 +191,16 @@ def test_a_user_value_turns_the_mask_off(tmp_path, name):
     assert got == {**KERNELS, **UPMIX}
 
 
+def test_the_compact_indexer_switch_keeps_the_mask_off(tmp_path, monkeypatch):
+    binary = _build(tmp_path)
+    monkeypatch.setenv("UNSLOTH_QWEN4_QSA_COMPACT", "off")
+    assert _run(binary) == {**KERNELS, **UPMIX}
+    assert not _raise(binary, monkeypatch)
+    explicit = {"LLAMA_QSA_COMPACT_INDEXER": "1"}
+    assert set(MASK) - set(explicit) <= set(_run(binary, env = {**FUSE, **explicit}))
+    assert _raise(binary, monkeypatch, env = explicit)
+
+
 def _raise(
     binary,
     monkeypatch,
@@ -232,6 +242,7 @@ def test_the_larger_prompt_batch_follows_the_mask(tmp_path, monkeypatch):
         {"env": {"LLAMA_ARG_CACHE_TYPE_V": "q8_0"}},
         {"env": {"LLAMA_ARG_CTX_SIZE": "262144"}},
         {"env": {"LLAMA_QSA_BIT_MASK": "0"}},
+        {"env": {"LLAMA_QSA_BIT_MASK": "1"}},
         {"env": {"LLAMA_QSA_COMPACT_INDEXER": "0"}},
         {"gpu_ids": []},
         {"gpu_ids": [0, 1]},
