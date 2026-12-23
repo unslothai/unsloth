@@ -1,5 +1,9 @@
 {
  "files": {
+  "unsloth__Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-IQ2_XXS.gguf": {
+   "header_bytes": 2460128,
+   "size": 8486237632
+  },
   "unsloth__Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-Q4_K_XL.gguf": {
    "header_bytes": 2460160,
    "size": 17629760736
@@ -83,6 +87,18 @@
   "unsloth__NemoChonk-Nano-95B-A7B-Preview-GGUF/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf": {
    "header_bytes": 4232576,
    "size": 3530492736
+  },
+  "unsloth__Qwen3.5-9B-GGUF/Qwen3.5-9B-UD-Q4_K_XL.gguf": {
+   "header_bytes": 3025504,
+   "size": 5966095584
+  },
+  "unsloth__Qwen3.5-9B-GGUF/mmproj-BF16.gguf": {
+   "header_bytes": 20096,
+   "size": 921705024
+  },
+  "unsloth__Qwen3.5-9B-GGUF/mmproj-F16.gguf": {
+   "header_bytes": 20096,
+   "size": 918166080
   },
   "unsloth__Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf": {
    "header_bytes": 3047264,
@@ -172,6 +188,34 @@
    "header_bytes": 19776,
    "size": 899283200
   },
+  "unsloth__gemma-4-12b-it-GGUF/MTP/mtp-gemma-4-12b-it-BF16.gguf": {
+   "header_bytes": 4280320,
+   "size": 861520128
+  },
+  "unsloth__gemma-4-12b-it-GGUF/MTP/mtp-gemma-4-12b-it-F16.gguf": {
+   "header_bytes": 4280320,
+   "size": 861520128
+  },
+  "unsloth__gemma-4-12b-it-GGUF/MTP/mtp-gemma-4-12b-it-Q8_0.gguf": {
+   "header_bytes": 4280320,
+   "size": 465109248
+  },
+  "unsloth__gemma-4-12b-it-GGUF/gemma-4-12b-it-UD-Q4_K_XL.gguf": {
+   "header_bytes": 4336864,
+   "size": 7366423360
+  },
+  "unsloth__gemma-4-12b-it-GGUF/mmproj-BF16.gguf": {
+   "header_bytes": 2624,
+   "size": 175115840
+  },
+  "unsloth__gemma-4-12b-it-GGUF/mmproj-F16.gguf": {
+   "header_bytes": 2624,
+   "size": 175115840
+  },
+  "unsloth__gemma-4-12b-it-GGUF/mtp-gemma-4-12b-it.gguf": {
+   "header_bytes": 4280320,
+   "size": 465109248
+  },
   "unsloth__gemma-4-26B-A4B-it-GGUF/MTP/mtp-gemma-4-26B-A4B-it-BF16.gguf": {
    "header_bytes": 4280224,
    "size": 855228576
@@ -199,14 +243,63 @@
   "unsloth__gemma-4-26B-A4B-it-GGUF/mtp-gemma-4-26B-A4B-it.gguf": {
    "header_bytes": 4280224,
    "size": 461766816
+  },
+  "unsloth__gemma-4-E4B-it-GGUF/MTP/mtp-gemma-4-E4B-it-BF16.gguf": {
+   "header_bytes": 4280160,
+   "size": 171766848
+  },
+  "unsloth__gemma-4-E4B-it-GGUF/MTP/mtp-gemma-4-E4B-it-F16.gguf": {
+   "header_bytes": 4280160,
+   "size": 171766848
+  },
+  "unsloth__gemma-4-E4B-it-GGUF/MTP/mtp-gemma-4-E4B-it-Q8_0.gguf": {
+   "header_bytes": 4280160,
+   "size": 98653248
+  },
+  "unsloth__gemma-4-E4B-it-GGUF/gemma-4-E4B-it-UD-Q4_K_XL.gguf": {
+   "header_bytes": 4339392,
+   "size": 5126306944
+  },
+  "unsloth__gemma-4-E4B-it-GGUF/mmproj-BF16.gguf": {
+   "header_bytes": 84672,
+   "size": 991552320
+  },
+  "unsloth__gemma-4-E4B-it-GGUF/mmproj-F16.gguf": {
+   "header_bytes": 84672,
+   "size": 990372672
+  },
+  "unsloth__gemma-4-E4B-it-GGUF/mtp-gemma-4-E4B-it.gguf": {
+   "header_bytes": 4280160,
+   "size": 98653248
   }
  },
  "models": {
+  "gemma4_12b_q4kxl": {
+   "repo": "unsloth/gemma-4-12b-it-GGUF",
+   "revision": "fc034cfff751157913579611efad8462ac1be606",
+   "weights": [
+    "unsloth__gemma-4-12b-it-GGUF/gemma-4-12b-it-UD-Q4_K_XL.gguf"
+   ]
+  },
   "gemma4_26b_a4b_q4kxl": {
    "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
    "revision": "c099eb48e663fd284577b04978a94ffccb261841",
    "weights": [
     "unsloth__gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"
+   ]
+  },
+  "gemma4_e4b_q4kxl": {
+   "repo": "unsloth/gemma-4-E4B-it-GGUF",
+   "revision": "bfc15c382204943c3a8fff0c750b94ae2364d7a3",
+   "weights": [
+    "unsloth__gemma-4-E4B-it-GGUF/gemma-4-E4B-it-UD-Q4_K_XL.gguf"
+   ]
+  },
+  "inkling2_mini_iq2xxs": {
+   "repo": "unsloth/Inkling-2-Mini-GGUF",
+   "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
+   "weights": [
+    "unsloth__Inkling-2-Mini-GGUF/Inkling-2-Mini-UD-IQ2_XXS.gguf"
    ]
   },
   "inkling2_mini_q4kxl": {
@@ -236,6 +329,13 @@
    "weights": [
     "unsloth__NemoChonk-Nano-95B-A7B-Preview-GGUF/UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
     "unsloth__NemoChonk-Nano-95B-A7B-Preview-GGUF/UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf"
+   ]
+  },
+  "qwen35_9b_q4kxl": {
+   "repo": "unsloth/Qwen3.5-9B-GGUF",
+   "revision": "3885219b6810b007914f3a7950a8d1b469d598a5",
+   "weights": [
+    "unsloth__Qwen3.5-9B-GGUF/Qwen3.5-9B-UD-Q4_K_XL.gguf"
    ]
   },
   "qwen36_35b_a3b_q4kxl": {

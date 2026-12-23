@@ -4820,7 +4820,10 @@ def _call_signature(args: tuple, kwargs: dict) -> tuple:
         if isinstance(leaf, torch.Tensor):
             try:
                 stride = tuple(leaf.stride())
-                offset = leaf.storage_offset()
+                # One value: a step's timestep, a view into the schedule whose offset moves every step. Dynamo can only
+                # guard it under dynamic=True when the first trace starts mid-schedule; renders start at step 0.
+                single = all(n == 1 or by == 0 for n, by in zip(leaf.shape, stride))
+                offset = 0 if single else leaf.storage_offset()
             except Exception:  # noqa: BLE001 - layouts without strides
                 stride = offset = None
             sig.append(
@@ -4830,6 +4833,7 @@ def _call_signature(args: tuple, kwargs: dict) -> tuple:
                     stride,
                     offset,
                     leaf.dtype,
+                    leaf.device,
                     leaf.requires_grad,
                     leaf.is_inference(),
                 )
@@ -5001,8 +5005,8 @@ class CfgParallelRouter:
         self.warm_primary: set = set()
         self.warm_replica: set = set()
         self._pair_job: Optional[dict] = None
-        # cards of the load's selection, the idle ones included
         self.load_cards = 2
+        self._pair_sig: Optional[tuple] = None
         # why the denoiser's layers scale activations per call (a split batch would change them), read once
         self._split_scaled: Optional[tuple] = None
         # tokens per call the replica card was priced for when the copy was built: a larger token split is priced again
@@ -5100,6 +5104,15 @@ class CfgParallelRouter:
         """``_call_signature`` plus guarded model state: an NVFP4 protect flip recompiles under seen args."""
         return (*_call_signature(args, kwargs), _shared_state_key(self.shared_states))
 
+    def _row_key(self, signature: tuple) -> tuple:
+        torch = _torch()
+        return (
+            signature,
+            torch.is_inference_mode_enabled(),
+            _autocast_state(torch),
+            _shared_state_key(self.shared_states),
+        )
+
     def _primary(self, *args: Any, **kwargs: Any) -> Any:
         inner = self.inner
         return (inner if inner is not None else self.orig_forward)(*args, **kwargs)
@@ -5124,7 +5137,7 @@ class CfgParallelRouter:
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         if self._pairing:
             self.stats["primary_calls"] += 1
-            return self._primary_noting(None, args, kwargs)
+            return self._primary_noting(self._pair_sig, args, kwargs)
         if self.disabled_reason is not None or _background_compile_call():
             # Disabled: no branch state to keep. A render that must run eager while its compile is in flight, or the
             # background compile thread itself replaying recorded inputs: both branches stay on the source, which
@@ -5330,19 +5343,27 @@ class CfgParallelRouter:
         self.stats["rows_alone_steps"] += 1
         return joined
 
-    def rows_pair_refusal(self, *, tokens: Optional[int] = None) -> Optional[str]:
-        """Why two rows of one call cannot run one per card (:meth:`_batch_split`) on this load, or None. ``tokens``:
-        of one row."""
+    def note_single_branch(self) -> None:
+        self.singles = max(1, self.singles)
+
+    def rows_pair_refusal(
+        self,
+        *,
+        own_split: bool = False,
+        tokens: Optional[int] = None,
+    ) -> Optional[str]:
         module = self.module_ref()
         if module is None:
             return "denoiser gone"
         if self.disabled_reason is not None:
             return f"CFG-parallel disabled ({self.disabled_reason})"
         allowed, _joins_all = _batch_split_kwargs(module)
-        if allowed is None:
+        if allowed is None and not own_split:
             return f"{type(module).__name__} has no batch split"
         if _batch_split_disabled():
             return f"{BATCH_SPLIT_ENV}=0"
+        if own_split and any(getattr(module, attr, None) for attr in _ROOT_HOOK_DICTS):
+            return "denoiser carries root hooks"
         if getattr(module, "_compiled_call_impl", None) is not None:
             return "denoiser is compiled whole"
         if self._split_scaled is None:
@@ -5540,10 +5561,8 @@ class CfgParallelRouter:
         lend_for_pair: bool = False,
         tokens: Optional[int] = None,
     ) -> Optional[str]:
-        """Why the replica card cannot take its share of this call (a token half, a batch half or a guidance branch),
-        else None. The copy was priced for the tokens of the call that built it (``_build_replica``); a call with more
-        is priced by the same rule against the card's free memory now: an out-of-memory error there can surface as a
-        sticky CUDA launch failure."""
+        """Why the replica cannot take this share, or None. A call bigger than the copy is priced on free memory now:
+        an OOM there can surface as a sticky CUDA launch failure."""
         if module is None:
             return None
         tokens = tokens or latent_tokens(module, latent)
@@ -5599,10 +5618,11 @@ class CfgParallelRouter:
         kwargs: dict,
         *,
         inside_call: bool = False,
+        signatures: Optional[tuple] = None,
     ) -> Optional[tuple]:
-        """Second half on the replica, ``primary_call`` on the source. ``(first, second)``; None = run both on source;
-        ``second`` None = replica failed. ``inside_call``: called from within the denoiser's own ``__call__`` (batch
-        split), whose root hooks already ran around the whole call."""
+        """Second half on the replica, ``primary_call`` on the source. None: run both on source.
+        ``second`` None: replica failed. ``inside_call``: called from the denoiser's ``__call__``, root hooks already run.
+        ``signatures``: the halves' warm keys, for a caller that knows which shapes reach compiled code."""
         if self.disabled_reason is not None or _background_compile_call():
             return None
         module = self.module_ref()
@@ -5624,13 +5644,13 @@ class CfgParallelRouter:
             return None
         self.prefetched.clear()
         hook_state = _mirror_hook_state(self.pairs)
-        sig = self._signature(args, kwargs)
+        sig = self._signature(args, kwargs) if signatures is None else self._row_key(signatures[1])
         try:
             r_args = self._to_replica(args)
             r_kwargs = self._to_replica(kwargs)
         except _KVMirrorDeclined:
             return None  # the prefix cache does not fit on the replica card: both halves run on the source
-        except Exception as exc:  # noqa: BLE001 - e.g. no room left on the replica card: both halves run on the source
+        except Exception as exc:  # noqa: BLE001
             self.disable(f"replica input copy failed: {type(exc).__name__}: {exc}")
             return None
         finally:
@@ -5640,6 +5660,7 @@ class CfgParallelRouter:
         if sig not in self.warm_replica:
             job["event"].wait()  # may compile: the primary half waits
         self._pairing = True
+        self._pair_sig = None if signatures is None else self._row_key(signatures[0])
         self._pair_job = job
         try:
             first = primary_call()
@@ -5649,7 +5670,7 @@ class CfgParallelRouter:
             raise
         finally:
             self._pairing = False
-            self._pair_job = None
+            self._pair_job = self._pair_sig = None
         try:
             second = _ReplicaWorker.wait(job)
             if _hook_state(self.pairs) != hook_state:
@@ -5657,7 +5678,7 @@ class CfgParallelRouter:
                 _mirror_hook_state(self.pairs)
                 second = self.worker.call(_replica_call(self.replica, r_args, r_kwargs))
             second = _to_primary(second, self.primary)
-        except Exception as exc:  # noqa: BLE001 - the caller recomputes the second half on the source
+        except Exception as exc:  # noqa: BLE001
             self.disable(f"replica call failed: {type(exc).__name__}: {exc}")
             return first, None
         _note_warm(self.warm_replica, sig)
@@ -6361,8 +6382,7 @@ def _batch_split_disabled() -> bool:
 FLUX3_ROWS_PAIRS_ENV = "UNSLOTH_DIFFUSION_FLUX3_ROWS_PAIRS"
 
 
-# "0": FLUX.2 Klein on two cards no longer pairs images one per card: concurrent requests render one after the other
-# and a multi-image request goes back to one batched call.
+# "0": concurrent FLUX.2 Klein requests render one after the other, a multi-image request as one batched call.
 FLUX2_PAIRS_ENV = "UNSLOTH_DIFFUSION_FLUX2_REQUEST_PAIRS"
 _FLUX2_PAIR_TAG = "flux2 pair"
 
@@ -6372,7 +6392,6 @@ def flux2_pair_key(prompt_key: Any) -> tuple:
 
 
 def is_flux2_pair_key(prompt_key: Any) -> bool:
-    """A coalesce key whose call must run as a plain prompts list: its two rows render one per card."""
     return (
         isinstance(prompt_key, tuple) and len(prompt_key) == 2 and prompt_key[0] == _FLUX2_PAIR_TAG
     )
@@ -6383,7 +6402,6 @@ def flux2_rows_pair_refusal(
     width: Any = None,
     height: Any = None,
 ) -> Optional[str]:
-    """Why a call of two FLUX.2 images on this load cannot run one image per card (the batch split), or None."""
     if (os.environ.get(FLUX2_PAIRS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return f"{FLUX2_PAIRS_ENV}=0"
     try:
@@ -6414,6 +6432,35 @@ def flux3_rows_pair_refusal(pipe: Any) -> Optional[str]:
     if router is None:
         return "CFG-parallel not armed"
     return router.rows_pair_refusal()
+
+
+# "0": one image per call on two cards (the token split).
+ZIMAGE_ROWS_PAIRS_ENV = "UNSLOTH_DIFFUSION_ZIMAGE_ROWS_PAIRS"
+
+
+def zimage_rows_pair_refusal(
+    pipe: Any,
+    width: Any = None,
+    height: Any = None,
+) -> Optional[str]:
+    if (os.environ.get(ZIMAGE_ROWS_PAIRS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return f"{ZIMAGE_ROWS_PAIRS_ENV}=0"
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return "pipeline cannot be tracked"
+    if router is None:
+        return "CFG-parallel not armed"
+    from .diffusion_memory import _DIT_PIXELS_PER_TOKEN
+    from .diffusion_zimage_cfg_split import rows_pair_refusal
+
+    why = rows_pair_refusal(pipe)
+    if why is not None:
+        return why
+    tokens = None
+    if width and height:
+        tokens = (int(width) // _DIT_PIXELS_PER_TOKEN) * (int(height) // _DIT_PIXELS_PER_TOKEN)
+    return router.rows_pair_refusal(own_split = True, tokens = tokens)
 
 
 # "0" restricts the loan back to square 1536 / 2048 canvases.

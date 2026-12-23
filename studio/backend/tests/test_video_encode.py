@@ -61,6 +61,7 @@ def _psnr(a, b):
 @pytest.mark.parametrize("with_audio", [False, True])
 def test_same_stream_and_settings_as_encode_video(tmp_path, monkeypatch, with_audio):
     monkeypatch.delenv(ve.FRAME_THREADS_ENV, raising = False)
+    monkeypatch.setenv(ve.BT709_ENV, "0")  # diffusers' exporter writes untagged BT.601
     clip = _clip()
     audio = torch.zeros(2, 48000) if with_audio else None
     rate = 48000 if with_audio else None
@@ -199,7 +200,7 @@ def test_reference_export_is_crf_18_bt709_and_float_audio(tmp_path, monkeypatch)
     assert _psnr(got, want) > 40
     with av.open(plain) as container:
         cc = container.streams.video[0].codec_context
-        assert int(cc.colorspace) in (0, 2)  # untagged, as before
+        assert int(cc.colorspace) == 1  # every family's clip carries the BT.709 tag
     with av.open(ref) as container:
         pcm = np.concatenate([f.to_ndarray() for f in container.decode(audio = 0)], axis = 1)
     n = min(pcm.shape[1], audio.shape[1]) - 2048

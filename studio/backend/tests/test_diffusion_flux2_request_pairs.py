@@ -199,8 +199,6 @@ def test_four_users_render_as_two_pairs(studio):  # noqa: F811
     assert batch_labels == [None, None]
 
 
-# ------------------------------------------------------- one request for several images, on a real (tiny) denoiser
-
 STEPS = 4
 
 
@@ -223,7 +221,6 @@ def _denoiser(joint_attention_dim = 24):
 
 
 def _denoise(model, latents, emb):
-    """The denoise loop of Flux2KleinPipeline: one call per step, all rows of the pipeline call in it."""
     import torch
 
     n = latents.shape[0]
@@ -291,7 +288,7 @@ def _request(engine, jobs, latents, emb):
     alone = len(jobs) > 1 and engine._flux3_rows_alone(state, 1.0)
     pairs = alone and engine._flux3_rows_pairs(state, 1.0)
     chunks = D._generation_chunks(
-        state.family, jobs, len(jobs), pipe = state.pipe, rows_alone = alone, rows_pairs = pairs
+        state.family, jobs, len(jobs), pipe = state.pipe, rows_alone = alone, any_pairs = pairs
     )
     assert [job for chunk in chunks for job in chunk] == jobs
     at = 0
@@ -330,7 +327,7 @@ def test_an_odd_image_is_rendered_as_a_single_request():
     pytest.importorskip("torch")
     jobs, _latents, _emb = _inputs(5)
     family = next(f for f in families._FAMILIES if f.name == "flux.2-klein")
-    chunks = D._generation_chunks(family, jobs, 5, rows_alone = True, rows_pairs = True)
+    chunks = D._generation_chunks(family, jobs, 5, rows_alone = True, any_pairs = True)
     assert [len(c) for c in chunks] == [2, 2, 1]
 
 
@@ -385,8 +382,6 @@ def test_three_cards_keep_todays_path(monkeypatch):
     assert engine.coalesce_plan("a fox", False) is None
     assert engine._flux3_rows_alone(engine._state, 1.0) is False
 
-
-# ------------------------------------------------------------- the whole engine and route, on a tiny real pipeline
 
 SIDE = 256
 FOX, CAT, OWL = "a red fox", "a secret cat at night under the stars", "an owl"
