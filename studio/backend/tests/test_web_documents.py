@@ -115,3 +115,17 @@ def test_a_reader_that_takes_too_much_memory_is_ended(monkeypatch, tmp_path):
     monkeypatch.setattr(web_documents, "_MAX_READER_BYTES", 0)
     with pytest.raises(ValueError):
         document_text(path.read_bytes(), 1000)
+
+
+@pytest.mark.parametrize("kind", ["docx", "xlsx", "pptx", "odt", "epub"])
+def test_the_order_of_the_entries_does_not_matter(monkeypatch, tmp_path, kind):
+    path = tmp_path / f"a.{kind}"
+    BUILDERS[kind](path)
+    data = io.BytesIO()
+    with zipfile.ZipFile(path) as old, zipfile.ZipFile(data, "w") as new:
+        new.writestr("other/part.xml", "<x/>")
+        for name in reversed(old.namelist()):
+            new.writestr(name, old.read(name))
+    in_order = _fetch_with(monkeypatch, path.read_bytes(), None)
+    assert not is_unreadable_page(in_order)
+    assert _fetch_with(monkeypatch, data.getvalue(), None) == in_order

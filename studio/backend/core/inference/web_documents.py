@@ -15,15 +15,10 @@ import zipfile
 from pathlib import Path
 from typing import Callable
 
-_FIRST_ENTRIES = (
-    b"[Content_Types].xml",
-    b"_rels/",
-    b"customXml/",
-    b"docProps/",
-    b"mimetype",
-    b"ppt/",
-    b"word/",
-    b"xl/",
+# Anywhere in the head: these formats' readers accept the entries in any order.
+_ENTRY = re.compile(
+    rb"PK\x03\x04.{26}(\[Content_Types\]\.xml|mimetype|(_rels|customXml|docProps|word|xl|ppt)/)",
+    re.S,
 )
 # Word on the web writes word/document2.xml.
 _MAIN_PART = re.compile(r"(word/document|xl/workbook|ppt/presentation)\d*\.xml")
@@ -49,7 +44,7 @@ _MAX_READER_SECONDS = 60
 
 def may_be_document(head: bytes) -> bool:
     if head.startswith(b"PK\x03\x04"):
-        return head[30:].startswith(_FIRST_ENTRIES)
+        return _ENTRY.search(head) is not None
     return head.startswith((_COMPOUND_MAGIC, b"{\\rtf"))
 
 
