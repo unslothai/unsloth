@@ -133,13 +133,14 @@ def test_a_card_other_programs_fill_keeps_its_plan():
             assert _plan(_cmd(65536, *MTP), explicit = explicit, free = free) is None
 
 
-def test_a_failed_launch_starts_again_without_lending(tmp_path):
+@pytest.mark.parametrize("quant", ["q4kxl", "iq3xxs"])
+def test_a_failed_launch_starts_again_without_lending(tmp_path, quant):
     profiles = {
         "lend_auto": {"pin_oi_lib": True},
         "lend_picked": {"pin_oi_lib": True, "ctx": 131072},
         "lend_full_card": {"pin_oi_lib": True, "free_mib": 4000},
     }
-    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r64|"
+    cell = f"cuda-linux|qwen4_35b_a3b_{quant}|v12|g4|r64|"
     fails, off = H.plan_variants(
         tmp_path,
         [
@@ -154,7 +155,11 @@ def test_a_failed_launch_starts_again_without_lending(tmp_path):
         assert row["env_added"]["LLAMA_KV_LEND"] == "20480"
         assert argv[argv.index("-c") + 1] == "131072"
         assert "LLAMA_KV_LEND" not in row["retry_env_added"]
-        assert H.normalize(row["retry_argv"], str(tmp_path / "models")) == off[cell + name][2]
+        want = off[cell + name][2]
+        # Any retry drops Studio's own lookup-table and prompt batch flags.
+        for pair in (["--lazy-mode", "off"], ["--batch-size", "3072"]):
+            want = lc._without_subsequence(want, pair)
+        assert H.normalize(row["retry_argv"], str(tmp_path / "models")) == want
 
 
 def test_iq3_keeps_more_vram_free_while_it_lends():
