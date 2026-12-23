@@ -755,6 +755,7 @@ _OPENCODE_READ_ONLY_AGENTS = {
         "*/opencode/plans/*.md": "allow",
         "~/.opencode/plan/*": "allow",
     },
+    # "**" marks the rule as ours, the "*" after it hides the edit tools.
     "explore": {"**": "deny", "*": "deny"},
 }
 
@@ -7454,6 +7455,7 @@ def _set_opencode_asks(config: dict, ask: bool, v2: bool) -> None:
         root = Path(os.environ.get("OPENCODE_CONFIG_DIR") or root)
     user = _opencode_configs(root, *(() if v2 else ("config.json",)))
     project = _opencode_project_configs(v2)
+    # V1 applies the older tools form before any permission, so a project's would lose to ours.
     ruled = user if v2 else [*user, *({"tools": c.get("tools")} for c in project)]
     asks_edit = False
     for tool in ("edit", "bash", "webfetch", "external_directory", "task"):
