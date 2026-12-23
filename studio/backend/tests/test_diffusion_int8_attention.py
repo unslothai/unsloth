@@ -10,6 +10,7 @@ import contextlib
 import copy
 import math
 import re
+import threading
 import types
 
 import pytest
@@ -2909,7 +2910,8 @@ def test_torchscript_tracing_records_the_op(monkeypatch):
     assert not I._tracing()
 
 
-def test_h3_image_linux_gfx1151_requires_a_full_block_win(monkeypatch):
+@pytest.mark.parametrize("arch, other", [("gfx1151", "gfx1201"), ("gfx1201", "gfx1151")])
+def test_h3_image_linux_rdna_requires_a_full_block_win(monkeypatch, caplog, arch, other):
     import logging
 
     from core.inference import diffusion_minimax_h3_image_rdna as rdna
@@ -2921,10 +2923,12 @@ def test_h3_image_linux_gfx1151_requires_a_full_block_win(monkeypatch):
     mods = [types.SimpleNamespace(heads = 56, head_dim = 128, processor = proc)]
     monkeypatch.setattr(H.sys, "platform", "linux")
     monkeypatch.setattr(I, "_is_rocm", lambda: True)
-    monkeypatch.setattr(I, "_gfx_arch", lambda i: ("gfx1100", "gfx1151")[i])
+    monkeypatch.setattr(I, "_gfx_arch", lambda i: ("gfx1100", arch, "gfx1200")[i])
     monkeypatch.setattr(rdna, "rdna_native_qkv", lambda model: True)
     monkeypatch.delenv(I.INT8_ATTENTION_ENV, raising = False)
-    monkeypatch.delenv("UNSLOTH_H3_IMAGE_GFX1151_RACE", raising = False)
+    switch = f"UNSLOTH_H3_IMAGE_{arch.upper()}_RACE"
+    monkeypatch.delenv(switch, raising = False)
+    monkeypatch.setenv(f"UNSLOTH_H3_IMAGE_{other.upper()}_RACE", "0")
     calls = []
 
     def check(*args, **kwargs):
@@ -2937,13 +2941,13 @@ def test_h3_image_linux_gfx1151_requires_a_full_block_win(monkeypatch):
         return H._race_int8_kernel(model, mods, {}, dev, torch.bfloat16, sage, False, log)[0]
 
     monkeypatch.setattr(I, "install_int8_attention", check)
-    monkeypatch.setenv(H.GFX1151_RACE_ENV, "0")
+    monkeypatch.setenv(switch, "0")
     assert not run()
-    monkeypatch.delenv(H.GFX1151_RACE_ENV)
+    monkeypatch.delenv(switch)
     monkeypatch.setattr(H.sys, "platform", "win32")
     assert not run()
     monkeypatch.setattr(H.sys, "platform", "linux")
-    assert not run("cuda:0") and not run(sage = None) and not run(sage = True)
+    assert not run("cuda:0") and not run("cuda:2") and not run(sage = None) and not run(sage = True)
     assert not calls
     monkeypatch.setattr(H, "race_checkpoint_attention", lambda *a, **kw: None)
     assert not run() and len(calls) == 1 and not proc._unsloth_int8
@@ -2955,7 +2959,10 @@ def test_h3_image_linux_gfx1151_requires_a_full_block_win(monkeypatch):
     )
     assert not run() and not proc._unsloth_int8
     times[1] = 8.8
-    assert run() == 1 and proc._unsloth_int8 and proc._unsloth_int8_image_2k
+    with caplog.at_level(logging.INFO):
+        assert run() == 1
+    assert f"{arch} attention 8.80 ms vs 10.00 ms native, 1 blocks" in caplog.text
+    assert proc._unsloth_int8 and proc._unsloth_int8_image_2k
     assert proc._unsloth_int8_min_tokens == 4096
 
 
@@ -2994,3 +3001,103 @@ def test_gfx1151_solo_win_needs_its_own_exact_batch_verdict(monkeypatch):
     assert batch.verdict_key(state, 2048, 2048, 6, 2) == stock
     setattr(state.pipe, H.ATTENTION_SAVED_ATTR, None)
     assert batch.verdict_key(state, 2048, 2048, 6, 2) == stock
+
+
+def test_rocm_check_builds_exactly_the_kernels_it_launches(monkeypatch):
+    """Every (query rows, keys, heads, config) the check launches is compiled first, on build threads, never run."""
+    from core.inference import diffusion_int8_attention_triton as kernel
+    from core.inference import diffusion_native_w8a8_rdna as rdna
+
+    config = I.ROCM_KERNEL_CONFIGS["gfx1151"][128]
+    built, launched = [], []
+
+    def call(q, k, config):
+        config = config or I.select_config(I.ROCM_KERNEL_CONFIGS["gfx1151"][128], 0)
+        return (q.shape[1], k.shape[1], q.shape[2], tuple(sorted(map(str, config.items()))))
+
+    def run(
+        q,
+        k,
+        v,
+        impl,
+        config = None,
+        **_,
+    ):
+        assert kernel.BUILD.on
+        built.append(call(q, k, config))
+
+    def attend(
+        q,
+        k,
+        v,
+        config = None,
+    ):
+        assert built and not getattr(kernel.BUILD, "on", False)
+        launched.append(call(q, k, config))
+        return I.reference_attention(q, k, v)
+
+    monkeypatch.setattr(I, "_is_rocm", lambda: True)
+    monkeypatch.setattr(I, "_device_index", lambda d: 0)
+    monkeypatch.setattr(I, "device_config", lambda *a: config)
+    monkeypatch.setattr(I, "_run", run)
+    monkeypatch.setattr(I, "int8_attention", attend)
+    monkeypatch.setattr(I, "native_attention", lambda q, k, v: q)
+    monkeypatch.setattr(
+        I, "_median_ms", lambda fns: {n: fn() is None or 1.0 for n, fn in fns.items()}
+    )
+    monkeypatch.setattr(I, "RACE_TOKENS", (64, 32))
+    for name in ("_VERIFIED", "_LONG_VERIFIED", "_VBLK_VERIFIED"):
+        monkeypatch.setattr(I, name, set())
+    monkeypatch.setattr(I, "_LONG_CHECKS", {})
+    monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "4")
+    assert I._check("cpu", torch.float32, 32, 128, None, True, "triton")["ok"]
+    assert len(built) == len(set(built)) and set(built) == set(launched)
+
+    built.clear()
+    stop = threading.Event()
+    stop.set()
+    I._prebuild("cpu", torch.float32, 32, 128, True, stop)
+    assert not built
+    monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "0")
+    I._prebuild("cpu", torch.float32, 32, 128, True)
+    assert not built
+
+
+def test_a_build_thread_compiles_and_never_launches():
+    from core.inference import diffusion_int8_attention_triton as kernel
+
+    calls, x = [], torch.empty(1)
+
+    class Kernel:
+        def warmup(self, *args, grid, **meta):
+            calls.append((args, grid, meta))
+
+    kernel.BUILD.on = True
+    try:
+        kernel._launch(
+            Kernel(),
+            {"attn_grid": (2, 3), "attn_args": (7,), "attn_meta": {"D": 128}},
+            "attn",
+            (x,),
+        )
+        assert calls == [((x, 7), (2, 3), {"D": 128})]
+        # one binary per dtype, option and int specialisation (1, a multiple of 16, other), whatever the shape
+        calls.clear()
+        kernel.BUILD.seen = {}
+        for args, meta in (
+            ((7,), 128),
+            ((9,), 128),
+            ((16,), 128),
+            ((32,), 128),
+            ((1,), 128),
+            ((9,), 64),
+        ):
+            kernel._launch(
+                Kernel(),
+                {"attn_grid": (1,), "attn_args": args, "attn_meta": {"D": meta}},
+                "attn",
+                (x,),
+            )
+        assert [(a[1], m["D"]) for a, _, m in calls] == [(7, 128), (16, 128), (1, 128), (9, 64)]
+    finally:
+        kernel.BUILD.on, kernel.BUILD.seen = False, None

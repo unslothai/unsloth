@@ -31,7 +31,7 @@ _CONFIG = dict(
 @pytest.fixture
 def estimate(monkeypatch):
     pytest.importorskip("transformers.models.gpt_oss")
-    pytest.importorskip("unsloth.models._utils")
+    pytest.importorskip("unsloth.models._utils", exc_type = ImportError)  # raised without unsloth_zoo
     from transformers import AutoConfig
 
     config = {k: v for k, v in _CONFIG.items() if k != "model_type"}
