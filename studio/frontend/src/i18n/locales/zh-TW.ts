@@ -8436,7 +8436,7 @@ export const zhTW = {
       resetFailed: "無法重設 VRAM 預算",
       infoShared: "所有模型共用。變更會在下次載入模型時套用。預設為 {percent}%。",
       infoGpu: "設定 Unsloth 可使用的 GPU 記憶體量。每個引擎也會為執行模型保留記憶體，因此設為 100% 並不保證模型能完全常駐在 GPU 上。",
-      infoWindowsMoe: "在 Windows 上，MoE 模型在 16 GB 以上的顯示卡上至少保留 {size} GB 可用記憶體，因此這個滑桿的最上段對它們沒有影響。",
+      infoWindowsMoe: "在 Windows 上，無法完全放入 GPU 的 MoE 模型在 16 GB 以上的顯示卡上至少保留 {size} GB 可用記憶體，即使設為 100% 也一樣。",
       imageNote: "所有模型共用。會在下次載入或重新套用時生效。圖片模型會保留額外的記憶體餘裕。",
       above: "高於預設值：可能會記憶體不足。",
       below: "低於預設值：執行可能會變慢。",

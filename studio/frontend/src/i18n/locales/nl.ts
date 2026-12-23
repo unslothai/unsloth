@@ -8900,7 +8900,7 @@ export const nl = {
       resetFailed: "Kan VRAM-budget niet opnieuw instellen",
       infoShared: "Gedeeld tussen modellen. Wijzigingen gelden bij het volgende laden van een model. Standaard {percent}%.",
       infoGpu: "Bepaalt hoeveel GPU-geheugen Unsloth mag gebruiken. Elke engine reserveert ook geheugen om het model te draaien, dus 100% garandeert niet dat het model volledig op de GPU blijft.",
-      infoWindowsMoe: "Op Windows houden MoE-modellen op een kaart met 16 GB of meer minstens {size} GB vrij, dus het bovenste deel van deze schuifregelaar verandert niets voor ze.",
+      infoWindowsMoe: "Op Windows houden MoE-modellen die niet volledig op de GPU passen op een kaart met 16 GB of meer minstens {size} GB vrij, ook bij 100%.",
       imageNote: "Gedeeld tussen modellen. Geldt bij het volgende laden of bij Opnieuw toepassen. Afbeeldingsmodellen houden extra geheugenruimte vrij.",
       above: "Boven standaard: geheugen kan opraken.",
       below: "Onder standaard: kan trager draaien.",

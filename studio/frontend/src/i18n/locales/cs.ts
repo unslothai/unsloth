@@ -8845,7 +8845,7 @@ export const cs = {
       resetFailed: "Rozpočet VRAM se nepodařilo obnovit",
       infoShared: "Sdílí se mezi modely. Změny se projeví při příštím načtení modelu. Výchozí {percent} %.",
       infoGpu: "Určuje, kolik paměti GPU smí Unsloth použít. Každý engine si navíc rezervuje paměť pro běh modelu, takže 100 % nezaručuje, že celý model zůstane na GPU.",
-      infoWindowsMoe: "Ve Windows nechávají modely MoE na kartě s 16 GB nebo více volných alespoň {size} GB, takže horní konec tohoto posuvníku pro ně nic nemění.",
+      infoWindowsMoe: "Ve Windows nechávají modely MoE, které se celé nevejdou na GPU, na kartě s 16 GB nebo více volných alespoň {size} GB, a to i při 100 %.",
       imageNote: "Sdílí se mezi modely. Projeví se při příštím načtení nebo opětovném použití. Modely pro obrázky si ponechávají paměťovou rezervu navíc.",
       above: "Nad výchozí hodnotou: může dojít paměť.",
       below: "Pod výchozí hodnotou: může běžet pomaleji.",

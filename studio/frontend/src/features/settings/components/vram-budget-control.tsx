@@ -30,7 +30,8 @@ import {
 export function VramBudgetControl({
   modelLoading = false,
   image = false,
-}: { modelLoading?: boolean; image?: boolean }) {
+  showMoeReserve = false,
+}: { modelLoading?: boolean; image?: boolean; showMoeReserve?: boolean }) {
   const t = useT();
   // macOS sizes Metal from _APPLE_UNIFIED_MEMORY_FRACTION and ignores this budget.
   const isMac = usePlatformStore((s) => s.deviceType === "mac");
@@ -119,7 +120,7 @@ export function VramBudgetControl({
   const defaultPercent = vramFractionToPercent(settings.defaultFraction);
   const shownPercent = draftPercent ?? percent;
   const windowsMoeNote =
-    !image && settings.moeReserveMib
+    showMoeReserve && settings.moeReserveMib
       ? t("modelConfigPage.vramBudget.infoWindowsMoe", {
           size: Math.round(settings.moeReserveMib / 102.4) / 10,
         })

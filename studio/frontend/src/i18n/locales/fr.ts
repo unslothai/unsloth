@@ -8531,7 +8531,7 @@ export const fr = {
       resetFailed: "Impossible de réinitialiser le budget VRAM",
       infoShared: "Commun à tous les modèles. Les modifications s'appliquent au prochain chargement d'un modèle. Par défaut : {percent} %.",
       infoGpu: "Définit la quantité de mémoire GPU qu'Unsloth peut utiliser. Chaque moteur réserve aussi de la mémoire pour exécuter le modèle : 100 % ne garantit donc pas que le modèle tienne entièrement sur le GPU.",
-      infoWindowsMoe: "Sous Windows, les modèles MoE gardent au moins {size} Go libres sur une carte de 16 Go ou plus : le haut de ce curseur ne change donc rien pour eux.",
+      infoWindowsMoe: "Sous Windows, les modèles MoE qui ne tiennent pas entièrement sur le GPU gardent au moins {size} Go libres sur une carte de 16 Go ou plus, même à 100 %.",
       imageNote: "Commun à tous les modèles. S'applique au prochain chargement ou en cliquant sur Réappliquer. Les modèles d'image conservent une marge de mémoire supplémentaire.",
       above: "Au-dessus de la valeur par défaut : risque de manque de mémoire.",
       below: "En dessous de la valeur par défaut : peut être plus lent.",

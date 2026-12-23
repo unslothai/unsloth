@@ -1067,7 +1067,7 @@ class VramBudgetResponse(BaseModel):
     max_fraction: float = VRAM_FRACTION_MAX
     # Read when a load sizes itself, so a change cannot reach a running child.
     reload_required: bool
-    # MiB a MoE load keeps free on a 16 GB or larger card at any budget (Windows CUDA); None elsewhere.
+    # MiB an offloaded Auto MoE load keeps free on a 16 GB or larger card at any budget (Windows CUDA).
     moe_reserve_mib: Optional[int] = None
 
 
@@ -1558,7 +1558,7 @@ def _vram_budget_reload_required(fraction: float) -> bool:
 
 
 def _vram_budget_moe_reserve_mib() -> Optional[int]:
-    """The margin the slider cannot undercut for a MoE model, where the loader applies one."""
+    """The --fit margin the slider cannot undercut for a MoE model, where the loader applies one."""
     if sys.platform != "win32":
         return None
     try:

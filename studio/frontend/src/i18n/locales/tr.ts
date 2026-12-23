@@ -8823,7 +8823,7 @@ export const tr = {
       resetFailed: "VRAM bütçesi sıfırlanamadı",
       infoShared: "Modeller arasında paylaşılır. Değişiklikler bir sonraki model yüklemesinde uygulanır. Varsayılan: %{percent}.",
       infoGpu: "Unsloth'un ne kadar GPU belleği kullanabileceğini belirler. Her motor ayrıca modeli çalıştırmak için bellek ayırır, bu yüzden %100 modelin tamamen GPU'da kalmasını garanti etmez.",
-      infoWindowsMoe: "Windows'ta MoE modelleri 16 GB veya daha büyük kartlarda en az {size} GB boş bırakır, bu yüzden bu kaydırıcının üst ucu onlar için hiçbir şeyi değiştirmez.",
+      infoWindowsMoe: "Windows'ta GPU'ya tamamen sığmayan MoE modelleri, 16 GB veya daha büyük kartlarda %100'de bile en az {size} GB boş bırakır.",
       imageNote: "Modeller arasında paylaşılır. Bir sonraki yüklemede veya Yeniden uygula ile geçerli olur. Görüntü modelleri ek bellek payı tutar.",
       above: "Varsayılanın üstünde: bellek yetmeyebilir.",
       below: "Varsayılanın altında: daha yavaş çalışabilir.",
