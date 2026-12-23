@@ -41,6 +41,10 @@ def _resumes(monkeypatch):
     monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_resumes_thoughts", True, raising = False)
 
 
+def _count_of_cut():
+    return len(_thought("one", 220)) // 4
+
+
 def _asks_for_notes(payload):
     return payload["messages"][-1]["content"].startswith("The context is almost full")
 
@@ -260,23 +264,58 @@ def test_without_tools_a_thought_without_end_is_closed_once(monkeypatch):
     assert meta["usage"]["completion_tokens"] == 3500 * len(replies) + 9 * len(asked)
 
 
-def test_without_tools_an_uncut_reply_is_passed_on_as_it_came(monkeypatch):
+@pytest.mark.parametrize("stop", ["stop", "length"])
+def test_without_tools_a_reply_that_does_not_go_on_is_passed_on_as_it_came(stop):
     lines = [
         *(_sse({"reasoning_content": f"step {n} "}) for n in range(3)),
         *(_sse({"content": f"word {n} "}) for n in range(3)),
-        _finish("length"),
+        _finish(stop),
         _usage(9),
         _done(),
     ]
-    whole = "".join(lines)
+    whole, asked = "".join(lines), []
     from core.inference.cut_thought import read_on
-
-    def reopen(*_):
-        raise AssertionError("an answer is not a thought")
 
     for size in (1, 7, 200, len(whole)):
         pieces = [whole[at : at + size] for at in range(0, len(whole), size)]
-        assert "".join(read_on(pieces, reopen)) == whole
+        assert "".join(read_on(pieces, lambda *reply: asked.append(reply))) == whole
+    said = ("step 0 step 1 step 2 ", "word 0 word 1 word 2 ")
+    assert [reply[:2] for reply in asked] == ([said] * 4 if stop == "length" else [])
+
+
+def _told(
+    name,
+    tokens = 2500,
+    stop = "length",
+):
+    text = "".join(f"In part {name}, line {n} of the story.\n" for n in range(250))
+    return text, [_sse({"content": text}), _finish(stop), _usage(tokens), _done()]
+
+
+@pytest.mark.parametrize("thinks", [False, True], ids = ["answer", "thought and answer"])
+def test_without_tools_a_long_answer_is_finished(monkeypatch, thinks):
+    told = [_told(f"p{n}", stop = "length" if n < 6 else "stop") for n in range(7)]
+    thought = _cut("one") if thinks else []
+    payloads, texts, meta = _plain(monkeypatch, [*thought, *(stream for _, stream in told)])
+    whole = "".join(text for text, _ in told)
+    assert texts[-1].removeprefix(f"<think>{_thought('one', 220)}</think>") == whole
+    assert all(later.startswith(earlier) for earlier, later in zip(texts, texts[1:]))
+    assert _count([{"content": whole}]) > 3 * 4096
+    for payload, (text, _) in zip(payloads[2 * thinks + 1 :], told):
+        last = payload["messages"][-1]
+        assert payload["continue_final_message"] is True and last["role"] == "assistant"
+        assert last["content"].startswith("In part p0, line 0") and last["content"].endswith(
+            text[-1000:]
+        )
+        assert _count(payload["messages"]) <= 4096 - llama_cpp._reply_floor(4096)
+    assert meta["finish_reason"] == "stop"
+    assert meta["usage"]["completion_tokens"] == 7 * 2500 + thinks * (_count_of_cut() + 9)
+
+
+def test_without_tools_an_answer_without_end_stops(monkeypatch):
+    payloads, _, meta = _plain(monkeypatch, [_told(f"p{n}", 3000)[1] for n in range(40)])
+    assert meta["finish_reason"] == "length"
+    assert len(payloads) == 1 + -(-llama_cpp._CUT_REPLY_TOKENS // 3000)
 
 
 @pytest.mark.parametrize("cap, requests", [(2500, 1), (4000, 3)])

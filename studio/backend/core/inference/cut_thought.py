@@ -287,7 +287,6 @@ class CutThought:
 _ENDS = re.compile(r'"finish_reason"\s*:\s*"')
 _THINKS = re.compile(r'"reasoning_content"\s*:\s*"[^"]')
 _NEXT_PART = 'data: {"choices": [{"index": 0, "delta": {"reasoning_content": "\\n\\n"}}]}'
-_ANSWERS = re.compile(r'"content"\s*:\s*"[^"]|"tool_calls"\s*:\s*\[\s*\{')
 
 
 def _events(lines):
@@ -313,51 +312,50 @@ def _with_earlier(line: str, tokens: int, timings: dict) -> str:
     return line
 
 
-def read_on(chunks, reopen: Callable):
-    """The stream of one reply in which a thought the window cuts goes on: ``reopen(written, usage)``
-    gives the stream of the request that takes it up and the tokens spent on the way there, or
-    None. The caller reads one thought; the lines that end a cut stream are held back, and the last
-    ones count all of it."""
+def read_on(
+    chunks,
+    reopen: Callable,
+    *,
+    thoughts: bool = True,
+):
+    """The stream of one reply that goes on where the window cuts it: ``reopen(thought, said,
+    usage)`` gives the stream of the request that takes it up and the tokens spent on the way
+    there, or None. The caller reads one reply; the lines that end a cut stream are held back, and
+    the last ones count all of it."""
     tokens, timings, begins = 0, {}, False
     while True:
-        lines, ending, buffer, answered = [], [], "", False
-        chunks = iter(chunks)
+        lines, ending, buffer = [], [], ""
         for chunk in chunks:
             *complete, buffer = (buffer + chunk).split("\n")
             for line in complete:
-                answered = answered or bool(_ANSWERS.search(line))
                 if ending or _ENDS.search(line):
                     ending.append(line)
                     continue
-                if not answered:
-                    lines.append(line)
-                    if begins and _THINKS.search(line):
-                        begins = False
-                        yield f"{_NEXT_PART}\n"
+                lines.append(line)
+                if begins and _THINKS.search(line):
+                    begins = False
+                    yield f"{_NEXT_PART}\n"
                 yield f"{line}\n"
-            if answered and not tokens:
-                # Nothing left to go on with, and nothing to add to the counts.
-                yield "".join(f"{line}\n" for line in ending) + buffer
-                yield from chunks
-                return
         if buffer:
             ending.append(buffer)
-        written, finish, usage, own = "", None, {}, {}
-        cut = not answered and any('"length"' in line for line in ending)
+        thought, said, finish, usage, own = "", "", None, {}, {}
+        cut = any('"length"' in line for line in ending)
         for event in _events(lines + ending if cut else ()):
             usage, own = event.get("usage") or usage, event.get("timings") or own
             for choice in event.get("choices") or []:
-                written += (choice.get("delta") or {}).get("reasoning_content") or ""
+                delta = choice.get("delta") or {}
+                thought += delta.get("reasoning_content") or ""
+                said += delta.get("content") or ""
                 finish = choice.get("finish_reason") or finish
         spent = usage.get("completion_tokens") or own.get("predicted_n") or 0
         more = None
-        if finish == "length" and written.strip() and spent:
-            more = reopen(written, {**usage, "completion_tokens": spent})
+        if finish == "length" and spent and (said.strip() or (thoughts and thought.strip())):
+            more = reopen(thought, said, {**usage, "completion_tokens": spent})
         if more is None:
             for line in ending:
                 yield f"{_with_earlier(line, tokens, timings) if tokens else line}\n"
             return
-        begins = True
+        begins = not said
         chunks, notes = more
         tokens += spent + notes
         for key in ("predicted_n", "predicted_ms"):

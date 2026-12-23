@@ -62249,13 +62249,14 @@ class LlamaCppBackend:
                     cancel_event,
                     first_token_deadline = first_token_deadline,
                 )
-                if _reopens_thoughts:
+                if self._reopens_replies(context_overflow):
                     from core.inference.cut_thought import read_on
                     chunks = read_on(
                         chunks,
-                        self._thought_reader(
-                            payload, cancel_event, resumed_reasoning, _closing_budget
+                        self._reply_reader(
+                            payload, cancel_event, resumed_reasoning, _closing_budget, thread_id
                         ),
+                        thoughts = _reopens_thoughts,
                     )
                 if repair_marco:
                     chunks = repair_marco_reasoning_stream(
@@ -62507,6 +62508,7 @@ class LlamaCppBackend:
     def _reopens_replies(self, context_overflow: Optional[str]) -> bool:
         return bool(
             getattr(self, "_resumes_thoughts", False)
+            and not getattr(self, "_is_diffusion", False)
             and context_overflow == "truncate_oldest"
             and self._effective_context_length
         )
@@ -62581,8 +62583,53 @@ class LlamaCppBackend:
         )
         return cut.carried_on(notes), spent
 
-    def _thought_reader(self, payload, cancel_event, thought, closing_budget):
-        """``reopen`` for `cut_thought.read_on`: the request that goes on after a cut thought."""
+    def _with_open_answer(self, payload: dict, said: str, thread_id) -> Optional[list[dict]]:
+        """The prompt in which a cut answer goes on, or None where no window holds it. An answer
+        longer than the window is shown by how it began and its last part."""
+        from core.inference.chat_template_helpers import (
+            neutralize_control_markup_in_messages,
+            trailing_assistant_text,
+        )
+
+        window = self._effective_context_length
+        messages = list(payload["messages"])
+        if payload.get("continue_final_message"):
+            said = (trailing_assistant_text(messages) or "") + said
+            messages.pop()
+        messages.append({"role": "assistant", "content": said})
+
+        def _count(fitted):
+            return self.count_chat_tokens(
+                neutralize_control_markup_in_messages(
+                    self._countable_messages(fitted), None, self.markup_profile
+                ),
+                None,
+                None,
+                strict = True,
+                chat_template_kwargs = payload.get("chat_template_kwargs"),
+                continue_final_message = True,
+            )
+
+        try:
+            fitted, _truncation = _fit_with_instruction_pins(
+                messages,
+                continue_final_message = True,
+                trims_reply = True,
+                keeps_boundary = _keeps_compaction_boundary(thread_id),
+                context_length = window,
+                max_tokens = _reply_floor(window),
+                count_tokens = _count,
+                estimate_message = self._estimate_countable_message,
+            )
+            if _count(fitted) + _reply_floor(window) > window:
+                return None
+        except Exception:
+            logger.debug("a cut answer could not be measured", exc_info = True)
+            return None
+        return neutralize_control_markup_in_messages(fitted, None, self.markup_profile)
+
+    def _reply_reader(self, payload, cancel_event, thought, closing_budget, thread_id):
+        """``reopen`` for `cut_thought.read_on`: the request that goes on after a cut reply."""
         from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
 
         window = self._effective_context_length
@@ -62596,44 +62643,50 @@ class LlamaCppBackend:
                     response, cancel_event, first_token_deadline = deadline
                 )
 
-        def reopen(written, usage):
-            spent = usage["completion_tokens"]
+        def _stopped():
+            return cancel_event is not None and cancel_event.is_set()
+
+        def reopen(written, said, usage):
+            spent, notes = usage["completion_tokens"], 0
             cap = payload.get("max_tokens")
             left = cap - cuts[1] - spent if cap and cap < window else None
             over = cuts[0] >= _MAX_LENGTH_CONTINUATIONS and cuts[1] >= _CUT_REPLY_TOKENS
             if (
                 over
                 or (left is not None and left <= 0)
-                or (cancel_event is not None and cancel_event.is_set())
-                or is_repetition_dominated(written)
+                or _stopped()
+                or is_repetition_dominated(said or written)
+                # A grammar starts over with each request.
+                or (said and payload.get("grammar"))
             ):
                 return None
-            begun = "" if cuts[0] else thought
-            text, notes = self._carry_on(
-                last[0], begun + written, len(written), usage, cancel_event
-            )
-            if cancel_event is not None and cancel_event.is_set():
-                return None
-            cuts[0], cuts[1] = cuts[0] + 1, cuts[1] + spent + notes
-            sent = {
-                **payload,
-                "messages": [
+            sent = dict(payload)
+            if said:
+                sent["messages"] = self._with_open_answer(last[0], said, thread_id)
+                if sent["messages"] is None:
+                    return None
+                sent.update(continue_final_message = True, add_generation_prompt = False)
+            else:
+                begun = "" if cuts[0] else thought
+                text, notes = self._carry_on(
+                    last[0], begun + written, len(written), usage, cancel_event
+                )
+                if _stopped():
+                    return None
+                carried = [
+                    {"role": "assistant", "content": text},
+                    {"role": "user", "content": _continue_after_length_message()},
+                ]
+                sent["messages"] = [
                     *before,
-                    *neutralize_control_markup_in_messages(
-                        [
-                            {"role": "assistant", "content": text},
-                            {"role": "user", "content": _continue_after_length_message()},
-                        ],
-                        None,
-                        self.markup_profile,
-                    ),
-                ],
-            }
-            sent.pop("continue_final_message", None)
-            sent.pop("add_generation_prompt", None)
+                    *neutralize_control_markup_in_messages(carried, None, self.markup_profile),
+                ]
+                sent.pop("continue_final_message", None)
+                sent.pop("add_generation_prompt", None)
+            cuts[0], cuts[1] = cuts[0] + 1, cuts[1] + spent + notes
             if left is not None:
                 sent["max_tokens"] = max(1, left - notes)
-            if cuts[0] >= _MAX_LENGTH_CONTINUATIONS and cuts[1] >= _CUT_REPLY_TOKENS:
+            if not said and cuts[0] >= _MAX_LENGTH_CONTINUATIONS and cuts[1] >= _CUT_REPLY_TOKENS:
                 budget = closing_budget(sent)
                 if budget is not None:
                     sent["thinking_budget_tokens"] = budget
