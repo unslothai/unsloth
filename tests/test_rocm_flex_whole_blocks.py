@@ -197,18 +197,26 @@ def _train(
     return reached
 
 
-def test_one_repeated_length_is_never_padded(monkeypatch, rocm):
-    monkeypatch.setattr(u, "_earns_own_kernel", _OWN_KERNEL)
-    monkeypatch.setattr(u, "_ROCM_OWN_KERNEL_MASKS", 3)
+@pytest.fixture
+def counting(rocm):
+    rocm.setattr(u, "_earns_own_kernel", _OWN_KERNEL)
+    rocm.setattr(u, "_ROCM_OWN_KERNEL_MASKS", 6)
+    rocm.setattr(u, "_ROCM_FREQUENT_MASKS", 2)
+    rocm.setattr(u, "_ROCM_FREQUENT_SHARE", 1 / 4)
+
+
+def test_one_repeated_length_is_never_padded(counting):
     assert _train(*_recorder(), [300] * 8) == [300] * 8
 
 
-def test_a_returning_length_gets_its_own_kernel(monkeypatch, rocm):
-    monkeypatch.setattr(u, "_earns_own_kernel", _OWN_KERNEL)
-    monkeypatch.setattr(u, "_ROCM_OWN_KERNEL_MASKS", 3)
-    wrapped, calls = _recorder()
-    assert _train(wrapped, calls, [300, 310, 320, 310, 310]) == [300, 384, 384, 384, 384]
-    assert _train(wrapped, calls, [310, 300, 320, 330, 310]) == [310, 300, 384, 384, 310]
+def test_a_frequent_length_gets_its_own_kernel_soon(counting):
+    assert _train(*_recorder(), [300, 310, 310, 310, 310]) == [300, 384, 384, 310, 310]
+
+
+def test_a_rare_length_stays_padded_until_it_returned_often(counting):
+    others = list(range(130, 160))
+    lengths = [300] + others + [310] * 8
+    assert _train(*_recorder(), lengths, layers = 1) == [300] + [256] * 30 + [384] * 6 + [310] * 2
 
 
 def test_other_calls_keep_their_length(rocm):

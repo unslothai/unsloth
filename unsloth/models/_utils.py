@@ -1540,8 +1540,11 @@ _ROCM_SHORT_ROW_ENV_VAR = "UNSLOTH_ROCM_SHORT_ROW_SDPA"
 # Longer rows are padded to whole flex blocks, so one kernel serves 128 row lengths. The padded mask costs a
 # byte per token pair: above this size (one row of 8192 tokens, two of 5760) rows keep their exact length.
 _ROCM_WHOLE_BLOCK_MAX_MASK_BYTES = 64 * 1024 * 1024
-# A length seen in this many masks (Gemma 3 builds two per step) earns its own kernel: a few percent faster per step.
+# A returning length earns its own kernel, which is a few percent faster per step than a padded one: after this many
+# masks (Gemma 3 builds two per step), or after the lower number if it is a large part of the run.
 _ROCM_OWN_KERNEL_MASKS = 64
+_ROCM_FREQUENT_MASKS = 8
+_ROCM_FREQUENT_SHARE = 1 / 8
 _ROCM_WHOLE_BLOCK_ENV_VAR = "UNSLOTH_ROCM_FLEX_WHOLE_BLOCKS"
 
 
@@ -1619,10 +1622,12 @@ def _rocm_flex_whole_blocks():
 
 def _earns_own_kernel(lengths_seen, key):
     """True for the first length, so a run with one row length never changes, and for one that keeps coming back."""
-    if not lengths_seen:
-        lengths_seen[key] = _ROCM_OWN_KERNEL_MASKS
-    lengths_seen[key] = lengths_seen.get(key, 0) + 1
-    return lengths_seen[key] > _ROCM_OWN_KERNEL_MASKS
+    count = lengths_seen[key] = lengths_seen.get(key, 0) + 1
+    if key == next(iter(lengths_seen)) or count > _ROCM_OWN_KERNEL_MASKS:
+        return True
+    if count <= _ROCM_FREQUENT_MASKS:
+        return False
+    return count >= _ROCM_FREQUENT_SHARE * sum(lengths_seen.values())
 
 
 def _whole_block_mask(block_mask, batch_size, tokens, padded, device, lengths_seen):
