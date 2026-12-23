@@ -621,7 +621,17 @@ def test_only_models_whose_converter_splits_kv_b_proj_get_it_split():
         )
         return SimpleNamespace(model_type = "wrapper", get_text_config = lambda: text)
 
-    for name in ("glm5_next_text", "deepseek_v2", "deepseek_v3", "glm4_moe_lite", "glm_moe_dsa"):
+    for name in (
+        "glm5_next_text",
+        "deepseek_v2",
+        "deepseek_v3",
+        "deepseek_v32",
+        "kimi_k2",
+        "youtu",
+        "glm4_moe_lite",
+        "glm_moe_dsa",
+        "kimi_linear",
+    ):
         assert split(config(name)), name
     # llama.cpp keeps MiniCPM3's kv_b_proj whole.
-    assert split(config("kimi_linear")) and not split(config("minicpm3"))
+    assert not split(config("minicpm3"))

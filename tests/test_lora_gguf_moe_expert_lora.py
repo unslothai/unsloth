@@ -1143,6 +1143,8 @@ def test_qwen3_vl_moe_transposed_stacks_keep_their_orientation(tmp_path, ffn):
 def test_only_a_plain_expert_stack_is_read_from_the_conversion_mapping(monkeypatch):
     mapping = pytest.importorskip("transformers.conversion_mapping")
     core = pytest.importorskip("transformers.core_model_loading")
+    if mapping.__spec__ is None:
+        pytest.skip(reason = "Unsloth stubs this module on transformers < 5")
     gate_up = dict(
         source_patterns = ["mlp.experts.*.gate_proj.weight", "mlp.experts.*.up_proj.weight"],
         target_patterns = "mlp.experts.gate_up_proj",
