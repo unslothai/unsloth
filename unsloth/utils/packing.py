@@ -1740,14 +1740,13 @@ def _install_packed_forward_no_cache(model) -> None:
 
 
 def _raise_packed_neftune_alpha(module, args, kwargs):
-    # NEFTune divides its noise by sqrt(row length), and a packed row is as long as all its documents. Raise alpha so
-    # they get the noise of a padded batch, whose rows are as long as the longest document.
+    # NEFTune scales noise by 1/sqrt(row length); packed rows are longer than the padded rows they replace.
     lengths, input_ids = kwargs.get("packed_seq_lengths"), kwargs.get("input_ids")
     if lengths is None or input_ids is None or not module.training or _is_compiling():
         return
     embeddings = module.get_input_embeddings()
     alpha = getattr(embeddings, "neftune_noise_alpha", None)
-    # The mark is there when a PEFT wrapper around this module raised alpha for this same forward.
+    # A PEFT wrapper around this module already raised alpha for this forward.
     if alpha is None or hasattr(embeddings, "_unsloth_neftune_raised"):
         return
     lengths = _host_segment_lengths(lengths)
@@ -1764,15 +1763,14 @@ def _raise_packed_neftune_alpha(module, args, kwargs):
 
     embeddings._unsloth_neftune_raised = True
     embeddings.neftune_noise_alpha = alpha * math.sqrt(input_ids.shape[1] / longest)
-    # Registered last, so it runs after the noise is added, and before the decoder layers: a layer-major window starts
-    # its next micro-batch there. The hook on the module is for a forward that fails before the embeddings.
+    # Registered last: runs after the noise, before the layers, where a layer-major window starts its next micro-batch.
+    # The module hook covers a forward that fails before the embeddings.
     handles = [m.register_forward_hook(restore, always_call = True) for m in (embeddings, module)]
 
 
 def install_packed_neftune_alpha(model) -> None:
-    """Packed documents get the NEFTune noise they get padded. `model` is what the trainer calls: PEFT can call the
-    forward of its base model directly, which skips that module's hooks."""
-    # vars: getattr on a PEFT wrapper finds the mark of a base model that was trained before it was wrapped.
+    """Install on the model the trainer calls: PEFT can run its base model's forward directly, skipping its hooks."""
+    # vars, not getattr: on a PEFT wrapper, getattr finds the base model's mark.
     if "_unsloth_packed_neftune" not in vars(model):
         model._unsloth_packed_neftune = True
         model.register_forward_pre_hook(_raise_packed_neftune_alpha, with_kwargs = True)

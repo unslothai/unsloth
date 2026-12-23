@@ -152,7 +152,7 @@ def test_packed_documents_get_the_neftune_noise_of_a_padded_batch(monkeypatch, p
     args = dict(packing = False, padding_free = True, max_length = 64, remove_unused_columns = True)
     base = model = _tiny()
     if peft_task != "no peft":
-        # Trained once before it is wrapped, so the base model is hooked too.
+        # Built before wrapping, so the base model is hooked too.
         trl.SFTTrainer(model, SimpleNamespace(**args, neftune_noise_alpha = 5.0))
         peft = pytest.importorskip("peft")
         lora = peft.LoraConfig(r = 4, target_modules = ["q_proj"], task_type = peft_task)
@@ -169,7 +169,6 @@ def test_packed_documents_get_the_neftune_noise_of_a_padded_batch(monkeypatch, p
     def noise(batch):
         with torch.no_grad():
             model(**batch, use_cache = False)
-        # A layer-major window starts its next micro-batch at the layers.
         assert seen["alpha"] == 5.0
         return (seen["hidden"] - embed.weight[batch["input_ids"]]).abs().max().item()
 
@@ -181,7 +180,7 @@ def test_packed_documents_get_the_neftune_noise_of_a_padded_batch(monkeypatch, p
         return {k: batch[k] for k in ("input_ids", "position_ids", "packed_seq_lengths")}
 
     packed = pack()
-    trainer.data_collator.pad_to_multiple_of = 64  # pads the row outside its lengths
+    trainer.data_collator.pad_to_multiple_of = 64
     tailed = pack()
     assert tailed["input_ids"].shape[1] == 64 > int(tailed["packed_seq_lengths"].sum())
     monkeypatch.setattr(block_compile, "graph_buckets_wanted", lambda: True)
@@ -241,7 +240,7 @@ def test_neftune_counts_a_long_last_document_of_a_full_row(monkeypatch):
     embed.neftune_noise_alpha = 5.0
     seen = []
     embed.register_forward_pre_hook(lambda module, _: seen.append(module.neftune_noise_alpha))
-    lengths = [4] * 11 + [20]  # 64 tokens, a bucket length without any padding
+    lengths = [4] * 11 + [20]
     model(
         input_ids = torch.ones(1, 64, dtype = torch.long),
         position_ids = torch.cat([torch.arange(n) for n in lengths])[None],

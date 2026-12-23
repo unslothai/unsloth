@@ -766,7 +766,6 @@ def _pack_padded_without_graphs():
     return bool(stats) and stats.get("compiled", 0) > 0 and stats.get("eager", 0) == 0
 
 
-# Lengths of the packed rows whose bucket padding (the last length) is longer than every document.
 ROWS_LONGEST_IS_PADDING = set()
 
 _BUCKET_PACKED_KEYS = (
