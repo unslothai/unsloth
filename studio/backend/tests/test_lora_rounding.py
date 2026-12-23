@@ -49,7 +49,7 @@ def test_a_small_change_survives_and_repeats(dtype, share):
 def test_a_layer_is_worked_on_in_parts(monkeypatch):
     from core.inference import lora_rounding
 
-    monkeypatch.setattr(lora_rounding, "_PART", 7 * COLS)
+    monkeypatch.setattr(lora_rounding, "_PART", 7 * COLS + 3)
     w, a, b = _parts(0.001)
     got = round_merged(w.float() + b @ a, w, w.dtype, "x")
     assert abs(_kept(got, w, b @ a) - 1) < 0.05

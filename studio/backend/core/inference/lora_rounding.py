@@ -14,26 +14,33 @@ from typing import Any
 
 # Nearest rounding stays where it keeps this share of the LoRA: there it is the closer of the two.
 KEEP = 0.98
-
-
-# Rows are worked on in parts of this many values: a float32 copy of a whole layer can be 0.6 GB.
+# Rows that share is measured on, spread over the layer.
+_SAMPLE = 256
+# Values rounded at a time: the working copies of a whole layer can be over 1 GB.
 _PART = 1 << 24
 
 
-def _parts(tensor: Any) -> list:
-    rows = max(1, _PART // max(1, tensor[0].numel())) if tensor.dim() and len(tensor) else 1
-    return [slice(i, i + rows) for i in range(0, len(tensor), rows)]
+def _kept(merged: Any, before: Any, dtype: Any) -> float:
+    """The share of the change ``merged - before`` that nearest rounding holds, along the change's own direction."""
+    rows = slice(None, None, max(1, len(merged) // _SAMPLE)) if merged.dim() else ...
+    want = merged[rows]
+    old = before[rows].to(device = want.device, dtype = want.dtype)
+    change = want - old
+    size = float(change.square().sum())
+    return float(((want.to(dtype).to(want.dtype) - old) * change).sum()) / size if size else 1.0
 
 
-def _kept(near: Any, merged: Any, before: Any, parts: list) -> float:
-    """The share of the change ``merged - before`` that ``near`` holds, along the change's own direction."""
-    held = size = 0.0
-    for part in parts:
-        old = before[part].to(device = merged.device, dtype = merged.dtype)
-        change = merged[part] - old
-        held += float(((near[part].to(merged.dtype) - old) * change).sum())
-        size += float(change.square().sum())
-    return held / size if size else 1.0
+def _draws(count: int, generator: Any) -> Any:
+    """``count`` random 16-bit integers (0 to 65535) in int32. The CPU draws one value at a time: four per 64-bit draw."""
+    import torch
+
+    if generator.device.type != "cpu":
+        return torch.randint(
+            0, 1 << 16, (count,), dtype = torch.int32, device = generator.device, generator = generator
+        )
+    draw = torch.empty((count + 3) // 4, dtype = torch.int64)
+    draw.random_(-(2**63), None, generator = generator)
+    return draw.view(torch.int16)[:count].to(torch.int32).bitwise_and_(0xFFFF)
 
 
 def round_merged(merged: Any, before: Any, dtype: Any, name: str) -> Any:
@@ -41,18 +48,19 @@ def round_merged(merged: Any, before: Any, dtype: Any, name: str) -> Any:
     rounding, so one LoRA gives the same weights on every load."""
     import torch
 
-    near = merged.to(dtype)
-    if near.dtype == merged.dtype:
-        return near
-    parts = _parts(merged)
-    if _kept(near, merged, before, parts) >= KEEP:
-        return near
+    if merged.dtype == dtype or _kept(merged, before, dtype) >= KEEP:
+        return merged.to(dtype)
     generator = torch.Generator(device = merged.device).manual_seed(zlib.crc32(name.encode()))
-    for part in parts:
-        want, low = merged[part], near[part]
-        wide = low.to(merged.dtype)
+    out = torch.empty(merged.numel(), dtype = dtype, device = merged.device)
+    for want, got in zip(merged.reshape(-1).split(_PART), out.split(_PART)):
+        draw = _draws(len(want), generator)
+        if dtype == torch.bfloat16:
+            # bf16 is the upper half of a float32: a random lower half carries into it with the odds of the distance
+            got.view(torch.int16).copy_(draw.add_(want.view(torch.int32)).bitwise_right_shift_(16))
+            continue
+        low = want.to(dtype)
+        wide = low.to(want.dtype)
         other = torch.nextafter(low, torch.where(wide > want, -math.inf, math.inf).to(dtype))
-        odds = (want - wide) / (other.to(merged.dtype) - wide)
-        draw = torch.rand(want.shape, device = merged.device, generator = generator)
-        near[part] = torch.where(draw < odds, other, low)
-    return near
+        odds = (want - wide) / (other.to(want.dtype) - wide)
+        got.copy_(torch.where(draw < odds * 65536, other, low))
+    return out.view(merged.shape)
