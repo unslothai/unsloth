@@ -58,6 +58,12 @@ _SHAPES = [(16, 256), (256, 16), (16, 512), (32, 256), (16, 256), (512, 16)] * 2
 
 @pytest.fixture
 def cpu(monkeypatch):
+    # bitsandbytes keeps overrides for the whole process, by parameter position: an earlier test's
+    # override would send every step here down the stock path.
+    manager = bnb.optim.GlobalOptimManager.get_instance()
+    monkeypatch.setattr(manager, "pid2config", {})
+    monkeypatch.setattr(manager, "index2config", {})
+    monkeypatch.setattr(manager, "module_weight_config_triple", [])
     monkeypatch.setattr(flat, "_DEVICE_TYPE", "cpu")
     monkeypatch.setattr(flat, "_on_default_stream", lambda device: True)
     monkeypatch.setenv("UNSLOTH_FLAT_ADAMW8BIT_CHUNK", "12288")

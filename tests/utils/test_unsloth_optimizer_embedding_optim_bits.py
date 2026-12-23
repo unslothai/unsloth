@@ -43,9 +43,14 @@ def _optimizer(model, embedding_learning_rate):
 
 
 @pytest.mark.parametrize("embedding_learning_rate", [None, 5e-5])
-def test_embedding_state_stays_32_bit_under_adamw_8bit(embedding_learning_rate):
+def test_embedding_state_stays_32_bit_under_adamw_8bit(monkeypatch, embedding_learning_rate):
     torch = pytest.importorskip("torch")
-    pytest.importorskip("bitsandbytes")
+    bnb = pytest.importorskip("bitsandbytes")
+    # bitsandbytes keeps overrides for the whole process, by parameter position: leave none behind.
+    manager = bnb.optim.GlobalOptimManager.get_instance()
+    monkeypatch.setattr(manager, "pid2config", {})
+    monkeypatch.setattr(manager, "index2config", {})
+    monkeypatch.setattr(manager, "module_weight_config_triple", [])
 
     model = _model(torch.nn)
     optimizer = _optimizer(model, embedding_learning_rate)
