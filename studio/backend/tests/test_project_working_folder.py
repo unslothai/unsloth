@@ -189,6 +189,89 @@ def test_linux_working_folder_survives_a_new_device_number(env, monkeypatch):
     assert studio_db.project_working_folder_status(without_fsid) == "replaced"
 
 
+@pytest.mark.skipif(not hasattr(os, "fstatvfs"), reason = "needs POSIX statvfs")
+def test_overlay_folder_survives_a_new_inode_but_not_a_replacement(env, monkeypatch):
+    from utils.paths import project_folder_identity
+
+    path = str(env.repo)
+    device, inode = _identity(path)
+    shift, birth = 0, "100.5"
+    lstat, fstat = os.lstat, os.fstat
+
+    def moved(info):
+        if info.st_ino != inode:
+            return info
+        return SimpleNamespace(st_mode = info.st_mode, st_dev = device, st_ino = inode + shift)
+
+    def status():
+        return studio_db.project_working_folder_status(
+            studio_db.get_chat_project(env.project["id"])
+        )
+
+    monkeypatch.setattr(project_folder_identity.sys, "platform", "linux")
+    monkeypatch.setattr(os, "lstat", lambda *a, **k: moved(lstat(*a, **k)))
+    monkeypatch.setattr(os, "fstat", lambda *a, **k: moved(fstat(*a, **k)))
+    monkeypatch.setattr(os, "fstatvfs", lambda fd: SimpleNamespace(f_fsid = 0xABC))
+    monkeypatch.setattr(project_folder_identity, "_overlay_birth", lambda fd: None)
+    studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
+    monkeypatch.setattr(project_folder_identity, "_overlay_birth", lambda fd: birth)
+    assert status() == "ok"  # Saved by an older build: gains the creation time.
+    shift = 1
+    assert status() == "ok"
+    birth = "200.5"  # The first write copies an image's folder up: new time, same inode.
+    assert status() == "ok"
+    shift = 2
+    assert status() == "ok"
+    shift, birth = 3, "300.5"
+    assert status() == "replaced"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "needs overlayfs")
+def test_real_overlay_keeps_the_folder_when_its_inode_changes(env, repo_parent):
+    root = repo_parent.resolve() / "overlay"
+    lower, upper, merged = (root / name for name in ("lower", "upper", "merged"))
+    merged.mkdir(parents = True)
+
+    def sudo(*args):
+        return subprocess.run(["sudo", "-n", *map(str, args)], capture_output = True).returncode
+
+    def mount():
+        dirs = f"xino=off,lowerdir={lower},upperdir={upper}/up,workdir={upper}/work"
+        return sudo("mount", "-t", "overlay", "overlay", "-o", dirs, merged)
+
+    lower.mkdir()
+    upper.mkdir()
+    try:
+        # Layers on two filesystems are what make the inode numbers temporary.
+        if shutil.which("sudo") is None or sudo("mount", "-t", "tmpfs", "tmpfs", lower):
+            pytest.skip("cannot mount here")
+        (upper / "up").mkdir()
+        (upper / "work").mkdir()
+        if mount():
+            pytest.skip("cannot mount an overlay here")
+        folder = merged / "repo"
+        folder.mkdir()
+        for name in "abc":
+            (merged / name).mkdir()
+        before = _identity(folder)
+        studio_db.set_chat_project_working_folder(env.project["id"], str(folder), before)
+        assert sudo("umount", merged) == 0 and mount() == 0
+        for name in "abc":
+            os.stat(merged / name)
+        if _identity(folder)[1] == before[1]:
+            pytest.skip("the inode number did not change")
+        project = studio_db.get_chat_project(env.project["id"])
+        assert studio_db.project_working_folder_status(project) == "ok"
+        folder.rmdir()
+        folder.mkdir()
+        project = studio_db.get_chat_project(env.project["id"])
+        assert studio_db.project_working_folder_status(project) == "replaced"
+    finally:
+        sudo("umount", "-l", merged)
+        sudo("umount", "-l", lower)
+        sudo("rm", "-rf", upper / "work")
+
+
 def test_stable_identity_reads_the_real_filesystem(tmp_path):
     from utils.paths.project_folder_identity import project_working_folder_stable_identity
 
@@ -197,7 +280,7 @@ def test_stable_identity_reads_the_real_filesystem(tmp_path):
     if sys.platform == "darwin":
         assert got is not None and got.startswith("apfs:") and f":{st.st_ino}:" in got
     elif sys.platform.startswith("linux") and os.statvfs(tmp_path).f_fsid:
-        assert got == f"fsid:{os.statvfs(tmp_path).f_fsid:x}:{st.st_ino}"
+        assert got.partition("@")[0] == f"fsid:{os.statvfs(tmp_path).f_fsid:x}:{st.st_ino}"
     else:
         assert got is None
     assert project_working_folder_stable_identity(str(tmp_path), (st.st_dev, st.st_ino + 1)) is None
