@@ -1066,8 +1066,20 @@ def read_skill_manifest(name: str, *, home: Optional[Path] = None) -> dict:
         return {
             **record,
             "instructions": body.strip(),
+            "markdown": raw.decode("utf-8-sig", errors = "replace"),
             **({"path": f"{display}/{record['name']}/SKILL.md"} if display else {}),
         }
+
+
+def skill_file(name: str, *, home: Optional[Path] = None) -> tuple[Path, str]:
+    with _LOCK:
+        record, skill_dir, identity = _selected_skill(name, home = home)
+        manifest = skill_dir / "SKILL.md"
+        _read_limited(manifest, MAX_SKILL_MD_BYTES, contained_in = skill_dir, identity = identity)
+        path = manifest.resolve()
+        if path.name != "SKILL.md":
+            raise SkillError("This skill's SKILL.md is a link to another file.")
+        return path, record["source"]
 
 
 def update_skill(

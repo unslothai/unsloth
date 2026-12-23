@@ -1222,7 +1222,7 @@ function ConnectedGroupHeading({
               <button
                 type="button"
                 onClick={onConfigure}
-                aria-label={configureLabel ?? "Connection settings"}
+                aria-label={configureLabel ?? "Provider settings"}
                 className={cn(
                   HEADING_ACTION_CLASS,
                   "opacity-0 group-hover/heading:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
@@ -1236,7 +1236,7 @@ function ConnectedGroupHeading({
               </button>
             </TooltipTrigger>
             <TooltipContent side="bottom" className="tooltip-compact">
-              {configureLabel ?? "Connection settings"}
+              {configureLabel ?? "Provider settings"}
             </TooltipContent>
           </Tooltip>
         ) : null}
@@ -3733,7 +3733,7 @@ const FORMAT_FILTER_OPTIONS: HubOption<FormatFilter>[] = (
 type ConnectedSortKey = "provider" | "name" | "recent";
 
 const CONNECTED_SORT_OPTIONS: HubOption<ConnectedSortKey>[] = [
-  { value: "provider", label: "Connection" },
+  { value: "provider", label: "Provider" },
   { value: "name", label: "Name" },
   { value: "recent", label: "Recent" },
 ];
@@ -8141,7 +8141,7 @@ export function HubModelPicker({
               connectedMatches.length === 0 ? (
                 <div className="px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
                   {externalModels.length === 0
-                    ? "No models from your connections. Set up in Settings then Connections."
+                    ? "No models from your providers. Set up in Settings then Model providers."
                     : "No models match your search."}
                 </div>
               ) : (
@@ -8195,7 +8195,7 @@ export function HubModelPicker({
                                 ? () => onConfigureConnection(group.providerId)
                                 : undefined
                             }
-                            configureLabel={`${group.providerName} connection settings`}
+                            configureLabel={`${group.providerName} provider settings`}
                           />
                         ) : null}
                         {collapsed

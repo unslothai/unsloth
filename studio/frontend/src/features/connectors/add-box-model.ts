@@ -15,7 +15,6 @@ export function filledHeaders(
   for (const key of draft.missing) {
     const typed = values[key]?.trim();
     if (!typed) continue;
-    // The backend leaves "Bearer " behind when only the token after it was a placeholder.
     const prefix = headers[key] ?? "";
     headers[key] = prefix && typed.toLowerCase().startsWith(prefix.trim().toLowerCase()) ? typed : `${prefix}${typed}`;
   }
@@ -25,4 +24,8 @@ export function filledHeaders(
 export function tokenHeader(token: string): Record<string, string> {
   const value = token.trim();
   return { Authorization: /^\w+ \S/.test(value) ? value : `Bearer ${value}` };
+}
+
+export function githubLink(text: string): string {
+  return /^[\w.-]+\/[\w.-]+$/.test(text) ? `https://github.com/${text}` : text;
 }

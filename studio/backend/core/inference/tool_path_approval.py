@@ -389,7 +389,6 @@ _SILENT_ROOT_ENV_KEYS = (
 
 
 def forget_silent_roots() -> None:
-    """Skill switches do not touch studio.db."""
     global _silent_roots_cache
     _silent_roots_cache = None
 

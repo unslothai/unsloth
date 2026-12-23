@@ -230,6 +230,51 @@ def test_parse_rejects_unrepresentable_imports(server):
     assert len(errors) == 1
 
 
+@pytest.mark.parametrize(
+    "args, env, want_args, want_env",
+    [
+        (["${KEY}", "${KEY:-x}"], {"KEY": "own"}, ["${KEY}", "x"], {"KEY": "own"}),
+        (["${SHARED}"], {"SHARED": "own"}, ["${SHARED}"], {"SHARED": "own"}),
+        (["${env:SHARED}"], {"SHARED": "own"}, ["studio"], {"SHARED": "own"}),
+        (["${SHARED}"], {"SHARED": "${SHARED}"}, ["studio"], {"SHARED": "studio"}),
+        (["${SHARED}"], {"SHARED": "${env:SHARED}"}, ["studio"], {"SHARED": "studio"}),
+        (["${SHARED}"], {"SHARED": "studio"}, ["studio"], {"SHARED": "studio"}),
+        (["${KEY}"], {"KEY": "${SHARED}"}, ["${KEY}"], {"KEY": "studio"}),
+        (["${SHARED}"], {"OTHER": "1"}, ["studio"], {"OTHER": "1"}),
+        ([], {"KEY": "own", "RUN": "echo ${KEY}"}, [], {"KEY": "own", "RUN": "echo ${KEY}"}),
+        ([], {"SHARED": "/own:${SHARED}"}, [], {"SHARED": "/own:studio"}),
+        ([], {"SHARED": "own", "DIR": "${SHARED}/x"}, [], {"SHARED": "own", "DIR": "studio/x"}),
+    ],
+)
+def test_a_local_server_reads_its_own_env_itself(args, env, want_args, want_env):
+    server = {"command": "run", "args": args, "env": env}
+    entries, errors = parse_mcp_config({"mcpServers": {"s": server}}, {"SHARED": "studio"})
+    assert errors == []
+    assert mcp_client.parse_stdio_command(entries[0].url) == ["run", *want_args]
+    assert entries[0].headers == want_env
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        {"command": "run", "args": ["${MISSING}"], "env": {"KEY": "own"}},
+        {"command": "${KEY}", "env": {"KEY": "own"}},
+        {"command": "run", "args": ["${KEY}${NO:-${KEY}}"], "env": {"KEY": "own"}},
+        {"url": "https://a.example/mcp", "headers": {"X": "${NO:-${SHARED}}"}},
+        {"command": "run", "disabled_tools": ["${KEY}"], "env": {"KEY": "own"}},
+        {"command": "run", "args": ["${KEY}"], "env": {"KEY": "${MISSING}"}},
+        {"command": "run", "args": ["${KEY}"], "env": {"KEY": "${KEY}"}},
+        {"command": "run", "args": ["${env:KEY}"], "env": {"KEY": "own"}},
+        {"command": "run", "args": ["${KEY}", "${input:ask}"], "env": {"KEY": "own"}},
+        {"command": "run", "args": ["${userHome}"], "env": {"userHome": "own"}},
+        {"url": "https://a.example/mcp", "headers": {"X": "${KEY}"}, "env": {"KEY": "own"}},
+    ],
+)
+def test_a_reference_nobody_can_fill_is_still_refused(server):
+    entries, errors = parse_mcp_config({"mcpServers": {"s": server}}, {"SHARED": "studio"})
+    assert entries == [] and len(errors) == 1
+
+
 def test_an_sse_server_without_an_sse_address_is_imported():
     server = {"type": "sse", "url": "https://example.com/custom"}
     entries, errors = parse_mcp_config({"servers": {"legacy": server}})
@@ -608,19 +653,14 @@ def test_reimporting_a_rotated_key_says_so_and_can_replace_it(tmp_path, monkeypa
     import asyncio
 
     from models.mcp_servers import McpServerImportRequest
-    import routes.mcp_servers as routes_mcp
-    from storage import mcp_servers_db
+    from routes.mcp_servers import import_mcp_servers
+    from storage import mcp_servers_db as db
 
-    monkeypatch.setattr(mcp_servers_db, "studio_db_path", lambda: tmp_path / "studio.db")
-    monkeypatch.setattr(mcp_servers_db, "_schema_ready", set())
-
-    def run(token, replace = False):
+    monkeypatch.setattr(db, "studio_db_path", lambda: tmp_path / "studio.db")
+    monkeypatch.setattr(db, "_schema_ready", set())
+    for token, replace, changed in (("old", False, []), ("new", False, ["gh"]), ("new", True, [])):
         config = {"mcpServers": {"gh": _bearer(token)}}
         request = McpServerImportRequest(config = config, replace = replace)
-        result = asyncio.run(routes_mcp.import_mcp_servers(request, current_subject = "u"))
-        return [s.display_name for s in result.created], result.changed, result.updated
-
-    assert run("old") == (["gh"], [], [])
-    assert run("new") == ([], ["gh"], [])
-    assert run("new", replace = True)[2] == ["gh"]
-    assert "new" in mcp_servers_db.list_servers()[0]["headers_json"]
+        result = asyncio.run(import_mcp_servers(request, current_subject = "u"))
+        assert result.changed == changed
+    assert result.updated == ["gh"] and "new" in db.list_servers()[0]["headers_json"]

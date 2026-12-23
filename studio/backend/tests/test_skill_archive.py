@@ -14,7 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from auth.authentication import get_current_subject
+from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference import skill_links, skills
 from routes.skills import router
 from .test_skills import _BOB_ID, _write_skill, isolated_skills, managed_accounts  # noqa: F401
@@ -455,6 +455,7 @@ def test_authenticated_import_and_export_routes(isolated_skills, monkeypatch):
     assert anonymous.get("/api/skills/packed/export").status_code in (401, 403)
     assert not (home / ".agents").exists()
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
     client = TestClient(app)
 
     monkeypatch.setattr(inference_routes, "_AGENT_SKILLS_CACHE", {None: (float("inf"), [])})
@@ -514,30 +515,6 @@ def test_a_downloaded_repository_offers_every_skill_in_it(isolated_skills):
     assert skills.import_skill_archive(_manifest("plain"), home = home)["imported"]
 
 
-def test_replace_keeps_the_switch_and_a_failed_one_brings_the_old_skill_back(
-    isolated_skills, monkeypatch
-):
-    home, _ = isolated_skills
-    old = _write_skill(home, "agents", "pdf", body = "Old")
-    (old / "stale.md").write_text("old file", encoding = "utf-8")
-    skills.set_skill_enabled("pdf", False, home = home)
-    before = _files(old)
-
-    def replace():
-        return skills.import_skill_archive(_REPOSITORY, names = ["pdf"], replace = True, home = home)
-
-    def fail(*args, **kwargs):
-        raise skills.SkillError("disk full")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(skills, "_install_new_skill", fail)
-        assert replace()["failed"] == [{"name": "pdf", "error": "disk full"}]
-    assert _files(old) == before
-    assert replace()["imported"][0]["enabled"] is False
-    assert sorted(_files(old)) == ["SKILL.md", "examples/SKILL.md", "scripts/fill.py"]
-    assert [p.name for p in old.parent.iterdir()] == ["pdf"]
-
-
 @pytest.mark.parametrize(
     "url,expected",
     [
@@ -559,3 +536,22 @@ def test_only_github_links_name_a_repository_and_folder(url, expected):
     else:
         with pytest.raises(skills.SkillError):
             skill_links.parse_skill_link(url)
+
+
+def test_a_failed_replace_brings_the_old_skill_back(isolated_skills, monkeypatch):
+    home, _ = isolated_skills
+    old = _write_skill(home, "agents", "pdf", body = "Old")
+    skills.set_skill_enabled("pdf", False, home = home)
+    before = _files(old)
+
+    def replace():
+        return skills.import_skill_archive(_REPOSITORY, names = ["pdf"], replace = True, home = home)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(skills, "_install_new_skill", lambda *a, **k: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            replace()
+    assert _files(old) == before
+    assert replace()["imported"][0]["enabled"] is False
+    assert sorted(_files(old)) == ["SKILL.md", "examples/SKILL.md", "scripts/fill.py"]
+    assert [p.name for p in old.parent.iterdir()] == ["pdf"]

@@ -46,7 +46,7 @@ export function ProjectSkillsSection({ projectId, folder, value, onChange }: {
     <ProjectSettingsSection
       title={t("skills.title")}
       hint={t("projectDialog.edit.skillsHint")}
-      action={rows.length > 0 ? { label: t("browser.manage"), run: () => openAppsPage() } : undefined}
+      action={rows.length > 0 ? { label: t("browser.manage"), run: () => openAppsPage({ tab: "skills" }) } : undefined}
     >
       {inFolder.length > 0 && (
         <ProjectSettingsCard>
@@ -67,7 +67,7 @@ export function ProjectSkillsSection({ projectId, folder, value, onChange }: {
         {initialized && rows.length === 0 ? (
           <ProjectSettingsEmpty
             text={t("skills.none")}
-            action={{ label: t("settings.connectors.add"), run: () => openAppsPage() }}
+            action={{ label: t("settings.connectors.add"), run: () => openAppsPage({ add: true, tab: "skills" }) }}
           />
         ) : (
           rows.map((row) => (

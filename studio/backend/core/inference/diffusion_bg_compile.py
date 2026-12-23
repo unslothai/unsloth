@@ -24,6 +24,8 @@ from .diffusion_compiling import install as install_thread_compiling
 
 _ENV = "UNSLOTH_DIFFUSION_BG_COMPILE"
 OFFLOADED_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_OFFLOADED"
+# ``0`` compiles a Radeon denoiser inside the third image again, its compile check included.
+ROCM_ENV = "UNSLOTH_DIFFUSION_ROCM_BG_COMPILE"
 YIELD_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_YIELD"
 # Seconds of compile a render lets run before it pauses it; unset = this load's fastest eager render.
 SLICE_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_SLICE_S"
@@ -68,6 +70,11 @@ def offloaded_enabled() -> bool:
 def yield_enabled() -> bool:
     raw = (os.environ.get(YIELD_ENV) or "").strip().lower()
     return raw not in ("0", "false", "no", "off")
+
+
+def rocm_enabled() -> bool:
+    raw = (os.environ.get(ROCM_ENV) or "").strip().lower()
+    return enabled() and raw not in ("0", "false", "no", "off")
 
 
 WARM_POOL_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_WARM_POOL"
@@ -1319,6 +1326,8 @@ class BackgroundCompile:
         self._owe_graph = False
         # Idle-only: a pause stops the compile at once; it resumes idle_grace_seconds() after the last render.
         self.idle = idle_only_enabled()
+        # A render that meets this compile waits for its end instead of pausing it (``arm(waits=True)``).
+        self.waits = False
         self._idle_grace_s = idle_grace_seconds()
         self._release_at = 0.0
         self.held_s = 0.0
@@ -1996,14 +2005,15 @@ def select_module(
     """The one dense default-tier CUDA denoiser whose compile may move off the render, or None.
 
     Not torchao (~30x slower eager), GGUF (compiles only its dequant), a step cache (toggles graphs per step) or
-    max-autotune (an explicit request to pay the compile). An offloaded denoiser only with ``offloaded_enabled``."""
+    max-autotune (an explicit request to pay the compile). An offloaded denoiser only with ``offloaded_enabled``, on
+    ROCm never."""
     if not enabled():
         return None
     if "compiled" not in tuple(speed_optims or ()) or not default_tier:
         return None
     if quantized or gguf or step_cache or (denoiser_hooked and not offloaded_enabled()):
         return None
-    if device != "cuda" or backend == "rocm":
+    if device != "cuda" or (backend == "rocm" and (denoiser_hooked or not rocm_enabled())):
         return None
     try:
         from .diffusion_cuda_graph import _denoiser_modules
@@ -2023,11 +2033,15 @@ def arm(
     *,
     logger: Any = None,
     seed_dir: Any = None,
+    waits: bool = False,
 ) -> Optional[BackgroundCompile]:
-    """A recording ``BackgroundCompile`` on ``module``, or None (disabled / no hook)."""
+    """A recording ``BackgroundCompile`` on ``module``, or None (disabled / no hook). ``waits``: a render waits for the
+    whole compile, so the two never run at the same time and back-to-back renders cannot starve it."""
     if module is None or not enabled():
         return None
     bg = BackgroundCompile(module, logger = logger, seed_dir = seed_dir)
+    if waits:
+        bg.waits, bg.idle = True, False
     if not bg.install():
         return None
     return bg

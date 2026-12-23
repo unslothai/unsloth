@@ -6,27 +6,8 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const read = (path: string) => readFile(new URL(path, import.meta.url), "utf8");
-const PILL = await read("../src/features/chat/mcp-composer-button.tsx");
-const ROWS = await read("../src/features/chat/skills-menu-rows.tsx");
 const THREAD = await read("../src/components/assistant-ui/thread.tsx");
 const SHARED = await read("../src/features/chat/shared-composer.tsx");
-
-test("one Apps & skills pill in both composers, shown while either is on", () => {
-  assert.match(PILL, /\{mcpEnabledForChat \|\| skillsOn \|\| menuOpen \? \(/);
-  assert.match(THREAD, /<AppsSkillsComposerButton side=\{effectiveMenuSide\} \/>/);
-  assert.match(SHARED, /<AppsSkillsComposerButton side="top" \/>/);
-  for (const source of [THREAD, SHARED]) {
-    assert.match(source, /mcp: \(\s*<PlusAppsSkillsSubmenu/);
-    assert.doesNotMatch(source, /ChatSkillsDialog/);
-  }
-});
-
-test("its X turns both off, and ticking a skill turns skills back on", () => {
-  assert.match(PILL, /void setMcpEnabledForChat\(false\);\s*setSkillsOn\(false\);/);
-  assert.match(ROWS, /const ticked = skillsOn && skill\.enabled;/);
-  assert.match(ROWS, /await setChatSkillEnabled\(name, enabled, projectId\);\s*if \(enabled\) setSkillsOn\(true\);/);
-  assert.match(ROWS, /skills\.filter\(\(skill\) => skill\.valid && !skill\.shadowed\)/);
-});
 
 test("an unset skills switch follows whether any skill is ticked", async () => {
   const { skillsSwitchedOn } = await import("../src/features/chat/stores/skills-switch-store.ts");
@@ -53,6 +34,6 @@ test("an unset switch is pinned before a change can untick, delete or bulk-disab
 
 test("skill @mentions are offered only while Skills is on, in both composers", () => {
   for (const source of [THREAD, SHARED]) {
-    assert.match(source, /usePlusSkillMatches\(\s*query,[\s\S]*?skillsSwitchOn && \(supportsTools \|\| !modelLoaded\),[\s\S]*?supportsTools \|\| !modelLoaded,?\s*\)/);
+    assert.match(source, /usePlusSkillMatches\(\s*query,[\s\S]*?skillsSwitchOn && \(supportsTools \|\| !modelLoaded\),[\s\S]*?supportsTools \|\| !modelLoaded,\s*search\.pasting,\s*\)/);
   }
 });

@@ -2741,13 +2741,22 @@ def chat_thread_upsert_is_noop(thread: dict, stored: dict) -> bool:
 
 
 def upsert_chat_thread(
-    thread: dict, *, external_import_session: Optional[tuple[str, str]] = None
+    thread: dict,
+    *,
+    external_import_session: Optional[tuple[str, str]] = None,
+    check_settings = None,
 ) -> dict:
     conn = get_connection(_CONTENDED_BUSY_TIMEOUT_SECONDS)
     try:
         conn.execute("BEGIN IMMEDIATE")
         _probe_chat_revisions(conn, thread["id"], end = False)
         _raise_if_chat_thread_deleted(conn, thread["id"])
+        if check_settings is not None and thread.get("settings") is not None:
+            row = conn.execute(
+                "SELECT settings_json FROM chat_threads WHERE id = ?", (thread["id"],)
+            ).fetchone()
+            stored = _json_loads(row["settings_json"], None) if row is not None else None
+            check_settings(conn, stored if isinstance(stored, dict) else {}, thread["settings"])
         if external_import_session is not None:
             conn.execute(
                 "DELETE FROM external_import_sessions WHERE source = ? AND session_id = ? "
@@ -2948,6 +2957,7 @@ def _write_chat_thread_settings_in_conn(
     seq: Optional[int] = None,
     writer: Optional[str] = None,
     keep_unreadable = None,
+    check_settings = None,
 ) -> Optional[bool]:
     """None if the row is missing, False if an older same-writer write is refused; never roll back metadata on False, or a rename already acknowledged is lost."""
     row = conn.execute(
@@ -2971,16 +2981,18 @@ def _write_chat_thread_settings_in_conn(
             seqs.pop(next(iter(seqs)))
     stored = _json_loads(row["settings_json"], None)
     stored = stored if isinstance(stored, dict) else {}
-    if clear:
-        settings_json = None
-    else:
+    settings = None
+    if not clear:
         if merge is not None:
             base = {**(defaults or {}), **stored}
             changes = merge
         else:
             base = keep_unreadable(stored) if keep_unreadable else {}
             changes = replace or {}
-        settings_json = json.dumps({**base, **changes})
+        settings = {**base, **changes}
+    if check_settings is not None:
+        check_settings(conn, stored, settings or {})
+    settings_json = None if settings is None else json.dumps(settings)
     conn.execute(
         "UPDATE chat_threads SET settings_json = ?, settings_seqs = ? WHERE id = ?",
         (settings_json, json.dumps(seqs) if seqs else None, id),
@@ -7202,14 +7214,15 @@ def _record_chat_pin_change(
     )
 
 
+def chat_settings_in_conn(conn) -> dict[str, Any]:
+    rows = conn.execute("SELECT key, value_json FROM chat_settings ORDER BY key").fetchall()
+    return {row["key"]: _json_loads(row["value_json"], None) for row in rows}
+
+
 def list_chat_settings() -> dict[str, Any]:
     conn = get_connection()
     try:
-        rows = conn.execute("SELECT key, value_json FROM chat_settings ORDER BY key").fetchall()
-        settings: dict[str, Any] = {}
-        for row in rows:
-            settings[row["key"]] = _json_loads(row["value_json"], None)
-        return settings
+        return chat_settings_in_conn(conn)
     finally:
         conn.close()
 
@@ -7303,7 +7316,7 @@ def _merge_settings_updates(current: dict[str, Any], updates: dict[str, Any]) ->
     return merged
 
 
-def upsert_chat_settings_merge(updates: dict[str, Any]) -> dict[str, Any]:
+def upsert_chat_settings_merge(updates: dict[str, Any], check_settings = None) -> dict[str, Any]:
     """Atomic read-merge-write under BEGIN IMMEDIATE so concurrent writers
     cannot drop each other's updates."""
     if not updates:
@@ -7333,6 +7346,8 @@ def upsert_chat_settings_merge(updates: dict[str, Any]) -> dict[str, Any]:
             }
             _record_chat_pin_change(conn, current.get(_CHAT_PINS_KEY), updates[_CHAT_PINS_KEY])
         merged = _merge_settings_updates(current, updates)
+        if check_settings is not None:
+            check_settings(conn, current, merged)
         now = datetime.now(timezone.utc).isoformat()
         conn.executemany(
             """
@@ -7385,6 +7400,7 @@ def upsert_chat_settings_merge_if_current(
     operation_id: Optional[str] = None,
     unpinned_chat_ids: Iterable[str] = (),
     cancelled_operation_ids: Iterable[str] = (),
+    check_settings = None,
 ) -> tuple[dict[str, Any], bool]:
     """Atomically merge ``updates`` only if ``expected`` still matches. Expected is a recursive subset
     so legacy keys omitted by the current client do not prevent a guarded migration. Any field the
@@ -7458,6 +7474,8 @@ def upsert_chat_settings_merge_if_current(
                 conn, current.get(_CHAT_PINS_KEY), updates[_CHAT_PINS_KEY], unpinned_chat_ids
             )
         merged = _merge_settings_updates(current, updates)
+        if check_settings is not None:
+            check_settings(conn, current, merged)
         now = datetime.now(timezone.utc).isoformat()
         conn.executemany(
             """

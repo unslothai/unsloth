@@ -248,7 +248,8 @@ test("typing in the + panel searches it, and a pick takes the query back out of 
   assert.match(parts, /picked\.current = \(opened \? typed\.slice\(1\) : typed\)\.trim\(\);\s*flushSync/);
   assert.match(parts, /\? \(picked\.current \?\? \(viaAt \? untriggered : typed\)\.trim\(\)\)/);
   // An @ opens the panel only at a word start, a / only as the first character; deleting it closes the panel.
-  assert.match(parts, /if \(inputType !== "insertText" \|\| \(data !== "@" && data !== "\/"\) \|\| isComposing\) return;/);
+  assert.match(parts, /if \(data !== "@" && data !== "\/"\) return;/);
+  assert.match(parts, /const PASTE_SKILL = \/\(\?:\^\|\\s\)\(:\[a-z\]\{2\}\)\$\/;/);
   assert.match(parts, /if \(before && \(data === "\/" \|\| !\/\\s\$\/\.test\(before\)\)\) return;/);
   assert.match(parts, /if \(atGone\) onCloseRef\.current\(\);/);
   assert.match(parts, /if \(COMMAND\.test\(textRef\.current\)\) return onCloseRef\.current\(\);/);
@@ -490,7 +491,7 @@ test("Connected apps and the skill list are menu entries: ordered and pinned lik
     assert.match(src, /\(!!query \|\| plusPins\[key as PlusMenuItemId\] !== false\) &&\s*\(key === "connectedApps" \? connectors != null : skillMatches\.length > 0 \|\| addSkillShown\);/, file);
     assert.match(src, /PLUS_MENU_SECTIONS\.has\(key\) \? sectionShown\(key\) :/, file);
     assert.match(src, /<PlusMenuGroup key=\{segment\.keys\[0\]\}>\{sectionNode\(segment\.keys\[0\]\)\}<\/PlusMenuGroup>/, file);
-    assert.match(src, /<PlusAddSkillRow onAdd=\{\(\) => afterPlusPanelCloses\(\(\) => openAppsPage\(\{ add: true \}\)\)\} \/>/, file);
+    assert.match(src, /<PlusAddSkillRow onAdd=\{\(\) => afterPlusPanelCloses\(\(\) => openAppsPage\(\{ add: true, tab: "skills" \}\)\)\} \/>/, file);
   }
   const settings = readSrc("features/settings/tabs/chat-tab.tsx");
   assert.match(settings, /id: "connectedApps",\s*labelKey: "settings\.chat\.menu\.connectedApps",/);
@@ -522,6 +523,6 @@ test("the normal chat + menu flushes assistant-ui tap state synchronously on dra
     /const\s+setPlusText\s*=\s*\(next:\s*string\)\s*=>\s*flushResourcesSync\(\(\)\s*=>\s*aui\.composer\(\)\.setText\(next\)\)/,
   );
   assert.match(menu, /usePlusMenuSearch\(\s*plusOpen,\s*plusText,\s*setPlusText,/);
-  assert.match(menu, /<PlusSkillRows\s+skills=\{skillMatches\}\s+inputRef=\{inputRef\}\s+setText=\{setPlusText\}\s*\/>/);
+  assert.match(menu, /<PlusSkillRows\s+skills=\{skillMatches\}\s+inputRef=\{inputRef\}\s+setText=\{setPlusText\}\s+pasting=\{search\.pasting\}\s*\/>/);
   assert.match(menu, /insertSavedPrompt\(inputRef\.current,\s*p\.text,\s*setPlusText\)/);
 });

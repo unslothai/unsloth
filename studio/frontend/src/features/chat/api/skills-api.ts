@@ -36,7 +36,7 @@ export type SkillDraft = {
   instructions: string;
 };
 
-export type SkillManifest = SkillRecord & { instructions: string };
+export type SkillManifest = SkillRecord & { instructions: string; markdown: string };
 
 export type SkillImportResult = {
   imported: SkillRecord[];
@@ -358,6 +358,11 @@ export async function saveSkillSource(name: string, content: string): Promise<Sk
   const saved = await parseResponse<SkillRecord>(response);
   await skillsMutated();
   return saved;
+}
+
+export async function showSkillFile(name: string, action: "open" | "reveal"): Promise<void> {
+  const response = await authFetch(`/api/skills/${encodeURIComponent(name)}/${action}`, { method: "POST" });
+  if (!response.ok) await parseResponse<unknown>(response);
 }
 
 export async function exportSkill(name: string): Promise<Blob> {

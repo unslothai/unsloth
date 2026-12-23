@@ -216,6 +216,22 @@ class GgufVariantsResponse(BaseModel):
     )
 
 
+class LocalGgufVariantsTarget(BaseModel):
+    repo_id: str = Field(..., max_length = 4096, description = "HuggingFace repo ID or local path")
+    local_path: Optional[str] = Field(None, max_length = 4096)
+
+
+class LocalGgufVariantsRequest(BaseModel):
+    targets: List[LocalGgufVariantsTarget] = Field(..., max_length = 256)
+
+
+class LocalGgufVariantsResponse(BaseModel):
+    results: List[Optional[GgufVariantsResponse]] = Field(
+        ...,
+        description = "One entry per target, in order; None where it failed or was not ready in time",
+    )
+
+
 class LocalModelCapabilities(BaseModel):
     can_train: bool = False
     train_block_reason: Optional[str] = None

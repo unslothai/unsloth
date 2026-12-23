@@ -112,9 +112,9 @@ def test_the_yes_is_for_one_folder_and_not_for_an_api_key(repo, monkeypatch):
     changed = studio_db.set_chat_project_working_folder("mobile", other, (info.st_dev, info.st_ino))
     assert changed["folderSkills"] is False
     monkeypatch.setattr("routes.chat_history.via_api_key_context", lambda: True)
-    with pytest.raises(HTTPException) as refused:
-        _patch("mobile", folderSkills = True)
-    assert refused.value.status_code == 403
+    for change in ({"folderSkills": True}, {"skillChoices": {"mobile-ui": True}}):
+        with pytest.raises(HTTPException, match = "403"):
+            _patch("mobile", **change)
 
 
 def test_a_folder_cannot_link_to_the_rest_of_the_disk(repo):

@@ -62,14 +62,23 @@ class _Unresolved(ValueError):
     pass
 
 
-def _expand(value: object, env: Mapping[str, str]) -> object:
+def _expand(
+    value: object,
+    env: Mapping[str, str],
+    keep: frozenset = frozenset(),
+) -> object:
     """Fill environment references from ``env``; anything else in ${...} cannot be imported."""
     if isinstance(value, str):
+        kept = []
 
         def fill(match: re.Match) -> str:
             name, default = match.group(1), match.group(2)
-            if name in _EDITOR_VARIABLES and not match.group(0).startswith("${env:"):
-                raise _Unresolved("only environment variable references can be imported.")
+            if not match.group(0).startswith("${env:"):
+                if name in _EDITOR_VARIABLES:
+                    raise _Unresolved("only environment variable references can be imported.")
+                if name in keep and default is None:
+                    kept.append(name)
+                    return match.group(0)
             if name in env:
                 return env[name]
             if default is None:
@@ -77,14 +86,32 @@ def _expand(value: object, env: Mapping[str, str]) -> object:
             return default
 
         value = _ENV_REFERENCE.sub(fill, value)
-        if "${" in value:
+        if value.count("${") > len(kept):
             raise _Unresolved("only environment variable references can be imported.")
         return value
     if isinstance(value, list):
-        return [_expand(item, env) for item in value]
+        return [_expand(item, env, keep) for item in value]
     if isinstance(value, dict):
-        return {key: _expand(item, env) for key, item in value.items()}
+        return {key: _expand(item, env, keep) for key, item in value.items()}
     return value
+
+
+def _expand_spec(spec: dict, env: Mapping[str, str]) -> dict:
+    own_env = spec.get("env")
+    if not spec.get("command") or not isinstance(own_env, dict):
+        return _expand(spec, env)
+
+    def same_as_studio(name: str, value: object) -> bool:
+        reference = _ENV_REFERENCE.fullmatch(str(value))
+        return name in env and (value == env[name] or bool(reference and reference[1] == name))
+
+    # The server reads these from its own env, as mcp-remote and bash -c do.
+    own = frozenset(k for k, v in own_env.items() if not same_as_studio(k, v))
+    return {
+        **_expand({k: v for k, v in spec.items() if k not in ("args", "env")}, env),
+        "args": _expand(spec.get("args", []), env, own),
+        "env": {k: _expand(v, env, own - {k, *env}) for k, v in own_env.items()},
+    }
 
 
 @dataclass
@@ -97,6 +124,7 @@ class ParsedMcpEntry:
     use_oauth: bool = False
     client_id: Optional[str] = None
     requires_secret: bool = False
+    client_secret: Optional[str] = None
     scopes: Optional[list[str]] = None
     oauth_resource: Optional[str] = None
     allowed_tools: Optional[list[str]] = None
@@ -119,7 +147,7 @@ def _take_inputs(spec: dict) -> tuple[dict, list[str]]:
             ]
             missing.extend(str(key) for key in asked)
             spec[field] = {
-                key: _INPUT_REFERENCE.sub("", value).strip() if key in asked else value
+                key: _INPUT_REFERENCE.sub("", value).lstrip() if key in asked else value
                 for key, value in values.items()
             }
     return spec, missing
@@ -182,7 +210,7 @@ def _parse_entry(
         if env is None:
             return None, f"{label}: VS Code variable references are not supported by import."
         try:
-            spec = _expand(spec, env)
+            spec = _expand_spec(spec, env)
         except _Unresolved as exc:
             return None, f"{label}: {exc}"
 
@@ -294,6 +322,14 @@ def _parse_entry(
     if _has_null_value(headers_raw):
         return None, f"{label}: null header values are not supported by import."
     headers = _coerce_str_dict(headers_raw) if headers_raw else None
+    secret = next(
+        (
+            registration[k]
+            for k in ("clientSecret", "client_secret", "CLIENT_SECRET")
+            if registration.get(k)
+        ),
+        None,
+    )
     return ParsedMcpEntry(
         label,
         url,
@@ -304,9 +340,8 @@ def _parse_entry(
         client_id = client,
         scopes = scopes,
         oauth_resource = resource,
-        requires_secret = any(
-            registration.get(k) for k in ("clientSecret", "client_secret", "CLIENT_SECRET")
-        ),
+        requires_secret = secret is not None,
+        client_secret = secret,
         **filters,
     ), None
 

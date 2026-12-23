@@ -422,6 +422,81 @@ def test_an_upload_during_a_call_is_never_undone_with_it(chat):
     assert (workdir / "upload.txt").read_text(encoding = "utf-8") == "mine\n"
 
 
+@pytest.mark.parametrize(
+    "name, arguments",
+    [
+        (
+            "python",
+            {
+                "background": True,
+                "code": "import os, time\nopen('built.txt', 'w').write('b')\n"
+                "while not os.path.exists('.signal/end'): time.sleep(0.1)\n"
+                "open('late.txt', 'w').write('l')",
+            },
+        ),
+        pytest.param(
+            "terminal",
+            {
+                "command": "printf b > built.txt; until [ -e .signal/end ]; do sleep 0.1; done;"
+                " printf l > late.txt"
+            },
+            marks = pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell"),
+        ),
+    ],
+)
+def test_files_saved_while_a_background_command_ran_are_kept(chat, name, arguments):
+    from core.inference import tool_tasks
+
+    workdir, history = chat
+    (workdir / ".signal").mkdir()
+    notes = workdir / "notes.md"
+    notes.write_text("original\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("notes.md", "original", "one")
+    file_history.set_turn("chat-1", "u2")
+    execute_tool(
+        name, arguments, session_id = "s", thread_id = "chat-1", timeout = 5, background_tasks = True
+    )
+    [task] = [t for t in tool_tasks.thread_tasks("chat-1") if t.running()]
+    notes.write_text("one\nsaved by hand\n", encoding = "utf-8")
+    (workdir / "mine.txt").write_text("mine\n", encoding = "utf-8")
+    (workdir / ".signal" / "end").touch()
+    assert task.done.wait(30)
+
+    report = _rewind(history, ["u2"])
+    assert report.deleted == ["built.txt"] and report.restored == []
+    # late.txt too: nothing says which of the three the command wrote.
+    assert report.conflicts == ["late.txt", "mine.txt", "notes.md"]
+    assert _rewind(history, [report.undo_turn_id]).recreated == ["built.txt"]
+    assert _rewind(history, ["u1"]).conflicts == ["notes.md"]
+    assert notes.read_text(encoding = "utf-8") == "one\nsaved by hand\n"
+    assert (workdir / "mine.txt").read_text(encoding = "utf-8") == "mine\n"
+
+
+def test_a_call_after_the_handoff_leaves_what_ran_before_it_restorable(chat):
+    from core.inference import tool_tasks
+
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    code = "import time; open('built.txt', 'w').write('b'); time.sleep(60)"
+    execute_tool(
+        "python",
+        {"code": code, "background": True},
+        session_id = "s",
+        thread_id = "chat-1",
+        timeout = 60,
+        background_tasks = True,
+    )
+    execute_tool("python", {"code": "print(1)"}, session_id = "s")
+    with pytest.raises(file_history.RewindBusy):
+        _rewind(history, ["u1"])
+    [task] = [t for t in tool_tasks.thread_tasks("chat-1") if t.running()]
+    task.stop("user")
+    assert task.done.wait(30)
+    assert _rewind(history, ["u1"]).deleted == ["built.txt"]
+    assert not (workdir / "built.txt").exists()
+
+
 def _route_rewind(monkeypatch, turn_ids, **body):
     from routes import chat_history
     from state import active_generations

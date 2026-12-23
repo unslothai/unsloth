@@ -5,6 +5,7 @@ import { authFetch } from "@/features/auth";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 
 import {
+  announceMcpDataCleared,
   getMcpServerMutationEpoch,
   readAfterPendingMcpServerMutations,
   readMcpServerMutationSnapshot,
@@ -22,7 +23,6 @@ export const DEFAULT_MCP_OAUTH_CALLBACK_HOST: McpOauthCallbackHost = "127.0.0.1"
 
 export type SlackPermission = "private" | "messages" | "send" | "upload";
 
-/** "changes" (the default): reads run, anything that may change something asks. */
 export type McpPermission = "allow" | "ask" | "changes";
 export const EVERY_MCP_TOOL = "*";
 
@@ -187,6 +187,10 @@ export interface McpPasteServer {
   missing: string[];
   use_oauth: boolean;
   client_id: string | null;
+  client_secret: string | null;
+  needs_secret: boolean;
+  disabled_tools: string[];
+  allowed_tools: string[] | null;
   exists: boolean;
 }
 
@@ -299,6 +303,8 @@ export function createMcpServer(payload: {
   connectorId?: string | null;
   slackPermissions?: SlackPermission[];
   oauthFlow?: "web" | null;
+  disabledTools?: string[];
+  allowedTools?: string[] | null;
 }): Promise<McpServerConfig> {
   return trackMcpServerMutation(
     mcpRequest("/", {
@@ -317,6 +323,8 @@ export function createMcpServer(payload: {
         connector_id: payload.connectorId ?? null,
         slack_permissions: payload.slackPermissions,
         oauth_flow: payload.oauthFlow ?? null,
+        disabled_tools: payload.disabledTools ?? [],
+        allowed_tools: payload.allowedTools ?? null,
       },
     }),
   );
@@ -376,6 +384,13 @@ export function deleteMcpServer(serverId: string, ifUpdatedAt?: string): Promise
   return trackMcpServerMutation(
     mcpRequest(`/${serverId}${condition}`, { method: "DELETE" }),
   );
+}
+
+export async function clearMcpData(server: McpServerConfig | null): Promise<void> {
+  await trackMcpServerMutation(
+    mcpRequest(server ? `/${server.id}/clear-data` : "/clear-data", { method: "POST" }),
+  );
+  announceMcpDataCleared(server ? `mcp__${server.builtin_id ?? server.id}__` : "mcp__");
 }
 
 export function refreshMcpServerTools(

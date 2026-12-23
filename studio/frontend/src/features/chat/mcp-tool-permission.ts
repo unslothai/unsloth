@@ -4,7 +4,7 @@
 import { openAppsPage } from "@/features/connectors";
 import { translate } from "@/i18n";
 import { toast } from "sonner";
-import { updateMcpServer } from "./api/mcp-servers-api";
+import { listMcpServers, updateMcpServer } from "./api/mcp-servers-api";
 import { splitMcpToolName } from "./utils/mcp-tool-name";
 
 export async function alwaysAllowMcpTool(toolName: string, realName?: string): Promise<void> {
@@ -12,7 +12,9 @@ export async function alwaysAllowMcpTool(toolName: string, realName?: string): P
   if (!parts) return;
   const tool = realName ?? parts.tool;
   try {
-    const server = await updateMcpServer(parts.serverId, { toolPermissions: { [tool]: "allow" } });
+    // A managed app's tool carries its built-in name, not its row's id.
+    const row = (await listMcpServers()).find((item) => item.id === parts.serverId || item.builtin_id === parts.serverId);
+    const server = await updateMcpServer(row?.id ?? parts.serverId, { toolPermissions: { [tool]: "allow" } });
     toast.success(`${server.display_name} · ${tool}: ${translate("settings.connectors.allowAlways")}`, {
       action: {
         label: translate("settings.connectors.permission"),
@@ -20,6 +22,5 @@ export async function alwaysAllowMcpTool(toolName: string, realName?: string): P
       },
     });
   } catch {
-    // The call is allowed for this chat either way; a failed save only means it asks again.
   }
 }

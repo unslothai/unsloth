@@ -55,7 +55,7 @@ export function ProjectMcpSection({ value, onChange }: {
     <ProjectSettingsSection
       title={t("projectDialog.settings.apps")}
       hint={t("projectDialog.settings.appsHint")}
-      action={on.length > 0 ? { label: t("browser.manage"), run: () => openAppsPage() } : undefined}
+      action={on.length > 0 ? { label: t("browser.manage"), run: () => openAppsPage({ tab: "apps" }) } : undefined}
     >
       <ProjectSettingsCard>
         {servers?.length ? (
@@ -77,7 +77,7 @@ export function ProjectMcpSection({ value, onChange }: {
         ) : servers ? (
           <ProjectSettingsEmpty
             text={t("projectDialog.settings.appsNone")}
-            action={{ label: t("settings.connectors.add"), run: () => openAppsPage() }}
+            action={{ label: t("settings.connectors.add"), run: () => openAppsPage({ add: true, tab: "apps" }) }}
           />
         ) : (
           <div className="flex justify-center p-4"><Spinner className="size-4" /></div>

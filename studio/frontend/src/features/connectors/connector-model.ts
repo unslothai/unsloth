@@ -44,6 +44,21 @@ export function serverLabel(server: McpServerConfig): string {
   return isLocalServer(server) ? server.program ?? "" : serverHost(server.url);
 }
 
+export function serverTab(
+  server: McpServerConfig,
+  catalog: readonly ConnectorEntry[],
+): "apps" | "servers" {
+  const isApp = catalog.length === 0 ? Boolean(server.connector_id) : Boolean(connectorForServer(server, catalog));
+  return isApp ? "apps" : "servers";
+}
+
+export function anotherAccountName(name: string, servers: readonly McpServerConfig[]): string {
+  const taken = new Set(servers.map((server) => server.display_name));
+  let count = 2;
+  while (taken.has(`${name} ${count}`)) count += 1;
+  return `${name} ${count}`;
+}
+
 export type ToolChoice = "allow" | "ask" | "off";
 
 export function toolChoice(server: McpServerConfig, tool: Pick<McpServerToolInfo, "name" | "changes">): ToolChoice {
@@ -83,7 +98,7 @@ export function signInKeyFor(
 
 export type ConnectorView =
   | { kind: "list" }
-  | { kind: "connect"; entryId: string | null; editId?: string }
+  | { kind: "connect"; entryId: string | null; editId?: string; anotherOf?: string; local?: boolean }
   | { kind: "settings"; serverId: string }
   | { kind: "detail"; serverId: string; fromGoogle?: boolean }
   | { kind: "google" };
@@ -91,7 +106,7 @@ export type ConnectorView =
 export function sameConnectorView(a: ConnectorView, b: ConnectorView): boolean {
   if ((a.kind === "detail" || a.kind === "settings") && a.kind === b.kind) return a.serverId === b.serverId;
   if (a.kind === "connect" && b.kind === "connect") {
-    return a.entryId === b.entryId && (a.editId ?? null) === (b.editId ?? null);
+    return a.entryId === b.entryId && (a.editId ?? null) === (b.editId ?? null) && (a.anotherOf ?? null) === (b.anotherOf ?? null);
   }
   return a.kind === b.kind;
 }
@@ -403,8 +418,8 @@ export function connectorEdits(
   if (input.slackPermissions && slackPermissionsChanged(server, input.slackPermissions)) {
     patch.slackPermissions = input.slackPermissions;
   }
+  if (input.name && server.display_name !== input.name) patch.displayName = input.name;
   if (!input.catalog) {
-    if (server.display_name !== input.name) patch.displayName = input.name;
     if (server.url !== input.url) patch.url = input.url;
   }
   if (oauth !== server.use_oauth) {

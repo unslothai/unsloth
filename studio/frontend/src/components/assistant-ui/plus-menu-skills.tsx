@@ -3,7 +3,7 @@
 
 import "@/i18n/en/surfaces";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { type SkillRecord, refreshSkillsCatalog } from "@/features/chat";
+import { type SkillRecord, getSkillManifest, refreshSkillsCatalog } from "@/features/chat";
 import { setChatSkillEnabled, useChatSkills } from "@/features/chat/api/project-skills";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { noteRecentSkills, useRecentSkills } from "@/features/chat/api/recent-skills";
@@ -25,6 +25,7 @@ export function usePlusSkillMatches(
   query: string,
   enabled: boolean,
   browse = enabled,
+  pasting = false,
 ): { matches: SkillRecord[]; pending: boolean } {
   const { skills, loading } = useChatSkills();
   const searching = enabled && query !== "";
@@ -42,6 +43,7 @@ export function usePlusSkillMatches(
   const recent = useRecentSkills();
   const matches = useMemo(() => {
     const usable = skills.filter((skill) => skill.valid && !skill.shadowed && skill.user_invocable !== false);
+    if (pasting) return usable.filter((skill) => skill.name.includes(query.toLowerCase())).slice(0, MAX_SKILL_ROWS);
     if (query) return enabled ? rankMentionSkills(usable, query, MAX_SKILL_ROWS) : [];
     if (!browse) return [];
     const rank = (skill: SkillRecord) => {
@@ -53,7 +55,7 @@ export function usePlusSkillMatches(
       .sort((a, b) => a.rank - b.rank || a.index - b.index)
       .slice(0, MAX_SKILL_ROWS)
       .map(({ skill }) => skill);
-  }, [enabled, browse, query, skills, recent]);
+  }, [enabled, browse, pasting, query, skills, recent]);
   // A pending refresh may still bring the match.
   return { matches, pending: searching && (!settled || loading) };
 }
@@ -62,16 +64,35 @@ export function PlusSkillRows({
   skills,
   inputRef,
   setText,
+  pasting = false,
 }: {
   skills: readonly SkillRecord[];
   inputRef: RefObject<HTMLTextAreaElement | null>;
   setText: (text: string) => void;
+  pasting?: boolean;
 }) {
+  const t = useT();
+  const paste = async (name: string) => {
+    const input = inputRef.current;
+    const before = input?.value ?? "";
+    try {
+      const { instructions } = await getSkillManifest(name);
+      if (input && input.value !== before) return;
+      setText(`${before}${instructions.trim()}`);
+      requestAnimationFrame(() => {
+        input?.focus();
+        input?.setSelectionRange(input.value.length, input.value.length);
+      });
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
   return skills.map((skill) => (
     <DropdownMenuItem
       key={`skill:${skill.name}`}
       onSelect={() => {
         noteRecentSkills([skill.name]);
+        if (pasting) return void paste(skill.name);
         // Off, the switch drops every skill tool, so the mention would load nothing.
         if (useSkillsSwitchStore.getState().on === false) useSkillsSwitchStore.getState().setOn(true);
         if (!skill.enabled) {
@@ -92,7 +113,7 @@ export function PlusSkillRows({
       <PlusItemText
         label={skill.name}
         description={
-          skill.description ? (
+          pasting ? t("skills.pasteText") : skill.description ? (
             <span className="block max-w-[calc(240px*var(--ui-space-scale,1))] truncate">{skill.description}</span>
           ) : undefined
         }

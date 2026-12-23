@@ -32,7 +32,6 @@ import { Folder02Icon, FolderOpenIcon } from "@/lib/folder-icons";
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import {
-  Activity01Icon,
   Cancel01Icon,
   CheckListIcon,
   CheckmarkCircle02Icon,
@@ -47,6 +46,7 @@ import {
   LayoutAlignLeftIcon,
   LayoutAlignRightIcon,
   LayoutTwoColumnIcon,
+  ListChecksIcon,
   ListIcon,
   MessageCirclePlusIcon,
   PlusMinusSquare01Icon,
@@ -169,7 +169,7 @@ const PanelIcon: FC<{ className?: string }> = ({ className }) => {
 };
 
 const TILES: readonly { icon: IconSvgElement; label: TranslationKey }[] = [
-  { icon: Activity01Icon, label: "browser.surfaces.activity" },
+  { icon: ListChecksIcon, label: "browser.surfaces.activity" },
   { icon: FolderLibraryIcon, label: "browser.surfaces.files" },
   { icon: PlusMinusSquare01Icon, label: "browser.file.changes" },
   { icon: MessageCirclePlusIcon, label: "browser.surfaces.side" },

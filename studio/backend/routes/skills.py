@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import subprocess
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 
-from auth.authentication import get_current_subject
+from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference.skill_links import (
     MAX_REPOSITORY_BYTES,
     download_skill_link,
@@ -32,8 +33,10 @@ from core.inference.skills import (
     save_skill_source,
     set_all_skills_enabled,
     set_skill_enabled,
+    skill_file,
     update_skill,
 )
+from hub.services.models import account_access
 
 
 router = APIRouter()
@@ -62,6 +65,7 @@ class SkillRecord(BaseModel):
 
 class SkillManifest(SkillRecord):
     instructions: str
+    markdown: str
 
 
 class SkillEnabledRequest(BaseModel):
@@ -137,6 +141,11 @@ class SkillSourceUpdate(BaseModel):
     content: StrictStr
 
 
+def _require_ui_session(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
+    if via_api_key:
+        raise HTTPException(status_code = 403, detail = "Changing Agent Skills requires a UI session.")
+
+
 def _invalidate_catalog() -> None:
     from routes.inference import _invalidate_agent_skills_cache
     _invalidate_agent_skills_cache()
@@ -198,7 +207,9 @@ def get_skills(
 
 @router.put("", response_model = list[SkillRecord])
 def update_all_skills_enabled(
-    payload: AllSkillsEnabledRequest, current_subject: str = Depends(get_current_subject)
+    payload: AllSkillsEnabledRequest,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
 ) -> list[dict[str, Any]]:
     try:
         records = set_all_skills_enabled(payload.enabled)
@@ -210,7 +221,9 @@ def update_all_skills_enabled(
 
 @router.post("", response_model = SkillRecord, status_code = 201)
 def create_skill_route(
-    payload: SkillCreateRequest, current_subject: str = Depends(get_current_subject)
+    payload: SkillCreateRequest,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
 ) -> dict[str, Any]:
     try:
         record = create_skill(payload.name, payload.description, payload.instructions)
@@ -239,6 +252,7 @@ def import_skill_route(
     replace: bool = Form(False),
     preview: bool = Form(False),
     current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
 ) -> dict[str, Any]:
     data = file.file.read(MAX_SKILL_ARCHIVE_BYTES + 1)
     if len(data) > MAX_SKILL_ARCHIVE_BYTES:
@@ -248,7 +262,9 @@ def import_skill_route(
 
 @router.post("/import/link", response_model = SkillImportResult)
 def import_skill_link_route(
-    payload: SkillLinkRequest, current_subject: str = Depends(get_current_subject)
+    payload: SkillLinkRequest,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
 ) -> dict[str, Any]:
     try:
         link = parse_skill_link(payload.url)
@@ -280,6 +296,7 @@ def update_skill_source(
     name: str,
     payload: SkillSourceUpdate,
     current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
 ) -> dict[str, Any]:
     try:
         record = save_skill_source(name, payload.content)
@@ -318,11 +335,56 @@ def export_skill_route(name: str, current_subject: str = Depends(get_current_sub
     )
 
 
+def _show_skill_file(name: str, action: Literal["open", "reveal"]) -> Response:
+    account_access.require_installation_owner()
+    from routes.library import _reveal
+    from utils.paths import path_utils
+    from utils.paths.file_manager import file_manager_kind
+
+    try:
+        path, source = skill_file(name)
+    except SkillError as exc:
+        raise _http_error(exc) from exc
+    if action == "reveal":
+        _reveal(path)
+        return Response(status_code = 204)
+    if file_manager_kind() is None:
+        raise HTTPException(status_code = 503, detail = "No desktop is available on this machine")
+    try:
+        if source == "bundled":
+            # A copy: an edit would change Unsloth's own files, and an update would drop it.
+            path_utils.open_in_default_app(path, path.parent)
+        else:
+            path_utils.launch_default_app(str(path))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        raise HTTPException(status_code = 500, detail = "Could not open the file") from exc
+    return Response(status_code = 204)
+
+
+@router.post("/{name}/open", status_code = 204, response_class = Response)
+def open_skill_file(
+    name: str,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> Response:
+    return _show_skill_file(name, "open")
+
+
+@router.post("/{name}/reveal", status_code = 204, response_class = Response)
+def reveal_skill_file(
+    name: str,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> Response:
+    return _show_skill_file(name, "reveal")
+
+
 @router.put("/{name}", response_model = SkillRecord)
 def update_skill_route(
     name: str,
     payload: SkillDraft,
     current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
 ) -> dict[str, Any]:
     try:
         record = update_skill(name, payload.description, payload.instructions)
@@ -337,6 +399,7 @@ def delete_skill_route(
     name: str,
     broken: bool = False,
     current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
 ) -> Response:
     try:
         (delete_broken_skill if broken else delete_skill)(name)
@@ -352,6 +415,7 @@ def update_skill_enabled(
     payload: SkillEnabledRequest,
     project_id: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
 ) -> dict[str, Any]:
     try:
         if project_id:

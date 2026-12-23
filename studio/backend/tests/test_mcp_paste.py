@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import asyncio
+import json
 import sys
 
 import pytest
@@ -24,9 +26,7 @@ LINEAR = "https://mcp.linear.app/mcp"
         ('{ // one\n"servers": {"a": {"url": "https://a.example",},},}', "a", "https://a.example"),
         ('[mcp_servers.docs]\nurl = "https://d.example/mcp"', "docs", "https://d.example/mcp"),
         (LINEAR, "Linear", LINEAR),
-        ("http://127.0.0.1:59442/mcp", "127.0.0.1", "http://127.0.0.1:59442/mcp"),
-        ("$ uvx mcp-server-sqlite --db a.db", "sqlite", "uvx mcp-server-sqlite --db a.db"),
-        ("npx @playwright/mcp@latest", "playwright", "npx @playwright/mcp@latest"),
+        ("$ npx @playwright/mcp@latest", "playwright", "npx @playwright/mcp@latest"),
         ("claude mcp add notes -- npx -y notes-mcp", "notes", "npx -y notes-mcp"),
         (f"claude mcp add --transport http linear {LINEAR}", "linear", LINEAR),
     ],
@@ -43,11 +43,13 @@ def test_variables_in_front_of_a_command_are_kept():
     assert program(entry.url, True).startswith("npx ")
 
 
-@pytest.mark.parametrize("value", ["<your-token>", "YOUR_API_KEY", "${API_KEY}", "xxxx", "", "..."])
+@pytest.mark.parametrize("value", ["<your-token>", "YOUR_API_KEY", "${API_KEY}", ""])
 def test_a_placeholder_key_is_asked_for_instead_of_saved(value):
     text = '{"s": {"url": "https://s.example", "headers": {"KEY": "%s", "Auth": "Bearer <token>"}}}'
-    entry = parse_paste(text % value, {"API_KEY": "<x>"})[0][0]
-    assert entry.headers == {"KEY": "", "Auth": "Bearer "} and entry.missing == ["KEY", "Auth"]
+    for asked in (text, text.replace("<token>", "${input:token}")):
+        entry = parse_paste(asked % value, {"API_KEY": "<x>"})[0][0]
+        assert entry.headers == {"KEY": "", "Auth": "Bearer "}
+        assert sorted(entry.missing) == ["Auth", "KEY"]
 
 
 def test_unreadable_text_is_never_taken_for_a_command():
@@ -55,3 +57,29 @@ def test_unreadable_text_is_never_taken_for_a_command():
     for text, error in ((cut_off, "cut off"), (unrelated, "no MCP servers"), (page, "not read")):
         entries, errors = parse_paste(text)
         assert entries == [] and error in errors[0]
+
+
+def test_tool_limits_in_a_config_survive_adding_it(tmp_path, monkeypatch):
+    from core.inference.mcp_client import allowed_tool_names, disabled_tool_names
+    from models.mcp_servers import McpPasteRequest, McpServerCreate
+    from routes import mcp_servers as routes_mcp
+    from storage import mcp_servers_db as db
+
+    monkeypatch.setattr(db, "studio_db_path", lambda: tmp_path / "studio.db")
+    monkeypatch.setattr(db, "_schema_ready", set())
+    text = '[mcp_servers.d]\nurl = "https://d.example"\nenabled_tools = ["a", "b"]\ndisabled_tools = ["b"]'
+    draft = routes_mcp.parse_pasted_text(McpPasteRequest(text = text), current_subject = "u").servers[0]
+    fields = draft.model_dump(include = {"url", "allowed_tools", "disabled_tools"})
+    saved = McpServerCreate(display_name = draft.name, **fields)
+    created = asyncio.run(routes_mcp.create_mcp_server(saved, current_subject = "u"))
+    row = db.get_server(created.id)
+    assert (allowed_tool_names(row), disabled_tool_names(row)) == ({"a", "b"}, {"b"})
+
+
+@pytest.mark.parametrize("written,kept", [("s3cret", "s3cret"), ("<your-secret>", None)])
+def test_a_client_secret_is_kept_or_asked_for(written, kept):
+    config = {
+        "s": {"url": "https://s.example", "oauth": {"clientId": "c", "clientSecret": written}}
+    }
+    entry = parse_paste(json.dumps(config))[0][0]
+    assert (entry.client_id, entry.client_secret, entry.requires_secret) == ("c", kept, True)

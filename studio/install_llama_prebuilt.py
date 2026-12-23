@@ -1863,10 +1863,15 @@ def load_approved_release_checksums(
 def iter_published_release_bundles(
     repo: str, published_release_tag: str = ""
 ) -> Iterable[PublishedReleaseBundle]:
+    # Sorted here: GitHub does not list releases of one base build by date.
     releases = (
         [github_release(repo, published_release_tag)]
         if published_release_tag
-        else github_releases(repo, max_pages = DEFAULT_GITHUB_RELEASE_SCAN_MAX_PAGES)
+        else sorted(
+            github_releases(repo, max_pages = DEFAULT_GITHUB_RELEASE_SCAN_MAX_PAGES),
+            key = release_time_sort_key,
+            reverse = True,
+        )
     )
     for release in releases:
         if not published_release_tag and (release.get("draft") or release.get("prerelease")):

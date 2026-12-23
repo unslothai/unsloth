@@ -122,9 +122,10 @@ def unload_loaded_model(token: str) -> None:
 
 
 def open_apps_page(page):
-    page.get_by_role("button", name = "Apps & skills", exact = True).click()
-    page.get_by_role("menuitem", name = "Manage apps & skills").press("Enter")
+    page.get_by_role("button", name = "Apps & Skills", exact = True).click()
+    page.get_by_role("menuitem", name = "Manage Apps & Skills").press("Enter")
     expect(page.locator("[data-connectors-page]")).to_be_visible(timeout = 15_000)
+    page.locator('[data-apps-tab="servers"]').click()
 
 
 def close_settings(page) -> None:
@@ -155,7 +156,14 @@ def back_to_list(page) -> None:
     page.get_by_role("button", name = "Back", exact = True).first.click()
 
 
+def open_add(page, option: str) -> None:
+    page.locator("[data-add-menu]").click()
+    page.get_by_role("menuitem", name = option).click()
+    expect(page.locator("[data-add-dialog]")).to_be_visible()
+
+
 def paste(page, text: str) -> None:
+    open_add(page, "Add MCP server")
     page.get_by_role("textbox", name = "Link, command or config").fill(text)
     page.locator("[data-add-read]").click()
 
@@ -183,7 +191,6 @@ def release_request(page, held: list) -> None:
 
 
 def mcp_preset(page, name: str = "Unsloth Docs"):
-    """An example server row, wherever it sits: the top list or the More submenu."""
     # While a toggle moves the row, the old and new copies can both be in the DOM.
     item = page.get_by_role("menuitem", name = name).locator("visible=true").first
     if item.count() == 0:
@@ -209,7 +216,6 @@ def check_connector_sign_in(page, token: str) -> None:
         page.goto(BASE + "/chat", wait_until = "domcontentloaded")
         page.get_by_role("button", name = "Tools and attachments").first.click(timeout = 30_000)
         item = page.locator(f'[data-mcp-row="{server_id}"]')
-        # A selected signed-out app first deselects (chat-local); only then does a click sign in.
         expect(item).to_contain_text("Signed out", timeout = 15_000)
         item.click()
         expect(item).to_contain_text("Sign in", timeout = 15_000)
@@ -229,7 +235,7 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     step("open /chat with the seeded session")
     page.goto(BASE + "/hub", wait_until = "domcontentloaded")
     page.goto(BASE + "/chat", wait_until = "domcontentloaded")
-    page.get_by_role("button", name = "Apps & skills", exact = True).or_(
+    page.get_by_role("button", name = "Apps & Skills", exact = True).or_(
         page.locator("#password, #new-password")
     ).first.wait_for(state = "visible", timeout = 30_000)
     if page.url.startswith(BASE + "/login") or page.url.startswith(BASE + "/change-password"):
@@ -322,6 +328,7 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
 
     step("a config file is read like a paste")
     imported_arguments = ["imported", "", "with spaces", 'say "hello"']
+    open_add(page, "Import a file")
     page.locator('[data-add-box] input[type="file"]').set_input_files(
         {
             "name": "mcp-config.json",
@@ -344,6 +351,7 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     card.locator("[data-add-submit]").click()
     expect(card.get_by_role("alert")).to_contain_text("Could not find", timeout = 30_000)
     card.get_by_role("button", name = "Cancel").click()
+    page.keyboard.press("Escape")
 
     step("a failed decode is shown instead of an empty form that could be saved")
     page.route(
@@ -361,7 +369,7 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     close_settings(page)
 
     step("the composer preset waits for a refresh and recovers from a list error")
-    composer = page.get_by_role("button", name = "Apps & skills", exact = True)
+    composer = page.get_by_role("button", name = "Apps & Skills", exact = True)
     expect(composer).to_be_visible()
     composer.click()
     preset = mcp_preset(page)
@@ -397,7 +405,6 @@ def run(page, launch_log: Path, fixture: Path, token: str) -> None:
     )
     release_request(page, held_list)
     page.unroute("**/api/mcp/servers/", hold_first_list)
-    # Turning it on moves the row up out of More; look it up again wherever it sits now.
     expect(mcp_preset(page)).to_be_enabled(timeout = 10_000)
     expect(mcp_preset(page).locator("svg")).to_have_count(1)
     mcp_preset(page).click()

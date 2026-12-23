@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ModalDragStrip } from "@/components/tauri/modal-drag-strip";
 import { Spinner } from "@/components/ui/spinner";
 import {
   Tooltip,
@@ -23,6 +24,7 @@ import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { useRouterState } from "@tanstack/react-router";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { create } from "zustand";
@@ -202,6 +204,13 @@ function ViewerBody() {
   });
   const fitted = Boolean(zoom?.fit && image && zoom.key === image.key);
   const closesOnClick = fitted && image?.closeOnClick === true;
+  // Anything above the viewer can open another page; the viewer would cover it.
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const [openedOn] = useState(pathname);
+  useEffect(() => {
+    if (pathname !== openedOn) close();
+  }, [pathname, openedOn, close]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: refit only when fit mode or the image's size changes
   useEffect(() => {
     const stage = stageRef.current;
@@ -259,6 +268,7 @@ function ViewerBody() {
 
   return (
     <>
+      <ModalDragStrip />
       <DialogPrimitive.Title className="sr-only">
         {image?.title || t("imageViewer.title")}
       </DialogPrimitive.Title>
@@ -389,7 +399,20 @@ export function ImageViewer() {
       <DialogPrimitive.Portal>
         {/* No backdrop blur: it would redraw with the streaming chat. */}
         <DialogPrimitive.Overlay className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 bg-black/80 duration-150" />
-        <DialogPrimitive.Content className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150">
+        <DialogPrimitive.Content
+          className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150"
+          onInteractOutside={(event) => {
+            // As in DialogContent: these render above the viewer, so using one must not close it.
+            // A toast's action can open another chat, which the viewer would cover.
+            const target = event.target as Element | null;
+            if (
+              target?.closest?.("[data-window-chrome], [data-sonner-toaster], [data-overlay-rail], [data-floating-panel]") &&
+              !target.closest("[data-sonner-toast] [data-action]")
+            ) {
+              event.preventDefault();
+            }
+          }}
+        >
           {open ? <ViewerBody /> : null}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

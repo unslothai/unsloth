@@ -22,7 +22,7 @@ test("only the bare /skills command matches", () => {
   }
 });
 
-test("the composer opens the Apps & skills page instead of sending /skills", () => {
+test("the composer opens the Apps & Skills page instead of sending /skills", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const submit = thread.slice(
     thread.indexOf("const handleSubmit = useCallback("),
@@ -36,6 +36,6 @@ test("the composer opens the Apps & skills page instead of sending /skills", () 
   assert.ok(intercept < submit.indexOf("interceptSend(event)"));
   assert.match(
     submit.slice(intercept),
-    /isSkillsCommand\(composerText\)\s*\) \{\s*event\.preventDefault\(\);\s*clearStoredDraft\(\);\s*aui\.composer\(\)\.setText\(""\);\s*openAppsPage\(\);\s*return;/,
+    /isSkillsCommand\(composerText\)\s*\) \{\s*event\.preventDefault\(\);\s*clearStoredDraft\(\);\s*aui\.composer\(\)\.setText\(""\);\s*openAppsPage\(\{ tab: "skills" \}\);\s*return;/,
   );
 });

@@ -62,5 +62,6 @@ test("reset discards custom choices, so it asks first", () => {
   // serialize row and bulk changes so response order cannot diverge from server write order.
   assert.match(SECTION, /<SkillRow[\s\S]*?changing=\{changing !== null\}/);
   // gate the detail switch too so it cannot race a library change.
-  assert.match(DIALOG, /<Switch[\s\S]*?disabled=\{[\s\S]*?changing !== null[\s\S]*?\}/);
+  assert.match(DIALOG, /<SkillView[\s\S]*?busy=\{busy \|\| changing !== null\}/);
+  assert.match(DIALOG, /<Switch\s+checked=\{on\}\s+disabled=\{!usable \|\| busy\}/);
 });

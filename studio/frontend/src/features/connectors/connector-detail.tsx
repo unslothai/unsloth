@@ -90,7 +90,7 @@ function ToolRow({ tool, choice, disabled, onChange }: {
 export function ConnectorDetail({
   server, entry, discordApp, telegramWebhook, status, authState, account, tools, toolsLoading, busy, checking, signIn,
   onBack, fromGoogle, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
-  onDelete, onToolsChange, onReopen, onCancelSignIn, onAllSettings, onPermissionChange, onToolChoice,
+  onDelete, onClearData, onAddAccount, onToolsChange, onReopen, onCancelSignIn, onAllSettings, onPermissionChange, onToolChoice,
 }: {
   server: McpServerConfig;
   entry: ConnectorEntry | undefined;
@@ -112,6 +112,8 @@ export function ConnectorDetail({
   onCheck: () => void;
   onEdit: () => void;
   onDelete: () => void;
+  onClearData: () => void;
+  onAddAccount?: () => void;
   onToolsChange: (tools: McpServerToolInfo[], enabled: boolean) => void;
   onReopen: () => void;
   onCancelSignIn: () => void;
@@ -354,11 +356,21 @@ export function ConnectorDetail({
             <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
             {t("settings.connectors.remove")}
           </Button>
-          {!local && (
-            <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" disabled={accountBusy} onClick={onAllSettings}>
-              {t("settings.connectors.allSettings")}
+          <div className="flex flex-wrap justify-end gap-1">
+            {onAddAccount && (
+              <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" disabled={accountBusy} onClick={onAddAccount} data-connector-add-account="">
+                {t("settings.connectors.addAccount")}
+              </Button>
+            )}
+            <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" disabled={accountBusy} onClick={onClearData}>
+              {t("settings.connectors.clearData")}
             </Button>
-          )}
+            {!local && (
+              <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" disabled={accountBusy} onClick={onAllSettings}>
+                {t("settings.connectors.allSettings")}
+              </Button>
+            )}
+          </div>
         </div>
       </div>
     </div>
