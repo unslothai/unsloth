@@ -111,8 +111,14 @@ def _exists(path: Path) -> bool:
 
 
 def rename_unused(src: Path, dst: Path) -> None:
-    _require(not _exists(dst))
-    os.rename(src, dst)
+    try:
+        storage.rename_no_replace(src, dst)
+    except FileExistsError:
+        _require(False)
+    except OSError as exc:
+        if exc.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR, errno.EISDIR):
+            _require(False)
+        raise
 
 
 class Entry(BaseModel):

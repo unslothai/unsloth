@@ -5,13 +5,15 @@
 
 from __future__ import annotations
 
+import ctypes
 import errno
+import functools
 import os
 import secrets
 import shutil
 import stat
+import sys
 import tempfile
-import threading
 from pathlib import Path
 from typing import Optional
 
@@ -20,7 +22,6 @@ from loggers import get_logger
 from utils.paths.path_utils import MOVE_STAGING_PREFIX
 
 logger = get_logger(__name__)
-_move_publish_lock = threading.Lock()
 _NO_HARDLINK_ERRNOS = frozenset(
     {
         errno.EPERM,
@@ -107,13 +108,99 @@ def _raise_walk_error(exc: OSError) -> None:
     raise exc
 
 
+_AT_FDCWD = -100
+_RENAME_NOREPLACE = 1
+_RENAME_EXCL = 0x00000004
+_NO_NOREPLACE_ERRNOS = frozenset(
+    {
+        errno.ENOSYS,
+        errno.EOPNOTSUPP,
+        errno.EINVAL,
+        getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+    }
+)
+
+
+@functools.lru_cache(maxsize = 1)
+def _posix_rename_no_replace_fn():
+    try:
+        libc = ctypes.CDLL(None, use_errno = True)
+    except OSError:
+        return None, None
+    if sys.platform.startswith("linux"):
+        fn = getattr(libc, "renameat2", None)
+        if fn is not None:
+            fn.argtypes = [
+                ctypes.c_int,
+                ctypes.c_char_p,
+                ctypes.c_int,
+                ctypes.c_char_p,
+                ctypes.c_uint,
+            ]
+            fn.restype = ctypes.c_int
+            return "linux", fn
+    elif sys.platform == "darwin":
+        fn = getattr(libc, "renamex_np", None)
+        if fn is None:
+            try:
+                libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno = True)
+                fn = getattr(libc, "renamex_np", None)
+            except OSError:
+                fn = None
+        if fn is not None:
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+            fn.restype = ctypes.c_int
+            return "darwin", fn
+    return None, None
+
+
+def rename_no_replace(src: Path, dst: Path) -> None:
+    """Atomically rename src to dst, failing with FileExistsError if dst already exists."""
+    if os.name == "nt":
+        # Windows MoveFileExW without MOVEFILE_REPLACE_EXISTING refuses to overwrite dst.
+        os.rename(src, dst)
+        return
+    kind, fn = _posix_rename_no_replace_fn()
+    if fn is None:
+        raise OSError(
+            errno.ENOSYS,
+            "Atomic non-replacing rename is not supported on this platform",
+            str(src),
+            None,
+            str(dst),
+        )
+    src_bytes = os.fsencode(src)
+    dst_bytes = os.fsencode(dst)
+    ctypes.set_errno(0)
+    if kind == "linux":
+        rc = fn(_AT_FDCWD, src_bytes, _AT_FDCWD, dst_bytes, _RENAME_NOREPLACE)
+    else:
+        rc = fn(src_bytes, dst_bytes, _RENAME_EXCL)
+    if rc != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), str(src), None, str(dst))
+
+
+def _rename_no_replace_or_http(src: Path, dst: Path, conflict_detail: str) -> None:
+    try:
+        rename_no_replace(src, dst)
+    except FileExistsError:
+        raise HTTPException(status_code = 409, detail = conflict_detail)
+    except OSError as exc:
+        if exc.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR, errno.EISDIR):
+            raise HTTPException(status_code = 409, detail = conflict_detail)
+        if os.name != "nt" and exc.errno in _NO_NOREPLACE_ERRNOS:
+            raise HTTPException(
+                status_code = 400,
+                detail = "Destination folder does not support atomic non-overwriting moves",
+            ) from exc
+        raise
+
+
 def _publish_file_no_replace(src_file: Path, dst_file: Path) -> None:
     conflict_detail = f"A file named '{dst_file.name}' already exists in the destination"
     if src_file.is_symlink():
-        with _move_publish_lock:
-            if dst_file.exists() or dst_file.is_symlink():
-                raise HTTPException(status_code = 409, detail = conflict_detail)
-            os.rename(src_file, dst_file)
+        _rename_no_replace_or_http(src_file, dst_file, conflict_detail)
         return
     try:
         os.link(src_file, dst_file)
@@ -126,10 +213,7 @@ def _publish_file_no_replace(src_file: Path, dst_file: Path) -> None:
             exc.errno in _NO_HARDLINK_ERRNOS
             or getattr(exc, "winerror", None) in _NO_HARDLINK_WINERRORS
         ):
-            with _move_publish_lock:
-                if dst_file.exists() or dst_file.is_symlink():
-                    raise HTTPException(status_code = 409, detail = conflict_detail)
-                os.rename(src_file, dst_file)
+            _rename_no_replace_or_http(src_file, dst_file, conflict_detail)
             return
         raise
     # Keep the original link until every file in the set has been published.
@@ -137,17 +221,7 @@ def _publish_file_no_replace(src_file: Path, dst_file: Path) -> None:
 
 def _publish_dir_no_replace(src_dir: Path, dst_dir: Path) -> None:
     conflict_detail = f"A model folder named '{dst_dir.name}' already exists in the destination"
-    with _move_publish_lock:
-        if dst_dir.exists() or dst_dir.is_symlink():
-            raise HTTPException(status_code = 409, detail = conflict_detail)
-        try:
-            os.rename(src_dir, dst_dir)
-        except FileExistsError:
-            raise HTTPException(status_code = 409, detail = conflict_detail)
-        except OSError as exc:
-            if exc.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR, errno.EISDIR):
-                raise HTTPException(status_code = 409, detail = conflict_detail)
-            raise
+    _rename_no_replace_or_http(src_dir, dst_dir, conflict_detail)
 
 
 def _rebased_symlink_target(
