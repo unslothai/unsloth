@@ -1609,6 +1609,10 @@ def test_grpo_rows_without_a_prompt_are_left_out():
     assert [p[-1]["content"] for p in info["dataset"]["prompt"]] == ["q0", "q1"]
     assert {"warning": "Skipped 1,200 of 1,202 rows: the prompt is empty."} in host.progress
 
+    chats = [{"prompt": [{"role": "user", "content": text}], "answer": "4"} for text in ("", "q")]
+    info, _ = _prepare_harness()._prepare_grpo_dataset(_dataset(chats), _grpo())
+    assert [p[-1]["content"] for p in info["dataset"]["prompt"]] == ["q"]
+
     host = _prepare_harness()
     assert host._prepare_grpo_dataset(_dataset(rows[:5]), _grpo()) is None
     assert "empty in every row" in host.progress[-1]["error"]
@@ -1876,7 +1880,7 @@ def test_prepare_grpo_dataset_preserves_mixed_chat_fields():
         }
     )
     empty = [{"role": "user", "content": "", "value": "ignored"}]
-    assert _grpo_module().prompt_messages(empty, None)[0]["content"] == ""
+    assert _grpo_module()._messages(empty)[0]["content"] == ""
 
 
 @pytest.mark.parametrize("explicit_answer", [False, True])

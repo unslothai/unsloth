@@ -1438,6 +1438,41 @@ def test_hh_transcripts_become_chat_pairs():
     assert mapped[0]["rejected"][0]["content"] == row["rejected"]
 
 
+def test_rows_without_any_reply_or_prompt_text_are_left_out():
+    pref = _pref()
+
+    def chat(question, reply):
+        return [{"role": "user", "content": question}, {"role": "assistant", "content": reply}]
+
+    pair = {"chosen": chat("q", "a"), "rejected": chat("q", "b")}
+    blank_prompt = {"chosen": chat("", "a"), "rejected": chat("", "b")}
+    turn = "\n\nHuman: q\n\nAssistant: "
+    cut = {"chosen": f"{turn}a", "rejected": f"{turn}b\n\nHuman: more"}
+    for rows, method in (
+        ([{"chosen": None, "rejected": None}, blank_prompt, pair], "dpo"),
+        (
+            [{"chosen": "", "rejected": ""}, cut, {"chosen": f"{turn}a", "rejected": f"{turn}b"}],
+            "dpo",
+        ),
+        (
+            [{"completion": None, "label": True}, {"completion": chat("q", "a"), "label": True}],
+            "kto",
+        ),
+    ):
+        mapped, _ = pref.build_preference_dataset(_dataset(rows), method)
+        assert mapped["prompt"][:] == [[{"role": "user", "content": "q"}]]
+
+
+@pytest.mark.parametrize("method", ["dpo", "kto"])
+def test_unused_image_columns_are_not_decoded(method):
+    datasets = pytest.importorskip("datasets")
+    pytest.importorskip("PIL")
+    row = {"prompt": "q", "chosen": "a", "rejected": "b", "image": {"bytes": b"x", "path": None}}
+    data = _dataset([row]).cast_column("image", datasets.Image())
+    mapped, _ = _pref().build_preference_dataset(data, method)
+    assert len(mapped) == (2 if method == "kto" else 1)
+
+
 def test_config_kwargs_follow_the_installed_trl_fields():
     pref = _pref()
     # TRL 0.23: DPOConfig has max_prompt_length; TRL 1.x dropped it.

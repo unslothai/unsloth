@@ -620,6 +620,25 @@ def _turn_keys(dataset, columns, wanted) -> set:
     return found
 
 
+class _Row:
+    """One example of a batch. A column is decoded only when read, so an unused image column costs nothing."""
+
+    __slots__ = ("batch", "index")
+
+    def __init__(self, batch, index: int):
+        self.batch, self.index = batch, index
+
+    def __getitem__(self, name):
+        return self.batch[name][self.index]
+
+    def get(
+        self,
+        name,
+        default = None,
+    ):
+        return self[name] if name in self.batch else default
+
+
 def map_rows(dataset, rows_of, features: dict, empty: type, desc: str):
     """dataset.map over single examples, each giving a list of rows. Examples that raise `empty` are left out; the
     schema is fixed because a batch can come out with no rows at all."""
@@ -627,11 +646,11 @@ def map_rows(dataset, rows_of, features: dict, empty: type, desc: str):
 
     columns = list(dataset.column_names)
 
-    def _batch(batch):
+    def _batch(batch, indices):
         out = {name: [] for name in features}
-        for values in zip(*(batch[c] for c in columns)):
+        for index in range(len(indices)):
             try:
-                rows = rows_of(dict(zip(columns, values)))
+                rows = rows_of(_Row(batch, index))
             except empty:
                 continue
             for row in rows:
@@ -640,7 +659,12 @@ def map_rows(dataset, rows_of, features: dict, empty: type, desc: str):
         return out
 
     mapped = dataset.map(
-        _batch, batched = True, remove_columns = columns, desc = desc, features = Features(features)
+        _batch,
+        batched = True,
+        with_indices = True,
+        remove_columns = columns,
+        desc = desc,
+        features = Features(features),
     )
     if len(dataset) and not len(mapped):
         raise empty("No row is left to train on: the prompt or a response is empty in every row.")
@@ -682,6 +706,8 @@ def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
             messages.pop()
         if not messages:
             raise GRPOConfigError("A prompt row holds only assistant messages.")
+        if not any(m["content"].strip() for m in messages):
+            raise EmptyPromptError("A prompt row is empty.")
     else:
         text = _content_text(value).strip()
         if not text:

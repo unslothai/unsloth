@@ -355,6 +355,8 @@ def _prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
         if not text:
             raise EmptyRowError("A prompt row is empty.")
         messages = [{"role": "user", "content": text}]
+    elif all(map(_is_empty, messages)):
+        raise EmptyRowError("A prompt row is empty.")
     if system_prompt and messages[0]["role"] != "system":
         messages = [{"role": "system", "content": system_prompt}] + messages
     return messages
@@ -368,8 +370,10 @@ def _conversation(value: Any) -> Optional[list[dict]]:
     if not isinstance(value, str):
         return _messages(value)
     parts = _TRANSCRIPT_TURN.split(value.strip())
-    if len(parts) < 5 or parts[0] or parts[1] != "Human" or parts[-2] != "Assistant":
+    if len(parts) < 5 or parts[0] or parts[1] != "Human":
         return None
+    if parts[-2] == "Human":
+        raise EmptyRowError("A transcript ends without a reply.")
     return [
         {"role": "user" if who == "Human" else "assistant", "content": text.strip()}
         for who, text in zip(parts[1::2], parts[2::2])
