@@ -125,6 +125,11 @@ let queue: Promise<void> = Promise.resolve();
 
 function save(): Promise<void> {
   queue = queue.then(async () => {
+    // An edit that failed earlier may have been replaced by another tab's newer name since.
+    const { unsaved: waiting } = current();
+    toSend = Object.fromEntries(
+      Object.entries(toSend).filter(([key, name]) => waiting[key] === name),
+    );
     const sent = toSend;
     if (Object.keys(sent).length === 0) return;
     const saved = await request({
@@ -136,7 +141,15 @@ function save(): Promise<void> {
     // The answer's list is not adopted: another tab can have saved a name since it was written.
     toSend = without(toSend, sent);
     const { names, unsaved } = current();
-    commit(names, without(unsaved, sent));
+    // Another tab renamed the same model while this was in flight, and may have reached the server first.
+    const newer = Object.fromEntries(
+      Object.entries(sent)
+        .filter(([key, name]) => (names[key] ?? null) !== name && !Object.hasOwn(toSend, key))
+        .map(([key]) => [key, names[key] ?? null]),
+    );
+    toSend = { ...toSend, ...newer };
+    commit(names, { ...without(unsaved, sent), ...newer });
+    if (Object.keys(newer).length > 0) void save();
   });
   return queue;
 }

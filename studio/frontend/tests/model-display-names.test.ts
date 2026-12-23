@@ -129,6 +129,43 @@ test("a rename does not resend what another tab is still saving", async () => {
   assert.deepEqual(server.names, { "org/mine": "Mine", "org/other": "Old" });
 });
 
+test("a failed rename does not overwrite another tab's later name for that model", async () => {
+  const server = serve({});
+  server.up = false;
+  state().setName("org/a", "Old");
+  // Loading again would resend it too.
+  await hydrateModelDisplayNames();
+  store.set(KEY, JSON.stringify({ names: { "org/a": "New" }, unsaved: {} }));
+  server.names["org/a"] = "New";
+  server.up = true;
+  state().setName("org/b", "B");
+  await hydrateModelDisplayNames();
+  assert.deepEqual(server.puts, [{ "org/b": "B" }]);
+  assert.deepEqual(server.names, { "org/a": "New", "org/b": "B" });
+  assert.deepEqual(state().names, server.names);
+});
+
+test("a save overtaken by another tab's name for that model leaves the newer name on the server", async () => {
+  const server = serve({});
+  let puts = 0;
+  setAuthFetchHandler((_url, init) => {
+    if (init?.method === "PUT") {
+      puts += 1;
+      // The other tab's save lands first, this older one last.
+      if (puts === 1) otherTabSaved("org/a", "New", server);
+      Object.assign(server.names, JSON.parse(String(init.body)).names);
+      if (puts === 1) store.set(KEY, JSON.stringify({ names: { "org/a": "New" }, unsaved: {} }));
+    }
+    return new Response(JSON.stringify({ names: server.names }), { status: 200 });
+  });
+  state().setName("org/a", "Old");
+  while (puts < 2) await new Promise((resolve) => setTimeout(resolve, 1));
+  await hydrateModelDisplayNames();
+  assert.equal(puts, 2);
+  assert.deepEqual(server.names, { "org/a": "New" });
+  assert.deepEqual([state().names, state().unsaved], [{ "org/a": "New" }, {}]);
+});
+
 test("local paths keep their case, and unusual ids are not mistaken for names", () => {
   serve({});
   state().setName("/models/A.gguf", "Big A");
