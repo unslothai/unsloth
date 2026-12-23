@@ -356,6 +356,7 @@ class McpAccessRefused(Exception):
         fix: str = "Check its Authorization header, or turn on OAuth sign-in if the server uses it.",
     ):
         super().__init__(f"The server refused {_REFUSED[status]}. {fix}")
+        self.status = status
 
 
 class BotTokenRefused(McpAccessRefused, ValueError):
@@ -420,6 +421,7 @@ async def note_probe_answer(response) -> None:
     )
     seen["status"] = response.status_code
     seen["html"] = "html" in response.headers.get("content-type", "").lower()
+    seen["oauth"] = "resource_metadata" in response.headers.get("www-authenticate", "").lower()
 
 
 # Set by _McpSession.connect so _tool_http_client_factory can hook the client the SDK builds for that session.
@@ -2859,7 +2861,9 @@ async def list_tools_async(
                 "The server is rate limiting (HTTP 429). Try again shortly."
             ) from exc
         if refused:
-            raise McpAccessRefused(refused[0]) from exc
+            refusal = McpAccessRefused(refused[0])
+            refusal.mcp_probe_answer = answer
+            raise refusal from exc
         try:
             exc.mcp_probe_answer = answer
         except Exception:  # noqa: BLE001
@@ -2869,6 +2873,35 @@ async def list_tools_async(
         _PROBE_ANSWER.reset(answered)
         _PROBING.reset(probe)
         _REFUSALS.reset(token)
+
+
+async def offers_sign_in(url: str, refusal: McpAccessRefused, timeout: float) -> bool:
+    """A 401 alone may only want a token; browser sign-in needs OAuth metadata from the server."""
+    if refusal.status != 401:
+        return False
+    if (getattr(refusal, "mcp_probe_answer", None) or {}).get("oauth"):
+        return True
+    from mcp.client.auth.utils import (
+        build_oauth_authorization_server_metadata_discovery_urls,
+        build_protected_resource_metadata_discovery_urls,
+    )
+
+    async def published(client, address: str) -> bool:
+        try:
+            response = await asyncio.wait_for(client.get(address), timeout = timeout)
+            found = response.json() if response.status_code == 200 else None
+        except Exception:  # noqa: BLE001
+            return False
+        return isinstance(found, dict) and bool(
+            found.get("authorization_servers") or found.get("authorization_endpoint")
+        )
+
+    addresses = [
+        *build_protected_resource_metadata_discovery_urls(None, url),
+        *build_oauth_authorization_server_metadata_discovery_urls(None, url),
+    ]
+    async with _tool_http_client_factory(loopback = _is_loopback_url(url)) as client:
+        return any(await asyncio.gather(*(published(client, address) for address in addresses)))
 
 
 # Probe only on cache miss, off the chat send's critical path. Complete probes cached forever.

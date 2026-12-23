@@ -3090,6 +3090,11 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
     )
 
 
+def unified_memory_shortfall(plan: Any) -> bool:
+    """Whether ``plan``'s weights are past the unified-memory budget, whatever override would load them anyway."""
+    return _unified_memory_shortfall_text(plan, None) is not None
+
+
 def unified_memory_shortfall_message(plan: Any, *, family: Optional[str] = None) -> Optional[str]:
     """On UNIFIED device memory, a user-facing refusal when the WEIGHTS alone cannot fit the safe
     budget (else None).
@@ -3858,6 +3863,46 @@ def largest_streamable_companion_mib(pipe: Any) -> Optional[int]:
     except Exception:  # noqa: BLE001 - a sizing aid; the caller treats unknown as unmeasured
         return None
     return max(sizes) if sizes else None
+
+
+TWO_TOWER_STREAM_ENV = "UNSLOTH_DIFFUSION_TWO_TOWER_STREAM"
+
+
+def stream_two_tower_plan(
+    pipe: Any,
+    plan: MemoryPlan,
+    logger: Any = None,
+) -> MemoryPlan:
+    """Stream a 4-bit Ideogram 4 instead of whole-module offload. Its hooks leave both denoisers on the card from the
+    second step on (10 GiB, out of memory at 12 GB) and never bring up the text encoder, whose layers the pipeline calls
+    directly: the prompt encode ran on the CPU for minutes. ``UNSLOTH_DIFFUSION_TWO_TOWER_STREAM=0`` keeps the old plan."""
+    if plan.offload_policy != OFFLOAD_MODEL or _env_off(TWO_TOWER_STREAM_ENV):
+        return plan
+    if getattr(plan.device_memory, "backend", None) != "cuda":
+        return plan
+    try:
+        towers = [getattr(pipe, n, None) for n in ("transformer", "unconditional_transformer")]
+        if not all(
+            t is not None
+            and any(getattr(p, "quant_state", None) is not None for p in t.parameters())
+            for t in towers
+        ):
+            return plan
+    except Exception:  # noqa: BLE001 - not two modules: the plan stands
+        return plan
+    reason = (
+        "two 4-bit denoisers: whole-module offload would hold both on the card and encode the prompt on the CPU; "
+        "streaming their blocks and the text encoder's layers"
+    )
+    if logger is not None:
+        logger.info("diffusion.memory: %s", reason)
+    return replace(
+        plan,
+        offload_policy = OFFLOAD_GROUP,
+        stream_text_encoders = True,
+        stream_transformer = True,
+        reasons = tuple(plan.reasons) + (reason,),
+    )
 
 
 BALANCED_FIT_CHECK_ENV = "UNSLOTH_DIFFUSION_BALANCED_FIT_CHECK"
@@ -11373,8 +11418,18 @@ def _install_group_offload_torchao_host_copy(go: Any) -> bool:
     return True
 
 
+def _keep_quant_states_onloaded(group: Any) -> None:
+    """A group without a stream offloads with ``module.to("cpu")``, which moves a bitsandbytes 4-bit weight's scales
+    too, while its onload re-points ``.data`` only: the 4-bit kernel then read a host pointer and broke the CUDA context."""
+    params = [p for m in getattr(group, "modules", None) or () for p in m.parameters()]
+    for param in (*params, *(getattr(group, "parameters", None) or ())):
+        state = getattr(param, "quant_state", None)
+        if state is not None and callable(getattr(state, "to", None)):
+            state.to(group.onload_device)
+
+
 def install_group_offload_buffer_restore() -> bool:
-    """Fix buffer restoration and torchao host-copy aliasing in diffusers stream group offload."""
+    """Fix buffer restoration, torchao host-copy aliasing and bitsandbytes 4-bit scales in diffusers group offload."""
     try:
         from diffusers.hooks import group_offloading as go
     except Exception:  # noqa: BLE001 - no group offload in this diffusers
@@ -11390,6 +11445,7 @@ def install_group_offload_buffer_restore() -> bool:
     @functools.wraps(original)
     def _offload_to_memory(self, *args: Any, **kwargs: Any) -> Any:
         out = original(self, *args, **kwargs)
+        _keep_quant_states_onloaded(self)
         cpu_copies = getattr(self, "cpu_param_dict", None)
         if getattr(self, "stream", None) is None or not cpu_copies:
             return out

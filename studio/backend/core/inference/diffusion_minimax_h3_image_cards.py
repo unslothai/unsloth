@@ -358,9 +358,6 @@ def stream_encoder_layers(
             streamer = h3i.SplitListStreamer(pinned, streamer)
     streamer._unsloth_role = "text_encoder"
     pipe._unsloth_h3_streamers.append(streamer)
-    # honour Stop per layer on every path (the pageable streamer's own check needs the role on itself)
-    for layer in layers:
-        layer.register_forward_pre_hook(lambda *_a: h3i._check_te_stop())
     logger.info(
         "diffusion.minimax_h3_image: text encoder on %s: %d layers stay there, %d stream from pinned and %d from plain "
         "host copies, %d (%.1f GB) from the file each prompt",
