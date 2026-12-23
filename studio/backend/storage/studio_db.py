@@ -4335,6 +4335,10 @@ class ChatMessageProtectedError(RuntimeError):
     """Raised when pruning would remove a message owned by a durable feature."""
 
 
+class ChatMessagesMissingError(RuntimeError):
+    """Raised when a save omits an already-stored message the thread lacks."""
+
+
 class CorruptSettingsError(RuntimeError):
     """Raised when a partial settings patch would overwrite corrupt settings."""
 
@@ -4710,6 +4714,46 @@ def _safe_generation_assistant_update(
     ):
         return False
     return True
+
+
+_SAME_FINISH_KEYS = (
+    "serverManaged",
+    "generationRunId",
+    "generationSeq",
+    "generationStatus",
+    "generationSettled",
+    "incomplete",
+    "researchRunId",
+)
+
+
+def _late_finish_metadata(conn: sqlite3.Connection, thread_id: str, message: dict) -> dict | None:
+    """Metadata of a reply another window settled first, plus what only the sending window knows."""
+    incoming = message.get("metadata")
+    if not isinstance(incoming, dict) or incoming.get("generationSettled") is not True:
+        return None
+    row = conn.execute(
+        "SELECT metadata_json FROM chat_messages WHERE thread_id = ? AND id = ?",
+        (thread_id, str(message["id"])),
+    ).fetchone()
+    stored = _json_loads(row["metadata_json"], None) if row is not None else None
+    if not isinstance(stored, dict) or any(
+        incoming.get(key) != stored.get(key) for key in _SAME_FINISH_KEYS
+    ):
+        return None
+    merged = dict(stored)
+    for key, value in incoming.items():
+        kept = stored.get(key)
+        if key not in stored:
+            merged[key] = value
+        elif isinstance(kept, dict) and isinstance(value, dict) and value.keys() - kept.keys():
+            merged[key] = {**kept, **value}
+    # Judged with the stored metadata, the guard allows only an otherwise unchanged row.
+    if merged == stored or not _safe_generation_assistant_update(
+        conn, thread_id, {**message, "metadata": stored}
+    ):
+        return None
+    return merged
 
 
 def _guard_server_managed_messages(
@@ -5235,12 +5279,20 @@ def upsert_chat_message(
         message = _with_surviving_parent(message, deleted_parents)
         if allow_generation_edit:
             _detach_terminal_generation_for_edit(conn, message["threadId"], message)
-        _guard_server_managed_messages(
-            conn,
-            message["threadId"],
-            [message],
-            allow_research_update = allow_research_update,
+        finish_metadata = (
+            None
+            if allow_research_update
+            else _late_finish_metadata(conn, message["threadId"], message)
         )
+        if finish_metadata is not None:
+            message = {**message, "metadata": finish_metadata}
+        else:
+            _guard_server_managed_messages(
+                conn,
+                message["threadId"],
+                [message],
+                allow_research_update = allow_research_update,
+            )
         if allow_research_update:
             message = _settle_handed_off_generation(conn, message)
         _raise_if_chat_message_thread_conflicts(
@@ -5433,6 +5485,20 @@ class ExternalImportMark(NamedTuple):
     revision: str = ""
 
 
+def _raise_if_chat_messages_missing(
+    conn: sqlite3.Connection, thread_id: str, stored_message_ids: Iterable[str]
+) -> None:
+    if not (expected := {str(message_id) for message_id in stored_message_ids}):
+        return
+    held = conn.execute(
+        "SELECT id FROM chat_messages WHERE thread_id = ? "
+        "UNION ALL SELECT message_id FROM chat_message_tombstones WHERE thread_id = ?",
+        (thread_id, thread_id),
+    )
+    if expected - {str(row[0]) for row in held}:
+        raise ChatMessagesMissingError("the thread no longer holds messages saved before")
+
+
 def sync_chat_messages(
     thread_id: str,
     messages: list[dict],
@@ -5440,6 +5506,7 @@ def sync_chat_messages(
     *,
     allow_research_update: bool = False,
     deleted_message_ids: Iterable[str] = (),
+    stored_message_ids: Iterable[str] = (),
     external_import_mark: Optional[ExternalImportMark] = None,
     return_rows: bool = True,
 ) -> Optional[list[dict]]:
@@ -5448,6 +5515,7 @@ def sync_chat_messages(
     try:
         conn.execute("BEGIN IMMEDIATE")
         _probe_chat_revisions(conn, thread_id, end = False)
+        _raise_if_chat_messages_missing(conn, thread_id, stored_message_ids)
         _ensure_chat_attachment_inventory_current(conn)
         # Dropping a message of a tombstoned run is a content decision, not a delete: its run row is gone, so nothing else holds it back from the prune.
         tombstoned_ids = {
@@ -5533,7 +5601,6 @@ def sync_chat_messages(
             _reconcile_chat_message_uploads(m, *deletions.get(m["id"], (set(), 0)))
             for m in messages
         ]
-        # The client resends the whole thread per run start/end: skip rows stored unchanged (O(thread) rewrite + media hashing).
         current_rows = _stored_chat_message_values(
             conn, thread_id, [m["id"] for m in reconciled_messages]
         )

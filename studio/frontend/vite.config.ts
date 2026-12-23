@@ -5,6 +5,7 @@ import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { type Plugin, defineConfig } from "vite";
+import { assistantUiInner } from "./vite-plugin-assistant-ui-inner";
 import { chatPagePreload } from "./vite-plugin-chat-preload";
 import { childSelectorOrder } from "./vite-plugin-child-selectors";
 import { englishSplit } from "./vite-plugin-english-split";
@@ -12,6 +13,7 @@ import { groupStateKeys } from "./vite-plugin-group-state";
 import { hasAnchorOrder } from "./vite-plugin-has-anchor";
 import { katexWoff2Only } from "./vite-plugin-katex-woff2";
 import { localeCatalogPreload } from "./vite-plugin-locale-preload";
+import { pdfData } from "./vite-plugin-pdf-data";
 import { preloadNonceInHead } from "./vite-plugin-preload-nonce";
 import { viewportMediaGate } from "./vite-plugin-viewport-media";
 import { previewRuntime } from "./vite-preview-runtime.ts";
@@ -35,8 +37,8 @@ const TAP_ENTRIES = new Map([
 function assistantUiTapStandIn() {
   return {
     name: "assistant-ui-tap-stand-in",
-    resolveId(id: string, _importer?: string, options?: { isEntry?: boolean }) {
-      return TAP_STAND_IN.get(id) ?? (options?.isEntry ? TAP_ENTRIES.get(id) : undefined) ?? null;
+    resolveId(id: string, importer?: string, options?: { isEntry?: boolean }) {
+      return TAP_STAND_IN.get(id) ?? (options?.isEntry ? TAP_ENTRIES.get(id) : undefined) ?? assistantUiInner(id, importer) ?? null;
     },
   };
 }
@@ -64,7 +66,7 @@ export default defineConfig({
   cacheDir: process.env.VITE_TEST_CACHE_DIR || "node_modules/.vite",
   // Reasoning's highlighter loads only the grammar it needs in its module worker.
   worker: { format: "es" },
-  plugins: [react(), tailwindcss(), childSelectorOrder(), hasAnchorOrder(), viewportMediaGate(), groupStateKeys(), { ...assistantUiTapStandIn(), apply: "build", enforce: "pre" }, smokeModuleDelay(), previewRuntime(), chatPagePreload(), localeCatalogPreload(), englishSplit(), katexWoff2Only(), preloadNonceInHead()],
+  plugins: [react(), tailwindcss(), childSelectorOrder(), hasAnchorOrder(), viewportMediaGate(), groupStateKeys(), { ...assistantUiTapStandIn(), apply: "build", enforce: "pre" }, smokeModuleDelay(), previewRuntime(), chatPagePreload(), localeCatalogPreload(), englishSplit(), pdfData(), katexWoff2Only(), preloadNonceInHead()],
   // prevent ancestor PostCSS configs from leaking into installs; Tailwind uses its Vite plugin.
   css: {
     postcss: {

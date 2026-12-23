@@ -3030,9 +3030,20 @@ def test_the_client_lets_the_worker_pin_only_after_a_render(monkeypatch):
     assert [m["pin_host"] for m in sent] == [False, True]
 
 
-@pytest.mark.parametrize("resident", [False, True])
-def test_client_frees_the_servers_cached_blocks_before_a_non_resident_encode(monkeypatch, resident):
-    """Only a non-resident cache miss releases the server's cached blocks, before its reservation is sent."""
+@pytest.mark.parametrize(
+    "resident, unified, free_mib, frees",
+    [
+        (False, False, 20000, True),
+        (True, True, 20000, False),
+        (True, True, 300, True),
+        (True, False, 300, False),
+    ],
+)
+def test_client_frees_the_servers_cached_blocks_before_an_encode(
+    monkeypatch, resident, unified, free_mib, frees
+):
+    """A cache miss releases the server's cached blocks before its reservation is sent; for a worker that keeps its
+    weights on the card, only on unified memory that is short."""
     import torch
 
     events = []
@@ -3045,6 +3056,8 @@ def test_client_frees_the_servers_cached_blocks_before_a_non_resident_encode(mon
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: state["reserved"])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (free_mib << 20, 76 << 30))
+    monkeypatch.setattr("core.inference.host_pinning.device_is_integrated", lambda device: unified)
     client = v25.Ltx25TextEncoderClient(
         repo = "r",
         hf_token = None,
@@ -3063,22 +3076,16 @@ def test_client_frees_the_servers_cached_blocks_before_a_non_resident_encode(mon
     def fake_put(msg):
         events.append("put")
         sent.append(msg)
-        client._resp.put(
-            {
-                "type": "embeds",
-                "id": msg["id"],
-                "embeds": torch.zeros(1, 2, 3),
-                "mask": torch.ones(1, 2),
-            }
-        )
+        embeds, mask = torch.zeros(1, 2, 3), torch.ones(1, 2)
+        reply = {"rows": [(embeds, mask)]} if msg.get("rows") else {"embeds": embeds, "mask": mask}
+        client._resp.put({"type": "embeds", "id": msg["id"], **reply})
 
     client._cmd.put = fake_put
     client.encode(["p"], 2)
     client.encode(["p"], 2)
-    if resident:
-        assert events == ["put"] and sent[0]["server_reserved_mib"] == 9000
-    else:
-        assert events == ["empty_cache", "put"] and sent[0]["server_reserved_mib"] == 6000
+    client.encode_rows(["q"], 2)
+    assert events == (["empty_cache", "put"] if frees else ["put"]) * 2
+    assert [m["server_reserved_mib"] for m in sent] == [6000 if frees else 9000] * 2
 
 
 def test_release_cached_device_memory_skips_hosts_without_a_card(monkeypatch):

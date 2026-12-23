@@ -218,6 +218,16 @@ def _no_leaked_archive_ingest_failure(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_tool_room_left_by_another_test():
+    """execute_tool sets both on every call and never resets them; tests share one context, so a helper called
+    directly would read the last test's room."""
+    module = sys.modules.get("core.inference.tools")
+    if module is not None and hasattr(module, "_REQUEST_RESULT_BUDGET"):
+        module._REQUEST_CONTEXT_TOKENS.set(module._UNSET_CONTEXT_TOKENS)
+        module._REQUEST_RESULT_BUDGET.set(None)
+
+
+@pytest.fixture(autouse = True)
 def _dspark_auto_build_gate_open(request):
     """Open the gate for fake binaries; own MonkeyPatch, as helpers call monkeypatch.undo()."""
     module = sys.modules.get("core.inference.llama_cpp")
@@ -258,6 +268,14 @@ def safe_torch_swap():
         ):
             if name in sys.modules:
                 mp.setattr(sys.modules[name], start, lambda logger = None: False)
+        # Answers kept for the whole process: neither torch may read the other's (both name the CPU and its dtypes
+        # alike), and the fake one has no pinned kernels to ask for.
+        from core.inference import diffusion_attention, diffusion_sdpa_pin
+
+        mp.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
+        mp.setattr(
+            diffusion_sdpa_pin, "_KNOWN", dict.fromkeys(diffusion_sdpa_pin._OPERATORS, False)
+        )
         yield
 
 
