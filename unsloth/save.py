@@ -7252,8 +7252,7 @@ def _lora_gguf_conversion_error(returncode, cause, expert_targets) -> Exception:
 
 
 def _is_split_kv_b_config(config) -> bool:
-    """llama.cpp's converters split these models' kv_b_proj into 3-D k_b_proj / v_b_proj, which its LoRA tensors cannot do.
-    Listed by name: others (MiniCPM3) keep it whole."""
+    """Models whose llama.cpp converter splits kv_b_proj into 3-D tensors its LoRA path cannot take; MiniCPM3 keeps it whole."""
     text = config.get_text_config() if hasattr(config, "get_text_config") else config
     return getattr(text, "model_type", None) in (
         "glm5_next_text",
@@ -7483,8 +7482,7 @@ _LORA_FACTOR_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
 
 
 def _gguf_lora_mapped_experts(model_type):
-    """(per-expert leaf names, whether the MoE block was `block_sparse_moe`) of the checkpoint transformers 5 stacks as
-    `experts.gate_up_proj` (gate rows first) and `experts.down_proj`; (None, False) for any other layout."""
+    """Per-expert leaf names and `block_sparse_moe` flag for transformers-5 stacked experts (gate rows first); else (None, False)."""
     try:
         from transformers.conversion_mapping import get_checkpoint_conversion_mapping
     except ImportError:
@@ -7616,8 +7614,7 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
             )
         (out_features, in_features), targets = stacks[parameter]
         got = (B.shape[1], A.shape[-1])
-        # Square: shape is ambiguous. PEFT's B @ A matches the stored layout iff it swapped; gpt-oss and Unsloth's
-        # Qwen3-VL-MoE store (E, in, out).
+        # Square: shape is ambiguous. PEFT's B @ A matches the stored layout iff swapped; gpt-oss and Unsloth's Qwen3-VL-MoE store (E, in, out).
         if out_features == in_features:
             swapped = bool(getattr(module, "_did_swap_in_out_features", False))
             transposed = getattr(module.get_base_layer(), "_unsloth_grouped_mm_format", False)

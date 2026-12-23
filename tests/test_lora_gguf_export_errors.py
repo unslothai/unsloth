@@ -633,5 +633,4 @@ def test_only_models_whose_converter_splits_kv_b_proj_get_it_split():
         "kimi_linear",
     ):
         assert split(config(name)), name
-    # llama.cpp keeps MiniCPM3's kv_b_proj whole.
     assert not split(config("minicpm3"))
