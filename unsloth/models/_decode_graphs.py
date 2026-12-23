@@ -836,7 +836,6 @@ class _StepStatics:
         self.span = span
         self.keep = keep
         self.drop = drop  # ~keep, so the graph does not invert it once per layer
-        # Rows of an input embedding kept in host RAM, refilled before every replay; None: looked up in the step.
         self.embeds = embeds
 
 
@@ -1101,7 +1100,6 @@ class _ModelGraphs:
         self.short_skips = 0
         # K._OPTIMIZER_STEPS when training last took the decode memory back (keep_for_training).
         self.released_at = None
-        # The input embedding the captured steps leave out because its table is in host RAM.
         self.host_embedding = None
 
     def clear(self):
@@ -1314,8 +1312,7 @@ def _ident(t):
 
 
 def _host_embedding(model):
-    """The input embedding `offload_embedding` / `offload_layers = "auto"` keeps in host RAM, or None. A graph
-    cannot record its lookup, so its rows are looked up before every replay (_fill_embeds)."""
+    """Host-RAM input embedding, or None. Graphs cannot record its lookup; _fill_embeds runs it before each replay."""
     if os.environ.get("UNSLOTH_DECODE_HOST_EMBEDDING_GRAPHS", "1") == "0":
         return None
     from ._generic_decode_graphs import _offloaded_input_embedding
@@ -1324,7 +1321,6 @@ def _host_embedding(model):
 
 
 def _fill_embeds(state, s, input_ids):
-    """This step's rows of the host embedding, in a buffer the captured step reads."""
     rows = state.host_embedding(input_ids).detach()
     embeds = s.get("embeds")
     if embeds is None or embeds.shape != rows.shape or embeds.dtype != rows.dtype:

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An input embedding kept in host RAM (`offload_embedding`, `offload_layers = "auto"`) must not switch off the
-CUDA-graph decode of Llama / Qwen / Mistral or the shared DPO prompts."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -18,8 +15,6 @@ CARD = torch.device("cuda", 0)
 
 
 class _OnCard(torch.nn.Module):
-    """A model whose decoder parameters report a GPU while its input embedding is on the CPU."""
-
     def __init__(self, offloaded = True):
         super().__init__()
         self.model = torch.nn.Module()
@@ -48,7 +43,6 @@ def _fingerprint(model):
 def test_decode_step_is_graphable_with_the_embedding_in_host_ram(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DECODE_HOST_EMBEDDING_GRAPHS", raising = False)
     assert _fingerprint(_OnCard()) is not None
-    # Any other weight on the host still decodes eagerly.
     assert _fingerprint(_OnCard(offloaded = False)) is None
     monkeypatch.setenv("UNSLOTH_DECODE_HOST_EMBEDDING_GRAPHS", "0")
     assert _fingerprint(_OnCard()) is None
@@ -66,7 +60,7 @@ def test_dpo_sharing_asks_for_the_decoders_card(monkeypatch):
 
 
 def _tiny(name, load_in_4bit):
-    """A tiny model with its own output head and the input embedding in host RAM."""
+    """A tiny model whose output head is a separate copy, so `to_host` moves only the input embedding."""
     from unsloth import FastLanguageModel
     from unsloth.models.vision import _install_offload_embedding_hooks
 

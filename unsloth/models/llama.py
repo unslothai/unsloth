@@ -2100,7 +2100,7 @@ def _LlamaModel_fast_forward_inference(
         static = _decode_graphs.static()
         dtype = _get_dtype(dtype_from_config(self.config))
         if static is not None and static.embeds is not None:
-            # An embedding kept in host RAM is looked up before the captured step (a copy: X is the step's scratch).
+            # Copy: X is the step's scratch and must not alias static.embeds.
             X = static.embeds.to(dtype, copy = True)
         else:
             X = self.model.embed_tokens(input_ids).to(dtype)
