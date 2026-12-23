@@ -378,7 +378,7 @@ from .diffusion_hires import HiresPass, with_hires
 from .image_orientation import exif_upright
 from .mcp_images import flattened_rgb
 from .media_decode_phase import decode_phase, denoise_phase
-from .stop_pacing import image_stop_scope, paced_check
+from .stop_pacing import StopRequested, image_stop_enabled, image_stop_scope, paced_check
 from .diffusion_speed import (
     SPEED_DEFAULT,
     SPEED_EAGER,
@@ -1760,6 +1760,50 @@ def _is_source_sized(workflow: str, family: Any = None) -> bool:
     return workflow in ("img2img", "inpaint", "upscale")
 
 
+def _compiled_blocks(transformer: Any) -> list:
+    """The denoiser's blocks between which a render can stop. A hook inside a compiled denoiser would change its graph; a
+    streamed block compiles below its offload hook, so a hook on the block itself stays outside."""
+    from .diffusion_block_graph import repeated_blocks
+    return [
+        m
+        for m in repeated_blocks(transformer) or [transformer]
+        if getattr(m, "_compiled_call_impl", None) is not None
+        or getattr(m, "_unsloth_below_hook_ref", None) is not None
+    ]
+
+
+@contextmanager
+def _stops_in_the_first_step(state: Any, cancel: Any, stepped: list):
+    """Stop ends the first image of a load inside its first step, between two blocks. That step still compiles (2 s for
+    FLUX.3 klein int8), and after an interrupted ``after_load_pass`` an early Stop meets it instead of the prompt encode.
+    ``stepped``: filled once a step has ended; from then on Stop waits for a step, as before."""
+    transformer = getattr(state.pipe, "transformer", None)
+    if (
+        getattr(state, "after_load", None) is None
+        or state.generation_count
+        or transformer is None
+        or batch_idle_race.racing()
+        or not bg_compile.after_load_enabled()
+        or not image_stop_enabled()
+    ):
+        yield
+        return
+
+    def halt(*_args: Any) -> None:
+        if not stepped and cancel.is_set():
+            raise StopRequested(DIFFUSION_CANCELLED_MSG)
+
+    restore = bg_compile.stop_between(_compiled_blocks(transformer), halt)
+    try:
+        yield
+    except StopRequested:
+        if not stepped:
+            cuda_graph.forget_first_step(getattr(state, "cuda_graphs", None))
+        raise
+    finally:
+        restore()
+
+
 def _encoder_layers(pipe: Any) -> list:
     import torch
     return [
@@ -2520,7 +2564,9 @@ def _release_render_on_unload(method):
             raise
         finally:
             # Epoch too: a replacing load bumps the token before this render starts, then tears down.
-            if self._load_token != token or self._teardown_epoch != teardowns:
+            gone = self._load_token != token or self._teardown_epoch != teardowns
+            # The pass after a load holds no slot: the teardown waits for it, then collects itself (0.35 s here for nothing).
+            if gone and not batch_idle_race.may_compile():
                 try:
                     clear_gpu_cache()
                 except Exception as exc:
@@ -5771,9 +5817,16 @@ def _image_cast_candidates(
 def _after_load_mode(
     target: Any, engaged: Optional[str], *, compiled: bool, resident: bool, background: bool
 ) -> Optional[str]:
-    if compiled and resident and not background and bg_compile.enabled():
-        return "compile" if rdna_compiles_after_load(target, engaged) else None
-    return None
+    """``_LoadState.after_load``: which loads get an idle render, and for what. The render itself (``after_load_pass``)
+    knows no card or model. "compile": a quantised model on an NVIDIA card and Strix Halo int8, which otherwise compile
+    inside their first image."""
+    # with the background compile switched off nothing compiles outside an image
+    if not compiled or background or not bg_compile.enabled():
+        return None
+    early = bg_compile.nvidia_traces_after_load(target, engaged) or (
+        resident and rdna_compiles_after_load(target, engaged)
+    )
+    return "compile" if early else None
 
 
 def _rdna_w8a8_quantise_planned(fam: Any, kwargs: dict, target_fn: Callable[[], Any]) -> bool:
@@ -21367,7 +21420,11 @@ class DiffusionBackend:
                         return
                     _report(ticker.completed())
 
+                stepped: list = []
+
                 def _on_step(pipe, step_index, timestep, callback_kwargs):
+                    if not stepped:
+                        stepped.append(True)
                     if cancel in getattr(self, "_prelaunch", ()):
                         self._set_prelaunch(cancel, False)
                     if static_skip:
@@ -21442,9 +21499,13 @@ class DiffusionBackend:
                             if fam.name == MINIMAX_H3_IMAGE_FAMILY_NAME:
                                 from .diffusion_minimax_h3_image import deferred_te_stop_scope
                                 te_stop = deferred_te_stop_scope(cancel)
+                        first_step_stop = nullcontext()
+                        if "callback_on_step_end" in chunk_kwargs:
+                            first_step_stop = _stops_in_the_first_step(state, cancel, stepped)
                         with (
                             image_stop,
                             te_stop,
+                            first_step_stop,
                             _packed_inpaint_mask_only(pipe, chunk_kwargs),
                             batch_trace.denoiser_calls(pipe, _chunk_rows(chunk_kwargs)),
                         ):
@@ -22650,6 +22711,9 @@ class DiffusionBackend:
         if getattr(state, "after_load", None) is None:
             return
         try:
+            from .diffusion_tp2 import is_installed
+            if is_installed(getattr(state.pipe, "transformer", None)):
+                return  # split over two cards: not measured
             bg_compile.after_load(self, state, logger)
         except Exception as exc:  # noqa: BLE001 - the first image does it, as before
             logger.warning("diffusion.bg_compile: nothing runs after the load: %s", exc)
@@ -22675,7 +22739,6 @@ class DiffusionBackend:
         One step (two if it compiles) does the one-time work; False: a request came first."""
         from core.rag.conversation_archive import inference_holders
         from .diffusion_batch_race import RACE_PROMPTS
-        from .diffusion_block_graph import repeated_blocks
 
         transformer = getattr(state.pipe, "transformer", None)
         if transformer is None:
@@ -22687,6 +22750,10 @@ class DiffusionBackend:
         with batch_idle_race.idle_render(left) as stopped:
             if stopped is None:
                 return False
+            logger.info(
+                "diffusion.bg_compile: the first image's %s starts, the load is over",
+                "compile" if compiles else "one-time work",
+            )
 
             yielded = [False]
 
@@ -22707,13 +22774,14 @@ class DiffusionBackend:
                 if batch_idle_race.racing():
                     paced()
 
-            blocks = repeated_blocks(transformer) or [transformer]
-            if compiles:
-                blocks = [m for m in blocks if getattr(m, "_compiled_call_impl", None) is not None]
+            blocks = _compiled_blocks(transformer)
+            if not compiles:
+                from .diffusion_block_graph import repeated_blocks
+                blocks = repeated_blocks(transformer) or [transformer]
             restore = bg_compile.stop_between([*blocks, *_encoder_layers(state.pipe)], halt)
             steps, guidance = self._idle_race_defaults(state)
             try:
-                with prompt_cache.fresh_encodes():
+                with prompt_cache.fresh_encodes(), bg_compile.quiet_block_errors():
                     self.generate(
                         prompt = RACE_PROMPTS[0],
                         width = 1024,
@@ -22737,12 +22805,14 @@ class DiffusionBackend:
                     ) from exc
             finally:
                 restore()
-        if complete:
-            logger.info(
-                "diffusion.bg_compile: the first image's %s ran after the load (%.1f s)",
-                "compile" if compiles else "one-time work",
-                time.perf_counter() - t0,
-            )
+        logger.info(
+            "diffusion.bg_compile: the first image's %s "
+            + (
+                "ran after the load (%.1f s)" if complete else "made way for a request after %.1f s"
+            ),
+            "compile" if compiles else "one-time work",
+            time.perf_counter() - t0,
+        )
         return complete
 
     def idle_batch_race_release(self) -> bool:

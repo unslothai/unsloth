@@ -1747,12 +1747,13 @@ class _EncoderPrefetcher:
         import torch
         self._side_stream().wait_stream(torch.cuda.current_stream(self.device))
 
-    def end(self) -> None:
+    def end(self, aborted: bool = False) -> None:
+        """``aborted``: the encode raised, so the layers it reached are no order to prefetch by."""
         if not self.active:
             return
         self.active = False
         self._halt()
-        if self.seen:
+        if self.seen and not aborted:
             self.order = list(self.seen)
 
     def onload(self, group: Any) -> None:
@@ -1835,7 +1836,10 @@ def install_encoder_prefetch(
 
             group.onload_ = disable(onload_) if callable(disable) else onload_
         module.register_forward_pre_hook(lambda *_a, **_k: pf.begin())
-        module.register_forward_hook(lambda *_a, **_k: pf.end(), always_call = True)
+        # torch hands an always-called hook None as the output of a forward that raised
+        module.register_forward_hook(
+            lambda _m, _a, out: pf.end(aborted = out is None), always_call = True
+        )
         setattr(module, ENCODER_PREFETCH_ATTR, pf)
         if logger is not None:
             logger.info(
