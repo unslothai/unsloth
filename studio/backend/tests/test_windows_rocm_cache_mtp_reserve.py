@@ -62,7 +62,9 @@ def test_linux_rocm_and_cuda_do_not_take_the_windows_reserve():
     capped = {
         cid: r
         for cid, r in rows.items()
-        if cid.startswith("rocm-linux|qwen4_35b_a3b_q4kxl|v16|") and _capped_mtp_cache(r)
+        if cid.startswith("rocm-linux|qwen4_35b_a3b_q4kxl|v16|")
+        and _capped_mtp_cache(r)
+        and "LLAMA_KV_LEND=" not in r.get("env", "")  # lending has its own target
     }
     assert "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r48|avail36" in capped
     assert {r["ft"] for r in capped.values()} == {"512"}

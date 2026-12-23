@@ -15093,6 +15093,34 @@ def _cache_fit_target_argv(
     return out
 
 
+# RX 9060 XT 16 GB, Qwen4-35B-A3B UD-Q4_K_XL with KV lending: 1120 leaves 329 to 348 MiB free at the lowest point, 512 left 10 and
+# 992 left 215. Not higher: at 1248 the draft context keeps its idle 626 MiB compute buffer and 14 MiB were left.
+_QWEN4_ROCM_LEND_FIT_TARGET = 1120
+
+
+def _rocm_lend_fit_target_argv(
+    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+) -> Optional[list[str]]:
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+        lends = int(env.get("LLAMA_KV_LEND") or 0) > 0
+    except ValueError:
+        return None
+    if (
+        arch not in _QWEN4_ARCHS
+        or not 0 < have < _QWEN4_ROCM_LEND_FIT_TARGET
+        or not lends
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    out = list(cmd)
+    at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+    out[at] = str(_QWEN4_ROCM_LEND_FIT_TARGET)
+    return out
+
+
 _GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
 _NEMOCHONK_ARCHS = frozenset({"nemochonk"})
 
@@ -40450,13 +40478,14 @@ class LlamaCppBackend:
         cards: Optional[Sequence],
         user_args: Optional[Sequence[str]],
     ) -> list[str]:
-        if (
-            len(cards or ()) != 1
-            or fit_target_margin_in(user_args or (), os.environ) is not None
-            or self._mtp_draft_gpu_backend(cmd[0]) != "cuda"
-        ):
+        if len(cards or ()) != 1 or fit_target_margin_in(user_args or (), os.environ) is not None:
             return cmd
-        raised = _cache_fit_target_argv(cmd, env, getattr(self, "_architecture", None))
+        raise_target = {"cuda": _cache_fit_target_argv, "rocm": _rocm_lend_fit_target_argv}.get(
+            self._mtp_draft_gpu_backend(cmd[0])
+        )
+        if raise_target is None:
+            return cmd
+        raised = raise_target(cmd, env, getattr(self, "_architecture", None))
         if raised is None:
             return cmd
         logger.info(
