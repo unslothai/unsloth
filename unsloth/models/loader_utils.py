@@ -2803,10 +2803,89 @@ def checkpoint_folder_quant_method(folder):
     return ""
 
 
+# unsloth/<model>-bnb-4bit and its dynamic forms, -unsloth-bnb-4bit and -unsloth-dynamic-bnb-4bit.
+_PREQUANTIZED_SUFFIX = re.compile(r"-(?:unsloth-(?:dynamic-)?)?bnb-4bit$", re.IGNORECASE)
+# The text norm outside the layers: `norm`, `norm_f`, `ln_f`, `embedding_norm`, Qwen4's `hyper_connection_mixer.hc_norm`.
+_TEXT_NORM = re.compile(r"(?:^|\.)(?:\w*norm\w*|ln_f)\.weight$")
+_NOT_TEXT_NORM = re.compile(r"(?:^|\.)(?:layers|blocks|h|mtp)\.|vision|visual|audio|projector")
+
+
+def _hub_text_norm(repo):
+    """Values of the text norm outside the layers of a Hub repo, from the local cache or by byte range: no shard is
+    downloaded."""
+    from huggingface_hub import HfFileSystem, hf_hub_download, try_to_load_from_cache
+    from huggingface_hub.utils import EntryNotFoundError
+
+    def text_norm(keys):
+        return min(key for key in keys if _TEXT_NORM.search(key) and not _NOT_TEXT_NORM.search(key))
+
+    key, file = None, "model.safetensors"
+    try:
+        with open(
+            hf_hub_download(repo, "model.safetensors.index.json"), "r", encoding = "utf-8"
+        ) as f:
+            weight_map = json.load(f)["weight_map"]
+        key = text_norm(weight_map)
+        file = weight_map[key]
+    except EntryNotFoundError:
+        pass  # one file, no index
+    path = try_to_load_from_cache(repo, file)
+    if isinstance(path, str):
+        opened = open(path, "rb")
+    else:
+        opened = HfFileSystem().open(f"{repo}/{file}", "rb", block_size = 2**20)
+    with opened as f:
+        header_size = int.from_bytes(f.read(8), "little")
+        header = json.loads(f.read(header_size))
+        info = header[key or text_norm(header)]
+        start, end = info["data_offsets"]
+        f.seek(8 + header_size + start)
+        values = bytearray(f.read(end - start))
+    dtype = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}[info["dtype"]]
+    return torch.frombuffer(values, dtype = dtype).float()
+
+
+@functools.lru_cache(maxsize = 32)
+def _quantized_from(name, original):
+    """Whether the bitsandbytes repo `name` was made from the weights `original` holds today: same model type and the same
+    text norm, which quantization leaves alone. A repo can get a newer version of the model under its old name
+    (unsloth/Cosmos-Reason1-7B did), and a LoRA merged into that would be silently wrong."""
+    from huggingface_hub import hf_hub_download
+
+    configs = []
+    for repo in (name, original):
+        with open(hf_hub_download(repo, "config.json"), "r", encoding = "utf-8") as f:
+            configs.append(json.load(f))
+    methods = [(config.get("quantization_config") or {}).get("quant_method") for config in configs]
+    # gpt-oss originals are MXFP4, which a merge reads.
+    if methods[0] != "bitsandbytes" or methods[1] not in (None, "mxfp4"):
+        return False
+    if configs[0].get("model_type") != configs[1].get("model_type"):
+        return False
+    return torch.equal(_hub_text_norm(name), _hub_text_norm(original))
+
+
+def get_16bit_model_name(model_name):
+    """Hub id of the 16-bit weights a merge or an export of `model_name` reads. `get_model_name` answers for every repo
+    the mapper lists. An unsloth/*-bnb-4bit repo it does not list was made from the repo of the same name without that
+    suffix, which is taken when it still holds the same weights. Otherwise, also when the Hub cannot be asked, the name
+    stays and the merge says why it stops."""
+    name = get_model_name(model_name, load_in_4bit = False)
+    if not isinstance(name, str) or not name.lower().startswith("unsloth/") or os.path.isdir(name):
+        return name
+    original = _PREQUANTIZED_SUFFIX.sub("", name)
+    if original == name:
+        return name
+    try:
+        return original if _quantized_from(name, original) else name
+    except Exception:
+        return name
+
+
 def prequantized_snapshot_original(path):
     """Hub id of the 16-bit checkpoint a cached pre-quantized bitsandbytes snapshot was made from, else None.
 
-    `path` must be a hub cache snapshot of a repo the mapper lists as a pre-quantized copy of an original, and the
+    `path` must be a hub cache snapshot of a pre-quantized copy `get_16bit_model_name` knows the original of, and the
     answer is the one a merge of the repo id gets. Any other folder, even one named like the repo, is not mapped: its
     tensors are not provably the repo's."""
     if not os.path.isdir(str(path)):
@@ -2814,7 +2893,7 @@ def prequantized_snapshot_original(path):
     snapshot = hub_cache_snapshot_repo(path)
     if snapshot is None or checkpoint_folder_quant_method(path) != "bitsandbytes":
         return None
-    original = get_model_name(snapshot[0], load_in_4bit = False)
+    original = get_16bit_model_name(snapshot[0])
     if not isinstance(original, str) or original.lower() == snapshot[0].lower():
         return None
     return original
