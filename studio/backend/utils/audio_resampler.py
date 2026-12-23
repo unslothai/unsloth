@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""From PyAV 18.1.1 a resampler's filter graph and filters hold each other: a dropped resampler keeps one FFmpeg thread per
-CPU core and its audio until the garbage collector runs. An audio encoder holds a resampler of its own."""
+"""PyAV 18.1.1 resampler graphs and filters form cycles that keep FFmpeg threads until GC; encoders hold one too."""
 
 from __future__ import annotations
 
@@ -12,7 +11,6 @@ from typing import Any
 
 
 def free_resampler(owner: Any) -> None:
-    """Break the graph of a PyAV resampler, or of the one inside a codec context. It cannot be used afterwards."""
     for held in gc.get_referents(owner):
         kind = type(held).__name__
         if kind == "AudioResampler":
@@ -24,7 +22,7 @@ def free_resampler(owner: Any) -> None:
 
 
 class AudioResampler:
-    """``av.AudioResampler``, freed with its last use. ``unsloth/import_fixes.py`` has a copy."""
+    """``unsloth/import_fixes.py`` has a copy of this class; keep them in sync."""
 
     def __init__(self, av: Any, **options: Any) -> None:
         self._resampler = av.AudioResampler(**options)
@@ -38,7 +36,6 @@ class AudioResampler:
 
 @contextlib.contextmanager
 def freed_encoders(container: Any) -> Any:
-    """``container`` opened for writing: closed on exit, its audio encoders' resamplers freed."""
     with container:
         try:
             yield container

@@ -10780,7 +10780,7 @@ def _audio_av_open(av, source):
 
 
 class _AudioResampler:
-    """PyAV's resampler, freed with its last use, as Studio's utils/audio_resampler.py does it. From PyAV 18.1.1 its filter graph is a reference cycle, so a dropped one keeps one FFmpeg thread per CPU core until the garbage collector runs."""
+    """Copy of Studio's utils/audio_resampler.py: frees PyAV 18.1.1's graph cycle on drop. Keep in sync."""
 
     def __init__(self, av, **options):
         self._resampler = av.AudioResampler(**options)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every decoder and exporter with sound frees PyAV's resampler (and its FFmpeg threads) with the clip."""
-
 from __future__ import annotations
 
 import ast
@@ -20,7 +18,6 @@ BACKEND = Path(__file__).resolve().parents[1]
 
 
 def _clip(path: Path) -> Path:
-    """Three seconds: 32x32 video, 22.05 kHz stereo AAC."""
     tone = (0.4 * np.sin(np.arange(66150) / 9)).astype("float32")
     with av.open(str(path), "w") as dst:
         video = dst.add_stream("libx264", rate = 24)
@@ -164,7 +161,7 @@ def test_a_failed_conversion_leaves_no_filter_graph_behind(no_collector):
 
     before = _live_graphs()
     resampler = AudioResampler(av, format = "s16", layout = "mono", rate = 16000)
-    for layout in ("stereo", "mono"):  # PyAV refuses a second layout
+    for layout in ("stereo", "mono"):  # PyAV rejects a layout change mid-stream
         frame = av.AudioFrame.from_ndarray(
             np.zeros((1, 2048), "int16"), format = "s16", layout = layout
         )

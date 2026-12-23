@@ -413,7 +413,7 @@ def test_the_library_and_studio_decoders_do_not_drift(library, studio):
 
 
 def test_a_decoded_row_leaves_no_ffmpeg_threads_behind(monkeypatch):
-    # From PyAV 18.1.1 a resampler's filter graph is a reference cycle that keeps its threads until the collector runs.
+    # PyAV 18.1.1 resampler graphs are reference cycles: with gc off, the wrapper must free them.
     import gc
     import sys
 

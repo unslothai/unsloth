@@ -164,7 +164,7 @@ def write_audio(
     *,
     reference: bool = False,
 ) -> None:
-    """The whole soundtrack, as diffusers writes it (or ``write_reference_audio``), leaving no resampler behind."""
+    """Diffusers' audio writer (or ``write_reference_audio``), given self-freeing resamplers."""
     from types import SimpleNamespace as Module
 
     from diffusers.utils.export_utils import _write_audio
