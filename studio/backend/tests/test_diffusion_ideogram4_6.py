@@ -1023,6 +1023,7 @@ def _render(pipe, prompt, **kwargs):
 def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
     _require_diffusers()
     _require_qwen3_vl()
+    from PIL import Image
     from core.inference import diffusion_ideogram4_6 as m
 
     tmod, pmod = _vendored()
@@ -1040,10 +1041,52 @@ def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
     assert seen and all(x is None for x in seen)
     assert torch.allclose(dropped, stock, atol = 1e-5)
 
-    # Prompts of different lengths are left-padded: that mask matters and stays.
-    seen.clear()
-    _render(pipe, ["a red cube", "a red cube on the sky blue"])
-    assert seen and all(x is not None and not bool(x.all()) for x in seen)
+    # Prompts of different lengths, or with different references, are left-padded: that mask matters and stays.
+    reference = Image.new("RGB", (256, 256), "red")
+    padded = (
+        (["a red cube", "a red cube on the sky blue"], {}),
+        (["a red cube", "a red cube"], {"reference_images": [[reference], []]}),
+    )
+    for prompts, extra in padded:
+        seen.clear()
+        _render(pipe, prompts, **extra)
+        assert seen and all(x is not None and not bool(x.all()) for x in seen)
+
+
+def test_single_segment_memo_follows_the_tensor_and_keeps_none_alive():
+    import copy
+    import weakref
+
+    from core.inference import diffusion_ideogram4_6 as m
+
+    module = torch.nn.Linear(2, 2)
+    ids = torch.ones(2, 6, dtype = torch.long)
+    assert m._single_segment(module, ids) and m._single_segment(module, ids)
+    ids[1, 0] = -1
+    assert not m._single_segment(module, ids)
+    with torch.inference_mode():
+        render_ids = torch.ones(1, 6, dtype = torch.long)
+        assert m._single_segment(module, render_ids)
+    gone = weakref.ref(render_ids)
+    copy.deepcopy(module)  # a multi-GPU replica copies the module's attributes
+    del render_ids
+    assert gone() is None
+
+
+def test_masked_and_unmasked_calls_key_separate_cuda_graphs():
+    from core.inference.diffusion_cuda_graph import graph_key
+    from core.inference.diffusion_ideogram4_6 import _full_segment_pre_hook
+
+    module = torch.nn.Linear(2, 2)
+    keys = []
+    for first in (1, -1):
+        ids = torch.ones(2, 6, dtype = torch.long)
+        ids[0, 0] = first
+        kwargs = {"hidden_states": torch.zeros(2, 6, 4), "segment_ids": ids}
+        out = _full_segment_pre_hook(module, (), kwargs)
+        keys.append(graph_key(out[1] if out else kwargs))
+        assert kwargs["segment_ids"] is ids
+    assert keys[0] != keys[1]
 
 
 def test_full_segment_mask_drop_switch_and_unpatched_class(monkeypatch):

@@ -20,6 +20,7 @@ import json
 import os
 import sys
 import types
+import weakref
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -585,14 +586,15 @@ _FULL_SEGMENT_MEMO = "_unsloth_full_segment_memo"
 
 
 def _single_segment(module: Any, segment_ids: Any) -> bool:
-    """Whether every row is one segment (no padding); memoised, as a render passes the same tensor every step."""
+    """Whether every row is one segment (no padding), memoised: reading it syncs the card, and every step passes the
+    same tensor. Weak references, so no render's tensor outlives it or is copied into a multi-GPU replica."""
     version = "inference" if segment_ids.is_inference() else segment_ids._version
     memo = module.__dict__.setdefault(_FULL_SEGMENT_MEMO, [])
     for held, held_version, verdict in memo:
-        if held is segment_ids and held_version == version:
+        if held() is segment_ids and held_version == version:
             return verdict
     verdict = bool((segment_ids == segment_ids[:, :1]).all().item())
-    memo.insert(0, (segment_ids, version, verdict))
+    memo.insert(0, (weakref.ref(segment_ids), version, verdict))
     del memo[2:]  # the prompt and its negative pass
     return verdict
 
