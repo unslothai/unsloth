@@ -86,7 +86,7 @@ jobs:
         if: matrix.os == 'macos-latest'
         timeout-minutes: 15
         run: python tests/studio/playwright_long_thread_gate.py
-      # Also after a red typing gate, so the Safari check below keeps its own verdict.
+      # From here on also after a red typing gate, so the browser and Safari checks keep their own verdicts.
       - name: Create isolated test environment
         id: env
         if: ${{ !cancelled() && steps.npm.outcome == 'success' }}
@@ -109,9 +109,12 @@ jobs:
               path_file.write(str(bin_dir) + "\n")
           PY
       - name: Install browser engines
+        id: engines
+        if: ${{ !cancelled() && steps.env.outcome == 'success' }}
         timeout-minutes: 10
         run: python -m playwright install chromium firefox webkit
       - name: Install Linux browser libraries
+        id: libraries
         if: runner.os == 'Linux'
         timeout-minutes: 10
         env:
@@ -131,9 +134,11 @@ jobs:
               python -m playwright install-deps chromium firefox webkit
           fi
       - name: Queue engine and composer regressions
+        if: ${{ !cancelled() && steps.env.outcome == 'success' }}
         working-directory: studio/frontend
         run: node --experimental-strip-types --test tests/composer-*.test.ts tests/prompt-queue-*.test.ts tests/model-lifecycle-gate.test.ts tests/loading-model-selection.test.ts tests/pre-stream-run-reservation.test.ts tests/auto-compaction-settings.test.ts
       - name: Browser simulations
+        if: ${{ !cancelled() && steps.engines.outcome == 'success' && steps.libraries.outcome != 'failure' }}
         run: |
           mkdir -p temp/queue-validation/compatibility
           status=0

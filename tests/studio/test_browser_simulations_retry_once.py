@@ -151,3 +151,18 @@ def test_the_retry_records_the_browser_process():
         "the retry no longer records the browser process, so a twice-closed target "
         "leaves no reason in the artifact"
     )
+
+
+def test_a_red_typing_gate_does_not_hide_the_browser_simulations():
+    """A step without a status function in its `if:` is skipped once any earlier step failed."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]["composer"]["steps"]
+    names = [step.get("name") for step in steps]
+    gate = names.index("Browser gate for long-chat typing cost")
+    for name in (
+        "Create isolated test environment",
+        "Install browser engines",
+        "Browser simulations",
+        "Native Safari simulations",
+    ):
+        assert names.index(name) > gate
+        assert "!cancelled()" in str(steps[names.index(name)].get("if")), name

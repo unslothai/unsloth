@@ -214,7 +214,7 @@ DRIVER_STEPS = {
     "playwright_composer_settings.py": (
         COMPOSER_WORKFLOW,
         "composer",
-        None,
+        "${{ !cancelled() && steps.engines.outcome == 'success' && steps.libraries.outcome != 'failure' }}",
         {"os": "ubuntu-latest"},
         "python tests/studio/playwright_composer_settings.py || status=1",
     ),
