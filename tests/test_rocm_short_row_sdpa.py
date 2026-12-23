@@ -104,6 +104,18 @@ def test_only_short_training_rows_leave_flex(rocm, monkeypatch):
     assert calls == [limit + 1, limit, 128] + [150] * 4
 
 
+def test_a_per_head_mask_stays_on_flex(rocm, monkeypatch):
+    from torch.nn.attention.flex_attention import create_block_mask
+
+    rocm()
+    wrapped, calls = _count_flex(monkeypatch)
+    mask = create_block_mask(
+        lambda b, h, q, kv: (q >= kv) & (q - kv < 40 * (h + 1)), 2, 4, 150, 150, device = "cpu"
+    )
+    wrapped(_Module(), *_inputs(150), mask, scaling = 0.05)
+    assert calls == [150]
+
+
 @pytest.mark.parametrize("case", ["nvidia", "refused card", "switched off", "flex forced"])
 def test_flex_stays_where_the_rule_does_not_apply(rocm, monkeypatch, case):
     rocm(

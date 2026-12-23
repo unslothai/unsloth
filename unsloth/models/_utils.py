@@ -1582,6 +1582,8 @@ def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
         return None
     if tokens % _ROCM_FLEX_BLOCK_TOKENS == 0:
         return None
+    if block_mask.kv_num_blocks.shape[1] != 1:  # one mask per head
+        return None
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
     mask = _dense_block_mask(block_mask, query.shape[0], tokens, tokens, query.device)
