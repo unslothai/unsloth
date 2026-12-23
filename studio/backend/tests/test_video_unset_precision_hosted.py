@@ -198,9 +198,44 @@ def test_a_plan_made_during_training_never_touches_the_gpu(monkeypatch, base, re
 
     touched = []
     monkeypatch.setattr(tq, "_scheme_supported", _touched)
+    monkeypatch.setattr(V, "snapshot_device_memory", _touched)
     monkeypatch.setattr(V, "settled_snapshot_device_memory", _touched)
     full, hosted = _plan(monkeypatch, base, allow_device_probe = False, **request_)
     assert full and not hosted and not touched
+
+
+@pytest.mark.parametrize("mode", ["off", "always"])
+@pytest.mark.parametrize("resident", ["chat", "image"])
+@pytest.mark.parametrize("training", [False, True])
+@pytest.mark.parametrize("base", BASES)
+def test_a_plan_made_beside_a_loaded_model(monkeypatch, base, training, resident, mode):
+    """18 GB of the card are held by a model the load unloads first ("off") or keeps ("always")."""
+    from core.inference import gpu_arbiter
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    memory = DeviceMemory("cuda", "cuda", "discrete_vram", free_mib = 5 * GIB, total_mib = 24 * GIB)
+    reads = []
+    for name in ("snapshot_device_memory", "settled_snapshot_device_memory"):
+        monkeypatch.setattr(V, name, lambda _t: reads.append(1) or memory)
+    monkeypatch.setattr("utils.multi_model_settings.get_multi_model_mode", lambda: mode)
+    monkeypatch.setattr(gpu_arbiter, "physical_gpu_ids", frozenset)
+    if resident == "chat":
+        monkeypatch.setattr(LlamaCppBackend, "gpu_footprint_gb", lambda self: {0: 18.0})
+    else:
+        pipe = object()
+        engine = types.SimpleNamespace(_state = types.SimpleNamespace(pipe = pipe))
+        monkeypatch.setattr("core.inference.media_keepwarm.engine_if_imported", lambda _o: engine)
+        monkeypatch.setattr(
+            V, "_pipeline_device_mib", lambda p, ordinal = None: 18 * GIB if p is pipe else 0
+        )
+    full, hosted = _plan(monkeypatch, base, allow_device_probe = not training)
+    if training:
+        assert full and not hosted and not reads
+    elif base == WAN_5B and mode == "always":
+        # Offloaded beside the kept model, where Wan 2.2 5B needs the full-size files.
+        assert full and not hosted
+    else:
+        assert (full, hosted) == (set(), {"int8"})
 
 
 def test_a_lora_still_gets_the_full_size_denoiser(monkeypatch):

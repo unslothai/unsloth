@@ -71,6 +71,7 @@ def _load(*names, **env):
         "_dtensor_state_dict_outside_inference_mode": lambda model: contextlib.nullcontext(),
         # A merged save moves an earlier adapter out of its destination (#23847).
         "_move_aside_lora_adapter": _no_adapter_to_move_aside,
+        "_refuse_merged_4bit_on_quantized_base": lambda model: None,
         **env,
     }
     for name in names:
@@ -249,6 +250,7 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
         "unsloth_save_model",
         # Moves an earlier adapter out of a merged destination (#23847); _load stubs it.
         "_move_aside_lora_adapter",
+        "_refuse_merged_4bit_on_quantized_base",
         # Trained MTP head hooks: no head is attached in these fixtures.
         "_refuse_mtp_variant",
         "_attached_mtp_head",

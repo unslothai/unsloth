@@ -4497,7 +4497,8 @@ def test_the_launch_reports_a_cpu_only_build_to_the_guard(tmp_path, monkeypatch)
         monkeypatch = monkeypatch,
     )
     cpu_build._binary_ships_no_gpu_backend = lambda _binary = None, _env = None: True
-    _launch_warns(cpu_build, gguf2)
+    _launch(cpu_build, gguf2)
+    assert "About 20 GB of this model runs from system RAM" in (cpu_build.last_load_warning or "")
 
 
 def test_an_empty_gpu_pool_abstains(tmp_path, monkeypatch):
@@ -5133,7 +5134,7 @@ def test_a_model_that_fits_vram_but_not_ram_is_warned_once_it_lands_on_cpu(tmp_p
 
     warning = backend.last_load_warning or ""
     assert (
-        "does not fit in GPU memory" in warning
+        "runs from system RAM" in warning
     ), f"the CPU-only child pages the whole model from disk and says nothing about it: {warning!r}"
     assert "About 20 GB" in warning, warning
 
