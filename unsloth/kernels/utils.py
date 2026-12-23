@@ -2059,7 +2059,7 @@ def _gemv_rows(
     M = X.shape[0]
     # First, so rows above the cap cost the dequantize path nothing.
     if max_rows is None:
-        if not 2 <= M <= _gemv_rows_cap(X.device) or W.is_cpu or W.device != X.device:
+        if not 2 <= M <= _gemv_rows_cap(X.device) or W.device != X.device:
             return None
         if not _is_compiling() and _shim_rows_declined(X, W):
             return None
@@ -2068,6 +2068,8 @@ def _gemv_rows(
             and M >= _GEMV_ROWS_BNB_FROM.get(X.device.index, M + 1)
             and _bnb_gemm_4bit_ok(X, W, quant_state)
         ):
+            return None
+        if W.is_cpu:
             return None
         program_rows = None
     else:
