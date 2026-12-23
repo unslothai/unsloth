@@ -570,7 +570,7 @@ def _probe(index: int, cfg: tuple, rules: tuple) -> tuple:
     return cfg, tuple(good)
 
 
-# card index -> the thread building its check kernels ahead of a load, and that load's "was stopped" callable
+# card index -> (thread building its check kernels ahead of a load, that load's "was stopped" callable, its thread)
 _PREBUILD: dict = {}
 _PREBUILD_LOCK = threading.Lock()
 # card index -> the check kernels built (or tried) in this process
@@ -635,10 +635,11 @@ def _gemm_build_jobs(index: int, cfg: Optional[tuple], tma: Optional[tuple]) -> 
 def _build_rotq(index: int, tile: tuple, k: int) -> None:
     import torch
 
-    from .diffusion_convrot_quant import _rotq_launch
+    from . import diffusion_convrot_quant as cq
+    from .diffusion_triton_build import compile_only
 
     x = torch.empty((2, k), device = torch.device("cuda", index), dtype = torch.bfloat16)
-    _rotq_launch(x, _GROUP, "native", tile)
+    compile_only(cq._rotq_launch, cq._kernels())(x, _GROUP, "native", tile)
 
 
 def _build_gemm(
@@ -657,6 +658,7 @@ def _build_gemm(
     import torch
 
     from . import diffusion_int8_gemm as g8
+    from .diffusion_triton_build import compile_only
 
     dev, n = torch.device("cuda", index), 16
     a = torch.empty((2, k), device = dev, dtype = torch.int8)
@@ -671,7 +673,8 @@ def _build_gemm(
         kw["residual"] = torch.empty((2, n), device = dev, dtype = torch.bfloat16)
         kw["gate"] = torch.empty((1, 1, n), device = dev, dtype = torch.bfloat16)
         kw["tokens"] = 3
-    (g8._launch_tma if tma else g8._launch)(a, w, xs, ws, b, tile, **kw)
+    launch = compile_only(g8._launch_tma if tma else g8._launch, g8._kernels())
+    launch(a, w, xs, ws, b, tile, **kw)
 
 
 def _tile_probe_jobs(index: int) -> dict:
@@ -709,7 +712,6 @@ def _build(
         import torch
 
         from .diffusion_convrot_quant import _PREWARM_MAX_WORKERS, probe_prewarm_enabled
-        from .diffusion_triton_build import compile_only
 
         done = _BUILT.setdefault(index, set())
         todo = [(key, job) for key, job in jobs.items() if key not in done]
@@ -723,7 +725,7 @@ def _build(
             if stopped is not None and stopped():
                 return False
             try:
-                with torch.cuda.device(index), compile_only():
+                with torch.cuda.device(index):
                     (_build_rotq if key[0] == "rotq" else _build_gemm)(index, *job)
                 return True
             except Exception:  # noqa: BLE001 - the check builds it again and reports it
@@ -771,9 +773,10 @@ def _prebuild(index: int, stopped: Any = None) -> None:
 
 
 def _stopped(index: int) -> bool:
+    """The calling thread's own load was stopped (another load on the card still checks)."""
     entry = _PREBUILD.get(index)
     try:
-        return entry is not None and bool(entry[1]())
+        return entry is not None and entry[2] is threading.current_thread() and bool(entry[1]())
     except Exception:  # noqa: BLE001
         return False
 
@@ -815,7 +818,7 @@ def start_prebuild(device: Any, stopped: Any) -> bool:
                 daemon = True,
             )
             thread.start()
-            _PREBUILD[index] = (thread, stopped)
+            _PREBUILD[index] = (thread, stopped, threading.current_thread())
         return True
     except Exception:  # noqa: BLE001
         return False

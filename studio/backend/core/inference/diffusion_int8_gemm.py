@@ -21,7 +21,6 @@ import types
 from functools import lru_cache, partial
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
-from .diffusion_triton_build import launcher
 from .triton_closure_globals import publishes_closure_globals
 from .diffusion_compiling import is_compiling as _thread_compiling
 
@@ -497,7 +496,7 @@ def _launch(
         sgb = gate.stride(0) if gate.shape[0] > 1 else 0
         sgt = gate.stride(1) if gate.shape[1] > 1 else 0
     with torch.cuda.device(a.device):
-        launcher(k.i8mm_dq, grid)(
+        k.i8mm_dq[grid](
             a,
             w,
             xs,
@@ -590,7 +589,7 @@ def _launch_tma(
         sgb = gate.stride(0) if gate.shape[0] > 1 else 0
         sgt = gate.stride(1) if gate.shape[1] > 1 else 0
     with torch.cuda.device(a.device):
-        launcher(k.i8mm_dq_tma, grid)(
+        k.i8mm_dq_tma[grid](
             desc.from_tensor(a, [bm, bk]),
             desc.from_tensor(w, [bn, bk]),
             xs,

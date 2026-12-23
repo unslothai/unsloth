@@ -12,7 +12,6 @@ import types
 from functools import lru_cache
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
-from .diffusion_triton_build import launcher
 from .triton_closure_globals import publishes_closure_globals
 from .diffusion_compiling import is_compiling as _thread_compiling
 
@@ -1088,7 +1087,7 @@ def _rotq_launch(
         return q, s
     with torch.cuda.device(x2d.device):
         mod = prologue == 2 and scale is not None
-        launcher(kern.rotq_i8, (triton.cdiv(m, rows),))(
+        kern.rotq_i8[(triton.cdiv(m, rows),)](
             x2d,
             h,
             q,

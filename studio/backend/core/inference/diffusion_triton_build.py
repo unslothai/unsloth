@@ -5,25 +5,24 @@
 
 from __future__ import annotations
 
-import contextlib
-import threading
+import types
 from functools import partial
-from typing import Any, Callable, Iterator
-
-_ONLY = threading.local()
+from typing import Any, Callable
 
 
-def launcher(kernel: Any, grid: tuple) -> Callable:
-    """``kernel[grid]``, or inside ``compile_only`` a call that builds the same binary and runs nothing."""
-    return partial(kernel.warmup, grid = grid) if getattr(_ONLY, "on", False) else kernel[grid]
+class _BuildOnly:
+    def __init__(self, kernel: Any) -> None:
+        self._kernel = kernel
+
+    def __getitem__(self, grid: tuple) -> Callable:
+        return partial(self._kernel.warmup, grid = grid)
 
 
-@contextlib.contextmanager
-def compile_only() -> Iterator[None]:
-    """This thread's kernel launches only compile. Their outputs hold no data."""
-    was = getattr(_ONLY, "on", False)
-    _ONLY.on = True
-    try:
-        yield
-    finally:
-        _ONLY.on = was
+def compile_only(launch: Callable, kernels: Any) -> Callable:
+    """A copy of ``launch`` whose ``_kernels()`` only compile: it builds the same binary, runs nothing and returns no
+    data. A copy, because the source of ``launch`` is hashed into the keys of stored and shipped race results."""
+    built = types.SimpleNamespace(
+        **{k: _BuildOnly(v) if hasattr(v, "warmup") else v for k, v in vars(kernels).items()}
+    )
+    names = {**launch.__globals__, "_kernels": lambda: built}
+    return types.FunctionType(launch.__code__, names, launch.__name__, launch.__defaults__)

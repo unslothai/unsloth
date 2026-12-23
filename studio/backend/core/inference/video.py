@@ -8412,6 +8412,8 @@ class VideoBackend:
         self._active_generate_cancel: Optional[threading.Event] = None
         # Pending (load token, client) of an LTX-2.5 Gemma 4 encoder; a failed load stops it.
         self._ltx25_pending_encoder: Optional[tuple[Optional[int], Any]] = None
+        # load token -> its "was stopped" callable, while its early INT8 check builds may run
+        self._int8_check_builds: dict = {}
         self._float_seeds: Optional[tuple[Any, Any]] = None
         # How many unloads / superseding loads are waiting on _generate_lock to free this pipeline. A generation queued
         # behind the active one holds no cancel event yet, so without this fence it could win the lock after an eject
@@ -10477,19 +10479,18 @@ class VideoBackend:
                 return self._load_token != token
 
             if start_prebuild(target.torch_device, stopped):
-                self._int8_check_builds = (token, stopped)
+                self._int8_check_builds[token] = stopped
         except Exception as exc:  # noqa: BLE001 - an early start only
             logger.debug("video.int8_check_builds: not started early: %s", exc)
 
     def _end_int8_check_builds(self, token: Any) -> None:
         """The load is over: its early builds have ended before anything else is timed."""
-        mine = getattr(self, "_int8_check_builds", None)
-        if mine is None or mine[0] != token:
+        stopped = getattr(self, "_int8_check_builds", {}).pop(token, None)
+        if stopped is None:
             return
-        self._int8_check_builds = None
         from .diffusion_native_w8a8_cuda import end_prebuild
 
-        end_prebuild(mine[1])
+        end_prebuild(stopped)
 
     def _close_pending_ltx25_encoder(self, token: Any = _ANY_LOAD) -> None:
         """Stops an uncommitted LTX-2.5 encoder worker; a token spares a newer load's worker."""

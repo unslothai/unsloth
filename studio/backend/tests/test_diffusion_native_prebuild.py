@@ -199,18 +199,37 @@ def test_a_stopped_load_decides_nothing_and_a_new_load_follows_it(card, monkeypa
     assert cr._PREBUILD == {} and ran == [first, second]
 
 
-def test_compile_only_is_per_thread_and_ends():
-    from core.inference.diffusion_triton_build import launcher
+def test_another_load_still_checks_while_a_stopped_one_unwinds(card, monkeypatch):
+    _early(monkeypatch, lambda index, stopped = None: None)
+    assert cr.start_prebuild("cuda:0", lambda: True)
+    seen = [cr._stopped(0)]
+    other = threading.Thread(target = lambda: seen.append(cr._stopped(0)))
+    other.start()
+    other.join(10)
+    assert seen == [True, False]
 
-    seen = []
-    kernel = _Kernel("k", 1, seen)
-    with compile_only():
-        launcher(kernel, (1,))(3)
-        thread = threading.Thread(target = lambda: launcher(kernel, (1,))(3))
-        thread.start()
-        thread.join()
-    launcher(kernel, (1,))(3)
-    assert [how for how, _ in seen] == ["build", "launch", "launch"]
+
+def test_rocm_starts_only_its_own_early_builds_and_nvidia_only_these(card, monkeypatch):
+    _early(monkeypatch, lambda index, stopped = None: None)
+    amd = []
+    monkeypatch.setattr(g8, "_start_rdna_parity_prewarm", lambda *a: amd.append(a) or True)
+    monkeypatch.setattr(cq, "verdict_file_present", lambda: True)
+    for rocm in (False, True):
+        monkeypatch.setattr("core.inference.rocm_bf16.is_rocm_torch", lambda *_a: rocm)
+        monkeypatch.setattr(g8, "is_rocm_torch", lambda *_a: rocm)
+        assert cr.start_prebuild("cuda:0", lambda: False) is not rocm
+        assert g8.start_early_probe_prewarm(0, rotated = True, producer = False) is rocm
+        cr.join_prebuild()
+    assert len(amd) == 1
+
+
+def test_compile_only_copies_the_launch_and_leaves_the_original(card):
+    x = torch.empty((2, 512), dtype = torch.bfloat16)
+    tile = cr._rotq_plan(card.cap)[0]
+    compile_only(cq._rotq_launch, cq._kernels())(x, 256, "native", tile)
+    cq._rotq_launch(x, 256, "native", tile)
+    assert [how for how, _ in card.seen] == ["build", "launch"]
+    assert card.seen[0][1] == card.seen[1][1]
 
 
 @pytest.mark.parametrize(
@@ -240,5 +259,8 @@ def test_a_video_load_starts_them_only_for_an_offloaded_int8_convrot_model(
         assert ended == []
         backend._load_token += 1  # Stop or unload
         assert calls[0]() is True
+        backend._start_int8_check_builds(spec, types.SimpleNamespace(torch_device = "cuda:1"), 5)
     backend._end_int8_check_builds(4)
-    assert ended == calls
+    assert ended == calls[:1]
+    backend._end_int8_check_builds(5)
+    assert ended == calls and backend._int8_check_builds == {}
