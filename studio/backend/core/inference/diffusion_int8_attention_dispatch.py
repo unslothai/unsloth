@@ -815,6 +815,11 @@ def rocm_auto_dits(index: int) -> frozenset:
         return frozenset()
 
 
+def _native_int8(dit: Any) -> bool:
+    from .diffusion_native_quant import NATIVE_INT8, is_native_linear
+    return any(is_native_linear(m) and m.scheme == NATIVE_INT8 for m in dit.modules())
+
+
 def _auto_skip_reason(
     dit: Any, pipe: Any, auto_dits: Any, rocm: bool, half: bool, speed_unset_only: bool
 ) -> Optional[str]:
@@ -830,8 +835,9 @@ def _auto_skip_reason(
     if (
         name in AUTO_QUANTIZED_ONLY
         and not quantized_weights(dit)
-        # ROCm reads the hosted int8 file into Studio's own Linear class, no nn.Linear (as fp16-only cards do)
-        and not ((half or rocm) and is_native_quantised(dit))
+        # Studio's own Linear class is no nn.Linear; on ROCm it also holds fp8, which was not measured
+        and not (half and is_native_quantised(dit))
+        and not (rocm and _native_int8(dit))
     ):
         return "it was measured on INT8 weights only and these are not"
     if name in AUTO_SINGLE_EXPERT_ONLY and two_expert_pipeline(pipe):
