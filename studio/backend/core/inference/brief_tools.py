@@ -54,14 +54,14 @@ SHORT = {
 }
 BACKGROUND = " background is only for a server or a job that takes minutes."
 # Their descriptions stay: no short text explains these, so short texts must explain every other parameter.
-ADDED = {"image_queries", "lookup", "use_host_gh_config"}
+KEPT = {"image_queries", "lookup", "scope", "use_host_gh_config"}
 
 
 def _described(schema: object) -> Iterator[dict]:
     if not isinstance(schema, dict):
         return
     for name, parameter in (schema.get("properties") or {}).items():
-        if isinstance(parameter, dict) and name not in ADDED:
+        if isinstance(parameter, dict) and name not in KEPT:
             if isinstance(parameter.get("description"), str):
                 yield parameter
             yield from _described(parameter)

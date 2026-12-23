@@ -117,9 +117,10 @@ def test_a_windows_terminal_still_says_which_shell_it_runs():
     [
         (studio_tools.web_search_tool_with_images(), "image_queries"),
         (studio_tools.TERMINAL_TOOL_FULL_ACCESS, "use_host_gh_config"),
+        (MEMORY_TOOL, "scope"),
     ],
 )
-def test_a_parameter_only_some_chats_have_keeps_its_description(tool, name):
+def test_a_parameter_no_short_text_explains_keeps_its_description(tool, name):
     whole = tool["function"]["parameters"]["properties"]
     short = _one_short(tool)["parameters"]["properties"]
     assert short[name] == whole[name]
