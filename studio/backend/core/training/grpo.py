@@ -9,6 +9,7 @@ so the route validates with the same code the worker runs.
 
 from __future__ import annotations
 
+import json
 import math
 from fractions import Fraction
 from typing import Any, Callable, Iterable, Optional
@@ -37,6 +38,10 @@ SINGLE_PROCESS_MODES = (None, "auto", "single")
 
 class GRPOConfigError(ValueError):
     """A GRPO request the worker cannot run; the route turns it into a 400."""
+
+
+class EmptyPromptError(GRPOConfigError):
+    """One row without a prompt: it is left out, not a reason to refuse the dataset."""
 
 
 # ---------------------------------------------------------------- answer extraction
@@ -550,9 +555,13 @@ def resolve_columns(
         and _final_assistant(first_row.get(prompt)) is not None
     ):
         return prompt, None
-    # OpenMathReasoning's name; last, so a chat's own final answer still wins.
-    if answer is None and "expected_answer" in columns and prompt != "expected_answer":
-        answer = "expected_answer"
+    # Less common names; last, so a chat's own final answer still wins.
+    if answer is None:
+        names = [c for c in ("expected_answer", "answerKey") if c in columns]
+        reference = (first_row or {}).get("answers")
+        if isinstance(reference, dict) and "text" in reference:
+            names.append("answers")
+        answer = next((c for c in names if c != prompt), None)
     if answer is None and needs_answer_column(rewards):
         raise GRPOConfigError(
             "exact_match and numeric_match compare completions with an answer column, and none was found; "
@@ -568,15 +577,46 @@ def _message_text(message: dict) -> str:
 
 
 _REASONING_KEYS = ("reasoning_content", "thinking", "reasoning")
+_TOOL_FIELDS = ("name", "tool_call_id", "tool_calls")
 
 
 def _reasoning(message: dict, content: str) -> Optional[str]:
     """The turn's reasoning, or None when its content already has it, with a `</think>` tag."""
     for key in _REASONING_KEYS:
         text = message.get(key)
-        if text and isinstance(text, str):
+        if isinstance(text, str) and text.strip():
             return None if "</think>" in content and text.strip() in content else text
     return None
+
+
+def _iso_text(value: Any) -> str:
+    """The JSON loader reads date strings as timestamps; write them back as dates."""
+    text = value.isoformat() if hasattr(value, "isoformat") else str(value)
+    return text.removesuffix("T00:00:00")
+
+
+def _tool_calls(calls: Any) -> list[dict]:
+    from utils.datasets.chat_templates import _drop_none_values, _json_cell
+
+    # Only a JSON string can hold a null the dataset wrote; Arrow adds nulls to loaded dicts.
+    clean = (lambda value: value) if isinstance(calls, str) else _drop_none_values
+    calls = _json_cell(calls)
+    out = []
+    for call in calls if isinstance(calls, list) else ():
+        function = (call.get("function") or call) if isinstance(call, dict) else None
+        if not isinstance(function, dict):
+            continue
+        arguments = function.get("arguments")
+        if not isinstance(arguments, str):
+            arguments = json.dumps(clean(arguments or {}), ensure_ascii = False, default = _iso_text)
+        out.append(
+            {
+                "id": call.get("id"),
+                "type": "function",
+                "function": {"name": function.get("name"), "arguments": arguments},
+            }
+        )
+    return out
 
 
 def _messages(value: Any) -> Optional[list[dict]]:
@@ -591,8 +631,21 @@ def _messages(value: Any) -> Optional[list[dict]]:
         if reasoning:
             # gpt-oss templates read only `thinking`, Qwen3 only `reasoning_content`.
             message["reasoning_content"] = message["thinking"] = reasoning
+        if role == "assistant" and m.get("tool_calls"):
+            tool_calls = _tool_calls(m["tool_calls"])
+            if tool_calls:
+                message["tool_calls"] = tool_calls
+        if role == "tool":
+            for key in ("tool_call_id", "name"):
+                if m.get(key) not in (None, ""):
+                    message[key] = str(m[key])
         out.append(message)
     return out
+
+
+def _is_empty(message: dict) -> bool:
+    """No text (missing or only whitespace) and no tool call."""
+    return not message["content"].strip() and not message.get("tool_calls")
 
 
 def _turn_keys(dataset, columns, wanted) -> set:
@@ -612,18 +665,99 @@ def _turn_keys(dataset, columns, wanted) -> set:
     return found
 
 
-def _reasoning_message_features(dataset, columns):
-    if not _turn_keys(dataset, columns, _REASONING_KEYS):
-        return None
+class _Row:
+    """One example of a batch. A column is decoded only when read, so an unused image column costs nothing."""
+
+    __slots__ = ("batch", "index")
+
+    def __init__(self, batch, index: int):
+        self.batch, self.index = batch, index
+
+    def __getitem__(self, name):
+        return self.batch[name][self.index]
+
+    def get(
+        self,
+        name,
+        default = None,
+    ):
+        return self[name] if name in self.batch else default
+
+
+def map_rows(dataset, rows_of, features: dict, empty: type, desc: str):
+    """dataset.map over single examples, each giving a list of rows. Examples that raise `empty` are left out; the
+    schema is fixed because a batch can come out with no rows at all."""
+    from datasets import Features
+
+    columns = list(dataset.column_names)
+
+    def _batch(batch, indices):
+        out = {name: [] for name in features}
+        for index in range(len(indices)):
+            try:
+                rows = rows_of(_Row(batch, index))
+            except empty:
+                continue
+            for row in rows:
+                for name, column in out.items():
+                    column.append(row[name])
+        return out
+
+    mapped = dataset.map(
+        _batch,
+        batched = True,
+        with_indices = True,
+        remove_columns = columns,
+        desc = desc,
+        features = Features(features),
+    )
+    if len(dataset) and not len(mapped):
+        raise empty("No row is left to train on: the prompt or a response is empty in every row.")
+    return mapped
+
+
+def turn_features(dataset, columns, tool_keys) -> list:
+    """The schema of the mapped chat turns: role and content, and the reasoning and tool fields the dataset has."""
     from datasets import Value
-    return [
-        {
-            "role": Value("string"),
-            "content": Value("string"),
-            "reasoning_content": Value("string"),
-            "thinking": Value("string"),
-        }
-    ]
+
+    text = Value("string")
+    turn = {"role": text, "content": text}
+    if _turn_keys(dataset, columns, _REASONING_KEYS):
+        turn.update(reasoning_content = text, thinking = text)
+    call = {"id": text, "type": text, "function": {"name": text, "arguments": text}}
+    for key in sorted(tool_keys):
+        turn[key] = [call] if key == "tool_calls" else text
+    return [turn]
+
+
+def _tool_keys_in_use(dataset, column: str) -> set:
+    """All tool fields when a turn of this chat column is a tool result or holds a call, else none. Read from the
+    Arrow data, so no row is decoded."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    if not _turn_keys(dataset, [column], _TOOL_FIELDS):
+        return set()
+    lists = (pa.ListArray, pa.LargeListArray)
+    for turns in dataset.data.column(column).chunks:
+        while isinstance(turns, lists):
+            turns = turns.flatten()
+        used = []
+        if isinstance(turns, pa.StructArray):
+            fields = {name: turns.field(name) for name in turns.type.names}
+            for name in {"role", "from"} & set(fields):
+                used.append(pc.match_substring_regex(fields[name].cast("string"), "(?i)^tool$"))
+            calls = fields.get("tool_calls")
+            if isinstance(calls, lists):
+                used.append(pc.greater(pc.list_value_length(calls), 0))
+            elif calls is not None:
+                used.append(calls.is_valid())
+        else:  # datasets 4.7+ keeps turns with differing keys as JSON text
+            tool_turn = r'(?i)"(role|from)"\s*:\s*"tool"|"tool_calls"\s*:\s*("|\[\s*[^\s\]])'
+            used.append(pc.match_substring_regex(getattr(turns, "storage", turns), tool_turn))
+        if any(pc.any(mask).as_py() for mask in used):
+            return set(_TOOL_FIELDS)
+    return set()
 
 
 def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -> Optional[str]:
@@ -639,7 +773,7 @@ def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -
 
 
 def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
-    """One row's prompt as chat messages, ending on a user turn, so TRL renders it with the chat template."""
+    """One row's prompt as chat messages, ending on a user or tool turn, so TRL renders it with the chat template."""
     messages = _messages(value)
     if messages is not None:
         # A conversation dataset's final assistant turn is the reference answer, not part of the prompt.
@@ -647,10 +781,12 @@ def prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
             messages.pop()
         if not messages:
             raise GRPOConfigError("A prompt row holds only assistant messages.")
+        if all(map(_is_empty, messages)):
+            raise EmptyPromptError("A prompt row is empty.")
     else:
         text = _content_text(value).strip()
         if not text:
-            raise GRPOConfigError("A prompt row is empty.")
+            raise EmptyPromptError("A prompt row is empty.")
         messages = [{"role": "user", "content": text}]
     if system_prompt and messages[0]["role"] != "system":
         messages = [{"role": "system", "content": system_prompt}] + messages
@@ -671,6 +807,89 @@ def _final_assistant(value: Any) -> Optional[str]:
 
 _ALPACA_PROMPT = ("instruction", "input")
 _CONTEXT_QA = ("context", "question")
+_CHOICE_COLUMNS = ("choices", "options")
+
+
+class _ChoicePrompt(tuple):
+    labels = "text"
+
+
+def _choices(value: Any) -> tuple[Optional[list], list[str]]:
+    labels = None
+    if isinstance(value, dict) and isinstance(value.get("text"), list):
+        labels, value = value.get("label"), value["text"]
+    elif isinstance(value, dict):
+        # Arrow fills the letters a row does not have with null.
+        value = {k: v for k, v in value.items() if v is not None}
+        labels, value = list(value), list(value.values())
+    elif isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
+        labels, value = [v.get("label") for v in value], [v.get("text") for v in value]
+    if not isinstance(value, list) or len(value) < 2:
+        return None, []
+    if not all(isinstance(v, (str, int, float)) and str(v).strip() for v in value):
+        return None, []
+    if labels is not None and (len(labels) != len(value) or None in labels):
+        labels = None
+    return labels and [str(label).strip() for label in labels], [str(v).strip() for v in value]
+
+
+def _option_names(kind: str, labels: Optional[list], texts: list[str]) -> Optional[list[str]]:
+    if kind == "text":
+        return texts
+    if kind == "own":
+        return labels
+    if kind == "letter":
+        return [chr(ord("A") + i) for i in range(len(texts))] if len(texts) <= 26 else None
+    return [str(i + int(kind)) for i in range(len(texts))]
+
+
+def _choice_labels(dataset, column: str, answer_col: str) -> Optional[str]:
+    """How every answer names its row's option: "text", "own" label, "letter", or "0"/"1"-based number; else None."""
+
+    def key(value):
+        return _normalize_text(extract_answer(_answer_text(value)), False)
+
+    class_label = hasattr((getattr(dataset, "features", None) or {}).get(answer_col), "int2str")
+    kinds, found = ["text", "own", "letter", "0", "1"], False
+    batches = dataset.select_columns([column, answer_col]).iter(1000)
+    for options, answer in ((o, a) for b in batches for o, a in zip(b[column], b[answer_col])):
+        (labels, texts), name = _choices(options), key(answer)
+        if not name or not texts:
+            continue
+        if not found and isinstance(answer, int):
+            kinds = ["0"] if class_label else ["own", "0", "1", "text"]
+        found = True
+        kinds = [
+            kind
+            for kind in kinds
+            if any(
+                name == (key(option) if kind == "text" else option.casefold())
+                for option in _option_names(kind, labels, texts) or ()
+            )
+        ]
+        if not kinds:
+            return None
+    # An answer 0 rules out "1" and an answer equal to the number of options rules out "0".
+    if not found or (kinds[0] == "0" and "1" in kinds):
+        return None
+    return kinds[0]
+
+
+def _with_choices(prompt: str, value: Any, kind: str) -> str:
+    labels, texts = _choices(value)
+    if not texts or all(f"{text}\n" in f"{prompt}\n" for text in texts):
+        return prompt
+    names = _option_names(kind, labels, texts)
+    if kind == "text" or names is None:
+        lines = [f"- {text}" for text in texts]
+    elif all(
+        _re.match(rf"\(?{_re.escape(name)}(?:\)|[.:](?!\d))", text)
+        for name, text in zip(names, texts)
+    ):
+        lines = texts  # already "A) x"; "0.5" is not option 0
+    else:
+        lines = [f"{name}. {text}" for name, text in zip(names, texts)]
+    return "\n".join([f"{prompt.strip()}\n", *lines])
 
 
 def build_prompt_dataset(
@@ -685,6 +904,11 @@ def build_prompt_dataset(
     columns = list(getattr(dataset, "column_names", None) or [])
     first_row = dataset[0] if len(dataset) else None
     # The worker passes the resolved selector back in for a separate eval split.
+    choice = prompt_column if isinstance(prompt_column, _ChoicePrompt) else None
+    if choice:
+        prompt_column = choice[0] if len(choice) == 2 else tuple(choice[:-1])
+        if choice[-1] not in columns:
+            raise GRPOConfigError(f"Expected a {choice[-1]} column in the eval dataset.")
     pair = prompt_column if prompt_column in (_ALPACA_PROMPT, _CONTEXT_QA) else None
     prompt_col, answer_col = resolve_columns(
         columns, pair[1] if pair else prompt_column, answer_column, rewards, first_row
@@ -692,7 +916,7 @@ def build_prompt_dataset(
     if not prompt_column:
         if prompt_col == "input" and answer_col == "output":
             pair = _ALPACA_PROMPT
-        elif prompt_col == "question" and answer_col == "answer":
+        elif prompt_col == "question" and answer_col not in (None, "context"):
             pair = _CONTEXT_QA
     if pair and not all(
         key in columns and isinstance((first_row or {}).get(key), (str, type(None))) for key in pair
@@ -702,6 +926,14 @@ def build_prompt_dataset(
                 f"Expected text {pair[0]} and {pair[1]} columns in the eval dataset."
             )
         pair = None
+    if not prompt_column and answer_col and isinstance((first_row or {}).get(prompt_col), str):
+        for name in _CHOICE_COLUMNS:
+            if name in columns and name not in (prompt_col, answer_col):
+                kind = _choice_labels(dataset, name, answer_col)
+                if kind:
+                    choice = _ChoicePrompt((*(pair or (prompt_col,)), name))
+                    choice.labels = kind
+                    break
     system_prompt = (system_prompt or "").strip() or None
     # A conversation column carries its own reference answer in the last assistant turn.
     answer_from_messages = (
@@ -717,6 +949,8 @@ def build_prompt_dataset(
             body = _content_text(prompt).strip()
             if body or pair == _ALPACA_PROMPT:
                 prompt = f"{prefix}\n\n{body}".strip()
+        if choice and isinstance(prompt, str) and prompt.strip():
+            prompt = _with_choices(prompt, example[choice[-1]], choice.labels)
         system = _row_system_prompt(example, system_prompt, (prompt_col, answer_col))
         out = {"prompt": prompt_messages(prompt, system)}
         if answer_col is not None:
@@ -725,19 +959,17 @@ def build_prompt_dataset(
             out["answer"] = _final_assistant(example[prompt_col]) or ""
         return out
 
-    mapping_kwargs = {}
-    message_features = _reasoning_message_features(dataset, [prompt_col])
-    if message_features is not None:
-        from datasets import Features, Value
+    from datasets import Value
 
-        output_features = {"prompt": message_features}
-        if answer_col is not None or answer_from_messages:
-            output_features["answer"] = Value("string")
-        mapping_kwargs["features"] = Features(output_features)
-    mapped = dataset.map(
-        _row, remove_columns = columns, desc = "Building GRPO prompts", **mapping_kwargs
+    text = Value("string")
+    tool_keys = _tool_keys_in_use(dataset, prompt_col)
+    features = {"prompt": turn_features(dataset, [prompt_col], tool_keys)}
+    if answer_col is not None or answer_from_messages:
+        features["answer"] = text
+    mapped = map_rows(
+        dataset, lambda row: [_row(row)], features, EmptyPromptError, "Building GRPO prompts"
     )
-    selector = pair or prompt_col
+    selector = choice or pair or prompt_col
     return mapped, selector, answer_col or (prompt_col if answer_from_messages else None)
 
 

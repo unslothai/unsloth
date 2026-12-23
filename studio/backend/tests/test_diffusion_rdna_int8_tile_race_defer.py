@@ -75,6 +75,7 @@ def env(monkeypatch):
         _torch,
         fns,
         stop = None,
+        got = None,
     ):
         hook = box["time_hook"]
         if hook is not None:
@@ -469,3 +470,130 @@ def test_every_cancelled_key_is_queued_again_by_the_next_load(env):
     assert _idle_done()
     _, got = _render(env, calls)
     assert got == [FAST, FAST]
+
+
+def _busy_client(env, monkeypatch, step_s):
+    """Back-to-back renders until the queued key is decided; every check and timing round sleeps ``step_s``. Returns
+    (waits of the renders, steps run)."""
+    steps: list = []
+    monkeypatch.setenv(defer.IDLE_ENV, "600")
+
+    def validate(_torch, _launch, tile, *a, **k):
+        steps.append(tile)
+        time.sleep(step_s)
+        return True
+
+    def rounds(
+        _torch,
+        fns,
+        stop = None,
+        got = None,
+    ):
+        got = {} if got is None else got
+        for r in range(len(got), race._ROUNDS):
+            if stop is not None and stop():
+                raise race._Preempted()
+            time.sleep(step_s)
+            steps.append(r)
+            got[r] = True
+        return {nm: 1.0 if nm == FAST else 10.0 for nm in fns}
+
+    monkeypatch.setattr(race, "_validate", validate)
+    monkeypatch.setattr(race, "_time_ms", rounds)
+    waits = []
+    for _ in range(60):
+        t0 = time.perf_counter()
+        defer.render_begin()
+        waits.append(time.perf_counter() - t0)
+        with defer.allow():
+            got = _call(env)
+        time.sleep(0.01)
+        defer.render_end()
+        if got == FAST:
+            break
+        time.sleep(0.03)  # an HTTP client's gap (0.1 s and more)
+    return waits, steps, got
+
+
+def test_a_back_to_back_client_waits_a_moment_and_the_race_goes_on_later(env, monkeypatch):
+    step = 0.12
+    waits, steps, got = _busy_client(env, monkeypatch, step)
+    assert got == FAST  # it converges
+    total = (len(race.RACE_TILES) + race._ROUNDS) * step
+    assert (
+        max(waits) < defer._QUOTA_SLICE_S + 2 * step < total
+    )  # before: one render waited for all of it
+    assert sum(waits) < total  # and all waits together cost less than that one did
+    assert sorted(map(str, steps)) == sorted(
+        map(str, [*race.RACE_TILES, *range(race._ROUNDS)])
+    )  # no step twice
+    assert defer.status()["slices"] >= 2 and defer.status()["gave_up"] == 0
+
+
+def test_a_race_that_fits_the_moment_ends_in_one_go(env, monkeypatch):
+    waits, steps, got = _busy_client(env, monkeypatch, 0.002)
+    assert got == FAST and defer.status()["slices"] == 0
+    assert len(waits) <= race._DEFER_TRICKLE_AFTER + 2
+
+
+def test_unloading_drops_the_kept_steps(env, monkeypatch):
+    monkeypatch.setenv(defer.IDLE_ENV, "600")
+    for _ in range(race._DEFER_TRICKLE_AFTER - 1):
+        _render(env)
+    defer.cancel()
+    assert not defer.pending()
+    _render(env)
+    assert race.report()["deferred"] == 2  # queued again from the start
+
+
+def test_time_ms_goes_on_from_the_rounds_it_finished(monkeypatch):
+    class _Event:
+        def __init__(self, **k):
+            pass
+
+        def record(self, *a):
+            pass
+
+        def synchronize(self):
+            pass
+
+        def elapsed_time(self, other):
+            return 3.0
+
+    class _Stream:
+        def synchronize(self):
+            pass
+
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: _Stream())
+    monkeypatch.setattr(torch.cuda, "Event", _Event)
+    calls, kept, asked = [], {}, [0]
+
+    def stop():
+        asked[0] += 1
+        return asked[0] == 3  # after two rounds
+
+    fns = {"today": lambda: calls.append("today"), FAST: lambda: calls.append("fast")}
+    with pytest.raises(race._Preempted):
+        race._time_ms(torch, fns, stop, kept)
+    assert {len(v) for v in kept.values()} == {2}
+    calls.clear()
+    got = race._time_ms(torch, fns, lambda: False, kept)
+    assert got == {"today": 1.0, FAST: 1.0}
+    assert len(calls) == 2 + 2 * race._REPS  # a warm-up call each, then the one round left
+
+
+def test_a_stopped_unit_does_not_recheck_the_stored_tile_again(env):
+    env["store"].table[("cuda:0", KEY)] = {"pick": list(FAST), "ms": {}}
+    env["wrong"].add(FAST)
+    asked = [0]
+
+    def hook(_stop):
+        asked[0] += 1
+        if asked[0] == 1:
+            raise race._Preempted()
+
+    env["time_hook"] = hook
+    _render(env)
+    assert _idle_done()
+    assert asked[0] == 2
+    assert env["launches"].count(FAST) == 2  # the recheck and the race's own check

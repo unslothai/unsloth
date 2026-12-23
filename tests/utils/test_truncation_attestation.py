@@ -205,11 +205,23 @@ def test_the_generated_max_length_block_is_valid_python():
     """Parses the codegen block from source literals; a stray indent would surface only in user trainers."""
     import ast
 
-    source = RL_PATH.read_text(encoding = "utf-8")
-    start = source.index("            max_length_check = (")
-    end = source.index("            extra_args += max_length_check")
-    literals = re.findall(r'^\s*"((?:[^"\\]|\\.)*)"\s*$', source[start:end], re.MULTILINE)
-    block = "".join(literals).encode().decode("unicode_escape")
+    # Every string assigned or added to max_length_check, in order; () stands for the repr() of a tuple in between.
+    values = [
+        node.value
+        for node in ast.walk(ast.parse(RL_PATH.read_text(encoding = "utf-8")))
+        if isinstance(node, (ast.Assign, ast.AugAssign))
+        and ast.unparse(getattr(node, "target", None) or node.targets[0]) == "max_length_check"
+    ]
+    assert len(values) == 2
+    pieces = [
+        node
+        for value in values
+        for node in ast.walk(value)
+        if isinstance(node, ast.Call) or isinstance(getattr(node, "value", None), str)
+    ]
+    pieces.sort(key = lambda node: node.lineno)
+    block = "".join("()" if isinstance(node, ast.Call) else node.value for node in pieces)
+    assert "_unsloth_attests" in block
     # The generator emits this one indent level inside __init__.
     ast.parse(textwrap.dedent(block))
 

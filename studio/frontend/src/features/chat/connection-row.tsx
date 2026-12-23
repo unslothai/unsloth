@@ -187,7 +187,7 @@ export function ConnectionRow({
               className="size-7 hover:text-foreground"
               disabled={busy}
               onClick={onEdit}
-              title="Edit connection"
+              title="Edit provider"
               aria-label={`Edit ${provider.name} settings`}
             >
               <HugeiconsIcon icon={Edit03Icon} className="size-4" />
@@ -199,7 +199,7 @@ export function ConnectionRow({
               className="size-7 hover:text-destructive"
               disabled={busy}
               onClick={onDelete}
-              title="Delete connection"
+              title="Delete provider"
               aria-label={`Delete ${provider.name}`}
             >
               <HugeiconsIcon icon={TrashIcon} className="size-4" />
@@ -211,7 +211,7 @@ export function ConnectionRow({
               onCheckedChange={onEnabledChange}
               aria-label={`${enabled ? "Turn off" : "Turn on"} ${provider.name}`}
               title={
-                enabled ? "Turn this connection off" : "Turn this connection on"
+                enabled ? "Turn this provider off" : "Turn this provider on"
               }
             />
           </>

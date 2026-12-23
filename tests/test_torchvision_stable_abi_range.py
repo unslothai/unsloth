@@ -34,10 +34,14 @@ def test_stable_abi_torchvision_is_accepted(monkeypatch, torch_version):
     assert probed and probed[0][2] == (0, 29, 2)
 
 
-def test_range_that_excludes_torch_falls_back_to_the_formula(monkeypatch):
-    # torch 2.16 against a torchvision that only declares >=2.14,<2.16: formula wants 0.31.
-    _env(monkeypatch, "2.16.0", "0.29.2", ["torch<2.16,>=2.14.0"])
-    with pytest.raises(ImportError, match = r"torchvision>=0\.31\.0"):
+@pytest.mark.parametrize("torch_version", ["2.15.0", "2.16.0+cu134"])
+@pytest.mark.parametrize("torchvision", ["0.28.0", "0.29.0", "0.29.1"])
+def test_only_torch_upgraded_names_a_torchvision_that_exists(
+    monkeypatch, torch_version, torchvision
+):
+    # torchvision has no 0.30 / 0.31: 0.29.2 is the build for torch 2.15 and newer.
+    _env(monkeypatch, torch_version, torchvision, ["torch==2.14.0"])
+    with pytest.raises(ImportError, match = r'"torchvision>=0\.29\.2"'):
         import_fixes.torchvision_compatibility_check()
 
 
@@ -55,6 +59,9 @@ def test_exact_pin_match_is_unchanged(monkeypatch):
 
 
 def test_no_metadata_requirement_uses_the_formula(monkeypatch):
-    _env(monkeypatch, "2.15.0", "0.29.2", [])
-    with pytest.raises(ImportError, match = r"torchvision>=0\.30\.0"):
+    _env(monkeypatch, "2.14.0", "0.28.0", [])
+    with pytest.raises(ImportError, match = r"torchvision>=0\.29\.0"):
         import_fixes.torchvision_compatibility_check()
+    probed = _env(monkeypatch, "2.16.0", "0.29.2", [])
+    import_fixes.torchvision_compatibility_check()
+    assert probed

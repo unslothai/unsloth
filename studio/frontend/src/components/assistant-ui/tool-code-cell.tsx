@@ -3,7 +3,7 @@
 
 "use client";
 
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { escapeBidiControls } from "@/lib/escape-bidi-controls";
 import { MAX_HIGHLIGHT_CHARS, codeFence } from "@/lib/markdown-plugins";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
@@ -43,29 +43,10 @@ const STREAMDOWN_PLUGINS = { code: codePlugin };
 const STREAMDOWN_CONTROLS = { code: false };
 
 export function CopyBtn({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (timer.current) {
-        clearTimeout(timer.current);
-      }
-    };
-  }, []);
-
-  const copy = useCallback(async () => {
-    if (await copyToClipboard(text)) {
-      setCopied(true);
-      if (timer.current) {
-        clearTimeout(timer.current);
-      }
-      timer.current = setTimeout(() => setCopied(false), COPY_RESET_MS);
-    }
-  }, [text]);
+  const { copied, copy } = useCopyFeedback(COPY_RESET_MS);
 
   return (
-    <IconActionButton label={copied ? "Copied" : "Copy to clipboard"} onClick={copy}>
+    <IconActionButton label={copied ? "Copied" : "Copy to clipboard"} onClick={() => void copy(text)}>
       {copied ? (
         <HugeiconsIcon icon={Tick02Icon} strokeWidth={2} className="size-3" />
       ) : (

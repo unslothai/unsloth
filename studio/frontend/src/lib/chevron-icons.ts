@@ -3,7 +3,6 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// Shared so every menu indicator matches the composer's menus.
 export const ChevronDownStandardIcon: IconSvgElement = [
   [
     "path",
