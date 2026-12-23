@@ -509,6 +509,19 @@ test("a server switched on elsewhere or for a chat since left is not added", asy
   assert.deepEqual(state().mcpChatServerIds, ["notion"]);
 });
 
+test("an app unchecked while the chat's project loads stays unchecked", async (t) => {
+  const { useChatRuntimeStore: store } = await boot(t);
+  for (const left of [["notion"], []]) {
+    store.getState().selectMcpServers([...left, "fs"]);
+    const { addMcpServersToChat } = await chatSelection(store, { project: ["notion", "fs"] });
+    const adding = addMcpServersToChat(["fs"], store.getState().mcpChatEpoch);
+    store.getState().selectMcpServers(left);
+    await adding;
+    assert.deepEqual(store.getState().mcpChatServerIds, left);
+    assert.equal(store.getState().mcpEnabledForChat, left.length > 0);
+  }
+});
+
 test("a server switched on from a full chat leaves its apps as they were", async (t) => {
   const { useChatRuntimeStore: store } = await boot(t);
   const { addMcpServersToChat } = await chatSelection(store);
