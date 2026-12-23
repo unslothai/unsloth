@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -130,6 +131,10 @@ def test_the_default_ships_on_for_muse_glimmer_only():
         (19_100, "rocm", None, True, True),
         (18_900, "rocm", None, True, False),
         (32_000, "rocm", "0", True, False),
+        (32_000, "apu", None, True, True),
+        (18_900, "apu", None, True, False),
+        (32_000, "amd-vulkan", None, True, True),
+        (18_900, "amd-vulkan", None, True, False),
         (32_000, "vulkan", None, True, False),
         (32_000, "metal", None, True, False),
         (32_000, "unified", None, True, False),
@@ -148,6 +153,10 @@ def test_the_default_ships_on_for_muse_glimmer_only():
         "rocm_edge_in",
         "rocm_edge_out",
         "rocm_env_off",
+        "apu",
+        "apu_edge_out",
+        "amd_vulkan",
+        "amd_vulkan_edge_out",
         "vulkan",
         "metal",
         "unified",
@@ -166,6 +175,40 @@ def test_auto_fetches_and_uses_dflash_only_where_it_is_resident(
     )
     assert seen["dflash_fetched"] is expected
     assert seen["dflash_promoted"] is expected
+
+
+@pytest.mark.parametrize(
+    "arch, ram, carve_out, live, expected",
+    [
+        ("gfx1151", 28_000, 96 * 1024, False, 28_000 + 96 * 1024),
+        ("gfx1151", 110_000, 0, False, 110_000),
+        ("gfx1151", 90_000, 0, True, 90_000 + GLIMMER_BYTES // 2**20),
+        ("gfx1151", 28_000, 96 * 1024, True, 32_000 + 96 * 1024),
+        ("gfx1201", 60_000, 0, False, 0),
+        (None, 60_000, 0, False, 0),
+    ],
+    ids = ["carve_out", "shared", "own_server", "capped", "discrete", "not_listed"],
+)
+def test_the_memory_an_unsized_strix_halo_can_give(
+    monkeypatch, arch, ram, carve_out, live, expected
+):
+    monkeypatch.setattr(lc, "_hip_listed_arch_for_load", lambda _binary, _env: arch)
+    backend = LlamaCppBackend()
+    for name, value in (
+        ("_igpu_dedicated_memory_bytes", carve_out * 2**20 or None),
+        ("_linux_apu_carve_out_free_mib", None),
+        ("_available_system_memory_mib", ram),
+        ("_host_memory_capacity_mib", 32_000),
+        ("_get_gguf_size_bytes", GLIMMER_BYTES),
+    ):
+        monkeypatch.setattr(backend, name, lambda *_a, _v = value, **_k: _v)
+    if live:
+        backend._process = SimpleNamespace(poll = lambda: None)
+        backend._gguf_path = "live.gguf"
+    try:
+        assert backend._listed_strix_halo_free_mib("llama-server") == expected
+    finally:
+        backend._process = None
 
 
 @pytest.mark.parametrize("switch, expected", [(None, False), ("1", True)])
