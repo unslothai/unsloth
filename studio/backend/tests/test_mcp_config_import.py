@@ -649,6 +649,31 @@ def test_the_folder_a_server_runs_in_is_kept(tmp_path):
         mcp_client._stdio_folder({mcp_client.STDIO_FOLDER_VARIABLE: str(tmp_path / "gone")})
 
 
+def test_codex_working_directory_changes_invalidate_the_import_revision(tmp_path, monkeypatch):
+    import json
+
+    from core.inference import mcp_local_configs
+
+    monkeypatch.setattr(
+        mcp_local_configs, "_sources", lambda: {"codex": ("Codex", tmp_path / "config.toml")}
+    )
+
+    def discover(folder):
+        config = f'[mcp_servers.here]\ncommand = "node"\ncwd = {json.dumps(str(folder))}\n'
+        warnings = []
+        rows = list(mcp_local_configs.discover({}, warnings, {"codex": config}))
+        return rows, warnings
+
+    first, warnings = discover(tmp_path / "first")
+    assert warnings == [] and len(first) == 1
+    second, warnings = discover(tmp_path / "second")
+    assert warnings == [] and len(second) == 1
+    assert first[0][0]["revision"] != second[0][0]["revision"]
+    assert first[0][1].headers == {mcp_client.STDIO_FOLDER_VARIABLE: str(tmp_path / "first")}
+    invalid, warnings = discover("relative/path")
+    assert invalid == [] and len(warnings) == 1
+
+
 def test_reimporting_a_rotated_key_says_so_and_can_replace_it(tmp_path, monkeypatch):
     import asyncio
 
