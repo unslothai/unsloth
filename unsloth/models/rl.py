@@ -25,6 +25,7 @@ import importlib.util
 import collections
 import contextvars
 import inspect
+import math
 import os
 import re
 import sys
@@ -1117,6 +1118,53 @@ def _wrap_ppo_train(trainer_cls):
     functools.update_wrapper(wrapped, original)
     wrapped._unsloth_ppo_train_wrapped = True
     trainer_cls.train = wrapped
+
+
+def _wrap_nonfinite_loss_log(trainer_cls):
+    """transformers clears its running loss with `tr_loss -= tr_loss`, which keeps a NaN: clear it for real, and
+    make train_loss the mean of the finite windows (NaN if the last one is not). UNSLOTH_CLEAR_NAN_LOSS=0: off."""
+    original = getattr(trainer_cls, "_maybe_log_save_evaluate", None)
+    if (
+        original is None
+        or getattr(original, "_unsloth_nonfinite_loss_log", False)
+        or os.environ.get("UNSLOTH_CLEAR_NAN_LOSS", "1") == "0"
+    ):
+        return
+
+    @functools.wraps(original)
+    def wrapped(self, *args, **kwargs):
+        # TRL's IterativeSFTTrainer passes nothing and keeps the running loss on itself.
+        tr_loss = args[0] if args else kwargs.get("tr_loss", getattr(self, "tr_loss", None))
+        logged = self._globalstep_last_logged
+        total = getattr(self, "_total_loss_scalar", 0.0)
+        start = total if math.isfinite(total) else 0.0
+        self._total_loss_scalar = start
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            last = self._globalstep_last_logged
+            # [finite sum, finite steps, non-finite steps] on the state, which each train() makes anew.
+            seen = vars(self.state).setdefault("_unsloth_finite_loss", [0.0, 0, 0])
+            if last != logged:
+                tr_loss.zero_()
+                window = self._total_loss_scalar - start
+                if math.isfinite(window):
+                    seen[0] += window
+                    seen[1] += last - logged
+                    if seen[2]:
+                        self._total_loss_scalar = seen[0] * (seen[1] + seen[2]) / seen[1]
+                else:
+                    seen[2] += last - logged
+            else:
+                self._total_loss_scalar = total
+                rest_steps = self.state.global_step - last
+                if seen[2] and rest_steps and self.control.should_training_stop:
+                    # transformers re-adds the unlogged tail itself, so pre-subtract it.
+                    rest, finite = tr_loss.item(), seen[1] + rest_steps
+                    self._total_loss_scalar = (seen[0] + rest) * (finite + seen[2]) / finite - rest
+
+    wrapped._unsloth_nonfinite_loss_log = True
+    trainer_cls._maybe_log_save_evaluate = wrapped
 
 
 def _wrap_distillation_padding_mask(trainer_cls):
@@ -4983,6 +5031,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             _wrap_grpo_hidden_states_fallback(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap hidden-state fallback for {RLTrainer_name}: {e}")
+    try:
+        _wrap_nonfinite_loss_log(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+    except Exception as e:
+        logger.info(f"Unsloth: Could not wrap the loss log of {RLTrainer_name}: {e}")
     if trainer_file == "dpo_trainer":
         try:
             from .dpo import wrap_dpo_label_smoothing_warning

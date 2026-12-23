@@ -55,6 +55,7 @@ ALL = (
     "GGML_CPU_REPACK_Q51",
     "GGML_CPU_REPACK_MMID_GEMM",
     "LLAMA_MOE_CACHE_SEED",
+    "GGML_CPU_Q8_THREE",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -1364,3 +1365,63 @@ def test_looped_layer_alone_in_its_cache_group_turns_the_refill_off(tmp_path, mo
     assert run() == on
     monkeypatch.setenv(LOOP_GUARD, "off")
     assert run() == ([], {})
+
+
+Q8_THREE = "GGML_CPU_Q8_THREE"
+
+
+def test_cpu_q8_three_needs_cpu_only_and_two_drafts(tmp_path, x86, monkeypatch):
+    binary = _build(tmp_path, {"libggml-cpu-haswell.so": (Q8_THREE,)})
+
+    def run(
+        args = MTP,
+        env = None,
+        on_cpu = True,
+        arch = "qwen4exp",
+        binary = binary,
+    ):
+        out = dict(env or {})
+        done = lc._pin_opt_in_env(
+            [binary, "-m", "m.gguf", *args],
+            out,
+            architecture = arch,
+            backend = "cpu" if on_cpu else "cuda",
+            n_gpus = 0 if on_cpu else 1,
+            weights_on_cpu = on_cpu,
+        )
+        assert out.get(Q8_THREE) == ("1" if done else (env or {}).get(Q8_THREE))
+        return done
+
+    dspark2 = [*DSPARK, "--spec-draft-n-max", "2"]
+    assert run() == [Q8_THREE]
+    assert run(["--spec-type", "ngram-mod,draft-mtp", "--draft-max=2"]) == [Q8_THREE]
+    assert run(["--spec-type", "draft-mtp"], {"LLAMA_ARG_SPEC_DRAFT_N_MAX": "2"}) == [Q8_THREE]
+    assert run(dspark2, arch = "inkling2") == [Q8_THREE]
+    assert run([*MTP, "-ngl", "0"], on_cpu = False) == [Q8_THREE]
+    for args in (
+        [],
+        ["--spec-type", "ngram-mod"],
+        DSPARK,
+        DFLASH,
+        [*MTP[:3], "3"],
+        [*MTP, "--draft-max", "4"],
+    ):
+        assert run(args) == [], args
+    assert run(["--spec-type", "draft-mtp"], {"LLAMA_ARG_SPEC_DRAFT_N_MAX": "3"}) == []
+    assert run(["--spec-type", "draft-mtp"], {"LLAMA_ARG_DRAFT_MAX": "x"}) == []
+    for args in (MTP, [*MTP, *CACHE], [*MTP, "--cpu-moe"], [*MTP, *CPU_EXPERTS]):
+        assert run(args, on_cpu = False) == [], args
+    for arch in ("gemma4", "qwen35", "nemochonk"):
+        assert run(arch = arch) == [], arch
+    (tmp_path / "old").mkdir()
+    old = _build(tmp_path / "old", {"libggml-cpu-zen4.so": ("GGML_CPU_FP4_ROWS4",)})
+    assert run(binary = old) == []
+    assert run(env = {Q8_THREE: "0"}) == []
+    monkeypatch.setenv("UNSLOTH_CPU_Q8_THREE", "off")
+    assert run() == []
+    monkeypatch.delenv("UNSLOTH_CPU_Q8_THREE")
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert run() == []
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr("platform.machine", lambda: "aarch64")
+    assert run() == []
