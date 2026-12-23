@@ -1,0 +1,282 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A stored kernel race survives a card at idle clocks: simulated card with a clock that rises under load. CPU only."""
+
+from __future__ import annotations
+
+import contextlib
+import random
+
+import pytest
+import torch
+
+from core.inference import diffusion_int8_attention as I
+from core.inference import diffusion_int8_attention_dispatch as D
+from core.inference import diffusion_probe_cache as pc
+
+KEY = ("cuda:0", torch.bfloat16, 32, 128)
+NAME = "dispatch:_native_cudnn:strided"
+# (torch, INT8) ms at 4096 and 1024 tokens on the RTX 5090 at its working clocks
+NORMAL = {4096: (1.6217, 0.7575), 1024: (0.1723, 0.1407)}
+# every wrong race that PC logged for Qwen-Image-2.1, same order: INT8 lost at 4096 tokens
+WRONG = [
+    (2.0264, 2.5864, 0.1681, 0.1363),
+    (2.0713, 2.5671, 0.2233, 0.2012),
+    (2.1069, 2.3974, 0.2244, 0.1964),
+    (2.1598, 2.6493, 0.2061, 0.2012),
+    (2.1846, 2.5905, 0.2096, 0.1756),
+    (2.2609, 2.6980, 0.3181, 0.2304),
+    (2.4263, 3.0757, 0.2356, 0.2048),
+    (2.4867, 2.7672, 0.2204, 0.1934),
+    (4.1247, 4.6388, 0.2165, 0.1848),
+    (4.1738, 5.4229, 0.1683, 0.1343),
+    (4.2284, 5.3534, 0.1853, 0.1408),
+    (4.3034, 5.5469, 0.2544, 0.3033),
+    (4.3447, 5.3761, 0.3005, 0.2028),
+    (4.6376, 5.5008, 0.2727, 0.2377),
+]
+# races other cards really lost (24 heads) or won only at the large size
+REAL = [
+    (2.3312, 2.2990, 0.2548, 0.6211),
+    (2.6386, 2.9523, 0.3712, 1.2502),
+    (2.6748, 3.0679, 0.3764, 1.4010),
+    (1.6630, 1.6671, 0.2284, 0.2888),
+    (3.6524, 3.2409, 0.3794, 0.5997),
+    (0.8543, 0.6053, 0.1097, 0.1256),
+]
+
+
+def _ms(row):
+    a, b, c, d = row
+    return {4096: {"incumbent": a, "int8": b}, 1024: {"incumbent": c, "int8": d}}
+
+
+class Card:
+    """A GPU in simulated time: kernels cost ``cost(name, tokens, now)`` ms, the race's own CUDA events time them."""
+
+    def __init__(self, monkeypatch, cost):
+        self.now, self.cost, self.calls = 0.0, cost, 0
+        card = self
+
+        class Event:
+            def __init__(self, enable_timing = False):
+                self.at = 0.0
+
+            def record(self, stream = None):
+                self.at = card.now
+
+            def synchronize(self):
+                pass
+
+            def elapsed_time(self, other):
+                return other.at - self.at
+
+        def probe_inputs(
+            device,
+            dtype,
+            tokens,
+            heads,
+            head_dim,
+            seed = 0,
+            **kw,
+        ):
+            return tuple(torch.zeros(1, tokens) for _ in "qkv")
+
+        monkeypatch.setattr(torch.cuda, "Event", Event)
+        monkeypatch.setattr(torch.cuda, "synchronize", lambda *a: None)
+        monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+        monkeypatch.setattr(torch.cuda, "device", lambda index: contextlib.nullcontext())
+        monkeypatch.setattr("time.perf_counter", lambda: card.now / 1000.0)
+        monkeypatch.setattr(I, "probe_inputs", probe_inputs)
+        monkeypatch.setattr(I, "int8_attention", lambda q, k, v: card.run("int8", q))
+        monkeypatch.setattr(I, "implementation", lambda index, hd: "cuda")
+
+    def run(self, name, q):
+        tokens = q.shape[1]
+        if tokens > 1000:  # smaller: the accuracy probe
+            self.calls += 1
+            self.now += self.cost(name, tokens, self.now)
+        return q
+
+    def race(self):
+        """The timed half of ``_check``."""
+        return I._check(
+            "cuda:0",
+            torch.bfloat16,
+            32,
+            128,
+            lambda q, k, v: self.run("incumbent", q),
+            True,
+            "cuda",
+        )
+
+
+@pytest.fixture(autouse = True)
+def exact(monkeypatch):
+    """The accuracy half of ``_check`` passes without a card; only the race runs."""
+    good = {"cos": 1.0, "rel_l1": 0.0, "finite": True}
+    monkeypatch.setattr(I, "_device_index", lambda d: 0)
+    monkeypatch.setattr(I, "accuracy", lambda *a, **k: dict(good))
+    monkeypatch.setattr(I, "reference_attention", lambda *a, **k: torch.zeros(1))
+    monkeypatch.setattr(I, "_long_check", lambda *a, **k: None)
+    monkeypatch.setattr(I, "_LONG_CHECKS", {})
+    monkeypatch.setattr(I, "_VERIFIED", set())
+
+
+def _waking(
+    row,
+    wake_ms,
+    noise = 0.0,
+    seed = 0,
+):
+    """The logged slow times until ``wake_ms`` of work, then the normal ones; ``noise`` is added to every call."""
+    slow, rng = {4096: row[:2], 1024: row[2:]}, random.Random(seed)
+
+    def cost(name, tokens, now):
+        ms = (slow if now < wake_ms else NORMAL)[tokens][name == "int8"]
+        return ms * (1.0 + abs(rng.gauss(0.0, noise)))
+
+    return cost
+
+
+def _fixed(row):
+    return lambda name, tokens, now: row[(0 if tokens == 4096 else 2) + (name == "int8")]
+
+
+def _stored(found):
+    return I._storable(dict(found, timed = True))
+
+
+@pytest.mark.parametrize("row", WRONG)
+@pytest.mark.parametrize("wake_ms", [30, 60, 100, 150])
+def test_a_race_that_starts_at_idle_clocks_still_picks_int8(monkeypatch, row, wake_ms):
+    card = Card(monkeypatch, _waking(row, wake_ms, noise = 0.03, seed = wake_ms))
+    found = card.race()
+    assert found["ok"] and found["min_tokens"] == 0, found
+    assert _stored(found)
+
+
+@pytest.mark.parametrize("row", WRONG)
+def test_a_card_that_stays_slow_is_never_stored(monkeypatch, row):
+    """The logged times for the whole race: this start keeps the old kernel, the next start times again."""
+    found = Card(monkeypatch, _fixed(row)).race()
+    assert found["ok"] and found["min_tokens"] is None
+    assert not _stored(found)
+
+
+@pytest.mark.parametrize("row", REAL)
+def test_a_real_result_is_stored(monkeypatch, row):
+    card = Card(monkeypatch, _fixed(row))
+    found = card.race()
+    wins = row[1] < I.RACE_MARGIN * row[0]
+    assert (found["min_tokens"] is not None) == wins
+    assert _stored(found)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_noise_never_stores_a_wrong_pick(monkeypatch, seed):
+    """Another load on the card: random slow spells of 5 to 80 ms that hit either kernel by a factor of 1.3 to 7."""
+    rng = random.Random(seed)
+    spells, at = [], 0.0
+    while at < 2000.0:
+        at += rng.uniform(5.0, 120.0)
+        end = at + rng.uniform(5.0, 80.0)
+        spells.append((at, end, rng.uniform(1.3, 7.0), rng.uniform(1.3, 7.0)))
+        at = end
+
+    def cost(name, tokens, now):
+        ms = NORMAL[tokens][name == "int8"]
+        for start, end, slow, slow8 in spells:
+            if start <= now < end:
+                ms *= slow8 if name == "int8" else slow
+        return ms
+
+    found = Card(monkeypatch, cost).race()
+    assert found["min_tokens"] == 0 or not _stored(found)
+
+
+@pytest.mark.parametrize(
+    "cost",
+    [_fixed((1.6217, 0.7575, 0.1723, 0.1407)), _fixed(WRONG[10]), _fixed(REAL[1])],
+    ids = ["int8 wins", "disturbed", "int8 loses"],
+)
+def test_the_race_stays_under_half_a_second(monkeypatch, cost):
+    card = Card(monkeypatch, cost)
+    card.race()
+    assert card.now < 500.0
+
+
+def test_a_slow_card_is_timed_once(monkeypatch):
+    """60 ms per call keeps the card busy by itself: a loss is believed without a second race."""
+    card = Card(monkeypatch, _fixed((55.0, 60.0, 5.0, 6.0)))
+    found = card.race()
+    assert found["min_tokens"] is None and _stored(found)
+    assert card.now < 1.35 * 7 * (55.0 + 60.0 + 5.0 + 6.0)
+
+
+@pytest.fixture
+def disk(monkeypatch):
+    monkeypatch.setattr(pc, "fingerprint", lambda card: {"torch": "fake", "card": card})
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_PROBE_CACHE", raising = False)
+
+    def new_process():
+        monkeypatch.setattr(I, "_PERSISTED", [None])
+        for module, name in ((I, "_VERDICTS"), (I, "_CUDA_FAILED"), (D, "_LONG_VERDICTS")):
+            monkeypatch.setattr(module, name, {})
+
+    monkeypatch.setattr(I, "_warm", lambda *a: None)
+    new_process()
+    return new_process
+
+
+def test_a_wrong_stored_result_is_dropped_and_timed_again_once(monkeypatch, disk):
+    card = Card(monkeypatch, _fixed((1.6217, 0.7575, 0.1723, 0.1407)))
+    torch_attention = lambda q, k, v: card.run("incumbent", q)  # noqa: E731
+    key = (0, "torch.bfloat16", 32, 128, NAME, True, "cuda")
+    old = {"ok": True, "impl": "cuda", "cos": 1.0, "min_tokens": None, "ms": _ms(WRONG[10])}
+    assert I.persisted().put(I.card_name(0), I._verdict_key(key), old)
+    assert I.verdict(*KEY, torch_attention, NAME)["min_tokens"] == 0
+    calls = card.calls
+    assert calls
+    disk()
+    again = I.verdict(*KEY, torch_attention, NAME)
+    assert again["persisted"] and again["min_tokens"] == 0 and card.calls == calls
+
+
+@pytest.mark.parametrize("row", REAL)
+def test_a_real_stored_result_is_kept(monkeypatch, disk, row):
+    card = Card(monkeypatch, _fixed(row))
+    key = (0, "torch.bfloat16", 32, 128, NAME, True, "cuda")
+    old = {"ok": True, "impl": "cuda", "cos": 1.0, "min_tokens": None, "ms": _ms(row)}
+    assert I.persisted().put(I.card_name(0), I._verdict_key(key), old)
+    assert I.verdict(*KEY, None, NAME)["persisted"] and not card.calls
+
+
+def test_a_long_race_is_stored_only_once_it_settles(monkeypatch, disk):
+    """The extra races (2048, 8192, 16384 tokens) store a plain yes / no: an unsteady one stays in this process."""
+    unsteady = lambda name, tokens, now: 5.0 + now / 10.0 + (name == "int8")  # noqa: E731
+
+    card = Card(monkeypatch, unsteady)
+    args = (*KEY, lambda q, k, v: card.run("incumbent", q), NAME, 16384)
+    assert not D._race_wins(*args)
+    disk()
+    card.cost = lambda name, tokens, now: 5.0 if name == "int8" else 10.0
+    assert D._race_wins(*args)
+    calls = card.calls
+    disk()
+    assert D._race_wins(*args) and card.calls == calls
+
+
+def test_a_race_can_be_given_up_between_two_calls(monkeypatch):
+    from core.inference.diffusion_race_timing import time_arms
+
+    card = Card(monkeypatch, _fixed(REAL[0]))
+
+    def check():
+        if card.calls >= 3:
+            raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        time_arms({"a": lambda: card.run("incumbent", torch.zeros(1, 4096))}, check = check)
+    assert card.calls == 3

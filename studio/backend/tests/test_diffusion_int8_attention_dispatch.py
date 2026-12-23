@@ -552,7 +552,7 @@ def test_eager_decisions_are_cached_per_signature(card, monkeypatch):
 def test_long_verdict_thresholds(monkeypatch):
     times = {}
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         return dict(times[current[0]])
 
     current = [None]
@@ -568,7 +568,7 @@ def test_long_verdict_thresholds(monkeypatch):
         current[0] = tokens
         return (None, None, None)
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "probe_inputs", probe)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
@@ -600,11 +600,11 @@ def test_extra_races_time_on_the_probed_card(monkeypatch):
         finally:
             current[0] = prev
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         seen.append(current[0])
         return {"incumbent": 10.0, "int8": 5.0}
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "probe_inputs", lambda *a, **k: (None, None, None))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "device", device_ctx)
