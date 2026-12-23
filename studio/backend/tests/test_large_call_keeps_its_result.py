@@ -55,6 +55,7 @@ def _run(
     tool = "terminal",
     overflow = "truncate_oldest",
     thought = "",
+    history = (),
 ):
     rooms, payloads = [], []
 
@@ -78,7 +79,7 @@ def _run(
     offered = {**_WEB_SEARCH_TOOL, "function": {**_WEB_SEARCH_TOOL["function"], "name": tool}}
     events = list(
         backend.generate_chat_completion_with_tools(
-            messages = [{"role": "user", "content": "Fix the game."}],
+            messages = [*history, {"role": "user", "content": "Fix the game."}],
             tools = [offered],
             max_tool_iterations = 4,
             context_overflow = overflow,
@@ -112,6 +113,25 @@ def test_a_call_gives_up_its_text_for_a_result_that_does_not_fit_beside_it(monke
 
     assert _ERROR in shown
     assert "the call already ran" in str(arguments) and _LINE * 3 not in str(arguments)
+    assert _count(sent) < _CTX - _CTX // 4
+
+
+def test_a_result_beside_shortened_older_calls_does_not_cost_the_older_turn(monkeypatch):
+    function = {"name": "terminal", "arguments": json.dumps({"command": _LINE * 90})}
+    history = [
+        {"role": "user", "content": "Old."},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "c0", "type": "function", "function": function}],
+        },
+        {"role": "tool", "name": "terminal", "tool_call_id": "c0", "content": "Fine."},
+        {"role": "assistant", "content": "Did it."},
+    ]
+    _, shown, _, sent = _run(monkeypatch, 410, _LOG, history = history)
+
+    assert _LOG.strip() in shown
+    assert [message["content"] for message in sent if message["role"] == "user"][0] == "Old."
     assert _count(sent) < _CTX - _CTX // 4
 
 
