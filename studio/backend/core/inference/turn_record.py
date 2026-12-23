@@ -90,7 +90,7 @@ _COMMON_SHARE = 0.25
 _ALIKE_RESULTS = 6
 _ALIKE_MOST = 0.35
 _STANDS_OUT = 0.4
-# A page this short is read again as a whole, so the place of a quote in it says nothing.
+# A short page is read again whole, so where a quote sits in it says nothing.
 _SHORT_PAGE_CHARS = 4000
 
 
@@ -507,8 +507,7 @@ def _items(request: str) -> list[frozenset]:
 
 
 def _without_lead_in(first: str, others: list[str]) -> list[str]:
-    """The first of several things listed, apart from the words that lead in to the list: "tell me who
-    won Best Song, Best Album, ..." asks for "Best Song"."""
+    """ "tell me who won Best Song, Best Album, ..." asks for "Best Song"."""
 
     def _starts(text):
         return [start for word, start, _ in _words(text) if word not in _FUNCTION_WORDS]
@@ -566,15 +565,14 @@ def _extra_words(text: str, item: frozenset) -> int:
 
 
 def _gives_value(unit: _Unit) -> bool:
-    """Whether a line is "<asked>: value", which differs from page to page though its label does not."""
+    """A line "<asked>: value" differs from page to page though its label does not."""
     return any(
         _features(line[1], unit.features) for line in _LABELLED.finditer(_URL.sub("", unit.text))
     )
 
 
 def _standing_out(units: list[_Unit]) -> list[_Unit]:
-    """The passages in words that few other results use, most unusual first, where the results mostly
-    read alike: what a walk through many pages found, though the request did not name it."""
+    """What a walk through pages that read alike found, though the request did not name it."""
     results = len({unit.source for unit in units})
     if results < _ALIKE_RESULTS:
         return []

@@ -664,7 +664,6 @@ _SIGNS = (
 
 
 def walk(length, says = "At the well sits {0}, who greets you."):
-    """A page after page walk: every page sends the reader on in nearly the same words."""
     out = []
     for index in range(length):
         who = _MET.get(index)
