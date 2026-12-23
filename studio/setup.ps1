@@ -2614,6 +2614,17 @@ function Get-VenvTorchCudaTag {
     } catch { return $null }
 }
 
+# "2.16.0+cu132" from version.py, else "".
+function Get-VenvTorchCudaVersion {
+    param([string]$VenvPath)
+    if (-not $VenvPath) { return "" }
+    try {
+        $verPy = Join-Path $VenvPath "Lib/site-packages/torch/version.py"
+        $m = [regex]::Match((Get-Content -LiteralPath $verPy -Raw -ErrorAction Stop), "__version__\s*=\s*'([^']*\+cu[0-9]+)'")
+        return $m.Groups[1].Value
+    } catch { return "" }
+}
+
 function Test-VenvTorchIsCuda {
     param([string]$VenvPath)
     return [bool](Get-VenvTorchCudaTag -VenvPath $VenvPath)
@@ -6840,6 +6851,8 @@ if ((Test-Path -LiteralPath $VenvDir -PathType Container) -and -not $NoTorchMode
             $installedTorchTag = Get-VenvTorchCudaTag -VenvPath $VenvDir
             substep "PyTorch did not respond but this venv holds a $installedTorchTag build -- keeping it." "Yellow"
             substep "If training fails, reboot and update the NVIDIA driver." "Yellow"
+            # Get-KeptNewerCudaTag reads the release, which the failed probe did not print.
+            $torchVer = Get-VenvTorchCudaVersion -VenvPath $VenvDir
             # A half-written torch leaves a +cu* version.py too; force the reinstall.
             if ($_verProbe -and -not $_verProbe.TimedOut) {
                 $script:TorchImportDefinitivelyFailed = $true

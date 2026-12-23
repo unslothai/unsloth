@@ -33,7 +33,7 @@ foreach ($text in (Get-FunctionAsts $installPath @(
         "Get-NewerTorchIndexUrl", "Get-NewerCudaIndexSpecs"))) {
     Invoke-Expression $text
 }
-foreach ($text in (Get-FunctionAsts $setupPath @("Get-TritonWindowsSpec", "Get-KeptNewerCudaTag", "Get-KeptTorchvisionSpec"))) { Invoke-Expression $text }
+foreach ($text in (Get-FunctionAsts $setupPath @("Get-TritonWindowsSpec", "Get-KeptNewerCudaTag", "Get-KeptTorchvisionSpec", "Get-VenvTorchCudaVersion"))) { Invoke-Expression $text }
 $script:Cu130TorchCeiling = "2.15.0"
 $_installText = Get-Content -LiteralPath $installPath -Raw
 foreach ($n in @("Cu130NewInstallTorchSpec", "Cu130NewInstallVisionSpec", "Cu130NewInstallFloor", "KeptNewerTorchWindow")) {
@@ -243,6 +243,21 @@ try {
     }
     Check "not on Windows on ARM" ($null -eq (Get-KeptNewerCudaTag -TorchVersion "2.15.0+cu135" -ExpectedTag "cu130" -WinArm64 $true))
     Check "setup.ps1 kept torchvision: 2.16 and 2.14" ((Get-KeptTorchvisionSpec -TorchMinor 16) -eq "torchvision>=0.29.2,<0.30.0" -and (Get-KeptTorchvisionSpec -TorchMinor 14) -eq "torchvision==0.29.*")
+
+    # `import torch` timed out: the release comes from version.py.
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString("N"))
+    try {
+        $torchDir = Join-Path $tmp "Lib/site-packages/torch"
+        New-Item -ItemType Directory -Force -Path $torchDir | Out-Null
+        foreach ($t in @(@("2.16.0+cu132", "cu132"), @("2.16.0+cu135", "cu134"), @("2.14.1+cu130", $null), @("2.16.0+cpu", $null))) {
+            Set-Content -LiteralPath (Join-Path $torchDir "version.py") -Value "__all__ = ['__version__', 'debug']", "__version__ = '$($t[0])'", "debug = False"
+            Check "silent torch '$($t[0])' on disk" ((Get-KeptNewerCudaTag -TorchVersion (Get-VenvTorchCudaVersion -VenvPath $tmp) -ExpectedTag "cu130" -WinArm64 $false) -eq $t[1])
+        }
+        $block = [regex]::Match((Get-Content -LiteralPath $setupPath -Raw), '(?s)elseif \(Test-VenvTorchIsCuda -VenvPath \$VenvDir\) \{.*?\n        \} else').Value
+        Check "setup.ps1 reads the release from disk when the probe fails" ($block -match '\$torchVer = Get-VenvTorchCudaVersion -VenvPath \$VenvDir')
+    } finally {
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
 
     Write-Host "=== setup.ps1 triton-windows pairing ==="
     Check "torch 2.11 keeps triton-windows <3.7" ((Get-TritonWindowsSpec -TorchVersion "2.11.0+cu130") -eq "triton-windows<3.7")
