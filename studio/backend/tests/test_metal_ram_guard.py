@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A model larger than the Mac: DeepSeek-V4.1-Flash UD-Q8_K_XL (283 GiB without its lookup table) on a
-256 GB Mac Studio with iogpu.wired_limit_mb raised to 245 GB. llama.cpp filled the wired limit and
-copied the experts left on the CPU into private repacked buffers, so macOS ran out of memory. Such a
-load must keep the CPU's experts mapped, leave RAM to macOS and say that the model is too large."""
+"""A Mac runs a model larger than its RAM when the CPU's share stays mapped from the file: UD-IQ2_XXS of
+DeepSeek-V4.1-Flash (153 GiB without its lookup table) ran on a 128 GB M5 Max. UD-Q8_K_XL (283 GiB) ran a
+256 GB Mac Studio out of memory: its MXFP4 experts are repacked for the CPU, so what the GPU did not take
+became private copies, and iogpu.wired_limit_mb was raised to 245 GB. The CPU's experts must stay mapped,
+the GPU must leave RAM to macOS, and the user must hear that the model is larger than the Mac."""
 
 from __future__ import annotations
 
@@ -161,17 +162,19 @@ def test_kill_switch(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "need_gib, ram_gib, limit_gib, other_gib, want",
     [
-        (299, 256, 245, 8, (21, True)),
-        (299, 256, 192, 8, (0, True)),
-        (258, 256, 245, 8, (21, True)),
+        (299, 256, 245, 8, (21, True, True)),
+        (299, 256, 192, 8, (0, True, True)),
+        (258, 256, 245, 8, (21, True, True)),
         (230, 256, 245, 8, None),
-        (188, 192, 144, 6, (0, True)),
-        (165, 192, 144, 6, None),
-        (168, 128, 107.5, 5, (0, True)),
-        (128, 64, 60, 5, (4, True)),
+        (236, 256, 245, 8, (21, False, False)),  # past the raised limit, still inside the RAM
+        (230, 256, 192, 8, (0, False, False)),
+        (188, 192, 144, 6, (0, True, True)),
+        (168, 128, 107.5, 5, (0, True, True)),
+        (168, 128, 122.5, 5, (10.5, True, True)),
+        (128, 64, 60, 5, (4, True, True)),
         (299, 512, 384, 10, None),
         (10, 16, 12, 8, None),  # wholly on the GPU: nothing is copied
-        (13, 16, 12, 8, (0, False)),
+        (13, 16, 12, 8, (0, True, False)),
     ],
 )
 def test_the_guard(monkeypatch, need_gib, ram_gib, limit_gib, other_gib, want):
@@ -185,7 +188,7 @@ def test_the_guard(monkeypatch, need_gib, ram_gib, limit_gib, other_gib, want):
     backend._available_system_memory_mib = lambda: int((ram_gib - other_gib) * 1024)
     backend._apple_metal_wired_headroom_bytes = lambda: int((limit_gib - 1) * GIB * 0.95)
     got = backend._metal_ram_guard(need_gib * 1024)
-    assert got == (None if want is None else (want[0] * 1024, want[1]))
+    assert got == (None if want is None else (want[0] * 1024, *want[1:]))
 
 
 def test_unreadable_ram_changes_nothing(monkeypatch):

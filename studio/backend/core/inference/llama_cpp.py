@@ -25780,16 +25780,17 @@ class LlamaCppBackend:
             return 0.0
         return max(0.0, (seen - headroom) / (1024 * 1024))
 
-    def _metal_ram_guard(self, need_mib: float) -> Optional[tuple[float, bool]]:
-        """Apple Silicon: ``(fit_target_floor_mib, over_total)`` for a load that needs more than the
-        RAM left beside macOS and so leaves layers on the CPU; None when it needs no guard.
+    def _metal_ram_guard(self, need_mib: float) -> Optional[tuple[float, bool, bool]]:
+        """Apple Silicon: ``(fit_target_floor_mib, no_repack, over_total)`` for a load that leaves
+        layers on the CPU; None when it needs no guard.
 
-        llama.cpp copies the CPU's share of the experts into private repacked buffers even when the
-        file is mapped (CPU_REPACK), so wired GPU memory plus those copies is the whole model and
-        macOS runs out however the layers are split. Such a load runs without repacking, which
-        keeps the CPU's share as file pages macOS can drop, and the GPU leaves an eighth of the RAM
-        for macOS and those pages, also under a raised iogpu.wired_limit_mb. ``over_total``: it
-        would not fit an idle Mac either. UNSLOTH_METAL_RAM_GUARD=0 turns it off."""
+        A Mac runs a model larger than its RAM when the CPU's share stays mapped from the file and
+        macOS keeps room for those pages. So the GPU leaves an eighth of the RAM free, also under a
+        raised iogpu.wired_limit_mb. ``no_repack``: the load needs more than the RAM left beside
+        macOS. llama.cpp copies the CPU's share of the experts into private repacked buffers even
+        when the file is mapped (CPU_REPACK), so wired memory plus those copies would be the whole
+        model. ``over_total``: it would not fit an idle Mac either. UNSLOTH_METAL_RAM_GUARD=0 turns
+        it off."""
         if str(os.environ.get("UNSLOTH_METAL_RAM_GUARD", "1")).strip().lower() in (
             "0",
             "false",
@@ -25802,8 +25803,7 @@ class LlamaCppBackend:
         if not total or available is None or need_mib <= 0:
             return None
         macos_mib = max(_HOST_RAM_HEADROOM_MIB, total // 32)
-        if need_mib <= min(available, total) - macos_mib:
-            return None
+        tight = need_mib > min(available, total) - macos_mib
         from utils.hardware.hardware import _metal_recommended_working_set_bytes
 
         working_set = _metal_recommended_working_set_bytes() / (1024 * 1024)
@@ -25812,9 +25812,10 @@ class LlamaCppBackend:
         gpu_cap = total - max(4096, total // 8)
         wired = self._apple_metal_wired_headroom_bytes()
         gpu_left = working_set if wired is None else wired / (1024 * 1024)
-        if need_mib <= min(gpu_left, gpu_cap):
+        # A model that fits the GPU limit whole keeps it, unless that leaves macOS too little.
+        if need_mib <= (min(gpu_left, gpu_cap) if tight else gpu_left):
             return None
-        return max(0.0, working_set - gpu_cap), need_mib > total - macos_mib
+        return max(0.0, working_set - gpu_cap), tight, need_mib > total - macos_mib
 
     @staticmethod
     def _metal_too_large_message(need_mib: float, total_mib: int) -> str:
@@ -47251,12 +47252,12 @@ class LlamaCppBackend:
                             )
                             _metal_guard = self._metal_ram_guard(_metal_need_mib)
                             if _metal_guard is not None:
-                                _metal_no_repack = True
+                                _metal_no_repack = _metal_guard[1]
                                 if not _caller_owns_budget:
                                     _metal_fit_target_floor_mib = max(
                                         _metal_fit_target_floor_mib, _metal_guard[0]
                                     )
-                                if _metal_guard[1]:
+                                if _metal_guard[2]:
                                     _metal_too_large_notice = self._metal_too_large_message(
                                         _metal_need_mib, self._total_system_memory_mib()
                                     )
