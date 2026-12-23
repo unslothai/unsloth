@@ -385,6 +385,67 @@ def test_other_loads_keep_the_bf16_multiply(w8, monkeypatch, case):
     assert _install(w8, monkeypatch, **case)[:2] == (0, [])
 
 
+@pytest.fixture
+def rtx30(monkeypatch):
+    """An RTX 30 card whose fused GEMM is exact but lost the latency check to cuBLAS: compiled layers keep cuBLAS."""
+    from core.inference import diffusion_int8_gemm as g8
+    from core.inference import diffusion_native_w8a8_cuda as cuda_rotq
+
+    launched = []
+
+    def launch(a, w, xs, ws, bias, tile, native = False, act = 0):
+        launched.append((tile, act))
+        out = cuda_rotq.reference_gemm(a, w, xs, ws, bias)
+        return cuda_rotq.gelu_reference(out) if act else out
+
+    def cases(index, tile = None):
+        a = torch.randint(-127, 128, (33, 256), dtype = torch.int8)
+        yield a, a, torch.ones(33, 1) * 1e-3, torch.ones(33) * 1e-3, None, tile
+
+    state = {**cuda_rotq._STATE, "eager_gemm": {}, "gemm": {0: False}}
+    monkeypatch.setattr(cuda_rotq, "_STATE", state)
+    monkeypatch.setattr(cuda_rotq, "eager_ready", lambda index: True)
+    monkeypatch.setattr(cuda_rotq, "_persisted", lambda index, slot, probe, decode = None: probe())
+    monkeypatch.setattr(cuda_rotq, "_gemm_probe_cases", cases)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 6))
+    monkeypatch.setattr(g8, "_triton38_sm8x", lambda cap: False)
+    monkeypatch.setattr(g8, "_UNLISTED_PROBE", {0: True})
+    monkeypatch.setattr(g8, "_unlisted_tile", lambda index: (128, 128, 64, 8, 4, 4))
+    monkeypatch.setattr(g8, "_launch", launch)
+    return types.SimpleNamespace(g8 = g8, cuda_rotq = cuda_rotq, launched = launched, launch = launch)
+
+
+def test_an_rtx_30_card_runs_the_exact_kernel_its_latency_check_dropped(w8, monkeypatch, rtx30):
+    monkeypatch.setattr(w8, "_TILES", {})
+    count, _, asked = _install(w8, monkeypatch, cap = (8, 6), ready = False, torch_device = "cuda:0")
+    assert count == 2 and asked == [0]
+    assert w8._TILES == {0: ((128, 128, 64, 8, 4, 4), True)}
+    assert rtx30.cuda_rotq._STATE["gemm"] == {0: False}  # compiled layers keep their own verdict
+
+    # a kernel whose numbers differ is never taken, whatever its speed
+    rtx30.cuda_rotq._STATE["eager_gemm"].clear()
+    monkeypatch.setattr(rtx30.g8, "_launch", lambda *a, **k: rtx30.launch(*a, **k) + 1)
+    assert _install(w8, monkeypatch, cap = (8, 6), ready = False, torch_device = "cuda:0")[0] == 0
+
+
+def test_the_multiply_uses_the_cards_own_tile_and_survives_its_failure(w8, monkeypatch, rtx30):
+    lin, _ = _packed(1024, 512)
+    setattr(lin, w8._MARK, w8.MIN_ROWS)
+    x = _x(300, 512)
+    with torch.no_grad():
+        want = lin(x)
+        rtx30.launched.clear()
+        monkeypatch.setattr(w8, "_TILES", {None: ((1, 2, 3), True)})
+        assert torch.equal(lin(x), want) and rtx30.launched == [((1, 2, 3), 0)]
+
+        def broken(*_a, **_k):
+            raise RuntimeError("driver")
+
+        monkeypatch.setattr(rtx30.g8, "_launch", broken)
+        assert torch.equal(lin(x), want)
+    assert w8._TILES[None] == w8._NO_TILE
+
+
 def test_the_kill_switch_and_other_families(w8, monkeypatch):
     monkeypatch.setenv(w8.GGUF_W8A8_ENV, "0")
     assert _install(w8, monkeypatch)[0] == 0

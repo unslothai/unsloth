@@ -26,6 +26,9 @@ _MARK = "_unsloth_gguf_w8a8"  # the fewest input rows this Linear takes the INT8
 _KEEP = "_unsloth_gguf_w8a8_keep"  # another Linear reads this one's input next (Q / K / V)
 _GELU = "_unsloth_gguf_w8a8_gelu"  # set around one call: put the tanh GELU in the multiply; "done" once it is
 _STATE: dict = {"calls": 0, "shared": 0, "gelu": 0}
+# card index -> (GEMM tile, GELU in it) this route launches itself where compiled layers keep cuBLAS (RTX 30)
+_TILES: dict = {}
+_NO_TILE = (None, False)
 _SLOT = threading.local()  # .codes: (weak ref to an input, its INT8 rows and scales)
 
 
@@ -64,7 +67,11 @@ def _refusal(family: Any, target: Any, requested: Optional[str]) -> Optional[str
     )
     if slower:
         return slower
-    return None if cuda_rotq.eager_route_ready(index) else "no INT8 kernels on this card"
+    if cuda_rotq.eager_route_ready(index):
+        _TILES.pop(index, None)
+        return None
+    _TILES[index] = own = cuda_rotq.eager_gemm_tile(index)
+    return None if own[0] else "no INT8 kernels on this card"
 
 
 def install(
@@ -215,7 +222,7 @@ def _card_ready(device: Any, shape: tuple) -> bool:
     return (
         device.type == "cuda"
         and cuda_rotq.eager_ready(device.index)
-        and cuda_rotq.gemm_enabled_for(device.index)
+        and bool(_TILES.get(device.index, _NO_TILE)[0] or cuda_rotq.gemm_enabled_for(device.index))
         and cuda_rotq.eager_shape_warm((device.index, *shape, "gguf"))
     )
 
@@ -275,13 +282,36 @@ def multiply(module: Any, inputs: Any, codes: tuple, bias: Any) -> Any:
     _STATE["calls"] += 1
     weight, weight_scale = codes
     xq, xs = _input_codes(module, inputs)
+    index = inputs.device.index
+    tile, gelu = _TILES.get(index, _NO_TILE)
     act = 0
-    if getattr(module, _GELU, False) and cuda_rotq._STATE["act"].get(inputs.device.index):
+    if getattr(module, _GELU, False) and (gelu if tile else cuda_rotq._STATE["act"].get(index)):
         act = 1
         setattr(module, _GELU, "done")
         _STATE["gelu"] += 1
-    out = cuda_rotq._gemm_launch(xq, weight, xs, weight_scale, bias, act = act)
+    out = _own_gemm(xq, weight, xs, weight_scale, bias, tile, act) if tile else None
+    if out is None:
+        out = cuda_rotq._gemm_launch(xq, weight, xs, weight_scale, bias, act = act)
     return out.reshape(*inputs.shape[:-1], weight.shape[0])
+
+
+def _own_gemm(xq: Any, wq: Any, xs: Any, ws: Any, bias: Any, tile: tuple, act: int) -> Any:
+    """None after a failure that is not out of memory: this layer takes cuBLAS, the next ones bf16."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+    from .diffusion_native_w8a8_cuda import _log
+
+    if bias is not None and bias.stride(-1) != 1:  # the kernel reads bias[col] unstrided
+        bias = bias.contiguous()
+    try:
+        return g8._launch(xq, wq, xs.reshape(-1), ws, bias, tile, native = True, act = act)
+    except torch.cuda.OutOfMemoryError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - this card keeps the bf16 multiply from here on
+        _TILES[xq.device.index] = _NO_TILE
+        _log().warning("diffusion.gguf_w8a8: the INT8 multiply failed (%s); bf16 from here on", exc)
+        return None
 
 
 def call_count() -> int:
