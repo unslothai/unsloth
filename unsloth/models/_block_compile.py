@@ -803,6 +803,8 @@ def _pack_padded_without_graphs():
     return bool(stats) and stats.get("compiled", 0) > 0 and stats.get("eager", 0) == 0
 
 
+ROWS_LONGEST_IS_PADDING = set()
+
 _BUCKET_PACKED_KEYS = (
     "packed_seq_lengths",
     "cu_seq_lens_q",
@@ -871,8 +873,9 @@ def _packed_rows_graphable_here():
 
 
 def _router_aux_loss_on(model, inputs):
-    """The MoE router auxiliary loss runs on this batch (output_router_logits per call or on the config)."""
-    if inputs.get("output_router_logits"):
+    """TRL sets output_router_logits in compute_loss, after bucketing, so aux_loss_enabled is the earlier signal."""
+    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
+    if inputs.get("output_router_logits") or getattr(trainer, "aux_loss_enabled", False):
         return True
     config = getattr(model, "config", None)
     configs = [config]
@@ -1039,6 +1042,9 @@ def bucket_training_inputs(
                 BUCKET_STATS["skipped"] += 1
                 return inputs
             out["packed_seq_lengths"] = torch.cat([lengths, lengths.new_tensor([extra])])
+            row = tuple(out["packed_seq_lengths"].tolist())
+            if extra > max(row[:-1]):
+                ROWS_LONGEST_IS_PADDING.add(row)
             for key in ("cu_seq_lens_q", "cu_seq_lens_k"):
                 cu = inputs.get(key)
                 if isinstance(cu, torch.Tensor) and cu.dim() == 1 and cu.numel() > 0:
@@ -1414,15 +1420,33 @@ def free_graph_pool(why):
 # Block calls outside training steps (the trainer's packed-row self-check, 44 tokens, no bucket) never decide
 # CUDA graphs: they run compiled without graphs and leave auto mode probing (forced mode on).
 _AUTO_QUIET = [0]
+_QUIET_STOCK = [False]
 
 
 @contextlib.contextmanager
-def graphs_quiet():
+def graphs_quiet(stock = False):
+    """stock: nothing runs compiled, except in a plain graphs_quiet() inside."""
+    before = _QUIET_STOCK[0]
     _AUTO_QUIET[0] += 1
+    _QUIET_STOCK[0] = stock
     try:
-        yield
+        with (
+            contextlib.nullcontext()
+            if stock == before
+            else torch.compiler.set_stance("force_eager" if stock else "default")
+        ):
+            yield
     finally:
         _AUTO_QUIET[0] -= 1
+        _QUIET_STOCK[0] = before
+
+
+def compiled_block_kinds(model):
+    kinds = {}
+    for module in model.modules():
+        if type(module) in _WRAPPED_CLASSES and module.__dict__.get("_unsloth_block_mode") != _OFF:
+            kinds.setdefault((type(module), _layer_kind(module)), module)
+    return list(kinds.values())
 
 
 _HF_FLASH_KWARGS = ("cu_seq_lens_q", "cu_seq_lens_k", "max_length_q", "max_length_k")
@@ -6152,6 +6176,8 @@ def _wrap(
 
     @functools.wraps(original)
     def forward(self, hidden_states, *args, **kwargs):
+        if _QUIET_STOCK[0]:
+            return original(self, hidden_states, *args, **kwargs)
         # Set only on the grad-mode trial call below: it compiles the skip graph the replay will use.
         trial = kwargs.pop("_unsloth_skip_trial", False)
         tracing = torch.compiler.is_compiling()
@@ -6274,8 +6300,10 @@ def _wrap(
         nonreentrant = (
             bit == 2 and not checked & 2 and not _IN_TRIAL[0] and _in_nonreentrant_checkpoint()
         )
-        trial_due = (bit == 1 or nonreentrant) and not checked & trial_bit
-        if bit == 1 and _packed_kwargs(kwargs):
+        # A setup check never runs backward: its trial would compile a backward graph for rows training never sees.
+        quiet = _AUTO_QUIET[0]
+        trial_due = (bit == 1 or nonreentrant) and not checked & trial_bit and not quiet
+        if bit == 1 and _packed_kwargs(kwargs) and not quiet:
             # Each packed kwargs set needs its own trial, or its replay graph compiles mid-backward.
             packed_sig = tuple(sorted(k for k, v in kwargs.items() if v is not None))
             trials = self.__dict__.setdefault("_unsloth_block_packed_trials", set())

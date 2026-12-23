@@ -27,6 +27,11 @@ STEPS = [
         "Install deps (shared shape with backend pytest job)",
     ),
     (
+        "core-repo-tests-ci.yml",
+        "core-repo-tests",
+        "Install deps (shared shape with backend pytest job)",
+    ),
+    (
         "distributed-cpu-ci.yml",
         "distributed-cpu-tests",
         "Install deps (shared shape with backend pytest job)",
