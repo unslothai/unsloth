@@ -288,6 +288,21 @@ def test_a_small_real_ltx25_denoiser_renders_the_same_latents_in_int8(w8, monkey
     assert w8.call_count() == 20 and w8._STATE["shared"] == 4 and w8._SLOT.codes is None
     assert float((out.float() - want.float()).norm() / want.float().norm()) < 0.05
 
+    # a render that ends in the middle of a step leaves nothing that keeps the denoiser alive
+    import gc as collector
+    import weakref
+
+    def stop(*_a):
+        raise RuntimeError("stopped")
+
+    dit.transformer_blocks[1].ff.register_forward_pre_hook(stop)
+    with torch.no_grad(), pytest.raises(RuntimeError, match = "stopped"):
+        dit(**call)
+    gone = weakref.ref(dit.transformer_blocks[0])
+    del dit, block, lin, packed, parent
+    collector.collect()
+    assert gone() is None
+
 
 def test_a_kernel_that_fails_in_a_render_hands_over_to_the_older_ones(w8, monkeypatch):
     from core.inference import diffusion_gguf_rotq_triton as rotq
