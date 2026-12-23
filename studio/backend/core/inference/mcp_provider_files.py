@@ -112,13 +112,17 @@ def _office_text(archive):
                 yield f"{cell.get('r')} {value}"
 
 
-def _pdf_text(data, end, stopped):
+def _pdf_text(
+    data,
+    end,
+    stopped = None,
+):
     """Text up to at least one character past `end`, or all of it if shorter."""
     from core.rag.parsers import parse_pdf_bytes
 
     key = hashlib.sha256(data).digest()
     batch = _PDF_BATCH
-    while not stopped.is_set():
+    while not (stopped and stopped.is_set()):
         with _PDFS_LOCK:
             text, start, more = _PDFS.pop(key, ("", 0, True))
             if more and len(text) <= end:
@@ -140,7 +144,11 @@ def _pdf_text(data, end, stopped):
     return ""
 
 
-def _text(data, end, stopped):
+def _text(
+    data,
+    end = _MAX_CHARS,
+    stopped = None,
+):
     if data.startswith(b"%PDF-"):
         return _pdf_text(data, end, stopped)
     if data.startswith(b"PK\x03\x04"):
