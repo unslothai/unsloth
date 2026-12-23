@@ -618,6 +618,10 @@ def cells(full = None):
     ):
         add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, profile)
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "pin_oi_lib")
+    # Qwen4 on a 12 GB card gets 128K once llama.cpp carries the KV growth fix.
+    for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
+        for model in ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
+            add("cuda-linux", model, 12, 4, 64, profile)
     add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_nomark", "pin_oi_lib_off"):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, profile)
