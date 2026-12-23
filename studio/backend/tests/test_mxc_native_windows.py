@@ -641,11 +641,11 @@ def test_native_cmd_timeout_reclaims_terminal_child_and_grandchild(monkeypatch):
     result = tools._bash_exec(
         command,
         None,
-        2,
+        10,  # cmd and two Pythons must start inside the container before it ends
         session,
         tool_execution_mode = "required",
     )
-    assert "Execution timed out after 2 seconds" in result
+    assert "Execution timed out after 10 seconds" in result
     pids = [int(value) for value in (workdir / "terminal-pids.txt").read_text().split()]
     _wait_for_dead(pids)
 
