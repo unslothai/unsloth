@@ -781,7 +781,13 @@ def test_long_addresses_do_not_cost_the_record():
 
 
 @pytest.mark.parametrize(
-    "line", ["Revenue: {} million", "| Item | Sum |\n| Revenue | {} million |"]
+    "line",
+    [
+        "Revenue: {} million",
+        "Revenue was {} million",
+        "REVENUE {}",
+        "| Item | Sum |\n| Revenue | {} million |",
+    ],
 )
 def test_values_asked_for_under_a_label_every_page_has_are_kept(line):
     def report(index):
@@ -878,6 +884,34 @@ def test_every_command_keeps_the_line_that_says_most_about_it():
     everything = "\n".join(str(message["content"]) for message in prompts[-1])
     assert [code for code in codes if code not in everything] == []
     assert "not listed" not in everything
+
+
+@pytest.mark.parametrize("name", ["{}", "{}-{}"], ids = ["names", "numbered names"])
+def test_a_total_is_kept_for_each_of_many_lists_read(name):
+    files = [
+        name.format(word, k)
+        for k, word in enumerate("ember saffron cobalt indigo delta pepper onyx umber".split())
+    ]
+
+    def orders(k):
+        rows = "\n".join(f"{n:02d}  {files[n % 8]} {n * 7 % 9 + 1} pieces" for n in range(1, 130))
+        body = f"Order list of shop {files[k]}\nTOTAL {k * 791 + 2234}\n\n{rows}\n\n{CUT.format(k)}"
+        return call(k, "terminal", body, command = f"cat {files[k]}.txt")
+
+    record, prompts, resets = loop(
+        "Read these lists one after the other: "
+        + ", ".join(f"{file}.txt" for file in files)
+        + ". Then write one line per file with its total.",
+        [orders(k) for k in range(8)],
+        system = "Be helpful. " * 300,  # as long as a few tool descriptions
+    )
+
+    assert resets >= 3
+    for read, prompt in enumerate(prompts):
+        everything = "\n".join(str(message["content"]) for message in prompt)
+        assert [k for k in range(read) if f"TOTAL {k * 791 + 2234}" not in everything] == []
+        # The list names each by its title, so no quote says that again.
+        assert everything.count("Order list of shop") <= 8
 
 
 def test_a_finished_command_is_known_by_its_last_line_a_cut_one_by_its_first():

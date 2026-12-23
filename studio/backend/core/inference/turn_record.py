@@ -71,7 +71,10 @@ _SENTENCE = re.compile(r".+?(?:[.!?。！？](?=\s|$)|$)", re.DOTALL)
 _OWN = "You wrote:"
 _SENTENCES = re.compile(r"[;\n；]|[.?!。？！](?=\s|$)")
 _ITEMS = re.compile(r"[,、，]|\b(?:and|or|then)\b", re.IGNORECASE)
-_LABELLED = re.compile(r"^[ \t]*\|?([^:：=|\n]{1,60})[:：=|][ \t]*\S", re.MULTILINE)
+_LABELLED = re.compile(
+    r"^[ \t]*\|?([^:：=|\n]{1,60})[:：=|][ \t]*\S|^([^#\d\n][^\d\n]{0,80})\d", re.MULTILINE
+)
+_NUMBERED = re.compile(r"[^\W\d][-_./](\d{1,2})(?!\d)")
 _EXIT = re.compile(r"\AExit code (-?\d+):")
 _CUT_NOTICE = re.compile(
     r"\n\n\.\.\. \((?:truncated to \d|tool result truncated to |\d+ chars total\. )"
@@ -507,7 +510,8 @@ def _items(request: str) -> list[frozenset]:
         parts = [part for part in _ITEMS.split(sentence) if _features(part)]
         if len(parts) > 2:
             parts[:1] = _without_lead_in(parts[0], parts[1:])
-        found += map(_features, parts)
+        # "Read part-5.txt" does not ask for each line with a 5.
+        found += (_features(part) - set(_NUMBERED.findall(part)) for part in parts)
     return list(dict.fromkeys(item for item in found if item))
 
 
@@ -570,9 +574,10 @@ def _extra_words(text: str, item: frozenset) -> int:
 
 
 def _gives_value(unit: _Unit) -> bool:
-    """A line "<asked>: value" differs from page to page though its label does not."""
+    """A line "<asked>: value" or "<asked> 12" differs from page to page though its label does not."""
     return any(
-        _features(line[1], unit.features) for line in _LABELLED.finditer(_URL.sub("", unit.text))
+        _features(line[1] or line[2], unit.features)
+        for line in _LABELLED.finditer(_URL.sub("", unit.text))
     )
 
 
@@ -670,6 +675,12 @@ def _more_listed(lines: list[_Line], listed: dict[int, str], left: float) -> dic
     return more
 
 
+def _said_again(text: str, above: str) -> str:
+    """A quote without its first line, where that is the line the list already shows of the call."""
+    first, _, rest = text.partition("\n")
+    return rest if rest.strip() and above.endswith(f": {first.strip()}") else text
+
+
 def _label(unit: _Unit, lines: list[_Line], named: set[int]) -> str:
     line = lines[unit.source]
     name = "" if unit.source in named else f". {line.page or line.brief}"
@@ -689,7 +700,8 @@ def _fill(
     picked: list[_Unit] = []
     named, quoted, used = set(listed), set(), 0
     for index, unit in enumerate(ranked):
-        cost = len(unit.text) + len(_label(unit, lines, named)) + 4
+        text = _said_again(unit.text, listed.get(unit.source, ""))
+        cost = len(text) + len(_label(unit, lines, named)) + 4
         new = index < leads or unit.source not in quoted
         if used + cost > (more if new else chars):
             continue
@@ -788,7 +800,8 @@ def _render(
         if quotes:
             out.append(title)
         for unit in sorted(quotes, key = lambda unit: unit.order):
-            out.append(f"[{_label(unit, lines, named)}] {unit.text}")
+            text = _said_again(unit.text, listed.get(unit.source, ""))
+            out.append(f"[{_label(unit, lines, named)}] {text}")
             named.add(unit.source)
     if overview:
         out.append(_OVERVIEW)
@@ -823,7 +836,7 @@ def _own_result(
     for title, parts in quotes:
         if parts:
             out.append(title)
-        heading = ""
+        heading = "" if recent else line.printed.partition(" line: ")[2]
         for unit in sorted(parts, key = lambda unit: unit.order):
             first, _, rest = unit.text.partition("\n")
             quoted = title == _OWN_QUOTES and unit.where is not None
@@ -1024,7 +1037,7 @@ class _Draft:
             if brief:
                 listed = {index: line.short for index, line in enumerate(older)}
             spare = chars - _size(notes.texts(listed)) - len(_QUOTES) - 1
-            named = {**listed, notes.last: ""}
+            named = {**listed, notes.last: lines[notes.last].printed}
             share = spare * _QUOTES_SHARE
             most = spare * (1 - _RECENT_SHARE)
             picked, used = _fill(ranked, share, most, leads, lines, named)
@@ -1032,25 +1045,29 @@ class _Draft:
             # A brief one names every call and quotes; it holds no other text.
             text = 0 if brief else spare - used - 40
             recent = _recent(dropped, source_of, text, focus, shown)
-            if recent:
-                most = spare - 40 - sum(len(part.text) + 24 for part in recent)
-                held = _lines(part.text for part in recent)
-                rest = [u for u in ranked if u in picked or not _lines([u.text]) <= held]
-                again = _fill(rest, share, most, leads, lines, named)[0]
-                picked = max(picked, again, key = len)
-            held = {id(unit) for unit in picked}
-            rest = [unit for unit in unusual if id(unit) not in held]
+            most = spare - sum(len(part.text) + 24 for part in recent) - (40 if recent else 0)
+            held = _lines(part.text for part in recent)
+            rest = [u for u in ranked if u in picked or not _lines([u.text]) <= held]
+            again = _fill(rest, share, most, leads, lines, named)[0]
+            picked = max(picked, again, key = len)
             taken = sum(len(part.text) + 24 for part in recent)
             taken += sum(
                 len(unit.text) + len(_label(unit, lines, set(named))) + 4 for unit in picked
             )
             left = spare - taken - len(_UNUSUAL) - 1
-            others, used = _fill(rest, left, left, 0, lines, named)
+            # Values asked for that every result has: first if half the room holds all, else in the rest.
+            asked, used = _fill(common, left / 2, left / 2, 0, lines, named)
+            if len(asked) < len(common):
+                asked, used = [], 0
+            held = {id(unit) for unit in (*picked, *asked)}
+            rest = [unit for unit in unusual if id(unit) not in held]
+            others, more = _fill(rest, left - used, left - used, 0, lines, named)
             missing = len(others) < len(rest) or any(unit not in picked for unit in ranked[:leads])
-            # Values under a label every page has, in room nothing else needs.
-            held.update(id(unit) for unit in others)
-            rest = [unit for unit in common if id(unit) not in held]
-            picked = [*picked, *_fill(rest, left - used, left - used, 0, lines, named)[0]]
+            if not asked:
+                held = {id(unit) for unit in others}
+                asked = [unit for unit in common if id(unit) not in held]
+                asked = _fill(asked, left - more, left - more, 0, lines, named)[0]
+            picked = [*picked, *asked]
             parts = [picked, recent, [], others]
             left = chars - _size(notes.texts(listed, *parts)) - len(_OVERVIEW) - 1
             if not brief and not recent and not unusual and left >= _RECENT_MIN_CHARS:
