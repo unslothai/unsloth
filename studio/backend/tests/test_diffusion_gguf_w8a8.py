@@ -420,6 +420,7 @@ def test_install_marks_the_linears_of_the_int8_build_only(w8, monkeypatch):
         dict(device = "mps"),
         dict(dtype = torch.float16),
         dict(cap = (10, 0)),  # B200: INT8 measured slower than bf16
+        dict(cap = (12, 0)),  # RTX 50: not measured yet
         dict(ready = False),
     ],
 )

@@ -85,9 +85,10 @@ def _refusal(
     if not (is_forward_patched() if patched is None else patched):
         return "the compiled dequant is off"
     index = _card_index(target)
-    return auto_bf16_when_resident_cap_reason(
-        getattr(family, "name", None), tuple(torch.cuda.get_device_capability(index))
-    )
+    cap = tuple(torch.cuda.get_device_capability(index))
+    if cap == (12, 0) and getattr(family, "name", None) in FAMILIES:
+        return "not measured on RTX 50 cards yet"
+    return auto_bf16_when_resident_cap_reason(getattr(family, "name", None), cap)
 
 
 def _timed_checks(index: int) -> bool:
