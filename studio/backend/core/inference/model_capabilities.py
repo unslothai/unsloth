@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 from functools import lru_cache
 from typing import Any, Optional
 
@@ -47,6 +48,14 @@ def _template_flags(template: Optional[str], model_identifier: Optional[str]) ->
     return detect_reasoning_flags(template, model_identifier, log_level = "debug")
 
 
+def _name_without_quant(path: str) -> str:
+    """Equal for the quants and shards of one model."""
+    from utils.gguf_names import GGUF_QUANT_RE
+
+    stem = re.sub(r"-\d{5}-of-\d{5}$", "", os.path.basename(path)[: -len(".gguf")])
+    return GGUF_QUANT_RE.sub("", stem).lower()
+
+
 def unloaded_gguf_capabilities(
     gguf_file: str,
     model_identifier: Optional[str],
@@ -61,22 +70,24 @@ def unloaded_gguf_capabilities(
         read_gguf_architecture,
         read_gguf_chat_template,
     )
-    from utils.models.model_config import _is_mmproj, local_gguf_projector
+    from utils.models.model_config import local_gguf_projector
     from utils.paths.path_utils import file_contents_available_locally
 
     if not file_contents_available_locally(gguf_file) or read_gguf_architecture(gguf_file) is None:
         return None
-    cloud_only_projector = False
+    maybe_cloud_only_projector = False
 
     def on_this_disk(path: str) -> bool:
-        nonlocal cloud_only_projector
+        nonlocal maybe_cloud_only_projector
         if file_contents_available_locally(path):
             return True
-        cloud_only_projector |= _is_mmproj(os.path.basename(path))
+        # A projector may be named anything (vision.gguf), and only its unread header would tell.
+        if _name_without_quant(path) != _name_without_quant(gguf_file):
+            maybe_cloud_only_projector = True
         return False
 
     projector = local_gguf_projector(gguf_file, load_path, companion_roots or None, on_this_disk)
-    if projector is None and cloud_only_projector:
+    if projector is None and maybe_cloud_only_projector:
         return None
     template = resolve_effective_chat_template_override(
         model_identifier = model_identifier, user_override = None

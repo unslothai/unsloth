@@ -154,14 +154,15 @@ def test_a_pin_ignores_how_another_quant_was_loaded(pins, monkeypatch):
     assert _row("org/Chat-GGUF:Q8_0")["capabilities"]["tools"] is True
 
 
-@pytest.mark.parametrize("cloud_only", ["mmproj-F16.gguf", "Chat-Q8_0.gguf"])
+@pytest.mark.parametrize("cloud_only", ["mmproj-F16.gguf", "vision.gguf", "Chat-Q8_0.gguf"])
 def test_files_only_in_the_cloud_are_never_opened(pins, monkeypatch, cloud_only):
     from utils.models import gguf_metadata
     from utils.paths import path_utils
 
     for quant in ("Q4_K_M", "Q8_0"):
         _gguf(pins / f"Chat-{quant}.gguf", _TOOLS)
-    _gguf(pins / "mmproj-F16.gguf", has_vision_encoder = True)
+    projector = "mmproj-F16.gguf" if cloud_only.startswith("Chat") else cloud_only
+    _gguf(pins / projector, has_vision_encoder = True)
     available = path_utils.file_contents_available_locally
     monkeypatch.setattr(
         path_utils,
@@ -189,7 +190,7 @@ def test_files_only_in_the_cloud_are_never_opened(pins, monkeypatch, cloud_only)
     opened.clear()
     found = _scan_chat_capabilities(info, entry)
     assert opened and not [path for path in opened if path.endswith(cloud_only)]
-    if cloud_only.startswith("mmproj"):
+    if cloud_only == projector:
         assert found == {}  # Whether it takes images is unknown, so nothing is claimed.
     else:
         assert found == {"Q4_K_M": {"vision": True, "tools": True, "reasoning": False}}
