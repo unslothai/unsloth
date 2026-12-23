@@ -402,8 +402,7 @@ def load_gguf_tokenizer_if_missing(
 
 
 def cache_original_tokenizer(gguf_path, token = None):
-    """Call before a local-files-only load of `gguf_path`: a GGUF with a pre-tokenizer name nobody here knows needs the
-    tokenizer.json of the model it was made from. Offline, or nothing to fetch: does nothing."""
+    """Before a local-files-only load of `gguf_path`, caches the original tokenizer.json it may need; errors are ignored."""
     try:
         _gguf_packed()._cache_original_tokenizer(gguf_path, token)
     except Exception:
@@ -411,8 +410,6 @@ def cache_original_tokenizer(gguf_path, token = None):
 
 
 def _gguf_tokenizer_scope(repo, token, local_files_only):
-    """Scope in which transformers builds a GGUF's tokenizer with the original's text rules and keeps its pre-tokenizer
-    name."""
     import contextlib
 
     scope = contextlib.ExitStack()

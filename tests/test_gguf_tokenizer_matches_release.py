@@ -11,8 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""A tokenizer built from a GGUF cuts text like the model's own tokenizer.json, or says that it cannot."""
-
 import json
 import struct
 
@@ -62,7 +60,6 @@ def _load(
     arch = "llama",
     **extra,
 ):
-    """The tokenizer `from_pretrained(folder, gguf_file = ...)` gives the user."""
     if not merges:  # a GGUF array needs an entry
         words, merges = [*words, "~~"], ["~ ~"]
     tokens = _alphabet() + list(words) + list(special)
@@ -116,7 +113,6 @@ def test_separate_accents_are_composed_where_the_model_does(tmp_path, pre, extra
 
 
 def test_seed_coder_split(tmp_path):
-    # GPT-2's split has no merge across "." and a letter.
     tokenizer = _load(tmp_path, "seed-coder", words = [".g"], merges = [". g"])
     assert _cut(tokenizer, "e.g.") == ["e", ".g", "."]
 
@@ -132,7 +128,6 @@ def test_phi_special_tokens_swallow_whitespace(tmp_path):
     phi4_mini = _load(tmp_path, "gpt-4o", special = chat, arch = "phi3", phi3__rope__dimension_count = 16)
     assert _cut(phi4_mini, "<|user|>\n a<|end|> b") == ["<|user|>", "a", "<|end|>", "b"]
     assert _cut(phi4_mini, "<|endoftext|>\na") == ["<|endoftext|>", "\n", "a"]
-    # The same names in another model keep their whitespace.
     assert _cut(_load(tmp_path, "gpt-4o", special = chat), "<|user|>\na") == ["<|user|>", "\n", "a"]
     phi4 = _load(tmp_path, "dbrx", special = ["<|im_sep|>", "<|dummy_0|>"])
     assert _cut(phi4, "a <|im_sep|>\nb") == ["a", "<|im_sep|>", "b"]

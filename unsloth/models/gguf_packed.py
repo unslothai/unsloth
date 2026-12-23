@@ -3381,7 +3381,6 @@ def _extra_gguf_tokenizer_overrides():
         restore_source_hooks()
 
 
-# What `load_gguf_tokenizer_if_missing` knows about the load: {"repo", "token", "local_files_only"}.
 _GGUF_TOKENIZER_HUB = contextvars.ContextVar("_unsloth_gguf_tokenizer_hub", default = None)
 
 
@@ -3401,9 +3400,6 @@ def _gguf_tokenizer_hub(
 
 
 def _install_gguf_tokenizer_source_hooks(tokenizer_module):
-    """Add the text rules of the model's own tokenizer.json (`_apply_gguf_release_text_rules`), and save a GGUF's
-    pre-tokenizer name in tokenizer_config.json: transformers drops it, an export needs it again. Returns the restore
-    function."""
     package = sys.modules.get(tokenizer_module.__name__.rpartition(".")[0])
     read = getattr(tokenizer_module, "get_gguf_tokenizer", None)
     convert = getattr(tokenizer_module, "convert_gguf_tokenizer", None)
@@ -3650,9 +3646,6 @@ def gguf_source_tokenizer_for_export(model):
 
 
 def _apply_gguf_release_text_rules(backend, architecture, tokenizer_dict, tokenizer_module):
-    """Give `backend` what the model's tokenizer.json has and transformers' GGUF rebuild lacks: accents composed first
-    (NFC), a corrected split, special tokens that swallow the whitespace beside them. For a pre-tokenizer name nobody
-    here knows, take the rules from the original repo's tokenizer.json, else warn once."""
     from tokenizers import AddedToken, normalizers
 
     from .gguf_packed_archs import (
@@ -3721,7 +3714,6 @@ def _original_tokenizer_repos(
     repo,
     path = None,
 ):
-    """Repos that may hold the tokenizer.json a GGUF was made from: `X/Y` of `X/Y-GGUF`, then the one its header names."""
     names = []
     cached = re.search(r"models--([^/\\]+)--([^/\\]+)[/\\]snapshots[/\\]", str(path or ""))
     if cached:
@@ -3776,8 +3768,6 @@ def _knows_gguf_pre_tokenizer(pre, tokenizer_module):
 
 
 def _cache_original_tokenizer(path, token = None):
-    """Put the original tokenizer.json in the Hub cache when the GGUF at `path` needs it, for loads that then read
-    local files only (Studio)."""
     tokenizer_module = _gguf_tokenizer_mapping()
     metadata = _gguf_scalar_metadata(path) if tokenizer_module is not None else {}
     if metadata.get("tokenizer.ggml.model") != "gpt2" or _knows_gguf_pre_tokenizer(
@@ -3790,8 +3780,6 @@ def _cache_original_tokenizer(path, token = None):
 
 
 def _use_original_text_rules(backend, pre, tokens, metadata, path):
-    """Copy the normalizer, split and `ignore_merges` from the original model's tokenizer.json, after checking that it
-    has the vocabulary of this GGUF."""
     from tokenizers import AddedToken, Tokenizer
 
     model = metadata.get("general.name") or os.path.basename(str(path or "")) or "this GGUF"

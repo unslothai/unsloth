@@ -1814,7 +1814,6 @@ EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
         "| ?[\\p{P}\\p{S}]+[\r\n]*|\\s*[\r\n]+|\\s+(?!\\S)|\\s+",
     ),
 }
-# `tokenizer.ggml.pre` names whose tokenizer.json keeps a whole word that is in the vocabulary (`ignore_merges`).
 EXTRA_GGUF_IGNORE_MERGES = frozenset(
     {
         "glm4",
@@ -1829,11 +1828,9 @@ EXTRA_GGUF_IGNORE_MERGES = frozenset(
         "tekken",
     }
 )
-# Names whose tokenizer.json composes accents first (NFC). Newer GGUFs also say so in `tokenizer.ggml.normalizer.nfc`.
+# Names whose tokenizer.json composes accents first (NFC); newer GGUFs also set `tokenizer.ggml.normalizer.nfc`.
 EXTRA_GGUF_NFC = frozenset({"deepseek-r1-qwen", "minimax-m2", "qwen2", "qwen35", "seed-coder"})
-# Names whose split in transformers' table differs from the model's tokenizer.json, as tokenizer.json spells it.
 GGUF_PRE_TOKENIZER_CORRECTIONS = {
-    # Punctuation runs, GPT-2's split, then single digits of the byte spelling.
     "falcon3": (
         {"type": "Punctuation", "behavior": "Contiguous"},
         {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": True},
@@ -1849,7 +1846,6 @@ GGUF_PRE_TOKENIZER_CORRECTIONS = {
         {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": False},
     ),
 }
-# Names that use GPT-2's own split, which the GGUF tokenizer starts from.
 GPT2_SPLIT_GGUF_PRE_TOKENIZERS = frozenset(
     {
         "a.x-4.0",
@@ -1881,8 +1877,7 @@ _PHI3_STRIPPED = frozenset(
 
 
 def gguf_stripped_specials(architecture, tokens):
-    """Special tokens that swallow the whitespace beside them in the model's tokenizer.json, which a GGUF cannot say:
-    ({token}, strips the left side too). Phi-3 / 3.5 / Phi-4-mini: the right side; Phi-4: both."""
+    """Specials that swallow the whitespace beside them, which a GGUF cannot say: Phi-4 both sides; Phi-3 right side."""
     tokens = set(tokens)
     if {"<|im_sep|>", "<|dummy_0|>"} <= tokens:
         kept = {
