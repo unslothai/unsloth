@@ -2602,7 +2602,11 @@ def _tag_full_reload(encoder: Any, reload_whole: Any) -> None:
 
 def _tag_weight_files(encoder: Any, path: Any) -> None:
     """Record the source file so a release reloads matching tensors from it instead of snapshotting."""
+    from . import page_read_ahead
+
+    page_read_ahead.note((path,))
     from .diffusion_te_release import WEIGHT_FILES_ATTR
+
     if str(path).endswith(".safetensors"):
         setattr(encoder, WEIGHT_FILES_ATTR, (str(path),))
 

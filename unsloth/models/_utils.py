@@ -1537,6 +1537,15 @@ _ROCM_SHORT_ROW_TOKENS = 512
 # Whole flex blocks stay on flex: it has a faster kernel for them, and only four such lengths to build.
 _ROCM_FLEX_BLOCK_TOKENS = 128
 _ROCM_SHORT_ROW_ENV_VAR = "UNSLOTH_ROCM_SHORT_ROW_SDPA"
+# Longer rows are padded to whole flex blocks, so one kernel serves 128 row lengths. The padded mask costs a
+# byte per token pair: above this size (one row of 8192 tokens, two of 5760) rows keep their exact length.
+_ROCM_WHOLE_BLOCK_MAX_MASK_BYTES = 64 * 1024 * 1024
+# A returning length earns its own kernel, which is a few percent faster per step than a padded one: after this many
+# masks (Gemma 3 builds two per step), or after the lower number if it is a large part of the run.
+_ROCM_OWN_KERNEL_MASKS = 64
+_ROCM_FREQUENT_MASKS = 8
+_ROCM_FREQUENT_SHARE = 1 / 8
+_ROCM_WHOLE_BLOCK_ENV_VAR = "UNSLOTH_ROCM_FLEX_WHOLE_BLOCKS"
 
 
 def _rocm_short_rows_to_sdpa():
@@ -1562,8 +1571,8 @@ def _dense_block_mask(block_mask, batch_size, q_len, kv_len, device):
     return block_mask.mask_mod(batch, head, q_idx, kv_idx)
 
 
-def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
-    """SDPA output for a training call with a BlockMask over a short row, else None (the call stays on flex)."""
+def _rocm_training_block_mask(query, key, value, args, kwargs):
+    """The BlockMask of a plain large-head training call whose length is not a whole number of flex blocks, else None."""
     from torch.nn.attention.flex_attention import BlockMask
 
     block_mask = args[0] if len(args) > 0 else kwargs.get("attention_mask", None)
@@ -1577,12 +1586,20 @@ def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
         return None
     if any(kwargs.get(name) is not None for name in ("softcap", "s_aux", "position_bias")):
         return None
-    tokens = query.shape[2]
-    if tokens != key.shape[2] or tokens > _ROCM_SHORT_ROW_TOKENS:
-        return None
-    if tokens % _ROCM_FLEX_BLOCK_TOKENS == 0:
+    if query.shape[2] != key.shape[2] or query.shape[2] % _ROCM_FLEX_BLOCK_TOKENS == 0:
         return None
     if block_mask.kv_num_blocks.shape[1] != 1:  # one mask per head
+        return None
+    return block_mask
+
+
+def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
+    """SDPA output for a training call with a BlockMask over a short row, else None (the call stays on flex)."""
+    tokens = query.shape[2]
+    if tokens > _ROCM_SHORT_ROW_TOKENS:
+        return None
+    block_mask = _rocm_training_block_mask(query, key, value, args, kwargs)
+    if block_mask is None:
         return None
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
@@ -1596,6 +1613,90 @@ def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
         dropout = kwargs.get("dropout", 0.0),
         scaling = args[1] if len(args) > 1 else kwargs.get("scaling", None),
     )
+
+
+def _rocm_flex_whole_blocks():
+    """Read at wrap time. UNSLOTH_ROCM_FLEX_WHOLE_BLOCKS=0 turns it off."""
+    return _is_hip_build() and os.environ.get(_ROCM_WHOLE_BLOCK_ENV_VAR, "").strip() != "0"
+
+
+def _earns_own_kernel(lengths_seen, key):
+    """True for the first length, so a run with one row length never changes, and for one that keeps coming back."""
+    count = lengths_seen[key] = lengths_seen.get(key, 0) + 1
+    if key == next(iter(lengths_seen)) or count > _ROCM_OWN_KERNEL_MASKS:
+        return True
+    if count <= _ROCM_FREQUENT_MASKS:
+        return False
+    return count >= _ROCM_FREQUENT_SHARE * sum(lengths_seen.values())
+
+
+def _whole_block_mask(block_mask, batch_size, tokens, padded, device, lengths_seen):
+    """The same BlockMask over `padded` tokens with the added rows and columns masked, or None for a length with its
+    own kernel. Decided once per mask: every layer and every checkpoint recompute of a step must agree."""
+    # With the model split over several GPUs each layer gets a new copy of the BlockMask; the copies share mask_mod.
+    owner = block_mask.mask_mod
+    if getattr(owner, "__closure__", None) is None:
+        owner = block_mask
+    decided = getattr(owner, "_unsloth_whole_blocks", None)
+    if decided is None:
+        decided = owner._unsloth_whole_blocks = {}
+    key = (batch_size, tokens)
+    if key not in decided:
+        decided[key] = None if _earns_own_kernel(lengths_seen, key) else {}
+    per_device = decided[key]
+    if per_device is None:
+        return None
+    if device in per_device:
+        return per_device[device]
+    # Inference tensors break a later backward.
+    with torch.inference_mode(False), torch.no_grad():
+        dense = _dense_block_mask(block_mask, batch_size, tokens, tokens, device)[:, 0]
+        dense = dense.expand(batch_size, tokens, tokens)
+        visible = torch.zeros((batch_size, padded, padded), dtype = torch.bool, device = device)
+        visible[:, :tokens, :tokens] = dense
+
+    def mask_mod(b, h, q_idx, kv_idx):
+        return visible[b, q_idx, kv_idx]
+
+    # The block lists stay valid: they count started blocks, and a started block is never listed as fully visible.
+    whole = copy.copy(block_mask)
+    whole.__dict__.pop("_unsloth_whole_blocks", None)  # no reference cycle through the copy
+    whole.seq_lengths = (padded, padded)
+    whole.mask_mod = mask_mod
+    per_device[device] = whole
+    return whole
+
+
+def _whole_block_inputs(query, key, value, args, kwargs, lengths_seen):
+    """The call padded to whole flex blocks as (query, key, value, args, kwargs), or None to leave it as it is."""
+    # Inside a graph the enclosing compile owns the lengths.
+    if torch.compiler.is_compiling():
+        return None
+    tokens = query.shape[2] if _is_4d(query) else 0
+    padded = -(-tokens // _ROCM_FLEX_BLOCK_TOKENS) * _ROCM_FLEX_BLOCK_TOKENS
+    if tokens <= _ROCM_FLEX_BLOCK_TOKENS or (
+        query.shape[0] * padded * padded > _ROCM_WHOLE_BLOCK_MAX_MASK_BYTES
+    ):
+        return None
+    block_mask = _rocm_training_block_mask(query, key, value, args, kwargs)
+    if block_mask is None or tuple(block_mask.seq_lengths) != (tokens, tokens):
+        return None
+    if tuple(block_mask.BLOCK_SIZE) != (_ROCM_FLEX_BLOCK_TOKENS, _ROCM_FLEX_BLOCK_TOKENS):
+        return None
+    whole = _whole_block_mask(
+        block_mask, query.shape[0], tokens, padded, query.device, lengths_seen
+    )
+    if whole is None:
+        return None
+    query, key, value = (
+        torch.nn.functional.pad(tensor, (0, 0, 0, padded - tokens))
+        for tensor in (query, key, value)
+    )
+    if len(args) > 0:
+        args = (whole,) + tuple(args[1:])
+    else:
+        kwargs = dict(kwargs, attention_mask = whole)
+    return query, key, value, args, kwargs
 
 
 _CAUSAL_BLOCK_MASKS = {}
@@ -1696,6 +1797,8 @@ def _wrap_flex_attention_forward(flex_attention_forward):
         return flex_attention_forward
 
     short_rows_to_sdpa = _rocm_short_rows_to_sdpa()
+    whole_blocks = _rocm_flex_whole_blocks()
+    lengths_seen = {}
     tuned_bwd_device_ok = _flex_tuned_bwd_device_ok()
     small_smem_device_ok = _flex_small_smem_device_ok()
     small_smem_autocasts = small_smem_device_ok and _flex_autocasts_cuda_inputs()
@@ -1722,6 +1825,12 @@ def _wrap_flex_attention_forward(flex_attention_forward):
             output = _short_row_sdpa_forward(module, query, key, value, args, kwargs)
             if output is not None:
                 return output
+        tokens = None
+        if whole_blocks:
+            padded_call = _whole_block_inputs(query, key, value, args, kwargs, lengths_seen)
+            if padded_call is not None:
+                tokens = query.shape[2]
+                query, key, value, args, kwargs = padded_call
         requested = kwargs.get("kernel_options") or {}
         if not isinstance(requested, dict):
             requested = dict(requested)
@@ -1829,7 +1938,14 @@ def _wrap_flex_attention_forward(flex_attention_forward):
                 else:
                     kernel_options = dict(requested)
             kwargs["kernel_options"] = kernel_options
-        return flex_attention_forward(module, query, key, value, *args, **kwargs)
+        output = flex_attention_forward(module, query, key, value, *args, **kwargs)
+        if tokens is None:
+            return output
+        # (batch, tokens, heads, head_dim) and the logsumexp as (batch, heads, tokens)
+        attention, logsumexp = output
+        if logsumexp is not None:
+            logsumexp = logsumexp[..., :tokens]
+        return attention[:, :tokens], logsumexp
 
     unsloth_flex_attention_forward._unsloth_flex_kernel_options = True
     unsloth_flex_attention_forward._unsloth_maskless_causal_sdpa = _FLEX_MASKLESS_SDPA_ENABLED

@@ -6135,9 +6135,11 @@ def unsloth_save_pretrained_gguf(
         raise
 
     try:
+        from .models.gguf_packed import gguf_source_tokenizer_for_export
         with (
             _gguf_converter_remote_code(remote_code_approved),
             _gguf_converter_glm5_next_config(save_directory),
+            gguf_source_tokenizer_for_export(self),
         ):
             all_file_locations, want_full_precision, is_vlm_update = save_to_gguf(
                 model_name = model_name,

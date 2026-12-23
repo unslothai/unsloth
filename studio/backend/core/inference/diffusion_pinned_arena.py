@@ -88,6 +88,19 @@ def _first_fit(
     return None
 
 
+def slabs_reserved_bytes(sizes: Any, slab_bytes: int = DEFAULT_SLAB_BYTES) -> int:
+    """Bytes of the slabs a ``PinnedArena`` expecting exactly ``sizes``, in this order, would pin."""
+    sizes = [int(n) for n in sizes if int(n) > 0]
+    slab_bytes = _pow2_ceil(slab_bytes)
+    left = sum(sizes)
+    slabs: list[list[int]] = []  # [capacity, used]
+    for nbytes in sizes:
+        if _first_fit(slabs, nbytes, int) is None:
+            slabs.append([_slab_size(nbytes, slab_bytes, max(nbytes, left)), nbytes])
+        left -= nbytes
+    return sum(cap for cap, _ in slabs)
+
+
 def _packable(tensor: Any) -> bool:
     # Only CPU tensors: group offload's ``_to_cpu`` hands a device-resident one to the stock per-tensor pin.
     return (
@@ -141,6 +154,28 @@ class PinnedArena:
         self._slabs.append([slab, nbytes])
         return slab[:nbytes]
 
+    def empty(self, nbytes: int) -> Any:
+        """``nbytes`` of uninitialised pinned bytes."""
+        room = self._take(int(nbytes))
+        self.payload_bytes += int(nbytes)
+        return room
+
+    def growth(self, nbytes: int) -> int:
+        """Bytes a new slab for ``nbytes`` would pin; 0 when a slab has room."""
+        entries = [list(entry) for entry in self._slabs]
+        if _first_fit(entries, int(nbytes), lambda slab: int(slab.numel())) is not None:
+            return 0
+        return _slab_size(int(nbytes), self.slab_bytes, None)
+
+    def give_back(self, room: Any) -> None:
+        """``room`` (from ``empty``) is unused again: the next request that fits takes it first."""
+        self._slabs.insert(0, [room, 0])
+        self.payload_bytes -= int(room.numel())
+
+    @property
+    def has_returned_room(self) -> bool:
+        return any(used == 0 for _slab, used in self._slabs)
+
     def pin_plain(self, tensor: Any) -> Any:
         if tensor.device.type != "cpu" or not _packable(tensor):
             return tensor.pin_memory()
@@ -183,11 +218,8 @@ def packable_bytes(tensors: Any) -> int:
 
 def arena_reserved_bytes(tensors: Any, slab_bytes: int = DEFAULT_SLAB_BYTES) -> int:
     """Reserved bytes: packing replayed in order; pin_memory() tensors priced at pow2 rounding."""
-    tensors = list(tensors)
-    slab_bytes = _pow2_ceil(slab_bytes)
-    expected = packable_bytes(tensors)
-    slabs: list[list[int]] = []  # [capacity, used]
-    loose = placed = 0
+    sizes: list[int] = []
+    loose = 0
     for tensor in tensors:
         for leaf in _plain_leaves(tensor):
             nbytes = int(leaf.numel()) * int(leaf.element_size())
@@ -196,12 +228,8 @@ def arena_reserved_bytes(tensors: Any, slab_bytes: int = DEFAULT_SLAB_BYTES) -> 
             if not _packable(leaf):
                 loose += _pow2_ceil(nbytes)
                 continue
-            if _first_fit(slabs, nbytes, int) is None:
-                slabs.append(
-                    [_slab_size(nbytes, slab_bytes, max(nbytes, expected - placed)), nbytes]
-                )
-            placed += nbytes
-    return loose + sum(cap for cap, _ in slabs)
+            sizes.append(nbytes)
+    return loose + slabs_reserved_bytes(sizes, slab_bytes)
 
 
 def _repoint(param: Any, pinned: Any) -> None:

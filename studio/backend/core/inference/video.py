@@ -81,7 +81,7 @@ from .diffusion_flow_shift import (
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard
 from .diffusion_component_sizes import video_family_has_no_text_encoder
-from . import diffusion_memory, hub_reachability, hub_replay, numpy_huge_pages
+from . import diffusion_memory, hub_reachability, hub_replay, numpy_huge_pages, page_read_ahead
 from .diffusion_comfy_quant import (
     comfy_fp8_backend,
     comfy_int8_backend,
@@ -10999,6 +10999,8 @@ class VideoBackend:
             # Committed to the CPU build, so drop the stale VIDEO claim; release_if keeps the token check atomic.
             from .gpu_arbiter import VIDEO, release_if
             release_if(VIDEO, lambda: token is None or token == self._load_token)
+        page_read_ahead.note(resolved)
+        page_read_ahead.loaded("video")
 
     def _start_int8_check_builds(self, spec: Optional[dict], target: Any, token: int) -> None:
         """``start_prebuild`` for an offloaded INT8 ConvRot denoiser. Never raises."""
@@ -13925,6 +13927,7 @@ class VideoBackend:
                 local_files_only = local_files_only,
                 fetch = _checkpoint_fetch,
             )
+            page_read_ahead.note((checkpoint_path,))
             # Admitted per file from an untrusted repo: prove each file is a safetensors container before any probe.
             untrusted_single_file = kind == "single_file" and not _is_trusted_video_repo(repo_id)
             if untrusted_single_file:
@@ -14873,6 +14876,18 @@ class VideoBackend:
             _prewarm_modelopt_act_quant(pipe_kwargs["transformer"], target)
         cast_writes = None
         native_writes = None
+
+        def _read_ahead(given: dict) -> Any:
+            from .diffusion_fast_load import component_read_ahead
+            return component_read_ahead(
+                _base_local_dir or fetch_base,
+                given,
+                cache_dir = hub_cache_dir(),
+                revision = None if _base_local_dir else _base_fetch_revision,
+                check = lambda: self._raise_if_video_load_superseded(_load_token),
+                logger = logger,
+            )
+
         if kind == "pipeline":
             cast_missed = _read_cast_cache(
                 pipe_kwargs,
@@ -14890,7 +14905,7 @@ class VideoBackend:
             else:
                 hub_token_scope = contextlib.nullcontext()
             try:
-                with hub_token_scope:
+                with hub_token_scope, _read_ahead(pipe_kwargs):
                     pipe = pipeline_cls.from_pretrained(
                         _base_local_dir or fetch_base,
                         **_pinned_base_kwargs(),
@@ -15136,12 +15151,15 @@ class VideoBackend:
                         local_files_only = local_files_only,
                     )
                 else:
-                    pipe = pipeline_cls.from_pretrained(
-                        _base_local_dir or fetch_base,
-                        **_pinned_base_kwargs(),
-                        **{**pipe_kwargs, "transformer": ltx25_transformer},
-                        **_safetensors_kwargs({**pipe_kwargs, "transformer": ltx25_transformer}),
-                    )
+                    with _read_ahead(pipe_kwargs):
+                        pipe = pipeline_cls.from_pretrained(
+                            _base_local_dir or fetch_base,
+                            **_pinned_base_kwargs(),
+                            **{**pipe_kwargs, "transformer": ltx25_transformer},
+                            **_safetensors_kwargs(
+                                {**pipe_kwargs, "transformer": ltx25_transformer}
+                            ),
+                        )
             else:
 
                 def _load_expert(path: Any, scan: Any, subfolder: str) -> Any:
@@ -15182,12 +15200,13 @@ class VideoBackend:
                         Path(str(checkpoint_path)).name,
                         Path(str(partner_path)).name,
                     )
-                pipe = pipeline_cls.from_pretrained(
-                    _base_local_dir or fetch_base,
-                    **_pinned_base_kwargs(),
-                    **{**pipe_kwargs, **experts},
-                    **_safetensors_kwargs({**pipe_kwargs, **experts}),
-                )
+                with _read_ahead(pipe_kwargs):
+                    pipe = pipeline_cls.from_pretrained(
+                        _base_local_dir or fetch_base,
+                        **_pinned_base_kwargs(),
+                        **{**pipe_kwargs, **experts},
+                        **_safetensors_kwargs({**pipe_kwargs, **experts}),
+                    )
 
         # Dtype dict already loads the Wan VAE in float32; this backstops any path bypassing it (e.g. vae=).
         if getattr(fam, "vae_force_fp32", False):
@@ -16194,6 +16213,9 @@ class VideoBackend:
             install_vae_sync(pipe, target, logger = logger)
             # Before compile / graph capture, so activations map expandable segments.
             _engage_video_expandable(target)
+            from .diffusion_fp8_unit_scale import shift_weights_for_short_sums
+
+            shift_weights_for_short_sums(pipe, logger)
             if _video_denoiser_hooked(pipe):
                 # Below the offload hooks (as the image backend), whether the speed layer planned the offload or a split
                 # fell back to a hooked placement: compiled through them, each block splits at the hook's
@@ -16524,6 +16546,7 @@ class VideoBackend:
                     diffusion_vae_prebuild.maybe_kick_video(pipe, logger)
                 except Exception:  # noqa: BLE001 - a prebuild, never a failed load
                     pass
+        page_read_ahead.loaded("video")
         logger.info(
             "video.loaded: %s (%s, %s, offload=%s, speed=%s, quant=%s)",
             repo_id,
@@ -18116,6 +18139,9 @@ class VideoBackend:
         stop_check()
         # Must precede the first forward and any graph capture.
         _engage_video_expandable(target)
+        from .diffusion_fp8_unit_scale import shift_weights_for_short_sums
+
+        shift_weights_for_short_sums(pipe, logger)
         # H3 declines graphs; this only acts when a family override forces them.
         graph_applied = arm_graphs_after_placement(
             speed_view, {"cuda_graph": "cuda_graph" in speed_optims}, logger
@@ -18419,6 +18445,7 @@ class VideoBackend:
             )
             commit_load_budget_fraction("video")
             self._precommit_globals = None
+        page_read_ahead.loaded("video")
         logger.info(
             "video.loaded: %s (%s, modular diffusers, speed=%s%s, transformer_quant=%s, "
             "text_encoder_quant=%s)",
