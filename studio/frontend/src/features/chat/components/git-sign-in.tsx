@@ -17,7 +17,7 @@ import {
   gitCancelSignIn,
   gitSignIn,
 } from "../api/project-git-api";
-import { signInErrorText, signInStep } from "../lib/git-actions";
+import { signInDone, signInErrorText, signInStep } from "../lib/git-actions";
 import { RowAction } from "./edits";
 import { useGitAction, useSignInRefused } from "./git-common";
 
@@ -30,7 +30,7 @@ export function GitSignIn({
   needed,
 }: { projectId: string; needed: boolean }) {
   const t = useT();
-  const { busy, act } = useGitAction(projectId);
+  const { busy, act } = useGitAction();
   const { copied, copy } = useCopyFeedback();
   const refused = useSignInRefused((of) => of[projectId] ?? false);
   const [account, setAccount] = useState<GithubAccount | null>(null);
@@ -42,7 +42,7 @@ export function GitSignIn({
     (found: GithubAccount) => {
       setAccount(found);
       if (found.code) started.current = true;
-      if (!found.signedIn || !started.current) return;
+      if (!started.current || !signInDone(found)) return;
       started.current = false;
       useSignInRefused.setState({ [projectId]: false });
       toast.success(t("chatExtras.git.signedIn"));
@@ -188,8 +188,9 @@ export function GitSignIn({
             disabled={busy}
             onClick={() =>
               void act(async () => {
+                const found = await gitSignIn(projectId);
                 started.current = true;
-                show(await gitSignIn(projectId));
+                show(found);
               })
             }
             className="gap-1"

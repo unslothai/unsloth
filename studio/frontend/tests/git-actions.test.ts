@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { GithubAccount, GitState } from "../src/features/chat/api/project-git-api.ts";
-import { commitBlock, commitChoice, draftedMessage, gitErrorText, pullRequestUrl, signInErrorText, signInStep, syncStep } from "../src/features/chat/lib/git-actions.ts";
+import { commitBlock, commitChoice, draftedMessage, gitErrorText, pullRequestUrl, signInDone, signInErrorText, signInStep, syncStep } from "../src/features/chat/lib/git-actions.ts";
 
 type Over = Partial<GitState>;
 const state = (over: Over = {}) =>
@@ -62,6 +62,7 @@ test("a sign-in that didn't finish says why in plain words", () => {
     ["no keyring", "signInFailed no keyring"],
   ])
     assert.equal(signInErrorText(said, t), text);
+  assert.equal(signInDone({ github: true, signedIn: true, error: "access_denied" }), false);
 });
 
 test("a commit says what it waits for", () => {

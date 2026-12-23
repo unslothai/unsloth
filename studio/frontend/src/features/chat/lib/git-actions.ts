@@ -54,6 +54,10 @@ export function signInStep(
   return account.signedIn ? "refused" : "signIn";
 }
 
+// Git may still hold the sign-in that a failed one was meant to replace.
+export const signInDone = ({ signedIn, error }: GithubAccount): boolean =>
+  Boolean(signedIn && !error);
+
 export function signInErrorText(said: string, t: Translate): string {
   if (said.includes("access_denied"))
     return t("chatExtras.git.signInCancelled");
