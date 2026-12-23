@@ -4096,6 +4096,7 @@ from auth.authentication import (
 )
 from state import active_generations, resumable_streams
 from state.resumable_streams import RESUMABLE_STREAM_HEADER
+from state.tool_hooks import set_card_channel as set_tool_hook_card_channel
 
 
 def _request_api_key_token(request: Any) -> Optional[str]:
@@ -35003,6 +35004,7 @@ async def _proxy_to_external_provider(
     )
     codex_studio_tool_loop = studio_tool_loop and provider_type == "openai_codex"
     _ui_events = _ui_stream_events_enabled(request)
+    set_tool_hook_card_channel(bool(_ui_events) and bool(getattr(payload, "stream", False)))
     _recall_only_loop = (
         not studio_tool_loop
         and not tools_only_there
@@ -38485,6 +38487,7 @@ async def produce_openai_chat_completions(
         raise HTTPException(status_code = 403, detail = "An image generator requires local owner chat.")
     request_image_model.set(payload.image_generator)
     _ui_events = _ui_stream_events_enabled(request)
+    set_tool_hook_card_channel(bool(_ui_events) and bool(getattr(payload, "stream", False)))
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()
 

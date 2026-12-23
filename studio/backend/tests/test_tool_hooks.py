@@ -249,6 +249,21 @@ def _run_loop(
     return events, ran, waited
 
 
+def test_a_stream_that_shows_cards_keeps_an_ask_rule_an_ask_under_full_access(rules, owner):
+    import contextvars
+
+    rules([dict(PUSH_UPSTREAM)])
+    push = {"command": "git push unslothai"}
+
+    def with_cards():
+        hooks.set_card_channel(True)
+        return hooks.denial("terminal", push, confirm_tool_calls = False)
+
+    # Full access sends confirm_tool_calls=false; the UI stream can still answer the card.
+    assert contextvars.copy_context().run(with_cards) is None
+    assert hooks.denial("terminal", push, confirm_tool_calls = False) is not None
+
+
 class TestToolLoop:
     def test_full_access_still_shows_the_card_for_an_ask_rule(self, rules, owner, monkeypatch):
         rules([dict(PUSH_UPSTREAM)])

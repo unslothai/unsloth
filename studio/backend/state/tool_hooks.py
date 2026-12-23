@@ -9,6 +9,7 @@ the approval prompt, never the OS sandbox, and only in the owner's own chats.
 
 from __future__ import annotations
 
+import contextvars
 import fnmatch
 import re
 import threading
@@ -54,6 +55,15 @@ class _Rule:
 
 _lock = threading.Lock()
 _cache: Optional[tuple[_Rule, ...]] = None
+# Whether this request's stream can show an approval card; Full access sends confirm_tool_calls=false.
+_card_channel: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "tool_hooks_card_channel", default = False
+)
+
+
+def set_card_channel(available: bool) -> None:
+    """Called by the chat routes once they know whether the client renders approval cards."""
+    _card_channel.set(bool(available))
 
 
 def _text(
@@ -304,7 +314,7 @@ def denial(
         return None
     if verdict.action == "deny":
         return DENIED_MESSAGE.format(name = verdict.rule_name)
-    if verdict.action == "ask" and not confirm_tool_calls:
+    if verdict.action == "ask" and not (confirm_tool_calls or _card_channel.get()):
         return UNANSWERABLE_MESSAGE.format(name = verdict.rule_name)
     return None
 
