@@ -12,6 +12,8 @@ from contextvars import ContextVar
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
+QWENCLOUD_TOKEN_PLAN_BASE_URL = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
+
 PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
     "github_copilot": {
         "display_name": "GitHub Copilot subscription",
@@ -430,7 +432,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "studio_tools": True,
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
-        "notes": "QwenCloud pay-as-you-go API key (sk-ws-) from https://home.qwencloud.com/api-keys",
+        "notes": "QwenCloud pay-as-you-go (sk-ws-) or Token Plan (sk-sp-) API key.",
         "model_id_denylist": re.compile(
             r"(?:^|-)(?:realtime|livetranslate|tts|asr|s2s|embedding|rerank|ocr)\b"
             r"|^(?:qwen-audio|qwen-image|wan\d|z-image|cosyvoice|happyhorse|happyoyster|"
@@ -672,7 +674,21 @@ def provider_probes_with_chat(provider_type: str, base_url: str | None = None) -
     info = PROVIDER_REGISTRY.get(provider_type) or {}
     if info.get("probe_with_chat"):
         return True
+    if provider_type == "qwencloud":
+        return base_url == QWENCLOUD_TOKEN_PLAN_BASE_URL
     return provider_type == "gemini" and is_vertex_host(urlsplit(base_url or "").hostname)
+
+
+def provider_base_url_for_key(provider_type: str, base_url: str, api_key: str) -> str:
+    """Select QwenCloud's billing endpoint for the registry default; keep explicit overrides."""
+    if (
+        provider_type == "qwencloud"
+        and api_key
+        and api_key.startswith("sk-sp-")
+        and base_url.strip().rstrip("/") == PROVIDER_REGISTRY["qwencloud"]["base_url"]
+    ):
+        return QWENCLOUD_TOKEN_PLAN_BASE_URL
+    return base_url
 
 
 def get_base_url(provider_type: str) -> str | None:
@@ -857,7 +873,7 @@ _REGISTRY_HOSTNAMES = frozenset(
         if info.get("base_url")
     )
     if host
-)
+) | {urlsplit(QWENCLOUD_TOKEN_PLAN_BASE_URL).hostname}
 
 
 def _public_registry_hostname(host: str) -> bool:

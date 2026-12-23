@@ -581,8 +581,8 @@ const CLOUD_PRESET_DEFAULT_BASE_URLS: Record<string, string> = {
   vertex: "https://aiplatform.googleapis.com/v1/publishers/google",
 };
 const CLOUD_PRESET_PROVIDER_TYPES = new Set(["azure", "bedrock", "vertex"]);
-// Mirrors the backend's provider_probes_with_chat: nothing to list, so a check sends one short chat.
-const CHAT_PROBED_PROVIDER_TYPES = new Set(["azure", "bedrock", "vertex", "perplexity"]);
+// Mirrors providers whose connection check can use a short chat instead of a model listing.
+const CHAT_PROBED_PROVIDER_TYPES = new Set(["azure", "bedrock", "vertex", "perplexity", "qwencloud"]);
 
 /** A cloud platform using the custom-server form: its key is required, not optional. */
 export function isCloudPresetProviderType(providerType: string | null | undefined): boolean {
@@ -695,7 +695,11 @@ export function allowsManualModelIdsWithCatalog(
   providerType: string | null | undefined,
 ): boolean {
   if (!providerType) return false;
-  if (providerType === "openrouter" || DECISION_PROVIDER_TYPES.has(providerType)) return true;
+  if (
+    providerType === "openrouter" ||
+    providerType === "qwencloud" ||
+    DECISION_PROVIDER_TYPES.has(providerType)
+  ) return true;
   return supportsRemoteModelCatalog(providerType);
 }
 
