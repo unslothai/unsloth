@@ -63554,9 +63554,18 @@ class LlamaCppBackend:
             and self._effective_context_length
         )
 
-    def _carry_on(self, payload, thought, written, usage, cancel_event) -> tuple[str, int]:
+    def _carry_on(
+        self,
+        payload,
+        thought,
+        written,
+        usage,
+        cancel_event,
+        left: Optional[int] = None,
+    ) -> tuple[str, int]:
         """What stands for a thought the window cut in the next prompt: the model's own notes of it,
-        for which it is asked here, and its last part. With the tokens the notes took."""
+        for which it is asked here, and its last part. With the tokens the notes took, at most half
+        of what is ``left`` of the caller's cap."""
         from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
         from core.inference.cut_thought import CutThought
 
@@ -63571,6 +63580,8 @@ class LlamaCppBackend:
             self._effective_context_length,
         )
         asked = cut.ask_for_notes(payload, before, shown = bool(self._thought_close()))
+        if left is not None:
+            asked["max_tokens"] = max(1, min(asked["max_tokens"], left // 2))
         asked["messages"][-1:] = neutralize_control_markup_in_messages(
             asked["messages"][-1:], None, self.markup_profile
         )
@@ -63688,7 +63699,7 @@ class LlamaCppBackend:
             else:
                 begun = "" if cuts[0] else thought
                 text, notes = self._carry_on(
-                    last[0], begun + written, len(written), usage, cancel_event
+                    last[0], begun + written, len(written), usage, cancel_event, left
                 )
                 if _stopped():
                     return None
@@ -63710,7 +63721,16 @@ class LlamaCppBackend:
                 if budget is not None:
                     sent["thinking_budget_tokens"] = budget
             last[0] = sent
-            return _read(sent), notes
+            chunks = _read(sent)
+            try:
+                first = next(chunks, "")
+            except RuntimeError as exc:
+                if _stopped() or _is_gpu_device_lost(exc):
+                    raise
+                # Refused: what is there already is the reply, not an error.
+                logger.warning("A cut reply could not go on: %s", exc)
+                return None
+            return itertools.chain((first,), chunks), notes
 
         return reopen
 
@@ -66257,6 +66277,7 @@ class LlamaCppBackend:
                                     len(reasoning_accum),
                                     {**_fu_l, "completion_tokens": _spent_l},
                                     cancel_event,
+                                    _loop_budget_left(_spent_l),
                                 )
                                 if cancel_event is not None and cancel_event.is_set():
                                     return
@@ -68958,6 +68979,7 @@ class LlamaCppBackend:
                                 len(_written),
                                 {**_fu_o, "completion_tokens": _spent_o},
                                 cancel_event,
+                                _remaining_output_budget(),
                             )
                             if cancel_event is not None and cancel_event.is_set():
                                 return

@@ -416,6 +416,30 @@ def test_without_tools_the_callers_output_limit_still_ends_it(monkeypatch, cap, 
     assert caps == [cap, cap - 2500 - 9][: len(caps)]
 
 
+@pytest.mark.parametrize("path", ["loop", "final", "plain"])
+def test_the_notes_leave_half_of_what_the_callers_limit_has_left(monkeypatch, tmp_path, path):
+    streams, cap = [*_cut("one", 220, 2500), _ANSWER], {"max_tokens": 2600}
+    if path == "plain":
+        payloads = _plain(monkeypatch, streams, **cap)[0]
+    else:
+        run = _run if path == "loop" else _final_pass
+        payloads = run(monkeypatch, tmp_path, streams, **cap)[0]
+    assert [payload["max_tokens"] for payload in payloads] == [2600, 50, 100 - 9]
+
+
+@pytest.mark.parametrize("cut", ["thought", "answer"])
+def test_without_tools_a_refused_request_leaves_the_reply_as_it_was(monkeypatch, cut):
+    class Refused:
+        def __iter__(self):
+            raise RuntimeError("llama-server returned 400: exceed_context_size_error")
+
+    text, told = _told("p0")
+    begun = _cut("one") if cut == "thought" else [told]
+    shown = _thought("one", 220) if cut == "thought" else text
+    _, texts, meta = _plain(monkeypatch, [*begun, Refused()])
+    assert shown in texts[-1] and meta["finish_reason"] == "length"
+
+
 def test_the_thought_the_user_continues_is_part_of_it(monkeypatch):
     begun = _thought("begun", 60)
     messages = [dict(_QUESTION), {"role": "assistant", "content": "", "reasoning_content": begun}]
