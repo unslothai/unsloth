@@ -6036,6 +6036,12 @@ def _private_last_start(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse = True)
+def _private_opencode_rules(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising = False)
+
+
+@pytest.fixture(autouse = True)
 def _reset_auto_served():
     # Never leave a fake server in the module slot: the atexit backstop would signal it.
     yield
@@ -8357,7 +8363,7 @@ def test_a_failed_connection_listing_does_not_load_the_name(fake_studio, status)
         start.start_app, ["opencode", "--no-launch", "--model", "gemini-2.5-flash"]
     )
     assert result.exit_code == 1
-    assert "Couldn't list Connections" in result.output
+    assert "Couldn't list model providers" in result.output
     assert _loads(fake_studio) == []
 
 
@@ -11391,12 +11397,7 @@ def test_yolo_opencode_native_auto_clears_prior_config_fallback(fake_studio, tmp
     assert _launch_command(native.output) == ["opencode", "run", "hello", "--auto"]
     assert "permission" not in _opencode_inline_config(native.output)
     config = json.loads((tmp_path / "agents" / "opencode" / "opencode.json").read_text())
-    assert config["permission"] == {
-        "edit": "ask",
-        "bash": "ask",
-        "webfetch": "ask",
-        "external_directory": {"*": "ask"},
-    }
+    assert "permission" not in config
 
 
 @pytest.mark.parametrize(
@@ -11494,11 +11495,287 @@ def test_yolo_opencode_no_auto_command_uses_config_fallback(fake_studio, passthr
     }
 
 
-def test_no_yolo_opencode_has_no_permission_block(fake_studio, tmp_path):
-    result = CliRunner().invoke(start.start_app, ["opencode", "--no-launch"])
-    assert result.exit_code == 0, result.output
-    config = json.loads((tmp_path / "agents" / "opencode" / "opencode.json").read_text())
-    assert "permission" not in config
+OPENCODE_ASKS = {"edit*": "ask", "bash*": "ask", "webfetch*": "ask"}
+OPENCODE_V2_ASKS = {
+    "edit": "ask",
+    "bash": "ask",
+    "webfetch": "ask",
+    "external_directory": "ask",
+}
+
+
+@pytest.mark.parametrize("args", [[], ["--as-subagent"], ["run", "hello"]])
+@pytest.mark.parametrize("v2", [False, True])
+def test_no_yolo_opencode_asks_before_tools(fake_studio, tmp_path, monkeypatch, args, v2):
+    monkeypatch.setattr(start, "_opencode_command", lambda: ("opencode", v2))
+    argv = ["opencode", "--no-launch", *args]
+    name = "opencode-subagent" if "--as-subagent" in args else "opencode"
+    path = tmp_path / "agents" / name / "opencode.json"
+    written = []
+    for _ in range(2):
+        result = CliRunner().invoke(start.start_app, argv)
+        assert result.exit_code == 0, result.output
+        assert "permission" not in _opencode_inline_config(result.output)
+        written.append(path.read_text())
+    config = json.loads(written[0])
+    assert config["permission"] == (OPENCODE_V2_ASKS if v2 else OPENCODE_ASKS)
+    edit = "edit" if v2 else "edit*"
+    assert config["agent"]["plan"]["permission"][edit]["*"] == "deny"
+    assert config["agent"]["explore"] == {"permission": {edit: {"**": "deny", "*": "deny"}}}
+    assert written[0] == written[1]
+
+
+def _opencode_plain_config(path, v2):
+    start.write_opencode_config(BASE, "sk-unsloth-abc", MODEL, path, v2 = v2)
+    return json.loads(path.read_text())
+
+
+@pytest.mark.parametrize("v2", [False, True])
+@pytest.mark.parametrize(
+    ("rules", "ruled"),
+    [
+        ('{"permission": "allow"}', {"edit", "bash", "webfetch", "external_directory"}),
+        ('{"permission": {"*": "deny"}}', {"edit", "bash", "webfetch", "external_directory"}),
+        ('{"permission": {"bash": "allow"}}', {"bash"}),
+        ('{"permission": {"bash": {"git *": "allow", "rm *": "deny"}}}', {"bash"}),
+        ('{"permission": {"ba*": "deny", "web?etch": "allow"}}', {"bash", "webfetch"}),
+        ('{"permission": {"bash": {}, "read": "ask"}}', set()),
+        ('{"tools": {"bash": false, "write": true}}', {"bash", "edit"}),
+        ('{\n// mine\n"permission": {"edit": "allow",},\n}', {"edit"}),
+        ("{ broken", set()),
+    ],
+)
+def test_opencode_keeps_the_users_own_rules(tmp_path, v2, rules, ruled):
+    if v2 and "ba*" in rules:
+        rules = rules.replace("ba*", "sh*")
+    (tmp_path / "xdg" / "opencode").mkdir(parents = True)
+    (tmp_path / "xdg" / "opencode" / "opencode.jsonc").write_text(rules)
+    asked = {
+        tool.rstrip("*")
+        for tool in _opencode_plain_config(tmp_path / "s.json", v2).get("permission", {})
+    }
+    assert asked == set(OPENCODE_V2_ASKS if v2 else ("edit", "bash", "webfetch")) - ruled
+
+
+def test_opencode_v2_keeps_native_rules_from_its_config_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(tmp_path / "oc"))
+    (tmp_path / "oc").mkdir()
+    rules = [{"action": "shell", "resource": "git *", "effect": "allow"}]
+    (tmp_path / "oc" / "opencode.json").write_text(json.dumps({"permissions": rules}))
+    permission = _opencode_plain_config(tmp_path / "s.json", True)["permission"]
+    assert permission == {k: v for k, v in OPENCODE_V2_ASKS.items() if k != "bash"}
+
+
+def test_opencode_drops_its_asks_once_the_user_has_rules_or_yolo(tmp_path):
+    path, user = tmp_path / "s.json", tmp_path / "xdg" / "opencode" / "config.json"
+    assert _opencode_plain_config(path, False)["permission"] == OPENCODE_ASKS
+    user.parent.mkdir(parents = True)
+    user.write_text('{"permission": {"edit": "allow"}}')
+    config = _opencode_plain_config(path, False)
+    assert config["permission"] == {"bash*": "ask", "webfetch*": "ask"}
+    assert "agent" not in config
+    start.write_opencode_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = True, native_auto = True)
+    assert "permission" not in json.loads(path.read_text())
+
+
+@pytest.mark.parametrize("v2", [False, True])
+def test_opencode_project_rules_stay_above_the_asks(tmp_path, monkeypatch, v2):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents = True)
+    (repo / "src").mkdir()
+    monkeypatch.chdir(repo / "src")
+    asks = OPENCODE_V2_ASKS if v2 else OPENCODE_ASKS
+
+    (repo / "opencode.json").write_text('{"permission": {"*": "ask", "bash": "allow"}}')
+    config = _opencode_plain_config(tmp_path / "s.json", v2)
+    assert config["permission"] == asks
+    assert "agent" not in config
+
+    (repo / "opencode.json").write_text('{"tools": {"bash": false}}')
+    config = _opencode_plain_config(tmp_path / "s.json", v2)
+    assert config["permission"] == (asks if v2 else {"edit*": "ask", "webfetch*": "ask"})
+
+
+@pytest.mark.parametrize("v2", [False, True])
+def test_opencode_keeps_the_users_plan_agent(tmp_path, v2):
+    user = tmp_path / "xdg" / "opencode"
+    user.mkdir(parents = True)
+    plan = {"agent": {"plan": {"model": "a/b"}}}
+    (user / "opencode.json").write_text(json.dumps(plan))
+    assert "plan" in _opencode_plain_config(tmp_path / "s.json", v2)["agent"]
+    plan["agent"]["plan"]["permission"] = {"edit": "allow"}
+    (user / "opencode.json").write_text(json.dumps(plan))
+    assert "plan" not in _opencode_plain_config(tmp_path / "s.json", v2)["agent"]
+
+
+@pytest.mark.parametrize("name", ["plan", "explore"])
+@pytest.mark.parametrize(
+    ("v2", "source", "entry", "allowed"),
+    [
+        *(
+            (v2, source, entry, allowed)
+            for v2 in (False, True)
+            for source, entry, allowed in (
+                ("user", {"permission": {"bash": "deny"}}, {}),
+                ("user", {"tools": {"bash": False}}, {}),
+                ("user", {"permission": {"edit": {"docs/*": "allow"}}}, {"docs/*": "allow"}),
+                ("session", {"permission": {"bash": "deny"}}, {}),
+                ("session", {"model": "a/b"}, {}),
+                ("project", {"edit": {"docs/*": "allow"}}, {"docs/*": "allow"}),
+            )
+        ),
+        (True, "native", [{"action": "shell", "resource": "*", "effect": "deny"}], {}),
+        (
+            True,
+            "native",
+            [{"action": "edit", "resource": "docs/*", "effect": "allow"}],
+            {"docs/*": "allow"},
+        ),
+        (True, "file", "description: Mine: careful", {}),
+        (True, "file", "disable: false # default: enabled", {}),
+        (True, "file", "description: Mine: careful\npermission:\n  bash: deny", {}),
+    ],
+)
+def test_opencode_read_only_agents_stay_read_only(
+    tmp_path, monkeypatch, name, v2, source, entry, allowed
+):
+    user, repo, path = tmp_path / "xdg" / "opencode", tmp_path / "repo", tmp_path / "s.json"
+    (user / "agent").mkdir(parents = True)
+    (repo / ".git").mkdir(parents = True)
+    monkeypatch.chdir(repo)
+    if source == "user":
+        (user / "opencode.json").write_text(json.dumps({"agent": {name: entry}}))
+    elif source == "native":
+        (user / "opencode.json").write_text(json.dumps({"agents": {name: {"permissions": entry}}}))
+    elif source == "file":
+        (user / "agent" / f"{name}.md").write_text(f"---\n{entry}\n---\nPlan.\n")
+    elif source == "project":
+        (repo / "opencode.json").write_text(json.dumps({"permission": entry}))
+    else:
+        path.write_text(json.dumps({"agent": {name: entry}}))
+    base = start._OPENCODE_READ_ONLY_AGENTS[name]
+    for _ in range(2):
+        written = _opencode_plain_config(path, v2)["agent"][name]
+        rule = written["permission"].pop("edit" if v2 else "edit*")
+        assert list(rule.items()) == [*base.items(), *allowed.items()]
+    if source == "session":
+        assert written == {"permission": {}, **entry}
+
+    (user / "opencode.json").write_text(json.dumps({"permission": {"edit": "allow"}}))
+    agents = _opencode_plain_config(path, v2).get("agent")
+    assert agents == ({name: entry} if source == "session" else None)
+
+
+@pytest.mark.parametrize("v2", [False, True])
+def test_opencode_saves_a_new_order_of_the_same_rules(tmp_path, capsys, v2):
+    user, path = tmp_path / "xdg" / "opencode", tmp_path / "s.json"
+    user.mkdir(parents = True)
+    rules = {"docs/*": "deny", "docs/private/*": "allow"}
+    for wanted in (rules, dict(reversed(rules.items()))):
+        plan = {"agent": {"plan": {"permission": {"edit": wanted}}}}
+        (user / "opencode.json").write_text(json.dumps(plan))
+        written = _opencode_plain_config(path, v2)["agent"]["plan"]["permission"]
+        assert list(written["edit" if v2 else "edit*"].items())[-2:] == list(wanted.items())
+        assert "Updated" in capsys.readouterr().out
+        _opencode_plain_config(path, v2)
+        assert "Updated" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("v2", [False, True])
+@pytest.mark.parametrize("name", ["plan", "explore"])
+def test_opencode_read_only_agents_keep_a_partial_session_rule(tmp_path, name, v2):
+    path, base = tmp_path / "s.json", start._OPENCODE_READ_ONLY_AGENTS[name]
+    entry = {"permission": {"edit": {"docs/*": "allow"}}}
+    path.write_text(json.dumps({"agent": {name: entry}}))
+    for _ in range(2):
+        rules = _opencode_plain_config(path, v2)["agent"][name]["permission"]
+        assert list(rules) == ["edit", "edit*"]
+        assert rules["edit"] == {"docs/*": "allow"}
+        assert list(rules["edit*"].items()) == [*base.items(), ("docs/*", "allow")]
+
+
+@pytest.mark.parametrize("v2", [False, True])
+@pytest.mark.parametrize("name", ["plan", "explore"])
+def test_opencode_read_only_agents_keep_the_last_place_of_a_repeated_rule(
+    tmp_path, monkeypatch, name, v2
+):
+    user, repo = tmp_path / "xdg" / "opencode", tmp_path / "repo"
+    user.mkdir(parents = True)
+    (repo / ".git").mkdir(parents = True)
+    monkeypatch.chdir(repo)
+    project = {"docs/*": "allow", "docs/private/*": "allow", ".opencode/plans/*.md": "deny"}
+    (repo / "opencode.json").write_text(json.dumps({"permission": {"edit": project}}))
+    mine = {"agent": {name: {"permission": {"edit": {"docs/*": "deny"}}}}}
+    (user / "opencode.json").write_text(json.dumps(mine))
+    for _ in range(2):
+        rules = _opencode_plain_config(tmp_path / "s.json", v2)["agent"][name]["permission"]
+        rule = rules["edit" if v2 else "edit*"]
+        assert list(rules) == ["edit" if v2 else "edit*"]
+        assert list(rule.items())[-3:] == [
+            ("docs/private/*", "allow"),
+            (".opencode/plans/*.md", "deny"),
+            ("docs/*", "deny"),
+        ]
+
+
+@pytest.mark.parametrize("name", ["plan", "explore"])
+@pytest.mark.parametrize(
+    "rules", ["permission:\n  edit: allow", "tools:\n  write: true", "disable: true"]
+)
+def test_opencode_v2_keeps_the_users_agent_file(tmp_path, name, rules):
+    user = tmp_path / "xdg" / "opencode"
+    (user / "agent").mkdir(parents = True)
+    (user / "agent" / f"{name}.md").write_text(f"---\n{rules}\n---\nPlan.\n")
+    assert name not in _opencode_plain_config(tmp_path / "s.json", True)["agent"]
+
+
+@pytest.mark.parametrize("entry", [{"agent": {"disable": True}}, {"agents": {"disabled": True}}])
+def test_opencode_v2_keeps_a_disabled_plan_agent_disabled(tmp_path, entry):
+    user = tmp_path / "xdg" / "opencode"
+    user.mkdir(parents = True)
+    ((key, value),) = entry.items()
+    (user / "opencode.json").write_text(json.dumps({key: {"plan": value}}))
+    assert "plan" not in _opencode_plain_config(tmp_path / "s.json", True)["agent"]
+
+
+@pytest.mark.parametrize("yolo", [False, True])
+@pytest.mark.parametrize("v2", [False, True])
+@pytest.mark.parametrize(
+    "rules",
+    [
+        {"edit*": "deny"},
+        {"webfetch*": {"*": "ask", "https://evil.example/*": "deny"}},
+        {"edit*": "allow"},
+        {"task*": "ask", "external_directory*": "deny"},
+    ],
+)
+def test_opencode_keeps_wildcard_rules_it_did_not_write(tmp_path, rules, v2, yolo):
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"permission": rules}))
+    for _ in range(2):
+        start.write_opencode_config(
+            BASE, "sk-unsloth-abc", MODEL, path, yolo = yolo, native_auto = yolo, v2 = v2
+        )
+        permission = json.loads(path.read_text())["permission"]
+        assert {name: permission.get(name) for name in rules} == rules
+        assert not {name.rstrip("*") for name in rules} & permission.keys()
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ({"bash*": "deny"}, {"bash*": "deny"}),
+        ({"bash": "allow", "bash*": "deny"}, {"bash": "ask", "bash*": "deny"}),
+        ({"bash*": "ask", "ba*": "deny"}, {"bash*": "ask", "ba*": "deny"}),
+        ({"bash": "allow", "ba*": "deny"}, {"bash*": "ask", "ba*": "deny"}),
+    ],
+)
+def test_opencode_ask_stays_below_the_sessions_own_rules(tmp_path, before, after):
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"permission": before}))
+    for _ in range(2):
+        permission = _opencode_plain_config(path, False)["permission"]
+        assert [(k, v) for k, v in permission.items() if k.startswith("ba")] == [*after.items()]
 
 
 def test_no_yolo_opencode_flips_prior_yolo_allow_to_ask(fake_studio, tmp_path):
@@ -11513,12 +11790,7 @@ def test_no_yolo_opencode_flips_prior_yolo_allow_to_ask(fake_studio, tmp_path):
     }
     plain = CliRunner().invoke(start.start_app, ["opencode", "--no-launch"])
     assert plain.exit_code == 0, plain.output
-    assert json.loads(config_path.read_text())["permission"] == {
-        "edit": "ask",
-        "bash": "ask",
-        "webfetch": "ask",
-        "external_directory": {"*": "ask"},
-    }
+    assert json.loads(config_path.read_text())["permission"] == OPENCODE_ASKS
 
 
 def test_yolo_openclaw_writes_exec_policy(fake_studio, tmp_path):
@@ -11684,12 +11956,7 @@ def test_no_launch_rerun_clears_stale_opencode_yolo_permissions(fake_studio, tmp
     plain = CliRunner().invoke(start.start_app, ["opencode", "--no-launch"])
     assert plain.exit_code == 0, plain.output
     config = json.loads(config_path.read_text())
-    assert config["permission"] == {
-        "edit": "ask",
-        "bash": "ask",
-        "webfetch": "ask",
-        "external_directory": {"*": "ask"},
-    }
+    assert config["permission"] == OPENCODE_ASKS
     assert start._OPENCODE_PROVIDER in config["provider"]
 
 
@@ -11722,12 +11989,7 @@ def test_write_opencode_config_yolo_then_plain_unit(tmp_path):
     start.write_opencode_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = True)
     start.write_opencode_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
     config = json.loads(path.read_text())
-    assert config["permission"] == {
-        "edit": "ask",
-        "bash": "ask",
-        "webfetch": "ask",
-        "external_directory": {"*": "ask"},
-    }
+    assert config["permission"] == OPENCODE_ASKS
 
 
 def test_openclaw_non_yolo_keeps_runtime_approvals(tmp_path):
@@ -11804,7 +12066,12 @@ def test_opencode_non_yolo_flips_only_explicit_allow(tmp_path):
     path.write_text(json.dumps({"permission": {"edit": "allow", "bash": "deny", "read": "ask"}}))
     session = start.write_opencode_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
     config = json.loads(path.read_text())
-    assert config["permission"] == {"edit": "ask", "bash": "deny", "read": "ask"}
+    assert config["permission"] == {
+        "edit*": "ask",
+        "bash": "deny",
+        "read": "ask",
+        "webfetch*": "ask",
+    }
     assert session == {}
 
 
@@ -11826,7 +12093,7 @@ def test_opencode_subagent_non_yolo_clears_yolo_task_permission(tmp_path):
         as_subagent = True,
     )
 
-    assert json.loads(path.read_text())["permission"]["task"] == "ask"
+    assert json.loads(path.read_text())["permission"] == OPENCODE_ASKS
 
 
 def test_opencode_non_yolo_leaves_string_permission(tmp_path):
@@ -11841,7 +12108,7 @@ def test_opencode_non_yolo_leaves_catch_all_and_flips_explicit_allow(tmp_path):
     path = tmp_path / "opencode.json"
     path.write_text(json.dumps({"permission": {"*": "allow", "bash": "allow"}}))
     session = start.write_opencode_config(BASE, "sk-unsloth-abc", MODEL, path, yolo = False)
-    assert json.loads(path.read_text())["permission"] == {"*": "allow", "bash": "ask"}
+    assert json.loads(path.read_text())["permission"] == {"*": "allow", "bash*": "ask"}
     assert session == {}
 
 

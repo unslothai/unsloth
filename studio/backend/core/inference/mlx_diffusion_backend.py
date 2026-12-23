@@ -51,7 +51,7 @@ from core.inference.diffusion_families import (
     resolve_local_gguf_child,
     supported_family_names,
 )
-from core.inference import hub_reachability, mlx_diffusion_convert as convert
+from core.inference import hub_reachability, hub_replay, mlx_diffusion_convert as convert
 from core.inference.mlx_diffusion_routing import mlx_capabilities
 from core.inference.diffusion_batched import SEED_MASK
 from loggers import get_logger
@@ -1624,7 +1624,7 @@ class MlxDiffusionBackend:
                 repo_id = repo_id, base_repo = base, fetch_repo = _companion_mirror(base)
             )
             worker = account_thread(
-                target = self._run_load,
+                target = hub_replay.carry(self._run_load),
                 kwargs = dict(
                     repo_id = repo_id,
                     display_repo_id = display_repo_id,

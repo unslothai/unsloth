@@ -8,6 +8,7 @@ separately in auth.db and the credential kind/scope are authenticated so ciphert
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import sqlite3
@@ -111,6 +112,32 @@ def _encrypted_secret(
         _associated_data(credential_kind, scope_id),
     )
     return nonce, ciphertext, datetime.now(timezone.utc).isoformat()
+
+
+_SEALED = "enc:v1:"
+
+
+def is_sealed(value: Optional[str]) -> bool:
+    return isinstance(value, str) and value.startswith(_SEALED)
+
+
+def seal(credential_kind: str, scope_id: str, plaintext: str) -> str:
+    nonce, ciphertext, _ = _encrypted_secret(credential_kind, scope_id, plaintext)
+    return _SEALED + base64.b64encode(nonce + ciphertext).decode("ascii")
+
+
+def unseal(credential_kind: str, scope_id: str, value: str) -> Optional[str]:
+    try:
+        raw = base64.b64decode(value[len(_SEALED) :], validate = True)
+        plaintext = AESGCM(get_or_create_credential_encryption_key()).decrypt(
+            raw[:_NONCE_BYTES], raw[_NONCE_BYTES:], _associated_data(credential_kind, scope_id)
+        )
+        return plaintext.decode("utf-8")
+    except Exception:
+        logger.warning(
+            "Saved credential is unreadable; re-entry is required (kind=%s)", credential_kind
+        )
+        return None
 
 
 def upsert_secret(

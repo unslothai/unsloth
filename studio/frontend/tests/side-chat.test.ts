@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
-import { sideChatHistory } from "../src/features/chat/lib/side-chat.ts";
+import { repoWhileRunning, sideChatFileSessions, sideChatHistory } from "../src/features/chat/lib/side-chat.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -15,11 +15,38 @@ const { useBrowserStore } = await import("../src/features/browser/store.ts");
 const { askInSideChat, sendToMainChat, setMainChat, takeSideChatQuotes } = await import("../src/features/chat/side-chat-return.ts");
 
 test("context is the main chat's text, newest first within its budget, starting on a user turn", () => {
-  const all = ["question 1", "answer 1", "question 2", "answer 2"].map((content, index) => ({ role: index % 2 ? "assistant" : "user", content }));
+  const all = ["question 1", "answer 1", "question 2", "answer 2"].map((text, index) => ({ role: index % 2 ? "assistant" : "user", content: text.padEnd(300, ".") }));
   const messages: unknown[] = all.map(({ role, content }) => ({ role, content: [{ type: "text", text: content }] }));
-  messages.splice(2, 0, { role: "assistant", content: [{ type: "tool-call", toolName: "python", args: {} }] });
+  messages.splice(2, 0, { role: "assistant", content: [{ type: "reasoning", text: "thinking" }] });
   const history = (budget?: number) => sideChatHistory(messages as Parameters<typeof sideChatHistory>[0], budget);
-  assert.deepEqual([history(), history(20), history(8)], [all, all.slice(2), []]);
+  assert.deepEqual([history(), history(700)], [all, all.slice(2)]);
+});
+
+const say = (role: string, text: string, extra = {}) => ({ role, content: [{ type: "text", text }], ...extra });
+
+test("a long message is shortened, and keeps the question before it", () => {
+  for (const [asked, answer] of [[60_000, 10], [30_000, 98_000]]) {
+    const history = sideChatHistory([say("user", `PINE ${"x".repeat(asked)}`), say("assistant", "y".repeat(answer))]);
+    assert.deepEqual(history.map(({ role }) => role), ["user", "assistant"]);
+    assert.match(history[0].content, /^PINE x+\n\[…\]\nx+$/);
+  }
+});
+
+test("a side chat knows attached files and tool results, and which folders tools wrote to", () => {
+  const tool = { type: "tool-call", toolName: "terminal", args: { command: "pytest" }, result: { text: "KeyError", sessionId: "s1" } };
+  const messages = [say("user", "Check", { attachments: [{ name: "plan.md", content: [{ type: "text", text: "Friday" }] }] }), { role: "assistant", content: [tool, tool] }];
+  const ran = "(Used terminal: pytest\nOutput: KeyError)";
+  assert.deepEqual(sideChatHistory(messages).map(({ content }) => content), ["(Attached file plan.md:\nFriday)\n\nCheck", `${ran}\n\n${ran}`]);
+  assert.deepEqual(sideChatFileSessions({ messages: messages.map((message) => ({ message })) }), ["s1"]);
+  assert.match(readSrc("features/chat/components/chat-files-menu.tsx"), /\[sessionKey, running, uploads, sideSessions\]/);
+});
+
+test("a side chat still answering saves its question, and on leaving the answer so far", () => {
+  const user = { message: { id: "u" } };
+  const reply = (type: string, reason?: string) => ({ parentId: "u", message: { id: "a", status: { type, ...(reason ? { reason } : {}) } } });
+  const repo = { headId: "a", messages: [user, reply("running")] };
+  assert.deepEqual(repoWhileRunning(repo), { headId: "u", messages: [user] });
+  assert.deepEqual(repoWhileRunning(repo, true), { headId: "a", messages: [user, reply("incomplete", "cancelled")] });
 });
 
 test("a side chat reads only its own chat, once, and is never saved or published as the chat on screen", () => {
@@ -30,6 +57,7 @@ test("a side chat reads only its own chat, once, and is never saved or published
   assert.ok(snapshot > 0 && snapshot < run.indexOf("await "));
   assert.match(panel, /\.chat === chatRef\.current\s*\? sideChatHistory\(mainThreadMessages\(\)\)\s*: \[\]/);
   assert.match(panel, /detached=\{true\}\s+side=\{side\}\s+syncActiveThreadId=\{false\}\s+listThreads=\{false\}/);
+  assert.match(panel, /if \(tab\) titled = tab\.customTitle;/);
   assert.match(provider, /const incognitoAtInit =\s*detached \|\|/);
   assert.match(provider, /const incognito = this\.alwaysTemporary \|\|/);
 });

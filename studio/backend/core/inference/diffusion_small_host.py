@@ -919,13 +919,20 @@ def _int8_linear_class():
                 return False
             return int8_act_device_ok(x.device)
 
-        def _forward_int8_act(self, x):
+        def _int8_rows(self, x):
             x2 = x.reshape(-1, self.in_features)
             if self.rot_group:
                 x2 = _rotate_rows(x2, self.rot_group)
             xs = torch.linalg.vector_norm(x2, ord = float("inf"), dim = 1, keepdim = True)
             xs = xs.clamp_min_(1e-12).div_(127.0)
-            xq = torch.div(x2, xs).round_().clamp_(-127, 127).to(torch.int8)
+            return torch.div(x2, xs).round_().clamp_(-127, 127).to(torch.int8), xs
+
+        def _forward_int8_act(
+            self,
+            x,
+            rows = None,
+        ):
+            xq, xs = self._int8_rows(x) if rows is None else rows
             acc = torch._int_mm(xq, self.qweight.t())
             y = torch.mul(acc, xs).mul_(self.scale.reshape(1, -1).to(torch.float32))
             if self.bias is not None:
@@ -959,6 +966,29 @@ def _int8_linear_class():
 
 
 _INT8_CLS = None
+
+
+def shared_int8_linears(x: Any, linears: tuple) -> Optional[list]:
+    """``[m(x) for m in linears]``, bit for bit, with ``x`` rotated and quantised once; None when it does not apply."""
+    first = linears[0]
+    if _INT8_CLS is None or any(type(m) is not _INT8_CLS for m in linears) or not first.rot_group:
+        return None
+    if _thread_compiling():
+        return None
+    from .diffusion_int8_gemm import _hooked
+
+    if any(
+        # an offloaded or hooked layer keeps its own forward
+        m.rot_group != first.rot_group
+        or m.qweight.device != x.device
+        or _hooked(m)
+        or not m._int8_act_ok(x)
+        for m in linears
+    ):
+        return None
+    _INT8_ACT_COUNTS["int8_act"] += len(linears)
+    rows = first._int8_rows(x)
+    return [m._forward_int8_act(x, rows) for m in linears]
 
 
 def int8_linear_class():
@@ -1747,12 +1777,13 @@ class _EncoderPrefetcher:
         import torch
         self._side_stream().wait_stream(torch.cuda.current_stream(self.device))
 
-    def end(self) -> None:
+    def end(self, aborted: bool = False) -> None:
+        """``aborted``: the encode raised, so the layers it reached are no order to prefetch by."""
         if not self.active:
             return
         self.active = False
         self._halt()
-        if self.seen:
+        if self.seen and not aborted:
             self.order = list(self.seen)
 
     def onload(self, group: Any) -> None:
@@ -1804,6 +1835,7 @@ def install_encoder_prefetch(
         if torch.device(device).type != "cuda" or not torch.cuda.is_available():
             return 0
         from .diffusion_memory import GROUP_OFFLOAD_PIN_ENV, _offload_groups
+        from .diffusion_offload_prefetch import forward_raised
 
         if _env(GROUP_OFFLOAD_PIN_ENV) in ("0", "off", "false", "no"):
             return 0  # the ring is pinned memory: the user's "pin nothing" override wins
@@ -1835,7 +1867,9 @@ def install_encoder_prefetch(
 
             group.onload_ = disable(onload_) if callable(disable) else onload_
         module.register_forward_pre_hook(lambda *_a, **_k: pf.begin())
-        module.register_forward_hook(lambda *_a, **_k: pf.end(), always_call = True)
+        module.register_forward_hook(
+            lambda _m, _a, out: pf.end(aborted = forward_raised(out)), always_call = True
+        )
         setattr(module, ENCODER_PREFETCH_ATTR, pf)
         if logger is not None:
             logger.info(

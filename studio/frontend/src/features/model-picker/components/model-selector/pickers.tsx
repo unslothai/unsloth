@@ -63,6 +63,7 @@ import {
   TrainIcon,
   TransportConflictDialog,
   DELETABLE_LOCAL_SOURCES,
+  type CachedCopyInfo,
   deleteCachedModel,
   deleteLocalModel,
   invalidateGgufVariantsCache,
@@ -245,7 +246,7 @@ import {
   mediaGgufPickerStatus,
   type PickerFitStatus,
 } from "./media-picker-fit";
-import { AMBER, isOverBudget, VRAM_VERDICT } from "./fit-verdict";
+import { AMBER, fitVerdict, isOverBudget } from "./fit-verdict";
 import { ModelDeleteAction } from "./model-delete-action";
 import { ModelLoadSettingsAction } from "./model-load-settings-action";
 import { ModelRowMenu } from "./model-row-menu";
@@ -920,7 +921,9 @@ function VramBadge({
 }) {
   const t = useT();
   const unifiedLoadBudgetGb = useContext(UnifiedLoadBudget);
-  const fitVerdict = status ? VRAM_VERDICT[status] : null;
+  const statusVerdict = status
+    ? fitVerdict(status, unifiedLoadBudgetGb !== null)
+    : null;
   const verdict =
     status === "marginal" && unifiedLoadBudgetGb !== null
       ? {
@@ -928,11 +931,11 @@ function VramBadge({
           tone: AMBER,
           hint: t("picker.unifiedTightFitHint"),
         }
-      : fitVerdict
+      : statusVerdict
         ? {
-            label: t(fitVerdict.labelKey),
-            tone: fitVerdict.tone,
-            hint: t(fitVerdict.hintKey),
+            label: t(statusVerdict.labelKey),
+            tone: statusVerdict.tone,
+            hint: t(statusVerdict.hintKey),
           }
         : null;
   if (!verdict) return null;
@@ -1222,7 +1225,7 @@ function ConnectedGroupHeading({
               <button
                 type="button"
                 onClick={onConfigure}
-                aria-label={configureLabel ?? "Connection settings"}
+                aria-label={configureLabel ?? "Provider settings"}
                 className={cn(
                   HEADING_ACTION_CLASS,
                   "opacity-0 group-hover/heading:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
@@ -1236,7 +1239,7 @@ function ConnectedGroupHeading({
               </button>
             </TooltipTrigger>
             <TooltipContent side="bottom" className="tooltip-compact">
-              {configureLabel ?? "Connection settings"}
+              {configureLabel ?? "Provider settings"}
             </TooltipContent>
           </Tooltip>
         ) : null}
@@ -1923,13 +1926,15 @@ const DownloadedModelDeviceRow = memo(function DownloadedModelDeviceRow({
             ),
             successMessage: `Deleted ${c.repo_id}`,
             disabled: deleteDisabled,
-            onConfirm: async () => {
+            onConfirm: async (together) => {
               const a = actions.get();
               await deleteCachedModel(
                 c.repo_id,
                 undefined,
                 a.hfToken || undefined,
                 c.cache_path || undefined,
+                false,
+                together,
               );
               // Repo-wide, so quant pins go too.
               actions.get().unpinRepo(c.repo_id);
@@ -1996,7 +2001,7 @@ function renderDeviceGgufExpander({
         onUpdate: (quant, expectedBytes) =>
           actions.get().updateGgufVariant(c.repo_id, quant, expectedBytes),
         updateDisabled,
-        onDelete: async (quant, cachePath) => {
+        onDelete: async (quant, cachePath, together) => {
           const a = actions.get();
           await deleteCachedModel(
             c.repo_id,
@@ -2004,6 +2009,8 @@ function renderDeviceGgufExpander({
             a.hfToken || undefined,
             cachePath ??
               (mediaPageForTask(c.task) ? c.cache_path || undefined : undefined),
+            false,
+            together,
           );
           actions.get().prunePinnedQuantValidation(c.repo_id, quant);
           actions.get().refreshCachedLists();
@@ -2188,7 +2195,7 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
               ),
               successMessage: `Deleted ${onDeviceRepoLabel(c.repo_id)} ${variant.quant}`,
               disabled: deleteDisabled,
-              onConfirm: async () => {
+              onConfirm: async (together) => {
                 const hfToken = actions.get().hfToken;
                 await deleteCachedModel(
                   c.repo_id,
@@ -2198,6 +2205,8 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
                     variant.cache_path ??
                     (mediaPageForTask(c.task) ? c.cache_path : undefined) ??
                     undefined,
+                  false,
+                  together,
                 );
                 if (isChatGgufTask(c.task)) {
                   await reconcileGgufPinsAfterDelete(c.repo_id, hfToken || undefined);
@@ -2316,13 +2325,15 @@ const DownloadedGgufDeviceRow = memo(function DownloadedGgufDeviceRow({
                 ),
                 successMessage: `Deleted ${onDeviceRepoLabel(c.repo_id)}`,
                 disabled: deleteDisabled,
-                onConfirm: async () => {
+                onConfirm: async (together) => {
                   const hfToken = actions.get().hfToken;
                   await deleteCachedModel(
                     c.repo_id,
                     undefined,
                     hfToken || undefined,
                     c.cache_path || undefined,
+                    false,
+                    together,
                   );
                   if (isChatGgufTask(c.task)) {
                     // Another remembered folder may still hold a pinned quant.
@@ -2776,7 +2787,11 @@ function GgufVariantExpander({
     renderUpdateDescription?: (quant: string) => ReactNode;
     getUpdateSuccessMessage?: (quant: string) => string;
     updateDisabled?: boolean;
-    onDelete?: (quant: string, cachePath?: string | null) => Promise<void> | void;
+    onDelete?: (
+      quant: string,
+      cachePath?: string | null,
+      together?: CachedCopyInfo[],
+    ) => Promise<void> | void;
     deleteTitle?: string;
     renderDeleteDescription?: (quant: string) => ReactNode;
     getDeleteSuccessMessage?: (quant: string) => string;
@@ -3016,6 +3031,7 @@ function GgufVariantExpander({
         cardGb,
         hostQuantLadder,
         repoId,
+        tablesStream: !diffusionLoad && unifiedLoadBudgetGb !== null,
       }),
     [
       variantGroups,
@@ -3026,6 +3042,8 @@ function GgufVariantExpander({
       cardGb,
       hostQuantLadder,
       repoId,
+      diffusionLoad,
+      unifiedLoadBudgetGb,
     ],
   );
   // Keyed by presentation group while footprints bucket by dependency_key, so ask via the variant.
@@ -3468,8 +3486,8 @@ function GgufVariantExpander({
                           getDeleteVariantSuccessMessage?.(v.quant) ??
                           `Deleted ${repoId} ${v.quant}`,
                         disabled: deleteDisabled,
-                        onConfirm: async () => {
-                          await onDeleteVariant(v.quant, v.cache_ref ?? v.cache_path);
+                        onConfirm: async (together) => {
+                          await onDeleteVariant(v.quant, v.cache_ref ?? v.cache_path, together);
                           if (isChatGgufTask(pipelineTag)) {
                             await reconcileGgufPinsAfterDelete(repoId, hfToken);
                           } else if (pinnedKeys.includes(pinKey(repoId, v.quant))) {
@@ -3733,7 +3751,7 @@ const FORMAT_FILTER_OPTIONS: HubOption<FormatFilter>[] = (
 type ConnectedSortKey = "provider" | "name" | "recent";
 
 const CONNECTED_SORT_OPTIONS: HubOption<ConnectedSortKey>[] = [
-  { value: "provider", label: "Connection" },
+  { value: "provider", label: "Provider" },
   { value: "name", label: "Name" },
   { value: "recent", label: "Recent" },
 ];
@@ -7390,12 +7408,14 @@ export function HubModelPicker({
             systemRamGb={expanderRamGb || undefined}
             budgetKnown={expanderBudgetGpu.budgetKnown}
             variantActions={{
-              onDelete: async (variantQuant, cachePath) => {
+              onDelete: async (variantQuant, cachePath, together) => {
                 await deleteCachedModel(
                   entry.id,
                   variantQuant,
                   hfToken || undefined,
                   cachePath ?? undefined,
+                  false,
+                  together,
                 );
                 prunePinnedQuantValidation(entry.id, variantQuant);
                 refreshCachedLists();
@@ -7640,12 +7660,14 @@ export function HubModelPicker({
               ),
               successMessage: `Deleted ${entry.repoId} ${entry.quant}`,
               disabled: deleteDisabled,
-              onConfirm: async () => {
+              onConfirm: async (together) => {
                 await deleteCachedModel(
                   entry.repoId,
                   entry.quant,
                   hfToken || undefined,
                   pinnedCopyPath ?? undefined,
+                  false,
+                  together,
                 );
                 refreshCachedLists();
                 if (isChatGgufTask(diffusionTaskById.get(entry.repoId.toLowerCase()))) {
@@ -8141,7 +8163,7 @@ export function HubModelPicker({
               connectedMatches.length === 0 ? (
                 <div className="px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
                   {externalModels.length === 0
-                    ? "No models from your connections. Set up in Settings then Connections."
+                    ? "No models from your providers. Set up in Settings then Model providers."
                     : "No models match your search."}
                 </div>
               ) : (
@@ -8195,7 +8217,7 @@ export function HubModelPicker({
                                 ? () => onConfigureConnection(group.providerId)
                                 : undefined
                             }
-                            configureLabel={`${group.providerName} connection settings`}
+                            configureLabel={`${group.providerName} provider settings`}
                           />
                         ) : null}
                         {collapsed
@@ -8887,12 +8909,14 @@ export function HubModelPicker({
                                 systemRamGb={expanderRamGb || undefined}
                                 budgetKnown={expanderBudgetGpu.budgetKnown}
                                 variantActions={{
-                                  onDelete: async (quant, cachePath) => {
+                                  onDelete: async (quant, cachePath, together) => {
                                     await deleteCachedModel(
                                       id,
                                       quant,
                                       hfToken || undefined,
                                       cachePath ?? undefined,
+                                      false,
+                                      together,
                                     );
                                     prunePinnedQuantValidation(id, quant);
                                     refreshCachedLists();
@@ -9023,12 +9047,14 @@ export function HubModelPicker({
                               systemRamGb={expanderRamGb || undefined}
                               budgetKnown={expanderBudgetGpu.budgetKnown}
                               variantActions={{
-                                onDelete: async (quant, cachePath) => {
+                                onDelete: async (quant, cachePath, together) => {
                                   await deleteCachedModel(
                                     id,
                                     quant,
                                     hfToken || undefined,
                                     cachePath ?? undefined,
+                                    false,
+                                    together,
                                   );
                                   prunePinnedQuantValidation(id, quant);
                                   refreshCachedLists();
@@ -9166,12 +9192,14 @@ export function HubModelPicker({
                                 systemRamGb={expanderRamGb || undefined}
                                 budgetKnown={expanderBudgetGpu.budgetKnown}
                                 variantActions={{
-                                  onDelete: async (quant, cachePath) => {
+                                  onDelete: async (quant, cachePath, together) => {
                                     await deleteCachedModel(
                                       id,
                                       quant,
                                       hfToken || undefined,
                                       cachePath ?? undefined,
+                                      false,
+                                      together,
                                     );
                                     prunePinnedQuantValidation(id, quant);
                                     refreshCachedLists();

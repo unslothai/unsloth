@@ -29,7 +29,7 @@ def test_the_route_reader_is_torch_free_and_keyed_by_lowercased_repo(monkeypatch
     for name in ("torch", "diffusers", "torchao"):
         monkeypatch.setitem(sys.modules, name, None)
     monkeypatch.delenv("UNSLOTH_H3_DIFFUSERS_WIDE_TIERS", raising = False)
-    namespace: dict = {}
+    namespace: dict = {"_nvidia_backend": lambda: True}
     exec(_src("_diffusers_offload_tiers"), namespace)  # noqa: S102 -- the real body
     tiers = namespace["_diffusers_offload_tiers"]()
     assert list(tiers) == ["minimaxai/minimax-h3"]
@@ -47,7 +47,7 @@ def test_the_kill_switch_withdraws_every_extra_tier(monkeypatch, flag):
     from core.inference.video_minimax_h3 import h3_diffusers_fit_tiers
 
     assert h3_diffusers_fit_tiers() == []
-    namespace: dict = {}
+    namespace: dict = {"_nvidia_backend": lambda: True}
     exec(_src("_diffusers_offload_tiers"), namespace)  # noqa: S102
     assert namespace["_diffusers_offload_tiers"]() == {}
 

@@ -42,6 +42,7 @@ VRAM_GB = (6, 8, 10, 12, 16, 24, 32)
 RAM_GB = (16, 32, 64)
 
 CUDA_CARDS = {
+    4: ("NVIDIA GeForce GTX 970", "5.2"),
     6: ("NVIDIA GeForce RTX 2060", "7.5"),
     8: ("NVIDIA GeForce RTX 3070", "8.6"),
     10: ("NVIDIA GeForce RTX 3080", "8.6"),
@@ -85,6 +86,8 @@ GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win", "vulkan-linux", "c
 # "i22854" is the #22854 reporter's Model settings, which exposed the MTP rollback assert.
 PROFILES = {
     "auto": {},
+    "cpu_build_4g": {"total_mib": 4096, "free_mib": 2886, "avail_mib": 4096},
+    "cpu_build_64g": {"total_mib": 4096, "free_mib": 2886},
     # #24637: the Windows ROCm MTP reserve under a capped expert cache, switched off.
     "rocm_win_reserve_off": {"env": {"UNSLOTH_WINDOWS_ROCM_CACHE_MTP_RESERVE": "0"}},
     # Inkling-2-Mini 8 GB: direct I/O off at ~21 GiB free; kill switch, user value, 18 GiB keep it.
@@ -132,6 +135,34 @@ PROFILES = {
         "avail_mib": 22600,
     },
     "c112k_kvr": {"ctx": 114688, "help_extra": "kv_resident"},
+    # An 80K context on one slot, on a build that reads LLAMA_SERVER_CACHE_HYBRID_KEEP and on one that does not.
+    "c80k": {"ctx": 81920, "n_parallel": 1, "hybrid_keep_lib": True},
+    "c80k_old": {"ctx": 81920, "n_parallel": 1},
+    "c80k_off": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "env": {"UNSLOTH_SERVER_CACHE_HYBRID_KEEP": "off"},
+    },
+    "c80k_user_cache": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "extra_args": ["--cache-ram", "900"],
+    },
+    "c80k_user_ckpt": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "extra_args": ["--ctx-checkpoints", "26"],
+    },
+    "c80k_np2": {"ctx": 81920, "n_parallel": 2, "hybrid_keep_lib": True},
+    "c80k_user_np2": {
+        "ctx": 81920,
+        "n_parallel": 1,
+        "hybrid_keep_lib": True,
+        "extra_args": ["--parallel", "2"],
+    },
     "txt16_kvr": {
         "cpus": 16,
         "phys": 16,
@@ -150,6 +181,7 @@ PROFILES = {
         "env": {"UNSLOTH_QWEN4_PLAIN_WINDOW": "0"},
     },
     "lmr": {"lm_reserve_lib": True},
+    "fn_groups_off": {"lm_reserve_lib": True, "env": {"UNSLOTH_FLASHNEXT_PROMPT_GROUPS": "0"}},
     # r14.2 parks without the resident-window pins; r15 adds --kv-resident-seqs and the libllama pins.
     "kvpre_r142": {"preempt_lib": True},
     "kvpre_r142_on": {"preempt_lib": True, "env": {"UNSLOTH_LLAMA_SERVER_PREEMPT": "1"}},
@@ -257,6 +289,10 @@ PROFILES = {
         "bigub_lib": True,
         "env": {"UNSLOTH_QWEN4_QSA_COMPACT": "off", "UNSLOTH_INKLING_CAUSAL_SEQS": "off"},
     },
+    # Text-only Inkling 2 on a build with r15's banded kernels (quantized K/V, no KQ mask for one slot, experts in the
+    # compute buffer between prompts), and on r14.2, which leaves that buffer empty.
+    "ink_r15": {"ink_banded_lib": "r15", "disable_vision": True},
+    "ink_r142": {"ink_banded_lib": "r142", "disable_vision": True},
     "rows_txt16_f11931": {
         "cpus": 16,
         "phys": 16,
@@ -617,10 +653,15 @@ def cells(full = None):
     ):
         add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, profile)
     add("cuda-linux", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "pin_oi_lib")
+    # Qwen4 on a 12 GB card gets 128K once llama.cpp carries the KV growth fix.
+    for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
+        for model in ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
+            add("cuda-linux", model, 12, 4, 64, profile)
     add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_nomark", "pin_oi_lib_off"):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, profile)
-    add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, "pin_oi_lib_nomark")
+    for profile in ("pin_oi_lib_nomark", "pin_oi_lib_no_keep"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
         add(group, "muse_glimmer_q4kxl", 32, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib_mmqm_off", "pin_oi_lib_nospec"):
@@ -720,6 +761,9 @@ def cells(full = None):
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_pin_oi")
     for group in ("rocm-win", "vulkan-linux", "cuda-linux"):
         add(group, "gemma4_26b_a4b_q4kxl", 16, 4, 64, "hip_auto_lib")
+    for profile in ("lmr", "fn_groups_off"):
+        add("cuda-linux", "qwen38_flash_next_q4kxl", 32, 4, 256, profile)
+    add("cuda-linux", "qwen38_flash_next_q4kxl", 24, 4, 256, "lmr")
     ink_ds = "inkling2_mini_q4kxl_dspark"
     for ram in (32, 64):
         add("rocm-linux", ink_ds, 24, 4, ram)
@@ -729,6 +773,10 @@ def cells(full = None):
         add(group, ink_ds, 24, 4, 32)
     for group in ("rocm-linux", "cuda-linux"):
         add(group, ink_ds, 24, 4, 32, "mainline_off")
+    # A build with the Inkling slot keys must not trade serving slots for a little more context.
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (24, 32):
+            add(group, ink_ds, vram, 4, 32, "bigub_rows")
     # Muse Glimmer 1.5 (dense iSWA + mmproj) and NemoChonk (hybrid MoE, MTP sidecar) over the card sizes.
     for model in ("muse_glimmer_q4kxl", "nemochonk_95b_a7b_q4kxl"):
         for group in ("cuda-linux", "cuda-win"):
@@ -792,6 +840,11 @@ def cells(full = None):
     for group in ("cuda-linux", "cuda-win", "rocm-linux"):
         for profile in ("ink_once", "ink_once_off", "ink_once_user", "ink_once_18g"):
             add(group, "inkling2_mini_q4kxl", 8, 4, 24, profile)
+    # One-slot Inkling 2 without a KQ mask: 2,048-token prompt steps on 8 GB, as an older build keeps them on 512.
+    for vram in (8, 10, 12):
+        add("cuda-linux", "inkling2_mini_q4kxl", vram, 4, 64, "ink_r15")
+    add("cuda-win", "inkling2_mini_q4kxl", 8, 4, 64, "ink_r15")
+    add("cuda-linux", "inkling2_mini_q4kxl", 8, 4, 64, "ink_r142")
     # Row 172: a 32K text-only Qwen4-35B-A3B on a 24 GB card, at 27.5 GiB and 22.6 GiB available.
     for group in ("cuda-linux", "cuda-win"):
         for profile in ("c32k_txt", "c32k_txt_off", "c32k_txt_c2", "c32k_txt_off_c2"):
@@ -832,6 +885,12 @@ def cells(full = None):
         add("rocm-linux", model, 16, 4, 64, "pin_oi_lib_torch_igpu")
     for profile in ("r9700x_hip", "r9700x_hip_igpu", "r9700x_hip_mask"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 12, 4, 32, profile)
+    for group in ("cuda-linux-cpubuild", "cuda-win-static"):
+        for model in ("gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
+            add(group, model, 4, 3, 16, "cpu_build_4g")
+            add(group, model, 4, 3, 64, "cpu_build_64g")
+    for model in ("gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
+        add("cpu-linux", model, 0, 0, 16, "cpu_build_4g")
     for group, model, vram, profile in two_card_cells():
         add(group, model, vram, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
@@ -1022,7 +1081,12 @@ _LIBS = {
 _LIST_KIND = {"cuda": "CUDA", "rocm": "ROCm", "vulkan": "Vulkan", "cpu": ""}
 
 
-def make_tools(dest, vendor):
+def make_tools(
+    dest,
+    vendor,
+    build = "",
+):
+    libs = "cpu" if build else vendor
     bindir, smidir = os.path.join(dest, "bin"), os.path.join(dest, "smi")
     os.makedirs(bindir, exist_ok = True)
     os.makedirs(smidir, exist_ok = True)
@@ -1030,14 +1094,20 @@ def make_tools(dest, vendor):
         help_text = f.read()
     with open(os.path.join(bindir, "help.txt"), "w", encoding = "utf-8") as f:
         f.write(help_text)
-    for lib, raw in {**_LIBS["base"], **_LIBS[vendor]}.items():
-        with open(os.path.join(bindir, lib), "wb") as f:
+    for lib, raw in {**_LIBS["base"], **_LIBS[libs]}.items():
+        if build == "static" and "ggml" in lib:
+            continue
+        path = os.path.join(bindir, lib)
+        # A link left by an earlier run with LAUNCH_PLAN_REAL_LIBS: writing through it would overwrite the release's file.
+        if os.path.islink(path):
+            os.remove(path)
+        with open(path, "wb") as f:
             f.write(raw)
     server = os.path.join(bindir, "llama-server")
     fake = _FAKE_SERVER.format(
         python = sys.executable,
         build = load_manifest().get("build", "13146"),
-        kind = _LIST_KIND[vendor],
+        kind = _LIST_KIND[libs],
     )
     real = os.environ.get("LAUNCH_PLAN_REAL_LIBS")
     if real:
@@ -1144,8 +1214,8 @@ def _set_home(home):
 
 
 def _set_tools(group, workdir):
-    vendor = group.split("-")[0]
-    server, smidir = make_tools(os.path.join(workdir, "tools"), vendor)
+    vendor, _os, *build = group.split("-")
+    server, smidir = make_tools(os.path.join(workdir, "tools"), vendor, *build)
     global _TOOL_ROOT
     _TOOL_ROOT = os.path.realpath(os.path.join(workdir, "tools"))
     shutil.rmtree(os.path.join(_TOOL_ROOT, "outputs"), ignore_errors = True)  # a reused --root
@@ -1184,7 +1254,7 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     studio = _import_studio(os.path.join(workdir, "home", "hf"))
     _log_to(workdir)
     _prime_headers(studio, models_dir, load_manifest()["files"] if group_cells else ())
-    if group.endswith("-win"):
+    if group.split("-")[1] == "win":
         sys.platform = "win32"
     _warm(group_cells, models_dir, workdir, studio)
     return _run_cells(group_cells, models_dir, workdir, jobs, studio)
@@ -1493,7 +1563,7 @@ def _serve_run(run, base_home, models_dir, jobs, tokens, studio):
         _move_home(base_home, os.path.join(workdir, "home"))
         _set_tools(run["group"], workdir)
         _log_to(workdir)
-        if run["group"].endswith("-win"):
+        if run["group"].split("-")[1] == "win":
             sys.platform = "win32"
         _warm(todo, models_dir, workdir, studio)
         queue, fill = os.pipe()
@@ -1829,6 +1899,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     OL.layout_from_gguf = _layout_memo(OL.layout_from_gguf)
     L._linux_math_core_count = lambda *x, **k: phys
+    # The cells are x86 PCs without AMX, whatever machine plans them.
+    L._cpu_repack_types = lambda env = None: L._REPACK_TYPES_X86
     CQ._cgroup_cpu_limit = lambda *x, **k: None
     if hasattr(B, "_get_gpu_memory_nvml"):
         B._get_gpu_memory_nvml = staticmethod(lambda *x, **k: [])
@@ -1940,6 +2012,24 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
         L._llama_lib_has_multi_seq_dense = lambda *a, **k: True
         L._llama_lib_has_banded_pos = lambda *a, **k: True
+    if prof.get("lib_names"):
+        _names_reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: name in prof["lib_names"] or _names_reads(
+            d, g, name, *a, **k
+        )
+    if prof.get("ink_banded_lib"):
+        _ink_reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: (
+            name == "LLAMA_INKLING_BANDED_CAUSAL" or _ink_reads(d, g, name, *a, **k)
+        )
+        for _probe in (
+            "_gpu_lib_has_banded_quant_kv",
+            "_llama_lib_has_multi_seq_dense",
+            "_llama_lib_has_banded_pos",
+        ):
+            setattr(L, _probe, lambda *a, **k: True)
+        L._moe_cache_borrows_compute = lambda *a, **k: prof["ink_banded_lib"] == "r15"
+        B._installed_llama_cuda_sms = staticmethod(lambda *a, **k: frozenset({75, 80, 86, 89, 120}))
     if prof.get("pin_oi_lib"):
         _oi_reads = L._lib_reads_env
         _oi_names = frozenset(row.env for row in L._PIN_OPT_INS)
@@ -1961,6 +2051,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
         L._cpu_has_avx512_vnni = lambda: True
+    if prof.get("hybrid_keep_lib") and hasattr(L, "_HYBRID_KEEP_ENV"):
+        _hk_reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(
+            d, g, name, *a, **k
+        )
     if prof.get("kvr_lib"):
         _reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == "GGML_CUDA_KV_RESIDENT" or _reads(
@@ -2209,6 +2304,8 @@ def summary(row, models_dir = None):
         "load=%s" % (flag(a, "--load-mode") or "-"),
         "mmproj=%s" % (os.path.basename(mmproj) if isinstance(mmproj, str) else "-"),
     ]
+    if "--no-repack" in a:
+        parts.append("repack=off")
     if flag(a, "--image-max-tokens"):
         parts.append("img=%s" % flag(a, "--image-max-tokens"))
     if flag(a, "--kv-resident"):

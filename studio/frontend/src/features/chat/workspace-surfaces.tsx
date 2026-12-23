@@ -19,7 +19,7 @@ import {
   ActivityIcon,
   CheckListIcon,
   FolderLibraryIcon,
-  ListChecksIcon,
+  ComputerTerminal01Icon,
   MessageCirclePlusIcon,
   PlusMinusSquare01Icon,
   Telescope02Icon,
@@ -146,6 +146,7 @@ registerSurface("edits", {
   title: "browser.file.changes",
   description: "browser.surfaces.editsDescription",
   empty: "browser.surfaces.editsEmpty",
+  shortcut: "openSidePanelChanges",
   useTarget: (given) => (useSurfaceHost(given).useHasEdits() ? EDITS : null),
   component: EditsPanel,
 });
@@ -153,7 +154,7 @@ registerSurface("edits", {
 const ACTIVITY = { surface: "activity" } as const;
 
 registerSurface("activity", {
-  icon: ListChecksIcon,
+  icon: ComputerTerminal01Icon,
   title: "browser.surfaces.activity",
   description: "browser.surfaces.activityDescription",
   empty: "browser.surfaces.activityEmpty",
@@ -203,7 +204,17 @@ function WorkspaceShortcuts() {
     viewShortcut(activity),
   );
   useShortcut("openSidePanelFiles", openView(FILES), viewShortcut(true));
+  useShortcut(
+    "openSidePanelChanges",
+    openView(EDITS),
+    viewShortcut(host.useHasEdits()),
+  );
   useShortcut("openSidePanelSideChat", openView(SIDE), viewShortcut(true));
+  useShortcut(
+    "toggleSidePanel",
+    () => useBrowserStore.getState().togglePanel(),
+    viewShortcut(true),
+  );
   return null;
 }
 

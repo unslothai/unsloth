@@ -211,6 +211,7 @@ from hub.utils.hf_tokens import (
     normalize_token,
 )
 from hub.utils.host_paths import (
+    host_paths_visible,
     redact_host_paths,
     redact_inventory_host_paths,
     resolve_host_path_reference,
@@ -1967,6 +1968,7 @@ async def scan_model_remote_code(
     model_snapshot_repo_id: Optional[str] = Body(None, embed = True),
     allow_ambient_token: bool = Depends(allow_ambient_hf_token),
     current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """Scan a model's ``auto_map`` custom code so the UI can show findings before
     the user enables ``trust_remote_code``. Code-free: reads ``config.json`` and
@@ -2006,8 +2008,21 @@ async def scan_model_remote_code(
             model_snapshot_repo_id = model_snapshot_repo_id,
             allow_ambient_token = allow_ambient_token,
             current_subject = current_subject,
+            show_host_paths = host_paths_visible(via_api_key),
         ),
     )
+
+
+def _shorten_local_sources(payload: dict) -> None:
+    for entry in payload["code_sources"]:
+        source = entry["source"]
+        if not is_local_path(source):
+            continue
+        # Normalized first: on POSIX, Path.name keeps a Windows path whole.
+        entry["source"] = name = Path(normalize_path(source)).name
+        for finding in payload["findings"]:
+            if finding["file"].startswith(f"{source}/"):
+                finding["file"] = name + finding["file"][len(source) :]
 
 
 _remote_code_scan_pool = ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "remote-code-scan")
@@ -2023,6 +2038,7 @@ def _scan_model_remote_code_sync(
     model_snapshot_repo_id: Optional[str],
     allow_ambient_token: bool,
     current_subject: str,
+    show_host_paths: bool,
 ):
     # An absent token would read as ambient-authorized and leak private cached source.
     hf_token = hf_token_arg(hf_token, allow_ambient_token = allow_ambient_token)
@@ -2223,6 +2239,9 @@ def _scan_model_remote_code_sync(
             else []
         )
         payload["model_name"] = exact_snapshot_repo_id if exact_snapshot_path else model_name
+        payload["code_sources"] = getattr(decision, "code_sources", [])
+        if not show_host_paths:
+            _shorten_local_sources(payload)
         payload["requires_trust_remote_code"] = decision.has_remote_code
         # Prior approval lets the dialog be skipped; the scan still ran, so this is a real match.
         payload["already_approved"] = (

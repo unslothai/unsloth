@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { awaitsUserAnswer } from "../../chat/utils/ask-user.ts";
+import { replayTextWithoutClips } from "../../chat/utils/audio-player-tag.ts";
 import { lastSpeakerId, roleplayMetaOf, roundPlanOf, type MessageLike } from "../meta.ts";
 import type { Character, ChatScene, ReplyOrder } from "../types";
 import { planReplies } from "./speakers.ts";
@@ -26,10 +27,12 @@ export function endedEarly(message: RoundMessage): boolean {
 export function textOf(message: { content: unknown }): string {
   const content = message.content as string | readonly { type: string; text?: string }[];
   if (typeof content === "string") return content;
-  return content
-    .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
-    .filter(Boolean)
-    .join("\n\n");
+  return replayTextWithoutClips(
+    content
+      .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
+      .filter(Boolean)
+      .join("\n\n"),
+  );
 }
 
 export function castOf(scene: ChatScene, characters: Record<string, Character>): Character[] {
