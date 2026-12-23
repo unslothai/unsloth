@@ -28,6 +28,8 @@ mod desktop_update_policy;
 mod desktop_updater;
 mod diagnostics;
 mod elevated_file_picker;
+#[cfg(target_os = "linux")]
+mod gdk_refresh_rate;
 mod gpu_rendering;
 mod install;
 #[cfg(target_os = "linux")]

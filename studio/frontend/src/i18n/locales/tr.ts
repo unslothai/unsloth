@@ -2590,6 +2590,11 @@ export const tr = {
         audioUploadFailed: "Kayıt metne dönüştürülemedi.",
         audioUploadCancel: "Metne dönüştürmeyi iptal et",
         audioUploadTranscribing: "Ses metne dönüştürülüyor…",
+        recordingTranscribe: "Kaydı metne dönüştür",
+        recordingDescription: "{file} Unsloth sunucunuzda metne dönüştürülür ve mesajınıza eklenir. Uzun kayıtlar birkaç dakika sürebilir. Metin, Ses sayfasına da kaydedilir.",
+        recordingPercent: "Metne dönüştürülüyor: %{percent}",
+        recordingPercentLeft: "Metne dönüştürülüyor: %{percent}, yaklaşık {minutes} dk kaldı",
+        recordingStopped: "Başka bir sohbete geçtiğiniz için metne dönüştürme durduruldu.",
         sectionTitle: "Dikte",
         micTargetLabel: "Mikrofon düğmesi",
         micTargetAsr: "ASR ile yazıya dök",
@@ -4128,9 +4133,11 @@ export const tr = {
         description:
           "Yüklü modelinizi Claude Desktop uygulamasında kullanın. Bağlanınca Claude yeniden başlatılır.",
         disconnect: "Bağlantıyı kes",
+        open: "Aç",
         quitBody:
           "Geçiş için kapatılması gerekiyor. Göndermediğiniz her şey kaybolacak.",
         quitTitle: "Claude Desktop açık",
+        stateChanged: "Bağlantı değişti. Tekrar deneyin.",
       },
       dryRun: {
         title: "Başlatmadan önizleyin",
@@ -4305,6 +4312,10 @@ export const tr = {
       turnNavigationDescription: "Uzun sohbetlerin sol kenarında mesajlarınızı bir şerit olarak gösterir. Önizlemek için üzerine gelin, gitmek için tıklayın ve yeniden bulmak için yer imi ekleyin.",
       composerPosition: "Yazma alanının konumu",
       composerPositionDescription: "Yeni bir sohbet başlarken yazma alanının nerede duracağı, sayfanın üstünden en altına kadar.",
+      temporaryByDefault: "Yeni sohbetleri geçici olarak başlat",
+      temporaryByDefaultDescription: "Yeni sohbetler, siz kaydedene kadar geçmişe eklenmez.",
+      temporaryByDefaultHint:
+        "Yeni sohbet için ve Unsloth açıldığında geçerlidir. Bir projedeki veya kenar çubuğu bölümündeki sohbetler ile karakter sohbetleri yine kaydedilir. Tek bir sohbet için üstteki geçici sohbet düğmesiyle kapatın.",
       projectAttachments: "Dosyaları proje genelinde paylaş",
       projectAttachmentsDescription:
         "Yeni sohbet eklerini projedeki her sohbet için kullanılabilir yapın.",
@@ -4756,6 +4767,10 @@ export const tr = {
       accessFullHint: "Modelleri yükleme, indirme ve silme dahil tüm Unsloth API'sini kullanabilir",
       accessInferenceHint: "Yüklü modellerle sohbet edebilir ve onları listeleyebilir, ancak model yükleyemez, kaldıramaz, indiremez veya ayarları değiştiremez",
       accessInferenceBadge: "Çıkarım",
+      accessSwitchAllow: "Model değiştirmeye izin ver",
+      accessSwitchHint: "“Modeli isteğe göre değiştir” açıkken, istekte adı geçen indirilmiş başka bir modeli de yükleyebilir",
+      accessSwitchStop: "Model değiştirmeyi durdur",
+      accessSwitchBadge: "Çıkarım + değiştirme",
       accessError: "Bu anahtarın erişimi değiştirilemedi",
       createTokenHint: "“{name}” adlı bir token oluştur",
       defaultTokenName: "Yeni Token {n}",

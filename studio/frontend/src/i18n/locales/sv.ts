@@ -2533,6 +2533,11 @@ export const sv = {
         audioUploadFailed: "Inspelningen kunde inte transkriberas.",
         audioUploadCancel: "Avbryt transkribering",
         audioUploadTranscribing: "Transkriberar ljud…",
+        recordingTranscribe: "Transkribera inspelning",
+        recordingDescription: "{file} görs om till text på din Unsloth-server och bifogas i ditt meddelande. Långa inspelningar kan ta flera minuter. Transkriptionen sparas även på ljudsidan.",
+        recordingPercent: "Transkriberar {percent} %",
+        recordingPercentLeft: "Transkriberar {percent} %, cirka {minutes} min kvar",
+        recordingStopped: "Transkriberingen stoppades eftersom du bytte chatt.",
         sectionTitle: "Diktering",
         micTargetLabel: "Mikrofonknapp",
         micTargetAsr: "Transkribera med ASR",
@@ -4048,9 +4053,11 @@ export const sv = {
         description:
           "Använd din inlästa modell i Claude Desktop-appen. Claude startas om vid anslutning.",
         disconnect: "Koppla från",
+        open: "Öppna",
         quitBody:
           "Det måste avslutas för att växla. Allt du inte har skickat går förlorat.",
         quitTitle: "Claude Desktop är öppet",
+        stateChanged: "Anslutningen ändrades. Försök igen.",
       },
       dryRun: {
         title: "Förhandsgranska utan att starta",
@@ -4222,6 +4229,10 @@ export const sv = {
       turnNavigationDescription: "Visar dina meddelanden som en list vid vänsterkanten i långa chattar. Hovra för att förhandsgranska en tur, klicka för att hoppa dit och bokmärk turer för att hitta dem igen.",
       composerPosition: "Inmatningsfältets placering",
       composerPositionDescription: "Var inmatningsfältet hamnar när en ny chatt startar, från sidans överkant ända ned till botten.",
+      temporaryByDefault: "Starta nya chattar som tillfälliga",
+      temporaryByDefaultDescription: "Nya chattar hamnar inte i historiken förrän du sparar dem.",
+      temporaryByDefaultHint:
+        "Gäller Ny chatt och när Unsloth öppnas. Chattar i ett projekt eller en sektion i sidofältet och chattar med en karaktär sparas fortfarande. Stäng av det för en enskild chatt med knappen för tillfällig chatt högst upp.",
       projectAttachments: "Dela filer i ett projekt",
       projectAttachmentsDescription:
         "Gör nya chattbilagor tillgängliga för alla chattar i projektet.",
@@ -4747,6 +4758,10 @@ export const sv = {
       accessFullHint: "Kan använda hela Unsloth API, inklusive att läsa in, ladda ned och ta bort modeller",
       accessInferenceHint: "Kan chatta med inlästa modeller och lista dem, men kan inte läsa in, ta ur minnet eller ladda ned modeller eller ändra inställningar",
       accessInferenceBadge: "Inferens",
+      accessSwitchAllow: "Tillåt modellbyte",
+      accessSwitchHint: "Kan även läsa in en annan nedladdad modell när en begäran anger den, så länge ”Byt modell enligt begäran” är på",
+      accessSwitchStop: "Sluta tillåta modellbyte",
+      accessSwitchBadge: "Inferens + byte",
       accessError: "Det gick inte att ändra nyckelns åtkomst",
       createTokenHint: "Skapa en token med namnet \"{name}\"",
       defaultTokenName: "Ny token {n}",

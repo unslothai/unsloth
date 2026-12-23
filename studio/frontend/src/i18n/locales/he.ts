@@ -2487,6 +2487,11 @@ export const he = {
         audioUploadFailed: "לא ניתן היה לתמלל את ההקלטה.",
         audioUploadCancel: "ביטול תמלול",
         audioUploadTranscribing: "מתמלל אודיו…",
+        recordingTranscribe: "תמלול ההקלטה",
+        recordingDescription: "{file} מומר לטקסט בשרת Unsloth שלך ומצורף להודעה. הקלטות ארוכות עשויות להימשך כמה דקות. התמליל נשמר גם בדף האודיו.",
+        recordingPercent: "מתמלל {percent}%",
+        recordingPercentLeft: "מתמלל {percent}%, נותרו כ-{minutes} דק׳",
+        recordingStopped: "התמלול נעצר כי עברת לצ'אט אחר.",
         sectionTitle: "הכתבה",
         micTargetLabel: "כפתור המיקרופון",
         micTargetAsr: "תמלול באמצעות ASR",
@@ -3960,9 +3965,11 @@ export const he = {
         description:
           "השתמשו במודל הטעון באפליקציית Claude Desktop. החיבור מפעיל מחדש את Claude.",
         disconnect: "התנתקות",
+        open: "פתיחה",
         quitBody:
           "צריך לסגור אותו כדי להחליף. כל מה שלא שלחת יאבד.",
         quitTitle: "Claude Desktop פתוח",
+        stateChanged: "מצב החיבור השתנה. נסו שוב.",
       },
       dryRun: {
         title: "תצוגה מקדימה ללא הפעלה",
@@ -4131,6 +4138,10 @@ export const he = {
       turnNavigationDescription: "הצגת ההודעות שלך כפס בקצה השמאלי של צ׳אטים ארוכים. רחפו לתצוגה מקדימה של סבב, לחצו כדי לקפוץ אליו וסמנו סבבים כדי למצוא אותם שוב.",
       composerPosition: "מיקום תיבת הכתיבה",
       composerPositionDescription: "היכן תיבת הכתיבה מופיעה כשמתחילים צ'אט חדש, מראש הדף ועד תחתיתו.",
+      temporaryByDefault: "התחל צ'אטים חדשים כזמניים",
+      temporaryByDefaultDescription: "צ'אטים חדשים לא יופיעו בהיסטוריה עד שתשמור אותם.",
+      temporaryByDefaultHint:
+        "חל על צ'אט חדש ועל פתיחת Unsloth. צ'אטים בפרויקט או במקטע בסרגל הצד וצ'אטים עם דמות עדיין נשמרים. אפשר לכבות לצ'אט אחד בכפתור הצ'אט הזמני למעלה.",
       projectAttachments: "שתף קבצים בכל הפרויקט",
       projectAttachmentsDescription:
         "הפוך קבצים מצורפים חדשים לזמינים לכל צ'אט בפרויקט.",
@@ -4640,6 +4651,10 @@ export const he = {
       accessFullHint: "יכול להשתמש בכל ה-API של Unsloth, כולל טעינה, הורדה ומחיקה של מודלים",
       accessInferenceHint: "יכול לשוחח עם מודלים טעונים ולהציג אותם, אך אינו יכול לטעון, לפרוק או להוריד מודלים או לשנות הגדרות",
       accessInferenceBadge: "הסקה",
+      accessSwitchAllow: "אפשר החלפת מודל",
+      accessSwitchHint: "יכול גם לטעון מודל אחר שהורד כשבקשה נוקבת בשמו, כל עוד „החלף מודל לפי בקשה” פעיל",
+      accessSwitchStop: "הפסק החלפת מודל",
+      accessSwitchBadge: "הסקה + החלפה",
       accessError: "לא ניתן לשנות את הגישה של מפתח זה",
       createTokenHint: "יצירת טוקן בשם \"{name}\"",
       defaultTokenName: "טוקן חדש {n}",
