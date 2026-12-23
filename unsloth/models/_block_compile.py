@@ -4978,6 +4978,16 @@ def _gemma4_router_hook():
                     enable_gqa = True,
                 )
                 return out.transpose(1, 2).contiguous(), None
+            segments = getattr(attention_mask, _SEGMENTS_ATTR, None)
+            if (
+                segments is not None
+                and not (dropout and module.training)
+                and kwargs.get("softcap", None) is None
+                and query.dtype == key.dtype == value.dtype
+                and query.dtype in (torch.float16, torch.bfloat16)
+                and query.shape[2] == key.shape[2]
+            ):
+                return _segment_attention(query, key, value, segments, window, scaling), None
             if (
                 window
                 and attention_mask is not None
@@ -5171,6 +5181,149 @@ def _global_interval_mask(layer, hidden_states, kwargs):
         return kwargs
     prepared = mask.view_as(mask)
     setattr(prepared, _INTERVALS_ATTR, intervals)
+    return {**kwargs, _MASK_KWARG: prepared}
+
+
+_SEGMENTS_ATTR = "_unsloth_block_segments"
+_SEGMENTS_SEEN = "_unsloth_block_segments_seen"
+_SEGMENTS_CACHE = "_unsloth_block_segments_cache"
+
+
+def _segment_attention(query, key, value, segments, window, scaling):
+    batch, _, length, head_dim = query.shape
+    query, key, value = (
+        x.transpose(1, 2).flatten(0, 1).transpose(0, 1).unsqueeze(0) for x in (query, key, value)
+    )
+    scale = scaling if scaling is not None else head_dim**-0.5
+    out = sys.modules[_PACKED_MODULE]._flash_varlen(
+        query, key, value, segments, length, scale, window
+    )
+    return out[0].unflatten(0, (batch, length)).contiguous()
+
+
+def _padded_segments(
+    mask,
+    window,
+    _rows = 1024,
+):
+    batch, heads, length, width = mask.shape
+    if mask.dtype != torch.bool or heads != 1 or length != width or length < 2 or window < 2:
+        return None
+    # A real token is read by the next token; the last token has none, so its own key decides.
+    before = mask.diagonal(offset = -1, dim1 = -2, dim2 = -1)[:, 0]
+    own = mask[:, 0, -1, -1]
+    real = torch.cat([before, (own & (before[:, -1] | ~before.any(-1)))[:, None]], dim = -1)
+    index = torch.arange(length, device = mask.device)
+    wrong = (real[:, 1:] & ~real[:, :-1]).sum(-1).add(real[:, 0]).gt(1).any()
+    for start in range(0, length, _rows):
+        rows = index[start : start + _rows, None]
+        band = (index <= rows) & (index > rows - window)
+        seen = band & real[:, None]
+        other = mask[:, 0, start : start + _rows] != seen
+        # A padding token keeps its own key only where it would see nothing else.
+        wrong = wrong | (other & ((index != rows) | real[:, None] | seen.any(-1, True))).any()
+    first = real.to(torch.uint8).argmax(-1)
+    wrong, *first = torch.cat([wrong[None].to(first.dtype), first]).tolist()
+    if wrong:
+        return None
+    cuts = {row * length + offset for row, start in enumerate(first) for offset in (0, start)}
+    with torch.inference_mode(False):
+        return torch.tensor(sorted(cuts | {batch * length}), dtype = torch.int32, device = mask.device)
+
+
+def _sdpa_state():
+    # What a caller can switch between two calls: read in every layer, so only cheap reads.
+    cuda = torch.backends.cuda
+    return (
+        os.environ.get(_BAND_KERNEL_ENV, ""),
+        torch.are_deterministic_algorithms_enabled(),
+        cuda.flash_sdp_enabled(),
+        cuda.cudnn_sdp_enabled(),
+        cuda.mem_efficient_sdp_enabled(),
+        cuda.math_sdp_enabled(),
+        tuple(getattr(torch._C, "_get_sdp_priority_order", tuple)()),
+    )
+
+
+def _segments_supported(attn, mask, window, dtype):
+    forced = os.environ.get(_BAND_KERNEL_ENV, "")
+    device = mask.device
+    if forced == "0" or not mask.is_cuda or is_rocm_torch(torch):
+        return False
+    # sm8x / sm12x: masked head_dim 256 runs the slow memory-efficient kernel; sm90 / sm100 may use cuDNN, untimed.
+    if forced != "1" and torch.cuda.get_device_capability(device)[0] not in (8, 12):
+        return False
+    try:
+        from unsloth.utils import hf_packed_attention as packed
+        from unsloth.utils.attention_dispatch import _varlen_backward_overflows_int32
+
+        heads = packed._head_counts(attn, attn.config)
+        shape = (dtype, attn.head_dim, *heads)
+        batch, length = mask.shape[0], mask.shape[-1]
+        return bool(
+            not packed._eager_varlen_rejects(attn, {}, attn.head_dim)
+            and not packed._sdpa_policy_requested(device, *shape)
+            and not _varlen_backward_overflows_int32(
+                2 * batch, batch * length, heads[0], attn.head_dim
+            )
+            and packed._varlen_in_graph(device.index, *shape, window, packed.active_flash_impl())
+        )
+    except torch.OutOfMemoryError:
+        return False
+    except Exception:
+        return False
+
+
+def _segment_mask(layer, hidden_states, kwargs):
+    mask = kwargs.get(_MASK_KWARG)
+    attn = getattr(layer, "self_attn", None)
+    if (
+        mask is None
+        or not getattr(attn, "is_sliding", False)
+        or not type(attn).__name__.startswith("Gemma4")
+        or getattr(mask, "_unsloth_block_band", None) is not False
+        or getattr(mask, _LONG_BAND_ATTR, None) is not False
+        or getattr(getattr(attn, "config", None), "_attn_implementation", None)
+        not in (None, "sdpa")
+        or hidden_states.dtype not in (torch.float16, torch.bfloat16)
+        or mask.shape[0] != hidden_states.shape[0]
+        or mask.requires_grad
+        or mask.is_inference()
+        or _packed_kwargs(kwargs)
+    ):
+        return kwargs
+    window = _sliding_window(layer)
+    if not window:
+        return kwargs
+    materialised = getattr(mask, _MATERIALISED_ATTR, False)
+    if materialised and not (
+        layer.__dict__.get(_SEGMENTS_SEEN, False)
+        and _layer_is_causal(layer) is True
+        # Transformers drops the window only when the sequence fits in it, so a rebuilt mask is causal only then.
+        and mask.shape[-1] <= window
+    ):
+        return kwargs
+    # The layers of a step share the mask, so they share its one scan and check, until the SDPA policy changes.
+    key = (mask._version, window, hidden_states.dtype, attn.head_dim, _sdpa_state())
+    cached = getattr(mask, _SEGMENTS_CACHE, None)
+    if cached is None or cached[0] != key:
+        segments = None
+        if _segments_supported(attn, mask, window, hidden_states.dtype):
+            try:
+                segments = _padded_segments(mask, window)
+            except torch.OutOfMemoryError:
+                return kwargs
+        if segments is not None:
+            torch._dynamo.maybe_mark_dynamic(segments, 0)
+        cached = (key, segments)
+        setattr(mask, _SEGMENTS_CACHE, cached)
+    segments = cached[1]
+    if not materialised:
+        layer.__dict__[_SEGMENTS_SEEN] = segments is not None
+    if segments is None:
+        return kwargs
+    prepared = mask.view_as(mask)
+    setattr(prepared, _SEGMENTS_ATTR, segments)
     return {**kwargs, _MASK_KWARG: prepared}
 
 
@@ -6302,6 +6455,7 @@ def _wrap(
             # The trial re-enters this forward: give it the caller's mask, not the view built below.
             trial_kwargs = kwargs
             kwargs = _global_interval_mask(self, hidden_states, kwargs)
+            kwargs = _segment_mask(self, hidden_states, kwargs)
             marked = (hidden_states, args, kwargs, _block_intervals(kwargs))
             _mark_seq_dynamic(hidden_states.shape[1], marked, hidden_states.shape[0])
             if _DYNAMIC_BATCH and hidden_states.shape[0] > 1:
