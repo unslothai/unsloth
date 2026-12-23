@@ -668,6 +668,8 @@ def _worker(rank, world, port, case, tmp, env, kwargs):
     try:
         res = CASES[case](rank, world, tmp, **kwargs)
         torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
+        if dist.is_initialized():
+            dist.barrier()  # a refused case never talks: a rank that leaves first can cut off a joining peer
     finally:
         if dist.is_initialized():
             dist.destroy_process_group()
