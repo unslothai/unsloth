@@ -3,10 +3,20 @@
 
 """The int8 LoRA base leaves the Linear alone that writes the first token's huge activation."""
 
-import types
+import multiprocessing
+import sys
 
 import pytest
 import torch
+
+if (
+    getattr(multiprocessing.current_process(), "_inheriting", False)
+    and not torch.cuda.is_available()
+):
+    # Spawned ranks skip conftest, whose CUDA spoof lets `import unsloth` run on CPU-only runners.
+    import runpy
+    from pathlib import Path
+    runpy.run_path(str(Path(__file__).with_name("conftest.py")))
 
 transformers = pytest.importorskip("transformers")
 peft = pytest.importorskip("peft")
@@ -85,6 +95,81 @@ def test_one_probe_per_model_that_leaves_no_trace(monkeypatch):
     assert model.training and torch.is_grad_enabled()
     assert hooks == sum(len(m._forward_hooks) for m in model.modules())
     assert all(p.grad is None for p in model.parameters())
+
+
+def _never(*args, **kwargs):
+    raise AssertionError("no probe expected here")
+
+
+def test_the_probe_runs_in_eval_and_undoes_everything_when_the_forward_raises():
+    model = _model().train()
+    model.gradient_checkpointing_enable()
+    _down(model, 5).eval()
+    modes = [m.training for m in model.modules()]
+    hooks = [list(m._forward_hooks) for m in model.modules()]
+    rng, seen = torch.get_rng_state(), []
+
+    def fail(module, args, output):
+        seen.append(any(m.training for m in model.modules()) or torch.is_grad_enabled())
+        torch.rand(3)
+        raise RuntimeError("unusual forward")
+
+    handle = model.base_model.model.model.layers[-1].register_forward_hook(fail)
+    assert f8t.int8_exact_linears(model) == frozenset()
+    handle.remove()
+    assert seen == [False]
+    assert modes == [m.training for m in model.modules()]
+    assert torch.equal(rng, torch.get_rng_state())
+    assert hooks == [list(m._forward_hooks) for m in model.modules()]
+
+
+def test_the_probe_compiles_nothing():
+    model, compiled = _model(), []
+
+    def backend(gm, example_inputs):
+        compiled.append(gm)
+        return gm
+
+    for layer in model.base_model.model.model.layers:
+        layer.forward = torch.compile(layer.forward, backend = backend)
+    assert f8t.int8_exact_linears(model) == {id(_down(model, SPIKE).base_layer)}
+    assert compiled == []
+
+
+def test_the_probe_does_not_import_the_block_compiler(monkeypatch):
+    # Its import hooks DDP: one rank alone doing so would wait for the others forever.
+    monkeypatch.delitem(sys.modules, "unsloth.models._block_compile", raising = False)
+    model = _model()
+    assert f8t.int8_exact_linears(model) == {id(_down(model, SPIKE).base_layer)}
+    assert "unsloth.models._block_compile" not in sys.modules
+
+
+def test_no_probe_when_no_mlp_output_has_lora_or_the_model_is_not_a_decoder(monkeypatch):
+    base = _model().unload()
+    attention = peft.get_peft_model(base, peft.LoraConfig(r = 4, target_modules = ["q_proj"]))
+    monkeypatch.setattr(f8t, "_probe_first_token", _never)
+    assert f8t.int8_exact_linears(attention) == frozenset()
+    assert f8t._INT8_EXACT not in f8t._fp8_lora_owner(attention).__dict__
+    monkeypatch.undo()
+    seq2seq = _model()
+    seq2seq.config.is_encoder_decoder = True
+    assert f8t._probe_first_token(seq2seq) is None
+
+
+def test_a_4bit_run_that_stays_4bit_is_not_probed(monkeypatch):
+    model = _model()
+    _down(model, SPIKE).base_layer = _nf4_linear(out = 128, inp = 256)
+    for owner in (model, model.get_base_model()):
+        owner._unsloth_int8_lora_auto = True
+        owner._unsloth_int8_lora_nf4 = f8t.INT8_LORA_NF4_PENDING
+    monkeypatch.setattr(int8_lora, "nf4_eligible_base", lambda module: None)
+    monkeypatch.setattr(f8t, "_multiprocessor_count", lambda device: 36)
+    monkeypatch.setattr(f8t, "int8_lora_auto_min_tokens", lambda *args: 1024)
+    monkeypatch.setattr(f8t, "_probe_first_token", _never)
+    monkeypatch.setattr(f8t, "int8_exact_linears", _never)
+    assert f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE, allow_cpu = True) == []
+    ids = {"input_ids": torch.zeros(1, 8, dtype = torch.long)}
+    assert f8t.settle_int8_lora_auto(model, ids) == f8t.INT8_LORA_NF4_OFF
 
 
 def test_without_a_probe_the_layers_a_4bit_checkpoint_keeps_are_used(monkeypatch):
@@ -166,5 +251,5 @@ def _rank(rank, path, sharded):
 @pytest.mark.parametrize("sharded", [False, True])
 def test_two_ranks_train_even_when_they_pick_differently(tmp_path, sharded):
     torch.multiprocessing.start_processes(
-        _rank, (str(tmp_path / "store"), sharded), nprocs = 2, start_method = "fork"
+        _rank, (str(tmp_path / "store"), sharded), nprocs = 2, start_method = "spawn"
     )

@@ -11,6 +11,7 @@ import functools
 import gc
 import os
 import re
+import sys
 import threading
 import types
 from typing import Optional
@@ -1248,11 +1249,11 @@ def settle_int8_lora_auto(model, inputs):
     return short
 
 
-def _nf4_int8_candidates(model):
+def _nf4_int8_candidates(model, exact = None):
     from ..kernels import int8_lora
 
     out = []
-    exact = int8_exact_linears(model)
+    exact = int8_exact_linears(model) if exact is None else exact
     for module in model.modules():
         base = getattr(module, "base_layer", None)
         if base is None or not hasattr(module, "lora_A") or not _nf4_linear(base):
@@ -1265,6 +1266,8 @@ def _nf4_int8_candidates(model):
 
 
 _INT8_EXACT = "_unsloth_int8_exact_linears"
+_INT8_EXACT_REPORTED = "_unsloth_int8_exact_reported"
+_INT8_SPIKE_MIN_BLOCKS = 8
 # How far the largest first-token output of a block's MLP must stand above the median block's.
 _INT8_SPIKE_RATIO = 30.0
 
@@ -1278,7 +1281,7 @@ def _int8_spike_blocks(rows):
 
     votes = {}
     for peaks in rows:
-        if len(peaks) < 8 or not all(math.isfinite(x) for x in peaks):
+        if len(peaks) < _INT8_SPIKE_MIN_BLOCKS or not all(math.isfinite(x) for x in peaks):
             return []
         floor = max(statistics.median(peaks) * _INT8_SPIKE_RATIO, max(peaks) / 10)
         for i, x in enumerate(peaks[: len(peaks) - len(peaks) // 4]):
@@ -1297,22 +1300,52 @@ def _first_token_ids(model, vocab):
     return [i % vocab for i in ids]
 
 
+def _mlp_output_linear(module, hidden):
+    """An MLP widens and comes back: its output Linear reads more features than the hidden size it writes."""
+    inp = getattr(module, "in_features", None)
+    return (
+        isinstance(inp, int)
+        and inp > hidden
+        and getattr(module, "out_features", None) == hidden
+        and not hasattr(module, "lora_A")
+    )
+
+
+def _nothing_compiles():
+    # Never imported here: importing it hooks DDP, and a rank that alone does so waits for the others forever.
+    blocks = sys.modules.get(f"{__package__}._block_compile")
+    if blocks is not None:
+        return blocks.graphs_quiet(stock = True)
+    return torch.compiler.set_stance("force_eager")
+
+
 def _probe_first_token(model):
-    """{id(Linear): name} of the MLP output Linears that write the first token's huge activation, from one forward of
-    a few one-token rows; None when that forward is not possible here. No gradient, no compile, same RNG and model state after."""
-    root, decoder = _precision.selectors._language_roots(model)
-    prefix, _ = _precision.selectors.decoder_layers(model)
+    """{id(Linear): name} of the MLP output Linears that write the first token's huge activation, from one eager,
+    gradient-free eval forward of a few one-token rows; None when that forward is not possible here."""
+    _, decoder = _precision.selectors._language_roots(model)
+    prefix, count = _precision.selectors.decoder_layers(model)
     hidden, embedding = _model_hidden_size(model), model.get_input_embeddings()
     if prefix is None or hidden is None or embedding is None:
         return None
-    if _parallel_layout_requested() or any(hasattr(p, "placements") for p in model.parameters()):
-        return None  # a rank holds only a part of the model
-    ids = _first_token_ids(model, embedding.weight.shape[0])
-    device = embedding.weight.device
-    if device.type == "meta":
+    if getattr(getattr(model, "config", None), "is_encoder_decoder", False):
         return None
+    if count < _INT8_SPIKE_MIN_BLOCKS:
+        return {}
+    if _parallel_layout_requested() or any(
+        hasattr(p, "placements") or p.is_meta for p in model.parameters()
+    ):
+        return None  # a rank holds only a part of the model, or accelerate streams it in
+    ids = _first_token_ids(model, embedding.weight.shape[0])
     names = {id(module): name for name, module in model.named_modules()}
     blocks, writers, peaks, hooks = model.get_submodule(prefix), {}, {}, []
+    # The blocks' device: a tight GPU keeps the embedding in host RAM.
+    device = next(blocks.parameters()).device
+    dtype = next(
+        (p.dtype for p in blocks.parameters() if p.dtype in (torch.bfloat16, torch.float16)),
+        torch.bfloat16,
+    )
+    cards = sorted({p.get_device() for p in model.parameters() if p.is_cuda})
+    training = [m for m in model.modules() if m.training]
 
     def watch(i):
         def hook(module, args, output):
@@ -1323,53 +1356,43 @@ def _probe_first_token(model):
 
         return hook
 
-    for i, block in enumerate(blocks):
-        for child in block.children():
-            # An MLP widens and comes back: its output Linear reads more features than the hidden size it writes.
-            found = [
-                m
-                for m in child.modules()
-                if isinstance(getattr(m, "in_features", None), int)
-                and getattr(m, "out_features", None) == hidden
-                and m.in_features > hidden
-                and not hasattr(m, "lora_A")
-            ]
-            if found and "attn" not in names[id(child)].rsplit(".", 1)[-1]:
-                writers.setdefault(i, []).extend(found)
-                hooks.append(child.register_forward_hook(watch(i)))
     try:
+        for i, block in enumerate(blocks):
+            for child in block.children():
+                found = [m for m in child.modules() if _mlp_output_linear(m, hidden)]
+                if found and "attn" not in names[id(child)].rsplit(".", 1)[-1]:
+                    writers.setdefault(i, []).extend(found)
+                    hooks.append(child.register_forward_hook(watch(i)))
         if not writers:
             return {}
-        weight = next(
-            (p for p in blocks.parameters() if p.dtype in (torch.bfloat16, torch.float16)), None
-        )
-        dtype = weight.dtype if weight is not None else torch.bfloat16
-        cards = [device] if device.type == "cuda" else []
-        stance = getattr(torch.compiler, "set_stance", None)
+        # Eval: no dropout, no gradient checkpointing (its offload buffers expect a backward).
+        for module in training:
+            module.training = False
         with (
             torch.no_grad(),
             torch.random.fork_rng(devices = cards),
             torch.autocast(device.type, dtype = dtype),
-            stance("force_eager") if stance is not None else contextlib.nullcontext(),
+            _nothing_compiles(),
         ):
-            decoder(input_ids = torch.tensor(ids, device = device)[:, None], use_cache = False)
+            rows = torch.tensor(ids, device = device)[:, None]
+            decoder(input_ids = rows, use_cache = False)
     finally:
+        for module in training:
+            module.training = True
         for hook in hooks:
             hook.remove()
     if len(peaks) != len(writers):
         return None
     order = sorted(writers)
     rows = torch.stack([peaks[i].float().cpu() for i in order], 1).tolist()
-    spikes = _int8_spike_blocks(rows)
-    return {id(m): names[id(m)] for k in spikes for m in writers[order[k]]}
+    return {id(m): names[id(m)] for k in _int8_spike_blocks(rows) for m in writers[order[k]]}
 
 
 def int8_exact_linears(model):
     """ids of the Linears the int8 base must not round: the one or two that write the first token's huge activation,
-    which every later token attends to (Qwen3-1.7B: layer 2's down_proj alone raised the loss by 1.2%). Found once per
-    model with one forward of a few one-token rows. Where that is not possible (a rank with a part of the model): the MLP
-    output Linears a 4-bit checkpoint keeps in 16 bit. Ranks need not agree: only the frozen base differs, and both
-    paths compute the same product. UNSLOTH_INT8_LORA_EXACT=0 rounds them too."""
+    which every later token attends to (Qwen3-1.7B: layer 2's down_proj alone raised the loss by 1.2%). Probed once per
+    model; where that is not possible: the MLP output Linears a 4-bit checkpoint keeps in 16 bit. Ranks need not agree:
+    only the frozen base differs, and both paths compute the same product. UNSLOTH_INT8_LORA_EXACT=0 rounds them too."""
     if os.environ.get("UNSLOTH_INT8_LORA_EXACT", "1").strip().lower() in (
         "0",
         "false",
@@ -1381,21 +1404,40 @@ def int8_exact_linears(model):
     found = owner.get(_INT8_EXACT)
     if found is None:
         try:
-            found = _probe_first_token(model)
+            hidden = _model_hidden_size(model)
+            if hidden is None or not any(
+                hasattr(m, "lora_A") and _mlp_output_linear(getattr(m, "base_layer", None), hidden)
+                for m in model.modules()
+            ):
+                return frozenset()  # not cached: a later adapter may target them
+            try:
+                found = _probe_first_token(model)
+            except Exception:
+                found = None  # an unusual forward, or no memory for it
+            if found is None:
+                found = _kept_16bit_writers(model)
         except Exception:
-            found = None  # an unusual forward, or no memory for it
-        if found is None:
-            found = _kept_16bit_writers(model)
+            found = {}
         owner[_INT8_EXACT] = found
-        if found:
-            short = sorted(
-                re.sub(r"^(base_model\.model\.)?|\.base_layer$", "", n) for n in found.values()
-            )
-            print(
-                f"Unsloth: {', '.join(short)} stays out of int8: it writes the first token's largest activation, "
-                "where rounding costs accuracy. UNSLOTH_INT8_LORA_EXACT=0 rounds it too."
-            )
     return frozenset(found)
+
+
+def report_int8_exact_linears(model, kept):
+    """Say once which Linears (ids) were left out, only when the rest really runs in int8."""
+    owner = _fp8_lora_owner(model).__dict__
+    found = owner.get(_INT8_EXACT) or {}
+    short = sorted(
+        re.sub(r"^(base_model\.model\.)?|\.base_layer$", "", found[i]) for i in kept if i in found
+    )
+    if not short or owner.get(_INT8_EXACT_REPORTED):
+        return
+    owner[_INT8_EXACT_REPORTED] = True
+    one = len(short) == 1
+    print(
+        f"Unsloth: {', '.join(short)} {'stays' if one else 'stay'} out of int8: {'it writes' if one else 'they write'} "
+        f"the first token's largest activation, where rounding costs accuracy. UNSLOTH_INT8_LORA_EXACT=0 rounds "
+        f"{'it' if one else 'them'} too."
+    )
 
 
 def _kept_16bit_writers(model):
@@ -1655,7 +1697,7 @@ def _settle_int8_lora_nf4(model, inputs):
     tokens = _micro_batch_tokens(inputs)
     if tokens is None:
         return _stay("the micro-batch size is unknown")
-    bases = _nf4_int8_candidates(model)
+    bases = _nf4_int8_candidates(model, exact = ())
     if not bases:
         return _stay(None)
     if _block_swapped_modules(model):
@@ -1670,6 +1712,10 @@ def _settle_int8_lora_nf4(model, inputs):
     reserve = _int8_revert_reserve_bytes(model, inputs)
     if reserve is None:
         return _stay("this step's memory cannot be estimated")
+    # Probed only now: a run that stays 4-bit never pays for it.
+    bases = _nf4_int8_candidates(model)
+    if not bases:
+        return _stay(None)
     fits, why = _nf4_int8_fits(model, bases, reserve)
     if not fits:
         if _int8_recompiles_flex_kernels(model):
@@ -3219,8 +3265,6 @@ def _enable_fp8_lora(
     int8 = is_int8_lora_recipe(recipe)
     nf4 = _model_attr(model, "_unsloth_int8_lora_nf4", str) if int8 else None
     if nf4 is not None and nf4 != INT8_LORA_NF4_ON:
-        if nf4 == INT8_LORA_NF4_PENDING:
-            int8_exact_linears(model)  # now, before the trainer compiles anything
         _fp8_lora_owner(model).__dict__.setdefault("_unsloth_fp8_lora_bases", ())
         return []
     small_batch = _fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_auto_small_batch")
@@ -3239,7 +3283,7 @@ def _enable_fp8_lora(
         is_hp = _precision.hp_filter(model, policy)
     except Exception:
         is_hp = lambda module, fqn: False
-    converted, skipped = [], {}
+    converted, skipped, kept = [], {}, []
     if int8:
         hidden = _model_hidden_size(model)
         device = next((p.device for p in model.parameters() if p.is_cuda), None)
@@ -3291,6 +3335,7 @@ def _enable_fp8_lora(
         )
         if id(base) in exact:
             skipped[name] = "it writes the first token's largest activation"
+            kept.append(id(base))
             continue
         if base_nf4 and nf4_part is not None and id(base) not in nf4_part:
             skipped[name] = "no GPU memory left for its int8 weight"
@@ -3384,6 +3429,7 @@ def _enable_fp8_lora(
     else:
         print(f"Unsloth: {'int8' if int8 else 'fp8'} LoRA base on {len(converted)} Linear layers.")
     if converted:
+        report_int8_exact_linears(model, kept)
         _prepare_fp8_lora_loss(model)
         _prepare_fp8_lora_operators(model)
         import types
