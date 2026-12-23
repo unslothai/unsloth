@@ -716,7 +716,7 @@ def test_a_busy_model_in_the_set_refuses_the_first_delete(monkeypatch, busy):
         )
     with pytest.raises(HTTPException) as excinfo:
         asyncio.run(
-            deletion.delete_cached_model_response(GGUF_REPO, also_deleting = [BASE_REPO, GGUF_REPO])
+            deletion.delete_cached_model_response(GGUF_REPO, also_deleting = {BASE_REPO: None})
         )
     assert excinfo.value.status_code == 400
     assert removed == []
@@ -732,6 +732,27 @@ def test_a_duplicate_base_copy_never_offers_to_delete_its_models(monkeypatch, ot
     assert impact["delete_with"] == []
 
 
+def test_only_the_quant_being_deleted_has_to_be_free(monkeypatch):
+    """Another quant of the same repo stays, so it may be loaded or downloading."""
+    _install(
+        monkeypatch, _gguf_repo(("Q4_K_M", Q4_K_M_BYTES), ("Q8_0", 4_000_000_000)), _base_repo()
+    )
+    asked = []
+    monkeypatch.setattr(
+        deletion,
+        "_llama_cpp_blocks_delete",
+        lambda repo_id, variant: asked.append((repo_id, variant))
+        or (repo_id, variant) == (GGUF_REPO, None),
+    )
+    monkeypatch.setattr(
+        deletion, "_delete_cached_model_blocking", lambda *a, **k: {"status": "deleted"}
+    )
+    asyncio.run(
+        deletion.delete_cached_model_response(BASE_REPO, also_deleting = {GGUF_REPO: "Q4_K_M"})
+    )
+    assert (GGUF_REPO, "Q4_K_M") in asked
+
+
 def test_a_busy_artifact_mirror_in_the_set_refuses_the_first_delete(monkeypatch):
     mirror = "unsloth/Z-Image-GGUF"
     _install(monkeypatch, _repo(mirror, [("model_index.json", 460)]))
@@ -741,7 +762,7 @@ def test_a_busy_artifact_mirror_in_the_set_refuses_the_first_delete(monkeypatch)
     with pytest.raises(HTTPException, match = "Unload the model"):
         asyncio.run(
             deletion.delete_cached_model_response(
-                "some-owner/z-image-gguf", also_deleting = ["Tongyi-MAI/Z-Image"]
+                "some-owner/z-image-gguf", also_deleting = {"Tongyi-MAI/Z-Image": None}
             )
         )
 

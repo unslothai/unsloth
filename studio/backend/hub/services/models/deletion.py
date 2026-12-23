@@ -13,7 +13,7 @@ import inspect
 import os
 import stat
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Mapping, Optional
 
 try:
     from huggingface_hub.utils._shared_blobs import shared_blob_target, sweep_shared_blob
@@ -1272,7 +1272,7 @@ def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
 
 
 def _companion_share_blocks_delete(
-    repo_id: str, also_deleting: Sequence[str] = ()
+    repo_id: str, also_deleting: Mapping[str, Optional[str]] = {}
 ) -> Optional[str]:
     """The 400 detail when installed models still need *repo_id*'s shared assets, else None."""
     from hub.services.models import companion_cleanup
@@ -1298,7 +1298,7 @@ async def delete_cached_model_response(
     hf_token: Optional[str] = None,
     cache_path: Optional[str] = None,
     only_if_orphan: bool = False,
-    also_deleting: Sequence[str] = (),
+    also_deleting: Mapping[str, Optional[str]] = {},
 ):
     """only_if_orphan turns a repo that became an installed checkpoint since listing into a 409."""
     account_access.require_installation_owner()
@@ -1354,12 +1354,12 @@ async def delete_cached_model_response(
 
     # Fail closed with 503 rather than unlink weights under a running process.
     # Covers the whole confirmed set, so a model in use refuses the first delete, not a later one.
-    confirmed = list(also_deleting)
+    confirmed = list(also_deleting.items())
     for name in also_deleting:
         stored_as = await asyncio.to_thread(cache_inventory.artifact_mirror_delete_id, name, None)
         if stored_as:
-            confirmed.append(stored_as)
-    scopes = [*((gid, variant) for gid in guard_ids), *((gid, None) for gid in confirmed)]
+            confirmed.append((stored_as, None))
+    scopes = [*((gid, variant) for gid in guard_ids), *confirmed]
 
     def _load_state_blocks_delete() -> Optional[str]:
         for gid, scope in scopes:
@@ -1388,7 +1388,7 @@ async def delete_cached_model_response(
 
     repo_key = await asyncio.to_thread(resolve_cached_repo_id_case, repo_id, repo_type = "model")
     reserved_keys = [(repo_key, variant)]
-    for other, scope in [(mirror_id, variant), *((name, None) for name in confirmed)]:
+    for other, scope in [(mirror_id, variant), *confirmed]:
         if other and other.lower() != repo_id.lower():
             key = await asyncio.to_thread(resolve_cached_repo_id_case, other, repo_type = "model")
             reserved_keys.append((key, scope))
@@ -1514,7 +1514,7 @@ def _delete_cached_model_blocking(
     *,
     only_if_orphan: bool = False,
     preferred_path: Optional[str] = None,
-    also_deleting: Sequence[str] = (),
+    also_deleting: Mapping[str, Optional[str]] = {},
 ) -> dict:
     from hub.utils.gguf_sources import cached_gguf_action_path
 

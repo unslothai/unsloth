@@ -74,7 +74,8 @@ export function deleteConfirmGate(impact: DeleteImpact | null): {
 export async function deleteListedDependents(impact: DeleteImpact | null): Promise<void> {
   const copies = copiesToDeleteFirst(impact);
   if (!impact || copies.length === 0) return;
-  const together = [impact.repo_id, ...copies.map((copy) => copy.repo_id)];
+  const together: Record<string, string | null> = { [impact.repo_id]: impact.variant ?? null };
+  for (const copy of copies) together[copy.repo_id] = null;
   const hfToken = useHfTokenStore.getState().token || undefined;
   for (const copy of copies) {
     const path = copy.cache_ref ?? copy.cache_path;

@@ -445,7 +445,8 @@ async def delete_cached_model(
     # Free up space's precondition: refuse with 409 if the repo is no longer an unused asset.
     only_if_orphan: bool = Body(False),
     # Repos the user confirmed deleting together with this one, so they do not hold it back.
-    also_deleting: list[str] = Body(default_factory = list),
+    # Maps each repo to the one quant being deleted, or null for the whole repo.
+    also_deleting: dict[str, Optional[str]] = Body(default_factory = dict),
     hf_token: HfTokenArg = Depends(get_request_hf_token),
     current_subject: str = Depends(get_current_subject),
 ):

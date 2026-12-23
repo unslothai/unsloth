@@ -450,9 +450,9 @@ export async function deleteCachedModel(
   hfToken?: string | null,
   cachePath?: string | null,
   onlyIfOrphan?: boolean,
-  alsoDeleting?: string[],
+  alsoDeleting?: Record<string, string | null>,
 ): Promise<void> {
-  const payload: Record<string, string | boolean | string[]> = { repo_id: repoId };
+  const payload: Record<string, unknown> = { repo_id: repoId };
   if (variant) {
     payload.variant = variant;
   }

@@ -6,7 +6,7 @@ import test from "node:test";
 import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
 type Copy = { repo_id: string; size_bytes: number; cache_path?: string; cache_ref?: string };
-type Impact = { repo_id: string; blocked_by: string[]; delete_with?: Copy[] };
+type Impact = { repo_id: string; variant?: string; blocked_by: string[]; delete_with?: Copy[] };
 
 function load(fail?: string) {
   const calls: unknown[][] = [];
@@ -65,10 +65,11 @@ test("the listed copies are deleted in order, each naming the whole set", async 
   const run = load();
   await run.deleteListedDependents({
     repo_id: "Org/FP8",
+    variant: "Q4_K_M",
     blocked_by: ["Org/Base"],
     delete_with: [quant, base],
   });
-  const together = ["Org/FP8", "Org/Quant", "Org/Base"];
+  const together = { "Org/FP8": "Q4_K_M", "Org/Quant": null, "Org/Base": null };
   assert.deepEqual(run.calls, [
     ["Org/Quant", undefined, "t", "ref-1", false, together],
     ["Org/Base", undefined, "t", "/hub/base", false, together],
