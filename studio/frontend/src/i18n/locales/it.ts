@@ -7750,6 +7750,7 @@ export const it = {
       inSharedMemory: "{amount} in memoria condivisa",
       inVram: "{amount} in VRAM",
       inRam: "{amount} in RAM",
+      onDisk: "{amount} su disco (tabella di lookup)",
     },
   },
   onboarding: {

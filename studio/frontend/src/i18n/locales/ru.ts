@@ -7707,6 +7707,7 @@ export const ru = {
       inSharedMemory: "{amount} в общей памяти",
       inVram: "{amount} в VRAM",
       inRam: "{amount} в RAM",
+      onDisk: "{amount} на диске (таблица поиска)",
     },
   },
   onboarding: {

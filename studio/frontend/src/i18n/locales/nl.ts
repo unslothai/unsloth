@@ -8140,6 +8140,7 @@ export const nl = {
       inSharedMemory: "{amount} in gedeeld geheugen",
       inVram: "{amount} in VRAM",
       inRam: "{amount} in RAM",
+      onDisk: "{amount} op schijf (opzoektabel)",
     },
   },
   onboarding: {

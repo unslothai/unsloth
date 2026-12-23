@@ -7755,6 +7755,7 @@ export const es = {
       inSharedMemory: "{amount} en memoria compartida",
       inVram: "{amount} en VRAM",
       inRam: "{amount} en RAM",
+      onDisk: "{amount} en disco (tabla de consulta)",
     },
   },
   onboarding: {

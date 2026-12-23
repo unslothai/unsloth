@@ -7921,6 +7921,7 @@ export const sv = {
       inSharedMemory: "{amount} i delat minne",
       inVram: "{amount} i VRAM",
       inRam: "{amount} i RAM",
+      onDisk: "{amount} på disk (uppslagstabell)",
     },
   },
   onboarding: {

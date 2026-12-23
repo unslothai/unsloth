@@ -7557,6 +7557,7 @@ export const zhCN = {
       inSharedMemory: "{amount} 位于共享内存",
       inVram: "{amount} 位于 VRAM",
       inRam: "{amount} 位于 RAM",
+      onDisk: "{amount} 位于磁盘（查找表）",
     },
   },
   onboarding: {

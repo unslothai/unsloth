@@ -8079,6 +8079,7 @@ export const tr = {
       inSharedMemory: "{amount} paylaşılan bellekte",
       inVram: "{amount} VRAM'de",
       inRam: "{amount} RAM'de",
+      onDisk: "{amount} diskte (arama tablosu)",
     },
   },
   onboarding: {

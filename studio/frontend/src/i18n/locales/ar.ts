@@ -7677,6 +7677,7 @@ export const ar = {
       inSharedMemory: "{amount} في الذاكرة المشتركة",
       inVram: "{amount} في VRAM",
       inRam: "{amount} في RAM",
+      onDisk: "{amount} على القرص (جدول البحث)",
     },
   },
   onboarding: {

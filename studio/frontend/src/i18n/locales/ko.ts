@@ -7648,6 +7648,7 @@ export const ko = {
       inSharedMemory: "공유 메모리에 {amount}",
       inVram: "VRAM에 {amount}",
       inRam: "RAM에 {amount}",
+      onDisk: "디스크에 {amount}(조회 테이블)",
     },
   },
   onboarding: {

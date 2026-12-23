@@ -8083,6 +8083,7 @@ export const id = {
       inSharedMemory: "{amount} di memori bersama",
       inVram: "{amount} di VRAM",
       inRam: "{amount} di RAM",
+      onDisk: "{amount} di disk (tabel lookup)",
     },
   },
   onboarding: {

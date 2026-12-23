@@ -7817,6 +7817,7 @@ export const en = {
       inSharedMemory: "{amount} in shared memory",
       inVram: "{amount} in VRAM",
       inRam: "{amount} in RAM",
+      onDisk: "{amount} on disk (lookup table)",
     },
   },
   chatComposer: {
