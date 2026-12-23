@@ -69,6 +69,7 @@ def _cpu_load(
     )
     # The host of these tests has no usable GPU, whatever machine runs them.
     monkeypatch.setattr("core.inference.llama_cpp._metal_capable_host", lambda: False)
+    monkeypatch.setattr("utils.hardware.is_apple_silicon", lambda: False)
     monkeypatch.setattr(
         LlamaCppBackend, "_apple_metal_memory_budget_bytes", staticmethod(lambda: 0)
     )
@@ -229,6 +230,17 @@ def test_a_cpu_plan_over_free_ram_drops_the_prompt_cache_and_extra_slots(
     backend, _ctx = _cpu_load(roomy, monkeypatch, available_mib = 64 * 1024, **load)
     cmd = backend._blind_test_last_cmd
     assert _flag(cmd, "--parallel") == "4" and _flag(cmd, "--cache-ram") != "0"
+
+
+def test_a_cpu_load_that_cannot_be_priced_keeps_the_default_prompt_cache(monkeypatch):
+    backend = LlamaCppBackend()
+    monkeypatch.setattr("utils.hardware.is_apple_silicon", lambda: False)
+    monkeypatch.setattr(backend, "_host_ram_budget_mib", lambda: 64 * 1024)
+    fit = {"model_size": WEIGHTS, "host_only_bytes": 0, "kv_sized": False, "gpus": []}
+    assert backend._sized_cache_ram_mib(fit, 0, cpu_build = True) is None
+    monkeypatch.setattr(backend, "_host_ram_budget_mib", lambda: 4 * 1024)
+    assert backend._sized_cache_ram_mib({**fit, "kv_sized": True}, 0, cpu_build = True) == 0
+    assert backend._sized_cache_ram_mib({**fit, "kv_sized": True}, 0) is None
 
 
 def test_windows_refuses_no_load_on_a_computer_without_a_card(

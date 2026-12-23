@@ -27357,12 +27357,12 @@ class LlamaCppBackend:
         cpu_layout = LlamaCppBackend._binary_ships_no_gpu_backend(binary)
         key = LlamaCppBackend._gpu_listing_key(binary)
         if not cpu_layout and key not in LlamaCppBackend._gpuless_loads:
-            from utils.llama_cpp_freshness import read_install_marker
+            from utils.llama_cpp_update import _install_dir_for
 
             if (
                 LlamaCppBackend._installed_ggml_backends(binary) - {"base", "cpu"}
-                # A prebuilt is never static, and its marker already says what it was built for.
-                or read_install_marker(binary)
+                # The folder of an install marker is a prebuilt's, and a prebuilt is never static.
+                or _install_dir_for(binary) is not None
             ):
                 return False
             try:
@@ -29246,8 +29246,11 @@ class LlamaCppBackend:
         if not fits(low):
             # Lower default to what fits, down to 0; if 0 fails, it pages anyway: keep default.
             # On a CPU build the cache would push the weights it decodes from out of RAM: none.
+            self._last_fit_spill_bytes = None
             if not fits(0):
-                return 0 if cpu_build else None
+                # Only a priced shortfall: an unknown KV size is no reason to lose the cache.
+                priced = self._last_fit_spill_bytes is not None
+                return 0 if cpu_build and priced else None
             low, high = 0, _LLAMA_CACHE_RAM_DEFAULT_MIB - 1
             while low < high:
                 mid = (low + high + 1) // 2
