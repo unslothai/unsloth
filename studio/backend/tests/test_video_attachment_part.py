@@ -111,17 +111,6 @@ def _inference_source() -> str:
     )
 
 
-def test_video_is_refused_on_the_tool_passthrough_path():
-    """The passthrough branch returns before the injection, so a video clip would be dropped; audio
-    already refuses, so video must too."""
-    source = _inference_source()
-    start = source.index("if using_gguf and _takes_tool_passthrough(payload, llama_backend):")
-    branch = source[start : start + 2500]
-    assert "payload.audio_base64" in branch
-    assert "_request_has_video(payload)" in branch
-    assert "Video input is not supported together with guided decoding" in branch
-
-
 def test_the_size_check_runs_before_the_automatic_switch():
     """The size check precedes the auto-switch, so an oversized clip cannot evict a model."""
     source = _inference_source()
@@ -212,7 +201,9 @@ def test_token_counting_refuses_video_like_image_and_audio():
 def test_both_video_checks_share_one_rule():
     """Pre-switch and post-load size checks must agree, or a load is wasted on a refused clip."""
     source = _inference_source()
-    assert source.count("= _request_video_rejection(payload)") == 4
+    assert source.count("= _request_video_rejection(payload)") == 3
+    assert source.count("return _request_video_rejection(payload)") == 1
+    assert source.count("= _gguf_video_refusal(payload, llama_backend)") == 2
 
 
 def _video_url_request(

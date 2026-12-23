@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { SegmentedPill } from "@/components/segmented-control";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useT } from "@/i18n";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
@@ -13,7 +13,7 @@ import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { ReactElement } from "react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 
 const STUDIO_INSTALL_UNIX_CMD =
   "curl -fsSL https://unsloth.ai/install.sh | sh";
@@ -72,27 +72,7 @@ function CopyableCommand({
   copyLabel: string;
 }): ReactElement {
   const t = useT();
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-      }
-    };
-  }, []);
-
-  const handleCopy = async () => {
-    if (!(await copyToClipboard(command))) {
-      return;
-    }
-    setCopied(true);
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-    }
-    timerRef.current = setTimeout(() => setCopied(false), 2000);
-  };
+  const { copied, copy } = useCopyFeedback(2000);
 
   return (
     <div className="flex min-w-0 items-stretch overflow-hidden rounded-full border border-border bg-muted/40">
@@ -108,7 +88,7 @@ function CopyableCommand({
       />
       <button
         type="button"
-        onClick={handleCopy}
+        onClick={() => void copy(command)}
         className="flex shrink-0 items-center justify-center border-l border-border px-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         title={
           copied

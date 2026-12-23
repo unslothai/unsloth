@@ -38,14 +38,21 @@ _OPENING_CHARS = 40
 _UNIT_CHARS = 320
 _SCAN_CHARS = 2_000_000
 _CHARS_PER_TOKEN = 3.2
+_BRIEF_LINE_CHARS = 40
+_SHELLS = ("terminal", "python", "background_task")
 _SUBJECT_KEYS = ("url", "query", "command", "path", "file_path", "code")
 
 _HEADER = (
     "[Compacted to save room: {} earlier tool result{} of this request {} removed and this "
     "list replaces {}.]"
 )
+_REMOVED = "[Removed to save room] "
+_CUT = "[Cut to save room] "
 _QUOTES = "Exact quotes from the removed results that match the request:"
 _OVERVIEW = "Other exact passages from the removed results:"
+_OWN_QUOTES = "Exact quotes from it that match the request:"
+_OWN_OVERVIEW = "Other exact passages from it:"
+_OWN_REST = "The part of it that is kept:"
 _RECENT = "The newest removed results{cut}:"
 _SEARCHABLE = "search_conversation finds the rest of the removed text."
 
@@ -103,12 +110,29 @@ class _Recent(NamedTuple):
     source: int
     text: str
     cut: bool
+    # All that the call printed, not only all that the model saw.
+    whole: bool = False
 
 
 class _Line(NamedTuple):
-    text: str
+    name: str
+    state: str
     brief: str
-    above: str = ""
+    # One line of what the call printed, and what a short mention of the call adds of it.
+    printed: str = ""
+    said: str = ""
+
+    @property
+    def above(self) -> str:
+        return f"{self.name}: {self.state}"
+
+    @property
+    def text(self) -> str:
+        return self.above + self.printed
+
+    @property
+    def short(self) -> str:
+        return self.brief + self.said
 
 
 def token_budget(prompt_target: int) -> int:
@@ -125,8 +149,13 @@ def room_for(prompt_target: int, *, tokens: int, left: int, free: int) -> int:
     all of ``left``; a short record then goes into what the prompt of ``tokens`` has beyond it, or
     nothing tells the model what it did before."""
     share = token_budget(prompt_target)
-    room = max(min(share, left), free, min(share // 2, prompt_target - tokens))
+    room = max(min(share, left), free, min(share, prompt_target - tokens))
     return min(room, max(share, min(MAX_TOKENS, _FREE_TOKENS)))
+
+
+def room_for_every_call(prompt_target: int, tokens: int) -> int:
+    """What a prompt of ``tokens`` can give at most where that names every removed call."""
+    return min(2 * token_budget(prompt_target), _FREE_TOKENS, prompt_target - tokens)
 
 
 def _arguments(call: dict) -> dict:
@@ -217,9 +246,17 @@ def _status(exchange: _Exchange) -> str:
         return f"{state}: {last[:120]}" + (f" ({cut})" if cut else "")
     if cut:
         return f"finished, {cut}"
-    if exchange.name in ("terminal", "python", "background_task"):
-        return f"finished, last line: {last[:120]}" if last else "finished, no output"
+    if exchange.name in _SHELLS:
+        return "finished" if last else "finished, no output"
     return f"finished, {len(body)} characters"
+
+
+def _printed(exchange: _Exchange, status: str) -> tuple[str, str]:
+    """One line of what a command printed: the last, or the first when the end was cut off."""
+    lines = [line.strip() for line in exchange.text.splitlines() if line.strip()]
+    if not lines or exchange.name not in _SHELLS or not status.startswith("finished"):
+        return "", ""
+    return ("first line: ", lines[0]) if exchange.cut else ("last line: ", lines[-1])
 
 
 def _spans(reads: list[_Exchange]) -> list[list[float]]:
@@ -242,16 +279,18 @@ def _call_line(exchange: _Exchange) -> _Line:
     )
     subject = " ".join(subject.split())
     status = _status(exchange)
+    which, line = _printed(exchange, status)
     name, brief = (f"{exchange.name} {subject[:size]}".rstrip() for size in (120, 60))
     if not status.startswith("finished"):
         brief += ": " + re.split("[:,]", status)[0]
-    above = "finished" if status.startswith("finished, last line: ") else status
-    return _Line(f"{name}: {status}", brief, f"{name}: {above}")
+    if not line:
+        return _Line(name, status, brief)
+    return _Line(name, status, brief, f", {which}{line[:120]}", f": {line[:_BRIEF_LINE_CHARS]}")
 
 
 def _page_line(url: str, reads: list[_Exchange], live: list[_Exchange]) -> _Line:
     gone, every = _span_text(_spans(reads)), _spans(reads + live)
-    text = f"web_search {url}: already read characters {gone}"
+    text = f"already read characters {gone}"
     total = next((read.page[2] for read in reversed(reads + live) if read.page[2]), None)
     if total:
         text += f" of {total}"
@@ -262,14 +301,16 @@ def _page_line(url: str, reads: list[_Exchange], live: list[_Exchange]) -> _Line
         text += "; the next read is below"
     elif every[-1][1] != math.inf:
         text += f'; to read on, use "start": {every[-1][1]}'
-    return _Line(text, f"web_search {url[:120]}: read {gone}")
+    return _Line(f"web_search {url}", text, f"web_search {url[:120]}: read {gone}")
 
 
 def _progress(dropped: list[_Exchange], live: list[_Exchange]) -> tuple[list[_Line], list[int]]:
-    """A line for each dropped call, one for all reads of a page; and which line each call has."""
+    """A line for each dropped call, one for all reads of a page, by the newest of each; and which
+    line each call has."""
     groups: dict = {}
     for index, exchange in enumerate(dropped):
-        groups.setdefault(exchange.url or index, []).append(exchange)
+        key = exchange.url or index
+        groups[key] = [*groups.pop(key, ()), exchange]
     lines = [
         _page_line(key, group, [read for read in live if read.url == key])
         if group[0].url
@@ -408,7 +449,7 @@ def _recent(
             continue
         text = body if len(body) <= chars else _folded(body, focus)
         text = _window(text, int(chars), focus, last = _status(exchange).startswith("failed"))
-        found.append(_Recent(source, text, text != body))
+        found.append(_Recent(source, text, text != body, text == body and not exchange.cut))
         seen = seen | own
         chars -= len(text)
     return found
@@ -526,11 +567,22 @@ def _listed(lines: list[_Line], chars: float) -> dict[int, str]:
             listed[index] = lines[index].text
             continue
         names, full = names + full, 0
-        names -= len(lines[index].brief) + 6
+        names -= len(lines[index].short) + 6
         if names < 0:
             break
-        listed[index] = lines[index].brief
+        listed[index] = lines[index].short
     return listed
+
+
+def _more_listed(lines: list[_Line], listed: dict[int, str], left: float) -> dict[int, str]:
+    """Older calls by name in room that nothing else took: a call the model does not see, it makes again."""
+    more = dict(listed)
+    for index in range(min(listed, default = len(lines)) - 1, -1, -1):
+        left -= len(lines[index].short) + 6
+        if left < 0:
+            break
+        more[index] = lines[index].short
+    return more
 
 
 def _label(unit: _Unit, lines: list[_Line], named: set[int]) -> str:
@@ -619,7 +671,6 @@ def _render(
     listed: dict[int, str],
     units: Sequence[_Unit] = (),
     recent: Sequence[_Recent] = (),
-    searchable: bool = False,
     overview: Sequence[_Unit] = (),
 ) -> str:
     out = [_HEADER.format(count, *(("", "was", "it") if count == 1 else ("s", "were", "them")))]
@@ -650,9 +701,83 @@ def _render(
         out.append(_RECENT.format(cut = ", cut where marked" if any(r.cut for r in recent) else ""))
         for part in reversed(recent):
             out.append(f"[{part.source + 1}{', cut' if part.cut else ''}]\n{part.text}")
-    if searchable:
-        out.append(_SEARCHABLE)
     return "\n".join(out)
+
+
+def _own_result(
+    line: _Line, units: list[_Unit], recent: list[_Recent], overview: list[_Unit]
+) -> str:
+    """What is left of the newest removed result, in its place."""
+    if recent and recent[0].whole and not any(unit.own for unit in units):
+        return recent[0].text
+    out = [_CUT + line.state if recent else _REMOVED + line.state + line.printed]
+    for title, parts in ((_OWN_QUOTES, units), (_OWN_OVERVIEW, overview)):
+        if parts:
+            out.append(title)
+        heading = ""
+        for unit in sorted(parts, key = lambda unit: unit.order):
+            first, _, rest = unit.text.partition("\n")
+            quoted = title == _OWN_QUOTES and unit.where is not None
+            at = f"[character {unit.where}] " if quoted else ""
+            out.append(at + (rest if rest and first == heading else unit.text))
+            heading = first
+    if recent:
+        out += [_OWN_REST] * (len(out) > 1) + [recent[0].text]
+    return "\n".join(out)
+
+
+def _standins(exchange: _Exchange) -> tuple[dict, dict]:
+    """A removed call and its result, for a result that is still to come."""
+    call, name = exchange.call, exchange.name
+    reply = {"role": "tool", "tool_call_id": call["id"], **({"name": name} if name else {})}
+    host = {"role": "assistant", "content": "", "tool_calls": [call]}
+    host = compact_completed_tool_arguments([host, {**reply, "content": exchange.body}])[0][0]
+    return host, reply
+
+
+def _size(texts: list[str]) -> int:
+    return sum(map(len, texts))
+
+
+class _Notes:
+    """What the prompt says of the removed calls: a list of them, and after it the newest as a call of
+    its own. A small model takes a list inside the result of the last call for the output of that call,
+    and then makes calls again or skips some; one call with its own result after the list prevents it."""
+
+    def __init__(self, dropped: list[_Exchange], live: list[_Exchange], searchable: bool):
+        self.lines, self.source_of = _progress(dropped, live)
+        self.searchable = searchable
+        self.last = len(self.lines) - 1
+        newest = dict(zip(self.source_of, dropped))
+        self.pairs = [_standins(newest[source]) for source in range(self.last + 1)[-2:]]
+        self.older = sum(source < self.last for source in self.source_of)
+
+    def listed(self, chars: float) -> dict[int, str]:
+        return _listed(self.lines[: self.last], chars)
+
+    def texts(
+        self,
+        listed: dict[int, str],
+        units: Sequence[_Unit] = (),
+        recent: Sequence[_Recent] = (),
+        overview: Sequence[_Unit] = (),
+    ) -> list[str]:
+        parts = units, recent, overview
+        older = [[part for part in some if part.source < self.last] for some in parts]
+        own = [[part for part in some if part.source == self.last] for some in parts]
+        text = _own_result(self.lines[self.last], *own)
+        if self.searchable and not (own[1] and own[1][0].whole):
+            text += "\n" + _SEARCHABLE
+        if not self.older:
+            return [text]
+        return [_render(self.older, self.lines[: self.last], listed, *older), text]
+
+    def messages(self, texts: list[str]) -> list[dict]:
+        return [
+            message
+            for (host, reply), text in zip(self.pairs, texts)
+            for message in (host, {**reply, "content": text})
+        ]
 
 
 class TurnRecord:
@@ -685,9 +810,9 @@ class TurnRecord:
         items = _items(_URL.sub(" ", request_text(source or branch, branch[question]))[:8000])
         return _Draft(self, messages, source, exchanges, items) if exchanges else None
 
-    def _keep(self, pair: tuple) -> None:
-        self._current = pair[1]
-        self._made.update((id(message), message) for message in pair)
+    def _keep(self, made: list[dict]) -> None:
+        self._current = made[-1]
+        self._made.update((id(message), message) for message in made)
 
 
 def request_text(messages: list[dict], question: Optional[dict] = None) -> str:
@@ -729,11 +854,10 @@ class _Draft:
         if share <= _FREE_TOKENS:
             return share
         if self.most is None:
-            lines, source_of = _progress(self.exchanges, [])
-            ranked = _ranked(_units(self.exchanges, source_of, self.wanted), self.items)
-            listed = _listed(lines, share * _CHARS_PER_TOKEN)
-            text = _render(len(self.exchanges), lines, listed, ranked, searchable = True)
-            self.most = _FREE_TOKENS // 4 + int(len(text) / _CHARS_PER_TOKEN)
+            notes = _Notes(self.exchanges, [], True)
+            ranked = _ranked(_units(self.exchanges, notes.source_of, self.wanted), self.items)
+            chars = _size(notes.texts(notes.listed(share * _CHARS_PER_TOKEN), ranked))
+            self.most = _FREE_TOKENS // 4 + int(chars / _CHARS_PER_TOKEN)
         return min(share, self.most)
 
     def _position(self, kept: list[dict], projected: list[dict]) -> Optional[int]:
@@ -756,66 +880,83 @@ class _Draft:
         tokens: int,
         *,
         room: int,
+        most: int = 0,
         count_tokens: Callable[[list[dict]], int],
         searchable: bool,
     ) -> tuple[list[dict], int]:
+        """``room`` tokens for the record, up to ``most`` where it takes that to name every call."""
         dropped, live = self._split(kept)
         at = self._position(kept, projected) if dropped else None
         if at is None or room < _MIN_TOKENS or projected[at].get("role") == "tool":
             return projected, tokens
-        lines, source_of = _progress(dropped, live)
+        notes = _Notes(dropped, live, searchable)
+        lines, source_of = notes.lines, notes.source_of
         visible = _lines([m.body for m in live] + [m.note for m in live])
         units = _units(dropped, source_of, self.wanted, visible)
         ranked = _ranked(units, self.items)
-        call, name, _, body, *_ = dropped[-1]
-        reply = {"role": "tool", "tool_call_id": call["id"], **({"name": name} if name else {})}
-        host = {"role": "assistant", "content": "", "tool_calls": [call]}
-        host = compact_completed_tool_arguments([host, {**reply, "content": body}])[0][0]
         last = live[-1:]
         doing = " ".join(
             text for e in last for text in (e.note, *(str(v)[:2000] for v in e.arguments.values()))
         )
         focus = self.wanted | _features(doing[:8000])
 
-        def compose(chars: float) -> str:
-            listed = _listed(lines, chars)
-            spare = chars - len(_render(len(dropped), lines, listed, searchable = searchable))
-            spare -= len(_QUOTES) + 1
+        def compose(chars: float, brief: bool) -> tuple[list[str], bool]:
+            older = lines[: notes.last]
+            listed = notes.listed(chars)
+            if brief:
+                listed = {index: line.short for index, line in enumerate(older)}
+            spare = chars - _size(notes.texts(listed)) - len(_QUOTES) - 1
+            named = {**listed, notes.last: ""}
             leads = len(self.items)
             share = spare * _QUOTES_SHARE
             most = spare * (1 - _RECENT_SHARE)
-            picked, used = _fill(ranked, share, most, leads, lines, listed)
+            picked, used = _fill(ranked, share, most, leads, lines, named)
             shown = visible | _lines(unit.text for unit in picked)
-            recent = _recent(dropped, source_of, spare - used - 40, focus, shown)
+            # A brief one names every call and quotes; it holds no other text.
+            text = 0 if brief else spare - used - 40
+            recent = _recent(dropped, source_of, text, focus, shown)
             if recent:
                 most = spare - 40 - sum(len(part.text) + 24 for part in recent)
                 held = _lines(part.text for part in recent)
                 rest = [u for u in ranked if u in picked or not _lines([u.text]) <= held]
-                again = _fill(rest, share, most, leads, lines, listed)[0]
+                again = _fill(rest, share, most, leads, lines, named)[0]
                 picked = max(picked, again, key = len)
-            text = _render(len(dropped), lines, listed, picked, recent, searchable)
-            left = chars - len(text) - len(_OVERVIEW) - 1
-            if recent or left < _RECENT_MIN_CHARS:
-                return text
-            overview = _overview(units, picked, left)
-            return _render(len(dropped), lines, listed, picked, recent, searchable, overview)
+            parts = [picked, recent, []]
+            left = chars - _size(notes.texts(listed, *parts)) - len(_OVERVIEW) - 1
+            if not brief and not recent and left >= _RECENT_MIN_CHARS:
+                parts[2] = _overview(units, picked, left)
+            left = chars - _size(notes.texts(listed, *parts))
+            listed = _more_listed(older, listed, left)
+            return notes.texts(listed, *parts), len(listed) == len(older)
 
-        chars = room * _CHARS_PER_TOKEN
-        for _ in range(6):
-            content = compose(chars)
-            pair = (host, {**reply, "content": content})
-            candidate = [*projected[:at], *pair, *projected[at:]]
-            try:
-                cost = count_tokens(candidate)
-            except (RuntimeError, ValueError):
-                break
-            if 0 < cost <= tokens + room:
-                self.record._keep(pair)
-                return candidate, cost
-            if chars < _RECENT_MIN_CHARS:
-                break
-            chars = min(chars, len(content)) * min(0.9, 0.95 * room / max(1, cost - tokens))
-        return projected, tokens
+        def fit(
+            room: int, brief: bool = False
+        ) -> Optional[tuple[list[dict], list[dict], int, bool]]:
+            chars = room * _CHARS_PER_TOKEN
+            for _ in range(6):
+                texts, every = compose(chars, brief)
+                made = notes.messages(texts)
+                candidate = [*projected[:at], *made, *projected[at:]]
+                try:
+                    cost = count_tokens(candidate)
+                except (RuntimeError, ValueError):
+                    return None
+                if 0 < cost <= tokens + room:
+                    return made, candidate, cost, every
+                if chars < _RECENT_MIN_CHARS:
+                    return None
+                chars = min(chars, _size(texts)) * min(0.9, 0.95 * room / max(1, cost - tokens))
+            return None
+
+        best = fit(room)
+        if most > room and not (best and best[-1]):
+            fuller = fit(most, brief = True)
+            best = fuller if fuller and fuller[-1] else best
+        if best is None:
+            return projected, tokens
+        made, candidate, cost, _ = best
+        self.record._keep(made)
+        return candidate, cost
 
 
 def fit_without_reset(
@@ -896,6 +1037,7 @@ def fit_without_reset(
             left = prompt_target - prompt_target // 16 - tokens,
             free = hold_target - tokens,
         ),
+        most = room_for_every_call(prompt_target, tokens),
         count_tokens = count_tokens,
         searchable = searchable,
     )

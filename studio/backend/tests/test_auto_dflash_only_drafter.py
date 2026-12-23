@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -72,6 +73,17 @@ def _glimmer_load(
         "_get_gpu_free_memory",
         staticmethod(lambda _binary = None, **_kw: [(0, free_mib)]),
     )
+    if backend_kind == "metal":
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_get_gpu_free_memory",
+            staticmethod(lambda _binary = None, **_kw: []),
+        )
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_apple_metal_memory_budget_bytes",
+            staticmethod(lambda: free_mib * 1024 * 1024),
+        )
     monkeypatch.setattr(
         LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, _binary = None: backend_kind
     )
@@ -130,8 +142,14 @@ def test_the_default_ships_on_for_muse_glimmer_only():
         (19_100, "rocm", None, True, True),
         (18_900, "rocm", None, True, False),
         (32_000, "rocm", "0", True, False),
+        (32_000, "apu", None, True, True),
+        (18_900, "apu", None, True, False),
+        (32_000, "amd-vulkan", None, True, True),
+        (18_900, "amd-vulkan", None, True, False),
         (32_000, "vulkan", None, True, False),
-        (32_000, "metal", None, True, False),
+        (32_000, "metal", None, True, True),
+        (18_900, "metal", None, True, False),
+        (32_000, "metal", "0", True, False),
         (32_000, "unified", None, True, False),
     ],
     ids = [
@@ -148,8 +166,14 @@ def test_the_default_ships_on_for_muse_glimmer_only():
         "rocm_edge_in",
         "rocm_edge_out",
         "rocm_env_off",
+        "apu",
+        "apu_edge_out",
+        "amd_vulkan",
+        "amd_vulkan_edge_out",
         "vulkan",
         "metal",
+        "metal_edge_out",
+        "metal_env_off",
         "unified",
     ],
 )
@@ -166,6 +190,40 @@ def test_auto_fetches_and_uses_dflash_only_where_it_is_resident(
     )
     assert seen["dflash_fetched"] is expected
     assert seen["dflash_promoted"] is expected
+
+
+@pytest.mark.parametrize(
+    "arch, ram, carve_out, live, expected",
+    [
+        ("gfx1151", 28_000, 96 * 1024, False, 28_000 + 96 * 1024),
+        ("gfx1151", 110_000, 0, False, 110_000),
+        ("gfx1151", 90_000, 0, True, 90_000 + GLIMMER_BYTES // 2**20),
+        ("gfx1151", 28_000, 96 * 1024, True, 32_000 + 96 * 1024),
+        ("gfx1201", 60_000, 0, False, 0),
+        (None, 60_000, 0, False, 0),
+    ],
+    ids = ["carve_out", "shared", "own_server", "capped", "discrete", "not_listed"],
+)
+def test_the_memory_an_unsized_strix_halo_can_give(
+    monkeypatch, arch, ram, carve_out, live, expected
+):
+    monkeypatch.setattr(lc, "_hip_listed_arch_for_load", lambda _binary, _env: arch)
+    backend = LlamaCppBackend()
+    for name, value in (
+        ("_igpu_dedicated_memory_bytes", carve_out * 2**20 or None),
+        ("_linux_apu_carve_out_free_mib", None),
+        ("_available_system_memory_mib", ram),
+        ("_host_memory_capacity_mib", 32_000),
+        ("_get_gguf_size_bytes", GLIMMER_BYTES),
+    ):
+        monkeypatch.setattr(backend, name, lambda *_a, _v = value, **_k: _v)
+    if live:
+        backend._process = SimpleNamespace(poll = lambda: None)
+        backend._gguf_path = "live.gguf"
+    try:
+        assert backend._listed_strix_halo_free_mib("llama-server") == expected
+    finally:
+        backend._process = None
 
 
 @pytest.mark.parametrize("switch, expected", [(None, False), ("1", True)])
@@ -249,6 +307,7 @@ def _launch(
 ):
     if switch is not None:
         monkeypatch.setenv(SWITCH, switch)
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
     backend, gguf = h.cuda_backend(tmp_path, memory = memory, vulkan = vulkan, draft_key = "dflash")
     backend.probe_server_capabilities = lambda _binary = None: dict(h.CAPS, supports_ngram_mod = True)
     draft = h.sidecar(tmp_path, "dflash")
@@ -413,3 +472,28 @@ def test_a_qwen4_target_keeps_the_old_dflash2_price(monkeypatch, tmp_path):
     qwen4 = backend._mtp_draft_compute_bytes(196096, drafter_path = draft, **kw)
     assert qwen4 != muse
     assert qwen4 >= backend._DFLASH_DRAFT_COMPUTE_BYTES
+
+
+@pytest.mark.parametrize("loaded, expected", [(True, True), (False, False)])
+def test_a_metal_reload_is_not_judged_by_what_the_old_server_holds(
+    monkeypatch, tmp_path, real_apple_metal_budget, loaded, expected
+):
+    import psutil  # noqa: PLC0415
+    import utils.hardware as hw  # noqa: PLC0415
+    from utils.hardware import hardware  # noqa: PLC0415
+
+    gib = 1024**3
+    monkeypatch.setattr(hw, "is_apple_silicon", lambda: True)
+    monkeypatch.setattr(hardware, "_metal_recommended_working_set_bytes", lambda: 36 * gib)
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(total = 48 * gib, available = 18 * gib)
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_get_gguf_size_bytes", staticmethod(lambda _path: GLIMMER_BYTES)
+    )
+    monkeypatch.setattr(lc, "_host_pinned_input_bytes", lambda *_a, **_k: 0)
+    backend = LlamaCppBackend()
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda _binary = None: "metal")
+    monkeypatch.setattr(backend, "_process", SimpleNamespace(poll = lambda: None) if loaded else None)
+    model = str(_glimmer_files(tmp_path)["model"])
+    assert backend._auto_dflash_only_drafter_resident(model) is expected
