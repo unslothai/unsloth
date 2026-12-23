@@ -268,15 +268,48 @@ def _decoder_itemsize(vae: Any) -> int:
     return 4
 
 
+# "0": free memory reads as unknown on Apple MPS, as before (LTX-2 decodes in its smallest tiles there).
+MPS_FREE_PROBE_ENV = "UNSLOTH_VIDEO_VAE_MPS_FREE_PROBE"
+
+
+def _mps_free_bytes() -> Optional[int]:
+    """Metal working set left, capped by free RAM and a chat worker's share; None without a Metal reading."""
+    if os.environ.get(MPS_FREE_PROBE_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    try:
+        import torch
+
+        from .diffusion_gguf_dense_cache import free_bytes, mps_budget_bytes
+
+        if mps_budget_bytes(int(torch.mps.recommended_max_memory())) <= 0:
+            return None
+        free = free_bytes("mps")
+    except Exception:  # noqa: BLE001
+        return None
+    return None if free is None else max(0, int(free))
+
+
+def flushed_mps_free_bytes(device: Any) -> Optional[int]:
+    """``_free_bytes`` after torch's cached Metal blocks went back: they read as used, and torch keeps them until its
+    own limit, past free RAM. Asked before a decode settles for less, so a repeated clip keeps its tiles."""
+    from .diffusion_vae_oom import _empty_cache
+
+    _empty_cache(device)
+    return _free_bytes(device)
+
+
 def _free_bytes(device: Any) -> Optional[int]:
-    """Free device memory + torch's reusable cache (not graph pools) minus the VRAM Budget reserve; CPU: cgroup-capped MemAvailable."""
-    if getattr(device, "type", device) == "cpu":
+    """Free device memory + torch's reusable cache (not graph pools) minus the VRAM Budget reserve; CPU: cgroup-capped MemAvailable; MPS: ``_mps_free_bytes``."""
+    kind = str(getattr(device, "type", device) or "").split(":", 1)[0]
+    if kind == "cpu":
         try:
             from .diffusion_memory import _available_system_memory_mib
             mib = _available_system_memory_mib()
         except Exception:  # noqa: BLE001
             return None
         return None if mib is None else max(0, int(mib)) * 2**20
+    if kind == "mps":
+        return _mps_free_bytes()
     try:
         import torch
 
@@ -287,6 +320,40 @@ def _free_bytes(device: Any) -> Optional[int]:
         return max(0, int(free) + cached - user_budget_reserve_bytes(device, total))
     except Exception:  # noqa: BLE001
         return None
+
+
+def decode_free_bytes(device: Any, logger: Any = None) -> Optional[int]:
+    """``_free_bytes`` for a decode about to run. On a shared-memory AMD GPU under Windows the driver counts what is
+    in use twice and reads 0 with tens of GB left; there the Windows counters may raise the figure. Only decodes ask:
+    the request guard and the LTX-2.5 encoder's cache release keep the driver's reading."""
+    free = _free_bytes(device)
+    if getattr(device, "type", str(device).split(":")[0]) != "cuda":
+        return free
+    try:
+        from utils.hardware import rocm_windows_apu_free_bytes
+
+        counted = rocm_windows_apu_free_bytes(device)
+        if counted is None:
+            return free
+        import torch
+
+        from .diffusion_memory import cuda_reusable_cache_bytes, user_budget_reserve_bytes
+
+        total = torch.cuda.mem_get_info(device)[1]
+        room = (
+            counted + cuda_reusable_cache_bytes(device) - user_budget_reserve_bytes(device, total)
+        )
+    except Exception:  # noqa: BLE001 - the driver's reading stands
+        return free
+    if free is not None and room <= free:
+        return free
+    if logger is not None:
+        logger.info(
+            "video.vae_untiled: Windows counts %d MiB of room for this decode, the driver %s MiB",
+            room >> 20,
+            "?" if free is None else free >> 20,
+        )
+    return max(0, room)
 
 
 # torch's CPU allocator refusals: ``not enough memory`` (Windows commit limit), ``can't allocate memory`` (POSIX ENOMEM).
@@ -801,7 +868,7 @@ def install_untiled_decode(
         itemsize = _decoder_itemsize(vae)
         device = _decode_device(vae, z)
         need = untiled_decode_bytes(family, shape, itemsize = itemsize)
-        free = _free_bytes(device)
+        free = decode_free_bytes(device, logger)
         latching = _latch_enabled()
         key = _plan_key(family, shape, itemsize, device) if _sticky_enabled() else None
         card_budget = None
