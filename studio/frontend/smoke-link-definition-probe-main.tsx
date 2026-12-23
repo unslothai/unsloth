@@ -35,7 +35,8 @@ window.fetch = (input, init) => {
       : ((input as Request).url ?? String(input));
   if (url.includes("/api/")) {
     return Promise.resolve(
-      new Response("{}", {
+      // The composer loads the MCP servers as it mounts, and that answer is a list.
+      new Response(url.includes("/api/mcp/servers") ? "[]" : "{}", {
         status: 200,
         headers: { "content-type": "application/json" },
       }),
