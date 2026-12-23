@@ -4716,6 +4716,46 @@ def _safe_generation_assistant_update(
     return True
 
 
+_SAME_FINISH_KEYS = (
+    "serverManaged",
+    "generationRunId",
+    "generationSeq",
+    "generationStatus",
+    "generationSettled",
+    "incomplete",
+    "researchRunId",
+)
+
+
+def _late_finish_metadata(conn: sqlite3.Connection, thread_id: str, message: dict) -> dict | None:
+    """Metadata of a reply another window settled first, plus what only the sending window knows."""
+    incoming = message.get("metadata")
+    if not isinstance(incoming, dict) or incoming.get("generationSettled") is not True:
+        return None
+    row = conn.execute(
+        "SELECT metadata_json FROM chat_messages WHERE thread_id = ? AND id = ?",
+        (thread_id, str(message["id"])),
+    ).fetchone()
+    stored = _json_loads(row["metadata_json"], None) if row is not None else None
+    if not isinstance(stored, dict) or any(
+        incoming.get(key) != stored.get(key) for key in _SAME_FINISH_KEYS
+    ):
+        return None
+    merged = dict(stored)
+    for key, value in incoming.items():
+        kept = stored.get(key)
+        if key not in stored:
+            merged[key] = value
+        elif isinstance(kept, dict) and isinstance(value, dict) and value.keys() - kept.keys():
+            merged[key] = {**kept, **value}
+    # Judged with the stored metadata, the guard allows only an otherwise unchanged row.
+    if merged == stored or not _safe_generation_assistant_update(
+        conn, thread_id, {**message, "metadata": stored}
+    ):
+        return None
+    return merged
+
+
 def _guard_server_managed_messages(
     conn: sqlite3.Connection,
     thread_id: str,
@@ -5239,12 +5279,20 @@ def upsert_chat_message(
         message = _with_surviving_parent(message, deleted_parents)
         if allow_generation_edit:
             _detach_terminal_generation_for_edit(conn, message["threadId"], message)
-        _guard_server_managed_messages(
-            conn,
-            message["threadId"],
-            [message],
-            allow_research_update = allow_research_update,
+        finish_metadata = (
+            None
+            if allow_research_update
+            else _late_finish_metadata(conn, message["threadId"], message)
         )
+        if finish_metadata is not None:
+            message = {**message, "metadata": finish_metadata}
+        else:
+            _guard_server_managed_messages(
+                conn,
+                message["threadId"],
+                [message],
+                allow_research_update = allow_research_update,
+            )
         if allow_research_update:
             message = _settle_handed_off_generation(conn, message)
         _raise_if_chat_message_thread_conflicts(
