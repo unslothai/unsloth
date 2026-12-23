@@ -17,7 +17,6 @@ const MAX_TOOL_OUTPUT_CHARS = 1_500;
 const MAX_ATTACHMENT_CHARS = 12_000;
 const CUT = "\n[…]\n";
 
-/** Keeps both ends: an answer often closes with its point, and output with its error. */
 export function cutMiddle(text: string, max: number): string {
   if (text.length <= max) return text;
   const room = max - CUT.length;
@@ -74,7 +73,6 @@ export function sideChatHistory(
   budget = SIDE_CHAT_HISTORY_CHARS,
 ): ChatMessage[] {
   const kept: ChatMessage[] = [];
-  // One long message must not push out everything around it.
   const most = Math.floor(budget / 2);
   let left = budget;
   let index = messages.length - 1;
@@ -121,7 +119,6 @@ type Repo = {
 const isRunning = ({ message }: Repo["messages"][number]) =>
   (message.status as { type?: string } | undefined)?.type === "running";
 
-/** What a side chat still answering can be saved as: its question, or with `partial` the answer so far. */
 export function repoWhileRunning<T>(given: T, partial = false): T {
   const repo = given as Repo;
   const running = repo.messages.find(isRunning);

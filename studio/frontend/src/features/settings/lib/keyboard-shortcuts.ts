@@ -201,7 +201,6 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("openSidePanelFiles", "Ctrl+Alt+KeyF", { nonMacDefaultBinding: null }),
   def("openSidePanelChanges", "Ctrl+Alt+KeyC", { nonMacDefaultBinding: null }),
   def("openSidePanelSideChat", "Ctrl+Alt+KeyS", { nonMacDefaultBinding: null }),
-  // Off macOS this is VS Code's chord for its own side panel.
   def("toggleSidePanel", "Ctrl+Alt+KeyB", { nonMacDefaultBinding: "Mod+Alt+KeyB" }),
   // ⌥⌘U is view source on macOS; off macOS U is taken by the two unread actions, so M for monitor.
   def("toggleApiMonitor", "Ctrl+Shift+KeyU", {

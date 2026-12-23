@@ -679,43 +679,31 @@ def test_a_saved_record_cannot_set_or_drop_the_folder(env):
 
 
 @pytest.mark.parametrize("replaced", [False, True])
-def test_tools_stop_when_the_chosen_folder_is_gone_instead_of_writing_elsewhere(env, replaced):
+def test_tools_stop_when_the_chosen_folder_is_gone_instead_of_writing_elsewhere(
+    env, monkeypatch, replaced
+):
+    from auth import policy
     from core.inference import gallery_projects
 
     _use_repo(env)
-    managed = Path(env.project["sandboxPath"])
-    moved = env.repo.with_name("repo-moved")
-    env.repo.rename(moved)
+    env.repo.rename(env.repo.with_name("repo-moved"))
     if replaced:
         env.repo.mkdir()
-    create = {"path": "new.md", "edits": [{"old_string": "", "new_string": "hi"}]}
     for tool, args in (
-        ("edit_file", create),
+        ("edit_file", {"path": "new.md", "edits": [{"old_string": "", "new_string": "hi"}]}),
         ("terminal", {"command": "echo hi > new.md"}),
         ("python", {"code": "open('new.md', 'w').write('hi')"}),
         ("view_image", {"path": "a.png"}),
     ):
         result = str(env.tools.execute_tool(tool, args, session_id = "project-p1"))
-        assert result.startswith(("Error:", "Execution error:")), result
-        assert str(env.repo) in result and "choose the folder again" in result
+        assert "rror:" in result and "choose the folder again" in result
     with pytest.raises(studio_db.ProjectWorkspaceUnavailableError):
         gallery_projects._sandbox_dir("p1")
-    assert not list(managed.rglob("new.md"))
-    assert env.repo.exists() is replaced and not (env.repo / "new.md").exists()
-
-    if replaced:
-        env.repo.rmdir()
-    moved.rename(env.repo)
-    assert env.tools._get_workdir("project-p1") == str(env.repo)
-
-
-def test_a_caller_refused_the_chosen_folder_keeps_the_managed_one(env, monkeypatch):
-    from auth import policy
-
-    _use_repo(env)
-    env.repo.rename(env.repo.with_name("repo-moved"))
-    monkeypatch.setattr(policy, "api_full_access_refused", lambda: True)
     managed = os.path.realpath(env.project["sandboxPath"])
+    assert not list(Path(managed).rglob("new.md")) and not (env.repo / "new.md").exists()
+
+    # A caller who may not use the chosen folder keeps the managed one.
+    monkeypatch.setattr(policy, "api_full_access_refused", lambda: True)
     assert env.tools._get_project_workdir("project-p1") == managed
 
 

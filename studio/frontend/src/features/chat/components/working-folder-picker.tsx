@@ -136,7 +136,6 @@ export function useFolderChoice({
     }
   }
 
-  // Rejects when refused: the open browser says why, so another folder can be tried at once.
   async function choosePath(serverPath: string) {
     if (disabled || pending.current) return;
     const displayName =

@@ -961,18 +961,14 @@ def test_a_nested_repositorys_filter_does_not_run(tmp_path):
 
 
 def test_search_finds_hidden_files_only_when_they_are_shown(tmp_path):
-    (tmp_path / ".github").mkdir()
-    (tmp_path / ".github" / "deploy.yml").write_text("x")
-    (tmp_path / ".git").mkdir()
-    (tmp_path / ".git" / "deploy.yml").write_text("x")
-    (tmp_path / ".ssh").mkdir()
-    (tmp_path / ".ssh" / "deploy.yml").write_text("x")
-    (tmp_path / ".marker-deploy.yml").write_text("x")
-
-    def paths(**options):
-        found = project_files.search_files(str(tmp_path), "deploy.yml", **options)
-        return [r["path"] for r in found["results"]]
-
-    assert paths() == []
-    skipped = frozenset({".marker-deploy.yml"})
-    assert paths(show_hidden = True, skip_names = skipped) == [".github/deploy.yml"]
+    for folder in (".github", ".git", ".ssh"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "deploy.yml").write_text("x")
+    (tmp_path / ".deploy.yml").write_text("x")
+    found = [
+        project_files.search_files(
+            str(tmp_path), "deploy.yml", show_hidden = shown, skip_names = {".deploy.yml"}
+        )["results"]
+        for shown in (False, True)
+    ]
+    assert found == [[], [{"path": ".github/deploy.yml", "name": "deploy.yml"}]]

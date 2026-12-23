@@ -193,8 +193,6 @@ class ProjectWorkspaceUnavailableError(ProjectWorkspaceError):
 
 
 class ProjectWorkingFolderMissingError(ProjectWorkspaceUnavailableError):
-    """The folder the owner chose is gone or replaced; its files must not land anywhere else."""
-
     def __str__(self) -> str:
         return (
             f"The project's folder {self.path} was not found, or another folder took its place. "
@@ -4177,7 +4175,7 @@ def available_project_working_folder(project: Optional[dict]) -> Optional[str]:
 
 
 def require_project_working_folder(project: Optional[dict]) -> Optional[str]:
-    """The chosen folder, None for a project without one or a caller who may not use it."""
+    """None without a chosen folder, or for a caller who may not use it."""
     folder = available_project_working_folder(project)
     if folder or not (project or {}).get("workingFolder") or not is_owner_context():
         return folder

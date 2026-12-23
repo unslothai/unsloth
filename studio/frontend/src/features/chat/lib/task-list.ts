@@ -63,7 +63,6 @@ function messageTaskList(message: MessageLike): TaskItem[] | null {
   return null;
 }
 
-/** Whether this reply sent the list: an older one is not what it works on. */
 export function updatesTaskList(message: MessageLike | undefined): boolean {
   return message !== undefined && messageTaskList(message) !== null;
 }

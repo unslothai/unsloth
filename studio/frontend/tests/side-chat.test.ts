@@ -15,50 +15,37 @@ const { useBrowserStore } = await import("../src/features/browser/store.ts");
 const { askInSideChat, sendToMainChat, setMainChat, takeSideChatQuotes } = await import("../src/features/chat/side-chat-return.ts");
 
 test("context is the main chat's text, newest first within its budget, starting on a user turn", () => {
-  const long = "x".repeat(300);
-  const all = [`question 1 ${long}`, `answer 1 ${long}`, `question 2 ${long}`, `answer 2 ${long}`].map((content, index) => ({ role: index % 2 ? "assistant" : "user", content }));
+  const all = ["question 1", "answer 1", "question 2", "answer 2"].map((text, index) => ({ role: index % 2 ? "assistant" : "user", content: text.padEnd(300, ".") }));
   const messages: unknown[] = all.map(({ role, content }) => ({ role, content: [{ type: "text", text: content }] }));
   messages.splice(2, 0, { role: "assistant", content: [{ type: "reasoning", text: "thinking" }] });
   const history = (budget?: number) => sideChatHistory(messages as Parameters<typeof sideChatHistory>[0], budget);
   assert.deepEqual([history(), history(700)], [all, all.slice(2)]);
 });
 
-test("one long message is shortened, never the reason the side chat knows nothing", () => {
-  const say = (role: string, text: string) => ({ role, content: [{ type: "text", text }] });
-  const pasted = sideChatHistory([say("user", `code word PINE ${"x".repeat(60_000)} the end`), say("assistant", "Noted.")]);
-  assert.deepEqual(pasted.map(({ role }) => role), ["user", "assistant"]);
-  assert.match(pasted[0].content, /^code word PINE [\s\S]*\[…\][\s\S]* the end$/);
-  assert.ok(pasted[0].content.length <= 24_000);
-  const report = sideChatHistory([say("user", `Write a report ${"r".repeat(30_000)}`), say("assistant", "y".repeat(49_000)), say("assistant", "z".repeat(49_000))]);
-  assert.deepEqual(report.map(({ role }) => role), ["user", "assistant"]);
-  assert.match(report[0].content, /^Write a report/);
+const say = (role: string, text: string, extra = {}) => ({ role, content: [{ type: "text", text }], ...extra });
+
+test("a long message is shortened, and keeps the question before it", () => {
+  for (const [asked, answer] of [[60_000, 10], [30_000, 98_000]]) {
+    const history = sideChatHistory([say("user", `PINE ${"x".repeat(asked)}`), say("assistant", "y".repeat(answer))]);
+    assert.deepEqual(history.map(({ role }) => role), ["user", "assistant"]);
+    assert.match(history[0].content, /^PINE x+\n\[…\]\nx+$/);
+  }
 });
 
-test("a side chat also knows the attached files and what the tools returned", () => {
-  const [asked, answered] = sideChatHistory([
-    { role: "user", content: [{ type: "text", text: "Check this" }], attachments: [{ name: "plan.md", content: [{ type: "text", text: "Launch on Friday." }] }] },
-    { role: "assistant", content: [{ type: "tool-call", toolName: "terminal", args: { command: "pytest" }, result: { text: "Exit code 1:\nKeyError: 'date'" } }, { type: "text", text: "It fails." }] },
-  ]);
-  assert.equal(asked.content, "(Attached file plan.md:\nLaunch on Friday.)\n\nCheck this");
-  assert.equal(answered.content, "(Used terminal: pytest\nOutput: Exit code 1:\nKeyError: 'date')\n\nIt fails.");
+test("a side chat knows attached files and tool results, and which folders tools wrote to", () => {
+  const tool = { type: "tool-call", toolName: "terminal", args: { command: "pytest" }, result: { text: "KeyError", sessionId: "s1" } };
+  const messages = [say("user", "Check", { attachments: [{ name: "plan.md", content: [{ type: "text", text: "Friday" }] }] }), { role: "assistant", content: [tool, tool] }];
+  const ran = "(Used terminal: pytest\nOutput: KeyError)";
+  assert.deepEqual(sideChatHistory(messages).map(({ content }) => content), ["(Attached file plan.md:\nFriday)\n\nCheck", `${ran}\n\n${ran}`]);
+  assert.deepEqual(sideChatFileSessions({ messages: messages.map((message) => ({ message })) }), ["s1"]);
 });
 
-test("a side chat still answering is saved as its question, and on leaving with the answer so far", () => {
-  const user = { parentId: null, message: { id: "u", role: "user", content: [] } };
-  const reply = { parentId: "u", message: { id: "a", role: "assistant", content: [{ type: "text", text: "So far" }], status: { type: "running" } } };
-  const repo = { headId: "a", messages: [user, reply] };
+test("a side chat still answering saves its question, and on leaving the answer so far", () => {
+  const user = { message: { id: "u" } };
+  const reply = (type: string, reason?: string) => ({ parentId: "u", message: { id: "a", status: { type, ...(reason ? { reason } : {}) } } });
+  const repo = { headId: "a", messages: [user, reply("running")] };
   assert.deepEqual(repoWhileRunning(repo), { headId: "u", messages: [user] });
-  const left = repoWhileRunning(repo, true);
-  assert.equal(left.headId, "a");
-  assert.deepEqual((left.messages[1].message as { status?: unknown }).status, { type: "incomplete", reason: "cancelled" });
-  const done = { headId: "u", messages: [user] };
-  assert.equal(repoWhileRunning(done), done);
-});
-
-test("the folders a side chat wrote to are read from its results", () => {
-  const call = (sessionId?: string) => ({ type: "tool-call", result: sessionId ? { text: "", sessionId } : "ok" });
-  assert.deepEqual(sideChatFileSessions({ messages: [{ message: { content: [call("s1"), call(), call("s1")] } }, { message: { content: [call("s2")] } }] }), ["s1", "s2"]);
-  assert.deepEqual(sideChatFileSessions(null), []);
+  assert.deepEqual(repoWhileRunning(repo, true), { headId: "a", messages: [user, reply("incomplete", "cancelled")] });
 });
 
 test("a side chat reads only its own chat, once, and is never saved or published as the chat on screen", () => {

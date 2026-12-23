@@ -305,7 +305,6 @@ export function ProjectFilesPanel(props: PanelProps): ReactElement {
   const { workingFolder, workingFolderStatus } = project ?? {};
   if (project && workingFolder && (workingFolderStatus ?? "ok") !== "ok")
     return <MissingProjectFolder project={project} />;
-  // Another folder starts over: this tree is one folder's.
   return (
     <ProjectFiles
       key={`${props.projectId}|${workingFolder ?? ""}`}
@@ -748,7 +747,6 @@ function ProjectFiles({
                 event.preventDefault();
                 first?.focus();
               }
-              // Only once the results are for what is typed now.
               if (event.key === "Enter" && trimmed && foundFor === trimmed)
                 first?.click();
             }}

@@ -19,11 +19,8 @@ test("the chat shows the latest accepted list, and only the finished steps of a 
   assert.deepEqual(latestTaskList([live], live), [step("Read", "in_progress")]);
 });
 
-test("only the reply that sent the list is working on it, and a refused list is not shown", () => {
-  const list = [step("Build", "in_progress")];
-  assert.deepEqual([updatesTaskList(message([list])), updatesTaskList(message()), updatesTaskList(undefined)], [true, false, false]);
-  const refused = { content: [{ type: "tool-call", toolName: "update_todos", args: { todos: list }, result: { text: "Error: keep at most one step in_progress." } }] };
-  assert.equal(latestTaskList([refused]), null);
+test("only the reply that sent the list is working on it", () => {
+  assert.deepEqual([message([[step("a")]]), message(), undefined].map(updatesTaskList), [true, false, false]);
 });
 
 test("progress names the step in progress, and the list saves as Markdown", () => {

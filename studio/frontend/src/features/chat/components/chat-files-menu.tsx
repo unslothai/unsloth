@@ -1176,7 +1176,6 @@ export async function openProjectFile(projectId: string, path: string): Promise<
     prompt: null,
     sandbox: { sessionId, name: path },
   }, { load: () => readProjectFile(projectId, path) });
-  // Its tab may still be on the diff it was opened with from Changes.
   const { activeTabId, fileViews, setFileView } = useBrowserStore.getState();
   if (opened && activeTabId && fileViews[activeTabId]?.mode === "changes")
     setFileView(activeTabId, { mode: "preview" });

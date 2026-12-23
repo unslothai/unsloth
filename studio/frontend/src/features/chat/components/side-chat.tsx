@@ -133,7 +133,7 @@ function followMainChats(): void {
 
 const MAX_RESTORES = 5;
 
-// Between the tab's new binding and its new messages, a save would file one side chat as another.
+// A save mid-switch would file one side chat as another.
 const switchingTabs = new Set<string>();
 
 function switchSideChat(tabId: string, session: SideChatSession | null, show: () => void): void {
@@ -185,7 +185,6 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
     const save = (leaving = false) => {
       const thread = aui.thread().getState();
       if (switchingTabs.has(tabId) || thread.messages.length === 0) return;
-      // Once per answer for the question, not for every token.
       if (thread.isRunning && askedSaved && !leaving) return;
       askedSaved = thread.isRunning;
       const repo = repoWhileRunning(aui.thread().export(), leaving);
@@ -282,7 +281,7 @@ function DeleteSideChat({ session }: { session: SideChatSession }) {
       aria-label={label}
       title={label}
       onPointerDown={(event) => event.stopPropagation()}
-      // Released here, the menu row would open the side chat.
+      // Else the menu row opens the side chat.
       onPointerUp={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()}
       onClick={(event) => {
