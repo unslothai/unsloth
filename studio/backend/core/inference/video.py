@@ -3402,7 +3402,7 @@ def _h3_offloaded_render_flags(
         and not _h3_ram_is_back(inputs, live[2], memory_mode, compute_bytes)
     ):
         # A reading now would count the server's own weights; check only the per-render host RAM.
-        _h3_check_render_overhead()
+        _h3_check_render_overhead(from_disk = inputs.mappable and "--mmap" in live[2])
         return list(live[2])
     released = "none"
     if live is not None:
@@ -3460,9 +3460,9 @@ def _h3_record_admitted_launch(
         pass
 
 
-def _h3_check_render_overhead(hint: str = "") -> None:
+def _h3_check_render_overhead(hint: str = "", *, from_disk: bool = False) -> None:
     from .video_minimax_h3 import H3NativeMemoryRefusal, h3_native_render_overhead_refusal
-    refusal = h3_native_render_overhead_refusal()
+    refusal = h3_native_render_overhead_refusal(from_disk)
     if refusal:
         raise H3NativeMemoryRefusal(refusal + hint)
 

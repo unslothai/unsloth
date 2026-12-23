@@ -235,3 +235,15 @@ def test_integrated_gpu_still_never_pins(cg, monkeypatch):
     monkeypatch.setattr(dm, "host_pinning_allowed", lambda device = None: False)
     monkeypatch.delenv(dm.GROUP_OFFLOAD_PIN_ENV, raising = False)
     assert dm._streamed_pin_plan(1024, 1024) == (False, False)
+
+
+def test_h3_next_clip_is_not_refused_for_the_weights_its_own_server_maps(cg, monkeypatch):
+    from core.inference import video_minimax_h3 as h3
+
+    monkeypatch.delenv(h3.H3_NATIVE_FIT_ENV, raising = False)
+    common = dict(limit = 8 * GIB, current = 7 * GIB, inactive_file = 0, active_file = 5 * GIB)
+    _scope(cg, anon = 2 * GIB, file_mapped = 5 * GIB, **common)
+    assert h3.h3_native_render_overhead_refusal()
+    assert h3.h3_native_render_overhead_refusal(from_disk = True) is None
+    _scope(cg, anon = 2 * GIB, file_mapped = 5 * GIB, file_dirty = 4 * GIB, **common)
+    assert h3.h3_native_render_overhead_refusal(from_disk = True)

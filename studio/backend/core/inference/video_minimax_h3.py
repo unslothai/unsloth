@@ -2659,13 +2659,31 @@ def h3_native_live_fit(
     )
 
 
-def h3_native_render_overhead_refusal() -> Optional[str]:
+def _h3_ram_with_mapped_credit() -> Optional[int]:
+    from utils import host_memory
+
+    try:
+        mib = host_memory.usable_mib(
+            host_memory.system_available_mib(), host_memory.credited_cgroup_headroom_mib()
+        )
+        memsw = host_memory.cgroup_v1_memsw_headroom_bytes(credit_mapped = True)
+    except Exception:  # noqa: BLE001 - the uncredited reading stands
+        return None
+    if mib is None:
+        return None
+    return (int(mib) << 20) if memsw is None else min(int(mib) << 20, memsw)
+
+
+def h3_native_render_overhead_refusal(from_disk: bool = False) -> Optional[str]:
     """Why a render that places no new weights (a reused server, or a resident render) cannot start: live
     available RAM (``h3_native_host_budgets``) below the per-render host overhead. None when it fits or RAM cannot
-    be read. File reads only."""
+    be read. File reads only. ``from_disk``: the live server maps its weights, so a container's limit is full of
+    pages the system can drop."""
     if not h3_native_fit_check_enabled():
         return None
     ram, _swap = h3_native_host_budgets()
+    if from_disk and ram is not None:
+        ram = max(ram, _h3_ram_with_mapped_credit() or 0)
     if ram is None or ram >= H3_NATIVE_HOST_OVERHEAD_BYTES:
         return None
     return (
