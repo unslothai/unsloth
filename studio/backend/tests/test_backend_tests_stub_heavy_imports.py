@@ -1658,3 +1658,11 @@ def test_no_test_importorskips_bare_unsloth():
         )
         == 0
     )
+
+
+def test_no_collected_file_leaves_a_fake_unsloth_behind():
+    """conftest drops one after each file: find_spec raises on a module without a spec, for every later test."""
+    import sys
+
+    fake = sys.modules.get("unsloth")
+    assert fake is None or fake.__spec__ is not None

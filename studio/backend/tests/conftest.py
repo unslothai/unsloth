@@ -194,6 +194,19 @@ def _unsloth_zoo_installed() -> bool:
     return True
 
 
+@pytest.hookimpl(wrapper = True)
+def pytest_make_collect_report(collector):
+    """Drop a fake unsloth a test file leaves behind when it is imported: collection imports every file before the
+    first test runs, and find_spec("unsloth") raises on a fake, so later tests could not find the real package."""
+    report = yield
+    if isinstance(collector, pytest.Module):
+        fake = sys.modules.get("unsloth")
+        if fake is not None and getattr(fake, "__spec__", None) is None:
+            for name in [n for n in sys.modules if n == "unsloth" or n.startswith("unsloth.")]:
+                del sys.modules[name]
+    return report
+
+
 @pytest.fixture(autouse = True)
 def _muon_stand_in_without_unsloth():
     """trainer.py builds every TrainingArguments through unsloth.optimizers.muon. Without unsloth_zoo
