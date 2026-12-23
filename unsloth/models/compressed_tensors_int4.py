@@ -194,7 +194,8 @@ class Int4PackedLinear(nn.Linear):
     def _apply(self, fn, *args, **kwargs):
         # Casts skip packed words, scales and zero points (fp32 scale stays exact); moves still apply.
         try:
-            probe = fn(torch.empty(0, dtype = torch.bfloat16))
+            current = self.__dict__.get("_int4_dtype") or torch.bfloat16
+            probe = fn(torch.empty(0, dtype = current))
             dtype, device = probe.dtype, probe.device
         except Exception:
             dtype = device = None

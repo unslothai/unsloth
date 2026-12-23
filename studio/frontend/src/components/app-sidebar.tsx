@@ -229,6 +229,10 @@ import {
 import { getActiveChatGenerationRuns } from "@/features/chat/api/chat-generation-api";
 import { getResearchThreadState } from "@/features/chat/api/research-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import {
+  applyTemporaryChatDefault,
+  newChatsStartTemporary,
+} from "@/features/chat/utils/temporary-chat-default";
 import { useChatSearchStore } from "@/features/chat/stores/chat-search-store";
 import {
   useSidebarRowPages,
@@ -3907,9 +3911,10 @@ export function AppSidebar() {
   function openNewChat(projectId = activeProjectId) {
     setActiveThreadId(null);
     useChatRuntimeStore.getState().setActiveProjectId(projectId);
-    useChatRuntimeStore.getState().setIncognito(false);
+    const incognito = !projectId && newChatsStartTemporary();
+    useChatRuntimeStore.getState().setIncognito(incognito);
     const plain = () => navigate({ to: "/chat", search: chatSearchForProject(projectId) });
-    if (!(!projectId && newChatAsDefaultAssistant((thread) => navigate({ to: "/chat", search: { thread } }), plain))) {
+    if (!(!projectId && !incognito && newChatAsDefaultAssistant((thread) => navigate({ to: "/chat", search: { thread } }), plain))) {
       plain();
     }
     closeMobileIfOpen();
@@ -4333,6 +4338,7 @@ export function AppSidebar() {
       clearSelection();
       if (activeThreadId !== undefined) {
         useChatRuntimeStore.getState().setActiveThreadId(null);
+        applyTemporaryChatDefault();
         navigate({ to: "/chat", search: { new: createNavigationNonce() } });
       }
       try {
@@ -4386,6 +4392,7 @@ export function AppSidebar() {
           (runtimeProjectId !== null && deletedIds.has(runtimeProjectId)))
       ) {
         useChatRuntimeStore.getState().setActiveProjectId(null);
+        applyTemporaryChatDefault();
         navigate({ to: "/chat", search: { new: createNavigationNonce() } });
       }
       return;
@@ -4405,6 +4412,7 @@ export function AppSidebar() {
             runtimeProjectId === target.project.id)
         ) {
           useChatRuntimeStore.getState().setActiveProjectId(null);
+          applyTemporaryChatDefault();
           navigate({ to: "/chat", search: { new: createNavigationNonce() } });
         }
       } catch (err) {

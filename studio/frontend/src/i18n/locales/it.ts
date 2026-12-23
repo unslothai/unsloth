@@ -3699,9 +3699,11 @@ export const it = {
         description:
           "Usa il modello caricato nell'app Claude Desktop. La connessione riavvia Claude.",
         disconnect: "Disconnetti",
+        open: "Apri",
         quitBody:
           "Deve chiudersi per cambiare. Tutto ciò che non hai inviato andrà perso.",
         quitTitle: "Claude Desktop è aperto",
+        stateChanged: "La connessione è cambiata. Riprova.",
       },
       dryRun: {
         title: "Anteprima senza avviare",
@@ -3859,6 +3861,10 @@ export const it = {
       turnNavigationDescription: "Mostra i tuoi messaggi come una barra sul bordo sinistro delle chat lunghe. Passa sopra un turno per l’anteprima, fai clic per raggiungerlo e aggiungilo ai segnalibri per ritrovarlo.",
       composerPosition: "Posizione della casella di testo",
       composerPositionDescription: "Dove si trova la casella di testo quando inizi una nuova chat, dalla parte alta della pagina fino in fondo.",
+      temporaryByDefault: "Avvia le nuove chat come temporanee",
+      temporaryByDefaultDescription: "Le nuove chat restano fuori dalla cronologia finché non le salvi.",
+      temporaryByDefaultHint:
+        "Vale per Nuova chat e all’apertura di Unsloth. Le chat in un progetto o in una sezione della barra laterale, e le chat con un personaggio, vengono comunque salvate. Disattivalo per una singola chat con il pulsante della chat temporanea in alto.",
       projectAttachments: "Condividi i file nel progetto",
       projectAttachmentsDescription:
         "Rende i nuovi allegati disponibili in tutte le chat del progetto.",
@@ -4371,6 +4377,10 @@ export const it = {
       accessFullHint: "Può usare tutta l'API di Unsloth, inclusi caricamento, download ed eliminazione dei modelli",
       accessInferenceHint: "Può chattare con i modelli caricati ed elencarli, ma non può caricare, scaricare dalla memoria o scaricare modelli né modificare le impostazioni",
       accessInferenceBadge: "Inferenza",
+      accessSwitchAllow: "Consenti il cambio di modello",
+      accessSwitchHint: "Può anche caricare un altro modello scaricato quando una richiesta lo indica, se “Cambia modello in base alla richiesta” è attivo",
+      accessSwitchStop: "Non consentire più il cambio di modello",
+      accessSwitchBadge: "Inferenza + cambio",
       accessError: "Impossibile modificare l'accesso di questa chiave",
       createTokenHint: 'Crea un token chiamato "{name}"',
       defaultTokenName: "Nuovo token {n}",

@@ -4139,9 +4139,11 @@ export const id = {
         description:
           "Gunakan model yang dimuat di aplikasi Claude Desktop. Menghubungkan akan memulai ulang Claude.",
         disconnect: "Putuskan",
+        open: "Buka",
         quitBody:
           "Aplikasi harus ditutup untuk beralih. Apa pun yang belum Anda kirim akan hilang.",
         quitTitle: "Claude Desktop sedang terbuka",
+        stateChanged: "Koneksi berubah. Coba lagi.",
       },
       dryRun: {
         title: "Pratinjau tanpa meluncurkan",
@@ -4315,6 +4317,10 @@ export const id = {
       turnNavigationDescription: "Tampilkan prompt Anda sebagai bilah di tepi kiri chat panjang. Arahkan kursor untuk pratinjau giliran, klik untuk melompat ke sana, dan tandai giliran agar mudah ditemukan lagi.",
       composerPosition: "Posisi kolom pesan",
       composerPositionDescription: "Letak kolom pesan saat memulai chat baru, dari atas halaman hingga ke bawah.",
+      temporaryByDefault: "Mulai chat baru sebagai chat sementara",
+      temporaryByDefaultDescription: "Chat baru tidak masuk riwayat sampai Anda menyimpannya.",
+      temporaryByDefaultHint:
+        "Berlaku untuk Chat baru dan saat Unsloth dibuka. Chat di proyek atau bagian bilah samping, dan chat dengan karakter, tetap disimpan. Matikan untuk satu chat dengan tombol chat sementara di atas.",
       projectAttachments: "Bagikan file di seluruh proyek",
       projectAttachmentsDescription:
         "Jadikan lampiran chat baru tersedia untuk setiap chat dalam proyek.",
@@ -4766,6 +4772,10 @@ export const id = {
       accessFullHint: "Dapat menggunakan seluruh API Unsloth, termasuk memuat, mengunduh, dan menghapus model",
       accessInferenceHint: "Dapat mengobrol dengan model yang dimuat dan melihat daftarnya, tetapi tidak dapat memuat, melepas, atau mengunduh model, atau mengubah pengaturan",
       accessInferenceBadge: "Inferensi",
+      accessSwitchAllow: "Izinkan ganti model",
+      accessSwitchHint: "Juga dapat memuat model lain yang sudah diunduh saat permintaan menyebutkannya, selama “Ganti model sesuai permintaan” aktif",
+      accessSwitchStop: "Hentikan ganti model",
+      accessSwitchBadge: "Inferensi + ganti model",
       accessError: "Tidak dapat mengubah akses kunci ini",
       createTokenHint: 'Buat token bernama "{name}"',
       defaultTokenName: "Token Baru {n}",

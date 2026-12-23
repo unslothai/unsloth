@@ -3974,9 +3974,11 @@ export const zhTW = {
         description:
           "在 Claude Desktop 應用程式中使用已載入的模型。連線時會重新啟動 Claude。",
         disconnect: "中斷連線",
+        open: "開啟",
         quitBody:
           "切換前需要結束它。尚未傳送的內容將會遺失。",
         quitTitle: "Claude Desktop 已開啟",
+        stateChanged: "連線狀態已變更。請再試一次。",
       },
       dryRun: {
         title: "預覽而不啟動",
@@ -4145,6 +4147,10 @@ export const zhTW = {
       turnNavigationDescription: "在長對話的左側邊緣以導軌形式顯示你的訊息。懸停可預覽某一輪，點擊可跳轉，並可加書籤以便再次找到。",
       composerPosition: "輸入框位置",
       composerPositionDescription: "新聊天時輸入框的位置，可從頁面頂端調到底部。",
+      temporaryByDefault: "新聊天預設為臨時聊天",
+      temporaryByDefaultDescription: "新聊天在您儲存之前不會進入記錄。",
+      temporaryByDefaultHint:
+        "適用於「新聊天」以及開啟 Unsloth 時。專案或側邊欄區段中的聊天，以及與角色的聊天，仍會儲存。可用頂端的臨時聊天按鈕為單一聊天關閉。",
       projectAttachments: "在專案中共用檔案",
       projectAttachmentsDescription: "讓新的聊天附件可供專案中的每個聊天使用。",
       rememberParamsPerModel: "依模型記住設定",
@@ -4566,6 +4572,10 @@ export const zhTW = {
       accessFullHint: "可以使用整個 Unsloth API，包括載入、下載和刪除模型",
       accessInferenceHint: "可以與已載入的模型對話並列出它們，但不能載入、卸載或下載模型，也不能變更設定",
       accessInferenceBadge: "推論",
+      accessSwitchAllow: "允許切換模型",
+      accessSwitchHint: "開啟「依請求切換模型」時，還可以載入請求中指定的其他已下載模型",
+      accessSwitchStop: "停止切換模型",
+      accessSwitchBadge: "推論 + 切換",
       accessError: "無法變更此金鑰的存取權限",
       createTokenHint: "建立名為「{name}」的權杖",
       defaultTokenName: "新權杖 {n}",

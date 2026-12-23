@@ -3,16 +3,13 @@
 
 import { MAX_AUDIO_SIZE, MAX_AUDIO_SIZE_LABEL } from "@/lib/audio-utils";
 import { translate } from "@/i18n";
-import type { DictationAdapter } from "@assistant-ui/react";
 import { toast } from "sonner";
 import { type MicClipRoom, micClipFilename } from "../utils/mic-target";
 import { startDictationLevelMeter } from "./dictation-level";
-import { createDictationProgress } from "./dictation-progress";
+import { createDictationEvents, createDictationProgress } from "./dictation-progress";
 import {
   beginDictationSession,
   focusDictationOutcome,
-  markDictationClip,
-  markDictationFailed,
 } from "./dictation-outcome";
 import { holdMicClipRoom, releaseMicClipRoom } from "./mic-clip-state";
 import { PcmRecorder } from "./pcm-recorder";
@@ -21,6 +18,7 @@ import {
   describeMediaError,
   onMicrophoneLost,
   openDictationMicrophone,
+  stopStream,
 } from "./studio-web-speech-dictation-adapter";
 
 // WAV, not MediaRecorder webm: the attachment path routes webm as video.
@@ -30,27 +28,19 @@ export function listenForAudioClip(
 ): StudioDictationSession {
   const outcome = beginDictationSession();
   const progress = createDictationProgress();
-  const speechStartCallbacks = new Set<() => void>();
-  const speechEndCallbacks = new Set<
-    (result: DictationAdapter.Result) => void
-  >();
-  const endCallbacks = new Set<() => void>();
+  const events = createDictationEvents();
   let stream: MediaStream | null = null;
   let recorder: PcmRecorder | null = null;
   let stopLevelMeter = () => {};
   let limitTimer: ReturnType<typeof setTimeout> | undefined;
   let ended = false;
   let opening = 0;
-  let resolveEnded: () => void = () => {};
-  const endedPromise = new Promise<void>((resolve) => {
-    resolveEnded = resolve;
-  });
 
   const release = () => {
     releaseMicClipRoom(session);
     clearTimeout(limitTimer);
     stopLevelMeter();
-    for (const track of stream?.getTracks() ?? []) track.stop();
+    stopStream(stream);
     stream = null;
   };
   const finish = (reason: "stopped" | "cancelled" | "error") => {
@@ -59,14 +49,13 @@ export function listenForAudioClip(
     release();
     progress.setPhase("ended");
     session.status = { type: "ended", reason };
-    for (const callback of speechEndCallbacks) callback({ transcript: "" });
-    for (const callback of endCallbacks) callback();
-    resolveEnded();
+    events.finish("");
   };
 
   const session: StudioDictationSession = {
     status: { type: "starting" },
     progress,
+    ...events.subscriptions,
     pause: () => {
       if (ended || progress.get().phase !== "recording") return;
       opening += 1;
@@ -88,7 +77,7 @@ export function listenForAudioClip(
       recorder = null;
       if (ended || !active || active.state === "inactive") {
         finish("stopped");
-        return endedPromise;
+        return events.ended;
       }
       stopLevelMeter();
       let delivering = false;
@@ -105,11 +94,13 @@ export function listenForAudioClip(
           void Promise.resolve()
             .then(() => onClip(file))
             .then(
-              () => markDictationClip(file, outcome),
+              () => {
+                outcome.clip = file;
+              },
               (error: unknown) => {
                 // The attachment adapter already toasts its own refusals.
                 console.error("Could not attach the recording:", error);
-                markDictationFailed(outcome);
+                outcome.failed = true;
               },
             )
             .finally(() => finish("stopped"));
@@ -118,7 +109,7 @@ export function listenForAudioClip(
       );
       active.stop();
       if (!delivering) finish("stopped");
-      return endedPromise;
+      return events.ended;
     },
     cancel: () => {
       const active = recorder;
@@ -126,24 +117,11 @@ export function listenForAudioClip(
       active?.discard();
       finish("cancelled");
     },
-    onSpeechStart: (callback) => {
-      speechStartCallbacks.add(callback);
-      return () => speechStartCallbacks.delete(callback);
-    },
-    onSpeechEnd: (callback) => {
-      speechEndCallbacks.add(callback);
-      return () => speechEndCallbacks.delete(callback);
-    },
-    onSpeech: () => () => {},
-    onEnd: (callback: () => void) => {
-      endCallbacks.add(callback);
-      return () => endCallbacks.delete(callback);
-    },
   };
 
   if ("reason" in room) {
     toast.error(room.reason);
-    markDictationFailed(outcome);
+    outcome.failed = true;
     queueMicrotask(() => finish("error"));
     return session;
   }
@@ -153,14 +131,10 @@ export function listenForAudioClip(
   const begin = async () => {
     opening += 1;
     const attempt = opening;
+    const wanted = () => !ended && attempt === opening;
     try {
-      const opened = await openDictationMicrophone(
-        () => !ended && attempt === opening,
-      );
-      if (ended || attempt !== opening) {
-        for (const track of opened.getTracks()) track.stop();
-        return;
-      }
+      const opened = await openDictationMicrophone(wanted);
+      if (!opened) return;
       stream = opened;
       const resumed = recorder;
       const active = resumed ?? new PcmRecorder(stream);
@@ -172,7 +146,7 @@ export function listenForAudioClip(
         toast.error(
           `Audio files together exceed the ${MAX_AUDIO_SIZE_LABEL} per-message limit`,
         );
-        markDictationFailed(outcome);
+        outcome.failed = true;
         finish("error");
         return;
       }
@@ -191,17 +165,17 @@ export function listenForAudioClip(
       });
       session.status = { type: "running" };
       progress.start();
-      for (const callback of speechStartCallbacks) callback();
+      events.speechStarted();
     } catch (error) {
       // Cancelled already: the outcome flags now belong to the next session.
-      if (ended || attempt !== opening) return;
+      if (!wanted()) return;
       console.error("Microphone error:", error);
       toast.error(describeMediaError(error));
       if (recorder) {
         void session.stop();
         return;
       }
-      markDictationFailed(outcome);
+      outcome.failed = true;
       finish("error");
     }
   };

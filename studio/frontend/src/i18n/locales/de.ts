@@ -3956,9 +3956,11 @@ export const de = {
         description:
           "Nutze dein geladenes Modell in der Claude Desktop-App. Beim Verbinden wird Claude neu gestartet.",
         disconnect: "Trennen",
+        open: "Öffnen",
         quitBody:
           "Zum Umschalten muss es beendet werden. Alles, was du nicht gesendet hast, geht verloren.",
         quitTitle: "Claude Desktop ist geöffnet",
+        stateChanged: "Die Verbindung hat sich geändert. Versuche es erneut.",
       },
       dryRun: {
         title: "Vorschau ohne Start",
@@ -4117,6 +4119,10 @@ export const de = {
       turnNavigationDescription: "Zeigt deine Eingaben als Leiste am linken Rand langer Chats. Zeige auf eine Runde für eine Vorschau, klicke, um hinzuspringen, und setze Lesezeichen, um Runden wiederzufinden.",
       composerPosition: "Position des Eingabefelds",
       composerPositionDescription: "Wo das Eingabefeld beim Start eines neuen Chats sitzt, vom oberen Seitenrand bis ganz nach unten.",
+      temporaryByDefault: "Neue Chats als temporär starten",
+      temporaryByDefaultDescription: "Neue Chats erscheinen erst im Verlauf, wenn du sie speicherst.",
+      temporaryByDefaultHint:
+        "Gilt für „Neuer Chat“ und beim Öffnen von Unsloth. Chats in einem Projekt oder Seitenleistenbereich und Chats mit einem Charakter werden weiterhin gespeichert. Für einen einzelnen Chat schaltest du es oben über die Schaltfläche für temporäre Chats aus.",
       projectAttachments: "Dateien projektweit teilen",
       projectAttachmentsDescription:
         "Stellt neue Chat-Anhänge allen Chats im Projekt zur Verfügung.",
@@ -4630,6 +4636,10 @@ export const de = {
       accessFullHint: "Kann die gesamte Unsloth API nutzen, einschließlich Laden, Herunterladen und Löschen von Modellen",
       accessInferenceHint: "Kann mit geladenen Modellen chatten und sie auflisten, aber keine Modelle laden, entladen oder herunterladen und keine Einstellungen ändern",
       accessInferenceBadge: "Inferenz",
+      accessSwitchAllow: "Modellwechsel erlauben",
+      accessSwitchHint: "Kann auch ein anderes heruntergeladenes Modell laden, wenn eine Anfrage es nennt, solange „Modell je Anfrage wechseln“ aktiviert ist",
+      accessSwitchStop: "Modellwechsel nicht mehr erlauben",
+      accessSwitchBadge: "Inferenz + Wechsel",
       accessError: "Zugriff dieses Schlüssels konnte nicht geändert werden",
       createTokenHint: "Token „{name}“ erstellen",
       defaultTokenName: "Neues Token {n}",

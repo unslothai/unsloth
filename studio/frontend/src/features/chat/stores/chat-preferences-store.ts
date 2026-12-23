@@ -77,6 +77,8 @@ export interface ChatPreferencesState {
   setShowTurnNavigation: (value: boolean) => void;
   richTextPaste: boolean;
   setRichTextPaste: (value: boolean) => void;
+  temporaryChatByDefault: boolean;
+  setTemporaryChatByDefault: (value: boolean) => void;
 }
 
 export const COMPOSER_POSITION_MIDDLE = 50;
@@ -160,6 +162,9 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       setShowTurnNavigation: (showTurnNavigation) => set({ showTurnNavigation }),
       richTextPaste: true,
       setRichTextPaste: (richTextPaste) => set({ richTextPaste }),
+      temporaryChatByDefault: false,
+      setTemporaryChatByDefault: (temporaryChatByDefault) =>
+        set({ temporaryChatByDefault }),
     }),
     {
       name: "unsloth_chat_preferences",
@@ -213,6 +218,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           filesPanelCollapsed: saved?.filesPanelCollapsed === true,
           showTurnNavigation: saved?.showTurnNavigation !== false,
           richTextPaste: saved?.richTextPaste !== false,
+          temporaryChatByDefault: saved?.temporaryChatByDefault === true,
           newChatComposerPosition: normaliseComposerPosition(
             saved?.newChatComposerPosition,
             (persisted as { newChatComposerAtBottom?: unknown } | undefined)
