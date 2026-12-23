@@ -258,7 +258,7 @@ function mountUnpaired(
     provider.indexOf("function ThreadScopedSettingsSync"),
   );
   const end = provider.indexOf(
-    "  }, [activeThreadId, enabled, pendingNewThreadId, settingsHydrated]);",
+    "  }, [activeThreadId, enabled, pendingNewThreadId, settingsHydrated, unsentTemporary]);",
     start,
   );
   const source = provider.slice(start, end);
@@ -280,6 +280,7 @@ function mountUnpaired(
     const [THREAD_READ_TIMEOUT_MS, THREAD_READ_RETRIES] = [8000, 2];
     const awaitStoredChatThreadWrites = async () => {};
     const setTimeout = () => 0;
+    const [unsentTemporary, isThreadIncognito, forgetUnsentTemporaryChat] = [false, () => false, () => {}];
     const CHAT_HISTORY_UPDATED_EVENT = "history";
     const forgetThreadReads = () => {};
     ${source}
