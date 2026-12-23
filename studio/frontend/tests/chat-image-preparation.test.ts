@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { AttachmentAdapter, PendingAttachment } from "@assistant-ui/react";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import * as images from "../src/features/chat/image-normalize.ts";
 import { readSrc } from "./helpers/kit.ts";
 

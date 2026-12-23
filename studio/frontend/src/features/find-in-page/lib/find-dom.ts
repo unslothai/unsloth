@@ -395,6 +395,30 @@ export function scrollViewportTop(range: Range): number {
   return 0;
 }
 
+export function firstMatchFromViewport(
+  index: FindTextIndex,
+  matches: FindMatch[],
+): number {
+  if (matches.length === 0) return -1;
+  let lo = 0;
+  let hi = matches.length - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const range = rangeForMatch(index, matches[mid]);
+    if (!range) return 0;
+    const top = rangeTop(range);
+    if (top === null) return 0;
+    if (top >= scrollViewportTop(range)) {
+      found = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  return found === -1 ? 0 : found;
+}
+
 /** Innermost scroller first, re-reading the rect after each; the window never scrolls. */
 export function scrollRangeIntoView(range: Range): boolean {
   let element = elementFor(range);

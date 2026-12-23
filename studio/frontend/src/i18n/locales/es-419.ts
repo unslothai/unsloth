@@ -260,7 +260,6 @@ export const es419 = {
       planEmpty: "Todavía no hay lista de tareas en este chat",
       tasksProgress: "{done} de {total} listos",
       planCopy: "Copiar como Markdown",
-      planCopied: "Copiado",
       planSave: "Guardar como Markdown",
       planSaveFailed: "No se pudieron guardar las tareas",
       openResearch: "Abrir la investigación aquí",
@@ -277,7 +276,6 @@ export const es419 = {
       activityFailed: "{count} con error",
       activityFinished: "{count} terminadas",
       activityClear: "Borrar terminadas",
-      edits: "Cambios",
       editsDescription: "Archivos que este chat cambió en su proyecto",
       editsEmpty: "Todavía no hay cambios en este chat",
       editsOpenFailed: "No se pudo abrir {name}",
@@ -323,7 +321,6 @@ export const es419 = {
       unmute: "Activar sonido de la pestaña",
       close: "Cerrar",
       closeRight: "Cerrar pestañas a la derecha",
-      reopenClosed: "Volver a abrir la pestaña cerrada",
       pageOptions: "Opciones de la página",
     },
     siteInfo: {
@@ -543,7 +540,16 @@ export const es419 = {
     annotate: {
       countOne: "1 anotación",
       countMany: "{count} anotaciones",
-      cancel: "Cancelar",
+      clear: "Borrar",
+      cleared: "Anotaciones borradas",
+      removed: "Anotación eliminada",
+      undo: "Deshacer",
+      remove: "Eliminar anotación",
+      lost: "No se encontró aquí; no se enviará",
+      line: "Línea {line}",
+      lines: "Líneas {from}–{to}",
+      pageNumber: "Página {page}",
+      slide: "Diapositiva {slide}",
       send: "Enviar",
       move: "Mover",
       placeholder: "Describe un cambio o haz una pregunta",
@@ -1128,10 +1134,6 @@ export const es419 = {
   },
   chatFiles: {
     summary: {
-      activity: "Actividad",
-      plan: "Tareas",
-      planProgress: "{done} de {total} hechos",
-      running: "En curso",
       memoryFailed: "No se pudo cambiar la memoria",
       back: "Volver al resumen",
       title: "Resumen",
@@ -2611,6 +2613,11 @@ export const es419 = {
         audioUploadFailed: "No se pudo transcribir la grabación.",
         audioUploadCancel: "Cancelar transcripción",
         audioUploadTranscribing: "Transcribiendo audio…",
+        recordingTranscribe: "Transcribir grabación",
+        recordingDescription: "{file} se convierte en texto en tu servidor de Unsloth y se adjunta a tu mensaje. Las grabaciones largas pueden tardar varios minutos. La transcripción también se guarda en la página de audio.",
+        recordingPercent: "Transcribiendo {percent}%",
+        recordingPercentLeft: "Transcribiendo {percent}%, faltan unos {minutes} min",
+        recordingStopped: "La transcripción se detuvo porque cambiaste de chat.",
         sectionTitle: "Dictado",
         micTargetLabel: "Botón del micrófono",
         micTargetAsr: "Transcribir con ASR",
@@ -3523,6 +3530,8 @@ export const es419 = {
         loadError: "No se pudo cargar la opción de renderizado por GPU.",
         saveError: "No se pudo guardar la opción de renderizado por GPU.",
         restartError: "No se pudo reiniciar Unsloth.",
+        releaseMemory: "Liberar la VRAM sin usar",
+        releaseMemoryDescription: "El controlador de NVIDIA retiene la VRAM que Unsloth ya no usa. Esta opción la devuelve y deja más para los modelos. Agrega una regla del controlador en ~/.nv que también se aplica a otras apps de WebKitGTK.",
       },
       theme: {
         title: "Estilo visual",
@@ -4177,9 +4186,11 @@ export const es419 = {
         description:
           "Usa tu modelo cargado en la app Claude Desktop. Al conectar, Claude se reinicia.",
         disconnect: "Desconectar",
+        open: "Abrir",
         quitBody:
           "Tiene que cerrarse para cambiar. Se perderá todo lo que no hayas enviado.",
         quitTitle: "Claude Desktop está abierto",
+        stateChanged: "La conexión cambió. Inténtalo de nuevo.",
       },
       dryRun: {
         title: "Vista previa sin iniciar",
@@ -4353,6 +4364,10 @@ export const es419 = {
       turnNavigationDescription: "Muestra tus mensajes como una barra en el borde izquierdo de los chats largos. Pasa el cursor para ver un turno, haz clic para ir a él y márcalo para encontrarlo después.",
       composerPosition: "Posición del cuadro de mensaje",
       composerPositionDescription: "Dónde aparece el cuadro de mensaje al iniciar un chat nuevo, desde arriba de la página hasta abajo.",
+      temporaryByDefault: "Iniciar los chats nuevos como temporales",
+      temporaryByDefaultDescription: "Los chats nuevos no aparecen en tu historial hasta que los guardes.",
+      temporaryByDefaultHint:
+        "Se aplica a Nuevo chat y al abrir Unsloth. Los chats de un proyecto o de una sección de la barra lateral, y los chats con un personaje, se siguen guardando. Desactívalo para un solo chat con el botón de chat temporal de arriba.",
       projectAttachments: "Compartir archivos en todo el proyecto",
       projectAttachmentsDescription:
         "Haz que los nuevos archivos adjuntos del chat estén disponibles para todos los chats del proyecto.",
@@ -4817,6 +4832,10 @@ export const es419 = {
       accessFullHint: "Puede usar toda la API de Unsloth, incluido cargar, descargar y eliminar modelos",
       accessInferenceHint: "Puede chatear con los modelos cargados y listarlos, pero no puede cargar, descargar ni quitar modelos ni cambiar la configuración",
       accessInferenceBadge: "Inferencia",
+      accessSwitchAllow: "Permitir cambiar de modelo",
+      accessSwitchHint: "También puede cargar otro modelo descargado cuando una solicitud lo nombra, mientras «Cambiar de modelo según la solicitud» esté activado",
+      accessSwitchStop: "Dejar de permitir cambiar de modelo",
+      accessSwitchBadge: "Inferencia + cambio",
       accessError: "No se pudo cambiar el acceso de esta clave",
       createTokenHint: 'Crear un token llamado "{name}"',
       defaultTokenName: "Token nuevo {n}",
@@ -7463,6 +7482,8 @@ export const es419 = {
       emptyDocument: "Este archivo está vacío.",
       cannotPreview:
         "No se puede previsualizar este archivo aquí. Descárgalo para abrirlo.",
+      locked: "Este archivo está protegido con contraseña.",
+      wrongPassword: "Contraseña incorrecta. Inténtalo de nuevo.",
       noPreview: "No hay vista previa para este tipo de archivo.",
       tooLargeToPreview:
         "Este archivo es demasiado grande para previsualizarlo aquí. Descárgalo para abrirlo.",
@@ -7476,6 +7497,8 @@ export const es419 = {
         "Este archivo no es texto UTF-16 válido, así que aquí se abre en modo de solo lectura.",
       readOnlyNotUtf8:
         "Este archivo no es texto UTF-8, así que aquí se abre en modo de solo lectura. Es posible que algunos caracteres no se muestren correctamente.",
+      goToPage: "Ir a la página",
+      cellOutput: "Salida de la celda",
     },
     viewer: {
       scale: "Escala",
@@ -8300,6 +8323,18 @@ export const es419 = {
     stopResearch: "Detener la investigación",
     stoppingResearch: "Deteniendo la investigación",
     waitingForDocuments: "Esperando los documentos…",
+    attachment: {
+      reading: "Leyendo…",
+      failed: "No se pudo leer este archivo",
+      retry: "Reintentar",
+      locked: "{name} está protegido con contraseña.",
+      toolOnly: "{name} no tiene texto legible. Solo la herramienta python puede abrirlo.",
+      unreadable: "No se pudo leer {name}.",
+      long: "Muy largo: unos {tokens} tokens",
+      longerThanModel: "Supera los {limit} tokens que lee este modelo",
+      pasted: "Texto pegado",
+      showInTextField: "Mostrar en el campo",
+    },
     enhanceNeedsModel: "Reescribe tu mensaje con el modelo cargado. Carga primero un modelo.",
     enhanceNeedsText:
       "Reescribe tu mensaje con el modelo cargado: corrige la ortografía y la redacción, o lo convierte en un prompt más claro. Escribe primero un mensaje.",
@@ -8343,7 +8378,6 @@ export const es419 = {
       queueStoppedDescription:
         "Falló un paso de la comparación; los mensajes restantes no se enviaron.",
       queueProgress: "Mensaje {current} / {total}",
-      queuePaused: "Cola en pausa",
       queuePausedDescription: "No se pudo enviar el siguiente mensaje. Reanuda la cola para volver a intentarlo.",
       messageNotQueued: "El mensaje no se agregó a la cola",
       messageNotQueuedDescription: "El chat o la configuración cambiaron. Envíalo de nuevo.",
@@ -8375,6 +8409,8 @@ export const es419 = {
       droppedDocumentFailed: "No se pudo adjuntar el documento soltado",
       audioReadFailed: "No se pudo leer ese archivo de audio.",
       prepareAttachmentsFailed: "No se pudieron preparar los adjuntos",
+      removeOrRetryFile: "Quítalo o vuelve a intentarlo y luego envía el mensaje.",
+      sendWithoutFile: "Enviar sin él",
       retrySend: "Vuelve a enviarlo.",
       waitingForResponse: "Esperando a que termine la respuesta actual",
       waitingForImages: "Esperando las imágenes soltadas",
@@ -8394,6 +8430,7 @@ export const es419 = {
       imageEditOtherChatDescription: "Abre el chat original y vuelve a intentar la edición.",
       nothingToExport: "Aún no hay ninguna conversación que exportar.",
     },
+    projectFiles: "Archivos del proyecto",
   },
   chatCompare: {
     unavailable: "Comparación no disponible",

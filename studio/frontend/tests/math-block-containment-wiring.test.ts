@@ -122,13 +122,12 @@ test("the rule is armed by nothing except that attribute", () => {
   );
 
   // Two gated copies of `auto`, one per population, plus the engine-gated ones on windowed code
-  // bodies, settled reasoning chunks and distant message rows. An ungated one would turn the flag
-  // into decoration.
+  // bodies, settled reasoning chunks, distant message rows and unwrapped diff chunks; an ungated one would make the flag decoration.
   const declarations = INDEX_CSS.split("content-visibility: auto;").length - 1;
   assert.equal(
     declarations,
-    5,
-    "exactly five `content-visibility: auto` declarations in the whole stylesheet",
+    6,
+    "exactly six `content-visibility: auto` declarations in the whole stylesheet",
   );
   const gateAt = INDEX_CSS.indexOf(`html[${MATH_BLOCK_CONTAINMENT_ATTRIBUTE}=`);
   assert.ok(gateAt >= 0, "PRECONDITION: the gate is present");
@@ -185,8 +184,8 @@ test("a print turns the containment off, for both populations", () => {
 
   assert.equal(
     INDEX_CSS.split("content-visibility: auto;").length - 1,
-    5,
-    "PRECONDITION: the gated declarations this print block and the three engine-gated ones switch off",
+    6,
+    "PRECONDITION: the gated declarations this print block and the four engine-gated ones switch off",
   );
 });
 

@@ -541,6 +541,65 @@ def test_a_one_on_one_chat_opens_with_its_greetings_as_siblings(client):
     assert client.get(f"/api/characters/{character['id']}").json()["lastChatAt"] is not None
 
 
+def test_a_temporary_chat_opens_like_a_saved_one_and_stores_nothing(client):
+    ids = [
+        client.post(
+            "/api/characters", json = {"name": name, "firstMes": f"{name} here, {{{{user}}}}."}
+        ).json()["id"]
+        for name in ("Ann", "Bo")
+    ]
+    body = {"characterIds": ids, "userName": "Pat", "settings": {"view": "stage"}}
+    before = client.get("/api/characters").json()
+
+    def shape(messages):
+        order = {m["id"]: i for i, m in enumerate(messages)}
+        return [
+            (m["role"], m["content"], m["metadata"], order.get(m["parentId"])) for m in messages
+        ]
+
+    temporary = client.post("/api/characters/chats", json = {**body, "temporary": True})
+    assert temporary.status_code == 201, temporary.text
+    temporary = temporary.json()
+    assert studio_db.get_chat_thread(temporary["threadId"]) is None
+    assert client.get(f"/api/characters/chats/{temporary['threadId']}").status_code == 204
+    assert client.get("/api/characters/chat-index").json()["chats"] == {}
+    assert client.get("/api/characters").json() == before
+
+    saved = client.post("/api/characters/chats", json = body).json()
+    stored = sorted(_messages(saved["threadId"]), key = lambda m: m["createdAt"])
+    assert shape(temporary["messages"]) == shape(stored)
+    assert temporary["headId"] == temporary["messages"][-1]["id"]
+    assert {**temporary["scene"], "threadId": None} == {**saved["scene"], "threadId": None}
+    settings = studio_db.get_chat_thread(saved["threadId"])["settings"]
+    assert temporary["chatSettings"] == settings
+
+
+def test_saving_a_temporary_chat_keeps_its_cast_and_scene_and_can_be_retried(client):
+    ids = [client.post("/api/characters", json = {"name": n}).json()["id"] for n in ("Ann", "Bo")]
+    now = studio_db.now_ms()
+    studio_db.upsert_chat_thread(
+        {"id": "kept", "title": "Ann & Bo", "modelType": "base", "createdAt": now, "updatedAt": now}
+    )
+    patch = {
+        "add": ids,
+        "mute": {ids[0]: False, ids[1]: True},
+        "personaId": None,
+        "settings": {"scenario": "A train.", "authorsNote": {"text": "Brief.", "depth": 2}},
+    }
+    first = client.put("/api/characters/chats/kept", json = patch)
+    assert first.status_code == 200, first.text
+    assert [(m["characterId"], m["muted"]) for m in first.json()["cast"]] == [
+        (ids[0], False),
+        (ids[1], True),
+    ]
+    assert first.json()["settings"] == patch["settings"]
+    assert client.put("/api/characters/chats/kept", json = patch).json() == first.json()
+    edited = {"remove": ids, "settings": {"scenario": None, "authorsNote": None}}
+    for cast in (ids[::-1], ids[1:]):
+        retried = client.put("/api/characters/chats/kept", json = {"add": cast, **edited}).json()
+        assert [m["characterId"] for m in retried["cast"]] == cast and retried["settings"] == {}
+
+
 def test_a_chat_stores_the_greetings_the_client_resolved(client):
     character = client.post(
         "/api/characters",

@@ -106,6 +106,7 @@ from .loader_utils import (
     requested_device_map,
     resolve_unsloth_device_map,
     resolve_auto_block_swap,
+    auto_block_swap_last_depth,
     auto_plan_expert_lora_note,
     auto_plan_expert_lora_rank,
     ddp_auto_block_swap_launch,
@@ -204,6 +205,7 @@ from .vision import (
     _resolve_offload_embedding,
     gguf_input_embedding_on_host,
     offload_input_embedding,
+    restore_embedding_for_trained_tokens,
     restore_input_embedding,
     settle_gguf_host_embedding,
 )
@@ -1566,6 +1568,12 @@ def _split_layer_rope_tables(model, device, position_embeddings, rope_len, rows)
         return None
 
     def device_of(layer):
+        # A layer with no published device would be answered with cuda:0, the wrong card for every rank but the first.
+        if (
+            "_per_layer_device" not in layer.__dict__
+            and "_per_layer_device_index" not in layer.__dict__
+        ):
+            return device
         return per_layer_device(layer)[0]
 
     try:
@@ -4672,6 +4680,7 @@ class FastLlamaModel:
         _ddp_auto_swap = False
         _expert_lora_note = None
         _expert_lora_rank = None
+        _auto_depth = None
         # Capture "auto" before resolve_auto_block_swap below rewrites offload_layers into a count.
         _offload_layers_auto = offload_layers == "auto"
         if offload_layers == "auto":
@@ -4708,6 +4717,7 @@ class FastLlamaModel:
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
             _expert_lora_rank = auto_plan_expert_lora_rank() or 0
+            _auto_depth = auto_block_swap_last_depth()
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = _offload_embedding_mode = False
@@ -5160,7 +5170,7 @@ class FastLlamaModel:
             load_in_4bit,
             # The load's own skip list: Falcon-H1 adds out_proj, which its mamba kernels need unquantized.
             skip_modules = llm_int8_skip_modules if load_in_4bit else SKIP_QUANTIZATION_MODULES,
-            prefetch_depth = planned_prefetch_depth(device_map_planner_kwargs),
+            prefetch_depth = planned_prefetch_depth(device_map_planner_kwargs, _auto_depth),
             auto = _offload_layers_auto,
             token = token,
             revision = revision,
@@ -5178,7 +5188,9 @@ class FastLlamaModel:
         ):
             # "auto" planned no layer; the trainer still re-plans for its real batch (get_peft_model drops this
             # mark when gradient checkpointing is off).
-            model._unsloth_offload_layers_auto = planned_prefetch_depth(device_map_planner_kwargs)
+            model._unsloth_offload_layers_auto = planned_prefetch_depth(
+                device_map_planner_kwargs, _auto_depth
+            )
         # "auto" moves it only when memory is tight (block swap plan or free VRAM vs the step reserve); True always does.
         model._unsloth_offload_embedding_mode = (
             _offload_embedding_mode if num_labels is None else False
@@ -5435,10 +5447,8 @@ class FastLlamaModel:
             cast_host_read_tables(model, False, correct_dtype)
         except Exception:
             pass
-        model, tokenizer = patch_model_and_tokenizer(
-            model, tokenizer, downcast_rope = True, correct_dtype = correct_dtype
-        )
-        return model, tokenizer
+        from .fsdp2_load import patch_loaded_model
+        return patch_loaded_model(model, tokenizer, downcast_rope = True, correct_dtype = correct_dtype)
 
     @staticmethod
     @seed_default_lora_init
@@ -6045,6 +6055,7 @@ class FastLlamaModel:
             except torch.OutOfMemoryError as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
+        restore_embedding_for_trained_tokens(model)
         from ._utils import record_added_rows
 
         record_added_rows(model, getattr(lora_config, "trainable_token_indices", None))

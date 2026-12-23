@@ -142,7 +142,7 @@ from core.inference.audio_errors import (
     sanitize_runtime_detail,
 )
 from core.inference.audio_cpp_outputs import NO_STEMS
-from core.inference import context_refusal
+from core.inference import context_refusal, hub_replay
 from core.inference.gen_stepper import ThreadStepper
 from core.inference.context_window import (
     _counted_overflow,
@@ -12130,8 +12130,8 @@ _SWITCH_TARGET_SCOPE_KEY = "unsloth.switch_target"
 
 def _loads_anything() -> bool:
     """The request's credential allows any load "Switch model by request" does."""
-    from core.inference.load_policy import LoadPolicy, current_load_policy
-    return current_load_policy() is LoadPolicy.ANY
+    from core.inference.load_policy import may_switch_chat_model
+    return may_switch_chat_model()
 
 
 def _require_load_keeps_chat(fastapi_request, request) -> None:
@@ -13577,10 +13577,7 @@ async def _npu_path_for_display_name(
     scope = getattr(fastapi_request, "scope", None)
     may_load = (
         serves_npu
-        and (
-            policy is LoadPolicy.ANY
-            or (policy is LoadPolicy.BESIDE_ONLY and not _chat_model_resident())
-        )
+        and (_loads_anything() or (policy is LoadPolicy.BESIDE_ONLY and not _chat_model_resident()))
         and not (isinstance(scope, dict) and scope.get(LOADED_MODELS_ONLY_SCOPE_KEY))
         and not account_access.managed_account()
         and not _auto_switch_opted_out(fastapi_request)
@@ -27412,7 +27409,8 @@ async def get_load_progress(current_subject: str = Depends(get_current_subject))
     exposes sampled progress so the UI can render a real bar plus rate/ETA.
 
     Returns an empty payload (``phase=null, bytes=0``) when no load is in
-    flight. The frontend should stop polling once ``phase`` becomes ``ready``.
+    flight. Poll until the load request returns: on a reload the previous model
+    can still answer ``ready`` while the new load downloads.
     """
     loading = model_slots.visible_loading()
     if loading is None and account_access.resident_hidden("chat"):
@@ -31234,13 +31232,49 @@ def _refuse_long_source(
     seconds = audio_edit.wav_seconds(source.path)
     if seconds is None or seconds <= cap:
         return
-    who = "A connection takes" if connection else "This model transcribes"
-    longest = audio_inputs.length_words(audio_inputs.transcribe_max_seconds())
-    raise audio_inputs.AudioInputError(
-        413,
-        f"{who} up to {audio_inputs.length_words(cap)} of audio. Trim it, or pick an audio.cpp "
-        f"model, which takes up to {longest}.",
-    )
+    length = audio_inputs.length_words(cap)
+    if connection:
+        longest = audio_inputs.length_words(audio_inputs.transcribe_max_seconds())
+        detail = (
+            f"A connection takes up to {length} of audio. Trim it, or pick an on-device model, "
+            f"which takes up to {longest}."
+        )
+    else:
+        detail = f"This model transcribes up to {length} of audio. Trim it and try again."
+    raise audio_inputs.AudioInputError(413, detail)
+
+
+async def _transcribe_parts(path: Path, transcribe, on_progress) -> dict:
+    from core.inference import audio_metrics, stt_parts
+
+    duration = await asyncio.to_thread(audio_metrics.wav_seconds, path)
+    parts = stt_parts.wav_parts(path)
+    texts: list[str] = []
+    language = None
+    result: dict = {}
+
+    def report(seconds: float, partial: str = "") -> None:
+        text = " ".join(t for t in (*texts, partial.strip()) if t)
+        on_progress({"text": text, "processed_seconds": seconds, "duration": duration})
+
+    report(0.0)
+    while (part := await asyncio.to_thread(next, parts, None)) is not None:
+        start, end, raw = part
+        result = await transcribe(
+            raw,
+            lambda update, start = start: report(
+                start + (update.get("processed_seconds") or 0.0), update.get("text") or ""
+            ),
+        )
+        texts.append(str(result.get("text") or "").strip())
+        language = language or result.get("language")
+        report(end)
+    return {
+        **result,
+        "text": " ".join(t for t in texts if t),
+        "language": language,
+        "duration": duration,
+    }
 
 
 @studio_router.post("/audio/transcribe/source")
@@ -31250,7 +31284,7 @@ async def transcribe_audio_source(
     current_subject: str = Depends(get_current_subject),
 ):
     """Transcribe Audio page audio named by id, streamed as NDJSON and saved to history."""
-    from core.inference import audio_inputs, stt_capabilities, stt_details
+    from core.inference import audio_inputs, audio_metrics, stt_capabilities, stt_details
     from core.inference.transcript_stream import stream_transcript
 
     accent_prompt = stt_capabilities.accent_prompt(body.speaker_accent)
@@ -31292,12 +31326,20 @@ async def transcribe_audio_source(
 
     try:
         source, path = await asyncio.to_thread(_prepare)
+        # Only audio.cpp takes hours in one go; the other engines stop at the connection limit.
+        in_parts = serving_engine != "audiocpp" and await asyncio.to_thread(
+            audio_metrics.wav_seconds, path
+        ) > stt_capabilities.max_seconds_for(None)
     except audio_inputs.AudioInputError as exc:
         raise _audio_source_error(exc) from None
 
-    async def _run(on_progress):
-        result = await _transcribe_audio_result(
-            b"",
+    async def _transcribe(
+        raw,
+        on_progress,
+        source_path = None,
+    ):
+        return await _transcribe_audio_result(
+            raw,
             body.model,
             body.language,
             False,
@@ -31305,11 +31347,17 @@ async def transcribe_audio_source(
             None,
             body.device,
             on_progress,
-            source_path = path,
+            source_path = source_path,
             timestamps = body.timestamps,
             context_length = body.context_length,
             prompt = accent_prompt,
         )
+
+    async def _run(on_progress):
+        if in_parts:
+            result = await _transcribe_parts(path, _transcribe, on_progress)
+        else:
+            result = await _transcribe(b"", on_progress, path)
         return _source_transcript(result, source, body.speakers)
 
     return StreamingResponse(
@@ -38407,10 +38455,7 @@ def connection_memory_window(provider_type, provider_id, model) -> Optional[int]
         window = cached_catalog_model_context(provider_type, model)
         if window:
             return window
-    from core.chat_memory import MAX_BYTES
-
-    # 16 window tokens per memory byte: room for both full scopes plus their keys.
-    return 16 * 4 * MAX_BYTES
+    return 131072
 
 
 async def produce_openai_chat_completions(
@@ -55322,7 +55367,8 @@ def _nudge_retry_messages(
 def _take_answer_stops(body: dict, llama_backend, enable_thinking) -> Optional[list[str]]:
     stops = body.get("stop")
     applies = getattr(llama_backend, "_answer_stops", lambda *_: None)
-    if not stops or applies(stops, enable_thinking) is None:
+    # The settings this body sends decide whether the model still thinks, as on Studio's own path.
+    if not stops or applies(stops, enable_thinking, body.get("chat_template_kwargs")) is None:
         return None
     del body["stop"]
     if body["stream"]:
@@ -58233,7 +58279,21 @@ def _refuse_mlx_loras(request: DiffusionLoadRequest, fam: Any) -> None:
         )
 
 
+def _refuse_sd_cpp_loras(request: DiffusionLoadRequest, fam: Any) -> None:
+    # Loading anyway would drop the adapter from every request that omits ``loras`` and render the plain model.
+    from core.inference.diffusion_lora import lora_unavailable_reason
+    reason = lora_unavailable_reason(
+        engine = "sd_cpp",
+        family = getattr(fam, "name", None),
+        model_kind = "gguf",
+        transformer_quant = None,
+    )
+    if reason and _has_active_loras(request.loras):
+        raise HTTPException(status_code = 400, detail = reason)
+
+
 @studio_router.post("/images/download-plan", response_model = DiffusionDownloadPlanResponse)
+@hub_replay.replays_plan("image")
 async def diffusion_download_plan(
     request: DiffusionLoadRequest, current_subject: str = Depends(get_current_subject)
 ):
@@ -58327,7 +58387,9 @@ async def diffusion_download_plan(
         )
         if predicted == ENGINE_SD_CPP:
             _refuse_native_component_files(request)
+            _refuse_sd_cpp_loras(request, fam)
             from core.inference.sd_cpp_backend import get_sd_cpp_backend
+
             planner = get_sd_cpp_backend()
         elif predicted == ENGINE_MLX:
             _refuse_native_component_files(request)
@@ -58474,7 +58536,7 @@ async def load_diffusion_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with preparing_load("image", request.load_token):
+        with preparing_load("image", request.load_token), hub_replay.load_request("image", request):
             loaded = await load_diffusion_model_gated(request, current_subject, user_initiated = True)
     except HTTPException as exc:
         # A raising load skips both wrappers, and the inner loader doesn't know inventory handles.
@@ -58810,6 +58872,8 @@ async def load_diffusion_model_gated(
             _refuse_native_component_files(request)
             if pending_name == ENGINE_MLX:
                 _refuse_mlx_loras(request, fam)
+            else:
+                _refuse_sd_cpp_loras(request, fam)
             # The native engine accepts both knobs for interface parity and ignores them. It was
             # excluded from the gate above so as not to refuse loads that work today, but the
             # loads it "works" for are precisely the silent mismatch this whole change exists to
@@ -58911,6 +58975,8 @@ async def load_diffusion_model_gated(
                 _refuse_native_component_files(request)
                 if activated == ENGINE_MLX:
                     _refuse_mlx_loras(request, fam)
+                else:
+                    _refuse_sd_cpp_loras(request, fam)
                 _assert_native_precision_unset(
                     transformer_quant = request.transformer_quant,
                     text_encoder_quant = request.text_encoder_quant,
@@ -60445,6 +60511,9 @@ async def list_gallery_images(
 
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
+    if not archived and offset == 0:  # the Images page opened (settings lists archived rows only)
+        from utils.torch_warmup import warm_media_imports_on_page_open
+        warm_media_imports_on_page_open()
 
     # Validate inside the pager so offset/limit/has_more count only valid rows (else scroll stalls).
     def _valid_gallery_image(record: dict) -> bool:
@@ -62668,6 +62737,7 @@ async def _coalesced_image_generate(
     from core.inference.diffusion_cuda_graph import batch_rows
     from core.inference.diffusion_families import detect_family
     from core.inference.diffusion_flux3 import is_window_key as flux3_window_key
+    from core.inference.diffusion_zimage_cfg_split import is_pair_key as zimage_pair_key
     from core.inference.generation_ticket import (
         GenerationTicket,
         TicketStopEvent,
@@ -62722,6 +62792,7 @@ async def _coalesced_image_generate(
         prompt_key, private = decided
     else:
         prompt_key, private = (), bool(loras)
+    rows_one_per_card = flux3_window_key(prompt_key) or zimage_pair_key(prompt_key)
 
     ticket = GenerationTicket()
     stopped = TicketStopEvent(ticket)
@@ -62761,7 +62832,7 @@ async def _coalesced_image_generate(
             # A FLUX.3 pair member left out of the call that just fired rejoins before that call takes the slot:
             # its reserved turn still holds the slot, so wait to pair behind it rather than render alone.
             queued = getattr(backend, "slot_turns_queued", None)
-            return bool(rejoined and flux3_window_key(prompt_key) and callable(queued) and queued())
+            return bool(rejoined and rows_one_per_card and callable(queued) and queued())
         if not arrived_behind:
             arrived_behind.append(current)
         return current is arrived_behind[0]
@@ -62781,8 +62852,8 @@ async def _coalesced_image_generate(
             call.update(_live_preview_kwarg(backend.generate, False))
         runner = _image_generate_on_reserved_turn if "turn" in lead else _image_generate_in_thread
         # A user's call never records a batch-size graph (only an idle race does): an unrecorded size runs eager.
-        # FLUX.3 window keys run as one user's prompts list (rows one per card), which batch_rows would batch instead.
-        rows = nullcontext() if flux3_window_key(prompt_key) else batch_rows(len(seeds))
+        # Pair keys skip batch_rows, which would batch both rows on the first card.
+        rows = nullcontext() if rows_one_per_card else batch_rows(len(seeds))
         with generation_ticket(ticket), _reserved_turn(lead.get("turn")), rows:
             try:
                 return await runner(

@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from unsloth.models import gguf_packed as gp
-from test_gguf_packed_offload_auto import (
+from tests.test_gguf_packed_offload_auto import (
     _write_llama_gguf,
     _needs_packed_loading,
     _LAYERS,

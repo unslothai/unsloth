@@ -37,7 +37,7 @@ def test_protocol_lists_and_calls_local_agent():
     assert tool["name"] == "unsloth_agent"
     assert "spawn an Unsloth or local agent" in tool["description"]
     assert tool["inputSchema"]["required"] == ["task"]
-    assert tool["_meta"]["anthropic/maxResultSizeChars"] == 100_000
+    assert tool["_meta"]["anthropic/maxResultSizeChars"] == 500_000
 
     called = bridge._response(
         {
@@ -303,6 +303,58 @@ def test_worker_reports_observed_tool_results(failed):
     else:
         assert evidence["reads"] == ["notes.txt"]
         assert evidence["usage"] == {"input_tokens": 42}
+
+
+def _call_worker(run_agent):
+    return bridge._response(
+        {
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "unsloth_agent", "arguments": {"task": "list"}},
+        },
+        run_agent = run_agent,
+    )["result"]
+
+
+@pytest.mark.parametrize("denials", [[], [{"tool_name": "Bash", "tool_input": {"command": "ls"}}]])
+def test_long_answers_reach_the_parent_whole(denials):
+    answer = "\n".join(f"{i:03d}. stored in bin {i}" for i in range(1, 1001))
+    stdout = json.dumps({"type": "result", "result": answer, "permission_denials": denials})
+    result = _call_worker(lambda _: bridge._result_text(stdout))
+    assert result["structuredContent"]["answer"] == result["content"][0]["text"]
+    assert result["structuredContent"]["answer"].startswith(answer)
+    assert ("Run them yourself." in result["structuredContent"]["answer"]) == bool(denials)
+
+
+def test_an_answer_past_the_limit_says_it_was_truncated():
+    stdout = json.dumps({"type": "result", "result": "x" * 200_000})
+    answer = _call_worker(lambda _: bridge._result_text(stdout))["structuredContent"]["answer"]
+    assert len(answer) == bridge._MAX_RESULT_CHARACTERS
+    assert answer.endswith("[Local agent output truncated]")
+
+
+def test_a_full_answer_fits_the_size_claude_code_is_told():
+    stdout = json.dumps({"type": "result", "result": '"a"\n\t' * 40_000})
+    evidence = _call_worker(lambda _: bridge._result_text(stdout))["structuredContent"]
+    tools = bridge._response({"id": 1, "method": "tools/list"})["result"]["tools"]
+    assert len(json.dumps(evidence)) <= tools[0]["_meta"]["anthropic/maxResultSizeChars"]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_the_parent_is_told_its_tools_are_unblocked(tmp_path, failed):
+    denied = {
+        "type": "result",
+        "result": "could not run it",
+        "permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "pytest"}}],
+    }
+    agent = (
+        _failing_agent("e" * 5000)
+        if failed
+        else lambda task, event: bridge._result_text(json.dumps(denied))
+    )
+    run = bridge._with_fallback(agent, str(tmp_path / "local-agent-failed"))
+    evidence = _call_worker(lambda task: run(task, threading.Event()))["structuredContent"]
+    assert "unblocked" in evidence["error" if failed else "answer"]
 
 
 def test_protocol_returns_tool_errors_to_parent():
