@@ -282,6 +282,7 @@ def _metal_launch(
     *,
     n_ctx = 0,
     budget_gib = 36,
+    wired_gib = None,
     depth_bytes = 0,
     **intent,
 ):
@@ -322,7 +323,7 @@ def _metal_launch(
         backend = backend,
         real_fit = True,
         budget_bytes = int(budget_gib * 1024**3),
-        wired_bytes = int(budget_gib * 1024**3),
+        wired_bytes = int((wired_gib or budget_gib) * 1024**3),
         weights_bytes = 4 * 1024**3,
         kv_per_token = 128 * 1024,
     )["cmd"]
@@ -339,10 +340,18 @@ def test_muse_auto_launches_the_chain_on_metal(monkeypatch, tmp_path, n_ctx):
     assert cmd[cmd.index("--spec-ngram-mod-n-max") + 1] == "64"
 
 
-@pytest.mark.parametrize("budget_gib, kept", [(24, True), (17.5, False)])
-def test_auto_drops_a_metal_drafter_that_cuts_the_context(monkeypatch, tmp_path, budget_gib, kept):
+@pytest.mark.parametrize("n_ctx", [0, 65536])
+@pytest.mark.parametrize(
+    "budget_gib, wired_gib, kept",
+    [(24, None, True), (17.5, None, False), (24, 17.5, False)],
+)
+def test_auto_drops_a_metal_drafter_that_cuts_the_context(
+    monkeypatch, tmp_path, budget_gib, wired_gib, kept, n_ctx
+):
     """17.5 GiB hold the full Auto context only without the drafter."""
-    backend, cmd = _metal_launch(monkeypatch, tmp_path, budget_gib = budget_gib)
+    backend, cmd = _metal_launch(
+        monkeypatch, tmp_path, n_ctx = n_ctx, budget_gib = budget_gib, wired_gib = wired_gib
+    )
     assert cmd[cmd.index("-c") + 1] == "65536"
     assert ("--model-draft" in cmd) is kept
     assert (backend.spec_fallback_reason == "drafter_no_vram") is not kept
@@ -361,11 +370,19 @@ def test_a_chosen_dflash_stays_on_metal_at_the_depth_asked(monkeypatch, tmp_path
 
 
 @pytest.mark.parametrize(
-    "budget_gib, n_ctx, asked, depth",
-    [(32, 0, None, 3), (48, 0, None, 7), (32, 65536, None, 3), (32, 0, 7, 7), (48, 0, 3, 3)],
+    "budget_gib, wired_gib, n_ctx, asked, depth",
+    [
+        (32, None, 0, None, 3),
+        (48, None, 0, None, 7),
+        (32, None, 65536, None, 3),
+        (32, None, 0, 7, 7),
+        (48, None, 0, 3, 3),
+        (48, 32, 0, None, 3),
+        (48, 32, 65536, None, 3),
+    ],
 )
 def test_a_chosen_dflash_goes_deep_on_metal_only_when_the_context_fits(
-    monkeypatch, tmp_path, budget_gib, n_ctx, asked, depth
+    monkeypatch, tmp_path, budget_gib, wired_gib, n_ctx, asked, depth
 ):
     """Draft tokens left empty: 7, or 3 where 7 would shorten the context. A typed number always stays."""
     _backend, cmd = _metal_launch(
@@ -373,6 +390,7 @@ def test_a_chosen_dflash_goes_deep_on_metal_only_when_the_context_fits(
         tmp_path,
         n_ctx = n_ctx,
         budget_gib = budget_gib,
+        wired_gib = wired_gib,
         depth_bytes = 2 * 1024**3,
         speculative_type = "dflash",
         spec_draft_n_max = asked,

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -429,3 +430,29 @@ def test_a_qwen4_target_keeps_the_old_dflash2_price(monkeypatch, tmp_path):
     qwen4 = backend._mtp_draft_compute_bytes(196096, drafter_path = draft, **kw)
     assert qwen4 != muse
     assert qwen4 >= backend._DFLASH_DRAFT_COMPUTE_BYTES
+
+
+@pytest.mark.parametrize("loaded, expected", [(True, True), (False, False)])
+def test_a_metal_reload_is_not_judged_by_what_the_old_server_holds(
+    monkeypatch, tmp_path, real_apple_metal_budget, loaded, expected
+):
+    """The verdict precedes the teardown, so the loaded model's own memory still reads as taken."""
+    import psutil  # noqa: PLC0415
+    import utils.hardware as hw  # noqa: PLC0415
+    from utils.hardware import hardware  # noqa: PLC0415
+
+    gib = 1024**3
+    monkeypatch.setattr(hw, "is_apple_silicon", lambda: True)
+    monkeypatch.setattr(hardware, "_metal_recommended_working_set_bytes", lambda: 36 * gib)
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(total = 48 * gib, available = 18 * gib)
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_get_gguf_size_bytes", staticmethod(lambda _path: GLIMMER_BYTES)
+    )
+    monkeypatch.setattr(lc, "_host_pinned_input_bytes", lambda *_a, **_k: 0)
+    backend = LlamaCppBackend()
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda _binary = None: "metal")
+    monkeypatch.setattr(backend, "_process", SimpleNamespace(poll = lambda: None) if loaded else None)
+    model = str(_glimmer_files(tmp_path)["model"])
+    assert backend._auto_dflash_only_drafter_resident(model) is expected

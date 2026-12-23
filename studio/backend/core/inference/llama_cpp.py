@@ -9015,7 +9015,7 @@ _DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_SPILLED = 3
 _DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
-# Resident Muse: 7 beat 3 in CUDA measurements and on Metal (M5 Max: 1.11x over six prompts).
+# Resident Muse: 7 beat 3 in CUDA and Metal measurements.
 _DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7, "rocm": 7, "metal": 7}
 _DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 # Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
@@ -9048,7 +9048,6 @@ def _dflash_ngram_chain_default(
 ) -> bool:
     return (
         bool(auto)
-        # Metal enumerates no GPU.
         and (bool(gpus) or backend == "metal")
         and arch in _DFLASH_NGRAM_CHAIN_DEFAULT_ARCHS
         and backend in _DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS
@@ -9085,8 +9084,7 @@ _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES = 1 << 30
 # Spill ratio = predicted GPU bytes / free VRAM. Measured 12-11: DFlash2 won or tied at 1.05, lost at 0.80, 1.59.
 # Not a measured edge: ratios between 1.05 and 1.59, and 20 GB-class cards, are untested.
 _AUTO_DFLASH_MAX_SPILL_RATIO = 1.25
-# Muse Glimmer 1.5 30B on RTX 5090: DFlash2 decodes 1.85-2.17x ngram-mod; behind ngram-mod on an M5 Max 1.22-1.53x;
-# default on for measured archs only.
+# Muse Glimmer 1.5 30B: DFlash2 beat ngram-mod on RTX 5090 and M5 Max; default on for measured archs only.
 _AUTO_DFLASH_ONLY_DRAFTER_DEFAULT = True
 _AUTO_DFLASH_ONLY_DRAFTER_ENV = "UNSLOTH_AUTO_DFLASH_ONLY_DRAFTER"
 _AUTO_DFLASH_ONLY_DRAFTER_ARCHS = frozenset({"muse-glimmer"})
@@ -21489,14 +21487,20 @@ class LlamaCppBackend:
             kind = self._mtp_draft_gpu_backend(binary)
             if kind not in _AUTO_DFLASH_ONLY_DRAFTER_BACKENDS:
                 return False
+            poll = getattr(getattr(self, "_process", None), "poll", None)
+            loaded = callable(poll) and poll() is None
             if kind == "metal":
-                # No GPU is enumerated on Metal: the unified memory budget the context fit uses.
-                free = [(0, self._apple_metal_memory_budget_bytes() // (1024 * 1024))]
+                # No GPU row to credit with what our loaded server holds; the plan re-checks after it is stopped.
+                budget = (
+                    self._apple_metal_memory_budget_bytes(ignore_available = True)
+                    if loaded
+                    else self._apple_metal_memory_budget_bytes()
+                )
+                free = [(0, budget // (1024 * 1024))]
                 gpu_ids = None
             else:
                 free = self._get_gpu_free_memory(binary, for_llama_server = True)
-            poll = getattr(getattr(self, "_process", None), "poll", None)
-            if callable(poll) and poll() is None:
+            if loaded:
                 own = getattr(self, "_planned_vram_mib", None) or {}
                 free = [(i, f + int(own.get(i, 0))) for i, f in free]
             if gpu_ids is not None:
@@ -25167,13 +25171,20 @@ class LlamaCppBackend:
 
     @classmethod
     def _metal_ctx_beside(
-        cls, ctx: int, base_bytes: int, ctx_bytes: Callable[[int], int], *, explicit: bool
+        cls,
+        ctx: int,
+        base_bytes: int,
+        ctx_bytes: Callable[[int], int],
+        *,
+        explicit: bool,
+        budget: Optional[int] = None,
     ) -> int:
-        """Largest context up to ``ctx`` that ``base_bytes`` plus ``ctx_bytes`` leave in the Metal budget; 0 when none.
-        An explicit context fits whole or not at all."""
-        budget = cls._apple_metal_memory_budget_bytes()
-        wired = cls._apple_metal_wired_headroom_bytes()
-        room = (budget if wired is None else min(budget, wired)) - base_bytes
+        """Largest context up to ``ctx`` that fits the Metal budget; 0 when none. An explicit one fits whole or not."""
+        if budget is None:
+            budget = cls._apple_metal_memory_budget_bytes()
+            wired = cls._apple_metal_wired_headroom_bytes()
+            budget = budget if wired is None else min(budget, wired)
+        room = budget - base_bytes
         if ctx_bytes(ctx) <= room:
             return ctx
         lo, hi = 0, 0 if explicit else ctx // 256
@@ -25183,7 +25194,7 @@ class LlamaCppBackend:
         return lo * 256
 
     @staticmethod
-    def _apple_metal_memory_budget_bytes() -> int:
+    def _apple_metal_memory_budget_bytes(*, ignore_available: bool = False) -> int:
         """Unified-memory budget for GGUF context fitting on Apple Silicon.
 
         No GPU is enumerated on Metal, so the context would default to native and
@@ -25234,7 +25245,7 @@ class LlamaCppBackend:
             available = int(getattr(vm, "available", 0) or 0) if vm is not None else 0
         except Exception:
             available = 0
-        if available > 0:
+        if available > 0 and not ignore_available:
             rec_bytes = min(rec_bytes, available)
         return int(rec_bytes * _APPLE_UNIFIED_MEMORY_FRACTION)
 
@@ -46256,6 +46267,23 @@ class LlamaCppBackend:
                                 + _cc_bytes(ctx)
                             ) / (1024 * 1024)
 
+                        # Past the wired limit Metal refuses an explicit context and Auto's is cut.
+                        _muse_budget_mib = (
+                            _apple_budget_mib
+                            if _apple_wired is None
+                            or _caller_owns_budget
+                            or _paravirtual_cpu_forced
+                            else min(_apple_budget_mib, _apple_wired_left_mib(_apple_wired))
+                        )
+                        _muse_full_ctx = (
+                            effective_ctx
+                            if explicit_ctx
+                            else min(
+                                native_ctx_for_cap,
+                                _apple_auto_ctx_cap(self._moe_cache_on_any_spill(model_path)),
+                            )
+                        )
+
                         # Auto only: drop drafter if target fits Metal alone, not with sidecar.
                         if (
                             use_fit
@@ -46331,40 +46359,34 @@ class LlamaCppBackend:
                                     + _sc_host_embd_without_draft
                                     - _apple_host_embd
                                 ) / (1024 * 1024)
-                            # The only-drafter default may not cost Auto any context: Muse served its full one without.
+                            # The only-drafter default may not cost Auto any context.
                             _sc_ctx_cut: Optional[tuple[int, int]] = None
                             if (
-                                not explicit_ctx
-                                and not _sc_over_limit
-                                and _mtp_effective == "dflash"
+                                _mtp_effective == "dflash"
                                 and getattr(self, "_architecture", None)
                                 in _AUTO_DFLASH_ONLY_DRAFTER_ARCHS
                                 and not _auto_dflash_enabled()
                             ):
-                                _sc_auto_ctx = min(
-                                    native_ctx_for_cap,
-                                    _apple_auto_ctx_cap(self._moe_cache_on_any_spill(model_path)),
+                                _sc_fit_ctx = functools.partial(
+                                    self._metal_ctx_beside,
+                                    _muse_full_ctx,
+                                    explicit = explicit_ctx,
+                                    budget = _muse_budget_mib * 1024 * 1024,
                                 )
                                 _sc_ctxs = (
-                                    self._fit_context_to_vram(
-                                        _sc_auto_ctx,
-                                        _apple_budget_mib,
+                                    _sc_fit_ctx(
                                         _apple_model_size_fit - self._MTP_DRAFT_COMPUTE_BYTES,
-                                        cache_type_kv,
-                                        min_ctx = _FIT_FLOOR_MIN_CTX,
-                                        swa_full = swa_full,
-                                        n_parallel = n_parallel,
-                                        kv_unified = planned_kv_unified,
-                                        n_ubatch = _effective_ubatch,
-                                        flash_attn = planned_flash_attn,
-                                        compute_ctx_bytes_fn = _cc_bytes,
-                                        budget_frac = 1.0,
-                                        pooled = True,
-                                        ctx_checkpoints = _fit_ctx_checkpoints,
+                                        lambda c: _kv_bytes(c, _fit_ctx_checkpoints) + _cc_bytes(c),
                                     ),
-                                    _apple_ctx_fit(_sc_auto_ctx, _FIT_FLOOR_MIN_CTX),
+                                    _sc_fit_ctx(
+                                        _apple_model_size_fit
+                                        + int(_flat_mtp_reserve * _muse_budget_mib * 1024 * 1024),
+                                        lambda c: _kv_bytes(c, _fit_ctx_checkpoints)
+                                        + _cc_bytes(c)
+                                        + _mtp_bytes(c),
+                                    ),
                                 )
-                                if _sc_ctxs[1] < _sc_ctxs[0]:
+                                if _sc_ctxs[1] < max(1, _sc_ctxs[0]):
                                     _sc_ctx_cut = _sc_ctxs
                             if (
                                 _sc_target_only_mib <= _apple_budget_mib < _sc_with_draft_mib
@@ -46374,7 +46396,7 @@ class LlamaCppBackend:
                                 )
                                 or _sc_ctx_cut
                             ):
-                                if _sc_ctx_cut:
+                                if _sc_ctx_cut and _sc_ctx_cut[1]:
                                     logger.info(
                                         "Auto: the DFlash sidecar would cut the context from %d to "
                                         "%d, so it is dropped. Select DFlash in Settings to force it.",
@@ -46411,7 +46433,7 @@ class LlamaCppBackend:
                                         _apple_model_size_fit / (1024**3),
                                     )
 
-                        # Muse's deeper default may not cost context either: 3 drafts, unless the whole context fits beside 7.
+                        # Muse's deeper default may not cost context either: 3 drafts where 7 would.
                         if (
                             _mtp_will_engage
                             and _mtp_effective == "dflash"
@@ -46423,16 +46445,8 @@ class LlamaCppBackend:
                             and _mtp_eff_n_max > _DFLASH_DRAFT_N_MAX_FALLBACK
                             and self._can_estimate_kv()
                         ):
-                            _deep_ctx = (
-                                effective_ctx
-                                if explicit_ctx
-                                else min(
-                                    native_ctx_for_cap,
-                                    _apple_auto_ctx_cap(self._moe_cache_on_any_spill(model_path)),
-                                )
-                            )
-                            if _apple_footprint_mib(_deep_ctx, _fit_ctx_checkpoints) > (
-                                _apple_fit_budget_mib
+                            if _apple_footprint_mib(_muse_full_ctx, _fit_ctx_checkpoints) > int(
+                                _muse_budget_mib * max(0.0, 1.0 - _flat_mtp_reserve)
                             ):
                                 _mtp_eff_n_max = _DFLASH_DRAFT_N_MAX_FALLBACK
                                 self._metal_dflash_n_max = _mtp_eff_n_max
