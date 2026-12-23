@@ -196,8 +196,6 @@ def test_tuned_backward_compiles_for_small_blocks_and_partial_caller_tiles(monke
         for _ in range(3)
     )
     extra = {"kernel_options": {"bwd_BLOCK_M1": 64}} if case == "caller_m1_64" else {}
-    # The same call without the wrapper's options must compile first: torch 2.10 cannot build 16-wide sparse blocks,
-    # and a card with 100 KB of shared memory (GeForce, L4) gets 32-wide tiles, which a 64-wide M1 does not divide.
     try:
         flex(q, k, v, block_mask = mask, **extra).float().sum().backward()
     except Exception as error:
