@@ -47796,10 +47796,9 @@ class _ResponsesReasoningExtractor:
         visible_parts: list[str] = []
 
         def think(part: str) -> None:
-            if part:
-                visible_parts.append(self._stray_close.flush())
-                reasoning_parts.append(part)
-                self._stray_close.arm()
+            visible_parts.append(self._stray_close.flush())
+            reasoning_parts.append(part)
+            self._stray_close.arm()
 
         def show(part: str) -> None:
             visible_parts.append(self._stray_close.feed(part))

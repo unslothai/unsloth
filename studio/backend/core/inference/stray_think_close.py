@@ -18,13 +18,18 @@ class StrayThinkClose:
         if not self._armed or not text:
             return text
         self._held += text
-        body = self._held.lstrip()
-        while body.startswith(_CLOSE):
-            self._held = body[len(_CLOSE) :]
+        shown = ""
+        while True:
             body = self._held.lstrip()
+            # Blank space is never held: a second thought may follow it.
+            shown += self._held[: len(self._held) - len(body)]
+            self._held = body
+            if not body.startswith(_CLOSE):
+                break
+            self._held = body[len(_CLOSE) :]
         if _CLOSE.startswith(body):
-            return ""
-        return self.flush()
+            return shown
+        return shown + self.flush()
 
     def flush(self) -> str:
         held, self._held = self._held, ""

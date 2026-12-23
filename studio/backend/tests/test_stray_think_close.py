@@ -11,7 +11,7 @@ from routes import inference
 
 THOUGHT = "The user said hi."
 CASES = [
-    ("\n\n</think>\n\nHello", "\n\nHello"),
+    ("\n\n</think>\n\nHello", "\n\n\n\nHello"),
     ("</think></think>Hello", "Hello"),
     ("\n\nHello", "\n\nHello"),
     ("Close it with </think> here", "Close it with </think> here"),
@@ -61,6 +61,19 @@ def _in_process(answer, size):
         text += chunk
         events += emitter.feed({"type": "content", "text": text})
     return _blocks(events + emitter.finish())
+
+
+def _relay(deltas):
+    async def upstream():
+        for delta in deltas:
+            yield "data: " + json.dumps({"choices": [{"index": 0, "delta": delta}]}) + "\n\n"
+        yield "data: [DONE]\n\n"
+
+    async def relayed():
+        return [line async for line in inference._relay_split_thinking(upstream())]
+
+    lines = [line for line in asyncio.run(relayed()) if line.startswith("data: {")]
+    return [json.loads(line[6:])["choices"][0]["delta"] for line in lines]
 
 
 @pytest.mark.parametrize("size", [1, 5, 100])
@@ -198,17 +211,23 @@ def test_a_connection_chat_sends_text_before_what_follows_it(then):
     call = {"index": 0, "id": "a", "function": {"name": "Read", "arguments": "{}"}}
     last = {"tool_calls": [call], "refusal": "No."}[then]
 
-    async def upstream():
-        for delta in ({"reasoning_content": THOUGHT}, {"content": "</thi"}, {then: last}):
-            yield "data: " + json.dumps({"choices": [{"index": 0, "delta": delta}]}) + "\n\n"
-        yield "data: [DONE]\n\n"
-
-    async def relayed():
-        return [line async for line in inference._relay_split_thinking(upstream())]
-
-    seen = []
-    for line in asyncio.run(relayed()):
-        if line.startswith("data: {"):
-            delta = json.loads(line[6:])["choices"][0]["delta"]
-            seen += [key for key in ("content", then) if delta.get(key)]
+    deltas = _relay([{"reasoning_content": THOUGHT}, {"content": "</thi"}, {then: last}])
+    seen = [key for delta in deltas for key in ("content", then) if delta.get(key)]
     assert seen == ["content", then]
+
+
+def test_a_blank_line_between_two_thoughts_does_not_split_the_second():
+    deltas = [
+        {"reasoning_content": THOUGHT},
+        {"content": "\n\n"},
+        {"reasoning_content": "Check "},
+        {"reasoning_content": "again."},
+        {"content": "Hello"},
+    ]
+    assert _relay(deltas) == deltas
+
+
+@pytest.mark.parametrize("size", [1, 5, 100])
+def test_a_stray_close_after_an_empty_thought_is_dropped(size):
+    deltas = _relay([{"content": c} for c in _chunks("<think></think></think>Hello", size)])
+    assert "".join(d.get("content", "") for d in deltas) == "Hello"
