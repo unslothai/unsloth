@@ -1847,7 +1847,6 @@ def run_safetensors_tool_loop(
                 _strict = strict_isolation,
                 _analyses = python_analyses,
                 _read = _started_read,
-                _host = _read_host,
             ):
                 kwargs = dict(
                     cancel_event = cancel_event,
