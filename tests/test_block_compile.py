@@ -2109,6 +2109,9 @@ def test_padded_segments_refuse_other_masks():
     i = torch.arange(20)
     gap = _window_mask(20, 8, (0, 20), (0, 20)) & (i != 5)
     assert M._padded_segments(gap, 8) is None
+    lone = _window_mask(20, 8, (0, 20), (0, 16))
+    lone[1, 0, -1, -1] = True  # real tokens, a short gap and one real token at the end
+    assert M._padded_segments(lone, 8) is None
     assert M._padded_segments(mask.expand(2, 3, 20, 20), 8) is None
 
 

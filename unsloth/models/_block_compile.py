@@ -5218,8 +5218,10 @@ def _padded_segments(
     for start in range(0, length, _rows):
         rows = index[start : start + _rows, None]
         band = (index <= rows) & (index > rows - window)
-        other = mask[:, 0, start : start + _rows] != (band & real[:, None])
-        wrong = wrong | (other & ((index != rows) | real[:, None])).any()
+        seen = band & real[:, None]
+        other = mask[:, 0, start : start + _rows] != seen
+        # A padding token keeps its own key only where it would see nothing else.
+        wrong = wrong | (other & ((index != rows) | real[:, None] | seen.any(-1, True))).any()
     first = real.to(torch.uint8).argmax(-1)
     wrong, *first = torch.cat([wrong[None].to(first.dtype), first]).tolist()
     if wrong:
