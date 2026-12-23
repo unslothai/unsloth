@@ -60,7 +60,7 @@ _STATE: dict = {
     "acc16": {},
     "acc16_calls": 0,
     "acc16_unshifted": 0,
-    # weight data pointer -> no sum of its codes can overflow (``shift_weights``, or read once when first seen)
+    # weight data pointer -> (its storage, no sum of its codes can overflow: ``shift_weights``, or read once)
     "shifted": {},
     "accuracy": {},
     # (card, check) verdicts adopted from the on-disk cache instead of measured in this process
@@ -304,7 +304,12 @@ def acc16_eligible(a: Any) -> bool:
 
 def _rows_loadable(t: Any) -> bool:
     """[R, K] fp8 codes the card's block loads can read: contiguous rows that start on 16 bytes."""
-    return t.stride(1) == 1 and t.stride(0) % 16 == 0 and int(t.data_ptr()) % 16 == 0
+    return (
+        t.stride(1) == 1
+        and t.stride(0) >= t.shape[1]
+        and t.stride(0) % 16 == 0
+        and int(t.data_ptr()) % 16 == 0
+    )
 
 
 def _tile16(m: int, n: int) -> tuple:
@@ -381,16 +386,28 @@ def _within(w: Any) -> bool:
     return all(bool((_largest_sum(part.to(torch.float32)) <= top).all()) for part in w.split(2048))
 
 
+def _known(w: Any) -> Optional[bool]:
+    """The verdict for [N, K] ``w``, None for a weight not seen before at this address."""
+    ref, ok = _STATE["shifted"].get(int(w.data_ptr()), (None, None))
+    # an address is reused after an unload; the weak reference keeps its storage's identity from being reused too
+    return ok if ref is not None and ref.cdata == w.untyped_storage()._cdata else None
+
+
+def _note(w: Any, ok: bool) -> None:
+    from torch.multiprocessing.reductions import StorageWeakRef
+    _STATE["shifted"][int(w.data_ptr())] = (StorageWeakRef(w.untyped_storage()), ok)
+
+
 def weight_shifted(w: Any) -> bool:
     """Whether the short sums are the faster ones for [N, K] ``w``: a row that overflows costs its tiles a second pass.
     A weight not seen before (a merged copy, one moved off the card and back) is read once; inside a CUDA graph capture
     nothing may be read, so it keeps the fp32 sums."""
-    ptr = int(w.data_ptr())
-    known = _STATE["shifted"].get(ptr)
+    known = _known(w)
     if known is None:
         if _capturing(w.device):
             return False
-        known = _STATE["shifted"][ptr] = _within(w)
+        known = _within(w)
+        _note(w, known)
     return known
 
 
@@ -411,7 +428,7 @@ def _shift_(w: Any, s: Any) -> None:
         codes, up = acc16_weight(part, scale)
         part.copy_(codes)
         scale.copy_(up)
-    _STATE["shifted"][int(w.data_ptr())] = True
+    _note(w, True)
 
 
 def weight_written(weight: Any) -> None:
@@ -420,25 +437,33 @@ def weight_written(weight: Any) -> None:
     import torch
     try:
         w, s = getattr(weight, "qdata", None), getattr(weight, "scale", None)
-        if w is not None and s is not None and _STATE["shifted"].get(int(w.data_ptr())):
+        if w is not None and s is not None and _known(w):
             with torch.no_grad():
                 _shift_(w, s)
     except Exception:  # noqa: BLE001
         pass
 
 
-def shift_weights(modules: Any, indices: Any) -> int:
-    """Store the row-scaled fp8 weights of ``modules`` for the short sums, in place, once each. On ``indices`` only."""
+def shift_weights(
+    modules: Any,
+    indices: Any,
+    skip: Any = (),
+) -> int:
+    """Store the row-scaled fp8 weights of ``modules`` for the short sums, in place, once each. On ``indices`` only,
+    and not the parameters whose id is in ``skip``."""
     import torch
 
     n = 0
-    _STATE["shifted"].clear()
+    for ptr, (ref, _ok) in list(_STATE["shifted"].items()):
+        if ref.expired():
+            _STATE["shifted"].pop(ptr, None)
     with torch.no_grad():
         for m in modules:
             for p in list(getattr(m, "_parameters", {}).values()):
                 w, s = getattr(p, "qdata", None), getattr(p, "scale", None)
                 if (
                     type(p).__name__ != "Float8Tensor"
+                    or id(p) in skip
                     or w is None
                     or s is None
                     or w.dtype != torch.float8_e4m3fn
@@ -448,7 +473,7 @@ def shift_weights(modules: Any, indices: Any) -> int:
                     or w.device.type != "cuda"
                     or w.device.index not in indices
                     or w.shape[1] % _ACC16_K
-                    or int(w.data_ptr()) in _STATE["shifted"]
+                    or _known(w)
                 ):
                     continue
                 _shift_(w, s)
@@ -659,7 +684,9 @@ def eager_gemm(
     index = a.device.index
     if triton is None or _STATE["failed"].get(index):
         return None
-    key = _key(a, a_scale, b, b_scale, bias, output_dtype) + (acc16,)
+    # the short sums' tile depends on the exact row count, which ``_key`` rounds up
+    tile = _tile16(int(a.shape[0]), int(b.shape[1])) if acc16 else None
+    key = _key(a, a_scale, b, b_scale, bias, output_dtype) + (tile,)
     skip = _STATE["skip"].get(key)
     if skip is not None and time.monotonic() < skip[0]:
         return None

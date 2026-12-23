@@ -1528,6 +1528,65 @@ def test_only_shifted_weights_take_the_short_sums(monkeypatch):
     assert seen[-1] is False
 
 
+def test_an_address_used_again_is_not_taken_for_the_old_weight(monkeypatch):
+    monkeypatch.setitem(tg._STATE, "shifted", {})
+    monkeypatch.setattr(tg, "_capturing", lambda device: False)
+    codes = torch.full((4, 128), 448.0).to(torch.float8_e4m3fn)
+    old = tg.acc16_weight(codes, torch.ones(4, 1))[0].contiguous()
+    assert tg.weight_shifted(old)
+    # an unload, then other weights in a new storage at the same address
+    new = torch.from_numpy(old.view(torch.uint8).numpy()).view(torch.float8_e4m3fn)
+    assert new.data_ptr() == old.data_ptr()
+    new.copy_(codes)
+    assert not tg.weight_shifted(new)
+    # a load drops only what is gone: another live pipeline keeps its verdicts
+    kept = tg.acc16_weight(codes, torch.ones(4, 1))[0].contiguous()
+    assert tg.weight_shifted(kept)
+    ptr = kept.data_ptr()
+    tg.shift_weights([], {0})
+    assert set(tg._STATE["shifted"]) == {ptr, new.data_ptr()}
+    del kept
+    tg.shift_weights([], {0})
+    assert set(tg._STATE["shifted"]) == {new.data_ptr()}
+
+
+def test_a_weight_with_a_host_copy_is_left_alone(monkeypatch):
+    from core.inference import diffusion_memory as memory
+
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 4))
+    streamed = types.SimpleNamespace(cpu_param_dict = {model[0].weight: torch.zeros(4, 4)})
+    dropped = types.SimpleNamespace(cpu_param_dict = {})
+    monkeypatch.setattr(memory, "_offload_groups", lambda module: [streamed, dropped])
+    monkeypatch.setitem(us._STATE, "triton_acc16", frozenset({0}))
+    seen = []
+    monkeypatch.setattr(tg, "shift_weights", lambda modules, cards, skip: seen.append(skip) or 0)
+    us.shift_weights_for_short_sums(types.SimpleNamespace(components = {"transformer": model}))
+    assert seen == [{id(model[0].weight)}]
+
+
+def test_each_short_sum_tile_is_compiled_before_a_capture(monkeypatch):
+    if not tg.available():
+        pytest.skip("no triton")
+    monkeypatch.setitem(tg._STATE, "tuned", set())
+    monkeypatch.setitem(tg._STATE, "failed", {})
+    monkeypatch.setattr(tg, "verified", lambda *a: True)
+    monkeypatch.setattr(tg, "_key", lambda *a: ("k",))  # both row counts share a bucket
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(tg, "_launch16", lambda *a: "short")
+    device, b = torch.device("cuda:0"), types.SimpleNamespace(shape = (128, 9216))
+    capturing = [False]
+    monkeypatch.setattr(tg, "_capturing", lambda device: capturing[0])
+
+    def call(m):
+        a = types.SimpleNamespace(device = device, shape = (m, 128))
+        return tg.eager_gemm(a, None, b, None, None, torch.bfloat16, acc16 = True)
+
+    assert tg._tile16(3000, 9216) != tg._tile16(4000, 9216)
+    assert call(3000) == "short"
+    capturing[0] = True
+    assert call(3000) == "short" and call(4000) is None
+
+
 def test_a_failed_short_sum_launch_falls_back_to_the_fp32_sums(monkeypatch):
     if not tg.available():
         pytest.skip("no triton")
@@ -1544,9 +1603,10 @@ def test_a_failed_short_sum_launch_falls_back_to_the_fp32_sums(monkeypatch):
 
     monkeypatch.setattr(tg, "_launch16", boom)
     monkeypatch.setattr(tg, "_launch", lambda *a: "fp32 sums")
-    a = types.SimpleNamespace(device = torch.device("cuda:0"))
+    a = types.SimpleNamespace(device = torch.device("cuda:0"), shape = (16, 128))
+    b = types.SimpleNamespace(shape = (128, 16))
     monkeypatch.setattr(tg, "_capturing", lambda device: False)
-    assert tg.eager_gemm(a, None, None, None, None, torch.bfloat16, acc16 = True) == "fp32 sums"
+    assert tg.eager_gemm(a, None, b, None, None, torch.bfloat16, acc16 = True) == "fp32 sums"
     assert tg._STATE["failed"] == {} and tg._STATE["acc16"][0]["ok"] is False
 
 

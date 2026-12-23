@@ -499,18 +499,23 @@ def _triton_status_kinds(tg: Any, index: Any) -> str:
 
 def shift_weights_for_short_sums(pipe: Any, logger: Any = None) -> int:
     """After placement: the fp8 weights of every component on a card with short sums, denoiser and encoder alike (they
-    take turns on the same memory). Any failure leaves the fp32 sums, which read a shifted weight correctly too."""
+    take turns on the same memory). An offload group that keeps a host copy is left alone: its next pin would bring the
+    unshifted codes back under recorded graphs, and every tile would be summed twice. Any failure leaves the fp32 sums,
+    which read a shifted weight correctly too."""
     cards = _STATE.get("triton_acc16") or ()
     if not cards:
         return 0
     try:
         from . import diffusion_fp8_triton_gemm as tg
+
         parts = [
             c
             for c in dict(getattr(pipe, "components", None) or {}).values()
             if hasattr(c, "modules")
         ]
-        n = tg.shift_weights((m for c in parts for m in c.modules()), cards)
+        from .diffusion_memory import host_copied_ids
+
+        n = tg.shift_weights((m for c in parts for m in c.modules()), cards, host_copied_ids(parts))
     except Exception as exc:  # noqa: BLE001
         if logger is not None:
             logger.warning("fp8: weights not prepared for short sums: %s", exc)
@@ -842,6 +847,7 @@ def uninstall() -> None:
             triton_eager = frozenset(),
             triton_compiled = frozenset(),
             triton_kinds = frozenset(),
+            triton_acc16 = frozenset(),
             triton_pending = None,
         )
         _set_compile_cache_tag(None)

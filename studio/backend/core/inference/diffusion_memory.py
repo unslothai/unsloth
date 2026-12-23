@@ -10952,6 +10952,16 @@ def _offload_groups(module: Any) -> list:
     return groups
 
 
+def host_copied_ids(modules: Iterable[Any]) -> set:
+    """ids of the tensors in ``modules`` that a later pin of their offload group overwrites from a host copy."""
+    return {
+        id(t)
+        for module in modules
+        for group in _offload_groups(module)
+        for t in getattr(group, "cpu_param_dict", None) or ()
+    }
+
+
 # Video loads only. "0" restores the per-tensor ``pin_memory()``.
 FAST_PIN_ENV = "UNSLOTH_VIDEO_FAST_PIN"
 _FAST_PIN_REQUEST_ATTR = "_unsloth_fast_pin_requested"
