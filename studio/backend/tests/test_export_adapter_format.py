@@ -744,7 +744,6 @@ def test_gguf_converter_keeps_the_found_release_when_the_next_page_fails(monkeyp
     monkeypatch.setattr(llama_cpp_source, "_fetch_json", fetch([*others, found]))
     assert llama_cpp_source._matching_fork_tag("b13171") == "b13171-mix-036ab38"
 
-    # Nothing found yet: the failure must still surface.
     monkeypatch.setattr(
         llama_cpp_source, "_fetch_json", fetch([*others, {"tag_name": "b13180-mix-x"}])
     )

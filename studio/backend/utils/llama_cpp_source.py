@@ -63,10 +63,10 @@ def _matching_fork_tag(upstream_tag: str) -> Optional[str]:
         except Exception:
             if newest is None:
                 raise
-            break  # keep the release an earlier page already gave
+            break
         if not isinstance(releases, list) or not releases:
             break
-        # By date: GitHub does not list releases of one base build in the order they were published.
+        # By date: GitHub does not list one base build's releases in publish order.
         for release in releases:
             if (
                 not release.get("draft")
