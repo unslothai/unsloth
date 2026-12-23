@@ -17,6 +17,7 @@ from . import decode_layers
 from . import diffusion_vae_rows as vae_rows
 from .diffusion_decode_segments import expandable_decode
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .stop_pacing import StopRequested
 
 OOM_RETRY_ENV = "UNSLOTH_VAE_OOM_RETRY"
 HOST_MARGIN_MIB = 2048
@@ -862,6 +863,8 @@ def _climb(vae: Any, session: "DecodeSession", steps: list, attempt: Callable, s
         failed = False
         try:
             out = attempt(tiled, eager)
+        except StopRequested:
+            raise
         except Exception as exc:  # noqa: BLE001
             if not is_oom(exc) and not offload_vae:
                 raise

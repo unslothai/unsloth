@@ -240,6 +240,27 @@ def test_streamed_decode_that_breaks_fails_on_the_oom(monkeypatch):
         vae._decode(_z())
 
 
+def test_a_stop_during_the_streamed_decode_is_not_reported_as_out_of_memory(monkeypatch):
+    from core.inference.stop_pacing import StopRequested
+
+    monkeypatch.setattr(O, "_apply_vae_offload", lambda vae, device: None)
+    monkeypatch.setattr(O, "_undo_vae_offload", lambda vae, device: None)
+    vae, pipe = _setup(cap = 1, untiled_need = 10**9, tiled_need = 10**9, tiled = True)
+    real = L.find(vae, "_decode", O._RETRY_LAYER).inner
+
+    def inner(z, *a, **k):
+        holder = vae.__dict__.get(O._SESSION_ATTR)
+        if holder is not None and holder["session"] is not None and holder["session"].vae_offloaded:
+            raise StopRequested("stopped")
+        return real(z, *a, **k)
+
+    O.uninstall(vae)
+    vae._decode = inner
+    O.install(vae)
+    with pytest.raises(StopRequested):
+        vae._decode(_z())
+
+
 def test_every_step_fails_raises_and_restores(monkeypatch):
     monkeypatch.setattr(O.DecodeSession, "offload_vae", lambda self: False)
     vae, pipe = _setup(cap = 1, untiled_need = 10**9, tiled_need = 10**9)

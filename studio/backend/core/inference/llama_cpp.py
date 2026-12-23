@@ -12309,6 +12309,8 @@ _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 # An Auto context may shrink for the resident micro-batch, keeping at least this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
+# Unified memory the raise leaves unused inside a Mac's budget.
+_METAL_MOE_UBATCH_SPARE_MIB = 1024
 # Pass-through flags and env twins that size the context: the user chose it, so the shrink leaves it alone.
 _CTX_OVERRIDE_FLAGS = frozenset({"-c", "--ctx-size", "-fitc", "--fit-ctx", "--kv-unified-per-slot"})
 _CTX_OVERRIDE_ENVS = ("LLAMA_ARG_CTX_SIZE", "LLAMA_ARG_FIT_CTX", "LLAMA_ARG_KV_UNIFIED_PER_SLOT")
@@ -17881,6 +17883,7 @@ class LlamaCppBackend:
         self._reserves_micro_batch_outputs: bool = False
         self._qsa_kv_rows_ids: frozenset = frozenset()
         self._qsa_compact: bool = False
+        self._metal_ubatch_raise: bool = False
         self._moe_reduce_inplace: bool = False
         self._inkling2_seqs: bool = False
         # None resolves the installed build on first use.
@@ -32380,8 +32383,8 @@ class LlamaCppBackend:
         extra_args: Optional[Iterable[str]],
         env: Optional[Mapping[str, str]] = None,
     ) -> Optional[int]:
-        if getattr(self, "_architecture", None) != "qwen4exp" or not getattr(
-            self, "_qsa_compact", False
+        if getattr(self, "_architecture", None) != "qwen4exp" or not (
+            getattr(self, "_qsa_compact", False) or getattr(self, "_metal_ubatch_raise", False)
         ):
             return None
         if not caps.get("supports_spec_draft_n_ubatch"):
@@ -40789,6 +40792,7 @@ class LlamaCppBackend:
             self._server_preempt = None
             self._preempt_dsv4_pool = bool(_parking_planned and _has_dsv4_pool)
             self._reserves_micro_batch_outputs = self.reserves_micro_batch_outputs(binary)
+            self._metal_ubatch_raise = False
             try:
                 self._qsa_kv_rows_ids = (
                     self._cuda_ids_running_at_least(binary, _QSA_KV_ROWS_MIN_SM)
@@ -46462,6 +46466,104 @@ class LlamaCppBackend:
                             _metal_fit_target_floor_mib = self._metal_fit_target_floor_mib()
                             if _metal_fit_target_floor_mib > 0:
                                 _metal_fit_target_floor_mib += _metal_media_wired_mib
+
+                        # The resident raise below needs an enumerated GPU, which Metal is not. The context is
+                        # final here, so the larger compute buffers never shorten it.
+                        _metal_ub_switch = _moe_switch(_QWEN4_UBATCH_ENV)
+                        if (
+                            self._is_qwen4_model(model_path)
+                            and _metal_ub_switch != "off"
+                            and not _user_named_batch
+                            and self._can_estimate_kv()
+                            and gpu_memory_mode != "manual"
+                            and not _paravirtual_cpu_forced
+                            and not _arch_gate_forced_cpu
+                            and not _device_selection_is_cpu(extra_args, os.environ)
+                            and not _expert_spill_places_tensors_on_cpu(extra_args, os.environ)
+                            and _layer_count_keeps_every_layer_on_gpu(
+                                extra_args, os.environ, self.n_layers
+                            )
+                        ):
+                            # Keeps an embedded draft head at 512, about half the cost of the raise.
+                            self._metal_ubatch_raise = True
+                            _metal_ub_contexts = 1 + bool(
+                                _mtp_reserves_gpu
+                                and (
+                                    _mtp_draft_for_budget
+                                    or not self._qwen4_pinned_draft_n_ubatch(
+                                        server_caps, extra_args, os.environ
+                                    )
+                                )
+                            )
+
+                            def _metal_ub_flat_bytes() -> int:
+                                # Each raised context also maps an attention mask on the CPU side.
+                                return self._estimate_compute_buffer_bytes(
+                                    n_ubatch = _effective_ubatch, n_parallel = n_parallel
+                                ) + _metal_ub_contexts * 2 * effective_ctx * int(
+                                    _effective_ubatch or 0
+                                )
+
+                            _metal_ub_budget_mib = _apple_resident_budget_mib
+                            if _apple_wired is not None:
+                                _metal_ub_budget_mib = min(
+                                    _metal_ub_budget_mib,
+                                    _apple_wired_left_mib(_apple_wired)
+                                    * max(0.0, 1.0 - _flat_mtp_reserve),
+                                )
+                            _metal_ub_held = (
+                                n_batch,
+                                n_ubatch,
+                                _effective_ubatch,
+                                mtp_overhead_fn,
+                            )
+                            _metal_ub_before_mib = _apple_footprint_mib(
+                                effective_ctx, _fit_ctx_checkpoints
+                            )
+                            _metal_ub_flat = -_metal_ub_flat_bytes()
+                            n_batch, n_ubatch = _resident_moe_batch_ubatch(
+                                n_batch,
+                                n_ubatch,
+                                architecture = _MOE_CACHE_ANY_SPILL_ARCH,
+                                experts_resident = True,
+                                user_named_batch = False,
+                            )
+                            _effective_ubatch = _ubatch_for_slots(n_parallel)
+                            if mtp_overhead_fn is not None:
+                                mtp_overhead_fn = functools.partial(
+                                    mtp_overhead_fn, _n_ubatch = _effective_ubatch
+                                )
+                            _metal_ub_flat += _metal_ub_flat_bytes()
+                            _metal_ub_need_mib = _apple_footprint_mib(
+                                effective_ctx, _fit_ctx_checkpoints
+                            ) + _metal_ub_flat / (1024 * 1024)
+                            _metal_ub_raised = (
+                                _metal_ub_switch == "on"
+                                or _metal_ub_need_mib + _METAL_MOE_UBATCH_SPARE_MIB
+                                <= _metal_ub_budget_mib
+                            )
+                            logger.info(
+                                "Qwen4 on Metal: %s --ubatch-size %s at context %d: +%.0f MiB of compute buffers, "
+                                "%.0f of %.0f MiB (%s=0 keeps the default).",
+                                "raising to" if _metal_ub_raised else "no room for",
+                                _effective_ubatch,
+                                effective_ctx,
+                                _metal_ub_need_mib - _metal_ub_before_mib,
+                                _metal_ub_need_mib,
+                                _metal_ub_budget_mib,
+                                _QWEN4_UBATCH_ENV,
+                            )
+                            if _metal_ub_raised:
+                                model_size_fit += _metal_ub_flat
+                                _apple_model_size_fit += _metal_ub_flat
+                                _compute_buffer_pipeline += _metal_ub_flat
+                                # A launch that cannot allocate the larger buffers retries with this pair.
+                                self._moe_spill_batch_restore = _metal_ub_held[:2]
+                            else:
+                                self._metal_ubatch_raise = False
+                                n_batch, n_ubatch, _effective_ubatch, mtp_overhead_fn = (
+                                    _metal_ub_held
+                                )
 
                         if (
                             intent.refuse_partial_gpu_fit

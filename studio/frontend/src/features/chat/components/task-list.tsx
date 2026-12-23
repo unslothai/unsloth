@@ -189,7 +189,7 @@ function PlanActions({ items }: { items: readonly TaskItem[] }) {
         icon={copied ? Tick02Icon : Copy01Icon}
         label={
           copied
-            ? t("browser.surfaces.planCopied")
+            ? t("browser.file.copied")
             : t("browser.surfaces.planCopy")
         }
         onClick={() => void copy()}
