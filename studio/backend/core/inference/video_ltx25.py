@@ -1406,6 +1406,7 @@ def lend_resident_dit_for_encode(pipe: Any, client: Any) -> Optional[Callable[..
         not config
         or config.get("resident")
         or not str(config.get("device") or "").startswith("cuda")
+        or (getattr(client, "own_card", None) is not None and client.on_own_card())
     ):
         return None
     try:
@@ -1581,6 +1582,8 @@ class Ltx25TextEncoderClient:
         self._cache: list[tuple[tuple, Any]] = []
         self.info: dict[str, Any] = {}
         self.last_encode: dict[str, Any] = {}
+        # A card no part of the pipeline uses (``video._video_spare_worker_card``), set once the load is placed.
+        self.own_card: Optional[int] = None
         # encode_prompt calls, one per render: the second means a render (and the server's pins) has finished.
         self.renders = 0
         # Extra cache slots a batched render holds until its clips have read their rows (encode_rows).
@@ -1816,6 +1819,20 @@ class Ltx25TextEncoderClient:
             _wait_exit(proc, 5)
         logger.info("video.ltx25_te: encoder worker stopped")
 
+    def wanted_own_card(self) -> Optional[dict]:
+        """The card the worker may hold between prompts, asked for with every encode: None gives it back."""
+        if self.own_card is None:
+            return None
+        from .diffusion_multigpu import models_kept_loaded
+
+        if models_kept_loaded():
+            return None  # Keep multiple models loaded, turned on since the load: the other cards are for them
+        device = f"cuda:{self.own_card}"
+        return {"device": device, "uuid": _cuda_device_uuid(device)}
+
+    def on_own_card(self) -> bool:
+        return bool(self.last_encode.get("own_card")) and self.wanted_own_card() is not None
+
     def stop_if_busy(self) -> bool:
         """Stop a worker still running an abandoned encode, freeing its card memory; the next encode restarts it."""
         if self._inflight is None or not self.alive():
@@ -1922,6 +1939,7 @@ class Ltx25TextEncoderClient:
                     "max_sequence_length": int(max_sequence_length),
                     "server_reserved_mib": _server_reserved_mib(self.config.get("device")),
                     "server_anon_mib": _server_anon_mib(),
+                    "own_card": self.wanted_own_card(),
                     # Encoder pin waits on server's first-render pins, so their RAM stays free.
                     "pin_host": self.renders > 1,
                     "compact": compact,
@@ -1976,6 +1994,7 @@ class Ltx25TextEncoderClient:
                     "max_sequence_length": int(max_sequence_length),
                     "server_reserved_mib": _server_reserved_mib(self.config.get("device")),
                     "server_anon_mib": _server_anon_mib(),
+                    "own_card": self.wanted_own_card(),
                     "pin_host": self.renders > 1,
                     "compact": compact,
                 }
