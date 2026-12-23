@@ -50,7 +50,7 @@ elif v  < V('2.15.1'): x = 'cu{}{}-torch2150'
 elif v  < V('2.16.0'): raise RuntimeError(f"Torch = {v} not supported!")
 elif v  < V('2.16.1'): x = 'cu{}{}-torch2160'
 else: raise RuntimeError(f"Torch = {v} too new!")
-if V('2.6.9') < v < V('2.10.0') and cuda not in ("11.8", "12.6", "12.8", "13.0"): raise RuntimeError(f"CUDA = {cuda} not supported!")
+if v < V('2.10.0') and cuda not in ("11.8", "12.6", "12.8", "13.0") + (("12.1", "12.4") if v < V('2.6.9') else ()): raise RuntimeError(f"CUDA = {cuda} not supported!")
 if V('2.10.0') <= v < V('2.12.0') and cuda not in ("12.6", "12.8", "13.0"): raise RuntimeError(f"Torch = {v} requires CUDA 12.6, 12.8, or 13.0! Got CUDA = {cuda}")
 # The indexes that carry each release. cu126 builds stop at sm_90, so Blackwell needs CUDA 13.
 if v >= V('2.12.0'):

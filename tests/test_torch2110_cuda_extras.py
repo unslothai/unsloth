@@ -266,7 +266,14 @@ def test_auto_install_names_the_cuda_versions_a_torch_ships_for(torch_version, c
 
 
 @pytest.mark.parametrize(
-    "torch_version, cuda", [("2.9.1", "13.2"), ("2.11.0", "13.2"), ("2.16.0", "13.3")]
+    "torch_version, cuda",
+    [
+        ("2.5.1", "13.2"),
+        ("2.6.0", "13.5"),
+        ("2.9.1", "13.2"),
+        ("2.11.0", "13.2"),
+        ("2.16.0", "13.3"),
+    ],
 )
 def test_auto_install_rejects_cuda_without_wheels(torch_version: str, cuda: str, capsys):
     with pytest.raises(RuntimeError, match = "CUDA"):
