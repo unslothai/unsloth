@@ -9,6 +9,7 @@ import contextvars
 import functools
 import math
 import os
+import platform
 import tempfile
 import weakref
 from dataclasses import dataclass, field
@@ -235,6 +236,33 @@ def h3_host_capacity_bytes() -> int:
 H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB = 40.0
 # RSS-based floor for streamed sets larger than the measured one (not re-measured).
 H3_DIFFUSERS_HOST_RAM_STREAMED_RSS_GB = 70.0
+# The 40 GB was measured while every denoiser block kept its host copy. A block that stays on the card gives it back, so
+# the floor drops by that much: 39 of 50 blocks (15.2 GB) at the default clip on a 24 GB card. "0": the whole floor.
+H3_HOST_RELEASED_FLOOR_ENV = "UNSLOTH_H3_HOST_RELEASED_FLOOR"
+# Smallest host such a load was measured on (a 29.8 GiB limit).
+H3_RELEASED_LOAD_HOST_GB = 32.0
+# Of the card's total, before a load: driver, CUDA context, a desktop.
+H3_RELEASED_CARD_OTHER_GB = 2.0
+
+
+def h3_host_released_floor_enabled() -> bool:
+    value = os.environ.get(H3_HOST_RELEASED_FLOOR_ENV, "").strip().lower()
+    return platform.system() == "Linux" and value not in ("0", "off", "false", "no")
+
+
+def h3_predicted_released_gb(card_gb: float) -> float:
+    """Host copies (GB) the page's default clip will have given back on a card of ``card_gb``, before anything is
+    loaded: the residency plan with the hosted int8 denoiser."""
+    from .video_families import detect_video_family
+    from .video_minimax_h3_residency import H3_TOP_LEVEL_GB, h3_phase_need_gb
+    from .video_minimax_h3_te import H3_TE_STREAMED_GB
+
+    fam = detect_video_family("MiniMaxAI/MiniMax-H3")
+    need = h3_phase_need_gb(
+        *fam.ui_default_resolution, fam.default_num_frames, te_streamed_gb = H3_TE_STREAMED_GB
+    )
+    room = card_gb - H3_RELEASED_CARD_OTHER_GB - need
+    return max(0.0, min(room, H3_TRANSFORMER_PREQUANT_GB["int8"]) - H3_TOP_LEVEL_GB)
 
 
 def estimate_h3_diffusers_host_ram_gb(
@@ -246,10 +274,12 @@ def estimate_h3_diffusers_host_ram_gb(
     text_encoder_streamed: bool = False,
     whole_set_resident: bool = False,
     shared_render_gb: float = 0.0,
+    released_gb: float = 0.0,
 ) -> float:
     """Host-RAM floor for offload tier from resident sizes; streamed denoiser counts twice, pinned still counts; a slab-arena pin passes False.
     ``whole_set_resident``: no offload is installed, so ``h3_whole_set_host_ram_gb`` applies at any VRAM size, plus
-    ``shared_render_gb``, the render's own GPU memory where the GPU takes it from this RAM. Never above the offload floor."""
+    ``shared_render_gb``, the render's own GPU memory where the GPU takes it from this RAM. Never above the offload floor.
+    ``released_gb``: denoiser host copies given back because their blocks stay on the card."""
     if whole_set_resident:
         resident_floor = h3_whole_set_host_ram_gb()
         if resident_floor is not None:
@@ -271,7 +301,7 @@ def estimate_h3_diffusers_host_ram_gb(
         and _within_measured_streamed_set(text_encoder, transformer)
     ):
         # Both stream from reclaimable page cache, so the component sum overstates the floor.
-        return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+        return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB - released_gb
     if transformer_streamed:
         transformer *= 2
     total = text_encoder + transformer + H3_VAE_RESIDENT_GB + H3_DIFFUSERS_HOST_RAM_HEADROOM_GB
@@ -298,6 +328,7 @@ def h3_host_ram_shortfall(
     text_encoder_streamed: bool = False,
     whole_set_resident: bool = False,
     shared_render_gb: float = 0.0,
+    released_gb: float = 0.0,
 ) -> Optional[str]:
     """The refusal message when the host-RAM floor exceeds ``h3_host_capacity_bytes`` (free + already held), else
     None."""
@@ -309,6 +340,7 @@ def h3_host_ram_shortfall(
         text_encoder_streamed = text_encoder_streamed,
         whole_set_resident = whole_set_resident,
         shared_render_gb = shared_render_gb,
+        released_gb = released_gb,
     )
     host_capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
     if host_capacity_gb + 0.5 < required_host_gb:
@@ -401,7 +433,10 @@ def h3_host_total_bytes() -> int:
 
 
 def h3_diffusers_preload_host_shortfall(
-    env: Optional[dict] = None, *, whole_set_resident: bool = False
+    env: Optional[dict] = None,
+    *,
+    whole_set_resident: bool = False,
+    released_gb: float = 0.0,
 ) -> Optional[str]:
     """Refusal for an H3 Diffusers load whose every render ``h3_host_ram_shortfall`` would refuse, else None.
 
@@ -409,7 +444,9 @@ def h3_diffusers_preload_host_shortfall(
     the generate-time floor (its smallest value, ``h3_diffusers_min_host_ram_gb``) and tolerance, and refuses only when
     both the generate-time capacity reading and the host's whole RAM fall short: evicting another model before the load
     can raise the capacity reading, never past the whole RAM. ``whole_set_resident``: the caller expects every component
-    on the GPU, so only that placement's floor applies. Never raises; an unreadable host refuses nothing."""
+    on the GPU, so only that placement's floor applies. ``released_gb`` (``h3_predicted_released_gb``) lowers the floor,
+    but then only free RAM counts, not the whole RAM: a host this small is killed when other programs hold the rest.
+    Never raises; an unreadable host refuses nothing."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",
@@ -427,6 +464,14 @@ def h3_diffusers_preload_host_shortfall(
         return None
     if max(total_gb, capacity_gb) + 0.5 >= floor_gb:
         return None
+    if released_gb > 0 and total_gb + 0.5 >= H3_RELEASED_LOAD_HOST_GB:
+        if capacity_gb + 0.5 >= floor_gb - released_gb:
+            return None
+        return (
+            f"MiniMax-H3 needs about {floor_gb - released_gb:.0f} GB of free system RAM on this GPU; "
+            f"{capacity_gb:.1f} GB of {total_gb:.1f} GB is free, so it was not downloaded or loaded. Close other "
+            "programs or unload other models and load it again."
+        )
     why = (
         "its text encoder and denoiser weights stay in host RAM between steps"
         if resident_floor is None
@@ -478,7 +523,7 @@ def _h3_streamed_host_floor_gib(
     return float(math.ceil(floor_gb * 1e9 / 2**30))
 
 
-def h3_diffusers_fit_tiers() -> list[dict]:
+def h3_diffusers_fit_tiers(nvidia: bool = False) -> list[dict]:
     """Extra H3 Diffusers picker tiers; [] when UNSLOTH_H3_DIFFUSERS_WIDE_TIERS=0; must stay torch-free since /api/system polls it."""
     import os
 
@@ -500,7 +545,10 @@ def h3_diffusers_fit_tiers() -> list[dict]:
         if single_copy
         else H3_DIFFUSERS_CATALOG_TIER_RAM_GIB
     )
-    return [{"gpu_gb": gpu_gib, "system_ram_gb": ram_gib, "requires_quantised_streaming": True}]
+    tiers = [{"gpu_gb": gpu_gib, "system_ram_gb": ram_gib, "requires_quantised_streaming": True}]
+    if nvidia and te_streamed and single_copy and h3_host_released_floor_enabled():
+        tiers.append({"gpu_gb": 22.0, "system_ram_gb": 26.0, "requires_quantised_streaming": True})
+    return tiers
 
 
 # autocast casts these modules' weights; norms and bare params must keep source precision.
