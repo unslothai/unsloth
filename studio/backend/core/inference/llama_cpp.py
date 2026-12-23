@@ -63806,8 +63806,7 @@ class LlamaCppBackend:
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
-        # Recall once per request, or each refit stacks more recalled turns. A checkpoint reset
-        # drops what the last one recalled, so it may recall again.
+        # Recall once per request, or refits stack more; a reset drops the last, so it may recall again.
         _conversation_recall_done = False
         _epoch_recall_ids: set[int] = set()
         _recall_released = False
@@ -64754,8 +64753,7 @@ class LlamaCppBackend:
                                     reply_returns = True,
                                 ),
                                 _fit_recall_cap,
-                                # The first reset recalls in full. The same passages again at each
-                                # later one would fill the room it made and bring on the next.
+                                # Later recalls are budgeted, or each would bring on the next reset.
                                 turn_record_budget(
                                     prompt_budget(
                                         self._effective_context_length, _iteration_max_tokens

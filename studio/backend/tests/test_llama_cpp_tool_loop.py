@@ -4012,7 +4012,6 @@ def _recalling_loop(
     max_tool_iterations = 12,
     respawn_context = None,
 ):
-    """A saved chat whose resets each recall one numbered passage."""
     from core.rag import conversation_archive
 
     payloads: list[dict] = []
@@ -4108,7 +4107,6 @@ def _page_reads(rounds):
 
 
 def test_each_reset_of_a_long_request_replaces_what_the_last_one_recalled(monkeypatch):
-    """Only the first reset recalled, and its passages stayed in every later prompt."""
     streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
 
     events, payloads, recalls, _ = _recalling_loop(monkeypatch, streams)
@@ -4180,7 +4178,6 @@ def test_a_long_run_with_no_saved_chat_makes_room_and_keeps_what_it_read(
 
 
 def _fee_first():
-    """The first page read states the fee; every later one is filler."""
     pages = iter(["Harbour fee: 412 euros\n\n" + "R" * 5000])
     return lambda _name: next(pages, "R" * 5000)
 
@@ -4195,15 +4192,12 @@ def test_a_long_request_keeps_what_its_first_result_said(monkeypatch):
     assert sum(bool(event.get("checkpoint_started")) for event in events) >= 3
     [record] = _records_in(payloads[-1]["messages"])
     assert "Harbour fee: 412 euros" in record
-    # The record covers this turn, and there is no earlier one to search.
     assert recalls == []
     # The originals are what gets stored and searched, never the record.
     assert archived and not _records_in(archived)
 
 
 def test_the_record_stays_ahead_of_every_result_still_shown(monkeypatch):
-    """A recalled passage is added after the newest read, so dropping it says nothing about where the
-    turn's own dropped results were."""
     streams = [*_page_reads(9), [_sse({"content": "answer"}), _finish("stop"), _done()]]
 
     _, payloads, recalls, _ = _recalling_loop(monkeypatch, streams, result = "R" * 3000)

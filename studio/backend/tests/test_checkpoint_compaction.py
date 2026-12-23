@@ -723,7 +723,6 @@ def _page_read(
 
 
 def test_a_new_epoch_drops_the_passages_the_last_one_recalled():
-    """They stayed protected, so every later prompt of the request paid for them again."""
     recalled = _page_read("old", 1200, "conv_recall_1")
     messages = [
         {"role": "system", "content": "s"},
@@ -741,7 +740,6 @@ def test_a_new_epoch_drops_the_passages_the_last_one_recalled():
     assert truncation["checkpoint_started"] and truncation["fits"]
     assert ids <= {id(message) for message in pinned}
     assert not ids & {id(message) for message in fitted}
-    # The room goes to the turn's own reads.
     assert [m["tool_call_id"] for m in fitted if m["role"] == "tool"] == [
         "call_0",
         "call_1",
