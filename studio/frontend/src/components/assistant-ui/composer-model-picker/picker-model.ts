@@ -719,3 +719,8 @@ export function quantUpdateCachePath(
     variant.cache_ref || variant.cache_path || repo?.cache_path || undefined
   );
 }
+
+/** Inkling 2 Mini's thinking switch holds only without tools: it calls none when it cannot think first. */
+export function mayThinkWithTools(checkpoint: string): boolean {
+  return /inkling-2-mini/i.test(checkpoint);
+}

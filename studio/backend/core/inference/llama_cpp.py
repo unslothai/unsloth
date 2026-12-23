@@ -19566,10 +19566,13 @@ class LlamaCppBackend:
         return self._chat_template_override
 
     def _effective_chat_template(self, chat_template_override: Optional[str]) -> Optional[str]:
-        """Caller override, else a repaired GGUF template when llama-server Jinja cannot parse it; repair stays out of _chat_template_override or every Apply reloads."""
+        """Caller override, else a repaired GGUF template when llama-server Jinja cannot parse it, or Inkling 2's with thinking off made real; both stay out of _chat_template_override or every Apply reloads."""
         if chat_template_override:
             return chat_template_override
-        from core.inference.chat_template_helpers import repair_numeric_member_access
+        from core.inference.chat_template_helpers import (
+            open_inkling_answer_without_thinking,
+            repair_numeric_member_access,
+        )
 
         repaired = repair_numeric_member_access(self._chat_template)
         if repaired:
@@ -19577,7 +19580,7 @@ class LlamaCppBackend:
                 "The GGUF's chat template indexes with numeric member access, which "
                 "llama-server's Jinja rejects; launching with a repaired copy"
             )
-        return repaired
+        return open_inkling_answer_without_thinking(repaired or self._chat_template) or repaired
 
     @property
     def supports_reasoning(self) -> bool:

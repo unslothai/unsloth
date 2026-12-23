@@ -9169,6 +9169,7 @@ export const fr = {
       codexFastHint: "Le mode rapide consomme davantage de votre quota d’abonnement",
       fastMode: "Mode rapide",
       effort: "Effort de réflexion",
+      inklingTools: "Avec les outils activés, Inkling 2 peut encore réfléchir brièvement.",
     },
     toasts: {
       notAudioModel: "{model} n'est pas un modèle audio qu'Unsloth peut encore exécuter. La page Audio liste les familles prises en charge.",
