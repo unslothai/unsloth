@@ -1366,7 +1366,6 @@ _ANNOTATE_JS = r"""
             if (!Number.isFinite(left)) return null;
             return { left: left - PAD, top: top - PAD, width: right - left + PAD * 2, height: bottom - top + PAD * 2 };
           };
-          // Never a field's value: the chat would keep a password or a key.
           const fieldName = (field) =>
             (/^(button|submit|reset)$/i.test(field.type) && field.value) || field.getAttribute("aria-label") || field.labels?.[0]?.textContent ||
             field.getAttribute("placeholder") || field.getAttribute("title") || field.getAttribute("name") || field.type || "";
@@ -1556,7 +1555,6 @@ _ANNOTATE_JS = r"""
             const box = { left: share(drag.dx, rect.width), top: share(drag.dy, rect.height), width: share(drag.width, rect.width), height: share(drag.height, rect.height) };
             createMark([element], { parts: [{ ...partOf(element), text: "" }], area: true, drag }, { quote: "", image: false, alt: "", area: true, box });
           };
-          // 1000 added to a number scrolls there: the desktop app passes only id and number.
           const number = (numbers) => {
             if (!Array.isArray(numbers)) return;
             for (const entry of numbers) {

@@ -30,13 +30,11 @@ function olderEncoding(bytes: Uint8Array): string {
       continue;
     }
     const letters = countOf(text, /[^\0-\x7f]/g);
-    // Accented Latin text can spell a few characters of any of these.
     if (letters * 2 >= countOf(text, /[a-z]/gi) && countOf(text, script) >= letters * share) return label;
   }
   return "windows-1252";
 }
 
-// A stray byte, or a log cut inside a letter, is still UTF-8; older encodings hardly ever spell its sequences.
 function mostlyUtf8(bytes: Uint8Array): string | null {
   const text = new TextDecoder().decode(bytes);
   const letters = countOf(text, /[^\0-\x7f\ufffd]/g);

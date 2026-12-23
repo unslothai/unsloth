@@ -142,7 +142,6 @@ function rect(value: unknown): AnnotateRect | null {
 }
 
 const TAG_NAME = /^[a-z][\w-]{0,40}$/;
-// Tags, ids and classes only: the page can post anything, and the model reads it.
 const SELECTOR = /^(?=.{1,160}$)[\w#.:()-]+( > [\w#.:()-]+)*$/;
 const MAX_ANCHOR_PARTS = 50;
 const MAX_ANCHOR_DEPTH = 100;

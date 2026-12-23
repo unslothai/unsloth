@@ -3,7 +3,6 @@
 
 export type PercentBox = { left: number; top: number; width: number; height: number };
 
-/** Line, page and slide numbers start at 1. */
 export type AnnotationLocation = {
   lines?: [first: number, last: number];
   removed?: true;
@@ -56,7 +55,6 @@ export function annotationsOfFile(
 // One line with no quotes or tags, so a page title cannot end the block early.
 const quoteAttr = (value: string) => value.replace(/[\r\n"<>]/g, " ");
 
-// A selection quoting this block's tags must not close it.
 const escapeTags = (json: string) =>
   json.replace(new RegExp(`<(?=[\\s/]*${TAG})`, "gi"), "\\u003c");
 

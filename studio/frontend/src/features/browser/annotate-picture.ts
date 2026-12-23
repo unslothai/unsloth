@@ -68,7 +68,6 @@ export async function copyPicture(surface: Element): Promise<Blob | null> {
   canvas.height = Math.max(1, Math.round(picture.height * scale));
   const context = canvas.getContext("2d");
   if (!context) return null;
-  // Transparent parts turn black in models that drop the alpha channel.
   context.fillStyle = "#fff";
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.drawImage(picture.source, 0, 0, canvas.width, canvas.height);

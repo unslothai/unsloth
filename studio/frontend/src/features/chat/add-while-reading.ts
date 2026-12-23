@@ -10,7 +10,6 @@ export type Readings<T = string> = Map<string, Promise<T>>;
 
 type Read = { text: string | null; refused?: string | null; warning?: string };
 
-/** Shows the file's card at once, then says whether it could be read: at send the typed message is already gone. */
 export async function* addWhileReading<T>(
   file: File,
   readings: Readings<T>,
@@ -40,7 +39,6 @@ export async function* addWhileReading<T>(
     const { message, password } = cause as AttachmentFailure;
     failure = { message, ...(password && { password }) };
   }
-  // Removed while reading: yielding again would put the card back.
   if (readings.get(attachment.id) !== reading) return;
   if (failure) {
     readings.delete(attachment.id);

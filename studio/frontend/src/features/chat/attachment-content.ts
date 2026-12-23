@@ -1863,10 +1863,8 @@ function pdfNoteLines(
   });
 }
 
-// PDF.js AnnotationType: all but Link (2), Popup (16) and Widget (20).
 const PDF_NOTE_TYPES = new Set(Array.from({ length: 26 }, (_, index) => index + 1).filter((type) => ![2, 16, 20].includes(type)));
 
-/** Pages holding notes; `getAnnotations` on every page re-reads the text under each link. */
 async function pdfNotePages(
   pdf: { getAnnotationsByType?: (types: Set<number>, skip: Set<number>) => Promise<object[]> },
   count: number,

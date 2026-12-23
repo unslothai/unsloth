@@ -19,7 +19,9 @@ test("pasted pictures stay out of the text, and version 3 reads too", () => {
   const cell = { cell_type: "markdown", source: ['![a](attachment:a%20b.png) <img src="attachment:a b.png">'], attachments: { "a b.png": { "image/png": PNG } } };
   const { source, pictures } = readNotebook(notebook(cell)).cells[0]!;
   assert.equal(source, '![a](/notebook-picture/a%20b.png) <img src="/notebook-picture/a%20b.png">');
-  assert.deepEqual(pictures, { "/notebook-picture/a%20b.png": image.src });
+  assert.deepEqual(pictures, { "/notebook-picture/a%20b.png": image.src});
+  const [inline] = readNotebook(notebook({ cell_type: "markdown", source: `![a](data:image/png;base64,${PNG}) after` })).cells;
+  assert.deepEqual([inline!.source, inline!.pictures], ["![a](/notebook-picture/inline-1) after", { "/notebook-picture/inline-1": `data:image/png;base64,${PNG}` }]);
   const old = { cell_type: "code", input: ["1+1"], outputs: [{ output_type: "pyout", text: ["2"] }, { output_type: "display_data", png: PNG }] };
   assert.deepEqual(readNotebook(JSON.stringify({ nbformat: 3, worksheets: [{ cells: [old] }] })).cells[0]!.outputs, [{ kind: "text", text: "2" }, image]);
 });
@@ -44,5 +46,7 @@ test("saved HTML gets a policy before anything of its own, in a frame that runs 
 test("the model reads the cells and their output, not the file's markup", () => {
   const text = notebook(code([result({ "text/plain": "a\n1", "text/html": "<table></table>" }), result({ "image/png": PNG })]));
   assert.equal(notebookText(text), "Code cell [2]:\n```python\ndf\n```\n\nOutput:\na\n1\n[picture]");
+  const long = "x".repeat(300_000);
+  for (const cell_type of ["code", "raw"]) assert.ok(notebookText(notebook({ cell_type, source: `${long}END` })).includes(`${long}END`));
   assert.equal(readableText("a.ipynb", "{broken"), "{broken");
 });

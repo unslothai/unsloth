@@ -32,7 +32,7 @@ function joined(value: unknown): string {
   return list(value).filter((line) => typeof line === "string").join("");
 }
 
-const cut = (text: string) => (text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text);
+export const cut = (text: string) => (text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text);
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: terminal colour and cursor codes
 const TERMINAL_CODES = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
@@ -116,7 +116,6 @@ function readOutputs(value: unknown): NotebookOutput[] {
   });
 }
 
-// Stands for a picture in the text: megabytes of base64 there are slow to parse, and sanitizing drops them.
 const PICTURE_URL = "/notebook-picture/";
 
 function withAttachments(source: string, attachments: Json): Pick<NotebookCell, "source" | "pictures"> {
@@ -126,7 +125,7 @@ function withAttachments(source: string, attachments: Json): Pick<NotebookCell, 
     try {
       key = decodeURIComponent(name);
     } catch {
-      // Not an encoded name.
+      key = name;
     }
     const forms = object(attachments[key] ?? attachments[name]);
     for (const type of IMAGE_TYPES) {
@@ -138,7 +137,15 @@ function withAttachments(source: string, attachments: Json): Pick<NotebookCell, 
     }
     return null;
   };
+  let inline = 0;
   const shown = source
+    .replace(/(\]\(|\ssrc\s*=\s*["'])data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=\s]+?)(?=[)"'\s])/gi, (whole, before: string, type: string, body: string) => {
+      const saved = picture(type.toLowerCase(), body);
+      if (saved?.kind !== "image") return whole;
+      const url = `${PICTURE_URL}inline-${++inline}`;
+      pictures[url] = saved.src;
+      return `${before}${url}`;
+    })
     .replace(/\]\(attachment:([^)\s]+)/g, (whole, name: string) => {
       const url = urlOf(name);
       return url ? `](${url}` : whole;
@@ -170,7 +177,7 @@ export function readNotebook(text: string): Notebook {
         const count = cell.execution_count ?? cell.prompt_number;
         return {
           kind: "code",
-          source: cut(source),
+          source,
           count: typeof count === "number" ? count : undefined,
           outputs: readOutputs(cell.outputs),
         };
@@ -182,7 +189,7 @@ export function readNotebook(text: string): Notebook {
         const level = Math.min(6, Math.max(1, Number(cell.level) || 1));
         return { kind: "markdown", source: `${"#".repeat(level)} ${source}`, outputs: [] };
       }
-      return { kind: "raw", source: cut(source), outputs: [] };
+      return { kind: "raw", source, outputs: [] };
     }),
   };
 }
@@ -207,7 +214,6 @@ export function notebookText(text: string): string {
   return blocks.join("\n\n");
 }
 
-// First on purpose: a policy added later can only narrow it.
 const FRAME_POLICY =
   '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; media-src data:; font-src data:; style-src \'unsafe-inline\'">';
 

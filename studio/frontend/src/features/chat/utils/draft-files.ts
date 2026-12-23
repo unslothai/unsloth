@@ -42,7 +42,7 @@ export async function draftFiles(key: string): Promise<readonly File[]> {
       return file ?? new File([bytes ?? ""], name, { type, lastModified });
     });
   } catch {
-    // Storage blocked: the draft is only its text.
+    files = [];
   }
   if (!kept.has(key)) kept.set(key, files);
   return kept.get(key)!;

@@ -32,7 +32,6 @@ type Place = { item: string; nth: number };
 
 const indexOf = (element: Element) => buildTextIndex(element as unknown as FindElementLike);
 
-/** The lines' own text nodes: asking for each element's style again on every recolour is slow in a long diff. */
 function diffPieces(diff: Element) {
   const pieces: { node: Text | null; data: string }[] = [];
   for (const row of diff.querySelectorAll("[data-diff-row]")) {

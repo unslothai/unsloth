@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Versioned because /assets is cached for good.
 
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -16,7 +15,6 @@ export function pdfDataFiles(): Map<string, string> {
   for (const name of readdirSync(path.join(SOURCE, "cmaps"))) {
     files.set(`cmaps/${name}`, path.join(SOURCE, "cmaps", name));
   }
-  // Unsloth's content policy allows no WebAssembly.
   for (const name of ["openjpeg_nowasm_fallback.js", "LICENSE_OPENJPEG", "LICENSE_PDFJS_OPENJPEG"]) {
     files.set(`wasm/${name}`, path.join(SOURCE, "wasm", name));
   }

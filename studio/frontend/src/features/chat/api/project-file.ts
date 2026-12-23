@@ -15,12 +15,10 @@ async function projectFile(projectId: string, path: string): Promise<File> {
 type Loading = { loading: number; failed: number };
 const NONE: Loading = { loading: 0, failed: 0 };
 
-/** By the chat that asked, so one chat's file never holds or cancels another's message. */
 export const useProjectFilesLoading = create(() => ({}) as Record<string, Loading>);
 
 export const projectFilesOf = (state: Record<string, Loading>, chat: string): Loading => state[chat] ?? NONE;
 
-/** `attach` resolves false when the message could not take the file. */
 export async function attachProjectFile(
   chat: string,
   projectId: string,

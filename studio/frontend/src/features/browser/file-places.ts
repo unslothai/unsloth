@@ -7,7 +7,6 @@ import { accountDatabaseName } from "@/lib/account-transition";
 const MAX_PLACES = 200;
 const STORAGE_KEY = accountDatabaseName("unsloth_file_places");
 
-/** So the stored list names no file. */
 export function placeHash(key: string): string {
   const half = (seed: number) => {
     let hash = seed;

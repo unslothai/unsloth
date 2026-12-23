@@ -3735,7 +3735,6 @@ const Composer: FC<{
         if (composer.getState().text !== value) return;
         composer.setText(value.slice(0, selectionStart) + value.slice(selectionEnd));
       };
-      // Converting a huge page would freeze the box, so it stays plain.
       let converted: string | null | undefined;
       const asMarkdown = () => {
         if (converted === undefined) {
@@ -4646,7 +4645,6 @@ const Composer: FC<{
   // Not referenceThreadId: it moves null -> remote id on first persist of the same composer.
   const composerIdentity = threadListItemId ?? "";
   composerIdentityRef.current = composerIdentity;
-  // Asked of the runtime: a switched chat unmounts this composer, which freezes its refs.
   const stillOnScreen = useCallback(
     (identity: string) => (aui.threadListItem().getState().id ?? "") === identity,
     [aui],
@@ -4906,7 +4904,6 @@ const Composer: FC<{
     if (!composer.getState().isEditing) return;
     if (restoredPasteScopeRef.current === draftScope) return;
     if (pasteKeyShownRef.current !== (incognito ? null : draftKey)) {
-      // Turning Temporary off leaves its files behind as well: the saved draft would store them.
       const leftTemporary = pasteKeyShownRef.current === null;
       const pasted = composer
         .getState()
@@ -6057,7 +6054,6 @@ const Composer: FC<{
     const assistantRuntime =
       aui.threads().__internal_getAssistantRuntime?.();
     let reservationToken: symbol | null = null;
-    // The runtime empties the composer before its files are ready, so keep what it held.
     const { text: unsentText, attachments: unsentFiles } = aui.composer().getState();
     const unsentFrom = {
       composer: composerIdentity,

@@ -8,7 +8,6 @@ export function readableText(name: string, text: string): string {
   try {
     return notebookText(text);
   } catch {
-    // Not a notebook after all.
     return text;
   }
 }

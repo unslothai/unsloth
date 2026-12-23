@@ -649,7 +649,6 @@ function placeOf(scene: Scene, range: Range): Place {
   };
 }
 
-/** `away`: not on screen now. `missing`: what it marked is gone. */
 export type Found = Hit | "away" | "missing";
 
 const pageAt = ({ root }: Scene, item: string) =>
