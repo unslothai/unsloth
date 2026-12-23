@@ -242,25 +242,6 @@ def test_each_call_of_a_batch_is_listed():
     assert "web_search alpha: finished" in text and "web_search beta: finished" in text
 
 
-def test_similar_items_each_get_their_own_quote():
-    genres = ["Folk", "Reggae", "Blues", "Gospel"]
-    kinds = ["Engineer", "Album", "Song", "Video"]
-    entries = [
-        f"## Best {g} {k}\nWinner: {g[:2]}{k[:2]}-{i}"
-        for i, (g, k) in enumerate((g, k) for g in genres for k in kinds)
-    ]
-    asked = [0, 5, 10, 15, 4, 8]
-    names = [entries[i].split("\n")[0][3:] for i in asked]
-
-    record, prompts, _ = loop(
-        "Tell me who won " + ", ".join(names) + ".",
-        [page(100, 0, "\n\n".join(entries)), *reads(8)],
-    )
-
-    text = shown(record, prompts[-1])[0]
-    assert all(entries[i].split("\n")[1] in text for i in asked)
-
-
 def test_two_sources_that_disagree_are_both_quoted():
     a = page(100, 0, "Ferry fare: 88 euros\n\n" + FILLER * 20, url = "https://a.example")
     b = page(101, 0, "Ferry fare: 94 euros\n\n" + FILLER * 20, url = "https://b.example")

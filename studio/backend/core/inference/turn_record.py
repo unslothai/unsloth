@@ -40,12 +40,8 @@ _CHARS_PER_TOKEN = 3.2
 _SUBJECT_KEYS = ("url", "query", "command", "path", "file_path", "code")
 
 _HEADER = (
-    "[Compacted to save room: {} earlier tool results of this request were removed and this "
-    "list replaces them.]"
-)
-_HEADER_ONE = (
-    "[Compacted to save room: 1 earlier tool result of this request was removed and this "
-    "list replaces it.]"
+    "[Compacted to save room: {} earlier tool result{} of this request {} removed and this "
+    "list replaces {}.]"
 )
 _QUOTES = "Exact quotes from the removed results that match the request:"
 _UNUSUAL = "Exact quotes that stand out, since most of the removed results read alike:"
@@ -653,7 +649,7 @@ def _render(
     searchable: bool = False,
     unusual: Sequence[_Unit] = (),
 ) -> str:
-    out = [_HEADER.format(count) if count > 1 else _HEADER_ONE]
+    out = [_HEADER.format(count, *(("", "was", "it") if count == 1 else ("s", "were", "them")))]
     # The output of these is below, so their last line would only repeat it.
     listed = {**listed, **{part.source: lines[part.source].above for part in recent}}
     quoted = {unit.source for unit in (*units, *unusual)}
