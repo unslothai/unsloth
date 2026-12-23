@@ -902,3 +902,50 @@ def test_stats_record_the_stock_split_plan(monkeypatch):
     assert render() == "split" and split_calls == [_STOCK_WIDE]
     st = vm.stats(pipe)
     assert st["plan"] == "split" and st["tiles"] == _STOCK_WIDE and st["last"] == "split"
+
+
+@pytest.mark.parametrize("free_mib", [5185, 11692], ids = ["partner-sized-tiles", "stock-tiles"])
+def test_a_stop_in_the_split_is_not_retried_on_one_card(monkeypatch, free_mib):
+    from core.inference.stop_pacing import StopRequested
+
+    vae, pipe, _render, stock_calls, split_calls = _installed_wan_behind_a_real_load(monkeypatch)
+    monkeypatch.setattr(vm, "_partner_free_mib", lambda t, p: free_mib)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda d = None: (free_mib << 20, max(12288, free_mib) << 20)
+    )
+    z = types.SimpleNamespace(device = torch.device("cuda", 0), shape = (1, 48, 13, 44, 80))
+
+    def stopped(model, latents, partner):
+        split_calls.append(tuple(getattr(model, a) for a in vm._TILE_ATTRS))
+        raise StopRequested("stopped")
+
+    monkeypatch.setattr(vm, "split_tiled_decode", stopped)
+    with pytest.raises(StopRequested):
+        vae.tiled_decode(z, return_dict = False)
+    assert len(split_calls) == 1 and stock_calls == []
+    st = vm.stats(pipe)
+    assert st["one_card"] == 0 and st["resized_failures"] == 0
+    assert tuple(getattr(vae, a) for a in vm._TILE_ATTRS) == _STOCK_WIDE
+
+
+def test_a_partner_failure_under_a_stop_scope_is_still_an_ordinary_failure():
+    from core.inference.stop_pacing import StopRequested
+
+    vae = _vae()
+    z = _latents(vae)
+    pipe = types.SimpleNamespace(vae = vae)
+    ref = vae.tiled_decode(z, return_dict = False)[0]
+    assert vm.install(pipe, 1)
+    replica = _copy(vae)
+    good = replica.decoder.forward
+    replica.decoder.forward = lambda *a, **k: (_ for _ in ()).throw(
+        RuntimeError("the partner broke")
+    )
+    with torch.no_grad(), vm.stop_scope(vae, lambda: None):
+        with pytest.raises(RuntimeError, match = "the partner broke") as error:
+            vm.split_tiled_decode(vae, z, torch.device("cpu"), replica = replica)
+        assert not isinstance(error.value, StopRequested)
+        replica.decoder.forward = good
+        out = vm.split_tiled_decode(vae, z, torch.device("cpu"), replica = replica)
+    assert torch.equal(out, ref)
+    assert not replica.decoder._forward_pre_hooks

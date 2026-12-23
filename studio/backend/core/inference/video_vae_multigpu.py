@@ -21,6 +21,8 @@ import traceback
 import types
 from typing import Any, Optional
 
+from .stop_pacing import StopRequested, stop_before_calls
+
 ENV = "UNSLOTH_VIDEO_VAE_MULTIGPU"
 _ATTR = "_unsloth_vae_multigpu"
 # ast.unparse of AutoencoderKLWan.tiled_decode's body without its docstring (diffusers 0.42.1 and 0.43.0).
@@ -141,6 +143,7 @@ def install(
         "tiles": None,
         "resized_failures": 0,
         "resized_oom_px": None,
+        "check_cancel": None,
     }
     vae.__dict__[_ATTR] = state
     stock = _stock_tiled_decode(vae)
@@ -191,6 +194,20 @@ def stats(pipe: Any) -> Optional[dict]:
             for k in ("partner", "split", "one_card", "last", "plan", "tiles", "resized_failures")
         }
     )
+
+
+@contextlib.contextmanager
+def stop_scope(vae: Any, check_cancel: Any):
+    """While open, a split decode of ``vae`` also stops on the partner card. The caller hooks ``vae.decoder`` itself."""
+    state = getattr(vae, "__dict__", {}).get(_ATTR)
+    if state is None:
+        yield
+        return
+    state["check_cancel"] = check_cancel
+    try:
+        yield
+    finally:
+        state["check_cancel"] = None
 
 
 def _module_mib(module: Any) -> int:
@@ -578,6 +595,8 @@ def _try_split(vae: Any, z: Any, state: dict, logger: Any) -> tuple[Optional[Any
         state["plan"] = "split" if resized is None else "resized split"
         state["tiles"] = resized if resized is not None else _tile_plan(vae)
         return out, "split" if resized is None else f"split, partner-sized tiles {resized}"
+    except StopRequested:
+        raise
     except Exception as exc:  # noqa: BLE001 - the stock decode reruns every tile on the load card
         if sticky_cuda_error(exc):
             raise  # the context is lost: a one-card retry would fail on its first kernel
@@ -730,6 +749,7 @@ def split_tiled_decode(
         ready.record(caller)
     box: dict = {}
     errors: list = []
+    check_cancel = (vae.__dict__.get(_ATTR) or {}).get("check_cancel")
 
     def streams():
         if not on_cuda:
@@ -772,7 +792,13 @@ def split_tiled_decode(
                 finally:
                     copied.set()
                 box["copy"] = copy
-                run(copy, z.to(partner), todo)
+                # events are recorded on this thread's current stream, ``side``
+                with (
+                    contextlib.nullcontext()
+                    if check_cancel is None
+                    else stop_before_calls([copy.decoder], check_cancel, long_call_s = 0.5)
+                ):
+                    run(copy, z.to(partner), todo)
         except BaseException as exc:  # noqa: BLE001 - re-raised on the caller's thread
             errors.append(exc)
         finally:
