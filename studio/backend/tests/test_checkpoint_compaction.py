@@ -3458,6 +3458,58 @@ def test_repeated_followups_leave_room_for_distinct_instructions(opening, change
     assert items[-1] == requests[-1]
 
 
+_SMALL_TALK = [
+    "Can you recommend a soup for tonight?",
+    "How long do lentils cook?",
+    "What is a good film about chess?",
+    "Tell me a joke about trains.",
+    "Which planet has the most moons?",
+    "How do I clean a cast iron pan?",
+    "What rhymes with orange?",
+    "Is it going to be cold in Oslo in March?",
+    "How many stairs does the Eiffel Tower have?",
+    "Give me a name for a cat.",
+    "What is the capital of Mongolia?",
+    "Why is the sky blue?",
+]
+
+
+@pytest.mark.parametrize(
+    ("opening", "change"),
+    [
+        ("Remember that my boat is called Marigold.", "The boat has a new name: Clementine."),
+        ("I want a hotel, my budget is 300 crowns.", "Budget: 450 crowns now."),
+        ("Plan my week. The dentist is on Tuesday.", "The dentist moved to Thursday."),
+        ("Merk dir: mein Boot heißt Ringelblume.", "Das Boot hat einen neuen Namen: Klee."),
+        ("请记住，我的小船叫万寿菊。", "小船改名了，现在叫三叶草。"),
+        ("Запомни: моя лодка называется Ромашка.", "У лодки новое имя: лодка Клевер."),
+    ],
+)
+@pytest.mark.parametrize("position", [2, 6, 10])
+@pytest.mark.parametrize("budget", [40, 96, 1024])
+def test_a_remembered_fact_is_not_carried_without_its_change(opening, change, position, budget):
+    said = [opening, *_SMALL_TALK[:position], change, *_SMALL_TALK[position:]]
+
+    items = carried_forward_items(_user_turns(*said), max_tokens = budget)
+
+    assert items[-1] == said[-1]
+    assert opening not in items or items.index(opening) < items.index(change)
+    # Again when this block is itself carried through a later reset.
+    more = ["And why is the sea salty?", "Name three rivers.", "Is seven a prime?"]
+    entry = [*items, *more]
+    block = checkpoint._recap(entry, max_tokens = budget, max_items = 8, carried = len(items))
+    assert opening not in block or change in block
+
+
+def test_a_change_after_the_reset_goes_with_the_carried_request():
+    prior = ["Remember that my boat is called Marigold.", *_SMALL_TALK[:5]]
+    fresh = ["The boat has a new name: Clementine.", *_SMALL_TALK[5:10]]
+
+    block = checkpoint._recap(prior + fresh, max_tokens = 1024, max_items = 8, carried = len(prior))
+
+    assert prior[0] not in block or fresh[0] in block
+
+
 def test_an_unrelated_mention_of_instead_gets_no_special_priority():
     example = "Explain the word 'instead' in the introduction."
     fresh = ["Audit all incoming orders.", "Find missing receipts.", "Export totals."]
