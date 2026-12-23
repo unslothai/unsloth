@@ -13,7 +13,11 @@ export type FileEdit = {
   starts: (LineStart | null)[];
   added: number;
   removed: number;
+  swap: Swap | null;
 };
+
+/** The one replacement an edit made, and the line it starts at before and after. */
+export type Swap = { old: string; new: string } & LineStart;
 
 type LineStart = { before: number; after: number };
 
@@ -223,6 +227,37 @@ function hunkStart(
   };
 }
 
+/** Null when the receipt does not place the edit, or it may have changed more than one spot. */
+export function exactSwap(args: unknown, result: unknown): Swap | null {
+  const edits = (args as Args | null)?.edits;
+  if (!Array.isArray(edits) || edits.length !== 1) return null;
+  const edit = edits[0] as Args | null;
+  if (!edit || typeof edit !== "object" || edit.replace_all) return null;
+  const pair = { old: str(edit, "old_string"), new: str(edit, "new_string") };
+  if (!pair.old) return null;
+  const start = firstStart(result, lineDiff(lines(pair.old), lines(pair.new)));
+  return start && { ...pair, ...start };
+}
+
+/** Leaves out each edit that the next one exactly undid, and the one that undid it. */
+export function dropUndone<T extends { swap: Swap | null }>(
+  edits: readonly T[],
+): T[] {
+  const kept: T[] = [];
+  for (const edit of edits) {
+    const last = kept.at(-1)?.swap;
+    const undoes =
+      last &&
+      edit.swap &&
+      last.after === edit.swap.before &&
+      last.old === edit.swap.new &&
+      last.new === edit.swap.old;
+    if (undoes) kept.pop();
+    else kept.push(edit);
+  }
+  return kept;
+}
+
 function resultSession(result: unknown): string | undefined {
   const session = (result as { sessionId?: unknown } | null)?.sessionId;
   return typeof session === "string" ? session : undefined;
@@ -281,6 +316,7 @@ function callEdit(
       starts,
       added,
       removed,
+      swap: tool === "edit_file" ? exactSwap(args, result) : null,
     },
   };
 }
@@ -388,6 +424,23 @@ export function chatEdits(
   live?: MessageLike,
 ): EditedFile[] {
   return editsByFile(foundEdits(messages, live), session);
+}
+
+/** Each file without its undone edits, and no file that has none left. */
+export function withoutUndone(files: readonly EditedFile[]): EditedFile[] {
+  return files.flatMap((file) => {
+    const edits = dropUndone(file.edits);
+    if (edits.length === file.edits.length) return [file];
+    if (!edits.length) return [];
+    return [
+      {
+        ...file,
+        edits,
+        added: edits.reduce((sum, edit) => sum + edit.added, 0),
+        removed: edits.reduce((sum, edit) => sum + edit.removed, 0),
+      },
+    ];
+  });
 }
 
 export function unifiedDiff(file: EditedFile): string {

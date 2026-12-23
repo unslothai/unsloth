@@ -708,6 +708,32 @@ test("each edit_file receipt adds its diff to the file, oldest first", () => {
   assert.equal(bare[0].edits, undefined);
 });
 
+test("an edit_file call that exactly undoes the one before it leaves neither diff on the file", () => {
+  const edit = (id: string, line: number, old_string: string, new_string: string) => ({
+    id,
+    role: "assistant",
+    content: [
+      {
+        type: "tool-call",
+        toolName: "edit_file",
+        toolCallId: id,
+        args: { path: "notes.md", edits: [{ old_string, new_string }] },
+        result: {
+          text: `Edited ./notes.md (1 replacement)\n@@ -${line} +${line} @@\n-${old_string}\n+${new_string}`,
+          sessionId: "s",
+          images: [],
+        },
+      },
+    ],
+  });
+  const editsOf = (...messages: ReturnType<typeof edit>[]) =>
+    collectChatFiles(messages, [folder("s", "notes.md")]).map((file) => file.edits);
+  const change = edit("a1", 3, "a", "b");
+  assert.deepEqual(editsOf(change, edit("a2", 3, "b", "a")), [undefined]);
+  assert.deepEqual(editsOf(change, edit("a2", 3, "b", "a"), edit("a3", 7, "c", "d")), [["@@ -7 +7 @@\n-c\n+d"]]);
+  assert.equal(editsOf(change, edit("a2", 9, "b", "a"))[0]?.length, 2);
+});
+
 test("name and size orders flatten the prompt groups; the filter runs first", () => {
   const file = (id: string, name: string, sizeBytes?: number, prompt = "p1"): ChatFile => ({
     id,

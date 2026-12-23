@@ -63,6 +63,7 @@ import {
   type EditedFile,
   editsOfMessage,
   unifiedDiff,
+  withoutUndone,
 } from "../lib/chat-edits";
 import { commitChoice, gitErrorText } from "../lib/git-actions";
 import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
@@ -734,7 +735,9 @@ export function EditsPanel() {
     if (ofFolder)
       return loading ? [] : folderFiles(changes?.changes ?? [], edits);
     return editedFiles(
-      scope === "latest" && latest ? editsOfMessage(edits, latest) : edits,
+      scope === "latest" && latest
+        ? editsOfMessage(edits, latest)
+        : withoutUndone(edits),
     );
   }, [ofFolder, loading, changes, edits, scope, latest]);
 

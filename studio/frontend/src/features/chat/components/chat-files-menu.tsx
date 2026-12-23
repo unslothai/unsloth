@@ -98,7 +98,7 @@ import {
   readProjectFile,
 } from "../api/chat-api";
 import { useChatProjectScope } from "../chat-project-scope";
-import { type EditedFile, unifiedDiff } from "../lib/chat-edits";
+import { type EditedFile, unifiedDiff, withoutUndone } from "../lib/chat-edits";
 import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
 import { refreshChatProjects, useChatProjects } from "../hooks/use-chat-projects";
 import {
@@ -1065,6 +1065,7 @@ export function ChatFilesPanel() {
   const source = useFilesSource((state) => state.source) ?? (hasFiles ? "chat" : "project");
   const setSource = (value: "chat" | "project") => useFilesSource.setState({ source: value });
   const edits = useChatEdits();
+  const changed = useMemo(() => withoutUndone(edits), [edits]);
   const turns = useFilesProject((state) => state.turns);
   if (!projectId && !hasFiles) {
     return <ChooseFolder title={t("browser.surfaces.filesEmpty")} onChosen={openProjectFolderFiles} />;
@@ -1096,7 +1097,7 @@ export function ChatFilesPanel() {
               <ProjectFilesPanel
                 projectId={projectId}
                 className="mt-0 rounded-none bg-transparent p-0 dark:bg-transparent"
-                changedByChat={changedByChat(edits)}
+                changedByChat={changedByChat(changed)}
                 refreshKey={`${turns}:${edits.reduce((sum, file) => sum + file.edits.length, 0)}`}
                 onOpenChange={(path, status) => {
                   openProjectChange(projectId, path, status).catch(() =>
@@ -1104,7 +1105,7 @@ export function ChatFilesPanel() {
                   );
                 }}
                 onOpenFile={(path) => {
-                  const edited = edits.find((file) => file.path === path);
+                  const edited = changed.find((file) => file.path === path);
                   const open = edited
                     ? openEditedFile(projectId, edited, "preview")
                     : openProjectFile(projectId, path);

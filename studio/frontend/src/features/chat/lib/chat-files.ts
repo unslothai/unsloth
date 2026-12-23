@@ -26,6 +26,7 @@ import {
 import { isRenderableRenderHtmlToolPart } from "../artifacts/html-fences.ts";
 import { getArtifactFilename } from "../artifacts/types.ts";
 import { userPromptText } from "../utils/rewind.ts";
+import { type Swap, dropUndone, exactSwap } from "./chat-edits.ts";
 
 export type ChatFileKind = "code" | "html" | "image" | "file";
 
@@ -208,14 +209,16 @@ function uniqueName(
   return candidate;
 }
 
-type Found = Omit<ChatFile, "prompt" | "edits"> & { diff?: string };
+type Receipt = { diff?: string; swap: Swap | null };
+
+type Found = Omit<ChatFile, "prompt" | "edits"> & { receipt?: Receipt };
 
 type EditReceipt = {
   editPath: string;
   sessionId?: string;
   messageId: string;
   location: ChatOutputLocation;
-  diff?: string;
+  receipt: Receipt;
 };
 
 /** The receipt minus its "Edited name (n replacements)" line. */
@@ -359,11 +362,12 @@ function collectMessageFiles(message: MessageLike): (Found | EditReceipt)[] {
         const path = editedFilePath(receipt, part.args);
         if (!path) return;
         const edit = { ...location, edited: true };
-        const diff = receiptDiff(wrapped?.text ?? result);
+        const text = wrapped?.text ?? result;
+        const change = { diff: receiptDiff(text), swap: exactSwap(part.args, text) };
         if (receipt.startsWith("./") && wrapped?.sessionId) {
-          found.push({ ...folderFile(wrapped.sessionId, path, message.id, edit), diff });
+          found.push({ ...folderFile(wrapped.sessionId, path, message.id, edit), receipt: change });
         } else {
-          found.push({ editPath: path, sessionId: wrapped?.sessionId, messageId: message.id, location: edit, diff });
+          found.push({ editPath: path, sessionId: wrapped?.sessionId, messageId: message.id, location: edit, receipt: change });
         }
         return;
       }
@@ -444,6 +448,7 @@ export function collectChatFiles(
   folders: readonly ChatFolder[] = [],
 ): ChatFile[] {
   const files = new Map<string, ChatFile>();
+  const receipts = new Map<string, Receipt[]>();
   const used = new Set<string>();
   const next = new Map<string, number>();
   const add = (file: Found, prompt: FilePrompt | null) => {
@@ -459,11 +464,12 @@ export function collectChatFiles(
     if (previous && previous.prompt?.id !== prompt?.id) {
       files.delete(key);
     }
-    const { diff, ...rest } = file;
-    const edits = diff ? [...(previous?.edits ?? []), diff] : previous?.edits;
+    const { receipt, ...rest } = file;
+    if (receipt) receipts.set(key, dropUndone([...(receipts.get(key) ?? []), receipt]));
+    const edits = (receipts.get(key) ?? []).flatMap(({ diff }) => diff ?? []);
     const collected: ChatFile = {
       ...rest,
-      ...(edits ? { edits } : {}),
+      ...(edits.length ? { edits } : {}),
       id: previous?.id ?? file.id,
       // If the file came from the folder, assign its display name in folder order as usual.
       name: previous?.name || (
@@ -499,7 +505,7 @@ export function collectChatFiles(
               add(
                 {
                   ...folderFile(session, file.editPath, file.messageId, file.location),
-                  diff: file.diff,
+                  receipt: file.receipt,
                 },
                 prompt,
               );

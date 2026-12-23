@@ -43,7 +43,7 @@ import { LoadedModelMark } from "@/components/assistant-ui/composer-model-picker
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { GitBranchIcon } from "lucide-react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -53,6 +53,7 @@ import { useChatProjects } from "../hooks/use-chat-projects";
 import { useChatActive } from "../runtime-provider";
 import { taskProgress } from "../lib/task-list";
 import { codeToolsOn, useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { withoutUndone } from "../lib/chat-edits";
 import { useChatEdits } from "../stores/chat-edits-store";
 import { useStudioDevice } from "../hooks/use-studio-device";
 import { pullRequestUrl, syncStep } from "../lib/git-actions";
@@ -419,6 +420,7 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
   const plan = useTaskList();
   const running = useRunningActivityLine();
   const edits = useChatEdits();
+  const changed = useMemo(() => withoutUndone(edits), [edits]);
   const { finished, failed } = useFinishedSteps();
   const research = useLatestResearch();
   if (!plan && !running && !research && !finished && edits.length === 0)
@@ -486,8 +488,8 @@ function ActivitySection({ onClose }: { onClose: () => void }) {
           label={t("browser.file.changes")}
           meta={
             <Counts
-              added={edits.reduce((sum, file) => sum + file.added, 0)}
-              removed={edits.reduce((sum, file) => sum + file.removed, 0)}
+              added={changed.reduce((sum, file) => sum + file.added, 0)}
+              removed={changed.reduce((sum, file) => sum + file.removed, 0)}
             />
           }
           onClick={() =>

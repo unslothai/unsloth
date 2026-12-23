@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { type FoundEdit, chatEdits, editsByFile, editsOfMessage, foldContext, foundEdits, lineDiff, unifiedDiff } from "../src/features/chat/lib/chat-edits.ts";
+import { type FoundEdit, chatEdits, editsByFile, editsOfMessage, foldContext, foundEdits, lineDiff, unifiedDiff, withoutUndone } from "../src/features/chat/lib/chat-edits.ts";
 import { stableList } from "../src/features/chat/lib/stable-list.ts";
 
 const res = (text: string, extra = {}) => ({ text, sessionId: "project-p1", images: [], ...extra });
@@ -72,4 +72,21 @@ test("a streamed token diffs no finished edit again, and a new one is found", ()
   assert.equal(both[0], first[0]);
   assert.deepEqual(editsByFile(both, "project-p1").map((file) => file.path), ["b.ts", "a.ts"]);
   assert.equal(read([one], "saved")[0]?.edit.messageId, "saved");
+});
+
+test("an edit the next one exactly undid is left out, and a file with none left is not listed", () => {
+  const at = (line: number, old_string: string, new_string: string, extra = {}) =>
+    call(edit("a.py", old_string, new_string, extra), res(`Edited ./a.py (1 replacement)\n@@ -${line} +${line} @@\n-${old_string}\n+${new_string}`));
+  const kept = (...turns: unknown[][]) => withoutUndone(editsIn(...turns)).map((file) => [file.edits.length, file.added, file.removed]);
+
+  const reverted = editsIn([at(5, "x", "y")], [at(5, "y", "x")]);
+  assert.deepEqual(withoutUndone(reverted), []);
+  assert.deepEqual(editsOfMessage(reverted, "m2").map((file) => [file.added, file.removed]), [[1, 1]]);
+  assert.deepEqual(kept([at(5, "x", "y"), at(9, "p", "q"), at(9, "q", "p"), at(5, "y", "x")]), []);
+
+  assert.deepEqual(kept([at(9, "p", "q"), at(5, "x", "y"), at(5, "y", "x")]), [[1, 1, 1]]);
+  assert.deepEqual(kept([at(5, "x", "y"), at(5, "y", "z")]), [[2, 2, 2]]);
+  assert.deepEqual(kept([at(5, "x", "y"), at(8, "y", "x")]), [[2, 2, 2]]);
+  assert.deepEqual(kept([at(5, "x", "y", { replace_all: true }), at(5, "y", "x")]), [[2, 2, 2]]);
+  assert.deepEqual(kept([call(edit("a.py", "x", "y")), call(edit("a.py", "y", "x"))]), [[2, 2, 2]]);
 });
