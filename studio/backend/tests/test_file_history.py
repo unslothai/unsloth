@@ -582,3 +582,131 @@ def test_a_probe_of_a_missed_file_keeps_its_content_digest(chat):
     history._walk_sync(str(workdir), lambda wd: ({"keep.txt": (1, info.st_size, "d1")}, True))
     history._walk_sync(str(workdir), lambda wd: ({}, False))  # capped: keep.txt is probed
     assert history._load_state(os.path.realpath(str(workdir)))["keep.txt"].digest == "d1"
+
+
+def _write_as(author, path, text):
+    if author == "user":
+        path.write_text(text, encoding = "utf-8")
+        return
+    file_history.set_turn("chat-2", "v1")
+    execute_tool("python", {"code": f"open({path.name!r}, 'w').write({text!r})"}, session_id = "s")
+
+
+@pytest.mark.parametrize("author", ["user", "another chat"])
+@pytest.mark.parametrize("made_by_the_chat", [False, True])
+def test_text_added_between_two_edits_is_kept(chat, author, made_by_the_chat):
+    workdir, history = chat
+    notes = workdir / "notes.md"
+    if not made_by_the_chat:
+        notes.write_text("original\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("notes.md", "" if made_by_the_chat else "original", "one")
+    _edit("other.md", "", "x\n")
+    _write_as(author, notes, "one\nadded by hand\n")
+    file_history.set_turn("chat-1", "u2")
+    _edit("notes.md", "one", "second")
+
+    for dry_run in (True, False):
+        report = _rewind(history, ["u1", "u2"], dry_run = dry_run)
+        assert report.conflicts == ["notes.md"] and report.deleted == ["other.md"]
+    assert notes.read_text(encoding = "utf-8") == "second\nadded by hand\n"
+    assert _rewind(history, [report.undo_turn_id]).recreated == ["other.md"]
+
+    # Only the last edit: nothing of theirs is in the way, before and after a restore.
+    report = _rewind(history, ["u2"])
+    assert report.restored == ["notes.md"]
+    assert notes.read_text(encoding = "utf-8") == "one\nadded by hand\n"
+    assert _rewind(history, ["u1"]).conflicts == ["notes.md"]
+    assert _rewind(history, [report.undo_turn_id]).restored == ["notes.md"]
+    assert notes.read_text(encoding = "utf-8") == "second\nadded by hand\n"
+
+
+def test_edits_by_every_tool_over_several_turns_rewind_together(chat):
+    workdir, history = chat
+    notes = workdir / "notes.md"
+    notes.write_text("v0\n", encoding = "utf-8")
+    append = "f = open('notes.md', 'a'); f.write('py\\n'); f.close()"
+    file_history.set_turn("chat-1", "u1")
+    _edit("notes.md", "v0", "first")
+    execute_tool("python", {"code": append}, session_id = "s")
+    # A hand edit taken back before the next turn leaves nothing to keep.
+    kept = notes.read_bytes()
+    notes.write_text("scratch\n", encoding = "utf-8")
+    assert _rewind(history, ["u1"], dry_run = True).conflicts == ["notes.md"]
+    notes.write_bytes(kept)
+    file_history.set_turn("chat-1", "u2")
+    execute_tool("python", {"code": append}, session_id = "s")
+    file_history.set_turn("chat-1", "u3")
+    _edit("notes.md", "first", "v3")
+
+    report = _rewind(history, ["u1", "u2", "u3"])
+    assert report.restored == ["notes.md"] and report.conflicts == []
+    assert notes.read_text(encoding = "utf-8") == "v0\n"
+    assert _rewind(history, [report.undo_turn_id]).restored == ["notes.md"]
+    assert notes.read_text(encoding = "utf-8").split() == ["v3", "py", "py"]
+
+
+def test_hand_written_text_the_chat_then_moved_is_kept(chat):
+    workdir, history = chat
+    (workdir / "draft.md").write_text("original\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("draft.md", "original", "one")
+    (workdir / "draft.md").write_text("one\nadded by hand\n", encoding = "utf-8")
+    for turn, src, dst in (("u2", "draft.md", "notes.md"), ("u3", "notes.md", "final.md")):
+        file_history.set_turn("chat-1", turn)
+        execute_tool("python", {"code": f"import os; os.rename({src!r}, {dst!r})"}, session_id = "s")
+
+    report = _rewind(history, ["u1", "u2", "u3"])
+    assert report.conflicts == ["draft.md", "final.md"] and report.undo_turn_id is None
+    assert (workdir / "final.md").read_text(encoding = "utf-8") == "one\nadded by hand\n"
+    assert _rewind(history, ["u2", "u3"]).recreated == ["draft.md"]
+    assert (workdir / "draft.md").read_text(encoding = "utf-8") == "one\nadded by hand\n"
+
+
+def test_a_large_file_replaced_by_hand_between_two_edits_is_kept(chat, monkeypatch):
+    workdir, history = chat
+    data = workdir / "data.csv"
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 8)
+    file_history.set_turn("chat-1", "u1")
+    execute_tool("python", {"code": "open('data.csv', 'w').write('m' * 20)"}, session_id = "s")
+    data.write_text("h" * 30, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    execute_tool(
+        "python",
+        {"code": "s = open('data.csv').read(); open('data.csv', 'w').write(s[:5])"},
+        session_id = "s",
+    )
+
+    assert _rewind(history, ["u1", "u2"]).conflicts == ["data.csv"]
+    assert data.read_text(encoding = "utf-8") == "hhhhh"
+
+
+def test_a_file_shared_in_a_later_turn_is_kept_by_an_earlier_rewind(chat):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    _edit("notes.md", "", "mine\n")
+    mine = history.begin("chat-1", str(workdir), "u2", _walk(str(workdir))[0])
+    theirs = history.begin("chat-2", str(workdir), "v1", _walk(str(workdir))[0])
+    (workdir / "notes.md").write_text("theirs\n", encoding = "utf-8")
+    history.end(mine, _walk(str(workdir))[0])
+    history.end(theirs, _walk(str(workdir))[0])
+
+    assert _rewind(history, ["u2"]).conflicts == ["notes.md"]
+    assert _rewind(history, ["u1"]).conflicts == ["notes.md"]
+    assert (workdir / "notes.md").read_text(encoding = "utf-8") == "theirs\n"
+
+
+def test_a_write_past_the_walk_cap_is_still_the_chats_own(chat, monkeypatch):
+    workdir, history = chat
+    (workdir / "src").mkdir()
+    keep = workdir / "src" / "keep.txt"
+    keep.write_text("v0\n", encoding = "utf-8")
+    monkeypatch.setattr(tools, "_MAX_HISTORY_DIRS", 1)
+    file_history.set_turn("chat-1", "u1")
+    _edit("src/keep.txt", "v0", "first")
+    execute_tool("python", {"code": "open('src/keep.txt', 'w').write('v2\\n')"}, session_id = "s")
+    file_history.set_turn("chat-1", "u2")
+    _edit("src/keep.txt", "v2", "third")
+
+    assert _rewind(history, ["u1", "u2"]).restored == ["src/keep.txt"]
+    assert keep.read_text(encoding = "utf-8") == "v0\n"

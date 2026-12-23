@@ -17,6 +17,7 @@ import uuid
 import zlib
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from itertools import groupby
 from typing import Iterable, Optional
 
 logger = logging.getLogger(__name__)
@@ -342,6 +343,12 @@ class FileHistory:
         if first:
             self._db.execute("INSERT OR IGNORE INTO workdirs VALUES(?,?)", (workdir, time.time()))
             return {}  # the baseline is where history starts, not a change
+        if paths is None and not complete:
+            # A capped walk never reached these: read them directly, or a rewind trusts a stale state
+            # and overwrites the user's later edit, or takes this chat's own write for the user's.
+            missed = {rel for rel in state if rel not in snap}
+            if missed:
+                changes.update(self._sync(workdir, _probe(workdir, missed), missed))
         return changes
 
     def _walk_sync(
@@ -353,10 +360,6 @@ class FileHistory:
         snap, complete = walk(workdir)
         changes = self._sync(workdir, snap, None, complete)
         missed = {rel for rel in extra if rel not in snap}
-        if not complete:
-            # A capped walk never reached these: read them directly, or a rewind trusts a stale state
-            # and overwrites the user's later edit.
-            missed.update(rel for rel in self._load_state(workdir) if rel not in snap)
         if missed:
             changes.update(self._sync(workdir, _probe(workdir, missed), missed))
         return changes
@@ -507,7 +510,7 @@ class FileHistory:
         with self._lock:
             marks = ",".join("?" * len(turn_ids))
             rows = self._db.execute(
-                "SELECT c.workdir, fv.rel_path, fv.before_kind, fv.before_blob, fv.before_mode, c.ambiguous"
+                "SELECT c.workdir, fv.rel_path, fv.before_kind, fv.before_blob, fv.before_mode, c.id"
                 " FROM file_versions fv"
                 f" JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.chat_id=? AND c.turn_id IN ({marks})"
                 " ORDER BY c.id",
@@ -540,13 +543,11 @@ class FileHistory:
 
     def _rewind_folder(self, chat_id, workdir, rows, walk, report, dry_run, force, undo_turn):
         target: dict = {}
-        # Written while another chat's call ran in this folder: either chat's, so never ours to undo.
-        shared = set()
-        for wd, rel, kind, blob, mode, ambiguous in rows:
+        first: dict = {}
+        for wd, rel, kind, blob, mode, checkpoint in rows:
             if wd == workdir:
                 target.setdefault(rel, (kind, blob, mode))
-                if ambiguous:
-                    shared.add(rel)
+                first.setdefault(rel, checkpoint)
         with self._lock:
             # Edits made since the last call (by the user, or another chat) are stored first, so the
             # rewind can tell them apart from this chat's own and they stay restorable too.
@@ -565,6 +566,7 @@ class FileHistory:
                 )
             }
             state = dict(self._load_state(workdir))
+            mixed = self._mixed(chat_id, workdir, first)
         for rel in sorted(target):
             kind, blob, mode = target[rel]
             current = state.get(rel)
@@ -574,7 +576,7 @@ class FileHistory:
                 continue
             if now == (kind, blob):
                 continue
-            if (now != last_after.get(rel) or rel in shared) and not force:
+            if (now != last_after.get(rel) or rel in mixed) and not force:
                 report.conflicts.append(rel)
                 continue
             bucket = (
@@ -604,6 +606,31 @@ class FileHistory:
                     chat_id, workdir, undo_turn, "rewind", self._walk_sync(workdir, walk, target)
                 ),
             )
+
+    def _mixed(self, chat_id, workdir, first) -> set:
+        # Files someone else edited after this chat's first rewound change to them: a later change of
+        # this chat then starts from something other than what it last left there. Ones written while
+        # another chat's call ran (ambiguous) are either chat's, so never ours to undo.
+        mixed: set = set()
+        left: dict = {}
+        steps = self._db.execute(
+            "SELECT c.id, c.ambiguous OR c.chat_id IS NOT ?, fv.rel_path,"
+            " fv.before_kind || COALESCE(fv.before_blob, ''), fv.after_kind || COALESCE(fv.after_blob, '')"
+            " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.workdir=? AND c.id>=?"
+            # Untracked versions all look alike, so another writer's counts by its own row.
+            " AND (c.chat_id=? OR fv.after_kind='untracked') ORDER BY c.id",
+            (chat_id, workdir, min(first.values()), chat_id),
+        )
+        for checkpoint, group in groupby(steps, key = lambda step: step[0]):
+            call = [step[1:] for step in group if step[2] in first and first[step[2]] <= checkpoint]
+            for foreign, rel, before, after in call:
+                if foreign or left.setdefault(rel, before) != before:
+                    mixed.add(rel)
+                left[rel] = after
+            # A call that deleted such a file may have moved its text into any file it wrote.
+            if any(rel in mixed and after == "absent" for _, rel, _, after in call):
+                mixed.update(rel for _, rel, _, after in call if after != "absent")
+        return mixed
 
     # Retention
 
