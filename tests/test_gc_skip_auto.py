@@ -970,10 +970,12 @@ def test_oom_retry_leaves_no_trace_of_the_failed_attempt(where):
             self._metrics["train"]["num_tokens"] = [self._total_train_tokens]
             self._metrics["train"]["entropy"].append(0.7)
             self._stored_metrics["train"]["rewards/chosen"].append(0.9)
+            self.model.train()  # as Trainer does: an evaluation came before
             return type(self).training_step(self, ids)
 
         if not fails:
             trainer._full = lambda *_: None
+        model.eval()
         torch.manual_seed(7)
         loss = ns["_retry_step_on_oom"](training_step)(trainer, ids)
         assert trainer.steps == (2 if fails else 1)

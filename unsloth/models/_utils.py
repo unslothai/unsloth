@@ -15192,12 +15192,13 @@ def _step_state(trainer):
         kind = torch.nn.modules.batchnorm._NormBase
         found = [m for m in model.modules() if isinstance(m, kind) and m.running_mean is not None]
         norms = held["_unsloth_running_stat_norms"] = (model, found)
-    updating = [m for m in norms[1] if m.training] if norms is not None else ()
+    # In evaluation mode too: the step itself switches the model to training.
+    norms = norms[1] if norms is not None else ()
     return (
         {k: copied(held[k]) for k in names if k in held},
         torch.get_rng_state(),
         torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else None,
-        [(b, b.detach().clone()) for m in updating for b in m._buffers.values() if b is not None],
+        [(b, b.detach().clone()) for m in norms for b in m._buffers.values() if b is not None],
     )
 
 
