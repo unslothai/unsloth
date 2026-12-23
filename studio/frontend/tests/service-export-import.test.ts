@@ -97,6 +97,63 @@ test("a ChatGPT export keeps the branch the user last saw, with its tool calls",
   ]);
 });
 
+const marker = (kind: string, ...fields: unknown[]) =>
+  `\ue200${[kind, ...fields.map((field) => (typeof field === "string" ? field : JSON.stringify(field)))].join("\ue202")}\ue201`;
+
+const chatGPTAnswer = (text: string) => {
+  const record = serviceExportToRecord({
+    title: "Trip",
+    current_node: "a",
+    mapping: { a: node("a", null, { author: { role: "assistant" }, content: { content_type: "text", parts: [text] } }) },
+  });
+  const [{ content }] = record?.messages as [{ content: { text: string }[] }];
+  return content[0].text;
+};
+
+test("a ChatGPT answer keeps the names its markers show", () => {
+  const lisbon = marker("entity", ["city", "Lisbon", "Portugal"]);
+  const lamp = marker("product_entity", ["turn0product1", "Lamp X|2 *new* [red]"]);
+  assert.equal(chatGPTAnswer(`Stay in ${lisbon}.`), "Stay in Lisbon.");
+  assert.equal(
+    chatGPTAnswer(`## ${lisbon}\n\n- **${lisbon}**\n- [${lisbon}](https://a.example)\n\n| Buy |\n|---|\n| ${lamp} |`),
+    "## Lisbon\n\n- **Lisbon**\n- [Lisbon](https://a.example)\n\n| Buy |\n|---|\n| Lamp X\\|2 \\*new\\* [red] |",
+  );
+});
+
+test("a ChatGPT answer keeps its inline links, for web addresses only", () => {
+  assert.equal(
+    chatGPTAnswer(`See ${marker("url", "[PDF] guide", "https://a.example/x_(y)|z")}.`),
+    "See [[PDF] guide](<https://a.example/x_(y)%7Cz>).",
+  );
+  assert.equal(
+    chatGPTAnswer(`See ${marker("url", marker("entity", ["city", "Lisbon"]), "https://a.example/")}.`),
+    "See [Lisbon](<https://a.example/>).",
+  );
+  assert.equal(chatGPTAnswer(`See ${marker("url", "the docs", "turn0search0")}.`), "See the docs.");
+  assert.equal(chatGPTAnswer(`See ${marker("url", "this", "javascript:alert(1)")}.`), "See this.");
+});
+
+test("a ChatGPT answer keeps its formulas, whether or not their LaTeX was escaped", () => {
+  const widget = (content: string) => marker("genui", `{"math_block_widget_always_prefetch_v2":{"content":"${content}"}}`);
+  const block = "Mean:\n\n$$\n\\frac{a}{b} \\neq \\theta\n$$\n\nDone.";
+  assert.equal(chatGPTAnswer(`Mean:\n${widget("\\frac{a}{b} \\neq \\theta")}\nDone.`), block);
+  assert.equal(chatGPTAnswer(`Mean:\n${widget("\\n\\\\frac{a}{b} \\\\neq \\\\theta\\n")}\nDone.`), block);
+});
+
+test("ChatGPT markers with nothing to show, or that cannot be read, are still left out", () => {
+  const dropped = [
+    marker("cite", "turn0search0", "turn0search1"),
+    marker("entity", '["city","Lis'),
+    marker("entity", ["city"]),
+    marker("url"),
+    marker("genui", { chart: { data: [1, 2] } }),
+    marker("genui", '{"math_block":{"content"'),
+    marker("image_group", { query: ["Lisbon"] }),
+    marker("memcite"),
+  ];
+  assert.equal(chatGPTAnswer(`Before${dropped.join("")} after.`), "Before after.");
+});
+
 test("a Claude export reads thinking, tools, attachments and the latest branch", () => {
   const record = serviceExportToRecord({
     uuid: "c1",

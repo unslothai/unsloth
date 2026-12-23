@@ -3,6 +3,8 @@
 
 /** Data exports' `conversations.json` records, in the `{title, created_at, messages}` shape the JSON importer reads. */
 
+import { webLinkMarkdown } from "./document-citation-source.ts";
+
 type Json = Record<string, unknown>;
 
 export interface OpenAIStyleRecord {
@@ -39,6 +41,55 @@ const fileName = (name: unknown): string =>
 
 // ChatGPT marks citations and entities inline between private-use delimiters.
 const INLINE_MARKERS = /\ue200[^\ue201]*\ue201/g;
+const NAME_MARKERS =
+  /\ue200(?:product_)?entity\ue202([^\ue200\ue201]*)\ue201/g;
+
+// Not brackets: the page reads \[ as the start of a formula.
+const plainMarkdown = (text: string): string =>
+  text.replace(/[\\*`<|]/g, "\\$&");
+
+function markerJson(payload: string): unknown {
+  try {
+    return JSON.parse(payload);
+  } catch {
+    return null;
+  }
+}
+
+// The payload is like ["city","Lisbon","Portugal"].
+function markerName(payload: string): string {
+  const fields = markerJson(payload);
+  const name = Array.isArray(fields) ? fields[1] : null;
+  return typeof name === "string" ? plainMarkdown(name) : "";
+}
+
+function markerFormula(payload: string): string {
+  // LaTeX often comes unescaped in this JSON, where \frac would read as a form feed.
+  const escaped = payload.replace(
+    /\\[\\"]|\\n(?![a-z])|\\/g,
+    (found) => (found === "\\" ? "\\\\" : found),
+  );
+  const widgets = markerJson(escaped);
+  const block = isObject(widgets)
+    ? Object.entries(widgets).find(([name]) => name.startsWith("math_block"))
+    : undefined;
+  const formula = isObject(block?.[1]) ? block[1].content : null;
+  return typeof formula === "string" && formula.trim()
+    ? `\n$$\n${formula.trim()}\n$$\n`
+    : "";
+}
+
+function withoutMarkers(text: string): string {
+  return text
+    .replace(NAME_MARKERS, (_, payload: string) => markerName(payload))
+    .replace(INLINE_MARKERS, (marker) => {
+      const [kind, value = "", address] = marker.slice(1, -1).split("\ue202");
+      if (kind === "genui") return markerFormula(value);
+      if (kind !== "url") return "";
+      const label = plainMarkdown(value);
+      return webLinkMarkdown(address, label) || label;
+    });
+}
 
 function joinedText(parts: unknown): string {
   if (!Array.isArray(parts)) return "";
@@ -120,13 +171,11 @@ function chatGPTToRecord(record: Json): OpenAIStyleRecord {
       continue;
     }
     if (kind === "reasoning_recap") continue;
-    const text = (
+    const text = withoutMarkers(
       typeof content.text === "string"
         ? content.text
-        : joinedText(content.parts)
-    )
-      .replace(INLINE_MARKERS, "")
-      .trim();
+        : joinedText(content.parts),
+    ).trim();
 
     if (role === "user") {
       const files = objects(metadata.attachments).map((file) =>
