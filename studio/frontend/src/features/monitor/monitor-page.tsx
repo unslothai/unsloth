@@ -144,7 +144,7 @@ function headerStatus(
   }
 }
 
-function Segmented<T extends string | number>({
+export function Segmented<T extends string | number>({
   legend,
   value,
   options,
@@ -1372,7 +1372,7 @@ function LiveMonitorToggle(): ReactElement {
 const ICON_BUTTON =
   "inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground aria-pressed:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
-function IconButton({
+export function IconButton({
   label,
   icon,
   onClick,
@@ -1424,11 +1424,10 @@ function CopySummaryButton({ build }: { build: () => string }): ReactElement {
   );
 }
 
-export function MonitorPage(): ReactElement {
+/** The Monitor's readings and cards, for its page and the side panel. */
+export function useMonitorCards(view: MonitorView, paused: boolean) {
   useTimeFormat();
   const temperatureUnit = useTemperatureUnit();
-  const [paused, setPaused] = useState(false);
-  const [view, setView] = useMonitorView();
   const detailed = view === "detailed";
   const customMinutes = useMonitorWindowStore((state) => state.customMinutes);
   const windowMs = selectedWindowMs(
@@ -1474,20 +1473,6 @@ export function MonitorPage(): ReactElement {
     energyValues.length > 0
       ? energyValues.reduce((sum, wh) => sum + wh, 0)
       : null;
-  const [editing, setEditing] = useState(false);
-
-  useEffect(() => {
-    if (!editing) {
-      return;
-    }
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") {
-        setEditing(false);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [editing]);
 
   const widgets: MonitorWidget[] = [
     {
@@ -1636,6 +1621,36 @@ export function MonitorPage(): ReactElement {
     });
   }
 
+  return {
+    widgets,
+    status,
+    stale,
+    windowMs,
+    windowOptions,
+    setWindowMs,
+    summary: () => monitorSummary({ api, system, counters, gpus: devices, at: new Date() }),
+  };
+}
+
+export function MonitorPage(): ReactElement {
+  const [paused, setPaused] = useState(false);
+  const [view, setView] = useMonitorView();
+  const { widgets, status, stale, windowMs, windowOptions, setWindowMs, summary } = useMonitorCards(view, paused);
+  const [editing, setEditing] = useState(false);
+
+  useEffect(() => {
+    if (!editing) {
+      return;
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        setEditing(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editing]);
+
   return (
     <main className="monitor-page @container/page mx-auto flex w-full max-w-6xl 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] flex-col gap-5 px-6 pb-10 pt-8 max-sm:px-4 sm:px-10">
       <header className="flex flex-wrap items-end justify-between gap-4">
@@ -1671,17 +1686,7 @@ export function MonitorPage(): ReactElement {
           />
           <LiveMonitorToggle />
           <div className="flex items-center gap-0.5">
-            <CopySummaryButton
-              build={() =>
-                monitorSummary({
-                  api,
-                  system,
-                  counters,
-                  gpus: devices,
-                  at: new Date(),
-                })
-              }
-            />
+            <CopySummaryButton build={summary} />
             <IconButton
               label={paused ? "Resume" : "Pause"}
               icon={paused ? PlayIcon : PauseIcon}
