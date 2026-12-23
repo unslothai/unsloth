@@ -7135,7 +7135,6 @@ class FastBaseModel:
         if r <= 0:
             raise TypeError(f"Unsloth: Rank of {str(r)} must be larger than 0.")
 
-        # Any task's wrapper: a second LoRA on a classifier would silently replace the trained one.
         if isinstance(model, PeftModel):
             raise RuntimeError("Unsloth: You already added LoRA adapters to your model!")
         if task_type == TaskType.CAUSAL_LM and _is_seq2seq_lm_config(

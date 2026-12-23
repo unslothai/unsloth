@@ -575,12 +575,10 @@ def _save_pretrained_torchao(
 
 
 def _reads_config_as_complete_model():
-    """Transformers >= 5.4 loads a local adapter folder from itself, not from its base, once it holds a config.json."""
     return Version(transformers.__version__) >= Version("5.4.0")
 
 
 def _is_adapter_only_folder(folder):
-    """A local LoRA folder: an adapter and no base weights at its root."""
     try:
         files = os.listdir(folder)
     except (OSError, TypeError, ValueError):
@@ -598,7 +596,6 @@ def _adapter_base(config_file):
 
 
 def _adapter_repo_base(model_name, **hub_kwargs):
-    """The base a LoRA folder or repo names, or None."""
     from transformers.utils import find_adapter_config_file
 
     if os.path.isdir(model_name) and not _is_adapter_only_folder(model_name):
@@ -614,10 +611,7 @@ def _adapter_base_loader(
     trainable = False,
     **hub_kwargs,
 ):
-    """Loads the base of a LoRA folder or repo where AutoModel fails, drops the adapter or cannot train it.
-
-    With `trainable` the adapter is left out and its name yielded in a list, for `_attach_adapter`: AutoModel injects it
-    frozen into the bare encoder, so nothing trains and a merged save writes the adapter again."""
+    """With `trainable`, yields the adapter's name for `_attach_adapter`, since AutoModel would inject it frozen."""
     from peft import PeftModel
     from transformers.utils import find_adapter_config_file
 
@@ -641,7 +635,7 @@ def _adapter_base_loader(
         base = _adapter_base(config_file) if config_file else None
         if not base:
             return original(name, *args, **kwargs)
-        kwargs.pop("revision", None)  # the adapter's, not the base's
+        kwargs.pop("revision", None)
         model = original(base, *args, **kwargs)
         if trainable:
             left_out.append(name)
@@ -657,7 +651,6 @@ def _adapter_base_loader(
         try:
             return original_config(name, *args, **kwargs)
         except Exception:
-            # Our LoRA folders and repos hold no config.json, which AutoProcessor asks for on Transformers < 5.4.
             base = _adapter_repo_base(name, **hub_kwargs) if name == model_name else None
             if not base:
                 raise
@@ -706,7 +699,6 @@ def _attach_adapter(st_model, model_name, **hub_kwargs):
 
 
 def _bare_encoder(transformer_module):
-    """Unloads the LoRA of an encoder, if any. A second LoRA on top would silently start from zero."""
     from peft import PeftModel
 
     encoder = getattr(transformer_module.auto_model, "_orig_mod", transformer_module.auto_model)
@@ -718,7 +710,6 @@ def _bare_encoder(transformer_module):
 
 
 def _continue_from_adapter(get_peft_model):
-    """Keeps the trained adapter when get_peft_model runs on a SentenceTransformer that already has one, also if it raises."""
     signature = inspect.signature(get_peft_model)
 
     @functools.wraps(get_peft_model)
@@ -1156,7 +1147,7 @@ This sentence-transformers model was finetuned and converted to GGUF format usin
 class FastSentenceTransformer(FastModel):
     @staticmethod
     def _save_base_config_for_processor_resume(config, output_path):
-        """sentence-transformers >= 5.4 reloads Transformer modules via AutoProcessor, which on Transformers < 5.4 falls back to AutoConfig for tokenizer-only roots, so PEFT adapter checkpoints need base config.json next to adapter_config.json there. Later versions read that file as a complete model and look for weights the folder does not hold."""
+        """Transformers < 5.4 needs base config.json beside adapter_config.json for AutoProcessor; 5.4+ reads the folder as a full model."""
         if config is None or not getattr(config, "model_type", None):
             return
         if _reads_config_as_complete_model() and _is_adapter_only_folder(output_path):
@@ -3053,7 +3044,6 @@ class FastSentenceTransformer(FastModel):
                 **config_kwargs,
             }
             try:
-                # A LoRA folder without a config.json takes the route of its base model.
                 _hub_keys = ("token", "revision", "cache_dir", "local_files_only")
                 with _adapter_base_loader(
                     model_name, **{k: _config_load_kwargs[k] for k in _hub_keys}

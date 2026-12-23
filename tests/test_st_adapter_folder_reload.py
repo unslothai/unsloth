@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""A LoRA folder saved from FastSentenceTransformer must load again, in Unsloth and in plain sentence-transformers, and must
-then train, merge and pass get_peft_model without losing the trained adapter. A base config.json beside the adapter makes
-Transformers >= 5.4 look for the base weights in that folder."""
-
 import os
 
 import pytest
@@ -47,7 +43,7 @@ def base_dir(tmp_path):
     path = tmp_path / "base"
     model.save_pretrained(path)
     BertTokenizerFast(vocab_file = str(vocab)).save_pretrained(path)
-    st = SentenceTransformer(str(path), device = "cpu")  # writes modules.json and the pooling folder
+    st = SentenceTransformer(str(path), device = "cpu")
     st.save_pretrained(str(path))
     return str(path)
 
@@ -112,7 +108,7 @@ def test_a_saved_lora_folder_loads_again(base_dir, tmp_path, for_inference):
 
 def test_a_saved_lora_folder_loads_in_sentence_transformers(base_dir, tmp_path):
     folder, want = _saved(base_dir, tmp_path)
-    # Older Transformers still needs the base config there (its AutoProcessor falls back to AutoConfig).
+    # Older Transformers needs the base config here (AutoProcessor falls back to AutoConfig).
     assert os.path.isfile(os.path.join(folder, "config.json")) == (not NEW)
     if Version("5.0.0") <= TRANSFORMERS < Version("5.6.0"):
         pytest.skip("this Transformers drops the weights of a PEFT adapter in AutoModel")
@@ -123,7 +119,6 @@ def test_a_saved_lora_folder_loads_in_sentence_transformers(base_dir, tmp_path):
 
 @pytest.mark.parametrize("for_inference", [False, True])
 def test_a_folder_without_a_config_loads(base_dir, tmp_path, for_inference):
-    """Saved on a newer Transformers than the one that loads it."""
     folder, want = _saved(base_dir, tmp_path)
     config = os.path.join(folder, "config.json")
     if os.path.isfile(config):
@@ -217,7 +212,6 @@ def test_a_refused_get_peft_model_keeps_the_adapter(base_dir, tmp_path, other, e
 
 
 def test_get_peft_model_keeps_the_adapter_on_the_decoder_route(base_dir, monkeypatch):
-    """EmbeddingGemma and Qwen3-Embedding go through FastModel, whose own check misses a feature extraction adapter."""
     import peft
     from unsloth.models import sentence_transformer as module
 
@@ -246,7 +240,6 @@ def test_get_peft_model_keeps_the_adapter_on_the_decoder_route(base_dir, monkeyp
 @pytest.mark.parametrize("task_type", ["SEQ_CLS", "FEATURE_EXTRACTION"])
 @pytest.mark.parametrize("loader", ["FastModel", "FastLanguageModel"])
 def test_a_second_lora_is_refused(monkeypatch, loader, task_type):
-    """The same loss for models these loaders wrap themselves."""
     import peft
     from transformers import BertConfig, BertForSequenceClassification
     from transformers.trainer import Trainer
@@ -255,7 +248,6 @@ def test_a_second_lora_is_refused(monkeypatch, loader, task_type):
     def _fast_inner_training_loop(*args, **kwargs):
         raise AssertionError("nothing trains here")
 
-    # from_pretrained patches the Trainer, and get_peft_model asks for the patch by this name.
     monkeypatch.setattr(Trainer, "_inner_training_loop", _fast_inner_training_loop)
     model = BertForSequenceClassification(
         BertConfig(
