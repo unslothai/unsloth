@@ -65,6 +65,8 @@ def _targets(transformer: Any, family: Optional[str]) -> tuple[list, list]:
 
     key = str(family or "").strip().lower()
     suffixes = profile_table("int8_rotate_hosted").get(key, ())
+    if not suffixes:
+        return [], []
     prompt = profile_table("int8_hosted_weight_only").get(key, ())
     rotated: list = []
     weight_only: list = []

@@ -327,6 +327,11 @@ def test_only_krea2_rotates_a_hosted_file_at_load():
     assert profile_table("int8_hosted_weight_only") == {"krea-2": ("text_fusion.", "txt_in.")}
 
 
+def test_another_familys_transformer_is_not_even_walked():
+    assert hosted.rotate_hosted_int8(object(), "int8", "z-image", {}, device = "cuda") == 0
+    assert hosted.rotate_hosted_int8(object(), "int8", None, {}, device = "cuda") == 0
+
+
 def test_rotating_stored_codes_matches_rotating_the_rows_they_stand_for():
     from core.inference.diffusion_convrot import quantize_convrot_int8_weight
 
