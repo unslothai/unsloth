@@ -189,6 +189,11 @@ def _load(config: dict) -> tuple[Any, Any]:
                 from core.inference.diffusion_batched import raise_if_host_memory_error
 
                 raise_if_host_memory_error(exc, "LTX-2.5", "text encoder")
+                if config.get("hosted_only"):
+                    raise RuntimeError(
+                        f"The int8 text encoder file could not be loaded ({exc}), and this Mac does not have the "
+                        "memory to build it from the full-size encoder. Load the model again to fetch the file."
+                    ) from exc
                 _require_room_for_dense(config, exc)
                 print(
                     f"video.ltx25_te: hosted int8 ConvRot encoder unavailable ({exc}); quantizing the dense "

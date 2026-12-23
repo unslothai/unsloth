@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 on a Mac with 36 to 64 GB: the int8 Gemma 4 encoder streams from its file for each new prompt instead of
+"""LTX-2.5 on a Mac with 48 to 64 GB: the int8 Gemma 4 encoder streams from its file for each new prompt instead of
 holding 12 GB of Metal memory through the denoise and the decode."""
 
 from __future__ import annotations
@@ -34,7 +34,14 @@ def _mac(total_gib):
     )
 
 
-def _load(monkeypatch, tmp_path, total_gib):
+@pytest.fixture(autouse = True)
+def _first_load(monkeypatch):
+    from core.inference import video_ltx25
+    monkeypatch.setitem(video_ltx25._APPLE_STAGED, "required_mib", None)
+    monkeypatch.delenv(video_ltx25.LTX25_TE_MPS_STAGED_ENV, raising = False)
+
+
+def _load(monkeypatch, tmp_path, total_gib, **kwargs):
     import core.inference.video as video_mod
     from core.inference.diffusion_device import DiffusionDeviceTarget
 
@@ -42,7 +49,9 @@ def _load(monkeypatch, tmp_path, total_gib):
 
     def _start(**kwargs):
         started.append(kwargs)
-        return tvb._FakeLtx25Encoder()
+        client = tvb._FakeLtx25Encoder()
+        client.config = {"te_quant": kwargs["te_quant"]}
+        return client
 
     target = DiffusionDeviceTarget(
         device = "mps",
@@ -71,6 +80,7 @@ def _load(monkeypatch, tmp_path, total_gib):
         gguf_filename = "model.gguf",
         base_repo = "Lightricks/LTX-2.5-Diffusers",
         family_override = "ltx-2.5",
+        **kwargs,
     )
     return status, started
 
@@ -105,6 +115,117 @@ def test_switch_off_restores_the_refusal(fake_runtime, monkeypatch, tmp_path):  
     monkeypatch.setenv("UNSLOTH_LTX25_TE_MPS_STAGED", "0")
     with pytest.raises(RuntimeError, match = "unified memory"):
         _load(monkeypatch, tmp_path, 48)
+
+
+def test_a_precision_the_user_picked_is_not_streamed(fake_runtime, monkeypatch, tmp_path):  # noqa: F811
+    _status, started = _load(monkeypatch, tmp_path, 64, text_encoder_quant = "int8")
+    assert [k["resident"] for k in started] == [True]
+    with pytest.raises(RuntimeError, match = "unified memory"):
+        _load(monkeypatch, tmp_path, 48, text_encoder_quant = "int8")
+
+
+def test_only_a_load_that_fits_no_other_way_refuses_the_dense_fallback(
+    fake_runtime,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+):
+    assert _load(monkeypatch, tmp_path, 48)[1][0].get("hosted_only") is True
+    assert not _load(monkeypatch, tmp_path, 64)[1][0].get("hosted_only")
+
+
+def _plan(
+    device,
+    budget,
+    required = 46168,
+    free = 36864,
+):
+    return SimpleNamespace(
+        device_memory = SimpleNamespace(device = device, free_mib = free),
+        estimates = {
+            "resident_required_mib": required,
+            "safe_device_budget_mib": budget,
+            "model_dense_mib": 26606,
+            "base_overhead_mib": 2048,
+            "runtime_headroom_mib": 7839,
+        },
+    )
+
+
+@pytest.mark.parametrize("force", ["", "1"])
+@pytest.mark.parametrize("device", ["cuda", "xpu", "cpu"])
+def test_other_devices_never_stage(monkeypatch, device, force):
+    from core.inference.video_ltx25 import stage_encoder_on_apple
+    monkeypatch.setenv("UNSLOTH_LTX25_TE_MPS_STAGED", force)
+    assert not stage_encoder_on_apple(_plan(device, 1000), 0.55)
+
+
+def test_a_plan_near_the_limit_keeps_its_placement_between_loads():
+    from core.inference.video_ltx25 import stage_encoder_on_apple
+
+    def staged(budget, required = 46168):
+        return stage_encoder_on_apple(_plan("mps", budget, required), 0.55)
+
+    assert not staged(54400)
+    assert staged(54200)
+    assert staged(54400) and staged(56000) and staged(54400)
+    assert not staged(54400, required = 46000), "another model is judged on its own"
+    assert staged(54200)
+    assert not staged(62000), "clearly enough memory again"
+    assert not staged(54400)
+
+
+def test_no_staging_when_the_worker_may_not_stream(monkeypatch):
+    from core.inference.video_ltx25 import stage_encoder_on_apple
+    monkeypatch.setenv("UNSLOTH_LTX25_TE_STREAM", "0")
+    assert not stage_encoder_on_apple(_plan("mps", 1000), 0.55)
+
+
+def test_a_clip_larger_than_the_memory_left_is_refused():
+    from core.inference.video_ltx25 import staged_clip_refusal, staged_clip_room_mib
+
+    room = staged_clip_room_mib(_plan("mps", 31335))
+    assert staged_clip_refusal(room, 1280, 704, 121) is None
+    assert "shorter clip" in staged_clip_refusal(room, 1920, 1088, 241)
+    busy = staged_clip_room_mib(_plan("mps", 28700, free = 34300))
+    assert staged_clip_refusal(busy, 1280, 704, 121) is None, "the clip the load was sized for"
+    assert staged_clip_refusal(None, 1920, 1088, 241) is None
+
+
+@pytest.mark.parametrize("hosted_only", [True, False])
+def test_a_broken_encoder_file_is_not_rebuilt_in_private_memory(monkeypatch, hosted_only):
+    from core.inference import video_ltx25_te_worker as worker
+
+    class _Reached(Exception):
+        pass
+
+    def _gone(*_a):
+        raise FileNotFoundError("encoder.safetensors")
+
+    def _dense(*_a):
+        raise _Reached
+
+    transformers = SimpleNamespace(
+        __version__ = "5.13.0",
+        Gemma4UnifiedForConditionalGeneration = object,
+        AutoTokenizer = SimpleNamespace(from_pretrained = lambda *_a, **_k: object()),
+    )
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setattr("utils.lean_media_imports.install_lean_media_imports", lambda: None)
+    monkeypatch.setattr("core.inference.tokenizer_hub_probe.install", lambda: None)
+    monkeypatch.setattr(worker, "_load_hosted", _gone)
+    monkeypatch.setattr(worker, "_load_dense", _dense)
+    config = {
+        "repo": "x",
+        "device": "mps",
+        "resident": False,
+        "te_quant": "int8",
+        "te_prequant": {"repo": "x"},
+        "hosted_only": hosted_only,
+    }
+    with pytest.raises(RuntimeError if hosted_only else _Reached) as caught:
+        worker._load(config)
+    if hosted_only:
+        assert isinstance(caught.value.__cause__, OSError), "reported as a missing file"
 
 
 def _model():

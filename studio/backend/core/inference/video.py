@@ -3008,6 +3008,8 @@ class _VideoLoadState:
     te_streamed: bool = False
     # Unified memory too small for the whole set: conditioner read from its file per prompt.
     te_from_file: bool = False
+    # LTX-2.5 on a Mac that fits only with its encoder streamed: memory left for a clip beside the weights.
+    clip_room_mib: Optional[int] = None
     # MiniMax-H3: video_minimax_h3_residency.H3Residency of a streamed denoiser, re-fitted per request.
     h3_residency: Any = None
     resolved: Optional[dict] = None
@@ -14420,15 +14422,24 @@ class VideoBackend:
         # The DiT as planned: a resident load that would widen it into under the host reserve stores fp8 instead.
         comfy_widened_mib = transformer_mib if comfy_scan is not None else None
         settled_te_scale = te_scale
-        ltx25_te_staged = False
+        ltx25_te_staged = ltx25_staged_only = False
+        ltx25_clip_room_mib: Optional[int] = None
         if fam.name == "ltx-2.5" and components is not None:
-            from .video_ltx25 import LTX25_STAGED_TE_GB, stage_encoder_on_apple
-            ltx25_te_staged = stage_encoder_on_apple(plan, te_scale)
+            from .video_ltx25 import (
+                LTX25_STAGED_TE_GB,
+                stage_encoder_on_apple,
+                staged_clip_room_mib,
+            )
+            ltx25_te_staged = stage_encoder_on_apple(plan, te_scale, text_encoder_quant_requested)
             if ltx25_te_staged:
+                # Only the staged price admits this load: no dense fallback, and no clip past the memory left.
+                ltx25_staged_only = unified_memory_shortfall_message(plan) is not None
                 settled_te_scale = LTX25_STAGED_TE_GB / components[1]
                 plan, bf16_plan, quant_replanned = _plan_for_te_scale(
                     settled_te_scale, log = False, denoiser_gb = denoiser_seed_gb
                 )
+                if ltx25_staged_only:
+                    ltx25_clip_room_mib = staged_clip_room_mib(plan)
                 logger.info(
                     "video.ltx25_te: tight unified memory, the encoder streams from its file for each new prompt "
                     "instead of staying in GPU memory"
@@ -14518,6 +14529,7 @@ class VideoBackend:
                 te_quant = ltx25_te_quant_scheme(text_encoder_quant),
                 base_repo = base,
                 bind_device = _video_sidecar_multigpu(fam),
+                **({"hosted_only": True} if ltx25_staged_only else {}),
             )
             # Install if current: overwriting a newer worker orphans it from token cleanup.
             with self._lock:
@@ -16530,6 +16542,7 @@ class VideoBackend:
                         applied = True,
                         phase = "decode",
                     ),
+                    clip_room_mib = ltx25_clip_room_mib,
                     resolved = resolved,
                     bg_compile = load_bg_compile,
                 )
@@ -20497,6 +20510,17 @@ class VideoBackend:
                     ltx25_fused = ltx25_fused_decline(
                         ltx25_fused, "the split placement's planner does not price the 4-row call"
                     )
+
+                if state.clip_room_mib is not None:
+                    from .video_ltx25 import staged_clip_refusal
+                    shortfall = staged_clip_refusal(
+                        state.clip_room_mib, width, height, int(frames) * batch_rows
+                    )
+                    if shortfall is not None:
+                        if batch_rows > 1:
+                            from .video_batch import BatchDoesNotFit
+                            raise BatchDoesNotFit(shortfall)
+                        raise RuntimeError(shortfall)
 
                 # diffusers reproduces a Metal seed only with a CPU generator.
                 generator_device = (
