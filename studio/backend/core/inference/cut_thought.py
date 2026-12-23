@@ -254,20 +254,25 @@ class CutThought:
         from core.inference.cut_calls import thought_tail
         return thought_tail(self.text, int(max(0, tokens) * self._per_token))
 
-    def ask_for_notes(self, payload: dict, before: list[dict]) -> dict:
-        """The request in which the model writes them, at the end of its own reply."""
+    def ask_for_notes(
+        self,
+        payload: dict,
+        before: list[dict],
+        shown: bool = True,
+    ) -> dict:
+        """The request in which the model writes them, at the end of its own reply. ``shown``: its
+        template keeps the thought of a message that also has text; without that it is text here."""
         # The opening above, the end of the thought, and what the estimate of its size may miss.
         spare = 64 + self._room // 32
         asked = {key: value for key, value in payload.items() if key not in _NOT_FOR_NOTES}
         asked.pop("thinking_budget_tokens", None)
+        thought = self._last(self._room - self.notes_tokens - spare)
         asked.update(
             messages = [
                 *before,
-                {
-                    "role": "assistant",
-                    "content": _NOTES,
-                    "reasoning_content": self._last(self._room - self.notes_tokens - spare),
-                },
+                {"role": "assistant", "content": _NOTES, "reasoning_content": thought}
+                if shown
+                else {"role": "assistant", "content": f"{thought}\n\n{_NOTES}"},
             ],
             max_tokens = self.notes_tokens,
             continue_final_message = True,

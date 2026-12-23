@@ -39,6 +39,7 @@ def _cut(
 @pytest.fixture(autouse = True)
 def _resumes(monkeypatch):
     monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_resumes_thoughts", True, raising = False)
+    monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_thought_close", lambda _self: "\n</think>\n\n")
 
 
 def _count_of_cut():
@@ -111,6 +112,18 @@ def test_without_notes_the_last_half_of_the_thought_is_there(monkeypatch, tmp_pa
     assert opening == "Where I had got to:" and _thought("one", 260).strip().endswith(last)
     assert 0.35 < len(last) / len(_thought("one", 260)) < 0.7
     assert events[-1]["finish_reason"] == "stop"
+
+
+def test_a_thought_the_template_drops_is_text_for_the_notes(monkeypatch, tmp_path):
+    """DeepSeek, QwQ, SmolLM3 and others: the model would make notes of a thought it cannot see."""
+    monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_thought_close", lambda _self: "")
+    payloads, _events = _run(monkeypatch, tmp_path, [*_cut("one", 260, 3900), _ANSWER])
+    own = payloads[1]["messages"][-1]
+    thought, _, asked = own["content"].partition("\n\nThe context is almost full")
+    assert asked and "reasoning_content" not in own
+    assert _thought("one", 260).strip().endswith(thought)
+    assert 0.5 < len(thought) / len(_thought("one", 260)) <= 1
+    _goes_on(payloads[-1], "one", 260)
 
 
 def test_it_goes_on_through_many_cuts_in_a_small_window(monkeypatch, tmp_path):

@@ -62552,7 +62552,7 @@ class LlamaCppBackend:
             int(usage.get("prompt_tokens") or 0),
             self._effective_context_length,
         )
-        asked = cut.ask_for_notes(payload, before)
+        asked = cut.ask_for_notes(payload, before, shown = bool(self._thought_close()))
         asked["messages"][-1:] = neutralize_control_markup_in_messages(
             asked["messages"][-1:], None, self.markup_profile
         )
@@ -62844,10 +62844,16 @@ class LlamaCppBackend:
             ).get("content")
             if isinstance(text, str) and text.strip():
                 kept = text.strip()
+        return kept, self._thought_close()
+
+    def _thought_close(self) -> str:
+        """What the template writes between a thought and its answer; empty when it drops the thought."""
+        from core.inference import cut_thought
+
         cache_key = getattr(self, "_model_identifier", None) or self.base_url
         cached = getattr(self, "_thought_close_marker", None)
         if cached is not None and cached[0] == cache_key:
-            return kept, cached[1]
+            return cached[1]
         close = cut_thought.close_marker_from_template(
             lambda messages: (
                 self._llama_post_json(
@@ -62857,7 +62863,7 @@ class LlamaCppBackend:
             ).get("prompt")
         )
         self._thought_close_marker = (cache_key, close)
-        return kept, close
+        return close
 
     # ── Tool-calling agentic loop ──────────────────────────────
 
