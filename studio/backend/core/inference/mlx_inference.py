@@ -6667,8 +6667,10 @@ def _clip_parts(clip, limit):
         end -= end % _CLIP_STEP_SAMPLES
         parts.append(clip[:end])
         clip = clip[end:]
-    # Part of a step gets a placeholder but can miss a row, which moves every later clip.
-    return [*parts, np.pad(clip, (0, -len(clip) % _CLIP_STEP_SAMPLES))]
+    parts.append(np.pad(clip, (0, -len(clip) % _CLIP_STEP_SAMPLES)))
+    # Part of a step can miss a row, and mlx-vlm's float math rounds some whole ones up to an extra
+    # placeholder. Either moves every later clip, so stop one sample short.
+    return [part[:-1] for part in parts]
 
 
 def _fit_clips(model, processor, messages, audios):

@@ -2661,11 +2661,26 @@ def test_a_long_clip_reaches_the_model_whole_on_its_own_turn(processor):
         assert messages[0]["content"] == [text] + [clip] * len(of_speech)
         assert messages[1:] == turns[1:]
         assert max(map(len, parts)) <= 30 * second
-        assert all(len(part) % 640 == 0 for part in parts)
-        assert np.array_equal(np.concatenate(of_speech), speech)
+        assert all(len(part) % 640 == 639 for part in parts)
+        starts = np.cumsum([0] + [len(part) + 1 for part in of_speech])
+        assert starts[-1] == len(speech)
+        assert all(np.array_equal(p, speech[s : s + len(p)]) for s, p in zip(starts, of_speech))
         assert 29 * second < len(of_speech[0]) < 29.5 * second
         assert np.array_equal(heard_short[: len(short)], short)
-        assert len(heard_tiny) == 640 and heard_tiny.sum() == 320
+        assert len(heard_tiny) == 639 and heard_tiny.sum() == 320
+
+
+def test_a_clip_gets_one_placeholder_a_step_at_every_length():
+    import math
+
+    import numpy as np
+
+    from core.inference.mlx_inference import _clip_parts
+
+    for steps in range(1, 751):
+        (part,) = _clip_parts(np.ones(steps * 640, np.float32), 480_000)
+        # mlx-vlm's _compute_audio_num_tokens, which counts 404 for 403 whole steps.
+        assert math.ceil(len(part) / 16_000 * 1000.0 / 40) == steps
 
 
 def test_gemma3n_gets_a_long_clip_as_sent_and_a_tiny_one_padded():
@@ -2679,7 +2694,7 @@ def test_gemma3n_gets_a_long_clip_as_sent_and_a_tiny_one_padded():
     for messages, clips in _clips_the_model_gets(processor, turns, [speech, tiny], "gemma3n"):
         assert messages == turns
         assert np.array_equal(clips[0], speech)
-        assert len(clips[1]) == 640 and clips[1].sum() == 320
+        assert len(clips[1]) == 639 and clips[1].sum() == 320
 
 
 def test_gemma4_reads_each_clip_of_a_turn_from_its_own_rows():
