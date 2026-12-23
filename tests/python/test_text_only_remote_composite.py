@@ -1710,6 +1710,37 @@ def test_one_failed_header_request_is_settled_by_a_retried_one(
     assert names == ({"live.weight"} if recovers else {"cached.weight"})
 
 
+@pytest.mark.parametrize("cached", [False, True])
+def test_confirmed_single_with_unreadable_header_ignores_cached_index(tmp_path, monkeypatch, cached):
+    from types import SimpleNamespace
+    import huggingface_hub as hub
+    from safetensors.torch import save_file
+
+    repo, _ = _write_repo(tmp_path)
+    _convert_to_sharded_bin(repo)
+    repo_id, _ = _cache_as_hub_repo(tmp_path, monkeypatch, repo)
+    monkeypatch.setattr(hub.constants, "HF_HUB_OFFLINE", False)
+    download = hub.hf_hub_download
+    single = repo / "model.safetensors"
+    if cached:
+        save_file({"live.weight": torch.ones(1)}, str(single))
+
+    def probe(repo_id, name, **kwargs):
+        if kwargs.get("dry_run") and name == single.name:
+            return SimpleNamespace(is_cached = cached, local_path = str(single))
+        if not kwargs["local_files_only"]:
+            pytest.fail("unexpected download")
+        return download(repo_id, name, **kwargs)
+
+    def header(*args, **kwargs):
+        raise ConnectionError("header unavailable")
+
+    monkeypatch.setattr(hub, "hf_hub_download", probe)
+    monkeypatch.setattr(hub, "parse_safetensors_file_metadata", header)
+    names = _ns()["_checkpoint_weight_names"](repo_id)
+    assert names == ({"live.weight"} if cached else None)
+
+
 def test_unreachable_index_does_not_select_a_different_format(monkeypatch):
     import huggingface_hub as hub
     from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError

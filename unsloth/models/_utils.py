@@ -3494,6 +3494,14 @@ def _checkpoint_weight_names(
         except EntryNotFoundError:
             return None
 
+    def _single_names(path):
+        from safetensors import safe_open
+        try:
+            with safe_open(path, framework = "pt") as f:
+                return set(f.keys()) or None
+        except Exception:
+            return None
+
     def _index_names(path):
         with open(path, "r", encoding = "utf-8") as f:
             weight_map = json.load(f).get("weight_map", {})
@@ -3528,9 +3536,7 @@ def _checkpoint_weight_names(
             if offline or pinned:
                 single = _find(single_name, weights = True)
                 if single:
-                    from safetensors import safe_open
-                    with safe_open(single, framework = "pt") as f:
-                        return set(f.keys()) or None
+                    return _single_names(single)
             if not offline:
                 from huggingface_hub import parse_safetensors_file_metadata
                 def _header_names():
@@ -3545,8 +3551,13 @@ def _checkpoint_weight_names(
                     pass
                 except Exception:
                     # huggingface_hub does not retry that request. The load waits out a busy Hub, and so does a dry run.
-                    if _find(single_name, dry_run = True):
-                        return _header_names()
+                    single = _find(single_name, dry_run = True)
+                    if single:
+                        try:
+                            return _header_names()
+                        except Exception:
+                            path = getattr(single, "local_path", None)
+                            return _single_names(path) if path and os.path.isfile(path) else None
             index = _find(index_name)
             if index:
                 return _index_names(index)
