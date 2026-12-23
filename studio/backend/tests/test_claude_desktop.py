@@ -337,6 +337,15 @@ def test_connect_refuses_a_context_claude_would_fill(client, monkeypatch, window
     assert desktop.connected() is not refused
 
 
+@pytest.mark.parametrize("native,raisable", [(32768, False), (40960, True), (None, True)])
+def test_a_small_context_is_only_told_to_grow_when_the_model_can(client, native, raisable):
+    http, calls = client
+    calls["model"].update(context_length = 16384, native_context_length = native)
+    detail = http.post("/claude-desktop/connect").json()["detail"]
+    assert ("Raise the context length" in detail) is raisable
+    assert "oad a model with a longer context" in detail
+
+
 def test_a_profile_for_another_studio_address_reads_as_not_connected(client):
     http, _ = client
     desktop.connect("http://127.0.0.1:8890", "key", "model")
