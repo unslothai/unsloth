@@ -767,14 +767,10 @@ class TestLlamaServerRoutesGateOnTheLoadedTemplate:
         assert choice["finish_reason"] == "tool_calls"
 
     @pytest.mark.parametrize("template", [None, JSON_TEMPLATE])
-    def test_non_streaming_keeps_the_old_result_otherwise(self, monkeypatch, template):
+    def test_non_streaming_relays_the_text_otherwise(self, monkeypatch, template):
         choice = _route_non_streaming(monkeypatch, _route_payload(), template, ROUTE_GARBLED)
-        expected = {"role": "assistant", "content": ROUTE_GARBLED}
-        heal_openai_message(expected, heal_gate(None, [BASH]), [BASH])
-        assert [c["function"] for c in choice["message"]["tool_calls"]] == [
-            c["function"] for c in expected["tool_calls"]
-        ]
-        assert json.loads(choice["message"]["tool_calls"][0]["function"]["arguments"]) == {}
+        assert choice["message"]["content"] == ROUTE_GARBLED
+        assert "tool_calls" not in choice["message"]
 
     def test_non_streaming_request_opt_out_relays_verbatim(self, monkeypatch):
         choice = _route_non_streaming(
@@ -786,7 +782,8 @@ class TestLlamaServerRoutesGateOnTheLoadedTemplate:
     def test_non_streaming_kill_switch(self, monkeypatch):
         monkeypatch.setattr(ph, "_SINGLE_PARAM_HEAL_DISABLED", True)
         choice = _route_non_streaming(monkeypatch, _route_payload(), XML_TEMPLATE, ROUTE_GARBLED)
-        assert json.loads(choice["message"]["tool_calls"][0]["function"]["arguments"]) == {}
+        assert choice["message"]["content"] == ROUTE_GARBLED
+        assert "tool_calls" not in choice["message"]
 
     def test_streaming_repairs_under_an_xml_template(self, monkeypatch):
         calls, text = _route_stream(monkeypatch, _route_payload(), XML_TEMPLATE, ROUTE_GARBLED)
@@ -794,7 +791,35 @@ class TestLlamaServerRoutesGateOnTheLoadedTemplate:
         assert text.strip() == ""
 
     @pytest.mark.parametrize("template", [None, JSON_TEMPLATE])
-    def test_streaming_keeps_the_old_result_otherwise(self, monkeypatch, template):
+    def test_streaming_relays_the_text_otherwise(self, monkeypatch, template):
         calls, text = _route_stream(monkeypatch, _route_payload(), template, ROUTE_GARBLED)
         assert (calls, text) == _stream(ROUTE_GARBLED, 9, tools = [BASH], template = None)
-        assert calls == [("bash", {})]
+        assert (calls, text) == ([], ROUTE_GARBLED)
+
+    @pytest.mark.parametrize("template", [XML_TEMPLATE, JSON_TEMPLATE])
+    def test_anthropic_non_streaming_repairs_only_under_an_xml_template(
+        self, monkeypatch, template
+    ):
+        import routes.inference as inf_mod
+
+        message = {"role": "assistant", "content": ROUTE_GARBLED}
+        client = _ScriptedClient({"choices": [{"message": message, "finish_reason": "stop"}]})
+        monkeypatch.setattr(inf_mod, "_cancelable_nonstreaming_client", lambda: client)
+        response = asyncio.run(
+            inf_mod._anthropic_passthrough_non_streaming(
+                _route_backend(template),
+                [{"role": "user", "content": "hi"}],
+                [BASH],
+                0.7,
+                0.95,
+                None,
+                256,
+                "msg_test",
+                "gguf",
+            )
+        )
+        (block,) = json.loads(response.body)["content"]
+        if template is XML_TEMPLATE:
+            assert (block["name"], block["input"]) == ("bash", {"command": "ls -la"})
+        else:
+            assert (block["type"], block["text"]) == ("text", ROUTE_GARBLED)
