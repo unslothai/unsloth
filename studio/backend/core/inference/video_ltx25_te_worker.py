@@ -126,6 +126,9 @@ def _cached_tokenizer_dir(repo: str, common: dict) -> Optional[str]:
 
 
 def _load(config: dict) -> tuple[Any, Any]:
+    from utils.lean_media_imports import install_lean_media_imports
+
+    install_lean_media_imports()
     import torch
     import transformers
 
