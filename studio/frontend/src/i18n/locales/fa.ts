@@ -259,7 +259,6 @@ export const fa = {
       planEmpty: "هنوز فهرست کاری در این گفتگو نیست",
       tasksProgress: "{done} از {total} انجام شد",
       planCopy: "کپی به‌صورت Markdown",
-      planCopied: "کپی شد",
       planSave: "ذخیره به‌صورت Markdown",
       planSaveFailed: "ذخیرهٔ کارها ممکن نشد",
       openResearch: "باز کردن پژوهش در اینجا",
@@ -276,7 +275,6 @@ export const fa = {
       activityFailed: "{count} ناموفق",
       activityFinished: "{count} پایان‌یافته",
       activityClear: "پاک کردن پایان‌یافته‌ها",
-      edits: "تغییرات",
       editsDescription: "فایل‌هایی که این گفتگو در پروژه‌اش تغییر داد",
       editsEmpty: "هنوز تغییری در این گفتگو نیست",
       editsOpenFailed: "باز کردن {name} ممکن نشد",
@@ -322,7 +320,6 @@ export const fa = {
       unmute: "باصدا کردن زبانه",
       close: "بستن",
       closeRight: "بستن زبانه‌های سمت راست",
-      reopenClosed: "باز کردن دوبارهٔ زبانهٔ بسته‌شده",
       pageOptions: "گزینه‌های صفحه",
     },
     siteInfo: {
@@ -539,7 +536,16 @@ export const fa = {
     annotate: {
       countOne: "1 حاشیه‌نویسی",
       countMany: "{count} حاشیه‌نویسی",
-      cancel: "لغو",
+      clear: "پاک کردن",
+      cleared: "حاشیه‌نویسی‌ها پاک شدند",
+      removed: "حاشیه‌نویسی حذف شد",
+      undo: "واگرد",
+      remove: "حذف حاشیه‌نویسی",
+      lost: "اینجا پیدا نشد و ارسال نمی‌شود",
+      line: "خط {line}",
+      lines: "خطوط {from}–{to}",
+      pageNumber: "صفحهٔ {page}",
+      slide: "اسلاید {slide}",
       send: "ارسال",
       move: "جابه‌جایی",
       placeholder: "تغییری را شرح دهید یا سؤالی بپرسید",
@@ -1117,10 +1123,6 @@ export const fa = {
   },
   chatFiles: {
     summary: {
-      activity: "فعالیت",
-      plan: "کارها",
-      planProgress: "{done} از {total} انجام شد",
-      running: "در حال اجرا",
       memoryFailed: "تغییر حافظه ممکن نشد",
       back: "بازگشت به خلاصه",
       title: "خلاصه",
@@ -2581,6 +2583,11 @@ export const fa = {
         audioUploadFailed: "ضبط رونویسی نشد.",
         audioUploadCancel: "لغو رونویسی",
         audioUploadTranscribing: "در حال رونویسی صدا…",
+        recordingTranscribe: "رونویسی فایل ضبط‌شده",
+        recordingDescription: "{file} در سرور Unsloth شما به متن تبدیل و به پیامتان پیوست می‌شود. فایل‌های طولانی ممکن است چند دقیقه طول بکشند. متن در صفحهٔ صدا هم ذخیره می‌شود.",
+        recordingPercent: "در حال رونویسی {percent}٪",
+        recordingPercentLeft: "در حال رونویسی {percent}٪، حدود {minutes} دقیقه مانده",
+        recordingStopped: "رونویسی متوقف شد چون به گفتگوی دیگری رفتید.",
         sectionTitle: "دیکته",
         micTargetLabel: "دکمه میکروفون",
         micTargetAsr: "رونویسی با ASR",
@@ -3471,6 +3478,8 @@ export const fa = {
         loadError: "بارگذاری تنظیم رندرینگ با GPU ممکن نشد.",
         saveError: "ذخیرهٔ تنظیم رندرینگ با GPU ممکن نشد.",
         restartError: "راه‌اندازی مجدد Unsloth ممکن نشد.",
+        releaseMemory: "آزاد کردن VRAM بی‌استفاده",
+        releaseMemoryDescription: "درایور NVIDIA بخشی از VRAM را که Unsloth دیگر لازم ندارد نگه می‌دارد. این گزینه آن را پس می‌دهد تا برای مدل‌ها بیشتر بماند. یک قانون درایور در ~/.nv اضافه می‌کند که برنامه‌های دیگر WebKitGTK را هم در بر می‌گیرد.",
       },
       theme: {
         title: "سبک ظاهری",
@@ -4114,9 +4123,11 @@ export const fa = {
         description:
           "از مدل بارگذاری‌شده در برنامه Claude Desktop استفاده کنید. اتصال باعث راه‌اندازی مجدد Claude می‌شود.",
         disconnect: "قطع اتصال",
+        open: "باز کردن",
         quitBody:
           "برای جابه‌جایی باید بسته شود. هر چیزی که نفرستاده‌اید از بین می‌رود.",
         quitTitle: "Claude Desktop باز است",
+        stateChanged: "وضعیت اتصال تغییر کرد. دوباره امتحان کنید.",
       },
       dryRun: {
         title: "پیش‌نمایش بدون راه‌اندازی",
@@ -4291,6 +4302,10 @@ export const fa = {
       turnNavigationDescription: "پیام‌هایتان را به‌صورت نواری در لبهٔ چپ گفتگوهای طولانی نشان می‌دهد. برای پیش‌نمایش یک نوبت نشانگر را روی آن ببرید، برای رفتن به آن کلیک کنید و برای یافتن دوباره نشانکش بگذارید.",
       composerPosition: "جای کادر نوشتن",
       composerPositionDescription: "جای کادر نوشتن هنگام شروع گفتگوی تازه، از بالای صفحه تا پایین آن.",
+      temporaryByDefault: "شروع گفتگوهای جدید به‌صورت موقت",
+      temporaryByDefaultDescription: "گفتگوهای جدید تا وقتی ذخیره‌شان نکنید در سابقه نمی‌آیند.",
+      temporaryByDefaultHint:
+        "برای «گفتگوی جدید» و هنگام باز شدن Unsloth اعمال می‌شود. گفتگوهای داخل پروژه یا بخش نوار کناری و گفتگو با شخصیت‌ها همچنان ذخیره می‌شوند. برای یک گفتگو، آن را با دکمهٔ گفتگوی موقت در بالا خاموش کنید.",
       projectAttachments: "اشتراک فایل‌ها در سراسر پروژه",
       projectAttachmentsDescription:
         "پیوست‌های جدید گفتگو در دسترس همهٔ گفتگوهای پروژه قرار گیرند.",
@@ -4743,6 +4758,10 @@ export const fa = {
       accessFullHint: "می‌تواند از کل API ‏Unsloth استفاده کند، از جمله بارگذاری، دانلود و حذف مدل‌ها",
       accessInferenceHint: "می‌تواند با مدل‌های بارگذاری‌شده گفتگو کند و آن‌ها را فهرست کند، اما نمی‌تواند مدل‌ها را بارگذاری، تخلیه یا دانلود کند یا تنظیمات را تغییر دهد",
       accessInferenceBadge: "استنتاج",
+      accessSwitchAllow: "اجازهٔ تعویض مدل",
+      accessSwitchHint: "وقتی «تعویض مدل بر اساس درخواست» روشن است، می‌تواند مدل دانلودشدهٔ دیگری را هم که درخواست نام می‌برد بارگذاری کند",
+      accessSwitchStop: "توقف تعویض مدل",
+      accessSwitchBadge: "استنتاج + تعویض",
       accessError: "تغییر دسترسی این کلید ممکن نشد",
       createTokenHint: "ایجاد توکنی با نام «{name}»",
       defaultTokenName: "توکن جدید {n}",
@@ -7350,6 +7369,8 @@ export const fa = {
       emptyDocument: "این فایل خالی است.",
       cannotPreview:
         "پیش‌نمایش این فایل اینجا ممکن نیست. برای باز کردن، آن را دانلود کنید.",
+      locked: "این فایل با رمز عبور محافظت شده است.",
+      wrongPassword: "رمز عبور نادرست است. دوباره تلاش کنید.",
       noPreview: "برای این نوع فایل پیش‌نمایشی وجود ندارد.",
       tooLargeToPreview:
         "این فایل برای پیش‌نمایش در اینجا بیش از حد بزرگ است. برای باز کردن، آن را دانلود کنید.",
@@ -7363,6 +7384,8 @@ export const fa = {
         "این فایل متن UTF-16 معتبری نیست، بنابراین اینجا به‌صورت فقط‌خواندنی باز می‌شود.",
       readOnlyNotUtf8:
         "این فایل متن UTF-8 نیست، بنابراین اینجا به‌صورت فقط‌خواندنی باز می‌شود. ممکن است برخی نویسه‌ها درست نمایش داده نشوند.",
+      goToPage: "رفتن به صفحه",
+      cellOutput: "خروجی سلول",
     },
     viewer: {
       scale: "مقیاس",
@@ -8176,6 +8199,18 @@ export const fa = {
     stopResearch: "توقف پژوهش",
     stoppingResearch: "در حال توقف پژوهش",
     waitingForDocuments: "در انتظار سندها…",
+    attachment: {
+      reading: "در حال خواندن…",
+      failed: "خواندن این فایل ممکن نشد",
+      retry: "تلاش دوباره",
+      locked: "{name} با رمز عبور محافظت شده است.",
+      toolOnly: "{name} متن قابل خواندن ندارد. فقط ابزار python می‌تواند آن را باز کند.",
+      unreadable: "خواندن {name} ممکن نشد.",
+      long: "بسیار طولانی: حدود {tokens} توکن",
+      longerThanModel: "طولانی‌تر از {limit} توکنی که این مدل می‌خواند",
+      pasted: "متن جای‌گذاری‌شده",
+      showInTextField: "نمایش در کادر متن",
+    },
     enhanceNeedsModel:
       "پیام شما را با مدل بارگذاری‌شده بازنویسی می‌کند. ابتدا یک مدل بارگذاری کنید.",
     enhanceNeedsText:
@@ -8217,7 +8252,6 @@ export const fa = {
       queueStopped: "صف پرامپت متوقف شد",
       queueStoppedDescription: "یکی از مراحل مقایسه ناموفق بود؛ پرامپت‌های باقی‌مانده ارسال نشدند.",
       queueProgress: "پرامپت {current} / {total}",
-      queuePaused: "صف موقتاً متوقف شد",
       queuePausedDescription: "پرامپت بعدی ارسال نشد. برای تلاش دوباره، صف را از سر بگیرید.",
       messageNotQueued: "پیام به صف اضافه نشد",
       messageNotQueuedDescription: "گفتگو یا تنظیمات تغییر کرده است. دوباره ارسالش کنید.",
@@ -8247,6 +8281,8 @@ export const fa = {
       droppedDocumentFailed: "پیوست کردن سند رهاشده ممکن نشد",
       audioReadFailed: "خواندن این فایل صوتی ممکن نشد.",
       prepareAttachmentsFailed: "آماده‌سازی پیوست‌ها ممکن نشد",
+      removeOrRetryFile: "آن را حذف کنید یا دوباره تلاش کنید، سپس پیام را بفرستید.",
+      sendWithoutFile: "ارسال بدون فایل",
       retrySend: "لطفاً دوباره ارسال کنید.",
       waitingForResponse: "در انتظار پایان پاسخ فعلی",
       waitingForImages: "در انتظار تصاویر رهاشده",
@@ -8266,6 +8302,7 @@ export const fa = {
       imageEditOtherChatDescription: "گفتگوی اصلی را باز کنید و ویرایش را دوباره امتحان کنید.",
       nothingToExport: "هنوز گفتگویی برای خروجی گرفتن وجود ندارد.",
     },
+    projectFiles: "فایل‌های پروژه",
   },
   chatCompare: {
     unavailable: "مقایسه در دسترس نیست",

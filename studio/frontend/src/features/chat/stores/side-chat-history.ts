@@ -57,18 +57,10 @@ export function mergeSideChats(
 // Per window, like the tabs.
 const OPEN_KEY = "unsloth_side_chat_tabs";
 
-function sessionStore(): Storage | null {
-  try {
-    return globalThis.sessionStorage ?? null;
-  } catch {
-    return null;
-  }
-}
-
 function readOpen(): Record<string, string> {
   try {
     const parsed: unknown = JSON.parse(
-      sessionStore()?.getItem(OPEN_KEY) ?? "{}",
+      globalThis.sessionStorage?.getItem(OPEN_KEY) ?? "{}",
     );
     return parsed && typeof parsed === "object"
       ? (parsed as Record<string, string>)
@@ -115,7 +107,7 @@ globalThis.addEventListener?.("storage", (event) => {
 useSideChatHistory.subscribe((state, previous) => {
   if (state.open === previous.open) return;
   try {
-    sessionStore()?.setItem(OPEN_KEY, JSON.stringify(state.open));
+    globalThis.sessionStorage?.setItem(OPEN_KEY, JSON.stringify(state.open));
   } catch {
   }
 });
