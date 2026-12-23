@@ -927,7 +927,8 @@ def _torchcodec_python_is_supported(
 _TORCHCODEC_MIN_ON_TORCH_INDEX = (0, 3, 0)
 
 # torchcodec has no xpu build (cpu wheels from 0.13); xpu takes cpu, unpinned gets PyPI's CUDA.
-_TORCHCODEC_INDEX_TAGS = {"xpu": "cpu"}
+# Nor a cu135 one: cu134 has the same CUDA major.
+_TORCHCODEC_INDEX_TAGS = {"xpu": "cpu", "cu135": "cu134"}
 
 
 def _cuda_major_for_npp(torch_version: "str | None", index_url: str) -> str:
