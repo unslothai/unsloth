@@ -330,7 +330,7 @@ def test_encoder_fetch_repo_keeps_an_upstream_cached_in_the_loaders_cache_dir(
 
 
 def test_deferred_encoder_leaves_the_plan(hub, monkeypatch):
-    # Short host memory: the loader fetches the encoder on the first prompt, so this load never downloads it.
+    # Short host memory and the encoder is not on disk (its download failed or was off): the first prompt fetches it.
     def during(backend, token):
         backend._h3_image_te_source_hook(token)("deferred")
 
@@ -339,6 +339,20 @@ def test_deferred_encoder_leaves_the_plan(hub, monkeypatch):
     assert TE_MIRROR not in repos and TE_INT8_REPO not in repos
     want = sum(s.size for s in LISTINGS[BASE] if s.rfilename in DENSE_FILES)
     assert seen["progress"]["bytes_total"] == want
+
+
+def test_staged_encoder_stays_in_the_plan(hub, monkeypatch):
+    # Short host memory, encoder already fetched with the rest: the total must not shrink when the loader defers it.
+    hub.cached[(TE_INT8_REPO, LISTINGS[TE_INT8_REPO][0].rfilename)] = 20 * GB
+    hub.cached[(TE_MIRROR, "text_encoder/config.json")] = 1474
+
+    def during(backend, token):
+        backend._h3_image_te_source_hook(token)("deferred")
+
+    assert (
+        _run_h3_load(monkeypatch, during = during)["progress"]
+        == (_run_h3_load(monkeypatch)["progress"])
+    )
 
 
 def test_loader_announces_a_deferred_encoder(monkeypatch):

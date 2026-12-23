@@ -30,6 +30,7 @@ from pydantic import (
 from auth.authentication import get_current_subject
 from core import chat_originals
 from auth import policy
+from routes.project_git import router as project_git_router
 from routes.sidebar_sections import router as sidebar_sections_router
 from routes.chat_generation_runs import cancel_account_run
 from core.inference.llama_server_args import (
@@ -116,6 +117,7 @@ from storage.studio_db import (
 
 router = APIRouter()
 router.include_router(sidebar_sections_router)
+router.include_router(project_git_router)
 
 logger = get_logger(__name__)
 
@@ -389,12 +391,18 @@ class ChatMessage(BaseModel):
 ProjectMemoryMode = Literal["default", "project_only", "off"]
 
 
+_SkillName = Annotated[str, Field(max_length = 64)]
+SkillChoices = Annotated[dict[_SkillName, bool], Field(max_length = 1000)]
+
+
 class ChatProject(BaseModel):
     id: str
     name: str
     instructions: str = ""
     # None inherits account defaults. An empty selection disables MCP servers in this project.
     mcpServerIds: Optional[list[str]] = None
+    skillChoices: SkillChoices = Field(default_factory = dict)
+    folderSkills: bool = False
     rootPath: Optional[str] = None
     sandboxPath: Optional[str] = None
     # Read only: a saved record cannot set the folder.
@@ -500,6 +508,13 @@ class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
+    # Merged into the saved ones; null puts a skill back to its switch in Settings.
+    skillChoices: Optional[Annotated[dict[_SkillName, Optional[bool]], Field(max_length = 1000)]] = (
+        None
+    )
+    folderSkills: Optional[bool] = None
+    # The folder that yes was given for: a yes for any other folder leaves them off.
+    folderSkillsFor: Optional[str] = None
     sandboxWorkingFolder: Optional[bool] = None
     memoryMode: Optional[ProjectMemoryMode] = None
     archived: Optional[bool] = None
@@ -1619,11 +1634,21 @@ def _project_workspace_unavailable_error(exc: ProjectWorkspaceUnavailableError) 
     )
 
 
+def _require_ui_for_project_skills() -> None:
+    if via_api_key_context():
+        raise HTTPException(
+            status_code = 403, detail = "Changing a project's skills requires a UI session."
+        )
+
+
 @router.post("/projects", response_model = ChatProject)
 def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_current_subject)):
     lease = getattr(payload, "nativePathLease", None)
     if lease is not None and not is_owner_context():
         raise HTTPException(status_code = 403, detail = "Only the owner can use a local folder.")
+    # A resave keeps the stored choices, so only a new project can bring its own.
+    if payload.skillChoices and get_chat_project(payload.id) is None:
+        _require_ui_for_project_skills()
     try:
         project = payload.model_dump(exclude = {"nativePathLease", "reuseExisting"})
         if lease is None:
@@ -1717,6 +1742,8 @@ def patch_project(
         "name",
         "archived",
         "sandboxWorkingFolder",
+        "skillChoices",
+        "folderSkills",
         "memoryMode",
         "createdAt",
         "updatedAt",
@@ -1728,6 +1755,8 @@ def patch_project(
         raise HTTPException(
             status_code = 403, detail = "The folder sandbox can only be changed from the Unsloth UI."
         )
+    if {"skillChoices", "folderSkills"} & patch.keys():
+        _require_ui_for_project_skills()
     try:
         project = ensure_chat_project_workspace(project_id)
     except ProjectWorkspaceUnavailableError as exc:

@@ -278,6 +278,18 @@ def test_broken_xformers_names_no_cuda_wheel_off_cuda(device_type):
     assert "pip uninstall xformers" in verbose and "xFormers can't load" in verbose
 
 
+def test_xformers_without_mslk_kernels_is_quiet_by_default():
+    notice = _notice()
+    error = AttributeError(
+        "module 'xformers.ops.fmha' has no attribute 'memory_efficient_attention'"
+    )
+    assert notice(error, "2.14.1+cu130", device_type = "cuda") == ""
+    verbose = notice(error, "2.14.1+cu130", device_type = "cuda", verbose = True)
+    assert "unsloth install-kernels xformers" in verbose and "memory_efficient_attention" in verbose
+    other = notice(AttributeError("no attribute 'flash3'"), "2.14.1+cu130", device_type = "cuda")
+    assert other.startswith("Unsloth: xformers does not load with torch")
+
+
 def test_wrapped_xformers_failure_is_not_an_unsloth_guard():
     notice = _notice()
     wrapped = _wrapped_register_failure()
@@ -419,6 +431,10 @@ def _block_swap(plan, monkeypatch):
         monkeypatch,
         "resolve_auto_block_swap",
         "_BLOCK_SWAP_PLANNER_KEYS",
+        "_LAST_AUTO_PLAN",
+        "_plan_with_fewest_slots",
+        "expert_lora_shortfall_note",
+        "expert_lora_rank_cap",
         extra = {
             "__name__": "_quiet_block_swap_pkg.loader_utils",
             "__package__": "_quiet_block_swap_pkg",

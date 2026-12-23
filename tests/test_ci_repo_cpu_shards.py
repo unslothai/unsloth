@@ -27,8 +27,13 @@ _TESTS_DIR = REPO_ROOT / "tests"
 # Directories under tests/ that no shard runs, and what runs them instead.
 _NOT_IN_ANY_SHARD = {
     "tests/qlora": "GPU-bound: needs real weights",
-    "tests/saving": "GPU-bound: needs real weights",
-    "tests/utils": "a helpers folder, not a suite",
+    "tests/saving/gpt-oss-merge": "scripts that train a real model, no test functions",
+    "tests/saving/language_models": "scripts that train real models, no test functions",
+    "tests/saving/non_peft": "scripts that train real models, no test functions",
+    "tests/saving/text_to_speech_models": "scripts that train real models, no test functions",
+    "tests/saving/vision_models": "scripts that train real models, no test functions",
+    "tests/saving/test_unsloth_save.py": "needs a GPU and real weights",
+    "tests/utils/test_qat.py": "needs a GPU and real weights",
     "tests/sh": "the shell suite, run by the shell-installer-tests job",
     "tests/vllm_compat": "multi-version drift canary, run by version-compat-ci.yml",
     "tests/version_compat": "multi-version drift canary, run by version-compat-ci.yml",
@@ -168,7 +173,8 @@ class TestEveryTestFileLandsInExactlyOneShard:
     @pytest.mark.parametrize("excluded", sorted(_NOT_IN_ANY_SHARD))
     def test_the_directories_no_shard_runs_are_the_expected_ones(self, excluded):
         """Excluded on purpose, and still excluded from every shard rather than from one."""
-        claiming = _claiming_shards(f"{excluded}/test_anything.py", _shards())
+        path = excluded if excluded.endswith(".py") else f"{excluded}/test_anything.py"
+        claiming = _claiming_shards(path, _shards())
         assert claiming == [], (
             f"{excluded} is {_NOT_IN_ANY_SHARD[excluded]}, but shard(s) {claiming} now "
             "collect it"

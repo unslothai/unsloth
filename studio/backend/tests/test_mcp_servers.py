@@ -2728,6 +2728,16 @@ def _thread_listing(tools_mod, searching, messages):
     return ctx.run(lambda: tools_mod.cached_mcp_tools()[0])
 
 
+def _any_match_is_clear(tools_mod, monkeypatch):
+    monkeypatch.setattr(
+        tools_mod,
+        "_mcp_clear_matches",
+        lambda specs, query: [
+            specs[i]["function"]["name"] for i in tools_mod._mcp_ranked(specs, query)[0]
+        ],
+    )
+
+
 def _thread_turn(
     tools_mod,
     searching,
@@ -2782,6 +2792,7 @@ def test_mcp_listing_holds_while_the_best_match_stays_listed(tmp_path, monkeypat
 def test_mcp_listing_lists_a_best_match_that_did_not_fit_before(tmp_path, monkeypatch, searching):
     from core.inference import tools as tools_mod
 
+    _any_match_is_clear(tools_mod, monkeypatch)
     _cache_server_tools(tmp_path, monkeypatch, _NOTES)
     real_cost = tools_mod._text_token_cost
 
@@ -2874,11 +2885,55 @@ def test_mcp_listing_finds_a_tool_a_later_message_needs(tmp_path, monkeypatch, s
     assert json.dumps(tools_mod.mcp_tool_spec(move), separators = (",", ":")) in result["content"]
 
 
+_ISSUES = [
+    _PING,
+    _big_mcp_tool(),
+    {"name": "get_issue", "description": "Get details of a specific issue."},
+    {"name": "create_issue", "description": "Create a new issue."},
+    {"name": "get_commit", "description": "Get details for a commit."},
+    {"name": "search_code", "description": "Fast code search across all repositories."},
+    {
+        "name": "list_notifications",
+        "description": "Lists notifications. Use when asked 'What should I work on next?'.",
+    },
+]
+
+
+@pytest.mark.parametrize(
+    "message, wanted",
+    [
+        ("What is 3+4?", None),
+        ("give me more details", None),
+        ("write code to sort a list", None),
+        ("create an issue for the login bug", "create_issue"),
+        ("is issue 55 closed?", "get_issue"),
+        ("use get_commit", "get_commit"),
+    ],
+)
+def test_only_a_message_that_plainly_asks_for_a_tool_gets_a_search(
+    tmp_path, monkeypatch, searching, message, wanted
+):
+    from core.inference import tools as tools_mod
+
+    _cache_server_tools(tmp_path, monkeypatch, _ISSUES)
+    chat = [{"role": "user", "content": "hello"}]
+    _thread_listing(tools_mod, searching, chat)
+    chat += [{"role": "assistant", "content": "Hi."}, {"role": "user", "content": message}]
+    _, sent, matched = _thread_turn(tools_mod, searching, chat)
+    if wanted is None:
+        assert sent == [] and matched == []
+    else:
+        assert f"mcp__srv1__{wanted}" in matched
+        listing = _thread_listing(tools_mod, searching, chat)
+        assert listing[0]["function"]["name"] == "mcp_tool_search"
+
+
 def test_message_matches_send_ranked_schemas_and_keep_ran_tools_callable(
     tmp_path, monkeypatch, searching
 ):
     from core.inference import tools as tools_mod
 
+    _any_match_is_clear(tools_mod, monkeypatch)
     _cache_server_tools(tmp_path, monkeypatch, _NOTES)
     sizes = {"ping": 100, "create-pages": 60, "move-pages": 40}
     real_cost = tools_mod._text_token_cost
@@ -3078,6 +3133,7 @@ def test_a_later_topic_gets_a_card_when_the_listing_fills_its_share(
     """Large schemas in a small window: the first listing spends the preload share, and the matches still fit."""
     from core.inference import tools as tools_mod
 
+    _any_match_is_clear(tools_mod, monkeypatch)
     _cache_server_tools(tmp_path, monkeypatch, _NOTES)
     real_cost = tools_mod._text_token_cost
 
@@ -3248,6 +3304,7 @@ def test_a_sent_match_stays_callable_after_an_unmatched_reply(tmp_path, monkeypa
 def test_topic_matches_do_not_crowd_out_a_tool_the_thread_ran(tmp_path, monkeypatch, searching):
     from core.inference import tools as tools_mod
 
+    _any_match_is_clear(tools_mod, monkeypatch)
     catalog = [_PING, _big_mcp_tool()]
     catalog += [{"name": f"tool-{i}", "description": f"Tool number {i}."} for i in range(10)]
     _cache_server_tools(tmp_path, monkeypatch, catalog)
@@ -3391,7 +3448,9 @@ def _cache_github_and_atlassian(tmp_path, monkeypatch):
 
     from core.inference import mcp_client
 
-    apps = json.loads((Path(__file__).parent / "fixtures" / "mcp_search_apps.json").read_text())
+    apps = json.loads(
+        (Path(__file__).parent / "fixtures" / "mcp_search_apps.json").read_text(encoding = "utf-8")
+    )
     _cache_server_tools(tmp_path, monkeypatch, apps["github"])
     mcp_servers_db.create_server(id = "atl", display_name = "Atlassian", url = "https://b.example/mcp")
     mcp_client.cache_tools("atl", apps["atlassian"])
