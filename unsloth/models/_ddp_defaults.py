@@ -438,6 +438,7 @@ def _tower_params(model):
 
 
 def _token_selector_params(model):
+    """Sparse attention indexers pick tokens with an integer top-k, so a step never gives their weights a gradient."""
     named = [
         (name, p) for name, p in model.named_parameters() if p.requires_grad and ".indexer." in name
     ]
