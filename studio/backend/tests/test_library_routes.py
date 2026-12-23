@@ -1718,6 +1718,30 @@ def test_an_upload_is_copied_into_a_project_under_its_own_name(client, project, 
     assert Path(result["path"]).read_text() == "x"
 
 
+@pytest.mark.parametrize("dir_fd", [True, False])
+def test_a_changed_note_is_added_beside_its_older_copy(client, project, monkeypatch, dir_fd):
+    from core.inference import gallery_projects
+
+    monkeypatch.setattr(gallery_projects, "_USE_DIR_FD", dir_fd and gallery_projects._USE_DIR_FD)
+    [note] = _upload(client, ("packing.md", b"tent\n", "text/markdown"))
+    add = lambda: _post(client, "items/project", id = note, projectId = "p1").json()  # noqa: E731
+    write = lambda text: client.put(  # noqa: E731
+        f"/api/library/uploads/{note.partition(':')[2]}/text", json = {"text": text}
+    )
+    in_project = lambda: {f.stem[-4:]: f.read_text() for f in (project / "files").iterdir()}  # noqa: E731
+    assert add() == {"already": False}
+    [first] = in_project()
+    assert write("tent\nstove\n").status_code == 200
+    assert add() == {"already": False}
+    assert in_project() == {first: "tent\n", " (2)": "tent\nstove\n"}
+    assert add() == {"already": True}
+    assert write("tent\nstore\n").status_code == 200
+    assert add() == {"already": False}
+    assert in_project()[" (3)"] == "tent\nstore\n"
+    assert write("tent\n").status_code == 200
+    assert add() == {"already": True} and len(in_project()) == 3
+
+
 def test_a_project_whose_folder_is_gone_is_named_when_adding_to_it(
     client, project, tmp_path, monkeypatch
 ):

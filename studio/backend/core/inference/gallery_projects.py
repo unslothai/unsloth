@@ -163,13 +163,27 @@ def _copy_by_path(source: Union[Path, BinaryIO], sandbox: str, folder: str, name
     return False
 
 
+def _holds(path: Path, source: BinaryIO) -> bool:
+    """Whether ``path`` has the bytes of ``source``, which is left at its start."""
+    try:
+        with open(path, "rb") as there:
+            same = os.fstat(there.fileno()).st_size == os.fstat(source.fileno()).st_size
+            while same and (chunk := there.read(1 << 20)):
+                same = chunk == source.read(len(chunk))
+            return same
+    finally:
+        source.seek(0)
+
+
 def copy_into_project(
     source: Union[Path, BinaryIO],
     project_id: str,
     folder: str,
     name: str | None = None,
+    new_versions: bool = False,
 ) -> dict[str, object]:
-    """Copies an open file by descriptor; refuses a folder outside the sandbox so a symlink cannot escape."""
+    """Copies an open file by descriptor; refuses a folder outside the sandbox so a symlink cannot escape.
+    With ``new_versions``, a file that differs from the copy already there is saved beside it."""
     if name is None:
         if not isinstance(source, Path):
             raise ValueError("An open file needs a name to be copied as.")
@@ -178,5 +192,11 @@ def copy_into_project(
         raise ValueError(f"Bad file name: {name!r}")
     sandbox = _sandbox_dir(project_id)
     copy = _copy_with_dir_fd if _USE_DIR_FD else _copy_by_path
-    already = copy(source, sandbox, folder, name)
-    return {"path": str(Path(sandbox) / folder / name), "already": already}
+    path = Path(sandbox) / folder / name
+    already = copy(source, sandbox, folder, path.name)
+    version = 1
+    while new_versions and already and not _holds(path, source):
+        version += 1
+        path = path.with_name(f"{Path(name).stem} ({version}){Path(name).suffix}")
+        already = copy(source, sandbox, folder, path.name)
+    return {"path": str(path), "already": already}
