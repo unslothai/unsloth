@@ -69,6 +69,7 @@ def unloaded_gguf_capabilities(
     if not file_contents_available_locally(gguf_file) or read_gguf_architecture(gguf_file) is None:
         return None
     if (read_gguf_general_metadata(gguf_file) or {}).get("general.type", "").lower() == "adapter":
+        # A LoRA runs on its base's template and projector; finding the base can hash whole files.
         return None
     maybe_cloud_only_projector = False
 

@@ -44612,6 +44612,7 @@ def _loaded_gguf_capabilities(llama_backend) -> Optional[dict]:
             "reasoning_effort_default",
         )
     }
+    # An API client brings its own tools, which a diffusion model also takes.
     flags["supports_tools"] = getattr(
         llama_backend, "supports_tool_passthrough", getattr(llama_backend, "supports_tools", False)
     )
