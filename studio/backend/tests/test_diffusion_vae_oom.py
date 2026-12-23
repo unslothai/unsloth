@@ -2723,8 +2723,6 @@ def test_release_resident_groups_device_filter(monkeypatch):
 
 
 class _BatchVae(_VaeLike):
-    """The decode's need grows with the images in the batch, as a real one."""
-
     bare = False
 
     def _free(self):
@@ -2776,7 +2774,6 @@ def _seen(
 
 @pytest.mark.parametrize("kind", ["output", "tuple", "tensor", "temb"])
 def test_a_batch_that_runs_out_of_memory_is_decoded_one_image_at_a_time(monkeypatch, kind):
-    """Four images do not fit beside the denoiser, one does: nothing is moved, same pictures in the same order."""
     vae, pipe = _batch_setup(monkeypatch)
     vae.bare = kind == "tensor"
     moved = []
@@ -2809,7 +2806,7 @@ def test_the_remembered_batch_shape_is_dropped(monkeypatch, change):
     _seen(vae, 4)
     if change == "memory":
         vae.budget.cap += O.BATCH_RETRY_MIB
-        assert _seen(vae, 4) == [1, 1, 1, 1]  # no more room than noise
+        assert _seen(vae, 4) == [1, 1, 1, 1]
         vae.budget.cap += 4000
         assert _seen(vae, 4) == [4] and _seen(vae, 4) == [4]
         return

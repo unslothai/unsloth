@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""VAE decode OOM recovery: a batch one image at a time, then offload, never shrink tiles (seams); steps run in order,
-each only if the previous still OOMs; moved parts restored; UNSLOTH_VAE_OOM_RETRY=0 disables"""
+"""VAE decode OOM: one image at a time, then offload; never shrink tiles (seams). UNSLOTH_VAE_OOM_RETRY=0 disables."""
 
 from __future__ import annotations
 
@@ -20,7 +19,6 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 
 OOM_RETRY_ENV = "UNSLOTH_VAE_OOM_RETRY"
 HOST_MARGIN_MIB = 2048
-# More free memory than when a batch did not fit, by this much: try it whole again.
 BATCH_RETRY_MIB = 256
 _SESSION_ATTR = "_unsloth_vae_oom_session"
 _PIPE_ATTR = "_unsloth_vae_oom_pipe"
@@ -880,7 +878,6 @@ def _climb(vae: Any, session: "DecodeSession", steps: list, attempt: Callable, s
 
 
 def _join_rows(parts: list) -> Any:
-    """One decode result from one-image results: a bare tensor, a tuple or a DecoderOutput, as the VAE returns it."""
     import torch
 
     first = parts[0]
@@ -892,20 +889,15 @@ def _join_rows(parts: list) -> Any:
 
 
 class _BatchSplit:
-    """A batch that ran out of memory, decoded one image at a time with everything left on the card. Remembers that
-    batch shape, so a repeat skips the whole-batch try, until the pipeline, the resolution or the free memory changes."""
-
     def __init__(self, vae: Any, stats: dict, logger: Any) -> None:
         self.vae, self.stats, self.logger = vae, stats, logger
-        self.memo: Optional[tuple] = (
-            None  # (batch shape, pipeline ref, MiB free when it did not fit)
-        )
+        self.memo: Optional[tuple] = None
 
     def _free_mib(self, z: Any) -> Optional[float]:
         try:
             from .diffusion_vae_tiling import _free_mib
             return _free_mib(self.vae, z)[0]
-        except Exception:  # noqa: BLE001 - unreadable (or no CUDA card): nothing is remembered
+        except Exception:  # noqa: BLE001
             return None
 
     def remembers(self, z: Any) -> bool:
@@ -929,7 +921,6 @@ class _BatchSplit:
         kwargs: dict,
         known: bool = False,
     ) -> Any:
-        """None when ``z`` is no batch or one image does not fit either."""
         import torch
 
         if getattr(z, "ndim", 0) < 4 or z.shape[0] < 2:
