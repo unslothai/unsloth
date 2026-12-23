@@ -845,7 +845,9 @@ def _local_error_detail(chain: list[BaseException], url: str) -> Optional[str]:
         name = _launcher_name(command)
         if hint := _INSTALL_HINTS.get(name):
             return f"{name} is not installed on this computer. {hint}, then try again."
-        return f"Could not find {command!r} on this computer. Check the command, or use its full path."
+        return (
+            f"Could not find {command!r} on this computer. Check the command, or use its full path."
+        )
     if any(isinstance(item, PermissionError) for item in chain) and stdio_mcp_enabled():
         return f"{command!r} is not a program this computer can run."
     if any(isinstance(item, (TimeoutError, asyncio.TimeoutError)) for item in chain):
@@ -1612,9 +1614,23 @@ def _path_key(env: dict) -> str:
     return "PATH"
 
 
+# A local server's folder travels with its variables: every session key and import already carries them.
+STDIO_FOLDER_VARIABLE = "UNSLOTH_MCP_FOLDER"
+
+
+def _stdio_folder(headers: Optional[dict]) -> Optional[str]:
+    folder = ((headers or {}).get(STDIO_FOLDER_VARIABLE) or "").strip()
+    if not folder:
+        return None
+    folder = os.path.expanduser(folder)
+    if not os.path.isdir(folder):
+        raise ValueError(f"The folder this server runs in does not exist: {folder}")
+    return folder
+
+
 def _stdio_env(headers: Optional[dict], command: Optional[str] = None) -> Optional[dict]:
     """Stdio env: own vars plus the managed Node bin on PATH, so npx runs without system Node."""
-    env = dict(headers or {})
+    env = {k: v for k, v in (headers or {}).items() if k != STDIO_FOLDER_VARIABLE}
     for key, value in env.items():
         if not isinstance(key, str) or not isinstance(value, str):
             raise ValueError("stdio environment names and values must be strings")
@@ -1776,6 +1792,7 @@ def _client(
                 args = argv[1:],
                 env = env,
                 keep_alive = False,
+                **({"cwd": folder} if (folder := _stdio_folder(headers)) else {}),
                 **({"log_file": sink} if sink is not None else {}),
             ),
             log_handler = partial(_log_from_server, url),
@@ -2837,7 +2854,6 @@ def _accept_tools_without_a_schema() -> None:
     the server every tool. A changed SDK only loses the repair."""
     try:
         from mcp.client import session as sdk
-
         methods = sdk._methods
         validate = methods.validate_server_result
     except (ImportError, AttributeError):

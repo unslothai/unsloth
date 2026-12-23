@@ -141,6 +141,9 @@ def test_test_connection_says_the_server_refused_the_token(vault, status, reason
     vault.accept("good-token", otherwise = status)
     result = _test_connection(vault.url, headers)
     assert result.ok is False
+    if headers is None and status == 401:
+        assert result.needs_token is True and "access token" in result.error
+        return
     assert result.error.startswith(f"The server {reason}")
     assert "Authorization header" in result.error
     assert "wrong-token" not in result.error and "invalid_token" not in result.error

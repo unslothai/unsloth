@@ -15855,9 +15855,7 @@ async def _wait_for_local_starts(servers: list[dict]) -> None:
         return
     # Together, not in turn: one slow command costs a message this wait once.
     until = max(since for _, _, since in waiting) + MCP_LOCAL_START_WAIT_SECONDS
-    await asyncio.wait(
-        [task for _, task, _ in waiting], timeout = max(0.0, until - time.monotonic())
-    )
+    await asyncio.wait([task for _, task, _ in waiting], timeout = max(0.0, until - time.monotonic()))
     for server, task, _ in waiting:
         if not task.done():
             note_probe_problem(server["id"], MCP_STILL_STARTING)
@@ -15918,8 +15916,12 @@ def _remember_mcp_notes(server: dict) -> None:
 
 def mcp_server_notes(tools, *, compact: bool = False) -> str:
     """What the servers of these tools say about using them, for the system prompt."""
-    names = [(t.get("function") or {}).get("name") or "" for t in tools or [] if isinstance(t, dict)]
-    keys = dict.fromkeys(name.split("__", 2)[1] for name in names if name.startswith(MCP_TOOL_PREFIX))
+    names = [
+        (t.get("function") or {}).get("name") or "" for t in tools or [] if isinstance(t, dict)
+    ]
+    keys = dict.fromkeys(
+        name.split("__", 2)[1] for name in names if name.startswith(MCP_TOOL_PREFIX)
+    )
     notes, room = [], COMPACT_MCP_NOTES_CHARS if compact else MAX_MCP_NOTES_CHARS
     for key in keys:
         display, text = _MCP_SERVER_NOTES.get((current_account_id(), key), ("", ""))

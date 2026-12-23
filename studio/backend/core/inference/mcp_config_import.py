@@ -13,6 +13,7 @@ from typing import Mapping, Optional
 from urllib.parse import urlsplit
 
 from core.inference.mcp_client import (
+    STDIO_FOLDER_VARIABLE,
     _path_key,
     is_stdio,
     join_stdio_command,
@@ -20,9 +21,10 @@ from core.inference.mcp_client import (
 )
 
 _SCALAR = (str, int, float, bool)
-_UNSUPPORTED_STDIO_FIELDS = ("cwd", "envFile")
-_UNSUPPORTED_TIMEOUT_FIELDS = ("timeout", "timeoutMs", "timeoutSeconds")
+_UNSUPPORTED_STDIO_FIELDS = ("envFile",)
 _HTTP_REMOTE_TYPES = ("http", "streamableHttp", "streamable-http")
+# VS Code asks for these when the server starts; here the person fills them in once.
+_INPUT_REFERENCE = re.compile(r"\$\{input:[^}]*\}")
 _ENV_REFERENCE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 
@@ -100,10 +102,50 @@ class ParsedMcpEntry:
     oauth_resource: Optional[str] = None
     allowed_tools: Optional[list[str]] = None
     disabled_tools: Optional[list[str]] = None
+    # Header or variable names whose value the config left for the person to type.
+    missing: Optional[list[str]] = None
 
 
 def _coerce_str_dict(value: dict) -> dict[str, str]:
-    return {str(k): str(v) for k, v in value.items()}
+    return {str(k): str(v).lower() if isinstance(v, bool) else str(v) for k, v in value.items()}
+
+
+def _take_inputs(spec: dict) -> tuple[dict, list[str]]:
+    """Empties ${input:...} values in env and headers, naming them."""
+    missing: list[str] = []
+    spec = dict(spec)
+    for field in ("env", "headers"):
+        values = spec.get(field)
+        if isinstance(values, dict):
+            asked = [
+                k for k, v in values.items() if isinstance(v, str) and _INPUT_REFERENCE.search(v)
+            ]
+            missing.extend(str(key) for key in asked)
+            spec[field] = {
+                key: _INPUT_REFERENCE.sub("", value).strip() if key in asked else value
+                for key, value in values.items()
+            }
+    return spec, missing
+
+
+def _common_spelling(spec: dict) -> dict:
+    """Windsurf, Gemini CLI and opencode name the same settings differently."""
+    spec = dict(spec)
+    if not spec.get("url"):
+        for alias in ("httpUrl", "serverUrl"):
+            if spec.get(alias):
+                spec["url"] = spec[alias]
+                break
+    command = spec.get("command")
+    if isinstance(command, list) and command and all(isinstance(part, str) for part in command):
+        spec["command"], spec["args"] = command[0], command[1:]
+    if spec.get("env") is None and isinstance(spec.get("environment"), dict):
+        spec["env"] = spec["environment"]
+    if spec.get("type") in ("local", "remote"):
+        spec.pop("type")
+    if spec.get("enabled") is False and spec.get("disabled") is None:
+        spec["disabled"] = True
+    return spec
 
 
 def _has_variable_reference(value: object) -> bool:
@@ -139,6 +181,7 @@ def _parse_entry(
         return None, "Server entry has an empty name."
     if not isinstance(spec, dict):
         return None, f"{label}: entry must be an object."
+    spec, missing = _take_inputs(_common_spelling(spec))
     if _has_variable_reference(spec):
         if env is None:
             return None, f"{label}: VS Code variable references are not supported by import."
@@ -150,8 +193,10 @@ def _parse_entry(
     is_enabled, error = _enabled_from_spec(label, spec)
     if error:
         return None, error
+    # Without its key a server only fails, so it waits switched off.
+    is_enabled = is_enabled and not missing
 
-    filters = {}
+    filters = {"missing": missing} if missing else {}
     for key in ("enabled_tools", "disabled_tools"):
         names = spec.get(key)
         if names is not None:
@@ -192,6 +237,10 @@ def _parse_entry(
         if _has_null_value(env):
             return None, f"{label}: null environment values are not supported by import."
         headers = _coerce_str_dict(env) if env else None
+        if (folder := spec.get("cwd")) is not None:
+            if not isinstance(folder, str) or not os.path.isabs(os.path.expanduser(folder)):
+                return None, f"{label}: 'cwd' must be a full folder path."
+            headers = {**(headers or {}), STDIO_FOLDER_VARIABLE: folder}
         url = join_stdio_command(stdio_argv(command, args, headers))
         return ParsedMcpEntry(label, url, headers, True, is_enabled = is_enabled, **filters), None
 
@@ -202,11 +251,6 @@ def _parse_entry(
     entry_type = spec.get("type")
     if entry_type is not None and entry_type not in (*_HTTP_REMOTE_TYPES, "sse"):
         return None, f"{label}: remote entry has unsupported type {entry_type!r}."
-    unsupported_timeout = [
-        field for field in _UNSUPPORTED_TIMEOUT_FIELDS if spec.get(field) is not None
-    ]
-    if unsupported_timeout:
-        return None, f"{label}: import cannot preserve {', '.join(unsupported_timeout)}."
     url_infers_sse = url.rstrip("/").endswith("/sse")
     if entry_type in _HTTP_REMOTE_TYPES and url_infers_sse:
         return None, f"{label}: explicit HTTP transport cannot be preserved for this URL."
@@ -272,6 +316,30 @@ def _parse_entry(
     ), None
 
 
+def _looks_like_a_server(value: object) -> bool:
+    return isinstance(value, dict) and any(
+        value.get(key) for key in ("command", "url", "httpUrl", "serverUrl")
+    )
+
+
+def _server_map(config: dict) -> tuple[str, object]:
+    """Zed says context_servers, opencode mcp, VS Code's settings.json nests mcp.servers,
+    and a README often shows only the inner map."""
+    for key in ("mcpServers", "servers", "context_servers"):
+        if key in config:
+            return key, config[key]
+    nested = config.get("mcp")
+    if isinstance(nested, dict):
+        for key in ("servers", "mcpServers"):
+            if isinstance(nested.get(key), dict):
+                return key, nested[key]
+        if nested:
+            return "mcp", nested
+    if config and all(_looks_like_a_server(value) for value in config.values()):
+        return "servers", config
+    return "mcpServers", None
+
+
 def parse_mcp_config(
     config: object, env: Optional[Mapping[str, str]] = None
 ) -> tuple[list[ParsedMcpEntry], list[str]]:
@@ -279,8 +347,7 @@ def parse_mcp_config(
     ``env`` fills ${NAME} references and is passed only for a caller allowed to read this machine's environment."""
     if not isinstance(config, dict):
         return [], ["Config must be a JSON object."]
-    servers_key = "mcpServers" if "mcpServers" in config else "servers"
-    servers = config.get(servers_key)
+    servers_key, servers = _server_map(config)
     if servers is None:
         return [], ["Config has no 'mcpServers' (or 'servers') object."]
     if not isinstance(servers, dict):

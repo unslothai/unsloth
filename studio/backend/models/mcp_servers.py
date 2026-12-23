@@ -192,6 +192,9 @@ class McpServerProbeResult(BaseModel):
     access_refused: bool = False
     discord_app: Optional[DiscordApp] = None
     sign_in_required: bool = False
+    # A test without a key: what the server asks for instead.
+    offers_sign_in: bool = False
+    needs_token: bool = False
     ok: bool
     tool_count: int = 0
     error: Optional[str] = None
@@ -212,15 +215,43 @@ class McpOauthComplete(BaseModel):
     callback_url: str = Field(..., min_length = 1, max_length = 8192)
 
 
+class McpPasteRequest(BaseModel):
+    text: StrictStr = Field(max_length = 200_000)
+
+
+class McpPasteServer(BaseModel):
+    name: str
+    url: str
+    local: bool
+    # The command or host to show; never its arguments or keys.
+    program: str
+    headers: dict[str, str] = Field(default_factory = dict)
+    missing: list[str] = Field(default_factory = list)
+    use_oauth: bool = False
+    client_id: Optional[str] = None
+    exists: bool = False
+
+
+class McpPasteResult(BaseModel):
+    servers: list[McpPasteServer] = Field(default_factory = list)
+    errors: list[str] = Field(default_factory = list)
+
+
 class McpServerImportRequest(BaseModel):
     # A standard mcpServers JSON config (Claude Desktop / Cursor / Cline / VS Code).
     config: dict
+    # Take the config's key for a server already saved under this name and address.
+    replace: bool = False
 
 
 class McpServerImportResult(BaseModel):
     created: list[McpServerResponse] = Field(default_factory = list)
     skipped: list[str] = Field(default_factory = list)
     errors: list[str] = Field(default_factory = list)
+    # Skipped ones whose key differs, and those `replace` gave the new key.
+    changed: list[str] = Field(default_factory = list)
+    updated: list[str] = Field(default_factory = list)
+    notes: list[str] = Field(default_factory = list)
 
 
 class McpLocalServer(BaseModel):

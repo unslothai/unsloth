@@ -23,6 +23,9 @@ from models.mcp_servers import (
     EditorSetup,
     EditorTest,
     McpBuiltinResponse,
+    McpPasteRequest,
+    McpPasteResult,
+    McpPasteServer,
     UnrealToolsInstall,
     UnrealToolsInstallResult,
 )
@@ -80,7 +83,7 @@ from core.inference.mcp_client import (
     tool_visible_to,
     until_signin,
 )
-from core.inference import mcp_connectors, mcp_local_configs
+from core.inference import mcp_connectors, mcp_local_configs, mcp_paste
 from core.inference.mcp_config_import import parse_mcp_config, split_saved_command
 from core.inference.mcp_image import image_input_mappings, image_mapping
 from models.mcp_servers import (
@@ -333,12 +336,27 @@ def _all_chat_tools_off(row: dict) -> bool:
     return bool(names & disabled) and not any(tool_enabled(row, name) for name in names)
 
 
+def _address_without_keys(url: str) -> str:
+    """An address as an API key may see it: a password or ?api_key= in it is as secret as a header."""
+    if is_stdio(url) or not mcp_local_configs.url_has_credential(url):
+        return url
+    parts = urlparse(url)
+    query = "&".join(
+        f"{name}=hidden" if mcp_local_configs.is_credential_header(name) else pair
+        for pair in parts.query.split("&")
+        for name in (pair.partition("=")[0],)
+    )
+    host = parts.netloc.rpartition("@")
+    netloc = f"hidden@{host[2]}" if host[1] else parts.netloc
+    return parts._replace(netloc = netloc, query = query).geturl()
+
+
 def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerResponse:
     return McpServerResponse(
         id = row["id"],
         builtin_id = row.get("builtin_id"),
         display_name = row["display_name"],
-        url = row["url"],
+        url = row["url"] if include_headers else _address_without_keys(row["url"]),
         headers = _visible_headers(row, include_headers) or {},
         is_enabled = bool(row["is_enabled"]),
         use_oauth = bool(row.get("use_oauth")),
@@ -854,6 +872,9 @@ async def _retire_oauth_grant(server: dict) -> None:
 def _validated_edits(
     old: dict, payload: McpServerUpdate, via_api_key: bool, no_credential: bool
 ) -> dict:
+    if (via_api_key or no_credential) and payload.url == _address_without_keys(old["url"]):
+        # They were shown it masked, so sending it back means "unchanged".
+        payload.url = old["url"]
     changes = _changes_from_payload(payload)
     if payload.disable_tools or payload.enable_tools:
         if "disabled_tools" in payload.model_fields_set:
@@ -1182,6 +1203,7 @@ async def import_mcp_servers(
         env,
         resolved = (entries, errors),
         sign_in = [entry for entry, asks in zip(entries, asked) if asks],
+        replace = payload.replace,
     )
 
 
@@ -1257,6 +1279,17 @@ def _already_saved(seen, name, url, credential, *, local: bool, provider):
     )
 
 
+def _same_server(name: str, url: str, credential) -> dict | None:
+    """The one saved server with this name and address whose key differs from the imported one."""
+    rows = [
+        r for r in mcp_servers_db.list_servers() if (r["display_name"], r["url"]) == (name, url)
+    ]
+    if len(rows) != 1 or credential == "oauth" or rows[0].get("use_oauth"):
+        return None
+    saved = _credential(url, parse_server_headers(rows[0]) or {}, False)
+    return rows[0] if saved != credential else None
+
+
 def _import_config(
     config: dict,
     via_api_key: bool,
@@ -1266,10 +1299,14 @@ def _import_config(
     selection: McpLocalImportRequest | None = None,
     resolved = None,
     sign_in = (),
+    replace: bool = False,
 ) -> McpServerImportResult:
     entries, errors = resolved if resolved is not None else parse_mcp_config(config, env)
     created: list[McpServerResponse] = []
     skipped: list[str] = []
+    changed: list[str] = []
+    updated: list[str] = []
+    notes: list[str] = []
     seen = _saved_identities(no_credential, via_api_key = via_api_key)
     project = config.get("project") if web_sign_in else None
 
@@ -1294,7 +1331,23 @@ def _import_config(
         name = _import_name(entry.display_name, project)
         if _already_saved(seen, name, url, credential, local = web_sign_in, provider = provider):
             skipped.append(entry.display_name)
+            row = None if no_credential or via_api_key else _same_server(name, url, credential)
+            if row is not None:
+                if replace:
+                    mcp_servers_db.update_server(
+                        row["id"], {"headers_json": json.dumps(headers) if headers else None}
+                    )
+                    invalidate_tool_cache(row["id"])
+                    updated.append(entry.display_name)
+                else:
+                    changed.append(entry.display_name)
             continue
+        if entry.missing:
+            notes.append(
+                f"{entry.display_name}: fill in {', '.join(entry.missing)}, then turn it on."
+            )
+        if entry.requires_secret and not (selection and selection.client_secret):
+            notes.append(f"{entry.display_name}: enter its OAuth client secret before signing in.")
         connector_id = provider.id if provider else None
         client_id = entry.client_id if use_oauth else None
         secret = None
@@ -1331,7 +1384,14 @@ def _import_config(
         seen.append((name, url, None if no_credential else credential))
         created.append(_row_to_response(mcp_servers_db.get_server(server_id)))
 
-    return McpServerImportResult(created = created, skipped = skipped, errors = errors)
+    return McpServerImportResult(
+        created = created,
+        skipped = skipped,
+        errors = errors,
+        changed = changed,
+        updated = updated,
+        notes = notes,
+    )
 
 
 @router.get("/import/local", response_model = list[McpLocalServer])
@@ -1537,6 +1597,36 @@ async def import_local_mcp_servers(
         )
 
 
+@router.post("/parse", response_model = McpPasteResult)
+def parse_pasted_text(
+    payload: McpPasteRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+    no_credential: WithoutCredential = False,
+):
+    """What a pasted link, command or config would add. Nothing is saved, run or contacted."""
+    env = os.environ if _may_read_this_computer(via_api_key, no_credential) else None
+    drafts, errors = mcp_paste.parse_paste(payload.text, env)
+    taken = {(row["display_name"], row["url"]) for row in mcp_servers_db.list_servers()}
+    return McpPasteResult(
+        servers = [
+            McpPasteServer(
+                name = draft.display_name,
+                url = draft.url,
+                local = draft.is_stdio,
+                program = mcp_paste.program(draft),
+                headers = draft.headers or {},
+                missing = draft.missing or [],
+                use_oauth = draft.use_oauth,
+                client_id = draft.client_id,
+                exists = (draft.display_name, draft.url) in taken,
+            )
+            for draft in drafts
+        ],
+        errors = errors,
+    )
+
+
 @router.post("/test", response_model = McpServerProbeResult)
 async def test_mcp_server(
     payload: McpServerTestRequest,
@@ -1602,6 +1692,16 @@ async def _test_server(url: str, headers, use_oauth: bool, oauth: dict) -> McpSe
     except Exception as exc:  # noqa: BLE001
         if (needs_sign_in := sign_in_required(exc)) is not None:
             return McpServerProbeResult(ok = False, error = str(needs_sign_in), sign_in_required = True)
+        if not use_oauth and not headers and isinstance(exc, McpAccessRefused):
+            # Asked without any key: say which one it wants rather than "check your token".
+            if await offers_sign_in(url, exc, probe_timeout(url, False)):
+                return McpServerProbeResult(
+                    ok = False, error = "This app needs you to sign in.", offers_sign_in = True
+                )
+            if exc.status == 401:
+                return McpServerProbeResult(
+                    ok = False, error = "This app needs an access token.", needs_token = True
+                )
         logger.error(
             "mcp_servers.test_failed",
             error = str(exc),
