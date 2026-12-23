@@ -231,6 +231,23 @@ def _launch(raw: Any, fmt: int, nbytes: int, k: int) -> tuple:
     return out
 
 
+def _launch_or_drop(raw: Any, fmt: int, nbytes: int, k: int, name: str) -> Optional[tuple]:
+    """``_launch``; a kernel that fails after its check (not out of memory) is not used on this card again: None."""
+    import torch
+
+    try:
+        return _launch(raw, fmt, nbytes, k)
+    except torch.cuda.OutOfMemoryError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the caller takes the older kernels
+        index = raw.device.index
+        _READY[index] = frozenset(_READY.get(index, ())) - {(name, k)}
+        from .diffusion_native_w8a8_cuda import _log
+
+        _log().warning("diffusion.gguf_w8a8: the %s kernel failed (%s); unpacking first", name, exc)
+        return None
+
+
 def _format(quant_type: Any) -> Optional[str]:
     name = getattr(quant_type, "name", None)
     return name if name in _FORMATS else None
@@ -246,7 +263,7 @@ def convert(raw: Any, quant_type: Any) -> Optional[tuple]:
     k = groups * _GROUP
     if rest or raw.data_ptr() % 4 or (name, k) not in _READY.get(raw.device.index, ()):
         return None
-    return _launch(raw, fmt, nbytes, k)
+    return _launch_or_drop(raw, fmt, nbytes, k, name)
 
 
 def convert_rows(x: Any) -> tuple:
@@ -256,8 +273,8 @@ def convert_rows(x: Any) -> tuple:
     if ("bf16", int(x.shape[1])) not in _READY.get(x.device.index, ()):
         return cuda_rotq._launch(x, _GROUP)
     x = x if x.is_contiguous() else x.contiguous()
-    codes, scale = _launch(x, _BF16, 2 * _GROUP, int(x.shape[1]))
-    return codes, scale.view(-1, 1)
+    out = _launch_or_drop(x, _BF16, 2 * _GROUP, int(x.shape[1]), "bf16")
+    return cuda_rotq._launch(x, _GROUP) if out is None else (out[0], out[1].view(-1, 1))
 
 
 def _check_input(name: str, k: int, device: Any) -> tuple:

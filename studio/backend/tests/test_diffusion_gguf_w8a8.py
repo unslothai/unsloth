@@ -271,6 +271,29 @@ def test_a_small_real_ltx25_denoiser_renders_the_same_latents_in_int8(w8, monkey
     assert float((out.float() - want.float()).norm() / want.float().norm()) < 0.05
 
 
+def test_a_kernel_that_fails_in_a_render_hands_over_to_the_older_ones(w8, monkeypatch):
+    from core.inference import diffusion_gguf_rotq_triton as rotq
+
+    lin, _ = _packed(1024, 512)
+    setattr(lin, w8._MARK, w8.MIN_ROWS)
+    x = _x(300, 512)
+    with torch.no_grad():
+        want = lin(x)
+        monkeypatch.setattr(rotq, "_READY", {None: frozenset({("Q8_0", 512), ("bf16", 512)})})
+        monkeypatch.setattr(rotq, "_launch", lambda *_a: (_ for _ in ()).throw(RuntimeError("driver")))
+        assert torch.equal(lin(x), want)
+        assert rotq._READY[None] == frozenset()
+
+        def full(*_a):
+            raise torch.cuda.OutOfMemoryError("full")
+
+        monkeypatch.setattr(rotq, "_READY", {None: frozenset({("Q8_0", 512)})})
+        monkeypatch.setattr(rotq, "_launch", full)
+        with pytest.raises(torch.cuda.OutOfMemoryError):  # the render's own retry decides
+            lin(x)
+        assert rotq._READY[None]
+
+
 _INTERPRETED = """
 import types
 import torch, triton.language as tl
