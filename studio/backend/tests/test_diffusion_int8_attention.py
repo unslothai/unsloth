@@ -2927,9 +2927,7 @@ def test_h3_image_linux_rdna_requires_a_full_block_win(monkeypatch, caplog, arch
     monkeypatch.delenv(I.INT8_ATTENTION_ENV, raising = False)
     switch = f"UNSLOTH_H3_IMAGE_{arch.upper()}_RACE"
     monkeypatch.delenv(switch, raising = False)
-    monkeypatch.setenv(
-        f"UNSLOTH_H3_IMAGE_{other.upper()}_RACE", "0"
-    )  # each card has its own switch
+    monkeypatch.setenv(f"UNSLOTH_H3_IMAGE_{other.upper()}_RACE", "0")
     calls = []
 
     def check(*args, **kwargs):
