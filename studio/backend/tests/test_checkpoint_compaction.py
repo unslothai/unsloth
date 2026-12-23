@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from core.inference import checkpoint
@@ -3558,6 +3560,31 @@ def test_a_repeated_question_does_not_push_out_a_carried_change():
     block = checkpoint._recap(carried + fresh, max_tokens = 1024, max_items = 8, carried = len(carried))
 
     assert change in block
+
+
+def test_a_carried_fact_that_fits_only_after_reselection_still_needs_its_change():
+    costs = {
+        "Marigold is my boat": 30,
+        "Alice is my cat": 43,
+        "Tuesday dentist visit": 66,
+        "The boat became Clementine": 16,
+        "The cat became Bob": 22,
+        "The dentist moved Thursday": 31,
+        "Why sky blue": 50,
+    }
+    said = list(costs)
+
+    for fresh in itertools.permutations(said[3:6]):
+        for budget in range(50, 260, 5):
+            block = checkpoint._recap(
+                [*said[:3], *fresh, said[6]],
+                max_tokens = budget,
+                max_items = 8,
+                carried = 3,
+                estimate_message = lambda message: costs[message["content"]],
+            )
+            for fact, change in zip(said[:3], said[3:6]):
+                assert fact not in block or change in block
 
 
 def test_an_unrelated_mention_of_instead_gets_no_special_priority():

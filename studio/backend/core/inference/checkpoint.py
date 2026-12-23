@@ -323,14 +323,13 @@ def _pick(
         order = _after(unit[0])
         chosen = _walk(order)
     # Nor is a reserved request carried without the newest thing said about its subject.
-    kept = [i for i in unit if _item(i)[0] in chosen]
-    later = _later_about({i: entries[i][0] for i in kept}, {i: entries[i][0] for i in recent})
+    later = _later_about({i: entries[i][0] for i in unit}, {i: entries[i][0] for i in recent})
     # A request only said again is no change to it.
-    later = {i: newer for i, newer in later.items() if entries[i][0] != entries[newer][0]}
-    if all(_item(i)[0] in chosen for i in later.values()):
+    needs = {i: [newer] for i, newer in later.items() if entries[i][0] != entries[newer][0]}
+    owed = [newer for i, (newer,) in needs.items() if _item(i)[0] in chosen]
+    if all(_item(i)[0] in chosen for i in owed):
         return chosen
-    order = recent[:1] + list(later.values()) + order
-    needs = {i: [later[i]] for i in later}
+    order = recent[:1] + owed + order
     needs[unit[0]] = unit[1:] + needs.get(unit[0], [])
     while True:
         chosen = _walk(order)
