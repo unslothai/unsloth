@@ -6006,7 +6006,6 @@ class FastLlamaModel:
         lora_config = LoraConfig(**arguments)
         if train_embed_tokens and restore_input_embedding(model):
             print("Unsloth: Moved the offloaded input embedding back to the GPU to train it.")
-        restore_embedding_for_trained_tokens(model, lora_config)
         input_embeddings_device = model.get_input_embeddings().weight.device
         if is_classification:
             output_embeddings_device = model.score.weight.device
@@ -6047,6 +6046,7 @@ class FastLlamaModel:
             except torch.OutOfMemoryError as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
+        restore_embedding_for_trained_tokens(model)
         from ._utils import record_added_rows
 
         record_added_rows(model, getattr(lora_config, "trainable_token_indices", None))

@@ -14,8 +14,8 @@ from unsloth.models import vision
 from unsloth.models.llama import FastLlamaModel
 
 
-def _offloaded_model():
-    config = transformers.LlamaConfig(
+def _config():
+    return transformers.LlamaConfig(
         vocab_size = 64,
         hidden_size = 32,
         intermediate_size = 32,
@@ -24,7 +24,10 @@ def _offloaded_model():
         num_key_value_heads = 4,
         tie_word_embeddings = False,
     )
-    model = transformers.LlamaForCausalLM(config)
+
+
+def _offloaded_model():
+    model = transformers.LlamaForCausalLM(_config())
     model.model.layers.to("meta")
     model.model.norm.to("meta")
     model.lm_head.to("meta")
@@ -50,7 +53,9 @@ def patched_trainer(monkeypatch):
 
 
 @pytest.mark.parametrize("api", (FastLlamaModel, vision.FastBaseModel))
-@pytest.mark.parametrize("tokens", (None, [3, 4]))
+@pytest.mark.parametrize(
+    "tokens", (None, [3, 4], {"embed_tokens": [3, 4]}, {"lm_head": [3, 4]}), ids = str
+)
 def test_trained_tokens_bring_the_offloaded_table_back(patched_trainer, api, tokens):
     model = api.get_peft_model(
         _offloaded_model(),
@@ -60,8 +65,38 @@ def test_trained_tokens_bring_the_offloaded_table_back(patched_trainer, api, tok
         use_gradient_checkpointing = False,
     )
     embedding = model.get_input_embeddings()
-    table = embedding.token_adapter.base_layer if tokens else embedding
-    assert table.weight.device.type == ("meta" if tokens else "cpu")
+    trained = hasattr(embedding, "token_adapter")
+    assert trained == (tokens is not None and "lm_head" not in tokens)
+    table = embedding.token_adapter.base_layer if trained else embedding
+    assert table.weight.device.type == ("meta" if trained else "cpu")
+
+
+def test_reloaded_adapter_with_trained_tokens_brings_the_table_back(tmp_path):
+    from peft import LoraConfig, PeftModel, get_peft_model
+
+    config = LoraConfig(r = 2, target_modules = ["q_proj"], trainable_token_indices = [3, 4])
+    get_peft_model(transformers.LlamaForCausalLM(_config()), config).save_pretrained(tmp_path)
+    model = PeftModel.from_pretrained(_offloaded_model(), tmp_path, is_trainable = True)
+    embedding = model.get_input_embeddings()
+    assert embedding.token_adapter.base_layer.weight.device.type == "cpu"
+    vision.restore_embedding_for_trained_tokens(model)
+    assert {p.device.type for p in embedding.parameters()} == {"meta"}
+
+
+def test_a_model_without_a_head_brings_the_table_back():
+    from peft import LoraConfig, get_peft_model
+
+    model = transformers.LlamaModel(_config())
+    model = get_peft_model(
+        model, LoraConfig(r = 2, target_modules = ["q_proj"], trainable_token_indices = [3, 4])
+    )
+    model.get_base_model()._unsloth_embedding_offloaded = True
+    moved = []
+    model.get_input_embeddings().to = moved.append
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(vision, "_accelerator_device", lambda _: torch.device("meta"))
+        vision.restore_embedding_for_trained_tokens(model)
+    assert moved == [torch.device("meta")]
 
 
 def test_auto_offload_leaves_the_table_of_trained_tokens(monkeypatch):
@@ -70,9 +105,12 @@ def test_auto_offload_leaves_the_table_of_trained_tokens(monkeypatch):
     monkeypatch.setattr(vision, "_EXTRA_EMBEDDING_MIN_BYTES", 1)
     model = _offloaded_model()
     model.model.per_layer = torch.nn.Embedding(8, 4)
+    rows = {"embed_tokens": [3, 4], "trained_table": [1]}
+    model.model.trained_table = torch.nn.Embedding(8, 4)
     model = get_peft_model(
-        model, LoraConfig(r = 2, target_modules = ["q_proj"], trainable_token_indices = [3, 4])
+        model, LoraConfig(r = 2, target_modules = ["q_proj"], trainable_token_indices = rows)
     )
     found, _ = vision._input_side_embeddings(model)
     assert model.get_input_embeddings().token_adapter.base_layer not in found
+    assert model.base_model.model.model.trained_table.token_adapter.base_layer not in found
     assert model.base_model.model.model.per_layer in found  # other frozen tables still move
