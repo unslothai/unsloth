@@ -2020,7 +2020,10 @@ def _named_code_sources(sources: list, *, show_host_paths: bool) -> list:
     if show_host_paths:
         return sources
     return [
-        {**entry, "source": Path(entry["source"]).name} if is_local_path(entry["source"]) else entry
+        # Normalized first: on POSIX, Path.name keeps a Windows path whole.
+        {**entry, "source": Path(normalize_path(entry["source"])).name}
+        if is_local_path(entry["source"])
+        else entry
         for entry in sources
     ]
 

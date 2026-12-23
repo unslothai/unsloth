@@ -279,11 +279,21 @@ def _managed_refusal(primary: str) -> RemoteCodeDecision:
     )
 
 
-def _readable_findings(findings: list, sources: dict) -> list:
-    """Drops the fingerprint namespace from each finding's file; the source is only named when there are several."""
+def _code_sources(origins: dict) -> list:
+    """Groups ``{fingerprint key: (source, file)}`` by source; a repo reached twice is listed once."""
+    grouped: dict = {}
+    for source, filename in origins.values():
+        entry = grouped.setdefault(_fingerprint_target_key(source), (source, set()))
+        entry[1].add(filename)
+    return [{"source": source, "files": sorted(names)} for source, names in grouped.values()]
+
+
+def _readable_findings(findings: list, origins: dict, *, name_source: bool) -> list:
+    """Replaces each finding's fingerprint key with the file it stands for."""
     for finding in findings:
-        key, _, filename = finding["file"].partition("\0")
-        finding["file"] = f"{sources[key]['source']}/{filename}" if len(sources) > 1 else filename
+        if finding["file"] in origins:
+            source, filename = origins[finding["file"]]
+            finding["file"] = f"{source}/{filename}" if name_source else filename
     return findings
 
 
@@ -402,7 +412,7 @@ def evaluate_remote_code_consent_for_targets(
 
     # Gather executable .py from every target that ships auto_map. A definitively auto_map-free target contributes nothing, an unreadable config is scanned anyway, and if ANY target's code is present but unscannable the whole load fails closed.
     combined: dict = {}
-    sources: dict = {}
+    origins: dict = {}
     has_remote_code = False
     load_subdirs_by_target = load_subdirs_by_target or {}
     for target in _with_adapter_chains(targets, hf_token):
@@ -455,10 +465,10 @@ def evaluate_remote_code_consent_for_targets(
         has_remote_code = True
         # Namespace filenames by (casing-normalized) target so two repos' same-named files stay distinct.
         target_key = _fingerprint_target_key(target)
-        if files:
-            sources[target_key] = {"source": target, "files": sorted(files)}
+        external = getattr(files, "external", {})
         for filename, body in files.items():
             combined[f"{target_key}\0{filename}"] = body
+            origins[f"{target_key}\0{filename}"] = external.get(filename, (target, filename))
 
     if not has_remote_code:
         return RemoteCodeDecision(
@@ -481,6 +491,7 @@ def evaluate_remote_code_consent_for_targets(
         return _managed_refusal(primary)
 
     result = scan_remote_code_files(combined)
+    code_sources = _code_sources(origins)
     fingerprint = remote_code_fingerprint(combined)
     sev = result.max_severity
 
@@ -531,8 +542,10 @@ def evaluate_remote_code_consent_for_targets(
         sev,
         result.summary(),
         reason,
-        findings = _readable_findings(result.findings_payload(), sources),
+        findings = _readable_findings(
+            result.findings_payload(), origins, name_source = len(code_sources) > 1
+        ),
         approvable = approvable,
         block_cause = CRITICAL_FINDINGS if sev == CRITICAL else None,
-        code_sources = list(sources.values()),
+        code_sources = code_sources,
     )

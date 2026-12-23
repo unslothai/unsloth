@@ -205,6 +205,27 @@ class TestConsentGate:
             {"source": str(base), "files": ["helpers.py", "modeling_ok.py"]},
         ]
 
+    def test_external_auto_map_files_are_listed_under_their_own_repo(self, tmp_path):
+        model = tmp_path / "model"
+        (model / "own").mkdir(parents = True)
+        (model / "config.json").write_text(
+            '{"auto_map":{"AutoModel":"outside/impl--modeling_remote.M"}}'
+        )
+        # Named like an external key, but the model's own file.
+        (model / "own" / "repo--local.py").write_text("X = 1\n")
+        remote = tmp_path / "modeling_remote.py"
+        remote.write_text(_HIGH["modeling_persist.py"])
+        with (
+            patch("huggingface_hub.hf_hub_download", return_value = str(remote)),
+            patch("huggingface_hub.list_repo_files", return_value = ["modeling_remote.py"]),
+        ):
+            d = evaluate_remote_code_consent(str(model), trust_remote_code = True)
+        assert d.code_sources == [
+            {"source": str(model), "files": [str(Path("own") / "repo--local.py")]},
+            {"source": "outside/impl", "files": ["modeling_remote.py"]},
+        ]
+        assert {f["file"] for f in d.findings} == {"outside/impl/modeling_remote.py"}
+
     def test_findings_name_the_file_without_the_fingerprint_namespace(self):
         a, b = _with_auto_map(_HIGH)
         with a, b:
@@ -223,12 +244,14 @@ class TestConsentGate:
         sources = [
             {"source": str(tmp_path / "my-model"), "files": ["a.py"]},
             {"source": "org/base", "files": ["b.py"]},
+            {"source": "C:\\Users\\me\\models\\win-model", "files": ["c.py"]},
         ]
         named = models_route._named_code_sources
         assert named(sources, show_host_paths = True) == sources
         assert named(sources, show_host_paths = False) == [
             {"source": "my-model", "files": ["a.py"]},
             {"source": "org/base", "files": ["b.py"]},
+            {"source": "win-model", "files": ["c.py"]},
         ]
 
     def test_high_third_party_blocked(self):
