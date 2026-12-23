@@ -39,6 +39,7 @@ from typing import Any, Callable, Optional, Sequence
 from loggers import get_logger
 
 from . import diffusion_minimax_h3_image_batch as h3_batch
+from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .stop_pacing import image_stop_enabled, stop_before_calls
 
@@ -3324,15 +3325,23 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             # nothing to condition on (empty prompt, no references): one pad token, tagged as text
             token_ids = [int(tokenizer.convert_tokens_to_ids(H3_IMAGE_EMPTY_TOKEN))]
             tags = [H3_IMAGE_TEXT_TAG]
+        together = h3_shared_encode.SharedEncode(self, prompt)
         while True:
             card = self._encoder_card()
             if card is None:
-                embeds = self._run_encoder(token_ids, vision_inputs, self._device())
-                break
+                try:
+                    embeds = self._run_encoder(token_ids, vision_inputs, self._device(), together)
+                    break
+                except torch.OutOfMemoryError:
+                    if not together.dropped:
+                        raise
+                together.dropped = False
+                _empty_cache()
+                continue  # the waiting prompts took the room: once more without them
             try:
                 # kernels and their workspaces follow the current device
                 with torch.cuda.device(card):
-                    embeds = self._run_encoder(token_ids, vision_inputs, card)
+                    embeds = self._run_encoder(token_ids, vision_inputs, card, together)
             except torch.OutOfMemoryError:
                 # leave the handler first: its traceback holds the failed encode's tensors
                 pass
@@ -3346,15 +3355,19 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     "room for it. Close other applications on the second GPU, or select one GPU, and load the model "
                     "again."
                 )
+        together.store(self._device())
         return embeds, torch.tensor(tags, dtype = torch.long)
 
-    def _run_encoder(self, token_ids: list, vision_inputs: dict, device: Any) -> Any:
+    def _run_encoder(self, token_ids: list, vision_inputs: dict, device: Any, together: Any) -> Any:
         encoder = self._enter("text_encoder")
         try:
             model = encoder.model
             vision = getattr(getattr(model, "visual", None), "blocks", None) or ()
             layers = getattr(getattr(model, "language_model", None), "layers", None) or ()
-            with _te_stop_calls(*vision, *layers):
+            with (
+                _te_stop_calls(*vision, *layers),
+                together.beside(encoder, self.processor, H3_IMAGE_TEXT_ENCODER_LAYER, device),
+            ):
                 embeds = qwen3vl_hidden_state(
                     encoder,
                     self.processor,
@@ -3611,6 +3624,9 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             per_job = [spec for spec in per_prompt for _ in range(n)]
             vae_refs, vision_refs, height, width = per_job[0]
         self._interrupt = False
+        self.__dict__[h3_shared_encode.CALL_PROMPTS_ATTR] = (
+            () if vision_refs or per_job is not None else tuple(prompts)
+        )
         images = []
         done = 0
         refusal = self._together_refusal(len(jobs), (width, height, steps))

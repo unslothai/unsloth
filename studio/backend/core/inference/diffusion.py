@@ -447,6 +447,7 @@ from .diffusion_compile_config import family_filters_reductions
 from . import diffusion_cond_cache as cond_cache
 from . import diffusion_prompt_cache as prompt_cache
 from . import diffusion_embeddings
+from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
 from . import diffusion_failed_load_cleanup as failed_load_cleanup
 from . import diffusion_gc_settle
 from . import diffusion_te_release as te_release
@@ -20419,6 +20420,15 @@ class DiffusionBackend:
         if _hires_pass is None:
             bind_generation_cancel(cancel)
         stance_rows = len(prompts) if prompts else (len(seeds) if seeds else batch_size)
+        if (
+            getattr(getattr(self._state, "family", None), "name", None)
+            == MINIMAX_H3_IMAGE_FAMILY_NAME
+            and init_image is None
+            and not reference_images
+            and _hires_pass is None
+        ):
+            # Whoever renders before this request reads its prompt in the same pass over the text encoder.
+            h3_shared_encode.announce(cancel, prompts or (prompt,))
         with (
             nullcontext()
             if _hires_pass is not None
@@ -20458,6 +20468,7 @@ class DiffusionBackend:
                 ),
             ),
         ):
+            h3_shared_encode.withdraw(cancel)
             # Wait outside the state lock so status polls keep answering.
             pending_bg = getattr(self._state, "bg_compile", None)
             bg_was_compiling = bool(pending_bg is not None and pending_bg.compiling())

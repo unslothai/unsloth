@@ -773,9 +773,18 @@ def _wrap_encode_prompt(
         except Exception:  # noqa: BLE001 - unkeyable calls reach the encoder
             return False
 
+    def store(result: Any, *args: Any, **kwargs: Any) -> bool:
+        """Keep ``result`` as what a call with these arguments returns: a prompt encoded beside another one."""
+        try:
+            return not fresh_only() and cache.put(make_key(args, kwargs)[0], result)
+        except Exception as exc:  # noqa: BLE001 - the call encodes for itself
+            _warn(logger, "store", exc)
+            return False
+
     cached_encode_prompt.__signature__ = signature
     cached_encode_prompt.__wrapped__ = original
     cached_encode_prompt.is_cached = is_cached
+    cached_encode_prompt.store = store
     setattr(pipe, name, cached_encode_prompt)
     return True
 
