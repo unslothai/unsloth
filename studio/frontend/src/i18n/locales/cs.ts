@@ -2598,6 +2598,11 @@ export const cs = {
         audioUploadFailed: "Nahrávku se nepodařilo přepsat.",
         audioUploadCancel: "Zrušit přepis",
         audioUploadTranscribing: "Přepisování zvuku…",
+        recordingTranscribe: "Přepsat nahrávku",
+        recordingDescription: "{file} se na vašem serveru Unsloth převede na text a připojí ke zprávě. Dlouhé nahrávky mohou trvat několik minut. Přepis se uloží i na stránce Zvuk.",
+        recordingPercent: "Přepisování {percent} %",
+        recordingPercentLeft: "Přepisování {percent} %, zbývá asi {minutes} min",
+        recordingStopped: "Přepis se zastavil, protože jste přešli do jiného chatu.",
         sectionTitle: "Diktování",
         micTargetLabel: "Tlačítko mikrofonu",
         micTargetAsr: "Přepsat pomocí ASR",
@@ -4146,9 +4151,11 @@ export const cs = {
         description:
           "Používejte načtený model v aplikaci Claude Desktop. Připojení restartuje Claude.",
         disconnect: "Odpojit",
+        open: "Otevřít",
         quitBody:
           "Pro přepnutí se musí ukončit. Vše, co jste neodeslali, bude ztraceno.",
         quitTitle: "Claude Desktop je otevřený",
+        stateChanged: "Připojení se změnilo. Zkuste to znovu.",
       },
       dryRun: {
         title: "Náhled bez spuštění",
@@ -4322,6 +4329,10 @@ export const cs = {
       turnNavigationDescription: "Zobrazí vaše zprávy jako lištu u levého okraje dlouhých chatů. Najetím zobrazíte náhled kola, kliknutím na něj přejdete a záložkami si kola označíte.",
       composerPosition: "Umístění pole zprávy",
       composerPositionDescription: "Kde je pole zprávy při zahájení nového chatu, od horní části stránky až dolů.",
+      temporaryByDefault: "Začínat nové chaty jako dočasné",
+      temporaryByDefaultDescription: "Nové chaty se neobjeví v historii, dokud je neuložíte.",
+      temporaryByDefaultHint:
+        "Platí pro Nový chat a při otevření Unsloth. Chaty v projektu nebo sekci postranního panelu a chaty s postavou se ukládají dál. Pro jeden chat to vypnete tlačítkem dočasného chatu nahoře.",
       projectAttachments: "Sdílet soubory v rámci projektu",
       projectAttachmentsDescription:
         "Zpřístupnit nové přílohy chatu všem chatům v projektu.",
@@ -4775,6 +4786,10 @@ export const cs = {
       accessFullHint: "Může používat celé API Unsloth včetně načítání, stahování a mazání modelů",
       accessInferenceHint: "Může chatovat s načtenými modely a vypsat je, ale nemůže načítat, uvolňovat ani stahovat modely ani měnit nastavení",
       accessInferenceBadge: "Inference",
+      accessSwitchAllow: "Povolit přepínání modelů",
+      accessSwitchHint: "Může také načíst jiný stažený model, když ho požadavek uvede, pokud je zapnuté „Přepínat model podle požadavku“",
+      accessSwitchStop: "Zakázat přepínání modelů",
+      accessSwitchBadge: "Inference + přepínání",
       accessError: "Přístup tohoto klíče se nepodařilo změnit",
       createTokenHint: "Vytvořit token s názvem „{name}“",
       defaultTokenName: "Nový token {n}",

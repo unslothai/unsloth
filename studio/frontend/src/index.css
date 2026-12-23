@@ -2267,6 +2267,7 @@ html[data-chat-font] .aui-root {
 	--leading-ui-18: calc(1.125rem * var(--ui-font-scale, 1));
 	--leading-ui-19: calc(1.1875rem * var(--ui-font-scale, 1));
 	--leading-ui-20: calc(1.25rem * var(--ui-font-scale, 1));
+	--leading-ui-21: calc(1.3125rem * var(--ui-font-scale, 1));
 	--leading-ui-24: calc(1.5rem * var(--ui-font-scale, 1));
 	--leading-ui-31: calc(1.9375rem * var(--ui-font-scale, 1));
 	/* Numeric leading would otherwise pin through --spacing. */
@@ -7296,17 +7297,66 @@ html[data-find-bar-open] [data-sonner-toaster][data-y-position="top"] {
 	--diff-add: #5baa50;
 	--diff-remove: #ee797e;
 }
+[data-diff-row] {
+	--diff-edge: calc(5px * var(--ui-space-scale, 1));
+	padding-inline: calc(var(--diff-edge) + var(--diff-number) + var(--diff-indent, 0ch)) calc(var(--spacing) * 3);
+	text-indent: calc(-1 * var(--diff-indent, 0ch));
+	white-space: pre;
+	background: 0 0 / var(--diff-edge) 100% no-repeat;
+}
+[data-diff-row][data-after] {
+	text-indent: calc(-1 * (var(--diff-number) + var(--diff-indent, 0ch)));
+}
+[data-diff-view][data-wrap] [data-diff-row] {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+[data-diff-row]::before {
+	content: attr(data-after);
+	content: attr(data-after) / "";
+	color: var(--muted-foreground);
+}
+[data-diff-row="remove"]::before,
+.diff-pair > :first-child::before {
+	content: attr(data-before);
+	content: attr(data-before) / "";
+}
 [data-diff-row="add"] {
-	background: color-mix(in srgb, var(--diff-add) 16%, transparent);
+	background-color: color-mix(in srgb, var(--diff-add) 16%, transparent);
+	background-image: linear-gradient(var(--diff-add) 0 0);
 }
 [data-diff-row="remove"] {
-	background: color-mix(in srgb, var(--diff-remove) 14%, transparent);
+	background-color: color-mix(in srgb, var(--diff-remove) 14%, transparent);
+	background-image: repeating-linear-gradient(-45deg, var(--diff-remove) 0 1.5px, transparent 1.5px 3px);
 }
-[data-diff-row="add"] > .diff-edge {
-	background: var(--diff-add);
+/* Only unwrapped chunks skip layout off screen: only their heights are known up front. */
+html[data-code-block-containment="on"] [data-diff-view]:not([data-wrap]) > [data-diff-chunk] {
+	content-visibility: auto;
+	contain-intrinsic-height: auto calc(var(--diff-lines) * 1.55em + var(--diff-spacing) * var(--spacing));
 }
-[data-diff-row="remove"] > .diff-edge {
-	background: repeating-linear-gradient(-45deg, var(--diff-remove) 0 1.5px, transparent 1.5px 3px);
+@media print {
+	[data-diff-chunk] {
+		content-visibility: visible !important;
+	}
+}
+.diff-widest {
+	height: 0;
+	overflow: clip;
+	visibility: hidden;
+}
+.diff-widest::before {
+	content: attr(data-text);
+	display: block;
+	padding-inline: calc(5px * var(--ui-space-scale, 1) + var(--diff-number)) calc(var(--spacing) * 3);
+	white-space: pre;
+}
+.diff-pair {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.diff-pair > :last-child {
+	border-inline-start: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+	background-clip: padding-box;
 }
 .diff-words-add {
 	background: color-mix(in srgb, var(--diff-add) 24%, transparent);

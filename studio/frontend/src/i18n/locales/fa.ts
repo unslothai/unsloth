@@ -2581,6 +2581,11 @@ export const fa = {
         audioUploadFailed: "ضبط رونویسی نشد.",
         audioUploadCancel: "لغو رونویسی",
         audioUploadTranscribing: "در حال رونویسی صدا…",
+        recordingTranscribe: "رونویسی فایل ضبط‌شده",
+        recordingDescription: "{file} در سرور Unsloth شما به متن تبدیل و به پیامتان پیوست می‌شود. فایل‌های طولانی ممکن است چند دقیقه طول بکشند. متن در صفحهٔ صدا هم ذخیره می‌شود.",
+        recordingPercent: "در حال رونویسی {percent}٪",
+        recordingPercentLeft: "در حال رونویسی {percent}٪، حدود {minutes} دقیقه مانده",
+        recordingStopped: "رونویسی متوقف شد چون به گفتگوی دیگری رفتید.",
         sectionTitle: "دیکته",
         micTargetLabel: "دکمه میکروفون",
         micTargetAsr: "رونویسی با ASR",
@@ -4114,9 +4119,11 @@ export const fa = {
         description:
           "از مدل بارگذاری‌شده در برنامه Claude Desktop استفاده کنید. اتصال باعث راه‌اندازی مجدد Claude می‌شود.",
         disconnect: "قطع اتصال",
+        open: "باز کردن",
         quitBody:
           "برای جابه‌جایی باید بسته شود. هر چیزی که نفرستاده‌اید از بین می‌رود.",
         quitTitle: "Claude Desktop باز است",
+        stateChanged: "وضعیت اتصال تغییر کرد. دوباره امتحان کنید.",
       },
       dryRun: {
         title: "پیش‌نمایش بدون راه‌اندازی",
@@ -4291,6 +4298,10 @@ export const fa = {
       turnNavigationDescription: "پیام‌هایتان را به‌صورت نواری در لبهٔ چپ گفتگوهای طولانی نشان می‌دهد. برای پیش‌نمایش یک نوبت نشانگر را روی آن ببرید، برای رفتن به آن کلیک کنید و برای یافتن دوباره نشانکش بگذارید.",
       composerPosition: "جای کادر نوشتن",
       composerPositionDescription: "جای کادر نوشتن هنگام شروع گفتگوی تازه، از بالای صفحه تا پایین آن.",
+      temporaryByDefault: "شروع گفتگوهای جدید به‌صورت موقت",
+      temporaryByDefaultDescription: "گفتگوهای جدید تا وقتی ذخیره‌شان نکنید در سابقه نمی‌آیند.",
+      temporaryByDefaultHint:
+        "برای «گفتگوی جدید» و هنگام باز شدن Unsloth اعمال می‌شود. گفتگوهای داخل پروژه یا بخش نوار کناری و گفتگو با شخصیت‌ها همچنان ذخیره می‌شوند. برای یک گفتگو، آن را با دکمهٔ گفتگوی موقت در بالا خاموش کنید.",
       projectAttachments: "اشتراک فایل‌ها در سراسر پروژه",
       projectAttachmentsDescription:
         "پیوست‌های جدید گفتگو در دسترس همهٔ گفتگوهای پروژه قرار گیرند.",
@@ -4743,6 +4754,10 @@ export const fa = {
       accessFullHint: "می‌تواند از کل API ‏Unsloth استفاده کند، از جمله بارگذاری، دانلود و حذف مدل‌ها",
       accessInferenceHint: "می‌تواند با مدل‌های بارگذاری‌شده گفتگو کند و آن‌ها را فهرست کند، اما نمی‌تواند مدل‌ها را بارگذاری، تخلیه یا دانلود کند یا تنظیمات را تغییر دهد",
       accessInferenceBadge: "استنتاج",
+      accessSwitchAllow: "اجازهٔ تعویض مدل",
+      accessSwitchHint: "وقتی «تعویض مدل بر اساس درخواست» روشن است، می‌تواند مدل دانلودشدهٔ دیگری را هم که درخواست نام می‌برد بارگذاری کند",
+      accessSwitchStop: "توقف تعویض مدل",
+      accessSwitchBadge: "استنتاج + تعویض",
       accessError: "تغییر دسترسی این کلید ممکن نشد",
       createTokenHint: "ایجاد توکنی با نام «{name}»",
       defaultTokenName: "توکن جدید {n}",
