@@ -5,10 +5,13 @@
 
 import contextlib
 import dataclasses
+import gc as gc_module
 import json
+import sys
 import threading
 import types
 import time
+import weakref
 
 import pytest
 
@@ -229,6 +232,8 @@ def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_pa
         # picked before the load: the stored file, no bake on the full model
         backend.load_pipeline(str(picks), loras = [("style", 1.0)], **load)
         assert backend.status()["transformer_quant"] is None
+        # an API request without ``loras`` renders with the load's
+        assert backend.status()["load_lora_specs"] == [{"id": "style", "weight": 1.0}]
         assert np.array_equal(picture(loras = [("style", 1.0)])[0], with_lora)
 
         monkeypatch.setenv(gi8.GGUF_INT8_ENV, "0")
@@ -404,6 +409,75 @@ def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
     held.clear()
     waiting.join(10)
     assert not waiting.is_alive() and len(built) == 2
+
+
+def _stand_in_for_the_checks(monkeypatch):
+    from core.inference import diffusion_cuda_graph
+    from core.inference import diffusion_native_w8a8_cuda as native
+
+    monkeypatch.setattr(gi8, "_CHECKED", set())
+    monkeypatch.setattr(gi8, "IDLE_CHECK_S", 0.3)
+    monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
+    monkeypatch.setattr(w8, "_multiply_refusal", lambda index: None)
+    monkeypatch.setattr(native, "_prebuild", lambda *a: None)
+    monkeypatch.setattr(native, "eager_route_ready", lambda i: True)
+    monkeypatch.setattr(native, "first_checks", lambda *a: True)
+    monkeypatch.setattr(rotq, "start_builds", lambda *a: None)
+    monkeypatch.setattr(rotq, "prepare", lambda *a: ())
+    monkeypatch.setattr(
+        diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(True)
+    )
+
+
+def _waiting_pipe():
+    pipe, linear = torch.nn.Identity(), torch.nn.Linear(4, 4)
+    pipe.__dict__[gi8._HELD_ATTR] = [(linear, 1)]
+    return pipe, linear
+
+
+def test_a_model_unloaded_while_the_kernels_compile_frees_its_weights_at_once(monkeypatch):
+    from core.inference import diffusion_native_w8a8_cuda as native
+
+    _stand_in_for_the_checks(monkeypatch)
+    compiling, go_on = threading.Event(), threading.Event()
+    monkeypatch.setattr(native, "_prebuild", lambda *a: compiling.set() or go_on.wait(10))
+    pipe, linear = _waiting_pipe()
+    weights = weakref.ref(linear)
+    thread = gi8.check_on_idle(
+        pipe, None, threading.Lock(), renders = lambda: 1, engaged = lambda: None
+    )
+    try:
+        assert compiling.wait(10)
+        del pipe, linear
+        gc_module.collect()
+        assert weights() is None
+    finally:
+        go_on.set()
+    thread.join(10)
+    assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("work", ["chat", "training"])
+def test_a_chat_or_training_that_outlives_its_request_holds_the_check_back(monkeypatch, work):
+    from core.rag import conversation_archive as archive
+
+    _stand_in_for_the_checks(monkeypatch)
+    running = [True]
+    if work == "chat":
+        monkeypatch.setattr(archive, "inference_holders", lambda: int(running[0]))
+    else:
+        service = types.SimpleNamespace(is_training_active = lambda: running[0])
+        module = types.SimpleNamespace(_training_backend = service)
+        monkeypatch.setitem(sys.modules, "core.training.training", module)
+    pipe, linear = _waiting_pipe()
+    thread = gi8.check_on_idle(
+        pipe, None, threading.Lock(), renders = lambda: 1, engaged = lambda: None
+    )
+    thread.join(1.5)
+    assert thread.is_alive() and not getattr(linear, w8._MARK, 0)
+    running[0] = False
+    thread.join(10)
+    assert not thread.is_alive() and getattr(linear, w8._MARK) == 1
 
 
 def test_a_speed_layer_that_starts_later_gets_its_check_too(tmp_path, monkeypatch):

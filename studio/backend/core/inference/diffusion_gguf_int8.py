@@ -7,6 +7,7 @@ on disk. The packed weights stay the only stored copy."""
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 import weakref
@@ -154,6 +155,21 @@ IDLE_CHECK_S = 3.0
 IDLE_BUILD_THREADS = 2
 
 
+def _training() -> bool:
+    """A training run goes on after its request. Never constructs a service; an unreadable one counts as busy."""
+    try:
+        for module, attr, probe in (
+            ("core.training.training", "_training_backend", "is_training_active"),
+            ("core.training.diffusion_training_service", "_service", "is_active"),
+        ):
+            service = getattr(sys.modules.get(module), attr, None)
+            if service is not None and getattr(service, probe)():
+                return True
+    except Exception:  # noqa: BLE001
+        return True
+    return False
+
+
 def check_on_idle(
     pipe: Any,
     target: Any,
@@ -164,17 +180,20 @@ def check_on_idle(
     logger: Any = None,
 ) -> Any:
     """Runs the kernel checks on a thread once idle: builds run without the render lock, the checks hold it."""
+    from core.rag.conversation_archive import inference_holders
+
     from .diffusion_vae_fold_race import _last_request, _lower_thread_priority, studio_busy
 
     held = weakref.ref(pipe)
     del pipe
-    stopped = lambda: held() is None or studio_busy()  # noqa: E731
+    # a chat run goes on after its request ended
+    stopped = lambda: held() is None or inference_holders() > 0 or studio_busy()  # noqa: E731
 
     def idle() -> bool:
         quiet = time.monotonic()
         while held() is not None:
             time.sleep(0.25)
-            if studio_busy() or renders() < 1:
+            if stopped() or renders() < 1 or _training():
                 quiet = time.monotonic()
             elif time.monotonic() - max(quiet, _last_request()) >= IDLE_CHECK_S:
                 return True
@@ -215,10 +234,14 @@ def _check(
     from .diffusion_triton_build import CheckStopped, KernelsFirst, stop_point
 
     start, index, longest = time.perf_counter(), w8a8._card_index(target), [0.0]
-    marks = getattr(held(), "__dict__", {}).get(_HELD_ATTR) or []
-    if not marks:
+
+    def marks() -> list:
+        # read again at each use: a local list would keep an unloaded model on the card while the kernels compile
+        return getattr(held(), "__dict__", {}).get(_HELD_ATTR) or []
+
+    count = len(marks())
+    if not count:
         return True
-    linears = [module for module, _mark in marks]
 
     def locked(step: Callable[[], Any]) -> Any:
         while True:
@@ -244,24 +267,26 @@ def _check(
     def convert_and_engage() -> Optional[str]:
         why = w8a8._multiply_refusal(index)
         if why is None:
-            gguf_rotq.prepare(linears, index)
+            gguf_rotq.prepare([module for module, _mark in marks()], index)
         _note_checked(index)
         stop_point()  # a request that came meanwhile renders all its pictures on the model as found
         pipe = held()
         if pipe is not None:
-            pipe.__dict__.pop(_HELD_ATTR, None)
+            waiting = pipe.__dict__.pop(_HELD_ATTR, None) or ()
             if why is None:
-                for module, mark in marks:
+                for module, mark in waiting:
                     setattr(module, w8a8._MARK, mark)
                 engaged()
         return why
 
     try:
         cuda_rotq._prebuild(index, stopped, IDLE_BUILD_THREADS)
-        builds = gguf_rotq.start_builds(linears, index, stopped, IDLE_BUILD_THREADS)
+        builds = gguf_rotq.start_builds(
+            [module for module, _mark in marks()], index, stopped, IDLE_BUILD_THREADS
+        )
         if builds is not None:
             builds.shutdown(wait = True)
-        if stopped() or not cuda_rotq.first_checks(index, stopped):
+        if stopped() or not cuda_rotq.first_checks(index, lambda: stopped() or lock.locked()):
             raise CheckStopped
         if not locked(lambda: cuda_rotq.eager_route_ready(index)):
             cuda_rotq.build_eager_tile(index, stopped, IDLE_BUILD_THREADS)
@@ -278,6 +303,6 @@ def _check(
             "diffusion.gguf_w8a8: INT8 multiply checked on idle time in %.1f s (longest step %.2f s)%s",
             spent[0] + time.perf_counter() - start,
             longest[0],
-            f": {why}" if why else f", {len(marks)} GGUF linears multiply in INT8 from here on",
+            f": {why}" if why else f", {count} GGUF linears multiply in INT8 from here on",
         )
     return True

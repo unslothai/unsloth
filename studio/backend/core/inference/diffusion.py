@@ -12828,6 +12828,7 @@ class DiffusionBackend:
                         if _has_active_lora(loras):
                             raise ValueError(_WHOLE_PIPELINE_GGUF_LORA_MSG)
                         transformer_quant = "off"
+                requested_loras = loras
                 lora_on_stored_gguf = (
                     kind == "gguf"
                     and transformer_quant_auto
@@ -16709,7 +16710,7 @@ class DiffusionBackend:
                         ),
                         te_releaser = te_releaser,
                     )
-                    _record_load_lora_specs(pipe, loras)
+                    _record_load_lora_specs(pipe, requested_loras)
                     note_int8_placement(pipe, effective_policy, logger)
                     with self._load_cancel_lock:
                         self._raise_if_load_cancelled(_load_token)
