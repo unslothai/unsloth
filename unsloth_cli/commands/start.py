@@ -755,7 +755,8 @@ _OPENCODE_READ_ONLY_AGENTS = {
         "*/opencode/plans/*.md": "allow",
         "~/.opencode/plan/*": "allow",
     },
-    "explore": "deny",
+    # "**" marks the rule as ours, the "*" after it hides the edit tools.
+    "explore": {"**": "deny", "*": "deny"},
 }
 
 
@@ -7393,21 +7394,54 @@ def _opencode_project_configs(v2: bool) -> list[dict]:
     return configs
 
 
-def _opencode_has_rule(configs: list[dict], tool: str, v2: bool) -> bool:
-    patterns = []
+def _opencode_agent_files(root: Path, name: str) -> list[dict]:
+    import yaml
+
+    entries = []
+    for directory in ("agent", "agents", "mode", "modes"):
+        try:
+            text = (root / directory / f"{name}.md").read_text(encoding = "utf-8-sig")
+            head = re.match(r"---\s*\n(.*?)\n---", text, re.DOTALL)
+            # OpenCode also accepts unquoted colons in a value.
+            entry = yaml.safe_load(
+                re.sub(r"(?m)^(\w+):[ \t]+([^\s\"'\[{|>].*:.*)$", r"\1: |-\n  \2", head[1])
+                if head
+                else ""
+            )
+        except (OSError, ValueError, yaml.YAMLError):
+            continue
+        if isinstance(entry, dict):
+            entries.append(entry)
+    return entries
+
+
+def _opencode_rules(configs: list[dict], tool: str, v2: bool) -> list[tuple[str, str]]:
+    named = []
     for config in configs:
         tools, permission, rules = map(config.get, ("tools", "permission", "permissions"))
         if isinstance(tools, dict):
-            patterns += ["edit" if name in ("write", "patch") else name for name in tools]
+            named += [
+                ("edit" if name in ("write", "patch") else name, "allow" if enabled else "deny")
+                for name, enabled in tools.items()
+            ]
         if isinstance(permission, str):
-            patterns.append("*")
+            named.append(("*", permission))
         elif isinstance(permission, dict):
-            patterns += [name for name, rule in permission.items() if rule]
+            named += permission.items()
         if v2 and isinstance(rules, list):
-            patterns += [str(rule.get("action")) for rule in rules if isinstance(rule, dict)]
+            named += [
+                (str(rule.get("action")), {str(rule.get("resource")): rule.get("effect")})
+                for rule in rules
+                if isinstance(rule, dict)
+            ]
     if v2:
-        tool, *patterns = (_OPENCODE_V2_ACTIONS.get(name, name) for name in (tool, *patterns))
-    return any(fnmatch.fnmatchcase(tool, pattern) for pattern in patterns)
+        tool = _OPENCODE_V2_ACTIONS.get(tool, tool)
+        named = [(_OPENCODE_V2_ACTIONS.get(name, name), rule) for name, rule in named]
+    found = []
+    for name, rule in named:
+        if rule and fnmatch.fnmatchcase(tool, name):
+            found += rule.items() if isinstance(rule, dict) else [("*", rule)]
+    return found
 
 
 def _set_opencode_asks(config: dict, ask: bool, v2: bool) -> None:
@@ -7424,47 +7458,64 @@ def _set_opencode_asks(config: dict, ask: bool, v2: bool) -> None:
     ruled = user if v2 else [*user, *({"tools": c.get("tools")} for c in project)]
     asks_edit = False
     for tool in ("edit", "bash", "webfetch", "external_directory", "task"):
-        ours = permission.pop(f"{tool}*", None) is not None
+        stale = set()
         if permission.get(tool) in ("allow", "ask", {"*": "allow"}, {"*": "ask"}):
-            del permission[tool]
-            ours = True
+            stale.add(tool)
+        if tool not in ("external_directory", "task") and permission.get(f"{tool}*") == "ask":
+            stale.add(f"{tool}*")
+        others = {name: rule for name, rule in permission.items() if name not in stale}
         # V1 already asks for external_directory.
-        if not ask or tool == "task" or (tool == "external_directory" and not v2):
-            continue
-        if _opencode_has_rule(ruled, tool, v2) or (
-            not ours and _opencode_has_rule([{"permission": permission}], tool, v2)
+        wanted = ask and tool != "task" and (tool != "external_directory" or v2)
+        if (
+            not wanted
+            or _opencode_rules(ruled, tool, v2)
+            or (not stale and _opencode_rules([{"permission": others}], tool, v2))
         ):
+            permission = others
             continue
         # V1 merges configs by key: a plain "bash" here would move the project's own "bash" ahead of its "*".
-        permission[tool if v2 else f"{tool}*"] = "ask"
+        key = tool if v2 or f"{tool}*" in others else f"{tool}*"
+        # The last match wins, so the ask stays where it was.
+        permission = {
+            key if name in stale else name: "ask" if name in stale else rule
+            for name, rule in permission.items()
+        }
+        permission.setdefault(key, "ask")
         asks_edit = asks_edit or tool == "edit"
-    if not permission:
+    if permission:
+        config["permission"] = permission
+    else:
         del config["permission"]
 
     agents = _subdict(config, "agent")
-    for name, rule in _OPENCODE_READ_ONLY_AGENTS.items():
-        if agents.get(name) in ({"permission": {"edit": rule}}, {"permission": {"edit*": rule}}):
-            del agents[name]
-        entries = [
-            c[key].get(name)
-            for c in user
-            for key in ("agent", "agents", "mode")
-            if isinstance(c.get(key), dict)
-        ]
+    for name, base in _OPENCODE_READ_ONLY_AGENTS.items():
+        entry = agents.get(name, {})
+        if not isinstance(entry, dict):
+            continue
+        rules = entry.get("permission")
+        for key in ("edit", "edit*"):
+            if isinstance(rules, dict) and list(rules.get(key) or ())[: len(base)] == list(base):
+                del rules[key]
+                if not rules:
+                    del entry["permission"]
+                if not entry:
+                    del agents[name]
         # V2 reads the user's agent files before this config, V1 after it.
-        files = (
-            [root / d / f"{name}.md" for d in ("agent", "agents", "mode", "modes")] if v2 else []
-        )
-        configured = (
-            name in agents
-            or any(file.exists() for file in files)
-            or any(
-                isinstance(entry, dict) and entry.keys() & {"tools", "permission", "permissions"}
-                for entry in entries
-            )
-        )
-        if asks_edit and not configured and not _opencode_has_rule(project, "edit", v2):
-            agents[name] = {"permission": {"edit" if v2 else "edit*": rule}}
+        entries = _opencode_agent_files(root, name) if v2 else []
+        for c in user:
+            entries += [_subdict(dict(c), key).get(name) for key in ("agent", "agents", "mode")]
+        entries = [e for e in entries if isinstance(e, dict)]
+        granular = _opencode_rules([*project, *entries], "edit", v2)
+        if (
+            not asks_edit
+            or _opencode_rules([entry], "edit", v2)
+            or any(not pattern.strip("*") for pattern, _ in granular)
+            # V2 would bring a disabled agent back.
+            or (v2 and any(e.get("disable") or e.get("disabled") for e in entries))
+        ):
+            continue
+        _subdict(entry, "permission")["edit" if v2 else "edit*"] = {**base, **dict(granular)}
+        agents[name] = entry
     if not agents:
         del config["agent"]
 

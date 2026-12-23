@@ -11521,7 +11521,7 @@ def test_no_yolo_opencode_asks_before_tools(fake_studio, tmp_path, monkeypatch, 
     assert config["permission"] == (OPENCODE_V2_ASKS if v2 else OPENCODE_ASKS)
     edit = "edit" if v2 else "edit*"
     assert config["agent"]["plan"]["permission"][edit]["*"] == "deny"
-    assert config["agent"]["explore"] == {"permission": {edit: "deny"}}
+    assert config["agent"]["explore"] == {"permission": {edit: {"**": "deny", "*": "deny"}}}
     assert written[0] == written[1]
 
 
@@ -11606,6 +11606,123 @@ def test_opencode_keeps_the_users_plan_agent(tmp_path, v2):
     plan["agent"]["plan"]["permission"] = {"edit": "allow"}
     (user / "opencode.json").write_text(json.dumps(plan))
     assert "plan" not in _opencode_plain_config(tmp_path / "s.json", v2)["agent"]
+
+
+@pytest.mark.parametrize("name", ["plan", "explore"])
+@pytest.mark.parametrize(
+    ("v2", "source", "entry", "allowed"),
+    [
+        *(
+            (v2, source, entry, allowed)
+            for v2 in (False, True)
+            for source, entry, allowed in (
+                ("user", {"permission": {"bash": "deny"}}, {}),
+                ("user", {"tools": {"bash": False}}, {}),
+                ("user", {"permission": {"edit": {"docs/*": "allow"}}}, {"docs/*": "allow"}),
+                ("session", {"permission": {"bash": "deny"}}, {}),
+                ("session", {"model": "a/b"}, {}),
+                ("project", {"edit": {"docs/*": "allow"}}, {"docs/*": "allow"}),
+            )
+        ),
+        (True, "native", [{"action": "shell", "resource": "*", "effect": "deny"}], {}),
+        (
+            True,
+            "native",
+            [{"action": "edit", "resource": "docs/*", "effect": "allow"}],
+            {"docs/*": "allow"},
+        ),
+        (True, "file", "description: Mine: careful", {}),
+        (True, "file", "description: Mine: careful\npermission:\n  bash: deny", {}),
+    ],
+)
+def test_opencode_read_only_agents_stay_read_only(
+    tmp_path, monkeypatch, name, v2, source, entry, allowed
+):
+    user, repo, path = tmp_path / "xdg" / "opencode", tmp_path / "repo", tmp_path / "s.json"
+    (user / "agent").mkdir(parents = True)
+    (repo / ".git").mkdir(parents = True)
+    monkeypatch.chdir(repo)
+    if source == "user":
+        (user / "opencode.json").write_text(json.dumps({"agent": {name: entry}}))
+    elif source == "native":
+        (user / "opencode.json").write_text(json.dumps({"agents": {name: {"permissions": entry}}}))
+    elif source == "file":
+        (user / "agent" / f"{name}.md").write_text(f"---\n{entry}\n---\nPlan.\n")
+    elif source == "project":
+        (repo / "opencode.json").write_text(json.dumps({"permission": entry}))
+    else:
+        path.write_text(json.dumps({"agent": {name: entry}}))
+    base = start._OPENCODE_READ_ONLY_AGENTS[name]
+    for _ in range(2):
+        written = _opencode_plain_config(path, v2)["agent"][name]
+        rule = written["permission"].pop("edit" if v2 else "edit*")
+        assert list(rule.items()) == [*base.items(), *allowed.items()]
+    if source == "session":
+        assert written == {"permission": {}, **entry}
+
+    (user / "opencode.json").write_text(json.dumps({"permission": {"edit": "allow"}}))
+    agents = _opencode_plain_config(path, v2).get("agent")
+    assert agents == ({name: entry} if source == "session" else None)
+
+
+@pytest.mark.parametrize("name", ["plan", "explore"])
+@pytest.mark.parametrize(
+    "rules", ["permission:\n  edit: allow", "tools:\n  write: true", "disable: true"]
+)
+def test_opencode_v2_keeps_the_users_agent_file(tmp_path, name, rules):
+    user = tmp_path / "xdg" / "opencode"
+    (user / "agent").mkdir(parents = True)
+    (user / "agent" / f"{name}.md").write_text(f"---\n{rules}\n---\nPlan.\n")
+    assert name not in _opencode_plain_config(tmp_path / "s.json", True)["agent"]
+
+
+@pytest.mark.parametrize("entry", [{"agent": {"disable": True}}, {"agents": {"disabled": True}}])
+def test_opencode_v2_keeps_a_disabled_plan_agent_disabled(tmp_path, entry):
+    user = tmp_path / "xdg" / "opencode"
+    user.mkdir(parents = True)
+    ((key, value),) = entry.items()
+    (user / "opencode.json").write_text(json.dumps({key: {"plan": value}}))
+    assert "plan" not in _opencode_plain_config(tmp_path / "s.json", True)["agent"]
+
+
+@pytest.mark.parametrize("yolo", [False, True])
+@pytest.mark.parametrize("v2", [False, True])
+@pytest.mark.parametrize(
+    "rules",
+    [
+        {"edit*": "deny"},
+        {"webfetch*": {"*": "ask", "https://evil.example/*": "deny"}},
+        {"edit*": "allow"},
+        {"task*": "ask", "external_directory*": "deny"},
+    ],
+)
+def test_opencode_keeps_wildcard_rules_it_did_not_write(tmp_path, rules, v2, yolo):
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"permission": rules}))
+    for _ in range(2):
+        start.write_opencode_config(
+            BASE, "sk-unsloth-abc", MODEL, path, yolo = yolo, native_auto = yolo, v2 = v2
+        )
+        permission = json.loads(path.read_text())["permission"]
+        assert {name: permission.get(name) for name in rules} == rules
+        assert not {name.rstrip("*") for name in rules} & permission.keys()
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ({"bash*": "deny"}, {"bash*": "deny"}),
+        ({"bash": "allow", "bash*": "deny"}, {"bash": "ask", "bash*": "deny"}),
+        ({"bash*": "ask", "ba*": "deny"}, {"bash*": "ask", "ba*": "deny"}),
+        ({"bash": "allow", "ba*": "deny"}, {"bash*": "ask", "ba*": "deny"}),
+    ],
+)
+def test_opencode_ask_stays_below_the_sessions_own_rules(tmp_path, before, after):
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"permission": before}))
+    for _ in range(2):
+        permission = _opencode_plain_config(path, False)["permission"]
+        assert [(k, v) for k, v in permission.items() if k.startswith("ba")] == [*after.items()]
 
 
 def test_no_yolo_opencode_flips_prior_yolo_allow_to_ask(fake_studio, tmp_path):
