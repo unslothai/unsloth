@@ -33,7 +33,6 @@ NAME = "model.layers.0.self_attn.q_proj.weight"
 
 @pytest.fixture(autouse = True)
 def packing_without_mslk(monkeypatch):
-    """MSLK needs CUDA; only writing the packed class matters here, not its layout."""
     from torchao.quantization.quantize_.workflows.int4 import int4_preshuffled_tensor as preshuffled
 
     def quantize(w, group_size, dtype):

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Plain int4 for fp8-int4 weights: transformers 5 saves safetensors only, which torchao cannot write preshuffled int4
-to. Quantized as QAT trained them; torchao's own plain quantizer skips the rowwise fp8 step."""
+"""Plain int4 as QAT trained it, for transformers 5 safetensors: torchao's plain quantizer skips the rowwise fp8 step."""
 
 import dataclasses
 import functools
@@ -109,7 +108,6 @@ def _plain_fp8_int4_problem():
 
 
 def warn_if_fp8_int4_is_not_savable():
-    """Warn before training, since the run itself works on an older torchao; only saving fails."""
     problem = None if _preshuffled_is_savable() else _plain_fp8_int4_problem()
     if problem is not None:
         warnings.warn(
