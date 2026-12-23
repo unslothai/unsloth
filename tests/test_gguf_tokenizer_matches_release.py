@@ -191,6 +191,16 @@ def test_an_unknown_pre_tokenizer_warns_once(tmp_path, monkeypatch, capsys, why)
     assert capsys.readouterr().out.count("WARNING: some-model: ") == 1
 
 
+def test_an_unknown_pre_tokenizer_keeps_the_nfc_flag_of_the_file(tmp_path, monkeypatch):
+    def download(repo, filename, **kwargs):
+        raise OSError("offline")
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", download)
+    tokenizer = _load(tmp_path, "brand-new", tokenizer__ggml__normalizer__nfc = True, **BASE)
+    ids = lambda text: tokenizer(text, add_special_tokens = False)["input_ids"]
+    assert ids("cafe\u0301") == ids("caf\u00e9")
+
+
 def test_the_rules_are_scoped(tmp_path):
     from transformers.integrations import gguf
     from transformers.integrations.gguf import gguf_tokenizer_mapping as mapping

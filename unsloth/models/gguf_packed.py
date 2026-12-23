@@ -3677,15 +3677,15 @@ def _apply_gguf_release_text_rules(backend, architecture, tokenizer_dict, tokeni
     pre = tokenizer_dict.get("pre_tokenizer_type")
     path = tokenizer_dict.get("_unsloth_gguf_path")
     metadata = _gguf_scalar_metadata(path)
+    if backend.normalizer is None and (
+        pre in EXTRA_GGUF_NFC or metadata.get("tokenizer.ggml.normalizer.nfc") is True
+    ):
+        backend.normalizer = normalizers.NFC()
     if not _knows_gguf_pre_tokenizer(pre, tokenizer_module):
         _use_original_text_rules(backend, pre, tokens, metadata, path)
         return
     if pre in GGUF_PRE_TOKENIZER_CORRECTIONS:
         backend.pre_tokenizer = _pre_tokenizer_from_json(GGUF_PRE_TOKENIZER_CORRECTIONS[pre])
-    if backend.normalizer is None and (
-        pre in EXTRA_GGUF_NFC or metadata.get("tokenizer.ggml.normalizer.nfc") is True
-    ):
-        backend.normalizer = normalizers.NFC()
 
 
 def _pre_tokenizer_from_json(steps):
