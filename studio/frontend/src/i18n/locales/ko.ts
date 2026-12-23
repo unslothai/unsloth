@@ -2414,6 +2414,11 @@ export const ko = {
         audioUploadFailed: "녹음을 전사하지 못했습니다.",
         audioUploadCancel: "전사 취소",
         audioUploadTranscribing: "오디오 전사 중…",
+        recordingTranscribe: "녹음 전사",
+        recordingDescription: "{file}을(를) Unsloth 서버에서 텍스트로 변환해 메시지에 첨부합니다. 긴 녹음은 몇 분 걸릴 수 있습니다. 전사본은 오디오 페이지에도 저장됩니다.",
+        recordingPercent: "전사 중 {percent}%",
+        recordingPercentLeft: "전사 중 {percent}%, 약 {minutes}분 남음",
+        recordingStopped: "채팅을 전환하여 전사가 중지되었습니다.",
         sectionTitle: "받아쓰기",
         micTargetLabel: "마이크 버튼",
         micTargetAsr: "ASR로 받아쓰기",
@@ -3878,9 +3883,11 @@ export const ko = {
         description:
           "로드한 모델을 Claude Desktop 앱에서 사용합니다. 연결하면 Claude가 다시 시작됩니다.",
         disconnect: "연결 해제",
+        open: "열기",
         quitBody:
           "전환하려면 종료해야 합니다. 보내지 않은 내용은 사라집니다.",
         quitTitle: "Claude Desktop이 열려 있습니다",
+        stateChanged: "연결 상태가 변경되었습니다. 다시 시도하세요.",
       },
       dryRun: {
         title: "실행하지 않고 미리 보기",
@@ -4037,6 +4044,10 @@ export const ko = {
       turnNavigationDescription: "긴 채팅의 왼쪽 가장자리에 내 메시지를 레일로 표시합니다. 마우스를 올리면 미리보기, 클릭하면 해당 턴으로 이동하고, 북마크로 다시 찾을 수 있습니다.",
       composerPosition: "입력창 위치",
       composerPositionDescription: "새 채팅을 시작할 때 입력창이 놓일 위치를 페이지 위쪽부터 아래쪽까지 조절합니다.",
+      temporaryByDefault: "새 채팅을 임시 채팅으로 시작",
+      temporaryByDefaultDescription: "저장하기 전까지 새 채팅이 기록에 남지 않습니다.",
+      temporaryByDefaultHint:
+        "새 채팅과 Unsloth를 열 때 적용됩니다. 프로젝트나 사이드바 섹션의 채팅, 캐릭터와의 채팅은 계속 저장됩니다. 한 채팅에서만 끄려면 상단의 임시 채팅 버튼을 사용하세요.",
       projectAttachments: "프로젝트 전체에서 파일 공유",
       projectAttachmentsDescription:
         "새 채팅 첨부 파일을 프로젝트의 모든 채팅에서 사용할 수 있게 합니다.",
@@ -4539,6 +4550,10 @@ export const ko = {
       accessFullHint: "모델 로드, 다운로드, 삭제를 포함해 Unsloth API 전체를 사용할 수 있습니다",
       accessInferenceHint: "로드된 모델과 채팅하고 목록을 볼 수 있지만, 모델을 로드, 언로드, 다운로드하거나 설정을 변경할 수 없습니다",
       accessInferenceBadge: "추론",
+      accessSwitchAllow: "모델 전환 허용",
+      accessSwitchHint: "“요청에 따라 모델 전환”이 켜져 있는 동안 요청에 지정된 다른 다운로드된 모델도 로드할 수 있습니다",
+      accessSwitchStop: "모델 전환 중지",
+      accessSwitchBadge: "추론 + 전환",
       accessError: "이 키의 액세스를 변경할 수 없습니다",
       createTokenHint: "\"{name}\" 토큰 만들기",
       defaultTokenName: "새 토큰 {n}",
