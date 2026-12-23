@@ -218,10 +218,8 @@ def eager_route_ready(ordinal: Optional[int] = None) -> bool:
 
 
 def eager_gemm_tile(index: int) -> tuple:
-    """(tile, tanh GELU allowed in its epilogue) of the fused-dequant GEMM an uncompiled caller may run on a card where
-    that kernel is exact but lost its latency check, else (None, False). That check (RTX 30: lost by 0.3 to 3.7% on 13
-    of 16 RTX 3060 loads) times cuBLAS without the fp32 epilogue, which a compiled consumer fuses and an eager one pays
-    as two more passes over an int32 product."""
+    """(tile, GELU allowed in its epilogue) for an eager caller where the fused GEMM is exact but lost its latency check (RTX 30),
+    else (None, False). That check times cuBLAS without the fp32 epilogue an eager caller pays: its loss does not carry over."""
     from . import diffusion_int8_gemm as g8
 
     if eager_disabled() or not all(load_switches()) or not eager_ready(index):
@@ -243,8 +241,7 @@ def eager_gemm_tile(index: int) -> tuple:
 
 
 def _eager_gemm_probe(index: int, tile: tuple) -> int:
-    """0: ``tile`` with the native epilogue differs from ``reference_gemm``; 1: equal bit for bit; 2: its GELU too
-    (``bf16_close``)."""
+    """0: ``tile`` with the native epilogue differs from ``reference_gemm``; 1: equal bit for bit; 2: its GELU too (``bf16_close``)."""
     import torch
 
     from . import diffusion_int8_gemm as g8

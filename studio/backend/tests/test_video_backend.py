@@ -15760,7 +15760,6 @@ def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
     from core.inference import diffusion_autoopt as autoopt
     from core.inference import diffusion_gguf_w8a8, video_ltx25
 
-    # the pin reads torch.compiler, which the fake torch lacks
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
     seen: list = []
 
@@ -15798,5 +15797,5 @@ def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
     )
     assert status["loaded"] is True
     assert seen == ([("ltx-2.5", None)] if offered else [])
-    assert early == ([None] if prebuilt else [])  # its check kernels build beside the file reads
+    assert early == ([None] if prebuilt else [])
     assert ("gguf_int8_matmul" in status["speed_optims"]) is offered
