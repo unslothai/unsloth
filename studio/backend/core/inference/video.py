@@ -160,6 +160,9 @@ from .diffusion_multigpu import (
     with_load_selection,
 )
 from .diffusion_memory import (
+    CARD_OOM_REASON,
+    card_oom_offload_plan,
+    card_oom_retry_enabled,
     plan_memory_mode,
     DeviceMemory,
     commit_load_budget_fraction,
@@ -1275,8 +1278,23 @@ def _memory_mode_resolved(memory_mode: Any, plan: Any, offload_policy: str) -> t
     return (
         memory_mode,
         plan_memory_mode(plan),
-        f"planned '{plan.offload_policy}' offload ({_video_plan_label(plan)}) from the family size table",
+        CARD_OOM_REASON
+        if CARD_OOM_REASON in (getattr(plan, "reasons", None) or ())
+        else f"planned '{plan.offload_policy}' offload ({_video_plan_label(plan)}) from the family size table",
     )
+
+
+def _fast_uses_full_size_after_card_oom(fam: Any, memory_mode: Any, source: str) -> bool:
+    """``fast`` asked for no offloading: the full-size denoiser when it is on disk, else an error."""
+    from .diffusion_batched import card_memory_load_error
+    from .diffusion_te_prequant import _dense_component_cached
+    from .video_denoiser_prequant import denoiser_components
+
+    if not card_oom_retry_enabled() or normalize_memory_mode(memory_mode) != MEMORY_MODE_FAST:
+        return False
+    if all(_dense_component_cached(source, component) for component in denoiser_components(fam)):
+        return True
+    raise card_memory_load_error(fam, "denoiser")
 
 
 def _ltx23_prequant_serves(
@@ -3303,6 +3321,7 @@ _FETCH_BASE = "base"
 _FETCH_TE_PREQUANT = "te_prequant"
 _FETCH_DENOISER_PREQUANT = "denoiser_prequant"
 _FETCH_H3_TE_QUANT = "h3_te_quant"
+_FETCH_H3_VAE = "h3_vae"
 
 
 def _physical_card_name(ordinal: Optional[int]) -> "tuple[Optional[str], Optional[int]]":
@@ -9665,6 +9684,9 @@ class VideoBackend:
                 kwargs.get("hf_token"),
                 local_files_only = local_files_only,
             )
+            from .video_minimax_h3_vae_hosted import h3_hosted_vae_path, h3_hosted_vae_source
+
+            h3_vae = h3_hosted_vae_source(fam, kind, base, local_files_only = local_files_only)
             # Resolved once so the progress plan and the fetch name the same files.
             denoiser_sources = (
                 self._denoiser_prequant_source_list(
@@ -9690,6 +9712,7 @@ class VideoBackend:
                 skip_transformer_components = skip_transformer_components,
                 h3_task = kwargs.get("h3_task"),
                 h3_te_scheme = h3_te_scheme,
+                h3_vae = h3_vae,
                 local_files_only = local_files_only,
                 ltx25_dev = ltx25_dev,
                 planned_files = (planned_files := {}),
@@ -9708,6 +9731,8 @@ class VideoBackend:
                         self._loading.asset_repos = self._loading.asset_repos + (
                             h3_te_quant_source(h3_te_scheme),
                         )
+                    if h3_vae:
+                        self._loading.asset_repos = self._loading.asset_repos + (h3_vae[0],)
                     # The same for a hosted pre-cast encoder (unsloth/Wan2.2-TI2V-5B-FP8 for every Wan base).
                     te_repos = tuple(
                         src.location
@@ -9890,6 +9915,21 @@ class VideoBackend:
                     on_fallback = _follow_denoiser_fallback,
                 )
 
+            # Only a listed or cached file may replace the released VAE shards in the base pull below.
+            wants_h3_vae = h3_vae is not None and (
+                any(role.startswith(f"{_FETCH_H3_VAE}:") for role in planned_files)
+                or h3_hosted_vae_path(h3_vae) is not None
+            )
+
+            def _fetch_hosted_vae(event: threading.Event) -> Optional[str]:
+                return self._fetch_h3_hosted_vae(
+                    h3_vae,
+                    kwargs.get("hf_token"),
+                    cancel_event = event,
+                    local_files_only = local_files_only,
+                )
+
+            h3_vae_path: Optional[str] = None
             # The hosted encoder and denoiser files are independent: download them side by side (each one Xet
             # transfer that does not fill the link alone); only the encoder result decides the base list below.
             overlap = _hosted_fetch_overlap_workers(
@@ -9902,18 +9942,26 @@ class VideoBackend:
             )
             if overlap > 1:
                 from .diffusion_download_pool import run_downloads
-                (te_skipped, h3_te_skipped), _ = run_downloads(
-                    [_fetch_encoders, _fetch_hosted_denoiser],
+
+                (te_skipped, h3_te_skipped), _, *vae_paths = run_downloads(
+                    [_fetch_encoders, _fetch_hosted_denoiser]
+                    + ([_fetch_hosted_vae] if wants_h3_vae else []),
                     cancel = cancel_event,
                     cancelled = lambda: RuntimeError(VIDEO_CANCELLED_MSG),
                     workers = overlap,
                 )
+                h3_vae_path = vae_paths[0] if vae_paths else None
                 logger.info(
                     "video.hosted_fetch: encoder and denoiser fetches ran side by side (%s=0 serializes)",
                     HOSTED_FETCH_OVERLAP_ENV,
                 )
             else:
                 te_skipped, h3_te_skipped = _fetch_encoders(cancel_event)
+                if wants_h3_vae:
+                    h3_vae_path = _fetch_hosted_vae(cancel_event)
+            if h3_vae_path:
+                kwargs["_h3_hosted_vae"] = h3_vae_path
+                h3_te_skipped = tuple(h3_te_skipped) + ("vae",)
             kwargs["_te_prequant_skipped"] = te_skipped
             kwargs["_te_prequant_failed"] = te_failed
 
@@ -9987,6 +10035,7 @@ class VideoBackend:
                     skip_transformer_components = skip_transformer_components,
                     h3_task = kwargs.get("h3_task"),
                     h3_te_scheme = h3_te_scheme,
+                    h3_vae = h3_vae,
                     local_files_only = local_files_only,
                     ltx25_dev = ltx25_dev,
                     planned_files = (replanned := {}),
@@ -11665,6 +11714,45 @@ class VideoBackend:
             return ()
         return ("text_encoder",)
 
+    @staticmethod
+    def _h3_vae_hub_files(source: Optional[tuple[str, str]], api: Any) -> list[tuple[str, int]]:
+        from .video_minimax_h3_vae_hosted import h3_hosted_vae_files
+        return h3_hosted_vae_files(source, hub_reachability.always_asked(api))
+
+    def _fetch_h3_hosted_vae(
+        self,
+        source: tuple[str, str],
+        hf_token: Optional[str],
+        *,
+        cancel_event: Optional[threading.Event] = None,
+        local_files_only: bool = False,
+    ) -> Optional[str]:
+        """Path of the hosted video VAE, on disk and checked; None keeps the released shards in the base pull."""
+        from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
+
+        from .video_minimax_h3_vae_hosted import check_h3_hosted_vae, h3_hosted_vae_path
+
+        cached = h3_hosted_vae_path(source)
+        if cached:
+            return cached
+        cancel = cancel_event if cancel_event is not None else self._cancel_event
+        try:
+            path = hf_hub_download_with_xet_fallback(
+                *source,
+                hf_token,
+                cancel_event = cancel,
+                cache_dir = hub_cache_dir(),
+                reuse_other_cache_root = True,
+                local_files_only = local_files_only,
+            )
+            check_h3_hosted_vae(path)
+        except Exception as exc:  # noqa: BLE001 -- no usable file just means the released VAE
+            if cancel.is_set():
+                raise
+            logger.warning("video.h3_hosted_vae: %s/%s not used: %s", *source, exc)
+            return None
+        return str(path)
+
     def _fetch_denoiser_prequant(
         self,
         sources: list[Any],
@@ -12133,6 +12221,7 @@ class VideoBackend:
         skip_transformer_components: tuple[str, ...] = (),
         h3_task: Optional[str] = None,
         h3_te_scheme: Optional[str] = None,
+        h3_vae: Optional[tuple[str, str]] = None,
         local_files_only: bool = False,
         ltx25_dev: bool = False,
         planned_files: Optional[dict[str, "_PlannedFetch"]] = None,
@@ -12158,6 +12247,8 @@ class VideoBackend:
                 skip_te_components = tuple(self._te_prequant_hub_files(te_sources or {}, picker))
                 if self._h3_te_quant_hub_files(h3_te_scheme, picker)[1]:
                     skip_te_components = skip_te_components + ("text_encoder",)
+                if self._h3_vae_hub_files(h3_vae, picker):
+                    skip_te_components = skip_te_components + ("vae",)
             planned: dict[str, _PlannedFetch] = {}
             if gguf_filename and not Path(repo_id).expanduser().exists():
                 listing = _video_listing_repo(repo_id)
@@ -12194,6 +12285,7 @@ class VideoBackend:
                 te_sources = te_sources,
                 skip_te_components = skip_te_components,
                 h3_te_scheme = h3_te_scheme,
+                h3_vae = h3_vae,
                 denoiser_sources = denoiser_sources,
             )
             total += sum(int(size or 0) for e in prequant.values() for _n, _k, size in e.files)
@@ -12230,6 +12322,7 @@ class VideoBackend:
         te_sources: Optional[dict[str, Any]] = None,
         skip_te_components: tuple[str, ...] = (),
         h3_te_scheme: Optional[str] = None,
+        h3_vae: Optional[tuple[str, str]] = None,
         denoiser_sources: Optional[Sequence[tuple[Any, Optional[str]]]] = None,
     ) -> dict[str, "_PlannedFetch"]:
         """Plan the pre-cast files ``_run_load`` fetches before the base, mirroring its candidate order. Best effort."""
@@ -12280,6 +12373,8 @@ class VideoBackend:
                 filename = h3_te_quant_filename(h3_te_scheme)
                 if filename:
                     _add(_FETCH_H3_TE_QUANT, h3_te_quant_source(h3_te_scheme), [filename])
+            if h3_vae and "vae" in skip_te_components:
+                _add(_FETCH_H3_VAE, h3_vae[0], [h3_vae[1]])
             for source, scheme in denoiser_sources or ():
                 if getattr(source, "kind", None) != "repo":
                     continue
@@ -12603,6 +12698,16 @@ class VideoBackend:
             )
             if h3_te_repo:
                 total += add(h3_te_repo, h3_te_files)
+            from .video_minimax_h3_vae_hosted import h3_hosted_vae_path, h3_hosted_vae_source
+
+            h3_vae = h3_hosted_vae_source(fam, kind, base)
+            h3_vae_files = self._h3_vae_hub_files(h3_vae, api)
+            if h3_vae_files:
+                total += add(h3_vae[0], h3_vae_files)
+                where = located[h3_vae[0]]
+                if where[h3_vae[1]][0] is None and h3_hosted_vae_path(h3_vae):
+                    # Read in place from an older snapshot.
+                    where[h3_vae[1]] = ("live", where[h3_vae[1]][1])
             if base and not Path(base).expanduser().exists():
                 listing = _video_listing_repo(base)
                 info = listings.info(listing)
@@ -12611,7 +12716,9 @@ class VideoBackend:
                     kind,
                     ltx23 = ltx23,
                     skip_te_components = (
-                        tuple(te_files) + (("text_encoder",) if h3_te_repo else ())
+                        tuple(te_files)
+                        + (("text_encoder",) if h3_te_repo else ())
+                        + (("vae",) if h3_vae_files else ())
                     ),
                     # Gated on the artifact RESOLVING, exactly like the two encoder skips above, not on the registry
                     # alone: the registry says a checkpoint should exist, dq_repo says one does. When the
@@ -13393,6 +13500,7 @@ class VideoBackend:
         _video_auto_denoiser_planned: Optional[str] = None,
         _video_native_hosted_planned: Optional[str] = None,
         _denoiser_prequant_skipped: tuple[str, ...] = (),
+        _h3_hosted_vae: Optional[str] = None,
         _te_bf16_auto: bool = False,
         # auto runs this load as an int8 one: the status says so
         _int8_auto: bool = False,
@@ -13661,6 +13769,7 @@ class VideoBackend:
                 _base_fetch_revision = _base_fetch_revision,
                 # Settled before the pull when the pull acted on it; None when it did not.
                 _h3_auto_denoiser_planned = _h3_auto_denoiser_planned,
+                _h3_hosted_vae = _h3_hosted_vae,
                 _nvfp4_install_outcome = _nvfp4_install_outcome,
                 transformer_cache = transformer_cache,
                 baked_loras = baked_loras,
@@ -14276,15 +14385,16 @@ class VideoBackend:
         # ── LTX-2.5: its Gemma 4 encoder loads in a sidecar worker, overlapping the DiT load below.
         ltx25_client = None
         ltx25_dev = False
-        if fam.name == "ltx-2.5":
-            from .video_families import ltx25_is_dev
+        ltx25_encoder_on_card = False
+
+        def _start_ltx25_encoder() -> None:
+            nonlocal ltx25_client, ltx25_encoder_on_card
             from .video_ltx25 import (
                 encoder_resident_for_plan,
                 ltx25_te_quant_scheme,
                 start_text_encoder,
             )
 
-            ltx25_dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
             # Stale workers go only while current; superseded loads must not stop newer ones.
             with self._lock:
                 if _load_token is not None and _load_token != self._load_token:
@@ -14302,6 +14412,8 @@ class VideoBackend:
                 worker_budget = (getattr(plan, "estimates", None) or {}).get(
                     "safe_device_budget_mib"
                 )
+            resident = encoder_resident_for_plan(plan)
+            ltx25_encoder_on_card = resident and worker_card is None
             ltx25_client = start_text_encoder(
                 repo = _base_local_dir or fetch_base,
                 # The plan's commit when the worker reads the hub id (a staged dir already is that commit).
@@ -14312,7 +14424,7 @@ class VideoBackend:
                 device = worker_device,
                 # The low-RAM route computes in float32; so does its encoder worker.
                 dtype = "float32" if lowram_target is not None else str(dtype).replace("torch.", ""),
-                resident = encoder_resident_for_plan(plan),
+                resident = resident,
                 budget_mib = worker_budget,
                 te_quant = ltx25_te_quant_scheme(text_encoder_quant),
                 base_repo = base,
@@ -14326,6 +14438,10 @@ class VideoBackend:
             if superseded:
                 _stop_ltx25_encoder(ltx25_client)
                 raise RuntimeError("Video load was cancelled or superseded.")
+
+        if fam.name == "ltx-2.5":
+            ltx25_dev = _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
+            _start_ltx25_encoder()
 
         # ── build the pipeline.
         from .ltx2_import_compat import ensure_ltx2_pipelines_importable, is_ltx2_pipeline_class
@@ -14416,28 +14532,74 @@ class VideoBackend:
             _nvfp4_install_wanted, denoiser_seed_scheme, device, local_files_only = local_files_only
         )
         denoiser_injected: dict[str, Any] = {}
+        card_oom_native_read = False
+        ltx25_encoder_moves = False
         ltx23_direct_loaded = False
         if denoiser_seed_scheme is not None:
+            from .diffusion_prequant import take_card_oom
             from .video_denoiser_prequant import denoiser_prequant_pipe_kwargs
 
-            denoiser_injected = denoiser_prequant_pipe_kwargs(
-                fam,
-                fetch_base,
-                scheme = denoiser_seed_scheme,
-                dtype = dtype,
-                device = device,
-                # a streamed seed is built on the host: on the card first it OOMs a 16 GiB budget
-                placement_device = (
-                    prequant_seed_device(plan, device, denoiser_seed_scheme)
-                    if seed_streamed is not None
-                    else None
-                ),
-                hf_token = hf_token,
-                target = target,
-                local_files_only = local_files_only,
-                cache_dir = hub_cache_dir(),
-                logger = logger,
-            )
+            def _seed_denoiser() -> dict[str, Any]:
+                return denoiser_prequant_pipe_kwargs(
+                    fam,
+                    fetch_base,
+                    scheme = denoiser_seed_scheme,
+                    dtype = dtype,
+                    device = device,
+                    # a streamed seed is built on the host: on the card first it OOMs a 16 GiB budget
+                    placement_device = (
+                        prequant_seed_device(plan, device, denoiser_seed_scheme)
+                        if seed_streamed is not None
+                        else None
+                    ),
+                    hf_token = hf_token,
+                    target = target,
+                    local_files_only = local_files_only,
+                    cache_dir = hub_cache_dir(),
+                    logger = logger,
+                )
+
+            take_card_oom()
+            denoiser_injected = _seed_denoiser()
+            if not denoiser_injected and take_card_oom() and seed_streamed is None:
+                # The card was fuller than planned: once more from the same file, offloaded.
+                self._raise_if_video_load_superseded(_load_token)
+                full_size = _fast_uses_full_size_after_card_oom(
+                    fam, memory_mode, _base_local_dir or fetch_base
+                )
+                if ltx25_encoder_on_card and card_oom_retry_enabled():
+                    # Started for the plan that did not fit: off the card now, back under the new plan below.
+                    _stop_ltx25_encoder(ltx25_client)
+                    ltx25_encoder_moves = True
+                clear_gpu_cache()
+                device_memory = settled_snapshot_device_memory(target)
+                offloaded = (
+                    None
+                    if full_size
+                    else card_oom_offload_plan(
+                        _plan_for_te_scale(
+                            settled_te_scale, log = False, denoiser_gb = denoiser_seed_gb
+                        )[0],
+                        target,
+                    )
+                )
+                seed_streamed = _video_torchao_seed_placement(
+                    fam, denoiser_seed_scheme, target, offloaded
+                )
+                if seed_streamed is not None:
+                    logger.warning("video.denoiser_prequant: %s", CARD_OOM_REASON)
+                    plan = seed_streamed
+                    denoiser_injected = _seed_denoiser()
+                elif (
+                    offloaded is not None
+                    and _video_native_hosted_planned is None
+                    and _offload_hosted_read_enabled()
+                ):
+                    # int8 does not stream as torchao weights: read the same file as offload-safe native Linears.
+                    _video_native_hosted_planned = _video_native_hosted_scheme(
+                        fam, denoiser_seed_scheme, target
+                    )
+                    card_oom_native_read = _video_native_hosted_planned is not None
             pipe_kwargs.update(denoiser_injected)
             if not denoiser_injected:
                 logger.warning(
@@ -14447,9 +14609,14 @@ class VideoBackend:
                 denoiser_seed_scheme = None
                 denoiser_seed_gb = None
                 plan, bf16_plan, quant_replanned = _plan_for_te_scale(settled_te_scale, log = False)
+                if card_oom_native_read:
+                    logger.warning("video.denoiser_prequant: %s", CARD_OOM_REASON)
+                    plan = card_oom_offload_plan(plan, target) or plan
                 raise_on_unified_memory_shortfall(
                     plan, family = getattr(fam, "name", None), logger = logger
                 )
+            if ltx25_encoder_moves:
+                _start_ltx25_encoder()
         # Offloaded: no hosted checkpoint matches the native build; replay this machine's own (all experts or none).
         native_cache_spec = (
             _video_native_cache_spec(
@@ -14533,6 +14700,10 @@ class VideoBackend:
             if not native_from_hosted:
                 # The dense shards run instead: their own build and cache entry, not the hosted file's.
                 _video_native_hosted_planned = None
+                if card_oom_native_read:
+                    plan = dataclasses.replace(
+                        plan, reasons = tuple(r for r in plan.reasons if r != CARD_OOM_REASON)
+                    )
                 dense_spec = _video_native_cache_spec(
                     fam,
                     target = target,
@@ -16479,6 +16650,7 @@ class VideoBackend:
         _base_fetch_repo: Optional[str] = None,
         _base_fetch_revision: Optional[str] = None,
         _h3_auto_denoiser_planned: Optional[str] = None,
+        _h3_hosted_vae: Optional[str] = None,
         _nvfp4_install_outcome: Optional[tuple[bool, str]] = None,
         local_files_only: bool = False,
         transformer_cache: Optional[str] = None,
@@ -16963,6 +17135,33 @@ class VideoBackend:
             for name, source in mirrored_sources.items()
             if _base_fetch_revision and source == fetch_base
         }
+        if _h3_hosted_vae:
+            # Seeded like the denoiser and the conditioner: load_components skips a component that is set.
+            from .diffusion_batched import raise_if_host_memory_error
+            from .diffusion_hosted_vae import _vae_config
+            from .video_minimax_h3_vae_hosted import load_h3_hosted_vae
+
+            try:
+                vae_config = _vae_config(
+                    _base_local_dir or fetch_base,
+                    hf_token = hf_token,
+                    local_files_only = local_files_only,
+                    cache_dir = hub_cache_dir(),
+                )
+                pipe.update_components(
+                    vae = load_h3_hosted_vae(_h3_hosted_vae, vae_config, dtype, logger = logger)
+                )
+            except Exception as exc:  # noqa: BLE001 -- the released shards are the fallback
+                raise_if_host_memory_error(exc, fam.label, "video VAE")
+                logger.warning(
+                    "video.h3_hosted_vae: %s; loading the released fp32 VAE instead", exc
+                )
+                if _base_local_dir and offline_sources.get("vae") == _base_local_dir:
+                    # That folder was staged without the shards.
+                    offline_sources["vae"] = fetch_base
+                    if _base_fetch_revision:
+                        component_revisions["vae"] = _base_fetch_revision
+            stop_check()
         # Strict: diffusers logs a failed component and registers None, which then fails at the first render.
         from .diffusion_component_fetch import load_components_strict
         from .video_minimax_h3_te import h3_read_layers_spec

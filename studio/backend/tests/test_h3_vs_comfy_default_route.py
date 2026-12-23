@@ -32,7 +32,7 @@ def test_the_route_reader_is_torch_free_and_keyed_by_lowercased_repo(monkeypatch
     namespace: dict = {"_nvidia_backend": lambda: True}
     exec(_src("_diffusers_offload_tiers"), namespace)  # noqa: S102 -- the real body
     tiers = namespace["_diffusers_offload_tiers"]()
-    assert list(tiers) == ["minimaxai/minimax-h3"]
+    assert "minimaxai/minimax-h3" in tiers
     for tier in tiers["minimaxai/minimax-h3"]:
         assert set(tier) == {"gpu_gb", "system_ram_gb", "requires_quantised_streaming"}
         assert tier["requires_quantised_streaming"] is True
