@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -77,6 +78,14 @@ def test_options_over_the_limit_are_refused_not_cut():
 def test_a_short_question_may_follow_a_line_of_context(gap):
     question = f"Staging is broken.{gap}Where should I deploy?\n"
     result = tools_mod._ask_user_result({"question": question, "options": ["Staging", "Nowhere"]})
+    assert result.startswith("Asked the user: Staging is broken. Where should I deploy?")
+
+
+def test_a_question_padded_with_blank_lines_is_checked_quickly():
+    question = "Staging is broken." + "\n" * 40_000 + "Where should I deploy?"
+    started = time.perf_counter()
+    result = tools_mod._ask_user_result({"question": question, "options": ["Staging", "Nowhere"]})
+    assert time.perf_counter() - started < 5
     assert result.startswith("Asked the user: Staging is broken. Where should I deploy?")
 
 
