@@ -5346,7 +5346,8 @@ def _video_hosted_denoiser_scheme(
 
         scheme = select_transformer_quant_scheme(
             target,
-            requested,
+            # The Studio page omits an automatic precision, and the selector reads None as dense.
+            TQ_AUTO if auto else requested,
             family = getattr(fam, "name", None),
             base_repo = base_repo,
             has_prequant = lambda candidate: (
