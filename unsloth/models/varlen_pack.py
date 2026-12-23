@@ -1,25 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Padding-free backbone forward for the preference and distillation trainers.
-
-DPO / ORPO / CPO / KTO / Distillation score padded ``[B, L]`` batches, and every pad token runs through
-every decoder layer. With ``UNSLOTH_VARLEN_PACKING`` on (default), a padded batch on an Unsloth fast
-decoder runs once as one ``[1, sum L]`` row with ``packed_seq_lengths`` (the SFT padding-free kernels), and
-the hidden states are gathered back to ``[B, L, H]``. Everything after the backbone is unchanged.
-
-The hooks live in ``dpo_prefix_share``: a DPO batch the shared-prefix forward declines runs packed instead.
-Real tokens get the same hidden states (sequences attend only to themselves; RoPE depends on relative
-positions only, so a left-padded row may restart at 0). Pad columns read their row's last real token, a
-finite value every loss masks. The first packed forward of each backbone is compared with the padded one
-(``UNSLOTH_DPO_PREFIX_SHARE_VERIFY``), and packing turns off for that backbone if they disagree.
-
-While CUDA graphs may turn on, the packed row is extended to a bucket length by one more document, as SFT's
-packed rows are. Where only padded rows can get graphs (T4, RTX 20), batches stay padded until the automatic
-mode has turned graphs off: short rows of a small model replay faster padded than they run packed.
-
-Env ``UNSLOTH_VARLEN_PACKING``: ``1`` (default) or ``0``.
-"""
+"""Padding-free backbone forward: padded [B, L] batches run as one packed row, gathered back to [B, L, H].
+Real tokens match the padded forward: attention is per sequence, and RoPE is relative, so positions restart per row."""
 
 from __future__ import annotations
 
@@ -54,14 +37,10 @@ def varlen_packing_on() -> bool:
 
 @dataclass
 class VarlenLayout:
-    """One ``[1, T]`` stream of the real tokens of ``rows`` padded rows, and the map back to ``[rows, L]``."""
-
-    flat_ids: torch.Tensor  # [1, T]
-    position_ids: torch.Tensor  # [1, T], restarting at 0 per row
+    flat_ids: torch.Tensor
+    position_ids: torch.Tensor
     lengths: torch.Tensor  # [rows] int32, one more entry when the row was extended to a bucket
-    gather: (
-        torch.Tensor
-    )  # [rows * L] flat index each padded (row, col) reads; pads read the row's last token
+    gather: torch.Tensor  # [rows * L] flat index per (row, col); pads read the nearest real token, which must stay finite
     rows: int
     L: int
     pad_fraction: float
@@ -74,9 +53,8 @@ def build_varlen_layout(
     max_row_length = None,
     bucket = None,
 ):
-    """VarlenLayout for ``input_ids [rows, L]`` whose mask is one contiguous run per row (left or right
-    padded), or None when the batch does not qualify. A batch without padding packs too, so that every batch
-    runs the same compiled blocks. ``bucket`` gives the length to extend the row to."""
+    """VarlenLayout for a batch whose mask is one contiguous run per row (left or right padded), else None.
+    Unpadded batches pack too, so every batch runs the same compiled blocks."""
     if not (isinstance(input_ids, torch.Tensor) and isinstance(attention_mask, torch.Tensor)):
         return None
     if input_ids.dim() != 2 or attention_mask.shape != input_ids.shape:
@@ -125,7 +103,6 @@ def build_varlen_layout(
 
 
 def gather_back(hidden, layout):
-    """``[1, T, H]`` packed hidden states to ``[rows, L, H]``; other values pass through."""
     if not isinstance(hidden, torch.Tensor) or hidden.dim() != 3 or hidden.shape[0] != 1:
         return hidden
     if hidden.shape[1] != layout.flat_ids.shape[1]:
@@ -146,8 +123,7 @@ def _fast_backbone(backbone) -> bool:
 
 
 def varlen_model_eligible(causal_lm, backbone, device) -> bool:
-    """Text-only Unsloth fast decoders on CUDA; cached per model. The distributed check stays with
-    the caller (it can change after load)."""
+    """Cached per model; the caller keeps the distributed check, which can change after load."""
     if not varlen_packing_on() or backbone is None or getattr(backbone, _UNSAFE, False):
         return False
     if device is None or device.type != "cuda":

@@ -21,8 +21,7 @@ forwards, ``COST_DECLINED_COUNT`` the ones the cost gate alone kept unshared.
 Active dropout (p > 0) or NEFTune keeps a training forward unshared: one shared prompt dropout mask
 for both rows changes the expected DPO gradient, and NEFTune noise scales with sequence length.
 
-A batch the shared forward declines (or a GPU / model it cannot run on) runs padding-free instead when
-``varlen_pack`` allows it (``UNSLOTH_VARLEN_PACKING``); KTO and Distillation use only that part.
+Declined batches run padding-free instead where ``varlen_pack`` allows; KTO and Distillation use only that.
 """
 
 from __future__ import annotations
@@ -380,8 +379,7 @@ def _backbone_of(causal_lm):
 
 
 def _decoder_device(causal_lm):
-    """The card the decoder runs on. The first parameter is the input embedding, which `offload_embedding` and
-    `offload_layers = "auto"` keep in host RAM."""
+    """The GPU the decoder runs on; skip CPU parameters, since offloaded input embeddings sit in host RAM."""
     first = None
     for parameter in causal_lm.parameters():
         if parameter.device.type not in ("cpu", "meta"):
@@ -547,8 +545,7 @@ class _HookState:
         self.count_padding = count_padding
         self.pair_share = pair_share
         self.varlen = varlen
-        # Decided once per loss: automatic CUDA graphs may switch off between the policy and the reference
-        # forward, and a padded and a packed forward of the same rows round differently.
+        # Decided per loss: graphs may switch off between policy and reference; padded vs packed rounds differently.
         self.bucket = _packed_bucket() if varlen else None
         self.pending = []
 
@@ -598,8 +595,7 @@ def _pre_hook(module, args, kwargs):
     if _neftune_active(state.causal_lm):
         DECLINED_COUNT += 1
         return None
-    # Distillation hands the decoder logits_to_keep; Unsloth's fast decoder ignores it (only the packed path
-    # runs there), so it keeps the padding-free forward but not the shared one.
+    # The fast decoder ignores logits_to_keep (Distillation passes it): pack, but never share.
     head_slice = any(kwargs.get(name) for name in _VARLEN_IGNORED_KWARGS)
     if _unknown_kwarg_set({k: v for k, v in kwargs.items() if k not in _VARLEN_IGNORED_KWARGS}):
         DECLINED_COUNT += 1
@@ -674,7 +670,6 @@ def _pre_hook(module, args, kwargs):
 
 
 def _packed_bucket():
-    """The length rule of packed rows for one loss, or None to keep its batches padded."""
     try:
         from . import _block_compile
         return (
@@ -686,7 +681,6 @@ def _packed_bucket():
 
 
 def _varlen_pre(module, state, kwargs):
-    """The padding-free forward for a batch the shared forward did not take, or None (padded)."""
     if state.bucket is None or getattr(module, _varlen_pack._UNSAFE, False):
         return None
     try:
@@ -812,7 +806,6 @@ def _uncompiled():
 
 @contextlib.contextmanager
 def _dropout_off(model):
-    """Yields whether any dropout was active."""
     dropout_type = torch.nn.modules.dropout._DropoutNd
     active = [m for m in model.modules() if isinstance(m, dropout_type) and m.training and m.p > 0]
     try:
@@ -832,8 +825,6 @@ def _varlen_post(module, state, output, layout, original_kwargs):
         )
     full = _varlen_pack.gather_back(hidden, layout)
     if _verify_on() and not getattr(module, _varlen_pack._VERIFIED, False):
-        # First packed forward of this backbone: the padded forward must agree on every real token. It runs
-        # uncompiled, as no later batch needs the padded graphs.
         setattr(module, _STATE, None)
         try:
             with torch.no_grad(), _uncompiled(), _dropout_off(state.causal_lm) as had_dropout:
@@ -1012,8 +1003,7 @@ def wrap_preference_trainer(trainer_cls):
     return wrapped
 
 
-# KTO rows are not pairs; TRL 1.x scores through _compute_loss / compute_ref_log_probs / _compute_kl_logps,
-# TRL < 1.0 through forward / _compute_kl_logps / compute_reference_log_probs.
+# TRL 1.x and TRL < 1.0 score KTO through different methods; both names are listed.
 _KTO_METHODS = (
     "compute_loss",
     "prediction_step",
@@ -1023,7 +1013,6 @@ _KTO_METHODS = (
 
 
 def wrap_varlen_trainer(trainer_cls, names = _KTO_METHODS):
-    """Scope the padding-free forward (no shared prefix) to ``trainer_cls``'s ``names``; returns the wrapped names."""
     wrapped = []
     for name in names:
         function = None
@@ -1044,7 +1033,6 @@ def wrap_varlen_trainer(trainer_cls, names = _KTO_METHODS):
 
 @contextlib.contextmanager
 def varlen_scope(trainer, *models):
-    """The padding-free forward for ``models`` (and the trainer's own) inside this block."""
     with preference_prefix_share(trainer, *models, pair_share = False):
         yield
 

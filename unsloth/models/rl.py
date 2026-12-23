@@ -1188,7 +1188,6 @@ def _wrap_distillation_padding_mask(trainer_cls):
         for module, _ in states:
             module._unsloth_keep_padding_mask = True
         try:
-            # Student and teacher batches run padding-free on Unsloth fast decoders (varlen_pack.py).
             try:
                 from .dpo_prefix_share import varlen_scope
             except Exception:
@@ -5084,7 +5083,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 f"Unsloth: Could not add the shared-prefix forward to {RLTrainer_name}: {e}"
             )
     if trainer_file == "kto_trainer":
-        # KTO's completion and KL batches run padding-free on Unsloth fast decoders (varlen_pack.py).
         try:
             from .dpo_prefix_share import wrap_varlen_trainer
             wrap_varlen_trainer(getattr(created_module, f"Unsloth{RLTrainer_name}"))

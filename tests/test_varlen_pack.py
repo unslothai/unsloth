@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Padding-free preference / distillation forward (varlen_pack.py through the dpo_prefix_share hooks).
-
-CPU, fp64: a small RoPE transformer run on padded rows and on the packed [1, T] stream (block-diagonal
-causal, positions restarting per row), hidden states gathered back to [rows, L]. Real-token hidden states,
-per-sequence logps and parameter grads must agree to 1e-10, for right- and left-padded rows; each injected
-fault (a moved row boundary, cross-row attention, wrong gather) must break that. Positions need not
-restart per row for RoPE (relative), but they do, matching the SFT packed path."""
+"""Padding-free preference / distillation forward matches the padded forward on real tokens (CPU, fp64)."""
 
 import importlib.util
 import math
@@ -75,7 +69,6 @@ def _rope(x, pos):
 
 
 def _stack(params, ids, pos, mask):
-    """ids [T], pos [T], mask [T, T] bool (q, kv) -> final hidden [T, D]."""
     h = params["emb"][ids]
     for i in range(LAYERS):
         T = h.shape[0]
@@ -91,7 +84,6 @@ def _stack(params, ids, pos, mask):
 
 
 def _padded_hidden(params, input_ids, attention_mask):
-    """The padded forward: positions are the column index (as Unsloth's padded path), pads masked out."""
     rows, L = input_ids.shape
     out = []
     for r in range(rows):
@@ -167,7 +159,6 @@ def test_packed_forward_matches_padded(name, lengths, L, left):
     torch.testing.assert_close(got[keep], want[keep], rtol = 1e-10, atol = 1e-12)
     assert torch.isfinite(got).all()
 
-    # Score a token only from a real previous position, as every preference / distillation mask does.
     score = torch.zeros_like(am)
     score[:, 1:] = am[:, 1:] * am[:, :-1]
     lp_want = _seq_logps(params, want, ids, score)
@@ -204,13 +195,12 @@ def test_declines():
     assert vp.build_varlen_layout(ids, am) is not None
     hole = am.clone()
     hole[0, 2] = 0
-    assert vp.build_varlen_layout(ids, hole) is None  # two runs in a row
+    assert vp.build_varlen_layout(ids, hole) is None
     empty = am.clone()
     empty[1] = 0
     assert vp.build_varlen_layout(ids, empty) is None
     assert vp.build_varlen_layout(ids[:1], am[:1]) is None
     full = torch.ones_like(am)
-    # Nothing to drop: packed all the same, or this batch would compile the padded blocks too.
     assert vp.build_varlen_layout(ids, full).flat_ids.shape[1] == ids.numel()
     assert vp.build_varlen_layout(ids.float(), am) is None
     assert vp.build_varlen_layout(ids, am, max_row_length = 4) is None
@@ -227,12 +217,7 @@ def test_pad_columns_read_the_rows_last_token():
     assert layout.gather.view(2, 6).tolist() == [[0, 0, 0, 0, 1, 2], [3, 3, 4, 5, 6, 7]]
 
 
-# ---- through the backbone hooks ----
-
-
 class _Backbone(torch.nn.Module):
-    """The toy transformer as a decoder module: honours packed_seq_lengths unless ``ignore_packing``."""
-
     def __init__(self, ignore_packing = False):
         super().__init__()
         self.params = _params()
@@ -293,7 +278,6 @@ def test_hooks_pack_verify_and_match(monkeypatch, left):
     with torch.no_grad():
         got = backbone(input_ids = ids, attention_mask = am)[0]
         got2 = backbone(input_ids = ids, attention_mask = am)[0]
-    # First call: packed + the padded verify forward; second: packed only.
     assert backbone.calls == ["packed", "padded", "packed"]
     assert vp.ENGAGED_COUNT == engaged + 2
     assert vp.LAST_VERIFY["max_rel"] < 1e-10
@@ -305,8 +289,6 @@ def test_hooks_pack_verify_and_match(monkeypatch, left):
 
 
 def test_backbone_that_ignores_packing_is_turned_off(monkeypatch):
-    # A backend that lets packed rows attend to each other fails the first-call check: the result is
-    # the padded forward, and later calls stay padded.
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "1")
     lm = _CausalLM(ignore_packing = True).eval()
     backbone, _ = _hook(lm)
@@ -355,7 +337,6 @@ def test_hooks_train_grads_match_padded(monkeypatch):
 
 
 def test_pair_declined_batch_runs_packed(monkeypatch):
-    # A DPO batch the shared-prefix forward declines (here: too little shared) falls back to packing.
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "0")
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "100000")
     lm = _CausalLM().eval()
@@ -459,8 +440,6 @@ def test_wrap_varlen_trainer_on_trl_kto():
 
 
 def test_distillation_logits_to_keep_packs_but_never_shares(monkeypatch):
-    # TRL's DistillationTrainer passes logits_to_keep to the decoder, which the fast decoder ignores: the
-    # batch still runs packed, and a pair-sharing state takes the packed path, not the shared one.
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "0")
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_MIN_SAVED", "0")
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_TOKR", "1.0")
@@ -495,7 +474,6 @@ def test_bucket_extends_the_row_by_one_document():
 def test_rows_stay_padded_only_while_padded_rows_alone_can_get_graphs(
     monkeypatch, graphs_possible, varlen, packs
 ):
-    # T4 / RTX 20: no flash varlen, so packed rows never replay CUDA graphs while padded ones may.
     from importlib import import_module
 
     bc = import_module("_varlen_test_pkg.models._block_compile")
@@ -517,8 +495,7 @@ def test_rows_stay_padded_only_while_padded_rows_alone_can_get_graphs(
 
 
 def test_policy_and_reference_take_the_same_path_when_graphs_switch_off_in_between(monkeypatch):
-    # Automatic CUDA graphs settle after a few passes, possibly between the two forwards of one loss. A padded
-    # policy against a packed reference is not the same rounding: the first DPO loss would miss log(2).
+    # Graphs may switch off between a loss's two forwards; padded vs packed rounding misses the first loss's log(2).
     from importlib import import_module
 
     bc = import_module("_varlen_test_pkg.models._block_compile")
@@ -534,7 +511,6 @@ def test_policy_and_reference_take_the_same_path_when_graphs_switch_off_in_betwe
         graphs_possible[0] = False
         backbone(input_ids = ids, attention_mask = am, use_cache = False)
     assert backbone.calls == ["padded", "padded"]
-    # The next loss sets its hooks anew and packs both.
     for handle in handles:
         handle.remove()
     _hook(lm)
