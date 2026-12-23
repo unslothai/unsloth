@@ -9783,6 +9783,13 @@ class DiffusionBackend:
                 self._loading.h3_image_te_source = on_te_source
                 self._loading.h3_image_listings = listings
 
+    def _outgoing_host_mib(self) -> int:
+        """Host MiB of every model this load replaces. The plan runs before the load unloads the chat or video one."""
+        from .gpu_residency import outgoing_host_mib
+
+        pipe = getattr(getattr(self, "_state", None), "pipe", None)
+        return pipeline_host_mib(pipe) + outgoing_host_mib()
+
     def _h3_image_planned_dit_scheme(
         self,
         fam: Any,
@@ -9800,11 +9807,7 @@ class DiffusionBackend:
                     transformer_quant,
                     target.device,
                     text_encoder_quant,
-                    reclaimable_host_gb = pipeline_host_mib(
-                        getattr(getattr(self, "_state", None), "pipe", None)
-                    )
-                    * 2**20
-                    / 1e9,
+                    reclaimable_host_gb = self._outgoing_host_mib() * 2**20 / 1e9,
                 )
             return scheme if scheme in QUANT_SCHEMES else None
         except Exception as exc:  # noqa: BLE001 -- unplannable: stage the bf16 shards, as before
@@ -10100,9 +10103,7 @@ class DiffusionBackend:
                 offloaded_rung: Optional[str] = None
                 memory = snapshot_device_memory(target)
                 # Like the VRAM override below: the outgoing pipeline's host weights are gone before this one pins.
-                reclaimable_host_mib = pipeline_host_mib(
-                    getattr(getattr(self, "_state", None), "pipe", None)
-                )
+                reclaimable_host_mib = self._outgoing_host_mib()
                 for rung in rungs:
                     if (
                         forced_offload
@@ -18128,11 +18129,7 @@ class DiffusionBackend:
                     transformer_quant,
                     target.device,
                     text_encoder_quant,
-                    reclaimable_host_gb = pipeline_host_mib(
-                        getattr(getattr(self, "_state", None), "pipe", None)
-                    )
-                    * 2**20
-                    / 1e9,
+                    reclaimable_host_gb = self._outgoing_host_mib() * 2**20 / 1e9,
                 )
         except Exception as exc:  # noqa: BLE001
             logger.debug(
