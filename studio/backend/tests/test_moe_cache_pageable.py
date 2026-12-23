@@ -438,6 +438,16 @@ def test_cuda_keeps_the_users_own_copy_setting(tmp_path, _cuda_cache_env, monkey
     } == {name: "1"}
 
 
+def test_an_architecture_that_holds_more_server_ram_gets_a_smaller_prompt_cache(
+    tmp_path, _cuda_cache_env, monkeypatch
+):
+    avail_mib, _full_mib = _room_for_half_the_cache(tmp_path, monkeypatch)
+    backend, _cmd, before = _planned(tmp_path, "before", avail_mib = avail_mib)
+    monkeypatch.setitem(lc._MOE_CACHE_COPY_SERVER_EXTRA_MIB, backend._architecture or "", 256)
+    _backend, _cmd, after = _planned(tmp_path, "after", avail_mib = avail_mib)
+    assert int(before) - int(after) == 256
+
+
 def test_cuda_keeps_room_for_one_saved_chat_or_skips_the_copy(monkeypatch):
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     floor = lc._MOE_CACHE_COPY_MIN_CACHE_RAM_MIB

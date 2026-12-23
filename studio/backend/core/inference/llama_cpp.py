@@ -12686,6 +12686,8 @@ _CUDA_REGISTER_HOST_ENV = "GGML_CUDA_REGISTER_HOST"
 _MOE_CACHE_HOST_LOOKUP_ARCHS = frozenset({"gemma4", "inkling2", "inkling2_loop"})
 # llama-server's host RAM, checkpoints included, beside experts, projector and prompt cache: measured 1.1-3.1 GB.
 _MOE_CACHE_COPY_SERVER_MIB = 3072
+# NemoChonk held 3.4 GiB there in 5 minutes of chats (RTX 5090, 146K context, two slots): 1 GiB more.
+_MOE_CACHE_COPY_SERVER_EXTRA_MIB = {"nemochonk": 1024}
 _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB = 512
 # "on" prices the rollback copies for a dense / hybrid in-file MTP head again.
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
@@ -16004,6 +16006,8 @@ def _drafter_alone_blocks_all_moe_cache(
 
 # Any other MoE gets the Qwen4 / gemma4 cache paths with the all_moe share gate; "off" restores main's.
 _MOE_CACHE_ALL_ENV = "UNSLOTH_MOE_CACHE_ALL"
+# A band load whose experts do not all fit in RAM takes the all-MoE plan; "off" launches it without a cache.
+_MOE_CACHE_ALL_FOLLOW_MAIN_RAM_ENV = "UNSLOTH_MOE_CACHE_ALL_FOLLOW_MAIN_RAM"
 # Below 0.80 the cache won or tied every timed case vs the --fit split (48 cases, 8-24 GB cards).
 _MOE_CACHE_ALL_MAX_RESIDENT_SHARE = 0.80
 # A cache holding about one token's routed experts reloads most of them every token.
@@ -50183,75 +50187,100 @@ class LlamaCppBackend:
                     if _moe_cache_candidate:
                         # Frees no host RAM: experts and cache must fit pinned, counted once.
                         _moe_expert_bytes = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
-                        # The host pins only the experts the fit left on the CPU (its shortfall); measured families only.
-                        _moe_host_short = None
-                        # Pin-for-cache plans (pin, host share) were measured on CUDA first; ROCm gets
-                        # the mapped cache too, on a build that reuses it from pageable experts, and the
-                        # pin only under the ROCm spilled-MoE rule (#24172: 76-84 tok/s pinned vs 13-34).
                         _moe_on_rocm = self._llama_server_runs_on_rocm(binary)
-                        _moe_map_for_cache = self._moe_pins_for_cache(model_path)
-                        _moe_pin_for_cache = _moe_map_for_cache and not _moe_on_rocm
-                        if _moe_pin_for_cache:
-                            try:
-                                _moe_host_short = _fitter_vram_shortfall()
-                            except Exception as e:
-                                logger.debug(f"MoE cache host share unpriceable ({e})")
-                        _moe_host_expert_bytes = _moe_cache_host_expert_bytes(
-                            _moe_expert_bytes, _moe_host_short
-                        )
                         _moe_prompt_cache_bytes = _prompt_cache_host_bytes(
                             cache_ram,
                             _fit_extras,
                             _fit_env,
                             supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
                         )
-                        # An unknown size (unsized inherited projector) admits nothing.
-                        _moe_cache_ram_ok = bool(
-                            _fit_load_mode_kwargs["model_size"]
-                            and _moe_expert_bytes > 0
-                            and _moe_prompt_cache_bytes is not None
-                            and self._fit_derived_load_mode(
-                                **{
-                                    **_fit_load_mode_kwargs,
-                                    "model_size": max(
-                                        1,
-                                        _fit_load_mode_kwargs["model_size"]
-                                        - _moe_host_expert_bytes,
-                                    ),
-                                    "host_only_bytes": _fit_load_mode_kwargs["host_only_bytes"]
-                                    + _moe_host_expert_bytes
-                                    + _moe_prompt_cache_bytes,
-                                    "announce": False,
-                                }
-                            )
-                            == self._FIT_LOAD_MODE
-                        )
-                        if not _moe_cache_ram_ok and _moe_table_bytes > 0 and _moe_expert_bytes > 0:
-                            # Reading the resident table lazily frees the RAM to pin the experts; the cache beats the --fit split.
-                            _moe_cache_ram_ok = bool(
-                                _moe_prompt_cache_bytes is not None
+
+                        def _price_moe_cache_ram():
+                            # The host pins only the experts the fit left on the CPU (its shortfall); measured families only.
+                            short = None
+                            # Pin-for-cache plans (pin, host share) were measured on CUDA first; ROCm gets
+                            # the mapped cache too, on a build that reuses it from pageable experts, and the
+                            # pin only under the ROCm spilled-MoE rule (#24172: 76-84 tok/s pinned vs 13-34).
+                            map_for_cache = self._moe_pins_for_cache(model_path)
+                            pin_for_cache = map_for_cache and not _moe_on_rocm
+                            if pin_for_cache:
+                                try:
+                                    short = _fitter_vram_shortfall()
+                                except Exception as e:
+                                    logger.debug(f"MoE cache host share unpriceable ({e})")
+                            host_exp = _moe_cache_host_expert_bytes(_moe_expert_bytes, short)
+                            # An unknown size (unsized inherited projector) admits nothing.
+                            ram_ok = bool(
+                                _fit_load_mode_kwargs["model_size"]
+                                and _moe_expert_bytes > 0
+                                and _moe_prompt_cache_bytes is not None
                                 and self._fit_derived_load_mode(
                                     **{
                                         **_fit_load_mode_kwargs,
                                         "model_size": max(
                                             1,
-                                            _fit_load_mode_kwargs["model_size"]
-                                            - _moe_host_expert_bytes,
+                                            _fit_load_mode_kwargs["model_size"] - host_exp,
                                         ),
-                                        "host_only_bytes": max(
-                                            0,
-                                            _fit_load_mode_kwargs["host_only_bytes"]
-                                            - _moe_table_bytes,
-                                        )
-                                        + _moe_host_expert_bytes
+                                        "host_only_bytes": _fit_load_mode_kwargs["host_only_bytes"]
+                                        + host_exp
                                         + _moe_prompt_cache_bytes,
                                         "announce": False,
                                     }
                                 )
                                 == self._FIT_LOAD_MODE
                             )
-                            # --lazy-mode off goes only where the cache is really added below.
-                            _moe_cache_lazy_table = _moe_cache_ram_ok
+                            lazy_tbl = False
+                            if not ram_ok and _moe_table_bytes > 0 and _moe_expert_bytes > 0:
+                                # Reading the resident table lazily frees the RAM to pin the experts; the cache beats the --fit split.
+                                ram_ok = bool(
+                                    _moe_prompt_cache_bytes is not None
+                                    and self._fit_derived_load_mode(
+                                        **{
+                                            **_fit_load_mode_kwargs,
+                                            "model_size": max(
+                                                1,
+                                                _fit_load_mode_kwargs["model_size"] - host_exp,
+                                            ),
+                                            "host_only_bytes": max(
+                                                0,
+                                                _fit_load_mode_kwargs["host_only_bytes"]
+                                                - _moe_table_bytes,
+                                            )
+                                            + host_exp
+                                            + _moe_prompt_cache_bytes,
+                                            "announce": False,
+                                        }
+                                    )
+                                    == self._FIT_LOAD_MODE
+                                )
+                                # --lazy-mode off goes only where the cache is really added below.
+                                lazy_tbl = ram_ok
+                            return map_for_cache, pin_for_cache, short, host_exp, ram_ok, lazy_tbl
+
+                        (
+                            _moe_map_for_cache,
+                            _moe_pin_for_cache,
+                            _moe_host_short,
+                            _moe_host_expert_bytes,
+                            _moe_cache_ram_ok,
+                            _moe_cache_lazy_table,
+                        ) = _price_moe_cache_ram()
+                        if (
+                            not _moe_cache_ram_ok
+                            and self._moe_cache_follow_main
+                            and _moe_switch(_MOE_CACHE_ALL_FOLLOW_MAIN_RAM_ENV, _fit_env) != "off"
+                        ):
+                            # Pinning every expert does not fit, so the band's plan has no cache at all:
+                            # price the all-MoE plan instead (pin the spill only, or a memory-mapped cache).
+                            self._moe_cache_follow_main = False
+                            (
+                                _moe_map_for_cache,
+                                _moe_pin_for_cache,
+                                _moe_host_short,
+                                _moe_host_expert_bytes,
+                                _moe_cache_ram_ok,
+                                _moe_cache_lazy_table,
+                            ) = _price_moe_cache_ram()
                         _moe_avail_expert_extra = (
                             max(0, _moe_expert_bytes - _moe_host_expert_bytes)
                             if _moe_pin_avail_experts_on(_fit_env)
@@ -53549,6 +53578,10 @@ class LlamaCppBackend:
                                 _rocm_copy_ckpt
                                 + (_LLAMA_SERVER_HOST_MIB - _MOE_CACHE_COPY_SERVER_MIB) * 1024**2,
                             )
+                            - _MOE_CACHE_COPY_SERVER_EXTRA_MIB.get(
+                                getattr(self, "_architecture", None) or "", 0
+                            )
+                            * 1024**2
                             if _moe_cache_copy_cuda
                             else 0
                         )

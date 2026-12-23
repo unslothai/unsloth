@@ -195,6 +195,49 @@ def test_a_load_the_band_already_caches_keeps_mains_plan(tmp_path, _moe_cache_ho
     assert [_flag(on, k) for k in keys] == [_flag(off, k) for k in keys]
 
 
+def test_a_band_load_mains_all_expert_check_refuses_falls_back_to_all_moe_mapped_cache(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    # The spill alone fits pinned, all experts do not (NemoChonk, 32 GB card, 64 GB of RAM on Windows):
+    # the load takes the memory-mapped cache instead of --load-mode none without a cache.
+    fit = LlamaCppBackend._fit_derived_load_mode
+    cap = 30 * GIB
+
+    def fit_shortfall_only(self, **kw):
+        if kw.get("host_only_bytes", 0) > cap:
+            return None
+        return fit(self, **kw)
+
+    def keeps_shortfall_only(
+        self,
+        fit_kwargs,
+        growth_bytes,
+        *,
+        announce = True,
+    ):
+        extra = int(fit_kwargs.get("_avail_host_expert_extra", 0) or 0)
+        return fit_kwargs.get("host_only_bytes", 0) + extra + growth_bytes <= cap
+
+    monkeypatch.setattr(LlamaCppBackend, "_fit_derived_load_mode", fit_shortfall_only)
+    monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", keeps_shortfall_only)
+    (tmp_path / "on").mkdir()
+    (tmp_path / "off").mkdir()
+    backend, on = _spilled_arch(
+        tmp_path / "on", "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8
+    )
+    assert backend._moe_cache_follow_main is False
+    assert _flag(on, "--load-mode") != "none", on
+    assert placement._has_moe_cache(on), on
+
+    monkeypatch.setenv(lc._MOE_CACHE_ALL_FOLLOW_MAIN_RAM_ENV, "off")
+    backend_off, off = _spilled_arch(
+        tmp_path / "off", "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8
+    )
+    assert backend_off._moe_cache_follow_main is True
+    assert _flag(off, "--load-mode") == "none", off
+    assert not placement._has_moe_cache(off), off
+
+
 @pytest.mark.parametrize("ram_holds_full_raise", [True, False])
 def test_the_completed_raise_is_priced_on_the_host(
     tmp_path, _moe_cache_host, monkeypatch, ram_holds_full_raise
