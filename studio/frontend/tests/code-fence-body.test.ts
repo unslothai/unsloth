@@ -352,6 +352,7 @@ test("paint containment is limited to large completed full-token bodies", () => 
     updateFenceChunks,
     useLineWindow: () => ({ window: null, pins: null, measured: false }),
     usePinnedWhileStreaming: () => {},
+    useOffscreenCodeScroller: () => {},
     CodeBlockLanguage: () => null,
     lineRendered,
     WINDOW_CAP_LINES,

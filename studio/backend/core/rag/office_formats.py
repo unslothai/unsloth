@@ -882,7 +882,11 @@ def _odf_inline(node: ET.Element, budget: _Budget) -> str:
             body = child.find(_q("text", "note-body"))
             if body is not None:
                 parts.append(" [" + " ".join(_odf_blocks(body, budget)) + "]")
-        elif tag in (_q("office", "annotation"), _q("text", "ruby-text")):
+        elif tag in (
+            _q("office", "annotation"),
+            _q("office", "binary-data"),
+            _q("text", "ruby-text"),
+        ):
             pass
         else:
             parts.append(_odf_inline(child, budget))
