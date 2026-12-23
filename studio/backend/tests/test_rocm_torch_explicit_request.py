@@ -2374,6 +2374,8 @@ def _mask_probe_count(stack, monkeypatch, requested):
 
     monkeypatch.setenv("UNSLOTH_ROCM_GFX_ARCH", "gfx1100")
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
+    for mask in ("ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+        monkeypatch.delenv(mask, raising = False)
     if requested:
         monkeypatch.setenv("UNSLOTH_FORCE_ROCM_TORCH", "1")
     else:
