@@ -12,7 +12,17 @@ import pytest
 from core.inference import diffusion_prequant as prequant
 
 from . import test_diffusion_pipeline_prequant as image
-from .test_video_load_host_memory import ABSENT, CLEAR, SHORT, _no_file, _raises
+from .test_video_load_host_memory import (
+    ABSENT,
+    CLEAR,
+    NATIVE,
+    PAGE_FILE,
+    SHORT,
+    _native_file,
+    _no_file,
+    _raises,
+    _Skeleton,
+)
 
 CARD = RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
 image_runtime = image.fake_runtime
@@ -103,28 +113,37 @@ def test_the_hidream_llama_stops_unless_it_is_on_disk(monkeypatch, cached):
 
 
 @pytest.mark.parametrize("load", ["fp16", "h3_image_radeon"])
-def test_the_native_int8_reads_name_the_shortage(monkeypatch, load):
+@pytest.mark.parametrize("at", ["resolve", "header"])
+def test_the_native_int8_reads_name_the_shortage(monkeypatch, tmp_path, load, at):
+    """The first read is the header, and it already maps the whole file."""
     from core.inference import diffusion_denoiser_prequant as seeds
     from core.inference import diffusion_fp16_hosted_int8 as fp16
     from core.inference import diffusion_minimax_h3_image_rdna as rdna
     from core.inference import diffusion_rocm_hosted_int8 as rocm
 
+    if at == "header":
+        path = _native_file(monkeypatch, tmp_path, PAGE_FILE, {"unsloth_metadata": "{}"})
+        resolve = lambda *_a, **_k: path
+    else:
+        resolve = _raises(SHORT[0])
     if load == "fp16":
         source = prequant.PrequantSource(kind = "repo", location = "unsloth/x", filename = "x.pt")
         monkeypatch.setattr(fp16, "_official_hub_base", lambda *_a: True)
         monkeypatch.setattr(seeds, "denoiser_prequant_source", lambda *_a, **_k: source)
-        monkeypatch.setattr(rocm, "load_rocm_hosted_transformer", _raises(SHORT[0]))
+        monkeypatch.setattr(rocm, "rocm_convrot_source", lambda _s: source)
+        monkeypatch.setattr(rocm, "_is_convrot_safetensors", lambda _n: True)
+        monkeypatch.setattr(prequant, "_resolve_checkpoint_path", resolve)
         run = lambda: fp16.fp16_card_hosted_int8_transformer(
             image.types.SimpleNamespace(name = "qwen-image"),
             image.types.SimpleNamespace(dtype = "float16"),
-            object,
+            _Skeleton,
             base = "org/x",
             config_source = "org/x",
             hf_token = None,
             cache_dir = None,
         )
     else:
-        monkeypatch.setattr(rdna, "_resolve_hosted_path", _raises(SHORT[0]))
+        monkeypatch.setattr(rdna, "_resolve_hosted_path", resolve)
         run = lambda: rdna.load_h3_image_rdna_transformer(
             "unsloth/MiniMax-H3-Image",
             device = "cpu",
@@ -134,3 +153,53 @@ def test_the_native_int8_reads_name_the_shortage(monkeypatch, load):
         )
     with pytest.raises(RuntimeError, match = CLEAR.format("denoiser")):
         run()
+
+
+CUDA = image.types.SimpleNamespace(device = "cuda", dtype = None)
+FLUX = image.types.SimpleNamespace(name = "flux.1-dev")
+
+
+@NATIVE
+def test_this_pcs_own_native_image_copy_stops_and_is_kept(monkeypatch, tmp_path, exc, stops):
+    import core.inference.diffusion_native_cache as native_cache
+    from core.inference.diffusion import DiffusionBackend
+
+    spec = {"scheme": "int8"}
+    path = _native_file(monkeypatch, tmp_path, exc, None)
+    rejected = []
+    monkeypatch.setattr(native_cache, "native_spec", lambda *_a, **_k: spec)
+    monkeypatch.setattr(native_cache, "lookup", lambda *_a, **_k: path)
+    monkeypatch.setattr(
+        native_cache, "_header_metadata", lambda _p: {"spec": spec, "component": "transformer"}
+    )
+    monkeypatch.setattr(native_cache._cache, "verify_entry", lambda *_a, **_k: True)
+    monkeypatch.setattr(native_cache._cache, "note_rejected", lambda *a: rejected.append(a))
+    read = lambda: DiffusionBackend._native_quant_from_cache(
+        FLUX, _Skeleton, "int8", CUDA, base = "org/x", source_base = "org/x"
+    )
+    if stops:
+        with pytest.raises(RuntimeError, match = CLEAR.format("denoiser")):
+            read()
+    else:
+        assert read() is None
+    assert bool(rejected) is not stops
+
+
+@pytest.mark.parametrize(
+    "exc, stops", [(PAGE_FILE, True), (MemoryError(), True), (CARD, False), (ABSENT, False)]
+)
+def test_the_piece_by_piece_build_does_not_go_on_to_the_whole_denoiser(monkeypatch, exc, stops):
+    """A full graphics card still does: that load quantises in system memory."""
+    torch = pytest.importorskip("torch")
+    import core.inference.diffusion_native_cache as native_cache
+    from core.inference.diffusion import DiffusionBackend
+
+    monkeypatch.setattr(native_cache, "_dense_shards", _raises(exc))
+    build = lambda: DiffusionBackend._native_quant_build_streamed(
+        FLUX, _Skeleton, "int8", CUDA, torch.bfloat16, source_base = "org/x"
+    )
+    if stops:
+        with pytest.raises(RuntimeError, match = CLEAR.format("denoiser")):
+            build()
+    else:
+        assert build() is None

@@ -458,8 +458,11 @@ from . import diffusion_render_thread as render_thread
 from .diffusion_postprocess import install as install_device_postprocess
 from .diffusion_reference_cache import install as install_reference_vae_cache
 from .diffusion_batched import (
+    HostMemoryLoadError,
     chunk_jobs,
+    host_memory_load_error,
     is_oom_error,
+    raise_if_host_memory_error,
     resolve_batch_jobs,
     split_chunk,
     uniform_prompt,
@@ -17380,8 +17383,9 @@ class DiffusionBackend:
         cancel_check: Optional[Callable[[], None]] = None,
         act_int8: Optional[bool] = None,
     ) -> Any:
-        """The native ``transformer`` from the local prequant cache, or None. CUDA only. Never raises. ``act_int8``:
-        the build's activation flag (default: the forced-offload build's, ``native_int8_act``)."""
+        """The native ``transformer`` from the local prequant cache, or None. CUDA only. Raises only when system
+        memory runs out. ``act_int8``: the build's activation flag (default: the forced-offload build's,
+        ``native_int8_act``)."""
         try:
             if fam is None or scheme is None or getattr(target, "device", None) != "cuda":
                 return None
@@ -17402,6 +17406,7 @@ class DiffusionBackend:
                 config_kwargs = config_kwargs,
                 logger = logger,
                 cancel_check = cancel_check,
+                on_host_memory_error = functools.partial(host_memory_load_error, fam, "denoiser"),
             )
             if module is not None:
                 logger.info(
@@ -17410,6 +17415,8 @@ class DiffusionBackend:
                     scheme,
                 )
             return module
+        except HostMemoryLoadError:
+            raise
         except Exception as exc:  # noqa: BLE001 - a cache problem is a miss
             logger.warning("diffusion.prequant_cache: native read skipped (%s)", exc)
             return None
@@ -17465,7 +17472,8 @@ class DiffusionBackend:
         config_kwargs: Optional[dict] = None,
         cancel_check: Optional[Callable[[], None]] = None,
     ) -> Any:
-        """Forced-offload native ``transformer`` built per tensor, or None for the dense load. Never raises."""
+        """Forced-offload native ``transformer`` built per tensor, or None for the dense load. Raises only when system
+        memory runs out: the dense load needs more."""
         try:
             if (
                 fam is None
@@ -17496,8 +17504,10 @@ class DiffusionBackend:
                     cancel_check = cancel_check,
                     cast_floats = keep_fp32_stream
                     and bool(getattr(transformer_cls, "_keep_in_fp32_modules", None)),
+                    reraise_oom = True,
                 )
         except Exception as exc:  # noqa: BLE001 - the dense load still runs
+            raise_if_host_memory_error(exc, fam, "denoiser")
             logger.warning("diffusion.transformer_quant: per-tensor native build skipped (%s)", exc)
             return None
 
