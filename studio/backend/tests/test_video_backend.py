@@ -15800,32 +15800,62 @@ def test_h3_replacement_audio_full_selection_agrees_with_no_trim(monkeypatch):
     assert np.array_equal(resolve(), full)
 
 
-@pytest.mark.parametrize("model", ["distilled", "dev"])
-def test_an_ltx25_gguf_load_keeps_the_16_bit_multiply(fake_runtime, tmp_path, monkeypatch, model):
-    """The INT8 multiply is switched on for image models only (``diffusion_gguf_int8``)."""
+@pytest.mark.parametrize(
+    "filename, speed, offered, prebuilt",
+    [
+        ("ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf", None, True, True),
+        # max compiles the blocks: its load builds no INT8 checks
+        ("ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf", "max", True, False),
+        (
+            "ltx-2.5-22b-dev-UD-Q4_K_XL.gguf",
+            None,
+            False,
+            False,
+        ),  # the INT8 build was measured on the distilled DiT only
+    ],
+)
+def test_an_ltx25_gguf_load_offers_its_denoiser_the_int8_multiply(
+    fake_runtime, tmp_path, monkeypatch, filename, speed, offered, prebuilt
+):
     from core.inference import diffusion_autoopt as autoopt
     from core.inference import diffusion_gguf_w8a8, video_ltx25
 
-    # the pin reads torch.compiler, which the fake torch lacks
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
-    asked: list = []
-    for name in ("install", "mark", "early_build_spec"):
-        monkeypatch.setattr(
-            diffusion_gguf_w8a8, name, lambda *_a, _name = name, **_kw: asked.append(_name)
-        )
+    seen: list = []
+
+    def _install(
+        transformer,
+        family,
+        target,
+        *,
+        requested = None,
+        logger = None,
+    ):
+        seen.append((family.name, requested))
+        return 288
+
+    monkeypatch.setattr(diffusion_gguf_w8a8, "install", _install)
     monkeypatch.setattr(
         video_ltx25, "load_ltx25_transformer", lambda *_a, **_kw: _FakeTransformer()
     )
     monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True})
-    filename = f"ltx-2.5-22b-{model}-UD-Q4_K_XL.gguf"
     (tmp_path / filename).write_bytes(b"weights")
+    early: list = []
+    monkeypatch.setattr(
+        diffusion_gguf_w8a8,
+        "early_build_spec",
+        lambda fam, target, requested: early.append(requested),
+    )
     backend = VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),
         gguf_filename = filename,
         base_repo = "Lightricks/LTX-2.5-Diffusers",
         family_override = "ltx-2.5",
+        speed_mode = speed,
         _load_token = backend._load_token,
     )
     assert status["loaded"] is True
-    assert asked == [] and "gguf_int8_matmul" not in status["speed_optims"]
+    assert seen == ([("ltx-2.5", None)] if offered else [])
+    assert early == ([None] if prebuilt else [])
+    assert ("gguf_int8_matmul" in status["speed_optims"]) is offered

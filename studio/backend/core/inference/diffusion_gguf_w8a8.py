@@ -30,7 +30,7 @@ _STATE: dict = {"calls": 0, "shared": 0, "gelu": 0}
 # card index -> (GEMM tile, GELU in it) this route launches itself where compiled layers keep cuBLAS (RTX 30)
 _TILES: dict = {}
 _NO_TILE = (None, False)
-_SLOT = threading.local()  # .codes: (weak ref to an input, its INT8 rows and scales)
+_SLOT = threading.local()  # .codes: (weak ref to an input, [its INT8 rows and scales])
 
 
 def enabled() -> bool:
@@ -85,9 +85,10 @@ def _refusal(
     if not (is_forward_patched() if patched is None else patched):
         return "the compiled dequant is off"
     index = _card_index(target)
-    return auto_bf16_when_resident_cap_reason(
-        getattr(family, "name", None), tuple(torch.cuda.get_device_capability(index))
-    )
+    cap = tuple(torch.cuda.get_device_capability(index))
+    if cap == (12, 0) and getattr(family, "name", None) in FAMILIES:
+        return "not measured on RTX 50 cards yet"
+    return auto_bf16_when_resident_cap_reason(getattr(family, "name", None), cap)
 
 
 def _timed_checks(index: int) -> bool:
@@ -329,12 +330,16 @@ def _input_codes(module: Any, inputs: Any) -> tuple:
 
     held = getattr(_SLOT, "codes", None)
     if held is not None and held[0]() is inputs:
-        codes = held[1]
+        codes = held[1][0]
         _STATE["shared"] += 1
     else:
-        _SLOT.codes = held = None  # freed before the next one is allocated
+        _SLOT.codes = held = None
         codes = convert_rows(inputs.reshape(-1, inputs.shape[-1]))
-    _SLOT.codes = (weakref.ref(inputs), codes) if getattr(module, _KEEP, False) else None
+    _SLOT.codes = None
+    if getattr(module, _KEEP, False):
+        kept = [codes]
+        # a clip that ends before the last of Q / K / V frees them with its input
+        _SLOT.codes = (weakref.ref(inputs, lambda _ref: kept.clear()), kept)
     return codes
 
 
@@ -358,7 +363,6 @@ def multiply(module: Any, inputs: Any, codes: tuple, bias: Any) -> Any:
 
 
 def _own_gemm(xq: Any, wq: Any, xs: Any, ws: Any, bias: Any, tile: tuple, act: int) -> Any:
-    """None after a failure that is not out of memory: this layer takes cuBLAS, the next ones bf16."""
     import torch
 
     from . import diffusion_int8_gemm as g8
@@ -370,7 +374,7 @@ def _own_gemm(xq: Any, wq: Any, xs: Any, ws: Any, bias: Any, tile: tuple, act: i
         return g8._launch(xq, wq, xs.reshape(-1), ws, bias, tile, native = True, act = act)
     except torch.cuda.OutOfMemoryError:
         raise
-    except Exception as exc:  # noqa: BLE001 - this card keeps the bf16 multiply from here on
+    except Exception as exc:  # noqa: BLE001 - the card's own tile is dropped
         _TILES[xq.device.index] = _NO_TILE
         _log().warning("diffusion.gguf_w8a8: the INT8 multiply failed (%s); bf16 from here on", exc)
         return None

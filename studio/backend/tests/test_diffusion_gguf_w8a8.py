@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A streamed LTX-2.5 GGUF denoiser multiplies in INT8 on NVIDIA bf16 cards (diffusion_gguf_w8a8): the same numbers as
-the INT8 Linear built from the unpacked weight, only on the Linears the INT8 build quantises, through the real
-``GGUFLinear`` forward and the real video load. Runs on CPU (the kernels fall back to their reference maths there)."""
-
 from __future__ import annotations
 
 import types
@@ -90,9 +86,7 @@ def test_the_forward_equals_the_int8_linear_of_the_unpacked_weight(w8, bias):
     b = lin.bias.to(torch.bfloat16) if bias else None
     assert torch.equal(out.reshape(-1, 1024), reference_gemm(xq, wq, xs, ws, b))
     assert float((out.float() - stock.float()).norm() / stock.float().norm()) < 0.02
-    assert isinstance(
-        lin.weight, gguf_utils.GGUFParameter
-    )  # the packed weight stays the stored one
+    assert isinstance(lin.weight, gguf_utils.GGUFParameter)
 
 
 def test_calls_the_kernels_cannot_take_keep_the_bf16_multiply(w8, monkeypatch):
@@ -104,7 +98,7 @@ def test_calls_the_kernels_cannot_take_keep_the_bf16_multiply(w8, monkeypatch):
         assert torch.equal(lin(short), want)
         with torch.autocast("cpu", dtype = torch.bfloat16):
             lin(_x(1100, 512))
-    lin(_x(1100, 512).requires_grad_())  # an input gradient (training) needs the autograd edge
+    lin(_x(1100, 512).requires_grad_())
     monkeypatch.setattr(w8, "_card_ready", lambda *_a: False)
     with torch.no_grad():
         lin(_x(1100, 512))
@@ -129,7 +123,6 @@ def _dit():
 
 
 def test_the_real_ltx25_denoiser_marks_the_480_linears_of_the_hosted_int8_file(w8):
-    """Ten per block: the video attentions and the video feed-forward; audio, AV cross-attention and adaLN stay bf16."""
     with torch.device("meta"):
         dit = LTX2VideoTransformer3DModel(
             num_layers = 48, use_prompt_embeddings = False, ff_bias = False, gated_attn = True
@@ -139,7 +132,7 @@ def test_the_real_ltx25_denoiser_marks_the_480_linears_of_the_hosted_int8_file(w
         gguf_utils._replace_with_gguf_linear(
             dit, torch.bfloat16, {f"{n}.weight": packed for n in linears}
         )
-    for module in dit.modules():  # what the load then stores
+    for module in dit.modules():
         if isinstance(module, gguf_utils.GGUFLinear):
             module.weight = gguf_utils.GGUFParameter(torch.empty(1), quant_type = T.Q4_K)
     assert w8.mark(dit, "ltx-2.5") == 480
@@ -170,11 +163,11 @@ def test_q_k_v_round_one_input_once_and_let_it_go(w8, processor, order):
     x, other = _x(1100, 512), _x(1100, 512) * 2
     with torch.no_grad():
         alone = [getattr(attn, n)(x) for n in order]
-        assert w8._STATE["shared"] == 0  # not known to share: every Linear rounds its own input
+        assert w8._STATE["shared"] == 0
         w8._mark_shared(attn)
         together = [getattr(attn, n)(x) for n in order]
         assert w8._STATE["shared"] == 2
-        assert w8._SLOT.codes is None  # nothing held while the attention itself runs
+        assert w8._SLOT.codes is None
         # cross-attention: another tensor is never answered with the held codes
         getattr(attn, order[0])(x)
         crossed = getattr(attn, order[1])(other)
@@ -182,6 +175,12 @@ def test_q_k_v_round_one_input_once_and_let_it_go(w8, processor, order):
     assert all(torch.equal(a, b) for a, b in zip(alone, together))
     assert not torch.equal(crossed, together[1])
     assert w8._STATE["shared"] == 3 and w8._SLOT.codes is None
+    with torch.no_grad():
+        getattr(attn, order[0])(x)
+    kept = w8._SLOT.codes[1]
+    assert len(kept) == 1
+    del x
+    assert kept == []
 
 
 def test_the_gelu_moves_into_the_multiply_only_when_the_card_does_it(w8, monkeypatch):
@@ -199,17 +198,13 @@ def test_the_gelu_moves_into_the_multiply_only_when_the_card_does_it(w8, monkeyp
         want, plain = act(x), act.proj(x)
         w8._fold_gelu(act)
         assert isinstance(act, GELU) and type(act) is not GELU
-        assert (
-            torch.equal(act(x), want) and w8._STATE["gelu"] == 0
-        )  # card not armed: the activation runs after
+        assert torch.equal(act(x), want) and w8._STATE["gelu"] == 0
         monkeypatch.setitem(cuda_rotq._STATE["act"], None, True)
         folded = act(x)
         assert w8._STATE["gelu"] == 1
         assert torch.equal(folded, cuda_rotq.gelu_reference(act.proj(x)))
         assert float((folded.float() - want.float()).norm() / want.float().norm()) < 2e-3
-        # the flag is per call: the Linear on its own never activates
         assert torch.equal(act.proj(x), plain)
-        # an adapter around the Linear adds its part before the activation
         inner = act.proj
         act.proj = torch.nn.Module()
         act.proj.forward = lambda t: inner(t) + 1
@@ -220,7 +215,6 @@ def test_the_gelu_moves_into_the_multiply_only_when_the_card_does_it(w8, monkeyp
 
 
 def test_a_small_real_ltx25_denoiser_renders_the_same_latents_in_int8(w8, monkeypatch):
-    """The real Diffusers DiT with packed Linears, Studio's attention processors, streamed-size inputs."""
     from core.inference.video_ltx25_qk_rope import install_ltx2_fused_qk_rope
 
     torch.manual_seed(0)
@@ -288,7 +282,7 @@ def test_a_small_real_ltx25_denoiser_renders_the_same_latents_in_int8(w8, monkey
     assert w8.call_count() == 20 and w8._STATE["shared"] == 4 and w8._SLOT.codes is None
     assert float((out.float() - want.float()).norm() / want.float().norm()) < 0.05
 
-    # a render that ends in the middle of a step leaves nothing that keeps the denoiser alive
+    # a render stopped mid-step must not keep the denoiser alive
     import gc as collector
     import weakref
 
@@ -344,7 +338,6 @@ print("ALL MATCH")
 
 
 def test_the_kernel_equals_the_rotation_of_the_unpacked_weight_in_every_format():
-    """Triton's interpreter runs the kernel's own source on the CPU, one pass and several passes per row."""
     import os
     import pathlib
     import subprocess
@@ -365,7 +358,6 @@ def test_the_kernel_equals_the_rotation_of_the_unpacked_weight_in_every_format()
 
 
 def test_other_families_take_their_own_table_types_and_rows(w8, monkeypatch):
-    """Nothing here belongs to LTX-2.5: a caller names the family, the GGUF types and the row floor."""
     from core.inference import diffusion_transformer_quant as tq
 
     monkeypatch.setitem(tq._INT8_FAMILY_CONVROT, "some-image", (256, ("to_q", "to_out")))
@@ -375,7 +367,7 @@ def test_other_families_take_their_own_table_types_and_rows(w8, monkeypatch):
         dit.blocks[0].add_module(name, _packed(512, 512)[0])
     assert w8.mark(dit, "some-image", types = ("Q4_K",)) == 0
     assert w8.mark(dit, "some-image", types = ("Q8_0",), min_rows = 40) == 2
-    assert not getattr(dit.blocks[0].proj, w8._MARK, 0)  # not rotated in that family's INT8 build
+    assert not getattr(dit.blocks[0].proj, w8._MARK, 0)
     with torch.no_grad():
         dit.blocks[0].to_out(_x(39, 512))
         assert w8.call_count() == 0
@@ -428,6 +420,7 @@ def test_install_marks_the_linears_of_the_int8_build_only(w8, monkeypatch):
         dict(device = "mps"),
         dict(dtype = torch.float16),
         dict(cap = (10, 0)),  # B200: INT8 measured slower than bf16
+        dict(cap = (12, 0)),  # RTX 50: not measured yet
         dict(ready = False),
     ],
 )
@@ -437,9 +430,7 @@ def test_other_loads_keep_the_bf16_multiply(w8, monkeypatch, case):
 
 def test_the_checks_start_with_the_load_only_when_it_will_multiply_in_int8(w8, monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 9))
-    monkeypatch.setattr(
-        gc, "is_forward_patched", lambda: False
-    )  # the load patches the forward later
+    monkeypatch.setattr(gc, "is_forward_patched", lambda: False)
     card = dict(device = "cuda", backend = "cuda", dtype = torch.bfloat16, torch_device = "cuda:0")
 
     def spec(
@@ -486,7 +477,6 @@ def test_no_converter_compiles_beside_a_latency_race(w8, monkeypatch, cap, waits
 
 @pytest.fixture
 def rtx30(monkeypatch):
-    """An RTX 30 card whose fused GEMM is exact but lost the latency check to cuBLAS: compiled layers keep cuBLAS."""
     from core.inference import diffusion_int8_gemm as g8
     from core.inference import diffusion_native_w8a8_cuda as cuda_rotq
 
@@ -531,9 +521,8 @@ def test_an_rtx_30_card_runs_the_exact_kernel_its_latency_check_dropped(w8, monk
     assert "compiled layers keep cuBLAS" in w8._multiply_name(
         types.SimpleNamespace(torch_device = "cuda:0")
     )
-    assert rtx30.cuda_rotq._STATE["gemm"] == {0: False}  # compiled layers keep their own verdict
+    assert rtx30.cuda_rotq._STATE["gemm"] == {0: False}
 
-    # a kernel whose numbers differ is never taken, whatever its speed
     rtx30.cuda_rotq._STATE["eager_gemm"].clear()
     monkeypatch.setattr(rtx30.g8, "_launch", lambda *a, **k: rtx30.launch(*a, **k) + 1)
     assert _install(w8, monkeypatch, cap = (8, 6), ready = False, torch_device = "cuda:0")[0] == 0
@@ -588,7 +577,7 @@ def test_the_converters_compile_beside_the_multiplys_checks(monkeypatch):
     monkeypatch.setattr(torch, "empty", lambda *a, device = None, **k: empty(*a, **k))
     linears = [_packed(512, 512)[0], _packed(512, 1024)[0]]
     pool = rotq.start_builds(linears, 0)
-    assert rotq.prepare(linears, 0, pool) == ()  # Q8_0 failed its check: unpacked first
+    assert rotq.prepare(linears, 0, pool) == ()
     assert sorted(built) == [(0, 1024), (8, 512), (8, 1024)]
     assert sorted(checked) == [("Q8_0", 512), ("Q8_0", 1024), ("bf16", 1024)]
     assert rotq._READY[0] == {("bf16", 512), ("bf16", 1024)} and real("cuda", 0).index == 0

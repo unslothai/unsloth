@@ -1781,7 +1781,9 @@ def _rocm_cuda(target: Any) -> bool:
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
 # AUTO W8A8 rows for measured archs only (gfx1151, FLUX.3 Klein also gfx1200): others keep bf16 (Qwen rows are arch-free).
 # These read the hosted int8 ConvRot file, never a quantise at load.
-RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset({"flux.3-klein", "z-image"})
+RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset(
+    {"flux.3-klein", "moss-image", "moss-image-base", "z-image"}
+)
 # =0 keeps that family's AUTO on bf16.
 RDNA_AUTO_W8A8_ROW_SWITCHES = {"z-image": "UNSLOTH_DIFFUSION_RDNA_AUTO_ZIMAGE_W8A8"}
 # No hosted int8 file: the load-time build loses the cold start unless the resident build cache serves it back.
@@ -1963,6 +1965,24 @@ def _rdna_explicit_w8a8_arch_measured(target: Any, family: Optional[str] = None)
             archs = archs | rocm_hosted_int8_archs_for(family)
         return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in archs
     except Exception:  # noqa: BLE001 - an unreadable arch keeps the weight-only build
+        return False
+
+
+# Cards where int8 compiles at load, not in its first image. Widen per measurement.
+RDNA_COMPILE_AFTER_LOAD_ARCHS = frozenset({"gfx1151"})
+
+
+def rdna_compiles_after_load(target: Any, engaged: Optional[str]) -> bool:
+    if engaged != TQ_INT8 or not _rocm_cuda(target):
+        return False
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+
+        arch = _device_gfx_arch(torch, getattr(target, "ordinal", None))
+        return arch in RDNA_COMPILE_AFTER_LOAD_ARCHS
+    except Exception:  # noqa: BLE001 - the first image compiles, as before
         return False
 
 

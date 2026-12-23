@@ -321,6 +321,8 @@ export type SelectedModelInput = {
   /** For an adoptOnly pick: false once the chat that asked for it is no longer open. */
   stillWanted?: () => boolean;
   config?: PerModelConfig;
+  /** Reads `config` once this pick owns the load, so a later pick still wins. */
+  loadConfig?: () => Promise<PerModelConfig | null>;
   previousConfig?: PerModelConfig;
 };
 
@@ -1360,7 +1362,7 @@ export function useChatModelRuntime() {
       };
       const throwOnError =
         typeof selection === "string" ? false : selection.throwOnError ?? false;
-      const keepSpeculative =
+      let keepSpeculative =
         typeof selection === "string" ? false : selection.keepSpeculative ?? false;
       const adoptOnly =
         typeof selection === "string" ? false : selection.adoptOnly ?? false;
@@ -1477,6 +1479,10 @@ export function useChatModelRuntime() {
           return;
         }
         hfToken = preparedToken.token;
+      }
+      if (typeof selection !== "string" && selection.loadConfig) {
+        selection.config = (await selection.loadConfig()) ?? undefined;
+        keepSpeculative = selection.config !== undefined;
       }
       if (modelSelectionIntentEpoch !== loadIntentId) return;
       // A prior run may have failed while this pick was waiting for Hub credentials. If it
