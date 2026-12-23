@@ -130,3 +130,121 @@ def test_peft_wrapper_and_its_base_are_hooked():
     for target in (wrapped, model):
         errors = _per_document_errors(target, inputs)
         assert max(errors) < 1e-4, errors
+
+
+@pytest.mark.parametrize("peft_task", ["no peft", None, "CAUSAL_LM"])
+def test_packed_documents_get_the_neftune_noise_of_a_padded_batch(monkeypatch, peft_task):
+    import unsloth.models._block_compile as block_compile
+    import unsloth.trainer as trainer_module
+
+    try:
+        from transformers.integrations import neftune_post_forward_hook
+    except ImportError:  # transformers 4
+        from transformers.trainer_utils import neftune_post_forward_hook
+
+    class SFTTrainer:
+        def __init__(self, model, args):
+            self.model, self.args = model, args
+            self.data_collator = DataCollatorForLanguageModeling(pad_token_id = 0, padding_free = True)
+
+    trl = SimpleNamespace(SFTTrainer = SFTTrainer)
+    trainer_module._patch_sft_trainer_auto_packing(trl)
+    args = dict(packing = False, padding_free = True, max_length = 64, remove_unused_columns = True)
+    base = model = _tiny()
+    if peft_task != "no peft":
+        # Built before wrapping, so the base model is hooked too.
+        trl.SFTTrainer(model, SimpleNamespace(**args, neftune_noise_alpha = 5.0))
+        peft = pytest.importorskip("peft")
+        lora = peft.LoraConfig(r = 4, target_modules = ["q_proj"], task_type = peft_task)
+        model = peft.get_peft_model(base, lora)
+    trainer = trl.SFTTrainer(model, SimpleNamespace(**args, neftune_noise_alpha = 5.0))
+
+    embed, seen = base.get_input_embeddings(), {}
+    embed.neftune_noise_alpha = 5.0
+    embed.register_forward_hook(neftune_post_forward_hook)
+    base.model.layers[0].register_forward_pre_hook(
+        lambda _, args: seen.update(hidden = args[0], alpha = embed.neftune_noise_alpha)
+    )
+
+    def noise(batch):
+        with torch.no_grad():
+            model(**batch, use_cache = False)
+        assert seen["alpha"] == 5.0
+        return (seen["hidden"] - embed.weight[batch["input_ids"]]).abs().max().item()
+
+    width = max(map(len, DOCS))
+    padded = {"input_ids": torch.tensor([d + [0] * (width - len(d)) for d in DOCS])}
+
+    def pack():
+        batch = trainer.data_collator([{"input_ids": d} for d in DOCS])
+        return {k: batch[k] for k in ("input_ids", "position_ids", "packed_seq_lengths")}
+
+    packed = pack()
+    trainer.data_collator.pad_to_multiple_of = 64
+    tailed = pack()
+    assert tailed["input_ids"].shape[1] == 64 > int(tailed["packed_seq_lengths"].sum())
+    monkeypatch.setattr(block_compile, "graph_buckets_wanted", lambda: True)
+    monkeypatch.setattr(block_compile, "_packed_rows_graphable_here", lambda: True)
+    bucketed = block_compile.bucket_training_inputs(model, packed, training = True)
+    assert bucketed["packed_seq_lengths"].tolist() == [*map(len, DOCS), 64 - sum(map(len, DOCS))]
+
+    bound = 5.0 / (width * embed.embedding_dim) ** 0.5
+    model.train()
+    for batch in (padded, packed, packed, tailed, bucketed):
+        assert 0.98 * bound < noise(batch) <= bound * 1.0001
+    model.eval()
+    assert noise(packed) == 0
+
+
+@pytest.mark.parametrize("fails_in", ["model", "embeddings"])
+@pytest.mark.parametrize("retry_alpha", [None, 2.0])
+def test_neftune_alpha_survives_a_failed_packed_forward(fails_in, retry_alpha):
+    from unsloth.utils.packing import install_packed_neftune_alpha
+
+    model = _tiny().train()
+    inputs = _packed_inputs(model)
+    install_packed_neftune_alpha(model)
+    embed = model.get_input_embeddings()
+    embed.neftune_noise_alpha = 5.0
+    seen = []
+    embed.register_forward_hook(lambda module, *_: seen.append(module.neftune_noise_alpha))
+
+    def fail(*_):
+        raise RuntimeError("boom")
+
+    target = model.model if fails_in == "model" else embed
+    failing = target.register_forward_pre_hook(fail)
+    with pytest.raises(RuntimeError, match = "boom"):
+        model(**inputs, use_cache = False)
+    failing.remove()
+    assert embed.neftune_noise_alpha == 5.0
+    assert not model._forward_hooks
+
+    if retry_alpha is not None:
+        embed.neftune_noise_alpha = retry_alpha
+    model(input_ids = torch.tensor([DOCS[0]]), use_cache = False)
+    assert seen == [retry_alpha or 5.0]
+    assert embed.neftune_noise_alpha == (retry_alpha or 5.0)
+    assert not hasattr(embed, "_unsloth_neftune_raised")
+    assert len(embed._forward_hooks) == 1
+
+
+def test_neftune_counts_a_long_last_document_of_a_full_row(monkeypatch):
+    import unsloth.models._block_compile as block_compile
+    from unsloth.utils.packing import install_packed_neftune_alpha
+
+    monkeypatch.setattr(block_compile, "graph_buckets_wanted", lambda: True)
+    model = _tiny().train()
+    install_packed_neftune_alpha(model)
+    embed = model.get_input_embeddings()
+    embed.neftune_noise_alpha = 5.0
+    seen = []
+    embed.register_forward_pre_hook(lambda module, _: seen.append(module.neftune_noise_alpha))
+    lengths = [4] * 11 + [20]
+    model(
+        input_ids = torch.ones(1, 64, dtype = torch.long),
+        position_ids = torch.cat([torch.arange(n) for n in lengths])[None],
+        packed_seq_lengths = torch.tensor(lengths, dtype = torch.int32),
+        use_cache = False,
+    )
+    assert seen == [pytest.approx(5.0 * (64 / 20) ** 0.5)]

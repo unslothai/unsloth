@@ -33,8 +33,9 @@ ALL = (
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
     "LLAMA_Q35_ORDER",
+    "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
-    # 12 and 16 GB Gemma 4, 16 GB Qwen4 on ROCm, 24 GB NemoChonk
+    "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -721,6 +722,23 @@ def test_nemochonk_rows_dormant_without_the_markers(tmp_path):
     )[0] == [PAIR]
 
 
+def test_mtp_draft_head_in_place_for_a_dense_qwen(tmp_path, monkeypatch):
+    view = "LLAMA_MTP_DRAFT_HEAD_VIEW"
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (view,)})
+    mtp = ["--spec-type", "draft-mtp"]
+    assert _run(binary, mtp, arch = "qwen35") == ([view], {view: "1"})
+    assert _run(binary, ["--spec-type", "ngram-mod,draft-mtp"], arch = "qwen35")[0] == [view]
+    assert _run(binary, [], arch = "qwen35") == ([], {})
+    assert _run(binary, ["--spec-type", "ngram-mod"], arch = "qwen35") == ([], {})
+    for arch in ("qwen35moe", "qwen4exp", "gemma4"):
+        assert _run(binary, mtp, arch = arch) == ([], {})
+    for backend in ("rocm", "vulkan", "metal", "cpu"):
+        assert _run(binary, mtp, arch = "qwen35", backend = backend) == ([], {})
+    assert _run(binary, mtp, env = {view: "0"}, arch = "qwen35") == ([], {view: "0"})
+    monkeypatch.setenv("UNSLOTH_MTP_DRAFT_HEAD_VIEW", "off")
+    assert _run(binary, mtp, arch = "qwen35") == ([], {})
+
+
 def test_q35_order_dense_qwen35_on_one_cuda_gpu(tmp_path, monkeypatch):
     binary = _build(tmp_path, NEW_LIBS)
     assert _run(binary, [], arch = "qwen35") == ([Q35], {Q35: "1"})
@@ -1256,6 +1274,10 @@ def test_cpu_repack_mmid_gemm_cpu_only_gpt_oss_mxfp4(tmp_path, x86, monkeypatch)
 
 LOOP_SEED = "LLAMA_MOE_CACHE_SEED"
 LOOP_GUARD = "UNSLOTH_INKLING_CACHE_REFILL_GUARD"
+LOOP_KEYS = {
+    "inkling2_loop": ("loop.start", "loop.end", "loop.count"),
+    "inkling2": ("loop.core_start", "loop.core_end", "num_loops"),
+}
 
 
 def _loop_gguf(
@@ -1265,17 +1287,19 @@ def _loop_gguf(
     end = 4,
     count = 3,
     scale = 128,
+    arch = "inkling2_loop",
 ) -> str:
     def s(text):
         raw = text.encode()
         return struct.pack("<Q", len(raw)) + raw
 
-    kvs = [s("general.architecture") + struct.pack("<I", 8) + s("inkling2_loop")]
+    names = LOOP_KEYS[arch]
+    kvs = [s("general.architecture") + struct.pack("<I", 8) + s(arch)]
     kvs += [
-        s(f"inkling2_loop.loop.{key}") + struct.pack("<II", 4, value)
-        for key, value in (("start", start), ("end", end), ("count", count))
+        s(f"{arch}.{key}") + struct.pack("<II", 4, value)
+        for key, value in zip(names, (start, end, count))
     ]
-    kvs.append(s("inkling2_loop.loop.varying") + struct.pack("<I?", 7, False))
+    kvs.append(s(f"{arch}.loop.varying") + struct.pack("<I?", 7, False))
     tensors = []
     for il, layout in enumerate(layouts):
         if layout is None:
@@ -1297,12 +1321,16 @@ def _lone(path: str) -> tuple:
     return lc._gguf_lone_loop_layers(lc._gguf_shard_stats(path))
 
 
-def test_lone_loop_layers_from_the_header(tmp_path):
-    assert _lone(_loop_gguf(tmp_path / "a.gguf", (40, 16, 40, 16, 40))) == (2,)
-    assert _lone(_loop_gguf(tmp_path / "b.gguf", (16, 40, 40, 40, 16))) == ()
-    assert _lone(_loop_gguf(tmp_path / "c.gguf", (40, 40, 40, 40), count = 1)) == ()
-    assert _lone(_loop_gguf(tmp_path / "d.gguf", (40, 16, 17, 18), count = 1)) == ()
-    assert _lone(_loop_gguf(tmp_path / "e.gguf", (40, 40, (40, 64), 40))) == (2,)
+@pytest.mark.parametrize("arch", LOOP_KEYS)
+def test_lone_loop_layers_from_the_header(tmp_path, arch):
+    def lone(name, layouts, **kw):
+        return _lone(_loop_gguf(tmp_path / f"{name}.gguf", layouts, arch = arch, **kw))
+
+    assert lone("a", (40, 16, 40, 16, 40)) == (2,)
+    assert lone("b", (16, 40, 40, 40, 16)) == ()
+    assert lone("c", (40, 40, 40, 40), count = 1) == ()
+    assert lone("d", (40, 16, 17, 18), count = 1) == ()
+    assert lone("e", (40, 40, (40, 64), 40)) == (2,)
 
 
 def test_lone_loop_layers_over_every_shard(tmp_path):
@@ -1352,6 +1380,8 @@ def test_looped_layer_alone_in_its_cache_group_turns_the_refill_off(tmp_path, mo
     for args in ((), ("--moe-cache-mib", "0")):
         assert run(args = args) == ([], {}), args
     assert run(model = even) == ([], {})
+    visits = _loop_gguf(tmp_path / "visits.gguf", (40, 16, 40, 16), arch = "inkling2")
+    assert run(model = visits, arch = "inkling2") == on
     assert run(arch = "qwen4exp") == ([], {})
     assert run(model = str(tmp_path / "missing.gguf")) == ([], {})
     assert run(binary = fixed) == ([], {})

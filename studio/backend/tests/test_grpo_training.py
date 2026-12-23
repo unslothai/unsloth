@@ -1629,6 +1629,134 @@ def test_prepare_grpo_dataset_keeps_qa_context():
         g.build_prompt_dataset(held.remove_columns("context"), g.build_prompt_dataset(train)[1])
 
 
+def test_prepare_grpo_dataset_keeps_the_passage_of_nested_answers():
+    dataset = pytest.importorskip("datasets").Dataset.from_list
+    rows = dataset(
+        [
+            {
+                "context": f"{city} won.",
+                "question": "Who?",
+                "answers": {"text": [city], "answer_start": [0]},
+            }
+            for city in ("Paris", "Rome")
+        ]
+    )
+    rewards = [{"type": "exact_match"}]
+    for column in (None, "answers"):
+        info, held = _prepare_harness()._prepare_grpo_dataset(
+            rows, _grpo(answer_column = column, rewards = rewards), eval_dataset = rows
+        )
+        for data in (info["dataset"], held):
+            prompts = [prompt[-1]["content"] for prompt in data["prompt"]]
+            assert prompts == ["Paris won.\n\nWho?", "Rome won.\n\nWho?"]
+            assert list(data["answer"]) == ["Paris", "Rome"]
+    g = _grpo_module()
+    explicit = g.build_prompt_dataset(rows, prompt_column = "question", answer_column = "answers")
+    assert explicit[0][0]["prompt"][-1]["content"] == "Who?"
+    assert g.build_prompt_dataset(rows.add_column("answer", ["A", "B"]))[2] == "answer"
+
+
+def _choice_rows(
+    choices,
+    answers,
+    column = "choices",
+    answer_column = "answer",
+):
+    return [
+        {"question": f"Which{i}?", column: options, answer_column: answer}
+        for i, (options, answer) in enumerate(zip(choices, answers))
+    ]
+
+
+_XY = [["x", "y"], ["y", "x"]]
+
+
+@pytest.mark.parametrize(
+    "rows, options",
+    [
+        (_choice_rows(_XY, [0, 1]), ["0. x\n1. y", "0. y\n1. x"]),
+        (_choice_rows(_XY, ["0", "1"], "options"), ["0. x\n1. y", "0. y\n1. x"]),
+        (_choice_rows(_XY, [1, 2]), ["1. x\n2. y", "1. y\n2. x"]),
+        (_choice_rows([["0.5", "1.5"]] * 2, [0, 1]), ["0. 0.5\n1. 1.5"] * 2),
+        (_choice_rows([[3, 5], [7, 9]], [5, 7]), ["- 3\n- 5", "- 7\n- 9"]),
+        (_choice_rows(_XY, ["B", "A"], "options"), ["A. x\nB. y", "A. y\nB. x"]),
+        (_choice_rows(_XY, ["y is right.\n#### B", "A"]), ["A. x\nB. y", "A. y\nB. x"]),
+        (_choice_rows([["A)5", "B)7"]] * 2, ["B", "A"]), ["A)5\nB)7"] * 2),
+        (_choice_rows(_XY, ["x", "x"]), ["- x\n- y", "- y\n- x"]),
+        (_choice_rows([["x", "y"], []], ["", "free"]) + _choice_rows(_XY[:1], ["y"]), None),
+        (
+            _choice_rows(
+                [
+                    {"text": ["x", "y"], "label": ["A", "B"]},
+                    {"text": ["x", "y"], "label": ["1", "2"]},
+                ],
+                ["B", "1"],
+                answer_column = "answerKey",
+            ),
+            ["A. x\nB. y", "1. x\n2. y"],
+        ),
+        (
+            _choice_rows(
+                [[{"label": "A", "text": "x"}, {"label": "B", "text": "y"}]] * 2, ["B", "A"]
+            ),
+            ["A. x\nB. y"] * 2,
+        ),
+        (
+            _choice_rows(
+                [{"A": "x", "B": "y", "C": "z"}, {"A": "x", "B": "y"}], ["C", "A"], "options"
+            ),
+            ["A. x\nB. y\nC. z", "A. x\nB. y"],
+        ),
+    ],
+)
+def test_prepare_grpo_dataset_lists_the_answer_options(rows, options):
+    data = pytest.importorskip("datasets").Dataset.from_list(rows)
+    g = _grpo_module()
+    # The one-row eval split has too few answers to tell the numbering, so it uses train's.
+    info, held = _prepare_harness()._prepare_grpo_dataset(
+        data, _grpo(rewards = [{"type": "exact_match"}]), eval_dataset = data.select([0])
+    )
+    prompts = [prompt[-1]["content"] for prompt in info["dataset"]["prompt"]]
+    if options is None:
+        assert prompts == ["Which0?\n\n- x\n- y", "Which1?", "Which0?\n\n- x\n- y"]
+    else:
+        assert prompts == [f"Which{i}?\n\n{lines}" for i, lines in enumerate(options)]
+    assert held[0]["prompt"] == info["dataset"][0]["prompt"]
+    answer_col = "answerKey" if "answerKey" in rows[0] else "answer"
+    assert [str(a) for a in info["dataset"]["answer"]] == [str(row[answer_col]) for row in rows]
+    explicit = g.build_prompt_dataset(data, "question", answer_col)[0]
+    assert explicit[0]["prompt"][-1]["content"] == "Which0?"
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        _choice_rows([["w", "x", "y"]] * 2, [1, 1]),
+        _choice_rows(_XY, ["free text", "x"]),
+        _choice_rows([["x"], None], ["x", "y"]),
+        [{"question": "Which?\nA. x\nB. y", "choices": ["x", "y"], "answer": "B"}],
+    ],
+)
+def test_prepare_grpo_dataset_leaves_other_choice_columns_alone(rows):
+    data = pytest.importorskip("datasets").Dataset.from_list(rows)
+    mapped = _grpo_module().build_prompt_dataset(data)[0]
+    assert [p[-1]["content"] for p in mapped["prompt"]] == [row["question"] for row in rows]
+
+
+def test_prepare_grpo_dataset_lists_the_options_of_a_class_label_after_the_passage():
+    ds = pytest.importorskip("datasets")
+    rows = ds.Dataset.from_list(
+        [{"context": "Read.", "question": "Which?", "choices": ["w", "x", "y"], "answer": 1}] * 2
+    ).cast_column("answer", ds.ClassLabel(names = ["A", "B", "C"]))
+    g = _grpo_module()
+    mapped, selector, answer_col = g.build_prompt_dataset(rows)
+    assert mapped[0]["prompt"][-1]["content"] == "Read.\n\nWhich?\n\n0. w\n1. x\n2. y"
+    assert (" + ".join(selector), answer_col) == ("context + question + choices", "answer")
+    assert g.build_prompt_dataset(rows, selector, answer_col)[0][0] == mapped[0]
+    with pytest.raises(g.GRPOConfigError, match = "choices"):
+        g.build_prompt_dataset(rows.remove_columns("choices"), selector, answer_col)
+
+
 def test_prepare_grpo_dataset_keeps_alpaca_instructions():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     train = dataset(
