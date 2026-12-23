@@ -7,6 +7,7 @@ int8 encoder when the dense one does not fit host RAM."""
 
 from __future__ import annotations
 
+import os
 import sys
 import types
 from pathlib import Path
@@ -157,6 +158,10 @@ def test_a_float32_encoder_keeps_its_bf16_weights_stored_and_computes_the_same(
     monkeypatch,
     int8_file,  # noqa: F811
 ):
+    # The stored bf16 weights widen through diffusers' hooks. Backend CI has no diffusers; the VAE seam guard job does
+    # and sets this, so a skip there fails.
+    if os.environ.get("UNSLOTH_TE_INT8_FP32_TEST_REQUIRE") != "1":
+        pytest.importorskip("diffusers.hooks")
     from core.inference.video_minimax_h3_te import _int8_convrot_linear_class
 
     _reference, state, path = int8_file
