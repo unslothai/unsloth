@@ -310,7 +310,6 @@ def test_an_all_empty_image_column_is_demoted_to_a_text_batch():
 
 
 def test_a_none_cell_is_a_row_without_images():
-    """An empty cell of the dataset reads as None: the same as [], alone or next to image rows."""
     a = _Img("a")
     assert _run_legacy_placeholders([None, a]) == ([[], [a]], [0, 1])
     assert _run_legacy_placeholders([None, None]) == (None, [])

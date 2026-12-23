@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Image rows and text rows in one GRPO / RLOO batch. TRL hands the processor None for a text row, which the image
-processors reject, and a micro-batch of text rows only reaches the model with empty image tensors."""
-
 import os
 import subprocess
 import sys
