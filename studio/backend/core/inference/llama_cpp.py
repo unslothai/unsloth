@@ -8958,14 +8958,14 @@ def _win_cuda_keepalive_prompt_pause_value(
     env: Mapping[str, str],
     *,
     lib_dir: Optional[Path],
-    architecture: Optional[str] = None,
+    qwen4: bool = False,
 ) -> Optional[str]:
     if _GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV in env:
         return None
     if not _env_switch(
         env,
         _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV,
-        _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT and architecture not in _QWEN4_ARCHS,
+        _WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT and not qwen4,
     ):
         return None
     if not _lib_reads_env(
@@ -54090,7 +54090,7 @@ class LlamaCppBackend:
                         _win_ka_pause = _win_cuda_keepalive_prompt_pause_value(
                             env,
                             lib_dir = _llama_lib_dir(binary) if binary else None,
-                            architecture = self._architecture,
+                            qwen4 = self._is_qwen4_model(model_path),
                         )
                         if _win_ka_pause is not None:
                             env[_GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV] = _win_ka_pause

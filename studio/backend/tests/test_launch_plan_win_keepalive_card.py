@@ -58,11 +58,13 @@ def test_qwen4_launches_without_the_prompt_pause(tmp_path):
     pause = KA + "_PROMPT_PAUSE"
     qwen4 = WIN_5090.replace("|auto", "|pause_lib")
     gemma = "cuda-win|gemma4_26b_a4b_q4kxl|v32|g4|r32|pause_lib"
-    dflt, forced = H.plan_variants(
+    flash_next = "cuda-win|qwen38_flash_next_q4kxl|v96|g4|r256|pause_lib"
+    dflt, forced, other = H.plan_variants(
         tmp_path,
         [
             ([qwen4, gemma], {}),
             ([qwen4, gemma], {"UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE": "1"}),
+            ([flash_next], {"UNSLOTH_WIN_CUDA_KEEPALIVE": "1"}),
         ],
         profiles = {"pause_lib": {"lib_names": (pause,)}},
     )
@@ -72,3 +74,6 @@ def test_qwen4_launches_without_the_prompt_pause(tmp_path):
         assert dflt[cid][2] == forced[cid][2], cid
     assert dflt[gemma][0]["env_added"].get(pause) == "1"
     assert pause not in dflt[qwen4][0]["env_added"]
+    # Shares the qwen4exp architecture but is not Qwen4.
+    row, summ, _ = other[flash_next]
+    assert row["env_added"].get(KA) == row["env_added"].get(pause) == "1", summ
