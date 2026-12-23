@@ -75,16 +75,21 @@ def _repo_of(method: str, path: str) -> Optional[str]:
     return unquote(match.group(1)) if match else None
 
 
-def _endpoint_host() -> str:
+def _endpoint() -> Any:
     from huggingface_hub import constants
-    return urlsplit(str(constants.ENDPOINT)).netloc
+    return urlsplit(str(constants.ENDPOINT).rstrip("/"))
+
+
+def _hub_path(url: Any) -> str:
+    """The path as the Hub itself has it (a mirror may sit under a path of its own), "" for another address."""
+    parts, endpoint = urlsplit(str(url)), _endpoint()
+    if parts.netloc != endpoint.netloc or not parts.path.startswith(endpoint.path + "/"):
+        return ""
+    return parts.path[len(endpoint.path) :]
 
 
 def _request_key(request: Any) -> Optional[str]:
-    url = urlsplit(str(request.url))
-    if url.netloc != _endpoint_host():
-        return None
-    if _repo_of(request.method, url.path) is None:
+    if _repo_of(request.method, _hub_path(request.url)) is None:
         return None
     sent = request.headers.get("authorization") or ""
     who = hashlib.sha256(sent.encode()).hexdigest() if sent else "-"
@@ -139,7 +144,7 @@ def _pack(response: Any) -> Optional[dict]:
 
 def _unsigned(location: str, asked: str) -> str:
     """A CDN address without its signature, which lets anyone read the file while it lasts."""
-    if urlsplit(urljoin(asked, location)).netloc == _endpoint_host():
+    if urlsplit(urljoin(asked, location)).netloc == _endpoint().netloc:
         return location
     return location.split("?", 1)[0]
 
@@ -162,7 +167,7 @@ def _install() -> bool:
         session = None if kwargs.get("stream") else _session_here()
         if session is None:
             return send(request, **kwargs)
-        if session.replaying and request.url.path == _AGENT_PATH:
+        if session.replaying and _hub_path(request.url) == _AGENT_PATH:
             # huggingface_hub's own daily telemetry refresh; it falls back to its cached copy.
             return response_type(404, request = request)
         key = _request_key(request)
@@ -224,7 +229,7 @@ def _key(kind: str, settings: dict, token: Optional[str]) -> str:
         "kind": kind,
         "settings": settings,
         "token": hashlib.sha256(token.encode()).hexdigest() if token else "",
-        "endpoint": _endpoint_host(),
+        "endpoint": _endpoint().geturl(),
         "caches": [str(root) for root in _hub_caches()],
         "hub": huggingface_hub.__version__,
         "studio": _build_stamp(),
@@ -279,7 +284,7 @@ def _write(session: _Session) -> None:
     repos = {}
     for key in answers:
         method, url = _split_key(key)
-        repo = _repo_of(method, urlsplit(url).path)
+        repo = _repo_of(method, _hub_path(url))
         if repo and repo not in repos:
             repos[repo] = _repo_state(repo)
     folder = _records_dir()
@@ -422,7 +427,7 @@ def _recorded_commits(session: _Session) -> dict[str, Optional[str]]:
     commits: dict[str, Optional[str]] = {}
     for key, answer in session.answers.items():
         method, url = _split_key(key)
-        path = urlsplit(url).path
+        path = _hub_path(url)
         repo = _repo_of(method, path)
         if not repo:
             continue

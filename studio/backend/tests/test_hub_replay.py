@@ -28,6 +28,13 @@ REPO, FILE = "org/model", "denoiser.safetensors"
 OLD, NEW = "a" * 40, "b" * 40
 
 
+def _use_endpoint(monkeypatch, endpoint):
+    constants = huggingface_hub.constants
+    monkeypatch.setattr(constants, "ENDPOINT", endpoint)
+    template = endpoint + "/{repo_id}/resolve/{revision}/{filename}"
+    monkeypatch.setattr(constants, "HUGGINGFACE_CO_URL_TEMPLATE", template)
+
+
 @pytest.fixture
 def hub(monkeypatch, tmp_path):
     state = types.SimpleNamespace(
@@ -76,6 +83,7 @@ def hub(monkeypatch, tmp_path):
 
     for name in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", hub_replay.ENV):
         monkeypatch.delenv(name, raising = False)
+    _use_endpoint(monkeypatch, "https://huggingface.co")
     monkeypatch.setattr(huggingface_hub, "get_token", lambda: None)
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_DISABLE_TELEMETRY", True)
@@ -165,6 +173,18 @@ def test_a_deleted_file_goes_online(hub):
 def test_an_update_from_the_hub_page_goes_online(hub):
     _load(hub)
     hub.ref.write_text(NEW)
+    assert _load(hub)[1] == 2
+
+
+def test_a_mirror_under_a_path_is_replayed_and_checked(hub, monkeypatch):
+    _load(hub)
+    _use_endpoint(monkeypatch, "https://mirror.example/repository/huggingface")
+    assert _load(hub)[1] == 2  # another address, another record
+    assert all(" /repository/huggingface/" in seen for seen in hub.seen)
+    assert _load(hub)[1] == 0
+    hub.sha = NEW
+    hub_replay.check_for_updates(hub.checks[-1])
+    hub.sha = OLD
     assert _load(hub)[1] == 2
 
 
