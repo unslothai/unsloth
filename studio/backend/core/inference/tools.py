@@ -13681,7 +13681,11 @@ def _edit_file_create(
         st = None
     # Refused: a FIFO reports size 0 and opening it with no writer blocks forever.
     if st is None or not S_ISREG(st.st_mode) or st.st_size:
-        return _edit_already_exists(name)
+        return (
+            f"Error: '{name}' already exists. An empty 'old_string' only "
+            "creates a new file; to change this one, pass the exact text to "
+            "replace."
+        )
     # Guarded like any other edit, so a chat that filled it in is not clobbered.
     error = _edit_file_write(target, new, newline, "", expect = b"", workdir = workdir)
     if error:
@@ -13695,10 +13699,6 @@ _MAX_EDITS_PER_CALL = 100
 # What a failed edit shows of the file, over all edits of the call that had no match.
 _NEAREST_CHARS = 2000
 _NEAREST_SHOWN = 3
-_NEAREST_FILE_BYTES = 1024 * 1024
-# And what it shows of a file that holds nothing like the text.
-_OUTLINE_CHARS = 1500
-_OUTLINE_LINE_CHARS = 100
 
 # Bounds the matches one replace_all may expand into.
 _MAX_MATCH_SPANS = 10_000
@@ -13759,12 +13759,12 @@ def _edit_match_examples(text: str, old: str, start: int) -> str:
     )
 
 
-def _edit_nearest(before: str, sent: str, what: str, room: int) -> str:
-    near = nearest_text(before, sent, room)
+def _edit_nearest(before: str, old: str, number: int, room: int) -> str:
+    near = nearest_text(before, old, room)
     if near is None:
         return ""
     lines = f"lines {near.first}-{near.last}" if near.last > near.first else f"line {near.first}"
-    return f"\nNearest to {what} in the file, {lines}:\n{near.text}"
+    return f"\nNearest to edit {number} in the file, {lines}:\n{near.text}"
 
 
 def _edit_not_found(
@@ -13781,74 +13781,11 @@ def _edit_not_found(
         error += f" Not found either: {', '.join(f'edit {n}' for n in missing[1:])}."
     shown = missing[:_NEAREST_SHOWN]
     near = "".join(
-        _edit_nearest(before, edits[n - 1][0], f"edit {n}", _NEAREST_CHARS // len(shown))
-        for n in shown
+        _edit_nearest(before, edits[n - 1][0], n, _NEAREST_CHARS // len(shown)) for n in shown
     )
     if not near:
-        return f"{error} {_edit_outline(before, name)}"
+        return error + " Read the file and copy the text to replace out of it."
     return f"{error} Copy the text to replace out of the file.{near}"
-
-
-def _edit_outline(before: str, name: str) -> str:
-    """For an edit that is like nothing in the file: what is there, or the same call comes again."""
-    rows, room = [], _OUTLINE_CHARS
-    lines = before.split("\n")
-    for number, line in enumerate(lines, 1):
-        if not line[:1].strip() or not re.search(r"\w", line):
-            continue
-        row = f"{number}: {line[:_OUTLINE_LINE_CHARS]}"
-        room -= len(row) + 1
-        if room < 0:
-            rows.append("...")
-            break
-        rows.append(row)
-    if not rows:
-        return "Read the file and copy the text to replace out of it."
-    return (
-        f"Nothing in the file is like it. Read the part to change and copy the text to replace out "
-        f"of it. {name} has {len(lines)} lines; the ones that are not indented:\n" + "\n".join(rows)
-    )
-
-
-def _edit_already_exists(name: str) -> str:
-    return (
-        f"Error: '{name}' already exists. An empty 'old_string' only creates a new file; to change "
-        "this one, pass the exact text to replace."
-    )
-
-
-def _edit_instead_of_create(target: str, new: str, session_id: "str | None") -> str:
-    """What a create refused because the file is there goes on with. A text about as long as the file
-    is a new version of all of it, so it is kept for the model to put in place; a shorter one is a
-    new version of a part, so the part is shown."""
-    try:
-        with open(target, "rb") as fh:
-            data = fh.read(_NEAREST_FILE_BYTES + 1)
-    except OSError:
-        return ""
-    before, _, _, error = _edit_file_decode(data, target)
-    if error or len(data) > _NEAREST_FILE_BYTES:
-        return ""
-    if new.strip("\n") == before.strip("\n"):
-        return " It already holds exactly what you sent."
-    if len(new) * 2 < len(before):
-        return _edit_nearest(before, new, "what you sent", _NEAREST_CHARS)
-    workdir = _get_workdir(session_id) if session_id else None
-    kept, complete = _spill_full_output(new, workdir, _spill_scope(session_id, None))
-    if not kept or not complete:
-        return " To replace all of it, write the file with python."
-    place = os.path.realpath(target)
-    root = os.path.realpath(workdir)
-    if place.startswith(root + os.sep):
-        place = os.path.relpath(place, root)
-    how = (
-        f"run `cp {shlex.quote(kept)} {shlex.quote(place)}` in the terminal"
-        if _posix_tools_available()
-        else "copy that file over it"
-    )
-    return (
-        f" What you sent is saved in {kept}: to replace all of '{os.path.basename(target)}', {how}."
-    )
 
 
 def _edit_file_apply_all(
@@ -14008,8 +13945,6 @@ def _edit_file_apply(
                     f"\nThe other {others} edit(s) of this call were not made. If they are still "
                     "needed, send them in a call of their own."
                 )
-        elif result == _edit_already_exists(name) and os.path.isfile(target):
-            result += _edit_instead_of_create(target, edits[0][1], session_id)
         return result
     for index, (old, new, _) in enumerate(edits, 1):
         if not old:

@@ -84,63 +84,10 @@ def test_every_edit_without_a_match_is_named_at_once(workdir):
     assert "Nearest to edit 2" not in result
 
 
-def test_a_text_like_nothing_in_the_file_shows_what_the_file_holds(workdir):
+def test_a_text_like_nothing_in_the_file_is_told_to_read_it(workdir):
     result = _edit(("SELECT account FROM ledger WHERE owner = 7", "x"))
-    assert "Nothing in the file is like it." in result and "Nearest" not in result
-    number = WORDS.split("\n").index("def slugify(text: str) -> str:") + 1
-    assert f"\n{number}: def slugify(text: str) -> str:" in result
-    assert "    return" not in result
-
-
-def test_what_a_long_file_holds_stays_short(workdir):
-    from core.inference import tools
-
-    lines = "\n".join(f"value_{n} = {n}" for n in range(5000))
-    shown = tools._edit_outline(lines, "values.py")
-    assert shown.endswith("\n...") and len(shown) < 1800 and "5000 lines" in shown
-    assert tools._edit_outline("  a\n  b", "x.txt").startswith("Read the file and copy")
-
-
-def test_a_whole_new_version_is_kept_and_can_be_put_in_place(workdir):
-    sent = WORDS.replace("def slugify", "def slug")
-    result = _edit(("", sent))
-    assert "already exists" in result and (workdir / "words.py").read_text() == WORDS
-    command = re.search(r"`(cp [^`]+)`", result)
-    if command is None:
-        assert not tools._posix_tools_available()
-        return
-    ran = execute_tool("terminal", {"command": command.group(1)}, session_id = "t")
-    assert (workdir / "words.py").read_text() == sent, ran
-
-
-def test_the_command_names_a_file_in_a_folder_with_spaces(workdir):
-    folder = workdir / "my game"
-    folder.mkdir()
-    (folder / "words.py").write_text(WORDS)
-    result = _edit(("", WORDS + "\n# more\n"), path = "my game/words.py")
-    if tools._posix_tools_available():
-        assert "'my game/words.py'` in the terminal" in result
-
-
-def test_a_new_version_of_a_part_shows_the_part_and_no_way_to_lose_the_rest(workdir):
-    part = 'def is_palindrome(text):\n    """Ignores case."""\n    kept = [c for c in text.lower()]\n    return kept == kept[::-1]\n'
-    result = _edit(("", part))
-    assert "already exists" in result and "cp " not in result
-    assert "Nearest to what you sent in the file" in result
-    assert "def is_palindrome(text: str) -> bool:" in result
-
-
-def test_a_create_of_what_is_there_already_says_so(workdir):
-    result = _edit(("", WORDS))
-    assert "It already holds exactly what you sent." in result
-    assert not (workdir / tools._SPILL_DIR).exists()
-
-
-def test_a_project_gets_no_hidden_folder(workdir):
-    session = f"{tools._PROJECT_SESSION_PREFIX}abc"
-    result = _edit(("", WORDS + "\n# more\n"), session_id = session)
-    assert "write the file with python" in result
-    assert not (workdir / tools._SPILL_DIR).exists()
+    assert result.endswith("Read the file and copy the text to replace out of it.")
+    assert "Nearest" not in result
 
 
 def test_what_is_shown_stays_small(workdir):
