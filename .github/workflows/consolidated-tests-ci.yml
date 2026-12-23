@@ -57,7 +57,7 @@ on:
       - '.github/actions/core-cpu-setup/**'
       - '.github/scripts/core_ci_plan.py'
       - '.github/scripts/pytest_file_shard.py'
-  # A full run on main every night, in its own concurrency group, so a burst of merges cannot replace it.
+  # Nightly full run, in its own concurrency group so merges cannot replace it.
   schedule:
     - cron: '11 3 * * *'
   workflow_dispatch:
@@ -147,7 +147,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-          # A pull request's merge commit and its parents, to list what the pull request changes.
+          # HEAD^1 must exist for the zoo-suite diff.
           fetch-depth: 2
           sparse-checkout: |
             .github/scripts
@@ -2098,7 +2098,7 @@ jobs:
   # The zoo suite in its own job over the same combos, to shorten the critical path.
   consolidated-zoo:
     needs: resolve-zoo-ref
-    # `!= 'false'`: an empty answer runs it.
+    # An empty answer (an error) runs it.
     if: needs.resolve-zoo-ref.outputs.zoo_suite != 'false'
     # Must match consolidated's matrix; test_zoo_suite_parallel_isolation.py enforces it.
     strategy:
@@ -2340,7 +2340,7 @@ jobs:
 
   llama-cpp-smoke:
     # Built once outside the matrix: the result does not depend on the HF stack version.
-    # It installs and probes unsloth_zoo.llama_cpp, so it runs when the unsloth_zoo suite does.
+    # Probes unsloth_zoo.llama_cpp, so it follows the zoo suite gate.
     needs: resolve-zoo-ref
     if: needs.resolve-zoo-ref.outputs.zoo_suite != 'false'
     name: llama.cpp build + smoke

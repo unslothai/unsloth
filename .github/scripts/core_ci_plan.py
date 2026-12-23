@@ -2,12 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""What a Core CI run may leave out without leaving a check out; on any error everything runs.
+"""Core CI leg selection and the unsloth_zoo gate; on any error everything runs.
 
---plan: the "latest" leg while it would install what the pyproject leg installs. It runs before any install, so
-packaging may be missing and pip's vendored copy stands in.
---zoo-suite: the unsloth_zoo suite and the llama.cpp smoke, on a pull request that changes none of ZOO_SUITE_INPUTS.
-Pushes to main, the nightly run and a dispatch always run them."""
+--plan runs before any install, so packaging may be missing and pip's vendored copy stands in.
+"""
 
 from __future__ import annotations
 
@@ -30,8 +28,7 @@ KEEP = "pyproject"  # runs the python floor gate; never left out
 MAY_LEAVE_OUT = ("tlatest5-trl1latest",)
 SENTINEL = "__from_pyproject__"
 PACKAGES = ("transformers", "trl")
-# All of unsloth/ counts: unsloth_zoo's conftest imports unsloth, which patches torch, transformers and TRL.
-# A trailing slash is a folder.
+# All of unsloth/: unsloth_zoo's conftest imports it and patches torch, transformers and TRL.
 ZOO_SUITE_INPUTS = (
     "unsloth/",
     "pyproject.toml",
@@ -43,7 +40,7 @@ ZOO_SUITE_INPUTS = (
     ".github/scripts/pytest_file_shard.py",
     ".github/scripts/retry-with-apt-lock.sh",
     ".github/workflows/consolidated-tests-ci.yml",
-    # The fused lm_head step runs under this repository's conftest; it and the llama.cpp smoke use the CUDA spoof.
+    # The fused lm_head step and the llama.cpp smoke use this repo's conftest and CUDA spoof.
     "tests/_shared/",
     "tests/_zoo_aggressive_cuda_spoof.py",
     "tests/conftest.py",
@@ -129,7 +126,6 @@ def check(name: str, workflow: str, pyproject: str) -> list[str]:
 
 
 def zoo_suite(event: str, changed: list[str]) -> bool:
-    """Whether the unsloth_zoo suite has to run; ``changed`` is what a pull request changes."""
     if event != "pull_request" or not changed:
         return True
     return any(
@@ -140,9 +136,7 @@ def zoo_suite(event: str, changed: list[str]) -> bool:
 
 
 def _changed() -> list[str]:
-    """The files of the pull request: its merge commit against the first parent, renames as both names."""
     import subprocess
-
     out = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD"],
         cwd = REPO,

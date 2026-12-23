@@ -150,7 +150,6 @@ def test_the_changed_files_come_from_the_merge_commit(tmp_path, monkeypatch, cap
     (tmp_path / "pyproject.toml").write_text(PYPROJECT)
     commit("unsloth/a.py")
     monkeypatch.setattr(plan, "REPO", tmp_path)
-    # No parent to compare with, as in a clone of depth 1.
     assert plan.main(["--zoo-suite", "pull_request"]) == 0
     assert capsys.readouterr().out.strip() == "true"
     git("checkout", "-b", "pr")
@@ -182,7 +181,6 @@ def test_the_gated_jobs_and_nothing_else_follow_the_answer():
 
 
 def test_what_the_gated_jobs_use_of_this_repository_is_an_input():
-    """A new local action, script or test helper in one of them must also decide whether it runs."""
     import re
 
     used = set()
