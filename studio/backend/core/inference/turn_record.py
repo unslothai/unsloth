@@ -66,6 +66,7 @@ _CUT_LINES = re.compile(r"showing lines 1-(\d+) of (\d+)")
 _CUT_FILE = re.compile(r"[Ff]ull output saved to (\S+?\.txt)")
 _CUT_NOTICE_CHARS = 2000
 _DIGITS = re.compile(r"\d+")
+_LETTER = re.compile(r"[^\W\d_]")
 _ALIKE_RUN = 5
 _RARE_ENOUGH = 0.25
 
@@ -117,10 +118,13 @@ def recall_budget(prompt_target: int) -> int:
     return token_budget(prompt_target) or prompt_target // 8
 
 
-def room_for(prompt_target: int, *, left: int, free: int) -> int:
-    """Its share of ``left``, plus ``free`` room under the headroom line."""
+def room_for(prompt_target: int, *, tokens: int, left: int, free: int) -> int:
+    """Its share of ``left``, plus ``free`` room under the headroom line. The newest result can take
+    all of ``left``; a short record then goes into what the prompt of ``tokens`` has beyond it, or
+    nothing tells the model what it did before."""
     share = token_budget(prompt_target)
-    return min(max(min(share, left), free), max(share, min(MAX_TOKENS, _FREE_TOKENS)))
+    room = max(min(share, left), free, min(share // 2, prompt_target - tokens))
+    return min(room, max(share, min(MAX_TOKENS, _FREE_TOKENS)))
 
 
 def _arguments(call: dict) -> dict:
@@ -352,7 +356,9 @@ def _units(
         if text in seen:
             continue
         seen.add(text)
-        units.append(_Unit(source, len(units), where, text, _features(text, wanted), lead == _OWN))
+        # A number alone is in every log and says nothing about what it counts.
+        features = _features(text, wanted) if _LETTER.search(text) else frozenset()
+        units.append(_Unit(source, len(units), where, text, features, lead == _OWN))
     shapes = [_DIGITS.sub("0", unit.text) for unit in units]
     alike, most = Counter(shapes), math.log(1 + len(units))
     return [

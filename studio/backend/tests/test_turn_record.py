@@ -329,6 +329,22 @@ def test_a_request_that_names_nothing_gets_an_overview(window):
     assert sum(what in last for what in decided) >= 5
 
 
+@pytest.mark.parametrize("window", [4096, 32768])
+def test_a_newest_result_that_fills_the_prompt_leaves_room_for_a_short_list(window):
+    target = window - window // 4
+    numbers = "\n".join(map(str, range(1, 300)))
+    first = call(0, "terminal", numbers, command = "seq 1 299")
+    newest = call(1, "terminal", "x" * 4 * (target - 280), command = "cat big.txt")
+
+    record, prompts, resets = loop(
+        "Run seq 1 299, then cat big.txt.", [first, newest], context_length = window
+    )
+
+    notes = shown(record, prompts[-1])
+    assert resets == 1 and target - target // 16 < count(prompts[-1]) <= target
+    assert "1. terminal seq 1 299" in notes[0] and "] 299" not in notes[0]
+
+
 def test_the_newest_command_output_leaves_no_room_for_an_overview():
     runs = [
         call(n, "terminal", "".join(f"cc part{n}_{i}.c\n" for i in range(90)), command = f"make {n}")
