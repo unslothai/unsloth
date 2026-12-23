@@ -21,6 +21,7 @@ __all__ = [
     "recorded_gguf_retry_kwargs",
     "ADAPTER_GGUF_FILE_KEY",
     "ADAPTER_GGUF_RECORD",
+    "cache_original_tokenizer",
     "load_gguf_tokenizer_if_missing",
 ]
 
@@ -373,7 +374,7 @@ def load_gguf_tokenizer_if_missing(
     if local_files_only:
         hub_kwargs["local_files_only"] = True
     try:
-        with _gguf_tokenizer_scope():
+        with _gguf_tokenizer_scope(model_name, token, local_files_only, cache_dir):
             tokenizer = AutoTokenizer.from_pretrained(
                 model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
             )
@@ -386,7 +387,7 @@ def load_gguf_tokenizer_if_missing(
         if scope is None:
             raise
         try:
-            with scope, _gguf_tokenizer_scope():
+            with scope, _gguf_tokenizer_scope(model_name, token, local_files_only, cache_dir):
                 tokenizer = AutoTokenizer.from_pretrained(
                     model_name, gguf_file = gguf_file, **hub_kwargs, **tokenizer_kwargs
                 )
@@ -400,13 +401,32 @@ def load_gguf_tokenizer_if_missing(
     return _finish_gguf_tokenizer(tokenizer, model_name, gguf_file, hub_kwargs)
 
 
-def _gguf_tokenizer_scope():
-    """Scope in which transformers builds a GGUF's tokenizer with Unsloth's splits and keeps its pre-tokenizer name."""
-    import contextlib
+def cache_original_tokenizer(gguf_path, token = None):
+    """Before a local-files-only load of `gguf_path`, caches the original tokenizer.json it may need; errors are ignored."""
     try:
-        return _gguf_packed()._extra_gguf_tokenizer_overrides()
+        _gguf_packed()._cache_original_tokenizer(gguf_path, token)
     except Exception:
-        return contextlib.nullcontext()
+        pass
+
+
+def _gguf_tokenizer_scope(
+    repo,
+    token,
+    local_files_only,
+    cache_dir = None,
+):
+    import contextlib
+
+    scope = contextlib.ExitStack()
+    try:
+        gguf_packed = _gguf_packed()
+        scope.enter_context(
+            gguf_packed._gguf_tokenizer_hub(repo, token, local_files_only, cache_dir)
+        )
+        scope.enter_context(gguf_packed._extra_gguf_tokenizer_overrides())
+    except Exception:
+        pass
+    return scope
 
 
 def _finish_gguf_tokenizer(tokenizer, model_name, gguf_file, hub_kwargs):

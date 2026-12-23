@@ -3381,31 +3381,65 @@ def _extra_gguf_tokenizer_overrides():
         restore_source_hooks()
 
 
+_GGUF_TOKENIZER_HUB = contextvars.ContextVar("_unsloth_gguf_tokenizer_hub", default = None)
+
+
+@contextlib.contextmanager
+def _gguf_tokenizer_hub(
+    repo,
+    token = None,
+    local_files_only = False,
+    cache_dir = None,
+):
+    reset = _GGUF_TOKENIZER_HUB.set(
+        {
+            "repo": repo,
+            "token": token,
+            "local_files_only": bool(local_files_only),
+            "cache_dir": cache_dir,
+        }
+    )
+    try:
+        yield
+    finally:
+        _GGUF_TOKENIZER_HUB.reset(reset)
+
+
 def _install_gguf_tokenizer_source_hooks(tokenizer_module):
-    """Save a GGUF's pre-tokenizer name in tokenizer_config.json: transformers drops it, an export needs it again.
-    Returns the restore function."""
     package = sys.modules.get(tokenizer_module.__name__.rpartition(".")[0])
+    read = getattr(tokenizer_module, "get_gguf_tokenizer", None)
     convert = getattr(tokenizer_module, "convert_gguf_tokenizer", None)
-    if package is None or convert is None or hasattr(convert, "_unsloth_source"):
+    if package is None or read is None or convert is None or hasattr(convert, "_unsloth_source"):
         return lambda: None
+
+    @functools.wraps(read)
+    def get_gguf_tokenizer(gguf_path, *args, **kwargs):
+        architecture, tokenizer_dict, config = read(gguf_path, *args, **kwargs)
+        tokenizer_dict["_unsloth_gguf_path"] = gguf_path
+        return architecture, tokenizer_dict, config
 
     @functools.wraps(convert)
     def convert_gguf_tokenizer(architecture, tokenizer_dict, *args, **kwargs):
         backend, extra = convert(architecture, tokenizer_dict, *args, **kwargs)
+        _apply_gguf_release_text_rules(backend, architecture, tokenizer_dict, tokenizer_module)
         pre = tokenizer_dict.get("pre_tokenizer_type")
         if pre and tokenizer_dict.get("tokenizer_type") == "gpt2":
             extra = {**(extra or {}), "unsloth_gguf_pre": pre}
         return backend, extra
 
     convert_gguf_tokenizer._unsloth_source = True
-    # transformers imports it from the package at every load.
-    saved = [(m, getattr(m, "convert_gguf_tokenizer")) for m in (tokenizer_module, package)]
-    for module, _ in saved:
+    # transformers imports both names from the package at every load.
+    saved = [
+        (m, getattr(m, "get_gguf_tokenizer"), getattr(m, "convert_gguf_tokenizer"))
+        for m in (tokenizer_module, package)
+    ]
+    for module, _, _ in saved:
+        module.get_gguf_tokenizer = get_gguf_tokenizer
         module.convert_gguf_tokenizer = convert_gguf_tokenizer
 
     def restore():
-        for module, original in saved:
-            module.convert_gguf_tokenizer = original
+        for module, old_read, old_convert in saved:
+            module.get_gguf_tokenizer, module.convert_gguf_tokenizer = old_read, old_convert
 
     return restore
 
@@ -3615,6 +3649,193 @@ def gguf_source_tokenizer_for_export(model):
             os.environ.pop(GGUF_SOURCE_TOKENIZER_ENV, None)
         else:
             os.environ[GGUF_SOURCE_TOKENIZER_ENV] = saved
+
+
+def _apply_gguf_release_text_rules(backend, architecture, tokenizer_dict, tokenizer_module):
+    from tokenizers import AddedToken, normalizers
+
+    from .gguf_packed_archs import (
+        EXTRA_GGUF_NFC,
+        GGUF_PRE_TOKENIZER_CORRECTIONS,
+        gguf_stripped_specials,
+    )
+
+    tokens = tokenizer_dict.get("tokens") or ()
+    stripped, both_sides = gguf_stripped_specials(architecture, tokens)
+    changed = [
+        AddedToken(
+            t.content, normalized = t.normalized, special = t.special, rstrip = True, lstrip = both_sides
+        )
+        for t in backend.get_added_tokens_decoder().values()
+        if t.content in stripped
+    ]
+    if changed:
+        backend.add_tokens(changed)
+    if tokenizer_dict.get("tokenizer_type") != "gpt2":
+        return
+    pre = tokenizer_dict.get("pre_tokenizer_type")
+    path = tokenizer_dict.get("_unsloth_gguf_path")
+    metadata = _gguf_scalar_metadata(path)
+    if backend.normalizer is None and (
+        pre in EXTRA_GGUF_NFC or metadata.get("tokenizer.ggml.normalizer.nfc") is True
+    ):
+        backend.normalizer = normalizers.NFC()
+    if not _knows_gguf_pre_tokenizer(pre, tokenizer_module):
+        _use_original_text_rules(backend, pre, tokens, metadata, path)
+        return
+    if pre in GGUF_PRE_TOKENIZER_CORRECTIONS:
+        backend.pre_tokenizer = _pre_tokenizer_from_json(GGUF_PRE_TOKENIZER_CORRECTIONS[pre])
+
+
+def _pre_tokenizer_from_json(steps):
+    import json
+    from tokenizers import Tokenizer
+
+    state = {
+        "version": "1.0",
+        "truncation": None,
+        "padding": None,
+        "added_tokens": [],
+        "normalizer": None,
+        "pre_tokenizer": {"type": "Sequence", "pretokenizers": list(steps)},
+        "post_processor": None,
+        "decoder": None,
+        "model": {"type": "BPE", "vocab": {}, "merges": []},
+    }
+    return Tokenizer.from_str(json.dumps(state)).pre_tokenizer
+
+
+def _gguf_scalar_metadata(path):
+    if not path:
+        return {}
+    try:
+        from transformers.integrations.gguf.reader import read_gguf_metadata
+        return read_gguf_metadata(path)[0]
+    except Exception:
+        return {}
+
+
+def _original_tokenizer_repos(
+    metadata,
+    repo,
+    path = None,
+):
+    names = []
+    cached = re.search(r"models--([^/\\]+)--([^/\\]+)[/\\]snapshots[/\\]", str(path or ""))
+    if cached:
+        repo = "/".join(cached.groups())
+    if isinstance(repo, str) and repo.count("/") == 1 and not os.path.exists(repo):
+        if repo.lower().endswith("-gguf"):
+            names.append(repo[: -len("-gguf")])
+    match = re.fullmatch(
+        r"https://huggingface\.co/([\w.-]+/[\w.-]+?)/?",
+        str(metadata.get("general.base_model.0.repo_url") or ""),
+    )
+    if match and match.group(1) not in names:
+        names.append(match.group(1))
+    return names
+
+
+def _original_tokenizers(metadata, path):
+    """(repo, its tokenizer.json) for each candidate that is reachable or cached. No code of the repo runs."""
+    from huggingface_hub import hf_hub_download
+
+    hub = _GGUF_TOKENIZER_HUB.get() or {}
+    for repo in _original_tokenizer_repos(metadata, hub.get("repo"), path):
+        try:
+            yield (
+                repo,
+                hf_hub_download(
+                    repo,
+                    "tokenizer.json",
+                    token = hub.get("token"),
+                    cache_dir = hub.get("cache_dir"),
+                    local_files_only = hub.get("local_files_only", False),
+                ),
+            )
+        except Exception:
+            continue
+
+
+def _knows_gguf_pre_tokenizer(pre, tokenizer_module):
+    from .gguf_packed_archs import (
+        EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES,
+        EXTRA_GGUF_PRE_TOKENIZER_SPLITS,
+        GPT2_SPLIT_GGUF_PRE_TOKENIZERS,
+    )
+    return any(
+        pre in names
+        for names in (
+            getattr(tokenizer_module, "GGUF_PRE_TOKENIZER_SPLITS", ()),
+            EXTRA_GGUF_PRE_TOKENIZER_SPLITS,
+            EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES,
+            GPT2_SPLIT_GGUF_PRE_TOKENIZERS,
+        )
+    )
+
+
+def _cache_original_tokenizer(path, token = None):
+    tokenizer_module = _gguf_tokenizer_mapping()
+    metadata = _gguf_scalar_metadata(path) if tokenizer_module is not None else {}
+    if metadata.get("tokenizer.ggml.model") != "gpt2" or _knows_gguf_pre_tokenizer(
+        metadata.get("tokenizer.ggml.pre"), tokenizer_module
+    ):
+        return
+    with _gguf_tokenizer_hub(None, token):
+        for _ in _original_tokenizers(metadata, path):
+            pass
+
+
+def _use_original_text_rules(backend, pre, tokens, metadata, path):
+    from tokenizers import AddedToken, Tokenizer
+
+    model = metadata.get("general.name") or os.path.basename(str(path or "")) or "this GGUF"
+    problem = (
+        f"Unsloth does not know its pre-tokenizer `{pre}`"
+        if pre
+        else "its header names no pre-tokenizer"
+    )
+    for repo, file in _original_tokenizers(metadata, path):
+        try:
+            original = Tokenizer.from_file(file)
+        except Exception:
+            continue
+        if not _same_vocabulary(original, tokens):
+            continue
+        backend.normalizer = original.normalizer
+        backend.pre_tokenizer = original.pre_tokenizer
+        if hasattr(original.model, "ignore_merges") and hasattr(backend.model, "ignore_merges"):
+            backend.model.ignore_merges = original.model.ignore_merges
+        ours = {t.content: t for t in backend.get_added_tokens_decoder().values()}
+        flagged = [
+            AddedToken(
+                t.content,
+                normalized = ours[t.content].normalized,
+                special = ours[t.content].special,
+                lstrip = t.lstrip,
+                rstrip = t.rstrip,
+            )
+            for t in original.get_added_tokens_decoder().values()
+            if (t.lstrip or t.rstrip) and t.content in ours
+        ]
+        if flagged:
+            backend.add_tokens(flagged)
+        print(
+            f"Unsloth: {model}: {problem}, so the text split is read from tokenizer.json of {repo}."
+        )
+        return
+    print(
+        f"Unsloth: WARNING: {model}: {problem}, and the original model's tokenizer.json could not be read. Text is "
+        "split like GPT-2, so some words get other tokens than in the original model. Put the original tokenizer "
+        "files in the folder of the GGUF and load that folder."
+    )
+
+
+def _same_vocabulary(original, tokens):
+    vocab = original.get_vocab(with_added_tokens = False)
+    return 0 < len(vocab) <= len(tokens) and all(
+        tokens[i] == t for t, i in vocab.items() if i < len(tokens)
+    )
 
 
 def _gguf_tokenizer_mapping():
