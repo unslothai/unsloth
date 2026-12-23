@@ -374,6 +374,11 @@ def _unified_host(
     _host(monkeypatch, rocm = True)
     if not int8_first:
         monkeypatch.setitem(V.VIDEO_UNIFIED_INT8_FIRST, "ltx-2.5", frozenset())
+    monkeypatch.setattr(sys, "platform", "linux" if int8_first else sys.platform)
+    monkeypatch.setattr("huggingface_hub.HfApi", lambda *_a, **_k: _Api([CONVROT]))
+    monkeypatch.setattr(
+        "core.inference.video_denoiser_prequant.hosted_denoiser_refused", lambda *_a, **_k: False
+    )
     target = DiffusionDeviceTarget(
         device = "cuda",
         dtype = torch.bfloat16,
@@ -400,6 +405,8 @@ def _planned_quant(
     monkeypatch,
     requested = None,
     speed_mode = None,
+    repo_id = LTX[0],
+    **load,
 ):
     """The transformer_quant ``_run_load`` hands its download planner (and so the prefetch and the load)."""
     seen = []
@@ -413,12 +420,13 @@ def _planned_quant(
 
     monkeypatch.setattr(V.VideoBackend, "_video_planned_auto_denoiser_scheme", _planner)
     V.VideoBackend()._run_load(
-        repo_id = LTX[0],
+        repo_id = repo_id,
         family_override = LTX[1],
         model_kind = "pipeline",
         transformer_quant = requested,
         speed_mode = speed_mode,
         _load_token = 7,
+        **load,
     )
     assert len(seen) == 1
     return seen[0]
@@ -664,16 +672,53 @@ def test_int8_first_yields_to_load_anyway_the_kill_switch_and_other_chips(monkey
     assert _planned_quant(monkeypatch) is None
 
 
-@pytest.mark.parametrize("cached, expect", [(None, None), (LTX[0], "int8")])
-def test_int8_first_offline_needs_the_file_on_disk(monkeypatch, cached, expect):
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_int8_first_is_linux_only(monkeypatch, platform):
     _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True)
-    monkeypatch.setattr(V, "_can_download", lambda: False)
+    monkeypatch.setattr(sys, "platform", platform)
+    assert _planned_quant(monkeypatch) is None
+
+
+@pytest.mark.parametrize("repo_id", ["me/my-ltx-2.5-finetune", "me/LTX-2.5-Diffusers"])
+def test_int8_first_keeps_bf16_for_a_copy_the_hosted_file_does_not_serve(monkeypatch, repo_id):
+    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True)
+    assert _planned_quant(monkeypatch, repo_id = repo_id) is None
+
+
+def test_int8_first_keeps_bf16_when_the_hub_does_not_answer(monkeypatch):
+    class _Down(_Api):
+        def model_info(self, *_a, **_k):
+            raise ConnectionError
+
+    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True)
+    monkeypatch.setattr("huggingface_hub.HfApi", lambda *_a, **_k: _Down([]))
+    assert _planned_quant(monkeypatch) is None
+
+
+@pytest.mark.parametrize(
+    "on_disk, expect", [(None, None), ("LTX-2.5-INT8.safetensors", None), (CONVROT, "int8")]
+)
+@pytest.mark.parametrize("flag", [True, False])
+def test_int8_first_offline_needs_the_file_on_disk(monkeypatch, on_disk, expect, flag):
+    from core.inference.diffusion import DiffusionBackend
+
+    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True)
     monkeypatch.setattr(
-        V.VideoBackend,
-        "_denoiser_prequant_cached_repo",
-        staticmethod(lambda *_a, **_k: cached),
+        DiffusionBackend,
+        "_hub_file_is_cached",
+        staticmethod(lambda _repo, name, *_a, **_k: name == on_disk),
     )
-    assert _planned_quant(monkeypatch) == expect
+    if not flag:
+        monkeypatch.setattr(V, "_can_download", lambda: False)
+    assert _planned_quant(monkeypatch, local_files_only = flag) == expect
+
+
+def test_int8_first_download_plan_matches_the_load(monkeypatch):
+    _unified_host(monkeypatch, free_gib = 118, total_gib = 120, int8_first = True)
+    auto = _staged(monkeypatch)
+    assert CONVROT in auto and DENSE not in auto
+    dense = _staged(monkeypatch, transformer_quant = "off")
+    assert DENSE in dense and CONVROT not in dense
 
 
 def test_int8_first_waits_for_the_last_loads_memory(monkeypatch):
