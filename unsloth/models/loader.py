@@ -1384,8 +1384,8 @@ def _patch_from_pretrained_rope_fix():
     PreTrainedModel.from_pretrained = classmethod(wrapped)
 
 
-# transformers >= 5.25 kernelizes every load by default (use_kernels = None means on; Unsloth keeps that for
-# Mamba layers only, see _needs_hub_kernels) through the `kernels` package, which resolves each Hub kernel on the Hub. The load dies after the weights are in when that fails:
+# transformers >= 5.25 kernelizes every load by default (use_kernels = None means on; Unsloth keeps that for Mamba
+# layers only) through the `kernels` package. The load dies after the weights are in when a kernel cannot be resolved:
 # offline (HF_HUB_OFFLINE, Studio's GGUF runs) with the kernel not cached, or online when the lookup cannot complete
 # (rate limited, publisher trust unverifiable, token refused). The model runs without the kernel.
 _OFFLINE_KERNEL_MISS = re.compile(
