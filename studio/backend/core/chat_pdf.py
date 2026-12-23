@@ -280,7 +280,10 @@ def render_chat_pdf(
             shape.commit(overlay = False)
         if branding:
             wordmark = pymupdf.Rect(
-                where.x0, where.y0, where.x0 + 74 * first_page_scale, where.y0 + 23 * first_page_scale
+                where.x0,
+                where.y0,
+                where.x0 + 74 * first_page_scale,
+                where.y0 + 23 * first_page_scale,
             )
             pdf[0].insert_image(wordmark, filename = str(font_dir / "wordmark.png"))
         if len(pdf) > 1:

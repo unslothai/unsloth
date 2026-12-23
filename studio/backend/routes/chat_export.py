@@ -60,7 +60,9 @@ def render_chat_pdf_in_child(
     with _render_slots:
         result = subprocess.run(
             [sys.executable, "-m", "core.chat_pdf"],
-            input = json.dumps({"title": title, "html": body_html, "model": model, "branding": branding}).encode("utf-8"),
+            input = json.dumps(
+                {"title": title, "html": body_html, "model": model, "branding": branding}
+            ).encode("utf-8"),
             capture_output = True,
             cwd = _BACKEND_DIR,
             timeout = RENDER_TIMEOUT_S,
