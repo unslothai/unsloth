@@ -595,6 +595,10 @@ def test_a_probe_past_the_budget_does_not_mark_an_unchanged_file(chat, monkeypat
     monkeypatch.setattr(file_history, "CALL_BUDGET_BYTES", 1)
     assert history._sync(root, {}, complete = False) == {}
     assert history._load_state(root)["keep.txt"].kind == "blob"
+    # A volume with coarse times can hide a rewrite of the same size.
+    (workdir / "keep.txt").write_text("mine\n", encoding = "utf-8")
+    os.utime(workdir / "keep.txt", ns = (info.st_atime_ns, info.st_mtime_ns))
+    assert list(history._sync(root, {}, complete = False)) == ["keep.txt"]
 
 
 def _write_as(author, path, text):
@@ -892,6 +896,51 @@ def test_text_no_version_can_give_back_is_kept_where_the_chat_may_have_put_it(ch
     assert draft.read_text(encoding = "utf-8") == "one\nsecond note\n"
     assert (workdir / "moved.md").read_text(encoding = "utf-8") == "one\nfirst note\n"
     assert report.conflicts == ["moved.md"] and report.deleted == ["before.md"]
+
+
+def test_going_back_never_takes_out_a_note_that_is_still_there(chat):
+    workdir, history = chat
+    notes = workdir / "notes.md"
+    file_history.set_turn("chat-1", "u1")
+    _edit("notes.md", "", "one\n")
+    notes.write_text("one\nnote A\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _edit("notes.md", "note A", "mine")
+    notes.write_text("one\nmine\nnote B\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u3")
+    _edit("notes.md", "note B", "note A")
+
+    assert _rewind(history, ["u1", "u2", "u3"]).conflicts == ["notes.md"]
+    assert notes.read_text(encoding = "utf-8") == "one\nmine\nnote A\n"
+
+
+def test_text_typed_into_a_file_the_chat_made_and_removed_is_put_back(chat):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    _edit("made.md", "", "one\n")
+    (workdir / "made.md").write_text("one\nby hand\n", encoding = "utf-8")
+    execute_tool("python", {"code": "import os; os.rename('made.md', 'b.md')"}, session_id = "s")
+
+    report = _rewind(history, ["u1"])
+    assert report.recreated == ["made.md"] and report.deleted == ["b.md"]
+    assert (workdir / "made.md").read_text(encoding = "utf-8") == "one\nby hand\n"
+
+
+def test_a_file_holding_what_another_one_lost_is_left_alone(chat):
+    workdir, history = chat
+    a, b = workdir / "a.md", workdir / "b.md"
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "a\n")
+    _edit("b.md", "", "b\n")
+    a.write_text("a\nnote A\n", encoding = "utf-8")
+    b.write_text("b\nnote B\n", encoding = "utf-8")
+    move = "open('b.md', 'w').write(open('a.md').read()); open('a.md', 'w').write('stub\\n')"
+    execute_tool("python", {"code": move}, session_id = "s")
+    # a.md is edited last by hand, so nothing can go back into it.
+    a.write_text("stub\nmore\n", encoding = "utf-8")
+
+    assert _rewind(history, ["u1"]).conflicts == ["a.md", "b.md"]
+    assert b.read_text(encoding = "utf-8") == "a\nnote A\n"
 
 
 def test_a_file_deleted_by_hand_and_made_again_is_left_alone(chat):

@@ -306,7 +306,9 @@ class FileHistory:
             old = state.get(rel)
             if old is not None and (old.mtime_ns, old.size, old.digest) == key:
                 continue
-            new = self._capture(workdir, rel, key, budget)
+            # Same time and size but not hashed this time: only its content tells whether it changed.
+            unhashed = old is not None and key == (old.mtime_ns, old.size, None)
+            new = self._capture(workdir, rel, key, None if unhashed else budget)
             if old is not None and old.kind == new.kind == "blob" and old.blob == new.blob:
                 # Same content, so a known digest still holds; a probe that hashed nothing must not drop it.
                 old.mtime_ns, old.mode = new.mtime_ns, new.mode
@@ -315,14 +317,6 @@ class FileHistory:
                     "UPDATE workdir_state SET mtime_ns=?, digest=?, mode=? WHERE workdir=? AND rel_path=?",
                     (old.mtime_ns, old.digest, old.mode, workdir, rel),
                 )
-                continue
-            if (
-                new.kind == "untracked"
-                and key[2] is None
-                and old is not None
-                and key[:2] == (old.mtime_ns, old.size)
-            ):
-                # A probe hashes nothing, and the budget ran out before a look inside: no sign of a change.
                 continue
             changes[rel] = (old, new)
         gone = (paths or set()) if paths is not None else (state.keys() if complete else ())
@@ -578,9 +572,9 @@ class FileHistory:
             theirs, wrote = self._others_edits(chat_id, workdir, first)
         back, skip = self._keep_others_text(theirs, wrote, state, last_after)
         for rel in sorted(target):
-            kind, blob, mode = target[rel]
+            kind, blob, mode = target[rel] if force else back.get(rel, target[rel])
             current = state.get(rel)
-            now = ("absent", None) if current is None else (current.kind, current.blob)
+            now = self._version_now(state, rel)
             if kind == "untracked" or now[0] == "untracked":
                 report.untracked.append(rel)
                 continue
@@ -589,8 +583,6 @@ class FileHistory:
             if (now != last_after.get(rel) or rel in skip) and not force:
                 report.conflicts.append(rel)
                 continue
-            if rel in back and not force:
-                kind, blob, mode = back[rel]
             bucket = (
                 report.deleted
                 if kind == "absent"
@@ -658,31 +650,60 @@ class FileHistory:
         """The version to put back for each file that lost someone else's text to a write of this
         chat, and the files to leave alone."""
         back: dict = {}
-        cutoff = None
+        as_it_is: dict = {}  # rel -> what stays lost if a file in ``back`` is left alone after all
+        cutoff, missing, unsure = None, set(), False
         for rel, edits in theirs.items():
-            current = state.get(rel)
-            now = ("absent", None) if current is None else (current.kind, current.blob)
+            now = self._version_now(state, rel)
             last = edits[-1][2]
             can_go_back = now == last_after.get(rel) and last[0] == "blob" and last[:2] != now
             held = self._line_counts(now)
             given_back = self._line_counts(last) if can_go_back else held
-            still_there, missing = True, None
+            still_there, gone_now, gone_back = True, None, None
+            lost_now, lost_back = set(), set()
             # One edit at a time: the lines of every version of a large file do not fit in memory.
             for at, old, new in edits:
                 old, new = self._line_counts(old), self._line_counts(new)
-                typed = None if old is None or new is None else new - old
-                still_there = still_there and bool(typed) and held is not None and not typed - held
-                if missing is None and (typed is None or given_back is None or typed - given_back):
-                    missing = at
+                if held is None or given_back is None or old is None or new is None:
+                    still_there = can_go_back = False
+                    gone_now, unsure = gone_now or at, True
+                    continue
+                typed = new - old
+                still_there = still_there and bool(typed) and not typed - held
+                # Going back must not take out what is still in the file.
+                can_go_back = can_go_back and not (typed & held) - given_back
+                if lines := typed - held:
+                    gone_now = gone_now or at
+                    lost_now |= lines.keys()
+                if lines := typed - given_back:
+                    gone_back = gone_back or at
+                    lost_back |= lines.keys()
             if still_there:
                 continue
             if can_go_back:
-                back[rel] = last
-            if missing is not None:
-                cutoff = min(missing, cutoff or missing)
+                back[rel], as_it_is[rel] = last, (gone_now, lost_now)
+                gone_now, lost_now = gone_back, lost_back
+            if gone_now:
+                cutoff = min(gone_now, cutoff or gone_now)
+                missing |= lost_now
+        # A file may now hold what another one lost: then it is left alone, which can lose more.
+        settled = cutoff is None
+        while not settled:
+            settled = True
+            for rel in [rel for rel in back if wrote[rel] >= cutoff]:
+                held = self._line_counts(self._version_now(state, rel)) or {}
+                if unsure or missing & (held.keys() - self._line_counts(back[rel]).keys()):
+                    del back[rel]
+                    at, lines = as_it_is[rel]
+                    cutoff, settled = min(cutoff, at or cutoff), False
+                    missing |= lines
         # Text that no version can give back may be in anything this chat wrote since.
         skip = {rel for rel, at in wrote.items() if cutoff is not None and at >= cutoff}
         return back, (skip | theirs.keys()) - back.keys()
+
+    @staticmethod
+    def _version_now(state, rel) -> tuple:
+        entry = state.get(rel)
+        return ("absent", None) if entry is None else (entry.kind, entry.blob)
 
     def _line_counts(self, version) -> Optional[Counter]:
         """The lines of a stored version, or None when its text was not kept."""
