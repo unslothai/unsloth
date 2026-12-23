@@ -4,6 +4,8 @@
 import importlib.util
 import inspect
 import json
+import shutil
+import sys
 import warnings
 
 import pytest
@@ -94,6 +96,36 @@ def test_exported_weight_is_the_trained_weight(dtype):
     assert packed.activation_dtype == torch.float8_e4m3fn
     assert torch.equal(_dense(packed).to(dtype), trained)
     assert torch.equal(_dense(stacked)[0].to(dtype), trained)
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or shutil.which("g++") is None,
+    reason = "Inductor's CPU backend needs g++",
+)
+def test_compiled_full_finetuning_trains_the_exported_weight():
+    class MLP(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.up = torch.nn.Linear(256, 256, bias = False, dtype = torch.bfloat16)
+            self.down = torch.nn.Linear(256, 256, bias = False, dtype = torch.bfloat16)
+
+        def forward(self, x):
+            return self.down(torch.nn.functional.silu(self.up(x)))
+
+    torch.manual_seed(0)
+    model = _prepare_model_for_qat(MLP(), "fp8-int4").train()
+    for name in ("up", "down"):
+        getattr(model, name).activation_fake_quantizer = None
+    x = torch.randn(4, 16, 256, dtype = torch.bfloat16)
+
+    def step(forward):
+        model.zero_grad(set_to_none = True)
+        forward(x).float().square().mean().backward()
+        return [p.grad.float() for p in model.parameters()]
+
+    for got, want in zip(step(torch.compile(model)), step(model)):
+        assert torch.isfinite(got).all()
+        assert (got - want).norm() <= 0.02 * want.norm()
 
 
 def _check_saved(folder, trained):

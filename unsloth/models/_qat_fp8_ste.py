@@ -148,7 +148,7 @@ def fp8_int4_weight_qparams(w, group_size):
     return w_fp8, torch.clamp(max_abs / scale_quant_max, min = eps)
 
 
-def _int4_fp8_activations_forward(self, w):
+def _int4_fp8_fake_quantize(self, w):
     """torchao's Int4WeightFakeQuantizer._fp8_activations_forward with the rowwise fp8 round trip made straight
     through. The int4 stage below is torchao's own code (0.15 to 0.18), so the forward stays bitwise equal and
     only the fp16 group scale floor differs."""
@@ -168,6 +168,16 @@ def _int4_fp8_activations_forward(self, w):
         quant_max = 7,
     )
     return out.to(w.dtype)
+
+
+_eager_int4_fp8_fake_quantize = torch.compiler.disable(_int4_fp8_fake_quantize)
+
+
+def _int4_fp8_activations_forward(self, w):
+    # Inductor compares unrounded weights with the rounded group max: no element matches, so amax's backward is 0 / 0.
+    if w.requires_grad and torch.compiler.is_compiling():
+        return _eager_int4_fp8_fake_quantize(self, w)
+    return _int4_fp8_fake_quantize(self, w)
 
 
 _int4_fp8_activations_forward.__name__ = "_fp8_activations_forward"
