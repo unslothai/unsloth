@@ -7962,7 +7962,6 @@ export const he = {
       queueStopped: "תור ההנחיות נעצר",
       queueStoppedDescription: "שלב השוואה נכשל; ההנחיות הנותרות לא נשלחו.",
       queueProgress: "הנחיה {current} / {total}",
-      queuePaused: "התור הושהה",
       queuePausedDescription: "לא ניתן היה לשלוח את ההנחיה הבאה. המשיכו את התור כדי לנסות שוב.",
       messageNotQueued: "ההודעה לא נוספה לתור",
       messageNotQueuedDescription: "הצ'אט או ההגדרות השתנו. שלחו אותה שוב.",

@@ -8301,7 +8301,6 @@ export const cs = {
       queueStopped: "Fronta promptů byla zastavena",
       queueStoppedDescription: "Jeden krok porovnání selhal; zbývající prompty nebyly odeslány.",
       queueProgress: "Prompt {current} / {total}",
-      queuePaused: "Fronta je pozastavena",
       queuePausedDescription: "Další prompt se nepodařilo odeslat. Obnovte frontu a zkuste to znovu.",
       messageNotQueued: "Zpráva nebyla zařazena do fronty",
       messageNotQueuedDescription: "Chat nebo nastavení se změnily. Odešlete ji znovu.",

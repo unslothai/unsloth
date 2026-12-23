@@ -7909,7 +7909,6 @@ export const ru = {
       queueStoppedDescription:
         "Один из шагов сравнения завершился ошибкой; оставшиеся сообщения не отправлены.",
       queueProgress: "Сообщение {current} / {total}",
-      queuePaused: "Очередь приостановлена",
       queuePausedDescription: "Не удалось отправить следующее сообщение. Возобновите очередь, чтобы повторить попытку.",
       messageNotQueued: "Сообщение не добавлено в очередь",
       messageNotQueuedDescription: "Чат или настройки изменились. Отправьте его ещё раз.",
