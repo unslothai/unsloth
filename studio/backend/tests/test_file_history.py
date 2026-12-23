@@ -1131,3 +1131,31 @@ def test_a_note_replaced_in_a_file_once_too_large_to_store_is_put_back(chat, mon
     assert _rewind(history, ["u1", "u2"]).restored == ["data.csv"]
     assert data.read_text(encoding = "utf-8") == "short\nby hand\n"
     assert _rewind(history, ["u1"]).untracked == ["data.csv"]
+
+
+def test_a_file_kept_for_one_line_does_not_keep_others_whose_text_comes_back(chat):
+    workdir, history = chat
+    source, a, c = (workdir / name for name in ("source.md", "a.md", "c.md"))
+    source.write_text("moved line\n", encoding = "utf-8")
+    a.write_text("shared\n", encoding = "utf-8")
+    c.write_text("shared\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "shared", "moved line")
+    _edit("b.md", "", "shared\n")
+    _edit("c.md", "shared", "gone")
+    _edit("source.md", "moved line", "stub")
+    source.write_text("by hand\n", encoding = "utf-8")
+
+    report = _rewind(history, ["u1"])
+    assert report.conflicts == ["a.md", "source.md"] and report.deleted == ["b.md"]
+    assert c.read_text(encoding = "utf-8") == "shared\n"
+
+
+def test_a_preview_that_writes_nothing_reads_no_stored_text(chat, monkeypatch):
+    workdir, history = chat
+    notes = workdir / "notes.md"
+    file_history.set_turn("chat-1", "u1")
+    _edit("notes.md", "", "one\n")
+    notes.write_text("one\nby hand\n", encoding = "utf-8")
+    monkeypatch.setattr(history, "_get_blob", lambda digest: pytest.fail("read a stored file"))
+    assert _rewind(history, ["u1"], dry_run = True).conflicts == ["notes.md"]

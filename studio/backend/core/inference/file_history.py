@@ -662,6 +662,11 @@ class FileHistory:
             else now[rel]
             for rel, version in target.items()
         }
+        if all(
+            goal[rel][:2] == now[rel] and not (rel in theirs and now[rel] == last_after.get(rel))
+            for rel in goal
+        ):
+            return goal
         others: set = set()
         for rel, edits in theirs.items():
             held = self._line_counts(now[rel])
@@ -679,12 +684,11 @@ class FileHistory:
             can_go_back = known and last[0] == "blob" and now[rel] == last_after.get(rel)
             goal[rel] = last if can_go_back and not still_there else now[rel]
         displaced = {rel for rel in target if goal[rel] != target[rel]}
-        for rel in displaced:
-            others.update(self._line_counts(target[rel]) or ())
         # Keeping a file can leave its original text nowhere else, so repeat until nothing changes.
-        settled = not displaced
-        while not settled:
-            settled = True
+        while displaced and any(goal[rel][:2] != now[rel] for rel in goal):
+            for rel in displaced:
+                others.update(self._line_counts(target[rel]) or ())
+            displaced = set()
             after = {
                 line
                 for rel in goal
@@ -696,8 +700,8 @@ class FileHistory:
                     continue
                 held = self._line_counts(now[rel]) or Counter()
                 if any(line in others and line not in after for line in held):
-                    goal[rel], settled = now[rel], False
-                    others.update(self._line_counts(target[rel]) or ())
+                    goal[rel] = now[rel]
+                    displaced.add(rel)
                     after.update(held)
         return goal
 
