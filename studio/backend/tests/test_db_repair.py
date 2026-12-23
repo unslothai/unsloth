@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A power cut can leave one bad page in studio.db (#25006); the next start must bring the chats back."""
-
 import os
 import sqlite3
 import time
@@ -75,7 +73,6 @@ def _root(path, name):
 
 
 def _leaves(path, name):
-    """Leaf pages under a root, read from the b-tree interior cells."""
     root, size = _root(path, name)
     data = path.read_bytes()
     found, todo = [], [root]
@@ -133,7 +130,6 @@ def test_damaged_message_pages_cost_only_their_own_rows(chats, where):
 
     lost = TURNS * THREADS - sum(_counts())
     assert 0 < lost <= 14 * len(victims)
-    # And it takes writes again.
     studio_db.upsert_chat_message(
         {
             "id": "new",

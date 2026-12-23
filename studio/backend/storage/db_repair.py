@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Finds and repairs a studio.db that a power cut damaged: one bad page otherwise blanks chats for good."""
-
 from __future__ import annotations
 
 import logging
@@ -41,12 +39,10 @@ def _sibling(db_path: Path, suffix: str) -> Path:
 
 
 def request_check(db_path: Path) -> None:
-    """Have the next start check this database."""
     _sibling(db_path, _VERIFIED_SUFFIX).unlink(missing_ok = True)
 
 
 def request_check_everywhere() -> None:
-    """The failing request does not say whose database it read, so every account's is checked."""
     try:
         from core.training.account_jobs import startup_reconciliation_accounts
         from utils.account_context import run_as
@@ -54,22 +50,20 @@ def request_check_everywhere() -> None:
 
         for account in startup_reconciliation_accounts():
             request_check(run_as(account, studio_db_path))
-    except Exception:  # noqa: BLE001 -- the request still has to be answered
+    except Exception:  # noqa: BLE001
         logger.warning("Could not schedule a database check", exc_info = True)
 
 
 def _left_open_by_a_reboot(db_path: Path) -> bool:
-    """A clean close removes the WAL, and only a machine that went down can lose flushed pages."""
     try:
         import psutil
         wal = _sibling(db_path, "-wal").stat()
         return wal.st_size > 0 and wal.st_mtime < psutil.boot_time()
-    except Exception:  # noqa: BLE001 -- no WAL, or a host that hides its boot time
+    except Exception:  # noqa: BLE001
         return False
 
 
 def repair_if_damaged(db_path: Path) -> Optional[Path]:
-    """Call before anything holds the database open. Returns the kept damaged copy when it repaired."""
     try:
         if not db_path.is_file() or db_path.stat().st_size == 0:
             return None
@@ -102,7 +96,6 @@ def _check_and_repair(db_path: Path) -> Optional[Path]:
         if _is_sound(conn):
             return None
         logger.error("%s is damaged, most likely by a power cut; repairing it", db_path)
-        # Fails while another process writes, which leaves the repair to a later start.
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("ROLLBACK")
         kept = _keep_copy(db_path)
@@ -131,7 +124,6 @@ def _keep_copy(db_path: Path) -> Path:
         source = _sibling(db_path, suffix)
         if source.exists():
             shutil.copy2(source, _sibling(kept, suffix))
-    # The first copy holds the most, and the newest ones the latest chats.
     copies = sorted(
         path
         for path in db_path.parent.glob(f"{db_path.name}{_DAMAGED_SUFFIX}*")
@@ -148,7 +140,6 @@ def _remove_copy(kept: Path) -> None:
 
 
 def _rebuild(damaged: sqlite3.Connection, db_path: Path) -> None:
-    """Copy every readable row into a fresh file, then write that over the original in one transaction."""
     fresh_path = _sibling(db_path, ".repairing")
     fresh_path.unlink(missing_ok = True)
     os.close(os.open(fresh_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
@@ -232,8 +223,6 @@ def _readable_rowid_rows(conn: sqlite3.Connection, table: str, names: str) -> It
 
 
 def _next_readable_rowid(conn: sqlite3.Connection, table: str, start: int) -> Optional[int]:
-    """The first key at or after ``start`` that a seek reaches, stepping over dead pages."""
-
     def seek(at: int) -> Optional[int]:
         try:
             row = conn.execute(
@@ -276,7 +265,6 @@ def _readable_keyed_rows(
 
 
 def _restore_references(fresh: sqlite3.Connection, tables: list[str]) -> None:
-    """A lost chat row must not take its messages along; other rows without their parent go."""
     if {"chat_threads", "chat_messages"} <= set(tables):
         fresh.execute(
             "INSERT INTO chat_threads (id, title, model_type, archived, created_at) "

@@ -144,7 +144,7 @@ test("a missing parent is treated as a root rather than crashing or looping", ()
   );
 });
 
-// #25006: a damaged database lost rows, and one dangling link then blanked the whole chat.
+// #25006: one dangling link blanked a whole chat after a database lost rows.
 test("links to lost messages, or in a loop, still open every remaining row", () => {
   const row = (id: string, parentId: string | null, createdAt: number, role = "assistant") => ({
     id, parentId, createdAt, role,
