@@ -185,6 +185,58 @@ def test_conv_that_loses_the_boundaries_is_refused(monkeypatch):
     assert patch_hybrid_linear_attention_varlen(_build("Lfm2")) is False
 
 
+@pytest.mark.parametrize("folds", [False, True])
+def test_installed_causal_conv1d_keeps_its_kernel(monkeypatch, folds):
+    ran = []
+
+    def torch_function(
+        hidden_states,
+        weight,
+        bias = None,
+        activation = None,
+        **kwargs,
+    ):
+        return hidden_states
+
+    def implementation(
+        hidden_states,
+        weight,
+        bias = None,
+        activation = None,
+        seq_idx = None,
+    ):
+        ran.append(("package", seq_idx is not None))
+        return hidden_states
+
+    applicable_params = ("hidden_states", "weight", "bias", "activation", "seq_idx")
+
+    def hub(*args, **kwargs):
+        if implementation is torch_function:
+            return torch_function(*args, **kwargs)
+        return implementation(*args, **{k: v for k, v in kwargs.items() if k in applicable_params})
+
+    class OnCuda(torch.Tensor):
+        is_cuda = property(lambda self: True)
+
+    monkeypatch.setattr(packing_module, "_dynamo_folds_is_exporting", lambda: folds)
+    monkeypatch.setattr(
+        packing_module,
+        "_zoo_seq_idx_conv",
+        lambda: lambda x, *args, **kwargs: ran.append(("unsloth", True)) or x,
+    )
+    conv = packing_module._seq_idx_short_conv(hub)
+    x, weight = torch.zeros(1, 4, 6), torch.zeros(4, 3)
+    seq_idx = torch.zeros(1, 6, dtype = torch.int32)
+    on_cuda = x.as_subclass(OnCuda)
+    conv(on_cuda, weight, seq_idx = seq_idx)
+    conv(x, weight, seq_idx = seq_idx)  # the package has no CPU kernel
+    conv(x, weight)  # not packed: the hub call as it was
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    conv(on_cuda, weight, seq_idx = seq_idx)
+    traced = ("unsloth", True) if folds else ("package", True)
+    assert ran == [("package", True), ("unsloth", True), ("package", False), traced]
+
+
 def test_short_convs_without_a_boundary_path_stay_refused():
     # Inkling-2's per-token kernels and the vision short conv share the name pattern and the **kwargs forward.
     for name in ("Inkling2DynamicShortConvolution", "Lfm3VlVisionShortConv"):

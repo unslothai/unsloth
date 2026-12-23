@@ -1266,6 +1266,13 @@ def _seq_idx_short_conv(fn):
     zoo_conv = _zoo_seq_idx_conv()
     if zoo_conv is None:
         return fn
+    # An installed causal_conv1d keeps its own kernel, except where Dynamo folds is_exporting(): traced calls
+    # then take the torch conv, which drops seq_idx.
+    closure = _hub_closure(fn)
+    package = closure.get("implementation") is not closure.get(
+        "torch_function"
+    ) and "seq_idx" in closure.get("applicable_params", ())
+    folds = package and _dynamo_folds_is_exporting()
 
     @wraps(fn)
     def causal_conv1d_fn(
@@ -1276,7 +1283,9 @@ def _seq_idx_short_conv(fn):
         **kwargs,
     ):
         seq_idx = kwargs.get("seq_idx")
-        if seq_idx is None:
+        if seq_idx is None or (
+            package and hidden_states.is_cuda and not (folds and torch.compiler.is_compiling())
+        ):
             return fn(hidden_states, weight, bias, activation = activation, **kwargs)
         dilation = kwargs.get("dilation", 1)
         return zoo_conv(hidden_states, weight, bias, activation, seq_idx, dilation = dilation)
