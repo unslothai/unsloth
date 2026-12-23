@@ -215,7 +215,7 @@ def _windows_torch_import_hint(exc: BaseException) -> Optional[str]:
 
 
 def _settle_mkl_vector_math(torch: Any) -> None:
-    """One element, so one thread, makes oneMKL's first vector math call: made from several, it can run a low accuracy kernel (pytorch/pytorch#188792, fixed in torch 2.16). unsloth.import_fixes has the same, but the server does not import unsloth."""
+    """One element, so one thread, makes oneMKL's first vector math call: made from several, it can run a low accuracy kernel (pytorch/pytorch#188792, fixed in torch 2.16). The server does not import unsloth, hence this copy of unsloth.import_fixes."""
     try:
         if torch.backends.mkl.is_available():
             torch.sqrt(torch.ones(1, dtype = torch.float32, device = "cpu"))

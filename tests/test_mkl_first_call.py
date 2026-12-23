@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The first CPU vector math call of a process is a small one on one thread, in Unsloth, in the tests and in the ranks
-they spawn (tests/_shared/mkl_first_call.py says why)."""
 
 import multiprocessing
 import os
@@ -64,7 +62,7 @@ def test_importing_the_tests_package_settles_it_once_torch_is_there(first):
         + "assert ('torch' in sys.modules) == bool(%r)\n" % first
         + "seen = []\nreal = m.settle\nm.settle = lambda t: (seen.append(hasattr(t, 'sqrt')), real(t))\n"
         + "m.install()\nimport importlib.util\n"
-        # A lookup alone, as transformers makes before it imports torch, must not use the hook up.
+        # A lookup alone (transformers does one before importing torch) must not use up the hook.
         + "assert importlib.util.find_spec('torch')\nimport torch\nm.install()\n"
         + "print(seen, any(type(f).__name__ == '_AfterTorch' for f in sys.meta_path))"
     )
@@ -83,9 +81,6 @@ def test_a_spawned_rank_settles_it_without_importing_unsloth():
     rank = ctx.Process(target = _rank, args = (queue,))
     rank.start()
     try:
-        assert queue.get(timeout = 240) == (
-            True,
-            False,
-        )  # installed, and used up by the module's torch import
+        assert queue.get(timeout = 240) == (True, False)
     finally:
         rank.join(60)

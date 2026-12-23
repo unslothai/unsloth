@@ -390,7 +390,6 @@ def test_a_broken_torch_counts_as_no_torch(monkeypatch):
 
 
 def test_finding_torch_makes_the_first_cpu_vector_math_call_on_one_element(monkeypatch):
-    """Made from several threads, it can run a low accuracy kernel (pytorch/pytorch#188792)."""
     torch = pytest.importorskip("torch")
     from utils.hardware import hardware as hw
 

@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One small math call as soon as torch is imported, so no test makes the process's first one from several threads.
-
-oneMKL's vector math (torch.tanh, exp, log, sqrt, erf, sin, cos on the CPU) picks its kernels on the first call,
-without a lock: in about 2% of processes one of two threads then ran a low accuracy kernel, up to 3e-4 off
-(pytorch/pytorch#188792). A test that compares two runs bit for bit, or within 1e-4, failed at random.
-``unsloth.import_fixes.settle_mkl_vector_math`` does the same for users; many spawned gloo ranks never import unsloth.
-"""
+"""One small math call as soon as torch is imported, so no test makes the process's first one from several threads."""
 
 from __future__ import annotations
 
@@ -23,8 +17,6 @@ def settle(torch) -> None:
 
 
 class _AfterTorch:
-    """Calls ``settle`` once torch's import has finished. Stays until then: transformers first only looks torch up."""
-
     def find_spec(
         self,
         name,

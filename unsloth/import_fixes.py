@@ -348,9 +348,7 @@ def fix_torch_check_is_size():
 
 
 def settle_mkl_vector_math():
-    """oneMKL picks its vector math kernels (torch.tanh, exp, log, sqrt, erf, sin, cos on the CPU) on the first call,
-    without a lock: when several threads make that call, one can run a low accuracy kernel, up to 3e-4 off
-    (pytorch/pytorch#188792). One element stays on one thread, and settles the choice for the whole process."""
+    """One element on one thread: several threads making the first vector math call can pick a low accuracy kernel (pytorch/pytorch#188792)."""
     try:
         import torch
         if torch.backends.mkl.is_available():

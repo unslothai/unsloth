@@ -64,7 +64,6 @@ from torch_config_guard import install_monkeypatch_fix  # noqa: E402
 
 install_monkeypatch_fix()
 
-# No test makes the process's first CPU vector math call from several threads; see mkl_first_call.py.
 from mkl_first_call import install as _settle_mkl_vector_math  # noqa: E402
 
 _settle_mkl_vector_math()
