@@ -174,9 +174,7 @@ def _as_id_set(ids):
 
 
 def fix_untrained_tokens(model, *args, **kwargs):
-    """unsloth_zoo's, except on a sharded load: there each rank would take its own rows for the first token ids."""
     from .models.fsdp2_load import has_sharded_vocab
-
     if has_sharded_vocab(model):
         logger.warning(
             "Unsloth: Skipping the untrained token fix: each rank holds only its rows of the embedding / lm_head."
@@ -208,7 +206,6 @@ def zero_pad_embedding_rows(model, tokenizer):
             if (
                 type(module) is torch.nn.Embedding
                 and module.padding_idx == pad_token_id
-                # A rank of a sharded load holds only its rows of the table.
                 and (row := local_row(module.weight, pad_token_id)) is not None
                 and (
                     lm_head_weight is None or module.weight.data_ptr() != lm_head_weight.data_ptr()

@@ -1,17 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A checkpoint larger than the GPU is loaded sharded under native FSDP2: each rank holds its rows of the embedding.
-FastLanguageModel compared the tokenizer's length with those rows, took the table for too short and grew it with
-uninitialized memory, so every rank looked tokens up in the wrong rows and trained on garbage without an error."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import datetime  # noqa: E402
 import sys  # noqa: E402
@@ -19,7 +15,7 @@ import sys  # noqa: E402
 import pytest  # noqa: E402
 import torch  # noqa: E402
 
-pytest.importorskip("bitsandbytes")  # patch_model_and_tokenizer needs it
+pytest.importorskip("bitsandbytes")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_tp_native_gloo import _free_port  # noqa: E402
 
@@ -59,7 +55,6 @@ def _config(kind, tied, pad):
 
 
 def _load(folder, tokenizer):
-    """What FastLanguageModel.from_pretrained runs on the weights: transformers' load, then its own steps on the table."""
     import importlib
 
     import transformers
@@ -86,7 +81,6 @@ def _load(folder, tokenizer):
 
 
 def _check_the_table_is_left_alone(model, tokens, pad):
-    """Adding tokens is refused, and the untrained token fix does not take this rank's rows for the first token ids."""
     from datasets import Dataset
     from unsloth.tokenizer_utils import add_new_tokens, fix_untrained_tokens
 
@@ -166,7 +160,6 @@ def _run(
 
 
 @keeps_tables_whole
-# The padding row belongs to the first rank (2) or to the second.
 @pytest.mark.parametrize(
     "kind,tied,pad,full_finetuning",
     [
@@ -185,7 +178,6 @@ def test_sharded_load_gives_the_outputs_of_a_full_load(tmp_path, kind, tied, pad
     for held, devices, logits in ranks:
         torch.testing.assert_close(logits, expected, atol = 1e-5, rtol = 1e-5)
         assert held == VOCAB // WORLD
-        # The model reads each layer's card from here; without it every rank takes cuda:0.
         assert devices == [torch.device("cpu")] * 2
 
 

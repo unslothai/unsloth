@@ -885,7 +885,6 @@ def table_rows(weight):
 
 
 def local_row(weight, row):
-    """Where a tensor keeps `row` of the whole table: `row` itself, or its place in this rank's chunk. None if absent."""
     info = _preload(weight)
     if info is None:
         return row if 0 <= row < weight.shape[0] else None
@@ -898,7 +897,6 @@ def has_preloaded_shards(model):
 
 
 def _vocab_chunks(model):
-    """This rank's chunks among the input embedding and output head (inside PEFT's modules_to_save wrapper too)."""
     chunks = []
     for getter in ("get_input_embeddings", "get_output_embeddings"):
         try:
@@ -909,13 +907,11 @@ def _vocab_chunks(model):
 
 
 def has_sharded_vocab(model):
-    """True when this rank holds only its rows of the input embedding or of the output head."""
     return bool(_vocab_chunks(model))
 
 
 def _keep_sharded_embedding(model, tokenizer):
-    """True when the input embedding holds only this rank's rows: the loader must not rebuild it, which would compare
-    the tokenizer's length with those rows, grow them with uninitialized memory and drop the chunk's tag."""
+    """True when the input embedding is this rank's chunk; rebuilding it would grow it with uninitialized rows."""
     embedding = model.get_input_embeddings()
     weight = getattr(embedding, "weight", None)
     if not _sharded_chunk(weight):
@@ -923,14 +919,12 @@ def _keep_sharded_embedding(model, tokenizer):
     tokens, rows = len(getattr(tokenizer, "tokenizer", tokenizer) or ()), table_rows(weight)
     if tokens > rows:
         refuse_resize(model, tokens)
-    # As the loader sets it on the embedding it rebuilds.
     pad = getattr(model.config, "pad_token_id", None)
     embedding.padding_idx = pad if isinstance(pad, int) and 0 <= pad < rows else None
     return True
 
 
 def patch_loaded_model(model, tokenizer, **kwargs):
-    """patch_model_and_tokenizer, leaving a sharded load's embedding alone."""
     from unsloth_zoo.patching_utils import (
         get_model,
         patch_model_and_tokenizer,
@@ -950,7 +944,6 @@ def patch_loaded_model(model, tokenizer, **kwargs):
 
 
 def refuse_resize(model, rows):
-    """A table of which this rank holds only a part cannot be resized."""
     for weight in _vocab_chunks(model):
         if table_rows(weight) != rows:
             raise RuntimeError(

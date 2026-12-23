@@ -95,7 +95,6 @@ def test_model_on_another_card_than_hidden_states():
 
 
 def test_layers_without_a_published_device_use_the_tables_of_the_hidden_states():
-    # The default is cuda:0: the second rank of a two GPU run read the first rank's card and stopped in the RoPE kernel.
     model = SimpleNamespace(
         layers = torch.nn.ModuleList([torch.nn.Linear(2, 2) for _ in range(2)]),
         rotary_emb = _Rotary(),
