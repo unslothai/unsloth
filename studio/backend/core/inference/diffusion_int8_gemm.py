@@ -4320,6 +4320,10 @@ def lora_split(module: Any) -> Optional[tuple]:
     ``(module, ())`` for a layer that is not a LoRA wrapper; None for one this cannot reproduce op for op (merged, a
     variant such as DoRA, a hook or an override on the wrapper)."""
 
+    if getattr(
+        type(module), "_unsloth_side_lora", False
+    ):  # MiniMax-H3-Image: LoRAs beside the hosted int8 layers
+        return module.base, (module,) if module.active else ()
     d = module.__dict__
     base = d.get("_modules", {}).get("base_layer")
     if base is None or not isinstance(d.get("scaling"), dict):
@@ -4344,6 +4348,8 @@ def lora_output(module: Any, adapters: tuple, x: Any, result: Any) -> Any:
     themselves and then add the adapters exactly as the wrapper would."""
     if not adapters:
         return result
+    if adapters[0] is module:
+        return module.add(x, result)
     torch_result_dtype = result.dtype
     for name in adapters:
         lora_A = module.lora_A[name]

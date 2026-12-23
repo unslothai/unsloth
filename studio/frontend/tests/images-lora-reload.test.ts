@@ -80,6 +80,12 @@ test("MiniMax-H3-Image fixes the selection and weights at every precision", () =
   assert.equal(loraReloadReason(h3, [{ id: "a", weight: 1 }]), null);
   assert.notEqual(loraReloadReason(h3, [{ id: "a", weight: 0.5 }]), null);
   assert.notEqual(loraReloadReason(h3, []), null);
+  // LoRAs beside the hosted int8 weights: another weight, or none, runs at once; another LoRA reloads.
+  const beside = { ...h3, transformer_quant: "int8", lora_weights_fixed: false };
+  assert.equal(loraReloadReason(beside, [{ id: "a", weight: 0.5 }]), null);
+  assert.equal(loraReloadReason(beside, []), null);
+  assert.notEqual(loraReloadReason(beside, [{ id: "b", weight: 1 }]), null);
+  assert.notEqual(loraReloadReason({ ...beside, lora_weights_fixed: true }, []), null);
 });
 
 test("the refusal header matches the backend constant", () => {

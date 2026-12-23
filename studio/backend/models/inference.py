@@ -7059,6 +7059,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "The baked adapters as the load requested them, [{id, weight}]; empty when none. The "
         "Images page compares a LoRA selection against it to tell whether Generate needs a reload first",
     )
+    lora_weights_fixed: bool = Field(
+        default = False,
+        description = "MiniMax-H3-Image only: the adapters are merged into the released model, so another weight needs a "
+        "reload too. False: the weights of the loaded adapters change without one",
+    )
     lora_fuse: Optional[str] = Field(
         None,
         description = "Whether the attached LoRA set is folded into the denoiser weights: fused | pending | "

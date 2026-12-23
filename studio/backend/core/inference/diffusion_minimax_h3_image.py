@@ -8368,6 +8368,7 @@ def load_minimax_h3_image_pipeline(
         _announce_te("deferred")
     stats: dict = {"layout": "supplied", "quantized_linears": 0, "bytes_read": 0}
     lora_deltas = read_lora_deltas(list(loras)) if loras else None
+    side_loras: list = []  # of a hosted int8 DiT: added beside its weights once it is placed
     if loras and transformer is not None:
         raise ValueError(
             "MiniMax-H3-Image merges LoRAs while it loads the DiT; a supplied transformer cannot take them"
@@ -8428,23 +8429,15 @@ def load_minimax_h3_image_pipeline(
                 dense_cached = _staged_base_root is not None and dense_dit_cached(root),
             )
         if transformer is not None and stats.get("layout") != "hosted_native_w8a8_rdna":
-            merged = 0
             if lora_deltas:
-                from .diffusion_lora_quant_merge import merge_deltas_
-                merged = merge_deltas_(
-                    transformer,
+                side_loras = [
                     native_lora_deltas(
-                        lora_deltas,
+                        read_lora_deltas([(path, 1.0)]),
                         int(transformer.config.num_attention_heads),
                         int(transformer.config.attention_head_dim),
-                    ),
-                    device,
-                )
-                logger.info(
-                    "diffusion.minimax_h3_image: %d LoRA(s) merged into %d int8 Linears of the hosted DiT",
-                    len(loras),
-                    merged,
-                )
+                    )
+                    for path, _weight in loras
+                ]
             for block in transformer.transformer_blocks:
                 wrap_row_multiple(block, QUANT_LINEAR_SUFFIXES)
             densified = densify_conditioning_path(transformer, dtype)
@@ -8458,7 +8451,6 @@ def load_minimax_h3_image_pipeline(
                 "quantized_linears": 0,
                 "bytes_read": 0,
                 "dense_conditioning_linears": densified,
-                "lora_merged_layers": merged,
             }
     if transformer is None and scheme in QUANT_SCHEMES:
         from .diffusion_precision import torchao_quantize_importable
@@ -8680,6 +8672,16 @@ def load_minimax_h3_image_pipeline(
     )
     if int8_attention:
         speed_levers = tuple(speed_levers) + (f"checkpoint_attention={int8_attention}",)
+    if side_loras:
+        from .diffusion_minimax_h3_image_lora import attach
+        stats["lora_merged_layers"] = attach(
+            transformer, side_loras, [weight for _path, weight in loras], device
+        )
+        logger.info(
+            "diffusion.minimax_h3_image: %d LoRA(s) beside %d int8 layers of the hosted DiT",
+            len(loras),
+            stats["lora_merged_layers"],
+        )
     parked_gb = park_session_pieces(pipe, device, plan)
     if parked_gb:
         logger.info(
