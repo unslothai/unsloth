@@ -23,13 +23,21 @@ try:
     from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_depth
     from ..rocm_build import is_rocm_torch
 except ImportError:
-    import runpy as _runpy
+    import importlib.util as _importlib_util
 
-    _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    is_rocm_torch = _runpy.run_path(os.path.join(_root, "rocm_build.py"))["is_rocm_torch"]
-    _fake_tensors = _runpy.run_path(os.path.join(_root, "fake_tensors.py"))
-    _dispatch_depth = _fake_tensors["dispatch_modes_active"]
-    cpp_is_fake = _fake_tensors["cpp_is_fake"]
+    def _load_sibling(name):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        spec = _importlib_util.spec_from_file_location(
+            "_unsloth_" + name, os.path.join(root, name + ".py")
+        )
+        module = _importlib_util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    is_rocm_torch = _load_sibling("rocm_build").is_rocm_torch
+    _fake_tensors = _load_sibling("fake_tensors")
+    cpp_is_fake = _fake_tensors.cpp_is_fake
+    _dispatch_depth = _fake_tensors.dispatch_modes_active
 
 __all__ = [
     "skinny_linear",

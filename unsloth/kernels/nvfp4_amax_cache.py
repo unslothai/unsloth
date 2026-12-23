@@ -26,8 +26,6 @@ import weakref
 
 import torch
 
-from ..fake_tensors import dispatch_modes_active
-
 __all__ = [
     "NVFP4_AMAX_CACHE_ENV",
     "nvfp4_amax_cache_enabled",
@@ -228,7 +226,13 @@ def _declined(w):
         torch.is_inference_mode_enabled()
     ):  # an inference-tensor amax cannot be saved for backward later
         return True
-    if dispatch_modes_active():
+    stack = getattr(torch._C, "_len_torch_dispatch_stack", None)
+    if stack is not None and stack() != 0:
+        return True
+    # torch 2.16's C++ fake mode is not on that stack.
+    if hasattr(torch._C, "_is_fake_tensor") and (
+        torch._C._get_dispatch_mode(torch._C._TorchDispatchModeKey.FAKE) is not None
+    ):
         return True
     try:
         from torch._C._functorch import is_functorch_wrapped_tensor
