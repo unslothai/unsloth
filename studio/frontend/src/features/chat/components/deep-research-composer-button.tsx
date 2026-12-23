@@ -182,13 +182,11 @@ function McpSourceList({
     resolveProjectId(threadId ?? undefined, undefined, {
       composerProjectId: projectId,
     })
-      .then((id) => (id ? getChatProject(id) : null))
-      .then(
-        (project) => {
-          if (!cancelled) setProjectIds(project?.mcpServerIds ?? null);
-        },
-        () => {},
-      );
+      .then((id) => (id ? getChatProject(id, { requireWorkspace: false }) : null))
+      .catch(() => null)
+      .then((project) => {
+        if (!cancelled) setProjectIds(project?.mcpServerIds ?? null);
+      });
     return () => {
       cancelled = true;
     };

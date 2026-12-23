@@ -614,9 +614,10 @@ APP_LIMITS = pytest.mark.parametrize(
 )
 
 
-def _config_for_both_sources():
+def _approved_run():
     from routes.research_runs import CreateResearchRun, _sanitize_config
-    return _sanitize_config(
+
+    config = _sanitize_config(
         CreateResearchRun(
             threadId = "thread-1",
             userMessageId = "user-1",
@@ -625,44 +626,22 @@ def _config_for_both_sources():
         ),
         {"modelId": "local-model"},
     )
-
-
-@APP_LIMITS
-def test_new_run_drops_mcp_sources_the_chat_may_not_use(notes_server, limit):
-    _add_drive()
-    assert _config_for_both_sources()["mcpSources"] == BOTH_SOURCES
-
-    limit()
-
-    assert _config_for_both_sources()["mcpSources"] == [BOTH_SOURCES[1]]
-
-
-def test_chat_moved_out_of_a_limited_project_gets_its_mcp_sources_back(notes_server):
-    _add_drive()
-    _limit_project_to_notes()
-    assert _config_for_both_sources()["mcpSources"] == [BOTH_SOURCES[1]]
-
-    studio_db.update_chat_thread("thread-1", {"projectId": None})
-
-    assert _config_for_both_sources()["mcpSources"] == BOTH_SOURCES
-
-
-@APP_LIMITS
-def test_run_stops_searching_an_app_once_the_chat_may_not_use_it(notes_server, monkeypatch, limit):
-    from core import research_runs as worker
-
-    _add_drive()
     research_db.create_run(
         run_id = "run-1",
         owner_subject = "alice",
         thread_id = "thread-1",
         user_message_id = "user-1",
         assistant_message_id = None,
-        config = _config_for_both_sources(),
+        config = config,
         created_at = 10,
     )
     plan = research_db.set_plan("run-1", PLAN)
     research_db.approve("run-1", plan["planRevision"], plan["planHash"])
+
+
+def _mcp_queries(monkeypatch, after_first_search = lambda: None):
+    from core import research_runs as worker
+
     supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
     decisions = iter(
         (
@@ -672,13 +651,12 @@ def test_run_stops_searching_an_app_once_the_chat_may_not_use_it(notes_server, m
         )
     )
     report = "# Zephyr\n\nShipped [MCP: Project Notes · search_notes]."
-
     calls = []
 
     async def fake_stream_completion(run, messages, **kwargs):
         if "iterative research process" in messages[0]["content"]:
             if calls:
-                limit()
+                after_first_search()
             return next(decisions), "", "stop", None
         research_db.set_report_progress(run["id"], report)
         return report, "", "stop", None
@@ -693,14 +671,41 @@ def test_run_stops_searching_an_app_once_the_chat_may_not_use_it(notes_server, m
     monkeypatch.setattr(worker, "execute_tool", fake_tool)
     monkeypatch.setattr(worker, "execute_mcp_tool", fake_tool)
     asyncio.run(supervisor._process(research_db.claim_next(supervisor.worker_id)))
+    assert research_db.get_run("run-1")["status"] == "completed"
+    return sorted(calls)
 
-    completed = research_db.get_run("run-1")
-    assert completed["status"] == "completed"
-    assert sorted(calls) == [
-        ("mcp__drive__search", "zephyr beta launch"),
-        ("mcp__notes__search_notes", "zephyr beta launch"),
-        ("mcp__notes__search_notes", "zephyr languages"),
-    ]
+
+DRIVE_FIRST, DRIVE_SECOND, NOTES_FIRST, NOTES_SECOND = (
+    (name, query)
+    for name in ("mcp__drive__search", "mcp__notes__search_notes")
+    for query in ("zephyr beta launch", "zephyr languages")
+)
+
+
+@APP_LIMITS
+def test_run_never_searches_an_app_the_chat_may_not_use(notes_server, monkeypatch, limit):
+    _add_drive()
+    limit()
+    _approved_run()
+
+    assert _mcp_queries(monkeypatch) == [NOTES_FIRST, NOTES_SECOND]
+
+
+@APP_LIMITS
+def test_run_stops_searching_an_app_once_the_chat_may_not_use_it(notes_server, monkeypatch, limit):
+    _add_drive()
+    _approved_run()
+
+    assert _mcp_queries(monkeypatch, limit) == [DRIVE_FIRST, NOTES_FIRST, NOTES_SECOND]
+
+
+def test_run_searches_every_app_again_once_the_chat_leaves_the_project(notes_server, monkeypatch):
+    _add_drive()
+    _limit_project_to_notes()
+    _approved_run()
+    studio_db.update_chat_thread("thread-1", {"projectId": None})
+
+    assert _mcp_queries(monkeypatch) == [DRIVE_FIRST, DRIVE_SECOND, NOTES_FIRST, NOTES_SECOND]
 
 
 def test_research_mcp_search_runs_under_the_chats_project(notes_server, monkeypatch):
