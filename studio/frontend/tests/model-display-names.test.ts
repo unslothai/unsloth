@@ -98,15 +98,19 @@ test("quick renames of one model end on the last", async () => {
 });
 
 /** The save commits, another tab then saves `[id, name]`, and only then does this tab hear back. */
-async function overtakenSave(mine: string, id: string, name: string, serverUp = true) {
-  const server = serve({});
+async function overtakenSave(mine: string, id: string, name: string, serverUp = true, reset = false) {
+  const server = serve(reset ? { [mine]: "Before" } : {});
+  if (reset) await hydrateModelDisplayNames();
   let puts = 0;
   let release = () => {};
   setAuthFetchHandler(async (_url, init) => {
     if (init?.method !== "PUT") {
       return new Response(JSON.stringify({ names: server.names }), { status: serverUp ? 200 : 503 });
     }
-    Object.assign(server.names, JSON.parse(String(init.body)).names);
+    for (const [key, value] of Object.entries(JSON.parse(String(init.body)).names)) {
+      if (value === null) delete server.names[key];
+      else server.names[key] = String(value);
+    }
     const answer = JSON.stringify({ names: server.names });
     puts += 1;
     await new Promise<void>((resolve) => {
@@ -114,7 +118,7 @@ async function overtakenSave(mine: string, id: string, name: string, serverUp = 
     });
     return new Response(answer, { status: 200 });
   });
-  const saving = state().setName(mine, "Mine");
+  const saving = state().setName(mine, reset ? "" : "Mine");
   while (puts === 0) await tick();
   otherTabSaved(id, name, server);
   release();
@@ -133,10 +137,14 @@ test("a late save answer does not bring back a name another tab has replaced", a
   assert.deepEqual(await overtakenSave("org/a", "org/a", "Newer"), { "org/a": "Newer" });
 });
 
-for (const [id, name] of [["org/other", "Other"], ["org/mine", "Newer"]]) {
-  test(`an overtaken save settles without the server too: ${id}`, async () => {
-    await overtakenSave("org/mine", id, name, false);
-  });
+for (const reset of [false, true]) {
+  for (const serverUp of [true, false]) {
+    for (const [id, name] of [["org/other", "Other"], ["org/mine", "Newer"]]) {
+      test(`an overtaken save matches the server: ${id}, reset ${reset}, reachable ${serverUp}`, async () => {
+        await overtakenSave("org/mine", id, name, serverUp, reset);
+      });
+    }
+  }
 }
 
 test("a list fetched before another tab's rename is fetched again", async () => {

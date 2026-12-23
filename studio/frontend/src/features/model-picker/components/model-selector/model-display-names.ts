@@ -53,9 +53,9 @@ function readRaw(): string | null {
   }
 }
 
-function readCache(): ModelDisplayNames {
+function readCache(raw = readRaw()): ModelDisplayNames {
   try {
-    return strings(JSON.parse(readRaw() ?? "{}"));
+    return strings(JSON.parse(raw ?? "{}"));
   } catch {
     return {};
   }
@@ -157,8 +157,10 @@ function save(key: string, name: string | null): Promise<boolean> {
         confirm(withEdits(cacheStale || before === null ? confirmed : readCache(), { [key]: name }));
       } else if (!(await pull(account)) && !accountChanged(account)) {
         // Another tab saved too, perhaps this very model after us, and only the server knows the order. Without
-        // it, that tab's names stand and ours fills a gap.
-        confirm({ ...withEdits({}, { [key]: name }), ...readCache() });
+        // it, that tab's name for this model stands if it set one.
+        const theirs = readCache();
+        const untouched = theirs[key] === readCache(before)[key];
+        confirm(untouched ? withEdits(theirs, { [key]: name }) : theirs);
       }
     }
     // A later rename of the same model stays pending.
