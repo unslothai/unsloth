@@ -370,7 +370,8 @@ const SETTING_DEFAULTS: Partial<PerModelConfig> = {
   reasoningBudgetMessage: "",
 };
 
-/** Mirrors strip_args_shadowed_by: drops flags a saved setting beats (llama-server is last-wins). A context flag equal to the setting stays; it opts out of the memory fit. */
+/** Mirrors strip_args_shadowed_by: llama-server is last-wins, so these flags would beat the saved
+ *  setting. A context flag equal to the setting stays: it opts out of the memory fit. */
 export function dropShadowedExtraArgs(
   tokens: readonly string[],
   config: PerModelConfig,
