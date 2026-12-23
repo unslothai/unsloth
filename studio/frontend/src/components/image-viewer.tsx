@@ -393,7 +393,12 @@ export function ImageViewer() {
           className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150"
           onInteractOutside={(event) => {
             // As in DialogContent: these render above the viewer, so using one must not close it.
-            if ((event.target as Element | null)?.closest?.("[data-window-chrome], [data-sonner-toaster], [data-overlay-rail], [data-floating-panel]")) {
+            // A toast's action can open another page, which the viewer would cover.
+            const target = event.target as Element | null;
+            if (
+              target?.closest?.("[data-window-chrome], [data-sonner-toaster], [data-overlay-rail], [data-floating-panel]") &&
+              !target.closest("[data-sonner-toast] [data-action]")
+            ) {
               event.preventDefault();
             }
           }}

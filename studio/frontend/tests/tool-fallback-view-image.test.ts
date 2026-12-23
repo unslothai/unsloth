@@ -155,3 +155,10 @@ test("the viewer says so when a file doesn't decode, and doesn't offer it for do
   assert.match(viewer, /onError=\{\(\) => setBrokenUrl\(loaded\.url\)\}/);
   assert.match(viewer, /disabled=\{!loaded \|\| "failed" in loaded \|\| !loaded\.blob\}/);
 });
+
+test("the viewer stays open for a toast's close button and closes for its action", () => {
+  const viewer = readSrc("components/image-viewer.tsx");
+  assert.match(viewer, /!target\.closest\("\[data-sonner-toast\] \[data-action\]"\)\s*\) \{\s*event\.preventDefault\(\);/);
+  const monitor = readSrc("features/api-monitor/api-monitor-overlay.tsx");
+  assert.match(monitor, /useImageViewerStore\.getState\(\)\.close\(\);\s*void navigate\(\{ to: "\/api-monitor" \}\);/);
+});
