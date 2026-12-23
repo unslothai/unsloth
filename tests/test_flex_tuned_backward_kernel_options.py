@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""sm80 flex backward: tuned bwd_* kernel_options at 128 < head_dim <= 256."""
+"""sm80 and ROCm flex backward: tuned bwd_* kernel_options at 128 < head_dim <= 256."""
 
 import pytest
 
@@ -29,8 +29,10 @@ def test_tuned_backward_options_need_a_measured_device():
     assert u._flex_tuned_bwd_kernel_options(256, False) is None
 
 
-def test_tuned_backward_tiles_divide_the_default_sparse_block():
-    o = u._FLEX_TUNED_BWD_KERNEL_OPTIONS
+@pytest.mark.parametrize(
+    "o", [u._FLEX_TUNED_BWD_KERNEL_OPTIONS, u._FLEX_ROCM_BWD_KERNEL_OPTIONS], ids = ["cuda", "rocm"]
+)
+def test_tuned_backward_tiles_divide_the_default_sparse_block(o):
     for k in ("bwd_BLOCK_M1", "bwd_BLOCK_N1", "bwd_BLOCK_M2", "bwd_BLOCK_N2"):
         assert 128 % o[k] == 0
     assert o["bwd_BLOCK_N1"] % o["bwd_BLOCK_M1"] == 0
@@ -55,8 +57,9 @@ def test_env_kill_switch(monkeypatch, value, expected):
         (None, "2.14.0", [(9, 0)], "1", True),  # forced on any CUDA device
         (None, "2.9.1", [(8, 0)], "", False),  # no bwd_ keys before 2.10
         (None, "2.9.1", [(8, 0)], "1", False),
-        ("7.2.0", "2.14.0", [(8, 0)], "", False),  # ROCm never
-        ("7.2.0", "2.14.0", [(8, 0)], "1", False),
+        ("7.13.0", "2.11.0+rocm7.13.0", [(11, 5)], "", True),  # every ROCm card
+        ("7.13.0", "2.11.0+rocm7.13.0", [(11, 5)], "0", False),
+        ("7.2.0", "2.9.1", [(11, 5)], "", False),
     ],
 )
 def test_device_gate(monkeypatch, hip, torch_version, caps, env, expected):
@@ -94,6 +97,30 @@ def test_wrapper_passes_tuned_backward_options(monkeypatch):
     for key_, val in u._FLEX_TUNED_BWD_KERNEL_OPTIONS.items():
         assert seen[key_] == val
     assert seen["FORCE_USE_FLEX_ATTENTION"] is True
+
+
+def test_rocm_backward_takes_the_small_tiles(monkeypatch):
+    # The default 64 x 64 tile gave NaN gradients and an illegal memory access on gfx1151.
+    import torch
+
+    monkeypatch.setattr(torch.version, "hip", "7.13.99004", raising = False)
+    monkeypatch.setattr(torch, "__version__", "2.11.0+rocm7.13.0")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = 0: (11, 5))
+    monkeypatch.delenv(u._FLEX_TUNED_BWD_ENV_VAR, raising = False)
+    seen = []
+    wrapped = u._wrap_flex_attention_forward(
+        lambda module, q, k, v, *args, **kwargs: seen.append(kwargs.get("kernel_options") or {})
+    )
+    module = torch.nn.Module()
+    module.is_causal = True
+    q, k, v = (torch.randn(1, 2, 8, 256) for _ in range(3))
+    for backward in (True, False):
+        monkeypatch.setattr(u, "_flex_call_needs_backward", lambda *a, _needed = backward: _needed)
+        wrapped(module, q, k, v, object())
+    assert seen[0] == {**u._FLEX_ROCM_BWD_KERNEL_OPTIONS, "FORCE_USE_FLEX_ATTENTION": True}
+    assert not any(key.startswith("bwd_") for key in seen[1])
 
 
 def _wrapped_call(monkeypatch, mask, **kwargs):
