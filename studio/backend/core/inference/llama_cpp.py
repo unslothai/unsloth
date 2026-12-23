@@ -12529,6 +12529,14 @@ _QWEN4_WIDE_PROMPT_SET = {"LLAMA_SHARE_COMPUTE_BUFFERS": "1", "LLAMA_MTP_DRAFT_H
 _QWEN4_WIDE_PROMPT_MARKER = "LLAMA_MTP_DRAFT_HEAD_PRICED"
 _QWEN4_DRAFT_HEAD_COPY_BYTES = 157 * 1024 * 1024
 _QWEN4_DRAFT_HEAD_COPY_WIDTH = 2048
+# RTX 4090: with 2,048-token steps the CUDA graphs, work buffer and pool grow this much more after the load than with 512.
+_QWEN4_WIDE_PROMPT_GROWTH_MIB = 160
+
+
+def _qwen4_wide_prompt_growth_mib(n_ubatch: Optional[int]) -> int:
+    """Growth after the load beyond that of 512-token steps, linear in the step (1,024 measured: 40 MiB)."""
+    extra = max(0, int(n_ubatch or 0) - _DEFAULT_LLAMA_N_UBATCH)
+    return math.ceil(_QWEN4_WIDE_PROMPT_GROWTH_MIB * extra / (2048 - _DEFAULT_LLAMA_N_UBATCH))
 
 
 def _qwen4_wide_prompt_supported(
@@ -49726,6 +49734,8 @@ class LlamaCppBackend:
                             _res_need_mib = _res_footprint_mib(
                                 _res_cb_delta * _res_n - _res_wide_bytes, ctx
                             )
+                            if _res_wide_bytes:
+                                _res_need_mib += _qwen4_wide_prompt_growth_mib(_effective_ubatch)
                             # Compute buffer, its context-linear term and the SWA window.
                             _res_cost_mib = _res_need_mib - _res_before_mib
                             _res_budget_mib = _pool_budget_mib(_res_on, _pin_fraction)

@@ -86,6 +86,12 @@ def test_credit_is_the_draft_reserve_and_the_head_copy(_lib, change, credit):
     assert backend._qwen4_wide_prompt_credit_bytes("/x", {}, [], env) == 0
 
 
+def test_the_growth_after_the_load_is_counted_above_512():
+    assert [lc._qwen4_wide_prompt_growth_mib(n) for n in (None, 256, 512)] == [0, 0, 0]
+    steps = [lc._qwen4_wide_prompt_growth_mib(n) for n in (1024, 1536, 2048)]
+    assert steps == sorted(steps) and steps[-1] == lc._QWEN4_WIDE_PROMPT_GROWTH_MIB
+
+
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     if sys.platform != "linux":
@@ -100,6 +106,8 @@ def plans(tmp_path_factory):
     cases = {
         "off": ("cuda-linux", IQ3, 24, {**lib, **off}),
         "wide": ("cuda-linux", IQ3, 24, {**lib}),
+        "room_off": ("cuda-linux", IQ3, 24, {**lib, **off, "ctx": 221184}),
+        "room": ("cuda-linux", IQ3, 24, {**lib, "ctx": 221184}),
         "wide_b13171": ("cuda-linux", IQ3, 24, {**lib, "bigub_extra": (SHARE, VIEW)}),
         "wide_user_ub": ("cuda-linux", IQ3, 24, {**lib, "extra_args": ["-ub", "512"]}),
         "slots_off": ("cuda-linux", IQ3, 24, {**lib, **off, "n_parallel": 2}),
@@ -148,10 +156,16 @@ def _info(row):
 def test_the_wide_prompt_keeps_the_context(plans):
     off, wide = _info(plans["off"]), _info(plans["wide"])
     assert off["spec"] == "draft-mtp" and off["fit"] == "off" and off["ub"] is None
-    assert wide == {**off, "ub": "2048", "draft_ub": "512"}
+    assert wide == {**off, "ub": "1024", "draft_ub": "512"}
     env = plans["wide"]["env_added"]
     assert env[SHARE] == env[VIEW] == "1"
     assert not {SHARE, VIEW} & set(plans["off"]["env_added"])
+
+
+def test_a_slightly_shorter_context_leaves_room_for_the_widest_step(plans):
+    off, room = _info(plans["room_off"]), _info(plans["room"])
+    assert off["c"] == 221184 and off["ub"] is None
+    assert room == {**off, "ub": "2048", "draft_ub": "512"}
 
 
 @pytest.mark.parametrize(
