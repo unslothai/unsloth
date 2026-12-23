@@ -303,7 +303,11 @@ from .diffusion_native_quant import (
     native_quant_reason,
     quantise_host_linears_on,
 )
-from .diffusion_batched import is_oom_error
+from .diffusion_batched import (
+    host_memory_load_error,
+    is_oom_error,
+    raise_if_host_memory_error,
+)
 from .diffusion_block_graph import compile_pipe_below_offload_hooks
 from .diffusion_offload_prefetch import (
     cross_forward_render,
@@ -6005,7 +6009,8 @@ def _read_native_quant_from_cache(
     config_kwargs: dict,
     cancel_check: Any = None,
 ) -> dict[str, Any]:
-    """``{component: module}`` for EVERY denoiser from the native cache, or ``{}`` (all or nothing). Never raises."""
+    """``{component: module}`` for EVERY denoiser from the native cache, or ``{}`` (all or nothing).
+    Raises only ``HostMemoryLoadError``: every later source needs at least as much system memory."""
     if spec is None:
         return {}
     try:
@@ -6042,6 +6047,7 @@ def _read_native_quant_from_cache(
                 config_kwargs = config_kwargs,
                 logger = logger,
                 cancel_check = cancel_check,
+                on_host_memory_error = functools.partial(host_memory_load_error, fam, "denoiser"),
             )
             if module is None:
                 return {}
@@ -6055,6 +6061,7 @@ def _read_native_quant_from_cache(
         )
         return out
     except Exception as exc:  # noqa: BLE001 - a cache problem is a miss
+        raise_if_host_memory_error(exc, fam, "denoiser")
         logger.warning("diffusion.prequant_cache: native read skipped (%s)", exc)
         return {}
 
@@ -6072,7 +6079,7 @@ def _read_native_quant_from_hosted(
 ) -> dict[str, Any]:
     """``{component: module}`` for EVERY denoiser read from the hosted int8 file as native Linears, or ``{}`` (all or
     nothing; the dense shards then load as before). ``compute_dtype``: float16 on an fp16-only card
-    (``_video_fp16_card_hosted_int8``), else None (bf16). Never raises."""
+    (``_video_fp16_card_hosted_int8``), else None (bf16). Raises only ``HostMemoryLoadError`` (the dense shards need more)."""
     if spec is None:
         return {}
     try:
@@ -6121,6 +6128,7 @@ def _read_native_quant_from_hosted(
             out[component] = module
         return out
     except Exception as exc:  # noqa: BLE001 - a hosted problem keeps the dense build
+        raise_if_host_memory_error(exc, fam, "denoiser")
         logger.warning("video.native_hosted: hosted read skipped (%s)", exc)
         return {}
 
@@ -13867,6 +13875,7 @@ class VideoBackend:
             hf_token = hf_token,
             logger = logger,
             local_files_only = local_files_only,
+            on_host_memory_error = functools.partial(host_memory_load_error, fam, "text encoder"),
         )
         pipe_kwargs.update(te_injected)
         if te_auto_retry:
