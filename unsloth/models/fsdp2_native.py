@@ -1351,9 +1351,7 @@ def _bf16_stored_weight_ids(model):
 
 
 def _computes_4bit_in_float32(model):
-    """4-bit layers that compute in float32 beside frozen float32 weights (CPUs without bfloat16). TRL casts the
-    LoRA weights of 4-bit models to bfloat16, so they do not tell the dtype: a bf16 gather would put a bf16 head
-    beside float32 hidden states."""
+    """Read from frozen weights only: TRL casts the LoRA weights of 4-bit models to bfloat16 whatever they compute in."""
     compute = {
         getattr(m, "compute_dtype", None)
         for m in model.modules()

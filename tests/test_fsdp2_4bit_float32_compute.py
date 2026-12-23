@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 gathers frozen weights in the dtype the model computes in. On a CPU without bfloat16 a 4-bit
-model computes in float32, but TRL casts its LoRA weights to bfloat16: the gather then took bfloat16, and the
-lm_head met float32 hidden states ("expected m1 and m2 to have the same dtype")."""
+"""On a CPU without bfloat16, TRL's bfloat16 LoRA weights must not make FSDP2 gather a float32 4-bit model in bfloat16."""
 
 from types import SimpleNamespace
 
