@@ -1678,7 +1678,7 @@ export function SharedComposer({
           applyCompareStopDecision();
           return "ready";
         }
-        // Never the other pane's config; no saved config means all-null defaults.
+        // Never the other pane's config.
         const local = config
           ? { config, remembered: true }
           : resolveResidentInitialConfig(sel.id, sel.ggufVariant ?? null);

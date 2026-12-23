@@ -14,7 +14,6 @@ const section = (source: string, start: string, end: string) => {
   return source.slice(from, to);
 };
 
-/** Compiles an expression cut from a component, with the names it closes over. */
 function build<T>(expression: string, scope: Record<string, unknown>): T {
   const code = stripTypeScriptTypes(`const built = ${expression};`);
   return new Function(...Object.keys(scope), `${code}\nreturn built;`)(...Object.values(scope)) as T;
@@ -33,7 +32,6 @@ function pendingLookup() {
   return { promise, resolve };
 }
 
-/** selectModel up to where it owns the load, recording what would go on to load. */
 function modelSlot() {
   const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
   const claim = section(
@@ -91,7 +89,6 @@ test("the API page picker claims the load before it reads the saved settings", (
   assert.match(controls, /loadConfig: meta\?\.config \? undefined : saved,/);
 });
 
-/** A compare pane's load, cut from the page. */
 function paneLoad(loadPaneModel: Load, resolvePickConfig: () => Promise<unknown>, signal: AbortSignal) {
   const page = readSrc("features/chat/chat-page.tsx");
   const at = page.indexOf("cancelLoad: () => void cancelPaneModelLoad(),");
