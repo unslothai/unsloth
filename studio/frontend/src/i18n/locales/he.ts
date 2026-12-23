@@ -1181,6 +1181,9 @@ export const he = {
   picker: {
     unifiedTightFit: "התאמה צפופה",
     unifiedTightFitHint: "ייתכן שייטען עם הקשר קצר יותר או ירוץ לאט יותר במחשב הזה.",
+    unifiedTooLarge: "גדול מדי למחשב הזה",
+    unifiedTooLargeHint:
+      "דורש יותר זיכרון ממה שיש במחשב הזה. חלק ממנו ייקרא מה-SSD, ולכן התשובות יהיו איטיות. בחרו גרסה קטנה יותר.",
     residentToRun: "להרצה",
     residentToRunHint: "זיכרון GPU שבדיקת הטעינה דורשת בזמן הריצה",
     onDevice: "במכשיר",

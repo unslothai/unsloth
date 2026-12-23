@@ -227,7 +227,9 @@ def test_cpu_backend_trains_gguf_packed_and_drops_false(tmp_path, triton, mps):
         (json.loads(l[6:]) for l in out.stdout.splitlines() if l.startswith("PROBE ")), None
     )
     if probe is None:
-        pytest.skip("the CPU backend does not import here: " + out.stderr[-500:])
+        if "No module named 'unsloth_zoo.cpu" in out.stderr:
+            pytest.skip("installed unsloth_zoo predates the CPU backend")
+        raise AssertionError(out.stdout[-4000:] + out.stderr[-4000:])
     if probe["device_type"] != "cpu":
         assert not mps, probe  # mps without MLX must reach the CPU backend
         pytest.skip(f"this host does not select the CPU backend ({probe['device_type']})")

@@ -217,6 +217,47 @@ def eager_route_ready(ordinal: Optional[int] = None) -> bool:
         return False
 
 
+def eager_gemm_tile(index: int) -> tuple:
+    """(tile, GELU allowed in its epilogue) for an eager caller where the fused GEMM is exact but lost its latency check (RTX 30),
+    else (None, False). That check times cuBLAS without the fp32 epilogue an eager caller pays: its loss does not carry over."""
+    from . import diffusion_int8_gemm as g8
+
+    if eager_disabled() or not all(load_switches()) or not eager_ready(index):
+        return None, False
+    import torch
+
+    cap = tuple(torch.cuda.get_device_capability(index))
+    if not (g8.unlisted_wanted(cap) and g8._UNLISTED_PROBE.get(index)):
+        return None, False
+    tile = g8._unlisted_tile(index)
+    seen = _STATE.setdefault("eager_gemm", {})
+    if (index, tile) not in seen:
+        with torch.inference_mode(False):
+            seen[index, tile] = _persisted(
+                index, f"eager_gemm|{_jsonable(tile)}", lambda: _eager_gemm_probe(index, tile), int
+            )
+    level = seen[index, tile]
+    return (tile, level > 1 and fold_enabled("gelu")) if level else (None, False)
+
+
+def _eager_gemm_probe(index: int, tile: tuple) -> int:
+    """0: ``tile`` with the native epilogue differs from ``reference_gemm``; 1: equal bit for bit; 2: its GELU too (``bf16_close``)."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
+    level = 0
+    for a, w, xs, ws, b, cfg in _gemm_probe_cases(index, tile):
+        want = reference_gemm(a, w, xs, ws, b)
+        if not torch.equal(g8._launch(a, w, xs.reshape(-1), ws, b, cfg, native = True), want):
+            return 0
+        if level != 1:
+            got = g8._launch(a, w, xs.reshape(-1), ws, b, cfg, native = True, act = 1)
+            level = 2 if bf16_close(got, gelu_reference(want), 1e-3) else 1
+        a = w = xs = ws = b = want = None
+    return level
+
+
 def eager_shape_warm(key: tuple) -> bool:
     """Declines a shape first seen inside a CUDA graph capture: a capture never JIT-compiles a kernel."""
     seen = _STATE.setdefault("eager_seen", set())
@@ -1285,9 +1326,9 @@ def _stored_tma(index: int) -> Optional[tuple]:
     return _persisted(index, slot, lambda: _tma_probe(index), _tile_or_none)
 
 
-def _gemm_probe_cases(index: int) -> Any:
+def _gemm_probe_cases(index: int, tile: Optional[tuple] = None) -> Any:
     """``_GEMM_PROBE_SHAPES`` plus the rounding-tie operands, on card ``index`` one case at a time as (a, w, xs, ws,
-    bias, tile): the cases this card's native tile covers. Seeded, so every call yields the same operands; nothing
+    bias, tile): the cases this card's native tile (or ``tile``) covers. Seeded, so every call yields the same operands; nothing
     stays resident past the case the caller holds."""
     import torch
 
@@ -1310,7 +1351,7 @@ def _gemm_probe_cases(index: int) -> Any:
         b = b.to(dev) if b is not None else None
         xs = (torch.rand(a.shape[0], 1, generator = g) * 0.02 + 1e-4).to(dev)
         ws = (torch.rand(w.shape[0], generator = g) * 0.002 + 1e-5).to(dev)
-        cfg = _gemm_tile(index, a.shape[0], w.shape[0], a.shape[1])
+        cfg = tile or _gemm_tile(index, a.shape[0], w.shape[0], a.shape[1])
         if cfg is None or not g8._aligned(a, w):
             continue
         yield a, w, xs, ws, b, cfg
