@@ -21,6 +21,8 @@ _HEAD_CHARS = 240
 _TAIL_CHARS = 480
 _TAIL_LINES = 8
 _LINES_AGAIN = 3
+# How much text has to stand there again, to be a circle and no table or list.
+_CIRCLE_CHARS = 2_400
 # A save is worth a file only when the two ends shown do not already cover it.
 _WHOLE_CHARS = 640
 _NOT_RUN = (
@@ -29,6 +31,10 @@ _NOT_RUN = (
 )
 _BEGAN_AGAIN = (
     "This call did not run: its text had begun again from the top when the context window was full."
+)
+_WENT_ROUND = (
+    "This call did not run: it was writing the same part over and over when the context window was "
+    "full."
 )
 _SIBLING = (
     "This call did not run: another call in the same reply was cut off when the context window "
@@ -45,6 +51,14 @@ _CUT_HERE = "@@cut-reply-ends@@"
 class CutTurn(NamedTuple):
     calls: list[dict]
     results: list[dict]
+
+
+class BeforeRepeat(NamedTuple):
+    """What a call wrote before it wrote the same again, and what its result says about that."""
+
+    text: str
+    what: str
+    then: str
 
 
 class OpenReply(NamedTuple):
@@ -252,11 +266,9 @@ def written(raw: str) -> str:
     return longest if 2 * len(longest) >= len(raw) else raw
 
 
-def before_it_began_again(raw: str) -> Optional[str]:
-    """What the model was writing up to where it wrote the same text once more, or None. Seeing a
-    long call in short, a model can write all of it again, and then again without an end; three of
-    its opening lines in a row that stood there before tell."""
-    text = written(raw)
+def _before_a_new_start(text: str) -> Optional[str]:
+    """Up to where a text began once more: three of its opening lines in a row that stood there
+    before tell."""
     lines = text.splitlines(keepends = True)
     seen: set[str] = set()
     again: list[str] = []
@@ -275,6 +287,38 @@ def before_it_began_again(raw: str) -> Optional[str]:
                 return text[:began].rstrip()
             seen.add(line)
         at += len(line)
+    return None
+
+
+def _after_one_round(text: str) -> Optional[str]:
+    """A text that ends in a circle, going round for the third time, with the circle in it once.
+    White space does not count: where a part goes on, it can differ."""
+    places = [at for at, sign in enumerate(text) if not sign.isspace()]
+    dense = "".join(text.split())
+    end = dense[-_CIRCLE_CHARS // 4 :]
+    before = dense.rfind(end, 0, -1)
+    if before < 0:
+        return None
+    circle = len(dense) - len(end) - before
+    at = len(dense)
+    while at > circle and dense[at - 1] == dense[at - 1 - circle]:
+        at -= 1
+    again = len(dense) - at
+    return text[: places[at]].rstrip() if again >= max(2 * circle, _CIRCLE_CHARS) else None
+
+
+def before_it_repeated(raw: str) -> Optional[BeforeRepeat]:
+    """What the model was writing up to where it wrote the same text once more, or None. Seeing a
+    long call in short, a model can write all of it again, or one part of it, without an end."""
+    text = written(raw)
+    once = _before_a_new_start(text)
+    if once is not None:
+        return BeforeRepeat(
+            once, _BEGAN_AGAIN, "Run, move or edit that file instead of writing the text once more."
+        )
+    once = _after_one_round(text)
+    if once is not None:
+        return BeforeRepeat(once, _WENT_ROUND, "Add only what is still missing to that file.")
     return None
 
 
@@ -329,18 +373,18 @@ def open_thought(thought: str, *, written: int, spent: int, prompt_tokens: int, 
 
 
 def _result(raw: str, save, room_chars: int) -> str:
-    once = before_it_began_again(raw)
-    text = written(raw) if once is None else once
-    parts = [_NOT_RUN if once is None else _BEGAN_AGAIN]
+    repeat = before_it_repeated(raw)
+    text = repeat.text if repeat else written(raw)
+    parts = [repeat.what if repeat else _NOT_RUN]
     if len(text) > _WHOLE_CHARS:
         path, complete = save(text)
         lines = text.count("\n") + 1
         size = f"{len(text):,} characters" + (f", {lines:,} lines" if lines > 1 else "")
         saved = f" is saved to {path}. It" if path and complete else ""
-        which = "written so far" if once is None else "up to there"
+        which = "up to there" if repeat else "written so far"
         parts.append(f"The text {which} ({size}){saved} ends with:\n{_tail(text)}")
-        if once is not None and saved and complete:
-            parts.append("Run, move or edit that file instead of writing the text once more.")
+        if repeat and saved and complete:
+            parts.append(repeat.then)
     else:
         parts.append(f"The text written so far:\n{text}")
     if room_chars > 0:

@@ -63739,7 +63739,7 @@ class LlamaCppBackend:
             OpenReply,
             Refusal,
             ReplyRoom,
-            before_it_began_again,
+            before_it_repeated,
             cut_turn,
             half_the_room,
             is_whole,
@@ -65783,8 +65783,7 @@ class LlamaCppBackend:
                             and not is_repetition_dominated(
                                 tool_calls[-1]["function"]["arguments"][-_written:]
                             )
-                            and before_it_began_again(tool_calls[-1]["function"]["arguments"])
-                            is None
+                            and before_it_repeated(tool_calls[-1]["function"]["arguments"]) is None
                         ):
                             opened = _with_open_calls(
                                 tool_calls,

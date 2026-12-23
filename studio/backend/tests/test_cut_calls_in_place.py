@@ -457,6 +457,32 @@ def test_a_call_that_begins_again_keeps_what_it_wrote_once(monkeypatch, tmp_path
     assert events[-1]["finish_reason"] == "stop"
 
 
+def test_a_call_that_goes_round_in_a_circle_keeps_one_round(monkeypatch, tmp_path):
+    ahead = "<script>\n    const canvas = document.getElementById('game');\n"
+    circle = "".join(
+        f"    function handle{name}(event) {{\n        event.preventDefault();\n"
+        f"        jump('{name}', event.touches[0].clientX, event.touches[0].clientY);\n    }}\n\n"
+        for name in ("TouchStart", "TouchMove", "TouchEnd", "Wheel", "KeyUp")
+    )
+    parts = [ahead + circle, circle * 2, circle * 2, circle[:300]]
+    raw = json.dumps({"code": "".join(parts)})[:-2]
+    assert not any(
+        cut_calls.before_it_repeated(json.dumps({"code": "".join(parts[:n])})[:-2]) for n in (1, 2)
+    )
+    payloads, events = _run(
+        monkeypatch,
+        tmp_path,
+        [_reply("python", raw, "length"), _ANSWER],
+        offered = (tools.PYTHON_TOOL,),
+        ran = [],
+    )
+    noted = payloads[1]["messages"][-1]
+    assert noted["role"] == "tool" and "the same part over and over" in noted["content"]
+    assert _saved(tmp_path, noted["content"]) == (ahead + circle).rstrip()
+    assert "still missing" in noted["content"]
+    assert events[-1]["finish_reason"] == "stop"
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -472,10 +498,10 @@ def test_a_call_that_begins_again_keeps_what_it_wrote_once(monkeypatch, tmp_path
     ],
 )
 def test_a_call_that_only_goes_on_is_left_alone(text):
-    assert cut_calls.before_it_began_again(json.dumps({"code": text})[:-2]) is None
+    assert cut_calls.before_it_repeated(json.dumps({"code": text})[:-2]) is None
 
 
 def test_an_edit_that_repeats_the_lines_it_replaces_is_left_alone():
     edits = [{"old_string": _module("first"), "new_string": _module("second")}]
     raw = json.dumps({"path": "a.py", "edits": edits})
-    assert cut_calls.before_it_began_again(raw[:-20]) is None
+    assert cut_calls.before_it_repeated(raw[:-20]) is None
