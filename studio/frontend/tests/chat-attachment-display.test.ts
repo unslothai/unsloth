@@ -419,7 +419,7 @@ test("an image card in the composer shares the file card border but has no fill"
   );
   assert.match(
     card,
-    /<CardImageOrBody name=\{name\} kind=\{kind\} src=\{src\} onRatio=\{setRatio\} \/>/,
+    /<CardImageOrBody name=\{name\} kind=\{kind\} src=\{src\} onRatio=\{setRatio\} busy=\{reading\} failed=\{failed\} \/>/,
   );
 });
 

@@ -405,6 +405,10 @@ export function usePlusMenuSearch(
     row.setAttribute("data-plus-active", "");
     row.scrollIntoView({ block: "nearest" });
   }, []);
+  const moved = useRef(false);
+  const highlightFirst = useCallback(() => {
+    if (query && !moved.current) setActive(rows()[0] ?? null);
+  }, [query, rows, setActive]);
   const active = useCallback(
     () =>
       contentRef.current?.querySelector<HTMLElement>("[data-plus-active]") ??
@@ -474,6 +478,7 @@ export function usePlusMenuSearch(
               ? 0
               : list.length - 1
             : (index + step + list.length) % list.length;
+        moved.current = true;
         setActive(list[next]);
       } else if (event.key === "Enter" && !event.shiftKey) {
         (current ?? (query ? list[0] : undefined))?.click();
@@ -516,6 +521,7 @@ export function usePlusMenuSearch(
   // Rows remounting as the list refilters can take focus; it goes back to the composer.
   useLayoutEffect(() => {
     if (!open) return;
+    moved.current = false;
     setActive(query ? (rows()[0] ?? null) : null);
     const reclaim = () => {
       const focused = document.activeElement;
@@ -629,7 +635,7 @@ export function usePlusMenuSearch(
     };
   }, [open, query]);
 
-  return { query, onKeyDown, reset, restoreDraft, contentRef, contentProps };
+  return { query, viaAt, highlightFirst, onKeyDown, reset, restoreDraft, contentRef, contentProps };
 }
 
 export { PLUS_MENU_SECTIONS, plusHeadingLabel, plusMenuGroups, plusRowSegments } from "@/features/chat/stores/plus-menu-prefs-store";

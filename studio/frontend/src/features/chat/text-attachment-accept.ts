@@ -73,7 +73,6 @@ export const TEXT_ATTACHMENT_EXTENSIONS = [
   ".xlf",
   ".ics",
   ".vcf",
-  ".eml",
   ".mbox",
   ".m3u8",
   ".pls",
@@ -1202,6 +1201,7 @@ export async function readTextAttachmentOnce(
   file: File,
   // A paste is already a string: decoding its bytes would honour a pasted XML charset.
   pasted?: string,
+  readable: (name: string, text: string) => string = (_name, text) => text,
 ): Promise<string> {
   const cached = decodedOnce.get(file);
   if (cached !== undefined) {
@@ -1213,7 +1213,7 @@ export async function readTextAttachmentOnce(
     return text;
   }
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const text = decodeTextAttachmentBytes(bytes, file.name);
+  const text = readable(file.name, decodeTextAttachmentBytes(bytes, file.name));
   rememberTextAttachment(file, text, isUtf8Of(bytes, text) ? undefined : bytes);
   return text;
 }
