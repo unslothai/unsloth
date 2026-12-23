@@ -545,3 +545,16 @@ def test_kernels_a_check_needs_next_compile_without_the_render_lock(monkeypatch)
     )
     assert sorted(built) == [(0, False), (1, False), (2, False)]
     assert ran == ["race", "race", "check"] and engaged == [1] and not lock.locked()
+
+
+def test_a_check_makes_its_large_operands_in_short_steps(monkeypatch):
+    from core.inference import diffusion_triton_build
+    from core.inference.diffusion_int8_gemm import random_int8
+
+    stops, seeded = [], lambda: torch.Generator().manual_seed(5)
+    monkeypatch.setattr(diffusion_triton_build, "stop_point", lambda: stops.append(1))
+    g, whole = seeded(), seeded()
+    for rows, cols in ((2048, 12288), (257, 512)):
+        want = torch.randint(-127, 128, (rows, cols), generator = whole, dtype = torch.int8)
+        assert torch.equal(random_int8(rows, cols, g), want)
+    assert len(stops) == 5

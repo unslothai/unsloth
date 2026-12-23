@@ -1417,9 +1417,7 @@ def _gemm_probe_cases(index: int, tile: Optional[tuple] = None) -> Any:
     g = torch.Generator(device = "cpu").manual_seed(9)
     cases = []
     for m, n, k, bias in _GEMM_PROBE_SHAPES:
-        stop_point()
-        a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8)
-        w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8)
+        a, w = g8.random_int8(m, k, g), g8.random_int8(n, k, g)
         b = (torch.randn(n, generator = g) * 0.1).to(torch.bfloat16) if bias else None
         cases.append((a, w, b))
     ta, tw = g8.tie_operands(dev)

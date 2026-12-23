@@ -3538,6 +3538,21 @@ def _unlisted_race(index: int, cfgs: tuple) -> dict:
     return _graph_latency(index, fns, _UNLISTED_RACE_SHAPES, hold_s = _RACE_HOLD_S)
 
 
+def random_int8(rows: int, cols: int, g: Any) -> Any:
+    """``torch.randint(-127, 128, (rows, cols))`` of CPU generator ``g``, the same values, with a ``stop_point`` every
+    8 M of them: 50 M take a quarter of a second."""
+    import torch
+
+    from .diffusion_triton_build import stop_point
+
+    parts, step = [], max(1, (8 << 20) // cols)
+    for at in range(0, rows, step):
+        stop_point()
+        shape = (min(step, rows - at), cols)
+        parts.append(torch.randint(-127, 128, shape, generator = g, dtype = torch.int8))
+    return torch.cat(parts)
+
+
 def _graph_latency(
     index: int,
     fns: dict,
@@ -3553,9 +3568,7 @@ def _graph_latency(
     g = torch.Generator(device = "cpu").manual_seed(5)
     ops = []
     for m, n, k in shapes:
-        stop_point()
-        a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).to(dev)
-        w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
+        a, w = random_int8(m, k, g).to(dev), random_int8(n, k, g).to(dev)
         xs = torch.full((m,), 1e-3, device = dev, dtype = torch.bfloat16)
         ws = torch.full((n,), 1e-3, device = dev, dtype = torch.bfloat16)
         ops.append((a, w, xs, ws))
