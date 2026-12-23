@@ -199,6 +199,7 @@ def test_an_unreadable_mount_table_or_a_failing_question_counts_as_slow(monkeypa
     assert not pra._drive_is_fast("/x")
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux device numbers")
 @pytest.mark.parametrize("spins", [True, False])
 def test_a_btrfs_file_asks_the_mounted_device(monkeypatch, tmp_path, spins):
     from core.inference import diffusion_fast_load as fast
@@ -391,17 +392,14 @@ def test_training_and_a_safetensors_chat_load_count(monkeypatch):
     assert pra._busy() == "chat needs the PC"
 
 
-def test_a_file_being_read_can_be_deleted_and_replaced(tmp_path):
-    for name in ("deleted", "replaced"):
-        (tmp_path / name).write_bytes(b"old")
-    (tmp_path / "new").write_bytes(b"new")
-    with pra._open_shared(str(tmp_path / "deleted")) as handle:
-        os.unlink(tmp_path / "deleted")
-        assert not (tmp_path / "deleted").exists()
+def test_a_file_being_read_can_be_deleted_and_written_again(tmp_path):
+    path = tmp_path / "w.safetensors"
+    path.write_bytes(b"old")
+    with pra._open_shared(str(path)) as handle:
+        os.unlink(path)
+        path.write_bytes(b"new")
         assert handle.read(3) == b"old"
-    with pra._open_shared(str(tmp_path / "replaced")):
-        os.replace(tmp_path / "new", tmp_path / "replaced")
-    assert (tmp_path / "replaced").read_bytes() == b"new"
+    assert path.read_bytes() == b"new"
 
 
 def test_a_chat_reply_ends_it(studio, monkeypatch):

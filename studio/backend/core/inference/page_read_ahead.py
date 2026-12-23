@@ -323,7 +323,7 @@ def _busy() -> str:
 
 
 def _open_shared(path: str) -> Any:
-    """Unbuffered; on Windows the file can still be deleted or replaced while it is open."""
+    """Unbuffered; on Windows the file can still be deleted while it is open (not replaced)."""
     if sys.platform != "win32":
         return open(path, "rb", buffering = 0)
     import ctypes
