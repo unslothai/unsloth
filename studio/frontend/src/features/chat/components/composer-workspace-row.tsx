@@ -19,7 +19,6 @@ import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import {
   Alert02Icon,
-  Cancel01Icon,
   ComputerIcon,
   LaptopIcon,
   FolderSearchIcon,
@@ -414,12 +413,20 @@ export function ComposerWorkspaceRow() {
               data-leave-project=""
               aria-label={t("chatComposer.workspace.noProject")}
               onClick={() => void start(null)}
-              className="absolute start-[calc(7px*var(--ui-space-scale,1))] top-1/2 z-10 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white text-black shadow-sm ring-1 ring-black/15 dark:bg-black dark:text-white dark:ring-white/20 opacity-0 transition-opacity group-hover/project:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cn(
+                ROW_ICON,
+                "absolute start-2.5 top-1/2 z-10 flex -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-muted-foreground text-accent opacity-0 transition-[opacity,background-color] after:absolute after:-inset-1.5 after:rounded-full hover:bg-foreground group-hover/project:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              )}
             >
-              <HugeiconsIcon
-                icon={Cancel01Icon}
-                className="size-3 stroke-[2.5px]"
-              />
+              {/* Drawn at the circle's size, so the two share a centre at any scale. */}
+              <svg viewBox="0 0 14 14" className="size-full" aria-hidden={true}>
+                <path
+                  d="M4.75 4.75L9.25 9.25M9.25 4.75L4.75 9.25"
+                  stroke="currentColor"
+                  strokeWidth={1.2}
+                  strokeLinecap="round"
+                />
+              </svg>
             </button>
           </TooltipPrimitive.Trigger>
           <TooltipContent side="top" sideOffset={6} className="tooltip-compact">
