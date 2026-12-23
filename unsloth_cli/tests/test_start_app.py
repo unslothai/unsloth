@@ -1530,6 +1530,7 @@ def test_claude_app_refuses_a_small_requested_context_before_loading(
     loads = _record_loads(monkeypatch)
     result = _claude_app("--model", MODEL["id"], "--context-length", "16384")
     assert "too few for Claude Desktop" in result.output
+    assert "Connection" not in result.output
     assert loads == []
 
 

@@ -9833,6 +9833,7 @@ def claude(
                 model = model,
                 gguf_variant = gguf_variant,
                 ctx = ctx,
+                connections = False,
             )
         window = _model_window(entry)
         if profile:
