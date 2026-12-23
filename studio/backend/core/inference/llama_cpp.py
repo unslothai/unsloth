@@ -13052,7 +13052,8 @@ _MOE_CACHE_HOST_LOOKUP_ARCHS = frozenset({"gemma4", "inkling2", "inkling2_loop"}
 _MOE_CACHE_COPY_SERVER_MIB = 3072
 _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB = 512
 # HIP on Linux registers the mapped experts. Short of RAM the kernel driver evicts them and stops the GPU until every
-# page is back. "0" sizes the prompt cache without them again.
+# page is back. Windows follows the same rule by caution: no Radeon was measured there. "0" sizes the prompt cache
+# without them again.
 _ROCM_REGISTERED_RAM_ENV = "UNSLOTH_ROCM_REGISTERED_RAM"
 # RAM kept free beside the registered experts, the server (_MOE_CACHE_COPY_SERVER_MIB) and its prompt cache. R9700 at
 # 16 GB, Qwen4-35B-A3B Q4, 28 GB available: turns stalled once less than about 1.3 GB stayed free.
@@ -32626,11 +32627,11 @@ class LlamaCppBackend:
     def _rocm_registered_cache_cap(
         self, cache_mib: int, expert_bytes: int, avail_mib: Optional[int], env: Mapping[str, str]
     ) -> int:
-        """The prompt cache (MiB) that leaves RAM free beside the experts HIP registers on Linux.
+        """The prompt cache (MiB) that leaves RAM free beside the experts HIP registers on Linux and Windows.
         The lookup table stays out: it is read from the file and its pages can go."""
         lookups = env.get(_MOE_CACHE_DEVICE_ENV)
         if (
-            not sys.platform.startswith("linux")
+            not (sys.platform.startswith("linux") or sys.platform == "win32")
             or avail_mib is None
             or expert_bytes <= 0
             or _moe_switch(_ROCM_REGISTERED_RAM_ENV) == "off"

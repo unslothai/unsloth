@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux ROCm registers the memory-mapped experts, so the prompt cache leaves RAM free beside them."""
+"""ROCm registers the memory-mapped experts, so the prompt cache leaves RAM free beside them."""
 
 from __future__ import annotations
 
@@ -57,19 +57,20 @@ def _split(plan):
     return out
 
 
-def test_only_the_prompt_cache_changes(plans):
-    on, off = _split(plans[0]), _split(plans[1])
+@pytest.mark.parametrize("first", [0, 2], ids = ["linux", "windows"])
+def test_only_the_prompt_cache_changes(plans, first):
+    on, off = _split(plans[first]), _split(plans[first + 1])
     assert [rest for _, rest in on] == [rest for _, rest in off]
     lowered = [avail for avail, a, b in zip(LEVELS, on, off) if a[0] != b[0]]
     assert lowered == [27, 28, 29, 30, 32]
     assert all(a[0] <= b[0] for a, b in zip(on, off))
 
 
-def test_more_ram_never_shrinks_the_prompt_cache_of_a_mapped_load(plans):
-    caches = [cache for cache, _ in _split(plans[0])]
-    assert caches == sorted(caches), dict(zip(LEVELS, caches))
-    assert caches[-1] == 8192
-
-
-def test_windows_keeps_its_plan(plans):
-    assert _split(plans[2]) == _split(plans[3])
+# With 40 GB Windows lets llama.cpp copy the experts into RAM, which has its own, smaller prompt cache.
+@pytest.mark.parametrize("first, last", [(0, 40), (2, 36)], ids = ["linux", "windows"])
+def test_more_ram_never_shrinks_the_prompt_cache_of_a_mapped_load(plans, first, last):
+    caches = {
+        avail: cache for avail, (cache, _) in zip(LEVELS, _split(plans[first])) if avail <= last
+    }
+    assert list(caches.values()) == sorted(caches.values()), caches
+    assert caches[last] == 8192

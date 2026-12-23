@@ -1125,19 +1125,23 @@ def _registered_cap(
     return backend._rocm_registered_cache_cap(8192, 20 * GIB, avail_mib, env or {})
 
 
-def test_linux_rocm_leaves_ram_free_beside_the_registered_experts(monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_rocm_leaves_ram_free_beside_the_registered_experts(monkeypatch, platform):
     monkeypatch.delenv(lc._ROCM_REGISTERED_RAM_ENV, raising = False)
-    caps = [_registered_cap(monkeypatch, avail) for avail in range(20 * 1024, 48 * 1024, 256)]
+    caps = [
+        _registered_cap(monkeypatch, avail, platform = platform)
+        for avail in range(20 * 1024, 48 * 1024, 256)
+    ]
     assert caps == sorted(caps)
     assert caps[0] == lc._ROCM_REGISTERED_MIN_CACHE_RAM_MIB and caps[-1] == 8192
     # 30 GB available - 20 GB of experts - 3 GB for the server - 2 GB free.
-    assert _registered_cap(monkeypatch, 30 * 1024) == 5 * 1024
+    assert _registered_cap(monkeypatch, 30 * 1024, platform = platform) == 5 * 1024
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        {"platform": "win32"},
+        {"platform": "darwin"},
         {"arch": "gemma4"},
         {"env": {"LLAMA_MOE_CACHE_DEVICE": "0"}},
         {"avail_mib": None},
