@@ -51424,7 +51424,7 @@ class LlamaCppBackend:
                     if _one_card_plan is not None:
                         _one_card_plan.settle(None if use_fit else _this_plan)
                         if _auto_pool:
-                            gpu_ids = None
+                            gpu_ids = None  # From here Auto's choice again: a failed start may use the other cards.
                     elif not use_fit and len(gpu_indices or ()) == 1 and len(_detected_gpus) > 1:
                         _chosen = int(gpu_indices[0])
                         _lone = self._one_card_for_whole_model(
