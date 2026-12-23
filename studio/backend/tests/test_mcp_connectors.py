@@ -2994,6 +2994,54 @@ def test_claude_projects_can_share_a_name_and_oauth_endpoint(studio, tmp_path, m
     assert not scan()
 
 
+@pytest.mark.parametrize(
+    "present, found",
+    [
+        (["data"], "data"),
+        (["package"], "package"),
+        (["store-data"], "store-data"),
+        (["store-package"], "store-package"),
+        (["roaming"], "roaming"),
+        (["package", "roaming"], "package"),
+        (["data", "package", "roaming"], "data"),
+        (["store-data", "store-package", "roaming"], "store-data"),
+        (["store-data", "package"], "store-data"),
+        (["empty data", "package", "roaming"], None),
+        (["empty data", "store-data"], "store-data"),
+        (["empty package", "roaming"], "roaming"),
+        ([], None),
+    ],
+)
+def test_claude_desktop_servers_are_found_in_every_windows_install(
+    tmp_path, monkeypatch, present, found
+):
+    from core.inference import mcp_local_configs
+
+    folders = {
+        "data": tmp_path / "Local/Claude-Data/Claude_pzs8sxrjxfjjc",
+        "package": tmp_path / "Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude",
+        "store-data": tmp_path / "Local/Claude-Data/AnthropicPBC.Claude_fnn82j28hfe8t",
+        "store-package": tmp_path
+        / "Local/Packages/AnthropicPBC.Claude_fnn82j28hfe8t/LocalCache/Roaming/Claude",
+        "roaming": tmp_path / "Roaming/Claude",
+    }
+    monkeypatch.setattr(mcp_local_configs.sys, "platform", "win32")
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    for name in present:
+        folders[name.removeprefix("empty ")].mkdir(parents = True)
+        if name.startswith("empty "):
+            continue
+        (folders[name] / "claude_desktop_config.json").write_text(
+            json.dumps({"mcpServers": {name: {"url": f"https://{name}.example/mcp"}}})
+        )
+    warnings = []
+    text = mcp_local_configs.read_sources(warnings).get("claude-desktop")
+    assert (list(json.loads(text)["mcpServers"]) if text else []) == ([found] if found else [])
+    assert not warnings
+
+
 def test_local_profiles_auth_and_mid_probe_change(studio, tmp_path, monkeypatch):
     from core.inference import mcp_local_configs
 
