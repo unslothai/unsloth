@@ -1450,6 +1450,125 @@ def test_every_prompt_over_budget_is_a_clear_error():
         grpo.drop_overlong_prompts(ds, _WordTokenizer(), 2)
 
 
+class _Processor:
+    """As a vision model's processor: images come first in a call, and the text tokenizer sits inside.
+    With `typed_only` its chat template skips content that is plain text, as LLaVA's does."""
+
+    chat_template = "{% if content['type'] == 'text' %}"
+
+    def __init__(self, typed_only = False):
+        self.tokenizer = _WordTokenizer()
+        self.typed_only = typed_only
+
+    def apply_chat_template(
+        self,
+        conversation,
+        tokenize = False,
+        add_generation_prompt = False,
+    ):
+        if isinstance(conversation[0], list):
+            return [self.apply_chat_template(turns) for turns in conversation]
+        words = []
+        for turn in conversation:
+            content = turn["content"]
+            if isinstance(content, list):
+                words += [part["text"] for part in content if part["type"] == "text"]
+            elif not self.typed_only:
+                words.append(content)
+        return " ".join(words + ["<assistant>"] * add_generation_prompt)
+
+    def __call__(
+        self,
+        images = None,
+        text = None,
+    ):
+        return {"input_ids": [text[0].split()]}
+
+
+def test_prompts_are_counted_with_the_tokenizer_inside_a_processor():
+    grpo = _grpo_module()
+    chat = [{"role": "user", "content": "a b c"}]
+    assert grpo.prompt_token_count(_Processor(), chat) == 4
+    ds = _dataset([{"prompt": chat}, {"prompt": [{"role": "user", "content": "a b c d e f"}]}])
+    kept, dropped = grpo.drop_overlong_prompts(ds, _Processor(), 5)
+    assert dropped == 1 and kept[0]["prompt"] == chat
+
+
+def test_a_template_without_a_tool_role_is_named_in_the_error():
+    class NoTools(_WordTokenizer):
+        def apply_chat_template(self, messages, **kwargs):
+            raise ValueError("Conversation roles must alternate")
+
+    count = _grpo_module().prompt_token_count
+    chat = [{"role": "user", "content": "a"}, {"role": "tool", "content": "3"}]
+    with pytest.raises(_grpo_module().GRPOConfigError, match = "cannot show tool results.*alternate"):
+        count(NoTools(), chat)
+    with pytest.raises(ValueError, match = "^Conversation roles must alternate$"):
+        count(NoTools(), chat[:1])
+
+
+def test_a_batched_tokenizer_result_counts_its_tokens_not_its_rows():
+    class Batched(_WordTokenizer):
+        def __call__(
+            self,
+            text,
+            add_special_tokens = True,
+        ):
+            return {"input_ids": [text.split()]}
+
+    chat = [{"role": "user", "content": "a b c"}]
+    assert _grpo_module().prompt_token_count(Batched(), chat) == 4
+
+
+@pytest.mark.parametrize("typed_only", [False, True])
+def test_train_grpo_with_a_processor_shows_the_model_every_prompt(
+    monkeypatch, tmp_path, typed_only
+):
+    host, dataset, recorded, finalized = _grpo_trainer_harness(monkeypatch, tmp_path)
+    host.tokenizer = processor = _Processor(typed_only)
+
+    def rollout(self, resume_from_checkpoint = None):
+        render = recorded["trainer"]["processing_class"].apply_chat_template
+        prompts = recorded["trainer"]["train_dataset"]["prompt"][:]
+        recorded["batch"] = render(conversation = prompts)  # TRL 1.x
+        recorded["single"] = [render(prompt) for prompt in prompts]
+
+    monkeypatch.setattr(sys.modules["trl"].GRPOTrainer, "train", rollout)
+    host._train_grpo(
+        {"dataset": dataset},
+        grpo = _request().grpo.model_dump(),
+        output_dir = str(tmp_path),
+        batch_size = 4,
+        gradient_accumulation_steps = 1,
+        max_steps = 1,
+        max_seq_length = 1024,
+        eval_dataset = dataset,
+        eval_steps = 1,
+    )
+    assert finalized, host.progress[-1]
+    assert recorded["batch"] == recorded["single"] == [f"q{i}" for i in range(6)]
+    assert "apply_chat_template" not in vars(processor)
+
+
+def test_a_processor_whose_template_shows_plain_text_renders_the_same_ids():
+    from core.training.preference import tool_call_rendering
+
+    chats = [[{"role": "user", "content": f"a b {i}"}] for i in range(3)]
+    processor, seen = _Processor(), []
+    render = processor.apply_chat_template
+    ids = lambda: [
+        processor.tokenizer(processor.apply_chat_template(c))["input_ids"] for c in chats
+    ]
+    before = ids()
+    processor.apply_chat_template = lambda turns, **kw: seen.append(turns) or render(turns, **kw)
+    own = processor.apply_chat_template
+    with tool_call_rendering(processor, _dataset([{"prompt": c} for c in chats])):
+        assert processor.apply_chat_template is own
+        assert len(seen) == 1  # one probe for the whole run, not one per batch
+        assert ids() == before
+        assert seen[1:] == chats
+
+
 # ---------------------------------------------------------------- held-out reward evaluation
 
 
