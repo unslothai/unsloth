@@ -144,11 +144,11 @@ test("residency remains a cache mutation safety input", () => {
 
   assert.match(
     ggufCard,
-    /mutationBlocked=\{\s*runPending \|\|\s*isLoadingThisModel \|\|\s*\(isActive && item\.key === activeVariantKey\)/,
+    /inUse=\{isActive && item\.key === activeVariantKey\}\s*loading=\{runPending \|\| isLoadingThisModel\}/,
   );
   assert.match(
     ggufCard,
-    /canDelete=\{[\s\S]*?!selectedIsActive[\s\S]*?!isLoadingThisModel[\s\S]*?\}/,
+    /deleteBlocked=\{deleteBlocker\(\{\s*inUse: Boolean\(selectedIsActive\),\s*loading: isLoadingThisModel \|\| runPending,/,
   );
   assert.match(
     ggufCard,
@@ -164,7 +164,7 @@ test("residency remains a cache mutation safety input", () => {
   );
   assert.match(
     safetensorsCard,
-    /const canDelete =[\s\S]*?!isActive &&[\s\S]*?!isLoadingThisModel &&[\s\S]*?!runPending;/,
+    /const deleteBlocked = deleteBlocker\(\{\s*inUse: isActive,\s*loading: isLoadingThisModel \|\| runPending,/,
   );
 });
 

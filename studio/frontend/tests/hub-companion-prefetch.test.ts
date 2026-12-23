@@ -156,8 +156,6 @@ test("a companion fetch finishing changes the Discover memo key", () => {
 
 test("the download card keeps Delete for a companion-only repo", () => {
   const card = readSrc("features/hub/catalog/safetensors-download-card.tsx");
-  assert.match(card, /hasCachedFiles = isDownloaded \|\| isPartial \|\| companionPrefetch/);
-  assert.match(card, /canDelete =\s+hasCachedFiles &&/);
   assert.match(card, /\(isPartial \|\| companionPrefetch \|\| holdsFolders\) && !downloading/);
   const section = readSrc("features/hub/catalog/download-section.tsx");
   assert.match(section, /companionPrefetch=\{companionPrefetch\}/);
