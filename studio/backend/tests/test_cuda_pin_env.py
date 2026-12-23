@@ -1304,10 +1304,16 @@ def test_cpu_miss_link_of_the_launch_gpu(monkeypatch):
 
 
 @pytest.fixture
-def miss_lib(tmp_path, monkeypatch):
+def miss_lib_default(tmp_path, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "linux")
     (tmp_path / "libllama.so").write_bytes(b"\0LLAMA_MOE_CPU_MISS\0")
     return tmp_path
+
+
+@pytest.fixture
+def miss_lib(miss_lib_default, monkeypatch):
+    monkeypatch.setattr(lc, "_MOE_CPU_MISS_AUTO", True)
+    return miss_lib_default
 
 
 def _miss(
@@ -1320,8 +1326,6 @@ def _miss(
     cores = 16,
     vram = 12282,
     cpu_share = False,
-    spare = True,
-    iquant = False,
 ):
     return (
         lc._cuda_pin_env(
@@ -1337,11 +1341,23 @@ def _miss(
             host_link_gbps = lambda: link,
             physical_cores = lambda: cores,
             cpu_share = cpu_share,
-            spare_cpus = lambda: spare,
-            iquant = iquant,
         )
         or {}
     )
+
+
+@pytest.mark.parametrize("value", [None, "", "auto", "0", "off"])
+def test_cpu_miss_is_off_by_default(miss_lib_default, value):
+    switch = {} if value is None else {"UNSLOTH_MOE_CPU_MISS": value}
+    out = _miss(miss_lib_default, switch)
+    assert MISS not in out and PROMOTE not in out
+    assert _miss(miss_lib_default, switch, env = {MISS: "1"}).get(MISS, "1") == "1"
+
+
+@pytest.mark.parametrize("value", ["1", "on"])
+def test_cpu_miss_switch_works_with_the_rule_off(miss_lib_default, value):
+    out = _miss(miss_lib_default, {"UNSLOTH_MOE_CPU_MISS": value})
+    assert out[MISS] == "1" and out[PROMOTE] == "4"
 
 
 def test_cpu_miss_auto_uses_launch_gpu_total(miss_lib):
@@ -1360,73 +1376,6 @@ def test_cpu_miss_auto_follows_host_rule(miss_lib):
         assert MISS not in _miss(miss_lib, switch, link = PCIE4_X16)
         assert MISS not in _miss(miss_lib, switch, cores = 6)
         assert MISS not in _miss(miss_lib, switch, link = None)
-
-
-def test_cpu_miss_auto_leaves_iquants_alone(miss_lib):
-    out = _miss(miss_lib, iquant = True)
-    assert MISS not in out and PROMOTE not in out
-    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, iquant = True)[MISS] == "1"
-
-
-@pytest.mark.parametrize(
-    "name, want",
-    [
-        ("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", False),
-        ("Qwen4-35B-A3B-UD-Q3_K_XL.gguf", False),
-        ("Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf", True),
-        ("qwen4-35b-a3b-iq4_xs.gguf", True),
-    ],
-)
-def test_iquant_file_names(name, want):
-    assert bool(lc._MOE_CACHE_THIN_IQUANT_RE.search(name)) is want
-
-
-def test_cpu_miss_auto_needs_two_spare_cpus(miss_lib):
-    out = _miss(miss_lib, spare = False)
-    assert MISS not in out and PROMOTE not in out
-    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, spare = False)[MISS] == "1"
-
-
-@pytest.mark.parametrize(
-    "threads, usable, logical, want",
-    [
-        (8, 16, 16, True),  # 8 cores with SMT
-        (16, 32, 32, True),
-        (8, 8, 8, False),  # 8 cores without SMT: llama.cpp keeps all 8 threads
-        (8, 8, 16, True),  # the same 8 CPUs as a container limit: 6 threads
-        (7, 7, 16, False),  # RTX 3060 of 12-22: a quarter is not enough
-        (8, 7, 16, False),
-        (6, 11, 12, True),
-        (30, 30, 64, True),
-        (14, 16, 16, True),
-        (15, 16, 16, False),
-    ],
-)
-def test_cpu_miss_spare_cpu_rule_is_llama_cpps(threads, usable, logical, want):
-    assert lc._moe_cpu_miss_leaves_cpus(threads, usable, logical) is want
-
-
-@pytest.mark.parametrize(
-    "quota, tail, want",
-    [
-        (None, [], True),
-        (7.68, ["--threads", "7"], False),
-        (7.68, ["--threads", "8"], False),
-        (11.5, ["--threads", "6"], True),
-        (8.0, ["--threads", "8"], True),
-        (None, ["--threads", "15"], False),
-        (None, ["--threads", "junk"], False),
-    ],
-)
-def test_cpu_miss_spare_cpus_of_this_host(monkeypatch, quota, tail, want):
-    import utils.cpu_threads as threads
-
-    monkeypatch.setattr(lc.os, "cpu_count", lambda: 16)
-    monkeypatch.setattr(lc.os, "sched_getaffinity", lambda _pid: set(range(16)), raising = False)
-    monkeypatch.setattr(threads, "_cgroup_v2_cpu_quota", lambda *a, **k: quota)
-    monkeypatch.setattr(threads, "_cgroup_v1_cpu_quota", lambda *a, **k: None)
-    monkeypatch.setattr(lc, "_spilled_decode_threads", lambda *a, **k: 8)
-    assert lc._moe_cpu_miss_has_spare_cpus([*QWEN4_CMD, *tail]) is want
 
 
 def test_cpu_miss_override_values(miss_lib):

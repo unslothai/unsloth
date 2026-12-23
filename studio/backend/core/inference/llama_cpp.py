@@ -13444,44 +13444,15 @@ _MOE_CPU_MISS_SWITCH_ENV = "UNSLOTH_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_MISS_ENV = "LLAMA_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_POOL_PROMOTE_ENV = "LLAMA_MOE_CPU_POOL_PROMOTE"
 _MOE_CPU_MISS_PROMOTE = "4"
+# Host rule below off for now: its wins are UD-Q4_K_XL on an older llama.cpp. On b13559 it costs time per step: UD-Q4_K_XL
+# +11-16% (RTX 5060 Ti), UD-IQ3_XXS +9-12% (RTX 3060 without a spare CPU) and +3-5% (RTX 5060 Ti).
+_MOE_CPU_MISS_AUTO = False
 # Measured only on 12 / 16 GB Linux cards (8 GB takes another plan).
 _MOE_CPU_MISS_MAX_LINK_GBPS = 16.0
 _MOE_CPU_MISS_MIN_PHYSICAL_CORES = 8
 _MOE_CPU_MISS_MIN_VRAM_MIB = 11 * 1024
 _MOE_CPU_MISS_MAX_VRAM_MIB = 17 * 1024
 _MOE_CPU_MISS_PLATFORMS = ("linux",)
-# llama.cpp runs the CPU part beside the GPU only while this many usable CPUs stay free (llama_moe_threads_fit).
-_MOE_CPU_MISS_SPARE_CPUS = 2
-
-
-def _moe_cpu_miss_leaves_cpus(threads: int, usable: int, logical: int) -> bool:
-    """llama.cpp's own test: below it every layer is looked up on the CPU, 122 graph splits a token instead of 2 (UD-IQ3_XXS
-    on an RTX 3060 with 7 threads on 7 CPUs: 9 to 12% more time per step than with the switch off)."""
-    room = usable - _MOE_CPU_MISS_SPARE_CPUS
-    # Under a CPU limit llama.cpp gives up as much as a quarter of the threads.
-    if usable < logical and threads > room > 0 and 4 * room >= 3 * threads:
-        threads = room
-    return threads <= room
-
-
-def _moe_cpu_miss_has_spare_cpus(cmd: Sequence[str]) -> bool:
-    """``_moe_cpu_miss_leaves_cpus`` for the threads of cmd on this host; unknown counts = False."""
-    try:
-        logical = os.cpu_count() or 0
-        usable = logical
-        if hasattr(os, "sched_getaffinity"):
-            usable = min(usable, len(os.sched_getaffinity(0)))
-        from utils.cpu_threads import _cgroup_v1_cpu_quota, _cgroup_v2_cpu_quota
-
-        for quota in (_cgroup_v2_cpu_quota(), _cgroup_v1_cpu_quota()):
-            if quota is not None and quota > 0:
-                # Rounded down, as llama.cpp reads it.
-                usable = min(usable, max(1, int(quota)))
-        raw = _last_flag_value(cmd, _THREAD_OVERRIDE_FLAGS)
-        threads = int(raw) if raw is not None else (_spilled_decode_threads() or 0)
-    except Exception:  # noqa: BLE001
-        return False
-    return threads > 0 and usable > 0 and _moe_cpu_miss_leaves_cpus(threads, usable, logical)
 
 
 def _moe_cpu_miss_host_wins(
@@ -13766,8 +13737,6 @@ def _cuda_pin_env(
     gpu_sm: Optional[Union[int, Callable[[], Optional[int]]]] = None,
     host_link_gbps: Optional[Union[float, Callable[[], Optional[float]]]] = None,
     physical_cores: Optional[Union[int, Callable[[], Optional[int]]]] = None,
-    spare_cpus: Union[bool, Callable[[], bool]] = True,
-    iquant: bool = False,
 ) -> Optional[dict]:
     """``env`` plus the opt-in CUDA pin switches this launch qualifies for, or None. Any of them the user
     already set (inherited) is left alone, and for the Gemma pair so is its partner. ``cpu_share``: Studio
@@ -13924,8 +13893,7 @@ def _cuda_pin_env(
         added[_LLAMA_MOE_CPU_POOL_ENV] = "1"
     _cpu_miss_switch = _moe_switch(_MOE_CPU_MISS_SWITCH_ENV, switch_env)
     if (
-        (qwen4 or _cpu_miss_switch == "on")
-        and _cpu_miss_switch != "off"
+        (_cpu_miss_switch == "on" or (_MOE_CPU_MISS_AUTO and qwen4 and _cpu_miss_switch != "off"))
         and _argv_moe_cache_enabled(cmd)
         and _LLAMA_MOE_CPU_MISS_ENV not in env
         and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_MOE_CPU_MISS_ENV)
@@ -13936,18 +13904,11 @@ def _cuda_pin_env(
         else:
             _link = host_link_gbps() if callable(host_link_gbps) else host_link_gbps
             _cores = physical_cores() if callable(physical_cores) else physical_cores
-            # Every host win was measured on UD-Q4_K_XL. A CPU needs 2.5x as long for an I-quant expert, while its upload is a
-            # third smaller: UD-IQ3_XXS lost 3 to 5% on an RTX 5060 Ti and 11 to 19% on an RX 9060 XT.
-            _cpu_miss_on = not iquant and _moe_cpu_miss_host_wins(
-                _link, _cores, gpu_total_mib, sys.platform
-            )
-            _no_room = _cpu_miss_on and not (spare_cpus() if callable(spare_cpus) else spare_cpus)
-            _cpu_miss_on = _cpu_miss_on and not _no_room
+            _cpu_miss_on = _moe_cpu_miss_host_wins(_link, _cores, gpu_total_mib, sys.platform)
             logger.info(
-                "MoE CPU misses: %s by the host rule (%slink %s GB/s, limit %.2f; %s physical cores, min %d; %s; "
+                "MoE CPU misses: %s by the host rule (link %s GB/s, limit %.2f; %s physical cores, min %d; %s; "
                 "set %s=1 or 0 to override).",
                 "on" if _cpu_miss_on else "off",
-                "I-quant; " if iquant else "the threads leave no 2 CPUs free; " if _no_room else "",
                 "unknown" if _link is None else f"{_link:.2f}",
                 _MOE_CPU_MISS_MAX_LINK_GBPS,
                 "unknown" if _cores is None else _cores,
@@ -54985,12 +54946,6 @@ class LlamaCppBackend:
                                     _pin_gpu_ids[0] if len(_pin_gpu_ids) == 1 else None
                                 ): (_moe_cpu_miss_link_gbps(_i, self._GPU_IDS_ARE_PCI_INDICES)),
                                 physical_cores = _moe_cpu_miss_physical_cores,
-                                spare_cpus = lambda: _moe_cpu_miss_has_spare_cpus(run_cmd),
-                                iquant = bool(
-                                    _MOE_CACHE_THIN_IQUANT_RE.search(
-                                        os.path.basename(model_path or "")
-                                    )
-                                ),
                             )
                         )
                         if _pin_env is not None:

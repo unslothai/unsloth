@@ -1828,9 +1828,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     OL.layout_from_gguf = _layout_memo(OL.layout_from_gguf)
     L._linux_math_core_count = lambda *x, **k: phys
     CQ._cgroup_cpu_limit = lambda *x, **k: None
-    from utils import cpu_threads as CT
-
-    CT._cgroup_v2_cpu_quota = CT._cgroup_v1_cpu_quota = lambda *x, **k: None
     if hasattr(B, "_get_gpu_memory_nvml"):
         B._get_gpu_memory_nvml = staticmethod(lambda *x, **k: [])
     B._kill_orphaned_servers = staticmethod(lambda *x, **k: 0)
@@ -2039,6 +2036,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _cm_names or _cm_reads(
             d, g, name, *a, **k
         )
+        L._moe_cpu_miss_host_wins = lambda *a, **k: True
     if prof.get("hc_lib"):
         _hc_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name in (

@@ -16,33 +16,19 @@ import _launch_plan_harness as H  # noqa: E402
 
 pytestmark = pytest.mark.xdist_group("launch_plan_cuda_cpu_miss")
 
-CELL = "cuda-linux|qwen4_35b_a3b_%s|v%d|g%d|r32|%s"
+CELLS = [f"cuda-linux|qwen4_35b_a3b_q4kxl|v{vram}|g3|r32|cpu_miss_lib" for vram in (12, 16)]
 MISS = {"LLAMA_MOE_CPU_MISS": "1", "LLAMA_MOE_CPU_POOL_PROMOTE": "4"}
-LIB = {"hip_cpu_miss_lib": True}
-PROFILES = {"lib": LIB, "lib_8cpus": {**LIB, "cpus": 8, "phys": 8}}
-ON = [CELL % ("q4kxl", vram, 3, "lib") for vram in (12, 16)]
-OFF = {
-    "i-quant": CELL % ("iq3xxs", 12, 3, "lib"),
-    "8 threads on 8 CPUs": CELL % ("q4kxl", 12, 3, "lib_8cpus"),
-    "PCIe 4 x16": CELL % ("q4kxl", 12, 4, "lib"),
-}
 
 
-def test_auto_rule_and_switch(tmp_path):
-    """A llama.cpp library that has the feature, PCIe 3 x16 unless named."""
-    cells = [*ON, *OFF.values()]
-    auto, on, off = H.plan_variants(
+def test_only_the_switch_turns_cpu_misses_on(tmp_path):
+    """PCIe 3 x16 cards and a llama.cpp library that has the feature."""
+    auto, on = H.plan_variants(
         tmp_path,
-        [
-            (cells, {}),
-            (cells, {"UNSLOTH_MOE_CPU_MISS": "1"}),
-            (cells, {"UNSLOTH_MOE_CPU_MISS": "0"}),
-        ],
-        profiles = PROFILES,
+        [(CELLS, {}), (CELLS, {"UNSLOTH_MOE_CPU_MISS": "1"})],
+        profiles = {"cpu_miss_lib": {"hip_cpu_miss_lib": True}},
     )
-    for cell in cells:
-        plain = off[cell][0]["env_added"]
-        assert not MISS.keys() & plain.keys(), (cell, plain)
-        assert on[cell][0]["env_added"] == {**plain, **MISS}, cell
-        assert auto[cell][0]["env_added"] == ({**plain, **MISS} if cell in ON else plain), cell
-        assert auto[cell][2] == on[cell][2] == off[cell][2], cell
+    for cell in CELLS:
+        env, env_on = auto[cell][0]["env_added"], on[cell][0]["env_added"]
+        assert not MISS.keys() & env.keys(), env
+        assert env_on == {**env, **MISS}
+        assert auto[cell][2] == on[cell][2]
