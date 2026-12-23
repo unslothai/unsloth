@@ -505,6 +505,16 @@ def rows_pair_refusal(pipe: Any) -> Optional[str]:
     return _declined_now(denoiser)
 
 
+def _own_text_window(pipe: Any, prompt: str, kwargs: dict) -> dict:
+    """A long prompt widens the text window of the whole call; each row takes the one its single render would."""
+    from .diffusion_text_length import ZIMAGE_DEFAULT_TOKENS, zimage_kwarg
+
+    if kwargs.get("max_sequence_length", 0) <= ZIMAGE_DEFAULT_TOKENS:
+        return {}
+    own = zimage_kwarg("z-image", pipe, kwargs, {"prompt": prompt})
+    return {"max_sequence_length": own or ZIMAGE_DEFAULT_TOKENS}
+
+
 @contextlib.contextmanager
 def _encode_one_by_one(pipe: Any):
     encode = getattr(pipe, "encode_prompt", None)
@@ -522,7 +532,12 @@ def _encode_one_by_one(pipe: Any):
             or kwargs.get("do_classifier_free_guidance", True)
         ):
             return encode(*args, **kwargs)
-        rows = [encode(*args, **{**kwargs, "prompt": [prompt]}) for prompt in prompts]
+        rows = [
+            encode(
+                *args, **{**kwargs, "prompt": [prompt], **_own_text_window(pipe, prompt, kwargs)}
+            )
+            for prompt in prompts
+        ]
         return [e for embeds, _ in rows for e in embeds], []
 
     had_own = "encode_prompt" in getattr(pipe, "__dict__", {})
