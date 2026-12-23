@@ -1789,7 +1789,7 @@ EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES = {
     ),
 }
 # `tokenizer.ggml.pre` names llama.cpp tokenizes with `ignore_merges` (as does the model's tokenizer.json).
-EXTRA_GGUF_IGNORE_MERGES = frozenset({"inkling2"})
+EXTRA_GGUF_IGNORE_MERGES = frozenset({"inkling2", "lfm2", "llama3", "llama-v3", "llama-bpe"})
 
 # gguf `general.architecture` -> builder taking the model config
 EXTRA_GGUF_ARCHS = {
