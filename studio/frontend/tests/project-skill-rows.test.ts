@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { projectSkillRows } from "../src/features/chat/utils/project-skill-rows.ts";
+import { projectSkillRows, withSkillChoices } from "../src/features/chat/utils/project-skill-rows.ts";
 
 const skill = (name: string, enabled = true, extra = {}) => ({ name, description: name, enabled, valid: true, shadowed: false, ...extra });
 
@@ -15,4 +15,10 @@ test("a project's switches win, the rest follow Settings, and the folder's skill
     [["shared", true, false, true], ["api", false, true, false], ["ui", true, true, false]],
   );
   assert.deepEqual(projectSkillRows(yours, [], {}).map(({ on }) => on), [true, false, false]);
+});
+
+test("one skill's change keeps the others, and Use default drops only its own", () => {
+  assert.deepEqual(withSkillChoices({ api: false, ui: true }, { shared: true }), { api: false, ui: true, shared: true });
+  assert.deepEqual(withSkillChoices({ api: false, ui: true }, { api: null }), { ui: true });
+  assert.deepEqual(withSkillChoices(undefined, { api: false }), { api: false });
 });

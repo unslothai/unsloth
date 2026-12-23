@@ -140,3 +140,24 @@ def test_the_menu_switch_changes_only_the_open_project(home):
     assert _names("api") == ["backend-api", "mobile-ui"]
     with pytest.raises(HTTPException):
         routes.get_skills("gone", "owner")
+
+
+def test_one_skills_change_keeps_what_another_client_saved(home):
+    _patch("mobile", skillChoices = {"mobile-ui": False})
+    routes.update_skill_enabled(
+        "backend-api", routes.SkillEnabledRequest(enabled = False), "mobile", "owner"
+    )
+    kept = _patch("mobile", skillChoices = {"mobile-ui": True}).skillChoices
+    assert kept == {"backend-api": False, "mobile-ui": True}
+    assert _patch("mobile", skillChoices = {"backend-api": None}).skillChoices == {"mobile-ui": True}
+
+
+def test_every_tool_call_sees_its_own_projects_skills(repo, monkeypatch):
+    _patch("mobile", folderSkills = True)
+    seen = []
+    monkeypatch.setattr(
+        tools, "_ask_user_result", lambda _: seen.append(skills.current_project_skills()) or ""
+    )
+    for session in ("project-mobile", "chat"):
+        tools.execute_tool("ask_user", {}, session_id = session)
+    assert seen[0].folder == os.path.realpath(repo) and seen[1] is None

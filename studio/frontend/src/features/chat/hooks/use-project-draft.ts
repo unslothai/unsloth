@@ -4,8 +4,9 @@
 import { translate } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useEffect, useRef, useState } from "react";
-import type { ProjectRecord } from "../types";
+import type { ProjectPatch, ProjectRecord } from "../types";
 import { updateStoredChatProject } from "../utils/chat-history-storage";
+import { withSkillChoices } from "../utils/project-skill-rows";
 
 /** The project as shown: a change shows at once and saves behind it, one at a time. */
 export function useProjectDraft(project: ProjectRecord) {
@@ -23,8 +24,13 @@ export function useProjectDraft(project: ProjectRecord) {
     if (saving === 0) setDraft(project);
   }
 
-  function change(patch: Partial<ProjectRecord>, saved?: () => void): void {
-    setDraft((current) => ({ ...current, ...patch }));
+  function change(patch: ProjectPatch, saved?: () => void): void {
+    const { skillChoices, ...rest } = patch;
+    setDraft((current) => ({
+      ...current,
+      ...rest,
+      ...(skillChoices && { skillChoices: withSkillChoices(current.skillChoices, skillChoices) }),
+    }));
     setSaving((count) => count + 1);
     queue.current = queue.current
       .then(() => updateStoredChatProject(project.id, patch))

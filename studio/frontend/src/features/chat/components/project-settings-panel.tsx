@@ -160,7 +160,7 @@ export function ProjectSettingsPanel({ project, showFolder = false, onDelete, cl
         projectId={project.id}
         folder={draft.workingFolder ?? null}
         value={{ choices: draft.skillChoices ?? {}, folder: draft.folderSkills ?? false }}
-        onChange={(next) => change({ skillChoices: next.choices, folderSkills: next.folder }, skillsChanged)}
+        onChange={(next) => change(next, skillsChanged)}
       />
       <div ref={folderRef} className="flex flex-col gap-2.5">
         <WorkingFolderPicker value={folder.chosen ? folder.label : null} detail={folder} onChange={chooseFolder} />

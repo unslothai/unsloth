@@ -11,6 +11,14 @@ export interface ProjectSkillRow {
   on: boolean;
 }
 
+export function withSkillChoices(
+  saved: Readonly<Record<string, boolean>> | undefined,
+  changes: Readonly<Record<string, boolean | null>>,
+): Record<string, boolean> {
+  const entries = Object.entries({ ...saved, ...changes });
+  return Object.fromEntries(entries.filter((entry): entry is [string, boolean] => entry[1] !== null));
+}
+
 /** The same rules the backend applies: the folder's skill hides yours of the same name. */
 export function projectSkillRows(
   yours: readonly Skill[],

@@ -419,11 +419,11 @@ def update_skill_enabled(
 ) -> dict[str, Any]:
     try:
         if project_id:
-            from storage.studio_db import set_project_skill_choice
+            from storage.studio_db import update_chat_project
 
             with _project_scope(project_id):
                 record = read_skill_manifest(name)
-            set_project_skill_choice(project_id, record["name"], payload.enabled)
+            update_chat_project(project_id, {"skillChoices": {record["name"]: payload.enabled}})
             updated = {key: record[key] for key in SkillRecord.model_fields if key in record}
             updated["enabled"] = payload.enabled
         else:

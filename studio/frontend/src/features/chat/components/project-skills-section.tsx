@@ -8,16 +8,15 @@ import { openAppsPage } from "@/features/connectors";
 import { useT } from "@/i18n";
 import { useEffect, useState } from "react";
 import { type SkillRecord, fetchFolderSkills, useSkillsCatalog } from "../api/skills-api";
+import type { ProjectPatch } from "../types";
 import { projectSkillRows } from "../utils/project-skill-rows";
 import { ProjectSettingsCard, ProjectSettingsEmpty, ProjectSettingsRow, ProjectSettingsSection } from "./project-settings-card";
-
-export type ProjectSkillsDraft = { choices: Record<string, boolean>; folder: boolean };
 
 export function ProjectSkillsSection({ projectId, folder, value, onChange }: {
   projectId: string;
   folder: string | null;
-  value: ProjectSkillsDraft;
-  onChange: (value: ProjectSkillsDraft) => void;
+  value: { choices: Record<string, boolean>; folder: boolean };
+  onChange: (change: Pick<ProjectPatch, "skillChoices" | "folderSkills">) => void;
 }) {
   const t = useT();
   const { skills, initialized } = useSkillsCatalog();
@@ -37,10 +36,7 @@ export function ProjectSkillsSection({ projectId, folder, value, onChange }: {
   const inFolder = folder && found.folder === folder ? found.skills.filter((skill) => skill.valid && !skill.shadowed) : [];
   const rows = projectSkillRows(skills, value.folder ? inFolder : [], value.choices);
 
-  function choose(name: string, on: boolean | null) {
-    const { [name]: _, ...rest } = value.choices;
-    onChange({ ...value, choices: on === null ? rest : { ...rest, [name]: on } });
-  }
+  const choose = (name: string, on: boolean | null) => onChange({ skillChoices: { [name]: on } });
 
   return (
     <ProjectSettingsSection
@@ -56,7 +52,7 @@ export function ProjectSkillsSection({ projectId, folder, value, onChange }: {
           >
             <Switch
               checked={value.folder}
-              onCheckedChange={(next) => onChange({ ...value, folder: next })}
+              onCheckedChange={(next) => onChange({ folderSkills: next })}
               aria-label={t("projectDialog.edit.folderSkills", { count: inFolder.length })}
               data-folder-skills=""
             />

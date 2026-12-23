@@ -7,6 +7,7 @@ import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth/session";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useSkillsSwitchStore } from "../stores/skills-switch-store";
 import { refreshContextUsage } from "../utils/refresh-context-usage";
+import { notifyChatProjectsUpdated } from "./chat-api";
 import {
   type SkillRecord,
   fetchProjectSkills,
@@ -75,15 +76,17 @@ export async function setChatSkillEnabled(name: string, enabled: boolean, projec
     await setSkillEnabled(name, enabled);
     return;
   }
-  const put = putSkillEnabled(name, enabled, projectId);
-  saving.add(put);
+  const change = putSkillEnabled(name, enabled, projectId).then(async () => {
+    notifyChatProjectsUpdated();
+    if (enabled) useSkillsSwitchStore.getState().setOn(true);
+    await load(projectId).catch(() => forgetProjectSkills(projectId));
+  });
+  saving.add(change);
   try {
-    await put;
+    await change;
   } finally {
-    saving.delete(put);
+    saving.delete(change);
   }
-  if (enabled) useSkillsSwitchStore.getState().setOn(true);
-  await load(projectId).catch(() => undefined);
   void refreshContextUsage({ invalidate: true });
 }
 

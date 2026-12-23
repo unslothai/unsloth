@@ -4060,6 +4060,7 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
         "name": ("name", patch.get("name")),
         "instructions": ("instructions", patch.get("instructions")),
         "mcpServerIds": ("mcp_server_ids", json.dumps(patch.get("mcpServerIds"))),
+        # Merged in the database, where null drops a name, so two clients cannot undo each other.
         "skillChoices": ("skill_choices", json.dumps(patch.get("skillChoices") or {})),
         "folderSkills": ("folder_skills", 1 if patch.get("folderSkills") else 0),
         "archived": ("archived", 1 if patch.get("archived") else 0),
@@ -4075,7 +4076,9 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
     values = []
     for key, (column, value) in allowed.items():
         if key in patch:
-            assignments.append(f"{column} = ?")
+            merged = column == "skill_choices"
+            new = "json_patch(COALESCE(skill_choices, '{}'), ?)" if merged else "?"
+            assignments.append(f"{column} = {new}")
             values.append(value)
     if not assignments:
         return get_chat_project(id)
@@ -4091,25 +4094,6 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
         return _chat_project_from_row(row) if row is not None else None
     finally:
         conn.close()
-
-
-def set_project_skill_choice(id: str, name: str, enabled: bool) -> Optional[dict]:
-    """One switch, merged in the database so that two clients cannot drop each other's change."""
-    conn = get_connection()
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT skill_choices FROM chat_projects WHERE id = ?", (id,)).fetchone()
-        if row is None:
-            return None
-        choices = _json_loads(row["skill_choices"], None) or {}
-        conn.execute(
-            "UPDATE chat_projects SET skill_choices = ? WHERE id = ?",
-            (json.dumps({**choices, name: enabled}), id),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    return get_chat_project(id)
 
 
 def set_chat_project_working_folder(

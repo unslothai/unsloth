@@ -76,7 +76,7 @@ export function PlusSkillRows({
     const input = inputRef.current;
     const before = input?.value ?? "";
     try {
-      const { instructions } = await getSkillManifest(name);
+      const { instructions } = await getSkillManifest(name, useChatRuntimeStore.getState().activeProjectId);
       if (input && input.value !== before) return;
       setText(`${before}${instructions.trim()}`);
       requestAnimationFrame(() => {

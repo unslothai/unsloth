@@ -389,7 +389,8 @@ class ChatMessage(BaseModel):
 ProjectMemoryMode = Literal["default", "project_only", "off"]
 
 
-SkillChoices = Annotated[dict[Annotated[str, Field(max_length = 64)], bool], Field(max_length = 1000)]
+_SkillName = Annotated[str, Field(max_length = 64)]
+SkillChoices = Annotated[dict[_SkillName, bool], Field(max_length = 1000)]
 
 
 class ChatProject(BaseModel):
@@ -505,7 +506,10 @@ class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
-    skillChoices: Optional[SkillChoices] = None
+    # Merged into the saved ones; null puts a skill back to its switch in Settings.
+    skillChoices: Optional[Annotated[dict[_SkillName, Optional[bool]], Field(max_length = 1000)]] = (
+        None
+    )
     folderSkills: Optional[bool] = None
     sandboxWorkingFolder: Optional[bool] = None
     memoryMode: Optional[ProjectMemoryMode] = None

@@ -270,8 +270,10 @@ export async function createSkill(draft: SkillDraft): Promise<SkillRecord> {
   return created;
 }
 
-export async function getSkillManifest(name: string): Promise<SkillManifest> {
-  const response = await authFetch(`/api/skills/${encodeURIComponent(name)}`);
+export async function getSkillManifest(name: string, projectId: string | null = null): Promise<SkillManifest> {
+  const response = await authFetch(
+    `/api/skills/${encodeURIComponent(name)}${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
+  );
   return parseResponse<SkillManifest>(response);
 }
 
