@@ -3415,7 +3415,7 @@ def _torch_get_device_inventory(device_indices: list[int]) -> list[Dict[str, Any
 
 
 def _torch_get_per_device_info(device_indices: list[int]) -> list[Dict[str, Any]]:
-    """Per-GPU name, total VRAM and used VRAM from torch. Creates a driver context on HIP (on CUDA only when the driver child does not answer), so call it only when live occupancy is consumed. ``used_gb`` is None on Windows ROCm when the driver reports free == total: that 0 means unknown, not empty, and this is the DISPLAY path, where unknown is right and a pessimistic ceiling is not."""
+    """Per-GPU name, total VRAM and used VRAM from torch. Creates a driver context on HIP, so call it only when occupancy is used. ``used_gb`` is None on Windows ROCm when free == total: that 0 is unknown, not idle."""
     mod, _ = _torch_get_device_module()
     if mod is None:
         return []
@@ -3423,7 +3423,6 @@ def _torch_get_per_device_info(device_indices: list[int]) -> list[Dict[str, Any]
     device = get_device()
     # free==total is a Windows-ROCm-only quirk.
     _win_rocm = rocm_windows_free_is_untrusted()
-    # torch's own reading would keep about 600 MiB of every NVIDIA card in this process until it exits.
     cuda_memory: dict[int, tuple[int, int]] = {}
     if device == DeviceType.CUDA and not IS_ROCM and hasattr(mod, "mem_get_info"):
         try:

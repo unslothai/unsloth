@@ -1,19 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A test run started with every GPU hidden (CUDA_VISIBLE_DEVICES empty or -1) never reaches one.
-
-Once the driver has found cards, it keeps them for the rest of the process. Many tests remove or change the mask,
-and one device count inside such a test left every card of the host usable, also after the mask was back: the next
-CUDA call opened a context (up to about 600 MiB) on each card it named.
-So the state at the start of the run decides, not the mask at the time of the call:
-
-* torch: its C++ code keeps the first device count, so one is taken while the cards are hidden; its Python side
-  reports no cards, and a CUDA initialisation is refused and recorded.
-* ctypes: libcuda and NVML do not load, as on a host without an NVIDIA driver.
-* child processes: one started without the empty mask finds unloadable driver libraries (Linux, first on
-  LD_LIBRARY_PATH, so the mask a test gives its child stays as it is) or gets the empty mask (Windows). The host's
-  own nvidia-smi is not found.
-"""
+"""A test run started with every GPU hidden never reaches one, whatever its tests later do to the mask."""
 
 import atexit
 import ctypes
@@ -33,7 +20,6 @@ _DRIVER_LIBRARY = re.compile(
     r"(?:^|[\\/])(?:libcuda\.so|libnvidia-ml\.so|nvcuda\.dll|nvcuda$|nvml\.dll|nvml$)",
     re.IGNORECASE,
 )
-# (mask, stack) of every refused CUDA initialisation since the last clear().
 attempts = []
 _installed = False
 _host_smi = frozenset()
@@ -137,7 +123,6 @@ def _hides(source):
 
 
 def _closed(source):
-    """The one variable that keeps a child with this environment off the cards, and its value."""
     if stub_dir is None:
         return MASK, ""
     own = {os.fsencode(k): v for k, v in source.items()}.get(b"LD_LIBRARY_PATH")
@@ -146,7 +131,6 @@ def _closed(source):
 
 
 def _hidden_env(env):
-    """``env`` for a child that reaches no card; the same object when it hides them already."""
     source = os.environ if env is None else env
     if _hides(source):
         return env
@@ -196,7 +180,6 @@ def _guard_children():
 
     @functools.wraps(spawn)
     def spawnv_passfds(*args, **kwargs):
-        # This call takes no environment: it hands over the process's own.
         if _hides(os.environ):
             return spawn(*args, **kwargs)
         name, value = _closed(os.environ)
@@ -214,7 +197,6 @@ def _guard_children():
 
 
 def install():
-    """Guards this process when it was started with every GPU hidden. True when it is guarded."""
     global _installed, _host_smi, stub_dir
     if _installed:
         return True
@@ -229,7 +211,7 @@ def install():
         for name in ("libcuda.so.1", "libcuda.so", "libnvidia-ml.so.1", "libnvidia-ml.so"):
             open(os.path.join(stub_dir, name), "w").close()
     sys.addaudithook(_audit)
-    if sys.platform != "darwin":  # no NVIDIA driver there
+    if sys.platform != "darwin":
         _guard_children()
     if "torch" in sys.modules:
         guard_torch(sys.modules["torch"])

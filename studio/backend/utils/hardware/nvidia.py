@@ -910,9 +910,7 @@ for ordinal in range(count.value):
 
 
 def get_cuda_memory() -> Optional[list[Optional[tuple[int, int]]]]:
-    """CUDA's own (free, total) bytes per ordinal (None: no answer), read now in a driver-API child; None if unread.
-    What torch.cuda.mem_get_info answers, without its cost: there the context (about 600 MiB per card) stays in
-    this process until it exits. Uncached: free memory moves."""
+    """(free, total) bytes per ordinal from a driver-API child, so torch's ~600 MiB context per card stays out; None if unread. Uncached: free memory moves."""
     import sys
 
     from utils.child_stdio import utf8_child_env
@@ -945,8 +943,7 @@ def get_cuda_memory() -> Optional[list[Optional[tuple[int, int]]]]:
 
 
 def cuda_memory_by_ordinal(count: int) -> dict[int, tuple[int, int]]:
-    """get_cuda_memory() for torch's ``count`` NVIDIA cards; {} when it is unread or lists other cards.
-    The caller asks torch for the ordinals missing here, so a failed child costs no card its reading."""
+    """get_cuda_memory() for torch's ``count`` cards; {} when unread or for other cards. Ordinals missing here go to torch."""
     try:
         memory = get_cuda_memory()
     except Exception as e:  # noqa: BLE001 - torch can still answer
@@ -958,7 +955,6 @@ def cuda_memory_by_ordinal(count: int) -> dict[int, tuple[int, int]]:
 
 
 def get_cuda_free_mib() -> Optional[list[Optional[int]]]:
-    """The free half of get_cuda_memory() in MiB."""
     memory = get_cuda_memory()
     if memory is None:
         return None

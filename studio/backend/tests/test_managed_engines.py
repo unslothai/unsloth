@@ -1670,7 +1670,6 @@ def test_server_outlives_short_lived_start_thread(isolated, monkeypatch, gpu_ids
         visible, cache_path, flashinfer_base, library_path, path = httpx.get(
             engine.base_url, trust_env = False
         ).text.split("|")
-        # A run that hides the GPUs puts its own folder in front.
         folders = [f for f in library_path.split(os.pathsep) if f != hidden_gpu_guard.stub_dir]
         assert folders == [str(driver)]
         env_dir = install.installed("vllm")["path"]

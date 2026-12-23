@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A run started with every GPU hidden opens none, whatever its tests do to the mask (tests/_shared/hidden_gpu_guard.py).
-
-A fake torch with the driver's own rule (the first count of a process is kept) stands in for a host with 8 cards."""
 
 from __future__ import annotations
 
@@ -76,7 +73,6 @@ _COUNT_UNHIDDEN_THEN_INIT_HIDDEN = """
 
 
 def test_a_count_made_while_unhidden_opens_no_card_later(tmp_path):
-    # The fault itself: the mask is back in place when CUDA starts, and all 8 cards open.
     assert _child(tmp_path, _COUNT_UNHIDDEN_THEN_INIT_HIDDEN, guard = False) == "8 8"
     assert _child(tmp_path, _COUNT_UNHIDDEN_THEN_INIT_HIDDEN) == "No CUDA GPUs are available\n0 0"
 
@@ -101,7 +97,6 @@ def test_an_unhidden_init_is_refused_and_recorded_also_after_a_second_import(tmp
     assert out.splitlines() == [refused, "[] 0 1 0,1", refused, "[] 0 2 0,1"]
 
 
-# What a child sees: the mask it was given, whether the driver library loads, and why not.
 SHOW = """
 import ctypes, os
 try:

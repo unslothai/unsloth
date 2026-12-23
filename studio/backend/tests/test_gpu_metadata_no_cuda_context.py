@@ -301,7 +301,6 @@ def test_hardware_redetection_asks_the_driver_again(monkeypatch):
 
 
 def _torch_that_reads_memory(monkeypatch, count):
-    """A torch on ``count`` NVIDIA cards whose mem_get_info (one context per card) is counted."""
     opened = []
 
     def _mem_get_info(ordinal = 0):
@@ -323,7 +322,6 @@ def _torch_that_reads_memory(monkeypatch, count):
 
 
 def _free_memory_by_path(monkeypatch, torch):
-    """What each of the two memory readers in Studio's own process answers: free MiB, used GB."""
     from utils.hardware import hardware as hw
 
     monkeypatch.setattr(
@@ -347,9 +345,9 @@ def _free_memory_by_path(monkeypatch, torch):
         (
             f"{6 * GIB} {8 * GIB}\n{5 * GIB} {8 * GIB}\n",
             [],
-        ),  # the driver child answers for both cards
-        (f"{6 * GIB} {8 * GIB}\nERR\n", [1, 1]),  # torch is asked for the card it could not read
-        (f"{6 * GIB} {8 * GIB}\n", [0, 1, 0, 1]),  # other cards than torch lists
+        ),
+        (f"{6 * GIB} {8 * GIB}\nERR\n", [1, 1]),
+        (f"{6 * GIB} {8 * GIB}\n", [0, 1, 0, 1]),
         ("garbage\n", [0, 1, 0, 1]),
     ],
 )

@@ -26472,7 +26472,6 @@ class LlamaCppBackend:
             # Windows ROCm over-reports free on discrete cards too; cap against this process's allocator.
             from utils.hardware import trusted_mem_get_info
 
-            # torch's own reading would keep about 600 MiB of every NVIDIA card in Studio until it exits.
             cuda_memory = {}
             if not LlamaCppBackend._torch_is_rocm(torch):
                 from utils.hardware import nvidia
