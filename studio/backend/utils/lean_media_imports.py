@@ -128,7 +128,7 @@ class _LeanFinder(importlib.abc.MetaPathFinder):
 
 
 def _share_package_scan() -> None:
-    """Install unsloth's import-metadata cache by path: importing the package would run its whole init."""
+    """Install unsloth's import-metadata cache, loaded by path: importing the package would run its whole init."""
     root = importlib.util.find_spec("unsloth")
     for folder in list(getattr(root, "submodule_search_locations", None) or ()):
         path = os.path.join(folder, "_import_metadata_cache.py")
