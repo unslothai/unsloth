@@ -48,6 +48,7 @@ test("an agent's image opens in the viewer with the message's other readable ima
       "@assistant-ui/react": { useAuiState: (select: (s: unknown) => unknown) => select({ message }) },
       "@hugeicons/core-free-icons": {},
       "@hugeicons/react": {},
+      "@/lib/chevron-icons": {},
       "@/lib/hugeicons-derived": {},
       "@/components/assistant-ui/audio-player": {},
       "@/components/image-viewer": {

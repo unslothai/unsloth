@@ -5,11 +5,12 @@ import "@/i18n/en/surfaces";
 import { LibrariesIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
+import { ArrowRightIcon } from "lucide-react";
 import { type ReactElement, useEffect, useState } from "react";
-import { SettingsSection } from "@/features/settings";
-import { KIND_ICONS, KIND_ICON_CLASS, fileKind } from "@/features/library";
+import { Button } from "@/components/ui/button";
+import { KIND_ICONS, KIND_ICON_CLASS, fileKind, useLibraryVisitStore } from "@/features/library";
+import { SettingsRow, SettingsSection } from "@/features/settings";
 import { useLocale, useT } from "@/i18n";
-import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { useTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { clawWorkspaceFileUrl, listClawMadeFiles } from "../api";
@@ -26,30 +27,26 @@ export function LibraryFilesLink({ onOpen }: { onOpen: () => void }): ReactEleme
   const t = useT();
   const navigate = useNavigate();
   return (
-    <SettingsSection title={t("claw.panel.files")}>
-      <button
-        type="button"
-        onClick={() => {
-          onOpen();
-          void navigate({ to: "/library", search: { show: "agent" } });
-        }}
-        className="group/file -mx-2.5 mt-2 flex min-h-9 w-[calc(100%+1.25rem)] cursor-pointer items-center gap-3 rounded-xl px-2.5 py-1.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:bg-muted/70"
-        data-claw-all-files=""
+    <SettingsSection title={t("settings.data.manageFiles.label")} hideHeading={true}>
+      <SettingsRow
+        label={t("settings.data.manageFiles.label")}
+        description={t("settings.data.manageFiles.description")}
       >
-        <HugeiconsIcon
-          icon={LibrariesIcon}
-          strokeWidth={1.75}
-          className="size-icon shrink-0 text-muted-foreground transition-colors group-hover/file:text-foreground"
-        />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-          {t("claw.memory.allInLibrary")}
-        </span>
-        <HugeiconsIcon
-          icon={ChevronRightStandardIcon}
-          strokeWidth={2}
-          className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover/file:text-foreground rtl:rotate-180"
-        />
-      </button>
+        <Button
+          variant="outline"
+          onClick={() => {
+            onOpen();
+            // Already on the Agent tab, the view would keep its search and filters.
+            useLibraryVisitStore.getState().restart();
+            void navigate({ to: "/library", search: { show: "agent" } });
+          }}
+          data-claw-all-files=""
+        >
+          <HugeiconsIcon icon={LibrariesIcon} strokeWidth={1.75} className="size-4" />
+          {t("settings.data.manageFiles.action")}
+          <ArrowRightIcon data-icon="inline-end" strokeWidth={1.75} />
+        </Button>
+      </SettingsRow>
     </SettingsSection>
   );
 }
