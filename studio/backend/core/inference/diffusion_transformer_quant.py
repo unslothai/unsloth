@@ -1947,17 +1947,20 @@ def fp16_card_w8a8_host_quant_device(
 
 
 def _rdna_explicit_w8a8_arch_measured(target: Any, family: Optional[str] = None) -> bool:
-    """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch, for ``family`` when
-    given. Never raises."""
+    """Whether ``target``'s own card (its ordinal, not the current device) is a measured arch. ``family`` adds the
+    archs measured with its hosted file, while that route is on. Never raises."""
     try:
         import torch
 
-        from .diffusion_rocm_hosted_int8 import rocm_hosted_int8_archs_for
+        from .diffusion_rocm_hosted_int8 import (
+            rocm_hosted_int8_archs_for,
+            rocm_image_hosted_int8_enabled,
+        )
         from .rocm_bf16 import _device_gfx_arch
 
-        archs = RDNA_EXPLICIT_W8A8_ARCHS | (
-            rocm_hosted_int8_archs_for(family) if family else frozenset()
-        )
+        archs = RDNA_EXPLICIT_W8A8_ARCHS
+        if family and rocm_image_hosted_int8_enabled():
+            archs = archs | rocm_hosted_int8_archs_for(family)
         return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in archs
     except Exception:  # noqa: BLE001 - an unreadable arch keeps the weight-only build
         return False
