@@ -1761,7 +1761,6 @@ def _is_source_sized(workflow: str, family: Any = None) -> bool:
 
 
 def _encoder_layers(pipe: Any) -> list:
-    """The layers of the pipeline's text encoders, between which an idle render can stop."""
     import torch
     return [
         layer
@@ -2375,8 +2374,7 @@ class _LoadState:
     speed_deferred: bool = False
     # That deferred engagement compiled the denoiser: LoRAs are off until a reload, which defers again.
     speed_auto_compiled: bool = False
-    # What runs after the load, before any image (``after_load_pass``): "compile" = the compile that the first image
-    # would do, "warm" = one step of an image, for the one-time work of a load that does not compile. None: nothing.
+    # "compile": the first image's compile, run after the load; any other value: one step. None: nothing.
     after_load: Optional[str] = None
     # Auto static skip plan for that deferred `default` tier, installed when it engages.
     deferred_static_plan: Optional[dict] = None
@@ -2605,7 +2603,6 @@ class _GenState:
     phase: str = "encode"
     preview: Optional[str] = None
     preview_seq: int = 0
-    # The render after a fresh load (``after_load_pass``): nobody asked for it, so nobody sees it.
     quiet: bool = False
 
 
@@ -5774,9 +5771,6 @@ def _image_cast_candidates(
 def _after_load_mode(
     target: Any, engaged: Optional[str], *, compiled: bool, resident: bool, background: bool
 ) -> Optional[str]:
-    """``_LoadState.after_load``: which loads get an idle render, and for what. The render itself (``after_load_pass``)
-    knows no card or model. "compile": Strix Halo int8, which otherwise compiles inside its first image."""
-    # with the background compile switched off nothing compiles outside an image
     if compiled and resident and not background and bg_compile.enabled():
         return "compile" if rdna_compiles_after_load(target, engaged) else None
     return None
@@ -6635,7 +6629,7 @@ class DiffusionBackend:
     @contextmanager
     def _model_transition_slot(self):
         """Sets the owner flag under the cancel lock before the teardown fence drops, so a queued cancel sees the reservation or owner."""
-        batch_idle_race.activity()  # an idle render ends now
+        batch_idle_race.activity()
         self._generate_lock.acquire()
         with self._generation_cancel_lock:
             assert not self._transition_owns_slot, "two model transitions own one slot"
@@ -22653,7 +22647,6 @@ class DiffusionBackend:
         }
 
     def _arm_after_load(self, state: Any) -> None:
-        """The one-time work of a qualifying load starts while its user still types (``diffusion_bg_compile.after_load``)."""
         if getattr(state, "after_load", None) is None:
             return
         try:
@@ -22662,7 +22655,7 @@ class DiffusionBackend:
             logger.warning("diffusion.bg_compile: nothing runs after the load: %s", exc)
 
     def after_load_ready(self, state: Any) -> Optional[bool]:
-        """Whether ``after_load_pass`` may start now; None: this load is gone, or its images already did the work."""
+        """Whether ``after_load_pass`` may start now; None: the load is gone, or its images already did the work."""
         if self._state is not state or state.generation_count:
             return None
         if self._generate_lock.locked() or self._loading is not None or self._teardown_waiters:
@@ -22678,11 +22671,8 @@ class DiffusionBackend:
         return not diffusion_gc_settle.work_in_flight()
 
     def after_load_pass(self, state: Any) -> bool:
-        """The start of the default image on a fresh load, then stopped; nothing of it is counted, cached, shown or kept.
-        False: a request came first, try again in a later idle spell.
-
-        One step does all one-time work of a model that does not compile, a compile needs two. A request stops it
-        between two blocks: what was compiled until then is kept, so its image does not compile it again."""
+        """The default image's start on a fresh load, stopped: nothing of it is counted, cached, shown or kept.
+        One step (two if it compiles) does the one-time work; False: a request came first."""
         from core.rag.conversation_archive import inference_holders
         from .diffusion_batch_race import RACE_PROMPTS
         from .diffusion_block_graph import repeated_blocks
@@ -22712,14 +22702,13 @@ class DiffusionBackend:
             # Queued blocks cannot be stopped: unpaced, a request waited for up to two steps of them.
             paced = paced_check(check)
 
-            # The request that stops this render may start its own before the hooks are gone: they are this thread's only.
+            # A request that stops this render may start its own before the hooks go: halt does nothing on that thread.
             def halt(*_args: Any) -> None:
                 if batch_idle_race.racing():
                     paced()
 
             blocks = repeated_blocks(transformer) or [transformer]
             if compiles:
-                # a hook inside a compiled denoiser would change its graph
                 blocks = [m for m in blocks if getattr(m, "_compiled_call_impl", None) is not None]
             restore = bg_compile.stop_between([*blocks, *_encoder_layers(state.pipe)], halt)
             steps, guidance = self._idle_race_defaults(state)
@@ -22739,7 +22728,7 @@ class DiffusionBackend:
                         or None,
                         live_preview = False,
                     )
-                complete = True  # a model of one or two steps ran to its end
+                complete = True
             except Exception as exc:  # noqa: BLE001 - stopped on purpose, or this load cannot be prepared
                 complete = left[0] <= 0
                 if not complete and not asked():

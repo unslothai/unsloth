@@ -1992,9 +1992,9 @@ class BackgroundCompile:
 
 
 def stop_between(modules: Any, halt: Callable[..., None]) -> Callable[[], None]:
-    """Call ``halt()`` before each of ``modules`` runs; returns the restore. A compiled module gets it around its
-    compiled call: a hook would become part of the graph, and the next image would compile everything again. After the
-    restore ``halt`` never runs, also where someone wrapped the compiled call in between."""
+    """Call ``halt()`` before each module runs; returns the restore, after which ``halt`` never runs.
+    A compiled module gets it around its compiled call: a hook would become part of the graph,
+    and the next image would compile everything again."""
     undo: list = []
     active = [True]
     for module in modules or ():
@@ -2033,20 +2033,18 @@ def stop_between(modules: Any, halt: Callable[..., None]) -> Callable[[], None]:
     return restore_all
 
 
-# For models whose LoRAs are baked in at load (int8). A dense model that used this would reload for its first LoRA and
-# do it all again a second later: give it another rule first.
+# Int8 models with LoRAs baked in at load only: a dense one would reload for its first LoRA
+# and redo it all a second later.
 AFTER_LOAD_ENV = "UNSLOTH_DIFFUSION_COMPILE_AFTER_LOAD"
-# Idle time after the load before the pass: a request sent at once never meets it.
 _AFTER_LOAD_IDLE_S = 1.0
 _AFTER_LOAD_POLL_S = 0.25
 _AFTER_LOAD_TRIES = 3
-# Held while a pass, and with it its thread, uses the model.
 _AFTER_LOAD_PASS = threading.Lock()
 
 
 def wait_after_load_pass(timeout: float = 10.0) -> None:
-    """Stop the pass and wait until it has let go of its model: a teardown that collects before that frees nothing.
-    Stopped again on every turn: a render that the pass starts now would wait for the slot the teardown holds."""
+    """Stop the pass and wait until it lets go of its model. Each turn stops it again: a render it starts now would
+    wait for the slot the teardown holds."""
     from . import diffusion_batch_idle_race as batch_idle_race
 
     deadline = time.monotonic() + timeout
@@ -2067,11 +2065,6 @@ def after_load(
     state: Any,
     logger: Any = None,
 ) -> Optional[threading.Thread]:
-    """A model was loaded and the user is still typing: do now what the first image would do once.
-
-    ``backend.after_load_ready(state)`` says True once Studio is idle, None when this load is gone or needs nothing
-    more; ``backend.after_load_pass(state)`` then runs the start of the default image and says whether it is done.
-    Every request stops it."""
     if not after_load_enabled():
         return None
     ref = weakref.ref(state)

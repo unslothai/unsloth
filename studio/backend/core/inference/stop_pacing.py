@@ -72,7 +72,6 @@ def stop_before_calls(
     record_event: Optional[Any] = None,
     long_call_s: Optional[float] = None,
 ):
-    """``paced_check`` before every call of ``modules``."""
     before_call = paced_check(check_cancel, record_event, long_call_s)
     handles: list = []
     for module in modules:

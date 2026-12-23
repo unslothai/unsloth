@@ -88,7 +88,6 @@ _COMPILES: contextvars.ContextVar[bool] = contextvars.ContextVar(
 
 
 def may_compile() -> bool:
-    """The idle render under way is there to compile (``idle_render``); the race's own renders never do."""
     return bool(_COMPILES.get())
 
 
@@ -98,7 +97,6 @@ _STEPS_LEFT: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
 
 
 def step_ended() -> None:
-    """A denoise step of this thread's render ended: an idle render with a step limit stops here once it reached it."""
     left = _STEPS_LEFT.get()
     if left is not None:
         left[0] -= 1
@@ -108,9 +106,8 @@ def step_ended() -> None:
 
 @contextlib.contextmanager
 def idle_render(steps: Optional[list] = None):
-    """One idle render that is not the race's (``diffusion_bg_compile.after_load``): it is stopped by a request, counts
-    as no user activity and may compile. Yields ``stopped()``, or None when a render, a request or the race is there.
-    ``steps``: a one-item list, the denoise steps to run, counted down in place."""
+    """An idle render, not the race's: a request stops it, it is no user activity, it may compile.
+    Yields ``stopped()``, or None when busy; ``steps`` is a one-item list, counted down in place."""
     with _COND:
         busy = bool(_STATE["active"] or _STATE["running"] or _work_in_flight())
         if not busy:
@@ -449,7 +446,7 @@ def track(cancel: Any) -> None:
 
 
 def tracked(cancel: Any) -> bool:
-    """Whether ``cancel`` belongs to a render Studio started by itself, not to a user's."""
+    """Whether ``cancel`` is a render Studio started itself (the race's), not a user's."""
     with _COND:
         return cancel in _RENDERS
 

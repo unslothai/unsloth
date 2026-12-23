@@ -1957,12 +1957,11 @@ def _rdna_explicit_w8a8_arch_measured(target: Any) -> bool:
         return False
 
 
-# Cards where an int8 model compiles right after the load instead of inside its first image. Widen per measurement.
+# Cards where int8 compiles at load, not in its first image. Widen per measurement.
 RDNA_COMPILE_AFTER_LOAD_ARCHS = frozenset({"gfx1151"})
 
 
 def rdna_compiles_after_load(target: Any, engaged: Optional[str]) -> bool:
-    """An int8 denoiser on a ROCm card of ``RDNA_COMPILE_AFTER_LOAD_ARCHS``. Never raises."""
     if engaged != TQ_INT8 or not _rocm_cuda(target):
         return False
     try:

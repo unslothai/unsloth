@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The one-time work of a fresh load's first image, a compile included, runs while its user still types."""
-
 from __future__ import annotations
 
 import logging
@@ -29,8 +27,6 @@ class Block(nn.Module):
 
 
 class Dit(nn.Module):
-    """A denoiser of equal blocks; it counts the blocks that ran."""
-
     _repeated_blocks = ["Block"]
 
     def __init__(self, n = 4):
@@ -101,7 +97,7 @@ def test_a_request_sent_at_once_never_meets_it(quick):
     thread = bg.after_load(b, state)
     time.sleep(0.3)
     assert b.passes == []
-    b.ready = None  # that request's images did the work, or the load is gone
+    b.ready = None
     thread.join(5)
     assert not thread.is_alive() and b.passes == []
 
@@ -132,22 +128,21 @@ def test_an_idle_render_stops_for_a_request_and_leaves_no_trace():
         assert idle.racing() and idle.may_compile() and not stopped()
         cancel = threading.Event()
         idle.track(cancel)
-        thread = threading.Thread(target = idle.activity)  # another thread: a request
+        thread = threading.Thread(target = idle.activity)
         thread.start()
         thread.join()
         assert stopped() and cancel.is_set()
         with idle.idle_render() as second:
-            assert second is None  # one at a time
+            assert second is None
     assert not idle.racing() and not idle.may_compile() and not idle.preempted()
     idle.render_begin()
     with idle.idle_render() as stopped:
-        assert stopped is None  # a render is under way
+        assert stopped is None
     idle.render_end()
     idle._reset_for_tests()
 
 
 def test_a_teardown_waits_until_a_failed_pass_let_go_of_the_model(quick):
-    """Its error's frames hold the model: collected before that, 16 GiB stayed on the card after an unload."""
     import gc
     import weakref
 
@@ -202,7 +197,7 @@ def test_stop_reaches_the_request_that_waits_for_the_pass():
     with idle.idle_render() as stopped:
         with b._generation_slot(threading.Event()):
             assert not account_access.foreign_slot_holders("diffusion", "someone")
-            assert b.cancel_generate() is False  # nothing of the user's runs
+            assert b.cancel_generate() is False
             threads = [_slot_user(b, first, log, "first"), _slot_user(b, second, log, "second")]
             assert stopped()
             assert b.cancel_generate() is True
@@ -226,9 +221,6 @@ def test_the_pass_runs_as_the_account_that_loaded(quick):
     state = _State()
     run_as(AccountContext("a2", "bob"), bg.after_load, Backend(), state).join(10)
     assert seen == ["a2"]
-
-
-# ---- the image backend's side: what the pass does on a loaded model
 
 
 @pytest.fixture
@@ -290,8 +282,6 @@ def engine(monkeypatch):
 
 @pytest.fixture(params = ["compile", "warm"])
 def passing(request, monkeypatch):
-    """A real render slot and pass thread around a small denoiser, held inside the pass's render until ``go``.
-    The backend's ``_state`` is the only thing that keeps the model."""
     from types import SimpleNamespace
 
     import core.inference.diffusion as d
@@ -346,7 +336,7 @@ def test_stop_ends_the_users_image_that_waits_for_the_real_pass(passing):
 
     b, log, mine = passing.b, [], threading.Event()
     user = _slot_user(b, mine, log, "mine")
-    assert b._active_generate_cancel is not mine and not log  # still behind the pass
+    assert b._active_generate_cancel is not mine and not log
     assert b.cancel_generate() is True
     passing.go.set()
     user.join(10)
@@ -360,15 +350,13 @@ def test_a_teardown_during_the_pass_frees_the_model(passing):
     b = passing.b
     gone = [weakref.ref(b._state), weakref.ref(b._state.pipe.transformer.blocks[0])]
     threading.Timer(0.2, passing.go.set).start()
-    with b._model_transition_slot():  # what an unload and another load go through
+    with b._model_transition_slot():
         b._state = None
         gc.collect()
         assert [ref() is None for ref in gone] == [True, True]
 
 
 def test_a_teardown_stops_a_render_that_the_pass_starts_after_it_took_the_slot(monkeypatch):
-    """Between two of its renders the pass has nothing to stop; the next one then waited for the teardown's slot,
-    and the teardown for the pass."""
     from core.inference.diffusion import DiffusionBackend
 
     idle._reset_for_tests()
@@ -424,11 +412,10 @@ def test_a_request_stops_the_pass_between_two_blocks(engine):
     assert b.after_load_pass(state) is False
     handle.remove()
     assert engine.dit.ran == 2
-    assert b.after_load_pass(state) is True  # a later idle spell
+    assert b.after_load_pass(state) is True
 
 
 def test_the_request_that_stops_the_pass_renders_undisturbed(engine, monkeypatch):
-    """Its render may begin before the stopped pass has cleaned up: no hook, flag or release of the pass may reach it."""
     import core.inference.diffusion as d
 
     b, state = engine.b, engine.state
@@ -451,7 +438,7 @@ def test_the_request_that_stops_the_pass_renders_undisturbed(engine, monkeypatch
     handle = engine.dit.blocks[2].register_forward_pre_hook(request, prepend = True)
     assert b.after_load_pass(state) is False
     assert len(done) == 1 and seen == [True]
-    assert not released  # only inside the render, under its lock
+    assert not released
 
 
 def test_a_request_stops_the_pass_inside_the_prompt_encode(engine):
@@ -471,15 +458,13 @@ def test_a_request_stops_the_pass_inside_the_prompt_encode(engine):
 
 
 def test_a_compile_in_the_pass_itself_sees_no_hook(engine, compiles):
-    """A hook on a block that compiles with ``Module.compile`` becomes part of its graph: the user's image would
-    compile everything again."""
     b, state = engine.b, engine.state
     state.after_load = "compile"
     count, backend = compiles
     for block in engine.dit.blocks:
         block.compile(backend = backend, dynamic = False)
     assert b.after_load_pass(state) is True
-    assert [e for e in b.log if e != "layer" and not isinstance(e, dict)] == [0, 1]  # two steps
+    assert [e for e in b.log if e != "layer" and not isinstance(e, dict)] == [0, 1]
     done = len(count)
     assert done
     with torch.no_grad():
@@ -507,18 +492,17 @@ def test_a_request_stops_a_compiling_pass_between_two_blocks_and_keeps_what_it_c
         block.compile(backend = request_while_compiling, dynamic = False)
     calls = [m._compiled_call_impl for m in blocks]
     assert b.after_load_pass(state) is False
-    assert len(count) == 1 and b.log[-1] == 0  # the second block of the first step never ran
+    assert len(count) == 1 and b.log[-1] == 0
     assert [m._compiled_call_impl for m in blocks] == calls
     assert all(not m._forward_pre_hooks for m in blocks)
     with torch.no_grad():
         blocks[0](engine.x, engine.t[0])
     assert len(count) == 1
-    assert b.after_load_pass(state) is True  # a later idle spell does the rest
+    assert b.after_load_pass(state) is True
 
 
 @pytest.mark.parametrize("after_load", ["compile", "warm"])
 def test_the_pass_renders_with_the_adapters_baked_in_at_load(engine, after_load):
-    """Without them Studio switches the baked layers off, and the first image with its LoRA compiles again."""
     import core.inference.diffusion as d
 
     b, state = engine.b, engine.state
@@ -533,7 +517,6 @@ def test_the_pass_renders_with_the_adapters_baked_in_at_load(engine, after_load)
 def test_a_baked_adapter_whose_file_is_gone_only_ends_the_pass(
     engine, after_load, monkeypatch, caplog
 ):
-    """The user sees no error, nothing of the pass stays behind, and the first image does the work as before."""
     b, state = engine.b, engine.state
     state.after_load = after_load
 
@@ -547,9 +530,7 @@ def test_a_baked_adapter_whose_file_is_gone_only_ends_the_pass(
     thread.join(30)
     assert not thread.is_alive()
     warned = [r for r in caplog.records if "the pass after the load stopped" in r.getMessage()]
-    assert (
-        len(warned) == 1 and "someone/style is not on disk" in warned[0].getMessage()
-    )  # not retried
+    assert len(warned) == 1 and "someone/style is not on disk" in warned[0].getMessage()
     assert not b._generate_lock.locked() and not idle.racing()
     assert b.generate_progress()["active"] is False
     assert all(not m._forward_pre_hooks for m in engine.dit.blocks)
@@ -557,7 +538,6 @@ def test_a_baked_adapter_whose_file_is_gone_only_ends_the_pass(
 
 
 def test_a_wrapped_compiled_call_never_stops_a_later_image():
-    """Someone who wraps the compiled call during the pass keeps the pass's wrapper inside: it must be inert then."""
     from core.inference import diffusion_bg_compile as bg
 
     module, calls, halts = torch.nn.Identity(), [], []
@@ -587,7 +567,6 @@ def test_it_waits_for_renders_loads_and_kernel_checks(engine, monkeypatch):
 def test_the_pass_never_queues_more_than_one_block_ahead_of_the_card(
     engine, compiles, monkeypatch, after_load
 ):
-    """Queued work cannot be stopped: a click near the end of an unpaced pass waited for up to two steps of it."""
     from core.inference import stop_pacing
 
     b, state = engine.b, engine.state
@@ -603,7 +582,7 @@ def test_the_pass_never_queues_more_than_one_block_ahead_of_the_card(
 
         def query(self):
             behind.append(engine.dit.ran - finished[0])
-            finished[0] = max(finished[0], self.at)  # the card gets here only once somebody waits
+            finished[0] = max(finished[0], self.at)
             return True
 
     monkeypatch.setattr(stop_pacing, "record_device_event", Event)
@@ -628,7 +607,6 @@ def test_a_request_ends_the_wait_for_the_card(engine, monkeypatch):
 
 
 def test_a_chat_that_outlived_its_request_keeps_the_card(engine):
-    """Such a run is no open request any more. The pass neither starts beside it nor goes on once it begins."""
     from core.rag import conversation_archive as archive
 
     b, state = engine.b, engine.state
@@ -640,7 +618,7 @@ def test_a_chat_that_outlived_its_request_keeps_the_card(engine):
     render, held = b.generate, []
 
     def generate(**kw):
-        with archive.inference_running():  # as the real one, see ``holds_inference``
+        with archive.inference_running():
             return render(**kw)
 
     b.generate = generate
@@ -653,7 +631,7 @@ def test_a_chat_that_outlived_its_request_keeps_the_card(engine):
     finally:
         handle.remove()
         held.pop()()
-    assert b.after_load_pass(state) is True  # a later idle spell
+    assert b.after_load_pass(state) is True
 
 
 def test_a_users_image_makes_the_pass_needless(engine):
@@ -665,7 +643,7 @@ def test_a_users_image_makes_the_pass_needless(engine):
     "arch, engaged, facts, mode",
     [
         ("gfx1151", "int8", {}, "compile"),
-        ("gfx1201", "int8", {}, None),  # not measured there
+        ("gfx1201", "int8", {}, None),
         ("gfx1151", None, {}, None),  # bf16 compiles from its third image
         ("gfx1151", "int8", {"compiled": False}, None),
         ("gfx1151", "int8", {"resident": False}, None),
