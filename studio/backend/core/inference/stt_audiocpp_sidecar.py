@@ -17,7 +17,7 @@ import wave
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 from core.inference import audio_cpp_files, audio_cpp_server, stt_details
 from core.inference.audio_cpp_models import (
@@ -122,13 +122,26 @@ def _moss_max_tokens(duration: Optional[float]) -> Optional[int]:
     return budget
 
 
-def _request_options(entry: AudioCppModel, aligned: bool, duration: Optional[float]) -> dict:
+def _request_options(
+    entry: AudioCppModel,
+    aligned: bool,
+    duration: Optional[float],
+    *,
+    prompt: Optional[str] = None,
+    extra_options: Optional[Mapping[str, Any]] = None,
+) -> dict:
     options = dict(_TIMESTAMP_OPTIONS) if aligned else {}
     keys = entry.request_keys
     if entry.family == _MOSS_FAMILY and (keys is None or "max_tokens" in keys):
         max_tokens = _moss_max_tokens(duration)
         if max_tokens is not None:
             options["max_tokens"] = max_tokens
+    if extra_options:
+        for key, value in extra_options.items():
+            if isinstance(key, str) and key and value is not None:
+                options[key] = value
+    if isinstance(prompt, str) and prompt.strip() and "prompt" not in options:
+        options["prompt"] = prompt
     return options
 
 
@@ -1010,6 +1023,9 @@ class AudioCppSttSidecar:
         language: Optional[str] = None,
         fast: bool = False,
         cancel_event: Optional[threading.Event] = None,
+        *,
+        prompt: Optional[str] = None,
+        options: Optional[Mapping[str, Any]] = None,
     ) -> dict:
         del fast  # audio.cpp ASR families decode greedily; there is no beam knob to trade.
         self._raise_if_update_in_progress()
@@ -1024,7 +1040,14 @@ class AudioCppSttSidecar:
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         with _temp_wav(_pcm_to_wav_bytes(decoded_audio)) as path:
-            return self.transcribe_path(path, model, language, cancel_event = cancel_event)
+            return self.transcribe_path(
+                path,
+                model,
+                language,
+                cancel_event = cancel_event,
+                prompt = prompt,
+                options = options,
+            )
 
     def ensure_aligner(
         self,
@@ -1047,6 +1070,8 @@ class AudioCppSttSidecar:
         timestamps: bool = False,
         cancel_event: Optional[threading.Event] = None,
         on_phase: Optional[Callable[[str], None]] = None,
+        prompt: Optional[str] = None,
+        options: Optional[Mapping[str, Any]] = None,
     ) -> dict:
         """Transcribe a server-local 16/24 kHz mono WAV in place."""
         self._raise_if_update_in_progress()
@@ -1081,7 +1106,13 @@ class AudioCppSttSidecar:
                     path,
                     sent,
                     cancel_event,
-                    _request_options(entry, aligned, duration),
+                    _request_options(
+                        entry,
+                        aligned,
+                        duration,
+                        prompt = prompt,
+                        extra_options = options,
+                    ),
                     timeout = _transcribe_timeout(duration),
                 )
                 if cancel_event is not None and cancel_event.is_set():

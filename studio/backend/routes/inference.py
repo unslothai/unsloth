@@ -28554,6 +28554,8 @@ async def openai_audio_transcriptions(
     provider_id: Optional[str] = Form(None),
     encrypted_api_key: Optional[str] = Form(None),
     timestamp_granularities: Optional[list[str]] = Form(None, alias = "timestamp_granularities[]"),
+    prompt: Optional[str] = Form(None),
+    options: Optional[str] = Form(None),
     device: Optional[Literal["auto", "cpu", "gpu"]] = Form(None),
     current_subject: str = Depends(get_current_subject),
 ):
@@ -28649,6 +28651,26 @@ async def openai_audio_transcriptions(
                 "Use a saved STT connection with provider_id for word or segment timings."
             ),
         )
+    parsed_options: Optional[dict[str, Any]] = None
+    if isinstance(options, str) and options.strip():
+        try:
+            decoded_options = json.loads(options)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(
+                status_code = 400,
+                detail = f"Invalid 'options' JSON: {exc.msg}.",
+            ) from None
+        if not isinstance(decoded_options, dict):
+            raise HTTPException(
+                status_code = 400,
+                detail = "Invalid 'options': expected a JSON object.",
+            )
+        parsed_options = decoded_options
+    extra_transcribe_kwargs: dict[str, Any] = {}
+    if isinstance(prompt, str):
+        extra_transcribe_kwargs["prompt"] = prompt
+    if parsed_options is not None:
+        extra_transcribe_kwargs["options"] = parsed_options
     # The relabel below only lands on success; a sidecar failure would otherwise strand the
     # raw client string, which may be a host path, on the terminal row.
     _opening_label = sidecar_model or "whisper-1"
@@ -28676,6 +28698,7 @@ async def openai_audio_transcriptions(
                 device = device,
                 source_path = path,
                 timestamps = bool(granularities),
+                **extra_transcribe_kwargs,
             )
         finally:
             if path is not None:
@@ -28737,10 +28760,14 @@ async def openai_audio_transcriptions(
                     "avg_logprob": 0.0,
                     "compression_ratio": 0.0,
                     "no_speech_prob": 0.0,
+                    **({"speaker": s["speaker"]} if s.get("speaker") else {}),
                 }
                 for index, s in enumerate(segments)
             ]
-        if "word" in granularities and result.get("words"):
+        include_words = "word" in granularities or bool(
+            parsed_options and parsed_options.get("return_timestamps")
+        )
+        if include_words and result.get("words"):
             content["words"] = [
                 {"word": w["word"], "start": w["start"], "end": w["end"]} for w in result["words"]
             ]
@@ -29584,6 +29611,7 @@ async def _transcribe_audio_result(
     translate: bool = False,
     context_length: int = 0,
     prompt: Optional[str] = None,
+    options: Optional[dict[str, Any]] = None,
 ) -> dict:
     """source_path is read in place by audio.cpp; translate is honoured only by the Transformers sidecar."""
     if account_access.managed_account():
@@ -29632,6 +29660,8 @@ async def _transcribe_audio_result(
         transcribe = functools.partial(transcribe, context_length = context_length, prompt = prompt)
     elif serving_engine == "gguf" and timestamps:
         transcribe = functools.partial(transcribe, timestamps = True)
+    elif serving_engine == "audiocpp" and (prompt is not None or options is not None):
+        transcribe = functools.partial(transcribe, prompt = prompt, options = options)
     cancel_event = threading.Event() if request is not None or on_progress is not None else None
     disconnect_watcher = (
         asyncio.create_task(_await_stt_disconnect_then_cancel(request, sidecar, cancel_event))
@@ -29678,6 +29708,15 @@ async def _transcribe_audio_result(
         if loaded is not None and loaded == _stt_resolved_model_id(model, serving_engine):
             account_access.note_resident_account(f"stt:{serving_engine}", loaded)
         if source_path is not None:
+            path_kwargs: dict[str, Any] = {
+                "timestamps": timestamps,
+                "cancel_event": cancel_event,
+                "on_phase": on_phase,
+            }
+            if prompt is not None:
+                path_kwargs["prompt"] = prompt
+            if options is not None:
+                path_kwargs["options"] = options
             result = await asyncio.to_thread(
                 holds_inference(
                     functools.partial(
@@ -29685,9 +29724,7 @@ async def _transcribe_audio_result(
                         source_path,
                         model,
                         language,
-                        timestamps = timestamps,
-                        cancel_event = cancel_event,
-                        on_phase = on_phase,
+                        **path_kwargs,
                     )
                 )
             )

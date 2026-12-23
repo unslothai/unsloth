@@ -1020,3 +1020,72 @@ def test_audio_cpp_verbose_json_needs_no_language_when_the_model_reports_one(
     assert resp.status_code == status, resp.text
     if status == 200:
         assert resp.json()["language"] == "English"
+
+
+def test_audio_cpp_forwards_prompt_and_options_and_returns_verbose_speaker_words(
+    monkeypatch, tmp_path
+):
+    timed_diarized = {
+        **_TIMED,
+        "segments": [{"start": 0.0, "end": 1.2, "text": "hi", "speaker": "spk_0"}],
+    }
+    cli, calls, _prepared = _audio_cpp(monkeypatch, tmp_path, result = timed_diarized)
+    opts = '{"diarization": true, "return_timestamps": true, "prompt": "Tag speakers"}'
+    resp = _post(
+        cli,
+        data = {
+            "response_format": "verbose_json",
+            "language": "en",
+            "prompt": "fallback prompt",
+            "options": opts,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["segments"][0]["speaker"] == "spk_0"
+    assert body["words"] == [
+        {"word": "Hi", "start": 0.0, "end": 0.4},
+        {"word": "there.", "start": 0.4, "end": 1.0},
+    ]
+    assert calls[0]["prompt"] == "fallback prompt"
+    assert calls[0]["options"] == {
+        "diarization": True,
+        "return_timestamps": True,
+        "prompt": "Tag speakers",
+    }
+
+
+@pytest.mark.parametrize("bad_options", ["not-json", "[1, 2]", '"string"'])
+def test_audio_transcriptions_rejects_invalid_options_json(monkeypatch, tmp_path, bad_options):
+    cli, calls, _prepared = _audio_cpp(monkeypatch, tmp_path)
+    resp = _post(cli, data = {"options": bad_options})
+    assert resp.status_code == 400
+    assert calls == []
+
+
+def test_audiocpp_request_options_merges_prompt_and_extra_options():
+    from types import SimpleNamespace
+    from core.inference import stt_audiocpp_sidecar as stt
+
+    entry = SimpleNamespace(family = "nemotron_asr", request_keys = None)
+    merged = stt._request_options(
+        entry,
+        aligned = False,
+        duration = 10.0,
+        prompt = "form prompt",
+        extra_options = {"diarization": True, "return_timestamps": True},
+    )
+    assert merged == {
+        "diarization": True,
+        "return_timestamps": True,
+        "prompt": "form prompt",
+    }
+    # Explicit options["prompt"] takes precedence over form prompt.
+    overridden = stt._request_options(
+        entry,
+        aligned = False,
+        duration = 10.0,
+        prompt = "form prompt",
+        extra_options = {"prompt": "explicit prompt"},
+    )
+    assert overridden == {"prompt": "explicit prompt"}
