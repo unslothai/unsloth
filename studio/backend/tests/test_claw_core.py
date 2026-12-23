@@ -684,3 +684,47 @@ def test_a_memory_edit_does_not_write_a_line_a_second_time(ws, monkeypatch):
     assert "8824" in edit(memory, *pair, "- Code: 7719", "- Code: 8824")[1]
     result, after = edit(memory, "## Inbox", "## Inbox\n- Code: 7719")
     assert result.startswith("Error: ") and after == text
+
+
+def test_a_corrected_fact_is_not_put_back_unless_the_owner_says_so(ws, monkeypatch):
+    from core.inference import tools as studio_tools
+
+    monkeypatch.setattr(studio_tools, "_get_workdir", lambda *_: str(ws))
+    memory = ws / workspace.MEMORY_FILE
+    memory.write_text("# Memory\n\n## Inbox\n- Kitchen budget: 4200 euros\n- Key: Yusuf\n")
+
+    def turn(said, *edits):
+        with _claw(ws) as context:
+            context.said = said
+            for old, new in edits:
+                pair = [{"old_string": old, "new_string": new}]
+                call = {"path": "MEMORY.md", "edits": pair}
+                result = studio_tools.execute_tool("edit_file", call, session_id = "agent")
+        return result
+
+    b4200, b5100, b4750 = (f"- Kitchen budget: {n} euros" for n in (4200, 5100, 4750))
+    assert turn("The budget is 5100 euros now.", (b4200, b5100)).startswith("Edited ")
+    assert turn("We have 4750 euros for it.", (b5100, b4750)).startswith("Edited ")
+    for old in (b4200, b5100):
+        refused = turn("What is the budget for the kitchen?", (b4750, old))
+        assert refused.startswith("Error: nothing was changed.") and b4750 in refused
+    assert b4750 in memory.read_text()
+    # Written in other words it is the same old value.
+    street = "- Home: Tulpstraat 14"
+    moved = (
+        ("- Key: Yusuf", f"- Key: Yusuf\n{street}, Delft"),
+        (f"{street}, Delft", "- Home: Kade 8"),
+    )
+    assert turn("Home is Tulpstraat 14, Delft.", moved[0]).startswith("Edited ")
+    assert turn("I moved to Kade 8.", moved[1]).startswith("Edited ")
+    assert "is an old value" in turn("Where do I live?", ("- Home: Kade 8", f"{street} in Delft"))
+    # What was replaced is not kept: the owner may have asked to forget it.
+    assert "4200" not in json.dumps(store.get_state(workspace.REPLACED_KEY))
+
+    assert turn("No, 5100 euros after all.", (b4750, b5100)).startswith("Edited ")
+    assert "4750" in turn("How much is it?", (b5100, b4750))
+    # A line that was only lost can come back, and one turn may change its mind.
+    assert turn("Tidy up.", ("- Key: Yusuf\n", "")).startswith("Edited ")
+    assert turn("Who has the key?", (b5100, f"{b5100}\n- Key: Yusuf")).startswith("Edited ")
+    first, second = ("Key: Yusuf", "Key: Annelies"), ("Key: Annelies", "Key: Yusuf")
+    assert turn("Annelies has the key.", first, second).startswith("Edited ")

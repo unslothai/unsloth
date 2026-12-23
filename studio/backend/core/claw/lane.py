@@ -387,6 +387,7 @@ class ChatLane:
         from state.tool_policy import TOOL_CALLS_PAUSED_MESSAGE, tool_calls_paused
 
         claw = self.claw
+        context.said = "\n".join(item["text"] or "" for item in queued)
         system = await asyncio.to_thread(
             claw.system_prompt, "chat", context, None, state.get("context")
         )

@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import stat
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 from core.claw import store
 from core.claw.config import _write_private, claw_home
@@ -33,6 +34,8 @@ JOB_STATE_CAP = 8192
 HEARTBEAT_DONE_KEEP = 20
 NEARLY_FULL = 0.8
 MIN_FILE_SHARE = 512
+REPLACED_KEY = "memory_replaced"
+REPLACED_KEEP = 300
 
 TEMPLATES: dict[str, str] = {
     "IDENTITY.md": """# Identity
@@ -346,6 +349,64 @@ def without_repeats(path: str, edits: object) -> object:
                 edit = {**edit, "new_string": new}
         kept.append(edit)
     return kept
+
+
+def _notes(text: str) -> dict[str, str]:
+    """The lines of a memory file by a key of their words, so another bullet, comma or small word
+    between them ("Ada 14, Delft", "Ada 14 in Delft") is still the same line."""
+    notes = {}
+    for line in text.splitlines():
+        line = line.strip().lstrip("-*+ ").rstrip(". ")
+        if len(line) <= 3 or line.startswith("#"):
+            continue
+        words = re.findall(r"\w+", line)
+        main = {word.lower() for word in words if len(word) > 2 or not word.islower()}
+        key = " ".join(sorted(main)) or line.lower()
+        notes[hashlib.sha256(key.encode()).hexdigest()[:20]] = line
+    return notes
+
+
+def _words(lines: Iterable[str]) -> set[str]:
+    return {word for line in lines for word in re.findall(r"\w+", line.lower())}
+
+
+def memory_text(path: str) -> str:
+    return _read(name) if (name := _memory_file(path)) else ""
+
+
+def old_value(path: str, edits: object, said: str, turn: str) -> str:
+    """Refuses an edit that puts back a line which an earlier turn replaced, unless the owner's
+    message says it. A model that meets the old value in an older message takes it for the right
+    one, and undoes the correction while it only answers a question."""
+    before = after = memory_text(path)
+    for edit in edits if isinstance(edits, list) else []:
+        old, new = str(edit.get("old_string") or ""), str(edit.get("new_string") or "")
+        if not old or old not in after:
+            return ""
+        after = after.replace(old, new)
+    was, will = _notes(before), _notes(after)
+    out = [line for key, line in was.items() if key not in will]
+    replaced = {item["key"] for item in store.get_state(REPLACED_KEY, []) if item["turn"] != turn}
+    for key, line in will.items():
+        if key in was or key not in replaced or not out:
+            continue
+        if (value := _words([line]) - _words(out)) and not value <= _words([said]):
+            return (
+                f'Error: nothing was changed. "{line}" is an old value: it was replaced in an earlier '
+                f"turn, and the owner's message does not say it.{text_now(path)}"
+            )
+    return ""
+
+
+def note_replaced(before: str, after: str, turn: str) -> None:
+    """Only the key of a line is kept, never what the owner had replaced."""
+    was, now = _notes(before), _notes(after)
+    gone, new = was.keys() - now.keys(), now.keys() - was.keys()
+    if not before or not gone or not new:
+        return
+    kept = [item for item in store.get_state(REPLACED_KEY, []) if item["key"] not in gone | new]
+    kept += [{"key": key, "turn": turn} for key in sorted(gone)]
+    store.set_state(REPLACED_KEY, kept[-REPLACED_KEEP:])
 
 
 def text_now(path: str) -> str:
