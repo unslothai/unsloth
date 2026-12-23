@@ -1679,6 +1679,9 @@ class MlxDiffusionBackend:
         model = state = displaced = None
         building = published = False
         try:
+            from utils.torch_warmup import hand_media_imports_to_load
+
+            hand_media_imports_to_load("image load", logger)
             if not explicit_base:
                 # The repo's base_model card tag can name the undistilled base: resolve it the way the
                 # diffusers loader and the delegated download plan do, before picking the mflux config.
@@ -1997,12 +2000,15 @@ class MlxDiffusionBackend:
             check_output_size(family, w, h)
 
         cancel = threading.Event()
-        from core.inference.generation_ticket import bind_generation_cancel
+        from core.inference.generation_ticket import (
+            bind_generation_cancel,
+            generation_lock,
+        )
 
         bind_generation_cancel(cancel)
         from hub.services.models.account_access import media_generation_slot
 
-        with self._generate_lock, media_generation_slot("diffusion"):
+        with generation_lock(self._generate_lock), media_generation_slot("diffusion"):
             with self._lock:
                 state = self._state
                 if state is None:

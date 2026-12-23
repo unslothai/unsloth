@@ -34,7 +34,7 @@ function sourceCode(file: string, names: string[], globals: Record<string, unkno
 
 const { liveTabIds, mountedTabIds, retainedTabs } = sourceCode(
   "features/browser/browser-panel.tsx",
-  ["MAX_MOUNTED_TABS", "MAX_HIDDEN_WEB_PAGES", "MAX_TYPED_PAGES", "typedTabIds", "mountedTabIds", "liveTabIds", "retainedTabs"],
+  ["MAX_MOUNTED_TABS", "MAX_HIDDEN_WEB_PAGES", "MAX_TYPED_PAGES", "MAX_LOADING_PAGES", "typedTabIds", "loadingTabIds", "mountedTabIds", "liveTabIds", "retainedTabs"],
   { currentEntry, isEditorPreviewTab },
 ) as {
   liveTabIds: (mounted: readonly string[], tabs: Tab[], activeTabId: string | null) => Set<string>;
@@ -99,6 +99,7 @@ test("the editor preview tab stays mounted past the mounted tab limit, as its li
   assert.ok(mounted.includes(editor));
   assert.ok(liveTabIds(mounted, tabs(), pages[pages.length - 1]).has(editor));
   useBrowserStore.getState().navigate(editor, { url: "https://e.example/" });
+  useBrowserStore.getState().updateTab(editor, { loading: false });
   assert.ok(!visit([editor, ...pages]).includes(editor));
 });
 
@@ -318,4 +319,15 @@ test("scripted editing cannot claim typing but keyboard editors and paste can", 
   for (const timer of timers) timer();
   document.execCommand();
   assert.equal(notices.length, 4);
+});
+
+test("the latest three loading pages stay live, so switching tabs doesn't stop a download", () => {
+  const ids = openTabs(["1", "2", "3", "4", "5", "6"].map((name) => `https://${name}.example/`));
+  const live = (loading: boolean) => {
+    for (const id of ids.slice(0, 5)) useBrowserStore.getState().updateTab(id, { loading });
+    return ids.map((id) => Number(liveTabIds(ids, tabs(), ids[5]).has(id))).join("");
+  };
+  assert.deepEqual([live(true), live(false)], ["011111", "000011"]);
+  useBrowserStore.getState().updateTab(ids[0], { loading: true });
+  assert.ok(visit(ids).includes(ids[0]));
 });

@@ -315,10 +315,15 @@ class TestTheDistributedShardsForkTheirRanks:
         assert all(entry.get("rank_zygote", "1") in ("0", "1") for entry in entries)
         assert any("rank_zygote" not in entry for entry in entries)
         assert env.get("UNSLOTH_TEST_RANK_ZYGOTE_STATS"), "the summary step reads this directory"
-        steps = _workflow(_DISTRIBUTED_CI)["jobs"]["distributed-cpu-tests"]["steps"]
-        summary = [s for s in steps if "rank_zygote.py --summary" in (s.get("run") or "")]
-        assert summary and summary[0].get("if") == "always()"
-        assert env["UNSLOTH_TEST_RANK_ZYGOTE_STATS"] in summary[0]["run"]
+        for name, job in _workflow(_DISTRIBUTED_CI)["jobs"].items():
+            stats = (job.get("env") or {}).get("UNSLOTH_TEST_RANK_ZYGOTE_STATS")
+            if stats is None:
+                continue
+            summary = [
+                s for s in job["steps"] if "rank_zygote.py --summary" in (s.get("run") or "")
+            ]
+            assert summary and summary[0].get("if") == "always()", name
+            assert stats in summary[0]["run"], name
 
     def test_backend_ci_does_not(self):
         assert "UNSLOTH_TEST_RANK_ZYGOTE" not in self._env(*_SHARD_JOBS[0])

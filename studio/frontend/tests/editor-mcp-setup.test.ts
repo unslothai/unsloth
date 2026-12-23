@@ -42,6 +42,13 @@ test("editor setup posts to its own managed routes; only Unreal has a project fi
   assert.match(SETUP, /disabled=\{locked \|\| !config\.available \|\| !ready \|\| !consent\}/);
 });
 
+test("the Connected apps switch sends no port for an app without one", () => {
+  const page = readSrc("features/connectors/connectors-page.tsx");
+  const toggle = page.slice(page.indexOf("async function toggleBuiltin("), page.indexOf("async function toggleUnsloth("));
+  assert.match(toggle, /updateEditorMcp\(app\.builtin_id as EditorMcpId, \{\s*port: app\.port \|\| null,/);
+  assert.match(toggle, /updateBlenderMcp\(\{ port: app\.port,/);
+});
+
 test("install state is looked up only for the app being set up, which then links its install guide", () => {
   assert.doesNotMatch(COMPOSER, /listMcpBuiltins|Not installed/);
   assert.match(SETUP, /listMcpBuiltins\(wait, editorId\)/);

@@ -11,6 +11,8 @@ import {
   UNSLOTH_STUDIO_TOOLS_MCP_URL,
   normalizeMcpUrl,
 } from "./mcp-server-url.ts";
+import { generatorName } from "./stores/create-image-store.ts";
+import type { ChatImageModel } from "../images/api";
 
 export function findUnslothToolsServer(
   servers: readonly McpServerConfig[],
@@ -109,7 +111,31 @@ export type ImageModelChoice = {
   format: "gguf" | "checkpoint";
   kind: LoadKind;
   filename?: string;
+  displayRepoId?: string;
+  localLoaded?: boolean;
 };
+
+export function deviceModelChoices(
+  models: readonly ChatImageModel[],
+  catalog: readonly CatalogGroup[],
+): ImageModelChoice[] {
+  const catalogIds = new Set(
+    catalog.flatMap((group) => group.artifacts.map((artifact) => artifact.repoId.toLowerCase())),
+  );
+  return models
+    .filter((model) => !model.repo_id || !catalogIds.has(model.repo_id.toLowerCase()))
+    .map((model) => ({
+      repoId: model.model_path,
+      name: model.name.split("/").pop() || model.name,
+      tags: model.quant ? [model.quant] : [],
+      description: generatorName(model.repo_id ?? model.model_path, model.gguf_filename),
+      format: model.model_kind === "gguf" ? "gguf" : "checkpoint",
+      kind: model.model_kind,
+      filename: model.gguf_filename ?? undefined,
+      displayRepoId: model.repo_id ?? undefined,
+      localLoaded: model.loaded,
+    }));
+}
 
 export function imageModelChoices(
   catalog: readonly CatalogGroup[],
@@ -151,7 +177,8 @@ export function splitDownloaded(
   choices: readonly ImageModelChoice[],
   downloaded: ReadonlySet<string>,
 ): { onDevice: ImageModelChoice[]; recommended: ImageModelChoice[] } {
-  const has = (c: ImageModelChoice) => downloaded.has(c.repoId.toLowerCase());
+  const has = (c: ImageModelChoice) =>
+    c.localLoaded !== undefined || downloaded.has(c.repoId.toLowerCase());
   return {
     onDevice: choices.filter(has),
     recommended: choices.filter((c) => !has(c)),

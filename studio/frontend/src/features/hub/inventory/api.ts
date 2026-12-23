@@ -316,6 +316,21 @@ export async function listCachedGguf(
   return (await fetchCachedGgufInventory(hfToken)).cached;
 }
 
+export interface CachedLoraAdapter {
+  repo_id: string;
+  filename: string;
+  /** Path on the server, as llama-server's --lora takes it. */
+  path: string;
+}
+
+export async function listCachedLoraAdapters(): Promise<CachedLoraAdapter[]> {
+  const response = await withHubTimeout(INVENTORY_TIMEOUT_MS, (signal) =>
+    authFetch("/api/hub/cached-lora-adapters", { signal }),
+  );
+  return (await parseJsonOrThrow<{ adapters: CachedLoraAdapter[] }>(response))
+    .adapters;
+}
+
 export async function fetchCachedModelsInventory(
   hfToken?: string | null,
 ): Promise<CachedInventoryResponse<CachedModelRepo>> {
