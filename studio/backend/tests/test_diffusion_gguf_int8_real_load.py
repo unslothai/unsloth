@@ -596,8 +596,9 @@ def test_the_first_checks_run_once_without_the_lock_and_give_way(monkeypatch, ou
     )
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (8, 6))
     monkeypatch.setattr(torch.cuda, "device", lambda i: contextlib.nullcontext())
-    monkeypatch.setattr(torch.cuda, "stream", lambda s: contextlib.nullcontext())
-    monkeypatch.setattr(torch.cuda, "Stream", lambda i: None)
+    own = lambda *a: pytest.fail("a stream of its own leaves the check's stream cold")  # noqa: E731
+    monkeypatch.setattr(torch.cuda, "stream", own)
+    monkeypatch.setattr(torch.cuda, "Stream", own)
     first = lambda: native.first_checks(0, lambda: busy[0])  # noqa: E731
     assert not first() and not ran  # a graph is recorded: the check comes back later
     safe[0] = True

@@ -269,9 +269,10 @@ _WARM: set = set()
 
 
 def first_checks(index: int, stopped: Any) -> bool:
-    """The exactness checks an idle check starts with, once without the render lock: on small tensors of their own and
-    their own stream, deciding nothing. The first run of a process takes a second longer; under the lock they are warm
-    then, and a click waits for no more than one short step. False while card ``index`` records a CUDA graph."""
+    """The exactness checks an idle check starts with, once without the render lock: on small tensors of their own, on
+    the stream the check under the lock uses, deciding nothing. In a running Studio the first one takes up to a second;
+    under the lock they are warm then, and a click waits for no more than one short step. False while card ``index``
+    records a CUDA graph."""
     if index in _WARM:
         return True
     import torch
@@ -291,7 +292,6 @@ def first_checks(index: int, stopped: Any) -> bool:
                 torch.inference_mode(False),
                 torch.no_grad(),
                 torch.cuda.device(index),
-                torch.cuda.stream(torch.cuda.Stream(index)),
             ):
                 stop_point()
                 _probe(index, *_rotq_plan(cap))
