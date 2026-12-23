@@ -9919,7 +9919,9 @@ class DiffusionBackend:
         from .diffusion_minimax_h3_image import hosted_dit_takes_loras
 
         family, sources = getattr(fam, "name", None), []
-        for spec in [(i, w) for (i, w) in loras if w != 0]:
+        # The download-plan route sends LoraSpec objects, the load (id, weight) pairs.
+        pairs = [(e.id, e.weight) if hasattr(e, "id") else tuple(e) for e in loras]
+        for spec in [(i, w) for (i, w) in pairs if w != 0]:
             try:
                 files = lora_plan_files([spec], family = family, hf_token = hf_token)
             except Exception:  # noqa: BLE001 - the Hub did not answer: a cached copy decides

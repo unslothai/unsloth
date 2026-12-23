@@ -30,6 +30,8 @@ from core.inference.diffusion_convrot import (  # noqa: E402
     quantize_convrot_int8_weight,
 )
 
+from models.inference import LoraSpec  # noqa: E402
+
 CFG = h3i.transformer_config_from_native(TINY_TRANSFORMER_NATIVE)
 HIDDEN = int(CFG["hidden_size"])
 ATTN = int(CFG["num_attention_heads"]) * int(CFG["attention_head_dim"])
@@ -277,8 +279,10 @@ def test_the_download_plan_reads_the_file_the_load_fetches(tmp_path, monkeypatch
     older = (_modulation if make is _studio else _studio)(tmp_path / "older.safetensors")
     plan = DiffusionBackend.__new__(DiffusionBackend)._h3_image_plan_with_loras
     loras = [("me/style", 0.8)]
+    spec = [LoraSpec(id = "me/style", weight = 0.8), LoraSpec(id = "me/other", weight = 0)]
     _hub(monkeypatch, path, cached = older)
     assert plan(FAM, "int8", loras, "tok") == planned
+    assert plan(FAM, "int8", spec, "tok") == planned
     _hub(monkeypatch, None, cached = path)
     assert plan(FAM, "int8", loras, "tok") == planned
     _hub(monkeypatch, None)
