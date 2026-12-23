@@ -9040,6 +9040,7 @@ export const ptBR = {
       description: "Muda o nome mostrado no seletor de modelos e na caixa de mensagem. O ID e os arquivos do modelo continuam os mesmos.",
       field: "Nome de exibição",
       reset: "Usar o nome original",
+      failed: "Não foi possível salvar o nome",
     },
     row: {
       actions: "Ações de {name}",

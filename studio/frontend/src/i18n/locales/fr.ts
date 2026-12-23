@@ -9110,6 +9110,7 @@ export const fr = {
       description: "Change le nom affiché dans le sélecteur de modèles et la zone de message. L'identifiant et les fichiers du modèle ne changent pas.",
       field: "Nom affiché",
       reset: "Utiliser le nom d'origine",
+      failed: "Impossible d'enregistrer le nom",
     },
     row: {
       actions: "Actions pour {name}",

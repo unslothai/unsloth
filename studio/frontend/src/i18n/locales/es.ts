@@ -9082,6 +9082,7 @@ export const es = {
       description: "Cambia el nombre que se muestra en el selector de modelos y en el cuadro de mensaje. El ID y los archivos del modelo no cambian.",
       field: "Nombre visible",
       reset: "Usar el nombre original",
+      failed: "No se pudo guardar el nombre",
     },
     row: {
       actions: "Acciones de {name}",

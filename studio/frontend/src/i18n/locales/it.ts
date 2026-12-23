@@ -9086,6 +9086,7 @@ export const it = {
       description: "Cambia il nome mostrato nel selettore dei modelli e nella casella del messaggio. L'ID e i file del modello restano gli stessi.",
       field: "Nome visualizzato",
       reset: "Usa il nome originale",
+      failed: "Impossibile salvare il nome",
     },
     row: {
       actions: "Azioni per {name}",

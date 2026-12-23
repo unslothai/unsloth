@@ -9248,6 +9248,7 @@ export const sv = {
       description: "Ändrar namnet som visas i modellväljaren och meddelanderutan. Modellens ID och filer förblir desamma.",
       field: "Visningsnamn",
       reset: "Använd ursprungligt namn",
+      failed: "Det gick inte att spara namnet",
     },
     row: {
       actions: "Åtgärder för {name}",

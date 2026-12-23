@@ -9403,6 +9403,7 @@ export const vi = {
       description: "Thay đổi tên hiển thị trong bộ chọn mô hình và ô tin nhắn. ID và tệp của mô hình vẫn giữ nguyên.",
       field: "Tên hiển thị",
       reset: "Dùng tên gốc",
+      failed: "Không thể lưu tên",
     },
     row: {
       actions: "Thao tác cho {name}",

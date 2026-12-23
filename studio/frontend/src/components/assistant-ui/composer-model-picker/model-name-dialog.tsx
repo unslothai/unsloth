@@ -19,6 +19,7 @@ import {
   useModelDisplayNamesStore,
 } from "@/features/model-picker";
 import { useT } from "@/i18n";
+import { toast } from "@/lib/toast";
 
 /** Renames a model in the picker and the composer. An empty name brings back the original. */
 export function ModelNameDialog({
@@ -39,7 +40,12 @@ export function ModelNameDialog({
   const save = (name: string) => {
     const clean = normalizeModelDisplayName(name);
     // Normalized too: a long original saved unchanged would come back as its shortened self.
-    setName(modelId, clean === normalizeModelDisplayName(originalName) ? "" : clean);
+    void setName(
+      modelId,
+      clean === normalizeModelDisplayName(originalName) ? "" : clean,
+    ).then((saved) => {
+      if (!saved) toast.error(t("composerModelPicker.rename.failed"));
+    });
     onClose();
   };
   return (

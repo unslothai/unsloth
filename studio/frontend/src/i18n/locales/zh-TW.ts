@@ -9013,6 +9013,7 @@ export const zhTW = {
       description: "變更模型選擇器和輸入框中顯示的名稱。模型的 ID 和檔案維持不變。",
       field: "顯示名稱",
       reset: "使用原始名稱",
+      failed: "無法儲存名稱",
     },
     row: {
       actions: "{name} 的動作",

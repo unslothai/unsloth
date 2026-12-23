@@ -8902,6 +8902,7 @@ export const ja = {
       description: "モデル選択とメッセージ欄に表示される名前を変更します。モデルの ID とファイルは変わりません。",
       field: "表示名",
       reset: "元の名前を使う",
+      failed: "名前を保存できませんでした",
     },
     row: {
       actions: "{name} の操作",

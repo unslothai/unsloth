@@ -8941,6 +8941,7 @@ export const ko = {
       description: "모델 선택기와 메시지 입력란에 표시되는 이름을 바꿉니다. 모델의 ID와 파일은 그대로입니다.",
       field: "표시 이름",
       reset: "원래 이름 사용",
+      failed: "이름을 저장하지 못했습니다",
     },
     row: {
       actions: "{name} 작업",

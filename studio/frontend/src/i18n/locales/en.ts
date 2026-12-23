@@ -9432,6 +9432,7 @@ export const en = {
       description: "Changes the name shown in the model picker and the composer. The model's ID and files stay the same.",
       field: "Display name",
       reset: "Use original name",
+      failed: "Couldn't save the name",
     },
     row: {
       actions: "{name} actions",

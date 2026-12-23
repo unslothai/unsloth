@@ -3,6 +3,7 @@
 
 import { create } from "zustand";
 
+import { accountTransitionPending, browserAccountKey } from "../../../../lib/account-transition.ts";
 import { looksLikeLocalPath } from "../../../../lib/local-path.ts";
 
 /** Names the user gave to models. Display only: ids, paths, saved settings and the API never see them. */
@@ -32,25 +33,18 @@ export function modelDisplayNameOf(
   return Object.hasOwn(names, key) ? names[key] : undefined;
 }
 
-function strings(value: unknown, allowNull = false): Edits {
+function strings(value: unknown): Record<string, string> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return Object.fromEntries(
-    Object.entries(value).filter(
-      ([, name]) => (typeof name === "string" && name !== "") || (allowNull && name === null),
-    ),
+    Object.entries(value).filter(([, name]) => typeof name === "string" && name !== ""),
   );
 }
 
 function withEdits(names: ModelDisplayNames, edits: Edits): ModelDisplayNames {
-  return strings({ ...names, ...edits }) as Record<string, string>;
+  return strings({ ...names, ...edits });
 }
 
-interface Mirror {
-  names: ModelDisplayNames;
-  /** Edits the server has not confirmed, so a reload while offline does not lose them. */
-  unsaved: Edits;
-}
-
+// The server owns the names. localStorage only caches them, so they show before it answers.
 function readRaw(): string | null {
   try {
     return localStorage.getItem(KEY);
@@ -59,123 +53,122 @@ function readRaw(): string | null {
   }
 }
 
-function readLocal(): Mirror {
+function readCache(): ModelDisplayNames {
   try {
-    const raw = JSON.parse(readRaw() ?? "{}");
-    return { names: strings(raw?.names) as Record<string, string>, unsaved: strings(raw?.unsaved, true) };
+    return strings(JSON.parse(readRaw() ?? "{}"));
   } catch {
-    return { names: {}, unsaved: {} };
+    return {};
   }
 }
 
-/** Every write starts here: another tab may have written since its storage event last reached this one. */
-function current(): Mirror {
-  return readRaw() === null ? useModelDisplayNamesStore.getState() : readLocal();
-}
+let confirmed = readCache();
+/** Renames on their way to the server, shown already and dropped if it refuses them. */
+let pending: Edits = {};
+let cacheStale = false;
 
-interface ModelDisplayNamesState extends Mirror {
-  /** An empty name brings back the original. */
-  setName: (modelId: string, name: string) => void;
+interface ModelDisplayNamesState {
+  names: ModelDisplayNames;
+  /** An empty name brings back the original. False when it could not be saved, which also undoes it. */
+  setName: (modelId: string, name: string) => Promise<boolean>;
 }
 
 export const useModelDisplayNamesStore = create<ModelDisplayNamesState>(() => ({
-  ...readLocal(),
-  setName: (modelId, name) => {
-    const edit = { [nameKey(modelId)]: normalizeModelDisplayName(name) || null };
-    const { names, unsaved } = current();
-    commit(withEdits(names, edit), { ...unsaved, ...edit });
-    toSend = { ...toSend, ...edit };
-    void save();
-  },
+  names: confirmed,
+  setName: (modelId, name) => save(nameKey(modelId), normalizeModelDisplayName(name) || null),
 }));
 
-// This tab's own share of `unsaved`: resending another tab's edit could undo its next one.
-let toSend: Edits = {};
+function publish(): void {
+  useModelDisplayNamesStore.setState({ names: withEdits(confirmed, pending) });
+}
 
-function commit(names: ModelDisplayNames, unsaved: Edits): void {
-  useModelDisplayNamesStore.setState({ names, unsaved });
+function confirm(names: ModelDisplayNames): void {
+  confirmed = names;
   try {
-    localStorage.setItem(KEY, JSON.stringify({ names, unsaved }));
+    localStorage.setItem(KEY, JSON.stringify(names));
+    cacheStale = false;
   } catch {
-    // Unavailable storage: the server copy still has them.
+    // A full storage keeps the older copy: do not build on it.
+    cacheStale = true;
   }
 }
 
-async function request(init?: RequestInit): Promise<ModelDisplayNames | null> {
+type Answer = { names: ModelDisplayNames } | "failed" | "other-account";
+
+async function request(account: string, init?: RequestInit): Promise<Answer> {
   try {
     // Imported on first use, so the store stays importable where there is no auth module to load.
-    const { authFetch } = await import("@/features/auth");
+    const { authFetch, getAuthSessionEpoch } = await import("@/features/auth");
+    const epoch = getAuthSessionEpoch();
+    const switched = () =>
+      accountTransitionPending() || browserAccountKey() !== account || getAuthSessionEpoch() !== epoch;
+    if (switched()) return "other-account";
     const res = await authFetch(URL, init);
-    if (res.ok) return strings((await res.json())?.names) as Record<string, string>;
+    const body = res.ok ? await res.json() : null;
+    if (switched()) return "other-account";
+    if (res.ok) return { names: strings(body?.names) };
     console.warn(`Syncing model names failed (${res.status})`);
   } catch (error) {
     console.warn("Syncing model names failed", error);
   }
-  return null;
+  return "failed";
 }
 
-function without(edits: Edits, sent: Edits): Edits {
-  return Object.fromEntries(
-    Object.entries(edits).filter(([key, name]) => !(Object.hasOwn(sent, key) && sent[key] === name)),
-  );
+// One request at a time, so this tab's renames reach the server in order.
+let queue: Promise<unknown> = Promise.resolve();
+
+function enqueue<T>(task: () => Promise<T>): Promise<T> {
+  const run = queue.then(task);
+  queue = run;
+  return run;
 }
 
-// One request at a time, so this tab's edits reach the server in order.
-let queue: Promise<void> = Promise.resolve();
-
-function save(): Promise<void> {
-  queue = queue.then(async () => {
-    // An edit that failed earlier may have been replaced by another tab's newer name since.
-    const { unsaved: waiting } = current();
-    toSend = Object.fromEntries(
-      Object.entries(toSend).filter(([key, name]) => waiting[key] === name),
-    );
-    const sent = toSend;
-    if (Object.keys(sent).length === 0) return;
-    const saved = await request({
+function save(key: string, name: string | null): Promise<boolean> {
+  const account = browserAccountKey();
+  pending = { ...pending, [key]: name };
+  publish();
+  return enqueue(async () => {
+    const answer = await request(account, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ names: sent }),
+      body: JSON.stringify({ names: { [key]: name } }),
     });
-    if (!saved) return;
-    // The answer's list is not adopted: another tab can have saved a name since it was written.
-    toSend = without(toSend, sent);
-    const { names, unsaved } = current();
-    // Another tab renamed the same model while this was in flight, and may have reached the server first.
-    const newer = Object.fromEntries(
-      Object.entries(sent)
-        .filter(([key, name]) => (names[key] ?? null) !== name && !Object.hasOwn(toSend, key))
-        .map(([key]) => [key, names[key] ?? null]),
-    );
-    toSend = { ...toSend, ...newer };
-    commit(names, { ...without(unsaved, sent), ...newer });
-    if (Object.keys(newer).length > 0) void save();
+    // A later rename of the same model stays pending.
+    if (pending[key] === name) {
+      pending = Object.fromEntries(Object.entries(pending).filter(([other]) => other !== key));
+    }
+    if (typeof answer === "object") {
+      // Only this name: the answer's list can predate one another tab saved, whose event may not be here yet.
+      const known = cacheStale || readRaw() === null ? confirmed : readCache();
+      confirm(withEdits(known, { [key]: name }));
+    }
+    publish();
+    return answer !== "failed";
   });
-  return queue;
 }
 
 const HYDRATE_ATTEMPTS = 3;
 
-/** Once per load after auth: take the account's names, then send edits an earlier session could not. */
+/** Once per load after auth: takes the account's names from the server. */
 export function hydrateModelDisplayNames(): Promise<void> {
-  queue = queue.then(async () => {
-    toSend = { ...current().unsaved, ...toSend };
+  const account = browserAccountKey();
+  return enqueue(async () => {
     for (let attempt = 0; attempt < HYDRATE_ATTEMPTS; attempt += 1) {
       const before = readRaw();
-      const server = await request();
-      if (!server) return;
-      // Renamed here or in another tab meanwhile: this list may predate it, so ask again.
+      const answer = await request(account);
+      if (typeof answer !== "object") return;
+      // Another tab saved a name meanwhile, which this list may predate: ask again.
       if (readRaw() !== before) continue;
-      const { unsaved } = current();
-      commit(withEdits(server, unsaved), unsaved);
+      confirm(answer.names);
+      publish();
       return;
     }
   });
-  return save();
 }
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
-    if (event.key === KEY || event.key === null) useModelDisplayNamesStore.setState(readLocal());
+    if (event.key !== KEY && event.key !== null) return;
+    confirmed = readCache();
+    publish();
   });
 }

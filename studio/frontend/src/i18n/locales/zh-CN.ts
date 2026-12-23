@@ -8839,6 +8839,7 @@ export const zhCN = {
       description: "更改模型选择器和输入框中显示的名称。模型的 ID 和文件保持不变。",
       field: "显示名称",
       reset: "使用原名称",
+      failed: "无法保存名称",
     },
     row: {
       actions: "{name} 的操作",

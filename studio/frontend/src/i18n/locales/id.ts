@@ -9407,6 +9407,7 @@ export const id = {
       description: "Mengubah nama yang ditampilkan di pemilih model dan kotak pesan. ID dan file model tetap sama.",
       field: "Nama tampilan",
       reset: "Gunakan nama asli",
+      failed: "Nama tidak dapat disimpan",
     },
     row: {
       actions: "Tindakan {name}",

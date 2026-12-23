@@ -9398,6 +9398,7 @@ export const tr = {
       description: "Model seçicide ve mesaj kutusunda görünen adı değiştirir. Modelin kimliği ve dosyaları aynı kalır.",
       field: "Görünen ad",
       reset: "Özgün adı kullan",
+      failed: "Ad kaydedilemedi",
     },
     row: {
       actions: "{name} eylemleri",

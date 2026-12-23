@@ -9461,6 +9461,7 @@ export const pl = {
       description: "Zmienia nazwę widoczną w wyborze modelu i w polu wiadomości. Identyfikator i pliki modelu pozostają bez zmian.",
       field: "Nazwa wyświetlana",
       reset: "Użyj oryginalnej nazwy",
+      failed: "Nie udało się zapisać nazwy",
     },
     row: {
       actions: "Akcje dla {name}",

@@ -9421,6 +9421,7 @@ export const cs = {
       description: "Změní název zobrazený ve výběru modelu a v poli zprávy. ID a soubory modelu zůstanou stejné.",
       field: "Zobrazovaný název",
       reset: "Použít původní název",
+      failed: "Název se nepodařilo uložit",
     },
     row: {
       actions: "Akce pro {name}",

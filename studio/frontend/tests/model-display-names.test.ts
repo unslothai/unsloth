@@ -18,6 +18,7 @@ const {
 const { filterRows, findChosenRow, shownName, sortDeviceRows, withDisplayNames } = await import(
   "../src/components/assistant-ui/composer-model-picker/picker-model.ts"
 );
+const { browserAccountKey } = await import("../src/lib/account-transition.ts");
 const { setAuthFetchHandler } = await import("./helpers/store-stubs/auth.ts");
 
 const KEY = "unsloth_model_display_names";
@@ -42,53 +43,65 @@ function serve(names: Record<string, string>) {
   return server;
 }
 
-beforeEach(() => {
+const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
+const cached = () => JSON.parse(store.get(KEY) ?? "{}");
+
+beforeEach(async () => {
   store.clear();
-  useModelDisplayNamesStore.setState({ names: {}, unsaved: {} });
+  serve({});
+  await hydrateModelDisplayNames();
 });
 
-test("a name is saved here and on the server, and an empty one restores the original", async () => {
-  const server = serve({ "org/other": "Other" });
-  state().setName(REPO, "  My   Qwen ");
-  // At once, before the server answers.
-  assert.equal(modelDisplayNameOf(state().names, REPO.toUpperCase()), "My Qwen");
-  await hydrateModelDisplayNames();
-  assert.deepEqual(server.names, { "org/other": "Other", [REPO.toLowerCase()]: "My Qwen" });
-  assert.deepEqual(state().unsaved, {});
-  assert.deepEqual(JSON.parse(store.get(KEY) ?? "").names, server.names);
-  state().setName(REPO, " ");
-  await hydrateModelDisplayNames();
-  assert.equal(modelDisplayNameOf(state().names, REPO), undefined);
-  assert.deepEqual(server.names, { "org/other": "Other" });
-});
-
-test("a name given while the server is away is kept and sent later", async () => {
-  const server = serve({ "org/other": "Other" });
-  server.up = false;
-  state().setName(REPO, "Mine");
-  await hydrateModelDisplayNames();
-  assert.equal(modelDisplayNameOf(state().names, REPO), "Mine");
-  assert.deepEqual(JSON.parse(store.get(KEY) ?? "").unsaved, { [REPO.toLowerCase()]: "Mine" });
-  server.up = true;
-  await hydrateModelDisplayNames();
-  assert.deepEqual(server.names, { "org/other": "Other", [REPO.toLowerCase()]: "Mine" });
-  assert.deepEqual(state().names, server.names);
-  assert.deepEqual(state().unsaved, {});
-});
-
-/** What another tab leaves behind: a newer shared copy, whose storage event may not have arrived yet. */
+/** What another tab leaves behind: a newer cache, whose storage event may not have arrived yet. */
 function otherTabSaved(id: string, name: string, server: { names: Record<string, string> }) {
-  const shared = JSON.parse(store.get(KEY) ?? "{}");
-  store.set(KEY, JSON.stringify({ unsaved: {}, ...shared, names: { ...shared.names, [id]: name } }));
+  store.set(KEY, JSON.stringify({ ...cached(), [id]: name }));
   server.names[id] = name;
 }
+
+test("a name shows at once, is saved, and an empty one restores the original", async () => {
+  const server = serve({});
+  const saving = state().setName(REPO, "  My   Qwen ");
+  // Before the server answers.
+  assert.equal(modelDisplayNameOf(state().names, REPO.toUpperCase()), "My Qwen");
+  assert.deepEqual(cached(), {});
+  assert.equal(await saving, true);
+  assert.deepEqual(server.names, { [REPO.toLowerCase()]: "My Qwen" });
+  assert.deepEqual(cached(), server.names);
+  assert.equal(await state().setName(REPO, " "), true);
+  assert.equal(modelDisplayNameOf(state().names, REPO), undefined);
+  assert.deepEqual([server.names, cached()], [{}, {}]);
+});
+
+test("a name that could not be saved goes back to the one before", async () => {
+  const server = serve({});
+  await state().setName("org/a", "First");
+  server.up = false;
+  const saving = state().setName("org/a", "Second");
+  assert.equal(state().names["org/a"], "Second");
+  assert.equal(await saving, false);
+  assert.deepEqual([state().names, cached()], [{ "org/a": "First" }, { "org/a": "First" }]);
+  // Nothing is kept to overwrite another tab's name later.
+  server.up = true;
+  server.puts.length = 0;
+  await state().setName("org/b", "B");
+  assert.deepEqual(server.puts, [{ "org/b": "B" }]);
+});
+
+test("quick renames of one model end on the last", async () => {
+  const server = serve({});
+  const first = state().setName("org/a", "One");
+  const second = state().setName("org/a", "Two");
+  await first;
+  assert.equal(state().names["org/a"], "Two");
+  await second;
+  assert.deepEqual([server.names, cached(), state().names], Array(3).fill({ "org/a": "Two" }));
+});
 
 test("a late save answer does not drop a name another tab saved meanwhile", async () => {
   const server = serve({});
   let release = () => {};
   setAuthFetchHandler(async (_url, init) => {
-    const { names } = JSON.parse(String(init?.body));
-    Object.assign(server.names, names);
+    Object.assign(server.names, JSON.parse(String(init?.body)).names);
     // Written before the other tab's save, delivered after it.
     const answer = JSON.stringify({ names: server.names });
     await new Promise<void>((resolve) => {
@@ -96,13 +109,13 @@ test("a late save answer does not drop a name another tab saved meanwhile", asyn
     });
     return new Response(answer, { status: 200 });
   });
-  state().setName("org/mine", "Mine");
-  while (!("org/mine" in server.names)) await new Promise((resolve) => setTimeout(resolve, 1));
+  const saving = state().setName("org/mine", "Mine");
+  while (!("org/mine" in server.names)) await tick();
   otherTabSaved("org/other", "Other", server);
   release();
-  while (Object.keys(state().unsaved).length > 0) await new Promise((resolve) => setTimeout(resolve, 1));
+  await saving;
   assert.deepEqual(state().names, { "org/mine": "Mine", "org/other": "Other" });
-  assert.deepEqual(JSON.parse(store.get(KEY) ?? ""), { names: state().names, unsaved: {} });
+  assert.deepEqual(cached(), state().names);
 });
 
 test("a list fetched before another tab's rename is fetched again", async () => {
@@ -119,56 +132,41 @@ test("a list fetched before another tab's rename is fetched again", async () => 
   assert.deepEqual(state().names, { "org/a": "A", "org/other": "Other" });
 });
 
-test("a rename does not resend what another tab is still saving", async () => {
-  const server = serve({});
-  store.set(KEY, JSON.stringify({ names: { "org/other": "Old" }, unsaved: { "org/other": "Old" } }));
-  state().setName("org/mine", "Mine");
-  while (server.puts.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
-  assert.deepEqual(server.puts, [{ "org/mine": "Mine" }]);
-  await hydrateModelDisplayNames();
-  assert.deepEqual(server.names, { "org/mine": "Mine", "org/other": "Old" });
-});
-
-test("a failed rename does not overwrite another tab's later name for that model", async () => {
-  const server = serve({});
-  server.up = false;
-  state().setName("org/a", "Old");
-  // Loading again would resend it too.
-  await hydrateModelDisplayNames();
-  store.set(KEY, JSON.stringify({ names: { "org/a": "New" }, unsaved: {} }));
-  server.names["org/a"] = "New";
-  server.up = true;
-  state().setName("org/b", "B");
-  await hydrateModelDisplayNames();
-  assert.deepEqual(server.puts, [{ "org/b": "B" }]);
-  assert.deepEqual(server.names, { "org/a": "New", "org/b": "B" });
-  assert.deepEqual(state().names, server.names);
-});
-
-test("a save overtaken by another tab's name for that model leaves the newer name on the server", async () => {
-  const server = serve({});
+test("an answer that arrives after an account switch is dropped", async () => {
   let puts = 0;
-  setAuthFetchHandler((_url, init) => {
-    if (init?.method === "PUT") {
-      puts += 1;
-      // The other tab's save lands first, this older one last.
-      if (puts === 1) otherTabSaved("org/a", "New", server);
-      Object.assign(server.names, JSON.parse(String(init.body)).names);
-      if (puts === 1) store.set(KEY, JSON.stringify({ names: { "org/a": "New" }, unsaved: {} }));
-    }
-    return new Response(JSON.stringify({ names: server.names }), { status: 200 });
+  setAuthFetchHandler(() => {
+    puts += 1;
+    // Another tab signs in as Bob and clears the previous account's keys.
+    store.clear();
+    store.set("unsloth.browser-account.v1", "account:bob-id:bob");
+    return new Response(JSON.stringify({ names: { "org/a": "Alice's" } }), { status: 200 });
   });
-  state().setName("org/a", "Old");
-  while (puts < 2) await new Promise((resolve) => setTimeout(resolve, 1));
-  await hydrateModelDisplayNames();
-  assert.equal(puts, 2);
-  assert.deepEqual(server.names, { "org/a": "New" });
-  assert.deepEqual([state().names, state().unsaved], [{ "org/a": "New" }, {}]);
+  assert.equal(browserAccountKey(), "owner");
+  const first = state().setName("org/a", "Alice's");
+  // Queued before the switch, so it must not be sent as Bob.
+  const second = state().setName("org/b", "Alice's too");
+  await Promise.all([first, second]);
+  assert.equal(browserAccountKey(), "bob-id");
+  assert.equal(puts, 1);
+  assert.equal(store.has(KEY), false);
+  assert.deepEqual(state().names, {});
 });
 
-test("local paths keep their case, and unusual ids are not mistaken for names", () => {
+test("a full browser storage does not lose names", async (t) => {
+  const server = serve({});
+  await state().setName("org/a", "A");
+  t.mock.method(localStorage, "setItem", () => {
+    throw new Error("QuotaExceededError");
+  });
+  assert.equal(await state().setName("org/b", "B"), true);
+  assert.equal(await state().setName("org/c", "C"), true);
+  const all = { "org/a": "A", "org/b": "B", "org/c": "C" };
+  assert.deepEqual([server.names, state().names], [all, all]);
+});
+
+test("local paths keep their case, and unusual ids are not mistaken for names", async () => {
   serve({});
-  state().setName("/models/A.gguf", "Big A");
+  await state().setName("/models/A.gguf", "Big A");
   assert.equal(modelDisplayNameOf(state().names, "/models/A.gguf"), "Big A");
   assert.equal(modelDisplayNameOf(state().names, "/models/a.gguf"), undefined);
   assert.equal(modelDisplayNameOf(state().names, "constructor"), undefined);
