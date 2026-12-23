@@ -194,3 +194,40 @@ def test_mlx_video_clip_still_writes_a_real_clip(tmp_path, monkeypatch, kind):
             assert handle.read() == VALID_MEDIA[kind]
     finally:
         os.unlink(path)
+
+
+def _transcribe(raw):
+    from core.inference import stt_sidecar
+    return stt_sidecar._decode_audio_bounded(raw)
+
+
+def _restyle(raw):
+    from core.inference import video_restyle
+    return video_restyle._open_upload(raw)
+
+
+def _reference(raw):
+    import av
+
+    from core.inference import video_minimax_h3
+    return video_minimax_h3._open_reference_media(av, raw)
+
+
+@PLAYLISTS
+@pytest.mark.parametrize("decode", [_transcribe, _restyle, _reference])
+def test_uploads_read_by_pyav_refuse_a_playlist_first(decode, payload, monkeypatch):
+    """FFmpeg's DASH reader ignores ``protocol_whitelist`` before PyAV 15, so PyAV must never see one."""
+    av = pytest.importorskip("av")
+    seen = []
+
+    def opened(source, *args, **kwargs):
+        seen.append(source)
+        raise ValueError("opened")
+
+    monkeypatch.setattr(av, "open", opened)
+    with pytest.raises((ValueError, RuntimeError)):
+        decode(payload)
+    assert seen == []
+    with pytest.raises((ValueError, RuntimeError)):
+        decode(VALID_MEDIA["mp4"])
+    assert len(seen) == 1
