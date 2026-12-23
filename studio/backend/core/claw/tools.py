@@ -49,6 +49,7 @@ class ClawContext:
     loaded_model: Optional[Callable[[], Optional[str]]] = None
     left_out: frozenset = frozenset()
     missing: tuple[str, ...] = ()
+    tool_tokens: int = 0
     memory_shown: str = ""
     # The steps of the turn going now, kept if it is cut off.
     live: Any = None

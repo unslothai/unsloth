@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from loggers import get_logger
 
-from core.claw import carry, engine, prompt, store, workspace
+from core.claw import carry, engine, fit, prompt, store, workspace
 from core.claw.channels.base import Outgoing
 from core.claw.conversation import USAGE_PREFIX
 from core.claw.engine import TurnFailed, _task_cancelling, answer_parts, chat_sampling
@@ -150,7 +150,10 @@ class ChatLane:
                     "The model sent an empty reply. Try again or rephrase.", kind = "turn"
                 )
             if (result.finish_reason or "") == "length":
-                reply += "\n\n[claw] The reply hit the length limit and was cut off."
+                reply += (
+                    "\n\n[claw] The reply hit the length limit and was cut off. "
+                    'Send "continue" for the rest.'
+                )
             # From here the answer is durable: a restart sends it instead of answering again.
             entries = claw.delivery.entries(
                 Outgoing("reply", reply, tuple(context.files), "reply"), reach
@@ -395,6 +398,9 @@ class ChatLane:
             history.pop()
         if not history:
             raise TurnFailed("empty", "Nothing to answer.")
+        if state.get("context"):
+            used = context.tool_tokens + fit.tokens(system)
+            prompt.quote_long_reply(history, fit.last_reply_tokens(state["context"], used))
         if state.get("vision", False) is not False:
             images = [f for item in queued for f in item["files"] if f.get("kind") == "image"]
             if images:

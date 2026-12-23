@@ -693,7 +693,8 @@ class ClawService:
         window: Optional[int] = None,
     ) -> str:
         enabled = self.enabled_tools(kind, True, context)
-        context.left_out, missing, tool_tokens = fit.choose(window, enabled, own_tools(context))
+        chosen = fit.choose(window, enabled, own_tools(context))
+        context.left_out, missing, context.tool_tokens = chosen
         context.missing = tuple(missing)
         text, context.memory_shown = prompt.system_prompt(
             kind,
@@ -705,7 +706,7 @@ class ClawService:
             studio = "studio" not in context.left_out,
             missing = context.missing,
             window = window,
-            tool_tokens = tool_tokens,
+            tool_tokens = context.tool_tokens,
         )
         context.saw(text)
         return text

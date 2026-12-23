@@ -373,6 +373,20 @@ def history_messages(thread_id: str, *, with_tools: bool = True) -> list[dict]:
     return turns
 
 
+def quote_long_reply(history: list[dict], limit: int) -> None:
+    """A reply that takes much of the window is the first thing a full window drops, whole, and then
+    "continue" has nothing to go on from. The newest message always stays: its end goes there."""
+    if len(history) < 2 or not isinstance(history[-1]["content"], str):
+        return
+    last, text = history[-2], history[-2].get("content")
+    if last["role"] != "assistant" or last.get("tool_calls") or not isinstance(text, str):
+        return
+    if fit.tokens(text) > limit:
+        end = fit.end_of(text, min(limit, fit.REPLY_END_TOKENS))
+        quote = f"[Your last reply was long. It ended with:]\n{end}\n[End of your last reply]"
+        history[-1] = {**history[-1], "content": f"{quote}\n\n{history[-1]['content']}"}
+
+
 def delivery_note(delivery: dict, text: str) -> str:
     when = ""
     at = delivery.get("at")
