@@ -89,6 +89,11 @@ def token_budget(prompt_target: int) -> int:
     return min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
 
 
+def recall_budget(prompt_target: int) -> int:
+    """Room for passages recalled again at a later reset: the record's share, also with the record off."""
+    return token_budget(prompt_target) or prompt_target // 8
+
+
 def room_for(prompt_target: int, *, left: int, free: int) -> int:
     """Its share of ``left``, plus ``free`` room under the headroom line."""
     share = token_budget(prompt_target)
@@ -935,6 +940,7 @@ def stand_in_ids(record: Optional[TurnRecord], messages: list[dict]) -> set[int]
 __all__ = [
     "TurnRecord",
     "fit_without_reset",
+    "recall_budget",
     "request_text",
     "room_for",
     "stand_in_ids",
