@@ -17,7 +17,8 @@ def _read_source() -> str:
 def _model_config_reads(src: str) -> list[int]:
     """Lines where rl_replacements reads model.config: attribute access in its own code, or the text in a
     string that can end up in a patched trainer. The one string exempt is the search half of a
-    `.replace(old, new)`: TRL's own `model.config` line being matched there is being removed, not added."""
+    `.replace(old, new)`: TRL's own `model.config` line being matched there is being removed, not added.
+    `self.model.config` is safe: Trainer.model stays unwrapped under DDP, only model_wrapped is the wrapper."""
     tree = ast.parse(src)
     search_targets = {
         id(node.args[0])
@@ -39,7 +40,7 @@ def _model_config_reads(src: str) -> list[int]:
         elif (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
-            and "model.config" in node.value
+            and "model.config" in node.value.replace("self.model.config", "")
             and id(node) not in search_targets
         ):
             hits.append(node.lineno)
@@ -118,6 +119,8 @@ def test_the_model_config_guard_tells_a_search_target_from_a_read():
         'f = f.replace("x = helper(model)", "x = model.config.model_type")\n'
     ) == [1]
     assert _model_config_reads('SNIPPET = "scale = model.config.logit_scale"\n') == [1]
+    assert _model_config_reads('SNIPPET = "f(self.model.config)"\n') == []
+    assert _model_config_reads('SNIPPET = "f(self.model.config, model.config)"\n') == [1]
     assert _model_config_reads(
         "def g(model):\n    return model.config.final_logit_softcapping\n"
     ) == [2]
