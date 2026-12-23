@@ -88,6 +88,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
   const hourly = money(w != null && rate != null ? (w * rate) / 1000 : null);
   const message = s.error
     ? t("electricity.storage")
+    : s.backupFailed ? t("electricity.backup")
     : !s.tracking
       ? t("electricity.other")
       : !s.sample
@@ -223,6 +224,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
 }
 export function ElectricitySettings() {
   const t = useT();
+  const backupFailed = usePower(s=>s.backupFailed);
   const revision = usePower((s) => s.revision);
   const [expected, expect] = useState(revision);
   const [saving, savingNow] = useState(false);
@@ -698,7 +700,7 @@ export function ElectricitySettings() {
           </button>
         </div>
       )}
-      <p role="status">{err ? t("electricity.storage") : note}</p>
+      <p role="status">{err ? t("electricity.storage") : backupFailed ? t("electricity.backup") : note}</p>
     </fieldset>
   );
 }

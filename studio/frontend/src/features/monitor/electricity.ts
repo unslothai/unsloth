@@ -161,15 +161,16 @@ export function day(t: number) {
 export function price(p: Plan, t: number) {
   const d = new Date(t),
     time = pad(d.getHours()) + ":" + pad(d.getMinutes());
-  let z = 0;
-  for (const s of p.slots) {
-    if (s.start > time) break;
-    z = s.zone;
+  let low = 0, high = p.slots.length;
+  while (low + 1 < high) {
+    const mid = (low + high) >>> 1;
+    if (p.slots[mid].start <= time) low = mid;
+    else high = mid;
   }
-  const r = p.rates[z];
+  const r = p.rates[p.slots[low].zone];
   return r === "" ? null : Number(r.replace(",", "."));
 }
-export type Sample = { cpuTrace?: [number, number][]; gpuSet?: string; gpuTrace?: [number, number][]; t: number; cpuStamp?: number; cpuAge?: number; mono?: number; zone?: number; cpu: number | null; gpu: number | null };
+export type Sample = { sync?: {offset:number;latency:number}; cpuTrace?: [number, number][]; gpuSet?: string; gpuTrace?: [number, number][]; t: number; cpuStamp?: number; cpuAge?: number; mono?: number; zone?: number; cpu: number | null; gpu: number | null };
 export type RequestWindow = {
   start: number;
   end: number;
@@ -234,6 +235,10 @@ export type Book = {
   start: number;
   last: number;
   running?: string[];
+  // Same-session handoff only. The cursor identifies a server stream, never a prompt.
+  cursor?: string;
+  interrupted?: string[];
+  outageFrom?: number;
   pending?: boolean;
   paused?: boolean;
   session?: string;
@@ -403,7 +408,7 @@ export function record(
     ? b[deferred] : undefined;
   const resetCpu = b.session !== session || b.paused || (!carry && b.last !== a.t);
   const stamped = a.cpuStamp != null && z.cpuStamp != null;
-  const anchor = sensorClock(a.t, a.cpuStamp, a.cpuAge ?? 0, resetCpu ? undefined : b.cpuOffset);
+  const anchor = sensorClock(a.t, a.cpuStamp, a.cpuAge ?? 0, resetCpu ? undefined : b.cpuOffset, a.sync);
   const cpuFrom = stamped ? anchor.time : a.t;
   const cpuTo = stamped ? z.cpuStamp! + anchor.offset! : z.t;
   const from = carry ? b.last : a.t;
@@ -441,7 +446,7 @@ export function record(
     b.cpuOffset = stamped ? anchor.offset : undefined;
     // GPU-only pricing need not wait for a slower package sample. Preserve
     // the separate CPU boundary for the informational component of the card.
-    const cpuThrough = !usesCpu && stamped && freshCpu && a.cpu != null && z.cpu != null &&
+    const cpuThrough = !usesCpu && stamped && (freshCpu || cpuTo === cpuFrom) && a.cpu != null && z.cpu != null &&
       cpuTo < cut && cpuTo >= z.t - 8000 ? Math.max(carry?.cpuThrough ?? from, cpuTo) : undefined;
     if (cut < z.t || (validCpu && cpuTo > cut) || cpuThrough != null) {
       b[deferred] = {
@@ -481,9 +486,19 @@ export function record(
       b.generation = { ...empty(), tokens: Math.max(0, latest.tokens), incomplete: true, partialTokens: true };
     }
   }
+  const interrupted = new Set(b.interrupted);
+  // Preserve the identity of unfinished requests through an energy gap.
+  // They may contribute known tokens later, but can never receive a full price.
+  function interrupt() {
+    b.interrupted = [...new Set([...(b.running ?? []), ...interrupted,
+      ...requests.flatMap(q => !q.done && q.id ? [q.id] : [])])];
+    const done = new Set(requests.filter(q => q.done).map(q => q.id));
+    b.interrupted = b.interrupted.filter(id => !done.has(id));
+  }
   // Do not assign power to a skipped or repeated wall-clock interval.
   if (!sameEpoch) {
     unmeasuredCompletions();
+    interrupt();
     delete b[deferred];
     b.cpuOffset = undefined;
     if (b.pending) b.generation.incomplete = true;
@@ -503,6 +518,7 @@ export function record(
     // Only observed baselines can establish a gap. The collector seeds its first one.
     if (!b.last && !b.pending && !requests.length) return;
     unmeasuredCompletions();
+    interrupt();
     if (b.pending) b.generation.incomplete = true;
     b.pending = false;
     b.running = [];
@@ -521,6 +537,12 @@ export function record(
       cursor = end;
     }
     return;
+  }
+  if (interrupted.size) {
+    requests = requests.map(q => q.id && interrupted.has(q.id)
+      ? {...q, recovered:true, partial:true} : q);
+    const activeIds = new Set(requests.filter(q=>!q.done || q.end>z.t).map(q=>q.id));
+    if (!uncertain) b.interrupted = [...interrupted].filter(id => activeIds.has(id));
   }
   const continuing = b.pending && b.end === a.t && b.last === a.t;
   const ids = new Set(requests.map(q => q.id));
@@ -584,6 +606,11 @@ export function record(
     // After a prolonged metadata outage the backend may replay completions
     // older than the measured interval. Keep known tokens out of its price.
     if (q.done && q.recovered && q.end <= a.t && q.tokens > 0) {
+      if (q.end > b.end) {
+        b.start = Math.floor(q.start);
+        b.end = Math.ceil(q.end);
+        b.generation = { ...empty(), tokens:q.tokens, partialTokens:true, incomplete:true };
+      }
       const row = dayRow(q.end);
       for (const target of [row.sum, row.run]) {
         credit(target, q.tokens);
@@ -763,7 +790,7 @@ export function removeZone(p: Plan, index: number): Plan {
   };
 }
 
-export type Disk = { plan: Plan; history: Book; revision: number; changedAt?: number; resetAt?: number };
+export type Disk = { plan: Plan; history: Book; revision: number; changedAt?: number; resetAt?: number; removed?: {from:string;to:string;at:number}[] };
 const previousKey = "studio.electricity.v1";
 export const key = "studio.electricity.v2";
 export const liveKey = key + ".current";
@@ -925,7 +952,7 @@ export function energyStore(
     upgrading = false;
     mark();
     storage.removeItem(liveKey);
-    if (migrated) rollbackSnapshot(next);
+    if (migrated) { try { rollbackSnapshot(next); } catch { /* primary migration committed */ } }
     return next;
   }
   function append(d: Disk, previous: number) {

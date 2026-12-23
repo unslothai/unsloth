@@ -40,6 +40,7 @@ type State = Disk & {
   error: string;
   tracking: boolean;
   busy: boolean;
+  backupFailed?: boolean;
 };
 export const usePower = create<State>(() => ({
   plan: initial,
@@ -70,6 +71,15 @@ function publish(d: Disk) {
   const session = s.tracking ? s.session : d.history.session ?? d.history.days[day(d.history.last)]?.session ?? "";
   usePower.setState({ ...d, session, error: "" });
 }
+function backup(d: Disk) {
+  try {
+    db().rollbackSnapshot(d);
+    usePower.setState({backupFailed:false});
+  } catch {
+    // v2 already committed. Retrying the whole operation would use a stale revision.
+    usePower.setState({backupFailed:true});
+  }
+}
 export async function changePlan(plan: Plan, expected: number) {
   await write(() => {
     const d = db().read();
@@ -77,7 +87,7 @@ export async function changePlan(plan: Plan, expected: number) {
     if (!valid(plan))
       throw Error("Check rates, efficiency and the order of your intervals.");
     if (JSON.stringify(plan) === JSON.stringify(d.plan)) {
-      db().rollbackSnapshot(d);
+      backup(d);
       return;
     }
     if (
@@ -86,6 +96,9 @@ export async function changePlan(plan: Plan, expected: number) {
     )
       throw Error("currency");
     if (d.plan.enabled !== plan.enabled) {
+      delete d.history.cursor;
+      delete d.history.outageFrom;
+      delete d.history.interrupted;
       d.history.paused = true;
       if (d.history.pending) d.history.generation.incomplete = true;
       d.history.pending = false;
@@ -93,7 +106,7 @@ export async function changePlan(plan: Plan, expected: number) {
     }
     const saved = db().checkpoint({ ...d, plan, changedAt: Date.now() });
     publish(saved);
-    db().rollbackSnapshot(saved);
+    backup(saved);
     usePower.setState({ sample: null, busy: false });
   });
 }
@@ -105,10 +118,17 @@ export async function removeDays(from: string, to: string, expected: number) {
     const intersects = (at: number) => from <= day(at) && day(at) <= to;
     const reset = intersects(now) || (!!d.history.last && intersects(d.history.last));
     erase(d.history, from, to);
-    if (reset) d.history.paused = true;
+    // A delayed completion can still be in the server buffer after a date was erased.
+    // Its cursor expires after 60s of inactivity. Also retain guards for a live outage.
+    d.removed = [...(d.removed ?? []).filter(x => now-x.at < 120000 ||
+      (d.history.outageFrom != null && x.at >= d.history.outageFrom)), {from,to,at:now}];
+    if (reset) {
+      d.history.paused = true;
+      delete d.history.interrupted;
+    }
     const saved = db().checkpoint({ ...d, changedAt: now, resetAt: reset ? now : d.resetAt });
     publish(saved);
-    db().rollbackSnapshot(saved);
+    backup(saved);
   });
 }
 function sensor(w: number | null | undefined) {
@@ -158,8 +178,10 @@ function collect() {
       let sync: ClockSync | undefined;
       let held: Sample | undefined;
       let tail: RequestWindow[] = [];
-      let cursor: string | undefined;
-      let outageFrom: number | undefined;
+      const baseline = usePower.getState().history;
+      const resume = baseline.session === session && !baseline.paused;
+      let cursor = resume ? baseline.cursor : undefined;
+      let outageFrom = resume ? baseline.outageFrom : undefined;
       let legacy = false;
       let pending: Disk["history"][typeof deferred];
       let previous: Sample | null = null,
@@ -230,6 +252,7 @@ function collect() {
           const jump = observation?.jump ?? false;
           if (observation) sync = observation;
           const serverOffset = sync?.offset;
+          sample.sync = sync;
           if (!jump && devices.length === 1 && d.plan.mode !== "cpu") {
             sample.gpuTrace = translateGpuTrace(system?.gpu_power_history, serverOffset);
           }
@@ -240,6 +263,7 @@ function collect() {
           const localTime = (seconds: number) => seconds * 1000 + (serverOffset ?? 0);
           const nextTail: RequestWindow[] = [];
           const include = (q: RequestWindow) => {
+            if (q.done && d.removed?.some(x=>q.end<=x.at && x.from<=day(q.end) && day(q.end)<=x.to)) return;
             if (q.done && q.end > measured) {
               // The monitor may see a completion just after this measurement.
               // Keep its tokens until the next sample covers the actual end.
@@ -303,7 +327,13 @@ function collect() {
           const edits = changes.filter(c => c.revision > revision && c.revision <= d.revision);
           const reset = previous && revision !== d.revision &&
             d.resetAt != null && previous.t <= d.resetAt;
-          if (previous && !reset) {
+          if (reset && d.resetAt != null && d.resetAt < sample.t) {
+            // The post-delete interval has no power baseline. Only retain known completions.
+            previous = {t:d.resetAt, zone:sample.zone, gpu:null, cpu:null};
+            pending = undefined;
+            held = undefined;
+          }
+          if (previous && (!reset || (d.resetAt != null && sample.t > d.resetAt))) {
             const unknownPlan = d.revision - revision !== edits.length;
 
             const before = unknownPlan ? {...previous, cpu:null, gpu:null} : previous;
@@ -348,6 +378,12 @@ function collect() {
                 return;
               }
               if (h.last === sample.t || h[deferred]?.through === sample.t) {
+                if (api) {
+                  // If a completed event still awaits a sensor endpoint, retain the
+                  // earlier cursor for handoff. Replays before h.last are ignored.
+                  h.cursor = nextTail.length || h[deferred]?.requests.length ? cursor : api.cursor;
+                  delete h.outageFrom;
+                } else if (cursor) h.outageFrom ??= before.t;
                 const updated = recoveredDay ? db().checkpoint(latest) : db().append(latest, last);
                 pending = h[deferred];
                 committedRevision = updated.revision;

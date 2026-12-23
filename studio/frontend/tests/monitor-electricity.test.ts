@@ -944,3 +944,23 @@ test("a change of GPU set cannot become a trusted price",()=>{
   record(h,p,z,{...z,t:t+6000},"s",[]);
   assert.ok(Math.abs(total(h,"Today","s",t).gpu*3600000-120)<1e-8);
 });
+
+test("a completion after a gap retains its tokens but no price",()=>{
+  const h=book(), q={id:"gap",start:t+500,done:false,tokens:0};
+  record(h,p,sample(t),sample(t+3000),"s",[{...q,end:t+3000}]);
+  record(h,p,sample(t+3000),sample(t+20000),"s",[{...q,end:t+20000}]);
+  record(h,p,sample(t+20000),sample(t+23000),"s",[{...q,end:t+22000,done:true,tokens:750}]);
+  const s=total(h,"Today","s",t);
+  assert.equal(s.tokens,750);
+  assert.equal(perThousand(s),null);
+  assert.equal(s.missing,17);
+});
+test("duplicate package publication preserves the unbilled CPU tail",()=>{
+  const h=book(), plan={...p,mode:"gpu" as const};
+  const stamps=[0,2000,2000,8000,12000];
+  const at=(i:number)=>({...sample(t+i*3000),cpuAge:i*3000-stamps[i],cpuStamp:t+stamps[i]});
+  for(let i=1;i<5;i++) record(h,plan,at(i-1),at(i),"s",[]);
+  const s=total(h,"Today","s",t);
+  assert.ok(Math.abs(s.cpu*3600000-1200)<1e-8);
+  assert.ok(Math.abs(s.kwh*3600000-2400)<1e-8);
+});

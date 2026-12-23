@@ -15,7 +15,7 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
     setTimeout(fn: () => void,ms:number) { scheduled=ms; callbacks.set(++num,fn); return num; },
     clearTimeout(id: number) { callbacks.delete(id); },
   });
-  let rejectWrite=false;
+  let rejectWrite=false, rejectBackup=false;
   let cpu:number|null=100;
   let stamp:number | undefined;
   const fixtures = {
@@ -35,7 +35,7 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
   };
   Object.assign(globalThis, {document:new EventTarget(), window:win, fixtures,
     localStorage: {getItem:(k:string)=>items.get(k)??null,
-      setItem:(k:string,v:string)=>{if(rejectWrite) throw Error("quota");items.set(k,v);},removeItem:(k:string)=>items.delete(k)}});
+      setItem:(k:string,v:string)=>{if(rejectWrite || (rejectBackup && k==="studio.electricity.v1")) throw Error("quota");items.set(k,v);},removeItem:(k:string)=>items.delete(k)}});
   Object.defineProperty(navigator,"locks",{configurable:true,value:{
     request:async (_:string,options: {ifAvailable?:boolean;signal?:AbortSignal} | (()=>void),
       fn?:(lock:object)=>void) => {
@@ -396,6 +396,8 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
       for(let i=0;i<4;i++)await advance();
       const s=state().history.days[day(now)].sum;
       assert.equal(s.tokens,65);
+      assert.equal(state().history.generation.tokens,65);
+      assert.equal(state().history.generation.incomplete,true);
       assert.equal(s.pricedTokens,0);
       assert.equal(s.partialTokens,true);
       assert.equal(s.seconds,15);
@@ -454,5 +456,55 @@ test("the sampler distinguishes explicit pauses, concurrent replies and passive 
       await advance();
       assert.ok(Math.abs(state().history.generation.gpu*3600000-115)<1e-6);
     } finally {fixtures.fetchSystemInfo=old;fixtures.getEnergyMonitor=api;}
+  });
+
+  await t.test("replayed completions cannot recreate an erased date",async()=>{
+    const mid=new Date(2026,1,7).getTime();
+    await reset(mid-7000,"gpu");
+    await advance();
+    const old=fixtures.getEnergyMonitor;
+    let misses=2;
+    try {
+      fixtures.getEnergyMonitor=async()=>{if(misses-->0)throw Error("offline");return old()};
+      await advance(); await advance();
+      await removeDays(day(mid-1),day(mid-1),state().revision);
+      entries=[{...reply,id:"old",started_at:(mid-2500)/1000,finished_at:(mid-1800)/1000,completion_tokens:750}];
+      await advance();
+      assert.equal(state().history.days[day(mid-1)],undefined);
+    } finally {fixtures.getEnergyMonitor=old;}
+  });
+  await t.test("the deletion boundary retains a new reply before the next poll",async()=>{
+    await reset(now,"gpu"); await advance(); now+=100;
+    await removeDays(day(now),day(now),state().revision);
+    entries=[{...reply,id:"new",started_at:now/1000+0.2,finished_at:now/1000+2,completion_tokens:750}];
+    await advance();
+    assert.equal(state().history.days[day(now)]?.sum.tokens,750);
+    assert.equal(state().history.generation.incomplete,true);
+  });
+  await t.test("tab handoff inherits the committed completion cursor",async()=>{
+    await reset(now,"gpu"); await advance();
+    const old=fixtures.getEnergyMonitor, request=navigator.locks.request;
+    let cursor:string|undefined, emitted="";
+    try {
+      fixtures.getEnergyMonitor=async (after?:string)=>{cursor=after;const result=await old();emitted=result.cursor;return result};
+      await advance();
+      const last=emitted;
+      stop();
+      Object.defineProperty(navigator.locks,"request",{configurable:true,writable:true,value:
+        async (_:string,opt:unknown,fn?:(lock:unknown)=>void)=>typeof opt==="function"?opt():fn!(null)});
+      now+=400;
+      entries=[{...reply,id:"handed",started_at:now/1000-0.3,finished_at:now/1000-0.1,completion_tokens:750}];
+      stop=await begin();
+      assert.equal(cursor,last);
+      assert.equal(state().history.days[day(now)].sum.tokens,750);
+    } finally {navigator.locks.request=request;fixtures.getEnergyMonitor=old;}
+  });
+  await t.test("backup failure leaves the successful primary save visible",async()=>{
+    await reset(now,"gpu"); rejectBackup=true;
+    try {
+      await changePlan({...state().plan,rates:["11"]},state().revision);
+      assert.equal(state().plan.rates[0],"11");
+      assert.ok(state().backupFailed);
+    } finally {rejectBackup=false;}
   });
 });

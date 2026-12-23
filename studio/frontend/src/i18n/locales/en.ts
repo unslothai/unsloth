@@ -3,6 +3,7 @@
 
 export const en = {
   electricity: {
+    backup: "Saved locally. The backup for older versions could not be updated.",
     title: "Electricity cost",
     setup: "Set up electricity",
     track: "Track energy while Studio is open",
