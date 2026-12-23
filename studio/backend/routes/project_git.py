@@ -100,6 +100,15 @@ def _tool_running(root: str) -> bool:
         return any(os.path.realpath(folder) == root for folder in tools._workdir_calls)
 
 
+def _replying(project_id: str) -> list[str]:
+    """The project's chats with a reply under way, in any window."""
+    from state import active_generations
+    from storage import studio_db
+
+    chats = (studio_db.get_chat_thread(id) for id in active_generations.active_thread_ids())
+    return [chat["id"] for chat in chats if chat and chat.get("projectId") == project_id]
+
+
 @contextmanager
 def _refusals():
     try:
@@ -120,8 +129,12 @@ def _owner_only() -> None:
 
 
 @contextmanager
-def _writing(project_id: str):
+def _writing(project_id: str, files: bool = True):
+    """`files`: changes the folder or its branch, which a reply may be working on."""
     _owner_only()
+    if files and _replying(project_id):
+        detail = {"code": "replying", "message": "replying", "paths": []}
+        raise HTTPException(status_code = 409, detail = detail)
     with _refusals(), project_git.writing(_root(project_id), busy = _tool_running) as repo:
         yield repo
 
@@ -132,7 +145,7 @@ def get_state(project_id: str):
     if not _may_write():
         return {"writable": False}
     try:
-        return {"writable": True, **project_git.state(root)}
+        return {"writable": True, "replying": _replying(project_id), **project_git.state(root)}
     except project_git.GitRefused as exc:
         return {"writable": False, "code": exc.code, "message": exc.detail}
 
@@ -145,7 +158,7 @@ def commit(project_id: str, body: CommitRequest):
 
 @router.put("/identity")
 def set_identity(project_id: str, body: IdentityRequest):
-    with _writing(project_id) as repo:
+    with _writing(project_id, files = False) as repo:
         project_git.set_identity(repo, body.name, body.email)
         return {"identity": True}
 
@@ -158,13 +171,13 @@ def undo_commit(project_id: str, body: HeadRequest):
 
 @router.post("/push")
 def push(project_id: str, body: PushRequest):
-    with _writing(project_id) as repo:
+    with _writing(project_id, files = False) as repo:
         return project_git.push(repo, body.branch, body.head, body.url)
 
 
 @router.post("/fetch")
 def fetch(project_id: str):
-    with _writing(project_id) as repo:
+    with _writing(project_id, files = False) as repo:
         return project_git.fetch(repo)
 
 
@@ -196,7 +209,8 @@ def restore(project_id: str, body: RestoreRequest):
 def list_branches(project_id: str, q: str = Query("", max_length = 200)):
     _owner_only()
     with _refusals():
-        return project_git.branches(_root(project_id), q)
+        found = project_git.branches(_root(project_id), q)
+        return {**found, "replying": _replying(project_id)}
 
 
 @router.post("/switch")
@@ -243,7 +257,7 @@ def draft(project_id: str, body: DraftRequest):
 def open_worktree(project_id: str, body: WorktreeRequest):
     from routes.chat_history import _checked_project_folder, _project_out
     from storage import studio_db
-    with _writing(project_id) as repo:
+    with _writing(project_id, files = False) as repo:
         source = studio_db.get_chat_project(project_id)
         made = project_git.add_worktree(repo, body.branch)
         path = made["path"]

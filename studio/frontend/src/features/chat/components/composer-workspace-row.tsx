@@ -33,8 +33,6 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-} from "../api/chat-api";
 import { useChatProjectScope } from "../chat-project-scope";
 import { useChatProjects } from "../hooks/use-chat-projects";
 import { useStudioDevice } from "../hooks/use-studio-device";

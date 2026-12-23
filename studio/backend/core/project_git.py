@@ -315,6 +315,13 @@ def _redact(text: str) -> str:
 
 
 _REFUSALS = (
+    ("taken", r"cannot lock ref '[^']*': '[^']*' exists; cannot create"),
+    (
+        "unreadable",
+        r"open\(\".*\"\): Permission denied|[Uu]nable to (?:create|open|unlink|write)\b.*Permission denied"
+        r"|insufficient permission for adding",
+    ),
+    ("remote_rules", r"\[remote rejected\]"),
     ("busy", r"index\.lock|Unable to create '.*\.lock'|cannot lock ref|could not lock config"),
     (
         "identity",
@@ -345,8 +352,15 @@ _REFUSALS = (
 def _refusal(text: str) -> GitRefused:
     for code, pattern in _REFUSALS:
         if re.search(pattern, text):
-            paths = [line.strip() for line in text.splitlines() if line.startswith("\t")]
-            return GitRefused(code, text[-2000:], paths if code == "overwrite" else ())
+            paths = []
+            if code == "overwrite":
+                paths = [line.strip() for line in text.splitlines() if line.startswith("\t")]
+            elif code == "unreadable":
+                paths = re.findall(r'open\("(.*?)"\)', text)
+            elif code == "remote_rules":
+                said = re.findall(r"^remote:[ \t]*(\S.*?)\s*$", text, re.MULTILINE)
+                text = "\n".join(said[:4]) or text[text.index("[remote rejected]") :]
+            return GitRefused(code, text[-2000:], paths)
     return GitRefused("failed", text[-2000:])
 
 
@@ -691,6 +705,13 @@ def set_identity(repo: Repo, name: str, email: str) -> None:
     _run(repo, "config", "--local", "user.email", email)
 
 
+def _rewritten(repo: Repo, ref: str) -> bool:
+    """HEAD has commits the remote had and dropped, so a merge would bring them back."""
+    last = _run(repo, "merge-base", "--fork-point", ref, "HEAD", check = False).text
+    kept = _run(repo, "merge-base", "--is-ancestor", last, ref, check = False) if last else None
+    return kept is not None and kept.code == 1
+
+
 def state(root: str) -> dict:
     repo = open_repo(root)
     status = _status(repo)
@@ -727,6 +748,7 @@ def state(root: str) -> dict:
         "behind": behind,
         "incoming": incoming,
         "canUpdate": _version(repo.git) >= MERGE_VERSION,
+        "rewritten": bool(ahead and incoming) and _rewritten(repo, since),
         "mainBranch": bool(branch) and branch in {default, "main", "master"},
         "operation": operation(repo),
         "conflicts": sum(kind == "conflicted" for kind in status.files.values()),
@@ -848,9 +870,14 @@ def _fetch(
     remote: str,
     branch: str = "",
 ) -> None:
-    _run(repo, "fetch", "-q", remote, timeout = NETWORK_SECONDS, network = True)
     asked = _run(repo, "config", "--get-all", f"remote.{remote}.fetch", check = False).text
-    sources = {line.lstrip("+").partition(":")[0] for line in asked.splitlines()}
+    specs = [line.lstrip("+").partition(":")[::2] for line in asked.splitlines()]
+    # A branch deleted there can block a new one's name. Never prunes what is not a remote's copy.
+    prune = ["--prune", "--no-prune-tags"]
+    if not all(target.startswith(f"refs/remotes/{remote}/") for _, target in specs):
+        prune = []
+    _run(repo, "fetch", "-q", *prune, remote, timeout = NETWORK_SECONDS, network = True)
+    sources = {source for source, _ in specs}
     if not branch or sources & {"refs/heads/*", f"refs/heads/{branch}"}:
         return
     spec = f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}"
@@ -949,6 +976,8 @@ def update(repo: Repo, branch: str, head: str) -> dict:
     theirs = _run(repo, "rev-parse", ref).text
     brought = _count(repo, theirs, "--not", head)
     if brought and _count(repo, head, "--not", theirs):
+        if _rewritten(repo, ref):
+            raise GitRefused("rewritten")
         note = f"Merge remote-tracking branch '{remote}/{branch}' into {branch}"
         _move_to(repo, _merged(repo, head, theirs, note))
     elif brought:
@@ -1171,6 +1200,21 @@ def _as_saved(repo: Repo, path: str, meta: list[str]) -> bool:
     return found == (None if meta[4] == "D" else (meta[1], meta[3]))
 
 
+def _blobs(repo: Repo, names: Iterable[str]) -> dict:
+    wanted = list(dict.fromkeys(names))
+    out = _run(repo, "cat-file", "--batch", data = "\n".join([*wanted, ""]).encode()).out
+    found, at = {}, 0
+    for name in wanted:
+        end = out.index(b"\n", at)
+        size = out[at:end].split()[-1]
+        if not size.isdigit():
+            raise GitRefused("changed")
+        at = end + 1 + int(size)
+        found[name] = out[end + 1 : at]
+        at += 1
+    return found
+
+
 def restore(repo: Repo, saved: str) -> dict:
     if (
         not _SHA.match(saved)
@@ -1197,11 +1241,12 @@ def restore(repo: Repo, saved: str) -> dict:
             since.append(path)
     if since:
         raise GitRefused("changed", paths = since)
+    blobs = _blobs(repo, (meta[3] for meta in changed.values() if meta[4] != "D"))
     _delete_files(repo, [path for path, meta in changed.items() if meta[4] == "D"])
     for path, (_, mode, _, blob, letter) in changed.items():
         if letter == "D":
             continue
-        data = _run(repo, "cat-file", "blob", blob).out
+        data = blobs[blob]
         target = _real_file(repo, path, create = True)
         if letter != "A":
             os.unlink(target)

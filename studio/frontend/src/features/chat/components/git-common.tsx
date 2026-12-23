@@ -33,6 +33,8 @@ export function openChanges(scope: "uncommitted" | "history"): void {
   useBrowserStore.getState().openSurface({ surface: "edits" });
 }
 
+const REPLY_POLL_MS = 5000;
+
 type GitRead = Awaited<ReturnType<typeof getGitState>>;
 const NOTHING: GitRead = { state: null, refused: null };
 
@@ -51,7 +53,20 @@ export function useGitState(
     );
     return () => controller.abort();
   }, [projectId, refresh]);
-  return read && read.of === projectId ? read : NOTHING;
+  const found = read && read.of === projectId ? read : NOTHING;
+  const waiting = useReplyElsewhere(found.state?.replying);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(rereadProject, REPLY_POLL_MS);
+    return () => clearInterval(timer);
+  }, [waiting]);
+  return found;
+}
+
+/** This chat's own reply is known here, without asking the server. */
+export function useReplyElsewhere(replying: string[] | undefined): boolean {
+  const active = useChatRuntimeStore((state) => state.activeThreadId);
+  return Boolean(replying?.some((id) => id !== active));
 }
 
 export function useReplyRunning(): boolean {

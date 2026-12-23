@@ -8870,6 +8870,7 @@ export const en = {
       pulled: "New commits pulled: {count}",
       upToDate: "Already up to date",
       diverged: "Both sides have new commits. Merge them in a terminal.",
+      rewritten: "The remote dropped some of these commits. Merging would bring them back, so sort this out in a terminal.",
       update: "Update branch",
       updateTitle: "Update {branch}?",
       updateBody:
@@ -8928,6 +8929,9 @@ export const en = {
         noRemote: "This branch has no remote yet",
         shared: "Only a commit that isn't pushed can be undone",
         rejected: "The remote has commits you don't have. Bring them in first.",
+        taken: "Another branch's name is in the way. Pick a different name.",
+        unreadable: "Git isn't allowed to read or write a file here. Check its permissions.",
+        remoteRules: "The remote's rules refused this push. If the branch is protected, push a new branch instead.",
         loose: "The latest commits here aren't on any branch. Create one first, so they aren't lost.",
         mergeConflicts:
           "Both sides changed the same lines, so nothing was merged. Merge them in a terminal.",

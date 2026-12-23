@@ -363,13 +363,13 @@ function SyncButton({
       </Button>
     );
   if (!step || !branch || !head) return null;
-  if (step === "diverged")
+  if (step === "diverged" || step === "rewritten")
     return (
       <span
-        title={t("chatExtras.git.diverged")}
+        title={t(`chatExtras.git.${step}`)}
         className="min-w-0 truncate pe-1 text-xs text-amber-700 dark:text-amber-400"
       >
-        {t("chatExtras.git.diverged")}
+        {t(`chatExtras.git.${step}`)}
       </span>
     );
   const push = () =>

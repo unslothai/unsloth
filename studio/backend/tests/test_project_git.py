@@ -6,6 +6,7 @@ import os
 import platform
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from fastapi import HTTPException
 from core import project_git
 from core.project_git import GitRefused, ProjectPathError, open_repo, writing
 from routes import project_git as routes
+from state import active_generations
 from storage import studio_db
 from .test_project_files import env, projects_home, repo_parent  # noqa: F401
 from utils.account_context import OWNER, AccountContext, as_api_caller, run_as
@@ -452,6 +454,70 @@ def test_update_joins_the_branchs_own_copy_and_not_the_branch_it_follows(repo, c
     assert repo.head == clone.head and repo.read("a.txt") == ["one"]
 
 
+@needs_merge_tree
+def test_update_does_not_bring_back_what_the_remote_dropped(repo, clone):
+    repo.publish("Leak", key_txt = "secret\n")
+    clone.save("Without it")
+    clone.git("push", "-qf")
+    for message in (None, "Mine"):
+        if message:
+            repo.save(message)
+        repo.fetch()
+        assert repo.state["rewritten"] is True
+        refused("rewritten", repo.update, "main", repo.head)
+    repo.git("reset", "-q", "--hard", "origin/main")
+    repo.save("Mine again")
+    clone.publish("Theirs")
+    repo.fetch()
+    assert repo.state["rewritten"] is False and repo.update("main", repo.head) == {"commits": 1}
+
+
+def test_a_fetch_forgets_branches_the_remote_no_longer_has(repo, remote):
+    repo.git("push", "-q", "origin", "main:fix", "main:gone")
+    repo.git("branch", "mine")
+    remote.git("branch", "-D", "fix", "gone")
+    remote.git("branch", "fix/one", "main")
+    repo.fetch()
+    names = [entry["name"] for entry in project_git.branches(repo.path)["branches"]]
+    assert sorted(names) == ["main", "mine", "origin/fix/one"]
+    # A mirror's own branches are not copies of the remote's.
+    repo.git("config", "remote.origin.fetch", "+refs/heads/fix/*:refs/heads/fix/*")
+    repo.git("branch", "fix/local")
+    repo.fetch()
+    assert "fix/local" in repo.git("branch")
+
+
+def test_a_refusal_names_the_real_cause(repo):
+    repo.git("branch", "feature")
+    refused("taken", repo.switch, "feature/one", create = True)
+    for text, code, paths in (
+        ('error: open("a b.txt"): Permission denied', "unreadable", ["a b.txt"]),
+        ("fatal: Unable to create '/x/index.lock': Permission denied", "unreadable", []),
+        ("fatal: Unable to create '/x/index.lock': File exists.", "busy", []),
+        ("git@github.com: Permission denied (publickey).", "auth", []),
+    ):
+        found = project_git._refusal(text)
+        assert (found.code, found.paths) == (code, paths)
+    rules = (
+        "remote: GH013: No.   \nremote: \nremote: - Use a pull request.\n ! [remote rejected] main"
+    )
+    found = project_git._refusal(rules)
+    assert (found.code, found.detail) == ("remote_rules", "GH013: No.\n- Use a pull request.")
+    assert project_git._refusal(" ! [remote rejected] a (no)").detail == "[remote rejected] a (no)"
+
+
+def test_an_undo_reads_every_file_at_once(repo, monkeypatch):
+    files = {"a.txt": "same", "b.txt": "same", "empty.txt": ""}
+    repo.write(files)
+    saved = repo.discard()["saved"]
+    calls, run = [], project_git._run
+    monkeypatch.setattr(
+        project_git, "_run", lambda r, *a, **k: calls.append(a[0]) or run(r, *a, **k)
+    )
+    repo.restore(saved)
+    assert repo.read(*files) == [*files.values()] and calls.count("cat-file") == 1
+
+
 def test_discard_puts_files_back_and_can_be_undone(repo):
     repo.write({"a.txt": "staged\n", "gone.txt": "only staged\n"})
     repo.git("add", "a.txt", "gone.txt")
@@ -702,6 +768,15 @@ def test_only_the_owner_in_the_app_writes(env, project, monkeypatch):  # noqa: F
         routes.commit("p1", body)
     assert (caught.value.status_code, caught.value.detail["code"]) == (409, "tools_busy")
     env.tools._workdir_calls.clear()
+    thread = {"id": "t1", "projectId": "p1", "modelType": "base", "createdAt": 1}
+    studio_db.upsert_chat_thread(thread)
+    with active_generations.ActiveGeneration(threading.Event(), thread_id = "t1"):
+        assert routes.get_state("p1")["replying"] == ["t1"]
+        with pytest.raises(HTTPException) as caught:
+            routes.commit("p1", body)
+        assert caught.value.detail["code"] == "replying"
+        routes.set_identity("p1", routes.IdentityRequest(name = "Ada", email = "a@b.c"))
+    assert routes.get_state("p1")["replying"] == []
     assert routes.commit("p1", body)["files"] == 1
 
 

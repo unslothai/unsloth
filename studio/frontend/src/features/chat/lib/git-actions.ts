@@ -7,13 +7,22 @@ import type { GitState } from "../api/project-git-api";
 
 type Translate = ReturnType<typeof useT>;
 
-export type SyncStep = "push" | "publish" | "pull" | "update" | "diverged";
+export type SyncStep =
+  | "push"
+  | "publish"
+  | "pull"
+  | "update"
+  | "diverged"
+  | "rewritten";
 
 export function syncStep(state: GitState): SyncStep | null {
   const { branch, head, remote, operation, published, ahead, behind } = state;
   if (!branch || !head || !remote || operation) return null;
   const follows = state.upstream === `${remote}/${branch}`;
-  if (ahead && state.incoming) return state.canUpdate ? "update" : "diverged";
+  if (ahead && state.incoming) {
+    if (state.rewritten) return "rewritten";
+    return state.canUpdate ? "update" : "diverged";
+  }
   if (behind && (follows || !ahead)) return "pull";
   if (!published) return "publish";
   return ahead ? "push" : null;
@@ -96,9 +105,14 @@ const ERRORS: Record<string, TranslationKey> = {
   nothing: "chatExtras.edits.noChanges",
   overwrite: "chatExtras.git.errors.overwrite",
   rejected: "chatExtras.git.errors.rejected",
+  remote_rules: "chatExtras.git.errors.remoteRules",
+  replying: "chatExtras.git.waitForReply",
+  rewritten: "chatExtras.git.rewritten",
   shared: "chatExtras.git.errors.shared",
+  taken: "chatExtras.git.errors.taken",
   tools_busy: "chatExtras.git.errors.toolsBusy",
   too_large: "chatExtras.git.errors.tooLarge",
+  unreadable: "chatExtras.git.errors.unreadable",
   worktree_dirty: "chatExtras.git.errors.worktreeDirty",
 };
 
@@ -128,7 +142,7 @@ export function gitErrorText(
   const files = paths.slice(0, 3).join(", ") + (paths.length > 3 ? "…" : "");
   return {
     title: t(key, { name: message ?? "" }),
-    description: files || undefined,
+    description: (code === "remote_rules" ? message : files) || undefined,
   };
 }
 

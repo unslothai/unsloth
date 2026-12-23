@@ -16,7 +16,11 @@ export type GitState = {
   /** Commits only the pushed copy of this branch has. */
   incoming: number;
   canUpdate: boolean;
+  /** The remote dropped commits this branch still has. */
+  rewritten: boolean;
   mainBranch: boolean;
+  /** The project's chats with a reply under way. */
+  replying: string[];
   operation: string | null;
   conflicts: number;
   changed: number;
@@ -164,11 +168,11 @@ export const gitBranches = (
   query: string,
   signal?: AbortSignal,
 ) =>
-  request<{ branches: GitBranch[]; truncated: boolean }>(
-    projectId,
-    `/branches?${new URLSearchParams({ q: query })}`,
-    { signal },
-  );
+  request<{
+    branches: GitBranch[];
+    truncated: boolean;
+    replying: string[];
+  }>(projectId, `/branches?${new URLSearchParams({ q: query })}`, { signal });
 
 export const gitSwitch = (
   projectId: string,

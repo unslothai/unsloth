@@ -83,6 +83,7 @@ import {
   useAskedChanges,
   useGitAction,
   useGitState,
+  useReplyElsewhere,
   useReplyRunning,
 } from "./git-common";
 import { type CommitChoice, GitDock } from "./git-dock";
@@ -689,7 +690,6 @@ export function EditsPanel() {
   const [ticked, setTicked] = useState<Record<string, boolean>>({});
   const [question, setQuestion] = useState<GitQuestion | null>(null);
   const { busy, act } = useGitAction();
-  const running = useReplyRunning();
   const listRef = useRef<HTMLUListElement>(null);
 
   const asked = useAskedChanges((state) => state.scope);
@@ -704,6 +704,8 @@ export function EditsPanel() {
   const folder = useFolderChanges(projectId, wanted, refresh);
   const changes = folder?.data;
   const { state: git, refused } = useGitState(projectId, refresh);
+  const elsewhere = useReplyElsewhere(git?.replying);
+  const running = useReplyRunning() || elsewhere;
 
   const latest = edits[0]?.edits.at(-1)?.messageId;
   const several = edits.some((file) =>

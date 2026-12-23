@@ -23,6 +23,7 @@ test("the branch offers the one step its remote needs", () =>
     [{ behind: 1 }, "pull"],
     [{ ahead: 1, behind: 1, incoming: 1 }, "update"],
     [{ ahead: 1, behind: 1, incoming: 1, canUpdate: false }, "diverged"],
+    [{ ahead: 1, behind: 1, incoming: 1, rewritten: true }, "rewritten"],
     [{ published: false, upstream: null, ahead: 1 }, "publish"],
     [{ published: false, upstream: "origin/main", ahead: 1, behind: 3 }, "publish"],
     [{ remote: null, ahead: 1 }, null],
@@ -68,6 +69,10 @@ test("a refusal is explained, and an unknown one keeps Git's own words", () => {
   assert.deepEqual(gitErrorText({ code: "overwrite", message: "x", paths: ["a", "b", "c", "d"] }, t), {
     title: "errors.overwrite|x",
     description: "a, b, c…",
+  });
+  assert.deepEqual(gitErrorText({ code: "remote_rules", message: "GH013" }, t), {
+    title: "errors.remoteRules|GH013",
+    description: "GH013",
   });
   assert.deepEqual(gitErrorText({ code: "exists", message: "fatal" }, t), { title: "errors.failed", description: "fatal" });
 });

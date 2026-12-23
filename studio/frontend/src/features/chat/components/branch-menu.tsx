@@ -24,7 +24,7 @@ import {
 import { refreshChatProjects } from "../hooks/use-chat-projects";
 import { gitErrorText } from "../lib/git-actions";
 import { useStartInProject } from "./folder-chooser";
-import { useGitAction, useReplyRunning } from "./git-common";
+import { useGitAction, useReplyElsewhere, useReplyRunning } from "./git-common";
 import {
   MenuSearch,
   Note,
@@ -43,6 +43,7 @@ const TYPING_MS = 150;
 function useBranches(projectId: string, query: string) {
   const [read, setRead] = useState<{
     branches: GitBranch[];
+    replying?: string[];
     error?: unknown;
   } | null>(null);
   useEffect(() => {
@@ -50,7 +51,7 @@ function useBranches(projectId: string, query: string) {
     const timer = setTimeout(
       () =>
         gitBranches(projectId, query, controller.signal).then(
-          ({ branches }) => setRead({ branches }),
+          ({ branches, replying }) => setRead({ branches, replying }),
           (error) => {
             if (!controller.signal.aborted) setRead({ branches: [], error });
           },
@@ -77,7 +78,8 @@ function Branches({
   const [typed, setTyped] = useState("");
   const query = typed.trim();
   const read = useBranches(projectId, query);
-  const running = useReplyRunning();
+  const elsewhere = useReplyElsewhere(read?.replying);
+  const running = useReplyRunning() || elsewhere;
   const name = query.replace(/\s+/g, "-");
   const branches = read?.branches ?? [];
   const isNew =
