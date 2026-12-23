@@ -3522,19 +3522,29 @@ export function useChatModelRuntime() {
         // An engine that downloads the model itself (Strata) reports it in the load progress, not the Hub cache.
         const engineLoad = requestedEngine !== "auto";
         const engineDlSamples: TransferSample[] = [];
+        let shownDownloadFile: string | null = null;
         const showEngineDownload = (
           prog: Awaited<ReturnType<typeof getLoadProgress>>,
         ): boolean => {
-          if (prog.phase !== "downloading" || prog.bytes_total <= 0) return false;
+          if (prog.phase !== "downloading") return false;
+          const file = prog.file || null;
+          if (prog.bytes_total <= 0 && !file) return false;
           hasShownProgress = true;
-          const pct = Math.min(99, Math.round(prog.fraction * 100));
-          const label = composeProgressLabel(
-            prog.bytes_loaded / 1e9,
-            prog.bytes_total / 1e9,
-            prog.bytes_loaded,
-            prog.bytes_total,
-            engineDlSamples,
-          );
+          if (file !== shownDownloadFile) {
+            shownDownloadFile = file;
+            engineDlSamples.length = 0;
+          }
+          const sized = prog.bytes_total > 0;
+          const pct = sized ? Math.min(99, Math.round(prog.fraction * 100)) : null;
+          const label = sized
+            ? composeProgressLabel(
+                prog.bytes_loaded / 1e9,
+                prog.bytes_total / 1e9,
+                prog.bytes_loaded,
+                prog.bytes_total,
+                engineDlSamples,
+              )
+            : `Downloading ${file}`;
           if (loadToastDismissedRef.current) {
             setLoadProgress({ percent: pct, label, phase: "downloading" });
             return true;
@@ -3543,8 +3553,15 @@ export function useChatModelRuntime() {
             id: toastId,
             ...modelLoadToastOptions(
               renderLoadDescription(
-                "Downloading model…",
-                "The inference engine downloads its own copy of the model on the first load.",
+                // The bar hides the description, so the title says what is fetched.
+                !file
+                  ? "Downloading model…"
+                  : /mmproj/i.test(file)
+                    ? "Downloading projector…"
+                    : "Downloading drafter…",
+                file
+                  ? `This load also needs ${file}.`
+                  : "The inference engine downloads its own copy of the model on the first load.",
                 pct,
                 label,
               ),
@@ -3568,6 +3585,14 @@ export function useChatModelRuntime() {
           }
         };
 
+        const showStarting = (label: string) => {
+          if (loadToastDismissedRef.current) {
+            setLoadProgress({ percent: null, label, phase: "starting" });
+          } else {
+            toast(null, { id: toastId, ...modelLoadToastOptions(renderLoadDescription("Starting model…", label)) });
+          }
+        };
+
         let shownPrelaunchWarning: string | null = null;
         const pollLoad = async () => {
           if (abortCtrl.signal.aborted || !loadingModelRef.current) {
@@ -3577,16 +3602,19 @@ export function useChatModelRuntime() {
           try {
             const prog = await getLoadProgress();
             if (abortCtrl.signal.aborted || !loadingModelRef.current) return;
+            // Planning the launch reports nothing, so the download bar would stay up.
+            if (shownDownloadFile && prog?.phase !== "downloading") {
+              shownDownloadFile = null;
+              showStarting("Download complete. Loading the model into memory.");
+            }
             if (prog?.warning && prog.warning !== shownPrelaunchWarning) {
               // Shown during the load; the load response replaces or dismisses it (same toast id).
               shownPrelaunchWarning = prog.warning;
               showLoadWarning(prog.warning, "Loading with a warning");
             }
             if (!prog || prog.phase == null) return;
-            if (prog.phase === "ready") {
-              if (progressInterval) clearInterval(progressInterval);
-              return;
-            }
+            // On a reload this can be the previous model: keep polling.
+            if (prog.phase === "ready") return;
             if (showEngineDownload(prog)) return;
             if ((managedLoad || engineSwitched || engineLoad) && prog.bytes_total <= 0) {
               const label = prog.phase === "warming_up"
@@ -3603,12 +3631,7 @@ export function useChatModelRuntime() {
             }
             if (prog.phase === "fit") {
               mmapSamples.length = 0;
-              const label = "Finding a GPU layer split that fits in memory.";
-              if (loadToastDismissedRef.current) {
-                setLoadProgress({ percent: null, label, phase: "starting" });
-              } else {
-                toast(null, { id: toastId, ...modelLoadToastOptions(renderLoadDescription("Starting model…", label)) });
-              }
+              showStarting("Finding a GPU layer split that fits in memory.");
               return;
             }
             if (prog.bytes_total <= 0) return;

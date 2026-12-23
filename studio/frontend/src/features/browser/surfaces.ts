@@ -13,6 +13,7 @@ export type SurfaceTarget =
   | { surface: "side" }
   | { surface: "activity" }
   | { surface: "edits" }
+  | { surface: "monitor" }
   | { surface: "research"; runId: string };
 
 export type SurfaceId = SurfaceTarget["surface"];
@@ -57,7 +58,7 @@ export type SurfaceView = {
   shortcut?: ShortcutId;
 };
 
-export const SURFACE_ORDER: readonly SurfaceId[] = ["activity", "files", "edits", "side"];
+export const SURFACE_ORDER: readonly SurfaceId[] = ["activity", "files", "edits", "side", "monitor"];
 
 export const useSurfaceViews = create<{
   views: Partial<Record<SurfaceId, SurfaceView>>;

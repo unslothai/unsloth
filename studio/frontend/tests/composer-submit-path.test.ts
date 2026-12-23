@@ -83,6 +83,7 @@ function createCallback(
 test("the shipped main composer key handler protects IME and mention selection", () => {
   let submits = 0;
   let prevented = 0;
+  const others: string[] = [];
   const composingRef = { current: false };
   const imeSessionOpenRef = { current: false };
   const skipEnterRef = { current: false };
@@ -104,6 +105,7 @@ test("the shipped main composer key handler protects IME and mention selection",
     onSubmitKey: () => {
       submits += 1;
     },
+    onOtherKey: ({ key }: { key: string }) => others.push(key),
   };
   const onKey = createCallback(keyCallback, deps) as unknown as (
     event: Record<string, unknown>,
@@ -133,10 +135,19 @@ test("the shipped main composer key handler protects IME and mention selection",
   onKey(event);
   assert.equal(submits, 1);
   assert.ok(prevented > 0);
+  others.length = 0;
+  imeSessionOpenRef.current = true;
+  onKey({ ...event, key: "ArrowUp", keyCode: 229, metaKey: false, nativeEvent: { isComposing: true } });
+  assert.deepEqual(others, []);
+  imeSessionOpenRef.current = false;
+  composingRef.current = false;
+  onKey({ ...event, key: "ArrowUp", keyCode: 38, metaKey: false });
+  assert.deepEqual(others, ["ArrowUp"]);
 });
 
 test("idle IME Enter sends, the WebKit candidate-confirming Enter does not (#12137)", () => {
   let submits = 0;
+  const others: string[] = [];
   const composingRef = { current: false };
   const imeSessionOpenRef = { current: false };
   const compositionEndedAtRef = { current: Number.NEGATIVE_INFINITY };
@@ -158,6 +169,7 @@ test("idle IME Enter sends, the WebKit candidate-confirming Enter does not (#121
     onSubmitKey: () => {
       submits += 1;
     },
+    onOtherKey: ({ key }: { key: string }) => others.push(key),
   };
   const onKey = createCallback(keyCallback, deps) as unknown as (
     event: Record<string, unknown>,
@@ -423,7 +435,7 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       aui: {
         threads: () => ({ __internal_getAssistantRuntime: () => undefined }),
         composer: () => ({
-          getState: () => ({ text: "Draft" }),
+          getState: () => ({ text: "Draft", attachments: [] }),
           send: () => calls.push("send"),
         }),
       },
@@ -449,6 +461,10 @@ test("main cancels an audio upload only after a normal send reservation succeeds
       releasePreStreamRunReservation: () => true,
       notifyPromptQueueRunFailed: () => undefined,
       referenceThreadId: "chat",
+      composerIdentity: "chat",
+      draftKeyRef: { current: "draft" },
+      draftScopeRef: { current: "draft:chat" },
+      INCOGNITO_DRAFT_SCOPE: "temporary",
     };
     const send = createCallback(reservedSendCallback, deps);
     send();
@@ -462,6 +478,59 @@ test("main cancels an audio upload only after a normal send reservation succeeds
     "send",
     "arm",
   ]);
+});
+
+test("a message whose file fails while sending comes back, above what was typed since", () => {
+  const file = new File(["x"], "report.pdf");
+  const run = (openChat: string, typedSince: string, scope = "draft:chat") => {
+    let failed = () => {};
+    let draft: { text: string; attachments: object[] } = { text: "Sent", attachments: [{ id: "a", file }] };
+    const added: File[] = [];
+    const stored: unknown[][] = [];
+    const nothing = () => undefined;
+    createCallback(reservedSendCallback, {
+      aui: {
+        threads: () => ({}),
+        composer: () => ({
+          getState: () => draft,
+          setText: (text: string) => (draft = { ...draft, text }),
+          addAttachment: async (next: File) => added.push(next),
+          send: () => (draft = { text: "", attachments: [] }),
+        }),
+      },
+      reservePreStreamRun: (_ids: string[], options: { failed: () => void }) => {
+        failed = options.failed;
+        return Symbol("reservation");
+      },
+      formRef: { current: null },
+      submittedChoice: { current: null },
+      preStreamThreadIds: ["chat"],
+      parseExternalModelId: () => null,
+      useChatRuntimeStore: { getState: () => ({ params: {} }) },
+      preStreamRunReservationRef: { current: null },
+      cancelAudioUpload: nothing,
+      claimThreadCreation: nothing,
+      projectScope: null,
+      armJustSent: nothing,
+      justSentRef: { current: {} },
+      composerIdentity: "chat",
+      stillOnScreen: (identity: string) => identity === openChat,
+      draftKeyRef: { current: "draft" },
+      draftScopeRef: { current: scope },
+      INCOGNITO_DRAFT_SCOPE: "temporary",
+      pastedTextOf: () => undefined,
+      draftFiles: () => ({ then: (done: (kept: File[]) => void) => done([]) }),
+      keepDraftFiles: (...entry: unknown[]) => stored.push(entry),
+      latestDraft: () => typedSince,
+      writeComposerDraft: (...entry: string[]) => stored.push(entry),
+    })();
+    draft = { ...draft, text: typedSince };
+    failed();
+    return [draft.text, added, stored];
+  };
+  assert.deepEqual(run("chat", "More"), ["Sent\n\nMore", [file], []]);
+  assert.deepEqual(run("other", "More"), ["More", [], [["draft", "Sent\n\nMore"], ["draft", [file]]]]);
+  assert.deepEqual(run("other", "More", "temporary"), ["More", [], []]);
 });
 
 test("the composer's right controls keep their element across keystrokes", () => {

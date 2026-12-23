@@ -123,9 +123,10 @@ def _save(
 
         config = transformers.AutoConfig.from_pretrained(VLM)
         torch.manual_seed(0)
+        # transformers 4 keeps the text config's own dtype (bfloat16 here): one dtype in the checkpoint.
         model = transformers.AutoModelForImageTextToText.from_config(
             config, torch_dtype = torch.float32
-        )
+        ).float()
     else:
         repo, base = ARCHS[arch]
         model = build(repo, {**base, **(overrides or {})}, lora = False)
@@ -159,6 +160,11 @@ def _prefix_checkpoint_keys(directory):
         data["weight_map"] = {rename(k): v for k, v in data["weight_map"].items()}
         with open(index, "w", encoding = "utf-8") as f:
             json.dump(data, f)
+
+
+def _transformers_5():
+    import transformers
+    return int(transformers.__version__.split(".")[0]) >= 5
 
 
 def _raised(fn):
@@ -311,7 +317,8 @@ def _case(
             for n, p in model.named_parameters()
             if n.rsplit(".", 2)[-2] == "experts" and p.ndim == 3
         ]
-        assert stacks
+        # transformers 4 stacks only the gpt-oss experts; the others are per-expert linears, sliced as such.
+        assert stacks or not (_transformers_5() or arch == "gpt_oss")
         for name, param in stacks:
             info = getattr(param, loading._PRELOAD)
             assert info["shape"][0] == experts, (name, info)
@@ -602,6 +609,13 @@ def _spawn(
 )
 def test_sharded_loading_matches_full_load_shard_model(arch, overrides, mode, fit):
     ignore, remap = None, fit == "remap"
+    if not _transformers_5():
+        if mode == "expert_lora" and arch in MOE:
+            pytest.skip("transformers 4 has no stacked expert parameters")
+        if remap:
+            pytest.skip(
+                "text-only loads pass no key_mapping on transformers 4, whose own full load refuses it"
+            )
     if fit == "ignore":
         fit, ignore = False, IGNORED[mode == "lora"]
     if remap:

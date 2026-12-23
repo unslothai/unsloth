@@ -26,7 +26,7 @@ async function extract(file: File): Promise<string> {
       throw new Error("The account changed while reading the file.");
     }
   };
-  let result: { text: string; truncated: boolean; warning?: string };
+  let result: Awaited<ReturnType<typeof extractDocumentText>>;
   try {
     result = await extractDocumentText(file, sameAccount);
     sameAccount();
@@ -40,9 +40,14 @@ async function extract(file: File): Promise<string> {
     throw new NoDocumentTextError(`${file.name} has no text to read.`);
   }
   if (result.warning) toast.warning(result.warning);
-  return result.truncated
-    ? `${result.text}\n\n[Truncated: the text stops after ${MAX_TEXT_ATTACHMENT_BYTES.toLocaleString("en-US")} bytes.]`
-    : result.text;
+  const notes = [result.text];
+  if (result.unread_pages?.length) {
+    notes.push(`[Scanned pages that could not be read, so their text is missing here: ${result.unread_pages.join(", ")}.]`);
+  }
+  if (result.truncated) {
+    notes.push(`[Truncated: the text stops after ${MAX_TEXT_ATTACHMENT_BYTES.toLocaleString("en-US")} bytes.]`);
+  }
+  return notes.join("\n\n");
 }
 
 export function extractServerDocumentText(file: File): Promise<string> {
