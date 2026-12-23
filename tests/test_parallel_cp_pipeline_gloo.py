@@ -90,6 +90,7 @@ def test_cpu_pipeline_eval_matches_one_process(monkeypatch, arch, aux):
         eval_only = True,
         router_aux = aux,
         aux_coef = 0.5 if aux else None,
+        fp32 = True,  # bf16 autocast rounds the two router aux losses apart (6e-5 on CPUs with native bf16)
     )
     (ref,) = _spawn("train", 1, **kw)
     assert "error" not in ref, ref
@@ -103,6 +104,7 @@ def test_cpu_pipeline_eval_matches_one_process(monkeypatch, arch, aux):
     assert sorted(res.get("stage", -1) for res in results) == [0, 1], results
     for res in [ref, *results]:
         assert "error" not in res, res
+        assert res["mixed_precision"] == "no"
         assert res["cpu_compute_loss"]
         assert res["cpu_chunked_ce"]
         assert res["rows_read"] == ref["rows_read"]

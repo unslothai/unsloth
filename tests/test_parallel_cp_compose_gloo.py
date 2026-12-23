@@ -736,6 +736,8 @@ def _case_train(
         disable_tqdm = True,
         dataset_kwargs = {"skip_prepare_dataset": True},
         gradient_checkpointing = False,
+        # Not only below: the config fixes accelerate's precision when it is created.
+        **({"bf16": False} if fp32 else {}),
     )
     if eval_only:
         args.loss_type = "nll"
@@ -835,6 +837,7 @@ def _case_train(
         manager = getattr(trainer, "_context_parallel_manager", None)
         return {
             "eval_loss": metrics["eval_loss"],
+            "mixed_precision": trainer.accelerator.mixed_precision,
             "cp_aux_calls": len(eval_aux_calls),
             "router_aux_scale": getattr(manager, "router_aux_scale", None),
             "rows_read": rows_read,
