@@ -2843,7 +2843,7 @@ def _hub_text_norm(repo):
 
 @functools.lru_cache(maxsize = 32)
 def _quantized_from(name, original):
-    """Whether bnb repo `name` came from today's `original`: a same-named repo can hold newer weights, so compare the text norm (quantization leaves it alone)."""
+    """Whether bnb repo `name` came from today's `original`: a same-named repo can hold newer weights (unsloth/Cosmos-Reason1-7B does), so compare the text norm (quantization leaves it alone)."""
     from huggingface_hub import hf_hub_download
 
     configs = []
