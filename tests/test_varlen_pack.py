@@ -321,6 +321,21 @@ def test_backbone_that_ignores_packing_is_turned_off(monkeypatch):
     torch.testing.assert_close(got[keep], want[keep], rtol = 0, atol = 0)
 
 
+def test_first_call_check_ignores_dropout(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "1")
+    lm = _CausalLM().train()
+    lm.model.drop = torch.nn.Dropout(0.5)
+    lm.model.register_forward_hook(lambda m, args, out: (m.drop(out[0]),))
+    backbone, _ = _hook(lm)
+    ids, am = _batch([9, 4, 12, 6], 12)
+    with torch.no_grad():
+        got = backbone(input_ids = ids, attention_mask = am)[0]
+    assert backbone.calls == ["packed", "padded", "packed"]
+    assert getattr(backbone, vp._VERIFIED, False) and not getattr(backbone, vp._UNSAFE, False)
+    assert vp.LAST_VERIFY["max_rel"] < 1e-10
+    assert backbone.drop.training and (got == 0).any()
+
+
 def test_hooks_train_grads_match_padded(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE_VERIFY", "0")
     lm = _CausalLM().train()
@@ -388,6 +403,9 @@ def test_varlen_model_eligible_needs_cuda_and_the_switch(monkeypatch):
     assert not vp.varlen_model_eligible(lm, lm.model, torch.device("cpu"))
     lm.config = types.SimpleNamespace(num_experts = 8)
     assert not vp.varlen_model_eligible(lm, lm.model, torch.device("cuda", 0))
+    gemma2 = _CausalLM()
+    gemma2.config = types.SimpleNamespace(attn_logit_softcapping = 50.0)
+    assert not vp.varlen_model_eligible(gemma2, gemma2.model, torch.device("cuda", 0))
     lm2 = _CausalLM()
     assert vp.varlen_model_eligible(lm2, lm2.model, torch.device("cuda", 0))
     monkeypatch.setenv("UNSLOTH_VARLEN_PACKING", "0")

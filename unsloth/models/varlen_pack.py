@@ -99,7 +99,7 @@ def build_varlen_layout(
     if max_row_length is not None and max(n_list) > max_row_length:
         return None
     real = sum(n_list)
-    flat = torch.nonzero_static(keep.reshape(-1), size = real).squeeze(1)
+    flat = keep.reshape(-1).nonzero().squeeze(1)
     flat_ids = input_ids.reshape(-1).index_select(0, flat).unsqueeze(0)
     position_ids = (keep.cumsum(dim = 1) - 1).reshape(-1).index_select(0, flat).unsqueeze(0)
     lengths = n.to(torch.int32)
@@ -146,8 +146,8 @@ def _fast_backbone(backbone) -> bool:
 
 
 def varlen_model_eligible(causal_lm, backbone, device) -> bool:
-    """Text-only Unsloth fast decoders on CUDA; cached per model. Distributed and length-dependent RoPE
-    checks stay with the caller (they can change after load)."""
+    """Text-only Unsloth fast decoders on CUDA; cached per model. The distributed check stays with
+    the caller (it can change after load)."""
     if not varlen_packing_on() or backbone is None or getattr(backbone, _UNSAFE, False):
         return False
     if device is None or device.type != "cuda":
@@ -165,6 +165,8 @@ def varlen_model_eligible(causal_lm, backbone, device) -> bool:
                 and text_config is config
                 and getattr(config, "vision_config", None) is None
                 and not getattr(config, "is_encoder_decoder", False)
+                # Gemma 2's softcapping attention without flash masks the whole row and ignores packing.
+                and not getattr(config, "attn_logit_softcapping", None)
                 and not any(getattr(config, a, None) is not None for a in _SSM_MOE_ATTRS)
                 and not _length_dependent_rope(config)
                 and not any(type(p).__name__ == "DTensor" for p in causal_lm.parameters())

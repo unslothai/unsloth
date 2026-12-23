@@ -801,8 +801,27 @@ def _post_hook(module, args, kwargs, output):
 @contextlib.contextmanager
 def _uncompiled():
     from . import _block_compile
-    with _block_compile.graphs_quiet(), torch.compiler.set_stance("force_eager"):
+    with (
+        _block_compile.graphs_quiet(),
+        torch.compiler.set_stance("force_eager")
+        if hasattr(torch.compiler, "set_stance")
+        else contextlib.nullcontext(),
+    ):
         yield
+
+
+@contextlib.contextmanager
+def _dropout_off(model):
+    """Yields whether any dropout was active."""
+    dropout_type = torch.nn.modules.dropout._DropoutNd
+    active = [m for m in model.modules() if isinstance(m, dropout_type) and m.training and m.p > 0]
+    try:
+        for m in active:
+            m.training = False
+        yield bool(active)
+    finally:
+        for m in active:
+            m.training = True
 
 
 def _varlen_post(module, state, output, layout, original_kwargs):
@@ -817,12 +836,18 @@ def _varlen_post(module, state, output, layout, original_kwargs):
         # uncompiled, as no later batch needs the padded graphs.
         setattr(module, _STATE, None)
         try:
-            with torch.no_grad(), _uncompiled():
+            with torch.no_grad(), _uncompiled(), _dropout_off(state.causal_lm) as had_dropout:
                 reference = _hidden_of(module(**original_kwargs))
+                packed = full.detach()
+                if had_dropout:  # two random masks never agree: compare without dropout
+                    packed = _hidden_of(
+                        module(**_varlen_pack.packed_kwargs(original_kwargs, layout))
+                    )
+                    packed = _varlen_pack.gather_back(packed, layout)
         finally:
             setattr(module, _STATE, state)
         keep = original_kwargs["attention_mask"].to(torch.bool)
-        mean_err, max_err = _token_rel_err(full.detach(), reference, keep)
+        mean_err, max_err = _token_rel_err(packed, reference, keep)
         _varlen_pack.LAST_VERIFY = {
             "mean_rel": mean_err,
             "max_rel": max_err,
