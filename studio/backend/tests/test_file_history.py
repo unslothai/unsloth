@@ -595,7 +595,6 @@ def test_a_probe_past_the_budget_does_not_mark_an_unchanged_file(chat, monkeypat
     monkeypatch.setattr(file_history, "CALL_BUDGET_BYTES", 1)
     assert history._sync(root, {}, complete = False) == {}
     assert history._load_state(root)["keep.txt"].kind == "blob"
-    # A volume with coarse times can hide a rewrite of the same size.
     (workdir / "keep.txt").write_text("mine\n", encoding = "utf-8")
     os.utime(workdir / "keep.txt", ns = (info.st_atime_ns, info.st_mtime_ns))
     assert list(history._sync(root, {}, complete = False)) == ["keep.txt"]
@@ -629,7 +628,6 @@ def test_text_added_between_two_edits_is_kept(chat, author, made_by_the_chat):
     assert notes.read_text(encoding = "utf-8") == "second\nadded by hand\n"
     assert _rewind(history, [report.undo_turn_id]).recreated == ["other.md"]
 
-    # Only the last edit: nothing of theirs is in the way, before and after a restore.
     report = _rewind(history, ["u2"])
     assert report.restored == ["notes.md"]
     assert notes.read_text(encoding = "utf-8") == "one\nadded by hand\n"
@@ -646,7 +644,6 @@ def test_edits_by_every_tool_over_several_turns_rewind_together(chat):
     file_history.set_turn("chat-1", "u1")
     _edit("notes.md", "v0", "first")
     execute_tool("python", {"code": append}, session_id = "s")
-    # A hand edit taken back before the next turn leaves nothing to keep.
     kept = notes.read_bytes()
     notes.write_text("scratch\n", encoding = "utf-8")
     assert _rewind(history, ["u1"], dry_run = True).conflicts == ["notes.md"]
@@ -887,7 +884,6 @@ def test_text_no_version_can_give_back_is_kept_where_the_chat_may_have_put_it(ch
     draft.write_text("one\nfirst note\n", encoding = "utf-8")
     file_history.set_turn("chat-1", "u2")
     _terminal("cp draft.md moved.md; echo one > draft.md")
-    # Edited again without the first note, so no version of the draft holds both.
     draft.write_text("one\nsecond note\n", encoding = "utf-8")
     file_history.set_turn("chat-1", "u3")
     _edit("draft.md", "second note", "gone")
@@ -936,7 +932,6 @@ def test_a_file_holding_what_another_one_lost_is_left_alone(chat):
     b.write_text("b\nnote B\n", encoding = "utf-8")
     move = "open('b.md', 'w').write(open('a.md').read()); open('a.md', 'w').write('stub\\n')"
     execute_tool("python", {"code": move}, session_id = "s")
-    # a.md is edited last by hand, so nothing can go back into it.
     a.write_text("stub\nmore\n", encoding = "utf-8")
 
     assert _rewind(history, ["u1"]).conflicts == ["a.md", "b.md"]

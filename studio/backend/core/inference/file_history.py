@@ -296,7 +296,6 @@ class FileHistory:
             and self._db.execute("SELECT 1 FROM workdirs WHERE workdir=?", (workdir,)).fetchone()
             is None
         )
-        # Per sync, not only the baseline: one call writing thousands of large files must not copy them all.
         budget = budget or [BASELINE_BUDGET_BYTES if first else CALL_BUDGET_BYTES]
         changes: dict = {}
         names = snap.keys() if first or paths is None else paths
@@ -348,8 +347,7 @@ class FileHistory:
             self._db.execute("INSERT OR IGNORE INTO workdirs VALUES(?,?)", (workdir, time.time()))
             return {}  # the baseline is where history starts, not a change
         if paths is None and not complete:
-            # A capped walk never reached these: read them directly, or a rewind trusts a stale state
-            # and overwrites the user's later edit, or takes this chat's own write for the user's.
+            # A capped walk missed these: probe them, or a rewind works from stale state.
             missed = {rel for rel in state if rel not in snap}
             if missed:
                 changes.update(self._sync(workdir, _probe(workdir, missed), missed, budget = budget))
@@ -578,8 +576,7 @@ class FileHistory:
         if back and swapped:
             # A file and a folder of one name swapped places: no order of writes is safe for the text.
             goal, back = now, set()
-        # What takes nothing away goes first. Once a write fails (a file open elsewhere), the text it
-        # held may only be left in another file, so nothing more is overwritten or deleted.
+        # After a failed write, the text it held may survive in another file: existing files are left alone.
         stuck = False
         spelled = Counter(rel.casefold() for rel in target)
 
@@ -587,7 +584,7 @@ class FileHistory:
             # Two spellings can be one file (macOS, Windows): the old one goes before the new one comes.
             respelled = goal[rel][0] == "absent" and spelled[rel.casefold()] > 1
             if swapped:
-                return not respelled, rel  # a parent's name before what goes inside it
+                return not respelled, rel
             return not respelled, rel in state, rel not in back, rel
 
         for rel in sorted(target, key = turn):
@@ -634,13 +631,9 @@ class FileHistory:
             )
 
     def _others_edits(self, chat_id, workdir, first) -> dict:
-        """rel -> [(version before, version after)] of what someone else changed after this chat's first
-        rewound change: a later one then starts from something other than what the chat last left there."""
         theirs: dict = {}
         left: dict = {}
         steps = self._db.execute(
-            # A call that ran beside another chat's (ambiguous) is either chat's, so it counts as theirs.
-            # Untracked versions all look alike, so another writer's counts by its own row.
             "SELECT c.id, c.ambiguous OR c.chat_id IS NOT ?, fv.rel_path,"
             " fv.before_kind, fv.before_blob, fv.before_mode, fv.after_kind, fv.after_blob, fv.after_mode"
             " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.workdir=? AND c.id>=?"
@@ -659,17 +652,13 @@ class FileHistory:
         return theirs
 
     def _plan(self, target, theirs, now, last_after) -> dict:
-        """rel -> the version to leave there: the oldest one, what someone else last left there if the
-        chat has taken their text out since, or the current one."""
         goal = {
             rel: version
             if now[rel] == last_after.get(rel) and version[0] != "untracked"
             else now[rel]
             for rel, version in target.items()
         }
-        others: set = (
-            set()
-        )  # lines this chat did not write that may not come back to their own file
+        others: set = set()
         for rel, edits in theirs.items():
             held = self._line_counts(now[rel])
             still_there, known, taken = True, held is not None, Counter()
@@ -678,7 +667,7 @@ class FileHistory:
                 if old is None or new is None:
                     known = False
                     continue
-                typed = (new - old) - taken  # less what a later edit by someone else took out again
+                typed = (new - old) - taken
                 taken += old - new
                 others.update(typed)
                 still_there = still_there and known and bool(typed) and typed <= held
@@ -688,7 +677,6 @@ class FileHistory:
         displaced = {rel for rel in target if goal[rel] != target[rel]}
         for rel in displaced:
             others.update(self._line_counts(target[rel]) or ())
-        # A file holding the last copy of such a line stays, which can leave its own text nowhere.
         settled = not displaced
         while not settled:
             settled = True
@@ -714,7 +702,6 @@ class FileHistory:
         return ("absent", None) if entry is None else (entry.kind, entry.blob)
 
     def _line_counts(self, version) -> Optional[Counter]:
-        """The lines of a stored version, or None when its text was not kept."""
         if version[0] == "untracked":
             return None
         try:
