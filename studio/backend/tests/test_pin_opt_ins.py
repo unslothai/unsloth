@@ -40,10 +40,14 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
     "LLAMA_SERVER_LM_TAIL_MERGE",
     "LLAMA_HIP_PROMPT_DOWN_DMA",
+    "GGML_CUDA_POOL_CROSS_FLUSH",
     "GGML_HIP_MMVQ_MULTI",
     "GGML_HIP_MMVQ_DENSE_UNROLL",
     "GGML_HIP_MMVQ_DENSE_UNROLL",  # gfx1200 row
@@ -962,6 +966,41 @@ def test_hip_mmvq_dense_needs_a_build_that_reads_it(tmp_path):
         raise AssertionError("a build without the switch must not pay the arch probe")
 
     assert _run(binary, MTP, arch = "qwen4exp", backend = "rocm", hip_arch = _arch) == ([], {})
+
+
+POOL_FLUSH = "GGML_CUDA_POOL_CROSS_FLUSH"
+PICTURES = ["--mmproj", "/m/mmproj-BF16.gguf"]
+
+
+def test_pool_flush_on_rocm_when_the_picture_encoder_is_on_the_card(tmp_path, monkeypatch):
+    binary = _build(tmp_path, {"libggml-hip.so": (POOL_FLUSH,), "libggml-cuda.so": (POOL_FLUSH,)})
+    on = ([POOL_FLUSH], {POOL_FLUSH: "1"})
+    for arch in ("qwen35", "gemma4", "qwen4exp", "llama"):
+        for args in (PICTURES, [*PICTURES, *MTP], ["--mmproj=/m/mmproj-BF16.gguf"]):
+            for n_gpus in (1, 2, None):
+                assert _run(binary, args, arch = arch, backend = "rocm", n_gpus = n_gpus) == on
+    by_env = {"LLAMA_ARG_MMPROJ": "/m/mmproj-BF16.gguf"}
+    assert _run(binary, [], env = dict(by_env), backend = "rocm") == (on[0], {**by_env, **on[1]})
+    # No projector, or one kept in RAM: nothing to share the card with.
+    for args in ([], MTP, [*PICTURES, "--no-mmproj-offload"]):
+        assert _run(binary, args, backend = "rocm") == ([], {})
+    for backend in ("cuda", "vulkan", "unified", "cpu", "unknown"):
+        assert _run(binary, PICTURES, backend = backend) == ([], {})
+    for value in ("0", "", "1"):
+        got = _run(binary, PICTURES, env = {POOL_FLUSH: value}, backend = "rocm")
+        assert got == ([], {POOL_FLUSH: value})
+    monkeypatch.setenv("UNSLOTH_POOL_CROSS_FLUSH", "0")
+    assert _run(binary, PICTURES, backend = "rocm") == ([], {})
+
+
+def test_pool_flush_reads_the_rocm_library(tmp_path):
+    for name, reads in (("libggml-hip.so", ()), ("libggml-cuda.so", (POOL_FLUSH,))):
+        assert _run(_build(tmp_path, {name: reads}), PICTURES, backend = "rocm") == ([], {})
+
+
+def test_pool_flush_on_windows(tmp_path):
+    binary = _build(tmp_path, {"ggml-hip.dll": (POOL_FLUSH,)})
+    assert _run(binary, PICTURES, backend = "rocm") == ([POOL_FLUSH], {POOL_FLUSH: "1"})
 
 
 COL_GRID = "GGML_CUDA_MOE_REDUCE_COL_GRID"

@@ -64,11 +64,17 @@ from torch_config_guard import install_monkeypatch_fix  # noqa: E402
 
 install_monkeypatch_fix()
 
+if os.environ.get("UNSLOTH_BACKEND_READS"):
+    pytest_plugins = ("backend_reads",)
+
 # Let the diffusion patch backend lazily import unsloth_zoo on a CPU-only test host: unsloth_zoo runs accelerator
 # detection at import and raises without a GPU unless this is set. setdefault so an explicit override wins.
 os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
 # unsloth_zoo refuses to import without this; mirrors run.py and main.py.
 os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
+# Tests fake a CUDA card in this process: the load-time Triton check would find no driver and switch Triton off for
+# every later test. test_triton_guard.py runs it in processes of its own.
+os.environ.setdefault("UNSLOTH_TRITON_GUARD", "0")
 # Avoid real pip installs for attention backends; setdefault so an override wins.
 os.environ.setdefault("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "0")
 os.environ.setdefault("UNSLOTH_STUDIO_DISABLE_DEVICE_PROBE", "1")

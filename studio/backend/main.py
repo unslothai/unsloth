@@ -3277,12 +3277,22 @@ def _quantised_streaming() -> bool:
     return bool(_quantised_streaming_capability)
 
 
+def _nvidia_backend() -> bool:
+    """CUDA, not ROCm. Torch-free once the hardware is detected."""
+    try:
+        from utils.hardware import get_device
+        from utils.hardware.hardware import _backend_label
+        return _backend_label(get_device()) == "cuda"
+    except Exception:  # noqa: BLE001 -- a picker hint must never break the polled route
+        return False
+
+
 def _diffusers_offload_tiers() -> dict:
     """Extra picker fit tiers per curated Diffusers repo (lower-cased id), in the picker's GiB units.
     Torch-free; the picker unions them with the catalog's own tiers, so they can only widen."""
     try:
         from core.inference.video_minimax_h3 import h3_diffusers_fit_tiers
-        tiers = h3_diffusers_fit_tiers()
+        tiers = h3_diffusers_fit_tiers(nvidia = _nvidia_backend())
     except Exception:  # noqa: BLE001 -- a picker hint must never break the polled route
         return {}
     return {"minimaxai/minimax-h3": tiers} if tiers else {}

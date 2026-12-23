@@ -23,8 +23,11 @@ from core.inference.skills import (
     delete_skill,
     export_skill,
     import_skill_archive,
+    folder_skills,
     list_skills,
     preview_skill_archive,
+    project_skills,
+    project_skills_scope,
     read_skill_manifest,
     read_skill_source,
     save_skill_source,
@@ -44,12 +47,12 @@ class SkillRecord(BaseModel):
 
     name: str
     description: str
-    source: Literal["agents", "claude", "bundled"]
+    source: Literal["project", "agents", "claude", "bundled"]
     enabled: bool
     valid: bool
     shadowed: bool
     linked: bool = False
-    shadowed_by: Optional[Literal["agents", "claude", "bundled"]] = None
+    shadowed_by: Optional[Literal["project", "agents", "claude", "bundled"]] = None
     error: Optional[str] = None
     license: Optional[str] = None
     compatibility: Optional[str] = None
@@ -156,10 +159,45 @@ def _http_error(exc: SkillError) -> HTTPException:
     return HTTPException(status_code = 400, detail = str(exc))
 
 
-@router.get("", response_model = list[SkillRecord])
-def get_skills(current_subject: str = Depends(get_current_subject)) -> list[dict[str, Any]]:
+def _project(project_id: str) -> dict:
+    from storage.studio_db import get_chat_project
+
+    project = get_chat_project(project_id)
+    if project is None:
+        raise HTTPException(status_code = 404, detail = "Project not found.")
+    return project
+
+
+def _project_scope(project_id: Optional[str]):
+    return project_skills_scope(project_skills(_project(project_id)) if project_id else None)
+
+
+class FolderSkills(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    folder: Optional[str]
+    skills: list[SkillRecord]
+
+
+@router.get("/projects/{project_id}/folder", response_model = FolderSkills)
+def get_project_folder_skills(
+    project_id: str, current_subject: str = Depends(get_current_subject)
+) -> dict[str, Any]:
+    from storage.studio_db import available_project_working_folder
+    folder = available_project_working_folder(_project(project_id))
     try:
-        records = list_skills()
+        return {"folder": folder, "skills": folder_skills(folder) if folder else []}
+    except SkillError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("", response_model = list[SkillRecord])
+def get_skills(
+    project_id: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+) -> list[dict[str, Any]]:
+    try:
+        with _project_scope(project_id):
+            records = list_skills()
     except SkillError as exc:
         raise HTTPException(status_code = 500, detail = "Could not read Agent Skills.") from exc
     # The client just saw the folders; the next inference scan must not serve an older snapshot.
@@ -268,9 +306,14 @@ def update_skill_source(
 
 
 @router.get("/{name}", response_model = SkillManifest)
-def get_skill(name: str, current_subject: str = Depends(get_current_subject)) -> dict[str, Any]:
+def get_skill(
+    name: str,
+    project_id: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject),
+) -> dict[str, Any]:
     try:
-        return read_skill_manifest(name)
+        with _project_scope(project_id):
+            return read_skill_manifest(name)
     except SkillError as exc:
         raise _http_error(exc) from exc
 
@@ -369,11 +412,21 @@ def delete_skill_route(
 def update_skill_enabled(
     name: str,
     payload: SkillEnabledRequest,
+    project_id: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
     _ui_session: None = Depends(_require_ui_session),
 ) -> dict[str, Any]:
     try:
-        updated = set_skill_enabled(name, payload.enabled)
+        if project_id:
+            from storage.studio_db import update_chat_project
+
+            with _project_scope(project_id):
+                record = read_skill_manifest(name)
+            update_chat_project(project_id, {"skillChoices": {record["name"]: payload.enabled}})
+            updated = {key: record[key] for key in SkillRecord.model_fields if key in record}
+            updated["enabled"] = payload.enabled
+        else:
+            updated = set_skill_enabled(name, payload.enabled)
         _invalidate_catalog()
         return updated
     except SkillNotFoundError as exc:
