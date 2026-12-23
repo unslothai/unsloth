@@ -5559,6 +5559,19 @@ def _wait_or_pause_bg_compile(bg: Any, state: Any, loras: Any, cancel: Any) -> A
         and not getattr(pipe, "_unsloth_loras", ())
     ):
         if getattr(bg, "idle", False):
+            warm = bool(getattr(getattr(state, "compile_cache_ctx", None), "hit", False))
+            if bg.starved(warm):
+                # never beside a render: both threads switch torch's process-wide SDPA backend flags
+                logger.info(
+                    "diffusion.bg_compile: %.0f s of back-to-back renders left the background compile no idle time; "
+                    "this render waits for it once",
+                    bg.held_s,
+                )
+                waited = bg.finish(cancel)
+                logger.info(
+                    "diffusion.bg_compile: render waited %.1f s for the background compile", waited
+                )
+                return None
             # Freeze only a resident denoiser: its eager forward moves no weight
             freeze = getattr(state, "offload_policy", OFFLOAD_NONE) == OFFLOAD_NONE
             waited, paused = bg.pause(cancel, budget_s = 0.0, freeze = freeze)
