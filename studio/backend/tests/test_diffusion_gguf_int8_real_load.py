@@ -165,6 +165,7 @@ def _stand_in_for_the_card(monkeypatch, tmp_path):
         dtype = torch.bfloat16
 
     monkeypatch.setattr(gi8, "_CHECKED", {0})  # not the first load of an install
+    monkeypatch.setattr(gi8, "LOAD_FAMILIES", {"z-image"})
     monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
     monkeypatch.setattr(gi8, "takes", lambda fam, s, target, name: real_takes(fam, s, _Card, name))
     monkeypatch.setattr(
@@ -203,6 +204,10 @@ def test_a_tiny_gguf_renders_as_int8_and_takes_a_lora_from_the_same_file(tmp_pat
     assert "GGUF file (Q4_0) runs as INT8" in status["resolved"]["transformer_quant"]["reason"]
     packed, rotated = _packed(backend)
     assert rotated and not packed
+    refiner = (
+        backend._state.pipe.transformer.context_refiner
+    )  # sees only the prompt: bf16 both ways
+    assert not any(is_rotated_linear(m) for m in refiner.modules())
     as_int8 = picture()
     assert np.abs(as_int8.astype(int) - stored.astype(int)).mean() < 8
 
@@ -297,6 +302,19 @@ def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_pa
         assert calls == 0 and np.array_equal(off, stored)
     finally:
         gc.uninstall_all()
+
+
+def test_only_a_measured_family_is_converted_at_load(monkeypatch):
+    from core.inference.diffusion_families import detect_family
+
+    klein = detect_family("black-forest-labs/flux-3-image-klein")
+    others = [detect_family(r) for r in ("Tongyi-MAI/Z-Image-Turbo", "Qwen/Qwen-Image-2.1")]
+    monkeypatch.delenv(gi8.GGUF_INT8_ENV, raising = False)
+    assert not gi8.steps_only(klein) and all(gi8.steps_only(f) for f in others)
+    monkeypatch.setenv(gi8.GGUF_INT8_ENV, "step")
+    assert gi8.steps_only(klein)
+    monkeypatch.setenv(gi8.GGUF_INT8_ENV, "load")
+    assert not any(gi8.steps_only(f) for f in (klein, *others)) and gi8.enabled()
 
 
 def test_a_lora_picked_before_the_load_stages_no_full_transformer(monkeypatch):

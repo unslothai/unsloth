@@ -8,7 +8,7 @@ hosted INT8 file is not on disk. One of two ways per load, never both:
   on the card and requantised from the user's own file, one at a time (no download, no dense copy of the model);
 - at every multiply (``diffusion_gguf_w8a8``) otherwise, and with a LoRA: the packed weights stay the only stored copy.
 
-UNSLOTH_DIFFUSION_GGUF_INT8=0 turns both off, =step always takes the second."""
+UNSLOTH_DIFFUSION_GGUF_INT8=0 turns both off, =step always takes the second, =load allows the first for every family."""
 
 from __future__ import annotations
 
@@ -31,8 +31,24 @@ def enabled() -> bool:
     return raw not in ("0", "off", "false", "no")
 
 
-def steps_only() -> bool:
-    return (os.environ.get(GGUF_INT8_ENV) or "").strip().lower() == "step"
+# Converted once at load by default: measured against bf16 on 8 prompts. Z-Image-Turbo lost 0.018 LPIPS to its GGUF that
+# way (limit 0.015) and nothing at every multiply; a family without a measurement takes the multiply too.
+LOAD_FAMILIES = frozenset({"flux.3-klein"})
+# Layers that see only the prompt (32 rows): the multiply leaves them in bf16 (``MIN_ROWS``), so the load does too.
+_BF16_AT_LOAD = {"z-image": ("cap_embedder.", "context_refiner.")}
+
+
+def steps_only(family: Any) -> bool:
+    raw = (os.environ.get(GGUF_INT8_ENV) or "").strip().lower()
+    return raw == "step" or (raw != "load" and getattr(family, "name", None) not in LOAD_FAMILIES)
+
+
+def load_filter(
+    family: Optional[str], filter_fn: Callable[[Any, str], bool]
+) -> Callable[[Any, str], bool]:
+    """``filter_fn`` without the layers this family keeps in bf16 when it is converted at load."""
+    keep = _BF16_AT_LOAD.get(family, ())
+    return lambda module, name: not name.startswith(keep) and filter_fn(module, name)
 
 
 def narrow_enough(gguf_filename: Optional[str]) -> bool:

@@ -17088,7 +17088,7 @@ class DiffusionBackend:
             scheme = _planned_quant_scheme(
                 fam, target, requested, base_repo = base, prequant_path = prequant_path
             )
-            if gguf_int8.steps_only() or not gguf_int8.takes(fam, scheme, target, gguf_filename):
+            if gguf_int8.steps_only(fam) or not gguf_int8.takes(fam, scheme, target, gguf_filename):
                 return None
             # a new install compiles for the INT8 path: its first load takes the stored file and checks later
             if not gguf_int8.checked(target):

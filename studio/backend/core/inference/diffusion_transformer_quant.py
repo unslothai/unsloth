@@ -2865,14 +2865,14 @@ def _quantize_gguf_linears(
     logger: Any,
 ) -> tuple[str, ...]:
     from .diffusion_convrot import CONVROT_ATTR, CONVROT_KIND, warm_rotation_cache
-    from .diffusion_gguf_int8 import quantize_linears
+    from .diffusion_gguf_int8 import load_filter, quantize_linears
 
     group, suffixes = convrot_spec_for_scheme(scheme, family)
     device = getattr(target, "torch_device", None) or target.device
     rotated = quantize_linears(
         transformer,
         _make_quant_config(scheme, fast_accum = fast_accum),
-        filter_fn,
+        load_filter(family, filter_fn),
         group = group,
         suffixes = suffixes,
         device = device,
