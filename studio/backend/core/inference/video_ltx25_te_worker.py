@@ -991,8 +991,10 @@ def _pin_host_copy(model: Any, config: dict) -> int:
             _exact_pin_supported,
             _named_buffers,
             _pin_host_weights,
+            wsl2_pins_for,
         )
 
+        wsl2_pins_for(video = True)  # the server's switch does not reach this process
         if not _exact_pin_supported(device):
             return 0
         from core.inference.diffusion_te_embed_host import is_host_embedding

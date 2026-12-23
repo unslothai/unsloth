@@ -1162,6 +1162,13 @@ if _TRACEABLE:
     _tag_compile_cache(__file__)
 
 
+def _host_rms_layernorm(X, W, eps, gemma):
+    hidden = X.to(torch.float32)
+    hidden = hidden * torch.rsqrt(hidden.square().mean(-1, keepdim = True) + eps)
+    scale = W.to(torch.float32)
+    return (hidden * (scale + 1.0 if gemma else scale)).to(X.dtype)
+
+
 @torch.compiler.disable
 def _fast_rms_layernorm_untraced(
     X,
@@ -1185,6 +1192,8 @@ def fast_rms_layernorm(
     eps: float = (
         layernorm.variance_epsilon if hasattr(layernorm, "variance_epsilon") else layernorm.eps
     )
+    if X.is_cpu:
+        return _host_rms_layernorm(X, W, eps, gemma)
     if not torch.compiler.is_compiling():
         if save_output and _SAVE_OUTPUT:
             _watch_loads(layernorm)

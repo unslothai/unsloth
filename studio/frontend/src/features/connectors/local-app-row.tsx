@@ -3,14 +3,21 @@
 
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
+import { AppIconFrame } from "./connector-layout";
 import { ConnectionStatusLine } from "@/features/chat";
 import { useT } from "@/i18n";
-import { Settings01Icon } from "@hugeicons/core-free-icons";
+import { CleanIcon, MoreHorizontalIcon, Settings01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 /** A built-in app that runs on this computer: no sign-in, address or remove, only on/off and its settings. */
-export function LocalAppRow({ id, name, logo, enabled, busy, onEnabledChange, onSettings, settingsLabel }: {
+export function LocalAppRow({ id, name, logo, enabled, busy, onEnabledChange, onSettings, settingsLabel, onClearData }: {
   id: string;
   name: string;
   logo: ReactNode;
@@ -18,7 +25,8 @@ export function LocalAppRow({ id, name, logo, enabled, busy, onEnabledChange, on
   busy: boolean;
   onEnabledChange: (enabled: boolean) => void;
   onSettings?: () => void;
-  settingsLabel?: string;
+  settingsLabel: string;
+  onClearData: () => void;
 }) {
   const t = useT();
   return (
@@ -28,9 +36,7 @@ export function LocalAppRow({ id, name, logo, enabled, busy, onEnabledChange, on
       className="group/row flex min-w-0 items-center gap-1 rounded-xl px-1.5 transition-colors hover:bg-muted/70 dark:hover:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] @min-[520px]:gap-2"
     >
       <div className="flex min-w-0 flex-1 items-center gap-4 py-[calc(15px*var(--ui-space-scale,1))] ps-1.5">
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-background dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
-          {logo}
-        </span>
+        <AppIconFrame>{logo}</AppIconFrame>
         <div className="flex min-w-0 flex-1 flex-col gap-[calc(2px*var(--ui-space-scale,1))]">
           <span className="truncate text-ui-15 leading-ui-20 font-medium" title={name}>
             {name}
@@ -52,20 +58,31 @@ export function LocalAppRow({ id, name, logo, enabled, busy, onEnabledChange, on
         onCheckedChange={onEnabledChange}
         aria-label={`${t("settings.connectors.use")} · ${name}`}
       />
-      {onSettings ? (
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          className="size-9 rounded-full text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.15*var(--contrast-wash-gain,1)))]"
-          aria-label={settingsLabel ? `${settingsLabel} · ${name}` : name}
-          onClick={onSettings}
-        >
-          <HugeiconsIcon icon={Settings01Icon} className="size-4.5" />
-        </Button>
-      ) : (
-        <span aria-hidden={true} className="size-9 shrink-0" />
-      )}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild={true}>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            className="size-9 rounded-full text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground data-[state=open]:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] data-[state=open]:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.15*var(--contrast-wash-gain,1)))] dark:data-[state=open]:bg-[rgb(255_255_255_/_calc(0.15*var(--contrast-wash-gain,1)))]"
+            aria-label={`${t("library.menu.moreActions")} · ${name}`}
+          >
+            <HugeiconsIcon icon={MoreHorizontalIcon} className="size-5" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" sideOffset={4}>
+          {onSettings && (
+            <DropdownMenuItem onSelect={onSettings}>
+              <HugeiconsIcon icon={Settings01Icon} />
+              {settingsLabel}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={onClearData}>
+            <HugeiconsIcon icon={CleanIcon} />
+            {t("settings.connectors.clearData")}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }
