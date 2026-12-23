@@ -11,10 +11,11 @@ from pathlib import Path
 import httpx
 from PIL import Image
 
+from core.claw.channels import telegram_pairing
 from core.claw.channels.telegram import TelegramClient, TelegramError
 from core.claw.telegram_format import render_chunks
 
-from ._fake_telegram_api import OWNER_ID
+from ._fake_telegram_api import OWNER_ID, STRANGER_ID
 from .test_claw_service import TOKEN, fake  # noqa: F401
 
 
@@ -174,3 +175,33 @@ def test_download_gives_the_bytes_and_a_sanitized_name(fake, tmp_path):
 
     downloads, _ = _with_client(fake.base, body)
     assert downloads == [(b"%PDF-1.4 content", name) for name in names.values()]
+
+
+def _pair(fake, *tries):
+    session = telegram_pairing.PairingSession(TOKEN, fake.base, "fake_claw_bot")
+    session.code = "424242"
+    for sender, code in tries:
+        fake.inject_text(f"/pair {code}", from_id = sender)
+
+    async def done(_):
+        pass
+
+    asyncio.run(asyncio.wait_for(session.run(done), 20))
+    return session
+
+
+def test_a_strangers_wrong_codes_lock_out_only_the_stranger(fake):
+    guesses = [(STRANGER_ID, f"{n:06d}") for n in range(telegram_pairing.PAIR_MAX_WRONG)]
+    session = _pair(fake, *guesses, (STRANGER_ID, "424242"), (OWNER_ID, "424242"))
+    assert (session.state, session.owner_user_id) == ("saving", OWNER_ID)
+    assert [(m["chat_id"], m["text"]) for m in fake.sent] == [
+        (STRANGER_ID, telegram_pairing.PAIR_LOCKED),
+        (OWNER_ID, telegram_pairing.PAIRED_GREETING),
+    ]
+
+
+def test_wrong_codes_from_many_senders_void_the_code(fake):
+    guesses = [(9_000 + n, "000000") for n in range(telegram_pairing.PAIR_MAX_WRONG_ALL)]
+    session = _pair(fake, *guesses, (OWNER_ID, "424242"))
+    assert session.state == "failed" and "void" in session.error
+    assert session.owner_user_id is None and fake.sent == []

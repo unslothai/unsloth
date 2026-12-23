@@ -29,28 +29,59 @@ def _reply(content: Any) -> str:
 
 
 def latest(thread_id: str) -> dict:
-    from storage.studio_db import get_connection
+    from storage import studio_db
+    with studio_db.connection() as conn:
+        return _latest(conn, [thread_id])[thread_id]
 
-    query = (
-        "SELECT created_at, content_json, metadata_json FROM chat_messages"
-        " WHERE thread_id = ? AND role = ? ORDER BY created_at DESC, id DESC LIMIT ?"
-    )
-    conn = get_connection()
+
+def _latest(conn, thread_ids: list[str]) -> dict[str, dict]:
+    from storage.studio_db import edge_chat_messages
+
+    asked = edge_chat_messages(conn, thread_ids, "user", 1)
+    found = {
+        i: {"reply": None, "asked_at": rows[0]["created_at"] if rows else None}
+        for i, rows in asked.items()
+    }
+    left = thread_ids
+    # Most conversations end with a reply; only those that do not are read further back.
+    for count in (1, 5):
+        replies = edge_chat_messages(conn, left, "assistant", count)
+        for thread_id, rows in replies.items():
+            found[thread_id]["reply"] = next(filter(None, map(_replied, rows)), None)
+        left = [i for i, rows in replies.items() if rows and found[i]["reply"] is None]
+    return found
+
+
+def _replied(row: Any) -> str:
     try:
-        asked = conn.execute(query, (thread_id, "user", 1)).fetchone()
-        replies = conn.execute(query, (thread_id, "assistant", 5)).fetchall()
-    finally:
-        conn.close()
-    text = None
-    for row in replies:
-        try:
-            meta = _claw(json.loads(row["metadata_json"] or "{}"))
-            content = json.loads(row["content_json"] or "[]")
-        except ValueError:
-            continue
-        if not meta.get("delivery") and (text := _reply(content) or None):
-            break
-    return {"reply": text, "asked_at": asked["created_at"] if asked else None}
+        meta = _claw(json.loads(row["metadata_json"] or "{}"))
+        content = json.loads(row["content_json"] or "[]")
+    except ValueError:
+        return ""
+    return "" if meta.get("delivery") else _reply(content)
+
+
+def views(threads: list[dict], current: Optional[str]) -> list[dict]:
+    from core.claw import titles
+    from storage import studio_db
+
+    named = {thread["id"]: titles.titled(thread.get("title")) for thread in threads}
+    with studio_db.connection() as conn:
+        last = _latest(conn, list(named))
+        openings = titles.openings(conn, [i for i, is_named in named.items() if not is_named])
+    return [
+        {
+            "thread_id": thread["id"],
+            "title": thread.get("title"),
+            "titled": named[thread["id"]],
+            "opening": openings.get(thread["id"]),
+            "created_at": thread.get("createdAt"),
+            "updated_at": thread.get("updatedAt"),
+            "reply": last[thread["id"]]["reply"],
+            "done": is_done(thread["id"], current, last[thread["id"]]["asked_at"]),
+        }
+        for thread in threads
+    ]
 
 
 def mark(thread_id: str, done: bool) -> None:

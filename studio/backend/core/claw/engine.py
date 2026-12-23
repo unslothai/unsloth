@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
@@ -14,11 +15,12 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
+_RATE_LIMITED = re.compile(r"rate.?limit|too many requests|\b429\b|overloaded|quota", re.IGNORECASE)
 _PROGRESS_TIMEOUT_S = 20 * 60
 _CANCEL_GRACE_S = 10.0
 _CANCEL_POLL_S = 0.2
 
-TRANSIENT_CODES = frozenset({"no_model", "model_not_loaded", "connection", "busy"})
+TRANSIENT_CODES = frozenset({"no_model", "model_not_loaded", "connection", "busy", "rate_limited"})
 
 
 class TurnFailed(Exception):
@@ -60,6 +62,8 @@ def _classify_http_error(detail: Any) -> TurnFailed:
         return TurnFailed("no_model", text)
     if "loading" in lowered:
         return TurnFailed("no_model", text)
+    if _RATE_LIMITED.search(text):
+        return TurnFailed("rate_limited", text)
     if "busy" in lowered or "admission" in lowered or "queue" in lowered:
         return TurnFailed("busy", text)
     if "connection" in lowered or "unreachable" in lowered or "503" in lowered:
@@ -67,11 +71,23 @@ def _classify_http_error(detail: Any) -> TurnFailed:
     return TurnFailed("failed", text)
 
 
+# What every connection takes; the provider client drops what a model refuses.
+_CONNECTION_SAMPLING = ("temperature", "top_p", "presence_penalty", "max_tokens")
+
+
 def chat_sampling(thread_id: str, model: Optional[str]) -> dict:
+    """The Run settings saved for this model, as Chat sends them."""
+    from core.claw.models import is_connection
     from core.scheduled_tasks.scheduler import _chat_checkpoint, _chat_sampling, _chat_settings
+
     try:
         settings = _chat_settings({"threadId": thread_id}, model or _chat_checkpoint(None))
-        return _chat_sampling(settings)
+        fields = _chat_sampling(settings)
+        if (settings.get("maxTokens") or 0) >= 1:
+            fields["max_tokens"] = int(settings["maxTokens"])
+        if is_connection(model):
+            fields = {key: fields[key] for key in _CONNECTION_SAMPLING if key in fields}
+        return fields
     except Exception:
         logger.exception("claw: could not read the Chat settings")
         return {}
@@ -107,9 +123,18 @@ def model_fields(model: Optional[str]) -> tuple[dict, Optional[dict]]:
     try:
         fields, provider, needs_load = _model_fields(model, False)
     except RunFailed as exc:
+        if exc.code == "connection_unavailable":
+            from core.claw.models import connection_problem
+            raise TurnFailed(exc.code, connection_problem(model) or str(exc)) from None
         raise TurnFailed(exc.code or "model_not_loaded", str(exc)) from None
     if needs_load:
         raise TurnFailed("model_not_loaded", f"{model} is not loaded.")
+    if provider is None:
+        from core.scheduled_tasks.scheduler import _primary_serves
+        from routes.inference import _loaded_identity_satisfies
+        if _primary_serves(model) and not _loaded_identity_satisfies(model):
+            # A local file is loaded under its folder's name, which a request for the loaded model refuses.
+            return {}, None
     return fields, provider
 
 
@@ -199,7 +224,7 @@ async def run_turn(
             "cancel_id": run_id,
             **tool_fields,
             **fields,
-            **((sampling or {}) if provider is None else {}),
+            **(sampling or {}),
             **(extra_fields or {}),
             **(
                 connection_compaction(provider, fields["external_model"])
@@ -221,6 +246,8 @@ async def run_turn(
             on_event(event)
 
     steps = _ToolSteps(on_text, seen)
+    if claw_context is not None:
+        claw_context.live = steps
     producer: Optional[asyncio.Future] = None
     response = None
     try:
@@ -330,11 +357,11 @@ async def run_turn(
             finish_reason = choices[0].get("finish_reason"),
         )
     except TurnFailed as failure:
-        failure.partial = _partial_parts(steps)
+        failure.partial = partial_parts(steps)
         raise
 
 
-def _partial_parts(steps: Any) -> list[dict]:
+def partial_parts(steps: Any) -> list[dict]:
     parts = list(steps.parts)
     if steps.reasoning.strip():
         parts.append({"type": "reasoning", "text": steps.reasoning})

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional
 
@@ -23,6 +24,7 @@ logger = get_logger(__name__)
 
 OUTBOX_RETRY_S = 20.0
 SENT_KEEP_S = 30 * 24 * 3600
+FINISHED_KEEP_S = 30 * 24 * 3600
 
 
 class Delivery:
@@ -92,6 +94,8 @@ class Delivery:
         from core.claw import jobs
         while self.claw.running:
             await asyncio.to_thread(prune_sent_files)
+            await asyncio.to_thread(prune_trash)
+            await asyncio.to_thread(store.prune_inbound, store.now_ms() - FINISHED_KEEP_S * 1000)
             if await asyncio.to_thread(jobs.prune_finished):
                 self.claw.emit("jobs_changed")
             await asyncio.sleep(3600)
@@ -164,3 +168,18 @@ def prune_sent_files() -> None:
                 shutil.rmtree(folder, ignore_errors = True)
         except OSError:
             continue
+
+
+def prune_trash() -> None:
+    root = claw_config.claw_home() / "jobs" / ".trash"
+    if root.is_symlink() or not root.is_dir():
+        return
+    cutoff = time.time() - FINISHED_KEEP_S
+    for folder in root.iterdir():
+        try:
+            # Moving a folder keeps its mtime: only the name says when it was thrown away.
+            thrown = datetime.strptime(folder.name.rpartition("-")[2], "%Y%m%d%H%M%S").timestamp()
+        except (ValueError, OverflowError, OSError):
+            continue
+        if thrown < cutoff:
+            shutil.rmtree(folder, ignore_errors = True)

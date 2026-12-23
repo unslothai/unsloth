@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Optional
@@ -18,6 +19,11 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 MODEL_WAIT_S = 30 * 60
+MAX_LOAD_FAILURES = 2
+_WORTH_WAITING = re.compile(
+    r"busy|training|in use|another account|active generation|in progress|already loading",
+    re.IGNORECASE,
+)
 PICK_POLL_S = 1.0
 
 
@@ -34,6 +40,8 @@ class ModelKeeper:
         self.pick_blocked = False
         self.pick_task: Optional[asyncio.Task] = None
         self.pick_load: Optional[tuple[str, threading.Event]] = None
+        self.fallback: Optional[str] = None
+        self.load_failures = 0
 
     def internal_request(self, path: str) -> Any:
         from core.scheduled_tasks.scheduler import in_process_request
@@ -44,8 +52,10 @@ class ModelKeeper:
 
         configured = self.claw.config.get("model")
         if configured and is_connection(configured):
+            problem = await asyncio.to_thread(connection_problem, configured)
             return {
-                "ready": True,
+                "ready": not problem,
+                "problem": problem,
                 "loading": False,
                 "model": configured,
                 "context": None,
@@ -132,10 +142,14 @@ class ModelKeeper:
                     await claw.studio.clear("model")
                     claw.emit("model", model_state = "ready")
                 self.keep_launch()
+                self.load_failures = 0
                 return state
             if cancel.is_set() or not claw.running:
                 raise TurnFailed("cancelled")
+            if state.get("problem"):
+                raise TurnFailed("connection_unavailable", state["problem"])
             configured = claw.config.get("model")
+            await self._check_load(configured, notify)
             wanted = configured or get_last_unloaded_model()
             if (
                 not state["loading"]
@@ -172,8 +186,41 @@ class ModelKeeper:
             while time.monotonic() < check_at and not cancel.is_set():
                 await asyncio.sleep(0.25)
 
-    async def pick(self) -> None:
+    async def _check_load(self, configured: Optional[str], notify: bool) -> None:
+        """A load that keeps failing for its own reason ends the wait; one that only has to queue goes on."""
+        task = self.loading_task
+        if not configured or task is None or not task.done() or task.cancelled():
+            return
+        self.loading_task = None
+        if task.exception() is not None:
+            ok, detail = False, str(task.exception())
+        else:
+            ok, detail = task.result()
+        if ok or not detail:
+            return
+        reason = _reason(detail)
+        if _WORTH_WAITING.search(detail):
+            if notify and self.notice_state != "waiting":
+                self.notice_state = "waiting"
+                await self.claw.studio.notice(
+                    f"{model_label(configured)} can't load yet: {reason}. Your message waits for it.",
+                    kind = "model",
+                )
+            return
+        self.load_failures += 1
+        if self.load_failures >= MAX_LOAD_FAILURES:
+            self.load_failures = 0
+            raise TurnFailed(
+                "model_failed",
+                f"{model_label(configured)} could not load: {reason}. Choose another model",
+            )
+
+    async def pick(self, previous: Optional[str] = None) -> None:
+        """``previous`` is the choice to go back to when the new one cannot load."""
         configured = self.claw.config.get("model")
+        self.load_failures = 0
+        if self.picked is None:
+            self.fallback = previous
         if not configured or is_connection(configured):
             self.picked = None
             return
@@ -200,6 +247,7 @@ class ModelKeeper:
         while claw.running and (model := self.picked):
             cancel = threading.Event()
             self.pick_load = (model, cancel)
+            replaced = await asyncio.to_thread(_resident)
             try:
                 ok, detail = await self.load_model(model, cancel)
             except Exception as exc:
@@ -219,10 +267,24 @@ class ModelKeeper:
                 await self._pick_failed(model, detail)
             else:
                 await claw.studio.clear("model")
+                await self._tell_replaced(model, replaced)
             if self.picked == model:
                 self.picked = None
             claw.emit("model", model_state = "ready" if ok else "none")
         self.pick_wanted = False
+
+    async def _tell_replaced(self, model: str, replaced: Optional[str]) -> None:
+        """Chat and the agent share the loaded model, so Chat must not find it gone without a word."""
+        if not replaced or same_model(replaced, model) or same_model(replaced, self.fallback):
+            return
+        from core.scheduled_tasks.scheduler import _model_is_loaded
+
+        if await asyncio.to_thread(_model_is_loaded, replaced):
+            return
+        await self.claw.studio.notice(
+            f"{model_label(model)} is loaded. It replaced {model_label(replaced)}, which Chat was using.",
+            kind = "model",
+        )
 
     async def _wait_for_generations(self, model: str) -> None:
         claw = self.claw
@@ -247,13 +309,16 @@ class ModelKeeper:
         state = await self.model_state()
         if claw.config.get("model") != model:
             return
-        text = f"Couldn't load {model_label(model)}: {(detail or 'no reason given').strip().rstrip('.')}."
-        if state.get("model"):
+        text = f"Couldn't load {model_label(model)}: {_reason(detail)}."
+        back = self.fallback if self.fallback != model else None
+        if not (back and is_connection(back)) and state.get("model"):
             variant = state.get("variant")
-            claw.config["model"] = state["model"] + (f":{variant}" if variant else "")
+            back = state["model"] + (f":{variant}" if variant else "")
+        if back:
+            claw.config["model"] = back
             await asyncio.to_thread(claw.persist_config)
             claw.emit("settings")
-            text += f" Still using {model_label(state['model'])}."
+            text += f" Still using {model_label(back)}."
         await claw.studio.notice(text, kind = "model")
 
     async def preload(self) -> None:
@@ -284,7 +349,7 @@ class ModelKeeper:
         from core.claw import workspace
 
         name = workspace.identity_name() or "Slothy"
-        reason = (detail or "no reason given").strip().rstrip(".")
+        reason = _reason(detail)
         self.start_failure_shown = True
         await claw.studio.notice(
             f"Couldn't load {model_label(configured)}: {reason}. {name} tries again when a "
@@ -312,6 +377,8 @@ class ModelKeeper:
     def state_label(self, state: dict) -> str:
         if self.picked:
             return "loading"
+        if state.get("problem"):
+            return "unavailable"
         if state.get("ready"):
             return "ready"
         if state.get("loading") or self.preloading():
@@ -382,16 +449,22 @@ class ModelKeeper:
         from core.scheduled_tasks.scheduler import _error_text
         from hub.services.models.account_access import gpu_busy_error
         from models.inference import LoadRequest
-        from routes.inference import load_model_gated
+        from routes.inference import _with_saved_settings, load_model_gated
+
+        from core.scheduled_tasks.scheduler import _PATH_WITH_QUANT
 
         repo, variant = split_variant(model)
+        local = None if variant else _PATH_WITH_QUANT.match(model)
+        if local:
+            repo, variant = local.groups()
         body: dict = {"model_path": repo}
         if variant:
             body["gguf_variant"] = variant
         self.claw.emit("status", f"Loading {model}.")
         try:
+            # The settings saved for this model, as Chat loads it.
             await load_model_gated(
-                LoadRequest.model_validate(body),
+                await _with_saved_settings(LoadRequest.model_validate(body)),
                 self.internal_request("/api/inference/load"),
                 self.claw.owner_subject,
                 user_initiated = True,
@@ -411,12 +484,21 @@ class ModelKeeper:
         state = await self.model_state()
         if not arg:
             await reply(
-                f"Model: {state.get('model') or 'none loaded'}"
+                f"Model: {model_name(state['model']) if state.get('model') else 'none loaded'}"
                 + (" (loading)" if state.get("loading") else "")
             )
             return
-        if is_connection(arg):
-            await reply("Connection models are chosen in the Agent window's message box.")
+        connected = arg if is_connection(arg) else await asyncio.to_thread(find_connection, arg)
+        if connected:
+            problem = await asyncio.to_thread(connection_problem, connected)
+            if problem:
+                await reply(problem)
+                return
+            self.picked = None
+            self.claw.config["model"] = connected
+            await asyncio.to_thread(self.claw.persist_config)
+            self.claw.emit("settings")
+            await reply(f"Using {model_name(connected)} now.")
             return
         previous = state.get("model")
         await reply(f"Loading {arg}. This can take a few minutes.")
@@ -459,7 +541,91 @@ def _generations_running() -> bool:
     return False
 
 
+def _reason(detail: Optional[str]) -> str:
+    """The first sentence, without the request ids and class names a download error carries."""
+    text = re.sub(
+        r"\s*\((?:[^()]*Error[^()]*|[^()]*Request ID[^()]*)(?:\([^()]*\)[^()]*)*\)",
+        "",
+        detail or "",
+    )
+    text = re.split(r"(?<=[a-z0-9'\")])\.\s+(?=[A-Z])", " ".join(text.split()), maxsplit = 1)[0]
+    return text.strip().rstrip(".")[:300] or "no reason given"
+
+
+def _resident() -> Optional[str]:
+    from core.inference.llama_keepwarm import loaded_identity
+
+    try:
+        identity = loaded_identity()
+    except Exception:
+        return None
+    if not identity or not identity[0]:
+        return None
+    return f"{identity[0]}:{identity[1]}" if identity[1] else str(identity[0])
+
+
+def same_model(one: Optional[str], other: Optional[str]) -> bool:
+    from core.inference.model_identity import split_variant
+    from routes.inference import _same_launch_target
+
+    if not one or not other or is_connection(one) or is_connection(other):
+        return one == other
+    (repo, variant), (wanted, quant) = split_variant(one), split_variant(other)
+    try:
+        return bool(_same_launch_target(repo, variant or None, wanted, quant or None))
+    except Exception:
+        return one == other
+
+
+def _connection(model: Optional[str]) -> tuple[Optional[dict], str]:
+    from routes.inference import _connection_model_ref
+    from storage import providers_db
+
+    provider_id, name = _connection_model_ref(model) or (None, "")
+    return (providers_db.get_provider(provider_id) if provider_id else None), name
+
+
+def connection_problem(model: str) -> Optional[str]:
+    config, name = _connection(model)
+    if config is None:
+        return f"{name or 'This model'} is not available: its connection was removed. Choose another model"
+    if not config.get("is_enabled"):
+        return (
+            f"{name} is not available: the connection {config.get('display_name') or ''} is turned "
+            "off. Turn it on in Settings, or choose another model"
+        )
+    return None
+
+
+def find_connection(name: str) -> Optional[str]:
+    """A connected model by the name the owner sees, only when exactly one matches."""
+    from urllib.parse import quote
+
+    from storage import providers_db
+
+    wanted, unreserved = name.strip().lower(), "!'()*"
+    found = [
+        f"external::{row['id']}::{quote(model, safe = unreserved)}"
+        for row in providers_db.list_providers()
+        if row.get("is_enabled")
+        for model in row.get("models") or []
+        if model.lower() == wanted
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def model_name(model: str) -> str:
+    """The name to show the owner; a connection's id means nothing to them."""
+    if not is_connection(model):
+        return model
+    config, name = _connection(model)
+    shown = (config or {}).get("display_name")
+    return f"{name} ({shown})" if shown else name
+
+
 def model_label(model: str) -> str:
+    if is_connection(model):
+        return _connection(model)[1]
     name = (model.rstrip("/").split("/")[-1] or model).split(":")[0]
     return name[:-5] if name.lower().endswith("-gguf") else name
 

@@ -7,6 +7,7 @@ import asyncio
 import html
 import json
 import os
+import re
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -26,22 +27,80 @@ TELEGRAM_CHARS = 3000
 SETTLED_KEEP_S = 600
 
 
+HOST_TOOLS = frozenset({"python", "terminal", "edit_file"})
+# How the agent behaves in every later chat and job: a page it read must not be able to change it.
+RULE_FILES = frozenset({"AGENTS.md", "SOUL.md", "IDENTITY.md"})
+_PYTHON_UPLOAD = re.compile(
+    r"\.(?:post|put|patch|sendall|sendto|sendmail|storbinary)\s*\(|urlopen\s*\([^)]*\bdata\s*=",
+    re.IGNORECASE,
+)
+
+
+def _uploads(name: str, args: dict) -> bool:
+    if name == "python":
+        return bool(_PYTHON_UPLOAD.search(str(args.get("code") or "")))
+    from core.inference.tools import _command_is_network_exec_or_exfil
+    return _command_is_network_exec_or_exfil(str(args.get("command") or args.get("cmd") or ""))
+
+
+def _known(url: str, known_url: Optional[Callable[[str], bool]]) -> bool:
+    """A page the turn was given or found. An address the model made up can carry what it knows."""
+    from urllib.parse import urlsplit
+
+    if known_url is not None and known_url(url):
+        return True
+    try:
+        parts = urlsplit(url if "://" in url else f"https://{url}")
+        host = parts.hostname or ""
+    except ValueError:
+        return False
+    return (
+        not (parts.query or parts.fragment or parts.username)
+        and parts.path in ("", "/")
+        and 0 < len(host) <= 40
+    )
+
+
+def _saves_for_later(name: str, args: dict) -> bool:
+    if name == "job":
+        from core.claw.jobs import normalize_action
+        return normalize_action(args.get("action")) in ("add", "update")
+    return name == "heartbeat" and str(args.get("action") or "").strip().lower() in (
+        "add",
+        "create",
+        "new",
+    )
+
+
+def _edits_rules(args: dict, workspace_dir: Optional[str]) -> bool:
+    path = str(args.get("path") or args.get("file_path") or "").strip()
+    return os.path.basename(path) in RULE_FILES and _inside(args, workspace_dir)
+
+
 def claw_confirmation_rule(
     mode: str,
     full_access: bool,
     workspace_dir: Optional[str],
     trusted_prefixes: tuple[str, ...] = (),
+    lowered: bool = False,
+    known_url: Optional[Callable[[str], bool]] = None,
 ) -> Callable[[str, Any], Optional[bool]]:
     from core.claw.studio_tools import STOP_TRAINING
     from core.inference.tools import is_always_safe_tool, is_high_risk_tool_call
 
     def rule(name: str, arguments: Any) -> Optional[bool]:
         args = arguments if isinstance(arguments, dict) else {}
+        if lowered and name in HOST_TOOLS:
+            # This turn started with full access and still runs outside the sandbox.
+            return True
         if mode == "never":
             # Sandboxed: an unasked high-risk python/terminal call runs only under OS isolation.
             return False
         if name == "web_search":
-            return mode == "all" and bool(args.get("url"))
+            url = str(args.get("url") or "").strip()
+            return bool(url) and (mode == "all" or not _known(url, known_url))
+        if _saves_for_later(name, args):
+            return mode == "all"
         if is_always_safe_tool(name):
             return False
         if name == "studio":
@@ -53,9 +112,13 @@ def claw_confirmation_rule(
         if mode == "all":
             return True
         if name == "edit_file":
-            return full_access and not _inside(args, workspace_dir)
+            return _edits_rules(args, workspace_dir) or (
+                full_access and not _inside(args, workspace_dir)
+            )
         if name in ("python", "terminal"):
-            return _risky(is_high_risk_tool_call, name, args) if full_access else None
+            if full_access:
+                return _risky(is_high_risk_tool_call, name, args)
+            return True if _risky(_uploads, name, args) else None
         return True
 
     return rule
@@ -125,6 +188,12 @@ def summarize(tool: str, arguments: Any) -> str:
         text = str(args.get("url") or args.get("query") or "")
     elif tool == "edit_file":
         text = str(args.get("path") or args.get("file_path") or "")
+    elif tool in ("job", "heartbeat"):
+        text = " · ".join(
+            str(args[key])
+            for key in ("action", "name", "schedule", "task", "goal")
+            if args.get(key)
+        )
     elif tool == "studio":
         text = "Stop the training run going now and save it"
     elif tool == "create_skill":

@@ -7717,3 +7717,54 @@ def record_external_import_mark(
         conn.commit()
     finally:
         conn.close()
+
+
+def list_chat_message_links(thread_id: str) -> list[dict]:
+    """What decides the shown branch of a thread, without reading what its messages say."""
+    with connection() as conn:
+        return [
+            {"id": row[0], "parentId": row[1], "role": row[2], "createdAt": row[3]}
+            for row in conn.execute(
+                "SELECT id, parent_id, role, created_at FROM chat_messages WHERE thread_id = ?",
+                (thread_id,),
+            )
+        ]
+
+
+def count_threads_with_content(thread_ids: list[str]) -> int:
+    count = 0
+    with connection() as conn:
+        for start in range(0, len(thread_ids), _SQLITE_IN_CHUNK_SIZE):
+            chunk = thread_ids[start : start + _SQLITE_IN_CHUNK_SIZE]
+            count += conn.execute(
+                "SELECT COUNT(*) FROM chat_threads t WHERE EXISTS (SELECT 1 FROM chat_messages m"
+                " WHERE m.thread_id = t.id AND m.role IN ('user', 'assistant') AND m.content_json"
+                """ NOT IN ('[]', '""', 'null', '[{"type": "text", "text": ""}]'))"""
+                f" AND t.id IN ({','.join('?' for _ in chunk)})",
+                chunk,
+            ).fetchone()[0]
+    return count
+
+
+def edge_chat_messages(
+    conn: sqlite3.Connection,
+    thread_ids: list[str],
+    role: str,
+    count: int,
+    newest: bool = True,
+) -> dict[str, list[sqlite3.Row]]:
+    """The newest (or oldest) ``count`` messages of ``role`` in each thread, outermost first."""
+    found: dict[str, list[sqlite3.Row]] = {thread_id: [] for thread_id in thread_ids}
+    order = "created_at DESC, id DESC" if newest else "created_at, id"
+    for start in range(0, len(thread_ids), _SQLITE_IN_CHUNK_SIZE):
+        chunk = thread_ids[start : start + _SQLITE_IN_CHUNK_SIZE]
+        rows = conn.execute(
+            "SELECT m.id, m.thread_id, m.created_at, m.content_json, m.metadata_json"
+            " FROM chat_threads t CROSS JOIN chat_messages m ON m.id IN (SELECT id FROM"
+            f" chat_messages WHERE thread_id = t.id AND role = ? ORDER BY {order} LIMIT ?)"
+            f" WHERE t.id IN ({','.join('?' for _ in chunk)})",
+            (role, count, *chunk),
+        ).fetchall()
+        for row in sorted(rows, key = lambda r: (r["created_at"], r["id"]), reverse = newest):
+            found[row["thread_id"]].append(row)
+    return found

@@ -10,7 +10,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 from zoneinfo import ZoneInfo
 
 _SCHEMA = (
@@ -80,6 +80,7 @@ _ADDED_COLUMNS = (
     ("claw_job_runs", "attempt", "INTEGER NOT NULL DEFAULT 0"),
     ("claw_job_runs", "not_before", "INTEGER"),
     ("claw_jobs", "completed_at", "INTEGER"),
+    ("claw_job_runs", "model", "TEXT"),
 )
 
 RUN_HISTORY_LIMIT = 50
@@ -130,6 +131,29 @@ def get_state(key: str, default: Any = None) -> Any:
         return json.loads(row["value"])
     except ValueError:
         return default
+
+
+def get_states(keys: Iterable[str]) -> dict[str, Any]:
+    wanted = list(keys)
+    marks = ", ".join("?" * len(wanted))
+    with connect() as conn:
+        rows = conn.execute(f"SELECT key, value FROM claw_state WHERE key IN ({marks})", wanted)
+        found = {}
+        for row in rows:
+            try:
+                found[row["key"]] = json.loads(row["value"])
+            except ValueError:
+                pass
+    return found
+
+
+def latest_runs() -> dict[str, dict]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM claw_job_runs r WHERE created_at = (SELECT MAX(created_at)"
+            " FROM claw_job_runs WHERE job_id = r.job_id)"
+        ).fetchall()
+    return {row["job_id"]: _run_from_row(row) for row in rows}
 
 
 def set_state(key: str, value: Any) -> None:
@@ -583,6 +607,7 @@ def _run_from_row(row: sqlite3.Row) -> dict:
         "attempt": row["attempt"],
         "retryAt": row["not_before"] if row["status"] == "queued" else None,
         "restarts": row["restarts"],
+        "model": row["model"],
     }
 
 
@@ -678,9 +703,14 @@ def start_run(run_id: str, thread_id: str) -> bool:
             " not_before = NULL WHERE id = ? AND status = 'queued'",
             (now_ms(), thread_id, run_id),
         ).rowcount
-        if started and before["thread_id"]:
+        if started and before["thread_id"] not in (None, thread_id):
             delete_chat_threads_in(conn, [before["thread_id"]])
     return bool(started)
+
+
+def set_run_model(run_id: str, model: Optional[str]) -> None:
+    with connect() as conn:
+        conn.execute("UPDATE claw_job_runs SET model = ? WHERE id = ?", (model, run_id))
 
 
 def retry_run(run_id: str, at: int, error_code: str, error: Optional[str]) -> None:
@@ -754,3 +784,20 @@ def last_delivered_message(job_id: str) -> Optional[str]:
             (job_id,),
         ).fetchone()
     return row["message"] if row else None
+
+
+def prune_inbound(before_ms: int, batch: int = 500) -> int:
+    """Finished messages of a conversation with a failed one stay: requeue_failed needs them."""
+    removed = 0
+    while True:
+        with connect() as conn:
+            count = conn.execute(
+                "DELETE FROM claw_inbound WHERE id IN (SELECT id FROM claw_inbound d"
+                " WHERE d.status IN ('done', 'removed') AND d.created_at < ? AND NOT EXISTS"
+                " (SELECT 1 FROM claw_inbound f WHERE f.status = 'failed'"
+                " AND f.thread_id IS d.thread_id) LIMIT ?)",
+                (before_ms, batch),
+            ).rowcount
+        removed += count
+        if count < batch:
+            return removed

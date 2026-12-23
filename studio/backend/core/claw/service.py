@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import threading
 import time
 from pathlib import Path
@@ -13,7 +14,12 @@ from loggers import get_logger
 
 from core.claw import config as claw_config
 from core.claw import fit, jobs, prompt, research, store, workspace
-from core.claw.approvals import ApprovalBroker, TurnInfo, claw_confirmation_rule, trusted_prefixes
+from core.claw.approvals import (
+    ApprovalBroker,
+    TurnInfo,
+    claw_confirmation_rule,
+    trusted_prefixes,
+)
 from core.claw.browser import CLAW_BROWSER_TOOLS, BrowserHosts
 from core.claw.channels.base import Channel, Inbound
 from core.claw.channels.studio import StudioChannel, recent_notices
@@ -22,9 +28,10 @@ from core.claw.conversation import Conversation
 from core.claw.delivery import Delivery
 from core.claw.engine import _task_cancelling
 from core.claw.events import ClawEvents
+from core.claw.files import FORWARDED
 from core.claw.lane import ChatLane
 from core.claw.live import RunMirror
-from core.claw.models import ModelKeeper
+from core.claw.models import ModelKeeper, model_name
 from core.claw.runner import JobRunner
 from core.claw.tools import ClawContext, own_tools
 from core.claw.watch import StudioWatcher
@@ -32,6 +39,7 @@ from core.claw.watch import StudioWatcher
 logger = get_logger(__name__)
 
 WATCHDOG_S = 120.0
+STOP_WAIT_S = 10.0
 OWNER_STATE_KEY = "owner_subject"
 STARTED_STATE_KEY = "first_started_at"
 INTRO_STATE_KEY = "intro_seen_at"
@@ -39,6 +47,17 @@ SUMMARY_STATE_KEY = "summary_open"
 MENU_PINS_STATE_KEY = "menu_pins"
 CHAT_VIEW_STATE_KEY = "chat_view"
 EXPAND_THINKING_STATE_KEY = "expand_thinking"
+
+STATUS_KEYS = (
+    STARTED_STATE_KEY,
+    INTRO_STATE_KEY,
+    SUMMARY_STATE_KEY,
+    MENU_PINS_STATE_KEY,
+    CHAT_VIEW_STATE_KEY,
+    EXPAND_THINKING_STATE_KEY,
+    workspace.PROJECT_STATE_KEY,
+    "thread_id",
+)
 
 JOB_TOOLS = [
     "web_search",
@@ -128,6 +147,7 @@ class ClawService:
         self.telegram = None
         self.telegram_paused = False
         self._turns: dict[str, TurnInfo] = {}
+        self._threads: set[str] = set()
         self._full_access_flag = False
         self._home_lock = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -244,15 +264,15 @@ class ClawService:
         if session.state == "saving":
 
             def save() -> None:
-                on_disk = claw_config.load_config(apply_env = False)
-                on_disk.setdefault("telegram", {}).update(
-                    {
-                        "owner_user_id": session.owner_user_id,
-                        "owner_chat_id": session.owner_chat_id,
-                        "bot_username": session.bot_username,
-                    }
+                claw_config.update_config(
+                    lambda on_disk: on_disk.setdefault("telegram", {}).update(
+                        {
+                            "owner_user_id": session.owner_user_id,
+                            "owner_chat_id": session.owner_chat_id,
+                            "bot_username": session.bot_username,
+                        }
+                    )
                 )
-                claw_config.save_config(on_disk)
 
             try:
                 await asyncio.to_thread(save)
@@ -273,11 +293,15 @@ class ClawService:
             fresh = claw_config.load_config()
         except ValueError:
             return
-        model = self.config.get("model") if "model" not in patch else fresh.get("model")
+        previous = self.config.get("model")
+        model = previous if "model" not in patch else fresh.get("model")
         self.config = {**fresh, "model": model}
+        if "access" in patch:
+            # The owner's choice here replaces the one the terminal started with.
+            self._full_access_flag = False
         self.full_access = self._full_access_flag or fresh.get("access") == "full"
         if "model" in patch:
-            await self.models.pick()
+            await self.models.pick(previous)
         if "heartbeat" in patch or "timezone" in patch:
             await asyncio.to_thread(self.runner.sync_heartbeat)
             if self.runner.wake is not None:
@@ -412,9 +436,7 @@ class ClawService:
 
     def _set_enabled(self, enabled: bool) -> None:
         try:
-            on_disk = claw_config.load_config(apply_env = False)
-            on_disk["enabled"] = enabled
-            claw_config.save_config(on_disk)
+            claw_config.update_config(lambda on_disk: on_disk.update(enabled = enabled))
         except Exception:
             logger.exception("claw: could not save claw.json")
         self.config["enabled"] = enabled
@@ -431,6 +453,8 @@ class ClawService:
                 await asyncio.to_thread(self._set_enabled, False)
             if not self.running:
                 return self.status()
+            if disable:
+                await self._end_work()
             if lease_id is not None and lease_id != self.lease_id:
                 raise ClawConflict("The agent was started by another session.")
             self.running = False
@@ -461,6 +485,23 @@ class ClawService:
                 self._home_lock = None
             self.emit("status", f"{workspace.identity_name() or 'Slothy'} {reason}.", running = False)
             return self.status()
+
+    async def _end_work(self) -> None:
+        """Stop means stop: only a restart goes on with the reply and the runs it interrupts."""
+        self.lane.request_stop()
+        for slug in list(self.runner.slugs.values()):
+            await self.runner.stop(slug)
+        until = time.monotonic() + STOP_WAIT_S
+        while (self.lane.turn_active or self.runner.tasks) and time.monotonic() < until:
+            await asyncio.sleep(0.05)
+        await asyncio.to_thread(self._end_background)
+
+    def _end_background(self) -> None:
+        from core.inference import tool_tasks
+        for thread_id in self._threads:
+            for task in tool_tasks.thread_tasks(thread_id):
+                task.stop("user")
+        self._threads.clear()
 
     async def restart(self) -> dict:
         if not self.running:
@@ -523,7 +564,9 @@ class ClawService:
                 if self.running:
                     await asyncio.sleep(1)
 
-        return asyncio.create_task(run(), name = f"claw-{name}")
+        # Not the context of the request that pressed Start: it would keep that request's rights, such as
+        # tools over the public link.
+        return asyncio.create_task(run(), name = f"claw-{name}", context = _loop_context())
 
     async def _watchdog(self) -> None:
         while self.running:
@@ -543,11 +586,13 @@ class ClawService:
 
     def persist_config(self) -> None:
         try:
-            on_disk = claw_config.load_config(apply_env = False)
-            on_disk["heartbeat"] = self.config.get("heartbeat") or on_disk.get("heartbeat")
-            if self.config.get("model"):
-                on_disk["model"] = self.config["model"]
-            claw_config.save_config(on_disk)
+
+            def change(on_disk: dict) -> None:
+                on_disk["heartbeat"] = self.config.get("heartbeat") or on_disk.get("heartbeat")
+                if self.config.get("model"):
+                    on_disk["model"] = self.config["model"]
+
+            claw_config.update_config(change)
         except Exception:
             logger.exception("claw: could not save claw.json")
 
@@ -586,7 +631,7 @@ class ClawService:
             return research.start(self, question, loaded_model())
 
         mcp_key = "chat" if kind == "chat" else "jobs"
-        return ClawContext(
+        context = ClawContext(
             kind = kind,
             workspace = workspace.workspace_dir(),
             full_access = self.full_access,
@@ -604,6 +649,8 @@ class ClawService:
             research = start_research if loop is not None else None,
             loaded_model = loaded_model if loop is not None else None,
         )
+        context.lowered = lambda: context.full_access and not self.full_access
+        return context
 
     def usable_knowledge(self) -> Optional[str]:
         base = (self.config.get("knowledge") or {}).get("base")
@@ -648,7 +695,7 @@ class ClawService:
         context.left_out, missing, tool_tokens = fit.choose(window, enabled, own_tools(context))
         text, context.memory_shown = prompt.system_prompt(
             kind,
-            "full" if self.full_access else "sandbox",
+            "full" if context.full_access else "sandbox",
             tz or self.timezone,
             context.workspace,
             browser = "browser_navigate" in enabled and "browser_navigate" not in context.left_out,
@@ -658,6 +705,7 @@ class ClawService:
             window = window,
             tool_tokens = tool_tokens,
         )
+        context.saw(text)
         return text
 
     def enabled_tools(self, kind: str, vision: bool, context: Optional[ClawContext]) -> list[str]:
@@ -689,7 +737,9 @@ class ClawService:
         return {
             "enable_tools": True,
             "enabled_tools": [name for name in enabled if name not in left_out],
-            "permission_mode": "full" if self.full_access else "off",
+            "permission_mode": "full"
+            if (context.full_access if context is not None else self.full_access)
+            else "off",
             "confirm_tool_calls": True,
             "run_tools_locally": True,
             "mcp_enabled": bool(context is not None and context.mcp),
@@ -725,15 +775,19 @@ class ClawService:
         event.approval_refuse = self.refuses(kind)
         return event
 
-    def confirmation_rule(self, kind: str):
+    def confirmation_rule(self, context: ClawContext):
+        """The mode is read as it is now; the access is the one this turn's tools really run with."""
+
         def rule(name: str, arguments):
             approvals = self.config.get("approvals") or {}
             trusted = trusted_prefixes(list((self.config.get("mcp") or {}).get("trusted") or []))
             return claw_confirmation_rule(
                 str(approvals.get("mode") or "risky"),
-                self.full_access,
+                context.full_access,
                 workspace.workspace_dir(),
                 trusted,
+                lowered = context.lowered(),
+                known_url = context.knows_url,
             )(name, arguments)
 
         return rule
@@ -770,6 +824,7 @@ class ClawService:
         thread_id: str,
         origins: list[str],
         queued: list[dict],
+        context: Optional[ClawContext] = None,
     ) -> Callable[[dict], None]:
         kind = "chat" if origin == "chat" else "heartbeat" if origin == "heartbeat" else "job"
         turn = TurnInfo(
@@ -779,15 +834,24 @@ class ClawService:
             origins = list(origins),
             timeout_s = self.approval_timeout_s(kind),
             refuse = self.refuses(kind),
-            user_text = "\n".join(str(item.get("text") or "") for item in queued),
+            # The browser opens a site named here without asking, so only what the owner wrote counts.
+            user_text = "\n".join(
+                text
+                for item in queued
+                if not (text := str(item.get("text") or "")).startswith(FORWARDED)
+            ),
         )
         self._turns[thread_id] = turn
+        self._threads.add(thread_id)
         if len(self._turns) > 50:
             self._turns.pop(next(iter(self._turns)))
 
         def on_event(event: dict) -> None:
             if mirror is not None:
                 mirror.feed(event)
+            tool = event.get("_toolEvent") or event
+            if context is not None and tool.get("type") == "tool_end":
+                context.saw(tool.get("result"))
             try:
                 self.broker.on_frame(event, turn)
                 self.hosts.on_frame(event, turn)
@@ -933,6 +997,7 @@ class ClawService:
             configured = self.config.get("model")
             view["model"] = {
                 "id": configured,
+                "problem": state.get("problem"),
                 "state": self.models.state_label(state),
                 "name": self.models.picked or state.get("model") or self.models.pending_model(),
                 "context": state.get("context"),
@@ -949,29 +1014,31 @@ class ClawService:
             config = self.config if self.running else claw_config.load_config()
         except ValueError as exc:
             return {"running": self.running, "configured": False, "last_error": str(exc)}
-        name = workspace.identity_name() if store.get_state(workspace.PROJECT_STATE_KEY) else None
+        states = store.get_states(STATUS_KEYS)
+        project_id, thread_id = states.get(workspace.PROJECT_STATE_KEY), states.get("thread_id")
+        name = workspace.identity_name() if project_id else None
         approvals = [request.view() for request in self.broker.pending()]
         return {
             "running": self.running,
             "starting": self.starting,
             "controller": self.controller,
             "enabled": bool(config.get("enabled")),
-            "configured": store.get_state(STARTED_STATE_KEY) is not None,
-            "intro": _intro_due(),
-            "summary_open": store.get_state(SUMMARY_STATE_KEY),
-            "menu_pins": store.get_state(MENU_PINS_STATE_KEY) or [],
-            "chat_view": store.get_state(CHAT_VIEW_STATE_KEY) or "simple",
-            "expand_thinking": bool(store.get_state(EXPAND_THINKING_STATE_KEY)),
+            "configured": states.get(STARTED_STATE_KEY) is not None,
+            "intro": not states.get(INTRO_STATE_KEY) and _intro_due(project_id),
+            "summary_open": states.get(SUMMARY_STATE_KEY),
+            "menu_pins": states.get(MENU_PINS_STATE_KEY) or [],
+            "chat_view": states.get(CHAT_VIEW_STATE_KEY) or "simple",
+            "expand_thinking": bool(states.get(EXPAND_THINKING_STATE_KEY)),
             "name": name or "Slothy",
             "access": "full"
             if (self.full_access if self.running else config.get("access") == "full")
             else "sandbox",
             "timezone": config.get("timezone"),
             "model": {"id": config.get("model")},
-            "thread_id": store.get_state("thread_id"),
-            "context_tokens": _last_usage(store.get_state("thread_id")),
-            "project_id": store.get_state(workspace.PROJECT_STATE_KEY),
-            "session_id": workspace.session_id(),
+            "thread_id": thread_id,
+            "context_tokens": _last_usage(thread_id),
+            "project_id": project_id,
+            "session_id": f"project-{project_id}" if project_id else None,
             "started_at": self.started_at,
             "turn": {
                 "active": self.lane.turn_active,
@@ -997,19 +1064,21 @@ class ClawService:
             "notices": recent_notices(),
             "events_seq": self.events.seq,
             "last_error": self.last_error,
-            "workspace": workspace.workspace_dir()
-            if store.get_state(workspace.PROJECT_STATE_KEY)
-            else None,
+            "workspace": workspace.workspace_dir() if project_id else None,
             "claw_home": str(claw_config.claw_home()),
         }
 
 
-def _intro_due() -> bool:
-    if store.get_state(INTRO_STATE_KEY):
-        return False
-    from storage import studio_db
+def _loop_context() -> contextvars.Context:
+    from state import tool_policy
 
-    project = store.get_state(workspace.PROJECT_STATE_KEY)
+    context = contextvars.copy_context()
+    context.run(tool_policy._direct_local.set, False)
+    return context
+
+
+def _intro_due(project: Optional[str]) -> bool:
+    from storage import studio_db
     return not project or len(studio_db.list_project_threads_by_start(project, 2)) < 2
 
 

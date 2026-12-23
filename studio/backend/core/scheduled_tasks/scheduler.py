@@ -292,7 +292,7 @@ _CHAT_SAMPLING_FIELDS = {
 def _chat_setting_readable(key: str, value: Any) -> bool:
     if key in ("systemPrompt", "systemVariables"):
         return isinstance(value, str)
-    if key not in _CHAT_SAMPLING_FIELDS:
+    if key not in _CHAT_SAMPLING_FIELDS and key != "maxTokens":
         return False
     if key == "seed":
         return value is None or (isinstance(value, int) and not isinstance(value, bool))

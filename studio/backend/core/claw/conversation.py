@@ -179,7 +179,7 @@ class Conversation:
         from core.scheduled_tasks.scheduler import _shown_branch
         from storage import studio_db
 
-        branch = _shown_branch(studio_db.list_chat_messages(thread_id))
+        branch = _shown_branch(studio_db.list_chat_message_links(thread_id))
         return branch[-1]["id"] if branch else None
 
     async def count_tokens(self, body: dict, context: "ClawContext") -> tuple[Optional[int], Any]:

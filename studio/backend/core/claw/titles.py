@@ -32,6 +32,15 @@ def _text(content_json: Optional[str]) -> str:
     return text.strip()[:OPENING_CHARS]
 
 
+def openings(conn, thread_ids: list[str]) -> dict[str, Optional[str]]:
+    from storage.studio_db import edge_chat_messages
+    found = edge_chat_messages(conn, thread_ids, "user", 1, newest = False)
+    return {
+        thread_id: (_text(rows[0]["content_json"]) or None) if rows else None
+        for thread_id, rows in found.items()
+    }
+
+
 def opening(thread_id: str) -> dict:
     from storage.studio_db import get_connection
 

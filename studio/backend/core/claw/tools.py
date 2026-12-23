@@ -7,6 +7,7 @@ import contextvars
 import json
 import mimetypes
 import os
+import re
 import shutil
 import stat
 from dataclasses import dataclass, field
@@ -20,6 +21,8 @@ logger = get_logger(__name__)
 PHOTO_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 MAX_SEND_BYTES = 50 * 1024 * 1024
 SENT_DIR = "sent"
+MAX_SEEN = 400
+MAX_SEEN_CHARS = 200_000
 
 
 @dataclass
@@ -46,6 +49,20 @@ class ClawContext:
     loaded_model: Optional[Callable[[], Optional[str]]] = None
     left_out: frozenset = frozenset()
     memory_shown: str = ""
+    # The steps of the turn going now, kept if it is cut off.
+    live: Any = None
+    seen: list[str] = field(default_factory = list)
+    # Full access was taken back after this turn started with it.
+    lowered: Callable[[], bool] = lambda: False
+
+    def saw(self, text: Any) -> None:
+        if isinstance(text, str) and "://" in text:
+            self.seen.append(text[:MAX_SEEN_CHARS])
+            del self.seen[:-MAX_SEEN]
+
+    def knows_url(self, url: str) -> bool:
+        wanted = re.compile(re.escape(url.rstrip("/")) + r"/?(?![\w%&=?#/.-]*[\w%&=?#/-])")
+        return any(wanted.search(text) for text in self.seen)
 
 
 # Set around the claw's own completion only; tasks and tool threads inherit it, no request field can.
@@ -384,7 +401,7 @@ def _resolve(context: ClawContext, raw: str) -> tuple[Optional[Path], str]:
         hint = f" Files in the workspace: {', '.join(_listing(workspace))}." if workspace else ""
         return None, f"Error: {raw} does not exist.{hint}"
     inside = workspace is not None and (real == workspace or workspace in real.parents)
-    if not inside and not context.full_access:
+    if not inside and (not context.full_access or context.lowered()):
         return None, (
             f"Error: {raw} is outside the workspace. Copy it into the workspace first "
             f"(for example: cp '{raw}' out/) and call send_file with the new path."

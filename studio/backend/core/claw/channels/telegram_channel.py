@@ -32,6 +32,14 @@ BOT_STATE_KEY = "telegram_bot"
 TYPING_EVERY_S = 4.0
 ALBUM_WAIT_S = 2.0
 CONNECT_RETRY_S = (5, 15, 30, 60, 120, 300)
+LEGACY_FORWARD_KEYS = (
+    "forward_from",
+    "forward_from_chat",
+    "forward_from_message_id",
+    "forward_sender_name",
+    "forward_signature",
+    "forward_date",
+)
 OWNER_LABELS = {"studio": "You, in Unsloth:"}
 CONFLICT_TEXT = (
     "Another program is reading this bot's updates (Telegram 409). Stop it and restart the claw."
@@ -281,6 +289,8 @@ class TelegramChannel(Channel):
         )
 
     async def handle_update(self, update: dict) -> None:
+        from core.claw.files import forwarded
+
         if isinstance(update.get("callback_query"), dict):
             await self.handle_press(update["callback_query"])
             return
@@ -296,7 +306,9 @@ class TelegramChannel(Channel):
             )
             return
         text = message.get("text") or message.get("caption") or ""
-        if text.startswith("/") and not message.get("document") and not message.get("photo"):
+        sender_name = _forwarded_from(message)
+        command = text.startswith("/") and sender_name is None
+        if command and not message.get("document") and not message.get("photo"):
             await self.claw.run_command(self.name, text.strip())
             return
         files = await self._download(message)
@@ -310,10 +322,16 @@ class TelegramChannel(Channel):
             if message.get("sticker"):
                 await self.notice("[claw] Stickers are not supported.")
             return
+        if sender_name is not None:
+            text = forwarded(sender_name, text)
         reply_to = None
         quoted = message.get("reply_to_message")
         if isinstance(quoted, dict):
-            reply_to = {"text": quoted.get("text") or quoted.get("caption") or ""}
+            quote = quoted.get("text") or quoted.get("caption") or ""
+            quoted_name = _forwarded_from(quoted)
+            if quote and quoted_name is not None:
+                quote = forwarded(quoted_name, quote)
+            reply_to = {"text": quote}
         await self.claw.receive(
             Inbound(
                 channel = self.name,
@@ -400,6 +418,28 @@ class TelegramChannel(Channel):
                 continue
             saved.append(await asyncio.to_thread(describe_file, relative, data, mime))
         return saved
+
+
+def _forwarded_from(message: dict) -> Optional[str]:
+    """Who wrote a forwarded message ("" when Telegram does not say); None for the owner's own."""
+    origin = message.get("forward_origin")
+    if not origin and not any(message.get(key) for key in LEGACY_FORWARD_KEYS):
+        return None
+    origin = origin if isinstance(origin, dict) else {}
+    name = origin.get("sender_user_name") or message.get("forward_sender_name")
+    if name:
+        return str(name)
+    for who in (
+        origin.get("sender_user"),
+        origin.get("sender_chat"),
+        origin.get("chat"),
+        message.get("forward_from"),
+        message.get("forward_from_chat"),
+    ):
+        if isinstance(who, dict):
+            names = (who.get("title"), who.get("first_name"), who.get("last_name"))
+            return " ".join(str(part) for part in names if part) or str(who.get("username") or "")
+    return ""
 
 
 def _token_key(token: str) -> str:

@@ -169,7 +169,9 @@ class RunMirror:
         metadata: dict,
         finish_reason: Optional[str] = None,
         error: Optional[str] = None,
+        before: Optional[list[dict]] = None,
     ) -> None:
+        """``before`` holds the steps of an earlier, cut reply, whose cards this run never streamed."""
         await self._close()
         parts, renamed = self._card_ids(parts)
         await asyncio.to_thread(
@@ -177,7 +179,7 @@ class RunMirror:
             self.run_id,
             worker_token = self._token,
             status = status,
-            content = parts,
+            content = [*(before or []), *parts],
             metadata = _renamed_ledgers(metadata, renamed),
             finish_reason = finish_reason,
             error = error,
@@ -218,12 +220,49 @@ class RunMirror:
         except Exception:
             logger.exception("claw: could not discard the live run %s", self.run_id)
 
+    def keep_now(self, parts: list[dict], error: str) -> None:
+        """Without awaiting, as its task is being cancelled: what was done is not done again."""
+        if not parts:
+            self.discard_now(error)
+            return
+        self._closed = True
+        if self._task is not None:
+            self._task.cancel()
+        try:
+            _keep(self.run_id, self._token, parts, error)
+        except Exception:
+            logger.exception("claw: could not keep the live run %s", self.run_id)
+
     @staticmethod
     def sweep_orphans() -> int:
+        from core.claw import carry
+
         count = 0
         for run_id in runs_db.list_server_runs(RUN_PREFIX):
-            count += int(runs_db.discard_server_run(run_id, error = "Unsloth restarted."))
+            try:
+                parts = carry.recover(run_id)
+            except Exception:
+                logger.exception("claw: could not read back the live run %s", run_id)
+                parts = []
+            if parts:
+                _keep(run_id, runs_db.get_worker_token(run_id), parts, "Unsloth restarted.")
+                count += 1
+            else:
+                count += int(runs_db.discard_server_run(run_id, error = "Unsloth restarted."))
         return count
+
+
+def _keep(run_id: str, token: str, parts: list[dict], error: str) -> None:
+    from core.claw.carry import UNFINISHED
+    runs_db.settle_server_run(
+        run_id,
+        worker_token = token,
+        status = "failed",
+        content = parts,
+        metadata = {"claw": {UNFINISHED: True}},
+        finish_reason = "error",
+        error = error,
+    )
 
 
 def _renamed_ledgers(metadata: dict, renamed: dict[str, str]) -> dict:

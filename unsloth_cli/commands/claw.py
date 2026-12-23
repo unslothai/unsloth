@@ -191,7 +191,7 @@ def _wait_for_pairing(api_base: str, token: str, bot_username: str) -> tuple:
     )
     deadline = time.monotonic() + pairing.PAIR_TTL_S
     offset: Optional[int] = None
-    wrong = 0
+    wrong: dict = {}
     while True:
         left = deadline - time.monotonic()
         if left <= 0:
@@ -219,16 +219,21 @@ def _wait_for_pairing(api_base: str, token: str, bot_username: str) -> tuple:
             if isinstance(update_id, int):
                 offset = update_id + 1
             verdict = _pairing_attempt(update, code, bot_username)
+            if verdict is None:
+                continue
+            sender = update["message"]["from"]["id"]
+            if wrong.get(sender, 0) >= pairing.PAIR_MAX_WRONG:
+                continue
             if verdict is True:
                 _acknowledge(api_base, token, offset)
                 message = update["message"]
                 return message["from"]["id"], message["chat"]["id"]
             if verdict is False:
-                wrong += 1
-                if wrong >= pairing.PAIR_MAX_WRONG:
+                wrong[sender] = wrong.get(sender, 0) + 1
+                if sum(wrong.values()) >= pairing.PAIR_MAX_WRONG_ALL:
                     _acknowledge(api_base, token, offset)
                     _fail(
-                        f"{pairing.PAIR_MAX_WRONG} wrong pairing codes: this code is void. "
+                        f"{pairing.PAIR_MAX_WRONG_ALL} wrong pairing codes: this code is void. "
                         "Run `unsloth claw pair` for a new one."
                     )
 

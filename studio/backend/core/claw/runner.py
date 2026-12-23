@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from loggers import get_logger
 
-from core.claw import engine, jobs, prompt, store, workspace
+from core.claw import carry, engine, jobs, prompt, store, workspace
 from core.claw.channels.base import Outgoing
 from core.claw.conversation import save_message
 from core.claw.engine import TRANSIENT_CODES, TurnFailed, answer_parts, chat_sampling
@@ -144,6 +144,12 @@ class JobRunner:
             if job_id not in self.cancels:
                 await asyncio.wait({task})
 
+    @staticmethod
+    def keep_steps(mirror: RunMirror, steps: list[dict], thread_id: str, cut: list[str]) -> None:
+        mirror.keep_now(steps, "The agent stopped.")
+        if steps:
+            carry.forget(thread_id, cut)
+
     def closing(self, job_id: str) -> bool:
         self.cancels.pop(job_id, None)
         return job_id in self.stopping
@@ -156,8 +162,10 @@ class JobRunner:
         context, cancel, mirror, thread_id = None, self.cancels[job["id"]], None, None
         outcome, message, status, error_code, error = None, "", "succeeded", None, None
         parts: list[dict] = []
-        worked = False
         clock: dict = {}
+        # The steps of an earlier start of this run that was cut off.
+        before: list[dict] = []
+        cut: list[str] = []
         # Everything after the claim is inside the try, so a failure never leaves the run queued.
         try:
             if kind == "heartbeat":
@@ -170,7 +178,8 @@ class JobRunner:
             recent = await asyncio.to_thread(store.recent_runs, job["id"], 2)
             previous = next((item for item in recent if item["id"] != run["id"]), None)
             started = store.now_ms()
-            new_thread = str(uuid.uuid4())
+            question, before, cut = await asyncio.to_thread(carry.of_run, run["threadId"])
+            new_thread = run["threadId"] if question else str(uuid.uuid4())
             if not await asyncio.to_thread(store.start_run, run["id"], new_thread):
                 return
             thread_id = new_thread
@@ -198,7 +207,10 @@ class JobRunner:
                 thread_id = thread_id,
             )
             context = claw.context(kind, job["slug"])
-            if kind == "heartbeat":
+            context.thread_id = thread_id
+            if question:
+                user = prompt.user_text(question)
+            elif kind == "heartbeat":
                 user = await asyncio.to_thread(
                     jobs.heartbeat_user_message,
                     tasks,
@@ -208,12 +220,15 @@ class JobRunner:
                 )
             else:
                 user = await asyncio.to_thread(jobs.run_user_message, job, started, previous, run)
-            user_id = str(uuid.uuid4())
+            user_id = question["id"] if question else str(uuid.uuid4())
             brief = {"jobRunId": run["id"], "brief": kind, "job": job["slug"]}
-            await asyncio.to_thread(
-                save_message, thread_id, user_id, None, "user", user, brief, store.now_ms()
-            )
+            if not question:
+                await asyncio.to_thread(
+                    save_message, thread_id, user_id, None, "user", user, brief, store.now_ms()
+                )
             state = await self.wait_model(job, cancel)
+            served = job.get("model") or claw.models.turn_model() or state.get("model")
+            await asyncio.to_thread(store.set_run_model, run["id"], served)
             system = await asyncio.to_thread(
                 claw.system_prompt,
                 "heartbeat" if kind == "heartbeat" else "job",
@@ -221,14 +236,18 @@ class JobRunner:
                 job["timezone"],
                 state.get("context"),
             )
-            messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+            messages = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+                *carry.as_messages(before),
+            ]
             mirror = await RunMirror.open(
                 thread_id = thread_id,
                 user_message_id = user_id,
                 owner_subject = claw.owner_subject,
                 kind = kind,
                 origins = [],
-                model = job.get("model") or claw.models.turn_model() or state.get("model"),
+                model = served,
                 session_id = workspace.session_id(),
                 on_cancel = lambda: claw.spawn(self.stop(job["slug"]), "claw-job-stop"),
             )
@@ -237,7 +256,6 @@ class JobRunner:
             result = await self.job_turn(
                 job, run["id"], messages, context, cancel, state, thread_id, clock, mirror
             )
-            worked = True
             parts, metadata = answer_parts(result, {"jobRunId": run["id"]})
             if context.job_done is None and claw.running:
                 done = prompt._assistant_messages(
@@ -279,8 +297,9 @@ class JobRunner:
                     parts, metadata = answer_parts(result, {"jobRunId": run["id"]})
             if self.closing(job["id"]):
                 raise TurnFailed("cancelled")
-            await mirror.settle("completed", parts, metadata, result.finish_reason)
+            await mirror.settle("completed", parts, metadata, result.finish_reason, before = before)
             mirror = None
+            await asyncio.to_thread(carry.forget, thread_id, cut)
             done = context.job_done
             if done is not None:
                 outcome = "finding" if done["notify"] else "nothing"
@@ -297,7 +316,8 @@ class JobRunner:
         except TurnFailed as failure:
             if failure.code == "cancelled" and not claw.running:
                 if mirror is not None:
-                    mirror.discard_now("The claw stopped.")
+                    done = carry.finished(failure.partial)
+                    self.keep_steps(mirror, [*before, *parts, *done], thread_id, cut)
                 raise asyncio.CancelledError from None
             status, error_code, error = "failed", failure.code, failure.message
             if error_code == "timeout" and time.monotonic() >= clock.get("deadline", float("inf")):
@@ -305,7 +325,8 @@ class JobRunner:
             parts = [*parts, *failure.partial]
         except asyncio.CancelledError:
             if mirror is not None:
-                mirror.discard_now("The claw stopped.")
+                done = carry.live_parts(context.live)
+                self.keep_steps(mirror, [*before, *parts, *done], thread_id, cut)
             raise
         except Exception as exc:
             logger.exception("claw: job %s crashed", job["slug"])
@@ -320,7 +341,9 @@ class JobRunner:
                     task.stop("user")
         if mirror is not None:
             try:
-                await mirror.settle(ended, parts, {"claw": {"jobRunId": run["id"]}}, reason, error)
+                source = {"jobRunId": run["id"], carry.UNFINISHED: status == "failed"}
+                await mirror.settle(ended, parts, {"claw": source}, reason, error, before = before)
+                await asyncio.to_thread(carry.forget, thread_id, cut)
             except Exception:
                 logger.exception("claw: could not settle the live run of %s", job["slug"])
         if thread_id is not None and context is not None and context.mcp:
@@ -332,24 +355,16 @@ class JobRunner:
         if thread_id is not None:
             claw.broker.expire_turn(thread_id, chat_only = False)
         files = context.files if context is not None else []
-        worked = worked or any(
-            part.get("type") == "tool-call" and part.get("toolName") != prompt.SKILL_CARD
-            for part in parts
-        )
-        if (
-            status == "failed"
-            and not worked
-            and await self.retry_later(job, run, error_code, error)
-        ):
+        if status == "failed" and await self.retry_later(job, run, error_code, error):
             return
         await self.settle_job(job, run, status, outcome, message, error_code, error, files)
 
     async def retry_later(
         self, job: dict, run: dict, code: Optional[str], error: Optional[str]
     ) -> bool:
-        """Never after a tool call: it may have changed something."""
+        """Goes on from the steps already taken, so nothing is done twice."""
         attempt = int(run.get("attempt") or 0)
-        if code not in TRANSIENT_CODES or attempt >= len(RETRY_DELAYS_S):
+        if code not in (*TRANSIENT_CODES, "model_failed") or attempt >= len(RETRY_DELAYS_S):
             return False
         fresh = await asyncio.to_thread(store.get_job_by_id, job["id"])
         if fresh is None or (not fresh["enabled"] and run["source"] == "schedule"):
@@ -385,7 +400,11 @@ class JobRunner:
         clock: dict,
         mirror: Optional[RunMirror] = None,
     ):
+        from state.tool_policy import TOOL_CALLS_PAUSED_MESSAGE, tool_calls_paused
+
         claw = self.claw
+        if tool_calls_paused():
+            raise TurnFailed("tools_paused", TOOL_CALLS_PAUSED_MESSAGE)
         waited = 0.0
         while claw.lane.turn_active and waited < 300 and claw.running and not cancel.is_set():
             await asyncio.sleep(0.5)
@@ -403,6 +422,8 @@ class JobRunner:
         origin = "heartbeat" if kind == "heartbeat" else f"job:{job['slug']}"
         claw.cancel_event(kind, time_left_s = limited, event = cancel)
         model = claw.models.turn_model(job.get("model"))
+        for message in messages:
+            context.saw(message.get("content"))
         return await engine.run_turn(
             claw.app,
             run_id = run_id,
@@ -424,8 +445,8 @@ class JobRunner:
                 **({"studio_tool_history": True} if prompt.has_tool_history(messages) else {}),
             },
             claw_context = context,
-            on_event = claw.turn_events(mirror, origin, thread_id, [], []),
-            confirmation_rule = claw.confirmation_rule(kind),
+            on_event = claw.turn_events(mirror, origin, thread_id, [], [], context),
+            confirmation_rule = claw.confirmation_rule(context),
             private_attrs = claw.mcp_attrs(context),
         )
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Awaitable, Callable
 
 from core.claw import jobs, research, store, studio_tools, workspace
+from core.claw.models import model_name
 
 if TYPE_CHECKING:
     from core.claw.service import ClawService
@@ -81,7 +82,7 @@ class CommandRouter:
                 facts.append(f"{round(state['context'] / 1000)}k context")
             lines = [" · ".join([f"**{head}**", *(fact for fact in facts if fact)])]
             if state.get("model"):
-                lines.append(str(state["model"]))
+                lines.append(await asyncio.to_thread(model_name, str(state["model"])))
             if claw.lane.turn_active:
                 minutes = int(claw.lane.elapsed() // 60)
                 took = f"{minutes} min" if minutes else "under a minute"

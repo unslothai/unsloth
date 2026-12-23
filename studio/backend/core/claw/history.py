@@ -30,8 +30,12 @@ _STOPWORDS = frozenset(
     conversation conversations talked talk said earlier before previous one ones""".split()
 )
 
-_cache_lock = threading.Lock()
-_cache: dict[str, tuple[Optional[int], list]] = {}
+# Text kept between searches; over this the index is built for each search and dropped after it.
+INDEX_CHARS = 24_000_000
+LOAD_THREADS = 200
+_ROW_SPAN = 1 << 20
+_index_lock = threading.RLock()
+_index: Optional["_Index"] = None
 
 
 def _stamp(ms: Optional[int], tz: str) -> str:
@@ -51,7 +55,8 @@ def _tool_calls(content) -> list[tuple[str, str]]:
             except ValueError:
                 args = {}
         shown = " ".join(str(value) for value in args.values() if value not in (None, "", []))
-        calls.append((str(part.get("toolName") or "tool"), " ".join(shown.split())))
+        shown = " ".join(shown.split())[:TOOL_ARGS_CHARS]
+        calls.append((str(part.get("toolName") or "tool"), shown))
     return calls
 
 
@@ -59,6 +64,7 @@ Row = tuple[str, int, str, str, list]
 
 
 def _row(message: dict) -> Optional[Row]:
+    from core.claw.files import FORWARDED
     from core.claw.prompt import _text_of, strip_tool_notes
 
     meta = (message.get("metadata") or {}).get("claw") or {}
@@ -67,6 +73,8 @@ def _row(message: dict) -> Optional[Row]:
     if role == "user":
         who = "owner"
         text = meta.get("modelText") or _text_of(message.get("content"))
+        if text.startswith(FORWARDED):
+            who = "forwarded by owner"
     elif role == "assistant" and isinstance(meta.get("delivery"), dict):
         delivery = meta["delivery"]
         if delivery.get("jobKind") == "heartbeat":
@@ -87,7 +95,7 @@ def _row(message: dict) -> Optional[Row]:
 
 
 def _indexed(row: Row) -> str:
-    calls = " ".join(f"{name} {args[:TOOL_ARGS_CHARS]}" for name, args in row[4])
+    calls = " ".join(f"{name} {args}" for name, args in row[4])
     return f"{row[2]} {row[3]} {calls}"
 
 
@@ -106,19 +114,104 @@ def _who(row: Row, detail: bool) -> str:
     return f"{row[2]} (ran {listed})"
 
 
-def _thread_rows(thread_id: str, updated_at: Optional[int]) -> list[Row]:
+class _Index:
+    """Every past conversation in one full-text table; ``sync`` touches only what changed."""
+
+    def __init__(self, source: str = "") -> None:
+        self.source = source
+        self.held: dict[str, tuple[Optional[tuple], int, list[Row]]] = {}
+        self.chars = 0
+        self._number = 0
+        self.db = sqlite3.connect(":memory:", check_same_thread = False)
+        self.db.execute(
+            "CREATE VIRTUAL TABLE m USING fts5(body, content = '',"
+            " tokenize = 'porter unicode61 remove_diacritics 2')"
+        )
+
+    def _write(self, number: int, rows: list[Row], add: bool) -> None:
+        # A contentless table forgets a row only when given the very text it indexed.
+        sql = (
+            "INSERT INTO m (rowid, body) VALUES (?, ?)"
+            if add
+            else "INSERT INTO m (m, rowid, body) VALUES ('delete', ?, ?)"
+        )
+        texts = [_indexed(row) for row in rows]
+        self.db.executemany(sql, [(number * _ROW_SPAN + i, text) for i, text in enumerate(texts)])
+        self.chars += sum(map(len, texts)) * (1 if add else -1)
+
+    def sync(self, found: list[dict]) -> None:
+        stamps = {c["id"]: c.get("stamp") for c in found}
+        for thread_id, (stamp, number, rows) in list(self.held.items()):
+            if thread_id not in stamps or stamps[thread_id] != stamp:
+                self._write(number, rows, add = False)
+                del self.held[thread_id]
+        for conversation in found:
+            if conversation["id"] not in self.held:
+                self._number += 1
+                self._write(self._number, conversation["rows"], add = True)
+                self.held[conversation["id"]] = (
+                    conversation.get("stamp"),
+                    self._number,
+                    conversation["rows"],
+                )
+
+    def matches(self, words: list[str]) -> list[tuple[str, int, float]]:
+        ids = {number: thread_id for thread_id, (_, number, _rows) in self.held.items()}
+        query = " OR ".join(f'"{word}"' for word in words)
+        return [
+            (ids[rowid // _ROW_SPAN], rowid % _ROW_SPAN, score)
+            for rowid, score in self.db.execute(
+                "SELECT rowid, bm25(m) FROM m WHERE m MATCH ?", (query,)
+            )
+        ]
+
+    def mentions(self, word: str) -> bool:
+        found = self.db.execute("SELECT 1 FROM m WHERE m MATCH ? LIMIT 1", (f'"{word}"',))
+        return found.fetchone() is not None
+
+
+def _shared_index() -> _Index:
+    global _index
+    from storage import studio_db
+
+    source = str(studio_db.studio_db_path())
+    if _index is None or _index.source != source:
+        _drop_index()
+        _index = _Index(source)
+    return _index
+
+
+def _drop_index() -> None:
+    global _index
+    with _index_lock:
+        if _index is not None:
+            _index.db.close()
+        _index = None
+
+
+def _with_rows(found: list[dict]) -> list[dict]:
     from core.scheduled_tasks.scheduler import _shown_branch
     from storage import studio_db
 
-    with _cache_lock:
-        hit = _cache.get(thread_id)
-    if hit is not None and hit[0] == updated_at:
-        return hit[1]
-    branch = _shown_branch(studio_db.list_chat_messages(thread_id))
-    rows = [row for row in (_row(message) for message in branch) if row is not None]
-    with _cache_lock:
-        _cache[thread_id] = (updated_at, rows)
-    return rows
+    with _index_lock:
+        same = _index is not None and _index.source == str(studio_db.studio_db_path())
+        held = dict(_index.held) if same else {}
+    missing = []
+    for conversation in found:
+        stamp, _, rows = held.get(conversation["id"], (None, 0, []))
+        if stamp is not None and stamp == conversation["stamp"]:
+            conversation["rows"] = rows
+        else:
+            missing.append(conversation)
+    for start in range(0, len(missing), LOAD_THREADS):
+        batch = missing[start : start + LOAD_THREADS]
+        messages: dict[str, list[dict]] = {}
+        for message in studio_db.list_chat_messages_for_threads([c["id"] for c in batch]):
+            messages.setdefault(message["threadId"], []).append(message)
+        for conversation in batch:
+            branch = _shown_branch(messages.get(conversation["id"], []))
+            conversation["rows"] = [row for row in map(_row, branch) if row is not None]
+    return [c for c in found if c["rows"]]
 
 
 def conversations(current: Optional[str]) -> list[dict]:
@@ -129,22 +222,18 @@ def conversations(current: Optional[str]) -> list[dict]:
     if not project_id:
         return []
     since = int(store.get_state(SINCE_KEY) or 0)
-    conn = studio_db.get_connection()
-    try:
+    with studio_db.connection() as conn:
         rows = conn.execute(
-            "SELECT id, created_at, updated_at FROM chat_threads"
-            " WHERE project_id = ? AND archived = 0 AND id != ? AND created_at >= ?"
-            " ORDER BY created_at DESC, id DESC",
+            "SELECT t.id, t.created_at, t.updated_at, r.revision FROM chat_threads t"
+            " LEFT JOIN chat_history_revisions r ON r.scope = t.id"
+            " WHERE t.project_id = ? AND t.archived = 0 AND t.id != ? AND t.created_at >= ?"
+            " ORDER BY t.created_at DESC, t.id DESC",
             (project_id, current or "", since),
         ).fetchall()
-    finally:
-        conn.close()
-    found = [{"id": r["id"], "created": r["created_at"], "updated": r["updated_at"]} for r in rows]
-    with _cache_lock:
-        known = {item["id"] for item in found} | {current}
-        for gone in [key for key in _cache if key not in known]:
-            _cache.pop(gone, None)
-    return found
+    return [
+        {"id": r["id"], "created": r["created_at"], "stamp": (r["revision"], r["updated_at"])}
+        for r in rows
+    ]
 
 
 def short_id(thread_id: str) -> str:
@@ -223,48 +312,40 @@ def _line(
 
 
 def _rank(
-    found: list[dict], words: list[str]
+    found: list[dict],
+    words: list[str],
+    index: Optional[_Index] = None,
 ) -> tuple[list[tuple[dict, list[tuple[int, float]]]], list[str]]:
-    db = sqlite3.connect(":memory:")
+    numbers = {conversation["id"]: number for number, conversation in enumerate(found)}
+    own = None
     try:
-        db.execute(
-            "CREATE VIRTUAL TABLE m USING fts5(body, conv UNINDEXED, idx UNINDEXED,"
-            " tokenize = 'porter unicode61 remove_diacritics 2')"
-        )
-        for number, conversation in enumerate(found):
-            db.executemany(
-                "INSERT INTO m (body, conv, idx) VALUES (?, ?, ?)",
-                [(_indexed(row), number, index) for index, row in enumerate(conversation["rows"])],
-            )
-        quoted = ['"' + w.replace('"', "") + '"' for w in words]
-        hits = db.execute(
-            "SELECT conv, idx, bm25(m) FROM m WHERE m MATCH ? ORDER BY bm25(m)",
-            (" OR ".join(quoted),),
-        ).fetchall()
-        missing = [
-            w
-            for w, q in zip(words, quoted)
-            if not db.execute("SELECT 1 FROM m WHERE m MATCH ? LIMIT 1", (q,)).fetchone()
-        ]
+        if index is None:
+            index = own = _Index()
+        index.sync(found)
+        hits = [(numbers[i], at, score) for i, at, score in index.matches(words)]
+        missing = [w for w in words if not index.mentions(w)]
     except sqlite3.OperationalError:
         hits, missing = [], []
+        if own is None:
+            _drop_index()
     finally:
-        db.close()
+        if own is not None:
+            own.db.close()
     if not hits:
         # unicode61 does not split unspaced scripts (Chinese, Japanese) into words: substrings.
         for number, conversation in enumerate(found):
-            for index, row in enumerate(conversation["rows"]):
+            for at, row in enumerate(conversation["rows"]):
                 text = _indexed(row).lower()
                 count = sum(1 for w in words if w in text)
                 if count:
-                    hits.append((number, index, -float(count)))
-        hits.sort(key = lambda hit: hit[2])
+                    hits.append((number, at, -float(count)))
         if hits:
             texts = [_indexed(row).lower() for c in found for row in c["rows"]]
             missing = [w for w in words if not any(w in text for text in texts)]
+    hits.sort(key = lambda hit: (hit[2], hit[0], hit[1]))
     by_conv: dict[int, list[tuple[int, float]]] = {}
-    for number, index, score in hits:
-        by_conv.setdefault(int(number), []).append((int(index), float(score)))
+    for number, at, score in hits:
+        by_conv.setdefault(number, []).append((at, score))
     order = sorted(by_conv, key = lambda n: (by_conv[n][0][1], -(found[n]["created"] or 0)))
     return [(found[n], by_conv[n]) for n in order], missing
 
@@ -287,18 +368,15 @@ def _picked(
     return sorted({*best, *([max(newest)] if newest else [])})
 
 
-def _load(current: Optional[str]) -> list[dict]:
-    found = conversations(current)
-    for conversation in found:
-        conversation["rows"] = _thread_rows(conversation["id"], conversation["updated"])
-    return [c for c in found if c["rows"]]
-
-
 def search(query: str, current: Optional[str], tz: str) -> str:
     words = _words(query)
     if not words:
         return listing(current, tz)
-    ranked, missing = _rank(_load(current), words)
+    with _index_lock:
+        index = _shared_index()
+        ranked, missing = _rank(_with_rows(conversations(current)), words, index)
+        if index.chars > INDEX_CHARS:
+            _drop_index()
     if not ranked:
         return (
             f'No earlier conversation mentions "{query}". Try other words, or call '
@@ -370,9 +448,9 @@ def read(
     conversation, error = resolve(raw_id, current)
     if conversation is None:
         return error
-    rows = _thread_rows(conversation["id"], conversation["updated"])
-    if not rows:
+    if not _with_rows([conversation]):
         return f"Conversation [{short_id(conversation['id'])}] has no messages."
+    rows = conversation["rows"]
     head = (
         f"Conversation [{short_id(conversation['id'])}], {_stamp(rows[0][1], tz)} to "
         f"{_stamp(rows[-1][1], tz)}, {len(rows)} messages: {label(rows)}"
@@ -380,7 +458,7 @@ def read(
     lines = [_line(row, tz, _cut(row[3], MESSAGE_CHARS), detail = True) for row in rows]
     words = _words(query) if query else []
     if words:
-        ranked, _missing = _rank([{**conversation, "rows": rows}], words)
+        ranked, _missing = _rank([conversation], words)
         picked: set[int] = set()
         for index, _ in ranked[0][1] if ranked else []:
             picked.update({index - 1, index, index + 1})
@@ -408,16 +486,22 @@ def read(
 
 
 def listing(current: Optional[str], tz: str) -> str:
-    found = _load(current)
-    if not found:
+    from storage import studio_db
+
+    left, shown = conversations(current), []
+    while left and len(shown) < LIST_COUNT:
+        shown += _with_rows(left[:LIST_COUNT])
+        left = left[LIST_COUNT:]
+    if not shown:
         return "No earlier conversations."
-    shown = found[:LIST_COUNT]
+    count = len(shown) + studio_db.count_threads_with_content([c["id"] for c in left])
+    shown = shown[:LIST_COUNT]
     lines = [
-        f"{len(found)} earlier conversation{'s' if len(found) != 1 else ''}; "
-        + (f"the newest {len(shown)}:" if len(found) > len(shown) else "newest first:")
+        f"{count} earlier conversation{'s' if count != 1 else ''}; "
+        + (f"the newest {len(shown)}:" if count > len(shown) else "newest first:")
     ]
     lines += [_header(c, c["rows"], tz) for c in shown]
-    if len(found) > len(shown):
+    if count > len(shown):
         lines.append("For older ones, search with a query.")
     lines.append(f"To read one, call {TOOL_NAME} with its id.")
     return "\n".join(lines)

@@ -8,8 +8,9 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 CONFIG_FILE = "claw.json"
 SECRETS_FILE = "secrets.json"
@@ -101,6 +102,18 @@ def save_config(config: dict, home: Optional[Path] = None) -> Path:
     path = home / CONFIG_FILE
     _write_private(path, json.dumps(config, indent = 2, ensure_ascii = False) + "\n")
     return path
+
+
+_update_lock = threading.Lock()
+
+
+def update_config(change: Callable[[dict], Optional[dict]]) -> dict:
+    """Read, change and save in one step, or two saves at once would lose one of them."""
+    with _update_lock:
+        config = load_config(apply_env = False)
+        config = change(config) or config
+        save_config(config)
+    return config
 
 
 def load_token(home: Optional[Path] = None) -> Optional[str]:

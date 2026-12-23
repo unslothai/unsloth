@@ -9,8 +9,12 @@ import time
 from typing import Any, Optional
 
 PAIR_TTL_S = 600
+# Per sender, so a stranger's guesses cannot void the owner's code. All senders together get 100
+# guesses at a 6-digit code: a 1 in 10,000 chance.
 PAIR_MAX_WRONG = 5
+PAIR_MAX_WRONG_ALL = 100
 PAIRED_GREETING = "Paired. Talk to me here."
+PAIR_LOCKED = "Too many wrong codes from this account. Start pairing again to get a new code."
 
 
 def new_pairing_code() -> str:
@@ -73,7 +77,7 @@ class PairingSession:
 
         client = TelegramClient(self.token, self.api_base)
         offset: Optional[int] = None
-        wrong = 0
+        wrong: dict[int, int] = {}
         try:
             try:
                 # Telegram refuses getUpdates (409) while a webhook is set, as `unsloth claw pair` knows.
@@ -106,20 +110,29 @@ class PairingSession:
                     if isinstance(update_id, int):
                         offset = update_id + 1
                     verdict = pairing_attempt(update, self.code, self.bot_username)
-                    if verdict is True:
+                    if verdict is None:
+                        continue
+                    sender = update["message"]["from"]["id"]
+                    if wrong.get(sender, 0) >= PAIR_MAX_WRONG:
+                        continue
+                    if verdict:
                         message = update["message"]
                         self.owner_user_id = int(message["from"]["id"])
                         self.owner_chat_id = int(message["chat"]["id"])
                         self.state = "saving"
                         break
-                    if verdict is False:
-                        wrong += 1
-                        if wrong >= PAIR_MAX_WRONG:
-                            self.state, self.error = (
-                                "failed",
-                                f"{PAIR_MAX_WRONG} wrong pairing codes: this code is void.",
-                            )
-                            break
+                    wrong[sender] = wrong.get(sender, 0) + 1
+                    if sum(wrong.values()) >= PAIR_MAX_WRONG_ALL:
+                        self.state, self.error = (
+                            "failed",
+                            f"{PAIR_MAX_WRONG_ALL} wrong pairing codes: this code is void.",
+                        )
+                        break
+                    if wrong[sender] == PAIR_MAX_WRONG:
+                        try:
+                            await client.send_plain(update["message"]["chat"]["id"], PAIR_LOCKED)
+                        except Exception:
+                            pass
             if offset is not None:
                 try:
                     await client.get_updates(offset, timeout = 0)

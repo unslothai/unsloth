@@ -667,7 +667,7 @@ async def test_a_crash_in_a_turn_or_a_job_is_reported_and_retried(claw, monkeypa
     "code, schedule, retry_s, used_tool, calls",
     [
         ("busy", "in 20m", 0.1, False, 3),
-        ("connection", "in 20m", 0.1, True, 1),
+        ("connection", "in 20m", 0.1, True, 3),
         ("no_model", "every 5m", 60, False, 1),
     ],
     ids = ["retries_run_out", "used_a_tool", "next_run_is_sooner"],
@@ -688,6 +688,10 @@ async def test_a_run_is_given_up_with_one_alert(
     await asyncio.sleep(0.4)
     (alert,) = _texts(_messages(fake))
     assert len(script.calls) == calls and ("(tried 3 times)" in alert) == (calls == 3)
+    if used_tool:
+        # Each try goes on from the steps taken, so the model never starts the job over.
+        taken = [[m["role"] for m in call["messages"]].count("tool") for call in script.calls]
+        assert taken == [0, 1, 2]
     assert store.recent_runs(job["id"])[0]["status"] == "failed"
 
 

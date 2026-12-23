@@ -26,6 +26,14 @@ _PING_S = 15.0
 MAX_FILES = 10
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_MEMORY_FILE_BYTES = 256 * 1024
+FILE_HEADERS = {
+    "Cache-Control": "private, max-age=3600",
+    "X-Content-Type-Options": "nosniff",
+    # Never run what the owner or the agent sent (an HTML or SVG file) as a page of Studio.
+    "Content-Security-Policy": (
+        "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+    ),
+}
 
 
 class _Body(BaseModel):
@@ -117,10 +125,10 @@ def _require_owner(via_api_key: bool) -> None:
     from utils.account_context import is_owner_context
     if via_api_key:
         raise HTTPException(
-            status_code = 403, detail = "The claw can only be controlled from the Unsloth CLI or app."
+            status_code = 403, detail = "The agent can only be controlled from the Unsloth CLI or app."
         )
     if not is_owner_context():
-        raise HTTPException(status_code = 403, detail = "Only the owner account can run the claw.")
+        raise HTTPException(status_code = 403, detail = "Only the owner account can run the agent.")
 
 
 async def owner(
@@ -254,7 +262,7 @@ async def claw_message(
 
     service = _service(request)
     if not service.running:
-        raise HTTPException(status_code = 409, detail = "The claw is stopped. Start it first.")
+        raise HTTPException(status_code = 409, detail = "The agent is stopped. Start it first.")
     stripped = text.strip()
     if stripped.startswith("/") and not files:
         return await _command(service, stripped, client_id)
@@ -344,7 +352,7 @@ async def claw_turn_stop(request: Request, subject: str = Depends(owner)):
 async def claw_retry(request: Request, subject: str = Depends(owner)):
     service = _service(request)
     if not service.running:
-        raise HTTPException(status_code = 409, detail = "The claw is stopped. Start it first.")
+        raise HTTPException(status_code = 409, detail = "The agent is stopped. Start it first.")
     return {"reply": await service.retry()}
 
 
@@ -356,7 +364,7 @@ async def claw_new(
 ):
     service = _service(request)
     if not service.running:
-        raise HTTPException(status_code = 409, detail = "The claw is stopped. Start it first.")
+        raise HTTPException(status_code = 409, detail = "The agent is stopped. Start it first.")
     return {"thread_id": await service.new_conversation("studio", reuse_empty)}
 
 
@@ -413,20 +421,8 @@ async def claw_dismiss_notice(notice_id: str, subject: str = Depends(owner)):
 
 
 def _conversation_view(thread: dict, current: Optional[str]) -> dict:
-    from core.claw import progress, titles
-
-    titled = titles.titled(thread.get("title"))
-    last = progress.latest(thread["id"])
-    return {
-        "thread_id": thread["id"],
-        "title": thread.get("title"),
-        "titled": titled,
-        "opening": None if titled else titles.opening(thread["id"])["user"],
-        "created_at": thread.get("createdAt"),
-        "updated_at": thread.get("updatedAt"),
-        "reply": last["reply"],
-        "done": progress.is_done(thread["id"], current, last["asked_at"]),
-    }
+    from core.claw import progress
+    return progress.views([thread], current)[0]
 
 
 @router.get("/conversations")
@@ -443,7 +439,7 @@ async def claw_conversations(
         before = (int(created), thread_id)
 
     def listing() -> dict:
-        from core.claw import store, workspace
+        from core.claw import progress, store, workspace
         from storage import studio_db
 
         current = store.get_state("thread_id")
@@ -453,7 +449,7 @@ async def claw_conversations(
             if project_id
             else []
         )
-        items = [_conversation_view(thread, current) for thread in threads[:limit]]
+        items = progress.views(threads[:limit], current)
         next_cursor = None
         if len(threads) > limit:
             last = items[-1]
@@ -587,13 +583,13 @@ async def claw_patch_settings(request: Request, subject: str = Depends(owner)):
     if patch.get("access") == "full" and not full_access_permitted():
         raise HTTPException(status_code = 403, detail = "Full access is turned off in Unsloth.")
     try:
-        on_disk = await asyncio.to_thread(claw_config.load_config, apply_env = False)
-        updated = settings.apply_patch(on_disk, patch)
+        updated = await asyncio.to_thread(
+            claw_config.update_config, lambda on_disk: settings.apply_patch(on_disk, patch)
+        )
     except ValidationError as exc:
         raise HTTPException(status_code = 422, detail = _validation_text(exc)) from None
     except ValueError as exc:
         raise HTTPException(status_code = 422, detail = str(exc)) from None
-    await asyncio.to_thread(claw_config.save_config, updated)
     await _service(request).apply_settings(patch)
     return settings.view(updated)
 
@@ -654,13 +650,15 @@ def _save_token(token: str, bot_id, username: str) -> None:
 
     known = store.get_state(BOT_STATE_KEY) or {}
     claw_config.save_token(token)
-    on_disk = claw_config.load_config(apply_env = False)
-    telegram = on_disk.setdefault("telegram", {})
-    if not isinstance(known, dict) or known.get("id") != bot_id:
-        telegram["owner_user_id"] = None
-        telegram["owner_chat_id"] = None
-    telegram["bot_username"] = username
-    claw_config.save_config(on_disk)
+
+    def change(on_disk: dict) -> None:
+        telegram = on_disk.setdefault("telegram", {})
+        if not isinstance(known, dict) or known.get("id") != bot_id:
+            telegram["owner_user_id"] = None
+            telegram["owner_chat_id"] = None
+        telegram["bot_username"] = username
+
+    claw_config.update_config(change)
     store.set_state(BOT_STATE_KEY, {"token": _token_key(token), "id": bot_id, "username": username})
 
 
@@ -676,11 +674,11 @@ async def claw_remove_token(request: Request, subject: str = Depends(owner)):
 
     def remove() -> None:
         claw_config.remove_token()
-        on_disk = claw_config.load_config(apply_env = False)
-        on_disk.setdefault("telegram", {}).update(
-            {"owner_user_id": None, "owner_chat_id": None, "bot_username": ""}
+        claw_config.update_config(
+            lambda on_disk: on_disk.setdefault("telegram", {}).update(
+                {"owner_user_id": None, "owner_chat_id": None, "bot_username": ""}
+            )
         )
-        claw_config.save_config(on_disk)
 
     await asyncio.to_thread(remove)
     await _service(request).reload_telegram_config()
@@ -739,9 +737,11 @@ async def claw_unpair(request: Request, subject: str = Depends(owner)):
     from core.claw import config as claw_config
 
     def unpair() -> None:
-        on_disk = claw_config.load_config(apply_env = False)
-        on_disk.setdefault("telegram", {}).update({"owner_user_id": None, "owner_chat_id": None})
-        claw_config.save_config(on_disk)
+        claw_config.update_config(
+            lambda on_disk: on_disk.setdefault("telegram", {}).update(
+                {"owner_user_id": None, "owner_chat_id": None}
+            )
+        )
 
     await asyncio.to_thread(unpair)
     await _service(request).reload_telegram_config()
@@ -753,18 +753,19 @@ async def claw_jobs(request: Request, subject: str = Depends(owner)):
     return await asyncio.to_thread(_jobs_view, _service(request))
 
 
-def _jobs_view(service) -> dict:
+def _jobs_view(service, slug: Optional[str] = None) -> dict:
     from core.claw import config as claw_config
     from core.claw import jobs, store, workspace
     from core.claw.schedule_text import describe_schedule
 
     items = []
     heartbeat = None
-    for job in store.list_jobs():
+    latest = store.latest_runs()
+    for job in store.list_jobs() if slug is None else [store.get_job(slug)]:
         runner = service.runner
         going = service.running and job["id"] not in runner.stopping
         live = runner.live.get(job["id"]) if going else None
-        recent = store.recent_runs(job["id"], 1)
+        recent = latest.get(job["id"])
         view = {
             "slug": job["slug"],
             "title": job["title"],
@@ -782,7 +783,7 @@ def _jobs_view(service) -> dict:
             "next_run_at": job["nextRunAt"],
             "failures": job["consecutiveFailures"],
             "running": {"thread_id": live[0], "run_id": live[1]} if live else None,
-            "last_run": _run_view(recent[0]) if recent else None,
+            "last_run": _run_view(recent) if recent else None,
         }
         if job["slug"] == jobs.HEARTBEAT_SLUG and job["kind"] == "heartbeat":
             heartbeat = view
@@ -823,6 +824,7 @@ def _run_view(run: dict) -> dict:
         "error_code": run["errorCode"],
         "delivered": run["delivered"],
         "retry_at": run["retryAt"],
+        "model": run["model"],
     }
 
 
@@ -855,7 +857,7 @@ def _time_zone(service) -> str:
 
 
 def _job_view(service, slug: str) -> dict:
-    return next(item for item in _jobs_view(service)["jobs"] if item["slug"] == slug)
+    return next(item for item in _jobs_view(service, slug)["jobs"] if item["slug"] == slug)
 
 
 def _jobs_moved(service) -> None:
@@ -1023,7 +1025,7 @@ def _workspace_ready() -> str:
     workspace.seed_templates()
     directory = workspace.workspace_dir()
     if not directory:
-        raise HTTPException(status_code = 409, detail = "The claw's workspace is not available.")
+        raise HTTPException(status_code = 409, detail = "The agent's workspace is not available.")
     return directory
 
 
@@ -1085,7 +1087,7 @@ async def claw_made_files(subject: str = Depends(owner)):
 @router.get("/files/{name}")
 async def claw_file(name: str, subject: str = Depends(owner)):
     if name not in MEMORY_FILES:
-        raise HTTPException(status_code = 404, detail = "Not a claw memory file.")
+        raise HTTPException(status_code = 404, detail = "Not one of the agent's memory files.")
 
     def read() -> dict:
         _workspace_ready()
@@ -1107,7 +1109,7 @@ async def claw_write_file(
     subject: str = Depends(owner),
 ):
     if name not in MEMORY_FILES:
-        raise HTTPException(status_code = 404, detail = "Not a claw memory file.")
+        raise HTTPException(status_code = 404, detail = "Not one of the agent's memory files.")
     data = payload.text.encode("utf-8")
     if len(data) > MAX_MEMORY_FILE_BYTES:
         raise HTTPException(status_code = 413, detail = f"{name} would be over 256 KB.")
@@ -1119,7 +1121,7 @@ async def claw_write_file(
         current = _read_memory(name)
         if payload.etag is not None and payload.etag != _etag(current):
             raise HTTPException(
-                status_code = 409, detail = "The claw changed this file after you opened it."
+                status_code = 409, detail = "The agent changed this file after you opened it."
             )
         workspace._write(name, payload.text)
         return {"etag": _etag(data)}
@@ -1178,7 +1180,7 @@ async def claw_sent_file(
         media_type = mimetypes.guess_type(name)[0] or "application/octet-stream",
         filename = name,
         content_disposition_type = "inline",
-        headers = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"},
+        headers = FILE_HEADERS,
     )
 
 
@@ -1190,12 +1192,7 @@ def _bytes_response(data: bytes, name: str) -> Response:
         media_type = mime,
         headers = {
             "Content-Disposition": f"inline; filename*=UTF-8''{quote(name)}",
-            "Cache-Control": "private, max-age=3600",
-            "X-Content-Type-Options": "nosniff",
-            # Never run what the owner sent (an HTML or SVG file) as a page of Studio.
-            "Content-Security-Policy": (
-                "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
-            ),
+            **FILE_HEADERS,
         },
     )
 

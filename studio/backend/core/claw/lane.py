@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from loggers import get_logger
 
-from core.claw import engine, prompt, store, workspace
+from core.claw import carry, engine, prompt, store, workspace
 from core.claw.channels.base import Outgoing
 from core.claw.conversation import USAGE_PREFIX
 from core.claw.engine import TurnFailed, _task_cancelling, answer_parts, chat_sampling
@@ -46,6 +46,11 @@ class ChatLane:
         self.live_count = 0
         self.live_sent = False
         self.live_queue: Optional[asyncio.Future] = None
+        self.context: Optional["ClawContext"] = None
+        # Steps of an earlier, cut reply to these messages, and those of this turn's failed tries.
+        self.before: list[dict] = []
+        self.done: list[dict] = []
+        self.cut: list[str] = []
 
     def reset(self) -> None:
         self.wake = asyncio.Event()
@@ -97,6 +102,8 @@ class ChatLane:
         self.live_sent = False
         self.live_queue = None
         self.mirror = None
+        self.context = None
+        self.before, self.done, self.cut = [], [], []
         pushed = claw.delivery.targets(None)
         reach = self.reach = [channel.name for channel in pushed]
         for channel in pushed:
@@ -106,8 +113,9 @@ class ChatLane:
         try:
             thread_id = await asyncio.to_thread(claw.conversation.turn_thread, sent_in)
             self.thread_id = thread_id
-            context = claw.context("chat")
+            context = self.context = claw.context("chat")
             context.thread_id = thread_id
+            self.before, self.cut = await asyncio.to_thread(carry.unfinished, thread_id, ids)
             for item in batch:
                 if await asyncio.to_thread(claw.conversation.save_user_message, item, thread_id):
                     await self.show_elsewhere(item, context.workspace)
@@ -128,7 +136,11 @@ class ChatLane:
             parts, metadata = answer_parts(
                 result, {"turnId": str(uuid.uuid4()), "origins": origins, "files": files}
             )
-            await self.mirror.settle("completed", parts, metadata, result.finish_reason)
+            parts = _without_echoed_time([*self.done, *parts])
+            await self.mirror.settle(
+                "completed", parts, metadata, result.finish_reason, before = self.before
+            )
+            await asyncio.to_thread(carry.forget, thread_id, self.cut)
             reply = reply_text(result, self.live_count)
             empty = not reply.strip() and not context.files and not self.live_sent
             if empty:
@@ -166,17 +178,18 @@ class ChatLane:
             claw.emit("turn_finished", thread_id = thread_id, status = "completed")
         except TurnFailed as failure:
             if failure.code == "cancelled" and not claw.running:
-                if self.mirror is not None:
-                    self.mirror.discard_now("The claw stopped.")
+                self._keep_steps(carry.finished(failure.partial))
                 raise asyncio.CancelledError from None
             if failure.code == "cancelled":
                 if self.mirror is not None:
                     await self.mirror.settle(
                         "cancelled",
-                        failure.partial,
+                        [*self.done, *failure.partial],
                         {"claw": {"origins": origins}},
                         finish_reason = "cancelled",
+                        before = self.before,
                     )
+                    await asyncio.to_thread(carry.forget, self.thread_id, self.cut)
                 await asyncio.to_thread(store.mark_inbound, ids, "done")
                 await claw.studio.clear("model")
                 claw.models.notice_state = None
@@ -189,26 +202,32 @@ class ChatLane:
                 claw.emit("notice", "Turn cancelled.")
                 claw.emit("turn_finished", thread_id = self.thread_id, status = "cancelled")
             else:
-                await self._discard(failure.message)
+                steps = await self._settle_failed(failure.message, origins)
                 await asyncio.to_thread(store.mark_inbound, ids, "failed")
                 await claw.delivery.notify(
                     f"[claw] Could not answer ({failure.code}): {failure.message[:300]}. "
-                    "Send /retry to try again.",
+                    + (
+                        "What it did so far is kept. Send /retry to go on from there."
+                        if steps
+                        else "Send /retry to try again."
+                    ),
                     origins = reach,
                     durable = True,
                     kind = "turn",
                     action = "retry",
-                    window_text = f"Couldn't reply: {failure.message[:300].rstrip('.')}.",
+                    window_text = f"Couldn't {'finish the reply' if steps else 'reply'}: "
+                    f"{failure.message[:300].rstrip('.')}."
+                    + (" The steps above are done; Retry goes on from there." if steps else ""),
                 )
                 claw.emit("error", f"Turn failed: {failure.code}: {failure.message}")
                 claw.emit("turn_finished", thread_id = self.thread_id, status = "failed")
         except asyncio.CancelledError:
             if not claw.running or _task_cancelling():
-                if self.mirror is not None:
-                    self.mirror.discard_now("The claw stopped.")
+                self._keep_steps(carry.live_parts(self.context.live if self.context else None))
                 raise
             logger.exception("claw: chat turn was cancelled from below")
-            await self._discard("interrupted")
+            self.done += carry.live_parts(self.context.live if self.context else None)
+            await self._settle_failed("interrupted", origins)
             await asyncio.to_thread(store.mark_inbound, ids, "failed")
             await claw.delivery.notify(
                 "[claw] The reply was interrupted. Send /retry to try again.",
@@ -221,7 +240,7 @@ class ChatLane:
             claw.emit("turn_finished", thread_id = self.thread_id, status = "failed")
         except Exception as exc:
             logger.exception("claw: chat turn crashed")
-            await self._discard(str(exc)[:200])
+            await self._settle_failed(str(exc)[:200], origins)
             await asyncio.to_thread(store.mark_inbound, ids, "failed")
             await claw.delivery.notify(
                 f"[claw] Internal error: {str(exc)[:200]}. Send /retry to try again.",
@@ -247,6 +266,32 @@ class ChatLane:
             self.reach = []
             claw.emit_queue()
 
+    def _keep_steps(self, done: list[dict]) -> None:
+        if self.mirror is not None:
+            kept = [*self.before, *self.done, *done]
+            self.mirror.keep_now(kept, "The agent stopped.")
+            if kept and self.thread_id:
+                carry.forget(self.thread_id, self.cut)
+
+    async def _settle_failed(self, error: str, origins: list[str]) -> bool:
+        """Keeps what was done in the chat, for the owner to see and Retry to go on from."""
+        if self.mirror is None or not (self.done or self.before):
+            await self._discard(error)
+            return bool(self.cut)
+        try:
+            await self.mirror.settle(
+                "failed",
+                self.done,
+                {"claw": {"origins": origins, carry.UNFINISHED: True}},
+                "error",
+                error,
+                before = self.before,
+            )
+            await asyncio.to_thread(carry.forget, self.thread_id, self.cut)
+        except Exception:
+            logger.exception("claw: could not keep a cut reply")
+        return True
+
     async def _discard(self, error: str) -> None:
         if self.mirror is not None:
             try:
@@ -260,6 +305,7 @@ class ChatLane:
         attempt = 0
         with_tools = True
         pictures = True
+        went_on = False
         attached = any(f.get("kind") == "image" for item in batch for f in item["files"])
         while True:
             cancel = claw.cancel_event("chat")
@@ -274,8 +320,12 @@ class ChatLane:
             except TurnFailed as failure:
                 if failure.code == "cancelled" or not claw.running:
                     raise
-                await self._discard(failure.message)
-                context.files.clear()
+                done = carry.finished(failure.partial)
+                context.live = None
+                self.done += done
+                if not self.done:
+                    await self._discard(failure.message)
+                    context.files.clear()
                 if failure.code == "mcp_unavailable" and context.mcp:
                     unreachable = claw.mcp_names(context.mcp)
                     servers = ", ".join(unreachable) or "MCP"
@@ -300,7 +350,13 @@ class ChatLane:
                     pictures = False
                     claw.emit("notice", "The model refused the picture; answering without it.")
                     continue
-                if failure.code == "failed" and with_tools:
+                if self.done or self.before:
+                    # Never from the start: its tools have run.
+                    if failure.code == "failed" and not went_on:
+                        went_on = True
+                        claw.emit("notice", "Turn failed; going on from its last step.")
+                        continue
+                elif failure.code == "failed" and with_tools:
                     with_tools = False
                     claw.emit("notice", "Turn failed; retrying with text-only history.")
                     continue
@@ -324,6 +380,7 @@ class ChatLane:
         with_tools: bool = True,
     ):
         from core.claw.files import with_images
+        from state.tool_policy import TOOL_CALLS_PAUSED_MESSAGE, tool_calls_paused
 
         claw = self.claw
         system = await asyncio.to_thread(
@@ -343,19 +400,26 @@ class ChatLane:
                     "role": "user",
                     "content": with_images(history[-1]["content"], images, context.workspace),
                 }
-        messages = [{"role": "system", "content": system}, *history]
+        if tool_calls_paused():
+            await claw.studio.notice(TOOL_CALLS_PAUSED_MESSAGE, kind = "turn")
+        steps = carry.as_messages([*self.before, *self.done])
+        messages = [{"role": "system", "content": system}, *history, *steps]
+        for message in messages:
+            context.saw(message.get("content"))
         model = claw.models.turn_model()
         self.live_count = 0
-        self.mirror = await RunMirror.open(
-            thread_id = thread_id,
-            user_message_id = queued[-1]["id"],
-            owner_subject = claw.owner_subject,
-            kind = "chat",
-            origins = self.origins,
-            model = model or state.get("model"),
-            session_id = workspace.session_id(),
-            on_cancel = self.request_stop,
-        )
+        # A try that goes on after a failure streams into the same reply.
+        if self.mirror is None:
+            self.mirror = await RunMirror.open(
+                thread_id = thread_id,
+                user_message_id = queued[-1]["id"],
+                owner_subject = claw.owner_subject,
+                kind = "chat",
+                origins = self.origins,
+                model = model or state.get("model"),
+                session_id = workspace.session_id(),
+                on_cancel = self.request_stop,
+            )
         claw.emit(
             "turn_started",
             run_id = self.mirror.run_id,
@@ -380,12 +444,14 @@ class ChatLane:
                 "max_tool_calls_per_message": self.chat_tool_calls(),
                 "session_id": workspace.session_id(),
                 "context_overflow": "truncate_oldest",
-                **({"studio_tool_history": True} if prompt.has_tool_history(history) else {}),
+                **({"studio_tool_history": True} if prompt.has_tool_history(messages) else {}),
             },
             claw_context = context,
             on_text = self.live_text,
-            on_event = claw.turn_events(self.mirror, "chat", thread_id, self.origins, queued),
-            confirmation_rule = claw.confirmation_rule("chat"),
+            on_event = claw.turn_events(
+                self.mirror, "chat", thread_id, self.origins, queued, context
+            ),
+            confirmation_rule = claw.confirmation_rule(context),
             private_attrs = claw.mcp_attrs(context),
         )
 
@@ -449,6 +515,15 @@ class ChatLane:
             broker = getattr(self.claw, "broker", None)
             pending = bool(broker and broker.pending_for(self.thread_id))
             self.claw.spawn(channel.queued_while_busy(minutes, pending), "claw-ack")
+
+
+def _without_echoed_time(parts: list[dict]) -> list[dict]:
+    return [
+        {**part, "text": prompt._ECHOED_TIME.sub("", part["text"], count = 1)}
+        if part.get("type") == "text"
+        else part
+        for part in parts
+    ]
 
 
 def final_text(text: str) -> str:
