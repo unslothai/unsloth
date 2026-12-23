@@ -3542,6 +3542,7 @@ export const tr = {
         },
         reset: "Sıfırla",
         resetAll: "Özelleştirmeyi sıfırla",
+        resetDone: "Özelleştirme sıfırlandı",
         preferencesTitle: "Tercihler",
         colors: {
           accent: "Vurgu",
@@ -8078,6 +8079,7 @@ export const tr = {
       inSharedMemory: "{amount} paylaşılan bellekte",
       inVram: "{amount} VRAM'de",
       inRam: "{amount} RAM'de",
+      onDisk: "{amount} diskte (arama tablosu)",
     },
   },
   onboarding: {
@@ -9518,6 +9520,9 @@ export const tr = {
       namesPair: "{first} ve {second}",
       namesMore: "{first}, {second} ve {count} tane daha",
       blocked: "Bunlar {models} için hâlâ gereken paylaşılan varlıklar, bu yüzden henüz kaldırılamaz. Önce o modelleri silin.",
+      together: "Yüklü diğer modellerin bu paylaşılan varlıklara hâlâ ihtiyacı var. Bunlar da silinecek:",
+      deleteBoth: "İkisini de sil",
+      deleteAll: "{count} modelin tümünü sil",
       folder: "Klasör: {path}",
       reclaimed: "{size} disk alanı boşaltır.",
       retained: "{size} paylaşılan varlık diskte kalır: {assets}, {models} için hâlâ gerekli.",

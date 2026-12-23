@@ -227,8 +227,8 @@ class DiffusionFamily:
     supports_torch_compile: bool = True
     # True: list call batches rows in one forward (neighbour-invariance proven); False: never; None: default rules.
     batched_forward: Optional[bool] = None
-    # False keeps cudnn.benchmark off (as VideoFamily.cudnn_benchmark): its per-process conv pick changes pixels.
-    cudnn_benchmark: bool = True
+    # Off: cudnn.benchmark picks each VAE convolution by timing, so one seed decodes differently from process to process.
+    cudnn_benchmark: bool = False
     # Pin inductor's reduction-config filter on every arch (``filter_reduction_configs``) or only on the listed CUDA
     # (major, minor) archs / ROCm gfx names (``filter_reduction_configs_archs``); both unset = inductor's pick. Same two
     # fields on VideoFamily.
@@ -1559,6 +1559,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         cfg_kwarg = "distilled_guidance_scale",
         aliases = ("hunyuanimage-2.1-diffusers", "hunyuanimage2.1"),
         fp16_incompatible = True,
+        # Off costs its VAE 0.6 to 1.2% per decode on an RTX 4090 (3 processes per side), where on repeated exactly.
+        cudnn_benchmark = True,
         # Distilled MeanFlow files: two extra embedders, shift 4. The catch-all row marks the base as another variant.
         transformer_config_variants = (
             ("distilled", (("guidance_embeds", True), ("use_meanflow", True))),

@@ -1407,6 +1407,8 @@ _GPU_DEVICE_PREFIXES = (
 _MODEL_BUFFER_RE = re.compile(
     r"\b([A-Za-z][^\s=]*)\s+model buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+MiB\b"
 )
+# A lookup table read from the file row by row; it still counts in the CPU_Mapped buffer. Dry runs do not log it.
+_LAZY_TENSOR_RE = re.compile(r"\btensor \S+ \(size = (?P<mib>\d+) MiB\) lazy read enabled")
 # --fit's verdict per device, e.g. "- CUDA0 (NVIDIA GeForce RTX 3090): 31 layers ( 8 overflowing), 22815 MiB used".
 # An overflowing layer keeps its MoE experts (or part of a layer) out of that device's memory.
 _FIT_DEVICE_RE = re.compile(
@@ -1456,7 +1458,8 @@ def parse_weight_placement(
     lines; the last device's count includes the output layer, which spills nothing (a 3090 gemma-4-26B
     load printing "8 overflowing" holds exactly seven layers' worth in CUDA_Host). None without --fit.
     A ``*_Mapped`` buffer logs its mmap span, first to last host tensor, which covers GPU tensors in
-    between when experts spill; ``model_bytes`` (the main GGUF set) caps host at the file minus the GPU side."""
+    between when experts spill; ``model_bytes`` (the main GGUF set) caps host at the file minus the GPU side.
+    ``disk_table_mib`` is the part of ``host_mib`` that is a lazily read lookup table."""
     blocks: list[list] = []
     current: Optional[list] = None
     # A build without GPU offload logs no "offloaded N/M layers" line, only the buffers: each run of them is a block.
@@ -1468,7 +1471,14 @@ def parse_weight_placement(
     dense_only_order: list[str] = []
     extra_layer_on: set[int] = set()
     expert_cache_mib: Optional[float] = None
+    lazy_mib = 0.0
     for line in lines:
+        lazy = _LAZY_TENSOR_RE.search(line)
+        if lazy is not None:
+            # Logged before its model's buffers; a drafter's come after the main block.
+            if not any(block[1] + block[2] > 0 for block in blocks):
+                lazy_mib += float(lazy.group("mib"))
+            continue
         if _FIT_DENSE_ONLY_MARK in line:
             moe = True
             continue
@@ -1546,6 +1556,7 @@ def parse_weight_placement(
     return {
         "gpu_mib": round(main[1], 1),
         "host_mib": round(host_mib, 1),
+        "disk_table_mib": round(min(lazy_mib, host_mib), 1),
         "overflow_layers": overflow,
         "all_experts_in_ram": expert_cache_mib is not None,
         "expert_cache_mib": expert_cache_mib,
@@ -9015,18 +9026,18 @@ _DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_SPILLED = 3
 _DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
-# Resident Muse: 7 beat 3 in CUDA measurements.
-_DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7, "rocm": 7}
+# Resident Muse: 7 beat 3 in CUDA and Strix Halo (ROCm) measurements; on Strix Halo (Vulkan) 3 won and is the fallback.
+_DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7, "rocm": 7, "apu": 7}
 _DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 # Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
 _DFLASH_NGRAM_CHAIN_ENV = "UNSLOTH_DFLASH_NGRAM_CHAIN"
 _DFLASH_NGRAM_CHAIN_DEFAULT_ARCHS = frozenset({"muse-glimmer"})
-_DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS = frozenset({"cuda", "rocm"})
+_DFLASH_NGRAM_CHAIN_DEFAULT_BACKENDS = frozenset({"cuda", "rocm", "apu", "amd-vulkan"})
 _DFLASH_NGRAM_CHAIN_MAX_CTX_CUT = 0.08
 # Muse's chain cost steps with context (RTX 5090, 4 slots, -ub 512, f16 KV): 271.57 MiB at 180224-195072, 71.17 at
 # 200192-232192, 0 at 568576-587776. The flat 64-row price is 217 MiB; contexts between the ranges take the largest.
-# ROCm: also 0 at 571904 (R9700, W6800).
+# ROCm: also 0 at 571904 (R9700, W6800). AMD Vulkan pays less (Strix Halo): 70 at 131072, else 0.
 _DFLASH_NGRAM_CHAIN_COST_ARCH = "muse-glimmer"
 _DFLASH_NGRAM_CHAIN_LOW_CTX_SCALE = 1.36
 _DFLASH_NGRAM_CHAIN_MID_CTX = (200_192, 232_192)
@@ -9088,7 +9099,7 @@ _AUTO_DFLASH_MAX_SPILL_RATIO = 1.25
 _AUTO_DFLASH_ONLY_DRAFTER_DEFAULT = True
 _AUTO_DFLASH_ONLY_DRAFTER_ENV = "UNSLOTH_AUTO_DFLASH_ONLY_DRAFTER"
 _AUTO_DFLASH_ONLY_DRAFTER_ARCHS = frozenset({"muse-glimmer"})
-_AUTO_DFLASH_ONLY_DRAFTER_BACKENDS = frozenset({"cuda", "rocm"})
+_AUTO_DFLASH_ONLY_DRAFTER_BACKENDS = frozenset({"cuda", "rocm", "apu", "amd-vulkan"})
 # Free VRAM beside the target before Auto fetches the sidecar: 2.5 GiB, so 16 GB cards do not fetch then drop it.
 _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES = 5 << 29
 
@@ -13444,6 +13455,9 @@ _MOE_CPU_MISS_SWITCH_ENV = "UNSLOTH_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_MISS_ENV = "LLAMA_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_POOL_PROMOTE_ENV = "LLAMA_MOE_CPU_POOL_PROMOTE"
 _MOE_CPU_MISS_PROMOTE = "4"
+# Host rule below off for now: its wins are UD-Q4_K_XL on an older llama.cpp. On b13559 it costs time per step: UD-Q4_K_XL
+# +11-16% (RTX 5060 Ti), UD-IQ3_XXS +9-12% (RTX 3060 without a spare CPU) and +3-5% (RTX 5060 Ti).
+_MOE_CPU_MISS_AUTO = False
 # Measured only on 12 / 16 GB Linux cards (8 GB takes another plan).
 _MOE_CPU_MISS_MAX_LINK_GBPS = 16.0
 _MOE_CPU_MISS_MIN_PHYSICAL_CORES = 8
@@ -13890,8 +13904,7 @@ def _cuda_pin_env(
         added[_LLAMA_MOE_CPU_POOL_ENV] = "1"
     _cpu_miss_switch = _moe_switch(_MOE_CPU_MISS_SWITCH_ENV, switch_env)
     if (
-        (qwen4 or _cpu_miss_switch == "on")
-        and _cpu_miss_switch != "off"
+        (_cpu_miss_switch == "on" or (_MOE_CPU_MISS_AUTO and qwen4 and _cpu_miss_switch != "off"))
         and _argv_moe_cache_enabled(cmd)
         and _LLAMA_MOE_CPU_MISS_ENV not in env
         and _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _LLAMA_MOE_CPU_MISS_ENV)
@@ -15095,6 +15108,9 @@ _KV_LEND_FREE_KEEP_MARKER = b"KV lend: a MoE cache of "
 _QWEN4_ARCHS = frozenset({"qwen4exp"})
 # unslothai/llama.cpp#796 with the LLAMA_KV_LEND_CARRY commit logs this when a growth refills the new MoE cache.
 _KV_LEND_CARRY_MARKER = b"carried into the new MoE cache"
+_KV_LEND_KEEP_ENV = "LLAMA_KV_LEND_KEEP"
+_KV_LEND_KEEP_MARKER = b"MoE cache kept (LLAMA_KV_LEND_KEEP)"
+_KV_LEND_KEEP_CELLS = 8192
 
 
 # llama.cpp's verdict on LLAMA_KV_LEND at context creation ("<func>: KV lend: on, ..." / "<func>: KV lend off: <reason>").
@@ -15115,6 +15131,10 @@ def _kv_lend_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if raw is None:
         raw = env.get("LLAMA_ARG_CTX_SIZE")
     return int(str(raw or "0").strip()) >= 2 * _KV_LEND_CELLS
+
+
+def _kv_lend_keep_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return env.get(_KV_LEND_KEEP_ENV, "2").strip() not in ("", "0") and _kv_lend_launch(cmd, env)
 
 
 def _kv_lend_q4_k_xl_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -15282,6 +15302,16 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         frozenset({"qwen35"}),
     ),
+    # MTP drafts of a dense Qwen read the frequent tokens' rows in place. The copy takes 394 MiB (Qwen3.8-27B): beside a long
+    # context on 24 GB cards b13559 leaves it out, every step reads the full head and takes 6% longer (RTX 3090, 4090).
+    _PinOptIn(
+        "LLAMA_MTP_DRAFT_HEAD_VIEW",
+        "UNSLOTH_MTP_DRAFT_HEAD_VIEW",
+        _LLAMA_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        when = _extra_args_requests_mtp,
+        gpu_only = True,
+    ),
     _PinOptIn(
         "LLAMA_SERVER_LM_TAIL_MERGE",
         "UNSLOTH_SERVER_LM_TAIL_MERGE",
@@ -15306,11 +15336,29 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
+    # Gemma 4 on 16 GB lends only if growth keeps the MoE cache: emptying it cost 1.4-3.8 s on a 32K prompt.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
         _LLAMA_LIB_GLOBS,
-        _GEMMA4_ARCHS | _INKLING2_ARCHS,
+        _GEMMA4_ARCHS,
+        when = _kv_lend_keep_launch,
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_16,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = (
+            (_SHARE_COMPUTE_BUFFERS_ENV, "0"),
+            (_KV_LEND_KEEP_ENV, "2"),  # 2: the kept experts also keep their use counts
+            ("LLAMA_KV_LEND_SHRINK", "1"),
+            ("LLAMA_KV_LEND_STEP", str(_KV_LEND_KEEP_CELLS)),
+        ),
+        markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
+    ),
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
         when = _kv_lend_launch,
         value = str(_KV_LEND_CELLS),
         free_mib = _KV_LEND_FREE_MIB_16,
@@ -15568,7 +15616,18 @@ def _pin_opt_in_env(
             on_cpu.append(bool(weights_on_cpu() if callable(weights_on_cpu) else weights_on_cpu))
         return on_cpu[0]
 
-    for row in rows:
+    def _card_fits(row: _PinOptIn) -> bool:
+        return row.free_mib is None or (
+            gpu_free_mib is not None
+            and len(gpu_free_mib) == 1
+            and row.free_mib[0] < gpu_free_mib[0] <= row.free_mib[1]
+        )
+
+    # =on lifts the card-class gate, so within one env the row measured on this card goes first.
+    first = {}
+    for i, row in enumerate(rows):
+        first.setdefault(row.env, i)
+    for row in sorted(rows, key = lambda r: (first[r.env], not _card_fits(r))):
         switch = _moe_switch(row.switch)
         if switch == "off" or row.env in env:
             continue
@@ -15578,15 +15637,7 @@ def _pin_opt_in_env(
             continue
         if switch != "on" and row.single_gpu and n_gpus is not None and n_gpus > 1:
             continue
-        if (
-            switch != "on"
-            and row.free_mib is not None
-            and not (
-                gpu_free_mib is not None
-                and len(gpu_free_mib) == 1
-                and row.free_mib[0] < gpu_free_mib[0] <= row.free_mib[1]
-            )
-        ):
+        if switch != "on" and not _card_fits(row):
             continue
         try:
             if row.when is not None and not row.when(cmd, env):
@@ -18615,6 +18666,10 @@ class LlamaCppBackend:
         return self._placement_value("host_mib")
 
     @property
+    def disk_table_mib(self) -> Optional[float]:
+        return self._placement_value("disk_table_mib")
+
+    @property
     def overflow_layers(self) -> Optional[int]:
         """Under --moe-cache-mib auto every routed expert is in RAM, so this is every MoE layer."""
         if self._placement_value("all_experts_in_ram"):
@@ -21572,7 +21627,7 @@ class LlamaCppBackend:
                 return False
             if _is_qwen4_family((*model_names, model_path), ()):
                 return False
-            if self._mtp_draft_gpu_backend(binary) not in _AUTO_DFLASH_ONLY_DRAFTER_BACKENDS:
+            if self._dflash_draft_gpu_backend(binary) not in _AUTO_DFLASH_ONLY_DRAFTER_BACKENDS:
                 return False
             free = self._get_gpu_free_memory(binary, for_llama_server = True)
             poll = getattr(getattr(self, "_process", None), "poll", None)
@@ -21583,6 +21638,8 @@ class LlamaCppBackend:
                 wanted = {int(i) for i in gpu_ids}
                 free = [g for g in free if g[0] in wanted] or free
             free_bytes = sum(max(0, int(f)) for _i, f in free) * 1024 * 1024
+            if not free:
+                free_bytes = self._listed_strix_halo_free_mib(binary) * 1024 * 1024
             if free_bytes <= 0:
                 return False
             size = self._get_gguf_size_bytes(model_path)
@@ -21666,7 +21723,34 @@ class LlamaCppBackend:
 
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
         kind = self._mtp_draft_gpu_backend(binary)
+        if kind == "vulkan" and (
+            self._vulkan_targets_are_amd_igpus(binary)
+            or self._vulkan_targets_are_amd_discrete(binary)
+        ):
+            return "amd-vulkan"
         return "apu" if kind == "unified" and self._amd_apu_wants_unified_memory() else kind
+
+    @staticmethod
+    def _listed_strix_halo(binary: Optional[str]) -> bool:
+        """A Strix Halo without ROCm PyTorch: only --list-devices names it, so no GPU is counted or sized."""
+        return _hip_listed_arch_for_load(binary, os.environ) == "gfx1151"
+
+    def _listed_strix_halo_free_mib(self, binary: Optional[str]) -> int:
+        """What a ``_listed_strix_halo`` can give a new model: free RAM, its carve-out and our live server; else 0."""
+        if not self._listed_strix_halo(binary):
+            return 0
+        carve_out = int(self._igpu_dedicated_memory_bytes(rocm_fallback = False) or 0) // (
+            1024 * 1024
+        )
+        free = int(self._available_system_memory_mib() or 0) + (
+            carve_out or int(self._linux_apu_carve_out_free_mib() or 0)
+        )
+        poll = getattr(getattr(self, "_process", None), "poll", None)
+        if callable(poll) and poll() is None and getattr(self, "_gguf_path", None):
+            free += self._get_gguf_size_bytes(self._gguf_path) // (1024 * 1024)
+        return (
+            min(free, int(self._host_memory_capacity_mib() or 0) + carve_out) if carve_out else free
+        )
 
     def _gguf_files_read(self, model_path: str) -> list[str]:
         from core.inference.engram_tables import files_llama_reads
@@ -26560,6 +26644,11 @@ class LlamaCppBackend:
             # Windows ROCm over-reports free on discrete cards too; cap against this process's allocator.
             from utils.hardware import trusted_mem_get_info
 
+            cuda_memory = {}
+            if not LlamaCppBackend._torch_is_rocm(torch):
+                from utils.hardware import nvidia
+                cuda_memory = nvidia.cuda_memory_by_ordinal(torch.cuda.device_count())
+
             for ordinal in range(torch.cuda.device_count()):
                 idx = (
                     physical_ids[ordinal]
@@ -26569,7 +26658,9 @@ class LlamaCppBackend:
                 if not arch_keeps(idx):
                     continue
                 try:
-                    free_bytes, total_bytes = trusted_mem_get_info(ordinal)
+                    free_bytes, total_bytes = cuda_memory.get(ordinal) or trusted_mem_get_info(
+                        ordinal
+                    )
                 except Exception as e:
                     _TORCH_GPU_READ_FAILED.set(True)
                     logger.warning(
@@ -42329,7 +42420,11 @@ class LlamaCppBackend:
                                 ),
                             )
                             if _mtp_effective == "dflash"
-                            and (_detected_gpus or _metal_capable_host())
+                            and (
+                                _detected_gpus
+                                or _metal_capable_host()
+                                or self._listed_strix_halo(binary)
+                            )
                             else _mtp_default_draft_n_max(
                                 bool(_detected_gpus),
                                 (model_identifier, hf_repo, self._gguf_path),
@@ -42734,7 +42829,7 @@ class LlamaCppBackend:
                                 auto = _spec_canon_requested == "auto",
                                 arch = getattr(self, "_architecture", None),
                                 backend = self._dflash_draft_gpu_backend(binary),
-                                gpus = bool(_detected_gpus),
+                                gpus = bool(_detected_gpus) or self._listed_strix_halo(binary),
                             ),
                         )
 
@@ -42807,7 +42902,8 @@ class LlamaCppBackend:
                                 and int(_ub or self._DEFAULT_N_UBATCH) == 512
                                 and _rows_n_max == _NGRAM_MOD_DEFAULT_N_MAX
                                 and _kv_bytes_per_elem(cache_type or _scratch_cache_type_kv) == 2.0
-                                and self._dflash_draft_gpu_backend(binary) in ("cuda", "rocm"),
+                                and self._dflash_draft_gpu_backend(binary)
+                                in ("cuda", "rocm", "amd-vulkan"),
                             )
                         return max(1, n_gpus) * self._compute_buffer_ctx_bytes(
                             ctx,
@@ -44589,11 +44685,16 @@ class LlamaCppBackend:
 
                     if _chain_gate["phase"] == "pre":
                         # A user-picked DFlash skips the context check; =1 takes the chain's context cost as asked.
-                        if _chain_gate["accept"] or (
-                            _spec_canon_requested != "auto"
-                            and len(_detected_gpus or ()) == 1
-                            and _dflash_ngram_chain_forced()
-                            and _dflash_chain_wanted_here()
+                        # An unsized Strix Halo keeps its fixed context; --fit-target covers the drafter there.
+                        if (
+                            _chain_gate["accept"]
+                            or self._listed_strix_halo(binary)
+                            or (
+                                _spec_canon_requested != "auto"
+                                and len(_detected_gpus or ()) == 1
+                                and _dflash_ngram_chain_forced()
+                                and _dflash_chain_wanted_here()
+                            )
                         ):
                             _chain_gate["phase"] = "on"
                         else:
@@ -58214,7 +58315,9 @@ class LlamaCppBackend:
                 return spill_draft_n_max
             if mtp_trained and trained_steps and self._spec_drafter_kind == "mtp":
                 return trained_steps  # the depth the exported head was trained for
-            if self._spec_drafter_kind == "dflash" and (gpus or _metal_capable_host()):
+            if self._spec_drafter_kind == "dflash" and (
+                gpus or _metal_capable_host() or self._listed_strix_halo(binary)
+            ):
                 # The MTP depth rules below were tuned for MTP heads; DFlash2 drafts a whole block per pass.
                 # CPU only is unmeasured and _mtp_draft_gpu_backend would call it "cuda", so it keeps the MTP rule.
                 # Metal: the CUDA / HIP probe leaves gpus empty.
@@ -58327,7 +58430,7 @@ class LlamaCppBackend:
                         auto = auto,
                         arch = getattr(self, "_architecture", None),
                         backend = self._dflash_draft_gpu_backend(binary),
-                        gpus = bool(gpus),
+                        gpus = bool(gpus) or self._listed_strix_halo(binary),
                     ),
                 )
             ):

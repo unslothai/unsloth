@@ -3326,6 +3326,7 @@ export const zhCN = {
         },
         reset: "重置",
         resetAll: "重置自定义",
+        resetDone: "自定义已重置",
         preferencesTitle: "偏好设置",
         colors: {
           accent: "强调色",
@@ -7556,6 +7557,7 @@ export const zhCN = {
       inSharedMemory: "{amount} 位于共享内存",
       inVram: "{amount} 位于 VRAM",
       inRam: "{amount} 位于 RAM",
+      onDisk: "{amount} 位于磁盘（查找表）",
     },
   },
   onboarding: {
@@ -8955,6 +8957,9 @@ export const zhCN = {
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 等另外 {count} 个",
       blocked: "这些是 {models} 仍需要的共享资源，暂时无法删除。请先删除那些模型。",
+      together: "其他已安装的模型仍需要这些共享资源。以下模型也会一并删除：",
+      deleteBoth: "两个都删除",
+      deleteAll: "删除全部 {count} 个",
       folder: "文件夹：{path}",
       reclaimed: "将释放 {size} 磁盘空间。",
       retained: "{size} 的共享资源会保留在磁盘上：{models} 仍需要 {assets}。",

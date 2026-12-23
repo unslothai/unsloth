@@ -3352,6 +3352,7 @@ export const ar = {
         },
         reset: "إعادة تعيين",
         resetAll: "إعادة تعيين التخصيص",
+        resetDone: "تمت إعادة تعيين التخصيص",
         preferencesTitle: "التفضيلات",
         colors: {
           accent: "لون التمييز",
@@ -7676,6 +7677,7 @@ export const ar = {
       inSharedMemory: "{amount} في الذاكرة المشتركة",
       inVram: "{amount} في VRAM",
       inRam: "{amount} في RAM",
+      onDisk: "{amount} على القرص (جدول البحث)",
     },
   },
   onboarding: {
@@ -9106,6 +9108,9 @@ export const ar = {
       namesPair: "{first} و{second}",
       namesMore: "{first} و{second} و{count} أخرى",
       blocked: "هذه أصول مشتركة لا يزال {models} يحتاج إليها، لذا لا يمكن إزالتها بعد. احذف تلك النماذج أولًا.",
+      together: "لا تزال نماذج أخرى مثبتة بحاجة إلى هذه الموارد المشتركة. سيؤدي هذا إلى حذفها أيضًا:",
+      deleteBoth: "حذف كليهما",
+      deleteAll: "حذف الكل ({count})",
       folder: "المجلد: {path}",
       reclaimed: "يحرّر {size} من مساحة القرص.",
       retained: "تبقى {size} من الأصول المشتركة على القرص: لا يزال {models} يحتاج إلى {assets}.",

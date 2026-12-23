@@ -3333,6 +3333,7 @@ export const ko = {
         },
         reset: "초기화",
         resetAll: "사용자 지정 초기화",
+        resetDone: "사용자 지정을 초기화했습니다",
         preferencesTitle: "환경설정",
         colors: {
           accent: "강조색",
@@ -7647,6 +7648,7 @@ export const ko = {
       inSharedMemory: "공유 메모리에 {amount}",
       inVram: "VRAM에 {amount}",
       inRam: "RAM에 {amount}",
+      onDisk: "디스크에 {amount}(조회 테이블)",
     },
   },
   onboarding: {
@@ -9058,6 +9060,9 @@ export const ko = {
       namesPair: "{first} 및 {second}",
       namesMore: "{first}, {second} 외 {count}개",
       blocked: "{models}에서 아직 필요한 공유 자산이므로 지금은 제거할 수 없습니다. 먼저 해당 모델을 삭제하세요.",
+      together: "설치된 다른 모델에 아직 이 공유 자산이 필요합니다. 다음 모델도 함께 삭제됩니다:",
+      deleteBoth: "둘 다 삭제",
+      deleteAll: "{count}개 모두 삭제",
       folder: "폴더: {path}",
       reclaimed: "디스크 공간 {size}을(를) 확보합니다.",
       retained: "공유 자산 {size}은(는) 디스크에 남습니다. {assets}은(는) 여전히 {models}에서 필요합니다.",

@@ -3583,6 +3583,7 @@ export const pl = {
         },
         reset: "Resetuj",
         resetAll: "Resetuj dostosowania",
+        resetDone: "Zresetowano dostosowania",
         preferencesTitle: "Preferencje",
         colors: {
           accent: "Akcent",
@@ -8135,6 +8136,7 @@ export const pl = {
       inSharedMemory: "{amount} w pamięci współdzielonej",
       inVram: "{amount} w VRAM",
       inRam: "{amount} w RAM",
+      onDisk: "{amount} na dysku (tabela wyszukiwania)",
     },
   },
   onboarding: {
@@ -9580,6 +9582,9 @@ export const pl = {
       namesPair: "{first} i {second}",
       namesMore: "{first}, {second} i {count} więcej",
       blocked: "To zasoby współdzielone, których nadal potrzebuje {models}, więc nie można ich jeszcze usunąć. Najpierw usuń te modele.",
+      together: "Inne zainstalowane modele nadal potrzebują tych zasobów współdzielonych. Zostaną też usunięte:",
+      deleteBoth: "Usuń oba",
+      deleteAll: "Usuń wszystkie ({count})",
       folder: "Folder: {path}",
       reclaimed: "Zwalnia {size} miejsca na dysku.",
       retained: "{size} zasobów współdzielonych pozostaje na dysku: {assets} jest nadal potrzebne dla {models}.",

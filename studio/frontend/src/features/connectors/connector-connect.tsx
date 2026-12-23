@@ -10,6 +10,7 @@ import { Spinner } from "@/components/ui/spinner";
 import type { SlackPermission } from "../chat/api/mcp-servers-api";
 import { SlackSetup } from "./slack-setup";
 import type { McpServerConfig } from "@/features/chat";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { openExternalLink } from "@/lib/open-link";
 import { ArrowUpRight01Icon, ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
@@ -167,9 +168,8 @@ export function SignInWaiting({ name, state, onReopen, onCancel }: {
           <Button
             type="button" size="sm" variant="ghost" data-connector-copy-link=""
             onClick={() => {
-              navigator.clipboard.writeText(link).then(
-                () => toast.success(t("linkMenu.linkCopied")),
-                () => toast.error(t("linkMenu.copyFailed")),
+              void copyToClipboard(link).then((ok) =>
+                ok ? toast.success(t("linkMenu.linkCopied")) : toast.error(t("linkMenu.copyFailed")),
               );
             }}
           >
