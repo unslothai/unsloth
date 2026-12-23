@@ -170,6 +170,7 @@ def test_linux_working_folder_survives_a_new_device_number(env, monkeypatch):
     monkeypatch.setattr(os, "lstat", lambda *a, **k: moved(lstat(*a, **k)))
     monkeypatch.setattr(os, "fstat", lambda *a, **k: moved(fstat(*a, **k)))
     monkeypatch.setattr(os, "fstatvfs", lambda fd: SimpleNamespace(f_fsid = fsid))
+    monkeypatch.setattr(project_folder_identity, "_overlay_birth", lambda fd: None)
     studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
 
     shift = 1
