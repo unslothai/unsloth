@@ -60357,6 +60357,7 @@ async def _generate_diffusion_image_run(
     pinned_load = None,
     coalesce: bool = False,
 ) -> DiffusionGenerateResponse:
+    global _diffusion_persist_active
     from core.inference import finished_images, image_gallery
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_hires import record_fields as hires_record_fields
@@ -60726,7 +60727,11 @@ async def _generate_diffusion_image_run(
                     finally:
                         # After a Stop or a failure too: what is finished is in the gallery before the answer.
                         if early is not None:
-                            await asyncio.to_thread(early.wait)
+                            _diffusion_persist_active += 1
+                            try:
+                                await asyncio.to_thread(early.wait)
+                            finally:
+                                _diffusion_persist_active -= 1
             break
         except ImageActivationShortfallError as exc:
             # Tagged so the Images page can offer "Generate anyway".
@@ -60779,7 +60784,6 @@ async def _generate_diffusion_image_run(
                 status_code = 500, detail = _generate_failure_detail(str(exc), remedies)
             )
 
-    global _diffusion_persist_active
     if detailer is not None:
         # The render's active marker is down: hold "active" through the persist so recovery never sees it finished.
         _diffusion_persist_active += 1

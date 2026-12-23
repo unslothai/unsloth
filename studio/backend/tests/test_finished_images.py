@@ -159,6 +159,33 @@ def test_a_stop_keeps_the_images_that_were_done(client, monkeypatch):  # noqa: F
     assert client.get(PROGRESS).json()["finished"] == []
 
 
+def test_progress_stays_active_while_an_early_save_is_still_writing(client, monkeypatch):  # noqa: F811
+    run = _Run(client, monkeypatch, count = 2)
+    save, writing, release = gallery_module.save, threading.Event(), threading.Event()
+
+    def _slow_first(image, meta):
+        if meta["batch_index"] == 0:
+            writing.set()
+            assert release.wait(20)
+        return save(image, meta)
+
+    monkeypatch.setattr(gallery_module, "save", _slow_first)
+    run.start()
+    run.finish_image()
+    assert writing.wait(20)
+    run.finish_image()
+    # The fake engine reports idle throughout: only the route's own marker can say active.
+    deadline = time.monotonic() + 5
+    active = False
+    while not active and time.monotonic() < deadline:
+        active = client.get(PROGRESS).json()["active"]
+        time.sleep(0.01)
+    release.set()
+    assert run.join().status_code == 200
+    assert active
+    assert client.get(PROGRESS).json()["active"] is False
+
+
 def test_an_early_save_that_fails_is_saved_with_the_last_image(client, monkeypatch):  # noqa: F811
     run = _Run(client, monkeypatch, count = 3)
     save, failed = gallery_module.save, []
