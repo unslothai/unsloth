@@ -31498,6 +31498,34 @@ class LlamaCppBackend:
         except Exception:  # noqa: BLE001
             return False
 
+    def _mapped_expert_copy_has_room(
+        self,
+        binary: Optional[str],
+        rocm: bool,
+        fit_kwargs: Mapping[str, Any],
+        expert_bytes: int,
+        ckpt_bytes: int,
+    ) -> bool:
+        """Whether the RAM available now holds llama.cpp's copy of every routed expert beside the
+        server and the smallest prompt cache. Without it the experts stay in the file and host lookups
+        serve the cache: never measured against the launch a band load has without the cache."""
+        if not self._cuda_copies_mapped_experts(binary, rocm):
+            return True
+        server = min(
+            ckpt_bytes + _LLAMA_SERVER_HOST_MIB * 1024**2, _MOE_CACHE_COPY_SERVER_MIB * 1024**2
+        )
+        extra_mib = _MOE_CACHE_COPY_MIN_CACHE_RAM_MIB + _MOE_CACHE_COPY_SERVER_EXTRA_MIB.get(
+            getattr(self, "_architecture", None) or "", 0
+        )
+        need = (
+            expert_bytes
+            + max(0, int(fit_kwargs.get("host_only_bytes") or 0) - ckpt_bytes)
+            + max(0, int(fit_kwargs.get("mmproj_pinned_bytes") or 0))
+            + server
+            + extra_mib * 1024**2
+        )
+        return self._rocm_expert_copy_fits(need, expert_bytes, self._host_ram_budget_mib())
+
     def _moe_pins_for_cache(self, model_path: Optional[str]) -> bool:
         """Whether a spilled load gets the expert cache where a plain pin is refused (pinned only
         for the cache, else memory-mapped with it): Qwen4, gemma4 and, see _moe_cache_all_moe, any other MoE."""
@@ -50284,6 +50312,13 @@ class LlamaCppBackend:
                             not _moe_cache_ram_ok
                             and self._moe_cache_follow_main
                             and _moe_switch(_MOE_CACHE_ALL_FOLLOW_MAIN_RAM_ENV, _fit_env) != "off"
+                            and self._mapped_expert_copy_has_room(
+                                binary,
+                                _moe_on_rocm,
+                                _fit_load_mode_kwargs,
+                                _moe_expert_bytes,
+                                _ckpt_host_bytes,
+                            )
                         ):
                             # Pinning every expert does not fit, so the band's plan has no cache at all:
                             # price the all-MoE plan instead (pin the spill only, or a memory-mapped cache).

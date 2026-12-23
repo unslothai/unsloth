@@ -238,6 +238,51 @@ def test_a_band_load_mains_all_expert_check_refuses_falls_back_to_all_moe_mapped
     assert not placement._has_moe_cache(off), off
 
 
+@pytest.mark.parametrize("room", [True, False])
+def test_a_refused_band_load_keeps_its_plan_when_ram_cannot_hold_the_expert_copy(
+    tmp_path, _moe_cache_host, monkeypatch, room
+):
+    # Without room for llama.cpp's copy the cache would run on host lookups, which was never measured here.
+    fit = LlamaCppBackend._fit_derived_load_mode
+    cap = 30 * GIB
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_fit_derived_load_mode",
+        lambda self, **kw: None if kw.get("host_only_bytes", 0) > cap else fit(self, **kw),
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_pinned_load_mode_keeps",
+        lambda self, kw, growth, *, announce = True: kw.get("host_only_bytes", 0)
+        + int(kw.get("_avail_host_expert_extra", 0) or 0)
+        + growth
+        <= cap,
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_mapped_expert_copy_has_room", lambda *a: room)
+    _backend, cmd = _spilled_arch(tmp_path, "qwen3moe", "unsloth/Qwen3-30B-A3B-GGUF", expert_used = 8)
+    assert placement._has_moe_cache(cmd) is room, cmd
+    assert (_flag(cmd, "--load-mode") == "none") is not room, cmd
+
+
+def test_the_expert_copy_needs_available_ram_not_installed_ram(monkeypatch):
+    # NemoChonk UD-Q4_K_XL, two slots, 64 GB of RAM: 55.9 GiB available holds the copy, 55.8 does not.
+    mib = 1024**2
+    monkeypatch.setattr(LlamaCppBackend, "_cuda_copies_mapped_experts", lambda *a: True)
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._architecture = "nemochonk"
+    fit = {"host_only_bytes": (816 + 3251) * mib, "mmproj_pinned_bytes": 3184 * mib}
+
+    def has_room(avail_mib):
+        monkeypatch.setattr(LlamaCppBackend, "_host_ram_budget_mib", lambda self: avail_mib)
+        return backend._mapped_expert_copy_has_room(None, False, fit, 45_696 * mib, 3251 * mib)
+
+    assert has_room(int(55.9 * 1024))
+    assert not has_room(int(55.8 * 1024))
+    assert not has_room(None)
+    monkeypatch.setattr(LlamaCppBackend, "_cuda_copies_mapped_experts", lambda *a: False)
+    assert has_room(None)
+
+
 @pytest.mark.parametrize("ram_holds_full_raise", [True, False])
 def test_the_completed_raise_is_priced_on_the_host(
     tmp_path, _moe_cache_host, monkeypatch, ram_holds_full_raise
