@@ -13263,11 +13263,8 @@ def _moe_lm_pair_batch_env(
     return {**env, _LM_BATCH_ENV: str(batch)}
 
 
-# Qwen3.8-Flash-Next with its experts in system RAM: every prompt group uploads the experts the cache misses once, so a
-# 32K prompt in groups of 4096 tokens (the library default) moves them eight times. RTX 5090, PCIe 4 x16, UD-Q4_K_XL,
-# groups of 8192 tokens with 192 MiB kept free for them: 1.24x prompt speed at 8K, 1.44x at 32K, replies 0.99x to 1.01x,
-# lowest free VRAM 696 instead of 592 MiB. 16384 tokens are split for want of room (32K 1.20x, 144 MiB left) or take
-# 768 MiB from the expert cache (chat 0.97x). The micro-batch, and so the text, stays as it is.
+# RTX 5090, UD-Q4_K_XL: 8192-token groups with 192 MiB kept free read 32K prompts 1.44x faster, replies unchanged. 16384 is
+# worse: split for want of room (1.20x), or 768 MiB less expert cache (chat 0.97x).
 _FLASHNEXT_PROMPT_GROUPS_ENV = "UNSLOTH_FLASHNEXT_PROMPT_GROUPS"
 _FLASHNEXT_PROMPT_GROUP_TOKENS = 8192
 _FLASHNEXT_PROMPT_RESERVE_MIB = 192
@@ -13285,6 +13282,8 @@ def _flashnext_prompt_groups_env(
     gpu_backend: str,
     single_gpu: bool,
     total_mib: Optional[float],
+    available_mib: Optional[int],
+    model_mib: Optional[float],
     lib_dir: Optional[Path],
     switch_env: Optional[Mapping[str, str]] = None,
     platform: Optional[str] = None,
@@ -13307,7 +13306,7 @@ def _flashnext_prompt_groups_env(
         or any(env.get(k) for k in ("LLAMA_ARG_BATCH", "LLAMA_ARG_UBATCH"))
         or _extra_args_set_any_flag(extra_args, (*_BATCH_FLAGS, *_UBATCH_FLAGS))
         # A drafter takes memory the group needs; only the plan without one was measured.
-        or _extra_args_set_any_flag(cmd, ("-md", "--model-draft"))
+        or _extra_args_set_any_flag(cmd, _LOCAL_DRAFT_FLAGS | _HF_DRAFT_FLAGS)
     ):
         return None
     try:
@@ -13323,6 +13322,14 @@ def _flashnext_prompt_groups_env(
         or n_ubatch != _LM_WIDE_UBATCH
         or max(n_batch, n_ubatch) != _LM_WIDE_UBATCH
         or n_ctx < 2 * _FLASHNEXT_PROMPT_GROUP_TOKENS
+    ):
+        return None
+    # Host cost as in _moe_layer_major_batch_env: an f16 mask per extra group member.
+    extra_mib = (_FLASHNEXT_PROMPT_GROUP_TOKENS - _LM_LIB_DEFAULT_BATCH) * n_ctx * 2 / (1 << 20)
+    if (
+        available_mib is None
+        or model_mib is None
+        or available_mib < model_mib + extra_mib + _LM_GROUP_HOST_SPARE_MIB
     ):
         return None
     if not (
@@ -54851,6 +54858,10 @@ class LlamaCppBackend:
                                     gpu_backend = self._mtp_draft_gpu_backend(binary),
                                     single_gpu = _fit_devices == 1 and len(_detected_gpus) == 1,
                                     total_mib = total_by_idx.get(_detected_gpus[0][0]),
+                                    available_mib = self._available_system_memory_mib(),
+                                    model_mib = _gguf_set_bytes(Path(model_path)) / (1 << 20)
+                                    if model_path
+                                    else None,
                                     lib_dir = _llama_lib_dir(binary),
                                 )
                             )

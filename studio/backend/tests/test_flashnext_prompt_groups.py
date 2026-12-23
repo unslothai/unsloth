@@ -31,6 +31,8 @@ def _env(
         gpu_backend = "cuda",
         single_gpu = True,
         total_mib = 32607,
+        available_mib = 250000,
+        model_mib = 116000,
         lib_dir = lib,
         platform = "linux",
     )
@@ -66,12 +68,22 @@ def test_groups_and_their_room(lib):
         {"switch_env": {"UNSLOTH_MOE_GROUPS": "0"}},
         {"cmd": [*CMD[:-1], "0"]},
         {"cmd": [*CMD, "--model-draft", "d.gguf"]},
+        {"cmd": [*CMD, "--spec-draft-model=d.gguf"]},
+        {"cmd": [*CMD, "--spec-draft-hf", "a/b"]},
+        # 116000 + 1812 (mask) + 4096 MiB
+        {"available_mib": 121907},
+        {"available_mib": None},
+        {"model_mib": None},
         {"cmd": [*CMD[:3], "--ubatch-size", "1024", *CMD[5:]]},
         {"cmd": ["llama-server", "-c", "8192", *CMD[3:]]},
     ],
 )
 def test_other_plans_keep_the_library_default(lib, kw):
     assert _env(lib, **kw) is None
+
+
+def test_enough_system_ram_for_the_wider_mask(lib):
+    assert _env(lib, available_mib = 121908) is not None
 
 
 @pytest.mark.parametrize("missing", ["BATCH", "UNION", "RESERVE_MIB"])
