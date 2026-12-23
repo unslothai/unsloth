@@ -20353,6 +20353,37 @@ def _note_text_search_outcome(found: bool, error, timeout) -> None:
         _text_search_failed_at = None if empty else time.monotonic()
 
 
+# A page someone searched for instead of opening it: an address, or a host name with a path.
+_ADDRESS_IN_QUERY = re.compile(
+    r"https?://[^\s\"'<>`]+"
+    r"|(?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|dev|ai|app)/[^\s\"'<>`]+",
+    re.IGNORECASE,
+)
+
+
+_NOT_OPENED = "\n\nThis was a search: it did not open "
+
+
+def _not_opened(query: str, website_policy) -> str:
+    """How to open the address in ``query``. Without it, unrelated hits or none read as if the page
+    did not exist."""
+    from .web_access_policy import check_url_access
+
+    match = _ADDRESS_IN_QUERY.search(query)
+    if match is None:
+        return ""
+    address = match.group().rstrip(".,;:!?)]}")
+    if "://" not in address:
+        address = f"https://{address}"
+    if not check_url_access(address, website_policy)[0]:
+        return ""
+    return f'{_NOT_OPENED}{address}. To open it, call web_search with {{"url": "{address}"}}.'
+
+
+def found_nothing(web_result: str) -> bool:
+    return web_result.split(_NOT_OPENED, 1)[0].strip() in EMPTY_SEARCH_RESULTS
+
+
 def _search_snippets(parts, footer):
     separator = "\n\n---\n\n"
     room = _request_result_room()
@@ -20429,6 +20460,7 @@ def _web_search(
     if cancel_event is not None and cancel_event.is_set():
         return "Search cancelled."
     sweep = None
+    not_opened = _not_opened(query, website_policy)
     try:
         from .web_access_policy import check_url_access, scope_search_query
 
@@ -20519,9 +20551,12 @@ def _web_search(
             raise last_error
         if not results:
             return _empty_result_with_requested_images(
-                EMPTY_SEARCH_RESULTS[1]
-                if rejected_results and restricted
-                else EMPTY_SEARCH_RESULTS[0],
+                (
+                    EMPTY_SEARCH_RESULTS[1]
+                    if rejected_results and restricted
+                    else EMPTY_SEARCH_RESULTS[0]
+                )
+                + not_opened,
                 subjects,
                 include_images,
                 timeout,
@@ -20542,7 +20577,7 @@ def _web_search(
             parts.append((f"Title: {title}\nURL: {href}\nSnippet: ", snippet))
         if not parts:
             return _empty_result_with_requested_images(
-                EMPTY_SEARCH_RESULTS[1],
+                EMPTY_SEARCH_RESULTS[1] + not_opened,
                 subjects,
                 include_images,
                 timeout,
@@ -20555,7 +20590,7 @@ def _web_search(
             "To get the full page content, call web_search with "
             'the url parameter (e.g. {"url": "<URL>"}).'
         )
-        text = _search_snippets(parts, footer)
+        text = _search_snippets(parts, footer + not_opened)
         if wikipedia_fallback:
             text = (
                 "General web search was unavailable or returned no usable results. "
@@ -20585,7 +20620,7 @@ def _web_search(
         # ddgs raises on an empty sweep; attach requested images only to empty results, not genuine errors.
         if failure == EMPTY_SEARCH_RESULTS[0]:
             return _empty_result_with_requested_images(
-                failure,
+                failure + not_opened,
                 subjects,
                 include_images,
                 timeout,
@@ -20593,7 +20628,7 @@ def _web_search(
                 website_policy,
                 sweep,
             )
-        return failure
+        return failure + not_opened
 
 
 # Bounds the credential scan; no search engine uses a query this long.

@@ -384,3 +384,59 @@ def test_blocked_tier_answer_outranks_other_tier_error(provider, failing):
     provider.wiki.return_value = []
     result = tools._web_search("query", website_policy = {"blockedDomains": ["blocked.example"]})
     assert result.startswith(tools.EMPTY_SEARCH_RESULTS[1])
+
+
+_PAGE = "https://docs.example.com/guide/install"
+_OPEN_IT = f'To open it, call web_search with {{"url": "{_PAGE}"}}.'
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _PAGE,
+        "docs.example.com/guide/install",
+        f"read {_PAGE}.",
+        f"site guide ({_PAGE}) install steps",
+    ],
+)
+@pytest.mark.parametrize("found", ["hits", "nothing", "failure"])
+def test_a_search_for_an_address_says_how_to_open_it(provider, query, found):
+    def respond(client, query, **kwargs):
+        if found == "failure":
+            raise RuntimeError("engine offline")
+        return PRIMARY_RESULT if found == "hits" else []
+
+    provider.respond = respond
+    provider.wiki.return_value = []
+    result = tools._web_search(query)
+    assert result.rstrip().endswith(_OPEN_IT)
+    assert f"did not open {_PAGE}." in result
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "how to install the package",
+        "docs.example.com",
+        "Node.js and/or Vue.js",
+        "mail someone@example.com/office",
+        "read/write speed of ssd 1.2/1.3",
+        "ftp://docs.example.com/guide",
+    ],
+)
+def test_other_searches_are_unchanged(provider, query):
+    assert "did not open" not in tools._web_search(query)
+
+
+def test_a_blocked_address_is_not_offered(provider):
+    policy = {"blockedDomains": ["example.com"]}
+    provider.respond = lambda *a, **kw: [dict(PRIMARY_RESULT[0], href = "https://other.org/a")]
+    result = tools._web_search(_PAGE, website_policy = policy)
+    assert "did not open" not in result
+
+
+@pytest.mark.parametrize("empty", tools.EMPTY_SEARCH_RESULTS)
+def test_nothing_found_is_still_recognised(empty):
+    assert tools.found_nothing(empty)
+    assert tools.found_nothing(empty + tools._not_opened(_PAGE, None))
+    assert not tools.found_nothing("Title: a\nURL: b" + tools._not_opened(_PAGE, None))
