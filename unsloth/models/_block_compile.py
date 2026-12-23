@@ -8,6 +8,7 @@ import contextlib
 import functools
 import importlib
 import inspect
+import math
 import os
 import re
 import statistics
@@ -616,7 +617,7 @@ def _new_cudagraph_state():
 
 
 # What auto mode saw before its verdict. first: the layer whose call starts a pass at that shape; uses: passes per shape;
-# seen: passes in all; kept_layers: blocks no checkpoint recomputes, so they hold their saved tensors at once.
+# kept_layers: blocks no checkpoint recomputes, so they hold their saved tensors at once; measured[kept]: blocks read.
 def _new_shape_plan():
     return {
         "first": {},
@@ -625,11 +626,13 @@ def _new_shape_plan():
         "layers": weakref.WeakSet(),
         "saved_per_token": 0.0,
         "kept_layers": weakref.WeakSet(),
+        "measured": (weakref.WeakSet(), weakref.WeakSet()),
+        "shortest": math.inf,
     }
 
 
 # Auto mode: phase "probe" (graphs off, watching), "on" or "off" (final). first: the layer whose
-# call starts a forward pass; passes: forward passes seen, all with batch shape `shape` on `device`.
+# call starts a forward pass; passes: forward passes seen at one batch shape on one device.
 def _new_auto_state():
     return {
         "ddp": None,
@@ -642,6 +645,8 @@ def _new_auto_state():
         "gpu": [],
         "decision": None,
         "why": None,
+        "moe": False,
+        "blocks": 0,
     }
 
 
@@ -678,6 +683,7 @@ BUCKET_STATS = {
     "extra_tokens": 0,
     "kept": 0,
     "skipped": 0,
+    "router_cut": 0,
 }
 _PACKED_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_PACKED", "1").strip().lower() not in (
     "0",
@@ -696,6 +702,19 @@ _PACK_PADDED = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_PACK_PADDED", "0").strip
     "on",
 )
 _DOC_BUCKET_MIN = 4
+
+
+def packed_rows_lose_graphs():
+    """Padded rows may still get CUDA graphs on this GPU while packed ones never do (T4, RTX 20: no flash varlen)."""
+    return graph_buckets_wanted() and not _packed_rows_graphable_here()
+
+
+def packed_row_bucket():
+    if not (_PACKED_GRAPHS and graph_buckets_wanted() and _packed_rows_graphable_here()):
+        return int
+    if _CUDAGRAPH_MODE == "auto" and _auto_world() > 1:
+        return int
+    return graph_bucket_length
 
 
 def graph_doc_bucket(count):
@@ -731,7 +750,12 @@ def _bucketed_shape(shape):
 
 
 def packed_graph_layout(total):
-    return _PACKED_GRAPHS and graph_buckets_wanted() and graph_bucket_length(total) == total
+    return (
+        _PACKED_GRAPHS
+        and graph_buckets_wanted()
+        and not _quiet_layout()
+        and graph_bucket_length(total) == total
+    )
 
 
 def _shape_cap(shape):
@@ -749,6 +773,8 @@ def graph_buckets_wanted():
         return False
     if _CUDAGRAPH_MODE == "on":
         return True
+    if _quiet_probe() and _CUDAGRAPH_STATE["auto"].get("began"):
+        return False
     return (
         _CUDAGRAPH_MODE == "auto"
         and _CUDAGRAPH_STATE["auto"]["phase"] != "off"
@@ -758,10 +784,34 @@ def graph_buckets_wanted():
     )
 
 
+def _quiet_layout():
+    """_quiet_probe until the loader is asked again after the verdict: a row keeps its layout across its blocks and recompute."""
+    auto = _CUDAGRAPH_STATE["auto"]
+    return (
+        _CUDAGRAPH_MODE == "auto"
+        and auto["moe"]
+        and auto["phase"] == "probe"
+        and not auto["ddp"]
+        and not auto.get("collated", False)
+    )
+
+
+def _quiet_probe():
+    """Before the verdict, one process with MoE blocks: no padding once a block ran, no static packed layout traced."""
+    return _quiet_layout() and _CUDAGRAPH_STATE["auto"]["decision"] != "on"
+
+
+def moe_packed_layout_ok():
+    """Whether packed MoE rows may take the static layout (not in auto mode on several ranks)."""
+    return _CUDAGRAPH_MODE != "auto" or _auto_world() <= 1
+
+
 def _pack_padded_without_graphs():
     """Keep packing padded rows after auto mode turns graphs off, while every packed row runs the compiled varlen block."""
     if not (_PACK_PADDED and _PACKED_GRAPHS and _WRAPPED_CLASSES):
         return False
+    if _quiet_probe():
+        return True
     stats = getattr(sys.modules.get(_DISPATCH_MODULE), "PACKED_BLOCK_STATS", None)
     return bool(stats) and stats.get("compiled", 0) > 0 and stats.get("eager", 0) == 0
 
@@ -849,6 +899,29 @@ def _router_aux_loss_on(model, inputs):
     return any(bool(getattr(c, "output_router_logits", False)) for c in configs if c is not None)
 
 
+# Must equal moe_router_aux.ROUTER_REAL_KEY.
+_ROUTER_REAL_KEY = "_unsloth_router_real_tokens"
+_MOE_AUX_BUCKETS = os.environ.get(
+    "UNSLOTH_BLOCK_CUDAGRAPHS_MOE_AUX_BUCKETS", "1"
+).strip().lower() not in ("0", "false", "no", "off")
+
+
+def _router_mask_cuts_pad(model):
+    """True when packed router mask hooks cut the logits to the real tokens: no pad document in the aux loss."""
+    if not _MOE_AUX_BUCKETS or not isinstance(model, torch.nn.Module):
+        return False
+    if not model.__dict__.get("_unsloth_packed_rows_hook", False):
+        return False
+    router = sys.modules.get("unsloth.models.moe_router_aux")
+    enabled = getattr(router, "_packed_mask_enabled", None)
+    return (
+        enabled is not None
+        and getattr(router, "ROUTER_REAL_KEY", None) == _ROUTER_REAL_KEY
+        and bool(enabled())
+        and not router._cp_active()  # its own loss drops the count
+    )
+
+
 def bucket_training_inputs(
     model,
     inputs,
@@ -910,10 +983,12 @@ def bucket_training_inputs(
         if packed and not _packed_rows_graphable_here():
             BUCKET_STATS["kept"] += 1
             return inputs
+        router_real = None
         if packed and _router_aux_loss_on(model, inputs):
-            # The load balancing loss counts every token of packed_seq_lengths: a pad document would join it.
-            BUCKET_STATS["kept"] += 1
-            return inputs
+            if _quiet_probe() or not _router_mask_cuts_pad(model):
+                BUCKET_STATS["kept"] += 1
+                return inputs
+            router_real = int(ids.shape[1])
         if not packed and (
             not isinstance(ids, torch.Tensor)
             or ids.dim() != 2
@@ -996,6 +1071,10 @@ def bucket_training_inputs(
             for key in ("max_length_q", "max_length_k"):
                 if isinstance(inputs.get(key), int):
                     out[key] = max(inputs[key], extra)
+            if router_real is not None:
+                # The router mask's pre-hook pops this and cuts the logits to the first tokens.
+                out[_ROUTER_REAL_KEY] = router_real
+                BUCKET_STATS["router_cut"] += 1
             BUCKET_STATS["packed"] += 1
         BUCKET_STATS["padded"] += 1
         BUCKET_STATS["extra_tokens"] += batch * extra
@@ -1022,6 +1101,8 @@ class _BucketCollator:
         trainer = self._trainer()
         if trainer is None or torch.utils.data.get_worker_info() is not None:
             return batch
+        auto = _CUDAGRAPH_STATE["auto"]
+        auto["collated"] = auto["decision"] == "on"  # see _quiet_layout
         return bucket_training_inputs(
             getattr(trainer, "model", None),
             batch,
@@ -1042,6 +1123,7 @@ def install_bucket_collator(trainer):
     The caller restores `trainer.data_collator` once the dataloader is built."""
     try:
         _TRAINER[0] = weakref.ref(trainer)
+        trainer._unsloth_batches_bucketed = False
         _auto_new_run()
         collator = getattr(trainer, "data_collator", None)
         args = getattr(trainer, "args", None)
@@ -1055,6 +1137,7 @@ def install_bucket_collator(trainer):
         ):
             return False
         trainer.data_collator = _BucketCollator(collator, trainer)
+        trainer._unsloth_batches_bucketed = True
         return True
     except Exception:
         return False
@@ -1161,11 +1244,31 @@ def _tree_manager(device):
         return None
 
 
-def _block_backend(options):
+def _only_parameters_static(inner_compile):
+    """inner_compile for a backward whose static inputs are parameters and buffers only: a plain recompute moves saved activations each step."""
+    names = set()
+
+    def compile(gm, example_inputs, **kwargs):
+        static = kwargs.get("static_input_idxs") or ()
+        inputs = [n.name for n in gm.graph.nodes if n.op == "placeholder"]
+        if not kwargs.get("is_backward", False):
+            names.update(inputs[i] for i in static)
+        else:
+            kwargs["static_input_idxs"] = [i for i in static if inputs[i] in names]
+        return inner_compile(gm, example_inputs, **kwargs)
+
+    return compile
+
+
+def _block_backend(options, recomputed = False):
     """Inductor noting each compile id it builds, so foreign regions behind a graph break are not
-    counted as ours. None if unsupported (then the pool is kept)."""
+    counted as ours. None if unsupported. recomputed: see _only_parameters_static."""
     try:
         from torch._guards import CompileContext
+
+        if recomputed:
+            from torch._inductor.compile_fx import compile_fx, compile_fx_inner
+
         class _BlockInductor(torch._TorchCompileInductorWrapper):
             def __call__(
                 self,
@@ -1175,6 +1278,12 @@ def _block_backend(options):
             ):
                 # options were already applied by the constructor.
                 _CUDAGRAPH_STATE["built"].add(CompileContext.current_compile_id())
+                if recomputed:
+                    patches = {**self.config, **(kwargs.pop("config_patches", None) or {})}
+                    # The disk cache ignores `inner`: limit 127 (not the default 128) keeps this backward apart from an ordinary region's.
+                    patches.setdefault("triton.cudagraph_unexpected_rerecord_limit", 127)
+                    inner = _only_parameters_static(compile_fx_inner)
+                    return compile_fx(*args, inner_compile = inner, config_patches = patches)
                 return super().__call__(*args, **kwargs)
 
         return _BlockInductor(None, options, None)
@@ -1818,6 +1927,28 @@ def _in_nonreentrant_checkpoint():
     )
 
 
+# Non-reentrant checkpoints: the grad-mode forward and the backward take graphs; the recompute between them stays plain,
+# since it frees its inputs while a graph would record.
+_NONREENTRANT_GRAPHS = (
+    os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_NONREENTRANT", "auto").strip().lower()
+)
+
+
+def _nonreentrant_graphs(layer):
+    if _NONREENTRANT_GRAPHS in ("0", "false", "no", "off"):
+        return False
+    return _NONREENTRANT_GRAPHS != "auto" or in_moe_model(layer)
+
+
+def _nonreentrant_refuses(layer):
+    return _in_nonreentrant_checkpoint() and (
+        not _nonreentrant_graphs(layer)
+        or bool(_IN_TRIAL[0])
+        or not torch.is_grad_enabled()
+        or torch._C._current_graph_task_id() != -1
+    )
+
+
 # 16-bit MoE layers take graphs only on grad-mode calls: graphed no-grad calls (a checkpoint's first pass) returned NaN.
 # bnb NF4 expert stacks (MoE QLoRA) take them too: zoo decodes them on the device (Triton dequant, or its fused NF4
 # grouped GEMM) into the same grouped GEMMs, so no host read. UNSLOTH_BLOCK_CUDAGRAPHS_MOE_4BIT=0 keeps them plain.
@@ -1832,6 +1963,8 @@ _MOE_GRAPHS_4BIT = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE_4BIT", "1").stri
     "no",
     "off",
 )
+# Diagnosis only: graph the no-grad pass too.
+_MOE_NO_GRAD_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE_NO_GRAD", "0").strip() == "1"
 _MOE_GRAPHS_MIN_TORCH = "2.13"
 _MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
 # NF4 experts: measured exact and faster (or equal, where auto mode declines) on these.
@@ -1851,6 +1984,11 @@ def _moe_layer(layer):
         )
         layer.__dict__["_unsloth_block_graphs_moe"] = moe
     return moe
+
+
+def in_moe_model(layer):
+    """A MoE block, or a dense one of a MoE model (DeepSeek and GLM start with some): left out, it ends every block's graphs."""
+    return _moe_layer(layer) or any(map(_moe_layer, _block_peers(layer)))
 
 
 def _nf4_expert_stack(tensor):
@@ -2017,7 +2155,7 @@ def _graphs_unsafe_moe(layer, note = True):
     if not _moe_layer(layer):
         return False
     why = _moe_graphs_static_reason(layer)
-    if why is None and torch.is_grad_enabled():
+    if why is None and (_MOE_NO_GRAD_GRAPHS or torch.is_grad_enabled()):
         return False
     if note:
         if why is None:
@@ -2147,7 +2285,7 @@ _POOL_MARGIN = 1.25
 
 
 def _measure_saved(layer, hidden_states, call):
-    """Runs a plain grad-mode block call and notes the bytes it leaves allocated for its backward."""
+    """Notes the bytes a plain grad-mode call leaves for its backward; allocator reads are costly, so once per block."""
     kept = torch._C._current_graph_task_id() == -1
     if (
         _CUDAGRAPH_STATE["auto"]["phase"] != "probe"
@@ -2160,13 +2298,17 @@ def _measure_saved(layer, hidden_states, call):
     ):
         return call()
     plan, device = _CUDAGRAPH_STATE["plan"], hidden_states.device
+    tokens = max(1, hidden_states.shape[0] * hidden_states.shape[1])
+    if layer in plan["measured"][kept] and tokens >= plan["shortest"]:
+        return call()
+    plan["measured"][kept].add(layer)
+    plan["shortest"] = min(plan["shortest"], tokens)
     before = torch.cuda.memory_allocated(device)
     try:
         return call()
     finally:
         # Also when a checkpoint ends its recompute by raising.
         saved = torch.cuda.memory_allocated(device) - before
-        tokens = max(1, hidden_states.shape[0] * hidden_states.shape[1])
         plan["saved_per_token"] = max(plan["saved_per_token"], saved / tokens)
         if kept:
             plan["kept_layers"].add(layer)
@@ -2180,7 +2322,20 @@ def _graph_pool_bytes(shapes):
     tokens, hidden = max((shape[0] * shape[1], shape[2]) for shape in shapes)
     outputs = 4 * hidden * len(plan["layers"])
     saved = plan["saved_per_token"] * max(1, len(plan["kept_layers"]))
-    return _POOL_MARGIN * tokens * (saved + outputs)
+    decoded = max(map(_decoded_expert_bytes, plan["layers"]), default = 0)
+    return _POOL_MARGIN * (tokens * (saved + outputs) + decoded)
+
+
+def _decoded_expert_bytes(layer):
+    """Bytes of a block's NF4 expert stacks in 16 bit: they are decoded inside the graphs, so in the pool."""
+    if not _moe_layer(layer) or _moe_expert_kind(layer) != "nf4":
+        return 0
+    total = 0
+    for tensor in layer.parameters():
+        if _nf4_expert_stack(tensor):
+            shape = getattr(tensor, "_original_shape", None) or tensor.quant_state.shape
+            total += 2 * math.prod(shape)
+    return total
 
 
 # Graphs go on when the passes left save more than compiling plus _SHAPE_PAYBACK times recording the shapes seen so far
@@ -2195,6 +2350,10 @@ _SAVING_PER_LAUNCH = 1.2
 # Per graph (warmup and capture) before this run has timed its own; the key is _FAST_RECORD.
 _GRAPH_SECONDS = {True: 0.012, False: 0.036}
 _MOE_GRAPH_SECONDS = 0.15  # many more kernels per block
+# MoE costs in block launches, so a slower CPU scales them alike. RTX 4090, Qwen3 MoE LoRA, 1.6 ms per launch: a graph 5 to 9.5
+# launches, compiling the graphed blocks 4000 (a warm compile cache hides that from the seconds compiled so far).
+_MOE_GRAPH_LAUNCHES = 10
+_MOE_COMPILE_LAUNCHES = 4500
 # Compiling the graphed blocks, as a share of the seconds compiled so far (RTX 4090).
 _GRAPH_COMPILE_SHARE = 0.6
 _SHORT_RUN_PASSES = 32  # passes a run of several shapes may watch before the verdict
@@ -2353,6 +2512,77 @@ def _forwards_left():
         return None
 
 
+def _too_short_for_moe_graphs(auto):
+    """Graphs cannot pay even at zero GPU time and one batch shape; both sides count block launches, so nothing is measured."""
+    left, blocks = _forwards_left(), auto["blocks"]
+    if left is None or not blocks or _SHAPE_PAYBACK <= 0:
+        return False
+    cost = _MOE_COMPILE_LAUNCHES + _SHAPE_PAYBACK * 2 * blocks * _MOE_GRAPH_LAUNCHES
+    return left * blocks * _SAVING_PER_LAUNCH <= cost
+
+
+def _batches_get_bucketed():
+    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
+    return _BUCKETS_PER_OCTAVE > 0 and getattr(trainer, "_unsloth_batches_bucketed", False) is True
+
+
+def _padded_key(hidden_states, kwargs):
+    """_graph_key of this call once the collator pads its batches (_quiet_probe): the pad document counts too."""
+    shape = _graph_key(hidden_states, kwargs)
+    if len(shape) < 3 or not _batches_get_bucketed():
+        return shape
+    length = graph_bucket_length(shape[1])
+    if len(shape) == 4:
+        docs = graph_doc_bucket(shape[3] - 1 + (length > shape[1]))
+        return (shape[0], length, shape[2], docs + 1)
+    limit = getattr(getattr(_TRAINER[0](), "model", None), "max_seq_length", None)
+    if isinstance(limit, int) and 0 < limit < length and not _packed_kwargs(kwargs):
+        return shape
+    return (shape[0], length, *shape[2:])
+
+
+def _packed_row_can_be_static(hidden_states, kwargs):
+    """A packed MoE row of its own length that gets the static layout once padded to a bucket."""
+    prepared = kwargs.get(_PACKED_BLOCK_KWARG)
+    if prepared is None:
+        enabled = getattr(sys.modules.get(_PACKED_MODULE), "_static_enabled", None)
+        if not _HF_PACKED_GRAPHS or enabled is None or not enabled("sdpa", True):
+            return False
+        # A flex block has no varlen inputs before its row is static.
+        prepared = kwargs.get(_HF_VARLEN_KWARG, ())
+    if not (_PACKED_GRAPHS and isinstance(prepared, tuple) and _batches_get_bucketed()):
+        return False
+    return _packed_rows_graphable_here()
+
+
+def _batch_not_padded_yet(auto, hidden_states, kwargs):
+    """After the verdict the loader still hands out batches it built before: graphs start at the first padded one."""
+    packed = _packed_kwargs(kwargs)
+    if _graph_key(hidden_states, kwargs) == auto["shape_now"] and (
+        not packed or _packed_graphable(kwargs)
+    ):
+        return False
+    auto["late"] = auto.get("late", 0) + 1
+    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
+    steps = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", 1)
+    if auto["late"] > 2 * max(1, int(steps or 1)) + 8:
+        why = "packed / padding-free rows" if packed else "batches are not padded to bucket lengths"
+        _auto_off(auto, why)
+    return True
+
+
+def _shapes_to_expect(uses):
+    """Batch shapes a run whose first passes had these will record: every bucket between the shortest and the longest."""
+    lengths = [shape[1] for shape in uses]
+    length, longest, count = min(lengths), max(lengths), 1
+    while length < longest:
+        following = graph_bucket_length(length + 1)
+        if following <= length:
+            break
+        length, count = following, count + 1
+    return max(len(uses), count)
+
+
 def _note_shape_use(layer, shape):
     """Counts a block call before the verdict (not a checkpoint recompute, not the trial)."""
     if _IN_TRIAL[0] or torch._C._current_graph_task_id() != -1:
@@ -2370,8 +2600,35 @@ def _note_shape_use(layer, shape):
 
 
 def _graphs_per_block(layer):
-    """A forward and a backward; the host-side routing op splits a MoE block's forward."""
-    return 3 if _moe_layer(layer) else 2
+    """Forward and backward; a MoE block that a checkpoint may replay splits its forward at the routing op."""
+    if not _moe_layer(layer):
+        return 2
+    zoo = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    one = _MOE_ONE_GRAPH and getattr(zoo, "moe_routing_op_unused", None) is not None
+    return 2 if one and _gc_kind(layer) != "recompute" else 3
+
+
+# Auto mode: graphs go off once recorded again this many times over what the shapes need. 0: never.
+try:
+    _RERECORD_LIMIT = max(0.0, float(os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_RERECORDS"]))
+except (KeyError, ValueError):
+    _RERECORD_LIMIT = 2.0
+_RERECORD_NOTE = (
+    "Unsloth: block CUDA graphs turned off: they were recorded again on most steps, which costs more than replaying "
+    "them saves. The blocks run compiled without graphs."
+)
+
+
+def _recorded_again(layer, shapes):
+    plan = _CUDAGRAPH_STATE["plan"]
+    captured = _GRAPH_COSTS["graphs"]
+    # Captures of an earlier run in this process do not count.
+    before = plan.setdefault("captured_before", captured)
+    if not _RERECORD_LIMIT or not shapes or plan.get("captured") == captured:
+        return False
+    plan["captured"] = captured
+    needed = _graphs_per_block(layer) * len(shapes) * max(1, len(plan["layers"]))
+    return captured - before > _RERECORD_LIMIT * needed
 
 
 def _shape_gain(shape):
@@ -2381,6 +2638,9 @@ def _shape_gain(shape):
     if left is None:
         left = max(_FORWARDS_UNKNOWN, plan["seen"])
     blocks, layer = len(plan["layers"]), plan["first"][shape]()
+    if _CUDAGRAPH_STATE["auto"]["moe"] and layer is not None and not _moe_layer(layer):
+        # DeepSeek, GLM: leading dense blocks, then MoE.
+        layer = next(filter(_moe_layer, plan["layers"]), layer)
     moe = layer is not None and _moe_layer(layer)
     uses = plan["uses"].get(shape, 0)
     if len(plan["uses"]) > 1:
@@ -2390,7 +2650,10 @@ def _shape_gain(shape):
     if _GRAPH_COSTS["graphs"] >= 2 * blocks:
         each = _GRAPH_COSTS["seconds"] / _GRAPH_COSTS["graphs"]
     else:
-        each = _MOE_GRAPH_SECONDS if moe else _GRAPH_SECONDS[_FAST_RECORD]
+        launch = _CUDAGRAPH_STATE["auto"].get("launch")
+        each = _MOE_GRAPH_SECONDS if launch is None else _MOE_GRAPH_LAUNCHES * launch
+        if not moe:
+            each = _GRAPH_SECONDS[_FAST_RECORD]
     # Two of the uses are the warmup and the capture.
     gain = max(0.0, uses - 2) * blocks * _CUDAGRAPH_STATE["auto"].get("saving", 0.0)
     return gain, (_graphs_per_block(layer) if moe else 2) * blocks * each * _ranks_waiting()
@@ -2405,15 +2668,21 @@ def _run_pays_for_graphs():
     """Whether the passes left save more than compiling and _SHAPE_PAYBACK times recording the graphed blocks."""
     if _SHAPE_PAYBACK <= 0:
         return True
-    gains, costs = zip(*map(_shape_gain, _CUDAGRAPH_STATE["plan"]["uses"]))
+    auto, uses = _CUDAGRAPH_STATE["auto"], _CUDAGRAPH_STATE["plan"]["uses"]
+    gains, costs = zip(*map(_shape_gain, uses))
+    recording = sum(costs)
     compiling = _GRAPH_COMPILE_SHARE * max(_GRAPH_COSTS["compile"], _GRAPH_COSTS["earlier"])
-    compiling *= _ranks_waiting()
-    return sum(gains) > _SHAPE_PAYBACK * sum(costs) + compiling
+    if auto["moe"] and "launch" in auto:
+        recording *= _shapes_to_expect(uses) / len(uses)
+        compiling = max(compiling, _MOE_COMPILE_LAUNCHES * auto["launch"])
+        if auto.get("packed_recompute"):
+            compiling *= 2  # a static packed row's plain recompute: a second new region
+    return sum(gains) > _SHAPE_PAYBACK * recording + compiling * _ranks_waiting()
 
 
 def _auto_restart_probe(auto):
     """Probe again from the first pass, without the timings, verdict and shapes seen so far."""
-    for key in ("detail", "saving", "shapes", "note"):
+    for key in ("detail", "saving", "launch", "shapes", "note", "late", "collated"):
         auto.pop(key, None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
     auto["host"].clear()
@@ -3081,11 +3350,16 @@ def _keep_plan_pending(auto, layer, outside):
 
 def _auto_call_reason(layer, hidden_states, args, kwargs):
     """Why this probed call rules graphs out (None: it does not)."""
+    later = False
     if _packed_kwargs(kwargs) and not _packed_graphable(kwargs):
-        return "packed / padding-free rows"
+        auto = _CUDAGRAPH_STATE["auto"]
+        quiet = auto["moe"] and not auto["ddp"]
+        later = quiet and _packed_row_can_be_static(hidden_states, kwargs)
+        if not later:
+            return "packed / padding-free rows"
     if _grad_side_inputs(args, kwargs):
         return "a side input takes a gradient"
-    if _in_nonreentrant_checkpoint():
+    if _in_nonreentrant_checkpoint() and (not _nonreentrant_graphs(layer) or _auto_world() > 1):
         return _NONREENTRANT_WHY
     if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(layer):
         return "some layers keep activations, others recompute them"
@@ -3094,7 +3368,11 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return why
     if _graphs_unsafe_int8(layer, note = False):
         return "8-bit layer"
-    if _flex_block_mask_call(args, kwargs, note = False) and not _hf_packed_graphable(kwargs):
+    if (
+        _flex_block_mask_call(args, kwargs, note = False)
+        and not _hf_packed_graphable(kwargs)
+        and not later
+    ):
         return "flex attention"
     return None
 
@@ -3108,6 +3386,7 @@ def _auto_observe(layer, hidden_states, args, kwargs):
     auto = _CUDAGRAPH_STATE["auto"]
     if auto["phase"] == "off":
         return "plain"
+    auto["began"] = True
     session = auto["ddp"]
     if session:
         why = _auto_ddp_call_reason(session, layer)
@@ -3142,11 +3421,17 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         if why is not None:
             _auto_off(auto, why)
             return "plain"
+        auto["moe"] = auto["moe"] or _moe_layer(layer)
+        if _quiet_probe() and _too_short_for_moe_graphs(auto):
+            _auto_off(auto, _SHORT_RUN_WHY)
+            return "plain"
         auto["first"] = weakref.ref(layer)
-        auto["shape"] = _graph_key(hidden_states, kwargs)
+        key = _padded_key if auto["moe"] and not session else _graph_key
+        auto["shape"] = key(hidden_states, kwargs)
         auto["device"] = _auto_block_device(hidden_states)
     why = _auto_call_reason(layer, hidden_states, args, kwargs)
-    shape = _graph_key(hidden_states, kwargs)
+    key = _padded_key if auto["moe"] and not session else _graph_key
+    shape = auto["shape_now"] = key(hidden_states, kwargs)
     if why is None and shape != auto["shape"]:
         # Bucketed lengths (bucket_training_inputs) are a few known shapes: keep probing across them.
         if not (_bucketed_shape(shape) and _bucketed_shape(auto["shape"])):
@@ -3159,7 +3444,9 @@ def _auto_observe(layer, hidden_states, args, kwargs):
     if why is None and _auto_block_device(hidden_states) != auto["device"]:
         # A device_map split: timing and free memory are only read on one device.
         why = "blocks on several devices"
-    if why == _NONREENTRANT_WHY and _keep_plan_pending(auto, layer, outside):
+    if (
+        why == _NONREENTRANT_WHY or (why is None and _in_nonreentrant_checkpoint())
+    ) and _keep_plan_pending(auto, layer, outside):
         return (
             "plain"  # no auto-off: the run path refuses this call too; kept layers may graph later
         )
@@ -3174,13 +3461,18 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         if auto["decision"] == "on":
             if session:
                 return "plain"  # the DDP hook turns graphs on, in one forward for every rank
+            if auto["moe"] and _batch_not_padded_yet(auto, hidden_states, kwargs):
+                return "plain"
             auto["phase"] = "on"
             auto["first"] = None
             return "graphs"
         auto["passes"] += 1
+        auto["packed_recompute"] = _packed_kwargs(kwargs) and _in_nonreentrant_checkpoint()
         if auto.get("detail") and auto["decision"] is None:
             _auto_settle(auto)
     if auto["passes"] > _AUTO_WARMUP_PASSES and len(auto["host"]) < _AUTO_MEASURE_CALLS:
+        if auto["moe"] and not _moe_layer(layer):
+            return "plain"
         return "measure"
     return "plain"
 
@@ -3205,6 +3497,7 @@ def _auto_decide(auto, device):
     # Per block and forward pass, median: the first timed call can include one-off setup.
     host, gpu = statistics.median(auto["host"]), statistics.median(auto["gpu"])
     auto["saving"] = _SAVING_PER_LAUNCH * max(0.0, host - gpu)
+    auto["launch"] = host
     auto["detail"] = detail
     _auto_settle(auto)
 
@@ -3218,7 +3511,13 @@ def _auto_settle(auto):
         if (len(plan["uses"]) == 1 or plan["seen"] >= _SHORT_RUN_PASSES) and _forwards_left():
             _auto_off(auto, _SHORT_RUN_WHY)
         return
+    if _quiet_probe() and plan["seen"] < _SHORT_RUN_PASSES and _SHAPE_PAYBACK > 0:
+        return  # watching is free here; the shapes to come price the recording
     pool = _graph_pool_bytes(plan["uses"])
+    if not pool and any(map(_moe_layer, plan["layers"])):
+        # The margin alone only covers a dense model's pool.
+        _auto_off(auto, "the graph pool of these MoE blocks could not be estimated")
+        return
     if not _graph_memory_ok(auto["device"], pool):
         _auto_off(auto, f"no room for a graph pool of about {pool / 2**30:.1f} GiB")
         return
@@ -3609,6 +3908,32 @@ def _region_recompile_limit(kinds):
 
 # gpt-oss flex masks in attn recompile per length; DeepSeek-V4.1 Inductor fails on torch 2.14.
 _SKIP = {"GptOssDecoderLayer", "DeepseekV41DecoderLayer"}
+_MOE_ONE_GRAPH = os.environ.get(
+    "UNSLOTH_BLOCK_CUDAGRAPHS_MOE_ONE_GRAPH", "1"
+).strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+
+
+@contextlib.contextmanager
+def _moe_routing_op_left_out(layer):
+    """Leaves zoo's host-side routing op out of a MoE call no checkpoint replays: it would split the forward in two graphs."""
+    zoo = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    unused = getattr(zoo, "moe_routing_op_unused", None)
+    if unused is None or not _MOE_ONE_GRAPH or not _moe_layer(layer) or not unused():
+        yield
+        return
+    flag = zoo.MOE_ROUTING_OP_UNUSED
+    previous, flag[0] = flag[0], True
+    try:
+        yield
+    finally:
+        flag[0] = previous
+
+
 # Classes left eager unless UNSLOTH_BLOCK_COMPILE=1.
 _SKIP_UNLESS_FORCED = set()
 
@@ -5486,7 +5811,8 @@ def _wrap(
         )
     else:
         plain = compiled
-    graphed_box = [compiled if graphs else None]
+    # One region per caller kind: its own backward, or a plain recompute before it.
+    graphed_box = [compiled if graphs else None, None]
     # The C++ wrapper copy of the graphs-off region, used once auto mode has stopped timing launches
     # (its launch / GPU ratio thresholds were measured on the Python wrapper) and never for CUDA graphs.
     # Built once this class's layers average _CPP_WRAPPER_AFTER calls each: its C++ build costs about a
@@ -5633,12 +5959,13 @@ def _wrap(
         return True
 
     def graphed():
-        if graphed_box[0] is None:
+        recomputed = _in_nonreentrant_checkpoint()
+        if graphed_box[recomputed] is None:
             _watch_graph_captures()
             options = {**compile_options, "triton.cudagraphs": True}
-            backend = _block_backend(options)
+            backend = _block_backend(options, recomputed)
             owned = {} if backend is None else {"backend": backend}
-            graphed_box[0] = torch.compile(
+            graphed_box[recomputed] = torch.compile(
                 original,
                 fullgraph = False,
                 dynamic = None,
@@ -5646,7 +5973,7 @@ def _wrap(
                 **owned,
                 **isolate,
             )
-        return graphed_box[0]
+        return graphed_box[recomputed]
 
     graph_shapes = set()
     limit_seen = [0]
@@ -5717,7 +6044,10 @@ def _wrap(
                             lambda: _measure_saved(
                                 self,
                                 hidden_states,
-                                lambda: compiled(self, hidden_states, *args, **kwargs),
+                                # What the run uses without graphs: nothing extra compiles for the timing.
+                                lambda: (fast(kwargs) if _quiet_probe() else compiled)(
+                                    self, hidden_states, *args, **kwargs
+                                ),
                             ),
                             hidden_states,
                         )
@@ -5726,6 +6056,12 @@ def _wrap(
                     shape = _graph_key(hidden_states, kwargs)
                     if _MIXED_GRAPHS == "off" and _checkpoint_keep_mixed(self):
                         _graphs_off("mixed keep", _MIXED_KEEP_NOTE)
+                    elif (
+                        auto
+                        and _CUDAGRAPH_STATE["auto"]["moe"]
+                        and _recorded_again(self, graph_shapes)
+                    ):
+                        _graphs_off("recorded again", _RERECORD_NOTE)
                     elif _packed_kwargs(kwargs) and not _packed_graphable(kwargs):
                         _graphs_off("packed", _PACKED_NOTE)
                     elif shape not in graph_shapes:
@@ -5755,7 +6091,7 @@ def _wrap(
                 if use_graphs and (
                     _CUDAGRAPH_STATE["off"] is not None
                     or self.__dict__.get("_unsloth_block_graphs_off", False)
-                    or _in_nonreentrant_checkpoint()
+                    or _nonreentrant_refuses(self)
                     or _graphs_unsafe_moe(self)
                     or _graphs_unsafe_int8(self)
                     or flex
@@ -5770,7 +6106,8 @@ def _wrap(
                     _after_graphs_off(self)
                 if use_graphs:
                     try:
-                        return _graphs_run(self, hidden_states, args, kwargs)
+                        with _moe_routing_op_left_out(self):
+                            return _graphs_run(self, hidden_states, args, kwargs)
                     except Exception as e:
                         if _cudagraph_tree_error(e):
                             # The block compiled; recording or replaying its CUDA graph failed. Not a
@@ -5795,7 +6132,7 @@ def _wrap(
                             "Unsloth: block CUDA graph compile failed; blocks run without CUDA graphs.",
                         )
                         return plain(self, hidden_states, *args, **kwargs)
-                if auto:
+                if auto and _CUDAGRAPH_STATE["auto"]["phase"] == "probe":
                     return _measure_saved(
                         self,
                         hidden_states,
@@ -5815,8 +6152,11 @@ def _wrap(
         shared_kv = _shared_kv_before(kwargs)
         if _pool_outputs_stay_valid(self, hidden_states):
             if hidden_states.requires_grad:
+                # Non-reentrant: the previous layer recomputes before it reads this gradient.
                 hidden_states = _clone_grad(
-                    hidden_states, clone = _input_grad_must_leave_pool(hidden_states)
+                    hidden_states,
+                    clone = _in_nonreentrant_checkpoint()
+                    or _input_grad_must_leave_pool(hidden_states),
                 )
             out = _note_kept_backward(
                 _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
@@ -6837,7 +7177,8 @@ def patch_block_compile(model):
                 state["release"] = None
                 state["ours"].clear()
                 state["notes"].difference_update({"off", "auto", "released"})
-        state["auto"] = _new_auto_state()
+        moe = any(map(_moe_layer, compiled_layers))
+        state["auto"] = {**_new_auto_state(), "moe": moe, "blocks": len(compiled_layers)}
         state["plan"] = _new_shape_plan()
         # Blocks of an already wrapped class may reuse compiled code: the earlier model's seconds stay the estimate.
         earlier = max(_GRAPH_COSTS["compile"], _GRAPH_COSTS["earlier"])
