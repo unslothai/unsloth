@@ -617,6 +617,14 @@ def _format_dataset(
 
                     def _apply_auto_mapping(examples):
                         conversations = []
+                        # SFTTrainer reads these columns first; keep both sides as chat messages.
+                        pair = {}
+                        if (
+                            {"prompt", "completion"} <= message_columns
+                            and custom_mapping.get("prompt") == "user"
+                            and custom_mapping.get("completion") == "assistant"
+                        ):
+                            pair = {"prompt": [], "completion": []}
                         num_examples = len(examples[list(examples.keys())[0]])
 
                         all_columns = set(examples.keys())
@@ -630,20 +638,25 @@ def _format_dataset(
                         for i in range(num_examples):
                             convo = []
                             for target_role in ["system", "user", "assistant"]:
+                                if pair and target_role == "assistant":
+                                    boundary = len(convo)
                                 for col_name, role in custom_mapping.items():
                                     if role == target_role and col_name in examples:
                                         convo.extend(
-                                            turn
-                                            for turn in cell_turns(
+                                            cell_turns(
                                                 examples[col_name][i],
                                                 role,
                                                 empty_is_messages = col_name in message_columns,
                                             )
-                                            if turn.get("tool_calls") or turn["content"].strip()
                                         )
-                            conversations.append(convo)
+                            conversations.append(
+                                [t for t in convo if t.get("tool_calls") or t["content"].strip()]
+                            )
+                            if pair:
+                                pair["prompt"].append(convo[:boundary])
+                                pair["completion"].append(convo[boundary:])
 
-                        return {**preserved_columns, "conversations": conversations}
+                        return {**preserved_columns, **pair, "conversations": conversations}
 
                     try:
                         dataset = dataset.map(

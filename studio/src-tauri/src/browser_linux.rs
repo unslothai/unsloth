@@ -9,10 +9,15 @@ use glib::signal::connect_raw;
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
-use tauri::{LogicalPosition, LogicalSize, Runtime, Webview};
-use webkit2gtk::{WebView, WebViewExt};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, Url, Webview};
+use webkit2gtk::{
+    Download, DownloadExt, URIRequestExt, WebContext, WebContextExt, WebView, WebViewExt,
+};
+
+use crate::browser_webview::{download_finished, download_requested, tab_of};
 
 #[derive(Clone, Copy)]
 struct Bounds {
@@ -33,6 +38,7 @@ struct Host {
 
 thread_local! {
     static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
+    static DOWNLOAD_CONTEXTS: RefCell<Vec<glib::WeakRef<WebContext>>> = const { RefCell::new(Vec::new()) };
 }
 
 async fn on_view<R: Runtime>(
@@ -225,4 +231,140 @@ pub fn detach<R: Runtime>(page: &Webview<R>) -> tauri::Result<()> {
             }
         });
     })
+}
+
+/// One handler per context: wry connects one per view, and the oldest answers for every tab.
+pub async fn watch_downloads<R: Runtime>(page: &Webview<R>) -> Result<(), String> {
+    let app = page.app_handle().clone();
+    on_view(page, move |view| {
+        let context = view.context().ok_or("browser has no web context")?;
+        let watched = DOWNLOAD_CONTEXTS.with(|contexts| {
+            let mut contexts = contexts.borrow_mut();
+            contexts.retain(|known| known.upgrade().is_some());
+            let watched = contexts
+                .iter()
+                .any(|known| known.upgrade().as_ref() == Some(&context));
+            if !watched {
+                contexts.push(context.downgrade());
+            }
+            watched
+        });
+        if !watched {
+            context.connect_download_started(move |_, download| watch_download(&app, download));
+        }
+        Ok(())
+    })
+    .await
+}
+
+fn watch_download<R: Runtime>(app: &AppHandle<R>, download: &Download) {
+    let label = download.web_view().and_then(|view| label_of(&view));
+    let transfer = Rc::new(RefCell::new(Transfer::default()));
+    download.connect_decide_destination({
+        let (app, transfer) = (app.clone(), transfer.clone());
+        move |download, suggested| {
+            let staged = label
+                .as_deref()
+                .and_then(|label| stage(&app, label, download, suggested));
+            match staged {
+                Some((url, path)) => {
+                    let destination = path.to_string_lossy().into_owned();
+                    transfer.borrow_mut().staged = Some((url, path));
+                    download.set_destination(&destination);
+                }
+                None => download.cancel(),
+            }
+            true
+        }
+    });
+    download.connect_failed({
+        let transfer = transfer.clone();
+        move |_, _| transfer.borrow_mut().failed = true
+    });
+    let app = app.clone();
+    download.connect_finished(move |_| {
+        let ended = transfer.borrow_mut().end();
+        if let Some((url, path, success)) = ended {
+            download_finished(&app, url, Some(path), success);
+        }
+    });
+}
+
+#[derive(Default)]
+struct Transfer {
+    staged: Option<(Url, PathBuf)>,
+    failed: bool,
+}
+
+impl Transfer {
+    fn end(&mut self) -> Option<(Url, PathBuf, bool)> {
+        let (url, path) = self.staged.take()?;
+        Some((url, path, !self.failed))
+    }
+}
+
+fn label_of(view: &WebView) -> Option<String> {
+    HOST.with(|host| {
+        let host = host.borrow();
+        let mut pages = host.as_ref()?.pages.iter();
+        pages
+            .find(|(_, page)| page.view == *view)
+            .map(|(label, _)| label.clone())
+    })
+}
+
+fn stage<R: Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    download: &Download,
+    suggested: &str,
+) -> Option<(Url, PathBuf)> {
+    let uri = download.request()?.uri()?;
+    let url = Url::parse(&uri).ok()?;
+    let page = app.get_webview(label)?;
+    let mut path = PathBuf::from(suggested_name(&uri, suggested));
+    download_requested(&page, tab_of(label)?, url.clone(), &mut path, false).then_some((url, path))
+}
+
+/// WebKitGTK names a `data:` download the page left unnamed after its raw contents.
+fn suggested_name<'a>(uri: &str, suggested: &'a str) -> &'a str {
+    let raw = uri
+        .strip_prefix("data:")
+        .and_then(|data| data.split_once('/'))
+        .and_then(|(_, data)| data.split_once(','))
+        .is_some_and(|(kind, _)| suggested.starts_with(&format!("{kind},")));
+    if raw {
+        "download"
+    } else {
+        suggested
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_download_settles_once_with_its_own_result() {
+        for failed in [true, false] {
+            let url = Url::parse("https://example.com/a.zip").unwrap();
+            let mut transfer = Transfer {
+                staged: Some((url, "/staging/a.zip".into())),
+                failed,
+            };
+            assert_eq!(transfer.end().unwrap().2, !failed);
+            assert!(transfer.end().is_none());
+        }
+    }
+
+    #[test]
+    fn an_unnamed_data_download_is_not_named_after_its_contents() {
+        for (uri, suggested, name) in [
+            ("data:attachment/text,some", "text,some", "download"),
+            ("data:text/csv,a,b", "report.csv", "report.csv"),
+            ("https://example.com/text,x", "text,x", "text,x"),
+        ] {
+            assert_eq!(suggested_name(uri, suggested), name);
+        }
+    }
 }

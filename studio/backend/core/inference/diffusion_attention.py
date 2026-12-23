@@ -4034,13 +4034,19 @@ def _ensure_backend_package(backend: str, logger: Any = None) -> Optional[str]:
         if module == "kernels":
             from utils.kernels_compat import hidden_reason
             reason = hidden_reason() or reason
+        remedy = "restart Unsloth once the installer has removed it"
+        if module == "xformers":
+            from core._torchao_stub import xformers_hidden_reason
+            if xformers_hidden_reason():
+                reason, remedy = xformers_hidden_reason(), "then restart Unsloth"
         if logger is not None:
             logger.warning(
-                "diffusion.attention: not installing %s for backend=%s: %s; restart Unsloth "
-                "once the installer has removed it. Using the default backend",
+                "diffusion.attention: not installing %s for backend=%s: %s; %s. Using the "
+                "default backend",
                 package,
                 backend,
                 reason,
+                remedy,
             )
         return reason
     # Policy refusal, checked before _INSTALL_ATTEMPTED so a fixed env can still install.

@@ -445,6 +445,75 @@ def test_cancel_a_starting_page_clip_waits_for_its_start_then_refuses_cleanly(
     backend.gate.set()
 
 
+@pytest.mark.parametrize("stop_at", [1, 48])
+@pytest.mark.parametrize("how", ["cancel", "delete"])
+def test_stop_queued_h3_during_reference_decode(
+    client, backend, prompts, monkeypatch, stop_at, how
+):
+    import types
+    from concurrent.futures import ThreadPoolExecutor
+
+    from core.inference import video_minimax_h3 as h3
+    from core.inference.video_families import detect_video_family
+    from test_video_backend import _reference_video_data_url
+
+    clip = _reference_video_data_url(seconds = 2, with_audio = False)
+    running = _busy(client, backend)
+    backend._state = types.SimpleNamespace(
+        family = detect_video_family("MiniMaxAI/MiniMax-H3"),
+        h3_task = h3.H3_TASK_REFERENCES,
+        repo_id = "MiniMaxAI/MiniMax-H3",
+        engine = "diffusers",
+        pipe = types.SimpleNamespace(fps = 24, vae_frames_per_chunk = 17, vae_latents_per_chunk = 5),
+    )
+    payload = {"prompt": "dancer", "reference_videos": [{"video": clip}]}
+    page = client.post(PAGE, json = payload).json()
+    assert page["status"] == "queued"
+    _finish_running(client, backend, running)
+
+    entered = threading.Event()
+    release = threading.Event()
+    fitted = []
+    fit = h3._fit_h3_video_frame
+
+    def hold_frame(*args, **kwargs):
+        fitted.append(1)
+        if len(fitted) == stop_at:
+            entered.set()
+            assert release.wait(60)
+        return fit(*args, **kwargs)
+
+    monkeypatch.setattr(h3, "_fit_h3_video_frame", hold_frame)
+    monkeypatch.setattr(video_routes, "_DELETE_SETTLE_TIMEOUT_S", 0.2)
+    with ThreadPoolExecutor(max_workers = 1) as pool:
+        dispatch = pool.submit(_drain)
+        try:
+            assert entered.wait(60)
+            other = _client_as(_OTHER)
+            if how == "cancel":
+                target = {"video_id": page["video_id"]}
+                assert other.post(CANCEL, json = target).status_code == 409
+                response = client.post(CANCEL, json = target)
+            else:
+                target = f"/v1/videos/{page['video_id']}"
+                assert other.delete(target).status_code == 404
+                response = client.delete(target)
+        finally:
+            release.set()
+        assert dispatch.result(timeout = 60)
+    _wait_idle(backend, 60)
+    assert response.status_code == 200
+    assert response.json()["cancelled" if how == "cancel" else "deleted"] is True
+    assert len(fitted) == stop_at
+    assert [row["prompt"] for row in prompts] == ["running"]
+    [outcome] = client.get(QUEUE).json()["jobs"]
+    assert (outcome["video_id"], outcome["status"]) == (page["video_id"], "cancelled")
+    assert client.post(PAGE, json = payload).status_code == 200
+    _wait_idle(backend, 60)
+    assert len(fitted) == stop_at + 48
+    assert [row["prompt"] for row in prompts] == ["running", "dancer"]
+
+
 def test_cancel_a_running_page_clip_by_its_id(client, backend):
     running = _busy(client, backend)
     page = client.post(PAGE, json = {"prompt": "stop me"}).json()
