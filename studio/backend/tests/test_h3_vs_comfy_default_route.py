@@ -22,7 +22,9 @@ def _src(name: str) -> str:
 
 
 def test_the_tiers_are_published_on_the_system_route():
-    assert '"diffusers_offload_tiers": _diffusers_offload_tiers()' in _src("get_system_info")
+    assert '"diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info)' in _src(
+        "get_system_info"
+    )
 
 
 def test_the_route_reader_is_torch_free_and_keyed_by_lowercased_repo(monkeypatch):

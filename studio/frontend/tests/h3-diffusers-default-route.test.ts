@@ -12,6 +12,7 @@ import {
   groupForRepoId,
   pickDefaultArtifact,
 } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
+import { curatedPickerFit } from "../src/features/model-picker/components/model-selector/media-picker-fit.ts";
 
 const H3 = "MiniMaxAI/MiniMax-H3";
 const h3Group = groupForRepoId(H3, VIDEO_CATALOG);
@@ -115,6 +116,10 @@ test("a 12 GB card takes the INT8 row once the backend reports its tier, unless 
     );
   }
   assert.equal(curatedArtifactFitsDevice(H3, VIDEO_CATALOG, budget), true);
+  const row = curatedPickerFit(H3, VIDEO_CATALOG, budget);
+  assert.deepEqual([row?.status, row?.ramGb], ["offload", 38]);
+  const before = { ...budget, extraOffloadFitTiers: EXTRA };
+  assert.equal(curatedPickerFit(H3, VIDEO_CATALOG, before)?.status, "exceeds");
   const hasGguf = (id: string) => id === "unsloth/MiniMax-H3-GGUF";
   for (const other of [
     { isDownloaded: hasGguf },

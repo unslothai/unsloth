@@ -37,13 +37,14 @@ def _offered(
     gpu_gib,
     ram_gib,
     nvidia = True,
+    name = "NVIDIA GeForce RTX 5070",
 ):
     """The picker's rule over the rows ``/api/system`` reports."""
     import main
 
     with pytest.MonkeyPatch.context() as m:
         m.setattr(main, "_nvidia_backend", lambda: nvidia)
-        rows = main._diffusers_offload_tiers()["minimaxai/minimax-h3"]
+        rows = main._diffusers_offload_tiers({"devices": [{"name": name}]})["minimaxai/minimax-h3"]
     return any(gpu_gib >= r["gpu_gb"] and ram_gib >= r["system_ram_gb"] for r in rows)
 
 
@@ -74,6 +75,14 @@ def test_windows_and_wsl2_keep_the_gguf_unless_switched_on(monkeypatch, where):
     assert not _offered(12.0, 54.0)
     monkeypatch.setenv(SWITCH, "1")
     assert _offered(12.0, 54.0)
+
+
+def test_a_12_gb_laptop_card_is_unchanged_unless_switched_on(monkeypatch):
+    laptop = "NVIDIA GeForce RTX 5070 Ti Laptop GPU"
+    assert not _offered(12.0, 54.0, name = laptop)
+    assert _offered(15.99, 54.0, name = laptop)
+    monkeypatch.setenv(SWITCH, "1")
+    assert _offered(12.0, 54.0, name = laptop)
 
 
 def test_the_switch_brings_the_gguf_back(monkeypatch):

@@ -495,20 +495,19 @@ def h3_diffusers_preload_host_shortfall(
 H3_DIFFUSERS_FIT_TIERS_ENV = "UNSLOTH_H3_DIFFUSERS_WIDE_TIERS"
 H3_DIFFUSERS_CATALOG_TIER_GPU_GIB = 30.0
 H3_DIFFUSERS_CATALOG_TIER_RAM_GIB = 80.0
-# 12 GB NVIDIA cards (RTX 3060, 4070, 5070: 11.94 to 12.0 GiB). The tier above prices the default clip at an older, higher
-# charge and so starts at 14 GiB. A card held to 11.6 GiB rendered 960x544, 124 frames as fast as the whole card (peak
-# 8.7 GiB, 70 GB RAM limit). "0" leaves them on GGUF; "1" also offers the row on Windows and WSL2, where nobody measured it.
+# 12 GB NVIDIA cards (11.94 to 12.0 GiB): measured with 11.6 GiB free, while the tier above keeps an older, higher charge.
+# "0" withdraws the row; "1" also offers it where nobody measured it: Windows, WSL2, laptop cards.
 H3_12GB_TIER_ENV = "UNSLOTH_H3_DIFFUSERS_12GB_TIER"
 H3_12GB_TIER_GPU_GIB = 11.5
 
 
-def h3_12gb_tier_applies() -> bool:
+def h3_12gb_tier_applies(laptop: bool = False) -> bool:
     value = os.environ.get(H3_12GB_TIER_ENV, "").strip().lower()
     if value in ("0", "off", "false", "no"):
         return False
     if value in ("1", "on", "true", "yes"):
         return True
-    if platform.system() != "Linux":
+    if laptop or platform.system() != "Linux":
         return False
     from utils.paths.path_utils import _is_wsl
 
@@ -548,7 +547,7 @@ def _h3_streamed_host_floor_gib(
     return float(math.ceil(floor_gb * 1e9 / 2**30))
 
 
-def h3_diffusers_fit_tiers(nvidia: bool = False) -> list[dict]:
+def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[dict]:
     """Extra H3 Diffusers picker tiers; [] when UNSLOTH_H3_DIFFUSERS_WIDE_TIERS=0; must stay torch-free since /api/system polls it."""
     import os
 
@@ -571,7 +570,7 @@ def h3_diffusers_fit_tiers(nvidia: bool = False) -> list[dict]:
         else H3_DIFFUSERS_CATALOG_TIER_RAM_GIB
     )
     tiers = [{"gpu_gb": gpu_gib, "system_ram_gb": ram_gib, "requires_quantised_streaming": True}]
-    if nvidia and te_streamed and single_copy and h3_12gb_tier_applies():
+    if nvidia and te_streamed and single_copy and h3_12gb_tier_applies(laptop):
         tiers.append(
             {
                 "gpu_gb": H3_12GB_TIER_GPU_GIB,
