@@ -2020,7 +2020,6 @@ def _window_mask(
     *real,
     own_key = True,
 ):
-    """Causal window over each row's real [start, end) tokens; own_key adds import_fixes' correction."""
     i = torch.arange(length)
     band = (i <= i[:, None]) & (i > i[:, None] - window)
     mask = torch.stack([band & (i >= start) & (i < end) for start, end in real])[:, None]
@@ -2153,7 +2152,6 @@ def test_gemma4_padded_batches_carry_segments_at_every_length(monkeypatch):
         assert view.data_ptr() == kwargs["attention_mask"].data_ptr()
         assert not hasattr(kwargs["attention_mask"], "_unsloth_block_segments")
     assert len(scans) == 3
-    # An unpadded batch whose mask was rebuilt joins the padded route, but only within the window.
     view = M._segment_mask(layer, hidden, rebuilt(6))["attention_mask"]
     assert view._unsloth_block_segments.tolist() == [0, 6, 12]
     kept = (
@@ -2167,7 +2165,6 @@ def test_gemma4_padded_batches_carry_segments_at_every_length(monkeypatch):
         assert M._segment_mask(layer, hidden, kwargs) is kwargs
     padded = _tagged(M, _window_mask(20, 8, (0, 20), (0, 9)))
     assert M._segment_mask(layer, hidden.float(), padded) is padded
-    # A policy change (math-only SDPA, deterministic mode) also counts for a mask already scanned.
     for used in (padded, rebuilt(6)):
         for allowed in (True, False, True):
             monkeypatch.setattr(M, "_segments_supported", lambda *args: allowed)
@@ -2261,7 +2258,6 @@ def test_gemma4_padded_batches_short_and_long_share_one_graph(monkeypatch):
     finally:
         M._IN_BLOCK[0] = M._OFF
         torch._dynamo.reset()
-        # torch 2.6 keeps the traced module's alias; pop it so the next test loads a fresh copy.
         globals().pop(f"__import_{M.__name__}", None)
     assert counter.frame_count == 1 and not calls["plain"]
 
@@ -2300,7 +2296,6 @@ def test_gemma4_padded_segments_match_sdpa_gradients_on_gpu():
         got = compiled(*inputs, cuts) * real
         refs = [x.detach().double().requires_grad_() for x in inputs]
         q, k, v = refs[0], *(x.repeat_interleave(4, 1) for x in refs[1:])
-        # Padding rows keep themselves, else their empty softmax is NaN.
         seen = mask | torch.eye(length, dtype = torch.bool, device = device)
         want = torch.nn.functional.scaled_dot_product_attention(
             q, k, v, attn_mask = seen, scale = 1 / 16

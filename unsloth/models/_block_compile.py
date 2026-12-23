@@ -5206,12 +5206,10 @@ def _padded_segments(
     window,
     _rows = 1024,
 ):
-    """cu_seqlens of a bool mask that is the causal window over each row's real tokens, else None.
-    A padding token may keep its own key; right padding stays in its row, which no real token reads."""
     batch, heads, length, width = mask.shape
     if mask.dtype != torch.bool or heads != 1 or length != width or length < 2 or window < 2:
         return None
-    # A real token is read by the token after it; the last token has none, so its own key decides.
+    # A real token is read by the next token; the last token has none, so its own key decides.
     before = mask.diagonal(offset = -1, dim1 = -2, dim2 = -1)[:, 0]
     own = mask[:, 0, -1, -1]
     real = torch.cat([before, (own & (before[:, -1] | ~before.any(-1)))[:, None]], dim = -1)
@@ -5236,7 +5234,6 @@ def _segments_supported(attn, mask, window, dtype):
     device = mask.device
     if forced == "0" or not mask.is_cuda or is_rocm_torch(torch):
         return False
-    # sm8x / sm12x: masked head_dim 256 runs the slow memory-efficient kernel; sm90 / sm100 may use cuDNN, untimed.
     if forced != "1" and torch.cuda.get_device_capability(device)[0] not in (8, 12):
         return False
     try:
@@ -5272,7 +5269,6 @@ def _segment_mask(layer, hidden_states, kwargs):
         or getattr(getattr(attn, "config", None), "_attn_implementation", None)
         not in (None, "sdpa")
         or hidden_states.dtype not in (torch.float16, torch.bfloat16)
-        # A mask broadcast over the batch: its segments would cover the first row only.
         or mask.shape[0] != hidden_states.shape[0]
         or mask.requires_grad
         or mask.is_inference()
@@ -5291,7 +5287,7 @@ def _segment_mask(layer, hidden_states, kwargs):
     ):
         return kwargs
     segments = None
-    # Checked on every call: the mask outlives a change of the caller's SDPA policy; only its scan is shared.
+    # Checked every call: the mask can outlive an SDPA policy change; only its scan is cached.
     if _segments_supported(attn, mask, window, hidden_states.dtype):
         key = (mask._version, window)
         cached = getattr(mask, _SEGMENTS_CACHE, None)
