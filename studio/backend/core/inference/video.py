@@ -9818,7 +9818,11 @@ class VideoBackend:
             # Token-scoped: a newer LTX-2.5 load may already hold the slot with its own worker.
             self._close_pending_ltx25_encoder(token)
             if self._load_token != token:
-                return
+                return  # stopped: _leave_load_assembly frees it once these frames are gone
+            # The error's frames hold the half-loaded pipeline, which clear_gpu_cache() below must free.
+            from .diffusion_failed_load_cleanup import forget_exception_frames
+
+            forget_exception_frames(exc)
             try:
                 logger.error("video.load_failed: %s", exc)
             except Exception:  # noqa: BLE001 - an unencodable console must not lose the error the client polls for
