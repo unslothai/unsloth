@@ -63,7 +63,7 @@ export function ToolConfirmationControls({
   );
   const grantChatFullAccess = useChatRuntimeStore((s) => s.grantChatFullAccess);
   const chatFullAccess = useChatRuntimeStore((s) =>
-    fullAccessAllowed && confirmation && !confirmation.imageDisclosure &&
+    fullAccessAllowed && confirmation && !confirmation.imageDisclosure && !confirmation.toolRule &&
     hasChatFullAccess(s.chatFullAccessGrants, confirmation.threadId, confirmation.runId),
   );
   const allowToolAlways = useChatRuntimeStore((s) => s.allowToolAlways);
@@ -73,6 +73,8 @@ export function ToolConfirmationControls({
   const autoAllowKey = confirmation?.autoAllowKey ?? "";
   // Sharing the user's image is asked every time: no Always allow, no keyboard chord.
   const disclosure = confirmation?.imageDisclosure;
+  // A tool rule asks under Full access too and is never answered from memory.
+  const toolRule = confirmation?.toolRule;
   // The server decides when a computer call asks, so only an app can be always allowed.
   const computer = toolName === COMPUTER_USE_TOOL;
   const computerAsk = computer ? confirmation?.computerUse : undefined;
@@ -81,6 +83,7 @@ export function ToolConfirmationControls({
     (s) =>
       !disclosure &&
       !computer &&
+      !toolRule &&
       s.alwaysAllowToolsBySession.get(autoAllowKey)?.get(toolName) === (confirmation?.mcpConnection ?? ""),
   );
   const t = useT();
@@ -214,7 +217,7 @@ export function ToolConfirmationControls({
       ]
     : [];
 
-  const offerAlways = !disclosure && (!computer || !!alwaysApp);
+  const offerAlways = !disclosure && !toolRule && (!computer || !!alwaysApp);
   const offerFullAccess = !disclosure && fullAccessAllowed && permissionMode !== "full" &&
     !!confirmation?.sessionId && !!confirmation?.runId;
 
@@ -235,6 +238,11 @@ export function ToolConfirmationControls({
           {computerReasons.length > 0
             ? t("computerUse.approval.because", { reasons: computerReasons.join("; ") })
             : t("computerUse.approval.note")}
+        </p>
+      ) : null}
+      {toolRule ? (
+        <p className="w-full text-xs text-muted-foreground" data-slot="tool-rule-ask">
+          {t("toolApproval.askedByRule", { name: toolRule })}
         </p>
       ) : null}
       {sandboxPaths ? (
@@ -277,7 +285,7 @@ export function ToolConfirmationControls({
                   {t("computerUse.approval.alwaysAllowApp", { app: alwaysApp })}
                 </DropdownMenuItem>
               ) : null}
-              {disclosure || computer ? null : (
+              {disclosure || computer || toolRule ? null : (
                 <DropdownMenuItem
                   disabled={pending !== null || failure === "gone"}
                   onClick={() => void resolve("allow", true)}

@@ -126,6 +126,10 @@ def tool_call_may_prompt(
     session_id: Optional[str] = None,
 ) -> bool:
     """Before the arguments are known: whether a call to ``name`` could stop and ask."""
+    from state.tool_hooks import may_gate
+
+    if may_gate(name):
+        return True
     if not confirm_tool_calls or bypass_permissions:
         return False
     if permission_mode == "off":
@@ -149,12 +153,24 @@ def needs_tool_confirmation(
     session_id: Optional[str] = None,
     thread_id: Optional[str] = None,
     python_analyses = None,
+    model: Optional[str] = None,
 ) -> bool:
+    from state.tool_hooks import evaluate as evaluate_tool_hooks
+
+    # The owner's rules come first: ask and deny hold under Full access too (callers turn deny into a refusal).
+    hook = evaluate_tool_hooks(
+        name, arguments, model = model, session_id = session_id, thread_id = thread_id
+    )
+    if hook is not None and hook.action in ("ask", "deny"):
+        return True
     if is_high_risk is None or never_needs is None:
         from core.inference import tools
         is_high_risk = is_high_risk or tools.is_high_risk_tool_call
         never_needs = never_needs or tools.never_needs_approval
     if not confirm_tool_calls or bypass_permissions or never_needs(name):
+        return False
+    # Allow lifts the prompt, not the sandbox; the desktop is outside every sandbox, so it keeps its own asks.
+    if hook is not None and not _is_computer_tool(name):
         return False
     if permission_mode in ("off", "auto") and _is_computer_tool(name):
         from core.inference.computer_use import policy as computer_policy

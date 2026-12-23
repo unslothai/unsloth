@@ -55,6 +55,7 @@ import {
 } from "../api/trusted-tool-folders";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
+import { ToolRulesSection } from "../components/tool-rules-section";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import {
   HOST_PREP_POLL_MS,
@@ -510,6 +511,7 @@ export function SandboxTab() {
       <PermissionsSection />
       <SandboxLevelSection />
       {isOwner ? <TrustedFoldersSection /> : null}
+      {isOwner ? <ToolRulesSection /> : null}
       {/* Not mounted for managed accounts, so none of the owner-only sandbox routes are called. */}
       {isOwner ? (
         <OsSandboxSections />

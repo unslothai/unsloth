@@ -236,6 +236,11 @@ from utils.current_date_prompt_settings import (
     get_current_date_prompt_enabled,
     set_current_date_prompt_enabled,
 )
+from state.tool_hooks import (
+    MAX_RULES as MAX_TOOL_HOOK_RULES,
+    get_tool_hooks,
+    set_tool_hooks,
+)
 from utils.trusted_tool_folders_settings import (
     MAX_TRUSTED_TOOL_FOLDERS,
     get_trusted_tool_folders,
@@ -4689,6 +4694,31 @@ class TrustedToolFoldersResponse(BaseModel):
     folders: list[str]
 
 
+class ToolHookRule(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    id: Optional[StrictStr] = None
+    name: StrictStr = ""
+    enabled: StrictBool = True
+    event: Literal["pre_tool_use"] = "pre_tool_use"
+    tool: StrictStr = "*"
+    field: StrictStr = ""
+    pattern: StrictStr = ""
+    action: Literal["allow", "ask", "deny"] = "ask"
+    scope: Literal["global", "model", "project"] = "global"
+    scope_value: StrictStr = ""
+
+
+class ToolHooksPayload(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    rules: list[ToolHookRule] = Field(max_length = MAX_TOOL_HOOK_RULES)
+
+
+class ToolHooksResponse(BaseModel):
+    rules: list[ToolHookRule]
+
+
 class ChatMemoryPayload(BaseModel):
     enabled: Optional[StrictBool] = None
     text: Optional[StrictStr] = None
@@ -5136,6 +5166,46 @@ def update_trusted_tool_folders_setting(
         "settings.trusted_tool_folders_updated subject=%s count=%s", current_subject, len(folders)
     )
     return TrustedToolFoldersResponse(folders = folders)
+
+
+@_owner_settings_router.get("/tool-hooks", response_model = ToolHooksResponse)
+def get_tool_hooks_setting(
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> ToolHooksResponse:
+    try:
+        rules = get_tool_hooks()
+    except Exception as exc:
+        raise log_and_http_error(
+            exc,
+            500,
+            "Could not read the tool rules.",
+            event = "settings.tool_hooks_read_failed",
+            log = logger,
+        ) from exc
+    return ToolHooksResponse(rules = rules)
+
+
+@_owner_settings_router.put("/tool-hooks", response_model = ToolHooksResponse)
+def update_tool_hooks_setting(
+    payload: ToolHooksPayload,
+    current_subject: str = Depends(get_current_subject),
+    # An allow rule widens what runs without asking: set at the console, never by an API key.
+    _ui_session: None = Depends(_require_ui_session),
+) -> ToolHooksResponse:
+    """Owner rules that allow, ask or deny tool calls; ask and deny hold under Full access."""
+    try:
+        rules = set_tool_hooks([rule.model_dump() for rule in payload.rules])
+    except ValueError as exc:
+        raise log_and_http_error(
+            exc,
+            400,
+            safe_curated_detail(exc, fallback = "Invalid tool rules."),
+            event = "settings.update_tool_hooks_failed",
+            log = logger,
+        ) from exc
+    logger.info("settings.tool_hooks_updated subject=%s count=%s", current_subject, len(rules))
+    return ToolHooksResponse(rules = rules)
 
 
 def _chat_memory_response() -> ChatMemoryResponse:

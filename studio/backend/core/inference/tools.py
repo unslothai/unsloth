@@ -16168,6 +16168,12 @@ def execute_tool(
             "arguments to save room, not content, so nothing ran. Write the actual content "
             "out in full."
         )
+    # Backstop for callers outside the tool loops; the loops refuse before showing a card.
+    from state.tool_hooks import DENIED_MESSAGE, evaluate as evaluate_tool_hooks
+
+    hook = evaluate_tool_hooks(name, arguments, session_id = session_id, thread_id = thread_id)
+    if hook is not None and hook.action == "deny":
+        return DENIED_MESSAGE.format(name = hook.rule_name)
     # By type, not `is _TIMEOUT_UNSET`: see `_request_context_tokens`.
     effective_timeout = (
         timeout if timeout is None or isinstance(timeout, (int, float)) else _EXEC_TIMEOUT
