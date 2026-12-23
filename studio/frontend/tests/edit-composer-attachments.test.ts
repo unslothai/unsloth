@@ -67,5 +67,5 @@ test("a paste opens like any attachment, and can go back in the box even once se
 });
 
 test("a sent file opens in the panel whole, not cut to the preview's length", () => {
-  assert.match(readSrc("components/assistant-ui/attachment-browser-open.tsx"), /new Blob\(\[attachmentBodyText\(text\)\], \{ type: label/);
+  assert.match(readSrc("components/assistant-ui/attachment-browser-open.tsx"), /const body = attachmentBodyText\(text\);/);
 });

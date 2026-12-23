@@ -138,7 +138,15 @@ function withAttachments(source: string, attachments: Json): Pick<NotebookCell, 
     }
     return null;
   };
+  let inline = 0;
   const shown = source
+    .replace(/(\]\(|\ssrc\s*=\s*["'])data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=\s]+?)(?=[)"'\s])/gi, (whole, before: string, type: string, body: string) => {
+      const saved = picture(type.toLowerCase(), body);
+      if (saved?.kind !== "image") return whole;
+      const url = `${PICTURE_URL}inline-${++inline}`;
+      pictures[url] = saved.src;
+      return `${before}${url}`;
+    })
     .replace(/\]\(attachment:([^)\s]+)/g, (whole, name: string) => {
       const url = urlOf(name);
       return url ? `](${url}` : whole;

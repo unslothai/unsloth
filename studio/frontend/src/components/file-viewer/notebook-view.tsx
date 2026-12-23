@@ -76,11 +76,24 @@ const CODE =
   "h-auto px-4 py-3 [&_[data-streamdown=code-block-header]]:hidden [&_[data-streamdown=code-block-body]_code>span]:before:hidden";
 const MARKDOWN = "max-h-none select-text overflow-visible rounded-none border-0 bg-transparent p-0 text-ui-15p5";
 
+// A cell is drawn in one go: a longer one would freeze the page.
+const MAX_DRAWN = 50_000;
+
+function CellMarkdown({ text, pictures, thumbnail, className }: { text: string; pictures?: Record<string, string>; thumbnail: boolean; className?: string }) {
+  const t = useT();
+  return (
+    <>
+      <MarkdownPreview markdown={text.slice(0, MAX_DRAWN)} pictures={pictures} inert={thumbnail} inlineMath={true} className={cn(MARKDOWN, className)} />
+      {text.length > MAX_DRAWN ? <p data-file-cut="" className="pt-2 text-ui-12 text-muted-foreground">{t("library.preview.documentTruncated")}</p> : null}
+    </>
+  );
+}
+
 function Output({ output, thumbnail }: { output: NotebookOutput; thumbnail: boolean }) {
   if (output.kind === "image") {
     return <img src={output.src} alt="" decoding="async" className="ms-4 max-h-[calc(40rem*var(--ui-space-scale,1))] self-start max-w-[calc(100%-1rem)] object-contain" />;
   }
-  if (output.kind === "markdown") return <MarkdownPreview markdown={output.text} inert={thumbnail} inlineMath={true} className={cn(MARKDOWN, "px-4")} />;
+  if (output.kind === "markdown") return <CellMarkdown text={output.text} thumbnail={thumbnail} className="px-4" />;
   if (output.kind === "html" && !thumbnail) return <HtmlOutput html={output.html} />;
   return <pre className={cn(TEXT_OUTPUT, output.kind === "text" && output.error && "text-destructive")}>{output.text}</pre>;
 }
@@ -89,7 +102,7 @@ const Cell = memo(function Cell({ cell, language, thumbnail }: { cell: NotebookC
   if (cell.kind === "markdown") {
     return (
       <div className="ps-14 pe-4">
-        {cell.source.trim() ? <MarkdownPreview markdown={cell.source} pictures={cell.pictures} inert={thumbnail} inlineMath={true} className={MARKDOWN} /> : null}
+        {cell.source.trim() ? <CellMarkdown text={cell.source} pictures={cell.pictures} thumbnail={thumbnail} /> : null}
       </div>
     );
   }

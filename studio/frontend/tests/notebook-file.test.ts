@@ -19,7 +19,9 @@ test("pasted pictures stay out of the text, and version 3 reads too", () => {
   const cell = { cell_type: "markdown", source: ['![a](attachment:a%20b.png) <img src="attachment:a b.png">'], attachments: { "a b.png": { "image/png": PNG } } };
   const { source, pictures } = readNotebook(notebook(cell)).cells[0]!;
   assert.equal(source, '![a](/notebook-picture/a%20b.png) <img src="/notebook-picture/a%20b.png">');
-  assert.deepEqual(pictures, { "/notebook-picture/a%20b.png": image.src });
+  assert.deepEqual(pictures, { "/notebook-picture/a%20b.png": image.src});
+  const [inline] = readNotebook(notebook({ cell_type: "markdown", source: `![a](data:image/png;base64,${PNG}) after` })).cells;
+  assert.deepEqual([inline!.source, inline!.pictures], ["![a](/notebook-picture/inline-1) after", { "/notebook-picture/inline-1": `data:image/png;base64,${PNG}` }]);
   const old = { cell_type: "code", input: ["1+1"], outputs: [{ output_type: "pyout", text: ["2"] }, { output_type: "display_data", png: PNG }] };
   assert.deepEqual(readNotebook(JSON.stringify({ nbformat: 3, worksheets: [{ cells: [old] }] })).cells[0]!.outputs, [{ kind: "text", text: "2" }, image]);
 });
