@@ -1601,7 +1601,11 @@ def _qa_rows(n, prefix = "q"):
 def test_grpo_rows_without_a_prompt_are_left_out():
     rows = [{"question": " ", "answer": "#### 1"}] * 1200 + _qa_rows(2)
     host = _prepare_harness()
-    info, _ = host._prepare_grpo_dataset(_dataset(rows), _grpo())
+    info, evaluation = host._prepare_grpo_dataset(
+        _dataset(rows), _grpo(), eval_dataset = _dataset(rows[-3:])
+    )
+    assert len(evaluation) == 2
+    assert {"warning": "Skipped 1 of 3 eval rows: the prompt is empty."} in host.progress
     assert [p[-1]["content"] for p in info["dataset"]["prompt"]] == ["q0", "q1"]
     assert {"warning": "Skipped 1,200 of 1,202 rows: the prompt is empty."} in host.progress
 

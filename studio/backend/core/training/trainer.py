@@ -6053,6 +6053,11 @@ class UnslothTrainer:
                     system_prompt = grpo.get("system_prompt"),
                     rewards = grpo.get("rewards") or [],
                 )
+                skipped = len(eval_dataset) - len(eval_mapped)
+                if skipped:
+                    self._record_warning(
+                        f"Skipped {skipped:,} of {len(eval_dataset):,} eval rows: the prompt is empty."
+                    )
             except GRPOConfigError as exc:
                 self._record_warning(
                     f"The eval dataset cannot be used for GRPO, so this run has no evaluation: {exc}"

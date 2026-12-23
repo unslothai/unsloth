@@ -344,6 +344,7 @@ def _messages(value: Any) -> Optional[list[dict]]:
 
 
 def _is_empty(message: dict) -> bool:
+    """No text (missing or only whitespace) and no tool call."""
     return not message["content"].strip() and not message.get("tool_calls")
 
 
@@ -540,6 +541,8 @@ def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict
         return _shared_prefix_row(chosen_messages, rejected_messages, system_prompt)
     chosen_prompt, chosen = _split_conversation(example[cols["chosen"]])
     rejected_prompt, rejected = _split_conversation(example[cols["rejected"]])
+    if _is_empty(chosen[0]) or _is_empty(rejected[0]):
+        raise EmptyRowError("A chosen or rejected response is empty.")
     # Implicit prompt from the one side that is a conversation; the other is a plain reply.
     shared = chosen_prompt or rejected_prompt
     if shared is None:
@@ -548,8 +551,6 @@ def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict
             "preference.prompt_column."
         )
     prompt = _prompt_messages(shared, system_prompt)
-    if _is_empty(chosen[0]) or _is_empty(rejected[0]):
-        raise EmptyRowError("A chosen or rejected response is empty.")
     return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
 
 
@@ -562,13 +563,13 @@ def _kto_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict:
         )
     else:
         turns, completion = _split_conversation(example[cols["completion"]])
+        if _is_empty(completion[0]):
+            raise EmptyRowError("A KTO completion is empty.")
         if turns is None:
             raise PreferenceConfigError(
                 "No prompt column was found and the completions are plain text; set preference.prompt_column."
             )
         prompt = _prompt_messages(turns, system_prompt)
-        if _is_empty(completion[0]):
-            raise EmptyRowError("A KTO completion is empty.")
     return {
         "prompt": prompt,
         "completion": completion,

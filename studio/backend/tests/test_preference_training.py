@@ -1353,6 +1353,72 @@ def test_empty_replies_in_conversations_and_kto_completions_are_left_out():
     assert pref.skipped_rows(_dataset(rows), mapped, "kto", columns) == 1
 
 
+def test_what_counts_as_an_empty_reply():
+    pref = _pref()
+
+    def chat(*replies, **last):
+        turns = [{"role": "user", "content": "q"}]
+        for reply in replies:
+            turns += [{"role": "assistant", "content": reply}, {"role": "user", "content": "go on"}]
+        return turns + [{"role": "assistant", "content": None, **last}]
+
+    call = [{"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}]
+    rows = [
+        {"chosen": chat(content = "a"), "rejected": chat(content = "b")},
+        {"chosen": chat(content = "a"), "rejected": chat(tool_calls = call)},  # a call is a reply
+        {"chosen": chat(content = "a"), "rejected": chat("earlier")},  # only the last turn counts
+        {"chosen": chat(content = "a"), "rejected": chat(content = " \n")},
+        {"chosen": [], "rejected": []},
+    ]
+    mapped, columns = pref.build_preference_dataset(_dataset(rows), "dpo")
+    assert len(mapped) == 2 and mapped[1]["rejected"][-1]["tool_calls"]
+    assert pref.skipped_rows(_dataset(rows), mapped, "dpo", columns) == 3
+
+
+def test_empty_rows_are_left_out_of_a_local_file_with_chosen_columns(tmp_path):
+    pref, datasets = _pref(), pytest.importorskip("datasets")
+    rows = [
+        {"q": "q", "a": "yes", "ok": 1},
+        {"q": "q", "a": None, "ok": 0},
+        {"q": "q", "a": "no", "ok": 0},
+    ]
+    (tmp_path / "rows.jsonl").write_text("\n".join(json.dumps(row) for row in rows))
+    local = datasets.load_dataset("json", data_files = str(tmp_path / "rows.jsonl"), split = "train")
+    names = {"prompt_column": "q", "completion_column": "a", "label_column": "ok"}
+    mapped, _ = pref.build_preference_dataset(local, "kto", names)
+    assert [(r["completion"][0]["content"], r["label"]) for r in mapped] == [
+        ("yes", True),
+        ("no", False),
+    ]
+
+
+@pytest.mark.parametrize("usable", [0, 2])
+def test_the_run_says_how_many_rows_it_left_out(usable):
+    pref = _pref()
+    method = _function(_tree(_TRAINER), "_prepare_preference_dataset")
+    namespace = {
+        **vars(pref),
+        "logger": SimpleNamespace(info = lambda *a: None),
+        "_raise_if_empty_train_split": lambda dataset, label: None,
+        "detect_streaming_dataset": lambda dataset: False,
+    }
+    exec(compile(ast.Module([method], []), str(_TRAINER), "exec"), namespace)
+    warnings, errors = [], []
+    host = SimpleNamespace(
+        should_stop = False,
+        _record_warning = warnings.append,
+        _update_progress = lambda error = None, **kw: errors.append(error),
+    )
+    rows = [{"prompt": "q", "chosen": "a", "rejected": "b"}] * usable
+    rows += [{"prompt": "q", "chosen": "a", "rejected": ""}] * 3
+    ready = namespace["_prepare_preference_dataset"](host, _dataset(rows), {"method": "kto"})
+    if usable:
+        assert len(ready[0]["dataset"]) == 4 and errors == [None]
+        assert warnings == ["Skipped 3 of 5 rows: the prompt or a response is empty."]
+    else:
+        assert ready is None and "empty in every row" in errors[0]
+
+
 def test_hh_transcripts_become_chat_pairs():
     pref = _pref()
     start = "\n\nHuman: Hi\n\nAssistant: Hello\n\nHuman: Name a color\n\nAssistant:"
