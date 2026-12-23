@@ -811,7 +811,7 @@ def _own_result(
     unusual: list[_Unit],
 ) -> str:
     """What is left of the newest removed result, in its place."""
-    if recent and recent[0].whole and not units and not unusual:
+    if recent and recent[0].whole and not any(unit.own for unit in units):
         return recent[0].text
     out = [_CUT + line.state if recent else _REMOVED + line.state + line.printed]
     quotes = (_OWN_QUOTES, units), (_OWN_UNUSUAL, unusual), (_OWN_OVERVIEW, overview)
