@@ -36,7 +36,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
     deepResearchEnabled: false,
     chatPermissionChoiceVersion: 0,
     chatFullAccessGrants: grantedThread ? { other: { runId: "other", threadId: grantedThread, sessionId: "project-shared" } } : {},
-    alwaysAllowToolsBySession: new Map([["project-shared:chat-a", new Set(alwaysAllowed)]]),
+    alwaysAllowToolsBySession: new Map([["project-shared:chat-a", new Map(alwaysAllowed.map((tool): [string, string] => [tool, ""]))]]),
     allowToolAlways: () => {},
     grantChatFullAccess: (grant: ChatFullAccessGrant) => { grants.push(grant); },
     clearToolConfirmation: (id: string) => { delete state.toolConfirmations[id]; },
@@ -48,6 +48,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
       react: {
         useCallback: (fn: unknown) => fn,
         useEffect: (effect: () => void) => { effects.push(effect); },
+        useRef: (value: unknown) => ({ current: value }),
         useState: (initial: unknown) => {
           const slot = index++;
           if (!(slot in values)) values[slot] = initial;
@@ -82,6 +83,7 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
       "@/features/settings": {
         COMPOSER_INPUT_SELECTOR: "textarea", isSurfaceBackgrounded: () => false, useShortcut: () => {},
       },
+      "@/features/chat/side-chat-focus": { useChatShortcutClaims: () => () => true },
       "@/features/chat": {
         useChatActive: () => true,
         useChatNavigationStore: (selector: (s: unknown) => unknown) => selector({ selectionActive: false }),
@@ -205,7 +207,7 @@ test("a newer explicit permission choice wins over a delayed Full Access acknowl
 test("a computer call offers Allow and Deny but never Always allow", async () => {
   const h = harness();
   // A session that always allowed the tool by name still asks: the server decides when it stops.
-  h.state.alwaysAllowToolsBySession.set("project-shared:chat-a", new Set(["computer"]));
+  h.state.alwaysAllowToolsBySession.set("project-shared:chat-a", new Map([["computer", ""]]));
   const nodes = h.render("computer");
   h.runEffects();
   await settle();
@@ -254,6 +256,18 @@ test("an approval parked on a card still drawn for another tool is neither answe
     h.runEffects(); await settle();
     assert.deepEqual(h.requests, []);
     assert.ok(!nodes.some((node) => node.type === "Button"));
+  }
+});
+
+test("an app's Always allow asks again once the app's connection changed", async () => {
+  for (const [mcpConnection, answered] of [["conn-a", true], ["conn-b", false]] as const) {
+    const h = harness({ approvalFor: "mcp__srv__whoami" });
+    h.state.alwaysAllowToolsBySession.set("project-shared:chat-a", new Map([["mcp__srv__whoami", "conn-a"]]));
+    Object.assign(h.state.toolConfirmations.call, { mcpConnection });
+    const nodes = h.render("mcp__srv__whoami");
+    h.runEffects(); await settle();
+    assert.deepEqual(h.requests, answered ? [["project-shared", "approval-a", "allow", false]] : []);
+    assert.equal(nodes.some((node) => node.type === "Button"), !answered, mcpConnection);
   }
 });
 

@@ -96,7 +96,7 @@ test("the mount-time status sync treats a speech model as an empty slot", () => 
   );
   assert.match(
     hook,
-    /\(wasResident \|\| isSpeechOnlyStatus\(statusRes\)\)[\s\S]*selectedCheckpoint[\s\S]*!modelLoading/,
+    /\(wasResident \|\| options\?\.previous \|\| isSpeechOnlyStatus\(statusRes\)\)[\s\S]*selectedCheckpoint[\s\S]*!modelLoading/,
     "the first speech-only status must clear a persisted Chat pick",
   );
 });

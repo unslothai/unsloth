@@ -40,6 +40,7 @@ from loggers import get_logger
 
 from . import diffusion_minimax_h3_image_batch as h3_batch
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .stop_pacing import image_stop_enabled, stop_before_calls
 
 logger = get_logger(__name__)
 
@@ -2314,8 +2315,9 @@ _TE_STOP: contextvars.ContextVar[Any] = contextvars.ContextVar("h3_image_te_stop
 
 @contextlib.contextmanager
 def deferred_te_stop_scope(cancel: Any):
-    """Binds this render's Stop for the deferred encoder; reset on exit, as a later render can reuse the thread."""
-    token = _TE_STOP.set(None if _env_off("UNSLOTH_H3_IMAGE_TE_STOP") else cancel)
+    """Reset on exit, so this render's Stop does not linger on a reused thread."""
+    off = _env_off("UNSLOTH_H3_IMAGE_TE_STOP") or not image_stop_enabled()
+    token = _TE_STOP.set(None if off else cancel)
     try:
         yield
     finally:
@@ -2327,6 +2329,12 @@ def _check_te_stop() -> None:
     if cancel is not None and cancel.is_set():
         from .diffusion_families import DIFFUSION_CANCELLED_MSG
         raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+
+
+def _te_stop_calls(*modules: Any) -> Any:
+    if _TE_STOP.get() is None:
+        return contextlib.nullcontext()
+    return stop_before_calls(modules, _check_te_stop)
 
 
 class ModuleListStreamer:
@@ -3168,14 +3176,18 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             tags = [H3_IMAGE_TEXT_TAG]
         encoder = self._enter("text_encoder")
         try:
-            embeds = qwen3vl_hidden_state(
-                encoder,
-                self.processor,
-                token_ids,
-                vision_inputs,
-                layer = H3_IMAGE_TEXT_ENCODER_LAYER,
-                device = self._device(),
-            )
+            model = encoder.model
+            vision = getattr(getattr(model, "visual", None), "blocks", None) or ()
+            layers = getattr(getattr(model, "language_model", None), "layers", None) or ()
+            with _te_stop_calls(*vision, *layers):
+                embeds = qwen3vl_hidden_state(
+                    encoder,
+                    self.processor,
+                    token_ids,
+                    vision_inputs,
+                    layer = H3_IMAGE_TEXT_ENCODER_LAYER,
+                    device = self._device(),
+                )
         finally:
             self._leave("text_encoder")
         return embeds, torch.tensor(tags, dtype = torch.long)
@@ -3329,6 +3341,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         )
         vae_images, vision_images = [], []
         for index, image in enumerate(prepared):
+            _check_te_stop()
             source = index == 0 and rescale_first
             key = (source, image.size, hashlib.blake2b(image.tobytes(), digest_size = 16).hexdigest())
             copies = _PREPARED_PICTURES.get(key)
@@ -3653,6 +3666,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             self._denoise_setup(job, transformer)
             self._keep_for_denoise([job])
             for i, t in enumerate(job["timesteps"]):
+                _check_te_stop()
                 if self.interrupt:
                     return None
                 velocity = transformer(**self._step_inputs(job, i))[0]
@@ -3859,6 +3873,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         stats["denoise_s"] = time.perf_counter() - job["t1"]
+        _check_te_stop()
         t2 = time.perf_counter()
         final = unpatchify(job["x"], job["lh"], job["lw"], job["channels"], job["patch"])
         if output_type == "latent":
@@ -4097,6 +4112,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
             self._keep_for_denoise(jobs)
             statics = None
             for i, t in enumerate(jobs[0]["timesteps"]):
+                _check_te_stop()
                 if self.interrupt:
                     return None
                 calls = [self._step_inputs(job, i) for job in jobs]

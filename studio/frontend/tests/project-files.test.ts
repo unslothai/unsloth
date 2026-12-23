@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  CHANGE_STATUS_LABELS,
+  CHANGE_STATUS_LETTERS,
   type DirState,
   addToChatText,
   changeStatusTone,
@@ -30,15 +30,8 @@ test("paths split into a dimmed folder and an emphasised name", () => {
   assert.equal(addToChatText("src/app/main.py"), "File: src/app/main.py");
 });
 
-test("every change status has a label and a tone", () => {
-  assert.deepEqual(Object.values(CHANGE_STATUS_LABELS), [
-    "Modified",
-    "Added",
-    "Deleted",
-    "Renamed",
-    "Untracked",
-    "Conflicted",
-  ]);
+test("every change status has a letter and a tone", () => {
+  assert.equal(Object.values(CHANGE_STATUS_LETTERS).join(""), "MADRUC");
   assert.equal(changeStatusTone("modified"), "amber");
   assert.equal(changeStatusTone("added"), "green");
   assert.equal(changeStatusTone("untracked"), "green");
@@ -165,8 +158,8 @@ test("the Files tab is a third project tab that loads its panel lazily", () => {
 test("Add to chat stages the path in the project composer through the staged-prompt store", () => {
   const panel = readSrc("features/chat/components/project-files-panel.tsx");
   assert.match(panel, /stageFixPrompt\(addToChatText\(path\)\)/);
-  assert.match(panel, /toast\.success\("Added to the message"\)/);
-  assert.match(panel, /toast\.success\("Path copied"\)/);
+  assert.match(panel, /toast\.success\(t\("chatExtras\.projectFiles\.addedToMessage"\)\)/);
+  assert.match(panel, /toast\.success\(t\("linkMenu\.pathCopied"\)\)/);
   assert.match(panel, /aria-expanded=\{row\.open\}/);
   assert.match(panel, /controller\.abort\(\)/);
   assert.doesNotMatch(panel, /setProjectTab/);
