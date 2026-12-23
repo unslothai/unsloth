@@ -7251,9 +7251,71 @@ def _lora_gguf_conversion_error(returncode, cause, expert_targets) -> Exception:
     )
 
 
-def _is_glm5_next_config(config) -> bool:
+def _is_split_kv_b_config(config) -> bool:
+    """Models whose llama.cpp converter splits kv_b_proj into 3-D tensors its LoRA path cannot take; MiniCPM3 keeps it whole."""
     text = config.get_text_config() if hasattr(config, "get_text_config") else config
-    return getattr(text, "model_type", None) == "glm5_next_text"
+    return getattr(text, "model_type", None) in (
+        "glm5_next_text",
+        "deepseek_v2",
+        "deepseek_v3",
+        "deepseek_v32",
+        "kimi_k2",
+        "youtu",
+        "glm4_moe_lite",
+        "glm_moe_dsa",
+        "kimi_linear",
+    )
+
+
+def _lora_gguf_split_kv_b_adapter(adapter_dir, config, out_dir):
+    # Not in models/gguf_packed_archs.py: that module needs transformers 5.
+    import json
+    from safetensors.torch import load_file, save_file
+
+    text = config.get_text_config() if hasattr(config, "get_text_config") else config
+    heads, nope, v_dim = text.num_attention_heads, text.qk_nope_head_dim, text.v_head_dim
+    path = os.path.join(adapter_dir, "adapter_model.safetensors")
+    weights = load_file(path, device = "cpu")
+    renames = {".self_attn.forget_gate.f_a_proj.": ".self_attn.f_a_proj.",
+               ".self_attn.forget_gate.f_b_proj.": ".self_attn.f_b_proj."}  # fmt: skip
+    if not any(".kv_b_proj." in k or ".forget_gate." in k for k in weights):
+        return adapter_dir
+    out = {}
+    for key, value in weights.items():
+        for old, new in renames.items():
+            key = key.replace(old, new)
+        if ".kv_b_proj.lora_B." in key:
+            lora_a, lora_b = weights[key.replace(".lora_B.", ".lora_A.")].float(), value.float()
+            rank = lora_a.shape[0]
+            if lora_b.shape[0] != heads * (nope + v_dim):
+                raise ValueError(
+                    f"Unsloth: kv_b_proj LoRA {key} has {lora_b.shape[0]} rows, expected "
+                    f"{heads} heads x ({nope} + {v_dim})."
+                )
+            b_k, b_v = lora_b.view(heads, nope + v_dim, rank).split([nope, v_dim], dim = 1)
+            shared_a = lora_a.unsqueeze(0).expand(heads, -1, -1)
+            pairs = {
+                "k_b_proj": (b_k.transpose(1, 2), shared_a.transpose(1, 2)),
+                "v_b_proj": (shared_a, b_v),
+            }
+            for leaf, (new_a, new_b) in pairs.items():
+                stem = key.replace(".kv_b_proj.lora_B.", f".{leaf}.lora_X.")
+                out[stem.replace(".lora_X.", ".lora_A.")] = new_a.contiguous().to(value.dtype)
+                out[stem.replace(".lora_X.", ".lora_B.")] = new_b.contiguous().to(value.dtype)
+            continue
+        if ".kv_b_proj.lora_A." in key:
+            continue
+        out[key] = value
+    os.makedirs(out_dir, exist_ok = True)
+    save_file(out, os.path.join(out_dir, "adapter_model.safetensors"), metadata = {"format": "pt"})
+    with open(os.path.join(adapter_dir, "adapter_config.json"), encoding = "utf-8") as f:
+        lora_config = json.load(f)
+    with open(os.path.join(out_dir, "adapter_config.json"), "w", encoding = "utf-8") as f:
+        json.dump(lora_config, f, indent = 2)
+    for name in os.listdir(adapter_dir):
+        if name.startswith("tokenizer") or name.endswith(".jinja"):
+            shutil.copy(os.path.join(adapter_dir, name), os.path.join(out_dir, name))
+    return out_dir
 
 
 def _lora_gguf_adapter_name(model):
@@ -7386,6 +7448,8 @@ _GGUF_LORA_PER_EXPERT_LEAVES = {
     "qwen3_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe": ("gate_proj", "up_proj", "down_proj"),
     "qwen3_5_moe_text": ("gate_proj", "up_proj", "down_proj"),
+    # Its checkpoint is stacked already; llama.cpp's converter takes one tensor per expert too.
+    "qwen3_vl_moe": ("gate_proj", "up_proj", "down_proj"),
     "glm5_next_text": ("gate_proj", "up_proj", "down_proj"),
     "qwen4_exp_text": ("gate_proj", "up_proj", "down_proj"),
     "qwen4_moe_text": ("gate_proj", "up_proj", "down_proj"),
@@ -7417,6 +7481,33 @@ _GGUF_LORA_FUSED_EXPERT_STACKS = {
 _LORA_FACTOR_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
 
 
+def _gguf_lora_mapped_experts(model_type):
+    """Per-expert leaf names and `block_sparse_moe` flag for transformers-5 stacked experts (gate rows first); else (None, False)."""
+    try:
+        from transformers.conversion_mapping import get_checkpoint_conversion_mapping
+    except ImportError:
+        return None, False
+    leaves, renamed = {}, False
+    for transform in get_checkpoint_conversion_mapping(model_type) or ():
+        sources = [str(s).replace("\\.", ".") for s in getattr(transform, "source_patterns", ())]
+        targets = [str(t).replace("\\.", ".") for t in getattr(transform, "target_patterns", ())]
+        renamed = renamed or (sources, targets) == ([".block_sparse_moe."], [".mlp."])
+        merge = tuple(type(op).__name__ for op in getattr(transform, "operations", ()))
+        names = [re.search(r"(?:^|\.)experts\.\*\.(\w+)\.weight$", s) for s in sources]
+        for stack, count in (("gate_up_proj", 2), ("down_proj", 1)):
+            if (
+                len(targets) == 1
+                and targets[0].endswith(f"experts.{stack}")
+                and merge == ("MergeModulelist", "Concatenate")[:count]
+                and len(names) == count
+                and all(names)
+            ):
+                leaves[stack] = tuple(name.group(1) for name in names)
+    if len(leaves) != 2:
+        return None, False
+    return leaves["gate_up_proj"] + leaves["down_proj"], renamed
+
+
 def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
     import contextlib
     import json
@@ -7430,6 +7521,7 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
     config = getattr(model, "config", None)
     text_config = getattr(config, "text_config", None) or config
     leaves = stacked = fused_scale = original = None
+    block_sparse_moe = False
     for candidate in (config, text_config):
         model_type = getattr(candidate, "model_type", None)
         leaves = leaves or _GGUF_LORA_PER_EXPERT_LEAVES.get(model_type)
@@ -7441,13 +7533,20 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
     elif stacked is not None:
         leaves = stacked
     elif leaves is None:
-        return None
+        for candidate in (config, text_config):
+            leaves, block_sparse_moe = _gguf_lora_mapped_experts(
+                getattr(candidate, "model_type", None)
+            )
+            if leaves is not None:
+                break
+        else:
+            return None
     hidden = int(text_config.hidden_size)
-    # gpt-oss and Granite have no moe_intermediate_size: intermediate_size is their expert width.
-    ffn = (
-        text_config.intermediate_size if stacked or original else text_config.moe_intermediate_size
-    )
-    if ffn is None:
+    # gpt-oss, Granite, Mixtral and OLMoE have no moe_intermediate_size (Hunyuan a list): intermediate_size is their expert width.
+    ffn = None if stacked or original else getattr(text_config, "moe_intermediate_size", None)
+    if not isinstance(ffn, int) and fused_scale is None:
+        ffn = getattr(text_config, "intermediate_size", None)
+    if not isinstance(ffn, int):
         # Dense Gemma 4 has no experts: leave its adapter to the converter.
         return None
     ffn = int(ffn)
@@ -7515,10 +7614,11 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
             )
         (out_features, in_features), targets = stacks[parameter]
         got = (B.shape[1], A.shape[-1])
-        # Square: shape is ambiguous. PEFT's B @ A matches the stored layout iff it swapped; gpt-oss stores (E, in, out).
+        # Square: shape is ambiguous. PEFT's B @ A matches the stored layout iff swapped; gpt-oss and Unsloth's Qwen3-VL-MoE store (E, in, out).
         if out_features == in_features:
             swapped = bool(getattr(module, "_did_swap_in_out_features", False))
-            oriented = swapped != bool(stacked)
+            transposed = getattr(module.get_base_layer(), "_unsloth_grouped_mm_format", False)
+            oriented = swapped != bool(stacked or transposed)
         else:
             oriented = got == (out_features, in_features)
         if oriented and got == (out_features, in_features):
@@ -7638,6 +7738,13 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
                 out[f"{owner}.{e}.{leaf}.lora_B.weight"] = B[e].clone(
                     memory_format = torch.contiguous_format
                 )
+    if block_sparse_moe:
+        # Only the MoE blocks were renamed: Kimi-Linear's leading dense layers are `mlp` in the checkpoint too.
+        blocks = tuple(owner[: -len("experts")] for owner in owners)
+        for key in list(out):
+            if key.startswith(blocks):
+                block, _, rest = key.partition(".mlp.")
+                out[f"{block}.block_sparse_moe.{rest}"] = out.pop(key)
     os.makedirs(out_dir, exist_ok = True)
     save_file(out, os.path.join(out_dir, "adapter_model.safetensors"), metadata = {"format": "pt"})
     with open(os.path.join(out_dir, "adapter_config.json"), "w", encoding = "utf-8") as f:
@@ -7732,10 +7839,9 @@ def _unsloth_save_lora_gguf(
         converter_input = _lora_gguf_converter_input(
             model, tokenizer, lora_dir, scratch_dir, fold_scale = not inkling2
         )
-        if _is_glm5_next_config(getattr(model, "config", None)):
-            from .models.gguf_packed_archs import glm5_next_lora_gguf_adapter
-            converter_input = glm5_next_lora_gguf_adapter(
-                converter_input, model.config, os.path.join(scratch_dir, "glm5_next")
+        if _is_split_kv_b_config(getattr(model, "config", None)):
+            converter_input = _lora_gguf_split_kv_b_adapter(
+                converter_input, model.config, os.path.join(scratch_dir, "kv_b")
             )
         if inkling2:
             # The converter maps Inkling 2's original checkpoint names, PEFT saves transformers names.
