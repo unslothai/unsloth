@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The CPU backend's NF4 load keeps the same modules out of 4-bit as the GPU loaders: SKIP_QUANTIZATION_MODULES plus
-the per-architecture list (Qwen4 hyper-connections), and a caller's llm_int8_skip_modules. They stay in the bfloat16
-asked for, or in float32 on a CPU without native bfloat16 (unsloth-zoo#4146)."""
+"""CPU NF4 load keeps skip modules dense: bfloat16 as asked for, or float32 without native bf16 (unsloth-zoo#4146)."""
 
 from __future__ import annotations
 
@@ -124,7 +122,7 @@ def _run(how, model_dir, native_bf16):
             "HF_HUB_OFFLINE": "1",
             # The tiny weights fit in RAM, which would load 16-bit instead: NF4 is under test.
             "UNSLOTH_CPU_LOAD_IN_4BIT": "1",
-            # Decided here, not by the runner's CPU: hosted runners come with and without native bfloat16.
+            # Not left to the runner's CPU: hosted runners come with and without native bfloat16.
             "UNSLOTH_CPU_BF16": "1" if native_bf16 else "0",
         }
     )
@@ -188,12 +186,11 @@ def test_cpu_nf4_load_keeps_architecture_and_caller_skip_modules_dense(tmp_path,
         assert not any(_leaf(n) in HYPER for n in probe["nf4"]), probe["nf4"]
         assert "model.layers.0.linear_attn.in_proj_qkv" in probe["nf4"], probe["nf4"]
         assert probe["dense"].get("lm_head") == kept, probe["dense"]
-    # The caller's list is kept: down_proj stays dense, while shared_expert_gate (default list only) is NF4.
+    # The caller's list replaces the default one, so shared_expert_gate (default list only) is NF4.
     assert user["dense"].get("model.layers.0.mlp.shared_expert.down_proj") == kept, user
     assert "model.layers.0.mlp.shared_expert_gate" in user["nf4"], user["nf4"]
     assert "model.layers.0.mlp.shared_expert.down_proj" in default["nf4"], default["nf4"]
 
-    # A model with no architecture entry: every decoder linear is NF4, only lm_head stays dense.
     llama = _run("default", _tiny_llama(tmp_path / "llama"), native_bf16)
     assert set(llama["dense"]) == {"lm_head"}, llama["dense"]
     assert len(llama["nf4"]) == 7, llama["nf4"]
