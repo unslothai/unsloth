@@ -1132,6 +1132,7 @@ def _wrap_nonfinite_loss_log(trainer_cls):
 
     @functools.wraps(original)
     def wrapped(self, *args, **kwargs):
+        # TRL's IterativeSFTTrainer passes nothing and keeps the running loss on itself.
         tr_loss = args[0] if args else kwargs.get("tr_loss", getattr(self, "tr_loss", None))
         logged = self._globalstep_last_logged
         total = getattr(self, "_total_loss_scalar", 0.0)
@@ -1141,6 +1142,7 @@ def _wrap_nonfinite_loss_log(trainer_cls):
             return original(self, *args, **kwargs)
         finally:
             last = self._globalstep_last_logged
+            # [finite sum, finite steps, non-finite steps] on the state, which each train() makes anew.
             seen = vars(self.state).setdefault("_unsloth_finite_loss", [0.0, 0, 0])
             if last != logged:
                 tr_loss.zero_()
