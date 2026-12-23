@@ -49226,7 +49226,7 @@ class _ResponsesStreamTranslator:
             delta.get("content") or "",
             delta.get("reasoning_content"),
         )
-        if delta.get("tool_calls"):
+        if delta.get("tool_calls") or delta.get("refusal"):
             visible_delta += self.extractor.release()
         if reasoning_delta:
             # Not on visible text: the client already has this, so waiting would

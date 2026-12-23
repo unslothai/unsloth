@@ -140,7 +140,8 @@ def test_a_stream_cut_without_a_finish_keeps_its_last_text():
 
 
 @pytest.mark.parametrize("said", ["\n\n", "<", "</thi", "</think>\n\n"])
-def test_text_before_a_tool_call_stays_before_it_for_codex(said):
+@pytest.mark.parametrize("then", ["tool_calls", "refusal"])
+def test_text_stays_ahead_of_a_tool_call_or_refusal_for_codex(said, then):
     from models.inference import ChatCompletionRequest, ResponsesRequest
 
     stream = inference._ResponsesStreamTranslator(
@@ -157,14 +158,16 @@ def test_text_before_a_tool_call_stays_before_it_for_codex(said):
     )
     call = {"index": 0, "id": "a", "function": {"name": "Read", "arguments": "{}"}}
     events = []
-    for delta in ({"reasoning_content": THOUGHT}, {"content": said}, {"tool_calls": [call]}):
+    last = {"tool_calls": [call], "refusal": "No."}[then]
+    for delta in ({"reasoning_content": THOUGHT}, {"content": said}, {then: last}):
         events += stream.feed({"choices": [{"delta": delta}]})
     events += stream.finish()
-    added = [
-        json.loads(event.split("data: ", 1)[1])["item"]["type"]
-        for event in events
-        if event.startswith("event: response.output_item.added")
-    ]
+    sent = [json.loads(event.split("data: ", 1)[1]) for event in events]
+    if then == "refusal":
+        parts = [e["part"]["type"] for e in sent if e["type"] == "response.content_part.added"]
+        assert parts[-2:] == ["output_text", "refusal"]
+        return
+    added = [e["item"]["type"] for e in sent if e["type"] == "response.output_item.added"]
     assert added == ["reasoning", "message", "function_call"]
 
 
