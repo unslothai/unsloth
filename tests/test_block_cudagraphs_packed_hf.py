@@ -45,6 +45,7 @@ def _block_env(monkeypatch):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 0.0)
     monkeypatch.setattr(bc, "_auto_platform_reason", lambda: None)
     monkeypatch.setattr(bc, "_BUCKETS_PER_OCTAVE", 4)
     monkeypatch.setattr(bc, "_PACKED_GRAPHS", True)
@@ -387,6 +388,133 @@ def test_packing_self_check_runs_quiet(monkeypatch):
     assert entered and seen and all(n >= 1 for n in seen)
 
 
+@pytest.fixture
+def compiled_backbone(monkeypatch):
+    from torch._dynamo.testing import CompileCounter
+
+    transformers = pytest.importorskip("transformers")
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
+    counter, real = CompileCounter(), torch.compile
+    monkeypatch.setattr(torch, "compile", lambda fn = None, **kw: real(fn, backend = counter))
+    config = transformers.Qwen3Config(
+        vocab_size = 97,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 3,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        max_position_embeddings = 128,
+    )
+    config._attn_implementation = "sdpa"
+    torch.manual_seed(0)
+    torch._dynamo.reset()
+    backbone = transformers.Qwen3ForCausalLM(config).model
+    layer = type(backbone.layers[0])
+    monkeypatch.setattr(layer, "forward", layer.forward)
+    bc._wrap(layer, dict(bc._COMPILE_OPTIONS))
+    norm = real(backbone.norm.forward, backend = counter)
+    monkeypatch.setattr(backbone.norm, "forward", norm)
+    yield backbone, counter
+    bc._WRAPPED_CLASSES.discard(layer)
+    torch._dynamo.reset()
+
+
+def test_packing_self_check_compiles_one_block_per_kind(compiled_backbone):
+    from unsloth.models import rl
+
+    backbone, counter = compiled_backbone
+    assert bc.compiled_block_kinds(backbone) == [backbone.layers[0]]
+    assert rl._packing_honored(backbone, None, packed_lengths = True)
+    assert counter.frame_count == 1
+    assert not any(block._forward_hooks for block in backbone.layers)
+    assert not bc._QUIET_STOCK[0] and not bc._AUTO_QUIET[0]
+    backbone.train()
+    backbone(input_ids = torch.randint(10, 90, (1, 44)), use_cache = False)
+    assert counter.frame_count > 1
+
+
+@pytest.mark.parametrize("broken", ["compiled", "uncompiled"])
+def test_packing_self_check_finds_an_attention_that_ignores_documents(
+    compiled_backbone, monkeypatch, broken
+):
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+    from unsloth.models import rl
+
+    real = ALL_ATTENTION_FUNCTIONS["sdpa"]
+    dropped = []
+
+    def attend(module, query, key, value, attention_mask, **kwargs):
+        if torch.compiler.is_compiling() == (broken == "compiled"):
+            dropped.append(broken)
+            attention_mask = torch.ones(44, 44, dtype = torch.bool).tril()[
+                : query.shape[2], : query.shape[2]
+            ]
+        return real(module, query, key, value, attention_mask, **kwargs)
+
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", attend)
+    backbone, _ = compiled_backbone
+    assert not rl._packing_honored(backbone, None, packed_lengths = True)
+
+
+def test_packing_self_check_reads_borders_the_model_keeps_only_during_its_forward(
+    compiled_backbone, monkeypatch
+):
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+    from unsloth.models import rl
+
+    real, document = ALL_ATTENTION_FUNCTIONS["sdpa"], [None]
+
+    def attend(module, query, key, value, attention_mask, **kwargs):
+        total = query.shape[2]
+        mask = torch.ones(total, total, dtype = torch.bool).tril()
+        if document[0] is not None:
+            mask = mask & (document[0][:, None] == document[0][None])
+        return real(module, query, key, value, mask, **kwargs)
+
+    def enter(module, args, kwargs):
+        lengths = kwargs["packed_seq_lengths"].long()
+        document[0] = torch.repeat_interleave(torch.arange(len(lengths)), lengths)
+
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", attend)
+    backbone, counter = compiled_backbone
+    backbone.register_forward_pre_hook(enter, with_kwargs = True)
+    backbone.register_forward_hook(lambda *_: document.__setitem__(0, None))
+    assert rl._packing_honored(backbone, None, packed_lengths = True)
+    assert counter.frame_count == 1
+
+
+def test_packing_self_check_reads_gemma3n_blocks(monkeypatch):
+    transformers = pytest.importorskip("transformers")
+    from unsloth.models import rl
+
+    config = transformers.Gemma3nTextConfig(
+        vocab_size = 128,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 4,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 16,
+        layer_types = ["sliding_attention", "full_attention"] * 2,
+        vocab_size_per_layer_input = 128,
+        hidden_size_per_layer_input = 16,
+        num_kv_shared_layers = 2,
+        laurel_rank = 8,
+        activation_sparsity_pattern = [0.0] * 4,
+    )
+    torch.manual_seed(0)
+    backbone = transformers.Gemma3nForCausalLM(config).float().model
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
+    layer = type(backbone.layers[0])
+    bc._WRAPPED_CLASSES.add(layer)
+    try:
+        assert len(bc.compiled_block_kinds(backbone)) == 2
+        assert rl._packing_honored(backbone, None, packed_lengths = True)
+    finally:
+        bc._WRAPPED_CLASSES.discard(layer)
+
+
 # Gemma 3 trains on flex: a static packed row's BlockMask is checked once, then its traced attention runs varlen.
 
 
@@ -470,3 +598,178 @@ def test_static_flex_row_is_not_refused_for_flex(monkeypatch):
     assert bc._auto_call_reason(_Layer(), torch.empty(1, 128, 8), (), {"attention_mask": mask}) == (
         "flex attention"
     )
+
+
+# A flex row's BlockMask and document count stay out of the compiled block when flash varlen serves it: once auto
+# mode turns CUDA graphs off, rows lose their pad document and must still reuse the graphs of the first step.
+
+
+class _FlexAttention(_Attention):
+    layer_idx = 0
+
+    def __init__(self):
+        super().__init__()
+        self.proj = torch.nn.Linear(8, 8)
+
+    def forward(
+        self,
+        hidden_states,
+        attention_mask = None,
+        **kwargs,
+    ):
+        from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+        q = self.proj(hidden_states).view(1, -1, 2, 4).transpose(1, 2)
+        attend = ALL_ATTENTION_FUNCTIONS["flex_attention"]
+        out, _ = attend(self, q, q, q, attention_mask, scaling = 0.5, **kwargs)
+        return out.transpose(1, 2).reshape(hidden_states.shape)
+
+
+def _flex_blocks(monkeypatch, takes_varlen = True):
+    """A compiled flex decoder block on CPU (eager backend), its graphs counted; masks the flex path got."""
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    if "flex_attention" not in ALL_ATTENTION_FUNCTIONS:
+        pytest.skip(reason = "this transformers has no flex_attention entry")
+    graphs, masks, real = [], [], torch.compile
+
+    def flex(module, q, k, v, attention_mask, **kwargs):
+        masks.append(attention_mask)
+        return v * 2, None
+
+    def backend(gm, inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    monkeypatch.setattr(torch, "compile", lambda fn, **k: real(fn, backend = backend))
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "off")
+    monkeypatch.setitem(sys.modules, bc._PACKED_MODULE, hpa)
+    monkeypatch.setattr(hpa, "_ORIG_FLEX", [flex])
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "flex_attention", hpa._flex_packed_varlen)
+    window = None if takes_varlen else hpa._NO_WINDOW
+    monkeypatch.setattr(hpa, "_static_window", lambda *a: window)
+    monkeypatch.setattr(hpa, "_varlen_in_graph", lambda *a: True)
+    monkeypatch.setattr(
+        hpa,
+        "_flash_varlen",
+        lambda q, k, v, cu, longest, scale, window: v.cumsum(2) + cu[-1] - longest,
+    )
+
+    def prepared(layer, hidden_states, kwargs):
+        lengths = kwargs["packed_seq_lengths"]
+        cu = torch.cat([lengths.new_zeros(1), lengths.cumsum(0)]).to(torch.int32)
+        carrier = torch.empty(int(lengths.max()), dtype = torch.uint8)
+        torch._dynamo.maybe_mark_dynamic(cu, 0)
+        torch._dynamo.maybe_mark_dynamic(carrier, 0)
+        return cu, carrier
+
+    monkeypatch.setattr(hpa, "block_varlen_kwargs", prepared)
+
+    class FlexDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.self_attn = _FlexAttention()
+
+        def forward(
+            self,
+            hidden_states,
+            attention_mask = None,
+            **kwargs,
+        ):
+            return hidden_states + self.self_attn(hidden_states, attention_mask, **kwargs)
+
+    torch._dynamo.reset()
+    bc._wrap(FlexDecoderLayer, dict(bc._COMPILE_OPTIONS))
+    return FlexDecoderLayer().train(), graphs, masks
+
+
+def _flex_row(
+    layer,
+    lengths,
+    mask_mod = None,
+):
+    total = sum(lengths)
+    mask = _block_mask(mask_mod or _doc_mask_mod(lengths), total)
+    h = torch.randn(1, total, 8, requires_grad = True)
+    out = layer(h, attention_mask = mask, packed_seq_lengths = torch.tensor(lengths, dtype = torch.int32))
+    out.sum().backward()
+    return mask
+
+
+def test_one_document_row_reuses_the_graphs_of_a_padded_row(monkeypatch):
+    layer, graphs, masks = _flex_blocks(monkeypatch)
+    _flex_row(layer, [60, 40, 28])
+    first = len(graphs)
+    assert first
+    # One document: transformers builds its mask from other functions.
+    _flex_row(layer, [100], mask_mod = lambda b, h, q, kv: kv <= q)
+    _flex_row(layer, [50, 30])
+    assert len(graphs) == first and not masks
+
+
+def test_block_that_stays_on_flex_gets_its_real_mask(monkeypatch):
+    layer, graphs, masks = _flex_blocks(monkeypatch, takes_varlen = False)
+    monkeypatch.setattr(hpa, "_BLOCK_MASK_WANTED", [False])
+    for lengths in ([60, 40, 28], [50, 30]):
+        mask = _flex_row(layer, lengths)
+        assert masks and all(type(m).__name__ == "BlockMask" for m in masks)
+        assert masks[0].shape[-1] == mask.shape[-1]
+        masks.clear()
+    assert hpa._BLOCK_MASK_WANTED[0]
+
+
+class _CudaHidden(torch.Tensor):
+    is_cuda = True
+
+
+@pytest.mark.parametrize(
+    "case, taken",
+    [
+        ("unbucketed", True),
+        ("one_document", True),
+        ("window", True),
+        ("too_long", False),
+        ("env_off", False),
+        ("no_kernel", False),  # T4, RTX 20: below sm80
+        ("image", False),  # its tokens see each other both ways
+        ("window_missing", False),
+    ],
+)
+def test_flex_row_outside_the_bucket_layout_runs_varlen(monkeypatch, case, taken):
+    _gpu_probes(monkeypatch)
+    monkeypatch.setattr(hpa, "_ORIG_FLEX", [lambda *a, **k: None])
+    monkeypatch.setattr(hpa, "_BLOCK_PREP", {})
+    monkeypatch.setattr(hpa, "_BLOCK_MASK_CHECK", {})
+    monkeypatch.setattr(hpa, "_torch_varlen", lambda device: object())
+    monkeypatch.setattr(hpa, "_sdpa_policy_requested", lambda *a: False)
+    if case == "env_off":
+        monkeypatch.setenv("UNSLOTH_HF_PACKED_FLEX_VARLEN", "0")
+    if case == "too_long":
+        monkeypatch.setattr(hpa, "_FLEX_EXACT_MAX_TOKENS", 64)
+    if case == "no_kernel":
+        monkeypatch.setattr(hpa, "_torch_varlen", lambda device: None)
+    lengths = [100] if case == "one_document" else [40, 60]
+    attention = _Attention().train()
+    attention.sliding_window = 16 if case.startswith("window") else None
+    mask_mod = _doc_mask_mod(lengths, 16 if case == "window" else None)
+    if case == "image":
+        image = lambda index: (index >= 50) & (index < 60)
+        text = mask_mod
+        mask_mod = lambda b, h, q, kv: text(b, h, q, kv) | (image(q) & image(kv))
+    attention.config = types.SimpleNamespace(
+        attn_logit_softcapping = None,
+        _attn_implementation = "flex_attention",
+        num_attention_heads = 8,
+        num_key_value_heads = 2,
+    )
+    layer = types.SimpleNamespace(self_attn = attention)
+    hidden = torch.empty(1, 100, 8, dtype = torch.bfloat16).as_subclass(_CudaHidden)
+    kwargs = {
+        "packed_seq_lengths": torch.tensor(lengths, dtype = torch.int32),
+        "attention_mask": _block_mask(mask_mod, 100),
+    }
+    varlen = hpa.block_varlen_kwargs(layer, hidden, kwargs)
+    assert isinstance(varlen, tuple) is taken
+    if taken:
+        assert varlen[0].tolist() == [0, *torch.tensor(lengths).cumsum(0).tolist()]
+        assert varlen[1].numel() == max(lengths) and not hpa.block_varlen_static(varlen)

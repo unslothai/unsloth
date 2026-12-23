@@ -6,6 +6,7 @@
 import builtins
 import contextlib
 import json
+import re
 import dataclasses
 import functools
 import inspect
@@ -644,7 +645,12 @@ class _FakeHookedEncoder:
     def __init__(self, calls, tag):
         self.calls, self.tag, self.hooks = calls, tag, {}
 
-    def register_forward_pre_hook(self, hook):
+    def register_forward_pre_hook(
+        self,
+        hook,
+        *,
+        prepend = False,
+    ):
         key, hooks = object(), self.hooks
         hooks[key] = hook
         return types.SimpleNamespace(remove = lambda: hooks.pop(key, None))
@@ -689,7 +695,7 @@ class _FakeLtx25Encoder:
 
 
 @pytest.fixture
-def fake_runtime(monkeypatch):
+def fake_runtime(monkeypatch, safe_torch_swap):
     torch = types.ModuleType("torch")
     torch.bfloat16 = _FakeDtype("bfloat16")
     torch.float16 = _FakeDtype("float16")
@@ -713,6 +719,7 @@ def fake_runtime(monkeypatch):
     # A CLASS named as diffusers names it: the cache layer matches on type(...).__name__.
     diffusers.FirstBlockCacheConfig = FirstBlockCacheConfig
 
+    monkeypatch.setattr("core.inference.diffusion_sdpa_pin.install", lambda: None)
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
     monkeypatch.setattr("core.inference.video.clear_gpu_cache", lambda: None)
@@ -15100,35 +15107,249 @@ def test_h3_unified_preflight_uses_the_seeded_encoder_provenance(
     assert seen["model_dense_mib"] == int((20.3 + encoder_gb + 11.1) * 1000**3 / 1024**2)
 
 
-def test_h3_unified_quantized_components_still_refuse_a_spark_sized_pool(fake_runtime, monkeypatch):
+def _h3_unified_guard(
+    monkeypatch,
+    memory,
+    *,
+    te_scheme = "int8",
+    device = "cuda",
+):
     import core.inference.video as video_mod
-    from core.inference.diffusion_memory import DeviceMemory
 
     fam = _detect_load_family("MiniMaxAI/MiniMax-H3", None, "minimax-h3")
-    memory = DeviceMemory("cuda", "cuda", "unified_memory", 45 * 1024, 54 * 1024)
     monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", lambda _target: memory)
-    with pytest.raises(RuntimeError, match = "unified memory") as exc:
-        VideoBackend._raise_on_modular_unified_shortfall(
-            fam,
-            target = types.SimpleNamespace(device = "cuda", supports_model_cpu_offload = True),
-            dtype = sys.modules["torch"].bfloat16,
-            device = "cuda",
-            memory_mode = None,
-            scheme = "fp8",
-            te_scheme = "int8",
-        )
-    assert "57 GB" in str(exc.value)
-    # A larger unified pool can load the quantized pair even though the old 93 GiB estimate refused it.
-    monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", _unified_snapshot(128))
-    VideoBackend._raise_on_modular_unified_shortfall(
+    return VideoBackend._raise_on_modular_unified_shortfall(
         fam,
-        target = types.SimpleNamespace(device = "mps", supports_model_cpu_offload = True),
+        target = types.SimpleNamespace(device = device, supports_model_cpu_offload = True),
         dtype = sys.modules["torch"].bfloat16,
-        device = "mps",
+        device = device,
         memory_mode = None,
         scheme = "fp8",
-        te_scheme = "int8",
+        te_scheme = te_scheme,
     )
+
+
+@pytest.mark.parametrize(
+    "kind, free_gib, total_gib, from_file",
+    [
+        # RTX Spark 64 GB with Windows running: 52 GB free of 62.5.
+        ("unified_memory", 52, 62.5, True),
+        ("unified_memory", 45, 54, True),
+        # The whole set fits: placement as before.
+        ("unified_memory", 100, 128, False),
+        ("unified_memory", 85, 96, False),
+        # Not one pool: never read from the file, whatever the size.
+        ("discrete_vram", 11, 12, False),
+        ("discrete_vram", 31, 32, False),
+        ("discrete_vram", 170, 180, False),
+    ],
+)
+def test_h3_reads_the_conditioner_from_its_file_only_where_unified_memory_needs_it(
+    fake_runtime, monkeypatch, kind, free_gib, total_gib, from_file
+):
+    from core.inference.diffusion_memory import DeviceMemory
+    memory = DeviceMemory("cuda", "cuda", kind, int(free_gib * 1024), int(total_gib * 1024))
+    assert _h3_unified_guard(monkeypatch, memory) is from_file
+
+
+def test_h3_unified_refusal_names_what_the_smallest_placement_needs(fake_runtime, monkeypatch):
+    from core.inference.diffusion_memory import DeviceMemory
+
+    small = DeviceMemory("cuda", "cuda", "unified_memory", 30 * 1024, 62 * 1024)
+    with pytest.raises(RuntimeError, match = "unified memory") as exc:
+        _h3_unified_guard(monkeypatch, small)
+    # Denoiser 20.3, both VAEs 6.2 and the conditioner's read buffers 3.0, not the 57 GB of the whole set.
+    needed = int(re.search(r"needs about (\d+) GB", str(exc.value)).group(1))
+    assert 28 <= needed <= 31
+    # A conditioner that cannot be read by layer still needs the whole set.
+    with pytest.raises(RuntimeError) as exc:
+        _h3_unified_guard(
+            monkeypatch,
+            DeviceMemory("cuda", "cuda", "unified_memory", 45 * 1024, 62 * 1024),
+            te_scheme = "q4_k_m",
+        )
+    assert int(re.search(r"needs about (\d+) GB", str(exc.value)).group(1)) > 40
+
+
+@pytest.mark.parametrize("te_in_memory", [False, True])
+def test_h3_unified_guard_does_not_plan_around_an_encoder_already_in_memory(
+    fake_runtime, monkeypatch, te_in_memory
+):
+    """A hosted denoiser that fell back to bf16 is priced beside the encoder that was already loaded."""
+    import core.inference.video as video_mod
+
+    fam = _detect_load_family("MiniMaxAI/MiniMax-H3", None, "minimax-h3")
+    monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", _unified_snapshot(128))
+
+    def guard():
+        return VideoBackend._raise_on_modular_unified_shortfall(
+            fam,
+            target = types.SimpleNamespace(device = "mps", supports_model_cpu_offload = True),
+            dtype = sys.modules["torch"].bfloat16,
+            device = "mps",
+            memory_mode = None,
+            scheme = None,
+            te_scheme = "int8",
+            te_in_memory = te_in_memory,
+        )
+
+    if te_in_memory:
+        with pytest.raises(RuntimeError, match = "unified memory"):
+            guard()
+    else:
+        assert guard() is True
+
+
+def test_h3_load_refuses_a_dense_denoiser_beside_a_resident_encoder(fake_runtime, monkeypatch):
+    import core.inference.diffusion_prequant as prequant_mod
+    import core.inference.video as video_mod
+    import core.inference.video_minimax_h3_te as te_mod
+
+    class Pipe:
+        def get_component_spec(self, _name):
+            return types.SimpleNamespace(pretrained_model_name_or_path = "MiniMaxAI/MiniMax-H3")
+
+        def update_components(self, **_kwargs):
+            pass
+
+        def load_components(self, **_kwargs):
+            pytest.fail("the dense denoiser must not be opened")
+
+    from_file = []
+
+    def load_encoder(*_a, **kwargs):
+        from_file.append(bool(kwargs.get("from_file")))
+        return object()
+
+    diffusers = types.SimpleNamespace(
+        ComponentsManager = lambda: object(),
+        ModularPipeline = types.SimpleNamespace(from_pretrained = lambda *_a, **_kw: Pipe()),
+        MiniMaxH3Transformer3DModel = object,
+    )
+    monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", _unified_snapshot(128))
+    monkeypatch.setattr(video_mod, "precision_fallback_allowed", lambda: True)
+    monkeypatch.setattr(
+        prequant_mod,
+        "resolve_prequant_source",
+        lambda *_a, **_kw: types.SimpleNamespace(location = "unsloth/MiniMax-H3-FP8"),
+    )
+    monkeypatch.setattr(prequant_mod, "load_prequantized_transformer", lambda *_a, **_kw: None)
+    monkeypatch.setattr(te_mod, "load_h3_quantized_text_encoder", load_encoder)
+    fam = _detect_load_family("MiniMaxAI/MiniMax-H3", None, "minimax-h3")
+    with pytest.raises(RuntimeError, match = "unified memory"):
+        VideoBackend()._load_h3_modular_pipeline(
+            diffusers = diffusers,
+            torch = sys.modules["torch"],
+            fam = fam,
+            repo_id = fam.base_repo,
+            base = fam.base_repo,
+            kind = "pipeline",
+            dtype = sys.modules["torch"].bfloat16,
+            device = "mps",
+            hf_token = None,
+            memory_mode = None,
+            transformer_quant = "fp8",
+            text_encoder_quant = "int8",
+            target = types.SimpleNamespace(device = "mps", supports_model_cpu_offload = True),
+        )
+    assert from_file == [False]
+
+
+@pytest.mark.parametrize("total_gib, from_file", [(64, True), (128, False)])
+@pytest.mark.parametrize("device", ["cuda", "mps"])
+def test_h3_unified_load_places_everything_but_the_conditioner(
+    fake_runtime, monkeypatch, total_gib, from_file, device
+):
+    import core.inference.diffusion_prequant as prequant_mod
+    import core.inference.video as video_mod
+    import core.inference.video_minimax_h3_te as te_mod
+    from core.inference.diffusion_device import DiffusionDeviceTarget
+    from core.inference.diffusion_memory import DeviceMemory
+
+    torch = sys.modules["torch"]
+    torch.device = lambda name: types.SimpleNamespace(type = str(name).split(":")[0], index = None)
+    memory = DeviceMemory(
+        device, device, "unified_memory", int(total_gib * 0.8 * 1024), total_gib * 1024
+    )
+    order: list = []
+    stream = types.SimpleNamespace(place = lambda where: order.append(("place", where)))
+    encoder = types.SimpleNamespace()
+
+    def load_encoder(*_a, **kwargs):
+        order.append(("encoder", bool(kwargs.get("from_file"))))
+        if kwargs.get("from_file"):
+            encoder._unsloth_h3_te_file = stream
+        return encoder
+
+    class Pipe(_FakeModularPipe):
+        def get_component_spec(self, _name):
+            return types.SimpleNamespace(pretrained_model_name_or_path = "MiniMaxAI/MiniMax-H3")
+
+        def update_components(self, **kwargs):
+            for name, value in kwargs.items():
+                setattr(self, name, value)
+
+        def to(self, where):
+            order.append(("to", where))
+            return self
+
+    manager = _FakeComponentsManager()
+    diffusers = sys.modules["diffusers"]
+    diffusers.ComponentsManager = lambda: manager
+    diffusers.ModularPipeline = types.SimpleNamespace(from_pretrained = lambda *_a, **_kw: Pipe())
+    diffusers.MiniMaxH3Transformer3DModel = object
+    monkeypatch.setattr(video_mod, "settled_snapshot_device_memory", lambda _target: memory)
+    monkeypatch.setattr(
+        prequant_mod,
+        "resolve_prequant_source",
+        lambda *_a, **_kw: types.SimpleNamespace(location = "unsloth/MiniMax-H3-FP8"),
+    )
+    monkeypatch.setattr(
+        prequant_mod, "load_prequantized_transformer", lambda *_a, **_kw: _FakeTransformer()
+    )
+    monkeypatch.setattr(te_mod, "load_h3_quantized_text_encoder", load_encoder)
+    monkeypatch.setattr(prequant_mod, "pin_prequantized_module", lambda *_a, **_kw: True)
+    fam = _detect_load_family("MiniMaxAI/MiniMax-H3", None, "minimax-h3")
+    backend = VideoBackend()
+    backend._load_h3_modular_pipeline(
+        diffusers = diffusers,
+        torch = torch,
+        fam = fam,
+        repo_id = fam.base_repo,
+        base = fam.base_repo,
+        kind = "pipeline",
+        dtype = torch.bfloat16,
+        device = device,
+        hf_token = None,
+        memory_mode = None,
+        transformer_quant = "fp8",
+        text_encoder_quant = "int8",
+        target = DiffusionDeviceTarget(
+            device = device,
+            dtype = torch.bfloat16,
+            backend = device,
+            vendor = "nvidia" if device == "cuda" else "apple",
+            supports_model_cpu_offload = True,
+            supports_default_torch_compile = False,
+            supports_pinned_transfer = False,
+        ),
+    )
+    state = backend._state
+    assert state.te_from_file is from_file
+    assert order[0] == ("encoder", from_file)
+    if from_file:
+        assert order[1:] == [("place", device), ("to", device)]
+        assert manager.offload is None
+        assert (state.offload_policy, state.denoiser_pinned, state.te_streamed) == (
+            "none",
+            True,
+            True,
+        )
+        assert "read from its file" in json.dumps(state.resolved, default = str)
+    else:
+        # Free memory is unreadable here, so this is the rotation an unreadable card has always taken.
+        assert ("place", device) not in order
+        assert manager.offload is not None
 
 
 @pytest.mark.parametrize("total_gib, fallback_fits", [(128, False), (160, True)])

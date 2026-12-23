@@ -55,6 +55,8 @@ H3_TEXT_ENCODER_BF16_GB = 66.7
 H3_TRANSFORMER_BF16_GB = 66.3
 # Video + audio VAE (bf16_components_gb), a floor so a tiny conditioner can't claim an unfit base.
 H3_VAE_RESIDENT_GB = 11.1
+# Both VAEs as this loader builds them (video bf16, audio fp32; measured), against the released fp32 files above.
+H3_VAE_BUILT_GB = 6.2
 # Streamed denoiser's device footprint (running + prefetched group + top-level modules); below the VAE term.
 H3_TRANSFORMER_STREAMED_GB = 3.0
 
@@ -148,6 +150,22 @@ H3_DIFFUSERS_HOST_RAM_TIER_VRAM_GB = 132.0
 H3_DIFFUSERS_HOST_RAM_HIGH_VRAM_GB = 85.0
 # Offload tier parks everything on host, so floor is the SUM; shipped 150.0 minus released sum.
 H3_DIFFUSERS_HOST_RAM_HEADROOM_GB = 5.9
+# "0" prices a load whose whole set is resident on the GPU as if its weights were parked in host RAM, as before.
+H3_HOST_RESIDENT_FLOOR_ENV = "UNSLOTH_H3_HOST_RESIDENT_FLOOR"
+
+
+def h3_whole_set_host_ram_gb() -> Optional[float]:
+    """Host-RAM floor when every component is resident on the GPU, so none is parked in host RAM: the VAEs, which the
+    load builds there, plus the headroom. Measured on gfx1151 Linux (whole set 67.5 GB on the GPU): 11.3 GiB of
+    anonymous memory at the load's peak, 2.6 GiB after two clips. None with the kill switch."""
+    if str(os.environ.get(H3_HOST_RESIDENT_FLOOR_ENV, "1")).strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return None
+    return H3_VAE_RESIDENT_GB + H3_DIFFUSERS_HOST_RAM_HEADROOM_GB
 
 
 # Kill switch for the held-memory accounting below; "0" restores MemAvailable + whole RSS.
@@ -226,8 +244,23 @@ def estimate_h3_diffusers_host_ram_gb(
     transformer_gb: Optional[float] = None,
     transformer_streamed: bool = False,
     text_encoder_streamed: bool = False,
+    whole_set_resident: bool = False,
+    shared_render_gb: float = 0.0,
 ) -> float:
-    """Host-RAM floor for offload tier from resident sizes; streamed denoiser counts twice, pinned still counts; a slab-arena pin passes False."""
+    """Host-RAM floor for offload tier from resident sizes; streamed denoiser counts twice, pinned still counts; a slab-arena pin passes False.
+    ``whole_set_resident``: no offload is installed, so ``h3_whole_set_host_ram_gb`` applies at any VRAM size, plus
+    ``shared_render_gb``, the render's own GPU memory where the GPU takes it from this RAM. Never above the offload floor."""
+    if whole_set_resident:
+        resident_floor = h3_whole_set_host_ram_gb()
+        if resident_floor is not None:
+            offload_floor = estimate_h3_diffusers_host_ram_gb(
+                available_vram_gb,
+                text_encoder_gb = text_encoder_gb,
+                transformer_gb = transformer_gb,
+                transformer_streamed = transformer_streamed,
+                text_encoder_streamed = text_encoder_streamed,
+            )
+            return min(offload_floor, resident_floor + max(0.0, float(shared_render_gb)))
     if available_vram_gb >= H3_DIFFUSERS_HOST_RAM_TIER_VRAM_GB and not transformer_streamed:
         return H3_DIFFUSERS_HOST_RAM_HIGH_VRAM_GB
     text_encoder = H3_TEXT_ENCODER_BF16_GB if text_encoder_gb is None else float(text_encoder_gb)
@@ -263,6 +296,8 @@ def h3_host_ram_shortfall(
     transformer_gb: Optional[float] = None,
     transformer_streamed: bool = False,
     text_encoder_streamed: bool = False,
+    whole_set_resident: bool = False,
+    shared_render_gb: float = 0.0,
 ) -> Optional[str]:
     """The refusal message when the host-RAM floor exceeds ``h3_host_capacity_bytes`` (free + already held), else
     None."""
@@ -272,6 +307,8 @@ def h3_host_ram_shortfall(
         transformer_gb = transformer_gb,
         transformer_streamed = transformer_streamed,
         text_encoder_streamed = text_encoder_streamed,
+        whole_set_resident = whole_set_resident,
+        shared_render_gb = shared_render_gb,
     )
     host_capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
     if host_capacity_gb + 0.5 < required_host_gb:
@@ -363,13 +400,16 @@ def h3_host_total_bytes() -> int:
     return total
 
 
-def h3_diffusers_preload_host_shortfall(env: Optional[dict] = None) -> Optional[str]:
+def h3_diffusers_preload_host_shortfall(
+    env: Optional[dict] = None, *, whole_set_resident: bool = False
+) -> Optional[str]:
     """Refusal for an H3 Diffusers load whose every render ``h3_host_ram_shortfall`` would refuse, else None.
 
     Before the download and load, so a host that cannot render H3 at any size is not made to pull ~58 GB first. Uses
     the generate-time floor (its smallest value, ``h3_diffusers_min_host_ram_gb``) and tolerance, and refuses only when
     both the generate-time capacity reading and the host's whole RAM fall short: evicting another model before the load
-    can raise the capacity reading, never past the whole RAM. Never raises; an unreadable host refuses nothing."""
+    can raise the capacity reading, never past the whole RAM. ``whole_set_resident``: the caller expects every component
+    on the GPU, so only that placement's floor applies. Never raises; an unreadable host refuses nothing."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",
@@ -379,17 +419,23 @@ def h3_diffusers_preload_host_shortfall(env: Optional[dict] = None) -> Optional[
     ):
         return None
     try:
-        floor_gb = h3_diffusers_min_host_ram_gb()
+        resident_floor = h3_whole_set_host_ram_gb() if whole_set_resident else None
+        floor_gb = h3_diffusers_min_host_ram_gb() if resident_floor is None else resident_floor
         total_gb = h3_host_total_bytes() / 1_000_000_000
         capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
     except Exception:  # noqa: BLE001 - a probe must never refuse a load it cannot size
         return None
     if max(total_gb, capacity_gb) + 0.5 >= floor_gb:
         return None
+    why = (
+        "its text encoder and denoiser weights stay in host RAM between steps"
+        if resident_floor is None
+        else "the load builds its video decoder there before moving it to the GPU"
+    )
     return (
-        f"MiniMax-H3 needs about {floor_gb:.0f} GB of system RAM to render at any resolution (its text encoder and "
-        f"denoiser weights stay in host RAM between steps); this machine has {total_gb:.1f} GB in total, so it was not "
-        f"downloaded or loaded.{h3_gguf_host_advice(h3_gguf_host_room_bytes())}"
+        f"MiniMax-H3 needs about {floor_gb:.0f} GB of system RAM to render at any resolution ({why}); this "
+        f"machine has {total_gb:.1f} GB in total, so it was not downloaded or loaded."
+        + h3_gguf_host_advice(h3_gguf_host_room_bytes())
     )
 
 
@@ -766,7 +812,7 @@ def h3_reference_video_canvas(source_w: float, source_h: float) -> tuple[int, in
     return snap(width), snap(height)
 
 
-def h3_reference_frame_size(source_w: int, source_h: int) -> tuple[int, int]:
+def h3_reference_frame_size(source_w: float, source_h: float) -> tuple[int, int]:
     """Resolve a reference-video frame size without upscaling."""
     width, height = h3_reference_video_canvas(source_w, source_h)
     if source_w * source_h < width * height:
@@ -1000,7 +1046,7 @@ def h3_output_audio(audio: Any, sample_rate: int, fps: int, frames: int) -> Any:
 def _open_reference_media(av: Any, blob: bytes) -> Any:
     # No protocols: a probed concat or HLS playlist would otherwise open the files it names.
     import io
-    return av.open(io.BytesIO(blob), options = {"protocol_whitelist": "none"})
+    return av.open(io.BytesIO(blob), container_options = {"protocol_whitelist": "none"})
 
 
 # The queue may stop this request before the backend has a generation event it can signal.
@@ -1120,18 +1166,26 @@ def _seek_media(container: Any, stream: Any, absolute_seconds: float, *, label: 
 def _fit_h3_video_frame(
     frame: Any,
     fitted_size: Optional[tuple[int, int]],
+    stream: Any,
     *,
     alignment: Optional[dict] = None,
 ) -> tuple[Any, tuple[int, int]]:
     from PIL import Image
 
+    from .video_color import sdr_image
+    from .video_frames import pixel_aspect
+
     image = h3_video_frame_rgb(frame, alignment = alignment)
-    image = rotate_h3_video_frame(image, getattr(frame, "rotation", 0))
+    rotation = getattr(frame, "rotation", 0)
     if fitted_size is None:
-        fitted_size = h3_reference_frame_size(*image.size)
+        shown = (image.width * pixel_aspect(stream), image.height)
+        if h3_rotation_quarter_turns(rotation) % 2:
+            shown = shown[::-1]
+        fitted_size = h3_reference_frame_size(*shown)
+    image = rotate_h3_video_frame(image, rotation)
     if image.size != fitted_size:
         image = image.resize(fitted_size, Image.LANCZOS)
-    return image, fitted_size
+    return sdr_image(image, stream), fitted_size
 
 
 def _h3_video_track(container: Any) -> int:
@@ -1167,7 +1221,7 @@ def _decode_h3_video_without_trim(blob: bytes, av: Any) -> tuple[list, float, Op
             target_source = int(next_target * source_fps / H3_FPS)
             if target_source > source_index:
                 continue
-            image, fitted_size = _fit_h3_video_frame(frame, fitted_size)
+            image, fitted_size = _fit_h3_video_frame(frame, fitted_size, stream)
             while int(next_target * source_fps / H3_FPS) <= source_index:
                 frames.append(image)
                 next_target += 1
@@ -1274,7 +1328,9 @@ def _read_h3_video_timestamps(
                 wanted = min(wanted, frame_limit)
             if wanted <= len(frames):
                 return
-            image, fitted_size = _fit_h3_video_frame(candidate, fitted_size, alignment = alignment)
+            image, fitted_size = _fit_h3_video_frame(
+                candidate, fitted_size, stream, alignment = alignment
+            )
             frames.extend([image] * (wanted - len(frames)))
 
         for decoded_count, frame in enumerate(container.decode(video = track), 1):
@@ -1376,7 +1432,7 @@ def _decode_h3_video_trim_by_ordinal(
                 break
             if _source_frame(next_target) > source_index:
                 continue
-            image, fitted_size = _fit_h3_video_frame(frame, fitted_size)
+            image, fitted_size = _fit_h3_video_frame(frame, fitted_size, stream)
             while len(frames) < target_count and _source_frame(next_target) <= source_index:
                 frames.append(image)
                 next_target += 1

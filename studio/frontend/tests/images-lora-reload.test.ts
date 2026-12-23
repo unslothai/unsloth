@@ -10,6 +10,7 @@ import test from "node:test";
 import {
   LORA_RELOAD_REFUSAL,
   bakesLorasAtLoad,
+  isLoraEngineRefusal,
   isLoraReloadRefusal,
   loraReloadReason,
 } from "../src/features/images/lib/lora-reload.ts";
@@ -157,4 +158,12 @@ test("a tensor-parallel load that carries LoRAs on its shards runs a new selecti
   assert.equal(bakesLorasAtLoad(tp), false);
   assert.equal(loraReloadReason(tp, [{ id: "tarot", weight: 1 }]), null);
   assert.equal(bakesLorasAtLoad({ ...int8(), tp_lora: false }), true);
+});
+
+test("a load refused because its engine takes no LoRA is recognised by the backend's own wording", () => {
+  const backend = readText("../../backend/core/inference/diffusion_lora.py");
+  const wording = backend.match(/"(The native sd\.cpp engine cannot apply LoRAs to )\{name\}\."/)?.[1];
+  assert.ok(wording);
+  assert.equal(isLoraEngineRefusal(`${wording}qwen-image.`), true);
+  assert.equal(isLoraEngineRefusal("a/b is a DoRA adapter, which the native sd.cpp engine cannot apply to moss-image."), false);
 });

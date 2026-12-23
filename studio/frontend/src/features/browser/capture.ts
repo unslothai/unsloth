@@ -105,7 +105,8 @@ async function nativeScreenshot(tab: BrowserTab, element: HTMLElement): Promise<
           y: rect.top,
           width: rect.width,
           height: rect.height,
-          viewportWidth: window.innerWidth,
+          // innerWidth is rounded down, which at some zooms puts the crop's far edges past the window.
+          viewportWidth: window.visualViewport?.width ?? window.innerWidth,
         },
       }),
     );
