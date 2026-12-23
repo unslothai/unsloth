@@ -575,13 +575,13 @@ class FileHistory:
         now = {rel: self._version_now(state, rel) for rel in target}
         goal = target if force else self._plan(target, theirs, now, last_after, state)
         back = {rel for rel in target if goal[rel] not in (target[rel], now[rel])}
-        swapped = any(str(up) in target for rel in target for up in PurePosixPath(rel).parents)
+        spelled = Counter(rel.casefold() for rel in target)
+        swapped = any(str(up) in spelled for rel in spelled for up in PurePosixPath(rel).parents)
         if back and swapped:
             # A file and a folder of one name swapped places: no order of writes is safe for the text.
             goal, back = now, set()
         # After a failed write, the text it held may survive in another file: existing files are left alone.
         stuck = False
-        spelled = Counter(rel.casefold() for rel in target)
 
         def turn(rel):
             # Two spellings can be one file (macOS, Windows): the old one goes before the new one comes.

@@ -1022,15 +1022,22 @@ def test_a_draft_moved_over_another_file_comes_back_before_that_file_changes(cha
     assert draft.read_text(encoding = "utf-8") == "my only note\n"
 
 
-def test_a_folder_the_chat_replaced_with_a_file_comes_back(chat):
+@pytest.mark.parametrize("name", ["config", "Config"])
+def test_a_folder_the_chat_replaced_with_a_file_comes_back(chat, monkeypatch, name):
     workdir, history = chat
     (workdir / "config").mkdir()
     (workdir / "config" / "settings.json").write_text("{}\n", encoding = "utf-8")
-    code = "import os; os.remove('config/settings.json'); os.rmdir('config'); open('config', 'w').write('x')"
+    code = f"import os; os.remove('config/settings.json'); os.rmdir('config'); open({name!r}, 'w').write('x')"
     file_history.set_turn("chat-1", "u1")
     _edit("a.md", "", "x\n")
     execute_tool("python", {"code": code}, session_id = "s")
+    write = file_history._safe_write
 
+    def onto_a_free_name(*args):
+        assert not (workdir / name).is_file()
+        write(*args)
+
+    monkeypatch.setattr(file_history, "_safe_write", onto_a_free_name)
     report = _rewind(history, ["u1"])
     assert report.errors == [] and report.recreated == ["config/settings.json"]
     assert (workdir / "config" / "settings.json").read_text(encoding = "utf-8") == "{}\n"
@@ -1232,7 +1239,7 @@ def test_two_spellings_of_one_file_are_not_both_put_back(chat):
     _edit("README.md", "note B", "two")
 
     _rewind(history, ["u1", "u2"])
-    assert not (old.exists() and new.exists())
+    assert len([p for p in workdir.glob("*.md") if p.name.lower() == "readme.md"]) == 1
     left = [p.read_text(encoding = "utf-8") for p in workdir.glob("*.md")]
     assert "note A\n" in left
 
