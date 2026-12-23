@@ -7343,7 +7343,6 @@ class FastBaseModel:
                 _target_modules_auto_regex = True
                 _target_modules_from_explicit_list = True
             else:
-                # get_peft_regex leaves sparse attention indexers out (no gradient); so must a list or regex used as given.
                 try:
                     from unsloth_zoo.peft_utils import exclude_token_selectors
                 except ImportError:  # older unsloth_zoo

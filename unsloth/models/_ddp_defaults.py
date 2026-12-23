@@ -438,8 +438,6 @@ def _tower_params(model):
 
 
 def _token_selector_params(model):
-    """Trainable weights of sparse attention indexers (full finetuning, or LoRA put there by name or by an older
-    version). They pick tokens with an integer top-k, so a step never gives them a gradient."""
     named = [
         (name, p) for name, p in model.named_parameters() if p.requires_grad and ".indexer." in name
     ]
@@ -447,9 +445,7 @@ def _token_selector_params(model):
 
 
 def _exclude_towers_from_ddp(model):
-    """Without unused-parameter search (reentrant checkpointing cannot use it) a skipped tower or a sparse attention
-    indexer stalls DDP's reduction. Keep them out of DDP; ``_all_reduce_tower_grads`` averages them after each synced
-    backward."""
+    """Reentrant checkpointing rules out unused-parameter search, so skipped towers and indexers stay out of DDP."""
     if os.environ.get("UNSLOTH_DDP_TOWER_SYNC", "1") == "0":
         return False
     names, params = _tower_params(model)

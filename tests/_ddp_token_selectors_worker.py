@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One gloo rank for test_ddp_token_selectors.py: a tiny sparse attention model whose indexer picks tokens with an
-integer top-k, trained for three steps through transformers' Trainer with Unsloth's DDP defaults."""
 
 import importlib.util
 import os
@@ -84,7 +82,6 @@ def main(mode, out_dir):
     config = LlamaConfig(vocab_size = 64, hidden_size = 16, num_hidden_layers = 2, num_attention_heads = 1)
     model = SparseForCausalLM(config)
     if mode == "lora":
-        # An adapter saved by an older version, or one put on the indexer by name.
         import peft.tuners.lora.torchao as peft_torchao
         from peft import LoraConfig, get_peft_model
 
@@ -125,7 +122,6 @@ def main(mode, out_dir):
     trainer = transformers.Trainer(model = model, args = args, train_dataset = rows)
     assert module.install_unsloth_ddp_comm_defaults(trainer)
     trainer.train()
-    # The setting that stops on step 2 when a trainable weight never gets a gradient.
     assert trainer.model_wrapped.find_unused_parameters is False
     now = dict(model.named_parameters())
     assert all(torch.equal(now[n], p) for n, p in selectors.items()), "an indexer weight moved"

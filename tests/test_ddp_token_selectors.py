@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Sparse attention indexers (GLM-5, DeepSeek V3.2 / V4, MiniMax-M3, Qwen4) pick tokens with an integer top-k and get
-no gradient. DDP without unused-parameter search waits for one, so two or more GPUs stopped on step 2."""
 
 import os
 import signal
@@ -34,7 +32,6 @@ def test_two_ranks_train_past_step_2(tmp_path, mode):
         mode,
         str(tmp_path),
     ]
-    # Its own process group: a rank left waiting for its peer must not outlive the test.
     child = subprocess.Popen(
         command,
         env = env,
@@ -68,7 +65,6 @@ class _Indexer(torch.nn.Module):
     ids = ["list", "regex", "named on purpose"],
 )
 def test_fast_model_explicit_targets_skip_the_indexer(monkeypatch, targets, on_indexer):
-    """With every finetune_* flag on, FastModel gives an explicit list or regex to PEFT as it is."""
     import unsloth  # noqa: F401
     import unsloth.models.vision as vision
     from transformers import LlamaConfig, LlamaForCausalLM
@@ -76,7 +72,6 @@ def test_fast_model_explicit_targets_skip_the_indexer(monkeypatch, targets, on_i
 
     if not hasattr(peft_utils, "exclude_token_selectors"):
         pytest.skip("unsloth_zoo without exclude_token_selectors")
-    # Not under test here: the CPU cache clean and the trainer patching after PEFT wraps the model.
     monkeypatch.setattr(vision, "clean_gpu_cache", lambda: None)
     monkeypatch.setattr(
         vision.FastBaseModel, "post_patch_model", staticmethod(lambda model, **kwargs: model)
