@@ -1567,6 +1567,12 @@ def _split_layer_rope_tables(model, device, position_embeddings, rope_len, rows)
         return None
 
     def device_of(layer):
+        # A layer with no published device would be answered with cuda:0, the wrong card for every rank but the first.
+        if (
+            "_per_layer_device" not in layer.__dict__
+            and "_per_layer_device_index" not in layer.__dict__
+        ):
+            return device
         return per_layer_device(layer)[0]
 
     try:
@@ -5436,15 +5442,18 @@ class FastLlamaModel:
             cast_host_read_tables(model, False, correct_dtype)
         except Exception:
             pass
-        from .fsdp2_load import keep_sharded_embedding
+        from .fsdp2_load import keep_sharded_embedding, publish_layer_devices
 
+        sharded = keep_sharded_embedding(model, tokenizer)
         model, tokenizer = patch_model_and_tokenizer(
             model,
             tokenizer,
             downcast_rope = True,
-            fix_embeddings = not keep_sharded_embedding(model, tokenizer),
+            fix_embeddings = not sharded,
             correct_dtype = correct_dtype,
         )
+        if sharded:
+            publish_layer_devices(model)
         return model, tokenizer
 
     @staticmethod

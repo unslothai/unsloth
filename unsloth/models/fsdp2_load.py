@@ -911,6 +911,16 @@ def keep_sharded_embedding(model, tokenizer):
     return True
 
 
+def publish_layer_devices(model):
+    """patch_model_and_tokenizer records each decoder layer's device in the part that rebuilds the embedding, which a
+    sharded load skips. Without it every rank but the first read its RoPE tables from cuda:0."""
+    from unsloth_zoo.patching_utils import get_model, verify_and_set_device
+
+    inner, found = get_model(model)
+    for layer in inner.layers if found else ():
+        verify_and_set_device(layer)
+
+
 def refuse_new_rows(model, rows):
     """Rows cannot be added to a table of which this rank holds only a part."""
     weight = getattr(model.get_input_embeddings(), "weight", None)

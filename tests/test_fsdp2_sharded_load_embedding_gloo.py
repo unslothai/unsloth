@@ -95,6 +95,7 @@ def _rank(rank, port, folder, tokens, pad, full_finetuning):
                 return
         assert state["models"]
         held = model.get_input_embeddings().weight.shape[0]
+        devices = [layer.__dict__.get("_per_layer_device") for layer in model.model.layers]
         for name, p in model.named_parameters():
             p.requires_grad_(full_finetuning or "q_proj" in name)
         fsdp2_native.shard_model(
@@ -102,7 +103,7 @@ def _rank(rank, port, folder, tokens, pad, full_finetuning):
         )
         with torch.no_grad():
             logits = model(input_ids = torch.arange(tokens)[None]).logits
-        torch.save((held, logits), f"{folder}/rank{rank}.pt")
+        torch.save((held, devices, logits), f"{folder}/rank{rank}.pt")
     finally:
         dist.destroy_process_group()
 
@@ -142,9 +143,11 @@ def test_sharded_load_gives_the_outputs_of_a_full_load(tmp_path, tied, pad, full
     model = _load(str(tmp_path), _tokenizer(TOKENS, pad))
     with torch.no_grad():
         expected = model(input_ids = torch.arange(TOKENS)[None]).logits
-    for held, logits in ranks:
+    for held, devices, logits in ranks:
         torch.testing.assert_close(logits, expected, atol = 1e-5, rtol = 1e-5)
         assert held == VOCAB // WORLD
+        # The model reads each layer's card from here; without it every rank takes cuda:0.
+        assert devices == [torch.device("cpu")] * 2
 
 
 def test_the_rows_of_the_whole_table_count():
