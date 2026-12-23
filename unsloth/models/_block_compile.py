@@ -5677,11 +5677,14 @@ def _wrap(
                 takes_kwargs
                 and packed_module is not None
                 and kwargs.get("packed_seq_lengths") is not None
-                and _HF_VARLEN_KWARG not in kwargs
             ):
-                varlen = packed_module.block_varlen_kwargs(self, hidden_states, kwargs)
-                if varlen is not None:
-                    kwargs = {**kwargs, packed_module.BLOCK_VARLEN_KWARG: varlen}
+                varlen = kwargs.get(_HF_VARLEN_KWARG)
+                if varlen is None:
+                    varlen = packed_module.block_varlen_kwargs(self, hidden_states, kwargs)
+                if varlen is not None and mode == _FULL:
+                    kwargs = packed_module.with_block_varlen(kwargs, varlen)
+                elif varlen is not None:
+                    kwargs = {**kwargs, _HF_VARLEN_KWARG: varlen}
             # Capture hooks (router_logits) append to empty scratch lists: no guard on the layer index.
             scratch = capture_scratch(owner = self) if scratch_takes_owner else capture_scratch()
             with scratch, _no_ddp_graph_split():

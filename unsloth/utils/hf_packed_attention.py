@@ -27,6 +27,8 @@ _FLEX_ENV = "UNSLOTH_HF_PACKED_FLEX_VARLEN"
 _FLEX_FLAG = "_unsloth_hf_packed_flex_varlen"
 # Rows past this many tokens keep flex: the BlockMask check builds a dense T x T mask once per step.
 _FLEX_CHECK_MAX_TOKENS = 16384
+# Longest flex row that leaves flex without a static layout: the mask check holds about 3 T x T bytes for a moment.
+_FLEX_EXACT_MAX_TOKENS = 8192
 # True inside _block_compile's own compiled blocks (not a user's outer compile); see _leaves_block.
 IN_COMPILED_BLOCK = [False]
 # efficient: fast SDPA mem-efficient calls; int32_split: doc groups keep flash under int32.
@@ -1174,10 +1176,16 @@ def _block_varlen_prepare(
     if seq_info is None:
         return None
     if impl == "flex_attention":
-        # Only static rows (checked first, the mask check builds a dense mask): a flex row's other path is
-        # flex itself, which needs no varlen inputs.
-        if torch.version.hip is not None or not _static_row_ok(
+        # Checked first, the mask check builds a dense mask: a flex row's other path is flex itself, which
+        # needs no varlen inputs.
+        flex_exact = _flex_exact_row_ok(
             attention, kwargs, hidden_states, dtype, head_dim, n_heads, n_kv_heads, window
+        )
+        if torch.version.hip is not None or not (
+            flex_exact
+            or _static_row_ok(
+                attention, kwargs, hidden_states, dtype, head_dim, n_heads, n_kv_heads, window
+            )
         ):
             return None
         if not _block_mask_is_block_causal(
@@ -1213,7 +1221,7 @@ def _block_varlen_prepare(
         static = padded is not None
         if static:
             cu_seqlens, max_seqlen = padded, total
-    if impl == "flex_attention" and not static:
+    if impl == "flex_attention" and not (static or flex_exact):
         return None
     # The segment count changes every step: one graph for all of them.
     torch._dynamo.maybe_mark_dynamic(cu_seqlens, 0)
@@ -1228,6 +1236,49 @@ def _block_varlen_prepare(
         _STATIC_ROWS[:] = [ref for ref in _STATIC_ROWS if ref() is not None]
         _STATIC_ROWS.append(weakref.ref(cu_seqlens))
     return cu_seqlens, carrier
+
+
+# The BlockMask with_block_varlen kept out of the running compiled block (weak), and whether a traced call wanted it.
+_HELD_BLOCK_MASK = [None]
+_BLOCK_MASK_WANTED = [False]
+
+
+def with_block_varlen(kwargs, varlen):
+    """A compiled block's kwargs for the row block_varlen_kwargs prepared. Flash varlen reads neither a flex row's
+    BlockMask nor packed_seq_lengths, but dynamo guards on both (the mask's functions, one document or several):
+    a row that differs only there would compile every layer kind again, so they stay out of the graph."""
+    kwargs = {**kwargs, BLOCK_VARLEN_KWARG: varlen}
+    mask = kwargs.get("attention_mask")
+    _HELD_BLOCK_MASK[0] = None
+    if (
+        isinstance(varlen, tuple)
+        and type(mask).__name__ == "BlockMask"
+        and not _BLOCK_MASK_WANTED[0]
+        and _flex_varlen_outermost()
+    ):
+        _HELD_BLOCK_MASK[0] = weakref.ref(mask)
+        kwargs["attention_mask"] = kwargs["packed_seq_lengths"] = None
+    return kwargs
+
+
+def _flex_varlen_outermost() -> bool:
+    """No other flex wrapper sees the call first: one could take the missing mask for a plain causal row."""
+    try:
+        from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+        return ALL_ATTENTION_FUNCTIONS.get("flex_attention") is _flex_packed_varlen
+    except Exception:
+        return False
+
+
+@torch._dynamo.disable
+def _flex_with_held_mask(module, query, key, value, *args, **kwargs):
+    """A block that got no BlockMask but does not run varlen after all (dtype, dynamo's recompile limit): flex with
+    the real mask here, and later blocks get theirs again."""
+    held = _HELD_BLOCK_MASK[0]
+    mask = None if held is None else held()
+    if mask is not None:
+        _BLOCK_MASK_WANTED[0] = True
+    return _ORIG_FLEX[0](module, query, key, value, mask, *args, **kwargs)
 
 
 _BLOCK_MASK_CHECK = {}
@@ -1268,7 +1319,7 @@ def _block_mask_is_block_causal(
 
 
 def _flex_packed_varlen(module, query, key, value, attention_mask, *args, **kwargs):
-    """transformers' flex entry: a static packed row inside a compiled block (block_varlen_kwargs checked its
+    """transformers' flex entry: a packed row inside a compiled block (block_varlen_kwargs checked its
     BlockMask is the block causal mask of its documents) runs flash varlen; everything else stays on flex."""
     block_varlen = kwargs.pop(BLOCK_VARLEN_KWARG, None)
     orig = _ORIG_FLEX[0]
@@ -1279,8 +1330,7 @@ def _flex_packed_varlen(module, query, key, value, attention_mask, *args, **kwar
         and not _disabled()
         and _flex_varlen_enabled()
     ):
-        if kwargs.get("packed_seq_lengths") is not None:
-            query, key, value = _autocast_float32(query, key, value)
+        query, key, value = _autocast_float32(query, key, value)
         dropout = kwargs.get("dropout", 0.0)
         window = _static_window(module, query, key, value, dropout, kwargs.get("is_causal"), kwargs)
         if (
@@ -1302,6 +1352,8 @@ def _flex_packed_varlen(module, query, key, value, attention_mask, *args, **kwar
             if isinstance(max_seqlen, torch.Tensor):
                 max_seqlen = max_seqlen.shape[0]
             return _flash_varlen(query, key, value, cu_seqlens, max_seqlen, scale, window), None
+    if attention_mask is None and isinstance(block_varlen, tuple):
+        return _flex_with_held_mask(module, query, key, value, *args, **kwargs)
     return orig(module, query, key, value, attention_mask, *args, **kwargs)
 
 
@@ -1366,6 +1418,30 @@ def _static_row_ok(attention, kwargs, hidden_states, dtype, head_dim, n_heads, n
     return _varlen_in_graph_eager(
         index, dtype, head_dim, n_heads, n_kv_heads, window, impl
     ) and _packed_static_ok_eager(index, dtype, head_dim, n_heads, n_kv_heads, window, impl)
+
+
+def _flex_exact_row_ok(
+    attention, kwargs, hidden_states, dtype, head_dim, n_heads, n_kv_heads, window
+):
+    """A flex row outside the bucket layout runs flash varlen in the block too (exact cu_seqlens): no flex
+    kernel to compile, and the graphs of its bucketed rows serve it once auto mode turns CUDA graphs off."""
+    return (
+        torch.version.hip is None
+        and _flex_varlen_enabled()
+        and dtype in (torch.float16, torch.bfloat16)
+        and head_dim <= 256
+        and hidden_states.shape[1] <= _FLEX_EXACT_MAX_TOKENS
+        and not _eager_varlen_rejects(attention, kwargs, head_dim)
+        and _varlen_in_graph_eager(
+            hidden_states.device.index,
+            dtype,
+            head_dim,
+            n_heads,
+            n_kv_heads,
+            window,
+            active_flash_impl(),
+        )
+    )
 
 
 def _static_cu_seqlens(cu_seqlens):
