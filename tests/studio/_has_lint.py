@@ -14,11 +14,7 @@ elements at 150 turns; deleting these rules takes a sidebar toggle to 141). `:ha
 The rules main ships today are listed in has_subject_allowlist.txt (being rewritten elsewhere); a
 rule not in it fails the gate. LONG_THREAD_HAS_LINT_WRITE=1 rewrites the list from the build.
 
-A [class*=...] (or ^=, $=, ~=, |=, =) left of a combinator is the same fault for class changes: the
-engine cannot tell which class matters, so any class added to or removed from any element restyles
-every descendant the right-hand side could match, whether or not the rule applies. One such glass
-rule restyled the whole Files list each time its fade class flipped. None are allowed: spell the
-classes out (`.a\\:b X`), or keep the attribute selector in the last compound.
+A [class*=...] (or ^=, $=, ~=, |=, =) left of a combinator restyles every element the right-hand side could match on any class change.
 """
 
 from __future__ import annotations
@@ -102,8 +98,6 @@ CLASS_ATTRIBUTE = re.compile(r"\[\s*class\s*[*^$~|]?=")
 
 
 def _scan(selector: str, class_attribute: bool = False) -> tuple[bool, bool]:
-    """(a :has() is followed by a combinator, the selector contains a :has()) for one complex selector;
-    with class_attribute, the same for a [class*=...] instead."""
     bad, has_here, any_has = False, False, False
     i, bracket, quote = 0, 0, ""
     s = selector.strip()
@@ -162,7 +156,6 @@ def non_subject_has(selector_list: str) -> bool:
 
 
 def non_subject_class_attribute(selector_list: str) -> bool:
-    """True when any selector in the list has a [class*=...] that is not in its last compound."""
     return any(_scan(sel, class_attribute = True)[0] for sel in _split_top(selector_list))
 
 

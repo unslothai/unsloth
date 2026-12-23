@@ -686,10 +686,8 @@ function FileName({ file, query }: { file: ChatFile; query: string }) {
 const SKIP_FAR_ROWS = engineFindsSkippedContent();
 const ROW_HEIGHT = "round(up, 1lh + 16px * var(--ui-space-scale, 1), 1px)";
 const HEADING_HEIGHT = "(var(--text-xs) * var(--text-xs--line-height) + 16px * var(--ui-space-scale, 1))";
-/** Files under one prompt past which each row is skipped by itself, not with its section. */
 const LONG_SECTION = 20;
 
-/** The list has a row per file of the whole chat; the browser styles and lays out only those near view. */
 const skipWhenFar = (height: string): CSSProperties | undefined =>
   SKIP_FAR_ROWS
     ? { contentVisibility: "auto", containIntrinsicBlockSize: `auto calc(${height})` }

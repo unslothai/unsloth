@@ -178,7 +178,6 @@ test("new inventories only build file groups and rows while the popover content 
   assert.match(render(), /data-chat-file="1"/);
   assert.ok(outputs.mock.callCount() > 0);
 
-  // A row per file of the whole chat: only the ones near view may be styled and laid out.
   const skipped = (tag: string) => {
     const html = renderToStaticMarkup(
       React.createElement(ActivityPages, { page: "files", docked: true }),

@@ -641,8 +641,6 @@ def main() -> int:
 
 
 def lint_has(browser, failures: list[str], details: list[str]) -> None:
-    """Static: no non-subject :has() rule in the built CSS beyond the allowlisted ones, and no
-    non-subject [class*=...] rule at all (_has_lint.py)."""
     scratch = browser.new_context()
     try:
         page = scratch.new_page()

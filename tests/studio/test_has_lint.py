@@ -57,7 +57,6 @@ def test_non_subject_has(selector, bad):
         ('.a [class*="b"]', False),
         ('.a [class*="b"]:hover::after', False),
         ('.a:not([class*="b"]), .c', False),
-        # the compound inside :not() is not left of a combinator of its own subject
         ('.a .b:not(.dark [class*="c"])', False),
         (r".\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-4 svg:not([class*='size-'])", False),
         ('[data-class="b"] .c', False),
