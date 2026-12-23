@@ -740,7 +740,7 @@ def packed_graph_layout(total):
     return (
         _PACKED_GRAPHS
         and graph_buckets_wanted()
-        and not _quiet_probe()
+        and not _quiet_layout()
         and graph_bucket_length(total) == total
     )
 
@@ -771,16 +771,21 @@ def graph_buckets_wanted():
     )
 
 
-def _quiet_probe():
-    """Before the verdict, one process with MoE blocks: no padding once a block ran, no static packed layout traced."""
+def _quiet_layout():
+    """_quiet_probe until the loader is asked again after the verdict: a row keeps its layout across its blocks and recompute."""
     auto = _CUDAGRAPH_STATE["auto"]
     return (
         _CUDAGRAPH_MODE == "auto"
         and auto["moe"]
         and auto["phase"] == "probe"
-        and auto["decision"] != "on"
         and not auto["ddp"]
+        and not auto.get("collated", False)
     )
+
+
+def _quiet_probe():
+    """Before the verdict, one process with MoE blocks: no padding once a block ran, no static packed layout traced."""
+    return _quiet_layout() and _CUDAGRAPH_STATE["auto"]["decision"] != "on"
 
 
 def moe_packed_layout_ok():
@@ -1077,6 +1082,8 @@ class _BucketCollator:
         trainer = self._trainer()
         if trainer is None or torch.utils.data.get_worker_info() is not None:
             return batch
+        auto = _CUDAGRAPH_STATE["auto"]
+        auto["collated"] = auto["decision"] == "on"  # see _quiet_layout
         return bucket_training_inputs(
             getattr(trainer, "model", None),
             batch,
@@ -2508,21 +2515,22 @@ def _packed_row_can_be_static(hidden_states, kwargs):
         prepared = kwargs.get(_HF_VARLEN_KWARG, ())
     if not (_PACKED_GRAPHS and isinstance(prepared, tuple) and _batches_get_bucketed()):
         return False
-    length = hidden_states.shape[1]
-    if _CUDAGRAPH_STATE["auto"]["decision"] == "on" and graph_bucket_length(length) == length:
-        return False  # on since the verdict: this row was asked for and still got no static layout.
     return _packed_rows_graphable_here()
 
 
 def _batch_not_padded_yet(auto, hidden_states, kwargs):
     """After the verdict the loader still hands out batches it built before: graphs start at the first padded one."""
-    if _graph_key(hidden_states, kwargs) == auto["shape_now"]:
+    packed = _packed_kwargs(kwargs)
+    if _graph_key(hidden_states, kwargs) == auto["shape_now"] and (
+        not packed or _packed_graphable(kwargs)
+    ):
         return False
     auto["late"] = auto.get("late", 0) + 1
     trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
     steps = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", 1)
     if auto["late"] > 2 * max(1, int(steps or 1)) + 8:
-        _auto_off(auto, "batches are not padded to bucket lengths")
+        why = "packed / padding-free rows" if packed else "batches are not padded to bucket lengths"
+        _auto_off(auto, why)
     return True
 
 
@@ -2637,7 +2645,7 @@ def _run_pays_for_graphs():
 
 def _auto_restart_probe(auto):
     """Probe again from the first pass, without the timings, verdict and shapes seen so far."""
-    for key in ("detail", "saving", "launch", "shapes", "note", "late"):
+    for key in ("detail", "saving", "launch", "shapes", "note", "late", "collated"):
         auto.pop(key, None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
     auto["host"].clear()

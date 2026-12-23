@@ -47,6 +47,8 @@ def _clean(monkeypatch):
 
 class _Packed(types.ModuleType):
     BLOCK_VARLEN_KWARG = "_unsloth_block_varlen"
+    never = False  # the kernel refuses every static row
+    row = (None, None)
 
     @staticmethod
     def _static_enabled(impl, moe = False):
@@ -54,13 +56,16 @@ class _Packed(types.ModuleType):
 
     @staticmethod
     def block_varlen_kwargs(layer, hidden_states, kwargs):
-        docs = kwargs["packed_seq_lengths"].numel()
-        static = bc.in_moe_model(layer) and bc.packed_graph_layout(hidden_states.shape[1])
-        if layer.flex and not static:
-            return None
+        # One row is laid out once, for all its blocks (_BLOCK_PREP).
+        lengths = kwargs["packed_seq_lengths"]
+        if _Packed.row[0] is lengths:
+            return _Packed.row[1]
+        docs, static = lengths.numel(), bc.packed_graph_layout(hidden_states.shape[1])
+        static = static and bc.in_moe_model(layer) and not _Packed.never
         cu = torch.zeros((bc.graph_doc_bucket(docs) if static else docs) + 1)
         cu.static = static
-        return cu, torch.empty(2)
+        _Packed.row = lengths, (None if layer.flex and not static else (cu, torch.empty(2)))
+        return _Packed.row[1]
 
     @staticmethod
     def with_block_varlen(kwargs, varlen):
@@ -229,6 +234,28 @@ def test_a_long_run_still_switches_on(monkeypatch, packed, flex):
     assert set(last) == {("graphs", "static" if packed else "as is")}
     assert bc.BUCKET_STATS["padded"] > 0
     assert all(bc.graph_bucket_length(n) == n for n in run.lengths[-8:])
+
+
+@pytest.mark.parametrize("payback", [1.3, 0.0])
+@pytest.mark.parametrize("lengths", [(256,), (2048,), (100, 256, 130)])
+def test_rows_already_at_a_bucket_length_get_graphs(monkeypatch, payback, lengths):
+    # The verdict falls inside a pass: the later blocks of that row still have the layout from before it.
+    run = _Run(monkeypatch, 3000)
+    monkeypatch.setattr(bc, "_SHAPE_PAYBACK", payback)
+    auto = run.train(20, lengths = lengths)
+    assert auto["phase"] == "on" and bc._CUDAGRAPH_STATE["off"] is None
+    assert set(run.regions[-BLOCKS:]) == {("graphs", "static")}
+    passes = [set(run.regions[i : i + BLOCKS]) for i in range(0, len(run.regions), BLOCKS)]
+    assert all(len({layout for _, layout in one}) == 1 for one in passes)
+
+
+def test_rows_that_never_get_the_static_layout_end_the_graphs(monkeypatch):
+    run = _Run(monkeypatch, 3000)
+    monkeypatch.setattr(_Packed, "never", True)
+    auto = run.train(20)
+    assert auto["phase"] == "off" and auto["why"] == "packed / padding-free rows"
+    assert set(run.regions) == PLAIN and auto["late"] == 2 * run.ga + 9
+    assert bc.graph_bucket_length(run.lengths[-1]) != run.lengths[-1]
 
 
 @pytest.mark.parametrize("packed", ROWS)
