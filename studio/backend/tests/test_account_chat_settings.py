@@ -583,6 +583,57 @@ def test_pinned_models_rejects_bad_payloads(client, body):
     assert client.put("/settings/pinned-models", json = body).status_code == 422
 
 
+def test_model_display_names_are_per_account_and_merge(client):
+    url = "/settings/model-display-names"
+    assert client.get(url).json() == {"names": {}}
+    client.put(url, json = {"names": {"org/a": "  Mine  ", "/models/B.gguf": "B"}})
+    # Only the models sent change; null restores the original.
+    saved = client.put(url, json = {"names": {"org/a": None, "org/c": "C"}})
+    assert saved.status_code == 200, saved.text
+    assert (
+        saved.json() == client.get(url).json() == {"names": {"/models/B.gguf": "B", "org/c": "C"}}
+    )
+    assert client.get(url, headers = {"x-test-account": "bob"}).json() == {"names": {}}
+
+
+def test_model_display_names_keep_a_name_saved_in_between(client, monkeypatch):
+    url = "/settings/model-display-names"
+    real, raced = studio_db.compare_and_set_app_setting, []
+
+    def race(key, expected, value, **kwargs):
+        if not raced:
+            raced.append(True)
+            assert real(key, expected, {"org/other": "Other tab"})
+        return real(key, expected, value, **kwargs)
+
+    monkeypatch.setattr(studio_db, "compare_and_set_app_setting", race)
+    saved = client.put(url, json = {"names": {"org/a": "A"}}).json()
+    assert saved == {"names": {"org/other": "Other tab", "org/a": "A"}}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"names": {"org/a": "   "}},
+        {"names": {"org/a": "x" * 81}},
+        {"names": {"": "x"}},
+        {"names": {"org/a": "x"}, "extra": 1},
+        {"names": {f"m{i}": "x" for i in range(settings.MAX_MODEL_DISPLAY_NAMES + 1)}},
+    ],
+)
+def test_model_display_names_reject_bad_payloads(client, body):
+    assert client.put("/settings/model-display-names", json = body).status_code == 422
+
+
+def test_model_display_names_are_capped(client):
+    url = "/settings/model-display-names"
+    full = {f"m{i}": "x" for i in range(settings.MAX_MODEL_DISPLAY_NAMES)}
+    assert client.put(url, json = {"names": full}).status_code == 200
+    assert client.put(url, json = {"names": {"one/more": "x"}}).status_code == 400
+    assert client.put(url, json = {"names": {"m0": None, "one/more": "x"}}).status_code == 200
+
+
 def test_managed_last_model_key_survives_username_rename(client):
     payload = {"id": "alice-model", "kind": "gguf"}
     assert client.put("/settings/last-local-model", json = payload).status_code == 200

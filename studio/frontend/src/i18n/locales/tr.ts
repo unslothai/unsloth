@@ -9393,6 +9393,12 @@ export const tr = {
       videoGen: "Video üretimi",
       multilingual: "Çok dilli",
     },
+    rename: {
+      title: "Modeli yeniden adlandır",
+      description: "Model seçicide ve mesaj kutusunda görünen adı değiştirir. Modelin kimliği ve dosyaları aynı kalır.",
+      field: "Görünen ad",
+      reset: "Özgün adı kullan",
+    },
     row: {
       actions: "{name} eylemleri",
       moreOptions: "{name} için diğer seçenekler",
@@ -9405,6 +9411,7 @@ export const tr = {
       removeFavoriteNamed: "{name} modelini sık kullanılanlardan kaldır",
       eject: "Çıkar",
       runSettings: "Çalıştırma ayarları",
+      rename: "Yeniden adlandır",
       openModelCard: "Model kartını aç",
       modelSettings: "Model ayarları",
       modelInfo: "Model bilgisi",

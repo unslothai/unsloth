@@ -9243,6 +9243,12 @@ export const sv = {
       videoGen: "Videogenerering",
       multilingual: "Flerspråkig",
     },
+    rename: {
+      title: "Byt namn på modellen",
+      description: "Ändrar namnet som visas i modellväljaren och meddelanderutan. Modellens ID och filer förblir desamma.",
+      field: "Visningsnamn",
+      reset: "Använd ursprungligt namn",
+    },
     row: {
       actions: "Åtgärder för {name}",
       moreOptions: "Fler alternativ för {name}",
@@ -9255,6 +9261,7 @@ export const sv = {
       removeFavoriteNamed: "Ta bort {name} från favoriter",
       eject: "Mata ut",
       runSettings: "Körningsinställningar",
+      rename: "Byt namn",
       openModelCard: "Öppna modellkort",
       modelSettings: "Modellinställningar",
       modelInfo: "Modellinformation",

@@ -8936,6 +8936,12 @@ export const ko = {
       videoGen: "동영상 생성",
       multilingual: "다국어",
     },
+    rename: {
+      title: "모델 이름 바꾸기",
+      description: "모델 선택기와 메시지 입력란에 표시되는 이름을 바꿉니다. 모델의 ID와 파일은 그대로입니다.",
+      field: "표시 이름",
+      reset: "원래 이름 사용",
+    },
     row: {
       actions: "{name} 작업",
       moreOptions: "{name} 추가 옵션",
@@ -8948,6 +8954,7 @@ export const ko = {
       removeFavoriteNamed: "즐겨찾기에서 {name} 제거",
       eject: "꺼내기",
       runSettings: "실행 설정",
+      rename: "이름 바꾸기",
       openModelCard: "모델 카드 열기",
       modelSettings: "모델 설정",
       modelInfo: "모델 정보",

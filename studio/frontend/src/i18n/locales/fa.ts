@@ -9365,6 +9365,12 @@ export const fa = {
       videoGen: "تولید ویدیو",
       multilingual: "چندزبانه",
     },
+    rename: {
+      title: "تغییر نام مدل",
+      description: "نامی را که در انتخابگر مدل و کادر پیام دیده می‌شود تغییر می‌دهد. شناسه و فایل‌های مدل تغییر نمی‌کنند.",
+      field: "نام نمایشی",
+      reset: "استفاده از نام اصلی",
+    },
     row: {
       actions: "کنش‌های {name}",
       moreOptions: "گزینه‌های بیشتر برای {name}",
@@ -9377,6 +9383,7 @@ export const fa = {
       removeFavoriteNamed: "حذف {name} از علاقه‌مندی‌ها",
       eject: "بیرون آوردن",
       runSettings: "تنظیمات اجرا",
+      rename: "تغییر نام",
       openModelCard: "باز کردن کارت مدل",
       modelSettings: "تنظیمات مدل",
       modelInfo: "اطلاعات مدل",

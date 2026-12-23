@@ -120,7 +120,10 @@ export type FormatTone = "gguf" | "mlx" | "checkpoint" | "adapter";
 export interface PickerRow {
   key: string;
   id: string;
+  /** The model's own name: icons and makers are read from it. */
   label: string;
+  /** The name the user gave it, shown instead of `label`. */
+  displayName?: string;
   tab: string;
   kind: RowKind;
   format?: FormatTone;
@@ -139,6 +142,25 @@ export interface PickerRow {
   updatedAt?: number;
   /** Runs on that page: a pick opens it there instead of loading into Chat. */
   media?: "audio" | "images" | "video";
+}
+
+export function shownName(row: Pick<PickerRow, "label" | "displayName">): string {
+  return row.displayName ?? row.label;
+}
+
+/** Only what is on the device can be renamed: Discover and providers list models by their own names. */
+export function isRenamable(row: Pick<PickerRow, "kind">): boolean {
+  return row.kind !== "hub" && row.kind !== "external" && row.kind !== "npu";
+}
+
+export function withDisplayNames<T extends PickerRow>(
+  rows: readonly T[],
+  nameOf: (id: string) => string | undefined,
+): T[] {
+  return rows.map((row) => {
+    const displayName = isRenamable(row) ? nameOf(row.id) : undefined;
+    return displayName ? { ...row, displayName } : row;
+  });
 }
 
 export interface LoadedCopy {
@@ -225,7 +247,7 @@ export function sortDeviceRows<T extends PickerRow>(
     Math.max(lastLoaded(row), normalizeTimestamp(row.updatedAt) ?? -1);
   const sorted = [...rows].sort((a, b) => {
     if (key === "name") {
-      return a.label.localeCompare(b.label);
+      return shownName(a).localeCompare(shownName(b));
     }
     if (key === "size") {
       return (
@@ -306,7 +328,7 @@ const rowHaystacks = new WeakMap<PickerRow, string>();
 function rowHaystack(row: PickerRow): string {
   let haystack = rowHaystacks.get(row);
   if (haystack === undefined) {
-    haystack = compactSearchHaystack(row.label, row.id, row.providerName);
+    haystack = compactSearchHaystack(row.displayName, row.label, row.id, row.providerName);
     rowHaystacks.set(row, haystack);
   }
   return haystack;

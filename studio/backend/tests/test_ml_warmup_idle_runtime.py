@@ -261,6 +261,7 @@ paths = (
     '/api/export/status',
     '/api/settings/hugging-face-token',
     '/api/settings/pinned-models',
+    '/api/settings/model-display-names',
     '/api/settings/personalization',
     '/api/chat/settings',
     '/api/system/disk',

@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { create } from "zustand";
+
+import { looksLikeLocalPath } from "../../../../lib/local-path.ts";
+
+/** Names the user gave to models. Display only: ids, paths, saved settings and the API never see them. */
+export type ModelDisplayNames = Readonly<Record<string, string>>;
+type Edits = Record<string, string | null>;
+
+export const MODEL_DISPLAY_NAME_MAX = 80;
+const KEY = "unsloth_model_display_names";
+const URL = "/api/settings/model-display-names";
+
+// Hub ids match case-insensitively; a local path keeps its case (distinct files on case-sensitive filesystems).
+function nameKey(modelId: string): string {
+  const id = modelId.trim();
+  return looksLikeLocalPath(id) ? id : id.toLowerCase();
+}
+
+export function normalizeModelDisplayName(name: string): string {
+  return [...name.replace(/\s+/g, " ").trim()].slice(0, MODEL_DISPLAY_NAME_MAX).join("").trim();
+}
+
+export function modelDisplayNameOf(
+  names: ModelDisplayNames,
+  modelId: string | null | undefined,
+): string | undefined {
+  if (!modelId) return undefined;
+  const key = nameKey(modelId);
+  return Object.hasOwn(names, key) ? names[key] : undefined;
+}
+
+function strings(value: unknown, allowNull = false): Edits {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      ([, name]) => (typeof name === "string" && name !== "") || (allowNull && name === null),
+    ),
+  );
+}
+
+function withEdits(names: ModelDisplayNames, edits: Edits): ModelDisplayNames {
+  return strings({ ...names, ...edits }) as Record<string, string>;
+}
+
+/** `unsaved` holds edits the server has not confirmed, so a reload while offline does not lose them. */
+function readLocal(): { names: ModelDisplayNames; unsaved: Edits } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    return { names: withEdits(strings(raw?.names) as Record<string, string>, {}), unsaved: strings(raw?.unsaved, true) };
+  } catch {
+    return { names: {}, unsaved: {} };
+  }
+}
+
+interface ModelDisplayNamesState {
+  names: ModelDisplayNames;
+  unsaved: Edits;
+  /** An empty name brings back the original. */
+  setName: (modelId: string, name: string) => void;
+}
+
+export const useModelDisplayNamesStore = create<ModelDisplayNamesState>((_, get) => ({
+  ...readLocal(),
+  setName: (modelId, name) => {
+    const edit = { [nameKey(modelId)]: normalizeModelDisplayName(name) || null };
+    commit(withEdits(get().names, edit), { ...get().unsaved, ...edit });
+    void save();
+  },
+}));
+
+function commit(names: ModelDisplayNames, unsaved: Edits): void {
+  useModelDisplayNamesStore.setState({ names, unsaved });
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ names, unsaved }));
+  } catch {
+    // Unavailable storage: the server copy still has them.
+  }
+}
+
+async function request(init?: RequestInit): Promise<ModelDisplayNames | null> {
+  try {
+    // Imported on first use, so the store stays importable where there is no auth module to load.
+    const { authFetch } = await import("@/features/auth");
+    const res = await authFetch(URL, init);
+    if (res.ok) return strings((await res.json())?.names) as Record<string, string>;
+    console.warn(`Syncing model names failed (${res.status})`);
+  } catch (error) {
+    console.warn("Syncing model names failed", error);
+  }
+  return null;
+}
+
+function adopt(server: ModelDisplayNames, sent: Edits): void {
+  const { unsaved } = useModelDisplayNamesStore.getState();
+  const left = Object.fromEntries(
+    Object.entries(unsaved).filter(([key, name]) => !(Object.hasOwn(sent, key) && sent[key] === name)),
+  );
+  commit(withEdits(server, left), left);
+}
+
+// One request at a time, so an older answer never lands over a newer one.
+let queue: Promise<void> = Promise.resolve();
+
+function save(): Promise<void> {
+  queue = queue.then(async () => {
+    const sent = { ...useModelDisplayNamesStore.getState().unsaved };
+    if (Object.keys(sent).length === 0) return;
+    const server = await request({
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ names: sent }),
+    });
+    if (server) adopt(server, sent);
+  });
+  return queue;
+}
+
+/** Once per load after auth: take the account's names, then send edits an earlier session could not. */
+export function hydrateModelDisplayNames(): Promise<void> {
+  queue = queue.then(async () => {
+    const server = await request();
+    if (server) adopt(server, {});
+  });
+  return save();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key === KEY || event.key === null) useModelDisplayNamesStore.setState(readLocal());
+  });
+}

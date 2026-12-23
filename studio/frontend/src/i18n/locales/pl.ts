@@ -9456,6 +9456,12 @@ export const pl = {
       videoGen: "Generowanie wideo",
       multilingual: "Wielojęzyczny",
     },
+    rename: {
+      title: "Zmień nazwę modelu",
+      description: "Zmienia nazwę widoczną w wyborze modelu i w polu wiadomości. Identyfikator i pliki modelu pozostają bez zmian.",
+      field: "Nazwa wyświetlana",
+      reset: "Użyj oryginalnej nazwy",
+    },
     row: {
       actions: "Akcje dla {name}",
       moreOptions: "Więcej opcji dla {name}",
@@ -9468,6 +9474,7 @@ export const pl = {
       removeFavoriteNamed: "Usuń {name} z ulubionych",
       eject: "Wysuń",
       runSettings: "Ustawienia uruchamiania",
+      rename: "Zmień nazwę",
       openModelCard: "Otwórz kartę modelu",
       modelSettings: "Ustawienia modelu",
       modelInfo: "Informacje o modelu",

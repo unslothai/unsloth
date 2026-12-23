@@ -8834,6 +8834,12 @@ export const zhCN = {
       videoGen: "视频生成",
       multilingual: "多语言",
     },
+    rename: {
+      title: "重命名模型",
+      description: "更改模型选择器和输入框中显示的名称。模型的 ID 和文件保持不变。",
+      field: "显示名称",
+      reset: "使用原名称",
+    },
     row: {
       actions: "{name} 的操作",
       moreOptions: "{name} 的更多选项",
@@ -8846,6 +8852,7 @@ export const zhCN = {
       removeFavoriteNamed: "从收藏中移除 {name}",
       eject: "弹出",
       runSettings: "运行设置",
+      rename: "重命名",
       openModelCard: "打开模型卡片",
       modelSettings: "模型设置",
       modelInfo: "模型信息",

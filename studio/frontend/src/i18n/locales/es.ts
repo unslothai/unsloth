@@ -9077,6 +9077,12 @@ export const es = {
       videoGen: "Generación de vídeo",
       multilingual: "Multilingüe",
     },
+    rename: {
+      title: "Cambiar nombre del modelo",
+      description: "Cambia el nombre que se muestra en el selector de modelos y en el cuadro de mensaje. El ID y los archivos del modelo no cambian.",
+      field: "Nombre visible",
+      reset: "Usar el nombre original",
+    },
     row: {
       actions: "Acciones de {name}",
       moreOptions: "Más opciones de {name}",
@@ -9089,6 +9095,7 @@ export const es = {
       removeFavoriteNamed: "Quitar {name} de favoritos",
       eject: "Expulsar",
       runSettings: "Ajustes de ejecución",
+      rename: "Cambiar nombre",
       openModelCard: "Abrir la ficha del modelo",
       modelSettings: "Ajustes del modelo",
       modelInfo: "Información del modelo",

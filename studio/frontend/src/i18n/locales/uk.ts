@@ -9444,6 +9444,12 @@ export const uk = {
       videoGen: "Генерування відео",
       multilingual: "Багатомовна",
     },
+    rename: {
+      title: "Перейменувати модель",
+      description: "Змінює назву у списку моделей і в полі повідомлення. Ідентифікатор і файли моделі лишаються тими самими.",
+      field: "Показувана назва",
+      reset: "Повернути початкову назву",
+    },
     row: {
       actions: "Дії для {name}",
       moreOptions: "Інші параметри для {name}",
@@ -9456,6 +9462,7 @@ export const uk = {
       removeFavoriteNamed: "Вилучити {name} з вибраного",
       eject: "Вивантажити",
       runSettings: "Параметри запуску",
+      rename: "Перейменувати",
       openModelCard: "Відкрити картку моделі",
       modelSettings: "Налаштування моделі",
       modelInfo: "Відомості про модель",

@@ -9030,6 +9030,12 @@ export const ru = {
       videoGen: "Генерация видео",
       multilingual: "Многоязычная",
     },
+    rename: {
+      title: "Переименовать модель",
+      description: "Меняет имя в списке моделей и в поле сообщения. Идентификатор и файлы модели остаются прежними.",
+      field: "Отображаемое имя",
+      reset: "Вернуть исходное имя",
+    },
     row: {
       actions: "Действия для {name}",
       moreOptions: "Другие параметры для {name}",
@@ -9042,6 +9048,7 @@ export const ru = {
       removeFavoriteNamed: "Убрать {name} из избранного",
       eject: "Извлечь",
       runSettings: "Настройки запуска",
+      rename: "Переименовать",
       openModelCard: "Открыть карточку модели",
       modelSettings: "Настройки модели",
       modelInfo: "Сведения о модели",

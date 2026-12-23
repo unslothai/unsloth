@@ -9427,6 +9427,12 @@ export const en = {
       videoGen: "Video gen",
       multilingual: "Multilingual",
     },
+    rename: {
+      title: "Rename model",
+      description: "Changes the name shown in the model picker and the composer. The model's ID and files stay the same.",
+      field: "Display name",
+      reset: "Use original name",
+    },
     row: {
       actions: "{name} actions",
       moreOptions: "More options for {name}",
@@ -9439,6 +9445,7 @@ export const en = {
       removeFavoriteNamed: "Remove {name} from favorites",
       eject: "Eject",
       runSettings: "Run settings",
+      rename: "Rename",
       openModelCard: "Open model card",
       modelSettings: "Model settings",
       modelInfo: "Model info",
