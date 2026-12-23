@@ -462,3 +462,21 @@ def test_a_card_that_idles_during_the_timed_rounds_gives_no_steady_race(
     fns = {name: (lambda name = name: card.run(name, x)) for name in ("incumbent", "int8")}
     assert not T.time_arms(fns, check = check).steady
     assert card.now > 5000.0
+
+
+@pytest.mark.parametrize("wins", [True, False])
+def test_a_slow_kernel_whose_clocks_rise_during_the_race_is_stored_at_the_first_start(
+    monkeypatch, disk, wins
+):
+    """8192 tokens on a Radeon 8060S: one race takes over 1 s, its halves disagree while the clocks rise."""
+
+    def cost(name, tokens, now):
+        ms = 80.0 if (name == "int8") == wins else 120.0
+        return ms * (1.5 if now < 1200.0 else 1.0)
+
+    card = Card(monkeypatch, cost)
+    args = (*KEY, lambda q, k, v: card.run("incumbent", q), NAME, 8192)
+    assert D._race_wins(*args) == wins
+    calls = card.calls
+    disk()
+    assert D._race_wins(*args) == wins and card.calls == calls

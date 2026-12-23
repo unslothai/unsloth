@@ -18,7 +18,7 @@ AWAKE_S = 0.4
 GAP_S = 0.5
 # work before the first timed call of a race that ``settle`` may repeat
 BURST_S = 0.08
-# a race that is still unsteady or implausible after this much work is not stored
+# a race that is still unsteady or implausible after this much work, and a second try, is not stored
 DOUBT_S = 1.0
 # wall clock after which a race stops waiting and is not stored: a host that stalls longer than GAP_S between samples
 # restarts the count of unbroken work each time
@@ -128,13 +128,15 @@ def settle(
     of work, or ``LIMIT_S`` of wall clock, is not settled: it decides for this process only."""
     best, limit = Times(), time.perf_counter() + LIMIT_S
     while True:
-        got = measure(not best)
+        # one race of a slow kernel can use up DOUBT_S while the clocks still rise: it gets a second try
+        again = bool(best)
+        got = measure(not again)
         best = Times({name: min(ms, best.get(name, ms)) for name, ms in got.items()})
         awake = getattr(got, "awake_s", math.inf)
         best.settled = (
             getattr(got, "steady", True) and plausible(best) and (wins(best) or awake >= AWAKE_S)
         )
-        if best.settled or awake >= DOUBT_S or time.perf_counter() >= limit:
+        if best.settled or (again and awake >= DOUBT_S) or time.perf_counter() >= limit:
             return best
 
 
