@@ -13680,9 +13680,10 @@ class VideoBackend:
             )
             if not denoiser_seed_sources:
                 denoiser_seed_scheme = None
-        # Unseeded bf16 DiT plan: tells an offloaded ROCm AUTO load (16-48 GB discrete RDNA) from a resident one.
+        # AUTO reads the staged hosted file only where the bf16 DiT would be offloaded.
         unseeded_bf16_offloads = bool(
-            denoiser_seed_scheme is None
+            _video_native_hosted_planned is not None
+            and denoiser_seed_scheme is None
             and modelopt_scan is None
             and not baked_loras
             and components is not None
