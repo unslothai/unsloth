@@ -125,7 +125,7 @@ def test_a_comfyui_denoiser_file_is_priced_at_its_own_precision(
     "total_gb, kind, refused",
     [
         (33.4, "unified_memory", "60 GB free on this GPU.*about 40 GB of system RAM"),
-        (67.4, "unified_memory", None),  # enough RAM for the offload tier: as before
+        (67.4, "unified_memory", None),
         (33.4, "discrete_vram", "about 40 GB of free system RAM with the 60 GB free on this GPU"),
         (67.4, "discrete_vram", None),
     ],

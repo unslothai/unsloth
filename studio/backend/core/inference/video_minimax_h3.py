@@ -236,8 +236,7 @@ def h3_host_capacity_bytes() -> int:
 H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB = 40.0
 # RSS-based floor for streamed sets larger than the measured one (not re-measured).
 H3_DIFFUSERS_HOST_RAM_STREAMED_RSS_GB = 70.0
-# The 40 GB was measured while every denoiser block kept its host copy. A block that stays on the card gives it back, so
-# the floor drops by that much: 39 of 50 blocks (15.2 GB) at the default clip on a 24 GB card. "0": the whole floor.
+# The 40 GB assumes every denoiser block keeps its host copy; a block that stays on the card gives its copy back.
 H3_HOST_RELEASED_FLOOR_ENV = "UNSLOTH_H3_HOST_RELEASED_FLOOR"
 # Smallest host such a load was measured on (a 29.8 GiB limit).
 H3_RELEASED_LOAD_HOST_GB = 32.0
@@ -259,8 +258,7 @@ def h3_host_released_floor_enabled() -> bool:
 
 
 def h3_predicted_released_gb(card_gb: float) -> float:
-    """Host copies (GB) the page's default clip will have given back on a card of ``card_gb``, before anything is
-    loaded: the residency plan with the hosted int8 denoiser."""
+    """Host copies (GB) the default clip gives back on a card of card_gb, with the int8 denoiser hosted."""
     from .video_families import detect_video_family
     from .video_minimax_h3_residency import H3_TOP_LEVEL_GB, h3_phase_need_gb
     from .video_minimax_h3_te import H3_TE_STREAMED_GB
@@ -286,7 +284,7 @@ def estimate_h3_diffusers_host_ram_gb(
 ) -> float:
     """Host-RAM floor for offload tier from resident sizes; streamed denoiser counts twice, pinned still counts; a slab-arena pin passes False.
     ``whole_set_resident``: no offload is installed, so ``h3_whole_set_host_ram_gb`` applies at any VRAM size, plus
-    ``shared_render_gb``, the render's own GPU memory where the GPU takes it from this RAM. Never above the offload floor.
+    ``shared_render_gb``, the render's own GPU memory where the GPU takes it from this RAM.
     ``released_gb``: denoiser host copies given back because their blocks stay on the card."""
     if whole_set_resident:
         resident_floor = h3_whole_set_host_ram_gb()
@@ -452,9 +450,8 @@ def h3_diffusers_preload_host_shortfall(
     the generate-time floor (its smallest value, ``h3_diffusers_min_host_ram_gb``) and tolerance, and refuses only when
     both the generate-time capacity reading and the host's whole RAM fall short: evicting another model before the load
     can raise the capacity reading, never past the whole RAM. ``whole_set_resident``: the caller expects every component
-    on the GPU, so only that placement's floor applies. ``released_gb`` (``h3_predicted_released_gb``) lowers the floor,
-    but then only free RAM counts, not the whole RAM: a host this small is killed when other programs hold the rest.
-    Never raises; an unreadable host refuses nothing."""
+    on the GPU, so only that placement's floor applies. ``released_gb`` lowers the floor, but then only free RAM counts:
+    a host this small is killed when other programs hold the rest."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",

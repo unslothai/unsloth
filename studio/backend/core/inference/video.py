@@ -1505,7 +1505,7 @@ def _h3_load_schemes(
     checkpoint_repo: Optional[str] = None,
     base_repo: Optional[str] = None,
 ) -> tuple[Optional[str], Optional[str]]:
-    """(conditioner, denoiser) scheme a MiniMax-H3 load will engage; None is bf16."""
+    """(conditioner, denoiser) scheme; None is bf16."""
     if model_kind == "pipeline":
         base = checkpoint_repo or fam.base_repo
     else:
@@ -1514,7 +1514,6 @@ def _h3_load_schemes(
     if loras_active or _h3_precision_pinned_dense(transformer_quant):
         scheme = None  # LoRAs merge into the bf16 denoiser
     elif model_kind != "pipeline":
-        # A single denoiser file is the precision choice.
         name = os.path.basename(str(checkpoint_filename or "")).lower()
         quantised = any(t in name for t in ("int8", "fp8", "w6a8", "w4a8"))
         scheme = H3_AUTO_FALLBACK_SCHEME if quantised else None
@@ -1538,7 +1537,7 @@ def _h3_load_schemes(
 
 
 def _h3_released_floor_applies() -> bool:
-    """Linux with NVIDIA, where a 32 GB host was measured: Windows commits the mapped model files too, AMD is unmeasured."""
+    """Linux, not ROCm: a 32 GB host was measured on NVIDIA; Windows commits mapped model files too, AMD is unmeasured."""
     import torch
 
     from .diffusion_memory import _torch_is_rocm
@@ -1548,9 +1547,7 @@ def _h3_released_floor_applies() -> bool:
 
 
 def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> float:
-    """``h3_predicted_released_gb`` when the load will stream the int8 pair on a discrete card, else 0.0: the whole
-    floor. Reads the card's total, since the model loaded now is evicted first; ``_h3_refuse_unreleased_load``
-    re-checks at placement."""
+    """Released GB sized on the card's total (the model loaded now is evicted first); 0.0 keeps the whole floor."""
     try:
         from .diffusion_memory import snapshot_device_memory
         from .video_minimax_h3 import h3_predicted_released_gb
@@ -1571,7 +1568,7 @@ def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> float:
             fam, fam.bf16_components_gb, te_scheme = te_scheme, dtype = target.dtype, rotating = True
         )
         if _h3_dense_denoiser_fits((int(h3_transformer_resident_gb(scheme) * 1e9), others), usable):
-            return 0.0  # placed whole, not block by block
+            return 0.0
         return h3_predicted_released_gb(usable / 1e9)
     except Exception:  # noqa: BLE001 -- unanswerable keeps the whole floor
         return 0.0
@@ -1652,8 +1649,7 @@ def _h3_refuse_parked_unified_load(
 
 
 def _h3_refuse_unreleased_load(target: Any, quantised: bool, free: Optional[int]) -> None:
-    """``_h3_refuse_parked_unified_load`` for a discrete card: the load gate read the card's total, but another process
-    holds part of it or a hosted component fell back to bf16, so fewer host copies are given back."""
+    """The gate read the card's total; another process holding part of it or a bf16 fallback leaves fewer copies released."""
     if free is None or not _h3_released_floor_applies():
         return
     from .diffusion_memory import cuda_reusable_cache_bytes
@@ -19286,18 +19282,15 @@ class VideoBackend:
                         )
 
                         def check_host_ram(released_bytes: int) -> None:
-                            """``released_bytes``: denoiser host copies this clip leaves given back."""
                             from .video_minimax_h3 import h3_host_ram_shortfall
 
                             # A conditioner read from its file has no host copy, and the floor above priced the one pool.
                             if state.te_from_file:
                                 return
-                            # No offload installed: every component sits on the GPU, none is parked in host RAM.
                             whole_set_resident = state.offload_policy == "none" and bool(
                                 getattr(state, "denoiser_pinned", False)
                             )
-                            # Same engaged components as the VRAM floor; released-pair sizing would refuse quantized
-                            # loads.
+                            # Engaged components as in the VRAM floor; released-pair sizing would refuse quantized loads.
                             shortfall = h3_host_ram_shortfall(
                                 max(0.0, available_vram_gb),
                                 text_encoder_gb = h3_te_resident_gb(

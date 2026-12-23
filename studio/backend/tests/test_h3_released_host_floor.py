@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 video on a 24 or 32 GB NVIDIA card in a Linux PC with 32 GB of RAM: denoiser blocks that stay on the card
-give their host copy back, so the 40 GB host-RAM floor drops by that much. Sizes from an RTX 3090 in such a PC."""
+"""Released-floor cases, sized from an RTX 3090 in a 32 GB Linux PC."""
 
 import dataclasses
 import gc
@@ -124,7 +123,7 @@ def test_the_load_is_judged_again_on_the_vram_that_is_free(
 
 
 class _Residency(residency_mod.H3Residency):
-    """The real plan and fit over 50 blocks; ``apply`` records the moves instead of making them."""
+    """The real plan and fit over 50 blocks; apply records the moves instead of making them."""
 
     def __init__(
         self,
@@ -153,8 +152,6 @@ def _on_card(
     residency,
     usable_gb = 24.8,
 ):
-    """A loaded H3 whose blocks stream from a card with ``usable_gb`` usable."""
-
     def free(*_a, **_k):
         return int(usable_gb * GB) - residency.resident_bytes()
 
@@ -186,7 +183,7 @@ def _render(
     frames = 124,
     usable_gb = 24.8,
 ):
-    """``VideoBackend.generate`` up to its host-RAM check behind the fit, with ``usable_gb`` of the card usable."""
+    """``generate`` up to its host-RAM check, which raises ``_Admitted`` once the check passes with blocks to move."""
     check = vmh3.h3_host_ram_shortfall
 
     def checked(*args, **kwargs):
@@ -293,7 +290,6 @@ def no_gc():
 
 
 def _loaded(monkeypatch, residency, on_check):
-    """A loaded H3 on the card, a weak reference to its weights, and ``clear_gpu_cache`` readings of it."""
     cleared = []
 
     def clear():
@@ -393,7 +389,7 @@ def test_a_load_refused_at_placement_frees_the_model_and_says_why(
             text_encoder_quant = "none",
         )
 
-    # The worker's first step: its failure handling without the download before the load.
+    # The worker's first step without the download: its failure handling.
     monkeypatch.setattr(v, "_detect_load_family", load)
     backend._run_load(repo_id = H3.base_repo, _load_token = backend._load_token)
     assert "with the 14 GB free on this GPU" in backend._loading.error
