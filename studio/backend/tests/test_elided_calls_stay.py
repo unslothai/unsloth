@@ -12,9 +12,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pytest
 
 from core.inference import llama_cpp, tools
-from core.inference.context_window import compact_completed_tool_arguments, evicted_messages
+from core.inference.context_window import (
+    Shortened,
+    compact_completed_tool_arguments,
+    evicted_messages,
+)
 from core.rag import conversation_archive
 from test_llama_cpp_tool_loop import _done, _finish, _make_backend, _sse, _tool_call_sse
+from test_turn_record import loop
 
 _CODE = "# inspect the records\n" * 200
 
@@ -50,6 +55,13 @@ def test_an_elided_call_is_not_taken_for_dropped():
     boundary = llama_cpp._boundary_metadata(shown[2:], branch)
     assert boundary["boundary_messages"] == 2
     assert boundary["boundary_anchor"] == llama_cpp._anchor_text(branch[2])
+
+
+def test_the_notes_of_a_dropped_long_call_stand_for_no_message():
+    calls = [_exchange(f"n{n}", f"# step {n}\n{_CODE}", f"step {n} done") for n in range(6)]
+    record, prompts, resets = loop("Inspect the source.", calls)
+    notes = [message for prompt in prompts for message in prompt if record.owns(message)]
+    assert resets and notes and not any(isinstance(message, Shortened) for message in notes)
 
 
 def _count(messages, *_args, **_kwargs):

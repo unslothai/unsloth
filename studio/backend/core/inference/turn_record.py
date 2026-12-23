@@ -688,7 +688,8 @@ class _Draft:
         call, name, _, body, *_ = dropped[-1]
         reply = {"role": "tool", "tool_call_id": call["id"], **({"name": name} if name else {})}
         host = {"role": "assistant", "content": "", "tool_calls": [call]}
-        host = compact_completed_tool_arguments([host, {**reply, "content": body}])[0][0]
+        # A message of its own, not a copy that stands for one of the turn's.
+        host = dict(compact_completed_tool_arguments([host, {**reply, "content": body}])[0][0])
         last = live[-1:]
         doing = " ".join(
             text for e in last for text in (e.note, *(str(v)[:2000] for v in e.arguments.values()))
