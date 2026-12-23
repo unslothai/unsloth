@@ -1201,11 +1201,20 @@ def _vae_input_nonfinite_skips_fp32() -> bool:
 
 
 def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> bool:
-    """fp16 channels_last(_3d) decode for fp32-pinned video VAEs (Wan) on NVIDIA sm75+; non-finite output reruns fp32.
+    """fp16 channels_last(_3d) decode on NVIDIA sm75+ for video VAEs that would run fp32: pinned there (Wan), or LTX-2.x
+    on a card without bf16 (T4, RTX 20). Non-finite output reruns fp32.
 
     fp16, not bf16: bf16 is 9 dB further from fp32. ``UNSLOTH_VIDEO_VAE_HALF=0`` keeps fp32."""
-    if not getattr(family, "vae_force_fp32", False) or getattr(target, "device", None) != "cuda":
+    if getattr(target, "device", None) != "cuda":
         return False
+    ltx2 = not getattr(family, "vae_force_fp32", False)
+    if ltx2:
+        from .video_ltx2 import ltx2_decoder_wants_fp16, prepare_ltx2_fp16_decoder
+
+        # a decoder this already turned to fp16 no longer looks like one that wants it
+        done = getattr(getattr(pipe, "vae", None), "_unsloth_half_decode", False) is True
+        if not done and not ltx2_decoder_wants_fp16(getattr(pipe, "vae", None), target):
+            return False
     if os.environ.get(VIDEO_VAE_HALF_ENV, "").strip().lower() in _VAE_FALSE_TOKENS:
         if logger is not None:
             logger.info("diffusion.speed: video VAE decode kept in fp32 (%s=0)", VIDEO_VAE_HALF_ENV)
@@ -1226,6 +1235,8 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
         import torch
 
         parts = [m for m in (getattr(vae, "post_quant_conv", None), decoder) if m is not None]
+        if ltx2:
+            prepare_ltx2_fp16_decoder(decoder)
         for part in parts:
             part.to(torch.float16)
             for module in part.modules():
@@ -1261,6 +1272,12 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
 
         vae.decode = decode
         vae._unsloth_half_decode = True
+        if logger is not None:
+            logger.info(
+                "diffusion.speed: %s decodes in fp16 (%s=0 keeps fp32)",
+                type(vae).__name__,
+                VIDEO_VAE_HALF_ENV,
+            )
         return True
     except Exception as exc:  # noqa: BLE001 - optimisation only
         try:
