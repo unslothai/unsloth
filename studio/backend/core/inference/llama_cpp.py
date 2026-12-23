@@ -14674,6 +14674,31 @@ def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes)
     return lib_dir is not None and _lib_dir_matches(lib_dir, globs, re.compile(re.escape(marker)))
 
 
+# Each new kind of request takes VRAM for CUDA graphs that fit cannot count: at 512 a 12 GB Qwen4 MTP plan fell to 29 MiB free.
+# Plans that keep room for prompt groups gained nothing from more.
+def _cache_fit_target_argv(
+    cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
+) -> Optional[list[str]]:
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+    except ValueError:
+        return None
+    if (
+        arch not in _QWEN4_ARCHS
+        or not 0 < have <= _VRAM_FLOOR_RESERVE_MIB
+        or "draft-mtp" not in _accumulated_spec_types(cmd, env)
+        or "LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB" in env
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    out = list(cmd)
+    at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+    out[at] = str(int(_LLAMA_FIT_TARGET_DEFAULT_MIB))
+    return out
+
+
 _GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
 _NEMOCHONK_ARCHS = frozenset({"nemochonk"})
 
@@ -14952,6 +14977,16 @@ def _cpu_repack_q51_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         return False
     # Packed weights are private memory, not pageable file cache: on a low-RAM host the load would be OOM-killed.
     return LlamaCppBackend._get_gguf_size_bytes(model) <= avail_mib * 1024 * 1024
+
+
+def _spec_verifies_three_rows(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if not (_extra_args_requests_mtp(cmd, env) or _extra_args_requests_dspark(cmd, env)):
+        return False
+    depth = _extra_args_spec_draft_n_max(cmd)
+    if depth is None:
+        names = ("LLAMA_ARG_SPEC_DRAFT_N_MAX", "LLAMA_ARG_DRAFT_MAX")
+        return next((str(env[n]).strip() for n in names if env.get(n)), "") == "2"
+    return depth == 2
 
 
 def _moe_cache_on_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -15401,6 +15436,18 @@ _PIN_OPT_INS = (
         when = _moe_cache_lone_loop_layer,
         value = "0",
         absent = (_MOE_CACHE_LOOP_FIX_MARKER,),
+    ),
+    # AVX2 only: AVX-512 libraries already read Q8_0 weights once per three-row verify step.
+    _PinOptIn(
+        "GGML_CPU_Q8_THREE",
+        "UNSLOTH_CPU_Q8_THREE",
+        _GGML_CPU_FP4_LIB_GLOBS,
+        _QWEN4_ARCHS | _INKLING2_ARCHS,
+        backends = frozenset(),
+        single_gpu = False,
+        when = _spec_verifies_three_rows,
+        host = _x86_64_linux,
+        cpu_only = True,
     ),
 )
 
@@ -39330,6 +39377,29 @@ class LlamaCppBackend:
         )
         return {**env, _CUDA_MMQ_PREC_ENV: value}
 
+    def _cache_fit_target_spawn_argv(
+        self,
+        cmd: list[str],
+        env: Mapping[str, str],
+        cards: Optional[Sequence],
+        user_args: Optional[Sequence[str]],
+    ) -> list[str]:
+        if (
+            len(cards or ()) != 1
+            or fit_target_margin_in(user_args or (), os.environ) is not None
+            or self._mtp_draft_gpu_backend(cmd[0]) != "cuda"
+        ):
+            return cmd
+        raised = _cache_fit_target_argv(cmd, env, getattr(self, "_architecture", None))
+        if raised is None:
+            return cmd
+        logger.info(
+            "--fit-target raised to %s MiB: beside the expert cache this launch "
+            "needs more free memory than llama.cpp's fit counts.",
+            _last_flag_value(raised, frozenset({"--fit-target", "-fitt"})),
+        )
+        return raised
+
     def _start_llama_process(
         self,
         cmd: list[str],
@@ -39393,6 +39463,14 @@ class LlamaCppBackend:
         _fp4_env = self._fp4_act_prec_spawn_env(cmd, env, child_gpu_physical_ids)
         if _fp4_env is not None:
             env = _fp4_env
+        if not _device_selection_is_cpu(cmd, env):
+            cmd = self._cache_fit_target_spawn_argv(
+                cmd,
+                env,
+                detected_gpus if child_gpu_physical_ids is None else child_gpu_physical_ids,
+                user_args,
+            )
+            self._launched_argv = list(cmd)
         _tsb_env = _tensor_split_share_buffers_env(cmd, env)
         if _tsb_env is not None:
             env = _tsb_env
@@ -54773,6 +54851,13 @@ class LlamaCppBackend:
                         )
                         if _fp4_env is not None:
                             _attempt_env = _fp4_env
+                        if not _spawn_cpu_only:
+                            _spawn_argv = self._cache_fit_target_spawn_argv(
+                                _spawn_argv,
+                                _attempt_env,
+                                _child_gpu_physical_ids or _detected_gpus,
+                                extra_args,
+                            )
                         _tsb_env = _tensor_split_share_buffers_env(_spawn_argv, _attempt_env)
                         if _tsb_env is not None:
                             _attempt_env = _tsb_env

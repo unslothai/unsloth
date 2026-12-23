@@ -58233,6 +58233,19 @@ def _refuse_mlx_loras(request: DiffusionLoadRequest, fam: Any) -> None:
         )
 
 
+def _refuse_sd_cpp_loras(request: DiffusionLoadRequest, fam: Any) -> None:
+    # Loading anyway would drop the adapter from every request that omits ``loras`` and render the plain model.
+    from core.inference.diffusion_lora import lora_unavailable_reason
+    reason = lora_unavailable_reason(
+        engine = "sd_cpp",
+        family = getattr(fam, "name", None),
+        model_kind = "gguf",
+        transformer_quant = None,
+    )
+    if reason and _has_active_loras(request.loras):
+        raise HTTPException(status_code = 400, detail = reason)
+
+
 @studio_router.post("/images/download-plan", response_model = DiffusionDownloadPlanResponse)
 async def diffusion_download_plan(
     request: DiffusionLoadRequest, current_subject: str = Depends(get_current_subject)
@@ -58327,7 +58340,9 @@ async def diffusion_download_plan(
         )
         if predicted == ENGINE_SD_CPP:
             _refuse_native_component_files(request)
+            _refuse_sd_cpp_loras(request, fam)
             from core.inference.sd_cpp_backend import get_sd_cpp_backend
+
             planner = get_sd_cpp_backend()
         elif predicted == ENGINE_MLX:
             _refuse_native_component_files(request)
@@ -58810,6 +58825,8 @@ async def load_diffusion_model_gated(
             _refuse_native_component_files(request)
             if pending_name == ENGINE_MLX:
                 _refuse_mlx_loras(request, fam)
+            else:
+                _refuse_sd_cpp_loras(request, fam)
             # The native engine accepts both knobs for interface parity and ignores them. It was
             # excluded from the gate above so as not to refuse loads that work today, but the
             # loads it "works" for are precisely the silent mismatch this whole change exists to
@@ -58911,6 +58928,8 @@ async def load_diffusion_model_gated(
                 _refuse_native_component_files(request)
                 if activated == ENGINE_MLX:
                     _refuse_mlx_loras(request, fam)
+                else:
+                    _refuse_sd_cpp_loras(request, fam)
                 _assert_native_precision_unset(
                     transformer_quant = request.transformer_quant,
                     text_encoder_quant = request.text_encoder_quant,
@@ -60445,6 +60464,9 @@ async def list_gallery_images(
 
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
+    if not archived and offset == 0:  # the Images page opened (settings lists archived rows only)
+        from utils.torch_warmup import warm_media_imports_on_page_open
+        warm_media_imports_on_page_open()
 
     # Validate inside the pager so offset/limit/has_more count only valid rows (else scroll stalls).
     def _valid_gallery_image(record: dict) -> bool:
