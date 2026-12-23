@@ -658,7 +658,7 @@ class FileHistory:
         """rel -> version to leave there. No file loses the last copy of a line this chat did not write."""
         goal = {
             rel: version
-            if now[rel] == last_after.get(rel) and version[0] != "untracked"
+            if now[rel] == last_after.get(rel) and "untracked" not in (version[0], now[rel][0])
             else now[rel]
             for rel, version in target.items()
         }
@@ -675,6 +675,7 @@ class FileHistory:
                 old, new = self._line_counts(old), self._line_counts(new)
                 if old is None or new is None:
                     known = False
+                    others.update(new or ())
                     continue
                 typed = (new - old) - taken
                 taken += old - new

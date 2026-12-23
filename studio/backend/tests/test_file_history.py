@@ -1183,3 +1183,37 @@ def test_an_old_spelling_is_not_written_over_the_kept_new_one(chat, made_by_the_
     assert report.conflicts == skipped and report.deleted == ["other.md"]
     assert [p.name for p in workdir.glob("*.md")] == ["README.md"]
     assert (workdir / "README.md").read_text(encoding = "utf-8") == text
+
+
+def test_a_file_grown_too_large_to_restore_does_not_count_as_a_copy(chat, monkeypatch):
+    workdir, history = chat
+    for name in ("a.md", "c.md"):
+        (workdir / name).write_text("only note\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("c.md", "only note", "one")
+    (workdir / "c.md").write_text("by hand\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _edit("c.md", "by hand", "two")
+    _edit("b.md", "", "only note\n")
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 20)
+    execute_tool("python", {"code": "open('a.md', 'w').write('m' * 30)"}, session_id = "s")
+
+    report = _rewind(history, ["u1", "u2"])
+    assert report.untracked == ["a.md"] and report.conflicts == ["b.md"]
+    assert (workdir / "b.md").read_text(encoding = "utf-8") == "only note\n"
+    assert (workdir / "c.md").read_text(encoding = "utf-8") == "by hand\n"
+
+
+def test_a_note_replacing_a_file_too_large_to_store_is_kept_where_the_chat_moved_it(
+    chat, monkeypatch
+):
+    workdir, history = chat
+    data = workdir / "data.csv"
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 20)
+    file_history.set_turn("chat-1", "u1")
+    execute_tool("python", {"code": "open('data.csv', 'w').write('m' * 30)"}, session_id = "s")
+    data.write_text("by hand\n", encoding = "utf-8")
+    execute_tool("python", {"code": "import os; os.rename('data.csv', 'b.md')"}, session_id = "s")
+
+    assert _rewind(history, ["u1"]).conflicts == ["b.md"]
+    assert (workdir / "b.md").read_text(encoding = "utf-8") == "by hand\n"
