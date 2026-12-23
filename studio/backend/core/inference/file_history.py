@@ -615,6 +615,11 @@ class FileHistory:
         mixed: set = set()
         left: dict = {}
         since: dict = {}  # rel -> the checkpoint someone else's text was first seen in it
+        typed: dict = {}  # rel -> (version before, version after) of each edit that is not ours
+        own: dict = {}
+        written: dict = {}
+        lost: set = set()  # lines typed by someone else that a write of ours dropped
+        lost_since = None
         wrote: dict = {}
         cutoff = None
         steps = self._db.execute(
@@ -637,14 +642,25 @@ class FileHistory:
                     continue
                 if foreign or left.setdefault(rel, before) != before:
                     mixed.add(rel)
+                    typed.setdefault(rel, []).append(
+                        (before, after) if foreign else (left[rel], before)
+                    )
+                    # Another chat's own row goes with that chat, so fall back to our last write.
+                    since.setdefault(rel, own.get(rel, checkpoint))
                 elif rel not in mixed:
                     since.pop(rel, None)
-                left[rel] = after
+                left[rel], own[rel] = after, checkpoint
                 if after != "absent":
-                    wrote[rel] = checkpoint
+                    wrote[rel], written[rel] = checkpoint, after
                     here.append(rel)
-                elif rel in mixed:
-                    starts.append(since.setdefault(rel, checkpoint))
+                if after == "absent" and rel in mixed:
+                    starts.append(since[rel])
+                elif rel in typed:
+                    if (gone := self._gone(typed[rel], after)) is None:
+                        starts.append(since[rel])
+                    elif gone:
+                        lost |= gone
+                        lost_since = min(lost_since or since[rel], since[rel])
             # Once such a file is deleted, any file written since, or later, may be where its text went.
             if starts and (cutoff is None or min(starts) < cutoff):
                 cutoff = min(starts)
@@ -654,7 +670,29 @@ class FileHistory:
             for rel in moved:
                 mixed.add(rel)
                 since.setdefault(rel, cutoff)
+        for rel, at in wrote.items() if lost else ():
+            if rel not in mixed and at >= lost_since:
+                lines = self._lines(written[rel])
+                if lines is None or lines & lost:
+                    mixed.add(rel)
         return mixed
+
+    def _lines(self, version) -> Optional[set]:
+        """The lines of a stored version, or None when its text was not kept."""
+        try:
+            text = self._get_blob(version[4:]) if version.startswith("blob") else b""
+        except OSError:
+            return None
+        lines = {line.strip() for line in text.splitlines()} - {b""}
+        return None if version == "untracked" else lines
+
+    def _gone(self, edits, version) -> Optional[set]:
+        """What ``edits`` typed that ``version`` lacks, or None when that cannot be told."""
+        texts = [self._lines(each) for edit in edits for each in edit]
+        now = None if version == "absent" else self._lines(version)
+        if now is None or None in texts:
+            return None
+        return set().union(*(new - old for old, new in zip(texts[::2], texts[1::2]))) - now
 
     # Retention
 

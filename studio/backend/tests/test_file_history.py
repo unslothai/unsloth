@@ -722,6 +722,8 @@ def test_a_write_past_the_walk_cap_is_still_the_chats_own(chat, monkeypatch):
         [("u2", "cp draft.md final.md"), ("u3", "mv draft.md unsloth-tmp/")],
         [("u2", "mv draft.md final.md")],
         [("u2", "mv draft.md unsloth-tmp/"), ("u3", "mv unsloth-tmp/draft.md final.md")],
+        [("u2", "cp draft.md final.md"), ("u3", "echo stub > draft.md")],
+        [("u2", "cp draft.md final.md; echo stub > draft.md"), ("u3", "echo more >> final.md")],
         [
             ("u2", "cat plain.md draft.md > part.md"),
             ("u2", "mv part.md final.md"),
@@ -734,6 +736,8 @@ def test_a_write_past_the_walk_cap_is_still_the_chats_own(chat, monkeypatch):
         "two turns",
         "shell move",
         "through a temp folder",
+        "then replaced",
+        "replaced, then the copy edited",
         "through another file",
     ],
 )
@@ -748,10 +752,9 @@ def test_hand_written_text_copied_before_its_file_was_deleted_is_kept(chat, by_h
     for turn, command in calls:
         file_history.set_turn("chat-1", turn)
         _terminal(command)
-    assert not (workdir / "draft.md").exists()
 
     report = _rewind(history, ["u1", "u2", "u3"])
-    assert (workdir / "final.md").read_text(encoding = "utf-8").endswith(by_hand)
+    assert by_hand in (workdir / "final.md").read_text(encoding = "utf-8")
     assert report.conflicts == ["draft.md", "final.md"] and report.deleted == ["plain.md"]
 
 
@@ -814,3 +817,36 @@ def test_an_upload_while_a_capped_walk_catches_up_is_never_undone(chat, monkeypa
     report = _rewind(history, ["u1"])
     assert "report.txt" in report.conflicts
     assert (workdir / "report.txt").read_text(encoding = "utf-8") == "mine\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses a POSIX shell")
+def test_text_from_a_chat_deleted_since_is_kept_where_it_was_copied(chat):
+    workdir, history = chat
+    (workdir / "unsloth-tmp").mkdir(exist_ok = True)
+    (workdir / "draft.md").write_text("original\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("draft.md", "original", "one")
+    _write_as("another chat", workdir / "draft.md", "original\n")
+    file_history.set_turn("chat-1", "u2")
+    _terminal("cp draft.md final.md")
+    _terminal("mv draft.md unsloth-tmp/")
+    history.delete_chat("chat-2")
+
+    report = _rewind(history, ["u1", "u2"])
+    assert report.conflicts == ["draft.md", "final.md"]
+    assert (workdir / "final.md").read_text(encoding = "utf-8") == "original\n"
+
+
+@pytest.mark.parametrize("by_hand", ["original\n", "mine\n"])
+def test_redoing_an_edit_undone_by_hand_does_not_keep_unrelated_files(chat, by_hand):
+    workdir, history = chat
+    (workdir / "notes.md").write_text("original\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("notes.md", "original", "one")
+    (workdir / "notes.md").write_text(by_hand, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _edit("notes.md", by_hand.strip(), "one")
+    _edit("other.md", "", "unrelated\n")
+
+    report = _rewind(history, ["u1", "u2"])
+    assert report.conflicts == ["notes.md"] and report.deleted == ["other.md"]
