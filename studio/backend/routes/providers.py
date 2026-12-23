@@ -113,7 +113,7 @@ _RATE_LIMITED = "The server is rate limiting this key right now. Try again in a 
 _TIMED_OUT = "The server took too long to answer."
 # Their /models answers without auth, so only a second request can tell a bad key apart.
 _KEY_CHECKED_PROVIDERS = frozenset({"openrouter", "huggingface", "vercel"})
-_URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/\s@'\"]+@", re.IGNORECASE)
+_URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]{0,31}://)[^/\s'\"]+@", re.IGNORECASE)
 
 
 def _redact_url_userinfo(text: str) -> str:

@@ -47,6 +47,8 @@ SECRETS = [
         "git clone https://dan:ghp_ABCDEFGHIJKLMNOPQRST0123@github.com/x/y",
         "ghp_ABCDEFGHIJKLMNOPQRST0123",
     ),
+    # The host starts after the last "@", so a password may hold one unescaped.
+    ("No vLLM version from http://dan:pa@ss99word@gpu.local:8000/v1", "ss99word"),
     ("password: hunter2hunter2", "hunter2hunter2"),
     # "_" is a word character, so a \b before the key name never fires inside an env-style name.
     ("OPENAI_API_KEY=opaquevalue123456", "opaquevalue123456"),

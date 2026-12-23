@@ -58,6 +58,12 @@ class TestNoTruncation:
         assert out["details"]["path"] == long_value
 
 
+class TestUrlLoginRedaction:
+    def test_password_holding_an_at_sign_is_masked_whole(self):
+        out = _run({"event": "No vLLM version from http://dan:pa@ss99word@gpu.local:8000/v1"})
+        assert out["event"] == "No vLLM version from http://<redacted>@gpu.local:8000/v1"
+
+
 class TestNativePathLeaseRedactionStillWorks:
     """Guards PR #5246's redaction from being lost alongside the truncation block."""
 

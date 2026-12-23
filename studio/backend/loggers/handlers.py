@@ -83,7 +83,7 @@ _NATIVE_PATH_LEASE_RE = re.compile(
     r"(?i)(\b(?:native_path_lease|nativePathLease)[\"']?\s*[:=]\s*[\"']?)[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
 )
 # Scheme capped at 32 chars: unbounded, every log string is scanned quadratically ("a." * 50000 took seconds).
-_URL_CREDENTIAL_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,31}://)[^/\s@'\"]+@")
+_URL_CREDENTIAL_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,31}://)[^/\s'\"]+@")
 _EXCLUDED_PATHS = {
     "/api/train/status",
     "/api/train/metrics",
