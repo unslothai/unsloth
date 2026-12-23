@@ -165,6 +165,34 @@ def test_without_room_for_the_starting_worker_the_pins_wait(load, monkeypatch):
     assert events == ["wait", "ready", "pin start"]
 
 
+@pytest.mark.parametrize(
+    ("platform", "config", "gb"),
+    [
+        ("linux", {"dtype": "bfloat16"}, 0),
+        ("linux", {"dtype": "bfloat16", "te_quant": "int8", "te_prequant": {"repo": "r"}}, 0),
+        ("linux", {"dtype": "bfloat16", "te_quant": "int8"}, 23.9),
+        ("linux", {"dtype": "float32"}, 47.8),
+        ("linux", {"dtype": "float32", "te_quant": "int8", "te_prequant": {"repo": "r"}}, 15.4),
+        ("win32", {"dtype": "bfloat16", "te_quant": "int8", "te_prequant": {"repo": "r"}}, 13.1),
+        ("win32", {"dtype": "bfloat16"}, 23.9),
+    ],
+)
+def test_an_encoder_that_copies_its_weights_needs_room_for_them(monkeypatch, platform, config, gb):
+    from core.inference import video_ltx25
+
+    asked = []
+    monkeypatch.delenv(SWITCH, raising = False)
+    monkeypatch.setattr(video_ltx25.sys, "platform", platform)
+    monkeypatch.setattr(
+        diffusion_memory, "background_pins_fit", lambda _pipe, spare: asked.append(spare)
+    )
+    encoder = _Encoder([], resident = False)
+    encoder.config = {"resident": False, **config}
+    video_ltx25.wait_encoder_while_pinning(encoder, object())
+    assert encoder.events == ["wait", "ready"]
+    assert asked == [2048 + int(gb * 1e9 / (1 << 20))]
+
+
 class _Copies:
     """Stands for the page-locked copies."""
 
