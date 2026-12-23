@@ -8678,6 +8678,7 @@ export const sv = {
       resetFailed: "Det gick inte att återställa VRAM-budgeten",
       infoShared: "Delas mellan modeller. Ändringar gäller vid nästa modellinläsning. Standard {percent} %.",
       infoGpu: "Anger hur mycket GPU-minne Unsloth får använda. Varje motor reserverar också minne för att köra modellen, så 100 % garanterar inte att hela modellen ligger kvar på GPU:n.",
+      infoWindowsMoe: "I Windows håller MoE-modeller som inte får plats helt på GPU:n minst {size} GB lediga på kort med 16 GB eller mer, även vid 100 %.",
       imageNote: "Delas mellan modeller. Gäller vid nästa inläsning eller Tillämpa igen. Bildmodeller behåller extra minnesmarginal.",
       above: "Över standard: minnet kan ta slut.",
       below: "Under standard: kan gå långsammare.",

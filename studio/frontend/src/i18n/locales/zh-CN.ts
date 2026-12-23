@@ -8266,6 +8266,7 @@ export const zhCN = {
       resetFailed: "重置 VRAM 预算失败",
       infoShared: "所有模型共用。更改在下次加载模型时生效。默认 {percent}%。",
       infoGpu: "设置 Unsloth 可使用的 GPU 内存量。每个引擎还会为运行模型预留内存，因此设为 100% 并不能保证模型完全驻留在 GPU 上。",
+      infoWindowsMoe: "在 Windows 上，无法完全放入 GPU 的 MoE 模型在 16 GB 及以上的显卡上至少保留 {size} GB 空闲显存，即使设为 100% 也是如此。",
       imageNote: "所有模型共用。在下次加载或重新应用时生效。图像模型会保留额外的内存余量。",
       above: "高于默认值：可能会内存不足。",
       below: "低于默认值：运行可能变慢。",

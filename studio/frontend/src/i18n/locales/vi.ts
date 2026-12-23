@@ -8834,6 +8834,7 @@ export const vi = {
       resetFailed: "Không thể đặt lại ngân sách VRAM",
       infoShared: "Dùng chung cho mọi mô hình. Thay đổi có hiệu lực ở lần nạp mô hình tiếp theo. Mặc định {percent}%.",
       infoGpu: "Đặt lượng bộ nhớ GPU mà Unsloth được dùng. Mỗi công cụ chạy cũng dành riêng bộ nhớ để chạy mô hình, nên 100% không đảm bảo mô hình nằm hoàn toàn trên GPU.",
+      infoWindowsMoe: "Trên Windows, mô hình MoE không nằm vừa hoàn toàn trên GPU luôn chừa trống ít nhất {size} GB trên card từ 16 GB trở lên, kể cả ở mức 100%.",
       imageNote: "Dùng chung cho mọi mô hình. Áp dụng ở lần nạp tiếp theo hoặc khi Áp dụng lại. Mô hình hình ảnh giữ thêm dư địa bộ nhớ.",
       above: "Cao hơn mặc định: có thể hết bộ nhớ.",
       below: "Thấp hơn mặc định: có thể chạy chậm hơn.",

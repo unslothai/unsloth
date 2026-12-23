@@ -8467,6 +8467,7 @@ export const ptBR = {
       resetFailed: "Falha ao redefinir o orçamento de VRAM",
       infoShared: "Compartilhado entre os modelos. As mudanças valem no próximo carregamento de modelo. Padrão: {percent}%.",
       infoGpu: "Define quanta memória da GPU o Unsloth pode usar. Cada mecanismo também reserva memória para executar o modelo, então 100% não garante que o modelo fique inteiro na GPU.",
+      infoWindowsMoe: "No Windows, os modelos MoE que não cabem inteiros na GPU deixam pelo menos {size} GB livres em placas de 16 GB ou mais, mesmo em 100%.",
       imageNote: "Compartilhado entre os modelos. Vale no próximo carregamento ou ao Reaplicar. Modelos de imagem mantêm uma folga extra de memória.",
       above: "Acima do padrão: pode faltar memória.",
       below: "Abaixo do padrão: pode ficar mais lento.",
