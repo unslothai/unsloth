@@ -468,8 +468,7 @@ def test_the_read_ahead_hint_accepts_any_range():
 
 
 def test_the_next_load_counts_the_ram_of_the_parked_encoder(release, monkeypatch):
-    """Load and two pictures through the backend, then the next load's plan: its RAM budget holds the parked encoder's
-    host copies, once, also while a prompt is encoded, and the unload gives them back."""
+    """Counted once, also while a prompt is encoded, and given back by the unload."""
     from core.inference import diffusion_attention
     from core.inference import diffusion_memory as dm
     from core.inference.diffusion import DiffusionBackend
@@ -478,7 +477,7 @@ def test_the_next_load_counts_the_ram_of_the_parked_encoder(release, monkeypatch
     te = copy.deepcopy(te)
     for layer in te.model.language_model.layers:
         layer.register_buffer("_pad", torch.ones(1 << 20, dtype = torch.uint8))
-    size = len(te.model.language_model.layers)
+    size = len(te.model.language_model.layers) - 2  # two live on the card
     pipe, built = _load((rel, te), monkeypatch, card = True)
     pipe.release()
     real_files = h3i._hub_files
@@ -514,12 +513,36 @@ def test_the_next_load_counts_the_ram_of_the_parked_encoder(release, monkeypatch
         pipe = backend._state.pipe
         assert pipe._unsloth_h3_te_fill.wait() and pipe.text_encoder is None
         kept = pipe._unsloth_h3_te_kept
-        own = dm._module_host_mib_on_cpu(kept)
+        streamed = kept.model.language_model.layers[2:]
+        own = dm._module_host_mib_on_cpu(streamed)
         assert own >= size and budget(backend) == empty + own
-        assert encoding[1] == empty + own  # the second encode, the encoder back on the pipe
+        assert encoding == [empty, empty + own]
     finally:
         backend.unload()
     assert dm._module_host_mib_on_cpu(kept) == 0
+
+
+@pytest.mark.parametrize("fit", [0, 3])
+def test_encoder_layers_still_on_the_file_are_not_counted_off_linux(monkeypatch, fit):
+    from core.inference import diffusion_memory as dm
+    from core.inference import video_load_host_ram
+
+    monkeypatch.setattr(video_load_host_ram, "_file_mapped_ranges", lambda: [])
+    monkeypatch.setattr(dm, "_idle_pinned_pool_mib", lambda: 0)
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 0)
+    layers = torch.nn.ModuleList([torch.nn.Linear(512, 512, bias = False) for _ in range(6)])
+    room = [cards.HOST_FLOOR_GB + 1.0] * (fit + 1) + [0.0]  # the plan reads it once first
+    monkeypatch.setattr(
+        h3i, "_host_available_gb", lambda: room.pop(0) if len(room) > 1 else room[0]
+    )
+    pipe = types.SimpleNamespace(
+        components = {"text_encoder": layers},
+        _unsloth_h3_streamers = [],
+        _unsloth_h3_te_fill = object(),
+    )
+    assert dm.pipeline_host_mib(pipe) == 0
+    cards.stream_encoder_layers(pipe, layers, layers, "cpu", 1, None)
+    assert dm.pipeline_host_mib(pipe) == fit
 
 
 def test_the_prompt_leaves_the_second_card_outside_its_scope(monkeypatch):
