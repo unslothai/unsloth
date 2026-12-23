@@ -24387,7 +24387,8 @@ def _with_syntax_error(result: str, name: str, source: "str | bytes") -> str:
         ast.parse(source, name)
         return result
     except SyntaxError as exc:
-        note = f"{name} has a syntax error now and will not run: line {exc.lineno}: {exc.msg}"
+        where = f"line {exc.lineno}: " if exc.lineno else ""
+        note = f"{name} has a syntax error now and will not run: {where}{exc.msg}"
         if exc.text and exc.text.strip():
             note += f"\n    {exc.text.strip()[:160]}"
     except (ValueError, RecursionError, MemoryError):

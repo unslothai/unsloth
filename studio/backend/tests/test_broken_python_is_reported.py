@@ -91,6 +91,11 @@ def test_a_file_that_cannot_be_checked_changes_nothing(source):
     assert result == "ok" or result.startswith("ok\n\na.py has a syntax error")
 
 
+def test_an_error_without_a_line_names_none():
+    result = tools._with_syntax_error("ok", "a.py", b"# coding: nope\nx = 1\n")
+    assert result.endswith("will not run: unknown encoding: nope")
+
+
 def test_no_room_no_note(monkeypatch):
     monkeypatch.setattr(tools, "_model_text_fits", lambda text: len(text) <= 10)
     assert tools._with_syntax_error("ok", "a.py", BROKEN) == "ok"

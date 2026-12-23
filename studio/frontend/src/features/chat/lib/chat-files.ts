@@ -218,11 +218,12 @@ type EditReceipt = {
   diff?: string;
 };
 
-/** The receipt minus its "Edited name (n replacements)" line. */
+/** The receipt minus its "Edited name (n replacements)" line and any note after a blank line. */
 function receiptDiff(text: unknown): string | undefined {
   if (typeof text !== "string") return undefined;
-  const body = text.slice(text.indexOf("\n") + 1);
-  return text.includes("\n") && body.trim() ? body : undefined;
+  const receipt = text.split("\n\n", 1)[0] ?? "";
+  const body = receipt.slice(receipt.indexOf("\n") + 1);
+  return receipt.includes("\n") && body.trim() ? body : undefined;
 }
 
 const messageCache = new WeakMap<object, (Found | EditReceipt)[]>();
