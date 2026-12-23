@@ -1779,7 +1779,8 @@ def _rocm_cuda(target: Any) -> bool:
 
 
 _FAMILY_RDNA_AUTO_W8A8: dict[str, str] = _profile_table("rdna_auto_w8a8", quant = True)
-# AUTO W8A8 rows for measured archs only (gfx1151, FLUX.3 Klein also gfx1200): others keep bf16 (Qwen rows are arch-free).
+# AUTO W8A8 rows for measured archs only (gfx1151; FLUX.3 Klein also gfx1200 and small gfx1201 cards): others keep bf16
+# (Qwen rows are arch-free).
 # These read the hosted int8 ConvRot file, never a quantise at load.
 RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY = frozenset(
     {"flux.3-klein", "moss-image", "moss-image-base", "z-image"}
@@ -1955,15 +1956,20 @@ def _rdna_explicit_w8a8_arch_measured(target: Any, family: Optional[str] = None)
         import torch
 
         from .diffusion_rocm_hosted_int8 import (
-            rocm_hosted_int8_archs_for,
+            rocm_hosted_int8_card_measured,
             rocm_image_hosted_int8_enabled,
         )
         from .rocm_bf16 import _device_gfx_arch
 
-        archs = RDNA_EXPLICIT_W8A8_ARCHS
-        if family and rocm_image_hosted_int8_enabled():
-            archs = archs | rocm_hosted_int8_archs_for(family)
-        return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in archs
+        ordinal = getattr(target, "ordinal", None)
+        arch = _device_gfx_arch(torch, ordinal)
+        if arch in RDNA_EXPLICIT_W8A8_ARCHS:
+            return True
+        return bool(
+            family
+            and rocm_image_hosted_int8_enabled()
+            and rocm_hosted_int8_card_measured(torch, arch, ordinal, family)
+        )
     except Exception:  # noqa: BLE001 - an unreadable arch keeps the weight-only build
         return False
 
@@ -1988,8 +1994,8 @@ def rdna_compiles_after_load(target: Any, engaged: Optional[str]) -> bool:
 
 def rdna_explicit_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
     """Measured reason an explicit int8 request runs W8A8 for ``family`` on ROCm RDNA, else None (weight-only).
-    Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``, plus the family's own in
-    ``ROCM_HOSTED_INT8_EXTRA_ARCHS``)."""
+    Only on the measured archs (``RDNA_EXPLICIT_W8A8_ARCHS``, plus the family's own cards in
+    ``rocm_hosted_int8_card_measured``)."""
     reason = _FAMILY_RDNA_EXPLICIT_W8A8.get(str(family or "").strip().lower())
     if reason is None or rdna_explicit_int8_reason(target, family) is None:
         return None
