@@ -9,6 +9,12 @@ import unsloth  # noqa: F401  (must precede transformers)
 import unsloth.models._utils as u
 
 
+@pytest.fixture(autouse = True)
+def _cuda_build(monkeypatch):
+    import torch
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+
+
 @pytest.mark.parametrize("head_dim", [129, 192, 256])
 def test_tuned_backward_options_in_range(head_dim):
     opts = u._flex_tuned_bwd_kernel_options(head_dim, True)

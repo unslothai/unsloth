@@ -1225,9 +1225,8 @@ _FLEX_TUNED_BWD_KERNEL_OPTIONS = {
     "bwd_num_stages": 1,
     "bwd_num_warps": 4,
 }
-# ROCm: Inductor's 64 x 64 backward tile spills up to 14 KB of registers per work item at head_dim 256. On
-# gfx1151 (torch 2.11, ROCm 7.13) Gemma 3 4B then got NaN gradients and an illegal memory access within
-# 5 steps. 16 x 16 spills 2 KB, gives the SDPA gradients, and each new row length compiles 3x sooner.
+# ROCm: Inductor's 64 x 64 backward tile spills registers at head_dim 256. On gfx1151 (torch 2.11, ROCm 7.13)
+# Gemma 3 4B then got NaN gradients and an illegal memory access. 16 x 16 gives the SDPA gradients.
 _FLEX_ROCM_BWD_KERNEL_OPTIONS = {
     "bwd_BLOCK_M1": 16,
     "bwd_BLOCK_N1": 16,
