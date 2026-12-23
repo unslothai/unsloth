@@ -181,6 +181,7 @@ from .diffusion_conditioning import (
 from .diffusion_ideogram4 import (
     IDEOGRAM4_COMPONENT_FOLDERS,
     ideogram4_host_plan,
+    vendor_nf4_host_refusal,
     ideogram4_repo_is_fp8,
     ideogram_cache_root_enabled,
     load_ideogram4_pipeline,
@@ -13804,6 +13805,17 @@ class DiffusionBackend:
                                     lora_active = _has_active_lora(loras),
                                     local_files_only = local_files_only,
                                 )
+                                if fam.name == IDEOGRAM4_FAMILY_NAME and not ideogram_fp8_storage:
+                                    _host_total, _host_available = host_ram_mib()
+                                    _refuse = vendor_nf4_host_refusal(
+                                        _ideogram_source,
+                                        plan,
+                                        text_encoder_ready = ideogram_te is not None,
+                                        host_total_mib = _host_total,
+                                        host_available_mib = _host_available,
+                                    )
+                                    if _refuse:
+                                        raise RuntimeError(_refuse)
                                 with (
                                     _custom_pipeline_pread(dtype, None, _load_device(target)),
                                     host_bnb_load(plan, _load_device(target), logger) as bnb_host,
