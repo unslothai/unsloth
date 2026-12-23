@@ -18,6 +18,8 @@ from core.inference.brief_tools import (
     brief_tools as brief,
     fit_tool_descriptions,
 )
+from core.inference.browser_agent import BROWSER_TOOLS
+from core.inference.computer_use.tool import computer_tool
 from core.inference.task_list import TOOL as TASK_LIST
 from core.inference.tool_tasks import with_background_tools
 
@@ -67,20 +69,9 @@ def test_a_small_window_keeps_every_tool_parameter_and_type(window):
     assert _tokens(fitted) < _tokens(EVERY_TOOL)
     assert _bare(fitted) == _bare(EVERY_TOOL)
     assert EVERY_TOOL == before
-    # Each tool in full, in its short text, or in first sentences when it has none.
-    full = list(_descriptions(EVERY_TOOL))
     for tool, whole in zip(fitted, EVERY_TOOL):
-        text = tool["function"]["description"]
-        assert (
-            tool == whole
-            or text == SHORT.get(tool["function"]["name"])
-            or whole["function"]["description"].startswith(text)
-        )
-    assert all(
-        any(text.startswith(part) for text in full)
-        for part in _descriptions(fitted)
-        if part not in SHORT.values()
-    )
+        text = SHORT.get(tool["function"]["name"])
+        assert tool == whole or tool["function"]["description"].startswith(text)
 
 
 def test_every_short_text_belongs_to_a_tool_and_is_shorter():
@@ -100,18 +91,42 @@ def test_the_same_window_always_gets_the_same_words():
     assert fit_tool_descriptions(EVERY_TOOL, 4096) == fit_tool_descriptions(EVERY_TOOL, 4096)
 
 
-def test_an_abbreviation_does_not_end_a_sentence():
-    tool = {
-        "type": "function",
-        "function": {
-            "name": "save",
-            "description": "Save a fact, e.g. You prefer tea. Then stop.",
-            "parameters": {"type": "object", "properties": {}},
-        },
-    }
-    assert (
-        brief([tool], 1, 100)[0]["function"]["description"] == "Save a fact, e.g. You prefer tea."
-    )
+def test_a_tool_without_a_short_text_keeps_its_rules():
+    others = [computer_tool(), *BROWSER_TOOLS, studio_tools.DEEP_RESEARCH_TOOL]
+    assert not {tool["function"]["name"] for tool in others} & set(SHORT)
+    assert fit_tool_descriptions([*EVERY_TOOL, *others], 2048)[len(EVERY_TOOL) :] == others
+
+
+def _one_short(tool):
+    short = brief([tool], 1, 100)[0]
+    assert short["function"]["description"].startswith(SHORT[tool["function"]["name"]])
+    assert _bare(short) == _bare(tool)
+    return short["function"]
+
+
+def test_background_is_explained_only_where_it_is_offered():
+    for tool in (studio_tools.PYTHON_TOOL, studio_tools.TERMINAL_TOOL):
+        assert "background" not in _one_short(tool)["description"]
+        assert "background" in _one_short(with_background_tools([tool])[0])["description"]
+
+
+def test_a_windows_terminal_still_says_which_shell_it_runs():
+    note = studio_tools._ISOLATED_CMD_SHELL_NOTE
+    assert _one_short(studio_tools.TERMINAL_TOOL_CMD_ISOLATED)["description"].endswith(note)
+
+
+@pytest.mark.parametrize(
+    "tool, name",
+    [
+        (studio_tools.web_search_tool_with_images(), "image_queries"),
+        (studio_tools.TERMINAL_TOOL_FULL_ACCESS, "use_host_gh_config"),
+    ],
+)
+def test_a_parameter_only_some_chats_have_keeps_its_description(tool, name):
+    whole = tool["function"]["parameters"]["properties"]
+    short = _one_short(tool)["parameters"]["properties"]
+    assert short[name] == whole[name]
+    assert not any("description" in value for key, value in short.items() if key != name)
 
 
 def test_mcp_tools_stay_as_they_are_and_in_place():
@@ -178,3 +193,13 @@ def test_the_general_tips_go_where_the_descriptions_are_short():
         inference._TOOL_MEMORY_TIP,
     ):
         assert general in large and general not in small
+
+
+def test_the_image_tip_stays_beside_a_short_web_search():
+    from routes import inference
+    tools = [studio_tools.web_search_tool_with_images(), *EVERY_TOOL[1:]]
+    for window in (2048, 131_072):
+        nudge = inference._build_tool_action_nudge(
+            tools = fit_tool_descriptions(tools, window), model_name = "qwen3.5-4b"
+        )
+        assert inference._TOOL_IMAGES_TIP in nudge

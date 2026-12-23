@@ -6713,6 +6713,9 @@ def _build_tool_action_nudge(
     folder_tip = _project_folder_tip(tool_names) if user_folder else ""
     if full_access_only:
         tips = [memory_tip]
+        # No short description says when to look for pictures.
+        if brief and has_images:
+            tips.append(_TOOL_IMAGES_TIP)
         if full_access and has_code:
             tips.append(_full_access_tip(code_tools))
         if folder_tip:

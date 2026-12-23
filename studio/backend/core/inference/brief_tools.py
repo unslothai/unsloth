@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import copy
 import json
-import re
 from collections.abc import Iterator
 
 # The share of the window Studio's own tools may take before they are described in fewer words.
@@ -20,11 +19,11 @@ SHORT = {
     ),
     "python": (
         "Run Python code and return its output. Files in the working directory stay and are shown to "
-        "the user: use relative paths. background is only for a server or a job that takes minutes."
+        "the user: use relative paths."
     ),
     "terminal": (
         "Run a shell command and return its output. Files in the working directory stay and are shown "
-        "to the user: use relative paths. background is only for a server or a job that takes minutes."
+        "to the user: use relative paths."
     ),
     "edit_file": (
         "Change a file: each old_string, copied exactly from the file, is replaced by its new_string. "
@@ -57,15 +56,17 @@ SHORT = {
         "sensible default. This ends your turn."
     ),
 }
-_SENTENCE = re.compile(r"(?<=[.!?])(?<!e\.g\.)(?<!i\.e\.)\s+(?=\S)")
+BACKGROUND = " background is only for a server or a job that takes minutes."
+# Only some chats have these parameters and no text above explains them.
+ADDED = {"image_queries", "lookup", "use_host_gh_config"}
 
 
 def _described(schema: object) -> Iterator[dict]:
-    """Every parameter below ``schema`` that has a description, nested ones included."""
+    """Every parameter below ``schema`` that a short text explains, nested ones included."""
     if not isinstance(schema, dict):
         return
-    for parameter in (schema.get("properties") or {}).values():
-        if isinstance(parameter, dict):
+    for name, parameter in (schema.get("properties") or {}).items():
+        if isinstance(parameter, dict) and name not in ADDED:
             if isinstance(parameter.get("description"), str):
                 yield parameter
             yield from _described(parameter)
@@ -73,19 +74,21 @@ def _described(schema: object) -> Iterator[dict]:
 
 
 def _short(tool: dict) -> dict:
-    """``tool`` in few words. One without a text of its own keeps the first sentence of each part."""
-    tool = copy.deepcopy(tool)
-    function = tool.get("function") or {}
-    parameters = list(_described(function.get("parameters")))
-    text = SHORT.get(str(function.get("name")))
-    if text:
-        function["description"] = text
-        for parameter in parameters:
-            del parameter["description"]
+    """``tool`` in few words. One without a text of its own stays as it is: its rules are in there."""
+    name = (tool.get("function") or {}).get("name")
+    if name not in SHORT:
         return tool
-    for part in [function, *parameters]:
-        if isinstance(part.get("description"), str):
-            part["description"] = _SENTENCE.split(part["description"].strip())[0]
+    tool = copy.deepcopy(tool)
+    function = tool["function"]
+    properties = (function.get("parameters") or {}).get("properties") or {}
+    text = SHORT[name]
+    if "background" in properties:
+        text += BACKGROUND
+    # On Windows the terminal names its shell last, and cmd does not take bash syntax.
+    text += "".join(str(function.get("description") or "").partition(" The shell is ")[1:])
+    function["description"] = text
+    for parameter in list(_described(function.get("parameters"))):
+        del parameter["description"]
     return tool
 
 
@@ -112,7 +115,10 @@ def brief_tools(tools: list[dict], room: float, tokens: float) -> list[dict]:
 def in_few_words(tools: list[dict]) -> bool:
     """Whether the window was too small for some of these tools to be described in full."""
     functions = [tool.get("function") or {} for tool in tools if isinstance(tool, dict)]
-    return any(f.get("description") == SHORT.get(f.get("name"), "") != "" for f in functions)
+    return any(
+        f.get("name") in SHORT and str(f.get("description")).startswith(SHORT[f["name"]])
+        for f in functions
+    )
 
 
 def fit_tool_descriptions(tools: list[dict], window: int) -> list[dict]:
