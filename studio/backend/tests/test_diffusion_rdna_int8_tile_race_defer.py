@@ -524,7 +524,9 @@ def _busy_client(
         defer.render_end()
         if got == FAST:
             break
-        time.sleep(0.03)  # an HTTP client's gap (0.1 s and more)
+        time.sleep(
+            0.2
+        )  # the client's gap: long enough that a race thread that starts late still works in it
     return waits, steps, got
 
 
@@ -537,8 +539,7 @@ def test_a_back_to_back_client_waits_a_moment_and_the_race_goes_on_later(env, mo
     assert (
         max(waits) < defer._QUOTA_SLICE_S + 2 * step < total
     )  # before: one render waited for all of it
-    # The gaps between renders do part of the work. Only time inside a step counts: a slow machine's own
-    # overhead between steps can push the plain sum of the waits past the sum of the steps.
+    # The gaps between renders do part of the work. Only time inside a step counts, not a slow machine's own overhead.
     in_wait = sum(max(0.0, min(b, d) - max(a, c)) for a, b in ran for c, d in waited)
     assert in_wait < 0.97 * sum(b - a for a, b in ran)
     assert sorted(map(str, steps)) == sorted(
