@@ -36,7 +36,6 @@ export function suggestedConfig(draft: { url: string; headers: Record<string, st
 
 const COMMANDS = /^(\$\s*)?(npx|bunx|uvx|uv|npm|pnpm|yarn|bun|deno|docker|podman|node|pipx|python[\d.]*|claude|codex)\s/i;
 
-/** Words to look for in the list, rather than something to connect to. */
 export function isSearch(text: string): boolean {
   const typed = text.trim();
   return typed.length <= 40 && !COMMANDS.test(typed) && !/[\n/\\{}[\]"=:<>|]|^[-$]|\s--?\w|\.\w/.test(typed);
@@ -55,7 +54,6 @@ function hostOf(url: string): string | null {
   }
 }
 
-/** The listed app a pasted server stands in for: signing in there needs no key or command. */
 export function listedApp<T extends { id: string; url: string }>(
   draft: { url: string; local: boolean; package?: string | null },
   catalog: readonly T[],

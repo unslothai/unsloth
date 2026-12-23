@@ -151,7 +151,7 @@ _TAKES_VALUE = {
 
 
 def package(url: str) -> tuple[Optional[str], Optional[str]]:
-    """What a command downloads and runs, and from where, so a lookalike of a known package shows."""
+    """The full name of what a command downloads, so a lookalike shows."""
     try:
         argv = parse_stdio_command(url)
     except ValueError:

@@ -100,7 +100,6 @@ import {
 import { ReadyPanel } from "./ready-panel";
 import { SkillStart } from "./skill-start";
 
-// Characters to leave room for: a page of instructions.
 const DRAFT_LENGTH = 4000;
 
 type EditDraft = { description: string; instructions: string };

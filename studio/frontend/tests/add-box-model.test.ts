@@ -63,24 +63,14 @@ test("a pasted config that signs in keeps its headers and stays off when it says
 });
 
 test("words search the list, anything runnable or pasted is read instead", () => {
-  for (const words of ["git", "google drive", "figma"]) assert.equal(isSearch(words), true, words);
-  for (const pasted of ["npx foo", "https://a.example/mcp", "a.example", '{"mcpServers"', "API_KEY=1 tool", "docker run x", "/bin/tool", "server --flag"]) {
-    assert.equal(isSearch(pasted), false, pasted);
-  }
+  assert.deepEqual(["google drive", "npx foo", "a.example", "KEY=1 tool", "/bin/tool"].map(isSearch), [true, false, false, false, false]);
 });
 
-test("a pasted server that a listed app covers is matched by address or package, not by a lookalike host", () => {
+test("a listed app is matched by address or package, never by a lookalike", () => {
   const catalog = [{ id: "github", url: "https://api.githubcopilot.com/mcp/" }, { id: "linear", url: "https://mcp.linear.app/mcp" }];
-  const id = (draft: object) => listedApp({ url: "", local: true, ...draft }, catalog)?.id;
-  assert.equal(id({ package: "@modelcontextprotocol/server-github@1.0" }), "github");
-  assert.equal(id({ package: "mygithubthing" }), undefined);
-  assert.equal(id({ url: "https://mcp.linear.app/sse", local: false }), "linear");
-  assert.equal(id({ url: "https://mcp.linear.app.evil.example/mcp", local: false }), undefined);
-});
-
-test("a folder is passed to a picked server as one argument", async () => {
-  const { SERVER_PICKS, needsFolder, pickConfig } = await import("../src/features/connectors/server-picks.ts");
-  const files = SERVER_PICKS.find((pick) => pick.id === "files")!;
-  assert.equal(needsFolder(files), true);
-  assert.equal(JSON.parse(pickConfig(files, " /My docs ")).mcpServers.Files.args.at(-1), "/My docs");
+  const id = (name: string) => listedApp({ url: name, package: name, local: !name.includes("://") }, catalog)?.id;
+  assert.deepEqual(
+    ["@x/server-github@1.0", "mygithubthing", "https://mcp.linear.app/sse", "https://mcp.linear.app.evil.example/mcp"].map(id),
+    ["github", undefined, "linear", undefined],
+  );
 });

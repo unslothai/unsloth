@@ -12,7 +12,6 @@ import { ConnectorGallery } from "./connector-gallery";
 import { ConnectorSearch } from "./connector-layout";
 import type { ServerPick } from "./server-picks";
 
-/** A pick opens the server box straight on that server. */
 export type AddMode = "app" | AddBoxMode | { pick: ServerPick };
 
 const TITLE = {

@@ -10,7 +10,6 @@ export interface ServerPick {
   name: string;
   description: string;
   icon?: IconSvgElement;
-  /** A `{folder}` argument is asked for first. */
   spec: { command: string; args: string[] } | { url: string };
   prompts: string[];
 }
@@ -20,7 +19,7 @@ const PRESET_PROMPTS: Record<string, string[]> = {
   context7: ["Show me how to stream a response with the latest FastAPI.", "What changed in the newest React release?"],
 };
 
-// Kept by hand: only servers their makers still maintain.
+// Only servers their makers still maintain.
 export const SERVER_PICKS: readonly ServerPick[] = [
   {
     id: "playwright",

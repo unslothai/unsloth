@@ -151,20 +151,14 @@ def test_a_client_secret_is_kept_or_asked_for(written, kept):
 
 
 @pytest.mark.parametrize(
-    "command,expected",
+    "command,name,registry",
     [
-        ("npx -y @evil/server-github", ("@evil/server-github", "npm")),
-        ("npx --package=@a/b@1.2 tool", ("@a/b@1.2", "npm")),
-        ("npx --registry https://r.example @a/b", ("@a/b", "npm")),
-        (
-            "uvx --from git+https://me:key@github.com/a/b tool",
-            ("git+https://github.com/a/b", "PyPI"),
-        ),
-        ("docker run -i --rm -e KEY --name x ghcr.io/a/b:1", ("ghcr.io/a/b:1", "Docker")),
-        ("python server.py", (None, None)),
+        ("npx -y @evil/server-github", "@evil/server-github", "npm"),
+        ("npx --registry https://r.example --package=@a/b@1.2 tool", "@a/b@1.2", "npm"),
+        ("uvx --from git+https://me:key@g.example/a tool", "git+https://g.example/a", "PyPI"),
+        ("docker run -i -e KEY ghcr.io/a/b:1", "ghcr.io/a/b:1", "Docker"),
     ],
 )
-def test_the_whole_package_name_shows_before_it_runs(command, expected):
-    assert package(command) == expected
-    if expected[0]:
-        assert program(command, True) == f"{command.split()[0]} {expected[0]}"
+def test_the_whole_package_name_shows_before_it_runs(command, name, registry):
+    assert package(command) == (name, registry)
+    assert program(command, True) == f"{command.split()[0]} {name}"

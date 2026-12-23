@@ -63,7 +63,6 @@ export function DraftCard({ draft, only, suggested, pick, app, onAdded, onSignIn
   only: boolean;
   suggested?: boolean;
   pick?: ServerPick | null;
-  /** A listed app that does the same with a sign-in. */
   app?: { name: string; id: string; open: () => void } | null;
   onAdded: (server: McpServerConfig, toolCount: number | null) => void;
   onSignIn: (draft: McpPasteServer) => void;
@@ -258,7 +257,6 @@ export function DraftCard({ draft, only, suggested, pick, app, onAdded, onSignIn
 
 function ServerReady({ server, checked, pick, onTry, onSettings }: {
   server: McpServerConfig;
-  /** Settles once the server has listed its tools. */
   checked: Promise<unknown>;
   pick: ServerPick | null;
   onTry: (prompt: string) => void;
@@ -379,9 +377,7 @@ export type AddBoxStage = "start" | "review" | "ready";
 const REPOSITORY = "https://github.com/owner/repo";
 
 interface ServerLists {
-  /** Built-in apps that open a setup of their own. */
   tiles: readonly GalleryTile[];
-  /** Servers already set up in other apps on this computer. */
   found: ReactNode;
   addedUrls: ReadonlySet<string>;
   apps: Omit<ComponentProps<typeof ConnectorGallery>, "query" | "hasSavedResults">;
@@ -449,7 +445,7 @@ export function AddBox({ mode, pick: firstPick, lists, onAdded, onSignIn, onSkil
 
   const readSkills = (source: SkillImportSource) =>
     read(async () => ({ kind: "skills", source, skills: await previewSkills(source) }));
-  // `asked`: the user pressed something to add it. A paste alone must not connect or save.
+  // Not `asked`: a paste alone must not connect or save.
   const readApps = (config: string, asked = true) =>
     read(async () => {
       const { servers, errors } = await parseMcpPaste(config);

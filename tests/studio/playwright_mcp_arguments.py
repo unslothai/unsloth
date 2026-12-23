@@ -170,8 +170,7 @@ def paste(page, text: str) -> None:
 
 def open_settings_when_ready(page) -> None:
     ready = page.locator("[data-ready]")
-    expect(ready).to_be_visible(timeout = 30_000)
-    ready.get_by_role("button", name = "Settings", exact = True).click()
+    ready.get_by_role("button", name = "Settings", exact = True).click(timeout = 30_000)
 
 
 def assert_arguments(form, expected: list[str]) -> None:

@@ -10,7 +10,6 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
-/** Opens a new chat with the text typed in, and closes Settings. */
 export function useTryInChat() {
   const navigate = useNavigate();
   return (text: string) => {

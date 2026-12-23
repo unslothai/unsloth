@@ -34,7 +34,7 @@ export function freeSkillName(name: string, taken: ReadonlySet<string>): string 
   return `${name}-${next}`;
 }
 
-/** Read as it streams, and forgiving: small models drop fields, bold the labels or add a code fence. */
+// Small models drop fields, bold the labels or add a code fence.
 export function parseSkillDraft(text: string, request: string): DraftedSkill {
   const found = { name: "", description: "", example: "" };
   const lines = text.replace(/^\s*```\w*\n/, "").replace(/\n```\s*$/, "").trim().split("\n");
