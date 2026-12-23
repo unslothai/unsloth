@@ -4171,9 +4171,11 @@ export const nl = {
         description:
           "Gebruik je geladen model in de Claude Desktop-app. Bij verbinden wordt Claude opnieuw gestart.",
         disconnect: "Verbinding verbreken",
+        open: "Openen",
         quitBody:
           "Het moet afsluiten om te wisselen. Alles wat je niet hebt verzonden gaat verloren.",
         quitTitle: "Claude Desktop is geopend",
+        stateChanged: "De verbinding is gewijzigd. Probeer het opnieuw.",
       },
       dryRun: {
         title: "Voorbeeld zonder starten",
@@ -4347,6 +4349,10 @@ export const nl = {
       turnNavigationDescription: "Toont je berichten als een balk aan de linkerrand van lange chats. Wijs een beurt aan voor een voorbeeld, klik om erheen te gaan en zet bladwijzers om beurten terug te vinden.",
       composerPosition: "Positie van het invoerveld",
       composerPositionDescription: "Waar het invoerveld staat bij het starten van een nieuwe chat, van de bovenkant van de pagina tot onderaan.",
+      temporaryByDefault: "Nieuwe chats als tijdelijk starten",
+      temporaryByDefaultDescription: "Nieuwe chats komen pas in je geschiedenis als je ze opslaat.",
+      temporaryByDefaultHint:
+        "Geldt voor Nieuwe chat en bij het openen van Unsloth. Chats in een project of zijbalksectie en chats met een personage worden nog steeds opgeslagen. Zet het voor één chat uit met de knop voor tijdelijke chats bovenaan.",
       projectAttachments: "Bestanden delen binnen een project",
       projectAttachmentsDescription:
         "Nieuwe chatbijlagen beschikbaar maken voor elke chat in het project.",
@@ -4802,6 +4808,10 @@ export const nl = {
       accessFullHint: "Kan de volledige Unsloth API gebruiken, inclusief modellen laden, downloaden en verwijderen",
       accessInferenceHint: "Kan chatten met geladen modellen en ze weergeven, maar kan geen modellen laden, ontladen of downloaden en geen instellingen wijzigen",
       accessInferenceBadge: "Inferentie",
+      accessSwitchAllow: "Wisselen van model toestaan",
+      accessSwitchHint: "Kan ook een ander gedownload model laden als een verzoek het noemt, zolang ‘Model wisselen per verzoek’ aanstaat",
+      accessSwitchStop: "Wisselen van model niet meer toestaan",
+      accessSwitchBadge: "Inferentie + wisselen",
       accessError: "Kan de toegang van deze sleutel niet wijzigen",
       createTokenHint: "Een token met de naam “{name}” aanmaken",
       defaultTokenName: "Nieuw token {n}",

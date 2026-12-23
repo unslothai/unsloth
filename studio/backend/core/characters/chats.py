@@ -201,9 +201,11 @@ def create_character_chat(
     settings: Optional[dict] = None,
     greetings: Optional[dict[str, list[str]]] = None,
     reasoning_levels: Optional[list[str]] = None,
+    temporary: bool = False,
 ) -> dict:
     """Thread, cast, scene and opening turn. Greetings hang under a hidden user turn so alternates are
-    sibling replies and strict chat templates see a user turn first."""
+    sibling replies and strict chat templates see a user turn first. ``temporary`` stores nothing and
+    returns the opening messages, scene and chat settings for the client to keep."""
     requested = list(dict.fromkeys(character_ids))
     if len(requested) > db.MAX_CAST:
         raise db.CharacterLimitReached(f"A chat can have up to {db.MAX_CAST} characters.")
@@ -221,6 +223,22 @@ def create_character_chat(
     messages, greeting_ids, head_id = opening_messages(
         thread_id, characters, speaker_name, greetings, now
     )
+    opened = {"threadId": thread_id, "greetingIds": greeting_ids, "headId": head_id}
+    chat_settings = {
+        **CHARACTER_CHAT_SETTINGS,
+        **assistant_chat_settings(assistant or {}, reasoning_levels),
+    }
+    if temporary:
+        scene = {
+            "threadId": thread_id,
+            "personaId": persona["id"] if persona else None,
+            "settings": settings or {},
+            "cast": [
+                {"characterId": c["id"], "position": i, "muted": False}
+                for i, c in enumerate(characters)
+            ],
+        }
+        return {**opened, "scene": scene, "chatSettings": chat_settings, "messages": messages}
     db.create_character_chat(
         thread = {
             "id": thread_id,
@@ -230,14 +248,11 @@ def create_character_chat(
             "projectId": project_id,
             "createdAt": now,
             "updatedAt": now,
-            "settings": {
-                **CHARACTER_CHAT_SETTINGS,
-                **assistant_chat_settings(assistant or {}, reasoning_levels),
-            },
+            "settings": chat_settings,
         },
         character_ids = [c["id"] for c in characters],
         persona_id = persona["id"] if persona else None,
         settings = settings,
         messages = messages,
     )
-    return {"threadId": thread_id, "greetingIds": greeting_ids, "headId": head_id}
+    return opened

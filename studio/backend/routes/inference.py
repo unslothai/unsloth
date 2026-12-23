@@ -12130,8 +12130,8 @@ _SWITCH_TARGET_SCOPE_KEY = "unsloth.switch_target"
 
 def _loads_anything() -> bool:
     """The request's credential allows any load "Switch model by request" does."""
-    from core.inference.load_policy import LoadPolicy, current_load_policy
-    return current_load_policy() is LoadPolicy.ANY
+    from core.inference.load_policy import may_switch_chat_model
+    return may_switch_chat_model()
 
 
 def _require_load_keeps_chat(fastapi_request, request) -> None:
@@ -13577,10 +13577,7 @@ async def _npu_path_for_display_name(
     scope = getattr(fastapi_request, "scope", None)
     may_load = (
         serves_npu
-        and (
-            policy is LoadPolicy.ANY
-            or (policy is LoadPolicy.BESIDE_ONLY and not _chat_model_resident())
-        )
+        and (_loads_anything() or (policy is LoadPolicy.BESIDE_ONLY and not _chat_model_resident()))
         and not (isinstance(scope, dict) and scope.get(LOADED_MODELS_ONLY_SCOPE_KEY))
         and not account_access.managed_account()
         and not _auto_switch_opted_out(fastapi_request)
@@ -38407,10 +38404,7 @@ def connection_memory_window(provider_type, provider_id, model) -> Optional[int]
         window = cached_catalog_model_context(provider_type, model)
         if window:
             return window
-    from core.chat_memory import MAX_BYTES
-
-    # 16 window tokens per memory byte: room for both full scopes plus their keys.
-    return 16 * 4 * MAX_BYTES
+    return 131072
 
 
 async def produce_openai_chat_completions(

@@ -3919,9 +3919,11 @@ export const en = {
         description:
           "Use your loaded model in the Claude Desktop app. Connecting restarts Claude.",
         disconnect: "Disconnect",
+        open: "Open",
         quitBody:
           "It has to quit to switch. Anything you haven't sent will be lost.",
         quitTitle: "Claude Desktop is open",
+        stateChanged: "The connection changed. Try again.",
       },
       dryRun: {
         title: "Preview without launching",
@@ -4080,6 +4082,10 @@ export const en = {
       turnNavigationDescription: "Show your prompts as a rail at the left edge of long chats. Hover to preview a turn, click to jump to it, and bookmark turns to find them again.",
       composerPosition: "Composer position",
       composerPositionDescription: "Where the composer sits when a new chat starts, from the top of the page down to the bottom.",
+      temporaryByDefault: "Start new chats as temporary",
+      temporaryByDefaultDescription: "Keep new chats out of your history until you save them.",
+      temporaryByDefaultHint:
+        "Applies to New chat and when Unsloth opens. Chats in a project or sidebar section, and chats with a character, are still saved. Turn it off for one chat with the temporary chat button at the top.",
       projectAttachments: "Share files across a project",
       projectAttachmentsDescription:
         "Make new chat attachments available to every chat in the project.",
@@ -4502,6 +4508,10 @@ export const en = {
       accessFullHint: "Can use the whole Unsloth API, including loading, downloading and deleting models",
       accessInferenceHint: "Can chat with and list loaded models, but cannot load, unload or download models or change settings",
       accessInferenceBadge: "Inference",
+      accessSwitchAllow: "Allow model switching",
+      accessSwitchHint: "Can also load another downloaded model when a request names it, while “Switch model by request” is on",
+      accessSwitchStop: "Stop model switching",
+      accessSwitchBadge: "Inference + switching",
       accessError: "Could not change this key's access",
       createTokenHint: 'Create a token named "{name}"',
       defaultTokenName: "New Token {n}",

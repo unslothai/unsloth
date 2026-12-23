@@ -4128,9 +4128,11 @@ export const vi = {
         description:
           "Dùng mô hình đã tải trong ứng dụng Claude Desktop. Kết nối sẽ khởi động lại Claude.",
         disconnect: "Ngắt kết nối",
+        open: "Mở",
         quitBody:
           "Ứng dụng phải thoát để chuyển. Mọi thứ bạn chưa gửi sẽ bị mất.",
         quitTitle: "Claude Desktop đang mở",
+        stateChanged: "Kết nối đã thay đổi. Hãy thử lại.",
       },
       dryRun: {
         title: "Xem trước mà không khởi chạy",
@@ -4305,6 +4307,10 @@ export const vi = {
       turnNavigationDescription: "Hiển thị tin nhắn của bạn thành một thanh ở mép trái các cuộc trò chuyện dài. Di chuột để xem trước, nhấp để chuyển đến lượt đó và đánh dấu để tìm lại.",
       composerPosition: "Vị trí khung soạn thảo",
       composerPositionDescription: "Vị trí của khung soạn thảo khi bắt đầu cuộc trò chuyện mới, từ đầu trang xuống tận cuối trang.",
+      temporaryByDefault: "Bắt đầu cuộc trò chuyện mới ở chế độ tạm thời",
+      temporaryByDefaultDescription: "Cuộc trò chuyện mới không vào lịch sử cho đến khi bạn lưu.",
+      temporaryByDefaultHint:
+        "Áp dụng cho Cuộc trò chuyện mới và khi mở Unsloth. Cuộc trò chuyện trong dự án hoặc mục ở thanh bên, và cuộc trò chuyện với nhân vật, vẫn được lưu. Tắt cho một cuộc trò chuyện bằng nút trò chuyện tạm thời ở trên cùng.",
       projectAttachments: "Chia sẻ tệp trong cả dự án",
       projectAttachmentsDescription:
         "Cho phép mọi cuộc trò chuyện trong dự án dùng các tệp đính kèm mới.",
@@ -4757,6 +4763,10 @@ export const vi = {
       accessFullHint: "Có thể dùng toàn bộ API của Unsloth, bao gồm tải, tải xuống và xóa mô hình",
       accessInferenceHint: "Có thể trò chuyện với các mô hình đã tải và liệt kê chúng, nhưng không thể tải, gỡ tải hoặc tải xuống mô hình hay thay đổi cài đặt",
       accessInferenceBadge: "Suy luận",
+      accessSwitchAllow: "Cho phép chuyển mô hình",
+      accessSwitchHint: "Cũng có thể tải một mô hình khác đã tải xuống khi yêu cầu nêu tên nó, miễn là “Chuyển mô hình theo yêu cầu” đang bật",
+      accessSwitchStop: "Ngừng chuyển mô hình",
+      accessSwitchBadge: "Suy luận + chuyển",
       accessError: "Không thể thay đổi quyền truy cập của khóa này",
       createTokenHint: "Tạo token có tên “{name}”",
       defaultTokenName: "Token mới {n}",

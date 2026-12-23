@@ -3944,9 +3944,11 @@ export const fr = {
         description:
           "Utilisez votre modèle chargé dans l'application Claude Desktop. La connexion redémarre Claude.",
         disconnect: "Déconnecter",
+        open: "Ouvrir",
         quitBody:
           "Il doit se fermer pour basculer. Tout ce que vous n'avez pas envoyé sera perdu.",
         quitTitle: "Claude Desktop est ouvert",
+        stateChanged: "La connexion a changé. Réessayez.",
       },
       dryRun: {
         title: "Prévisualiser sans lancer",
@@ -4105,6 +4107,10 @@ export const fr = {
       turnNavigationDescription: "Affiche vos messages sous forme de barre sur le bord gauche des longues discussions. Survolez un tour pour l’aperçu, cliquez pour y aller et ajoutez-le aux favoris pour le retrouver.",
       composerPosition: "Position de la zone de saisie",
       composerPositionDescription: "Emplacement de la zone de saisie au début d'une nouvelle discussion, du haut de la page jusqu'en bas.",
+      temporaryByDefault: "Démarrer les nouveaux chats en mode temporaire",
+      temporaryByDefaultDescription: "Les nouveaux chats restent hors de l’historique tant que vous ne les enregistrez pas.",
+      temporaryByDefaultHint:
+        "S’applique à Nouveau chat et à l’ouverture d’Unsloth. Les chats d’un projet ou d’une section de la barre latérale, et les chats avec un personnage, sont toujours enregistrés. Désactivez-le pour un seul chat avec le bouton de chat temporaire en haut.",
       projectAttachments: "Partager les fichiers dans tout le projet",
       projectAttachmentsDescription:
         "Rend les nouvelles pièces jointes accessibles à toutes les discussions du projet.",
@@ -4622,6 +4628,10 @@ export const fr = {
       accessFullHint: "Peut utiliser toute l'API Unsloth, y compris charger, télécharger et supprimer des modèles",
       accessInferenceHint: "Peut discuter avec les modèles chargés et les lister, mais ne peut pas charger, décharger ou télécharger de modèles ni modifier les paramètres",
       accessInferenceBadge: "Inférence",
+      accessSwitchAllow: "Autoriser le changement de modèle",
+      accessSwitchHint: "Peut aussi charger un autre modèle téléchargé lorsqu’une requête le nomme, tant que « Changer de modèle par requête » est activé",
+      accessSwitchStop: "Ne plus autoriser le changement de modèle",
+      accessSwitchBadge: "Inférence + changement",
       accessError: "Impossible de modifier l'accès de cette clé",
       createTokenHint: "Créer un jeton nommé « {name} »",
       defaultTokenName: "Nouveau jeton {n}",
