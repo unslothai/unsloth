@@ -143,6 +143,64 @@ def test_damaged_message_pages_cost_only_their_own_rows(chats, where):
     assert studio_db.get_chat_message("t0", "new")
 
 
+def _readable(conn, key, keys):
+    """The rows a point read still reaches, which a repair must keep."""
+    found = set()
+    for value in keys:
+        try:
+            found.update(conn.execute(f"SELECT k FROM t NOT INDEXED WHERE {key}=?", (value,)))
+        except sqlite3.DatabaseError:
+            pass
+    return found
+
+
+@pytest.mark.parametrize("dead", [[-2], [0], [1, 3], [2, 4, -2]])
+@pytest.mark.parametrize("keyed", [False, True])
+def test_every_row_that_can_still_be_read_survives(tmp_path, keyed, dead):
+    path = tmp_path / "studio.db"
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA page_size=512")
+    conn.execute(
+        "CREATE TABLE t (k INTEGER NOT NULL, v TEXT"
+        + (", PRIMARY KEY(k)) WITHOUT ROWID" if keyed else ")")
+    )
+    conn.executemany("INSERT INTO t VALUES (?, ?)", [(i, "x" * 40) for i in range(1, 92)])
+    conn.commit()
+    conn.close()
+    pages, size = _leaves(path, "t")
+    # Keyed tables are read from both ends, which covers one damaged stretch.
+    _zero(path, [pages[i] for i in (dead[:1] if keyed else dead)], size)
+    conn = sqlite3.connect(path)
+    readable = _readable(conn, "k" if keyed else "rowid", range(1, 92))
+    conn.close()
+
+    assert db_repair.repair_if_damaged(path)
+
+    conn = sqlite3.connect(path)
+    assert 0 < len(readable) < 91
+    assert readable <= set(
+        conn.execute("SELECT k FROM t WHERE k BETWEEN 1 AND 91 AND length(v)=40")
+    )
+    conn.close()
+
+
+def test_chats_survive_the_loss_of_their_project(chats):
+    conn = sqlite3.connect(chats)
+    conn.execute(
+        "INSERT INTO chat_projects (id, name, created_at, updated_at) VALUES ('p', 'P', 1, 1)"
+    )
+    conn.execute("UPDATE chat_threads SET project_id='p'")
+    conn.commit()
+    conn.close()
+    pages, size = _leaves(chats, "chat_projects")
+    _zero(chats, pages, size)
+
+    assert db_repair.repair_if_damaged(chats)
+
+    assert _counts() == [TURNS] * THREADS
+    assert {thread["title"] for thread in studio_db.list_chat_threads()} >= {"Chat 0", "Chat 1"}
+
+
 def test_messages_survive_the_loss_of_their_chat_row(chats):
     pages, size = _leaves(chats, "chat_threads")
     _zero(chats, pages, size)

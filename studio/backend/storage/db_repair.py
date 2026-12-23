@@ -24,6 +24,7 @@ DAMAGED_DETAIL = (
 _VERIFIED_SUFFIX = ".verified"
 _DAMAGED_SUFFIX = ".damaged-"
 _BATCH_ROWS = 200
+_PROBED_ROWIDS = 4096
 _MAX_ROWID = 2**63 - 1
 # integrity_check also lists rows that break a NOT NULL, CHECK or type rule; that is not damage.
 _ROW_RULE_FINDING = re.compile(r" value in |^CHECK constraint failed")
@@ -206,14 +207,14 @@ def _copy_table(damaged: sqlite3.Connection, fresh: sqlite3.Connection, table: s
 
 
 def _readable_rowid_rows(conn: sqlite3.Connection, table: str, names: str) -> Iterator[tuple]:
-    start: Optional[int] = 0
+    select = f"SELECT rowid, {names} FROM {table} NOT INDEXED WHERE rowid"
+    start = _next_readable_rowid(conn, table, 0)
     while start is not None:
         last = start
         try:
-            for row in conn.execute(
-                f"SELECT rowid, {names} FROM {table} NOT INDEXED WHERE rowid >= ? ORDER BY rowid",
-                (start,),
-            ):
+            # On its own: sqlite3 reads one row ahead, so a scan loses the row before a dead page.
+            yield from conn.execute(f"{select} = ?", (start,)).fetchall()
+            for row in conn.execute(f"{select} > ? ORDER BY rowid", (start,)):
                 last = row[0]
                 yield row
             return
@@ -223,6 +224,8 @@ def _readable_rowid_rows(conn: sqlite3.Connection, table: str, names: str) -> It
 
 
 def _next_readable_rowid(conn: sqlite3.Connection, table: str, start: int) -> Optional[int]:
+    past_the_end = _MAX_ROWID + 1
+
     def seek(at: int) -> Optional[int]:
         try:
             row = conn.execute(
@@ -231,16 +234,19 @@ def _next_readable_rowid(conn: sqlite3.Connection, table: str, start: int) -> Op
             ).fetchone()
         except sqlite3.DatabaseError:
             return None
-        return row[0] if row else None
+        return row[0] if row else past_the_end
 
-    found = seek(start)
-    dead, step = start, 1
-    while found is None and start + step <= _MAX_ROWID:
-        dead, found = start + step // 2, seek(start + step)
+    # One by one across a dead leaf, so the readable leaf after it is never jumped over.
+    dead = start
+    while (found := seek(dead)) is None and dead < min(start + _PROBED_ROWIDS, _MAX_ROWID):
+        dead += 1
+    reach, step = dead, _PROBED_ROWIDS
+    while found is None:
+        if reach == _MAX_ROWID:
+            return None
+        dead, reach = reach, min(reach + step, _MAX_ROWID)
+        found = seek(reach)
         step *= 2
-    if found is None:
-        return None
-    reach = found
     while reach - dead > 1:
         middle = (dead + reach) // 2
         nearer = seek(middle)
@@ -248,7 +254,7 @@ def _next_readable_rowid(conn: sqlite3.Connection, table: str, start: int) -> Op
             dead = middle
         else:
             found, reach = min(found, nearer), middle
-    return found
+    return None if found == past_the_end else found
 
 
 def _readable_keyed_rows(
@@ -257,11 +263,19 @@ def _readable_keyed_rows(
     """WITHOUT ROWID tables: from both ends, so one damaged stretch costs only itself."""
     for direction in ("ASC", "DESC"):
         order = ", ".join(f"{column} {direction}" for column in key)
+        select = f"SELECT {names} FROM {table} ORDER BY {order}"
+        count = 0
         try:
-            yield from conn.execute(f"SELECT {names} FROM {table} ORDER BY {order}")
+            for row in conn.execute(select):
+                count += 1
+                yield row
             return
         except sqlite3.DatabaseError as exc:
             logger.warning("Skipping unreadable rows of %s: %s", table, exc)
+        try:
+            yield from conn.execute(f"{select} LIMIT 1 OFFSET {count}").fetchall()
+        except sqlite3.DatabaseError:
+            pass
 
 
 def _restore_references(fresh: sqlite3.Connection, tables: list[str]) -> None:
@@ -275,8 +289,10 @@ def _restore_references(fresh: sqlite3.Connection, tables: list[str]) -> None:
     while changed:
         changed = False
         for table in tables:
+            info = fresh.execute(f"PRAGMA table_info({_quoted(table)})").fetchall()
+            required = {row[1] for row in info if row[3] or row[5]}
             for link in fresh.execute(f"PRAGMA foreign_key_list({_quoted(table)})").fetchall():
-                parent, column, target, on_delete = link[2], link[3], link[4], link[6]
+                parent, column, target = link[2:5]
                 if parent not in tables:
                     continue
                 target = target or next(
@@ -284,10 +300,11 @@ def _restore_references(fresh: sqlite3.Connection, tables: list[str]) -> None:
                     for row in fresh.execute(f"PRAGMA table_info({_quoted(parent)})")
                     if row[5]
                 )
+                # An optional link is cleared, so a chat outlives its lost project.
                 action = (
-                    f"UPDATE {_quoted(table)} SET {_quoted(column)} = NULL"
-                    if on_delete == "SET NULL"
-                    else f"DELETE FROM {_quoted(table)}"
+                    f"DELETE FROM {_quoted(table)}"
+                    if column in required
+                    else f"UPDATE {_quoted(table)} SET {_quoted(column)} = NULL"
                 )
                 changed |= (
                     fresh.execute(
