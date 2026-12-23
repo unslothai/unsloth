@@ -16533,7 +16533,7 @@ class DiffusionBackend:
                         self._publish_state_locked(state)
                         state_committed = True
                         commit_load_budget_fraction("image")
-                    if gguf_int8.first_start(pipe, target):
+                    if gguf_int8.first_start(pipe, target) or gguf_int8.wants_load(pipe):
                         self._check_gguf_int8_on_idle(state, target)
                     try:
                         from .diffusion_multigpu import build_token_split_replica_at_load
@@ -17090,9 +17090,6 @@ class DiffusionBackend:
             )
             if gguf_int8.steps_only(fam) or not gguf_int8.takes(fam, scheme, target, gguf_filename):
                 return None
-            # a new install compiles for the INT8 path: its first load takes the stored file and checks later
-            if not gguf_int8.checked(target):
-                return None
             # a card whose INT8 was measured slower than bf16 (B200)
             if auto_bf16_when_resident_cap_reason(fam.name, _auto_bf16_capability(target)):
                 return None
@@ -17111,7 +17108,8 @@ class DiffusionBackend:
                     "both stay on the card"
                 )
                 return None
-            return plan
+            # nobody waits for its compile: until that was done on idle time, the load multiplies in INT8 as it goes
+            return plan if gguf_int8.load_is_prepared(fam, target) else None
         except Exception as exc:  # noqa: BLE001 - a faster route only: the GGUF loads as before
             logger.info("diffusion.transformer_quant: INT8 route for the GGUF skipped (%s)", exc)
             return None
@@ -20206,6 +20204,7 @@ class DiffusionBackend:
             self._generate_lock,
             renders = lambda: getattr(current(), "generation_count", 0),
             engaged = engaged,
+            family = state.family,
             logger = logger,
         )
 

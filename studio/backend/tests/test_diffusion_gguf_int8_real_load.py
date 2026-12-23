@@ -7,6 +7,7 @@ with its packed weights turned into INT8 at every multiply, where a LoRA needs n
 import contextlib
 import dataclasses
 import json
+import time
 
 import pytest
 
@@ -26,6 +27,7 @@ from core.inference import diffusion_gguf_compile as gc
 from core.inference import diffusion_gguf_rotq_triton as rotq
 from core.inference import diffusion_gguf_w8a8 as w8
 import core.inference.diffusion_gguf_int8 as gi8
+import core.inference.diffusion_gguf_int8_prepare as prepare
 import core.inference.diffusion_transformer_quant as tq
 import core.inference.video  # noqa: F401 - copies names from tq, so before a test patches them
 from core.inference.diffusion_convrot import is_rotated_linear
@@ -166,6 +168,7 @@ def _stand_in_for_the_card(monkeypatch, tmp_path):
 
     monkeypatch.setattr(gi8, "_CHECKED", {0})  # not the first load of an install
     monkeypatch.setattr(gi8, "LOAD_FAMILIES", {"z-image"})
+    monkeypatch.setattr(prepare, "ready", lambda *a: True)
     monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
     monkeypatch.setattr(gi8, "takes", lambda fam, s, target, name: real_takes(fam, s, _Card, name))
     monkeypatch.setattr(
@@ -302,6 +305,111 @@ def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_pa
         assert calls == 0 and np.array_equal(off, stored)
     finally:
         gc.uninstall_all()
+
+
+def test_no_load_waits_for_the_compile_of_the_converted_model(tmp_path, monkeypatch):
+    """Until a child compiled it on idle time a load multiplies in INT8 as it goes; a request ends the child."""
+    from core.inference import diffusion_cuda_graph
+    from core.inference import diffusion_vae_prebuild as children
+
+    base, picks = tmp_path / "base", tmp_path / "picks"
+    picks.mkdir()
+    model = _transformer()
+    _write_base(base, model)
+    _write_gguf(picks / "tiny-Q4_0.gguf", model)
+    _stand_in_for_the_card(monkeypatch, tmp_path)
+    _stand_in_for_the_kernels(monkeypatch)
+    stored, jobs, killed = [False], [], []
+    monkeypatch.setattr(gi8, "IDLE_CHECK_S", 0.5)
+    monkeypatch.setattr(prepare, "ready", lambda *a: stored[0])
+    monkeypatch.setattr(prepare, "_room", lambda index: True)
+    monkeypatch.setattr(
+        diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(True)
+    )
+
+    def spawn(job, logger, target, timeout, on_exit):
+        json.dumps(job)  # it goes to another process
+        jobs.append((job, on_exit))
+        if len(jobs) == 2:
+            stored[0] = True
+            on_exit(0)
+        return True
+
+    def kill(owner):
+        killed.append(owner)
+        jobs[-1][1](-9)
+
+    monkeypatch.setattr(children, "_spawn", spawn)
+    monkeypatch.setattr(
+        children, "cancel_all", lambda owner = None: owner == "gguf_int8" and kill(owner)
+    )
+    backend = d.DiffusionBackend()
+    load = dict(
+        gguf_filename = "tiny-Q4_0.gguf",
+        base_repo = str(base),
+        family_override = "z-image",
+        hf_token = "hf_secret",
+    )
+    render = dict(prompt = "a cat", width = 256, height = 256, steps = 2, seed = 0)
+    try:
+        backend.load_pipeline(str(picks), **load)
+        assert _packed(backend)[1] == 0 and w8.SPEED_OPTIM in backend.status()["speed_optims"]
+        before = w8.call_count()
+        backend.generate(**render)
+        assert w8.call_count() > before and not jobs  # INT8 from the first picture on
+        for _ in range(100):
+            if jobs:
+                break
+            time.sleep(0.1)
+        assert jobs[0][0]["args"] == (str(picks),) and "hf_token" not in jobs[0][0]["kwargs"]
+        backend.generate(**render)  # clicked while the child compiles
+        assert killed == ["gguf_int8"] and not stored[0]
+        _wait_for_the_check()
+        assert len(jobs) == 2 and killed == ["gguf_int8"]
+        backend.load_pipeline(str(picks), **load)
+        assert _packed(backend)[0] == 0 and backend.status()["gguf_int8"] is True
+    finally:
+        gc.uninstall_all()
+
+
+def test_the_stored_compile_counts_only_on_the_same_install(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_compile_cache as compile_cache
+
+    env, table = {"torch": "2.14"}, {}
+    fam, ctx = SimpleNamespace(name = "flux.3-klein"), SimpleNamespace(key = "abc", env_fp = dict(env))
+    store = SimpleNamespace(
+        get = lambda card, key: table.get((card, key)),
+        put = lambda card, key, value: table.__setitem__((card, key), value),
+    )
+    monkeypatch.setattr(prepare, "_store", lambda: store)
+    monkeypatch.setattr(w8, "_card_index", lambda *a: 0)
+    monkeypatch.setattr(compile_cache, "cache_root", lambda: tmp_path)
+    monkeypatch.setattr(compile_cache, "environment_fingerprint", lambda: dict(env))
+    assert not prepare.ready(fam, None)
+    prepare.note("flux.3-klein", 0, ctx)
+    assert not prepare.ready(fam, None)  # the bundle is not there
+    (tmp_path / "abc").mkdir()
+    (tmp_path / "abc" / "manifest.json").write_text("{}")
+    assert prepare.ready(fam, None)
+    env["torch"] = "2.15"
+    assert not prepare.ready(fam, None)
+
+
+def test_the_child_keeps_two_blocks_of_each_kind():
+    model = diffusers.ZImageTransformer2DModel(
+        dim = 64,
+        n_layers = 5,
+        n_refiner_layers = 2,
+        n_heads = 2,
+        n_kv_heads = 2,
+        cap_feat_dim = 8,
+        axes_dims = [8, 12, 12],
+        axes_lens = [8, 8, 8],
+    )
+    assert prepare.shorten(model) == 3
+    assert [len(m) for m in (model.layers, model.context_refiner, model.noise_refiner)] == [2, 2, 2]
 
 
 def test_only_a_measured_family_is_converted_at_load(monkeypatch):

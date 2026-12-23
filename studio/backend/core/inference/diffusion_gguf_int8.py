@@ -110,6 +110,22 @@ FIRST_START_REASON = (
 def allow_steps(pipe: Any) -> None:
     """This load may turn its packed weights into INT8 at every multiply (``multiply_in_int8``)."""
     pipe.__dict__[STEPS_ATTR] = True
+    if _WANTS_LOAD.get():
+        pipe.__dict__[WANTED_ATTR] = _LOAD_CALL.get()
+
+
+# This load would be converted once, if that were compiled already (``diffusion_gguf_int8_prepare``).
+WANTED_ATTR = "_unsloth_gguf_int8_wanted_call"
+_WANTS_LOAD: contextvars.ContextVar = contextvars.ContextVar("_gguf_int8_wants", default = False)
+
+
+def load_is_prepared(family: Any, target: Any) -> bool:
+    """Whether a load may convert now: kernels checked, compile stored. If not, this load asks for it on idle time."""
+    from .diffusion_gguf_int8_prepare import ready
+
+    fine = checked(target) and ready(family, target)
+    _WANTS_LOAD.set(not fine)
+    return fine
 
 
 _CHECKED: set = set()  # card indexes whose per-multiply kernels were checked in this process
@@ -184,6 +200,10 @@ def speed_optim() -> str:
     return SPEED_OPTIM
 
 
+def wants_load(pipe: Any) -> bool:
+    return getattr(pipe, "__dict__", {}).get(WANTED_ATTR) is not None
+
+
 def first_start(pipe: Any, target: Any) -> bool:
     """This load would use an INT8 path, but the install has not checked the kernels on this card yet."""
     return bool(getattr(pipe, "__dict__", {}).get(STEPS_ATTR)) and not checked(target)
@@ -199,12 +219,13 @@ def check_on_idle(
     *,
     renders: Callable[[], int],
     engaged: Callable[[], None],
+    family: Any = None,
     logger: Any = None,
 ) -> Any:
     """Checks the per-multiply kernels once Studio had nothing to do for ``IDLE_CHECK_S`` after the first picture. They
     compile without the render ``lock``; the short checks hold it, end between two kernels when a request comes, and go
-    on at the next idle time. A pipe that waits for them multiplies in INT8 from then on (``engaged``). Returns the thread.
-    """
+    on at the next idle time. A pipe that waits for them multiplies in INT8 from then on (``engaged``). Then a load that
+    could be converted once has that compiled ahead. Returns the thread."""
     from .diffusion_vae_fold_race import _last_request, _lower_thread_priority, studio_busy
 
     held = weakref.ref(pipe)
@@ -223,13 +244,13 @@ def check_on_idle(
 
     def run() -> None:
         _lower_thread_priority()
-        spent = [0.0]
+        spent, done = [0.0], False
         try:
             while idle():
                 start = time.perf_counter()
-                done = _check(held, target, lock, stopped, engaged, spent, logger)
+                done = done or _check(held, target, lock, stopped, engaged, spent, logger)
                 spent[0] += time.perf_counter() - start
-                if done:
+                if done and _prepare_load(held, family, target, stopped, logger):
                     return
         except Exception as exc:  # noqa: BLE001 - a faster multiply only: the next load checks
             if logger is not None:
@@ -238,6 +259,14 @@ def check_on_idle(
     thread = threading.Thread(target = run, name = "unsloth-gguf-int8-check", daemon = True)
     thread.start()
     return thread
+
+
+def _prepare_load(
+    held: Any, family: Any, target: Any, stopped: Callable[[], bool], logger: Any
+) -> bool:
+    from . import diffusion_gguf_int8_prepare as prepare
+    call = getattr(held(), "__dict__", {}).get(WANTED_ATTR)
+    return call is None or prepare.build(call, family, target, stopped, logger)
 
 
 def _check(
@@ -258,6 +287,8 @@ def _check(
 
     start, index, longest = time.perf_counter(), w8a8._card_index(target), [0.0]
     marks = getattr(held(), "__dict__", {}).get(_HELD_ATTR) or []
+    if not marks and checked(target):
+        return True
     linears = [module for module, _mark in marks]
 
     def locked(step: Callable[[], Any]) -> Any:
@@ -331,6 +362,7 @@ def remember_load_call(method: Callable[..., Any]) -> Callable[..., Any]:
     def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
         call = (args, {k: v for k, v in kwargs.items() if k not in _NOT_REPLAYED})
         token = _LOAD_CALL.set(call)
+        _WANTS_LOAD.set(False)
         try:
             return method(self, *args, **kwargs)
         finally:
