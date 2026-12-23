@@ -1214,7 +1214,7 @@ def _parse_overflow_counts(err_text: str):
 
 
 def _overflow_message_tokens(message: dict) -> int:
-    """A clip counts by its token price: its base64 would dwarf the text and evict the whole history."""
+    """Clips count by their token price: their base64 would evict the whole history."""
     content = message.get("content")
     if not isinstance(content, list):
         return _estimate_message_tokens(message)
@@ -32823,8 +32823,7 @@ async def _shrink_video_parts(messages: list[dict], llama_backend) -> None:
 
 
 async def _prepare_passthrough_video(payload, llama_backend) -> None:
-    """Shrinks every clip in the payload, since the passthrough body may be rebuilt from it. The
-    legacy field becomes a part of the newest user message, as on the plain chat path."""
+    """Shrinks every clip in the payload, since the passthrough body may be rebuilt from it."""
     if payload.video_base64:
         part = VideoContentPart(type = "video_url", video_url = VideoUrl(url = payload.video_base64))
         for msg in reversed(payload.messages):
@@ -56807,7 +56806,6 @@ async def _build_openai_passthrough_body_async(
             backend_ctx = backend_ctx,
             llama_backend = llama_backend,
         )
-        # Unpriced, a clip is charged by its base64 length and shrinks the thinking budget.
         await _price_video_parts(
             body["messages"],
             llama_backend,

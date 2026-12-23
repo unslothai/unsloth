@@ -537,7 +537,6 @@ class _ToolGguf(_VideoGguf):
 
 
 def _capture_upstream(monkeypatch):
-    """The bodies the tool path sends to llama-server."""
     sent = []
 
     async def _post(_self, body, **_kwargs):
@@ -557,7 +556,7 @@ _GUIDED = {"response_format": {"type": "json_object"}}
 @pytest.mark.parametrize("extra", [{"tools": [_CLIENT_TOOL]}, _GUIDED])
 @pytest.mark.parametrize("body", [_part_body(_DATA_URI), _field_body()])
 def test_a_clip_reaches_llama_server_beside_client_tools(monkeypatch, body, extra):
-    """#24921: agents watch a video and call their own tools in one conversation."""
+    """Regression for #24921."""
     sent = _capture_upstream(monkeypatch)
     with _client(monkeypatch, _ToolGguf()) as client:
         response = client.post("/v1/chat/completions", json = {**body, **extra})

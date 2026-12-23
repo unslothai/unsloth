@@ -202,7 +202,6 @@ def test_both_video_checks_share_one_rule():
     """Pre-switch and post-load size checks must agree, or a load is wasted on a refused clip."""
     source = _inference_source()
     assert source.count("= _request_video_rejection(payload)") == 3
-    # The plain and tool paths of a GGUF chat share the fourth.
     assert source.count("return _request_video_rejection(payload)") == 1
     assert source.count("= _gguf_video_refusal(payload, llama_backend)") == 2
 
