@@ -450,11 +450,10 @@ def _stop_studio_with_claude_open(client, monkeypatch):
     return calls, spawned
 
 
-@pytest.mark.parametrize("port", [8888, None])
-def test_an_open_claude_keeps_its_key_across_a_studio_restart(client, monkeypatch, port):
+def test_an_open_claude_keeps_its_key_across_a_studio_restart(client, monkeypatch):
     calls, spawned = _stop_studio_with_claude_open(client, monkeypatch)
 
-    route.recover(port)
+    route.recover(8888)
 
     assert calls["revoked"] == [] and desktop.connected()
     assert desktop.profile_key() == "sk-unsloth-new"
@@ -476,12 +475,12 @@ def test_claude_closed_while_studio_is_down_goes_back_and_its_key_is_revoked(cli
     assert calls["revoked"] == [9] and not desktop.state()
 
 
-@pytest.mark.parametrize("change", ["port", "key"])
+@pytest.mark.parametrize("change", ["port", "unknown port", "key"])
 def test_a_restart_that_cannot_serve_claude_cleans_up(client, monkeypatch, change):
     calls, spawned = _stop_studio_with_claude_open(client, monkeypatch)
     calls["valid"] = change != "key"
 
-    route.recover(8890 if change == "port" else 8888)
+    route.recover({"port": 8890, "unknown port": None}.get(change, 8888))
 
     assert calls["revoked"] == [9]
     assert "--keep-key" not in spawned[-1]

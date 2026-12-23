@@ -146,7 +146,8 @@ def _still_serves(record: dict, port: Optional[int]) -> bool:
     key = desktop.profile_key(record)
     return bool(
         key
-        and port in (None, urlsplit(record.get("base", "")).port)
+        and port
+        and port == urlsplit(record.get("base", "")).port
         and storage.validate_api_key_account(key, touch = False)
     )
 
