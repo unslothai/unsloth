@@ -684,7 +684,7 @@ export function settingsSearchRows(
     if (key === "settings.tabs.connectors") {
       rows.push(toRow(t(key), [
         t("settings.connectors.custom"), t("settings.connectors.signIn"), t("settings.connectors.token"),
-        "MCP Model Context Protocol OAuth Google Workspace Gmail Drive Calendar Sheets Docs Slides",
+        "Skills agent skill SKILL.md import plugins connectors MCP server Model Context Protocol OAuth Google Workspace Gmail Drive Calendar Sheets Docs Slides",
         "Slack Notion HubSpot Zapier GitHub Atlassian Hugging Face Stripe Supabase",
       ].join(" ")));
       continue;

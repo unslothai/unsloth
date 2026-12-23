@@ -474,7 +474,7 @@ export async function generateCustomTtsAudio(
   const providersState = useExternalProvidersStore.getState();
   if (!providersState.connectionsEnabled) {
     throw new Error(
-      "Connections are disabled. Turn on Enable connections in Settings → Connections to use a custom TTS endpoint.",
+      "Model providers are turned off. Turn on Enable model providers in Settings → Model providers to use a custom TTS endpoint.",
     );
   }
   const settings = useVoiceSettingsStore.getState();
@@ -490,8 +490,8 @@ export async function generateCustomTtsAudio(
   if (!ttsProviderId || !model) {
     throw new Error(
       override?.providerId
-        ? "This character's connection has no speech model. Pick one in the character's Voice section."
-        : "Custom TTS is not configured. Pick a connection and model in Settings → Voice.",
+        ? "This character's provider has no speech model. Pick one in the character's Voice section."
+        : "Custom TTS is not configured. Pick a provider and model in Settings → Voice.",
     );
   }
   // A failed key migration leaves a legacy key; send it like chat and STT, or this is unauthenticated.
@@ -502,8 +502,8 @@ export async function generateCustomTtsAudio(
     if (!ownConnection) useVoiceSettingsStore.getState().setTtsProviderId("");
     throw new Error(
       ownConnection
-        ? "This character's connection no longer exists. Pick another in the character's Voice section."
-        : "The custom TTS connection no longer exists. Pick another connection in Settings → Voice.",
+        ? "This character's provider no longer exists. Pick another in the character's Voice section."
+        : "The custom TTS provider no longer exists. Pick another provider in Settings → Voice.",
     );
   }
   const legacyApiKey = provider.hasApiKey
@@ -519,7 +519,7 @@ export async function generateCustomTtsAudio(
     const currentProvidersState = useExternalProvidersStore.getState();
     if (!currentProvidersState.connectionsEnabled) {
       throw new Error(
-        "Connections are disabled. Turn on Enable connections in Settings → Connections to use a custom TTS endpoint.",
+        "Model providers are turned off. Turn on Enable model providers in Settings → Model providers to use a custom TTS endpoint.",
       );
     }
     const currentProvider = currentProvidersState.providers.find(
@@ -528,7 +528,7 @@ export async function generateCustomTtsAudio(
     if (!currentProvider) {
       if (!ownConnection) useVoiceSettingsStore.getState().setTtsProviderId("");
       throw new Error(
-        "The custom TTS connection no longer exists. Pick another connection in Settings → Voice.",
+        "The custom TTS provider no longer exists. Pick another provider in Settings → Voice.",
       );
     }
     if (
@@ -539,7 +539,7 @@ export async function generateCustomTtsAudio(
       currentProvider.updatedAt !== provider.updatedAt
     ) {
       throw new Error(
-        "The custom TTS connection changed while the request was starting. Try again.",
+        "The custom TTS provider changed while the request was starting. Try again.",
       );
     }
   };

@@ -2866,7 +2866,7 @@ def change_connection_model_access(
     require_ui_session(via_api_key)
     # A removed or disabled model must still be revocable.
     if payload.enabled and payload.model not in available_models():
-        raise HTTPException(status_code = 409, detail = "Model unavailable. Refresh Connections.")
+        raise HTTPException(status_code = 409, detail = "Model unavailable. Refresh Model providers.")
     try:
         updated = storage.set_connection_model_access(
             *credential, payload.key_id, payload.model, payload.enabled

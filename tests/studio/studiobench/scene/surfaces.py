@@ -205,7 +205,7 @@ _SURFACES: list[Surface] = [
     ),
     _settings_tab("chat", "Settings: Chat"),
     _settings_tab("voice", "Settings: Voice"),
-    _settings_tab("connections", "Settings: Connections"),
+    _settings_tab("connections", "Settings: Model providers"),
     _settings_tab("data", "Settings: Data"),
     _settings_tab("api-keys", "Settings: API keys"),
     dataclasses.replace(_settings_tab("agents", "Settings: Agents"), volatile = UNEXPLAINED_DRIFT),

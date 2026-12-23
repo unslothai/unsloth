@@ -278,7 +278,7 @@ function CodexUsage({ providerId }: { providerId: string }) {
       </div>
       {!windows?.length ? (
         <p role="status" className="text-xs text-muted-foreground">
-          {windows ? "Usage unavailable for this connection." : "Loading usage…"}
+          {windows ? "Usage unavailable for this provider." : "Loading usage…"}
         </p>
       ) : windows.map(({ seconds, used_percent, reset_at }, index) => {
         const label = windowLabel(seconds, index);
