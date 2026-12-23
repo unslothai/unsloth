@@ -28,9 +28,24 @@ _NO_HARDLINK_ERRNOS = frozenset(
         errno.EOPNOTSUPP,
         errno.ENOSYS,
         errno.EMLINK,
+        errno.EINVAL,
         getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
     }
 )
+# Windows maps ERROR_INVALID_FUNCTION (1), ERROR_NOT_SUPPORTED (50), and
+# ERROR_TOO_MANY_LINKS (1142) / ERROR_PRIVILEGE_NOT_HELD (1314) via winerror.
+_NO_HARDLINK_WINERRORS = frozenset({1, 50, 1142})
+_NO_SYMLINK_ERRNOS = frozenset(
+    {
+        errno.EPERM,
+        errno.EACCES,
+        errno.EOPNOTSUPP,
+        errno.ENOSYS,
+        errno.EINVAL,
+        getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+    }
+)
+_NO_SYMLINK_WINERRORS = frozenset({1, 50, 1314})
 
 
 def copy_checked(src: Path, dst: Path) -> None:
@@ -107,7 +122,10 @@ def _publish_file_no_replace(src_file: Path, dst_file: Path) -> None:
     except OSError as exc:
         if exc.errno == errno.EXDEV:
             raise
-        if exc.errno in _NO_HARDLINK_ERRNOS:
+        if (
+            exc.errno in _NO_HARDLINK_ERRNOS
+            or getattr(exc, "winerror", None) in _NO_HARDLINK_WINERRORS
+        ):
             with _move_publish_lock:
                 if dst_file.exists() or dst_file.is_symlink():
                     raise HTTPException(status_code = 409, detail = conflict_detail)
@@ -316,6 +334,129 @@ def _preflight_leave_symlink(source_parent: Path, target_hint: Path, *, is_dir: 
         probe.unlink(missing_ok = True)
 
 
+_CHMOD_SKIP_ERRNOS = frozenset(
+    {
+        errno.EPERM,
+        errno.EOPNOTSUPP,
+        errno.ENOSYS,
+        errno.EINVAL,
+        getattr(errno, "ENOTSUP", errno.EOPNOTSUPP),
+    }
+)
+
+
+def _is_reparse_link(path: Path | os.DirEntry) -> bool:
+    if path.is_symlink():
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    return bool(isjunction and isjunction(os.fspath(path)))
+
+
+def _make_tree_writable_posix(root: Path) -> None:
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    root_fd = os.open(root, flags)
+    try:
+
+        def _walk(dir_fd: int) -> None:
+            st = os.fstat(dir_fd)
+            if (st.st_mode & 0o700) != 0o700:
+                try:
+                    os.fchmod(dir_fd, stat.S_IMODE(st.st_mode) | 0o700)
+                except OSError as exc:
+                    if exc.errno not in _CHMOD_SKIP_ERRNOS:
+                        raise
+            subdirs: list[str] = []
+            with os.scandir(dir_fd) as it:
+                for entry in it:
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks = False):
+                        subdirs.append(entry.name)
+            for name in subdirs:
+                try:
+                    child_fd = os.open(name, flags, dir_fd = dir_fd)
+                except OSError as exc:
+                    if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                        continue
+                    raise
+                try:
+                    _walk(child_fd)
+                finally:
+                    os.close(child_fd)
+
+        _walk(root_fd)
+    finally:
+        os.close(root_fd)
+
+
+def _make_tree_writable_path(root: Path) -> None:
+    if _is_reparse_link(root):
+        return
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            st = current.lstat()
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or _is_reparse_link(current):
+            continue
+        mode = stat.S_IMODE(st.st_mode)
+        wanted = mode | (stat.S_IWRITE if os.name == "nt" else 0o700)
+        if wanted != mode:
+            try:
+                os.chmod(current, wanted)
+            except OSError:
+                pass
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    if _is_reparse_link(entry):
+                        continue
+                    if entry.is_dir(follow_symlinks = False):
+                        stack.append(Path(entry.path))
+                    elif os.name == "nt":
+                        try:
+                            est = entry.stat(follow_symlinks = False)
+                        except OSError:
+                            continue
+                        if stat.S_ISREG(est.st_mode) and not (est.st_mode & stat.S_IWRITE):
+                            try:
+                                os.chmod(entry.path, stat.S_IMODE(est.st_mode) | stat.S_IWRITE)
+                            except OSError:
+                                pass
+        except OSError:
+            pass
+
+
+def remove_tree(path: Path, *, ignore_errors: bool = False) -> None:
+    """Remove a directory tree, making read-only entries writable without following symlinks."""
+    if _is_reparse_link(path):
+        if ignore_errors:
+            return
+        raise OSError(errno.ELOOP, "Refusing to remove symbolic link as a directory tree")
+    try:
+        if (
+            os.name != "nt"
+            and os.scandir in os.supports_fd
+            and os.open in os.supports_dir_fd
+            and hasattr(os, "fchmod")
+            and hasattr(os, "O_DIRECTORY")
+            and hasattr(os, "O_NOFOLLOW")
+        ):
+            _make_tree_writable_posix(path)
+        else:
+            _make_tree_writable_path(path)
+    except FileNotFoundError:
+        if ignore_errors:
+            return
+        raise
+    except OSError:
+        if not ignore_errors:
+            raise
+    shutil.rmtree(path, ignore_errors = ignore_errors)
+
+
 def _stage_dir_blocking(src_target: Path, dst_parent: Path) -> Path:
     if not src_target.exists() and not src_target.is_symlink():
         raise HTTPException(status_code = 404, detail = "Model not found on device")
@@ -323,7 +464,7 @@ def _stage_dir_blocking(src_target: Path, dst_parent: Path) -> Path:
     try:
         _copy_dir_rebasing_symlinks(src_target, staging)
     except BaseException:
-        shutil.rmtree(staging, ignore_errors = True)
+        remove_tree(staging, ignore_errors = True)
         raise
     return staging
 

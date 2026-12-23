@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -235,6 +236,51 @@ def test_destination_edited_before_commit_cannot_retire_original(move_root, monk
     assert {p.name: p.read_bytes() for p in (move_root / "src").iterdir()} == _SHARDS
     assert list((move_root / "dst").iterdir()) == [changed]
     assert changed.read_bytes() == b"replaced"
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason = "Requires non-root POSIX directory permissions",
+)
+def test_recovery_cleans_committed_readonly_backup_dir(move_root):
+    external_dir = move_root / "external_ro"
+    external_dir.mkdir()
+    (external_dir / "keep.bin").write_bytes(b"keep")
+    external_dir.chmod(0o555)
+
+    src = move_root / "src" / "readonly-tree"
+    ro_sub = src / "ro_sub"
+    ro_sub.mkdir(parents = True)
+    (ro_sub / "weights.bin").write_bytes(b"weights")
+    (ro_sub / "escape").symlink_to(external_dir)
+    ro_sub.chmod(0o555)
+
+    dst = move_root / "dst" / "readonly-tree"
+    txn = MoveTransaction(
+        MovePlan("dir", src, ((src, dst),), same_device = False),
+        set(),
+        leave_symlink = False,
+    )
+    try:
+        txn.stage()
+        txn.commit()
+        # Simulate crash after commit before cleanup runs: release only the journal lock.
+        txn.journal.lock.release()
+
+        assert list((move_root / "src").glob(".unsloth-move-backup-*"))
+        assert list((move_root / ".model-moves").glob("*.json"))
+
+        move_journal.recover_pending_moves()
+
+        assert not list((move_root / "src").glob(".unsloth-move-*"))
+        assert not list((move_root / ".model-moves").glob("*.json"))
+        assert (dst / "ro_sub" / "weights.bin").read_bytes() == b"weights"
+        assert stat.S_IMODE(external_dir.lstat().st_mode) == 0o555
+        assert (external_dir / "keep.bin").read_bytes() == b"keep"
+    finally:
+        for d in (external_dir, dst / "ro_sub", ro_sub):
+            if d.exists() and not d.is_symlink():
+                d.chmod(0o755)
 
 
 if __name__ == "__main__":
