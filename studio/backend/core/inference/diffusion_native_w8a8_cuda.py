@@ -265,40 +265,55 @@ def eager_check(index: int, stopped: Any, check: Any) -> Any:
         raise
 
 
-_INT_MM_READY: set = set()
+_WARM: set = set()
 
 
-def ready_int_mm(index: int) -> bool:
-    """The first ``torch._int_mm`` of a process waits about 1 s for cuBLAS to load its INT8 kernels: run a tiny one on
-    its own stream, without the render lock. False while card ``index`` records a CUDA graph. Never raises."""
-    if index in _INT_MM_READY:
+def first_checks(index: int, stopped: Any) -> bool:
+    """The exactness checks an idle check starts with, once without the render lock: on small tensors of their own and
+    their own stream, deciding nothing. The first run of a process takes a second longer; under the lock they are warm
+    then, and a click waits for no more than one short step. False while card ``index`` records a CUDA graph."""
+    if index in _WARM:
         return True
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+    from .diffusion_cuda_graph import hold_device_off_capture
+    from .diffusion_triton_build import stop_point, stoppable
+
     start = time.perf_counter()
     try:
-        import torch
-
-        from .diffusion_cuda_graph import hold_device_off_capture
-
-        with hold_device_off_capture(index) as safe, torch.inference_mode(False), torch.no_grad():
+        cap = tuple(torch.cuda.get_device_capability(index))
+        with hold_device_off_capture(index) as safe:
             if not safe:
                 return False
-            with torch.cuda.device(index), torch.cuda.stream(torch.cuda.Stream(index)):
-                x = torch.ones((32, 32), device = torch.device("cuda", index), dtype = torch.int8)
-                torch._int_mm(x, x.t()).sum().item()  # RTX 30 takes only a transposed weight
+            with (
+                stoppable(stopped),
+                torch.inference_mode(False),
+                torch.no_grad(),
+                torch.cuda.device(index),
+                torch.cuda.stream(torch.cuda.Stream(index)),
+            ):
+                stop_point()
+                _probe(index, *_rotq_plan(cap))
+                stop_point()
+                tile = g8._FALLBACK_CONFIG if g8.unlisted_arch(cap) else g8.arch_config(cap)
+                ok = tile is None or g8._probe(index, tile)
+        if not ok:
+            raise RuntimeError(f"tile {tile} is not exact or did not run")
         _log().info(
-            "diffusion.native_rotq: cuBLAS loaded its INT8 kernels on cuda:%d in %.2f s, without the render lock",
+            "diffusion.native_rotq: first INT8 checks on cuda:%d ran in %.2f s without the render lock",
             index,
             time.perf_counter() - start,
         )
-    except Exception as exc:  # noqa: BLE001 - the check loads them, under the lock
+    except Exception as exc:  # noqa: BLE001 - the check under the lock decides
         _log().warning(
-            "diffusion.native_rotq: the first INT8 product failed on cuda:%d, the check loads cuBLAS's INT8 kernels "
-            "itself and a picture may wait for it (%s: %s)",
+            "diffusion.native_rotq: the first INT8 checks failed on cuda:%d without the render lock, a picture may wait "
+            "for them once (%s: %s)",
             index,
             type(exc).__name__,
             str(exc)[:200],
         )
-    _INT_MM_READY.add(index)
+    _WARM.add(index)
     return True
 
 

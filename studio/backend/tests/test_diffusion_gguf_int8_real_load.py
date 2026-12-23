@@ -366,7 +366,7 @@ def test_the_check_waits_for_idle_time_gives_way_and_goes_on(monkeypatch):
     monkeypatch.setattr(w8, "_multiply_refusal", kernels)
     monkeypatch.setattr(native, "_prebuild", lambda i, *a: built.append(lock.locked()))
     monkeypatch.setattr(native, "eager_route_ready", lambda i: True)
-    monkeypatch.setattr(native, "ready_int_mm", lambda i: warmed.append(lock.locked()) or True)
+    monkeypatch.setattr(native, "first_checks", lambda *a: warmed.append(lock.locked()) or True)
     monkeypatch.setattr(rotq, "start_builds", lambda *a: None)
     monkeypatch.setattr(rotq, "prepare", lambda *a: ())
     monkeypatch.setattr(diffusion_vae_fold_race, "studio_busy", lambda: busy[0])
@@ -461,7 +461,7 @@ def test_int8_never_switches_on_under_a_request_of_several_images(monkeypatch):
     monkeypatch.setattr(w8, "_multiply_refusal", lambda index: None)
     monkeypatch.setattr(native, "_prebuild", lambda *a: None)
     monkeypatch.setattr(native, "eager_route_ready", lambda i: True)
-    monkeypatch.setattr(native, "ready_int_mm", lambda i: True)
+    monkeypatch.setattr(native, "first_checks", lambda *a: True)
     monkeypatch.setattr(rotq, "start_builds", lambda *a: None)
     monkeypatch.setattr(rotq, "prepare", convert)
     monkeypatch.setattr(
@@ -536,7 +536,7 @@ def test_kernels_a_check_needs_next_compile_without_the_render_lock(monkeypatch)
     monkeypatch.setattr(w8, "_multiply_refusal", kernels)
     monkeypatch.setattr(native, "_prebuild", lambda *a: None)
     monkeypatch.setattr(native, "eager_route_ready", lambda i: True)
-    monkeypatch.setattr(native, "ready_int_mm", lambda i: True)
+    monkeypatch.setattr(native, "first_checks", lambda *a: True)
     monkeypatch.setattr(rotq, "start_builds", lambda *a: None)
     monkeypatch.setattr(rotq, "prepare", lambda *a: ())
     monkeypatch.setattr(
@@ -564,37 +564,48 @@ def test_a_check_makes_its_large_operands_in_short_steps(monkeypatch):
     assert len(stops) == 5
 
 
-@pytest.mark.parametrize("refuses", [False, True])
-def test_the_first_int8_product_has_a_layout_every_card_takes(monkeypatch, refuses):
-    """cuBLAS on RTX 30 refuses an INT8 weight that is not transposed; a refusal is a warning, once."""
+@pytest.mark.parametrize("outcome", ["exact", "refused"])
+def test_the_first_checks_run_once_without_the_lock_and_give_way(monkeypatch, outcome):
     from core.inference import diffusion_cuda_graph
+    from core.inference import diffusion_int8_gemm as g8
     from core.inference import diffusion_native_w8a8_cuda as native
+    from core.inference.diffusion_triton_build import CheckStopped, stop_point
 
-    safe, products, real, lines = [False], [], torch.ones, []
-
-    def int_mm(a, b):
-        if refuses or b.is_contiguous():
-            raise RuntimeError("CUBLAS_STATUS_NOT_SUPPORTED")
-        products.append(1)
-        return a
-
+    safe, busy, ran, lines = [False], [False], [], []
     note = lambda level: lambda text, *args: lines.append((level, text % args))  # noqa: E731
     log = types.SimpleNamespace(info = note("info"), warning = note("warning"))
+
+    def rotation(index, cfg, rules):
+        ran.append("rotation")
+        return cfg, rules
+
+    def product(index, tile):
+        for _ in range(2):
+            stop_point()
+            ran.append("product")
+            busy[0] = ran.count("product") == 1  # Generate is clicked inside the slow first one
+        return outcome == "exact"
+
+    before = {k: dict(v) for k, v in native._STATE.items() if isinstance(v, dict)}
     monkeypatch.setattr(native, "_log", lambda: log)
-    monkeypatch.setattr(native, "_INT_MM_READY", set())
+    monkeypatch.setattr(native, "_WARM", set())
+    monkeypatch.setattr(native, "_probe", rotation)
+    monkeypatch.setattr(g8, "_probe", product)
     monkeypatch.setattr(
         diffusion_cuda_graph, "hold_device_off_capture", lambda i: contextlib.nullcontext(safe[0])
     )
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (8, 6))
     monkeypatch.setattr(torch.cuda, "device", lambda i: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "stream", lambda s: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "Stream", lambda i: None)
-    monkeypatch.setattr(torch, "ones", lambda shape, device, dtype: real(shape, dtype = dtype))
-    monkeypatch.setattr(torch, "_int_mm", int_mm)
-    assert (
-        not native.ready_int_mm(0) and not lines
-    )  # a graph is recorded: the check comes back later
+    first = lambda: native.first_checks(0, lambda: busy[0])  # noqa: E731
+    assert not first() and not ran  # a graph is recorded: the check comes back later
     safe[0] = True
-    assert native.ready_int_mm(0) and native.ready_int_mm(0)
-    assert products == ([] if refuses else [1])
-    assert [level for level, _ in lines] == (["warning"] if refuses else ["info"])
-    assert ("CUBLAS_STATUS_NOT_SUPPORTED" in lines[0][1]) == refuses
+    with pytest.raises(CheckStopped):
+        first()
+    assert ran == ["rotation", "product"] and not lines
+    busy[0] = False
+    assert first() and first()  # the next idle time, then never again
+    assert ran == ["rotation", "product"] + ["rotation", "product", "product"]
+    assert [level for level, _ in lines] == ["info" if outcome == "exact" else "warning"]
+    assert {k: dict(v) for k, v in native._STATE.items() if isinstance(v, dict)} == before
