@@ -364,6 +364,20 @@ def _game(functions):
     return "\n".join(parts)
 
 
+@pytest.mark.parametrize("opens", ["cat > test_ledger.py <<'EOF'", "code = r'''"])
+@pytest.mark.parametrize("limit", [600, 4000])
+def test_the_line_that_opens_a_value_is_always_in_its_outline(opens, limit):
+    """Without it the model does not know that a heredoc or a quoted text is left to close."""
+    checks = [f"check_{n} = run({n})  # one of many lines at the left edge" for n in range(300)]
+    tests = [f"def test_{n}():\n    assert check_{n} == {n}\n" for n in range(60)]
+    text = "\n".join([opens, *checks, *tests])
+
+    first, _, rest = cut_calls._in_short(text, limit).partition("\n")
+
+    assert first.startswith(f"{opens}  […") and first.endswith(" lines…]")
+    assert text.endswith(rest[-limit // 2 :])
+
+
 def test_a_long_value_keeps_an_outline_of_its_start():
     text = _game(30) + "\nfunction last(bird) {\n  bird.x"
     short = cut_calls._in_short(text, 4000)
@@ -385,9 +399,11 @@ def test_a_long_value_keeps_an_outline_of_its_start():
     ["\n".join(f"line {n} of a letter" for n in range(900)), "word " * 4000],
     ids = ["lines", "one line"],
 )
-def test_a_text_without_blocks_keeps_only_its_end(text):
+def test_a_text_without_blocks_keeps_its_first_line_and_its_end(text):
     short = cut_calls._in_short(text, 4000)
-    assert text.endswith(short) and 3500 < len(short) <= 4000
+    first, _, end = short.rpartition(" lines…]\n")
+    assert text.endswith(end) and 3500 < len(short) <= 4000
+    assert bool(first) == ("\n" in text) and text.startswith(first.partition("  […")[0])
 
 
 def test_the_saved_history_holds_the_call_once_and_whole(monkeypatch, tmp_path):

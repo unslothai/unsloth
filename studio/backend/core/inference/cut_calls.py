@@ -173,9 +173,10 @@ def _from_line(text: str, limit: int) -> str:
 
 def _outline(text: str, limit: int) -> str:
     """Of a text laid out by indentation, as code is, the lines that open its blocks and those at its
-    left edge, outermost first: each level that fits ``limit`` characters as a whole. A line that
-    others follow says how many, as an editor does with a folded block: a model that sees the bare
-    lines takes the blocks for empty and writes them again."""
+    left edge, outermost first: each level that fits ``limit`` characters as a whole. The first line
+    is always there, since it can open what the last one has to close (``cat > a.py <<'EOF'``). A line
+    that others follow says how many, as an editor does with a folded block: a model that sees the
+    bare lines takes the blocks for empty and writes them again."""
     lines = text.split("\n")
     indents = [len(line) - len(line.lstrip()) if line.strip() else None for line in lines]
     levels: dict[tuple[int, bool], list[int]] = {}
@@ -187,7 +188,10 @@ def _outline(text: str, limit: int) -> str:
         if len(lines[at].strip()) > 2 and (not indents[at] or below > indents[at]):
             levels.setdefault((indents[at], below <= indents[at]), []).append(at)
         below = indents[at]
-    shown: list[int] = []
+    first = next((at for at, indent in enumerate(indents) if indent is not None), 0)
+    shown = [first] if len(lines[first]) + len(_FOLDED) + 4 <= limit // 2 else []
+    limit -= sum(len(lines[at]) + len(_FOLDED) + 4 for at in shown)
+    levels = {key: [at for at in level if at not in shown] for key, level in levels.items()}
     for _, level in sorted(levels.items()):
         size = sum(len(lines[at]) + 1 + len(_FOLDED.format(999)) for at in level)
         if size <= limit:
@@ -213,6 +217,10 @@ def _in_short(
         return _from_line(text, limit)
     end = _from_line(text, limit - limit // 4)
     outline = _outline(text[: -len(end)], limit // 4)
+    if outline and "\n" not in outline:
+        # Nothing but the first line: its room goes to the end.
+        end = _from_line(text, limit - len(outline) - 1)
+        outline = _outline(text[: -len(end)], limit // 4)
     return f"{outline}\n{end}" if outline else _from_line(text, limit)
 
 
