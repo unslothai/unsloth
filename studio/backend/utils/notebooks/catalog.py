@@ -30,6 +30,8 @@ _README_LINK_RE = re.compile(
 _CONFIG_DIR = Path(__file__).resolve().parents[2] / "assets" / "configs"
 _OVERRIDES_PATH = _CONFIG_DIR / "notebooks_index.json"
 
+_STUDIO_METHODS = {"grpo", "dpo", "orpo", "kto"}
+
 _FETCH_TIMEOUT = 5.0
 _MAX_INDEX_BYTES = 2 * 1024 * 1024
 _CACHE_TTL = 15 * 60
@@ -37,7 +39,7 @@ _FAILURE_TTL = 60
 _OFFLINE_VALUES = {"1", "true", "yes", "on"}
 
 _CATEGORY_RULES = (
-    # Studio trains SFT / CPT only, so these recipes stay Colab-only.
+    # RL and preference recipes; only those with a studio_method override open in Studio.
     (
         "grpo",
         ("grpo", "gspo", "reinforcement_learning", "nemo_gym", "_ppo", "_dpo", "_orpo", "_kto"),
@@ -157,6 +159,7 @@ def _repo_notebook_files() -> list[str]:
 def _entry(notebook: str, overrides: dict[str, dict[str, Any]]) -> dict[str, Any]:
     fields = overrides.get(notebook, {})
     stem = notebook.removesuffix(".ipynb")
+    method = _text(fields.get("studio_method"))
     return {
         "id": re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-"),
         "title": _text(fields.get("title")) or stem.replace("_", " "),
@@ -164,6 +167,7 @@ def _entry(notebook: str, overrides: dict[str, dict[str, Any]]) -> dict[str, Any
         "category": _text(fields.get("category")) or _category(notebook),
         "featured": bool(fields.get("featured")),
         "studio_model": _text(fields.get("studio_model")),
+        "studio_method": method if method in _STUDIO_METHODS else None,
         "colab_url": (
             f"https://colab.research.google.com/github/{_REPO}/blob/main/{_NB_DIR}/{notebook}"
         ),

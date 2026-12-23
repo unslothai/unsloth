@@ -5789,7 +5789,7 @@ export const zhTW = {
       intelMac: "訓練需要 Apple Silicon 或 GPU。Intel Mac 僅支援聊天。",
       noGpu: "訓練需要 NVIDIA 或 AMD GPU。",
       generic: "此裝置無法進行訓練。",
-      unsupportedMethod: "Studio 使用 SFT 進行微調。若要執行強化學習，請在 Colab 中開啟此筆記本。",
+      unsupportedMethod: "Studio 目前還無法執行此筆記本。請在 Colab 中開啟。",
     },
     categories: {
       sft: "微調",

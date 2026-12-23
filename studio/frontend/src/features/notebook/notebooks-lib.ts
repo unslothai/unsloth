@@ -2,16 +2,24 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
-import {
-  isTrainingModelTypeSupportedOnDevice,
-  useTrainingConfigStore,
-} from "@/features/training";
-import type { ModelType } from "@/types/training";
+import { useTrainingConfigStore } from "@/features/training";
 import { useT } from "@/i18n";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { toast } from "@/lib/toast";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback } from "react";
+import {
+  applyNotebookStudioMethod,
+  studioSupportsNotebook,
+  type NotebookStudioMethod,
+} from "./notebook-studio-support";
+
+export {
+  applyNotebookStudioMethod,
+  deviceSupportsNotebook,
+  studioSupportsNotebook,
+  type NotebookStudioMethod,
+} from "./notebook-studio-support";
 
 export interface NotebookCatalogEntry {
   id: string;
@@ -20,6 +28,8 @@ export interface NotebookCatalogEntry {
   category: string;
   featured: boolean;
   studio_model: string | null;
+  /** Set on the RL / preference recipes Studio can train; the rest of that category stays Colab-only. */
+  studio_method?: NotebookStudioMethod | null;
   colab_url: string;
   github_url: string;
 }
@@ -43,27 +53,6 @@ export async function fetchNotebookCatalog(
     throw new Error(await readFastApiError(response));
   }
   return (await response.json()) as NotebookCatalogResponse;
-}
-
-const CATEGORY_MODEL_TYPE: Partial<Record<string, ModelType>> = {
-  audio: "audio",
-  embedding: "embeddings",
-};
-
-/** Studio trains SFT / CPT only; RL and preference recipes stay Colab-only. */
-export function studioSupportsNotebook(notebook: NotebookCatalogEntry): boolean {
-  return notebook.category !== "grpo";
-}
-
-/** The model types the Train picker refuses on this device (audio, embeddings on Mac). */
-export function deviceSupportsNotebook(
-  notebook: NotebookCatalogEntry,
-  deviceType?: string,
-): boolean {
-  return isTrainingModelTypeSupportedOnDevice(
-    CATEGORY_MODEL_TYPE[notebook.category] ?? null,
-    deviceType,
-  );
 }
 
 function normalizeNotebookSearch(text: string): string {
@@ -99,6 +88,9 @@ export function useOpenNotebookInStudio(): {
       if (!studioSupportsNotebook(notebook)) return;
       if (notebook.studio_model) {
         setSelectedModel(notebook.studio_model);
+        if (notebook.studio_method) {
+          applyNotebookStudioMethod(notebook.studio_method);
+        }
       } else {
         toast.message(t("notebooks.studioOpenedWithoutModel"));
       }

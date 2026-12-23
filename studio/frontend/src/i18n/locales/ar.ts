@@ -5752,7 +5752,7 @@ export const ar = {
       noGpu: "التدريب يحتاج إلى GPU من NVIDIA أو AMD.",
       generic: "التدريب غير متاح على هذا الجهاز.",
       unsupportedMethod:
-        "يدرّب Studio باستخدام SFT. افتح هذا الدفتر في Colab لتشغيل التعلم المعزز.",
+        "لا يستطيع Studio تشغيل هذا الدفتر بعد. افتحه في Colab.",
     },
     categories: {
       sft: "الضبط الدقيق",

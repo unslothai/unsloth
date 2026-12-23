@@ -5764,7 +5764,7 @@ export const en = {
       noGpu: "Training needs an NVIDIA or AMD GPU.",
       generic: "Training is unavailable on this device.",
       unsupportedMethod:
-        "Studio fine-tunes with SFT. Open this notebook in Colab to run reinforcement learning.",
+        "Studio can't run this notebook yet. Open it in Colab.",
     },
     categories: {
       sft: "Fine-tuning",

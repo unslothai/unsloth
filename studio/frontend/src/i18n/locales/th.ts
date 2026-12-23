@@ -5852,7 +5852,7 @@ export const th = {
       noGpu: "การเทรนต้องใช้ GPU ของ NVIDIA หรือ AMD",
       generic: "ไม่สามารถเทรนบนอุปกรณ์นี้ได้",
       unsupportedMethod:
-        "Studio ปรับแต่งด้วย SFT เปิดโน้ตบุ๊กนี้ใน Colab เพื่อเรียกใช้การเรียนรู้แบบเสริมกำลัง",
+        "Studio ยังเรียกใช้โน้ตบุ๊กนี้ไม่ได้ เปิดใน Colab แทน",
     },
     categories: {
       sft: "การปรับแต่ง",

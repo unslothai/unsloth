@@ -6158,7 +6158,7 @@ export const es419 = {
       noGpu: "El entrenamiento necesita una GPU NVIDIA o AMD.",
       generic: "El entrenamiento no está disponible en este dispositivo.",
       unsupportedMethod:
-        "Studio entrena con SFT. Abre este cuaderno en Colab para ejecutar aprendizaje por refuerzo.",
+        "Studio todavía no puede ejecutar este cuaderno. Ábrelo en Colab.",
     },
     categories: {
       sft: "Ajuste fino",

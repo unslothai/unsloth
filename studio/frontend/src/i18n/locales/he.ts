@@ -5809,7 +5809,7 @@ export const he = {
       noGpu: "אימון דורש GPU של NVIDIA או AMD.",
       generic: "אימון אינו זמין במכשיר זה.",
       unsupportedMethod:
-        "Studio מאמן באמצעות SFT. פתחו את המחברת הזו ב-Colab כדי להריץ למידת חיזוק.",
+        "Studio עדיין לא יכול להריץ את המחברת הזו. פתחו אותה ב-Colab.",
     },
     categories: {
       sft: "כוונון",

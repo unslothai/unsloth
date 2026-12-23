@@ -5762,7 +5762,7 @@ export const hi = {
       noGpu: "ट्रेनिंग के लिए NVIDIA या AMD GPU चाहिए।",
       generic: "इस डिवाइस पर ट्रेनिंग उपलब्ध नहीं है।",
       unsupportedMethod:
-        "Studio SFT से ट्रेनिंग करता है। रीइन्फ़ोर्समेंट लर्निंग चलाने के लिए यह नोटबुक Colab में खोलें।",
+        "Studio अभी यह नोटबुक नहीं चला सकता। इसे Colab में खोलें।",
     },
     categories: {
       sft: "फाइन-ट्यूनिंग",

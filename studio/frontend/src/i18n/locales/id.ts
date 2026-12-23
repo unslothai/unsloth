@@ -6075,7 +6075,7 @@ export const id = {
       noGpu: "Pelatihan memerlukan GPU NVIDIA atau AMD.",
       generic: "Pelatihan tidak tersedia di perangkat ini.",
       unsupportedMethod:
-        "Studio melakukan fine-tuning dengan SFT. Buka notebook ini di Colab untuk menjalankan reinforcement learning.",
+        "Studio belum bisa menjalankan notebook ini. Buka di Colab.",
     },
     categories: {
       sft: "Fine-tuning",

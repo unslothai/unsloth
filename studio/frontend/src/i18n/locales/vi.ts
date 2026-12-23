@@ -6070,7 +6070,7 @@ export const vi = {
       noGpu: "Huấn luyện cần GPU NVIDIA hoặc AMD.",
       generic: "Không thể huấn luyện trên thiết bị này.",
       unsupportedMethod:
-        "Studio tinh chỉnh bằng SFT. Mở sổ tay này trong Colab để chạy học tăng cường.",
+        "Studio chưa thể chạy sổ tay này. Hãy mở nó trong Colab.",
     },
     categories: {
       sft: "Tinh chỉnh",

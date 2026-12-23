@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import re
+
 import pytest
 
 from utils.notebooks import catalog
@@ -123,3 +125,30 @@ def test_every_studio_model_has_its_own_defaults():
     assert len(models) >= 60
     assert models["Llama3.1_(8B)-Alpaca.ipynb"] == "unsloth/Meta-Llama-3.1-8B-bnb-4bit"
     assert [name for name, model in models.items() if load_model_defaults(model) == default] == []
+
+
+def test_studio_methods_only_on_text_rl_recipes():
+    overrides = catalog._load_overrides()
+    methods = {name: f["studio_method"] for name, f in overrides.items() if "studio_method" in f}
+    assert methods["Llama3.1_(8B)-GRPO.ipynb"] == "grpo"
+    assert methods["Zephyr_(7B)-DPO.ipynb"] == "dpo"
+    assert methods["Llama3_(8B)-ORPO.ipynb"] == "orpo"
+    for name, method in methods.items():
+        assert method in catalog._STUDIO_METHODS
+        assert catalog._category(name) == "grpo"
+        assert overrides[name].get("studio_model")
+        # Studio's GRPO takes text prompts with built-in rewards: no vision, game or tool setups.
+        assert not re.search(r"vision|_vl_|game|sudoku|wordle|minesweeper|nemo|tool|fp8", name.lower())
+
+
+def test_entry_drops_unknown_studio_method():
+    entry = catalog._entry("X_GRPO.ipynb", {"X_GRPO.ipynb": {"studio_method": "ppo"}})
+    assert entry["studio_method"] is None
+    assert catalog._entry("Y.ipynb", {})["studio_method"] is None
+
+
+def test_route_model_keeps_studio_method():
+    from routes.notebooks import NotebookCatalogEntry
+
+    entry = catalog._entry("Zephyr_(7B)-DPO.ipynb", catalog._load_overrides())
+    assert NotebookCatalogEntry(**entry).model_dump()["studio_method"] == "dpo"

@@ -5782,7 +5782,7 @@ export const ptBR = {
       noGpu: "O treinamento precisa de uma GPU NVIDIA ou AMD.",
       generic: "O treinamento não está disponível neste dispositivo.",
       unsupportedMethod:
-        "O Studio treina com SFT. Abra este notebook no Colab para executar aprendizado por reforço.",
+        "O Studio ainda não consegue executar este notebook. Abra-o no Colab.",
     },
     categories: {
       sft: "Fine-tuning",

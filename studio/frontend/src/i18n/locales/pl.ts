@@ -6126,7 +6126,7 @@ export const pl = {
       noGpu: "Trenowanie wymaga GPU NVIDIA lub AMD.",
       generic: "Trenowanie jest niedostępne na tym urządzeniu.",
       unsupportedMethod:
-        "Studio dostraja modele metodą SFT. Aby uruchomić uczenie przez wzmacnianie, otwórz ten notatnik w Colab.",
+        "Studio nie może jeszcze uruchomić tego notatnika. Otwórz go w Colab.",
     },
     categories: {
       sft: "Dostrajanie",

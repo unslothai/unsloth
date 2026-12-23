@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
@@ -20,6 +20,7 @@ class NotebookCatalogEntry(BaseModel):
     category: str
     featured: bool
     studio_model: Optional[str] = None
+    studio_method: Optional[Literal["grpo", "dpo", "orpo", "kto"]] = None
     colab_url: str
     github_url: str
 

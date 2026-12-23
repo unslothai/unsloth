@@ -6046,7 +6046,7 @@ export const fa = {
       noGpu: "آموزش به GPU از NVIDIA یا AMD نیاز دارد.",
       generic: "آموزش روی این دستگاه در دسترس نیست.",
       unsupportedMethod:
-        "Studio با SFT آموزش می‌دهد. برای اجرای یادگیری تقویتی، این نوت‌بوک را در Colab باز کنید.",
+        "Studio هنوز نمی‌تواند این نوت‌بوک را اجرا کند. آن را در Colab باز کنید.",
     },
     categories: {
       sft: "تنظیم دقیق",

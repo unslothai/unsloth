@@ -5723,7 +5723,7 @@ export const ko = {
       noGpu: "학습에는 NVIDIA 또는 AMD GPU가 필요합니다.",
       generic: "이 기기에서는 학습을 사용할 수 없습니다.",
       unsupportedMethod:
-        "Studio는 SFT로 학습합니다. 강화 학습을 실행하려면 이 노트북을 Colab에서 여세요.",
+        "Studio는 아직 이 노트북을 실행할 수 없습니다. Colab에서 여세요.",
     },
     categories: {
       sft: "파인튜닝",

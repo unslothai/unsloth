@@ -6122,7 +6122,7 @@ export const nl = {
       noGpu: "Trainen vereist een NVIDIA- of AMD-GPU.",
       generic: "Trainen is niet beschikbaar op dit apparaat.",
       unsupportedMethod:
-        "Studio finetunet met SFT. Open dit notebook in Colab om reinforcement learning uit te voeren.",
+        "Studio kan dit notebook nog niet uitvoeren. Open het in Colab.",
     },
     categories: {
       sft: "Finetuning",

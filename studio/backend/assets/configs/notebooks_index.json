@@ -20,6 +20,10 @@
       "category": "vision",
       "featured": true
     },
+    "DeepSeek_R1_0528_Qwen3_(8B)_GRPO.ipynb": {
+      "studio_model": "unsloth/DeepSeek-R1-0528-Qwen3-8B",
+      "studio_method": "grpo"
+    },
     "EmbeddingGemma_(300M).ipynb": {
       "featured": true,
       "studio_model": "unsloth/embeddinggemma-300m"
@@ -41,6 +45,10 @@
     },
     "Gemma2_(9B)-Alpaca.ipynb": {
       "studio_model": "unsloth/gemma-2-9b-bnb-4bit"
+    },
+    "Gemma3_(1B)-GRPO.ipynb": {
+      "studio_model": "unsloth/gemma-3-1b-it",
+      "studio_method": "grpo"
     },
     "Gemma3_(270M).ipynb": {
       "studio_model": "unsloth/gemma-3-270m-it-unsloth-bnb-4bit"
@@ -95,6 +103,10 @@
       "featured": true,
       "studio_model": "unsloth/Meta-Llama-3.1-8B-bnb-4bit"
     },
+    "Llama3.1_(8B)-GRPO.ipynb": {
+      "studio_model": "unsloth/meta-Llama-3.1-8B-Instruct",
+      "studio_method": "grpo"
+    },
     "Llama3.1_(8B)-Inference.ipynb": {
       "studio_model": "unsloth/Meta-Llama-3.1-8B-Instruct-unsloth-bnb-4bit"
     },
@@ -116,6 +128,10 @@
     },
     "Llama3_(8B)-Conversational.ipynb": {
       "studio_model": "unsloth/llama-3-8b-Instruct"
+    },
+    "Llama3_(8B)-ORPO.ipynb": {
+      "studio_model": "unsloth/llama-3-8b-bnb-4bit",
+      "studio_method": "orpo"
     },
     "Llasa_TTS_(1B).ipynb": {
       "studio_model": "HKUSTAudio/Llasa-1B"
@@ -141,6 +157,10 @@
     },
     "Mistral_v0.3_(7B)-Conversational.ipynb": {
       "studio_model": "unsloth/mistral-7b-instruct-v0.3-bnb-4bit"
+    },
+    "Mistral_v0.3_(7B)-GRPO.ipynb": {
+      "studio_model": "unsloth/mistral-7b-instruct-v0.3-bnb-4bit",
+      "studio_method": "grpo"
     },
     "ModernBert.ipynb": {
       "studio_model": "unsloth/gte-modernbert-base"
@@ -170,8 +190,16 @@
     "Phi_4-Conversational.ipynb": {
       "studio_model": "unsloth/phi-4-unsloth-bnb-4bit"
     },
+    "Phi_4_(14B)-GRPO.ipynb": {
+      "studio_model": "unsloth/Phi-4",
+      "studio_method": "grpo"
+    },
     "Pixtral_(12B)-Vision.ipynb": {
       "studio_model": "unsloth/Pixtral-12B-2409-unsloth-bnb-4bit"
+    },
+    "Qwen2.5_(3B)-GRPO.ipynb": {
+      "studio_model": "unsloth/Qwen2.5-3B-Instruct",
+      "studio_method": "grpo"
     },
     "Qwen2.5_(7B)-Alpaca.ipynb": {
       "studio_model": "unsloth/Qwen2.5-7B-unsloth-bnb-4bit"
@@ -207,7 +235,8 @@
       "title": "Qwen3 (4B) GRPO",
       "category": "grpo",
       "featured": true,
-      "studio_model": "unsloth/Qwen3-4B-Base"
+      "studio_model": "unsloth/Qwen3-4B-Base",
+      "studio_method": "grpo"
     },
     "Qwen3_(4B)-Instruct.ipynb": {
       "studio_model": "unsloth/Qwen3-4B-Instruct-2507-unsloth-bnb-4bit"
@@ -248,6 +277,10 @@
     },
     "Whisper.ipynb": {
       "studio_model": "unsloth/whisper-large-v3"
+    },
+    "Zephyr_(7B)-DPO.ipynb": {
+      "studio_model": "unsloth/zephyr-sft-bnb-4bit",
+      "studio_method": "dpo"
     }
   }
 }

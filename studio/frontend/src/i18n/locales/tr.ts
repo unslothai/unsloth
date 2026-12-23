@@ -6073,7 +6073,7 @@ export const tr = {
       noGpu: "Eğitim için NVIDIA veya AMD GPU gerekir.",
       generic: "Bu cihazda eğitim kullanılamıyor.",
       unsupportedMethod:
-        "Studio, SFT ile ince ayar yapar. Pekiştirmeli öğrenme çalıştırmak için bu not defterini Colab'da açın.",
+        "Studio bu not defterini henüz çalıştıramıyor. Colab'da açın.",
     },
     categories: {
       sft: "İnce ayar",

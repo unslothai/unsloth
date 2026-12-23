@@ -6090,7 +6090,7 @@ export const cs = {
       noGpu: "Trénování vyžaduje GPU NVIDIA nebo AMD.",
       generic: "Trénování není na tomto zařízení dostupné.",
       unsupportedMethod:
-        "Studio dolaďuje pomocí SFT. Chcete-li spustit posilované učení, otevřete tento notebook v Colab.",
+        "Studio tento notebook zatím neumí spustit. Otevřete ho v Colab.",
     },
     categories: {
       sft: "Doladění",

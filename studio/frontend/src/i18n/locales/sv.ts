@@ -5951,7 +5951,7 @@ export const sv = {
       noGpu: "Träning kräver en NVIDIA- eller AMD-GPU.",
       generic: "Träning är inte tillgänglig på den här enheten.",
       unsupportedMethod:
-        "Studio tränar med SFT. Öppna den här notebooken i Colab för att köra förstärkningsinlärning.",
+        "Studio kan inte köra den här notebooken än. Öppna den i Colab.",
     },
     categories: {
       sft: "Finjustering",

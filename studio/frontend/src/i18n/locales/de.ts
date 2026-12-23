@@ -5832,7 +5832,7 @@ export const de = {
       noGpu: "Training benötigt eine NVIDIA- oder AMD-GPU.",
       generic: "Training ist auf diesem Gerät nicht verfügbar.",
       unsupportedMethod:
-        "Studio trainiert mit SFT. Öffnen Sie dieses Notebook in Colab, um Reinforcement Learning auszuführen.",
+        "Studio kann dieses Notebook noch nicht ausführen. Öffnen Sie es in Colab.",
     },
     categories: {
       sft: "Fine-Tuning",
