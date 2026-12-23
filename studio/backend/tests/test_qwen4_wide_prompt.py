@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Qwen4 MTP plan with every expert on one CUDA card reads its prompt at ub 2048 in the memory of the drafter's own compute
-buffer and draft head copy, at the same context. UNSLOTH_QWEN4_WIDE_PROMPT=0 turns it off."""
+"""A one-slot Qwen4 MTP plan fully on one CUDA card reads its prompt at ub 2048 without losing context."""
 
 from __future__ import annotations
 
@@ -19,6 +18,8 @@ for _p in (str(HERE), str(HERE.parent)):
 import _launch_plan_harness as h  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
+
+pytestmark = pytest.mark.xdist_group("test_qwen4_wide_prompt")
 
 SWITCH = "UNSLOTH_QWEN4_WIDE_PROMPT"
 SHARE, VIEW = "LLAMA_SHARE_COMPUTE_BUFFERS", "LLAMA_MTP_DRAFT_HEAD_VIEW"
@@ -104,6 +105,12 @@ def plans(tmp_path_factory):
         "wide": ("cuda-linux", IQ3, 24, {**lib}),
         "wide_b13171": ("cuda-linux", IQ3, 24, {**lib, "bigub_extra": (SHARE, VIEW)}),
         "wide_user_ub": ("cuda-linux", IQ3, 24, {**lib, "extra_args": ["-ub", "512"]}),
+        "slots_off": ("cuda-linux", IQ3, 24, {**lib, **off, "n_parallel": 2}),
+        "slots_wide": ("cuda-linux", IQ3, 24, {**lib, "n_parallel": 2}),
+        "fit_off": ("cuda-linux", IQ3, 24, {**lib, **off, "extra_args": ["--fit", "on"]}),
+        "fit_wide": ("cuda-linux", IQ3, 24, {**lib, "extra_args": ["--fit", "on"]}),
+        "kv_ram_off": ("cuda-linux", IQ3, 24, {**lib, **off, "extra_args": ["--no-kv-offload"]}),
+        "kv_ram_wide": ("cuda-linux", IQ3, 24, {**lib, "extra_args": ["--no-kv-offload"]}),
         "spill_off": ("cuda-linux", Q4, 16, {**lib, **off}),
         "spill_wide": ("cuda-linux", Q4, 16, {**lib}),
         "rocm_off": ("rocm-linux", IQ3, 24, {**lib, **off}),
@@ -147,6 +154,9 @@ def test_the_wide_prompt_keeps_the_context(plans):
     "base, case",
     [
         ("off", "wide_b13171"),
+        ("slots_off", "slots_wide"),
+        ("fit_off", "fit_wide"),
+        ("kv_ram_off", "kv_ram_wide"),
         ("spill_off", "spill_wide"),
         ("rocm_off", "rocm_wide"),
     ],

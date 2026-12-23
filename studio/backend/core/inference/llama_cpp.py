@@ -12398,9 +12398,8 @@ def _cuda_moe_reduce_inplace(
         return False
 
 
-# Qwen4 with every expert on one CUDA card: the MTP draft context computes in the target's buffers and reads the draft
-# head in place, so ub 2048 fits beside the context that ub 512 gets. RTX 4090, UD-Q3_K_XL, context 159,744: prompts
-# +32% (8K) and +37% (32K), decode -0.3% (95% range -1.1 to +0.4%), drafts accepted at the same rate.
+# One-slot Qwen4 with every expert on one CUDA card: the MTP draft context computes in the target's buffers and reads
+# the draft head in place, so ub 2048 fits beside the context that ub 512 gets.
 _QWEN4_WIDE_PROMPT_ENV = "UNSLOTH_QWEN4_WIDE_PROMPT"
 _QWEN4_WIDE_PROMPT_SET = {"LLAMA_SHARE_COMPUTE_BUFFERS": "1", "LLAMA_MTP_DRAFT_HEAD_VIEW": "1"}
 # b13171 reads both variables too, but memory and speed were measured on b13559, the first build to read this one.
@@ -32969,6 +32968,10 @@ class LlamaCppBackend:
             not getattr(self, "_moe_reduce_inplace", False)
             or getattr(self, "_embedding_length", None) != _QWEN4_DRAFT_HEAD_COPY_WIDTH
             or self._qwen4_pinned_draft_n_ubatch(caps, extra_args, env) is None
+            # The user's arguments may hand placement to the fitter or the KV to RAM.
+            or not _argv_fully_gpu_resident(
+                ["--fit", "off", *(extra_args or ())], os.environ if env is None else env
+            )
             or not _qwen4_wide_prompt_supported(binary, env)
         ):
             return 0
@@ -41420,8 +41423,9 @@ class LlamaCppBackend:
                 )
             except Exception:
                 self._moe_reduce_inplace = False
-            # A previous Inkling load's value must not reach another architecture's plan.
+            # A previous load's value must not reach another architecture's plan.
             self._inkling2_seqs = False
+            self._qwen4_wide_prompt = False
             if self._architecture in _INKLING2_ARCHS:
                 self._inkling2_banded_support = self.inkling2_banded_support(binary)
                 _ink = self._inkling2_banded_support
@@ -49063,7 +49067,6 @@ class LlamaCppBackend:
                         n_experts = _res_n_experts,
                         ext_default = _res_ext_default,
                     )
-                    self._qwen4_wide_prompt = False
                     if _res_n_ubatch != n_ubatch and _res_ub_switch != "off":
                         _res_on = [g for g in gpus if gpu_indices is None or g[0] in gpu_indices]
                         _res_n = max(1, len(_res_on))
@@ -49073,6 +49076,7 @@ class LlamaCppBackend:
                             )
                             if _res_arch == "qwen4exp"
                             and _res_n == 1
+                            and n_parallel == 1
                             and not is_vulkan_backend
                             and _mtp_will_engage
                             and _engaged_is_mtp
@@ -55867,8 +55871,8 @@ class LlamaCppBackend:
                                 _CUDA_MOE_REDUCE_INPLACE_ENV,
                                 _MOE_REDUCE_INPLACE_SWITCH_ENV,
                             )
-                        if getattr(self, "_qwen4_wide_prompt", False) and not any(
-                            name in _attempt_env for name in _QWEN4_WIDE_PROMPT_SET
+                        if getattr(self, "_qwen4_wide_prompt", False) and _argv_fully_gpu_resident(
+                            run_cmd, _attempt_env
                         ):
                             _attempt_env = {**_attempt_env, **_QWEN4_WIDE_PROMPT_SET}
                             logger.info(
