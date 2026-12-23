@@ -79,6 +79,8 @@ class Transcript:
     cursors: tuple[int, ...] = ()
     # Mutable histories (another Unsloth) lose messages; the mark then holds the newest createdAt.
     by_time: bool = False
+    # New turns with no known ancestor (an earlier build named them) follow the last imported message.
+    follow_last: bool = False
     # {message id: what an older reader stored}; a row still holding it is upgraded, rest are final.
     superseded: dict[str, list[dict]] = field(default_factory = dict)
 
@@ -543,9 +545,13 @@ def _pending_messages(
     # Hang new turns off the nearest existing ancestor (frontend refuses a missing parent).
     present = {message["id"] for message in stored}
     by_id = {message["id"]: message for message in transcript.messages}
+    imported = (m["id"] for m in reversed(stored) if (m.get("metadata") or {}).get("importedFrom"))
+    last = next(imported, None) if transcript.follow_last else None
     reseated = []
     for message in pending:
         parent = _reseat_parent(message.get("parentId"), present, by_id)
+        if parent is None and message.get("parentId"):
+            parent = last
         reseated.append({**message, "parentId": parent})
         present.add(message["id"])
     return reseated

@@ -11,6 +11,7 @@ import json
 import os
 import sqlite3
 import sys
+from collections import Counter
 from pathlib import Path
 
 from core.external_import import (
@@ -20,6 +21,7 @@ from core.external_import import (
     clean_text,
     linear_transcript,
     read_only_db,
+    stable_id,
     table_names,
     text_part,
     tool_call,
@@ -69,6 +71,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             raise OSError(f"chat {session_id} is gone")
         rows = conn.execute(
             "SELECT id, role, content, strftime('%s', created_at) AS created,"
+            " strftime('%Y-%m-%d %H:%M:%f', created_at) AS created_utc,"
             " strftime('%s', updated_at) AS updated FROM messages WHERE chat_id = ? ORDER BY id",
             (session_id,),
         ).fetchall()
@@ -95,6 +98,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     created_ms = _seconds(chat["created"]) or 0
     turns = []
     open_calls: list[dict] = []
+    names: Counter[str] = Counter()
     updated_ms = created_ms
     for index, row in enumerate(rows):
         stamp = _seconds(row["created"])
@@ -104,15 +108,19 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             if open_calls:
                 open_calls.pop(0)["result"] = clean_text(str(row["content"] or ""))
             continue
+        # Ollama re-inserts every row when it saves a chat; only the time and role outlive that.
+        name = f"{row['created_utc']} {row['role']}"
+        names[name] += 1
+        name = f"{name} {names[name]}"
         parts = [{"type": "image", "image": url} for url in images.get(row["id"], [])]
         parts += text_part(row["content"])
-        for call in calls_by_message.get(row["id"], []):
+        for number, call in enumerate(calls_by_message.get(row["id"], [])):
             try:
                 args = json.loads(call["function_arguments"] or "{}")
             except ValueError:
                 args = {"input": call["function_arguments"]}
             part = tool_call(
-                f"ollama-{call['id']}",
+                stable_id("ollama", session_id, name, str(number)),
                 {"name": call["function_name"], "input": args if isinstance(args, dict) else {}},
             )
             if call["function_result"]:
@@ -120,8 +128,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             else:
                 open_calls.append(part)
             parts.append(part)
-        turns.append((str(row["id"]), row["role"], parts, stamp + index if stamp else None))
-    return linear_transcript(
+        turns.append((name, row["role"], parts, stamp + index if stamp else None))
+    transcript = linear_transcript(
         "ollama",
         session_id,
         thread_id,
@@ -131,6 +139,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         created_ms = created_ms,
         updated_ms = updated_ms,
     )
+    transcript.follow_last = True
+    return transcript
 
 
 SOURCE = Source(
