@@ -184,6 +184,7 @@ jobs:
 
       - name: Take read permission from every file whose change does not start this workflow
         if: github.event_name == 'pull_request'
+        # Permission denied in a test below: list the file above, or name the test in studio-cross-tests-ci.yml.
         run: python scripts/ci_lock_untriggered_paths.py .github/workflows/studio-installer-tests-ci.yml
 
       - name: Studio installer tests
