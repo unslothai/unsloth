@@ -10142,9 +10142,7 @@ class _BackgroundHostCopy:
         # quiet confirmed and not interrupted since: the next group starts at once, not after another quiet spell
         self.quiet_ok = False
         self.stream: Any = None
-        # Windows: slabs the groups' copies pack into, and the room an interrupted group left for its next try
-        self.arena: Any = None
-        self.spare: Any = None
+        self.arena: Any = None  # Windows: slabs the groups' copies pack into
         self.cuda_index: Optional[int] = None
         try:
             import torch
@@ -10226,8 +10224,10 @@ class _BackgroundHostCopy:
         for key, nbytes in sizes.items():
             offsets[key] = total
             total += -(-nbytes // _REBUILD_ALIGN) * _REBUILD_ALIGN
+        slabs = _encoder_slab_pins()
+        need = max(total, self._slabs().growth(total)) if slabs else total
         budget = None if _pinned_memory_capped() else _pin_budget_mib()
-        if budget is None or (total >> 20) > budget or not host_pinning_allowed(device):
+        if budget is None or (need >> 20) > budget or not host_pinning_allowed(device):
             if self.logger is not None:
                 self.logger.info(
                     "diffusion.memory: idle-time pinned copy of the resident text encoder stopped at %.1f GiB "
@@ -10238,7 +10238,7 @@ class _BackgroundHostCopy:
             return False
         self.stage = f"register {total >> 20} MiB"
         slab = _registered_on(device, total)
-        if slab is None and _encoder_slab_pins():
+        if slab is None and slabs:
             slab = self._arena_room(total)
         if slab is None:
             self._stopped(
@@ -10298,27 +10298,52 @@ class _BackgroundHostCopy:
             if installed:
                 box.clear()  # the installed views keep the slab alive: no finalizer runs here
             elif self.arena is not None:
-                self.spare = box.pop()
+                self.arena.give_back(box.pop())
             else:
                 self._drop_outside_capture(box)
 
+    def _slabs(self) -> Any:
+        """The slabs all groups share (one each would round up to a power of two)."""
+        from .diffusion_pinned_arena import EXACT_SLAB_BYTES, PinnedArena
+
+        if self.arena is None:
+            self.arena = PinnedArena(slab_bytes = EXACT_SLAB_BYTES)
+        return self.arena
+
+    def _close_slabs(self) -> None:
+        """Let the slabs go; room no copy took returns to the system, not to torch's cache of locked blocks."""
+        arena, self.arena = self.arena, None
+        unused = arena is not None and arena.has_returned_room
+        del arena
+        if unused:
+            from .diffusion_cuda_graph import release_when_capture_idle
+            release_when_capture_idle(release_pinned_host_memory)
+
+    def _unmap_checkpoints(self) -> None:
+        """Windows: free the checkpoints the load left mapped, before their encoder is pinned a second time."""
+        for module in self.modules:
+            if self.stop.is_set() or not (own := own_copies_of_mapped_leftovers(module)):
+                continue
+            while not self.lock.acquire(blocking = False):
+                if not self._wait_quiet():
+                    return
+            try:
+                for tensor, copy in own:
+                    tensor.data = copy
+            finally:
+                self.lock.release()
+
     def _arena_room(self, total: int) -> Optional[Any]:
-        """``total`` pinned bytes from slabs shared by all groups (a slab each would round up to a power of two)."""
+        """``total`` pinned bytes of the slabs; None when stopped or refused."""
         import time
 
         from .diffusion_cuda_graph import hold_off_capture
-        from .diffusion_pinned_arena import EXACT_SLAB_BYTES, PinnedArena
 
-        spare, self.spare = self.spare, None
-        if spare is not None and int(spare.numel()) == total:
-            return spare
-        if self.arena is None:
-            self.arena = PinnedArena(slab_bytes = EXACT_SLAB_BYTES)
         while not self.stop.is_set():
             with hold_off_capture() as clear:
                 if clear:
                     try:
-                        return self.arena.empty(total)
+                        return self._slabs().empty(total)
                     except Exception:  # noqa: BLE001 - pin refused
                         return None
             self.stage = "capture held (slab)"
@@ -10403,6 +10428,8 @@ class _BackgroundHostCopy:
             if self.cuda_index is not None:
                 import torch
                 torch.cuda.set_device(self.cuda_index)
+            if _encoder_slab_pins() and self._wait_quiet():
+                self._unmap_checkpoints()
             while not self.stop.is_set() and self.pipe() is not None:
                 group = self._next_group()
                 if group is None:
@@ -10423,7 +10450,7 @@ class _BackgroundHostCopy:
             if self.logger is not None:
                 self.logger.warning("diffusion.memory: idle-time host copy stopped: %s", exc)
         finally:
-            self.arena = self.spare = None
+            self._close_slabs()
 
 
 def cheap_encoder_release_mib(pipe: Any) -> int:
@@ -10661,8 +10688,10 @@ def rebuild_dropped_host_copies(groups: Iterable[Any]) -> int:
         except Exception:  # noqa: BLE001 - per-tensor pageable copies below
             slab = None
         if slab is None and _encoder_slab_pins():
-            from .diffusion_pinned_arena import PinnedArena
-            arena = PinnedArena(expected_bytes = total)
+            from .diffusion_pinned_arena import PinnedArena, slabs_reserved_bytes
+            sizes = [int(live.nbytes) for live in lives.values()]
+            if slabs_reserved_bytes(sizes) >> 20 <= budget:
+                arena = PinnedArena(expected_bytes = sum(sizes))
     hosts: dict = {}
     all_pinned = True
     with torch.no_grad():
@@ -10694,6 +10723,64 @@ def rebuild_dropped_host_copies(groups: Iterable[Any]) -> int:
         setattr(member, _HOST_DROPPED_ATTR, None)
         setattr(member, _PINNED_COPY_ATTR, all_pinned)
     return sum(int(live.nbytes) for live in lives.values())
+
+
+def _mapped_file_base(address: int) -> Optional[int]:
+    """Native Windows: the start of the file mapping ``address`` lies in; None for ordinary memory."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _MEMORY_BASIC_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("BaseAddress", ctypes.c_void_p),
+            ("AllocationBase", ctypes.c_void_p),
+            ("AllocationProtect", wintypes.DWORD),
+            ("PartitionId", wintypes.WORD),
+            ("RegionSize", ctypes.c_size_t),
+            ("State", wintypes.DWORD),
+            ("Protect", wintypes.DWORD),
+            ("Type", wintypes.DWORD),
+        ]
+
+    info = _MEMORY_BASIC_INFORMATION()
+    query = ctypes.WinDLL("kernel32", use_last_error = True).VirtualQuery
+    query.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+    query.restype = ctypes.c_size_t
+    if not query(address, ctypes.byref(info), ctypes.sizeof(info)):
+        return None
+    return info.AllocationBase if info.Type == 0x40000 else None  # MEM_MAPPED
+
+
+def own_copies_of_mapped_leftovers(module: Any) -> list:
+    """Windows: ``(tensor, own copy)`` of each host weight no offload group reads (a token table) that alone keeps its
+    checkpoint mapped: all of it stays in the process's RAM and commit charge, and an Unload waits for the unmap."""
+    if sys.platform != "win32":
+        return []
+    import torch
+
+    def base(src: Any) -> Optional[int]:
+        if type(src) is not torch.Tensor or src.device.type != "cpu" or not src.numel():
+            return None
+        return None if src.is_pinned() else _mapped_file_base(src.data_ptr())
+
+    try:
+        read: set = set()
+        for group in _offload_groups(module) or []:
+            for src in (getattr(group, "cpu_param_dict", None) or {}).values():
+                if type(src) is not torch.Tensor:
+                    return []  # a packed weight: its file is not looked up
+                read.add(base(src))
+        left = []
+        for tensor in _unique_tensors(module):
+            at = base(tensor.data)
+            if at is not None and at not in read:
+                left.append(tensor)
+        budget = _pin_budget_mib()
+        if budget is None or sum(int(t.nbytes) for t in left) >> 20 > budget:
+            return []
+        return [(t, t.data.clone()) for t in left]
+    except Exception:  # noqa: BLE001 - the file stays mapped until the unload
+        return []
 
 
 def _encoder_slab_pins() -> bool:
@@ -11693,6 +11780,14 @@ class _GroupPinner:
                 event.set()
             if failed is not None:
                 _bump_placement_epoch()
+        if (
+            self.lazy_resident
+            and self.arena is not None
+            and any(not getattr(g, "_unsloth_resident", False) for g in self.groups)
+        ):
+            # an encoder that streams: its checkpoint goes now, as after an up-front pin
+            for tensor, copy in own_copies_of_mapped_leftovers(self.module):
+                tensor.data = copy
         if self.logger is not None:
             try:
                 if failed is not None:

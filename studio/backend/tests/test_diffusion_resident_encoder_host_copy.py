@@ -165,7 +165,7 @@ class _CardTensor(torch.Tensor):
     __torch_function__ = torch._C._disabled_torch_function_impl
 
 
-@pytest.mark.parametrize("refuse_after", [None, 1])
+@pytest.mark.parametrize("refuse_after", [None, 1, "budget"])
 def test_windows_rebuilds_into_allocator_slabs_and_falls_back_to_pageable(
     monkeypatch, refuse_after
 ):
@@ -174,7 +174,7 @@ def test_windows_rebuilds_into_allocator_slabs_and_falls_back_to_pageable(
     slabs = []
 
     def alloc(nbytes):
-        if refuse_after is not None and len(slabs) >= refuse_after:
+        if refuse_after == 1 and slabs:
             raise RuntimeError("CUDA error: out of memory")
         slabs.append(torch.empty(nbytes, dtype = torch.uint8))
         return slabs[-1]
@@ -183,14 +183,16 @@ def test_windows_rebuilds_into_allocator_slabs_and_falls_back_to_pageable(
     monkeypatch.setattr(dm, "_encoder_slab_pins", lambda: True)
     monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
     monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: True)
-    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 1000)
+    # "budget": the weights fit, the power-of-two slabs around them do not
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 3 if refuse_after == "budget" else 1000)
     monkeypatch.setattr(dm, "registered_pinned_empty", lambda *a, **k: None)
     monkeypatch.setattr(
         torch.cuda,
         "current_stream",
         lambda *_a: types.SimpleNamespace(synchronize = lambda: None),
     )
-    values = [torch.arange(n, dtype = torch.float32) for n in (700, 3000)]
+    sizes = (700, 780_000) if refuse_after == "budget" else (700, 3000)
+    values = [torch.arange(n, dtype = torch.float32) for n in sizes]
     group = _Group([], resident = True)
     # the group holds stand-ins whose ``data`` claims to be on the card
     params = [
@@ -216,7 +218,8 @@ def test_windows_rebuilds_into_allocator_slabs_and_falls_back_to_pageable(
         )
         for k in keys
     ]
-    assert inside == ([True, True] if refuse_after is None else [True, False])
+    assert inside == {None: [True, True], 1: [True, False], "budget": [False, False]}[refuse_after]
+    assert bool(slabs) is (refuse_after != "budget")
     assert getattr(group, dm._PINNED_COPY_ATTR) is (refuse_after is None)
 
 

@@ -5591,9 +5591,9 @@ _clear_exception_frames = failed_load_cleanup.clear_exception_frames
 
 def _release_failed_load_memory() -> None:
     """The card's memory, then torch's cache of page-locked host blocks: a load that died after pinning its weights in
-    slabs (Windows) would otherwise keep their RAM locked until the next Unload."""
+    slabs (Windows) would otherwise keep their RAM locked until the next Unload. Never beside a graph recording."""
     clear_gpu_cache()
-    release_pinned_host_memory()
+    cuda_graph.release_when_capture_idle(release_pinned_host_memory)
 
 
 def _dense_fast_path_reason(
